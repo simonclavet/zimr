@@ -2464,7 +2464,7 @@ const JobKernelModules = struct {
         });
         engine_mod.addImport("zm", zm_mod);
         engine_mod.addImport("shader_interface", iface_mod);
-        _ = addEngineOptionsAndRobot(b, engine_mod, build_opts_kernel, zm_mod);
+        const engine_robot: RobotModules = addEngineOptionsAndRobot(b, engine_mod, build_opts_kernel, zm_mod);
 
         // zimrnum, which the engine's `kit_mlp` imports: a job may train a network on the GPU learning kit's CPU
         // twin (`examples/zimrnum_fit`).
@@ -2485,8 +2485,8 @@ const JobKernelModules = struct {
         });
         kompute_mod.addImport("zm", zm_mod);
 
-        // The GPU learning kit's kernel module, for a job that runs it on its CPU twin, with the two modules it
-        // imports.
+        // The GPU learning kit's kernel module, for a job that runs it on its CPU twin, with the three modules it
+        // imports - robot.zig the engine's own module, since a file belongs to one module.
         const kit_kernel_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/gpu/zn_mlp.zig"),
             .target = target,
@@ -2494,6 +2494,7 @@ const JobKernelModules = struct {
         });
         kit_kernel_mod.addImport("kompute", kompute_mod);
         kit_kernel_mod.addImport("zm", zm_mod);
+        kit_kernel_mod.addImport("robot", engine_robot.robot);
 
         const modules: JobKernelModules = .{
             .target = target,
@@ -2925,7 +2926,7 @@ const host_test_kernels = [_]HostTestKernel{
         .entry = "writeConstantElements",
     },
     .{ .import_name = "zn_train", .source = "src/gpu/zn_train.zig", .entry = "fwd_hidden" },
-    .{ .import_name = "zn_mlp", .source = "src/gpu/zn_mlp.zig", .entry = "dense_fwd" },
+    .{ .import_name = "zn_mlp", .source = "src/gpu/zn_mlp.zig", .entry = "dense_fwd", .wants_robot = true },
     .{ .import_name = "sort_min", .source = "examples/sort_smoke/sort_min.zig", .entry = "clearGrid" },
     .{
         .import_name = "zn_binary",
@@ -3024,15 +3025,11 @@ fn addVulkanHostTest(
             .robot = kernel.wants_robot,
             .robotgpu_sizes = sizes_file,
         };
+        // Every module the kernel names, both ways: the kit's kernels import robot.zig as robotgpu's do.
         const kernel_spirv: LazyPath = if (kernel.native_only)
             inputs.shader_pipeline.addNativeComputeOutput(kernel_source, kernel_modules)
         else
-            inputs.shader_pipeline.addComputeOutput(
-                kernel_source,
-                kernel.entry,
-                kernel.wants_zimrnum,
-                kernel.wants_zimrrl,
-            ).spv;
+            inputs.shader_pipeline.addComputeOutputWithModules(kernel_source, kernel.entry, kernel_modules).spv;
         const spirv_import_name: []const u8 = b.fmt("{s}_spv", .{kernel.import_name});
         test_mod.addAnonymousImport(spirv_import_name, .{ .root_source_file = kernel_spirv });
         const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_source });
@@ -3086,6 +3083,37 @@ fn addVulkanHostTest(
 /// an array's end - must stop it with a message where it happens, rather than let it carry on with corrupted memory,
 /// perhaps to its end without a sign. The safety checks cost the CPU's physics some speed and the GPU's work nothing.
 const night_trainer_optimize: std.builtin.OptimizeMode = .ReleaseSafe;
+
+/// THE KIT's NATIVE MODULE (`src/gpu/zn_mlp_kernels.zig`'s head): `zn_mlp.zig` compiled to SPIR-V once more, beside
+/// `sizes_file` under the name it imports, exporting its native kernels alone - the tensor-core products, which only a
+/// native Vulkan device with cooperative matrices runs. The source's kernel lists are copied beside it under another
+/// name, and the `zn_mlp_kernels.zig` it imports is written here: the same lists, the native one exported. Native only
+/// (`addNativeComputeOutput`): no WGSL is made, and the optimizer never sees its placeholder types, which only the
+/// host's legaliser makes legal. Its SPIR-V.
+fn addKitNativeKernels(
+    b: *std.Build,
+    shader_pipeline: *ShaderPipeline,
+    sizes_file: []const u8,
+) LazyPath {
+    const native_kernel_lists: []const u8 =
+        \\//! The kit's kernel lists for its native module, written by the build (`addKitNativeKernels`): every list as
+        \\//! the kit's own `zn_mlp_kernels.zig` gives it (copied beside this file as `zn_mlp_kernel_lists.zig`), and
+        \\//! the native kernels exported.
+        \\const kernel_lists = @import("zn_mlp_kernel_lists.zig");
+        \\pub const kernels = kernel_lists.kernels;
+        \\pub const native_kernels = kernel_lists.native_kernels;
+        \\pub const exported = kernel_lists.native_kernels;
+        \\
+    ;
+    const native_sources: *Step.WriteFile = b.addWriteFiles();
+    _ = native_sources.addCopyFile(b.path(sizes_file), "zn_mlp_sizes.zig");
+    _ = native_sources.addCopyFile(b.path("src/gpu/zn_mlp_kernels.zig"), "zn_mlp_kernel_lists.zig");
+    _ = native_sources.add("zn_mlp_kernels.zig", native_kernel_lists);
+    const native_source: LazyPath = native_sources.addCopyFile(b.path("src/gpu/zn_mlp.zig"), "zn_mlp.zig");
+    // The kit's kernels import robot.zig (the reward in imagination), the native ones with them.
+    const kit_kernel_modules: ShaderPipeline.KernelModules = .{ .robot = true };
+    return shader_pipeline.addNativeComputeOutput(native_source, kit_kernel_modules);
+}
 
 /// The headless trainer (`tools/geno_trainer.zig`) built for `target`, in `optimize`: the engine on the native host,
 /// `zn_mlp`'s kernels and robotgpu's simulator each as their SPIR-V and their CPU module (and the simulator's host),
@@ -3146,6 +3174,17 @@ fn addGenoTrainer(
             .root_source_file = mirrored_clip,
         });
     }
+    // The captures the four clips are cut from (`robot_geno.minute_cuts`, in its order): a run whose reference is a
+    // kinematic flow trains the flow on them at its start (`robot_lab.ReferenceMotion`).
+    const minute_takes = [_][2][]const u8{
+        .{ "dance", "assets/lafan1/dance1_subject2.bvh" },
+        .{ "getup", "assets/lafan1/fallAndGetUp2_subject2.bvh" },
+        .{ "walk", "assets/lafan1/walk1_subject2.bvh" },
+        .{ "run", "assets/lafan1/run1_subject2.bvh" },
+    };
+    for (minute_takes) |take| {
+        trainer_mod.addAnonymousImport(b.fmt("minute_take_{s}", .{take[0]}), .{ .root_source_file = b.path(take[1]) });
+    }
     // The kernels at a NIGHT'S SIZES: `zn_mlp.zig` copied beside the trainer's sizes file under the name it imports
     // (`src/gpu/zn_mlp_sizes.zig` holds the pages'), so this build's declared buffers, SPIR-V and CPU module all
     // agree - and every other build of the kernels keeps the pages' sizes, unchanged.
@@ -3160,16 +3199,21 @@ fn addGenoTrainer(
     // The kit's list of its kernels, which it imports from beside it.
     _ = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp_kernels.zig"), "zn_mlp_kernels.zig");
     const kernel_source: LazyPath = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp.zig"), "zn_mlp.zig");
-    const kernel_output: ShaderPipeline.ComputeOutput = inputs.shader_pipeline.addComputeOutput(
+    // The kit's kernels import robot.zig (the reward in imagination).
+    const kit_kernel_modules: ShaderPipeline.KernelModules = .{ .robot = true };
+    const kernel_output: ShaderPipeline.ComputeOutput = inputs.shader_pipeline.addComputeOutputWithModules(
         kernel_source,
         "dense_fwd",
-        false,
-        false,
+        kit_kernel_modules,
     );
     trainer_mod.addAnonymousImport("zn_mlp_spv", .{ .root_source_file = kernel_output.spv });
+    // The kit's native kernels, the tensor-core products, at the same sizes: their own SPIR-V module.
+    const native_kernels_spv: LazyPath = addKitNativeKernels(b, inputs.shader_pipeline, trainer_sizes);
+    trainer_mod.addAnonymousImport("zn_mlp_native_spv", .{ .root_source_file = native_kernels_spv });
     const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_source });
     kernel_mod.addImport("kompute", numerics.kompute);
     kernel_mod.addImport("zm", inputs.zimrmath_mod);
+    kernel_mod.addImport("robot", engine_robot.robot);
     trainer_mod.addImport("zn_mlp", kernel_mod);
     // THE KERNELS' CPU TWIN FOR THE CHECK AT A RUN's START (`checkKernelsAtStart`): the kernel module at the pages'
     // sizes, which keep their twin (`src/gpu/zn_mlp_sizes.zig`, a few megabytes of static buffers) - compiled for the
@@ -3177,6 +3221,7 @@ fn addGenoTrainer(
     const twin_kernel_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/gpu/zn_mlp.zig") });
     twin_kernel_mod.addImport("kompute", numerics.kompute);
     twin_kernel_mod.addImport("zm", inputs.zimrmath_mod);
+    twin_kernel_mod.addImport("robot", engine_robot.robot);
     trainer_mod.addImport("zn_mlp_twin", twin_kernel_mod);
     // THE SIMULATOR ON THE DEVICE (robotgpu), for a run whose characters live there: its kernels as SPIR-V, its CPU
     // module, and its host (`Sim`) over that very module, as the Vulkan host test wires them - at the trainer's own
@@ -4129,7 +4174,32 @@ const zn_mlp_entries: [zn_mlp_kernel_names.kernels.len][]const u8 = entries: {
 /// geno_lab: the training lab. Embeds the dance clip the training page trains on (`examples/geno_ppo/dance.zclip`),
 /// the one file both read.
 fn configureGenoLab(ctx: AppContext, mod: *Module) void {
-    mod.addAnonymousImport("geno_dance_zclip", .{ .root_source_file = ctx.b.path("examples/geno_ppo/dance.zclip") });
+    const b: *std.Build = ctx.b;
+    mod.addAnonymousImport("geno_dance_zclip", .{ .root_source_file = b.path("examples/geno_ppo/dance.zclip") });
+    // THE KIT AT THE LAB's SIZES, for the get-ups the native lab samples from a run's kept flow
+    // (`robot_lab.LiveFlow`): a flow's networks hold tens of millions of weights, past the pages' buffers, so the lab
+    // has the kit's module of its own, beside its own sizes as the trainer's is (`zn_mlp_lab`), and its kernels as
+    // SPIR-V (`zn_mlp_lab_spv`) - every buffer within the 128 MB a storage binding is guaranteed
+    // (`src/gpu/zn_mlp_sizes_lab.zig`), no CPU twin. A page has no run folders, so no flow to sample: the web build
+    // gets neither, and the lab names them only on the native host.
+    if (!ctx.vulkan_shaders) {
+        return;
+    }
+    const sized_kernels: *Step.WriteFile = b.addWriteFiles();
+    _ = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp_sizes_lab.zig"), "zn_mlp_sizes.zig");
+    _ = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp_kernels.zig"), "zn_mlp_kernels.zig");
+    const kernel_source: LazyPath = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp.zig"), "zn_mlp.zig");
+    // The kit's kernels import robot.zig (the reward in imagination); the app's own robot module, the one its engine
+    // imports.
+    const kit_kernel_modules: ShaderPipeline.KernelModules = .{ .robot = true };
+    const kernel_spirv: LazyPath = ctx.shader_pipeline.addNativeComputeOutput(kernel_source, kit_kernel_modules);
+    mod.addAnonymousImport("zn_mlp_lab_spv", .{ .root_source_file = kernel_spirv });
+    const robot_mod: *Module = ctx.zimr_mod.import_table.get("robot").?;
+    const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_source });
+    kernel_mod.addImport("kompute", ctx.kompute_mod);
+    kernel_mod.addImport("zm", ctx.zimrmath_mod);
+    kernel_mod.addImport("robot", robot_mod);
+    mod.addImport("zn_mlp_lab", kernel_mod);
 }
 
 /// geno_mirror: Geno's clips and their mirror images. Embeds the minute's four baked clips and their mirrored twins,
@@ -4341,7 +4411,7 @@ fn zigFilesUnder(b: *std.Build, dirs: []const []const u8) []const LazyPath {
             std.debug.panic("zimr.Project: cannot open lint directory '{s}'", .{root});
         defer dir.close(io);
         var walker: Io.Dir.Walker = dir.walk(b.allocator) catch @panic("OOM");
-        defer walker.deinit();
+        defer walker.deinit(io);
         while (walker.next(io) catch null) |entry| {
             if (entry.kind != .file or !endsWith(u8, entry.basename, ".zig")) {
                 continue;
@@ -4921,7 +4991,7 @@ fn collectShaderFiles(b: *std.Build) ![][]const u8 {
         var dir: Io.Dir = root_dir.openDir(io, root, .{ .iterate = true }) catch continue;
         defer dir.close(io);
         var walker: Io.Dir.Walker = dir.walk(b.allocator) catch continue;
-        defer walker.deinit();
+        defer walker.deinit(io);
         while (walker.next(io) catch null) |entry| {
             if (entry.kind != .file) {
                 continue;
@@ -5137,7 +5207,7 @@ fn checkDiskSpace(b: *std.Build) void {
         defer dir.close(io);
         if (dir.walk(b.allocator)) |walker_const| {
             var walker: Io.Dir.Walker = walker_const;
-            defer walker.deinit();
+            defer walker.deinit(io);
             while (walker.next(io) catch null) |entry| {
                 if (entry.kind != .file) {
                     continue;
@@ -5188,62 +5258,138 @@ const HostTestWiring = struct {
 
 /// The geno_lab recipes in the repository, embedded into `mod` for robot_lab's tests that the trainer takes each one as
 /// written. ONE list, for every module that compiles those tests - the fast tier's and `src/tests.zig`'s (the second
-/// had none, and `zig build test` failed on `@embedFile("night1_00_check_control")`):
+/// had none, and `zig build test` failed on an `@embedFile` of a recipe):
 /// * the first run's (`examples/geno_lab/recipes/first_run.zon`) as `first_run_recipe`;
-/// * the first night's (`recipes/night1/`), each as `night1_<its name>`;
-/// * the three hours' (`recipes/three_hours/`), each as `three_hours_<its name>`;
-/// * the foundation's (`recipes/foundation/`), each as `foundation_<its name>`.
+/// * the third night's (`recipes/third_night/`) - its twelve runs and its profile - each as `third_night_<its name>`;
+/// * the search's (`recipes/p0_search/`) - the four points of its curve - each as `p0_search_<its name>`;
+/// * the fourth night's (`recipes/fourth_night/`) - its runs and its profile - each as `fourth_night_<its name>`;
+/// * the fifth run's (`recipes/fifth_run/`) - its five runs and its profile - each as `fifth_run_<its name>`;
+/// * the sixth night's (`recipes/sixth_night/`) - its three runs - each as `sixth_night_<its name>`;
+/// * the seventh night's (`recipes/seventh_night/`) - its three runs - each as `seventh_night_<its name>`;
+/// * the eighth night's (`recipes/eighth_night/`) - its four runs - each as `eighth_night_<its name>`;
+/// * the projection's bench (`recipes/projection_bench/`) - its three runs - each as `projection_bench_<its name>`.
 fn addGenoRecipeEmbeds(b: *std.Build, mod: *Module) void {
     mod.addAnonymousImport("first_run_recipe", .{
         .root_source_file = b.path("examples/geno_lab/recipes/first_run.zon"),
     });
     const night_recipe_names = [_][]const u8{
-        "00_check_control",
-        "01_control",
-        "02_control_seed2",
-        "03_plain_supertrack",
-        "04_no_teacher",
-        "05_no_flow",
-        "06_no_model_planner",
-        "07_no_skip_head",
-        "08_no_critic",
-        "09_no_recovery",
-        "10_no_root_target",
+        "01_foundation",
+        "02_second_night_reward",
+        "03_action_filter",
+        "04_critic_off",
+        "05_foundation_seed_2",
+        "06_pushes",
+        "07_noise_filtered",
+        "08_noise_small",
+        "09_rollout_noise",
+        "10_horizon_10",
+        "11_horizon_26",
+        "12_exploration_double",
+        "profile",
     };
     for (night_recipe_names) |recipe_name| {
-        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/night1/{s}.zon", .{recipe_name});
-        mod.addAnonymousImport(b.fmt("night1_{s}", .{recipe_name}), .{
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/third_night/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("third_night_{s}", .{recipe_name}), .{
             .root_source_file = b.path(recipe_path),
         });
     }
-    const three_hours_recipe_names = [_][]const u8{
+    // The search on the true physics (P0): the four points of its curve, each embedded as `p0_search_<name>`.
+    const search_recipe_names = [_][]const u8{
+        "01_c16_r1_h8",
+        "02_c64_r1_h8",
+        "03_c64_r3_h16",
+        "04_c256_r3_h16",
+    };
+    for (search_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/p0_search/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("p0_search_{s}", .{recipe_name}), .{
+            .root_source_file = b.path(recipe_path),
+        });
+    }
+    // The fourth night: its runs and its profile, each embedded as `fourth_night_<name>`.
+    const fourth_night_recipe_names = [_][]const u8{
         "01_control",
-        "02_plain_supertrack",
-        "03_control_seed2",
-        "04_phase_two_by_gate",
-        "05_no_teacher",
-        "06_no_flow",
-        "07_no_model_planner",
-        "08_no_skip_head",
-        "09_no_critic",
-        "10_no_root_target",
-        "11_no_recovery",
-        "12_dispatch_times",
+        "02_push_control",
+        "03_push_teacher",
+        "04_push_skipping",
+        "05_push_exploration",
+        "06_p0_search",
+        "07_p0_pushed",
+        "08_horizon_26",
+        "09_imagined_noise_off",
+        "10_control_seed_2",
+        "profile",
     };
-    for (three_hours_recipe_names) |recipe_name| {
-        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/three_hours/{s}.zon", .{recipe_name});
-        mod.addAnonymousImport(b.fmt("three_hours_{s}", .{recipe_name}), .{
+    for (fourth_night_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/fourth_night/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("fourth_night_{s}", .{recipe_name}), .{
             .root_source_file = b.path(recipe_path),
         });
     }
-    const foundation_recipe_names = [_][]const u8{
-        "01_first_check",
-        "02_first_check_seed2",
-        "03_three_hours_run2",
+    // The fifth run: its five runs and its profile, each embedded as `fifth_run_<name>`.
+    const fifth_run_recipe_names = [_][]const u8{
+        "01_control",
+        "02_plans",
+        "03_lane_quarter",
+        "04_long_return",
+        "05_root_target_off",
+        "profile",
     };
-    for (foundation_recipe_names) |recipe_name| {
-        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/foundation/{s}.zon", .{recipe_name});
-        mod.addAnonymousImport(b.fmt("foundation_{s}", .{recipe_name}), .{
+    for (fifth_run_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/fifth_run/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("fifth_run_{s}", .{recipe_name}), .{
+            .root_source_file = b.path(recipe_path),
+        });
+    }
+    // The sixth night: the flow's motion tracked, the clips, the flow alone - each embedded as `sixth_night_<name>`.
+    const sixth_night_recipe_names = [_][]const u8{
+        "01_flow_motion",
+        "02_clips",
+        "03_flow_alone",
+    };
+    for (sixth_night_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/sixth_night/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("sixth_night_{s}", .{recipe_name}), .{
+            .root_source_file = b.path(recipe_path),
+        });
+    }
+    // The seventh night: everything, the flow's get-ups alone, the motion capture's alone - each embedded as
+    // `seventh_night_<name>`.
+    const seventh_night_recipe_names = [_][]const u8{
+        "01_everything",
+        "02_flow_getups",
+        "03_mocap_getups",
+    };
+    for (seventh_night_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/seventh_night/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("seventh_night_{s}", .{recipe_name}), .{
+            .root_source_file = b.path(recipe_path),
+        });
+    }
+    // The eighth night: the chunk code's flow, the tracker with live get-ups, its control, the frame latent's flow -
+    // each embedded as `eighth_night_<name>`.
+    const eighth_night_recipe_names = [_][]const u8{
+        "01_chunk_flow",
+        "02_live_getups",
+        "03_mocap_getups",
+        "04_frame_flow",
+    };
+    for (eighth_night_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/eighth_night/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("eighth_night_{s}", .{recipe_name}), .{
+            .root_source_file = b.path(recipe_path),
+        });
+    }
+    // The projection's bench: the world model's output the change, a projected state three decisions on, a projected
+    // state at each feature's own pace - each embedded as `projection_bench_<name>`.
+    const projection_bench_recipe_names = [_][]const u8{
+        "01_change",
+        "02_projected_3",
+        "03_own_pace",
+    };
+    for (projection_bench_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/projection_bench/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("projection_bench_{s}", .{recipe_name}), .{
             .root_source_file = b.path(recipe_path),
         });
     }
@@ -5367,12 +5513,22 @@ fn addVorbisReferenceStep(
     step.dependOn(&reference_run.step);
 }
 
+/// Whether `wanted` is one of `names`.
+fn isListed(names: []const []const u8, wanted: []const u8) bool {
+    for (names) |name| {
+        if (eql(u8, name, wanted)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// What a fast test root's binary is built from, beside its root and the build options (`addFastTestCompile`).
 const FastTestWiring = struct {
     target: ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    /// `-Dtest-llvm`: LLVM as the backend even in Debug.
-    use_llvm: bool,
+    /// `-Dtest-llvm`: true for LLVM, false for Zig's own backend, null - the option not given - for Zig's own choice.
+    use_llvm: ?bool,
     zimrmath_mod: *Module,
     shader_interface_mod: *Module,
     kompute_mod: *Module,
@@ -5441,17 +5597,18 @@ fn addFastTestCompile(
     fast_mod.addImport("zn", wiring.zimrnum_mod);
     fast_mod.addImport("zrl", wiring.zimrrl_mod);
     const fast_test: *Compile = b.addTest(.{
+        // Named for its root, so the build's progress and its summary say which root is compiling.
+        .name = std.fs.path.stem(root),
         .root_module = fast_mod,
         // std's runner, plus `--shard=K/N` and `--timing` (see the file's header).
         .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
     });
-    // `-Dtest-llvm`: LLVM as the backend even in Debug. Zig's own x86-64 backend, Debug's default, compiles in
-    // seconds but on Nov 17 laid an 8-byte pointer constant over the start of a string in `.data.rel.ro`, so
-    // the CPU twin's buffers were addressed through a pointer with a string in its upper half - 53 crashes of
-    // the latent kit's tests that are the toolchain's, not ours. LLVM in Debug runs them.
-    if (wiring.use_llvm) {
-        fast_test.use_llvm = true;
-    }
+    // `-Dtest-llvm=true`: LLVM as the backend even in Debug. Zig's own x86-64 backend, Debug's default on Linux,
+    // compiles in seconds but on Nov 17 laid an 8-byte pointer constant over the start of a string in
+    // `.data.rel.ro`, so the CPU twin's buffers were addressed through a pointer with a string in its upper half -
+    // 53 crashes of the latent kit's tests that are the toolchain's, not ours. LLVM in Debug runs them.
+    // `-Dtest-llvm=false`: Zig's own backend, asked for - where Zig would choose LLVM by itself (Windows, Dec 6).
+    fast_test.use_llvm = wiring.use_llvm;
     return fast_test;
 }
 
@@ -5465,20 +5622,28 @@ const FastRunWiring = struct {
     filter: ?[]const u8,
     /// `-Dtrain-chunk`: every run happens, for what it writes to `train/`.
     train_chunk: bool,
-    /// The name prefixes of the tests other roots' binaries run (`tests_run_elsewhere`), left out of this one.
+    /// The name prefixes of the tests other roots' binaries run (`owned_stems`), left out of this one.
     skip_prefixes: []const []const u8,
     /// Whether the binary runs its slow tests too (`-Dslow-tests`, or a slow twin of S3): its runs' names say so.
     slow: bool,
 };
 
-/// Shard `shard` of the fast root `stem`'s binary, `fast_test`, run as `wiring` says.
+/// A fast root's run, and the file its tests' times are written into (`--timing-out=`): what `test-times` gathers.
+const FastRun = struct {
+    run: *Run,
+    times: LazyPath,
+};
+
+/// Shard `shard` of the fast root `stem`'s binary, `fast_test`, run as `wiring` says - its tests' times always written
+/// into a file the build keeps with the run (`src/test_runner.zig`, `--timing-out=`), so `test-times` can read every
+/// run's, a cached run's included.
 fn addFastTestRun(
     b: *std.Build,
     fast_test: *Compile,
     stem: []const u8,
     shard: usize,
     wiring: FastRunWiring,
-) *Run {
+) FastRun {
     const fast_run: *Run = b.addRunArtifact(fast_test);
     const is_sharded: bool = wiring.shards > 1;
     if (is_sharded) {
@@ -5503,7 +5668,9 @@ fn addFastTestRun(
     if (wiring.train_chunk) {
         fast_run.has_side_effects = true;
     }
-    return fast_run;
+    const times: LazyPath = fast_run.addPrefixedOutputFileArg("--timing-out=", "test_times.txt");
+    const made: FastRun = .{ .run = fast_run, .times = times };
+    return made;
 }
 
 pub fn build(b: *std.Build) void {
@@ -6712,6 +6879,11 @@ pub fn build(b: *std.Build) void {
         for (engine_spirv.items) |shader| {
             probe_run.addPrefixedFileArg(b.fmt("{s}=", .{shader.name}), shader.spirv);
         }
+        // The kit's native module - the tensor-core products, at the pages' sizes - legalized as for a device whose
+        // cooperative matrices take IEEE halves: the form whose SPIR-V the layer's validator knows (the probe's head).
+        const kit_native_spirv: LazyPath = addKitNativeKernels(b, &shader_pipeline, "src/gpu/zn_mlp_sizes.zig");
+        probe_run.addArg("--matrix-halves=float16");
+        probe_run.addPrefixedFileArg("kit_native=", kit_native_spirv);
         const probe_step: *Step = steps.check(
             "vk-shader-probe",
             "Create every engine shader as a Vulkan module under the validation layer (needs a Vulkan driver)",
@@ -6873,12 +7045,13 @@ pub fn build(b: *std.Build) void {
             "Build zig-out/headless/bin/geno_trainer, the headless trainer of a run folder",
         );
         trainer_step.dependOn(&trainer_install.step);
-        // `geno-trainer-layout`: whether the first night's recipe fits this build's kernel buffers, measured on the
-        // CPU without a device (`geno_trainer --layout`): the recipe copied as a run folder's `run.zon`, the learner
-        // built as the run would build it, and the step failing when a buffer refuses it - before a night starts. On a
-        // trainer of its own, in Debug: the buffers it measures are the build's constants, the same in every mode, and
-        // Zig's own backend compiles Debug in seconds where the night's ReleaseSafe trainer takes LLVM minutes - which
-        // the gate, holding this check, would pay on every change to the robot family or the kit.
+        // `geno-trainer-layout`: whether the first run's recipe - every part on, the largest - fits this build's kernel
+        // buffers, measured on the CPU without a device (`geno_trainer --layout`): the recipe copied as a run folder's
+        // `run.zon`, the learner built as the run would build it, and the step failing when a buffer refuses it -
+        // before a night starts. On a trainer of its own, in Debug: the buffers it measures are the build's constants,
+        // the same in every mode, and Zig's own backend compiles Debug in seconds where the night's ReleaseSafe trainer
+        // takes LLVM minutes - which the gate, holding this check, would pay on every change to the robot family or the
+        // kit.
         const layout_folder: *Step.WriteFile = b.addWriteFiles();
         _ = layout_folder.addCopyFile(b.path("examples/geno_lab/recipes/first_run.zon"), "run.zon");
         const layout_trainer_exe: *Compile =
@@ -6894,6 +7067,18 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .gate },
         );
         layout_step.dependOn(&layout_run.step);
+        // `geno-trainer-check`: the trainer analysed and nothing made. Its compile has no output asked of it - no
+        // install, no run - so Zig passes `-fno-emit-bin` and stops after semantic analysis: every compile error the
+        // night's binary would meet, without the code generation that is most of its build. In Debug, as the layout's
+        // trainer is: the analysis is the same in every mode. `zig build check` does this for every compile at once;
+        // this is the trainer's alone, the check a turn of work on it ends with.
+        const checked_trainer_exe: *Compile =
+            addGenoTrainer(b, b.graph.host, host_test_inputs, cli_mod, trainer_portable, .Debug);
+        const trainer_check_step: *Step = steps.part(
+            "geno-trainer-check",
+            "Analyse the headless trainer without making it: its compile errors, without code generation",
+        );
+        trainer_check_step.dependOn(&checked_trainer_exe.step);
         const windows_trainer_exe: *Compile =
             addGenoTrainer(b, windows_target, host_test_inputs, cli_mod, trainer_portable, night_trainer_optimize);
         const windows_trainer_install: *InstallArtifact = installWindowsProgram(
@@ -8137,6 +8322,8 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     // The page builds its pipeline table from the module's whole kernel list, so every
                     // kernel is registered (`zn_mlp_entries`).
                     .entries = &zn_mlp_entries,
@@ -8179,6 +8366,8 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     // The page builds its pipeline table from the module's whole kernel list, so every
                     // kernel is registered (`zn_mlp_entries`).
                     .entries = &zn_mlp_entries,
@@ -8196,6 +8385,8 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     // The page builds its pipeline table from the module's whole kernel list, so every
                     // kernel is registered (`zn_mlp_entries`).
                     .entries = &zn_mlp_entries,
@@ -8212,6 +8403,8 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     // The page builds its pipeline table from the module's whole kernel list, so every
                     // kernel is registered (`zn_mlp_entries`).
                     .entries = &zn_mlp_entries,
@@ -8227,6 +8420,8 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     .entries = &zn_mlp_entries,
                 },
             },
@@ -8240,6 +8435,8 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     .entries = &zn_mlp_entries,
                 },
             },
@@ -8279,10 +8476,14 @@ pub fn build(b: *std.Build) void {
                 .{
                     .basename = "zn_mlp",
                     .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
                     // The kernels the page's GPU machine runs (the plan's S3): the dense path, the loss and both
-                    // optimisers - the page's `gpu_kernel_names`, which embeds each one's translation.
+                    // optimisers - the page's `gpu_kernel_names`, which embeds each one's translation - and the
+                    // forward with no blocks, which the page's device check compares the blocked one with.
                     .entries = &.{
                         "dense_fwd_tiled",
+                        "dense_fwd",
                         "act_bwd",
                         "dense_bwd_w_tiled",
                         "dense_bwd_x_tiled",
@@ -8293,6 +8494,13 @@ pub fn build(b: *std.Build) void {
                     },
                 },
             },
+        },
+        .{
+            // Draw a density and watch the noise flow into it: the exact flow matching field in closed form, then
+            // counting, then the GPU learning kit's flow matching and mean flow (src/notes/zimrnum_flow_plan.md).
+            // Today the page's first stage (S1): no kernels until S2.
+            .name = "zimrnum_flow",
+            .title = "zimr - zimrnum flow",
         },
         .{
             // The zimrnum GPU spike: one elementwise kernel, checked in-page against the CPU
@@ -9410,8 +9618,9 @@ pub fn build(b: *std.Build) void {
         }),
     });
     doc_folds_exe.root_module.addImport("cli", cli_mod);
-    // One generator per page: zimrnum-tutorial.html's folds belong to tools/zimrnum_ref.zig (derived from
-    // the `zn.` names each example uses), so it is not listed here.
+    // One generator for each page's folds: zimrnum-tutorial.html's belong to tools/zimrnum_ref.zig (derived
+    // from the `zn.` names each example uses) and carry no `data-src`, so this tool leaves them alone there and
+    // keeps only that page's section numbers, the links to them and its contents.
     const doc_folds_pages = [_][]const u8{
         "src/notes/tutorials/robot-mocap-tutorial.html",
         "src/notes/tutorials/robots.html",
@@ -9419,6 +9628,7 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/gpu-compute-tutorial.html",
         "src/notes/tutorials/sound_tutorial.html",
         "src/notes/tutorials/goban_tutorial.html",
+        "src/notes/tutorials/zimrnum-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
         "doc-folds",
@@ -9750,6 +9960,30 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         goban_test_step.dependOn(&goban_test_run.step);
+    }
+
+    // test-zimrnum-flow: the checks of zimrnum_flow's pure files (`examples/zimrnum_flow/tests.zig`) - the drawing, its
+    // mixture and quantile table, and the exact tables (src/notes/zimrnum_flow_plan.md, 4.11) - built as test-goban is,
+    // from the example's own files with `zm` alone, Debug: nothing of the engine compiles, and `--watch -fincremental`
+    // reruns them on every save.
+    {
+        const flow_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/zimrnum_flow/tests.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        flow_test_mod.addImport("zm", zimrmath_mod);
+        const flow_test: *Compile = b.addTest(.{ .root_module = flow_test_mod });
+        if (test_filter) |f| {
+            flow_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const flow_test_run: *Run = b.addRunArtifact(flow_test);
+        const flow_test_step: *Step = steps.check(
+            "test-zimrnum-flow",
+            "zimrnum_flow's drawing, its mixture and quantile table, and its exact tables",
+            .{ .tier = .quick_tests },
+        );
+        flow_test_step.dependOn(&flow_test_run.step);
     }
 
     // goban-arena: two settings of goban's computer opponent play each other - the `arena:` tests at the end of
@@ -10555,6 +10789,9 @@ pub fn build(b: *std.Build) void {
             // because `codecs.zig` needs only `zm` too - the whole animation-to-robot path is
             // shader-free, which is what makes it testable in seconds.
             "src/tests/ragdoll_bvh_test.zig",
+            // The flow-matching character's motion read and prepared as the reference implementation prepares it
+            // (`src/notes/flowmatching_kinematic_character_plan.md`): its closure is `zm` and the codecs alone.
+            "src/character_flow.zig",
             // The GPU sweep's CPU reference and the table that judges it. Its closure is
             // `zm` + `zn`, so it belongs in this tier: the row invariants - no duplicated
             // (kernel, input) pair, no negative tolerance, no out_len past the buffer - are
@@ -10604,8 +10841,9 @@ pub fn build(b: *std.Build) void {
         const fast_optimize_description: []const u8 = "The fast tier's optimisation (default ReleaseSafe)";
         const fast_tests_optimize: std.builtin.OptimizeMode =
             b.option(std.builtin.OptimizeMode, "test-optimize", fast_optimize_description) orelse .ReleaseSafe;
-        const fast_llvm_description: []const u8 = "The fast tier compiled by LLVM in any mode";
-        const fast_tests_llvm: bool = b.option(bool, "test-llvm", fast_llvm_description) orelse false;
+        const fast_llvm_description: []const u8 =
+            "The fast tier's backend: true for LLVM in any mode, false for Zig's own (default: Zig's choice)";
+        const fast_tests_llvm: ?bool = b.option(bool, "test-llvm", fast_llvm_description);
         // A file NOT on the list would select nothing, and the step would report success for a run that tested
         // nothing. It fails instead, naming the file and where the list is.
         if (fast_root_only) |only_root| {
@@ -10623,20 +10861,31 @@ pub fn build(b: *std.Build) void {
                 test_fast_step.dependOn(&b.addFail(unlisted_message).step);
             }
         }
-        // -- THE TESTS ONE ROOT RUNS FOR THE OTHERS --
+        // -- EACH TEST RUNS IN ONE BINARY: ITS OWN FILE's ROOT --
         //
-        // A test binary holds the tests of every file its root reaches by path, so a root of this list that others
-        // import by path has its tests compiled into theirs as well, and run there again. Each entry names such a
-        // root and the prefix its tests' names begin with; every other root's run is given `--skip-prefix` with it
-        // (`src/test_runner.zig`). Measured Nov 22: the robot family reaches `codecs.zig` by path and ran 131 of
-        // its tests - 27 s of every robot run - all of which `test-codecs` runs among its 187.
-        const RunElsewhere = struct {
-            root: []const u8,
-            name_prefix: []const u8,
-        };
-        const tests_run_elsewhere = [_]RunElsewhere{
-            .{ .root = "src/codecs.zig", .name_prefix = "codecs." },
-        };
+        // A test binary holds the tests of every file its root reaches by path, so a file several roots reach has
+        // its tests compiled into each, and they ran in each. Every test now runs in one fast binary - its file's own
+        // root of this list, or the robot union for a file the union imports (`robotTestsMembers`) - and every other
+        // fast run is given `--skip-prefix=<stem>.` for it (`src/test_runner.zig`; a test's name begins with its
+        // file's). The engine's binary leaves nothing out: its `refAllDecls` reaches tests no owner's binary has.
+        // Measured Nov 22: the robot family reached `codecs.zig` and ran 131 of its tests, 27 s a run. Measured Dec 6
+        // (`test-times`): 1,740 of 5,518 test runs repeated another binary's, 23 s of them - `robot_lab` rerunning the
+        // union members' tests it reaches, the engine's binary `sound`'s and `codecs`'.
+        var union_member_stems: ArrayList([]const u8) = .empty;
+        for (robot_tests_members) |member| {
+            union_member_stems.append(b.allocator, std.fs.path.stem(member)) catch @panic("OOM");
+        }
+        // The files whose tests a root of their own runs: every root of this list, and the union's members.
+        var owned_stems: ArrayList([]const u8) = .empty;
+        for (fast_test_roots) |owning_root| {
+            owned_stems.append(b.allocator, std.fs.path.stem(owning_root)) catch @panic("OOM");
+        }
+        for (union_member_stems.items) |member_stem| {
+            const listed_already: bool = isListed(owned_stems.items, member_stem);
+            if (!listed_already) {
+                owned_stems.append(b.allocator, member_stem) catch @panic("OOM");
+            }
+        }
         // Tests run ReleaseSafe: optimised, with every bounds and overflow check still armed,
         // which is what a test is for. A TRAINING chunk is different - it is the same code,
         // already proven by those tests, run for hours - so under `-Dtrain-chunk` it builds
@@ -10654,6 +10903,31 @@ pub fn build(b: *std.Build) void {
             .zimrnum_mod = zimrnum_mod,
             .zimrrl_mod = zimrrl_mod,
         };
+        // -- THE QUICK TESTS' TIMES: `zig build test-times` --
+        //
+        // Every run of `test-fast` and of the engine's binary writes its tests' times (`addFastTestRun`); one program
+        // reads them all and prints a table - each root with its tests, its shards and its longest shard, then every
+        // test over the quick tier's budget, slowest first (tools/test_times.zig; the plan's section 9). It reads
+        // what each run wrote, a cached run's included, so after a `zig build test` the table is free. With
+        // `-Dfast-root`, that root's alone. A budget is a line of work when a test passes it, never a failure: times
+        // differ from machine to machine.
+        const quick_test_budget_ms: u32 = 1000;
+        const times_exe: *Compile = b.addExecutable(.{
+            .name = "test_times",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/test_times.zig"),
+                .target = b.graph.host,
+                .optimize = .Debug,
+            }),
+        });
+        const times_run: *Run = b.addRunArtifact(times_exe);
+        times_run.has_side_effects = true;
+        times_run.addArg(b.fmt("--budget-ms={d}", .{quick_test_budget_ms}));
+        const test_times_step: *Step = steps.runs(
+            "test-times",
+            "Run the quick tests and print their times: each root, then every test over the quick budget",
+        );
+        test_times_step.dependOn(&times_run.step);
         for (fast_test_roots) |root| {
             if (fast_root_only) |only_root| {
                 if (!eql(u8, root, only_root)) {
@@ -10682,14 +10956,21 @@ pub fn build(b: *std.Build) void {
             // long: measured Oct 11, zimrnum's whole binary is 4.6 s, zimrrl 0.8 s, zimrmath 0.1 s,
             // and sixteen processes of those would only fill the progress tree. A training chunk
             // stays one process: it is one long job writing to `train/`, not a suite to split.
-            const robot_family: bool = aggregated_elsewhere or eql(u8, root, "src/robot_tests.zig");
+            //
+            // * The lab's root is spread the same way: it runs on its own, outside the family's binary, and as long -
+            // 495 tests, a minute in Debug in one process (Dec 3, `test-times`).
+            const is_lab: bool = eql(u8, root, "src/robot_lab.zig");
+            const robot_family: bool = aggregated_elsewhere or eql(u8, root, "src/robot_tests.zig") or is_lab;
             const shards: u32 = if (train_chunk or !robot_family) 1 else @max(1, test_shards);
-            // The tests of a root of this list that other roots reach by path run in that root's own binary
-            // (`tests_run_elsewhere`), so every other binary leaves them out.
+            // Every test runs in its own file's root (`owned_stems`): this binary leaves out every other owned file's
+            // tests - the union keeps its members'.
+            const is_union: bool = eql(u8, root, "src/robot_tests.zig");
             var skip_prefixes: ArrayList([]const u8) = .empty;
-            for (tests_run_elsewhere) |elsewhere| {
-                if (!eql(u8, root, elsewhere.root)) {
-                    skip_prefixes.append(b.allocator, elsewhere.name_prefix) catch @panic("OOM");
+            for (owned_stems.items) |owned_stem| {
+                const is_own: bool = eql(u8, owned_stem, stem);
+                const union_runs_it: bool = is_union and isListed(union_member_stems.items, owned_stem);
+                if (!is_own and !union_runs_it) {
+                    skip_prefixes.append(b.allocator, b.fmt("{s}.", .{owned_stem})) catch @panic("OOM");
                 }
             }
             const run_wiring: FastRunWiring = .{
@@ -10715,15 +10996,17 @@ pub fn build(b: *std.Build) void {
             slow_run_wiring.slow = true;
             var fast_runs: ArrayList(*Run) = .empty;
             for (0..shards) |shard| {
-                const fast_run: *Run = addFastTestRun(b, ft, stem, shard, run_wiring);
+                const fast_run: FastRun = addFastTestRun(b, ft, stem, shard, run_wiring);
                 if (runs_in_test_fast) {
-                    test_fast_step.dependOn(&fast_run.step);
+                    test_fast_step.dependOn(&fast_run.run.step);
+                    times_run.addArg(stem);
+                    times_run.addFileArg(fast_run.times);
                 }
                 if (slow_ft) |slow_test| {
-                    const slow_run: *Run = addFastTestRun(b, slow_test, stem, shard, slow_run_wiring);
-                    steps.standIn(&fast_run.step, &slow_run.step);
+                    const slow_run: FastRun = addFastTestRun(b, slow_test, stem, shard, slow_run_wiring);
+                    steps.standIn(&fast_run.run.step, &slow_run.run.step);
                 }
-                fast_runs.append(b.allocator, fast_run) catch @panic("OOM");
+                fast_runs.append(b.allocator, fast_run.run) catch @panic("OOM");
             }
 
             // -- A STEP PER ROOT, because `test-fast` rebuilds all six --
@@ -10746,12 +11029,43 @@ pub fn build(b: *std.Build) void {
 
         addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod);
 
-        const t: *Compile = b.addTest(.{ .root_module = test_mod });
-        if (test_filter) |f| {
-            t.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        // -- THE ENGINE's TESTS ON ZIMR's RUNNER, ACROSS THE CORES --
+        //
+        // `src/tests.zig` is one binary, and std's runner ran its tests one after another in one process: 235 s
+        // ReleaseSafe, while the other cores sat idle. On zimr's runner (`src/test_runner.zig`) it is run as the
+        // robot family is: `test_shards` processes, each every `test_shards`th test, interleaved so one file's slow
+        // tests spread over them; `-Dtest-filter` chosen when the binary runs, so a new filter costs no compile; and
+        // every process's times written for `test-times`. The tests are the same; only who runs them changed.
+        const engine_stem: []const u8 = std.fs.path.stem(tf);
+        const t: *Compile = b.addTest(.{
+            // Named for its root, as the fast roots' binaries are, so the build's progress says which is compiling.
+            .name = engine_stem,
+            .root_module = test_mod,
+            .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+        });
+        const engine_shards: u32 = if (train_chunk) 1 else @max(1, test_shards);
+        const engine_run_wiring: FastRunWiring = .{
+            .shards = engine_shards,
+            .timing = test_timing,
+            .filter = test_filter,
+            .train_chunk = false,
+            // Nothing left out: `src/tests.zig`'s `refAllDecls` reaches tests the owning roots' binaries never include
+            // - leaving out `codecs.` and `spv2wgsl.` here dropped 53 tests on Dec 6 (`codecs.png`, `.rectpack`,
+            // `.code_point`, `.jpeg`, `.obj`, `.gif`; `spv2wgsl.wgsl_check`) that ran nowhere else.
+            .skip_prefixes = &.{},
+            // The engine's binary reads no `slow_tests`: its runs are the same with them on.
+            .slow = false,
+        };
+        // In the times' table too - unless `-Dfast-root` asked for one fast root's alone.
+        const times_take_the_engine: bool = fast_root_only == null;
+        for (0..engine_shards) |shard| {
+            const engine_run: FastRun = addFastTestRun(b, t, engine_stem, shard, engine_run_wiring);
+            test_step.dependOn(&engine_run.run.step);
+            if (times_take_the_engine) {
+                times_run.addArg(engine_stem);
+                times_run.addFileArg(engine_run.times);
+            }
         }
-        const run: *Run = b.addRunArtifact(t);
-        test_step.dependOn(&run.step);
     }
 
     // The session layer's mesh test (`tests/net_mesh_test.zig`): Sessions bound to in-process fakes of the signaling
@@ -11310,7 +11624,7 @@ pub fn build(b: *std.Build) void {
             };
             defer dir.close(io);
             var walker: Io.Dir.Walker = dir.walk(b.allocator) catch @panic("walk init");
-            defer walker.deinit();
+            defer walker.deinit(io);
             while (walker.next(io) catch @panic("dir walk")) |entry| {
                 if (entry.kind != .file) {
                     continue;

@@ -1,0 +1,112 @@
+// THE FOURTH NIGHT, RUN 5: THE PUSH EXPLORATION - THE EXPLORATION GROWN BY TROUBLE (E2).
+// The change: run 2 with each character's exploration grown with its trouble once the pushes have begun - up to twice
+// the spread for a character pushed far off its reference. Before the take-off nearly every character is in trouble,
+// and twice the noise everywhere never took off (the third night's 12). Without run 2's student.
+// Every learning run of the night is V9's foundation (robotgpu_plan.md, section 15) - the third night's best, its
+// run 2: SuperMimic's reward as the loss without its critic, the action filter at 0.25 and the stiffnesses' at 0.5,
+// the imagined actions at the collection's noise - on XMimic's world model, data and iteration, with the change named
+// above. Judged at 100, 200, 300, 500 and 1,000 - and the runs of 3,000 iterations at 2,000 and 3,000 too - with the
+// recovery probe's pushes of 1 to 5 m/s, every character that loses the reference followed 5 s for its return (V12).
+// The queue runs them in the order of their numbers: the runs of two hours first, the search's next, the tweaks of
+// forty minutes last.
+// WHAT IT SAYS: whether the ways back a push needs are found sooner where they are tried - the pushes kept and come
+// back from, the returns' times - against run 2's, and what the wider noise costs the tracking and the jerk.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .blends = .{},
+            .fallen_starts = .{},
+            .candidate_batch_share = 0.25,
+            .phases = .{},
+            .teacher = .{},
+            // The hand run's characters, decisions and episodes; XMimic's replay of 20 s (C2).
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // THE PUSHES, FROM THE TRAINING's TAKE-OFF (V11): none until the recent rounds fail no oftener than once
+            // every 20 s; from then one every two seconds a character, its speed drawn from 0.5 m/s up to a top that
+            // opens to 5 m/s an hour and a half later and holds while the characters come back from fewer than 0.6 of
+            // the pushes near it.
+            .pushes = .{
+                .take_off_seconds = 20,
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            // RETURNS: a character that loses its reference lives on for 60 decisions (2 s), and has returned once it
+            // holds the reference again for 15 (0.5 s, the probe's own hold). A quarter of the policy's starts are
+            // drawn inside returns, learned under SuperTrack's distance bounded at 8, at 0.05 against the reward
+            // (B149): where the reward is flat far from the reference, the distance still says the way back.
+            .aftermath_steps = 60,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            // The halved batches (C1): 1,024 windows of 8 for the world model, 1,024 starts of 20 decisions
+            // (0.67 s) for the policy. The world model 3 x 1,024 wide; the policy the hand run's 680.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            // XMimic's iteration halved: 10 decisions of every character, then 10 updates of the world model and 2 of
+            // the policy.
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            // XMimic's rates over the square root of 2 for the halved batches: the world model's 4e-4, the policy's
+            // 4e-4 with its boost of 4 (`pi_mult`) for 1,400 rounds, ramped to 1 over 300. The policy's optimiser
+            // otherwise the hand run's.
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            // B7: the cosine over 500,000 of each network's updates, down to 3%: at iteration 1,000 every rate is
+            // still above 99% of its base, as SuperMimic's are at its 1,000th.
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // V9: SuperMimic's reward as the loss, at gamma 0.983 a decision (C2's), without its critic past the
+            // horizon; the action filter - each decision moves the applied joints' offsets a quarter of the way to
+            // the chosen ones and the limbs' stiffnesses half the way - and the imagined actions at the collection's
+            // noise, 0.1 of the raw output.
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            // Judged as its slow average, as the hand run was.
+            .policy_average_decay = 0.995,
+            // THE EXPLORATION GROWN BY TROUBLE (E2), from the pushes' beginning: each character's spread times 1 + g,
+            // g = 1 - exp(-e / 0.1^2), e its bodies' mean squared distance from the re-anchored reference - 1.09 at
+            // 3 cm, 1.63 at 10, nearly 2 at 20 or falling.
+            .exploration_trouble = 1,
+            .trouble_scale = 0.1,
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        // Iteration 3,000, the warm-up's rounds left out: about two hours.
+        .stop_after_training_rounds = 3000,
+        // B8: judged at the tables' rows to 1,000, then every 1,000; the policy kept every 500 iterations, the state
+        // saved every 2 minutes and none of its checkpoints kept.
+        .judge = .{ .at_iterations = .{ 100, 200, 300, 500 }, .every_iterations = 1000 },
+        // THE RECOVERY PROBE at every judgement (V12): pushes of 1, 2, 3, 4 and 5 m/s on every judged start where the
+        // reference stands, each watched 3 s; a character that loses the reference is followed 5 s more for its
+        // return - whether it comes back, in what time, with what jerk and action rate - a return counted once the
+        // reference is held half a second, so that a body passing through the reference's band is no return.
+        .probe = .{ .speeds = .{ 1, 2, 3, 4, 5 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 500,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

@@ -49,7 +49,7 @@ fn cacheMegabytes(io: Io, gpa: Allocator) usize {
     var walker: Io.Dir.Walker = dir.walk(gpa) catch {
         return 0;
     };
-    defer walker.deinit();
+    defer walker.deinit(io);
     while (walker.next(io) catch null) |entry| {
         if (entry.kind != .file) {
             continue;

@@ -826,7 +826,7 @@ fn assertPod(comptime T: type, comptime kernel: []const u8) void {
         .@"union" => |un| {
             if (un.layout == .auto) {
                 @compileError("jobs: kernel '" ++ kernel ++ "' has an AUTO-LAYOUT union in its header (" ++
-                    @typeName(T) ++ "). Declare it `extern union` or `packed union` — the bytes cross " ++
+                    @typeName(T) ++ "). Declare it `extern union` or `bitpack union` — the bytes cross " ++
                     "a compilation boundary and need a guaranteed layout.");
             }
             for (un.field_types) |ft| {

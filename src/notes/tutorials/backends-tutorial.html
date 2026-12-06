@@ -792,14 +792,14 @@ changes every time the slot is freed, and the handle carries the generation it w
    0 is no object at all (slot index + 1 is never 0).
    A handle whose generation differs from its slot's is stale: it outlived its object.</code></pre>
 
-<p>In the code, the diagram is the type itself. A packed struct lays out its fields from the lowest bit
+<p>In the code, the diagram is the type itself. A bitpack struct lays out its fields from the lowest bit
 up, so converting between a handle and its parts is a reinterpretation of the same 32 bits, with no
 shifts or masks to get wrong:</p>
 
-<pre data-src="src/wgpu_vulkan.zig" data-decl="const Handle = packed struct(u32) {"><code class="zig">/// A handle as the engine holds it: which slot of its pool, and which generation of that slot. The slot is stored
-/// plus one, so the all-zero handle names no object - zimr's and WebGPU's "none". Being a packed struct, its fields
+<pre data-src="src/wgpu_vulkan.zig" data-decl="const Handle = bitpack struct(u32) {"><code class="zig">/// A handle as the engine holds it: which slot of its pool, and which generation of that slot. The slot is stored
+/// plus one, so the all-zero handle names no object - zimr's and WebGPU's "none". Being a bitpack struct, its fields
 /// ARE the bits: the slot in the low 24, the generation in the high 8.
-const Handle = packed struct(u32) {
+const Handle = bitpack struct(u32) {
     slot_plus_one: u24,
     generation: u8,
 
@@ -1431,16 +1431,16 @@ pub fn convertSpirvToWgslEntry(
     var state = try State.init(arena, folded_spirv);
     state.wanted_entry = entry;
 
-    try pass1_walk(&amp;state);
-    try pass2_decorations(&amp;state);
+    try pass1Walk(&amp;state);
+    try pass2Decorations(&amp;state);
     // Decorations and names are known from here on - fail a graphics shader with an
     // undecorated interface variable before anything gets auto-numbered.
     try checkGraphicsInterfaceDecorated(&amp;state);
     try markAtomicBindings(&amp;state);
     markUniformWorkgroupVariables(&amp;state);
     try checkBarrierUniformity(&amp;state);
-    try pass3_types_globals(&amp;state);
-    try pass4_functions(&amp;state);
+    try pass3TypesGlobals(&amp;state);
+    try pass4Functions(&amp;state);
 
     var final: ArrayList(u8) = .empty;
     try final.appendSlice(arena, state.header_buf.items);
@@ -1645,13 +1645,18 @@ that a module produced for a general SPIR-V target does not always meet. The nat
 legal copy of each module when the engine creates it, with four adjustments, and refuses the few
 modules it cannot fix:</p>
 
-<details class="src-fold" data-src="src/spv_vulkan.zig" data-decl="pub fn legalize(gpa: Allocator"><summary><code>legalize</code></summary><pre><code class="zig">/// A copy of `words` that Vulkan accepts: `DepthReplacing` declared where `FragDepth` is written, vertex-stage
+<details class="src-fold" data-src="src/spv_vulkan.zig" data-decl="pub fn legalize("><summary><code>legalize</code></summary><pre><code class="zig">/// A copy of `words` that Vulkan accepts: `DepthReplacing` declared where `FragDepth` is written, vertex-stage
 /// storage buffers decorated `NonWritable`, pointer-type `ArrayStride`s dropped when nothing uses them, the Zig
-/// source language declared `Unknown` - and `Linkage`, or a struct holding a runtime array without `Block`, refused.
-/// The copy is owned (free it with `gpa.free`) and 4-byte aligned, as `vkCreateShaderModule` requires (an
-/// `@embedFile` is only byte aligned).
+/// source language declared `Unknown`, the subgroup capabilities declared, the cooperative-matrix placeholders made the
+/// matrices of the device `options` describes - and `Linkage`, a struct holding a runtime array without `Block`, or a
+/// placeholder for a device without cooperative matrices, refused. The copy is owned (free it with `gpa.free`) and
+/// 4-byte aligned, as `vkCreateShaderModule` requires (an `@embedFile` is only byte aligned).
 /// Legalizing a legal module returns an identical copy.
-pub fn legalize(gpa: Allocator, words: []const u32) Error![]u32 {
+pub fn legalize(
+    gpa: Allocator,
+    words: []const u32,
+    options: LegalizeOptions,
+) Error![]u32 {
     var module: Module = try .parse(gpa, words);
     defer module.deinit(gpa);
     if (module.hasCapability(.Linkage)) {
@@ -1725,35 +1730,86 @@ pub fn legalize(gpa: Allocator, words: []const u32) Error![]u32 {
         return Error.RuntimeArrayOutsideBlock;
     }
 
-    // 4. The capabilities to declare: those the module's subgroup instructions need that it does not declare.
+    // 4. The capabilities to declare: those the module's subgroup instructions and built-ins need that it does not
+    // declare; and for its cooperative matrices (6, planned here), theirs and their half type's, with the extensions
+    // that bring them.
     var subgroup_needs: SubgroupCapabilitySet = .{};
     try findSubgroupCapabilities(words, &amp;subgroup_needs);
+    if (usesSubgroupBuiltIn(module)) {
+        subgroup_needs.add(.GroupNonUniform);
+    }
+    var matrix_rewrite: MatrixRewrite = try planMatrixRewrite(gpa, words, options.matrix_halves);
+    defer matrix_rewrite.deinit(gpa);
+    var needed_capabilities: ArrayList(Capability) = .empty;
+    defer needed_capabilities.deinit(gpa);
+    for (subgroup_needs.present, 0..) |is_needed, offset| {
+        if (is_needed) {
+            try needed_capabilities.append(gpa, SubgroupCapabilitySet.capabilityAt(offset));
+        }
+    }
+    var new_extensions: ArrayList(u32) = .empty;
+    defer new_extensions.deinit(gpa);
+    if (matrix_rewrite.hasPlaceholders()) {
+        try needed_capabilities.append(gpa, .CooperativeMatrixKHR);
+        try appendExtension(gpa, &amp;new_extensions, MatrixPlaceholders.cooperative_matrix_extension);
+        switch (options.matrix_halves) {
+            .float16 =&gt; try needed_capabilities.append(gpa, .Float16),
+            .bfloat16 =&gt; {
+                try needed_capabilities.appendSlice(gpa, &amp;.{ .BFloat16TypeKHR, .BFloat16CooperativeMatrixKHR });
+                try appendExtension(gpa, &amp;new_extensions, MatrixPlaceholders.bfloat16_extension);
+            },
+            .none =&gt; unreachable,
+        }
+    }
     var new_capabilities: ArrayList(u32) = .empty;
     defer new_capabilities.deinit(gpa);
-    for (subgroup_needs.present, 0..) |is_needed, offset| {
-        const capability: Capability = SubgroupCapabilitySet.capabilityAt(offset);
-        const is_missing: bool = is_needed and !module.hasCapability(capability);
-        if (is_missing) {
+    for (needed_capabilities.items) |capability| {
+        if (!module.hasCapability(capability)) {
             const declaration = [2]u32{ instructionHead(.Capability, 2), @backingInt(capability) };
             try new_capabilities.appendSlice(gpa, &amp;declaration);
         }
     }
     // 5. The copy: every instruction in order, the new ones at their sections' ends - the capabilities first of all,
-    // straight after the header, the capability section being the module's first - the dropped ones skipped.
+    // straight after the header, the capability section being the module's first; the extensions after the last
+    // capability; the matrices' half type and constants just before the first placeholder - the dropped ones skipped,
+    // the placeholders and the decorations on them among them, each placeholder replaced by its matrix type.
     var legal: ArrayList(u32) = .empty;
     errdefer legal.deinit(gpa);
     const added_word_count: usize = new_capabilities.items.len + new_execution_modes.items.len +
-        new_decorations.items.len;
+        new_decorations.items.len + new_extensions.items.len + matrix_rewrite.prelude.items.len +
+        MatrixRewrite.replacement_word_count * matrix_rewrite.replacements.count();
     try legal.ensureTotalCapacity(gpa, words.len + added_word_count);
     try legal.appendSlice(gpa, words[0..header_word_count]);
+    legal.items[3] = matrix_rewrite.bound;
     try legal.appendSlice(gpa, new_capabilities.items);
+    var wrote_extensions: bool = false;
     var reader: InstructionReader = try .init(words);
     while (try reader.next()) |instruction| {
+        if (!wrote_extensions and instruction.op != .Capability) {
+            try legal.appendSlice(gpa, new_extensions.items);
+            wrote_extensions = true;
+        }
         if (instruction.start == module.execution_modes_end) {
             try legal.appendSlice(gpa, new_execution_modes.items);
         }
         if (instruction.start == module.annotations_end) {
             try legal.appendSlice(gpa, new_decorations.items);
+        }
+        const has_placeholders: bool = matrix_rewrite.hasPlaceholders();
+        if (has_placeholders and instruction.start == matrix_rewrite.first_placeholder_start) {
+            try legal.appendSlice(gpa, matrix_rewrite.prelude.items);
+        }
+        const targets_placeholder: bool = instruction.op == .Decorate and instruction.operands.len &gt;= 1 and
+            matrix_rewrite.replacements.contains(instruction.operands[0]);
+        if (targets_placeholder) {
+            continue;
+        }
+        const is_array_type: bool = instruction.op == .TypeArray and instruction.operands.len &gt;= 1;
+        if (is_array_type) {
+            if (matrix_rewrite.replacements.get(instruction.operands[0])) |replacement| {
+                try legal.appendSlice(gpa, &amp;replacement);
+                continue;
+            }
         }
         if (!dropped_starts.contains(instruction.start)) {
             const copy_start: usize = legal.items.len;
@@ -1766,7 +1822,11 @@ pub fn legalize(gpa: Allocator, words: []const u32) Error![]u32 {
             }
         }
     }
-    // A module that ends with its execution modes or annotations (no types, no functions) gets them at the end.
+    // A module that ends with its capabilities, execution modes or annotations (no types, no functions) gets what
+    // follows them at the end.
+    if (!wrote_extensions) {
+        try legal.appendSlice(gpa, new_extensions.items);
+    }
     if (module.execution_modes_end == words.len) {
         try legal.appendSlice(gpa, new_execution_modes.items);
     }
@@ -1963,11 +2023,11 @@ Zig's own.</p>
 
 <p>Flags are where Zig's spelling helps most. C writes a set of flags as an integer, and its bits as constants
 combined with OR: <code>VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT</code>. zimr declares each
-flags type as a <em>packed structure</em> - a struct of <code>bool</code>s laid out one per bit, so it is exactly
+flags type as a <em>bitpack structure</em> - a struct of <code>bool</code>s laid out one per bit, so it is exactly
 the integer C passes - and writes the same value by name. Image flags then cannot be passed where buffer flags
 belong:</p>
 
-<pre class="sketch"><code>   pub const ImageUsageFlags = packed struct(Flags) {      32 bits, as C's VkImageUsageFlags
+<pre class="sketch"><code>   pub const ImageUsageFlags = bitpack struct(Flags) {     32 bits, as C's VkImageUsageFlags
        transfer_src: bool = false,                         bit 0: VK_IMAGE_USAGE_TRANSFER_SRC_BIT
        transfer_dst: bool = false,                         bit 1: VK_IMAGE_USAGE_TRANSFER_DST_BIT
        sampled: bool = false,                              bit 2: VK_IMAGE_USAGE_SAMPLED_BIT
@@ -2325,6 +2385,8 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
         compute.max_storage_binding_bytes / megabyte,
         compute.device_local_bytes / megabyte,
     });
+    logHalfProductShapes(compute);
+    logTensorProducts(compute);
     return chosen;
 }</code></pre></details>
 
@@ -2351,7 +2413,9 @@ and each feature the host enables answers something WebGPU promises or something
 <details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="fn createDevice(self: *Host)"><summary><code>createDevice</code></summary><pre><code class="zig">/// The device: the program's handle on the chosen GPU, through which every later object is made. Creating it asks for
 /// one queue from the chosen family, enables exactly the features the host stands on - a feature the GPU merely
 /// offers is not on until it is enabled here - and, with a window, the swapchain extension; maintenance5 too, where
-/// the GPU offers it. The device's dispatch tables are loaded once it exists, and its queue is fetched.
+/// the GPU offers it, and the tensor cores' cooperative matrices of bfloat16 where the kit's tensor-core products may
+/// run (`ComputeCapabilities.tensor_products`). The device's dispatch tables are loaded once it exists, and its queue
+/// is fetched.
 fn createDevice(self: *Host) BringUpError!void {
     // One queue, at the highest priority (priorities only rank a device's queues against each other).
     const priority: f32 = 1.0;
@@ -2386,7 +2450,18 @@ fn createDevice(self: *Host) BringUpError!void {
     var supported: vk.PhysicalDeviceFeatures2 = .{ .p_next = if (offers_maintenance_5) &amp;maintenance_5 else null };
     self.instance_dispatch.getPhysicalDeviceFeatures2(self.gpu.physical_device, &amp;supported);
     const enables_maintenance_5: bool = maintenance_5.maintenance_5 == vk.bool_true;
-    vulkan_13.p_next = if (enables_maintenance_5) &amp;maintenance_5 else null;
+    // THE TENSOR CORES, where the GPU offers the kit's tensor-core products (`ComputeCapabilities.tensor_products`):
+    // cooperative matrices, and bfloat16 as their numbers - the two extensions, and their features at the chain's end.
+    const enables_tensor_products: bool = self.gpu.compute.matrix_halves == .bfloat16;
+    var matrix_features: vk.PhysicalDeviceCooperativeMatrixFeaturesKHR = .{ .cooperative_matrix = vk.bool_true };
+    var bfloat16_features: vk.PhysicalDeviceShaderBfloat16FeaturesKHR = .{
+        .p_next = &amp;matrix_features,
+        .shader_b_float_16_type = vk.bool_true,
+        .shader_b_float_16_cooperative_matrix = vk.bool_true,
+    };
+    const tensor_chain: ?*anyopaque = if (enables_tensor_products) &amp;bfloat16_features else null;
+    maintenance_5.p_next = tensor_chain;
+    vulkan_13.p_next = if (enables_maintenance_5) &amp;maintenance_5 else tensor_chain;
     // WebGPU bounds-checks every buffer access; robust buffer access keeps out-of-bounds behaviour alike. Vertex
     // stores are enabled when offered (every desktop GPU does): a vertex-stage storage buffer the legalizer cannot
     // prove read-only (its pointer passed into a function) stays undecorated, which is legal only with this feature.
@@ -2397,8 +2472,9 @@ fn createDevice(self: *Host) BringUpError!void {
             .vertex_pipeline_stores_and_atomics = supported.features.vertex_pipeline_stores_and_atomics,
         },
     };
-    // The device extensions: the swapchain with a window, maintenance5 where its feature is enabled.
-    var extensions: [2][*:0]const u8 = undefined;
+    // The device extensions: the swapchain with a window, maintenance5 where its feature is enabled, the cooperative
+    // matrices and bfloat16 where the tensor-core products are.
+    var extensions: [4][*:0]const u8 = undefined;
     var extension_count: u32 = 0;
     if (self.window != null) {
         extensions[extension_count] = vk.khr_swapchain_extension_name;
@@ -2407,6 +2483,11 @@ fn createDevice(self: *Host) BringUpError!void {
     if (enables_maintenance_5) {
         extensions[extension_count] = vk.khr_maintenance5_extension_name;
         extension_count += 1;
+    }
+    if (enables_tensor_products) {
+        extensions[extension_count] = vk.khr_cooperative_matrix_extension_name;
+        extensions[extension_count + 1] = vk.khr_shader_bfloat16_extension_name;
+        extension_count += 2;
     }
     const device_info: vk.DeviceCreateInfo = .{
         .p_next = &amp;features,
@@ -3661,7 +3742,8 @@ fn createShaderModule(
     const words: []u32 = try self.gpa.alloc(u32, bytes.len / 4);
     defer self.gpa.free(words);
     @memcpy(sliceAsBytes(words), bytes);
-    const legal: []u32 = spv_vulkan.legalize(self.gpa, words) catch |err| switch (err) {
+    const options: spv_vulkan.LegalizeOptions = .{ .matrix_halves = self.gpu.compute.matrix_halves };
+    const legal: []u32 = spv_vulkan.legalize(self.gpa, words, options) catch |err| switch (err) {
         error.NotSpirv =&gt; panic(not_spirv, .{label}),
         else =&gt; panic("vulkan host: shader `{s}` cannot run on Vulkan: {s}", .{ label, @errorName(err) }),
     };
@@ -5558,7 +5640,12 @@ workgroup memory. A barrier with any other operands is refused by name rather th
 <p>A compute pipeline is one entry of a kernel file's module, with the pipeline layout its bind groups follow. On
 Vulkan the module is the file's SPIR-V, holding every entry; the pipeline names the one it runs. A compute pass
 records into its encoder's command buffer as a render pass does (chapter 10): bind groups are recorded as they are
-set and bound at the next dispatch, against the layout of the pipeline bound then. A dispatch runs a number of
+set and bound at the next dispatch, against the layout of the pipeline bound then. A compute pipe on Vulkan makes
+each kernel's pipeline at the kernel's first dispatch rather than when the pipe is made: its bind group, its layouts
+and its source are ready from the start, and the pipeline is compiled the first time it is needed. A module of many
+large kernels then costs only the kernels a program uses. On lavapipe, where a large kernel's compiled pipeline holds
+some 15 MB, the robot simulator's 66 kernels and the learner's 163 would otherwise hold gigabytes per pipe. A
+dispatch runs a number of
 workgroups; a kernel whose workgroup is 64 invocations and whose data is 1000 elements is dispatched as
 <code>ceil(1000 / 64) = 16</code> workgroups, and its last 24 invocations find themselves past the data.</p>
 

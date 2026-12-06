@@ -14,112 +14,205 @@ implementation and a matching set of GPU kernels. This document covers the libra
 <code>src/zimrnum.zig</code>. Sections appear when the code they describe does.</p>
 
 <nav>
-<strong>Contents</strong>
+<strong>Contents</strong><!--doc-folds:toc-->
 <ol>
-  <li><a href="#what">What zimrnum is</a>
-    <ol><li><a href="#deps">The dependency contract</a></li>
-        <li><a href="#twin">The CPU implementation and the GPU kernels</a></li></ol></li>
-  <li><a href="#start">Getting started</a>
-    <ol>
-    <li><a href="#complete">A complete program</a></li><li><a href="#import">Importing and testing</a></li>
-        <li><a href="#first">A first example</a></li></ol></li>
-  <li><a href="#base">Element types, errors and tolerance</a>
-    <ol><li><a href="#floats">Choosing a float type</a></li>
-        <li><a href="#errors">The error set</a></li>
-        <li><a href="#ddof">Ddof</a></li>
-        <li><a href="#approx">approxEqAbs</a></li></ol></li>
-  <li><a href="#mem">Memory</a>
-    <ol><li><a href="#ctx">Ctx</a></li>
-        <li><a href="#scope">An arena for one unit of work</a></li>
-        <li><a href="#reuse">Reusing an arena in a loop</a></li></ol></li>
-  <li><a href="#tensor">Tensors</a>
-    <ol><li><a href="#tcreate">Creating one</a></li>
-        <li><a href="#tinternals">Shape, strides, base: how indexing works</a></li>
-        <li><a href="#telem">Reading and writing elements</a></li>
-        <li><a href="#tviews">Views that cost nothing</a></li>
-        <li><a href="#tslice">Windows into a tensor</a></li>
-        <li><a href="#tbroad">Broadcasting is a stride of zero</a></li>
-        <li><a href="#tcontig">Contiguity and aliasing</a></li>
-        <li><a href="#tcopy">Views that do copy</a></li></ol></li>
-  <li><a href="#rng">Random numbers</a>
-    <ol><li><a href="#counter">Seeds and indices</a></li>
-        <li><a href="#rnginternals">How a draw is computed</a></li>
-        <li><a href="#draws">Drawing values</a></li>
-        <li><a href="#streams">Independent streams</a></li>
-        <li><a href="#guarantees">What is checked</a></li></ol></li>
-  <li><a href="#elem">Elementwise operations</a>
-    <ol><li><a href="#zipmap">map and zip</a></li>
-        <li><a href="#arith">Arithmetic</a></li>
-        <li><a href="#masks">Comparison masks</a></li>
-        <li><a href="#roundops">Rounding, sign and magnitude</a></li>
-        <li><a href="#trans">Transcendentals</a></li>
-        <li><a href="#acts">Activations</a></li>
-        <li><a href="#grads">Activation gradients</a></li></ol></li>
-  <li><a href="#reduce">Reductions</a>
-    <ol><li><a href="#whole">Over the whole tensor</a></li>
-        <li><a href="#sumacc">Summation accuracy</a></li>
-        <li><a href="#axis">Along an axis</a></li>
-        <li><a href="#cumsel">Cumulative, boolean and selection</a></li>
-        <li><a href="#conventions">Reordering, masks and counting</a></li></ol></li>
-  <li><a href="#stats">Statistics</a>
-    <ol><li><a href="#quantiles">Quantiles, shape and the mean family</a></li></ol></li>
-  <li><a href="#linalg">Linear algebra</a>
-    <ol><li><a href="#matmul">Matrix multiplication</a></li>
-        <li><a href="#vecops">Dot, trace and norm</a></li>
-        <li><a href="#lu">LU, solve and determinant</a></li>
-        <li><a href="#qr">QR, by Householder</a></li>
-        <li><a href="#eigh">Symmetric eigenvalues</a></li>
-        <li><a href="#lstsq">Least squares</a></li>
-        <li><a href="#svd">Singular values</a></li>
-        <li><a href="#pinv">Pseudo-inverse and inverse</a></li>
-        <li><a href="#chol">Cholesky</a></li></ol></li>
-  <li><a href="#calc">Calculus and Fourier</a>
-    <ol><li><a href="#fft">The transform</a></li>
-        <li><a href="#rfft">Real input</a></li>
-        <li><a href="#signal">Convolution</a></li>
-        <li><a href="#imdct">The inverse MDCT</a></li></ol></li>
-  <li><a href="#autograd">Autograd</a>
-    <ol><li><a href="#agvalues">Values are indices</a></li>
-        <li><a href="#agtape">Eager forward, recorded backward</a></li>
-        <li><a href="#agbroadcast">Broadcasting is a sum on the way back</a></li>
-        <li><a href="#agops">What is differentiable</a></li></ol></li>
-  <li><a href="#nn">Neural-network pieces</a>
-    <ol><li><a href="#softmax">softmaxRows</a></li>
-        <li><a href="#layernorm">layerNormRows</a></li>
-        <li><a href="#loss">Loss and the update step</a></li>
-        <li><a href="#losses">The loss family</a></li>
-        <li><a href="#conv">Convolution and pooling</a></li>
-        <li><a href="#classify">Classification</a></li>
-        <li><a href="#optim">Optimisers</a></li>
-        <li><a href="#clip">Gradient clipping</a></li>
-        <li><a href="#layer">A dense layer, forward and backward</a></li></ol></li>
-  <li><a href="#rl">Reinforcement learning</a></li>
-  <li><a href="#training">A network that learns</a></li>
-  <li><a href="#rlpolicies">Reinforcement learning: teaching a policy to act</a></li>
-  <li><a href="#diffusion">Diffusion</a></li>
-  <li><a href="#worldmodels">World models: learning to imagine</a></li>
-  <li><a href="#gpu">The GPU relationship</a>
-    <ol><li><a href="#kernelshape">What a kernel looks like</a></li>
-        <li><a href="#dispatchgap">Where the two backends differ</a></li>
-        <li><a href="#measured">Measured agreement</a></li></ol></li>
-  <li><a href="#io">Saving and loading</a>
-    <ol><li><a href="#iolayout">The layout</a></li>
-        <li><a href="#ioload">Loading into a model that exists</a></li></ol></li>
-  <li><a href="#recipes">Recipes</a><ol>
-    <li><a href="#recipes-data">Getting data in and out</a></li>
-    <li><a href="#recipes-missing">Columns with gaps</a></li>
-    <li><a href="#recipes-tables">Working with a table</a></li>
-    <li><a href="#recipes-train">Training a model</a></li>
-    <li><a href="#recipes-gpu">Running on the GPU</a></li>
+<li><a href="#what">What zimrnum is</a>
+  <ol>
+  <li><a href="#deps">The dependency contract</a></li>
+  <li><a href="#twin">The CPU implementation and the GPU kernels</a></li>
   </ol></li>
-  <li><a href="#gotchas">Gotchas</a><ol>
-    <li><a href="#gotchas-missing">Missing data</a></li>
-    <li><a href="#gotchas-edges">Edges and empties</a></li>
-    <li><a href="#gotchas-numeric">Numerics that lose the value</a></li>
-    <li><a href="#gotchas-shapes">Shapes and names</a></li>
+<li><a href="#start">Getting started</a>
+  <ol>
+  <li><a href="#complete">A complete program</a></li>
+  <li><a href="#import">Importing and testing</a></li>
+  <li><a href="#first">A first example</a></li>
   </ol></li>
-  <li><a href="#reference">Reference</a></li>
+<li><a href="#base">Element types, errors and tolerance</a>
+  <ol>
+  <li><a href="#floats">Choosing a float type</a></li>
+  <li><a href="#errors">The error set</a></li>
+  <li><a href="#ddof">Ddof</a></li>
+  <li><a href="#approx">approxEqAbs</a></li>
+  <li><a href="#pairing">The zm pairing, and what checks it</a></li>
+  <li><a href="#ctors">Making a tensor, and two endpoint conventions</a></li>
+  <li><a href="#astype">astype, and a case where Zig forced the better answer</a></li>
+  </ol></li>
+<li><a href="#rng">Random numbers</a>
+  <ol>
+  <li><a href="#counter">Seeds and indices</a></li>
+  <li><a href="#rnginternals">How a draw is computed</a></li>
+  <li><a href="#draws">Drawing values</a></li>
+  <li><a href="#streams">Independent streams</a></li>
+  <li><a href="#guarantees">What is checked</a></li>
+  </ol></li>
+<li><a href="#mem">Memory</a>
+  <ol>
+  <li><a href="#ctx">Ctx</a></li>
+  <li><a href="#scope">An arena for one unit of work</a></li>
+  <li><a href="#reuse">Reusing an arena in a loop</a></li>
+  </ol></li>
+<li><a href="#tensor">Tensors</a>
+  <ol>
+  <li><a href="#tcreate">Creating one</a></li>
+  <li><a href="#tinternals">Shape, strides, base: how indexing works</a></li>
+  <li><a href="#telem">Reading and writing elements</a></li>
+  <li><a href="#tviews">Views that cost nothing</a></li>
+  <li><a href="#tslice">Windows into a tensor</a></li>
+  <li><a href="#tbroad">Broadcasting is a stride of zero</a></li>
+  <li><a href="#tcontig">Contiguity and aliasing</a></li>
+  <li><a href="#tcopy">Views that do copy</a></li>
+  <li><a href="#named">Named dimensions</a></li>
+  <li><a href="#mesh-repeat-move">Meshes, repeats and moving an axis</a></li>
+  <li><a href="#infershape">The -1 dimension, and stack versus concat</a></li>
+  </ol></li>
+<li><a href="#elem">Elementwise operations</a>
+  <ol>
+  <li><a href="#zipmap">map and zip</a></li>
+  <li><a href="#arith">Arithmetic</a></li>
+  <li><a href="#masks">Comparison masks</a></li>
+  <li><a href="#roundops">Rounding, sign and magnitude</a></li>
+  <li><a href="#trans">Transcendentals</a></li>
+  <li><a href="#acts">Activations</a></li>
+  <li><a href="#grads">Activation gradients</a></li>
+  <li><a href="#logsoftmax">logSoftmax, and what a composition loses</a></li>
+  </ol></li>
+<li><a href="#reduce">Reductions</a>
+  <ol>
+  <li><a href="#whole">Over the whole tensor</a></li>
+  <li><a href="#sumacc">Summation accuracy</a></li>
+  <li><a href="#axis">Along an axis</a></li>
+  <li><a href="#cumsel">Cumulative, boolean and selection</a></li>
+  <li><a href="#conventions">Reordering, masks and counting</a></li>
+  <li><a href="#logsumexp">log-sum-exp, and why it subtracts the maximum</a></li>
+  <li><a href="#determinant">determinant, and an error that becomes an answer</a></li>
+  <li><a href="#allany">all and any, and why empty is not a coin flip</a></li>
+  <li><a href="#argextreme">argExtreme, and when a reduction row gets a zero bar</a></li>
+  <li><a href="#gpureduce">Reductions on the GPU, and which bars can be zero</a></li>
+  <li><a href="#trapz">Integrating a sampled function, and labelling a spectrum</a></li>
+  </ol></li>
+<li><a href="#linalg">Linear algebra</a>
+  <ol>
+  <li><a href="#matmul">Matrix multiplication</a></li>
+  <li><a href="#vecops">Dot, trace and norm</a></li>
+  <li><a href="#lu">LU, solve and determinant</a></li>
+  <li><a href="#qr">QR, by Householder</a></li>
+  <li><a href="#eigh">Symmetric eigenvalues</a></li>
+  <li><a href="#lstsq">Least squares</a></li>
+  <li><a href="#svd">Singular values</a></li>
+  <li><a href="#pinv">Pseudo-inverse and inverse</a></li>
+  <li><a href="#chol">Cholesky</a></li>
+  <li><a href="#products">The general product, and the number behind everything</a></li>
+  <li><a href="#einsum">Einstein summation, checked at compile time</a></li>
+  </ol></li>
+<li><a href="#nn">Neural-network pieces</a>
+  <ol>
+  <li><a href="#softmax">softmaxRows</a></li>
+  <li><a href="#layernorm">layerNormRows</a></li>
+  <li><a href="#loss">Loss and the update step</a></li>
+  <li><a href="#losses">The loss family</a></li>
+  <li><a href="#conv">Convolution and pooling</a></li>
+  <li><a href="#classify">Classification</a></li>
+  <li><a href="#optim">Optimisers</a></li>
+  <li><a href="#clip">Gradient clipping</a></li>
+  <li><a href="#layer">A dense layer, forward and backward</a></li>
+  <li><a href="#schedules">More optimisers, and the schedules</a></li>
+  <li><a href="#metrics">Metrics, and their undefined cases</a></li>
+  <li><a href="#chain">Chain, and the quietest bug in the file</a></li>
+  <li><a href="#batchnorm">BatchNorm, and a mode you cannot forget</a></li>
+  <li><a href="#lstm">LstmCell, and a one-line change worth 44x</a></li>
+  <li><a href="#lstm-seq">LSTM, and the one line that makes it BPTT</a></li>
+  <li><a href="#gru">GRU: the same capability from a different shape</a></li>
+  <li><a href="#bilstm">BiLSTM and StackedLSTM: the two loops left</a></li>
+  <li><a href="#fit">Dataset, DataLoader and fit: the loop, written once</a></li>
+  <li><a href="#eig">eig: the eigenvalue that is not there</a></li>
+  <li><a href="#attention">Attention, and a mask you cannot forget</a></li>
+  <li><a href="#transformer">TransformerBlock, and why pre-norm</a></li>
+  <li><a href="#gated">Gated units, and a backward nobody wrote</a></li>
+  <li><a href="#saveparams">Keeping a trained network</a></li>
+  <li><a href="#minibatchorder">MinibatchOrder, and the shuffle that is not one</a></li>
+  <li><a href="#truncation">Terminal is not truncated, and one flag cannot say both</a></li>
+  <li><a href="#numericalgrad">numericalGrad: checking a gradient you cannot put on the tape</a></li>
+  <li><a href="#clipnorm">Gradient clipping, and the direction it must keep</a></li>
+  </ol></li>
+<li><a href="#stats">Statistics</a>
+  <ol>
+  <li><a href="#quantiles">Quantiles, shape and the mean family</a></li>
+  <li><a href="#robust-stats">Robust statistics, ties, and scales that have no answer</a></li>
+  <li><a href="#factorize">factorize, and two ways to number a set</a></li>
+  <li><a href="#series">Series, and why missing is not NaN</a></li>
+  <li><a href="#frame">Frame: columns of different types in one table</a></li>
+  <li><a href="#fillgaps">Filling gaps, and the one that cannot be filled</a></li>
+  <li><a href="#groupby">groupBy, and a sentinel worth copying</a></li>
+  <li><a href="#aggregate">aggregate, and a type that survives</a></li>
+  <li><a href="#join">join, and the null that matches nothing</a></li>
+  <li><a href="#perclass">Precision and recall pull in opposite directions</a></li>
+  <li><a href="#shiftroll">Shifting and smoothing, where the edges have no answer</a></li>
+  </ol></li>
+<li><a href="#gpu">The GPU relationship</a>
+  <ol>
+  <li><a href="#kernelshape">What a kernel looks like</a></li>
+  <li><a href="#kerneltiles">A kernel's tiles</a></li>
+  <li><a href="#dispatchgap">Where the two backends differ</a></li>
+  <li><a href="#measured">Measured agreement</a></li>
+  <li><a href="#kernelcalls">A kernel that calls the host function</a></li>
+  </ol></li>
+<li><a href="#calc">Calculus and Fourier</a>
+  <ol>
+  <li><a href="#fft">The transform</a></li>
+  <li><a href="#rfft">Real input</a></li>
+  <li><a href="#signal">Convolution</a></li>
+  <li><a href="#imdct">The inverse MDCT</a></li>
+  </ol></li>
+<li><a href="#io">Saving and loading</a>
+  <ol>
+  <li><a href="#iolayout">The layout</a></li>
+  <li><a href="#ioload">Loading into a model that exists</a></li>
+  <li><a href="#npy">numpy's format</a></li>
+  </ol></li>
+<li><a href="#rl">Reinforcement learning</a></li>
+<li><a href="#autograd">Autograd</a>
+  <ol>
+  <li><a href="#agvalues">Values are indices</a></li>
+  <li><a href="#agtape">Eager forward, recorded backward</a></li>
+  <li><a href="#agbroadcast">Broadcasting is a sum on the way back</a></li>
+  <li><a href="#agops">What is differentiable</a></li>
+  <li><a href="#agreplay">Replay and gradient checking</a></li>
+  <li><a href="#agconv">Convolution and embedding on the tape</a></li>
+  <li><a href="#agattn">Attention is not a primitive</a></li>
+  <li><a href="#aginit">Initialisation and layers</a></li>
+  <li><a href="#agopt">Optimiser</a></li>
+  <li><a href="#agloop">A training loop</a></li>
+  <li><a href="#slice-concat">slice and concat on the tape</a></li>
+  <li><a href="#tapeacts">Activations on the tape, and one that cannot be</a></li>
+  </ol></li>
+<li><a href="#training">A network that learns</a></li>
+<li><a href="#diffusion">Diffusion</a>
+  <ol>
+  <li><a href="#diffusion-schedule">The schedule decides where the model learns</a></li>
+  <li><a href="#diffusion-forward">The forward process</a></li>
+  <li><a href="#diffusion-predict">Noise or sample: two ways to say the same thing</a></li>
+  <li><a href="#diffusion-sample">Generating: one step, two samplers</a></li>
+  <li><a href="#diffusion-conditioning">Telling the model which step it is on</a></li>
+  <li><a href="#diffusion-guidance">Guidance and the sampling average</a></li>
+  </ol></li>
+<li><a href="#recipes">Recipes</a>
+  <ol>
+  <li><a href="#recipes-data">Getting data in and out</a></li>
+  <li><a href="#recipes-missing">Columns with gaps</a></li>
+  <li><a href="#recipes-tables">Working with a table</a></li>
+  <li><a href="#recipes-train">Training a model</a></li>
+  <li><a href="#recipes-gpu">Running on the GPU</a></li>
+  </ol></li>
+<li><a href="#gotchas">Gotchas</a>
+  <ol>
+  <li><a href="#gotchas-missing">Missing data</a></li>
+  <li><a href="#gotchas-edges">Edges and empties</a></li>
+  <li><a href="#gotchas-numeric">Numerics that lose the value</a></li>
+  <li><a href="#gotchas-shapes">Shapes and names</a></li>
+  </ol></li>
+<li><a href="#reference">Reference</a></li>
 </ol>
+<!--doc-folds:toc-end-->
 </nav>
 
 <h2 id="what">1. What zimrnum is<a class="anchor" href="#what">#</a></h2>
@@ -142,7 +235,7 @@ creates the <code>zn</code> module with exactly those two imports.</p>
 <p>The CPU implementation is the reference. Each GPU kernel is authored in Zig against
 <code>kompute</code>, compiled to SPIR-V by the stock Zig compiler and translated to WGSL by
 <code>src/spv2wgsl.zig</code>; every kernel is compared element by element against the
-corresponding <code>zn</code> function on a real device. <a href="#gpu">§13</a> covers what that
+corresponding <code>zn</code> function on a real device. <a href="#gpu">§12</a> covers what that
 comparison establishes and what it cannot.</p>
 
 <p>Where both sides need the same mathematical function, both call <code>zm</code>. That matters
@@ -403,17 +496,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -477,7 +570,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -899,8 +993,12 @@ pub fn linspace(
                 .fan_in_uniform =&gt; try initFanInUniform(T, weight, rng, fan_in),
             }
             // Biases start at zero. A random bias adds nothing a random weight does not already
-            // provide, and a non-zero one shifts every unit's activation before any data is seen.
+            // provide, and a non-zero one shifts every unit's activation before any data is seen -
+            // except under PyTorch's own default, which draws them as it draws the weights.
             bias.fill(0);
+            if (scheme == .fan_in_uniform) {
+                try initFanInUniform(T, bias, rng.split(fan_in_bias_stream), fan_in);
+            }
             return .{ .weight = weight, .bias = bias };
         }
 
@@ -1046,17 +1144,17 @@ pub fn Graph(comptime T: type) type {
         /// pass from allocating and filling buffers nobody reads.
         wants_grad: ArrayList(bool),
         nodes: ArrayList(Node),
-        /// *** `backward`'s TEMPORARIES, reset at the start of every pass. Each op's backward
+        /// `backward`'s TEMPORARIES, reset at the start of every pass. Each op's backward
         /// allocates a contribution (a negation, a transpose product, a broadcast sum), adds it
-        /// into the gradient and never reads it again - and these used to come from `gpa`, the
-        /// graph's arena, so a graph REUSED for many passes grew by every pass's temporaries:
-        /// PPO on the humanoid (one graph, minibatch after minibatch) climbed ~60 MiB per
-        /// iteration in the browser until the memory watchdog called it a leak.
+        /// into the gradient and never reads it again. Taken from `gpa`, the graph's arena, they
+        /// would last as long as the graph, and a graph reused for many passes - one graph,
+        /// minibatch after minibatch - would grow by every pass's temporaries; from this arena,
+        /// reset by each pass, it holds one pass's.
         ///
-        /// ** Its parent is `gpa` by default, which is right for a short-lived graph in an
-        /// arena. A LONG-LIVED graph must give it a real allocator (`useScratchAllocator`): a
-        /// reset that keeps its capacity merges its buffers into one fresh allocation, and an
-        /// arena parent can never free the old ones, so it would grow on every merge.
+        /// Its parent is `gpa` by default, which is right for a short-lived graph in an arena. A
+        /// LONG-LIVED graph must give it a real allocator (`useScratchAllocator`): a reset that
+        /// keeps its capacity merges its buffers into one fresh allocation, and an arena parent
+        /// can never free the old ones, so it would grow on every merge.
         scratch: ArenaAllocator,
 
         pub fn init(gpa: Allocator) Self {
@@ -2897,7 +2995,7 @@ pub fn Graph(comptime T: type) type {
                         var walk: Walk = .over(source.shape[0..source.rank]);
                         while (walk.next()) |at| {
                             const x: T = try source.at(at);
-                            const slope: T = if (x &gt; 0) 1 else node.scalar * @exp(x);
+                            const slope: T = zm.eluSlope(x, node.scalar);
                             try scratch.setAt(at, (try g.at(at)) * slope);
                         }
                         try self.accumulate(node.lhs, scratch);
@@ -3282,11 +3380,11 @@ pub const Var = u32;
 
 <table>
 <tr><th>Line</th><th>What it is</th><th>Section</th></tr>
-<tr><td><code>zn.linspace(f64, gpa, 0, 1, 32, .include)</code></td><td>a tensor, built</td><td><a href="#ctors">4.6</a></td></tr>
-<tr><td><code>zn.Dense(f64).init(...)</code></td><td>a layer, owning its parameters</td><td><a href="#layer">11.9</a></td></tr>
-<tr><td><code>zn.Graph(f64).init(gpa)</code></td><td>a fresh tape, once per step</td><td><a href="#agtape">17.2</a></td></tr>
-<tr><td><code>graph.backward(loss)</code></td><td>gradients for everything reachable</td><td><a href="#agtape">17.2</a></td></tr>
-<tr><td><code>w.* -= 0.1 * g</code></td><td>the update, written out</td><td><a href="#optim">11.7</a></td></tr>
+<tr><td><code>zn.linspace(f64, gpa, 0, 1, 32, .include)</code></td><td>a tensor, built</td><td><a href="#ctors">3.6</a></td></tr>
+<tr><td><code>zn.Dense(f64).init(...)</code></td><td>a layer, owning its parameters</td><td><a href="#layer">10.9</a></td></tr>
+<tr><td><code>zn.Graph(f64).init(gpa)</code></td><td>a fresh tape, once per step</td><td><a href="#agtape">16.2</a></td></tr>
+<tr><td><code>graph.backward(loss)</code></td><td>gradients for everything reachable</td><td><a href="#agtape">16.2</a></td></tr>
+<tr><td><code>w.* -= 0.1 * g</code></td><td>the update, written out</td><td><a href="#optim">10.7</a></td></tr>
 </table>
 
 <p>The tape is rebuilt every step. That is deliberate and cheap: it is an arena of nodes, and
@@ -3516,17 +3614,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -3590,7 +3688,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -5212,17 +5311,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -5286,7 +5385,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -5683,6 +5783,65 @@ base: usize,                  // where this view starts inside `data`</code></pr
 <code>alloc</code> and <code>fromSlice</code> produce row-major strides — the last axis steps by
 1, each earlier stride is the product of the extents to its right — with <code>base</code> zero.
 Everything else permutes those numbers.</p>
+
+<figure>
+<svg viewBox="0 0 680 366" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="A tensor's layout. Twelve numbers in one backing store, offsets 0 to 11, and four views of them, none a copy. t, shape 3 by 4, strides 4 and 1, base 0, reads them row by row. Its transpose, shape 4 by 3, strides 1 and 4, base 0, reads them column by column. A slice of rows 1 and 2, shape 2 by 4, strides 4 and 1, base 4, starts four numbers in. The first row broadcast to 3 by 4 has strides 0 and 1, so every row reads offsets 0 to 3. The element at t[1][2] is offset 6: base 0 plus 4 times 1 plus 1 times 2; the same number is [2][1] of the transpose and [0][2] of the slice.">
+  <text x="20" y="62" fill="currentColor" font-family="monospace">data</text>
+  <path d="M100 44 h480 v26 h-480 z M140 44 v26 M180 44 v26 M220 44 v26 M260 44 v26 M300 44 v26 M340 44 v26 M380 44 v26 M420 44 v26 M460 44 v26 M500 44 v26 M540 44 v26" fill="none" stroke="currentColor"/>
+  <rect x="340" y="44" width="40" height="26" fill="currentColor" fill-opacity="0.18" style="stroke:var(--tok-type, currentColor)" stroke-width="2"/>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="120" y="62">0</text><text x="160" y="62">1</text><text x="200" y="62">2</text><text x="240" y="62">3</text>
+    <text x="280" y="62">4</text><text x="320" y="62">5</text><text x="360" y="62">6</text><text x="400" y="62">7</text>
+    <text x="440" y="62">8</text><text x="480" y="62">9</text><text x="520" y="62">10</text><text x="560" y="62">11</text>
+  </g>
+  <text x="340" y="24" text-anchor="middle" fill="currentColor" font-weight="bold">one backing store: offsets 0 to 11</text>
+  <text x="340" y="92" text-anchor="middle" fill="currentColor" font-size="11">four views of it below - each only a shape, strides and a base; none copies a number</text>
+  <g fill="currentColor" font-size="11" font-family="monospace">
+    <text x="30" y="116">t</text>
+    <text x="190" y="116">t.transpose(0, 1)</text>
+    <text x="330" y="116">t.slice(0, 1, 2)</text>
+    <text x="496" y="116">row.broadcastTo(&amp;.{ 3, 4 })</text>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <path d="M30 124 h112 v66 h-112 z M30 146 h112 M30 168 h112 M58 124 v66 M86 124 v66 M114 124 v66"/>
+    <path d="M190 124 h84 v88 h-84 z M190 146 h84 M190 168 h84 M190 190 h84 M218 124 v88 M246 124 v88"/>
+    <path d="M330 124 h112 v44 h-112 z M330 146 h112 M358 124 v44 M386 124 v44 M414 124 v44"/>
+    <path d="M500 124 h112 v66 h-112 z M500 146 h112 M500 168 h112 M528 124 v66 M556 124 v66 M584 124 v66"/>
+  </g>
+  <g fill="currentColor" fill-opacity="0.18" style="stroke:var(--tok-type, currentColor)" stroke-width="2">
+    <rect x="86" y="146" width="28" height="22"/>
+    <rect x="218" y="168" width="28" height="22"/>
+    <rect x="386" y="124" width="28" height="22"/>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="44" y="139">0</text><text x="72" y="139">1</text><text x="100" y="139">2</text><text x="128" y="139">3</text>
+    <text x="44" y="161">4</text><text x="72" y="161">5</text><text x="100" y="161">6</text><text x="128" y="161">7</text>
+    <text x="44" y="183">8</text><text x="72" y="183">9</text><text x="100" y="183">10</text><text x="128" y="183">11</text>
+    <text x="204" y="139">0</text><text x="232" y="139">4</text><text x="260" y="139">8</text>
+    <text x="204" y="161">1</text><text x="232" y="161">5</text><text x="260" y="161">9</text>
+    <text x="204" y="183">2</text><text x="232" y="183">6</text><text x="260" y="183">10</text>
+    <text x="204" y="205">3</text><text x="232" y="205">7</text><text x="260" y="205">11</text>
+    <text x="344" y="139">4</text><text x="372" y="139">5</text><text x="400" y="139">6</text><text x="428" y="139">7</text>
+    <text x="344" y="161">8</text><text x="372" y="161">9</text><text x="400" y="161">10</text><text x="428" y="161">11</text>
+    <text x="514" y="139">0</text><text x="542" y="139">1</text><text x="570" y="139">2</text><text x="598" y="139">3</text>
+    <text x="514" y="161">0</text><text x="542" y="161">1</text><text x="570" y="161">2</text><text x="598" y="161">3</text>
+    <text x="514" y="183">0</text><text x="542" y="183">1</text><text x="570" y="183">2</text><text x="598" y="183">3</text>
+  </g>
+  <g fill="currentColor" font-size="11" font-family="monospace">
+    <text x="30" y="236">shape (3, 4)</text><text x="30" y="252">strides (4, 1)</text><text x="30" y="268">base 0</text>
+    <text x="190" y="236">shape (4, 3)</text><text x="190" y="252">strides (1, 4)</text><text x="190" y="268">base 0</text>
+    <text x="330" y="236">shape (2, 4)</text><text x="330" y="252">strides (4, 1)</text><text x="330" y="268">base 4</text>
+    <text x="500" y="236">shape (3, 4)</text><text x="500" y="252">strides (0, 1)</text><text x="500" y="268">base 0</text>
+    <text x="500" y="288" font-family="sans-serif" font-size="10">row: t.slice(0, 0, 1), shape (1, 4)</text>
+  </g>
+  <text x="20" y="314" fill="currentColor">Each cell shows the offset it reads: <tspan font-family="monospace">base + strides[0] i + strides[1] j</tspan>.</text>
+  <text x="20" y="334" fill="currentColor"><tspan font-family="monospace">t[1][2]</tspan> = 0 + 4 &#215; 1 + 1 &#215; 2 = 6, the transpose's <tspan font-family="monospace">[2][1]</tspan> = 0 + 1 &#215; 2 + 4 &#215; 1 = 6,</text>
+  <text x="20" y="354" fill="currentColor">the slice's <tspan font-family="monospace">[0][2]</tspan> = 4 + 4 &#215; 0 + 1 &#215; 2 = 6: the same number, reached through three views.</text>
+</svg>
+<figcaption>One store and four views of it. A view is a shape, strides and a base, and each cell holds the offset its
+view reads: the same number sits at a different index in each view, and a broadcast reads one row three times
+without copying it.</figcaption>
+</figure>
 
 <p>Strides are signed and in elements. <code>max_rank</code> is 6, so shape and strides are
 fixed-size arrays and copying a <code>Tensor</code> is free.</p>
@@ -7177,17 +7336,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -7251,7 +7410,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -7897,11 +8057,8 @@ pub fn log(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     }.apply);
 }
 </code></pre></details>
-<details class="src-fold"><summary><code>expm1</code></summary><pre><code class="zig">/// `out = e^a - 1`, elementwise.
-///
-/// Written as `@exp(x) - 1` rather than a dedicated series. A true `expm1` keeps precision
-/// near zero, where `e^x - 1` cancels; this one does not, and says so rather than implying it.
-/// It exists so that the same expression is written once, on both backends.
+<details class="src-fold"><summary><code>expm1</code></summary><pre><code class="zig">/// `out = e^a - 1`, elementwise (`zm.expm1`): a series near zero, where `e^x - 1` cancels,
+/// and `@exp(x) - 1` beyond - the same expression on both backends.
 pub fn expm1(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     return map(T, out, a, struct {
@@ -7911,7 +8068,7 @@ pub fn expm1(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     }.apply);
 }
 </code></pre></details>
-<details class="src-fold"><summary><code>log1p</code></summary><pre><code class="zig">/// `out = log(1 + a)`, elementwise. Same caveat as `expm1`: no extra precision near zero.
+<details class="src-fold"><summary><code>log1p</code></summary><pre><code class="zig">/// `out = log(1 + a)`, elementwise (`zm.log1p`, accurate near zero by the same trick as `expm1`).
 pub fn log1p(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     return map(T, out, a, struct {
@@ -8032,8 +8189,11 @@ pub fn hypot(
 negative base whatever the exponent, and the same expression on every backend and float width.
 <code>cbrt</code> is defined for negatives as <code>sign(x) &middot; |x|<sup>1/3</sup></code>,
 which <code>pow(x, 1/3)</code> is not; this is exact for <code>cbrt(x)&sup3; == x</code> on both
-signs. <code>expm1</code> and <code>log1p</code> are written as <code>exp(x) &minus; 1</code> and
-<code>log(1 + x)</code> and carry no extra precision near zero.</p>
+signs. <code>expm1</code> and <code>log1p</code> keep their precision near zero, where
+<code>exp(x) &minus; 1</code> and <code>log(1 + x)</code> lose it to cancellation: each is a short series
+there; beyond it, <code>expm1</code> is <code>exp(x) &minus; 1</code> and <code>log1p</code> Kahan's
+<code>log(u) &middot; x / (u &minus; 1)</code> with <code>u = 1 + x</code> (<code>zm.expm1</code>,
+<code>zm.log1p</code>) - the same expressions on every backend.</p>
 
 <p><code>sqrt</code> and <code>log</code> return NaN outside their domain rather than clamping,
 and <code>log</code> returns &minus;inf at zero. <code>reciprocal</code> is infinite at zero.
@@ -8165,7 +8325,7 @@ pub fn leakyRelu(comptime T: type, out: Tensor(T), a: Tensor(T), slope: T) Error
     }
 }
 </code></pre></details>
-<details class="src-fold"><summary><code>elu</code></summary><pre><code class="zig">/// `out = a` where positive, `alpha * (e^a - 1)` elsewhere.
+<details class="src-fold"><summary><code>elu</code></summary><pre><code class="zig">/// `out = a` where positive, `alpha * (e^a - 1)` elsewhere (`zm.elu`, its one definition).
 ///
 /// Continuous at zero for every alpha - both branches give 0 - which is what makes it usable as
 /// an activation at all. Its DERIVATIVE is continuous only at alpha = 1, and that is a property
@@ -8180,16 +8340,17 @@ pub fn elu(comptime T: type, out: Tensor(T), a: Tensor(T), alpha: T) Error!void 
     var walk: Walk = .over(shape);
     while (walk.next()) |at| {
         const x: T = va.data[va.offsetOf(at)];
-        out.data[out.offsetOf(at)] =
-            if (x &gt; 0) x else alpha * (@exp(x) - 1.0);
+        out.data[out.offsetOf(at)] = zm.elu(x, alpha);
     }
 }
 </code></pre></details>
 </div><!--/zn-source-->
 
 
-<p><code>sigmoid</code>, <code>tanh</code> and <code>gelu</code> call the corresponding
-<code>zm</code> function, so the CPU and any GPU kernel run the same source.</p>
+<p><code>sigmoid</code>, <code>tanh</code>, <code>gelu</code>, <code>silu</code> and <code>elu</code> call the
+corresponding <code>zm</code> function, so the CPU and any GPU kernel run the same source: the GPU kit's ELU layers
+compute <code>zm.elu</code>, and read its slope back from their outputs by <code>zm.eluSlopeOfOutput</code> - 1 above
+zero, <code>y + alpha</code> below, since there <code>alpha e^x</code> is the output plus alpha.</p>
 
 <p><code>softplus</code> returns <code>x</code> above 20: <code>e^x</code> overflows
 <code>f32</code> near 88, and softplus is within one ULP of <code>x</code> well before that. The
@@ -8583,17 +8744,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -8657,7 +8818,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -10126,11 +10288,71 @@ for bit, tested &mdash; in an order memory and the vector unit prefer. Every out
 its products in the order k&nbsp;=&nbsp;0,&nbsp;1,&nbsp;&hellip;; only the order in which the elements are visited
 changes:</p>
 
-<pre><code>the specification (i, j, k)           rows of b contiguous (i, k, j)
-
-for each output element (i, j):       for each row i, a strip of columns at a time:
-    for each k:                           for each k:
-        sum(i, j) += a(i, k) b(k, j)          sum(i, j .. j+L) += a(i, k) b(k, j .. j+L)</code></pre>
+<figure>
+<svg viewBox="0 0 680 250" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="Two orders for the same matrix product. Left, the specification, matmulReference: for each output element (i, j), for each k, the sum of a(i, k) times b(k, j); b is read down a column, its numbers n apart in memory. Right, matmul: for each row i, a strip of L columns at a time, for each k, a(i, k) times the strip of b's row k, L sums advanced at once; b and the output are read along their rows, neighbours in memory. Every output element is still one Neumaier sum over k in ascending order, so the two give the same bits.">
+  <defs><marker id="arrow-order-walk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <g fill="currentColor" font-weight="bold">
+    <text x="20" y="20">matmulReference: an element at a time</text>
+    <text x="360" y="20">matmul: a strip of columns at a time</text>
+  </g>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.35">
+    <path d="M34 50 v56 M48 50 v56 M62 50 v56 M20 64 h56 M20 78 h56 M20 92 h56"/>
+    <path d="M124 50 v56 M138 50 v56 M152 50 v56 M166 50 v56 M180 50 v56 M110 64 h84 M110 78 h84 M110 92 h84"/>
+    <path d="M244 50 v56 M258 50 v56 M272 50 v56 M286 50 v56 M300 50 v56 M230 64 h84 M230 78 h84 M230 92 h84"/>
+    <path d="M374 50 v56 M388 50 v56 M402 50 v56 M360 64 h56 M360 78 h56 M360 92 h56"/>
+    <path d="M464 50 v56 M478 50 v56 M492 50 v56 M506 50 v56 M520 50 v56 M450 64 h84 M450 78 h84 M450 92 h84"/>
+    <path d="M584 50 v56 M598 50 v56 M612 50 v56 M626 50 v56 M640 50 v56 M570 64 h84 M570 78 h84 M570 92 h84"/>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <rect x="20" y="50" width="56" height="56"/>
+    <rect x="110" y="50" width="84" height="56"/>
+    <rect x="230" y="50" width="84" height="56"/>
+    <rect x="360" y="50" width="56" height="56"/>
+    <rect x="450" y="50" width="84" height="56"/>
+    <rect x="570" y="50" width="84" height="56"/>
+  </g>
+  <g fill="currentColor" fill-opacity="0.12">
+    <rect x="20" y="64" width="56" height="14"/>
+    <rect x="138" y="50" width="14" height="56"/>
+    <rect x="450" y="78" width="56" height="14"/>
+  </g>
+  <g fill="currentColor" fill-opacity="0.3" style="stroke:var(--tok-type, currentColor)" stroke-width="2">
+    <rect x="258" y="64" width="14" height="14"/>
+    <rect x="388" y="64" width="14" height="14"/>
+    <rect x="570" y="64" width="56" height="14"/>
+  </g>
+  <g stroke="currentColor" fill="none" stroke-width="1.5" marker-end="url(#arrow-order-walk)">
+    <path d="M145 52 V104"/>
+    <path d="M452 85 H504"/>
+  </g>
+  <g fill="currentColor" font-size="11" font-family="monospace" text-anchor="middle">
+    <text x="48" y="44">a</text><text x="152" y="44">b</text><text x="272" y="44">out</text>
+    <text x="388" y="44">a</text><text x="492" y="44">b</text><text x="612" y="44">out</text>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="48" y="122">row i</text>
+    <text x="152" y="122">column j, down:</text>
+    <text x="152" y="135">n apart in memory</text>
+    <text x="272" y="122">one sum (i, j)</text>
+    <text x="388" y="122">a(i, k), one number</text>
+    <text x="492" y="122">row k, a strip of L:</text>
+    <text x="492" y="135">neighbours in memory</text>
+    <text x="612" y="122">L sums (i, j .. j+L)</text>
+  </g>
+  <g fill="currentColor" font-size="11" font-family="monospace">
+    <text x="20" y="164">for each (i, j):</text>
+    <text x="34" y="180">for each k:</text>
+    <text x="48" y="196">sum(i,j) += a(i,k) b(k,j)</text>
+    <text x="360" y="164">for each row i, a strip j .. j+L at a time:</text>
+    <text x="374" y="180">for each k:</text>
+    <text x="388" y="196">sum(i,j..) += a(i,k) b(k,j..)</text>
+  </g>
+  <text x="20" y="226" fill="currentColor" font-size="11">Either way every output element is one Neumaier sum over k = 0, 1, ..., K - 1, in that order: only the order in</text>
+  <text x="20" y="242" fill="currentColor" font-size="11">which the elements are visited changes, so the strips give the specification's bits, with the vector unit full.</text>
+</svg>
+<figcaption>The specification's loop and <code>matmul</code>'s, on a 4&nbsp;&times;&nbsp;4 by 4&nbsp;&times;&nbsp;6
+product: the same sums, visited in an order that reads <code>b</code> and the output along their rows.</figcaption>
+</figure>
 
 <p>The right-hand loop walks <code>b</code> and the output along their rows, contiguous in memory, and advances L sums
 at once with the same Neumaier step, written without a branch: both corrections are computed and the right one is
@@ -13373,8 +13595,12 @@ pub fn Chain(comptime T: type, comptime Layers: type) type {
                 .fan_in_uniform =&gt; try initFanInUniform(T, weight, rng, fan_in),
             }
             // Biases start at zero. A random bias adds nothing a random weight does not already
-            // provide, and a non-zero one shifts every unit's activation before any data is seen.
+            // provide, and a non-zero one shifts every unit's activation before any data is seen -
+            // except under PyTorch's own default, which draws them as it draws the weights.
             bias.fill(0);
+            if (scheme == .fan_in_uniform) {
+                try initFanInUniform(T, bias, rng.split(fan_in_bias_stream), fan_in);
+            }
             return .{ .weight = weight, .bias = bias };
         }
 
@@ -14368,7 +14594,7 @@ pub fn StackedLSTM(comptime T: type) type {
 </div><!--/zn-source-->
 
 <p>Both are loops over the cell that already exists, and both bind once per direction or per
-layer for the reason <a href="#lstm-seq">11.15</a> gives.</p>
+layer for the reason <a href="#lstm-seq">10.15</a> gives.</p>
 
 <p>A forward LSTM's state at position <code>t</code> has seen steps <code>0..t</code> and nothing
 after. That is right for anything that must run as data arrives and wrong for anything handed the
@@ -15575,17 +15801,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -15649,7 +15875,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -18572,7 +18799,118 @@ host refuses a pipeline otherwise. Kernels that use a barrier must read their pa
 <code>g.uniform()</code> rather than a copied context, or the loop bounds derived from them are
 not provably uniform and the barrier is rejected.</p>
 
-<h3 id="dispatchgap">12.2 Where the two backends differ<a class="anchor" href="#dispatchgap">#</a></h3>
+<h3 id="kerneltiles">12.2 A kernel's tiles<a class="anchor" href="#kerneltiles">#</a></h3>
+
+<p>An elementwise kernel reads each number once. A matrix product reads each one many times: every cell of
+<code>C = A B</code> is a sum over a row of <code>A</code> and a column of <code>B</code>, so a number of <code>A</code>
+is read once for every column of <code>C</code>, and a number of <code>B</code> once for every row.
+<code>zn_matmul.matmul</code> does exactly that, one lane a cell, every product read from the buffers, and is kept as
+the same-device reference. <code>matmul_tiled</code> computes the same sums with sixteen times fewer reads from global
+memory. A workgroup of 256 lanes takes one 16&nbsp;&times;&nbsp;16 tile of <code>C</code>, one lane a cell, and walks
+the inner index in steps of 16. At each step its lanes copy a 16&nbsp;&times;&nbsp;16 tile of <code>A</code> and one of
+<code>B</code> into workgroup memory, one number each, and every lane then takes its 16 products from there: a number
+read once from the buffer serves sixteen lanes.</p>
+
+<figure>
+<svg viewBox="0 0 680 470" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="The tiled matrix product, C = A times B, with A 48 by 64, B 64 by 64 and C 48 by 64. C is cut into 16 by 16 tiles, one workgroup of 256 lanes each, one lane a cell. For its tile, a workgroup walks the inner index in steps of 16: at each step its lanes copy one 16 by 16 tile of A, from the tile's rows, and one of B, from its columns, into workgroup memory, one number each; a barrier; each lane adds 16 products, its row of A's tile times its column of B's; a barrier before the next step overwrites the tiles. After the last step each lane inside the matrix writes its sum. A lane past the matrix's edge loads offset 0 times 0, with no branch, and writes nothing.">
+  <defs><marker id="arrow-tile-copy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.35">
+    <path d="M52 170 v96 M84 170 v96 M116 170 v96 M20 202 h128 M20 234 h128"/>
+    <path d="M202 20 v128 M234 20 v128 M266 20 v128 M170 52 h128 M170 84 h128 M170 116 h128"/>
+    <path d="M202 170 v96 M234 170 v96 M266 170 v96 M170 202 h128 M170 234 h128"/>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <rect x="20" y="170" width="128" height="96"/>
+    <rect x="170" y="20" width="128" height="128"/>
+    <rect x="170" y="170" width="128" height="96"/>
+  </g>
+  <rect x="20" y="202" width="128" height="32" fill="currentColor" fill-opacity="0.08"/>
+  <rect x="234" y="20" width="32" height="128" fill="currentColor" fill-opacity="0.08"/>
+  <g fill="currentColor" fill-opacity="0.25" style="stroke:var(--tok-type, currentColor)" stroke-width="2">
+    <rect x="52" y="202" width="32" height="32"/>
+    <rect x="234" y="52" width="32" height="32"/>
+    <rect x="234" y="202" width="32" height="32"/>
+  </g>
+  <g fill="currentColor" font-weight="bold" text-anchor="middle">
+    <text x="84" y="160">A</text>
+    <text x="150" y="88">B</text>
+    <text x="234" y="160">C = A B</text>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="84" y="298">the inner index, 64</text>
+    <text x="234" y="298">64 columns</text>
+    <text x="10" y="218" transform="rotate(-90 10 218)">48 rows</text>
+    <text x="68" y="196">step 1</text>
+    <text x="250" y="46">step 1</text>
+    <text x="250" y="196">its tile</text>
+  </g>
+  <text x="350" y="28" fill="currentColor" font-size="11" font-weight="bold">workgroup memory, one step</text>
+  <g fill="none" stroke="currentColor">
+    <rect x="350" y="36" width="64" height="64"/>
+    <rect x="350" y="186" width="64" height="64"/>
+  </g>
+  <rect x="378" y="36" width="4" height="64" fill="currentColor" fill-opacity="0.6"/>
+  <rect x="350" y="210" width="64" height="4" fill="currentColor" fill-opacity="0.6"/>
+  <g fill="currentColor" font-size="11" font-family="monospace">
+    <text x="424" y="72">tile_b</text>
+    <text x="424" y="222">tile_a</text>
+  </g>
+  <g stroke="currentColor" fill="none" marker-end="url(#arrow-tile-copy)">
+    <path d="M266 68 H346"/>
+    <path d="M68 234 V278 H382 V254"/>
+  </g>
+  <g fill="currentColor" font-size="11">
+    <text x="490" y="120">a lane's sum, each step:</text>
+    <text x="490" y="136">its row of tile_a times</text>
+    <text x="490" y="152">its column of tile_b,</text>
+    <text x="490" y="168">16 products</text>
+  </g>
+  <g fill="currentColor" font-size="11">
+    <text x="20" y="336">C in 16 x 16 tiles, one workgroup of</text>
+    <text x="20" y="351">256 lanes for each, one lane a cell.</text>
+    <text x="20" y="366">The workgroup walks its tile's rows of</text>
+    <text x="20" y="381">A and columns of B in steps of 16 inner</text>
+    <text x="20" y="396">indices: four steps here.</text>
+  </g>
+  <text x="300" y="336" fill="currentColor" font-weight="bold">each step, every lane</text>
+  <g fill="currentColor" font-size="11">
+    <text x="300" y="356">1  copies one number of A's tile and one of B's</text>
+    <text x="315" y="371">into workgroup memory</text>
+    <text x="300" y="389">2  waits at a barrier until every lane has copied</text>
+    <text x="300" y="407">3  adds its 16 products to its sum</text>
+    <text x="300" y="425">4  waits at a barrier until every lane has read,</text>
+    <text x="315" y="440">before the next step overwrites the tiles</text>
+    <text x="300" y="460">after the last step, a lane inside the matrix writes its sum</text>
+  </g>
+  <text x="490" y="200" fill="currentColor" font-size="11" font-weight="bold">at the matrix's edge</text>
+  <g fill="currentColor" font-size="11">
+    <text x="490" y="216">a lane past it walks every</text>
+    <text x="490" y="232">step and barrier too, but</text>
+    <text x="490" y="248">loads offset 0 times 0 -</text>
+    <text x="490" y="264">no branch - and writes</text>
+    <text x="490" y="280">nothing at the end</text>
+  </g>
+</svg>
+<figcaption>The tiled product (<code>zn_matmul.matmul_tiled</code>): one workgroup a tile of <code>C</code>, the inner
+index walked in steps of 16, each step's tiles of <code>A</code> and <code>B</code> shared through workgroup
+memory.</figcaption>
+</figure>
+
+<p>Two barriers a step keep the lanes together: the first so that no lane reads a tile before every lane has written
+its number into it, the second so that no lane overwrites a tile while another still reads it. A barrier brings rules
+of its own. Every lane of the workgroup must reach it, so a lane whose cell lies past the matrix's edge cannot return
+early: it walks every step like the others, its index and its value multiplied by 0 (an out-of-range index collapses
+to 0, always a valid element, and its number contributes nothing), and only the final write is guarded. The mask is a
+multiplication rather than an <code>if</code> because a condition derived from the lane's id would put the barrier
+inside a branch, and a barrier outside uniform control flow is rejected. For the same reason the kernel reads its sizes
+straight from the uniform buffer (<code>installKernelLean</code>), which keeps the loop's bound provably the same in
+every lane.</p>
+
+<p>On the CPU there is no workgroup memory and no barrier: the twin computes each lane's sum straight from the
+buffers, step by step and product by product in the same order, so the two paths add the same products in the same
+sequence and agree to the rounding of the device's multiply-adds.</p>
+
+<h3 id="dispatchgap">12.3 Where the two backends differ<a class="anchor" href="#dispatchgap">#</a></h3>
 
 <table>
 <tr><th>Situation</th><th>CPU</th><th>GPU</th></tr>
@@ -18583,7 +18921,7 @@ not provably uniform and the barrier is rejected.</p>
 <tr><td><code>sqrt</code>, <code>log</code> below zero</td><td>NaN</td><td>Undefined in WGSL</td></tr>
 </table>
 
-<h3 id="measured">12.3 Measured agreement<a class="anchor" href="#measured">#</a></h3>
+<h3 id="measured">12.4 Measured agreement<a class="anchor" href="#measured">#</a></h3>
 
 <p>Every kernel is compared against its <code>zn</code> counterpart on a device, element by
 element, over 4096 <code>f32</code> values. Representative worst absolute differences, measured on
@@ -18614,7 +18952,7 @@ gives the wrong answer by construction. Kernels using shared memory are validate
 them on a device and comparing against <code>zn</code>.
 </div>
 
-<h3 id="kernelcalls">12.4 A kernel that calls the host function<a class="anchor" href="#kernelcalls">#</a></h3>
+<h3 id="kernelcalls">12.5 A kernel that calls the host function<a class="anchor" href="#kernelcalls">#</a></h3>
 
 <p>Every GPU kernel here has a CPU twin, and the sweep runs both on the same input and compares.
 Until now the twin was a <em>transcription</em>: the same arithmetic retyped in the kernel file.</p>
@@ -19704,7 +20042,10 @@ than a failure</em>:</p>
 
 <h2 id="rl">15. Reinforcement learning<a class="anchor" href="#rl">#</a></h2>
 
-<p>This chapter is now <a href="zimrrl-tutorial.html#first-agent">chapters 2 to 8 of the zimrrl tutorial</a>, arranged by topic, with the reinforcement-learning library it describes.</p>
+<p>Reinforcement learning is <a href="zimrrl-tutorial.html#first-agent">chapters 2 to 8 of the zimrrl tutorial</a>,
+arranged by topic, with the reinforcement-learning library it describes, and world models, learning to imagine, are
+<a href="zimrrl-tutorial.html#worldmodels">its chapter 9</a>. This tutorial keeps what they are built from: the tensors,
+the tape and the layers.</p>
 
 <h2 id="autograd">16. Autograd<a class="anchor" href="#autograd">#</a></h2>
 
@@ -19757,6 +20098,87 @@ Differentiating a tensor with respect to parameters gives a Jacobian rather than
 reverse mode answers how one number changes, so the entry point requires one. Anything else is
 <code>UnsupportedShape</code>. The pass zeroes every gradient before accumulating, so calling it
 twice gives the same answer rather than doubling.</p>
+
+<figure>
+<svg viewBox="0 0 680 312" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="The tape of the XOR network. Twelve values in the order they were made: 0 x and 1 target, constants; 2 w1, 3 b1, 4 w2, 5 b2, parameters; then 6 matmul of 0 and 2, 7 add of 6 and 3, 8 tanh of 7, 9 matmul of 8 and 4, 10 add of 9 and 5, 11 the mean squared error of 10 against 1. Arcs above show each value's inputs, always earlier in the list. Below, every value but the two constants has a gradient; the loss's is seeded with 1, and the backward pass walks the list from 11 down to 0, each node pushing its gradient to its inputs, so every value is reached after all of its consumers. The parameters' gradients are the answers.">
+  <defs><marker id="arrow-tape-input" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <text x="20" y="18" fill="currentColor" font-weight="bold">forward: each operation computes its value at once and appends it to the list</text>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.75" marker-end="url(#arrow-tape-input)">
+    <path d="M63 110 Q209 34 355 108"/>
+    <path d="M163 110 Q267 54 371 108"/>
+    <path d="M363 110 Q384 84 405 108"/>
+    <path d="M213 110 Q317 54 421 108"/>
+    <path d="M413 110 Q438 84 463 108"/>
+    <path d="M463 110 Q484 84 505 108"/>
+    <path d="M263 110 Q392 54 521 108"/>
+    <path d="M513 110 Q534 84 555 108"/>
+    <path d="M313 110 Q442 54 571 108"/>
+    <path d="M563 110 Q584 84 605 108"/>
+    <path d="M113 110 Q367 6 621 108"/>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <rect x="40" y="110" width="46" height="40" rx="3" stroke-dasharray="3 2"/>
+    <rect x="90" y="110" width="46" height="40" rx="3" stroke-dasharray="3 2"/>
+    <rect x="140" y="110" width="46" height="40" rx="3"/>
+    <rect x="190" y="110" width="46" height="40" rx="3"/>
+    <rect x="240" y="110" width="46" height="40" rx="3"/>
+    <rect x="290" y="110" width="46" height="40" rx="3"/>
+    <rect x="340" y="110" width="46" height="40" rx="3"/>
+    <rect x="390" y="110" width="46" height="40" rx="3"/>
+    <rect x="440" y="110" width="46" height="40" rx="3"/>
+    <rect x="490" y="110" width="46" height="40" rx="3"/>
+    <rect x="540" y="110" width="46" height="40" rx="3"/>
+    <rect x="590" y="110" width="46" height="40" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="63" y="126">0</text><text x="113" y="126">1</text><text x="163" y="126">2</text><text x="213" y="126">3</text>
+    <text x="263" y="126">4</text><text x="313" y="126">5</text><text x="363" y="126">6</text><text x="413" y="126">7</text>
+    <text x="463" y="126">8</text><text x="513" y="126">9</text><text x="563" y="126">10</text><text x="613" y="126">11</text>
+  </g>
+  <g fill="currentColor" font-size="10" font-family="monospace" text-anchor="middle">
+    <text x="63" y="142">x</text><text x="113" y="142">target</text><text x="163" y="142">w1</text><text x="213" y="142">b1</text>
+    <text x="263" y="142">w2</text><text x="313" y="142">b2</text><text x="363" y="142">matmul</text><text x="413" y="142">add</text>
+    <text x="463" y="142">tanh</text><text x="513" y="142">matmul</text><text x="563" y="142">add</text><text x="613" y="142">mse</text>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <rect x="340" y="160" width="46" height="22" rx="3"/>
+    <rect x="390" y="160" width="46" height="22" rx="3"/>
+    <rect x="440" y="160" width="46" height="22" rx="3"/>
+    <rect x="490" y="160" width="46" height="22" rx="3"/>
+    <rect x="540" y="160" width="46" height="22" rx="3"/>
+    <rect x="590" y="160" width="46" height="22" rx="3"/>
+  </g>
+  <g fill="currentColor" fill-opacity="0.18" style="stroke:var(--tok-type, currentColor)" stroke-width="2">
+    <rect x="140" y="160" width="46" height="22" rx="3"/>
+    <rect x="190" y="160" width="46" height="22" rx="3"/>
+    <rect x="240" y="160" width="46" height="22" rx="3"/>
+    <rect x="290" y="160" width="46" height="22" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="63" y="175">none</text><text x="113" y="175">none</text>
+    <text x="163" y="175">grad</text><text x="213" y="175">grad</text><text x="263" y="175">grad</text><text x="313" y="175">grad</text>
+    <text x="363" y="175">grad</text><text x="413" y="175">grad</text><text x="463" y="175">grad</text><text x="513" y="175">grad</text>
+    <text x="563" y="175">grad</text><text x="613" y="175">1</text>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="88" y="208">constants</text>
+    <text x="238" y="208">parameters</text>
+    <text x="488" y="208">made by operations</text>
+  </g>
+  <g stroke="currentColor" fill="none">
+    <path d="M42 188 v4 h92 v-4"/>
+    <path d="M142 188 v4 h192 v-4"/>
+    <path d="M342 188 v4 h292 v-4"/>
+  </g>
+  <path d="M613 228 H70" stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#arrow-tape-input)"/>
+  <text x="340" y="250" text-anchor="middle" fill="currentColor" font-weight="bold">backward: the list walked from its end, the loss's gradient seeded with 1</text>
+  <text x="340" y="270" text-anchor="middle" fill="currentColor" font-size="11">each node pushes its gradient back along its arcs, added into its inputs' - a value is reached after all its consumers;</text>
+  <text x="340" y="286" text-anchor="middle" fill="currentColor" font-size="11">b1 and b2 receive their gradients summed over the rows each was broadcast to; the constants are passed over;</text>
+  <text x="340" y="302" text-anchor="middle" fill="currentColor" font-size="11">the parameters' gradients (shaded) are what <tspan font-family="monospace">gradOf</tspan> returns</text>
+</svg>
+<figcaption>The tape of this section's network: twelve values in the order they were made, every operation's inputs
+earlier in the list. Forward appends; backward walks the same list from its end.</figcaption>
+</figure>
 
 <h3 id="agbroadcast">16.3 Broadcasting is a sum on the way back<a class="anchor" href="#agbroadcast">#</a></h3>
 
@@ -19834,7 +20256,7 @@ operations agrees to better than <strong>1e-8</strong>.</p>
 <p>The routine restores every value and recomputes before returning, so checking a model leaves
 it exactly as it was found.</p>
 
-<h3 id="agconv">Convolution and embedding on the tape<a class="anchor" href="#agconv">#</a></h3>
+<h3 id="agconv">16.6 Convolution and embedding on the tape<a class="anchor" href="#agconv">#</a></h3>
 
 <pre><code class="zig">const l1: zn.Conv2d(f64) = try .init(a, rng, .{ 3, 3 }, .{ 1, 1 }, .{ 1, 1 }, .he);
 const h1 = try l1.attach(&amp;graph, input);       // .out, .kernel, .bias
@@ -19885,6 +20307,9 @@ pub fn Conv2d(comptime T: type) type {
                 .fan_in_uniform =&gt; try initFanInUniform(T, kernel, rng, fan_in),
             }
             bias.fill(0);
+            if (scheme == .fan_in_uniform) {
+                try initFanInUniform(T, bias, rng.split(fan_in_bias_stream), fan_in);
+            }
             return .{ .kernel = kernel, .bias = bias, .stride = stride, .pad = pad };
         }
 
@@ -19948,7 +20373,7 @@ A scatter that assigned would train on the last occurrence and silently discard 
 indexes row 2 three times and lets the finite difference &mdash; which perturbs the row and sees
 all three uses move &mdash; catch it.</p>
 
-<h3 id="agattn">16.6 Attention is not a primitive<a class="anchor" href="#agattn">#</a></h3>
+<h3 id="agattn">16.7 Attention is not a primitive<a class="anchor" href="#agattn">#</a></h3>
 
 <pre class="sketch"><code class="zig">const q = try graph.matmul(gx, gq);
 const k = try graph.matmul(gx, gk);
@@ -19967,7 +20392,7 @@ projections, so its gradient is the sum of three paths &mdash; the accumulation 
 never exercises. All four parameters agree with a finite difference to better than 1e-8, and no
 backward rule was written for attention itself.</p>
 
-<h3 id="aginit">16.7 Initialisation and layers<a class="anchor" href="#aginit">#</a></h3>
+<h3 id="aginit">16.8 Initialisation and layers<a class="anchor" href="#aginit">#</a></h3>
 
 <pre><code class="zig">try zn.initXavier(f64, w, rng, fan_in, fan_out);   // uniform &plusmn;&radic;(6/(in+out))
 try zn.initHe(f64, w, rng, fan_in);                 // normal, deviation &radic;(2/in)
@@ -20075,8 +20500,12 @@ pub fn initFanInUniform(
                 .fan_in_uniform =&gt; try initFanInUniform(T, weight, rng, fan_in),
             }
             // Biases start at zero. A random bias adds nothing a random weight does not already
-            // provide, and a non-zero one shifts every unit's activation before any data is seen.
+            // provide, and a non-zero one shifts every unit's activation before any data is seen -
+            // except under PyTorch's own default, which draws them as it draws the weights.
             bias.fill(0);
+            if (scheme == .fan_in_uniform) {
+                try initFanInUniform(T, bias, rng.split(fan_in_bias_stream), fan_in);
+            }
             return .{ .weight = weight, .bias = bias };
         }
 
@@ -20165,7 +20594,7 @@ training loop needs them to read gradients and there is nowhere else to get them
 zero: a random bias adds nothing a random weight does not, and shifts every unit before any data
 is seen.</p>
 
-<h3 id="agopt">16.8 Optimiser<a class="anchor" href="#agopt">#</a></h3>
+<h3 id="agopt">16.9 Optimiser<a class="anchor" href="#agopt">#</a></h3>
 
 <pre><code class="zig">var opt: zn.Optimizer(f64) = try .init(
     a, &amp;graph,
@@ -20308,7 +20737,7 @@ section, from identical weights:</p>
 <p>The ordering holds at 200 steps. Adam's two buffers per parameter are a cost;
 the table is what they buy.</p>
 
-<h3 id="agloop">16.9 A training loop<a class="anchor" href="#agloop">#</a></h3>
+<h3 id="agloop">16.10 A training loop<a class="anchor" href="#agloop">#</a></h3>
 
 <p>The graph is built once, outside the loop. Each step replays it, differentiates it, and steps
 the parameters in place:</p>
@@ -20340,7 +20769,7 @@ without any bookkeeping.</p>
 is not by itself evidence that its gradients are right &mdash; a wrong but correlated gradient
 still reduces a loss &mdash; so the two are checked separately.</p>
 
-<h3 id="slice-concat">16.10 slice and concat, and why they were missing<a class="anchor" href="#slice-concat">#</a></h3>
+<h3 id="slice-concat">16.11 slice and concat on the tape<a class="anchor" href="#slice-concat">#</a></h3>
 
 <pre><code class="zig">const top    = try graph.slice(x, 0, 0, 2);   // axis, start, len
 const bottom = try graph.slice(x, 0, 2, 3);
@@ -20367,7 +20796,7 @@ at every element, and separately asserts the zeros: slice the middle two rows of
 means a wrong offset in <em>either</em> backward shows up in the gradient while the forward pass
 still looks perfect.</p>
 
-<h3 id="tapeacts">16.11 Activations on the tape, and one that cannot be<a class="anchor" href="#tapeacts">#</a></h3>
+<h3 id="tapeacts">16.12 Activations on the tape, and one that cannot be<a class="anchor" href="#tapeacts">#</a></h3>
 
 <pre><code class="zig">const h = try graph.silu(x);   // x * sigmoid(x)
 const h = try graph.gelu(x);   // the tanh form</code></pre>
@@ -20571,18 +21000,14 @@ individually and the whole allocation goes when the scope closes. The transposes
 <em>output</em>, not <code>pre1</code>. Passing the input compiles, runs, and produces a network
 that learns far too slowly &mdash; the kind of error only an end-to-end check finds.</p>
 
-<h2 id="rlpolicies">17b. Reinforcement learning<a class="anchor" href="#rlpolicies">#</a></h2>
-
-<p>This chapter is now <a href="zimrrl-tutorial.html#first-agent">chapters 2 to 8 of the zimrrl tutorial</a>, arranged by topic, with the reinforcement-learning library it describes.</p>
-
-<h2 id="diffusion">17c. Diffusion<a class="anchor" href="#diffusion">#</a></h2>
+<h2 id="diffusion">18. Diffusion<a class="anchor" href="#diffusion">#</a></h2>
 
 <p>A diffusion model generates by learning to undo noise. Train it by destroying a real sample a
 little at a time; generate by running that backwards from pure noise. This section covers the
 arithmetic zimrnum provides &mdash; the schedules and the forward process &mdash; which is the
 part that has to be exactly right and is easy to get subtly wrong.</p>
 
-<h3 id="diffusion-schedule">17c.1 The schedule decides where the model learns<a class="anchor" href="#diffusion-schedule">#</a></h3>
+<h3 id="diffusion-schedule">18.1 The schedule decides where the model learns<a class="anchor" href="#diffusion-schedule">#</a></h3>
 
 <pre><code class="zig">var betas: [1000]f64 = undefined;
 var alpha_bar: [1000]f64 = undefined;
@@ -20687,7 +21112,7 @@ fine &mdash; cosine is the one that works.</p>
 timesteps, and rebuilding a cumulative product inside the loop makes generation quadratic in the
 step count for no reason.</p>
 
-<h3 id="diffusion-forward">17c.2 The forward process<a class="anchor" href="#diffusion-forward">#</a></h3>
+<h3 id="diffusion-forward">18.2 The forward process<a class="anchor" href="#diffusion-forward">#</a></h3>
 
 <pre><code class="zig">const noised = zn.addNoise(f64, clean, noise, alpha_bar[t]);</code></pre>
 <div class="zn-source">
@@ -20715,7 +21140,7 @@ drifts across the trajectory, so the network sees a different problem at each en
 straight to a random timestep, because <code>alpha_bar</code> already encodes the whole prefix of
 the process. That is what makes training a diffusion model affordable.</p>
 
-<h3 id="diffusion-predict">17c.3 Noise or sample: two ways to say the same thing<a class="anchor" href="#diffusion-predict">#</a></h3>
+<h3 id="diffusion-predict">18.3 Noise or sample: two ways to say the same thing<a class="anchor" href="#diffusion-predict">#</a></h3>
 
 <p>A model is trained to predict one of two things from a noised input: the <em>noise</em> that
 was added, or the <em>clean sample</em> underneath. They carry identical information, and the
@@ -20741,7 +21166,7 @@ because the rearrangement is where <code>alpha</code> gets used in place of
 that come out <em>blurry</em> rather than wrong. Blurry is indistinguishable from
 undertrained, which makes it an expensive mistake to chase.</p>
 
-<h3 id="diffusion-sample">17c.4 Generating: one step, two samplers<a class="anchor" href="#diffusion-sample">#</a></h3>
+<h3 id="diffusion-sample">18.4 Generating: one step, two samplers<a class="anchor" href="#diffusion-sample">#</a></h3>
 
 <p>Generation starts from pure noise and walks the schedule backwards, asking the model at each
 step what noise it sees and stepping toward a slightly cleaner sample.</p>
@@ -20847,7 +21272,7 @@ error at all.</p>
 <p>That makes it an identity rather than an approximation, which is useful when something goes
 wrong: if a sampler drifts, the model's predictions are at fault, not the step.</p>
 
-<h3 id="diffusion-conditioning">17c.5 Telling the model which step it is on<a class="anchor" href="#diffusion-conditioning">#</a></h3>
+<h3 id="diffusion-conditioning">18.5 Telling the model which step it is on<a class="anchor" href="#diffusion-conditioning">#</a></h3>
 
 <p>One network handles every step of the chain, and it has to behave differently at each &mdash;
 near the end it is removing a whisper of noise, near the start it is inventing structure from
@@ -20931,7 +21356,7 @@ multiplying everything by zero and destroying the signal before any gradient has
 <p>The same mechanism conditions a policy on a goal or a latent skill, which is why it is a
 general tape operation rather than diffusion-specific.</p>
 
-<h3 id="diffusion-guidance">17c.6 Guidance and the sampling average<a class="anchor" href="#diffusion-guidance">#</a></h3>
+<h3 id="diffusion-guidance">18.6 Guidance and the sampling average<a class="anchor" href="#diffusion-guidance">#</a></h3>
 
 <p>A conditional model tends to under-use its condition: it can lower its training loss by
 modelling the data well and the condition loosely. Classifier-free guidance fixes that at
@@ -21021,65 +21446,61 @@ way&rdquo;. EMA literature quotes <code>decay</code>, the large one: <code>0.999
 so passing one where the other belongs gives a shadow that either tracks instantly or never moves
 &mdash; and both look like a working system that simply learns badly.</p>
 
-<h2 id="worldmodels">17d. World models: learning to imagine<a class="anchor" href="#worldmodels">#</a></h2>
-
-<p>This chapter is now <a href="zimrrl-tutorial.html#worldmodels">chapter 9 of the zimrrl tutorial</a>, with the reinforcement-learning library it describes.</p>
-
-<h2 id="recipes">18. Recipes<a class="anchor" href="#recipes">#</a></h2>
+<h2 id="recipes">19. Recipes<a class="anchor" href="#recipes">#</a></h2>
 
 <p>Tasks rather than functions. Each is the shortest correct way to do something the library is
 for, with a link to the section that explains the pieces.</p>
 
-<h3 id="recipes-data">18.1 Getting data in and out<a class="anchor" href="#recipes-data">#</a></h3>
+<h3 id="recipes-data">19.1 Getting data in and out<a class="anchor" href="#recipes-data">#</a></h3>
 
 <table>
 <tr><th>Task</th><th>How</th></tr>
-<tr><td>A tensor of zeros, ones, or a constant</td><td><code>zeros</code>, <code>ones</code>, <code>full</code> &mdash; <a href="#ctors">4.6</a></td></tr>
-<tr><td>A range, or n evenly spaced points</td><td><code>arange</code> (stop excluded), <code>linspace</code> (endpoint named) &mdash; <a href="#ctors">4.6</a></td></tr>
+<tr><td>A tensor of zeros, ones, or a constant</td><td><code>zeros</code>, <code>ones</code>, <code>full</code> &mdash; <a href="#ctors">3.6</a></td></tr>
+<tr><td>A range, or n evenly spaced points</td><td><code>arange</code> (stop excluded), <code>linspace</code> (endpoint named) &mdash; <a href="#ctors">3.6</a></td></tr>
 <tr><td>Same shape as an existing tensor</td><td><code>zerosLike</code>, <code>onesLike</code>, <code>fullLike</code></td></tr>
-<tr><td>Convert element type</td><td><code>astype</code> &mdash; out of range is an error &mdash; <a href="#astype">4.7</a></td></tr>
+<tr><td>Convert element type</td><td><code>astype</code> &mdash; out of range is an error &mdash; <a href="#astype">3.7</a></td></tr>
 <tr><td>Save or load a tensor for numpy</td><td><code>saveNpy</code>, <code>loadNpy</code></td></tr>
-<tr><td>Save a trained network</td><td><code>saveParameters</code>, <code>loadParameters</code> &mdash; <a href="#saveparams">11.18</a></td></tr>
+<tr><td>Save a trained network</td><td><code>saveParameters</code>, <code>loadParameters</code> &mdash; <a href="#saveparams">10.23</a></td></tr>
 </table>
 
-<h3 id="recipes-missing">18.2 Columns with gaps<a class="anchor" href="#recipes-missing">#</a></h3>
+<h3 id="recipes-missing">19.2 Columns with gaps<a class="anchor" href="#recipes-missing">#</a></h3>
 
 <table>
 <tr><th>Task</th><th>How</th></tr>
-<tr><td>A column where some values are absent</td><td><code>Series</code>; <code>valid == null</code> means all present &mdash; <a href="#series">12.4</a></td></tr>
+<tr><td>A column where some values are absent</td><td><code>Series</code>; <code>valid == null</code> means all present &mdash; <a href="#series">11.4</a></td></tr>
 <tr><td>Build one from a tensor with NaNs</td><td><code>fromTensorMarkingNaN</code></td></tr>
 <tr><td>Sum or average, skipping gaps</td><td><code>sumValid</code>, <code>meanValid</code></td></tr>
-<tr><td>Carry the last known value forward</td><td><code>fillForward</code> &mdash; a leading gap stays missing &mdash; <a href="#fillgaps">12.6</a></td></tr>
+<tr><td>Carry the last known value forward</td><td><code>fillForward</code> &mdash; a leading gap stays missing &mdash; <a href="#fillgaps">11.6</a></td></tr>
 <tr><td>Drop the rows with gaps</td><td><code>dropMissing</code></td></tr>
-<tr><td>Skip NaNs in a plain tensor</td><td><code>nanSum</code>, <code>nanMean</code> &mdash; <a href="#allany">9.8</a></td></tr>
+<tr><td>Skip NaNs in a plain tensor</td><td><code>nanSum</code>, <code>nanMean</code> &mdash; <a href="#allany">8.8</a></td></tr>
 </table>
 
-<h3 id="recipes-tables">18.3 Working with a table<a class="anchor" href="#recipes-tables">#</a></h3>
+<h3 id="recipes-tables">19.3 Working with a table<a class="anchor" href="#recipes-tables">#</a></h3>
 
 <table>
 <tr><th>Task</th><th>How</th></tr>
-<tr><td>Group rows by a key and aggregate</td><td><code>groupBy</code> then <code>aggregate</code> &mdash; the result keeps its type &mdash; <a href="#groupby">12.7</a></td></tr>
-<tr><td>Turn labels into integer codes</td><td><code>factorize</code> &mdash; <a href="#factorize">12.3</a></td></tr>
-<tr><td>The eight summary numbers</td><td><code>describe</code> &mdash; <a href="#aggregate">12.8</a></td></tr>
-<tr><td>Match rows of two tables on a key</td><td><code>joinRows</code> then <code>takeRows</code> &mdash; <a href="#join">12.9</a></td></tr>
+<tr><td>Group rows by a key and aggregate</td><td><code>groupBy</code> then <code>aggregate</code> &mdash; the result keeps its type &mdash; <a href="#groupby">11.7</a></td></tr>
+<tr><td>Turn labels into integer codes</td><td><code>factorize</code> &mdash; <a href="#factorize">11.3</a></td></tr>
+<tr><td>The eight summary numbers</td><td><code>describe</code> &mdash; <a href="#aggregate">11.8</a></td></tr>
+<tr><td>Match rows of two tables on a key</td><td><code>joinRows</code> then <code>takeRows</code> &mdash; <a href="#join">11.9</a></td></tr>
 <tr><td>Filter, sort, sample, or take the first n</td><td>all one function: <code>takeRows</code> with an index list; <code>firstRows</code> for the head</td></tr>
-<tr><td>Yesterday's value, or a smoothed series</td><td><code>shiftRows</code>, <code>rollingMean</code> &mdash; edges are missing &mdash; <a href="#shiftroll">12.11</a></td></tr>
+<tr><td>Yesterday's value, or a smoothed series</td><td><code>shiftRows</code>, <code>rollingMean</code> &mdash; edges are missing &mdash; <a href="#shiftroll">11.11</a></td></tr>
 </table>
 
-<h3 id="recipes-train">18.4 Training a model<a class="anchor" href="#recipes-train">#</a></h3>
+<h3 id="recipes-train">19.4 Training a model<a class="anchor" href="#recipes-train">#</a></h3>
 
 <table>
 <tr><th>Task</th><th>How</th></tr>
-<tr><td>The smallest complete example</td><td><a href="#complete">3.1</a></td></tr>
-<tr><td>A feed-forward stack</td><td><code>Chain</code> &mdash; parameters collected, not counted &mdash; <a href="#chain">11.12</a></td></tr>
-<tr><td>Stop one bad batch ruining the run</td><td><code>clipGradNorm</code> before the step &mdash; <a href="#clipnorm">11.19</a></td></tr>
-<tr><td>An optimiser rather than a hand-written update</td><td><code>adamWStep</code>, <code>rmspropStep</code> &mdash; <a href="#optim">11.7</a></td></tr>
-<tr><td>Decay the learning rate</td><td><code>cosineLearningRate</code>, <code>warmup</code> &mdash; <a href="#schedules">11.10</a></td></tr>
-<tr><td>Check a gradient is right</td><td>central differences against <code>gradOf</code> &mdash; <a href="#agtape">17.2</a></td></tr>
-<tr><td>Classification scores</td><td><code>confusionMatrix</code> then <code>perClassMetrics</code> &mdash; <a href="#perclass">12.10</a></td></tr>
+<tr><td>The smallest complete example</td><td><a href="#complete">2.1</a></td></tr>
+<tr><td>A feed-forward stack</td><td><code>Chain</code> &mdash; parameters collected, not counted &mdash; <a href="#chain">10.12</a></td></tr>
+<tr><td>Stop one bad batch ruining the run</td><td><code>clipGradNorm</code> before the step &mdash; <a href="#clipnorm">10.27</a></td></tr>
+<tr><td>An optimiser rather than a hand-written update</td><td><code>adamWStep</code>, <code>rmspropStep</code> &mdash; <a href="#optim">10.7</a></td></tr>
+<tr><td>Decay the learning rate</td><td><code>cosineLearningRate</code>, <code>warmup</code> &mdash; <a href="#schedules">10.10</a></td></tr>
+<tr><td>Check a gradient is right</td><td>central differences against <code>gradOf</code> &mdash; <a href="#agtape">16.2</a></td></tr>
+<tr><td>Classification scores</td><td><code>confusionMatrix</code> then <code>perClassMetrics</code> &mdash; <a href="#perclass">11.10</a></td></tr>
 </table>
 
-<h3 id="recipes-gpu">18.5 Running on the GPU<a class="anchor" href="#recipes-gpu">#</a></h3>
+<h3 id="recipes-gpu">19.5 Running on the GPU<a class="anchor" href="#recipes-gpu">#</a></h3>
 
 <p>zimrnum compiles to SPIR-V, so a kernel can call the same function the CPU does rather than
 restating it. The pattern is three lines in <code>build.zig</code> and one in the kernel:</p>
@@ -21159,9 +21580,9 @@ nothing.</p>
 
 <p>Every operation with a kernel is checked against its CPU twin on the same input, with a
 per-operation tolerance. Operations whose arithmetic cannot drift carry a bar of exactly zero
-&mdash; <a href="#gpureduce">9.10</a>.</p>
+&mdash; <a href="#gpureduce">8.10</a>.</p>
 
-<h2 id="gotchas">19. Gotchas<a class="anchor" href="#gotchas">#</a></h2>
+<h2 id="gotchas">20. Gotchas<a class="anchor" href="#gotchas">#</a></h2>
 
 <p>Every entry here is something that produced a wrong answer <em>without producing an error</em>,
 during the writing of this library. They are collected because a trap you meet at three in the
@@ -21170,7 +21591,7 @@ live in.</p>
 
 <p>Each links to where it is explained.</p>
 
-<h3 id="gotchas-missing">19.1 Missing data<a class="anchor" href="#gotchas-missing">#</a></h3>
+<h3 id="gotchas-missing">20.1 Missing data<a class="anchor" href="#gotchas-missing">#</a></h3>
 
 <ul>
 <li><strong>The value under a missing slot is unspecified.</strong> A fill writes where it fills and
@@ -21178,76 +21599,76 @@ nowhere else, so an unfilled slot keeps whatever it held. Read <code>isValid</co
 a value &mdash; <a href="#fillgaps">19.1 / 12.6</a></li>
 <li><strong>A fill can free the mask.</strong> Completing a column triggers the return to the cheap
 representation, so a <code>defer gpa.free(col.valid.?)</code> written <em>before</em> the fill
-unwraps a null &mdash; <a href="#fillgaps">12.6</a></li>
+unwraps a null &mdash; <a href="#fillgaps">11.6</a></li>
 <li><strong>An integer gap is a silent zero.</strong> A float gap is a loud NaN; an integer column
 has no NaN, so a mean over five slots where two were never measured is plausible and wrong &mdash;
-<a href="#series">12.4</a></li>
+<a href="#series">11.4</a></li>
 <li><strong>A missing key matches nothing, not even another missing key.</strong> And the raw values
-under two gaps may well be equal &mdash; <a href="#join">12.9</a></li>
+under two gaps may well be equal &mdash; <a href="#join">11.9</a></li>
 <li><strong>A Series can be a VIEW.</strong> A column taken out of a matrix is strided, and reading
 its buffer directly walks a different column. Such a read gives 21 where the answer is 7 &mdash;
-<a href="#series">12.4</a></li>
+<a href="#series">11.4</a></li>
 </ul>
 
-<h3 id="gotchas-edges">19.2 Edges and empties<a class="anchor" href="#gotchas-edges">#</a></h3>
+<h3 id="gotchas-edges">20.2 Edges and empties<a class="anchor" href="#gotchas-edges">#</a></h3>
 
 <ul>
 <li><strong><code>all</code> of an empty tensor is TRUE</strong> and <code>any</code> is false.
 Forced by composition, not chosen &mdash; and getting it backwards passes every non-empty test
-&mdash; <a href="#allany">9.8</a></li>
+&mdash; <a href="#allany">8.8</a></li>
 <li><strong><code>arange</code> excludes its stop; <code>linspace</code> asks.</strong> Same count,
-different spacing &mdash; <a href="#ctors">4.6</a></li>
+different spacing &mdash; <a href="#ctors">3.6</a></li>
 <li><strong>A trapezoid's endpoints count half.</strong> Five samples span four intervals, so a
-constant 1 integrates to 4 &mdash; <a href="#trapz">9.11</a></li>
+constant 1 integrates to 4 &mdash; <a href="#trapz">8.11</a></li>
 <li><strong>One sample integrates to zero</strong>, not to its own value &mdash;
-<a href="#trapz">9.11</a></li>
+<a href="#trapz">8.11</a></li>
 <li><strong>The shifted-in rows and a partial window are missing</strong>, not zero. A zero reads as
-"no change" rather than "no data" &mdash; <a href="#shiftroll">12.11</a></li>
+"no change" rather than "no data" &mdash; <a href="#shiftroll">11.11</a></li>
 <li><strong>n bins have n+1 edges</strong>, and the last is <em>set</em> to the bound rather than
-computed &mdash; <a href="#perclass">12.10</a></li>
+computed &mdash; <a href="#perclass">11.10</a></li>
 </ul>
 
-<h3 id="gotchas-numeric">19.3 Numerics that lose the value<a class="anchor" href="#gotchas-numeric">#</a></h3>
+<h3 id="gotchas-numeric">20.3 Numerics that lose the value<a class="anchor" href="#gotchas-numeric">#</a></h3>
 
 <ul>
 <li><strong>Forming the 1 loses everything.</strong> <code>log(1 + small)</code> is zero once
 <code>small</code> falls under the epsilon of 1. It has cost three separate values here &mdash;
 <code>log(softmax)</code>, <code>softplus</code>, and what <code>logSumExp</code> avoided by
 design. <code>log1p</code> and the max-subtraction are the fixes &mdash;
-<a href="#tapeacts">17.11</a></li>
+<a href="#tapeacts">16.12</a></li>
 <li><strong><code>exp(-x)</code> reaches zero near x = 103 in f32</strong>, so a value 110 below a
 row maximum softmaxes to exactly zero and its logarithm is <code>-inf</code> &mdash;
-<a href="#logsoftmax">8.8</a></li>
+<a href="#logsoftmax">7.8</a></li>
 <li><strong>A product cannot have a zero tolerance.</strong> Multiplication is associative in real
-arithmetic and not in floating point &mdash; <a href="#gpureduce">9.10</a></li>
+arithmetic and not in floating point &mdash; <a href="#gpureduce">8.10</a></li>
 <li><strong>Constant folding is a different machine.</strong> If a claim is about float or integer
 <em>arithmetic</em>, the operands must come from memory &mdash; a <code>const</code> is folded at
 full precision and proves nothing about the type you named</li>
 <li><strong><code>@constCast</code> on a literal gives read-only memory.</strong> Fine to read from,
 aborts on a write &mdash; and a finite-difference probe writes &mdash;
-<a href="#tapeacts">17.11</a></li>
+<a href="#tapeacts">16.12</a></li>
 <li><strong>Out of range in <code>astype</code> is an error, not a wrap.</strong> numpy wraps;
 Zig's <code>@intFromFloat</code> is undefined out of range, so the choice was forced &mdash;
-<a href="#astype">4.7</a></li>
+<a href="#astype">3.7</a></li>
 </ul>
 
-<h3 id="gotchas-shapes">19.4 Shapes and names<a class="anchor" href="#gotchas-shapes">#</a></h3>
+<h3 id="gotchas-shapes">20.4 Shapes and names<a class="anchor" href="#gotchas-shapes">#</a></h3>
 
 <ul>
 <li><strong><code>stack</code> grows the rank; <code>concat</code> grows an axis.</strong> Both take
-a list and an axis and the shapes look alike &mdash; <a href="#infershape">7.11</a></li>
+a list and an axis and the shapes look alike &mdash; <a href="#infershape">6.11</a></li>
 <li><strong><code>swapaxes</code> returns a VIEW.</strong> Writing through it writes through to the
-original &mdash; <a href="#infershape">7.11</a></li>
+original &mdash; <a href="#infershape">6.11</a></li>
 <li><strong>Precision is a COLUMN sum, recall a ROW sum.</strong> Swapping them gives plausible
-numbers on a symmetric matrix &mdash; <a href="#perclass">12.10</a></li>
+numbers on a symmetric matrix &mdash; <a href="#perclass">11.10</a></li>
 <li><strong>A duplicate join key multiplies rows</strong>, so a join can return more rows than
-either input &mdash; <a href="#join">12.9</a></li>
+either input &mdash; <a href="#join">11.9</a></li>
 <li><strong>Turns for angles that are drawn, radians for angles that are differentiated.</strong>
 <code>d/d&theta; sin &theta;</code> is <code>cos &theta;</code> only in radians, and the name
 carries the unit either way</li>
 </ul>
 
-<h2 id="reference">20. Reference<a class="anchor" href="#reference">#</a></h2>
+<h2 id="reference">21. Reference<a class="anchor" href="#reference">#</a></h2>
 
 <p>The complete public surface, in source order, generated by <code>tools/zimrnum_ref.zig</code>.
 A test in <code>src/zimrnum.zig</code> compares this table against the source and fails the build
@@ -21751,7 +22172,7 @@ design; for an elementwise or row-wise operation it means a kernel has not been 
 <tr><td><code>follow</code></td><td><code>follow(self: Self, online: Self, fraction: T) Error!void</code></td><td><span class="host">method</span></td><td>Move a Params a fraction of the way toward another (Polyak); exact at 0 and 1.</td></tr>
 <tr><td><code>initXavier</code></td><td><code>initXavier(comptime T: type, w: Tensor(T), rng: Rng, fan_in: usize, fan_out: usize) Error!void</code></td><td><span class="host">host</span></td><td>Uniform &plusmn;&radic;(6/(in+out)). For tanh and sigmoid.</td></tr>
 <tr><td><code>initHe</code></td><td><code>initHe(comptime T: type, w: Tensor(T), rng: Rng, fan_in: usize) Error!void</code></td><td><span class="host">host</span></td><td>Normal, deviation &radic;(2/in). The 2 is relu's discarded half.</td></tr>
-<tr><td><code>initFanInUniform</code></td><td><code>initFanInUniform(comptime T: type, w: Tensor(T), rng: Rng, fan_in: usize) Error!void</code></td><td><span class="host">host</span></td><td>Uniform within 1/sqrt(fan_in): PyTorch's default for a linear layer (InitScheme.fan_in_uniform).</td></tr>
+<tr><td><code>initFanInUniform</code></td><td><code>initFanInUniform(comptime T: type, w: Tensor(T), rng: Rng, fan_in: usize) Error!void</code></td><td><span class="host">host</span></td><td>Uniform within 1/sqrt(fan_in): PyTorch's default for a linear layer's weights and biases (InitScheme.fan_in_uniform).</td></tr>
 <tr><td><code>initNormal</code></td><td><code>initNormal(comptime T: type, w: Tensor(T), rng: Rng, deviation: T) Error!void</code></td><td><span class="host">host</span></td><td>Normal weights of a chosen deviation (InitScheme.small_normal).</td></tr>
 <tr><td><code>InitScheme</code></td><td><code>InitScheme = enum</code></td><td><span class="host">host</span></td><td>xavier, he, small_normal or fan_in_uniform. Named once, used by every layer.</td></tr>
 <tr><td><code>small_normal_deviation</code></td><td><code>small_normal_deviation: comptime_float = 0.02;</code></td><td><span class="host">host</span></td><td>0.02: TD-MPC2's weight deviation.</td></tr>

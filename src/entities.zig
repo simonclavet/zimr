@@ -273,7 +273,7 @@ pub fn SlotMap(comptime Value: type, comptime options: SlotMapOptions) type {
         pub const GenerationInt = options.Generation;
 
         /// A persistent-key handle.
-        pub const Key = packed struct {
+        pub const Key = bitpack struct {
             /// Integer type used to index slots.  Exposed as `Key.Index` so
             /// other enums can use it as their backing type.
             pub const Index = IndexInt;
@@ -302,7 +302,7 @@ pub fn SlotMap(comptime Value: type, comptime options: SlotMapOptions) type {
 
             /// An optional Key.  Stores `.none` as `generation == .invalid`,
             /// which is never a valid issued key.
-            pub const Optional = packed struct {
+            pub const Optional = bitpack struct {
                 pub const none: Optional = .{
                     .index = 0,
                     .generation = .invalid,
@@ -1905,7 +1905,7 @@ pub const Subcmd = union(enum) {
 ///   - **Immediate** (`fooImmediate`): apply the change right
 ///     now.  Faster for one-off level-load setup, but invalidates
 ///     pointers and can't be called from inside an iterator.
-pub const Entity = packed struct {
+pub const Entity = bitpack struct {
     /// An entity stripped of its generation tag.  Saves space
     /// in lower-level APIs that already know the index isn't
     /// dangling (chunks store these as their per-entity index
@@ -1965,7 +1965,7 @@ pub const Entity = packed struct {
     /// `Key.Optional` reserves one bit pattern that no live key
     /// can take.  Use this in component fields where you'd
     /// otherwise need `?Entity`.
-    pub const Optional = packed struct {
+    pub const Optional = bitpack struct {
         pub const none: @This() = .{ .key = .none };
 
         key: HandleTab.Key.Optional,
@@ -7497,9 +7497,9 @@ pub const Tag = struct {
     }
 
     /// Tag equality = TypeId equality.  Don't try to fold this
-    /// into a packed-struct bitwise compare - see
+    /// into a bitpack-struct bitwise compare - see
     /// https://github.com/ziglang/zig/issues/26044 for why
-    /// packed-struct equality on this shape is unsafe.
+    /// bitpack-struct equality on this shape is unsafe.
     pub fn eql(lhs: @This(), rhs: @This()) bool {
         return lhs.id == rhs.id;
     }

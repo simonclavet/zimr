@@ -1,0 +1,79 @@
+// THE PROJECTION's BENCH, RUN 3: A PROJECTED STATE, EACH FEATURE AT ITS OWN PACE. TWO AND A HALF HOURS.
+// Run 2 with each feature's projection as far on as that feature's own motion reaches
+// (`world_output = .projected_at_own_pace`): a feature's share of the way to its projection is its typical change in a
+// decision over its spread, from the model's running statistics. On the minute's clips an angular velocity's
+// projection then lies 2 decisions on, a velocity's 2 or 3, a rotation's 6, a position's 9 and a height's 25 (the
+// medians by kind). The two parts of every projection, the state and its change carried that far, are of one size,
+// and no kind of feature is said more coarsely than another; and each feature forgets an old error at its own rate,
+// the fast ones in a few decisions, the slow ones over a dozen or more.
+// WHAT IT SAYS, beside runs 1 and 2 (the bars are in run 1's header): whether what a projected state gives - errors
+// that fade - is worth having once its price, the coarser slow features of run 2, is taken away. Run 2 above run 3:
+// one K is enough. Run 3 above run 2 and above run 1: the pace is what matters. Neither above run 1: the change stays.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its day, written out: the defaults are now the foundation's.
+            .fallen_starts = .{},
+            .candidate_batch_share = 0.25,
+            .phases = .{},
+            .teacher = .{},
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            .blends = .{ .rate_per_second = 0.333, .seconds = 0.3, .across_clips = true },
+            .aftermath_steps = 60,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            .root_target = true,
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            // THE ONE THING THE THREE RUNS DIFFER IN: the world model's output.
+            .world_output = .projected_at_own_pace,
+            // The world model alone for thirty rounds, in all three runs: here it learns to say the state itself.
+            .world_alone_updates = 300,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        .stop_after_hours = 2.5,
+        .judge = .{ .at_iterations = .{ 1000, 2000 }, .every_iterations = 0 },
+        .probe = .{ .speeds = .{ 1, 2, 3, 4 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 1000,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

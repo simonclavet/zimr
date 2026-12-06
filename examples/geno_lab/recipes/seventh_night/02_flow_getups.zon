@@ -1,0 +1,116 @@
+// THE SEVENTH NIGHT, RUN 2: THE FLOW's GET-UPS ALONE - RUN 1's TRACKER, THE RULE RISING BY THE FLOW's GET-UPS ONLY,
+// THREE HOURS.
+// The change: run 1 with its flow read from run 1's file and trained no further - its rollouts, its probes and its
+// get-ups baked again from the same falls under the same seeds, so its ways are run 1's - and the ways' rule rising by
+// the flow's get-ups alone; by the minute's get-up only where they offer no lying frame. The tracker otherwise run
+// 1's: the minute's clips and the database's takes tracked, the planners at a fifth with their ways, a quarter of the
+// starts fallen. Three hours.
+// WHAT IT SAYS: against run 3 at the same iterations (1,000 and 2,500), whether the ways a flow generates teach the
+// tracker to get up as the motion capture's do - the question under the eighth night's live get-up, where the flow
+// gives every fall its own get-up.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 0,
+                .start_from = "../01_everything/flow.znet",
+                .then = .track_mocap,
+                .rollouts = 24,
+                .rollout_seconds = 20,
+                .getup_ways = true,
+            },
+        },
+        .getup_database = .{
+            .folder = "../../getups",
+            .takes = .{
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            .blends = .{ .rate_per_second = 0.333, .seconds = 0.3, .across_clips = true },
+            .aftermath_steps = 60,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            .fallen_starts = .{ .share = 0.25 },
+            .root_target = true,
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            // THE CHANGE: the rule rises by the flow's get-ups alone.
+            .teacher = .{
+                .planners = 8,
+                .lookaheads_kept = 4,
+                .planning = .{
+                    .candidates_per_planner = 16,
+                    .replan_interval = 8,
+                    .plan_following_share = 0.5,
+                    .trouble_planners = 8,
+                },
+                .ways = true,
+                .rise_from = .flow,
+            },
+            .candidate_batch_share = 0,
+            .phases = .{
+                .enabled = true,
+                .phase_one_iterations = 0,
+                .ramp_iterations = 0,
+                .label_share_after_ramp = 0.1,
+            },
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        // Three hours of the tracker's training; the flow trains none.
+        .stop_after_hours = 3,
+        .judge = .{ .at_iterations = .{ 1000, 2500 }, .every_iterations = 0 },
+        .probe = .{ .speeds = .{ 1, 2, 3, 4 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 1000,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

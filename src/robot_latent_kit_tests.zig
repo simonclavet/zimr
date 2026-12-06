@@ -25,6 +25,15 @@ const float64 = zm.float64;
 const nan = zm.nan;
 const normalize3 = zm.normalize3;
 const length3 = zm.length3;
+const rotate = zm.rotate;
+const splat = zm.splat;
+const Quat = zm.Quat;
+const pi = zm.pi;
+const Vec = zm.Vec;
+const dot3 = zm.dot3;
+const inf = zm.inf;
+const acosRad = zm.acosRad;
+const dot4 = zm.dot4;
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
 const track_resident = @import("robot_track_resident.zig");
@@ -39,8 +48,10 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Random = std.Random;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const ArrayList = std.ArrayList;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
+const indexOfScalar = std.mem.indexOfScalar;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Tensor = zn.Tensor(f32);
 const Graph = zn.Graph(f32);
@@ -56,7 +67,7 @@ const LatentKit = kit_mod.LatentKit;
 const NormedWorld = kit_mod.NormedWorld;
 const WorldForm = kit_mod.WorldForm;
 const WorldHeads = kit_mod.WorldHeads;
-const Resident = kit_mod.Resident;
+const ResidentData = kit_mod.ResidentData;
 const Start = kit_mod.Start;
 
 /// The model's eight parameter tensors, random at a sensible scale - in `packWeights`' order: the
@@ -303,10 +314,34 @@ fn uploadNormedWorld(owned: Allocator, kit: LatentKit(zn_mlp), seed: u32) !zn.Ml
     return mlp;
 }
 
+/// One step of the normed world model with its output a projected state, on zimrnum's graph: the output read by the
+/// three blocks of the kit's statistics (`LatentKit.anchor_at`), each tiled over the rows -
+/// z' = keep x z + mean + spread x output, the mean and the spread the feature's share of its projection's.
+fn projectedWorldStep(
+    graph: *Graph,
+    mlp: zn.Mlp(f32),
+    bound: []const Var,
+    z: Var,
+    reference: Var,
+    action: Var,
+    statistics: [3]Var,
+) !Var {
+    const state_and_reference: Var = try graph.concat(z, reference, 1);
+    const inputs: Var = try graph.concat(state_and_reference, action, 1);
+    const output: Var = try mlp.apply(graph, bound, inputs, null);
+    const share_of_projection: Var = try graph.add(statistics[0], try graph.mul(statistics[1], output));
+    const kept_state: Var = try graph.mul(statistics[2], z);
+    return graph.add(kept_state, share_of_projection);
+}
+
+/// What the normed world model's output is in a check against zimrnum (`normedWorldGradientsMatch`).
+const CheckedOutput = enum { change, projected_state };
+
 /// The kit's world model in the normed form against zimrnum's graph of the same `Mlp`, applied at every step of an
 /// 8-step window: every state of the rollout, and every weight's gradient of the summed loss - each step's mean squared
-/// error - for rows with `lead` columns in front of the world model's slice.
-fn normedWorldGradientsMatch(lead: u32) !void {
+/// error - for rows with `lead` columns in front of the world model's slice. With the output the change in its own
+/// units, or a projected state, each feature at a share of its own between a tenth and nine tenths.
+fn normedWorldGradientsMatch(lead: u32, checked_output: CheckedOutput) !void {
     const gpa: Allocator = testing_allocator;
     var arena: ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -323,15 +358,33 @@ fn normedWorldGradientsMatch(lead: u32) !void {
     // The kit: forward, then backward, on staged inputs and targets.
     var host: compute_host.Compute(zn_mlp) = .initCpu();
     const one_head: WorldHeads = .{};
-    const kit: LatentKit(zn_mlp) =
+    var kit: LatentKit(zn_mlp) =
         try .initInForm(&host, f, r, a, h, rows, steps, lead, 0, two_layer_normed_world, one_head);
-    host.element_count = @max(kit.total, @max(kit.dtotal, kit.param_count));
+    // The projected state's statistics after the kit's blocks: three blocks of the features.
+    const anchor_at: u32 = kit.total;
+    const is_projected: bool = checked_output == .projected_state;
+    if (is_projected) {
+        kit.anchor_at = anchor_at;
+    }
+    const acts_floats: u32 = anchor_at + 3 * f;
+    host.element_count = @max(acts_floats, @max(kit.dtotal, kit.param_count));
     const mlp: zn.Mlp(f32) = try uploadNormedWorld(owned, kit, 31);
-    const staging: []f32 = try owned.alloc(f32, kit.total);
+    const staging: []f32 = try owned.alloc(f32, acts_floats);
+    @memset(staging, 0);
     stageInputs(kit, staging, random);
     for (1..steps + 1) |step| {
         for (staging[kit.blockT(@intCast(step))..][0 .. rows * f]) |*t| {
             t.* = random.floatNorm(f32);
+        }
+    }
+    if (is_projected) {
+        for (0..f) |feature| {
+            const share: f32 = 0.1 + 0.8 * random.float(f32);
+            const projection_mean: f32 = 0.3 * random.floatNorm(f32);
+            const projection_spread: f32 = 0.5 + random.float(f32);
+            staging[anchor_at + feature] = share * projection_mean;
+            staging[anchor_at + f + feature] = share * projection_spread;
+            staging[anchor_at + 2 * f + feature] = 1 - share;
         }
     }
     host.upload(.acts, staging);
@@ -344,6 +397,18 @@ fn normedWorldGradientsMatch(lead: u32) !void {
     var graph: Graph = .init(owned);
     const g: *Graph = &graph;
     const bound: []Var = try mlp.bind(g, .trained, owned);
+    // The projected state's three blocks, each a row tiled over the rows.
+    var projection_statistics: [3]Var = undefined;
+    if (is_projected) {
+        const ones_column: Tensor = try .alloc(owned, &.{ rows, 1 });
+        @memset(ones_column.data, 1.0);
+        const ones: Var = try g.constant(ones_column);
+        for (&projection_statistics, 0..) |*statistic, block_index| {
+            const block_at: u32 = anchor_at + @as(u32, @intCast(block_index)) * f;
+            const row: Var = try g.constant(try blockTensor(owned, staging, block_at, 1, f, 0, f));
+            statistic.* = try g.matmul(ones, row);
+        }
+    }
     var z: Var = try g.constant(try blockTensor(owned, staging, kit.blockX(0), rows, kit.width, kit.lead, f));
     var states: [steps]Var = undefined;
     var total: ?Var = null;
@@ -353,7 +418,10 @@ fn normedWorldGradientsMatch(lead: u32) !void {
         const ref: Var = try g.constant(try blockTensor(owned, staging, block, rows, kit.width, kit.lead + f, r));
         const act: Var = try g.constant(try blockTensor(owned, staging, block, rows, kit.width, kit.lead + f + r, a));
         const target: Var = try g.constant(try blockTensor(owned, staging, kit.blockT(k + 1), rows, f, 0, f));
-        z = try normedWorldStep(g, mlp, bound, z, ref, act);
+        z = if (is_projected)
+            try projectedWorldStep(g, mlp, bound, z, ref, act, projection_statistics)
+        else
+            try normedWorldStep(g, mlp, bound, z, ref, act);
         states[step] = z;
         const term: Var = try g.mseLoss(z, target);
         total = if (total) |t| try g.add(t, term) else term;
@@ -384,26 +452,39 @@ fn normedWorldGradientsMatch(lead: u32) !void {
         }
     }
     try expect(at == kit.param_count);
-    report.print("\n  the normed form vs zimrnum (lead {d}), {d} weights: states within {e} (largest state {e}), " ++
-        "worst gradient difference {e} (largest gradient {e})\n", .{
+    report.print("\n  the normed form vs zimrnum (lead {d}, its output the {s}), {d} weights: states within {e} " ++
+        "(largest state {e}), worst gradient difference {e} (largest gradient {e})\n", .{
         lead,
+        @tagName(checked_output),
         at,
         worst_state,
         largest_state,
         worst,
         largest,
     });
-    // Measured: the states within 3.4e-7 of the largest, the gradients within 7.9e-7 of the largest.
+    // Measured, with the output the change: the states within 3.4e-7 of the largest, the gradients within 7.9e-7 of
+    // the largest.
     try expect(worst_state <= 1.0e-6 * largest_state);
     try expect(worst <= 2.0e-6 * largest);
 }
 
 test "robot_latent_kit: the world model in the normed form - its rollout and every gradient are zimrnum's" {
-    try normedWorldGradientsMatch(0);
+    try normedWorldGradientsMatch(0, .change);
 }
 
 test "robot_latent_kit: the normed form with goal columns in front, where the two widths differ" {
-    try normedWorldGradientsMatch(291);
+    try normedWorldGradientsMatch(291, .change);
+}
+
+test "robot_latent_kit: the normed form's output a projected state - its rollout and every gradient are zimrnum's" {
+    // The step is z' = keep x z + share x P: forward, each feature keeps its own share of itself; backward, the
+    // output's gradient is the projection's spread at its share, and the state's gradient passes on at the kept
+    // share alone - the residual path that carries all of it where the output is the change.
+    try normedWorldGradientsMatch(0, .projected_state);
+}
+
+test "robot_latent_kit: a projected state with goal columns in front, where the two widths differ" {
+    try normedWorldGradientsMatch(291, .projected_state);
 }
 
 test "robot_latent_kit: the normed form placed after another kit - only its own regions, and the same numbers" {
@@ -675,7 +756,7 @@ test "robot_latent_kit: two heads with goal columns in front, and in units of th
 }
 
 test "robot_latent_kit: two heads taking single decisions in units of the typical change are one head, bit for bit" {
-    // R7: in units of the typical change a step of one decision takes 1 x (mean + spread x output) - the one-head
+    // In units of the typical change a step of one decision takes 1 x (mean + spread x output) - the one-head
     // model's step exactly. A kit with the skip head and every step of 1 against the kit without it, the skip head's
     // weights random: every state, and every weight's gradient of the trunk and the one-step head, identical to the
     // bit; the skip head's gradient zero.
@@ -768,7 +849,8 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
     const table_width: u32 = zn_mlp.latTableWidth(f, r);
     const width: u32 = f + r + a;
     // The ring in the replay's own buffer, from 0. The acts: the wide blocks, the targets, the tables (a row per
-    // record, its number the record's), the normaliser (means 0, spreads 1), the start, the schedule.
+    // record, its number the record's), the normaliser (means 0, spreads 1), the start, the schedule, and the
+    // steps' clocks (`zn_mlp.lat_window_clocks`).
     const ring_at: u32 = 0;
     const blocks_at: u32 = 0;
     const targets_at: u32 = blocks_at + (steps + 1) * width;
@@ -776,7 +858,8 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
     const norm_at: u32 = table_at + capacity * table_width;
     const starts_at: u32 = norm_at + 2 * f;
     const schedule_at: u32 = starts_at + 2;
-    const total: u32 = schedule_at + steps + 1;
+    const clocks_at: u32 = schedule_at + steps + 1;
+    const total: u32 = clocks_at + (steps + 2) * zn_mlp.lat_record_clock_numbers;
     const acts: []f32 = try owned.alloc(f32, total);
     @memset(acts, 0.0);
     const ring: []f32 = try owned.alloc(f32, capacity * record_width);
@@ -788,7 +871,10 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
         ring[at + 1] = 10 * number + 1;
         ring[at + f] = number;
         ring[at + f + 1] = number * number;
-        ring[at + zn_mlp.latRecordTableRow(f, a)] = number;
+        // Each record's playhead: its own row as the origin, no steps, the clips' own speed.
+        const playhead_at: u32 = zn_mlp.latRecordClock(f, a);
+        ring[at + playhead_at] = number;
+        ring[at + playhead_at + 2] = 1;
         acts[table_at + record * table_width + f] = 100 + number;
     }
     acts[norm_at + f] = 1;
@@ -815,7 +901,9 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
         .targets_off = targets_at,
         .lat_schedule_on = 1,
         .lat_schedule_at = schedule_at,
+        .lat_clocks_off = clocks_at,
     };
+    host.run("lat_window_clocks", steps + 2);
     host.run("lat_gather", (steps + 1) * width);
     const gathered: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
     var checks: report.Checks = .{};
@@ -1046,25 +1134,28 @@ test "robot_latent_kit: Adam on the kit takes the CPU model's step" {
 }
 
 test "robot_latent_kit: a ring record is its live floats padded to four, as a simulator's block is" {
-    // Geno's record: 387 features, 75 actions, the table row and the root's pose of 7 are 470 live floats, in a record
-    // of 472.
-    try expectEqual(@as(u32, 472), zn_mlp.latRecordWidth(387, 75));
-    // Live floats that are a multiple of four already take no padding: 4 features, the row and the pose are 12.
-    try expectEqual(@as(u32, 12), zn_mlp.latRecordWidth(3, 0));
-    try expectEqual(@as(u32, 12), zn_mlp.latRecordWidth(4, 0));
+    // Geno's record: 387 features, 75 actions, the clock's 15 and the root's pose of 7 are 484 live floats - a record
+    // of 484, no padding.
+    try expectEqual(@as(u32, 484), zn_mlp.latRecordWidth(387, 75));
+    // Live floats that are a multiple of four already take no padding: 2 features, the clock and the pose are 24;
+    // 3 features are 25, padded to 28.
+    try expectEqual(@as(u32, 24), zn_mlp.latRecordWidth(2, 0));
+    try expectEqual(@as(u32, 28), zn_mlp.latRecordWidth(3, 0));
     // For every size: a multiple of four, never fewer than the live floats, never four or more above them - and the
-    // root pose, the last live floats, inside the record, right after the table row.
+    // root pose, the last live floats, inside the record, right after the clock.
     var features: u32 = 1;
     while (features <= 9) : (features += 1) {
         var actions: u32 = 0;
         while (actions <= 5) : (actions += 1) {
-            const live_floats: u32 = features + actions + 1 + zn_mlp.lat_root_pose_numbers;
+            const record_numbers: u32 = zn_mlp.lat_record_clock_numbers + zn_mlp.lat_root_pose_numbers;
+            const live_floats: u32 = features + actions + record_numbers;
             const width: u32 = zn_mlp.latRecordWidth(features, actions);
             try expectEqual(@as(u32, 0), width % 4);
             try expect(width >= live_floats);
             try expect(width - live_floats < 4);
             const pose_at: u32 = zn_mlp.latRecordRootPose(features, actions);
-            try expectEqual(zn_mlp.latRecordTableRow(features, actions) + 1, pose_at);
+            const clock_at: u32 = zn_mlp.latRecordClock(features, actions);
+            try expectEqual(clock_at + zn_mlp.lat_record_clock_numbers, pose_at);
             try expect(pose_at + zn_mlp.lat_root_pose_numbers <= width);
         }
     }
@@ -1113,11 +1204,11 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
     defer fleet.deinit();
 
     var host: compute_host.Compute(zn_mlp) = .initCpu();
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, 1000, 4, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, 1000, 4, 2, 4);
     defer resident.deinit();
     // A readback reaches the tables in the activations and the ring in its own buffer.
     host.element_count = @max(resident.end, resident.ring_end);
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     const actions: []f32 = try gpa.alloc(f32, 4 * track.actionSize(m));
     defer gpa.free(actions);
     for (actions, 0..) |*action, i| {
@@ -1147,8 +1238,13 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
             try expect(eql(f32, expected[0..resident.features], records[at..][0..resident.features]));
             const action: []const f32 = records[at + resident.features ..][0..resident.actions];
             try expect(eql(f32, fleet.replay.actionAt(env, index), action));
-            const frame: u32 = fleet.replay.frameAt(env, index);
-            try expect(records[at + resident.features + resident.actions] == float(frame));
+            // The reference's playhead: the origin's row among the tables' (the one clip's rows start at 0), the
+            // steps played since, the speed.
+            const head: rbt.ReferencePlayhead = fleet.replay.playheadAt(env, index);
+            const playhead_at: u32 = at + zn_mlp.latRecordClock(resident.features, resident.actions);
+            try expect(records[playhead_at] == float(head.origin));
+            try expect(records[playhead_at + 1] == float(head.steps));
+            try expect(records[playhead_at + 2] == head.speed);
             // The root's world pose: the state's root, as a pose writes itself down (`Pose.numbers`).
             const root_pose: rbt.Pose = .{
                 .pos = state.positions[fleet.root],
@@ -1179,10 +1275,28 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
         const pose_numbers: [zn_mlp.lat_root_pose_numbers]f32 = root_pose.numbers();
         const pose_at: u32 = zn_mlp.latTableRootPose(resident.features, resident.references);
         @memcpy(expected[pose_at..][0..zn_mlp.lat_root_pose_numbers], &pose_numbers);
+        const root_velocity: Vec = state.velocities[fleet.root];
+        const root_angular: Vec = state.angular[fleet.root];
+        const motion_numbers: [zn_mlp.lat_root_motion_numbers]f32 = .{
+            root_velocity[0],
+            root_velocity[1],
+            root_velocity[2],
+            root_angular[0],
+            root_angular[1],
+            root_angular[2],
+        };
+        const motion_at: u32 = zn_mlp.latTableRootMotion(resident.features, resident.references);
+        @memcpy(expected[motion_at..][0..zn_mlp.lat_root_motion_numbers], &motion_numbers);
+        // The feet's contacts: zeros, as the fleet's task names no feet.
+        const contacts_at: u32 = zn_mlp.latTableContacts(resident.features, resident.references);
+        @memset(expected[contacts_at..][0..zn_mlp.lat_table_contacts], 0);
         try expect(eql(f32, expected, acts[at..][0..resident.row]));
         const root_entry: []const f32 = reference_bodies[(frame * m.body_count + fleet.root) * body_numbers ..];
         try expect(eql(f32, root_entry[0..3], acts[at + pose_at ..][0..3]));
         try expect(eql(f32, root_entry[4..8], acts[at + pose_at + 3 ..][0..4]));
+        // The root's motion: the device's reference state's velocity and angular velocity, to the bit.
+        try expect(eql(f32, root_entry[8..11], acts[at + motion_at ..][0..3]));
+        try expect(eql(f32, root_entry[12..15], acts[at + motion_at + 3 ..][0..3]));
     }
     try expect(checked == 4 * 32);
 }
@@ -1290,6 +1404,29 @@ pub const FleetSetup = struct {
         }
     }
 
+    /// The fleet built again with `task` in place of the default one - on the same clips, with the robot's body names,
+    /// so that the task can name the robot's bodies.
+    pub fn useTask(self: *FleetSetup, task: track.Task) !void {
+        const m: *rbt.Model = &self.imported.model;
+        var fleet_options: track.Fleet.Options = .{
+            .envs = 4,
+            .capacity = 32,
+            .task = task,
+            .body_names = self.imported.names,
+        };
+        // The clips as `initTwoClips` assigns them, when there are two: character i on clip i mod 2.
+        var clips: [2]*const dance.Clip = .{ &self.clip, &self.clip };
+        var clip_count: usize = 1;
+        if (self.second_clip) |*second| {
+            clips[1] = second;
+            clip_count = 2;
+            fleet_options.clip_assignment = .by_character;
+        }
+        const fleet: *track.Fleet = try .init(self.gpa, m, clips[0..clip_count], fleet_options);
+        self.fleet.deinit();
+        self.fleet = fleet;
+    }
+
     pub fn deinit(self: *FleetSetup) void {
         self.gpa.free(self.actions_buffer);
         self.fleet.deinit();
@@ -1303,11 +1440,211 @@ pub const FleetSetup = struct {
     }
 };
 
+test "a reference at a speed: the fleet's between two frames is the clip resampled at that speed, within the line" {
+    // The baked get-up played at 0.8 from frame 8 against the same clip resampled at 0.8 (`dance.Clip.atSpeed`) and
+    // played as captured from its frame 10 - the same time, 8 / 0.8 - step by step for 40 physics steps. The two
+    // evaluations differ in what they interpolate: the fleet the two frames' states (each body's vectors on the line,
+    // the velocities times the speed), the resampled clip the coordinates, posed by the tree. Between frames a
+    // sixtieth of a second apart they agree within a millimetre and a degree, and their velocities within a few
+    // centimetres a second; at whole frames - every fifth step - the positions to the float's rounding.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    var resampled: dance.Clip = try setup.clip.atSpeed(m, 0.8);
+    defer resampled.deinit();
+    const resampled_fleet: *track.Fleet = try .init(gpa, m, &.{&resampled}, .{ .envs = 1, .capacity = 32 });
+    defer resampled_fleet.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    resampled_fleet.startAt(0, 0, 10);
+    fleet.startAt(0, 0, 8);
+    var largest_position_gap: f32 = 0;
+    var largest_rotation_gap: f32 = 0;
+    var largest_velocity_gap: f32 = 0;
+    var largest_whole_frame_gap: f32 = 0;
+    for (0..40) |step_index| {
+        const step: u32 = @intCast(step_index);
+        fleet.placePlayhead(0, .{ .origin = 8, .steps = step, .speed = 0.8 });
+        fleet.referenceAt(&setup.clip, 0);
+        resampled_fleet.placeReferenceAt(0, 10 + step);
+        resampled_fleet.referenceAt(&resampled, 0);
+        const between: track.State = fleet.reference.state;
+        const plain: track.State = resampled_fleet.reference.state;
+        const at_whole_frame: bool = step % 5 == 0;
+        for (1..m.body_count) |body| {
+            const position_gap: f32 = length3(between.positions[body] - plain.positions[body]);
+            const alignment: f32 = @abs(dot4(between.rotations[body], plain.rotations[body]));
+            const rotation_gap: f32 = 2 * acosRad(@min(alignment, 1));
+            const velocity_gap: f32 = length3(between.velocities[body] - plain.velocities[body]);
+            largest_position_gap = @max(largest_position_gap, position_gap);
+            largest_rotation_gap = @max(largest_rotation_gap, rotation_gap);
+            largest_velocity_gap = @max(largest_velocity_gap, velocity_gap);
+            if (at_whole_frame) {
+                largest_whole_frame_gap = @max(largest_whole_frame_gap, position_gap);
+            }
+        }
+    }
+    try expect(largest_position_gap < 1e-3);
+    try expect(largest_rotation_gap < 0.0175);
+    try expect(largest_velocity_gap < 0.05);
+    try expect(largest_whole_frame_gap < 1e-5);
+}
+
+test "a blend in the fleet: the reference moved by its own velocities through it, the leaving motion where it begins" {
+    // Character 1 on the dance, its reference blended at frame 60 into the dance's frame 200 over 18 physics steps
+    // (0.3 s) at 0.9 of its speed, the reference read (`Fleet.referenceAt`) as each physics step moves it on
+    // (`Fleet.advanceReferenceFrame`). Where the blend begins the reference is still the motion it leaves, to the bit.
+    // From each step to the next, through the blend and past its end - the dance then placed on the blend's last
+    // trajectory frame - every body moves as its velocities say (the trapezoid of the two steps' velocities, within a
+    // millimetre: 0.2 mm measured), so nothing jumps and the blend's velocities are its motion's.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const fleet: *track.Fleet = setup.fleet;
+    const env: usize = 1;
+    fleet.startAt(env, 1, 60);
+    const dance_clip: *const dance.Clip = fleet.clips[1];
+    fleet.referenceAt(dance_clip, env);
+    var previous: track.State = try .init(gpa, m.body_count);
+    defer previous.deinit(gpa);
+    previous.copyFrom(fleet.reference.state);
+    const blend_steps: u32 = 18;
+    fleet.startBlend(env, 1, 200, 0.9, blend_steps);
+    fleet.referenceAt(dance_clip, env);
+    for (1..m.body_count) |body| {
+        inline for (0..3) |k| {
+            try expectEqual(previous.positions[body][k], fleet.reference.state.positions[body][k]);
+        }
+    }
+    const step_seconds: f32 = m.opt.timestep;
+    var largest_gap: f32 = 0;
+    for (0..blend_steps + 3) |_| {
+        fleet.advanceReferenceFrame(env);
+        fleet.referenceAt(dance_clip, env);
+        const now: track.State = fleet.reference.state;
+        for (1..m.body_count) |body| {
+            const moved: Vec = now.positions[body] - previous.positions[body];
+            const expected: Vec = splat(0.5 * step_seconds) * (now.velocities[body] + previous.velocities[body]);
+            largest_gap = @max(largest_gap, length3(moved - expected));
+        }
+        previous.copyFrom(now);
+    }
+    report.print("\n  a blend in the fleet: the largest gap between a body's step and its velocities' {d:.5} m\n", .{
+        largest_gap,
+    });
+    try expect(!fleet.blends[env].isBlending());
+    try expect(!fleet.placements[env].isNone());
+    try expect(largest_gap < 1e-3);
+}
+
+test "a way in the fleet: the reference cut to it and placed, home playing on, judged against home, the cut back" {
+    // Character 1 on the dance at frame 60 - its home - given a way: the get-up's frame 30 at 0.9 of its speed,
+    // placed on the character's own trajectory frame. Its reference is then the way, its root over the character's
+    // on the floor and turned to its heading; its home is the dance where it stood, and plays on at its own speed
+    // beside the way - where character 0, started on the same moment and never given a way, has its reference. A
+    // decision stepped, the gap from home and the task's own limits are home's, not the way's. Cut back, the
+    // reference is home where home has got to.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const fleet: *track.Fleet = setup.fleet;
+    const get_up_clip_index: usize = 0;
+    const dance_clip_index: usize = 1;
+    const env: usize = 1;
+    const twin_on_home: usize = 0;
+    fleet.startAt(env, dance_clip_index, 60);
+    fleet.startAt(twin_on_home, dance_clip_index, 60);
+    try expect(!fleet.follows_way[env]);
+    try expectEqual(dance_clip_index, fleet.homeClipOf(env));
+    const home_clock_at_the_start: rbt.ReferenceClock = fleet.clockOf(env);
+
+    const character_trajectory: rbt.Pose = fleet.characterTrajectory(env);
+    const way: rbt.Way = .{ .clip = 0, .frame = 30, .speed = 0.9, .trajectory = .ofFloorPose(character_trajectory) };
+    fleet.beginWay(env, way);
+    try expect(fleet.follows_way[env]);
+    try expectEqual(get_up_clip_index, fleet.clip_of[env]);
+    try expectEqual(@as(u32, 30), fleet.frame[env]);
+    try expectEqual(@as(f32, 0.9), fleet.playheads[env].speed);
+    try expect(!fleet.blends[env].isBlending());
+    // The way's root stands over the character's root on the floor, turned to the character's heading.
+    fleet.referenceAt(fleet.clips[get_up_clip_index], env);
+    const way_root: rbt.Pose = .{
+        .pos = fleet.reference.state.positions[fleet.root],
+        .rot = fleet.reference.state.rotations[fleet.root],
+    };
+    const way_trajectory: rbt.Pose = rbt.trajectoryOf(way_root);
+    try expectApproxEqAbs(character_trajectory.pos[0], way_trajectory.pos[0], 1.0e-4);
+    try expectApproxEqAbs(character_trajectory.pos[1], way_trajectory.pos[1], 1.0e-4);
+    const heading_gap: f32 = rbt.angleBetween(character_trajectory.rot, way_trajectory.rot);
+    try expect(heading_gap < 1.0e-3);
+    // Home is the dance where it stood.
+    try expectEqual(dance_clip_index, fleet.homeClipOf(env));
+    const home_clock_kept: rbt.ReferenceClock = fleet.homeClockOf(env);
+    try expectEqual(home_clock_at_the_start.head.origin, home_clock_kept.head.origin);
+    try expectEqual(home_clock_at_the_start.head.steps, home_clock_kept.head.steps);
+    try expectEqual(home_clock_at_the_start.head.speed, home_clock_kept.head.speed);
+
+    // A decision stepped with no action: both clocks moved on by its physics steps, each at its own speed, and home
+    // is to the bit the reference of the character that stayed on it.
+    const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * fleet.action_width);
+    defer gpa.free(actions);
+    @memset(actions, 0);
+    const way_steps_before: u32 = fleet.playheads[env].steps;
+    const home_steps_before: u32 = home_clock_kept.head.steps;
+    _ = fleet.step(actions);
+    const steps_moved_by_the_way: u32 = fleet.playheads[env].steps - way_steps_before;
+    const steps_moved_by_home: u32 = fleet.homeClockOf(env).head.steps - home_steps_before;
+    try expect(steps_moved_by_the_way >= 1);
+    try expectEqual(steps_moved_by_the_way, steps_moved_by_home);
+    try expectEqual(fleet.playheads[twin_on_home].steps, fleet.homeClockOf(env).head.steps);
+    fleet.homeReferenceAt(env);
+    fleet.referenceAt(fleet.clips[dance_clip_index], twin_on_home);
+    for (1..m.body_count) |body| {
+        inline for (0..3) |axis| {
+            const home_number: f32 = fleet.home_reference.state.positions[body][axis];
+            const twin_number: f32 = fleet.reference.state.positions[body][axis];
+            try expectEqual(twin_number, home_number);
+        }
+    }
+    // The gap the step kept is the gap from HOME - a decision's drift from the dance it started on - and by the task's
+    // own limits the character still holds its home, whatever the get-up's frame it now follows looks like.
+    var character_state: track.State = try .init(gpa, m.body_count);
+    defer character_state.deinit(gpa);
+    track.stateOf(m, &fleet.data[env], &character_state);
+    const gap_from_home: rbt.ReturnGap = fleet.gapFromHome(character_state, fleet.home_reference.state);
+    const gap_kept: rbt.ReturnGap = fleet.return_gaps[env];
+    try expectEqual(gap_from_home.floor_distance, gap_kept.floor_distance);
+    try expectEqual(gap_from_home.head_height_gap, gap_kept.head_height_gap);
+    try expect(gap_kept.floor_distance < 0.2);
+    try expect(!fleet.outside_own_limits[env]);
+    report.print("\n  a way in the fleet: a decision on the way, {d:.3} m and {d:.3} m of head height from home\n", .{
+        gap_kept.floor_distance,
+        gap_kept.head_height_gap,
+    });
+
+    // Cut back: the reference is home again, where home has got to.
+    const home_clock_before_the_cut: rbt.ReferenceClock = fleet.homeClockOf(env);
+    fleet.returnHome(env);
+    try expect(!fleet.follows_way[env]);
+    try expectEqual(dance_clip_index, fleet.clip_of[env]);
+    const clock_after_the_cut: rbt.ReferenceClock = fleet.clockOf(env);
+    try expectEqual(home_clock_before_the_cut.head.origin, clock_after_the_cut.head.origin);
+    try expectEqual(home_clock_before_the_cut.head.steps, clock_after_the_cut.head.steps);
+    try expectEqual(home_clock_before_the_cut.head.speed, clock_after_the_cut.head.speed);
+    try expect(clock_after_the_cut.placement.isNone());
+}
+
 test "robot_latent_kit: the ring lies in its own buffer - the activations hold the tables and the starts alone" {
     // The resident data of a real fleet (the baked get-up) laid out from float 1,000 of the activations: the ring from
     // the replay buffer's start, as long as its records (`RecordRing.floats`), and in the activations the tables
-    // followed at once by the normaliser, the starts and their flags - no record among them. And a replay too long for
-    // the pages' ring - 2,000 decisions of 4 characters - refused by the ring's name.
+    // followed at once by the normaliser, the starts, their flags, their counted steps, their flags inside returns and
+    // the bodies' limits - no record among them. And a replay too long for the pages' ring - 2,000 decisions of 4
+    // characters - refused by the ring's name.
     const gpa: Allocator = testing_allocator;
     var setup: FleetSetup = undefined;
     try setup.init(gpa);
@@ -1316,7 +1653,8 @@ test "robot_latent_kit: the ring lies in its own buffer - the activations hold t
     const start: u32 = 1000;
     const rows: u32 = 4;
     const slots: u32 = 2;
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, setup.fleet, start, rows, slots);
+    const steps: u32 = 4;
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, setup.fleet, start, rows, slots, steps);
     defer resident.deinit();
     try expectEqual(@as(u32, 0), resident.ring.at);
     try expectEqual(resident.ring.floats(), resident.ring_end);
@@ -1326,7 +1664,22 @@ test "robot_latent_kit: the ring lies in its own buffer - the activations hold t
     const normaliser_floats: u32 = 2 * setup.features;
     const starts_floats: u32 = slots * 2 * rows;
     const flags_floats: u32 = slots * rows;
-    try expectEqual(resident.norm_at + normaliser_floats + starts_floats + flags_floats, resident.end);
+    const counted_floats: u32 = slots * rows;
+    const returns_floats: u32 = slots * rows;
+    const limit_floats: u32 = setup.imported.model.body_count * zn_mlp.lat_limit_numbers;
+    const before_limits: u32 = normaliser_floats + starts_floats + flags_floats + counted_floats + returns_floats;
+    try expectEqual(resident.limits_at, resident.norm_at + before_limits);
+    try expectEqual(resident.returns_at, resident.limits_at - returns_floats);
+    try expectEqual(resident.counted_at, resident.returns_at - counted_floats);
+    try expectEqual(resident.limits_at + limit_floats, resident.parents_at);
+    // The parents, then the clocks of every row's gathered steps and one past them, then their kept bodies; then the
+    // end.
+    const body_count: u32 = @intCast(setup.imported.model.body_count);
+    const clock_slots: u32 = rows * (steps + 2);
+    try expectEqual(resident.parents_at + body_count, resident.clocks_at);
+    try expectEqual(resident.clocks_at + clock_slots * zn_mlp.lat_record_clock_numbers, resident.kept_bodies_at);
+    const kept_floats: u32 = clock_slots * body_count * zn_mlp.lat_kept_body_numbers;
+    try expectEqual(resident.kept_bodies_at + kept_floats, resident.end);
     // THE RING TOO LONG for the pages' buffer.
     const long_replay: *track.Fleet = try .init(gpa, &setup.imported.model, &.{&setup.clip}, .{
         .envs = 4,
@@ -1335,7 +1688,179 @@ test "robot_latent_kit: the ring lies in its own buffer - the activations hold t
     defer long_replay.deinit();
     const record: u32 = zn_mlp.latRecordWidth(setup.features, setup.actions);
     try expect(4 * 2000 * record > zn_mlp.ring_len);
-    try expectError(error.KitRingTooSmall, Resident(zn_mlp).init(gpa, &host, long_replay, start, rows, slots));
+    try expectError(
+        error.KitRingTooSmall,
+        ResidentData(zn_mlp).init(gpa, &host, long_replay, start, rows, slots, steps),
+    );
+}
+
+test "robot_latent_kit: a slot's table written again - as a whole upload would write it, the other clip's untouched" {
+    // A SLOT (`ResidentData.uploadClipTable`): a clip whose frames the host rewrites in place while the run goes on.
+    // The robot on its two clips; the dance's frames overwritten by the get-up's, frame after frame - the get-up's
+    // round again where the dance is longer - and its table written again alone. Its rows are then what a whole upload
+    // of the clips as they now are writes, to the bit; they are not what they were; the get-up's rows are as before.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, 1000, 4, 2, 4);
+    defer resident.deinit();
+    host.element_count = @max(resident.end, resident.ring_end);
+    _ = try resident.uploadTables(fleet);
+    const getup_numbers: usize = fleet.clips[0].frame_count * resident.row;
+    const slot_numbers: usize = fleet.clips[1].frame_count * resident.row;
+    const getup_at: u32 = resident.rowAt(0, 0);
+    const slot_at: u32 = resident.rowAt(1, 0);
+    const Rows = struct {
+        getup: []f32,
+        slot: []f32,
+
+        fn read(
+            rows_gpa: Allocator,
+            acts: []const f32,
+            at: [2]u32,
+            numbers: [2]usize,
+        ) !@This() {
+            const getup: []f32 = try rows_gpa.dupe(f32, acts[at[0]..][0..numbers[0]]);
+            errdefer rows_gpa.free(getup);
+            const slot: []f32 = try rows_gpa.dupe(f32, acts[at[1]..][0..numbers[1]]);
+            return .{ .getup = getup, .slot = slot };
+        }
+
+        fn free(rows: @This(), rows_gpa: Allocator) void {
+            rows_gpa.free(rows.getup);
+            rows_gpa.free(rows.slot);
+        }
+    };
+    const places = [2]u32{ getup_at, slot_at };
+    const sizes = [2]usize{ getup_numbers, slot_numbers };
+    const before: Rows = try .read(gpa, host.readLatest(.acts) orelse return error.NoReadback, places, sizes);
+    defer before.free(gpa);
+    // The dance overwritten by the get-up, in place: the fleet's own clip, its frame count kept.
+    const slot_clip: *dance.Clip = &setup.second_clip.?;
+    const getup_clip: *const dance.Clip = &setup.clip;
+    const numbers_a_frame: usize = slot_clip.nq;
+    for (0..slot_clip.frame_count) |frame| {
+        const source_frame: usize = frame % getup_clip.frame_count;
+        const slot_pose: []f32 = slot_clip.targets[frame * numbers_a_frame ..][0..numbers_a_frame];
+        @memcpy(slot_pose, getup_clip.pose(source_frame));
+    }
+    try resident.uploadClipTable(fleet, 1);
+    const written: Rows = try .read(gpa, host.readLatest(.acts) orelse return error.NoReadback, places, sizes);
+    defer written.free(gpa);
+    _ = try resident.uploadTables(fleet);
+    const whole: Rows = try .read(gpa, host.readLatest(.acts) orelse return error.NoReadback, places, sizes);
+    defer whole.free(gpa);
+    var checks: report.Checks = .{};
+    checks.holds(eql(f32, written.slot, whole.slot), "the slot's rows written alone are not a whole upload's\n", .{});
+    checks.holds(!eql(f32, written.slot, before.slot), "the slot's rows are what they were\n", .{});
+    checks.holds(eql(f32, written.getup, before.getup), "the get-up's rows changed with the slot's\n", .{});
+    report.print("a slot's table written again: {d} rows of {d} numbers, as a whole upload writes them\n", .{
+        fleet.clips[1].frame_count,
+        resident.row,
+    });
+    try checks.finish();
+}
+
+test "robot_latent_kit: the reference's feet in the tables - each clip's own contacts, and its own contact heights" {
+    // The robot on its two clips, its task naming its feet, the left's then the right's. Every table row's two contacts
+    // are what BlinkMimic's rule finds in its clip (`rbt.referenceFootContacts`) from the feet's heights and speeds
+    // across the floor in the clip's reference states - each clip against its own floor; each foot is down at some
+    // frames and up at others; every row's two contact heights are its clip's two floors plus the rule's margin, the
+    // clips' differing; and the contact term's feet are the task's.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const task: track.Task = .{ .contact_feet = .{ "foot_left", "foot_right" } };
+    try setup.useTask(task);
+    const fleet: *track.Fleet = setup.fleet;
+    const m: *rbt.Model = &setup.imported.model;
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, 1000, 4, 2, 4);
+    defer resident.deinit();
+    host.element_count = @max(resident.end, resident.ring_end);
+    const feet: [2]usize = try resident.uploadTables(fleet) orelse return error.NoContactFeet;
+    const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    var checks: report.Checks = .{};
+    const named: [2]usize = (try track.contactFeet(task.contact_feet, setup.imported.names)).?;
+    checks.holds(eql(usize, &feet, &named), "the feet {any}, the task's {any}\n", .{ feet, named });
+    // Each clip's feet read by hand from its reference states, against its rows.
+    var state: track.State = try .init(gpa, m.body_count);
+    defer state.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const rule: rbt.ReferenceContactRule = task.reference_contacts;
+    const contacts_at: u32 = zn_mlp.latTableContacts(resident.features, resident.references);
+    var floors: [4]f32 = undefined;
+    var down_counts: [2]usize = .{ 0, 0 };
+    var frame_total: usize = 0;
+    for (fleet.clips, 0..) |clip, clip_index| {
+        const frames: usize = clip.frame_count;
+        const heights: []f32 = try gpa.alloc(f32, 2 * frames);
+        defer gpa.free(heights);
+        const speeds: []f32 = try gpa.alloc(f32, 2 * frames);
+        defer gpa.free(speeds);
+        for (0..frames) |frame| {
+            fleet.referenceStateInto(clip, @intCast(frame), &data, &state);
+            for (named, 0..) |foot, side| {
+                const velocity: Vec = state.velocities[foot];
+                heights[side * frames + frame] = state.positions[foot][2];
+                speeds[side * frames + frame] = @sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            }
+        }
+        const sorted: []f32 = try gpa.alloc(f32, frames);
+        defer gpa.free(sorted);
+        const expected: []f32 = try gpa.alloc(f32, frames);
+        defer gpa.free(expected);
+        for (0..2) |side| {
+            const foot_heights: []const f32 = heights[side * frames ..][0..frames];
+            const foot_speeds: []const f32 = speeds[side * frames ..][0..frames];
+            const clip_floor: f32 = rbt.referenceFootContacts(foot_heights, foot_speeds, rule, sorted, expected);
+            floors[2 * clip_index + side] = clip_floor;
+            const contact_height: f32 = clip_floor + rule.margin;
+            var rows_agree: bool = true;
+            var heights_agree: bool = true;
+            for (expected, 0..) |contact, frame| {
+                const feet_at: u32 = resident.rowAt(clip_index, frame) + contacts_at;
+                rows_agree = rows_agree and acts[feet_at + side] == contact;
+                heights_agree = heights_agree and acts[feet_at + 2 + side] == contact_height;
+                const down: usize = @trunc(contact);
+                down_counts[side] += down;
+            }
+            checks.holds(rows_agree, "clip {d}, foot {d}: the table's contacts are not the rule's\n", .{
+                clip_index,
+                side,
+            });
+            checks.holds(heights_agree, "clip {d}, foot {d}: the table's heights are not the floor's {d} + margin\n", .{
+                clip_index,
+                side,
+                clip_floor,
+            });
+        }
+        frame_total += frames;
+    }
+    for (down_counts, 0..) |down_count, side| {
+        checks.holds(down_count > 0 and down_count < frame_total, "foot {d} down at {d} of {d} frames\n", .{
+            side,
+            down_count,
+            frame_total,
+        });
+    }
+    // The clips' own heights differ: one height for both would misread a clip's feet.
+    const clips_differ: bool = floors[0] != floors[2] or floors[1] != floors[3];
+    checks.holds(clips_differ, "the two clips' floors are the same: {any}\n", .{floors});
+    report.print("the reference's contacts: the left foot down at {d} of {d} frames, the right at {d}; floors " ++
+        "{any} m, each foot down below its clip's floor plus {d:.3} m\n", .{
+        down_counts[0],
+        frame_total,
+        down_counts[1],
+        floors,
+        rule.margin,
+    });
+    try checks.finish();
 }
 
 test "robot_latent_kit: the gather assembles on the GPU exactly the windows the CPU would" {
@@ -1354,10 +1879,10 @@ test "robot_latent_kit: the gather assembles on the GPU exactly the windows the 
     const steps: u32 = 4;
     const kit: LatentKit(zn_mlp) =
         try .init(&host, setup.features, setup.references, setup.actions, 16, rows, steps, 0, 0);
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     host.element_count = resident.end;
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..40) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -1434,7 +1959,7 @@ test "robot_latent_kit: windows staged from a second ring are gathered from that
     const kit: LatentKit(zn_mlp) =
         try .init(&host, setup.features, setup.references, setup.actions, 16, rows, steps, 0, 0);
     const slots: u32 = 2;
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, slots);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, slots, kit.steps);
     defer resident.deinit();
     // After the characters' ring in the replay's buffer, as a planner's candidates' ring is placed.
     var second_ring: kit_mod.RecordRing = .{
@@ -1444,7 +1969,7 @@ test "robot_latent_kit: windows staged from a second ring are gathered from that
         .record = resident.ring.record,
     };
     host.element_count = @max(resident.end, second_ring.at + second_ring.floats());
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..40) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -1582,10 +2107,10 @@ test "robot_latent_kit: the world model's gate numbers - its error, the no-chang
         try .init(&host, setup.features, setup.references, setup.actions, 16, rows, steps, 0, 0);
     kit.stats_at = kit.param_count + kit.policy_count;
     const stats_end: u32 = kit.stats_at.? + kit_mod.DeviceStats.floats;
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 1);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 1, kit.steps);
     defer resident.deinit();
     host.element_count = @max(resident.end, stats_end);
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..40) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -1700,7 +2225,7 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
         try .init(&host, setup.features, setup.references, setup.actions, 16, rows, steps, 0, 0);
     kit.stats_at = kit.param_count + kit.policy_count;
     const stats_end: u32 = kit.stats_at.? + kit_mod.DeviceStats.reserved_floats;
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 1);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 1, kit.steps);
     defer resident.deinit();
     const f: u32 = setup.features;
     // The weights and the kinds after the resident data, as a learner places them.
@@ -1709,7 +2234,7 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
     kit.loss_weights_at = weights_at;
     kit.feature_kinds_at = kinds_at;
     host.element_count = @max(kinds_at + f, stats_end);
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..40) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -1857,10 +2382,10 @@ test "robot_latent_kit: trained on gathered windows, the kit follows the CPU mod
     );
     // A stats block just past the networks' weights: the world model's loss for the log beside the page's.
     kit.stats_at = kit.param_count + kit.policy_count;
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     host.element_count = resident.end;
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..60) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -2004,9 +2529,10 @@ const GoalSlots = enum { none, zeros, root_target };
 /// and the contiguous goal block holds the same for steps 1..steps - against the CPU learner's own recipe
 /// (`referenceStateInto`, `local`, `toNormal`), BITWISE. And the world model's slice must be exactly what it is
 /// without a lead. With the root target's slots after the goal's features (`GoalSlots`), the gather writes them as
-/// zeros - or, with a root imagined, the first row's as its root target, the root where the window starts and the
-/// reference's root at each row's goal into the root's blocks, all bitwise: the kit's rows and the root's blocks hold a
-/// marker before it, so a number it left alone shows.
+/// zeros - or, with a root imagined, the first row's as its root target, and into the root's blocks the root where the
+/// window starts and, at each later step, the root its record holds - a window of records is judged against where the
+/// character went - all bitwise: the kit's rows and the root's blocks hold a marker before it, so a number it left
+/// alone shows.
 fn expectGatherFillsGoals(gpa: Allocator, slots: GoalSlots) !void {
     var setup: FleetSetup = undefined;
     try setup.init(gpa);
@@ -2021,7 +2547,7 @@ fn expectGatherFillsGoals(gpa: Allocator, slots: GoalSlots) !void {
     const goal_width: u32 = if (slots == .none) f else f + root_target_size;
     var kit: LatentKit(zn_mlp) =
         try .init(&host, f, setup.references, setup.actions, 16, rows, steps, goal_width, 0);
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     // The root's blocks after the resident data, with a root imagined.
     const root_floats: u32 = LatentKit(zn_mlp).ImaginedRoot.rootBlockFloats(steps, rows);
@@ -2035,11 +2561,12 @@ fn expectGatherFillsGoals(gpa: Allocator, slots: GoalSlots) !void {
             .velocity_column = 0,
             .angular_column = 0,
             .decision_seconds = 0,
+            .feeds_policy = true,
             .gradient_at = 0,
         };
         host.element_count = resident.end + root_floats + goal_root_floats;
     }
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     // A marker in every number of the kit's own activations and of the root's blocks, which the gather writes over
     // where it writes.
     const marker: f32 = 7.0;
@@ -2091,7 +2618,8 @@ fn expectGatherFillsGoals(gpa: Allocator, slots: GoalSlots) !void {
         var first_root: rbt.Pose = .identity;
         for (0..steps + 1) |step| {
             const index: u64 = start.index + step;
-            // The goal: the reference at this record's frame, as the CPU learner computes it.
+            // The goal: the reference at this record's frame, as the CPU learner computes it - and its root, where
+            // the first row's root target aims.
             fleet.referenceStateInto(&setup.clip, fleet.replay.frameAt(start.env, index), &data, &state);
             const goal_root: rbt.Pose = .{ .pos = state.positions[fleet.root], .rot = state.rotations[fleet.root] };
             track.local(state, fleet.root, raw);
@@ -2116,16 +2644,16 @@ fn expectGatherFillsGoals(gpa: Allocator, slots: GoalSlots) !void {
                 .pos = state.positions[fleet.root],
                 .rot = state.rotations[fleet.root],
             };
-            // The root's blocks, with a root imagined: the window's first root, and the reference's root at the goal
-            // of the row before - as a pose writes itself down.
+            // The root's blocks, with a root imagined: the window's first root, and at each later step the root its
+            // record holds - as a pose writes itself down.
             if (kit.imagined_root) |root| {
                 if (step == 0) {
                     first_root = character_root;
                     const root_at: usize = root.roots_at + row * pose_numbers;
                     try expect(eql(f32, &character_root.numbers(), acts[root_at..][0..pose_numbers]));
                 } else {
-                    const goal_root_at: usize = root.goal_roots_at + ((step - 1) * rows + row) * pose_numbers;
-                    try expect(eql(f32, &goal_root.numbers(), acts[goal_root_at..][0..pose_numbers]));
+                    const recorded_root_at: usize = root.goal_roots_at + ((step - 1) * rows + row) * pose_numbers;
+                    try expect(eql(f32, &character_root.numbers(), acts[recorded_root_at..][0..pose_numbers]));
                 }
             }
             // The root target's slots, past the goal's features: the first row's its exact target with a root
@@ -2163,6 +2691,37 @@ fn randomPose(random: Random) rbt.Pose {
     return pose;
 }
 
+/// A random pose standing upright: a random place, a random heading about the vertical - as a character's root stands,
+/// where its heading is never undefined.
+fn randomUprightPose(random: Random) rbt.Pose {
+    const position: rbt.Vec = vec(random.floatNorm(f32), random.floatNorm(f32), 1 + 0.1 * random.floatNorm(f32));
+    const heading: f32 = pi * (2 * random.float(f32) - 1);
+    const pose: rbt.Pose = .{ .pos = position, .rot = zm.quatFromAxisAngle(vec(0, 0, 1), heading) };
+    return pose;
+}
+
+/// THE REWARD's CRITIC IN A STAGED KIT (`stageImaginedRootKit`): its hidden widths, the factor its last layer's
+/// weights and bias are drawn at past PyTorch's start - a value large enough that its share of the policy's gradient
+/// is plain - and whether its first layer reads the view alone, its weights on the state's own features and on the
+/// goal at 0, so that the state reaches the value only through the view's backward.
+const StagedCriticShape = struct {
+    hidden: [2]u32 = .{ 16, 8 },
+    output_scale: f32 = 1.0,
+    view_only: bool = false,
+};
+
+/// The reward as a staged kit's loss (`ImaginedRootShape.reward`): its discount a decision, SuperMimic's scales, the
+/// fall each state's soft termination is read at, and where the contact term is charged, its feet - the reference's
+/// contacts drawn 0 or 1 at random, each foot's contact height its own at every state.
+const ImaginedRewardShape = struct {
+    discount: f32,
+    scales: rbt.SuperMimicScales,
+    fall: rbt.SoftFall,
+    contact_feet: ?rbt.ContactFeet = null,
+    /// The reward's critic, its value past the horizon in the loss (`ImaginedRoot.RewardCritic`); null, none.
+    critic: ?StagedCriticShape = null,
+};
+
 /// The shape of a kit whose policy reads its root target (`stageImaginedRootKit`): its sizes, where the root's
 /// velocities sit among the features, a decision's seconds, the scale of the policy's first-layer weights on the root
 /// target's slots (every other weight of the policy at 0.1), and the root's cost's two weights (`ImaginedRoot`).
@@ -2180,6 +2739,16 @@ const ImaginedRootShape = struct {
     slot_weight_scale: f32 = 0.1,
     root_position_weight: f32 = 0,
     root_rotation_weight: f32 = 0,
+    /// SuperMimic's reward as the policy's loss (`ImaginedRoot.RewardLoss`), the features read as a character's
+    /// (`rbt.LocalLayout`: 16 a body and the up's 3); null, SuperTrack's distance.
+    reward: ?ImaginedRewardShape = null,
+    /// The window's first roots and every goal's root upright (`randomUprightPose`), rather than turned at random.
+    upright_roots: bool = false,
+    /// The scale from the policy's raw action to the action given (`LatentKit.action_scale`).
+    action_scale: f32 = 1.0,
+    /// The world model's output a projected state (`LatentKit.anchor_at`), each feature at a share of its own
+    /// between three and seven tenths: every step keeps part of the state, and the gradient with it.
+    projected_state: bool = false,
 };
 
 /// A KIT WHOSE POLICY READS ITS ROOT TARGET (`LatentKit.imagined_root`), staged as a gather leaves one: a world model
@@ -2259,6 +2828,47 @@ const ImaginedRootKit = struct {
     }
 };
 
+/// The reward's critic's starting numbers in a staged kit (`stageImaginedRootKit`): its network as the learner starts
+/// it (`RewardCritic.writeStartingParams`), its last layer scaled by the shape's factor and - for a view alone - its
+/// first layer's weights on the state's features and the goal at 0; an affine of its own, each column's shift and
+/// scale at random, so that the input's gradient goes through a scale that is not 1; and the start's root upright,
+/// a pose as the gather leaves one.
+fn stageRewardCritic(
+    owned: Allocator,
+    random: Random,
+    critic: LatentKit(zn_mlp).ImaginedRoot.RewardCritic,
+    staged_critic: StagedCriticShape,
+    features: u32,
+    weights: []f32,
+    staging: []f32,
+) !void {
+    const critic_rng: zn.Rng = .init(random.int(u32));
+    try critic.writeStartingParams(owned, critic_rng, weights);
+    const layers: []const kit_mlp.KitLayer = critic.network.layers;
+    const last_layer: kit_mlp.KitLayer = layers[layers.len - 1];
+    const last_floats: u32 = last_layer.input_width * last_layer.output_width + last_layer.output_width;
+    for (weights[last_layer.weights_offset..][0..last_floats]) |*weight| {
+        weight.* *= staged_critic.output_scale;
+    }
+    // The input is [the state's features | the goal | the view]: W's first 2 f rows, [input][unit], read the first two.
+    if (staged_critic.view_only) {
+        const first_layer: kit_mlp.KitLayer = layers[0];
+        const state_and_goal: u32 = 2 * features;
+        @memset(weights[first_layer.weights_offset..][0 .. state_and_goal * first_layer.output_width], 0);
+    }
+    const width: u32 = critic.width;
+    for (weights[critic.affine_at..][0..width], weights[critic.affine_at + width ..][0..width]) |*shift, *scale| {
+        shift.* = 0.2 * random.floatNorm(f32);
+        scale.* = 0.5 + random.float(f32);
+    }
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    for (0..critic.rows) |row| {
+        const start_root: rbt.Pose = randomUprightPose(random);
+        const start_numbers: [zn_mlp.lat_root_pose_numbers]f32 = start_root.numbers();
+        @memcpy(staging[critic.start_root_at + row * pose_numbers ..][0..pose_numbers], &start_numbers);
+    }
+}
+
 fn stageImaginedRootKit(
     owned: Allocator,
     host: *compute_host.Compute(zn_mlp),
@@ -2282,26 +2892,90 @@ fn stageImaginedRootKit(
         shape.policy_hidden,
     );
     const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
-    const root_floats: u32 = LatentKit(zn_mlp).ImaginedRoot.rootBlockFloats(steps, rows);
-    const goal_root_floats: u32 = LatentKit(zn_mlp).ImaginedRoot.goalRootBlockFloats(steps, rows);
+    const Root = LatentKit(zn_mlp).ImaginedRoot;
+    const root_floats: u32 = Root.rootBlockFloats(steps, rows);
+    const goal_root_floats: u32 = Root.goalRootBlockFloats(steps, rows);
     const norm_at: u32 = kit.total;
     const roots_at: u32 = norm_at + 2 * f;
     const goal_roots_at: u32 = roots_at + root_floats;
-    const acts_end: u32 = goal_roots_at + goal_root_floats;
-    const gradients_end: u32 = kit.dtotal + rows * zn_mlp.lat_root_gradient_numbers;
+    // With the reward as the loss: its numbers' block for the forward kernel the test scores the rollout by, after the
+    // roots, and the reward's pose gradients after the root's carried gradient.
+    const has_reward: bool = shape.reward != null;
+    const reward_at: u32 = goal_roots_at + goal_root_floats;
+    const reward_floats: u32 = if (has_reward) Root.rewardBlockFloats(steps, rows) else 0;
+    const contacts_at: u32 = reward_at + reward_floats;
+    const has_contacts: bool = if (shape.reward) |reward| reward.contact_feet != null else false;
+    const contact_floats: u32 = if (has_contacts) Root.contactBlockFloats(steps, rows) else 0;
+    // The survival's block after the contacts, and its terminations' gradients after the pose gradients.
+    const survival_at: u32 = contacts_at + contact_floats;
+    const survival_floats: u32 = if (has_reward) Root.survivalBlockFloats(steps, rows) else 0;
+    // A projected state's statistics, where the shape asks for one: three blocks of the features after the survival's.
+    const anchor_at: u32 = survival_at + survival_floats;
+    const anchor_floats: u32 = if (shape.projected_state) 3 * f else 0;
+    const acts_end: u32 = anchor_at + anchor_floats;
+    const carried_end: u32 = kit.dtotal + rows * zn_mlp.lat_root_gradient_numbers;
+    const pose_gradient_floats: u32 = if (has_reward) Root.rewardPoseGradientFloats(steps, rows) else 0;
+    const termination_gradient_at: u32 = carried_end + pose_gradient_floats;
+    const termination_gradient_floats: u32 = if (has_reward) Root.terminationGradientFloats(steps, rows) else 0;
+    const gradients_end: u32 = termination_gradient_at + termination_gradient_floats;
     kit.norm_at = norm_at;
+    kit.action_scale = shape.action_scale;
+    if (shape.projected_state) {
+        kit.anchor_at = anchor_at;
+    }
     kit.imagined_root = .{
         .roots_at = roots_at,
         .goal_roots_at = goal_roots_at,
         .velocity_column = shape.velocity_column,
         .angular_column = shape.angular_column,
         .decision_seconds = shape.decision_seconds,
+        .feeds_policy = true,
         .gradient_at = kit.dtotal,
         .position_weight = shape.root_position_weight,
         .rotation_weight = shape.root_rotation_weight,
     };
-    host.element_count = @max(@max(acts_end, gradients_end), kit.param_count + kit.policy_count);
-    const weights: []f32 = try owned.alloc(f32, kit.param_count + kit.policy_count);
+    if (shape.reward) |reward| {
+        const character_bodies: u32 = (f - 3) / 16;
+        const is_character: bool = 16 * character_bodies + 3 == f;
+        try expect(is_character);
+        const bodies: u32 = character_bodies + 1;
+        const local_layout: rbt.LocalLayout = .of(bodies);
+        const contacts: ?Root.ImaginedContacts = if (reward.contact_feet) |feet| .{
+            .at = contacts_at,
+            .feet = feet.bodies,
+        } else null;
+        kit.imagined_root.?.reward = .{
+            .at = reward_at,
+            .bodies = bodies,
+            .root_body = 1,
+            .up_column = local_layout.up_at,
+            .scales = reward.scales,
+            .fall = reward.fall,
+            .contacts = contacts,
+        };
+        kit.imagined_root.?.reward_loss = .{
+            .pose_gradient_at = carried_end,
+            .discount = reward.discount,
+            .survival_at = survival_at,
+            .termination_gradient_at = termination_gradient_at,
+        };
+    }
+    // The reward's critic, where staged: its regions after everything else, its network's parameters and its
+    // normaliser's after the policy's.
+    var layout: kit_mlp.KitLayout = .{
+        .params_floats = kit.param_count + kit.policy_count,
+        .acts_floats = acts_end,
+        .dacts_floats = gradients_end,
+    };
+    const critic_shape: ?StagedCriticShape = if (shape.reward) |reward| reward.critic else null;
+    if (critic_shape) |staged_critic| {
+        const bodies: u32 = (f - 3) / 16 + 1;
+        const network_shape: Root.RewardCritic.Shape = .{ .hidden = staged_critic.hidden };
+        const critic: Root.RewardCritic = try .init(owned, &layout, steps, rows, f, bodies, network_shape, .{});
+        kit.imagined_root.?.reward_loss.?.critic = critic;
+    }
+    host.element_count = @max(@max(layout.acts_floats, layout.dacts_floats), layout.params_floats);
+    const weights: []f32 = try owned.alloc(f32, layout.params_floats);
     kit.packWeights(world, weights[0..kit.param_count]);
     const policy_weights: []f32 = weights[kit.p_at..][0..kit.policy_count];
     for (policy_weights) |*weight| {
@@ -2320,7 +2994,7 @@ fn stageImaginedRootKit(
     @memset(policy_weights[applied_block..][0 .. shape.actions * hp], 0);
     // Every wide row random - the rollout writes over its state, action and slot columns - then the normaliser, the
     // first roots, every goal's root, and a marker where the later roots go.
-    const staging: []f32 = try owned.alloc(f32, acts_end);
+    const staging: []f32 = try owned.alloc(f32, layout.acts_floats);
     for (staging) |*number| {
         number.* = random.floatNorm(f32);
     }
@@ -2333,8 +3007,10 @@ fn stageImaginedRootKit(
     for (0..steps) |step| {
         for (0..rows) |row| {
             const in_block: usize = (step * rows + row) * pose_numbers;
-            const root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = randomPose(random).numbers();
-            const goal_numbers: [zn_mlp.lat_root_pose_numbers]f32 = randomPose(random).numbers();
+            const root_pose: rbt.Pose = if (shape.upright_roots) randomUprightPose(random) else randomPose(random);
+            const goal_pose: rbt.Pose = if (shape.upright_roots) randomUprightPose(random) else randomPose(random);
+            const root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = root_pose.numbers();
+            const goal_numbers: [zn_mlp.lat_root_pose_numbers]f32 = goal_pose.numbers();
             if (step == 0) {
                 @memcpy(staging[roots_at + in_block ..][0..pose_numbers], &root_numbers);
             } else {
@@ -2345,6 +3021,33 @@ fn stageImaginedRootKit(
     }
     // The last state's roots, which only the rollout writes.
     @memset(staging[roots_at + steps * rows * pose_numbers ..][0 .. rows * pose_numbers], 7.0);
+    // The projected state's statistics: each feature's share, its share of its projection's mean and spread, and what
+    // it keeps of itself.
+    if (shape.projected_state) {
+        for (0..f) |feature| {
+            const share: f32 = 0.3 + 0.4 * random.float(f32);
+            const projection_mean: f32 = 0.2 * random.floatNorm(f32);
+            const projection_spread: f32 = 0.5 + random.float(f32);
+            staging[anchor_at + feature] = share * projection_mean;
+            staging[anchor_at + f + feature] = share * projection_spread;
+            staging[anchor_at + 2 * f + feature] = 1 - share;
+        }
+    }
+    // The reference's feet at every state: each foot down or up at random, then each foot's own contact height.
+    const feet_floats: u32 = zn_mlp.lat_table_contacts;
+    const state_count: u32 = contact_floats / feet_floats;
+    for (0..state_count) |state| {
+        const feet_at: u32 = contacts_at + @as(u32, @intCast(state)) * feet_floats;
+        const feet: rbt.ContactFeet = shape.reward.?.contact_feet.?;
+        for (0..2) |foot| {
+            staging[feet_at + foot] = if (random.boolean()) 1 else 0;
+            staging[feet_at + 2 + foot] = feet.heights[foot];
+        }
+    }
+    if (critic_shape) |staged_critic| {
+        const critic: LatentKit(zn_mlp).ImaginedRoot.RewardCritic = kit.imagined_root.?.reward_loss.?.critic.?;
+        try stageRewardCritic(owned, random, critic, staged_critic, f, weights, staging);
+    }
     const staged: ImaginedRootKit = .{
         .kit = kit,
         .shape = shape,
@@ -2497,6 +3200,15 @@ test "robot_latent_kit: the policy's gradient through the imagined root is its l
     try expectRootGradientsAreSlopes(shape, 5e-4);
 }
 
+test "robot_latent_kit: the policy's gradient through a world model that says a projected state is its loss's slope" {
+    // The same kit and the same loss with the world model's output a projected state: each step keeps three to seven
+    // tenths of every feature. The policy's backward sends a state's gradient back to the state before at the kept
+    // share alone, and to the output at the projection's - a carry of the whole gradient, the change's, would
+    // overstate every earlier decision's part by the inverse of what was kept.
+    const shape: ImaginedRootShape = .{ .decision_seconds = 0.4, .slot_weight_scale = 1.5, .projected_state = true };
+    try expectRootGradientsAreSlopes(shape, 5e-4);
+}
+
 test "robot_latent_kit: the policy's gradient through the root's cost is its loss's slope" {
     // The same kit with the root's drift charged at every rolled state, the last included: the cost's gradient at the
     // drift, back through the root to the velocities that moved it, and on to the actions. The random roots are metres
@@ -2549,6 +3261,298 @@ test "robot_latent_kit: the exploration noise is centred, has unit spread, and i
     const correlation: f64 = neighbours / n;
     try expect(@abs(mean) < 0.03 and @abs(variance - 1.0) < 0.05 and @abs(correlation) < 0.03);
     try expect(largest <= 3.4641017);
+}
+
+/// MINUS THE DISCOUNTED REWARD of a staged kit's rollout, a mean over the rows, each state's counted as far as the
+/// character lived to reach it (`ImaginedRoot.RewardLoss`): at every rolled state, SuperMimic's tracking total and
+/// contact term by the reward's forward kernel (`lat_super_mimic_reward`, into the reward's block) and the action rate
+/// of the raw action that led there - the first against the action given before the window, over the action scale -
+/// each times a decision's seconds, its discount and its survival, summed in f64. The survival is the running product
+/// of 1 - d over the row's earlier states, d each state's soft termination as the kernel wrote it. The rate is the
+/// host's own, and the kernel's rate numbers - given the raw actions - must be it, each row's, to rounding. With
+/// `survivals` given, each row's survival past the horizon is written there.
+fn stagedRewardLoss(
+    staged: ImaginedRootKit,
+    host: *compute_host.Compute(zn_mlp),
+    survivals: ?[]f64,
+) !f64 {
+    const kit: LatentKit(zn_mlp) = staged.kit;
+    const root: LatentKit(zn_mlp).ImaginedRoot = staged.imaginedRoot();
+    const reward: LatentKit(zn_mlp).ImaginedRoot.ImaginedReward = root.reward.?;
+    const reward_loss: LatentKit(zn_mlp).ImaginedRoot.RewardLoss = root.reward_loss.?;
+    const count: u32 = kit.steps * kit.rows;
+    const reward_inputs: zn_mlp.Params = .{
+        .rows = kit.rows,
+        .lat_steps = kit.steps,
+        .lat_features = kit.features,
+        .norm_off = kit.norm_at.?,
+        .x_off = kit.z_at,
+        .t_off = kit.g_at,
+        .y_off = reward.at,
+        .lat_roots_off = root.roots_at,
+        .lat_goal_roots_off = root.goal_roots_at,
+        .count = kit.actions,
+        .lat_scale = kit.action_scale,
+        .lat_rate_raw_off = kit.raw_at,
+        .lat_rate_start_off = kit.start_actions_at,
+    };
+    const with_reward: zn_mlp.Params =
+        zn_mlp.withSuperMimicReward(reward_inputs, reward.bodies, reward.root_body, reward.scales, reward.fall);
+    host.params = if (reward.contacts) |contacts|
+        zn_mlp.withSuperMimicContacts(with_reward, contacts.at, contacts.feet)
+    else
+        with_reward;
+    host.run("lat_super_mimic_reward", count);
+    // The reward's critic's value of each row's last state, where it has one: its inputs from the rollout, then the
+    // network over the last state's.
+    const critic: ?LatentKit(zn_mlp).ImaginedRoot.RewardCritic = reward_loss.critic;
+    if (critic) |reward_critic| {
+        kit.recordCriticInputs();
+        const packed_rows: u32 = 0;
+        reward_critic.bootstrap.forward(host, reward_critic.bootstrapInputsAt(), packed_rows);
+    }
+    const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const totals_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.total) * count;
+    const contacts_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.contact) * count;
+    const rates_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.action_rate) * count;
+    const terminations_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.termination) * count;
+    const step_actions: u32 = kit.rows * kit.actions;
+    var discounted_sum: f64 = 0;
+    var bootstrap_sum: f64 = 0;
+    for (0..kit.rows) |row| {
+        var discount: f64 = 1;
+        var survival: f64 = 1;
+        for (0..kit.steps) |step| {
+            const in_block: usize = step * kit.rows + row;
+            const tracking: f64 = acts[totals_at + in_block];
+            const contact: f64 = @as(f64, reward.scales.contact_weight) * @as(f64, acts[contacts_at + in_block]);
+            // The action rate of decision `step`'s raw action, whose state this is.
+            const row_at: usize = step * step_actions + row * kit.actions;
+            const raw: []const f32 = acts[kit.raw_at + row_at ..][0..kit.actions];
+            var change_sum: f64 = 0;
+            for (raw, 0..) |number, index| {
+                const before: f64 = if (step == 0)
+                    @as(f64, acts[kit.start_actions_at + row * kit.actions + index]) / @as(f64, kit.action_scale)
+                else
+                    acts[kit.raw_at + row_at - step_actions + index];
+                const change: f64 = @as(f64, number) - before;
+                change_sum += change * change;
+            }
+            const kernel_rate: f64 = acts[rates_at + in_block];
+            try expectApproxEqRel(change_sum, kernel_rate, 1e-5);
+            const rate: f64 = @as(f64, reward.scales.action_rate_weight) * change_sum;
+            const state_reward: f64 = tracking + contact + rate;
+            discounted_sum += discount * survival * state_reward;
+            survival *= 1.0 - @as(f64, acts[terminations_at + in_block]);
+            discount *= reward_loss.discount;
+        }
+        if (survivals) |row_survivals| {
+            row_survivals[row] = survival;
+        }
+        // Past the horizon: the critic's value at the survival and the discount the walk has reached, gamma^H.
+        if (critic) |reward_critic| {
+            const value: f64 = acts[reward_critic.bootstrap.outputsOffset() + row];
+            bootstrap_sum += discount * survival * value;
+        }
+    }
+    const seconds_per_row: f64 = @as(f64, root.decision_seconds) / float64(kit.rows);
+    return -discounted_sum * seconds_per_row - bootstrap_sum / float64(kit.rows);
+}
+
+/// THE REWARD AS THE POLICY's LOSS, END TO END (`LatentKit.rewardGrad`; `lat_root_bwd` reading the reward's pose
+/// gradient): the policy's weight gradients after `policyBackward` against central differences of the loss itself
+/// (`stagedRewardLoss`), the rollout run again for each move of the weights, at `shape`.
+///
+/// The loss is a sum of rewards near 1 each, rounded in f32: two rollouts' losses differ by about 1e-7 of the loss for
+/// no reason but their rounding, so a slope measured over a move of 1e-2 carries about 1e-5 of the loss in noise - as
+/// much as many single weights' gradients. So the slopes are taken along directions where the signal is the gradient's
+/// whole length: along the backpropagated gradient itself, where the slope must be the gradient's length, and along
+/// the weights with the three largest gradients, each alone.
+fn expectRewardGradientsAreSlopes(shape: ImaginedRootShape) !void {
+    const gpa: Allocator = testing_allocator;
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const owned: Allocator = arena.allocator();
+    var rng: Random.DefaultPrng = .init(101);
+    const random: Random = rng.random();
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const staged: ImaginedRootKit = try stageImaginedRootKit(owned, &host, random, shape);
+    const kit: LatentKit(zn_mlp) = staged.kit;
+    staged.upload(&host);
+    kit.forward();
+    kit.recordCriticInputs();
+    kit.policyBackward();
+    const gradients_read: []const f32 = host.readLatest(.grads) orelse return error.NoReadback;
+    // The trained layers' weights: the three layers, not the block reading the applied action (never trained here).
+    const first: u32 = kit.policyWeights().first;
+    const trained_end: u32 = kit.policyWeights().applied;
+    const gradient: []f32 = try owned.dupe(f32, gradients_read[first..trained_end]);
+    var length_squared: f64 = 0;
+    for (gradient) |number| {
+        length_squared += @as(f64, number) * @as(f64, number);
+    }
+    const gradient_length: f64 = @sqrt(length_squared);
+    try expect(gradient_length > 0);
+    var checks: report.Checks = .{};
+    // With the reward's critic: its bootstrap's share of the gradient - the part a backward without it lacks - which
+    // must be plain, or the slopes would not test it.
+    if (kit.rewardCritic() != null) {
+        var without_critic: LatentKit(zn_mlp) = kit;
+        without_critic.imagined_root.?.reward_loss.?.critic = null;
+        without_critic.policyBackward();
+        const without_read: []const f32 = host.readLatest(.grads) orelse return error.NoReadback;
+        var gap_squared: f64 = 0;
+        for (gradient, without_read[first..trained_end]) |with, without| {
+            const gap: f64 = @as(f64, with) - @as(f64, without);
+            gap_squared += gap * gap;
+        }
+        const bootstrap_share: f64 = @sqrt(gap_squared) / gradient_length;
+        report.print("\n  the bootstrap's share of the policy's gradient: {d:.3}\n", .{bootstrap_share});
+        checks.holds(bootstrap_share > 0.1, "the bootstrap's share of the gradient {d}, too small to test\n", .{
+            bootstrap_share,
+        });
+    }
+    // The survival past the horizon at the staged weights: each row's, which the shape's fall sets between the ends,
+    // so that the terminations' gradients and the survival's weights are part of what the slopes measure.
+    const survivals: []f64 = try owned.alloc(f64, kit.rows);
+    _ = try stagedRewardLoss(staged, &host, survivals);
+    report.print("\n  the survival past the horizon, by row: {any}\n", .{survivals});
+    for (survivals, 0..) |survival, row| {
+        checks.holds(survival > 0.02 and survival < 0.98, "row {d}'s survival past the horizon {d}, not between " ++
+            "the ends\n", .{ row, survival });
+    }
+    // The directions: the gradient's own, then each of the three largest numbers' weight alone.
+    const direction_count: usize = 4;
+    const directions: [][]f32 = try owned.alloc([]f32, direction_count);
+    for (directions) |*direction| {
+        direction.* = try owned.alloc(f32, gradient.len);
+        @memset(direction.*, 0);
+    }
+    for (directions[0], gradient) |*number, gradient_number| {
+        number.* = @floatCast(@as(f64, gradient_number) / gradient_length);
+    }
+    var largest_taken: [3]usize = @splat(gradient.len);
+    for (&largest_taken, 1..) |*taken, direction_index| {
+        var best: usize = 0;
+        var best_size: f32 = -1;
+        for (gradient, 0..) |number, index| {
+            const is_taken: bool = indexOfScalar(usize, &largest_taken, index) != null;
+            if (!is_taken and @abs(number) > best_size) {
+                best = index;
+                best_size = @abs(number);
+            }
+        }
+        taken.* = best;
+        directions[direction_index][best] = 1;
+    }
+    const move: f32 = 1e-2;
+    const original: []f32 = try owned.dupe(f32, staged.weights[first..trained_end]);
+    for (directions, 0..) |direction, direction_index| {
+        var losses: [2]f64 = undefined;
+        for ([_]f32{ move, -move }, &losses) |signed_move, *loss| {
+            for (staged.weights[first..trained_end], original, direction) |*weight, before, along| {
+                weight.* = before + signed_move * along;
+            }
+            staged.upload(&host);
+            kit.forward();
+            loss.* = try stagedRewardLoss(staged, &host, null);
+        }
+        @memcpy(staged.weights[first..trained_end], original);
+        const slope: f64 = (losses[0] - losses[1]) / (2 * @as(f64, move));
+        var predicted: f64 = 0;
+        for (gradient, direction) |gradient_number, along| {
+            predicted += @as(f64, gradient_number) * @as(f64, along);
+        }
+        const gap: f64 = @abs(slope - predicted);
+        const allowed_gap: f64 = 2e-2 * @abs(predicted) + 1e-5 * gradient_length;
+        report.print("\n  the reward's loss, direction {d}: {e} by differences, {e} backpropagated\n", .{
+            direction_index,
+            slope,
+            predicted,
+        });
+        checks.holds(gap <= allowed_gap, "direction {d}: {d} by differences, {d} backpropagated (the gradient's " ++
+            "length {d})\n", .{ direction_index, slope, predicted, gradient_length });
+    }
+    try checks.finish();
+}
+
+/// THE REWARD's SHAPE ITS GRADIENT IS CHECKED AT (`expectRewardGradientsAreSlopes`), its critic as `critic` says. The
+/// reward as the policy's loss (`ImaginedRoot.RewardLoss`), its whole step - its tracking terms, its action rate and
+/// its contact term - the first decision's rate against the actions given before the window, at an action scale of
+/// 0.6. Two bodies are the feet, the reference's contacts drawn at random, the sigmoid a metre wide and the term
+/// weighed at 2: at its own 0.25 its share of the gradient is a few hundredths - with its backward skipped, the test
+/// failed by 3% on one weight alone - and at 2 eight times that. The features read as a character of 18 bodies, the
+/// root's velocities at its own columns; the reward's scales wide beside the random states' gaps, so every term has a
+/// slope; the policy reads its root target, so the root's chain carries both its target's gradient and the reward's.
+/// The roots stand upright, as a character's do: a root turned at random can face straight up or down, where its
+/// heading - and the anchored reference turned by it - moves by radians for a turn of milliradians. A fall past most
+/// of the random states' gaps - their heights a metre or so apart, their roots' uprightness half of one - by two or
+/// three of its sigmoids' widths, so that each state's soft termination is a tenth or two and a rollout's five states
+/// leave a survival well between the ends: the terminations' gradients and the survival's weights are both in what
+/// the slopes measure.
+fn rewardGradientShape(critic: ?StagedCriticShape) ImaginedRootShape {
+    const local_layout: rbt.LocalLayout = .of(19);
+    const scales: rbt.SuperMimicScales = .{
+        .body_position = 3.0,
+        .body_rotation = 2.0,
+        .body_velocity = 4.0,
+        .body_angular = 6.0,
+        .root_position = 3.0,
+        .root_rotation = 2.0,
+        .contact_weight = 2.0,
+        .contact_width = 1.0,
+    };
+    const contact_feet: rbt.ContactFeet = .{ .bodies = .{ 5, 9 }, .heights = .{ 1.0, 0.8 } };
+    const fall: rbt.SoftFall = .{
+        .height = 4.0,
+        .height_width = 1.0,
+        .tilt = 1.7,
+        .tilt_width = 0.4,
+        .root_up = vec(0, 0, 1),
+    };
+    const shape: ImaginedRootShape = .{
+        .velocity_column = local_layout.velocities_at,
+        .angular_column = local_layout.angular_at,
+        .decision_seconds = 0.1,
+        .slot_weight_scale = 1.5,
+        .reward = .{
+            .discount = 0.8,
+            .scales = scales,
+            .fall = fall,
+            .contact_feet = contact_feet,
+            .critic = critic,
+        },
+        .upright_roots = true,
+        .action_scale = 0.6,
+    };
+    return shape;
+}
+
+test "robot_latent_kit: the policy's gradient under SuperMimic's reward is its loss's slope" {
+    // The weight gradients against central differences of minus the discounted reward over whole rollouts, the reward
+    // scored again by its forward kernel and the rate from the raw actions after each moved rollout
+    // (`rewardGradientShape`).
+    const no_critic: ?StagedCriticShape = null;
+    try expectRewardGradientsAreSlopes(rewardGradientShape(no_critic));
+}
+
+test "robot_latent_kit: the policy's gradient with the reward critic's bootstrap is its loss's slope" {
+    // The reward's loss as above with its critic's value past the horizon (`ImaginedRoot.RewardCritic`, XMimic's
+    // bootstrap): minus gamma^H times each row's survival past the horizon times the critic's value of its last state,
+    // over the rows, the value read again from each moved rollout's critic inputs. The critic reads its whole input -
+    // the state's features directly, the goal, and the view through the bodies posed from the features and the
+    // imagined root - its last layer five times PyTorch's start, so that its share of the gradient is plain.
+    const critic: StagedCriticShape = .{ .output_scale = 5.0 };
+    try expectRewardGradientsAreSlopes(rewardGradientShape(critic));
+}
+
+test "robot_latent_kit: the reward critic's bootstrap through its view alone is its loss's slope" {
+    // As the bootstrap's test, the critic's first layer reading the view alone: the last state reaches the value only
+    // through the view's backward (`robot.superMimicCriticErrorsBackward`, `zn_mlp.lat_critic_bootstrap_bwd`) - into
+    // the features each body is posed from and into the imagined root, whose chain carries it back through the
+    // rollout.
+    const critic: StagedCriticShape = .{ .output_scale = 5.0, .view_only = true };
+    try expectRewardGradientsAreSlopes(rewardGradientShape(critic));
 }
 
 /// The variant of a rollout the kit is checked under (`expectPolicyRolloutFollowsCpu`): the action filter - the joints'
@@ -2655,9 +3659,8 @@ fn expectPolicyRolloutFollowsCpu(rollout_variant: RolloutVariant) !void {
         for (0..steps) |step| {
             const at: usize = kit.blockX(@intCast(step)) + row * kit.width;
             const goal: []const f32 = staging[at..][0..f];
-            // The kit's policy is the seven-tensor one: it does not see what it applies (plan A1; the
-            // kit catches up in Stage G), so the CPU side is handed no applied action either.
-            // The action applied before this decision, through the block, when the variant reads it.
+            // The action applied before this decision, through the block, when the variant reads it - as the kit's
+            // policy reads it; without the block, neither side sees what it applies.
             const applied_row: latent.AppliedRow = .{ .weights = applied_block_t, .action = applied };
             const seen: ?latent.AppliedRow = if (rollout_variant.applied_block) applied_row else null;
             latent.policyWith(policy, policy_hidden[0], policy_hidden[1], z, goal, seen, action);
@@ -3345,10 +4348,10 @@ test "robot_latent_kit: the policy trained on gathered windows follows the CPU l
     const hp: u32 = 32;
     var host: compute_host.Compute(zn_mlp) = .initCpu();
     var kit: LatentKit(zn_mlp) = try .init(&host, f, setup.references, a, h, rows, steps, f, hp);
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     host.element_count = @max(resident.end, @max(kit.dtotal, kit.param_count + kit.policy_count));
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..60) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -3438,10 +4441,10 @@ test "robot_latent_kit: two updates in one frame keep their own windows" {
     const f: u32 = setup.features;
     const kit: LatentKit(zn_mlp) =
         try .init(&host, f, setup.references, setup.actions, 16, rows, steps, 0, 0);
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     host.element_count = resident.end;
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     for (0..40) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
@@ -3541,8 +4544,7 @@ const FlowRollout = struct {
             owned,
             &layout,
             flow.velocity,
-            2 * f,
-            f,
+            .{ .goal_width = f, .state_width = f },
             actions,
             synergy_count,
             noise_scale,
@@ -4031,11 +5033,12 @@ test "robot_latent_kit: the action filter in the action kernels, offsets and sti
 }
 
 /// ACTING ON THE TWIN - one decision for every world of the device's CPU twin, as the device acts on the GPU: the
-/// twin writes each world's policy inputs (`robotgpu.policy_inputs_program`); the kit's CPU pipe acts on them (the
-/// inputs and each world's previous action - its `actions`, given at the decision before - uploaded into the acting
-/// rows, `actOnRows`, the raw actions read back into the twin's choices); then the twin makes the choices the
-/// decision's actions (`giveActions`: the exploration at `clock`, the action filter). The twin's own composition of
-/// the device's acting, against which the device and the trainer are both checked.
+/// twin writes each world's policy inputs and its action before as a tracker's (`robotgpu.policy_inputs_program`);
+/// the kit's CPU pipe acts on them (the inputs and each world's previous action - its `policy_actions_before`, the
+/// action given at the decision before as the policy reads one - uploaded into the acting rows, `actOnRows`, the raw
+/// actions read back into the twin's choices); then the twin makes the choices the decision's actions
+/// (`giveActions`: the exploration at `clock`, the action filter). The twin's own composition of the device's
+/// acting, against which the device and the trainer are both checked.
 fn actOnTwin(
     kit: LatentKit(zn_mlp),
     host: *compute_host.Compute(zn_mlp),
@@ -4052,7 +5055,7 @@ fn actOnTwin(
     const input_numbers: u32 = world_count * acting.input_stride;
     const action_numbers: u32 = world_count * acting.raw_stride;
     const inputs: []const f32 = world_f[arrays.policy_inputs.at(0, 0)..][0..input_numbers];
-    const given: []const f32 = world_f[arrays.actions.at(0, 0)..][0..action_numbers];
+    const given: []const f32 = world_f[arrays.policy_actions_before.at(0, 0)..][0..action_numbers];
     host.uploadAt(.acts, acting.inputs_at, inputs);
     host.uploadAt(.acts, acting.applied_at, given);
     kit.actOnRows(acting);
@@ -4118,8 +5121,7 @@ test "robot_latent_kit: the flow corrects rows of their own - each row's driftin
         owned,
         &layout,
         flow.velocity,
-        2 * f,
-        f,
+        .{ .goal_width = f, .state_width = f },
         a,
         synergy_count,
         flow_noise_scale,
@@ -4214,6 +5216,154 @@ test "robot_latent_kit: the flow corrects rows of their own - each row's driftin
         }
     }
     checks.holds(largest_gap <= 64, "the corrections and the noise {d} epsilons from the host's\n", .{largest_gap});
+    try checks.finish();
+}
+
+test "robot_latent_kit: the student acts alone on its lane - its whole action in the policy's place, no other row" {
+    // A kit with a small policy and a student flow (whole actions, its condition [goal | state | applied]), acting on
+    // five rows of its own whose inputs and actions are wider than a row's - the simulator's padding - the first
+    // three of them its lane (`reserveStudentLane`). Four decisions of the student's lane (`studentLaneOnRows`), each
+    // set against the host: on each lane row, the student's action sampled on the host (`sampleHost`) from the row's
+    // goal, state and action applied before - the lane's own rows of it, a pose command, not the policy's rows of a
+    // tracker's offsets - and from its drifting noise one decision on - less the policy's raw action there; zero on
+    // the two other rows, and in every row's padding. The third decision is the policy alone (a scale of 0): the
+    // student starts from zero, and the noise is left where it was.
+    const gpa: Allocator = testing_allocator;
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const owned: Allocator = arena.allocator();
+    const f: u32 = 6;
+    const r: u32 = 2;
+    const a: u32 = 3;
+    const h: u32 = 4;
+    const policy_hidden: u32 = 5;
+    const flow_noise_scale: f32 = 0.5;
+    var rng: Random.DefaultPrng = .init(29);
+    const random: Random = rng.random();
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    var kit: LatentKit(zn_mlp) = try .init(&host, f, r, a, h, 4, 1, f, policy_hidden);
+    var layout: kit_mlp.KitLayout = .{
+        .acts_floats = kit.total,
+        .params_floats = kit.p_at + kit.policy_count,
+        .dacts_floats = kit.dtotal,
+    };
+    // The student's condition: the goal, the state, the action applied before - its coefficients the actions.
+    const condition_width: u32 = 2 * f + a;
+    const Flow: type = zrl.FlowPolicy(f32);
+    const flow_options: Flow.Options = .{ .starts_at_zero_velocity = false, .noise_scale = flow_noise_scale };
+    const flow: Flow = try .init(owned, zn.Rng.init(37), condition_width, a, &.{8}, flow_options);
+    const student: kit_mod.FlowActor(zn_mlp) = try .init(
+        owned,
+        &layout,
+        flow.velocity,
+        .{ .goal_width = f, .state_width = f, .applied_width = a },
+        a,
+        a,
+        flow_noise_scale,
+        kit.rows,
+        1,
+        .{ .euler_steps = 4 },
+        .{ .student = true },
+        0,
+        0,
+        .{},
+    );
+    try expect(student.rolloutPart() == .studies);
+    kit.flow_actor = student;
+    const acting_rows: u32 = 5;
+    const lane_rows: u32 = 3;
+    const input_stride: u32 = 2 * f + 2;
+    const raw_stride: u32 = a + 1;
+    const acting: LatentKit(zn_mlp).PolicyRows = kit.reservePolicyRows(&layout, acting_rows, input_stride, raw_stride);
+    const lane: LatentKit(zn_mlp).StudentLane = try kit.reserveStudentLane(owned, &layout, acting, lane_rows);
+    layout.requireFitsKit(zn_mlp);
+    host.element_count = layout.largestBuffer();
+    const params: []f32 = try owned.alloc(f32, layout.params_floats);
+    for (params) |*number| {
+        number.* = random.float(f32) - 0.5;
+    }
+    const kit_flow: kit_mlp.KitFlow(zn_mlp) = lane.actor.flow;
+    kit_flow.network.writeParams(flow.velocity, params);
+    host.upload(.params, params);
+    // Each row's [goal | state] and its padding, and the policy's raw action there. The action applied before, twice:
+    // as the policy reads it - a tracker's offsets, the acting rows' own - and, on the lane's rows, as the student
+    // reads it - a pose command, the lane's own rows. Different numbers, so each reader is seen to take its own.
+    const staging: []f32 = try owned.alloc(f32, layout.acts_floats);
+    @memset(staging, 0);
+    const inputs: []f32 = staging[acting.inputs_at..][0 .. acting_rows * input_stride];
+    const policy_applied: []f32 = staging[acting.applied_at..][0 .. acting_rows * raw_stride];
+    const applied: []f32 = staging[lane.applied_at..][0 .. lane_rows * raw_stride];
+    const raw: []f32 = staging[acting.raw_at..][0 .. acting_rows * raw_stride];
+    for (inputs) |*input| {
+        input.* = 2.0 * random.float(f32) - 1.0;
+    }
+    for (policy_applied, raw) |*applied_number, *raw_number| {
+        applied_number.* = random.float(f32) - 0.5;
+        raw_number.* = random.float(f32) - 0.5;
+    }
+    for (applied) |*command_number| {
+        command_number.* = random.float(f32) - 0.5;
+    }
+    host.upload(.acts, staging);
+    const kept: []f32 = try owned.alloc(f32, lane_rows * a);
+    @memset(kept, 0);
+    const start: []f32 = try owned.alloc(f32, a);
+    const action: []f32 = try owned.alloc(f32, a);
+    const condition: []f32 = try owned.alloc(f32, condition_width);
+    const input_scratch: []f32 = try owned.alloc(f32, kit_flow.wideRowWidth());
+    const layer_scratch: []f32 = try owned.alloc(f32, 2 * kit_flow.network.widestOutput());
+    const velocity_scratch: []f32 = try owned.alloc(f32, a);
+    const correlation: f32 = 0.8;
+    const fresh_share: f32 = @sqrt(1.0 - correlation * correlation);
+    var checks: report.Checks = .{};
+    var largest_gap: f32 = 0;
+    const scales = [_]f32{ 1, 1, 0, 1 };
+    for (scales, 0..) |scale, decision| {
+        const noise: LatentKit(zn_mlp).FlowNoise = .{
+            .seed = 211 + @as(u32, @intCast(decision)),
+            .correlation = correlation,
+            .scale = scale,
+        };
+        kit.studentLaneOnRows(acting, lane, noise);
+        const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+        for (0..acting_rows) |row| {
+            const kit_row: []const f32 = acts[lane.corrections_at + row * raw_stride ..][0..raw_stride];
+            checks.holds(kit_row[a] == 0, "decision {d}, row {d}: the padding number is {d}\n", .{
+                decision,
+                row,
+                kit_row[a],
+            });
+            if (row >= lane_rows) {
+                for (kit_row[0..a]) |number| {
+                    checks.holds(number == 0, "decision {d}, row {d}: off the lane, a correction {d}\n", .{
+                        decision,
+                        row,
+                        number,
+                    });
+                }
+                continue;
+            }
+            const row_kept: []f32 = kept[row * a ..][0..a];
+            for (start, row_kept, 0..) |*start_value, *kept_value, number| {
+                if (scale == 0) {
+                    start_value.* = 0;
+                    continue;
+                }
+                const fresh: f32 = zn_mlp.latNoise(noise.seed, @intCast(row), @intCast(number));
+                kept_value.* = correlation * kept_value.* + fresh_share * fresh;
+                start_value.* = scale * flow_noise_scale * kept_value.*;
+            }
+            @memcpy(condition[0 .. 2 * f], inputs[row * input_stride ..][0 .. 2 * f]);
+            @memcpy(condition[2 * f ..], applied[row * raw_stride ..][0..a]);
+            kit_flow.sampleHost(params, condition, start, input_scratch, layer_scratch, velocity_scratch, action);
+            for (0..a) |number| {
+                const expected: f32 = action[number] - raw[row * raw_stride + number];
+                const unit: f32 = 0x1p-23 * @max(1.0, @abs(expected));
+                largest_gap = @max(largest_gap, gapInUnits(kit_row[number], expected, unit));
+            }
+        }
+    }
+    checks.holds(largest_gap <= 64, "the lane's corrections {d} epsilons from the host's\n", .{largest_gap});
     try checks.finish();
 }
 
@@ -4581,8 +5731,9 @@ test "robot_latent_kit: the tracking planner keeps the flow's own plan when it i
     const first_hidden: usize = hidden[0];
     @memset(flow_tensors[0].data[0 .. f * first_hidden], 0);
     const KitFlow: type = kit_mlp.KitFlow(zn_mlp);
+    const flow_condition: kit_mod.FlowActor(zn_mlp).Condition = .{ .goal_width = f, .state_width = f };
     const flow_actor: kit_mod.FlowActor(zn_mlp) =
-        try .init(owned, &layout, flow.velocity, 2 * f, f, a, a, plan_noise, 2, horizon, .{}, .{}, 0, 0, .{});
+        try .init(owned, &layout, flow.velocity, flow_condition, a, a, plan_noise, 2, horizon, .{}, .{}, 0, 0, .{});
     const kit_flow: KitFlow = flow_actor.flow;
     const Planner: type = kit_mod.TrackingPlanner(zn_mlp);
     const search_rounds: u32 = 6;
@@ -4790,6 +5941,7 @@ test "robot_latent_kit: the tracking planner imagines the root in the character'
         .velocity_column = 0,
         .angular_column = 3,
         .decision_seconds = 1.0 / 30.0,
+        .feeds_policy = true,
         .gradient_at = layout.reserveDacts(2 * zn_mlp.lat_root_gradient_numbers),
         .position_weight = 0.5,
         .rotation_weight = 0.25,
@@ -5458,7 +6610,7 @@ test "robot_track: the pushes' ramp - the rate full from the first hour told, th
     const tops = [3]f32{ 0.5, 1.25, 2.0 };
     var fastest: [3]f32 = undefined;
     for (hours_told, tops, &fastest) |hours, top, *fastest_mean| {
-        fleet.tellTrainingHours(hours);
+        fleet.tellTraining(hours, .{});
         try expectApproxEqAbs(top, fleet.pushTopSpeed(), 1e-6);
         const pushes_before: u64 = fleet.pushes_given;
         fastest_mean.* = 0;
@@ -5480,6 +6632,48 @@ test "robot_track: the pushes' ramp - the rate full from the first hour told, th
     }
     try expectApproxEqAbs(speed_min, fastest[0], 1e-5);
     try expect(fastest[2] > speed_min + 0.5 * (speed_max - speed_min));
+}
+
+test "robot_track: pushes that wait for the take-off - none until the training's failures pass the bar, then the ramp" {
+    // A fleet pushed 20 times a second once its training fails less often than once every 20 s, speeds from 0.5 to
+    // 2.0 m/s along a line full 2 hours after the beginning. Told hour 1 with a failure every 5 s it gives no push;
+    // told hour 1.5 with one every 40 s the pushes begin - all at 0.5 m/s, the top's line starting there; told hour
+    // 2.5 with a failure every second again, they go on, the top half open.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const speed_min: f32 = 0.5;
+    const speed_max: f32 = 2.0;
+    const pushes: track.Pushes = .{
+        .rate_per_second = 20,
+        .speed_min = speed_min,
+        .speed_max = speed_max,
+        .full_hours = 2,
+        .take_off_seconds = 20,
+    };
+    setup.fleet.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    setup.fleet = try track.Fleet.init(gpa, m, &.{&setup.clip}, .{ .envs = 4, .capacity = 32, .pushes = pushes });
+    const fleet: *track.Fleet = setup.fleet;
+    const steps: usize = 200;
+    const Telling = struct { hours: f32, recent: rbt.RecentFailures, has_begun: bool, top_speed: f32 };
+    const tellings = [3]Telling{
+        .{ .hours = 1.0, .recent = .{ .watched_seconds = 500, .failures = 100 }, .has_begun = false, .top_speed = 0 },
+        .{ .hours = 1.5, .recent = .{ .watched_seconds = 4000, .failures = 100 }, .has_begun = true, .top_speed = 0.5 },
+        .{ .hours = 2.5, .recent = .{ .watched_seconds = 100, .failures = 100 }, .has_begun = true, .top_speed = 1.25 },
+    };
+    for (tellings) |telling| {
+        fleet.tellTraining(telling.hours, telling.recent);
+        try expectEqual(telling.has_begun, fleet.pushesHaveBegun());
+        try expectApproxEqAbs(telling.top_speed, fleet.pushTopSpeed(), 1e-6);
+        const pushes_before: u64 = fleet.pushes_given;
+        for (0..steps) |_| {
+            _ = fleet.step(setup.actions_buffer);
+        }
+        const pushes_given: u64 = fleet.pushes_given - pushes_before;
+        try expectEqual(telling.has_begun, pushes_given > 0);
+    }
 }
 
 /// What a fleet's watched pushes came to over a run of steps (`expectWatchedPushes`).
@@ -5580,11 +6774,13 @@ test "robot_track: a watched push is the only push until it ends - kept where it
 }
 
 /// The shape of one run of `worldUpdateInARunOfItsOwn`: a kit `kit_steps` long whose world model learns from its first
-/// `world_steps`, its windows staged - and so gathered - for `staged_steps` (`Resident.stageStarts`).
+/// `world_steps`, its windows staged - and so gathered - for `staged_steps` (`ResidentData.stageStarts`), and each
+/// window's steps counted to `counted_steps` (`LatentKit.world_counted_at`; null: every step).
 const KitRunShape = struct {
     kit_steps: u32,
     world_steps: u32,
     staged_steps: u32,
+    counted_steps: ?u32 = null,
 };
 
 /// The setup's fleet made afresh, with the replay a run of `worldUpdateInARunOfItsOwn` needs: four characters, room for
@@ -5602,7 +6798,7 @@ fn remakeFleet(gpa: Allocator, setup: *FleetSetup) !void {
 /// stepped 80 times (the same steps in every run), its tables and ring, the normaliser, the weights, and the gradients
 /// and Adam's moments at zero - over activations filled with NaN first, so a number the run did not write itself
 /// poisons its loss. Returns the loss; leaves the world model's weights after the update in `out_weights`, from the
-/// world model's first weight.
+/// world model's first weight, and - given `out_gradients` - its gradients before the update, from the same place.
 fn worldUpdateInARunOfItsOwn(
     gpa: Allocator,
     setup: *FleetSetup,
@@ -5610,6 +6806,7 @@ fn worldUpdateInARunOfItsOwn(
     world: *const latent.LatentWorld,
     starts: []const Start,
     out_weights: []f32,
+    out_gradients: ?[]f32,
 ) !f32 {
     const rows: u32 = @intCast(starts.len);
     const hidden: u32 = 16;
@@ -5620,7 +6817,7 @@ fn worldUpdateInARunOfItsOwn(
     var kit: LatentKit(zn_mlp) =
         try .init(&host, f, setup.references, setup.actions, hidden, rows, shape.kit_steps, f, 16);
     kit.world_steps = shape.world_steps;
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     host.element_count = resident.end;
     // Every buffer the run reads, set by the run: NaN in the activations, zeros in the gradients and moments.
@@ -5638,18 +6835,32 @@ fn worldUpdateInARunOfItsOwn(
     host.upload(.adam_v, packed_weights);
     kit.packWeights(world.params, packed_weights);
     host.upload(.params, packed_weights);
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     resident.uploadNormalizer(world.norm);
     for (0..80) |_| {
         _ = fleet.step(setup.actions_buffer);
         resident.appendLatest(fleet);
     }
-    resident.stageStarts(starts, 0, shape.staged_steps);
+    // Each window's steps counted as the shape says, staged beside its start.
+    const counted_starts: []Start = try gpa.dupe(Start, starts);
+    defer gpa.free(counted_starts);
+    for (counted_starts) |*start| {
+        start.counted_steps = shape.counted_steps;
+    }
+    resident.stageStarts(counted_starts, 0, shape.staged_steps);
     resident.gather(kit, 0);
+    if (shape.counted_steps != null) {
+        kit.world_counted_at = resident.countedAt(0);
+    }
     kit.forwardRecorded();
+    kit.cutWindows();
     kit.loss();
     const loss: f32 = (host.readLatest(.loss) orelse return error.NoReadback)[0];
     kit.backward();
+    if (out_gradients) |gradients_out| {
+        const gradients: []const f32 = host.readLatest(.grads) orelse return error.NoReadback;
+        @memcpy(gradients_out, gradients[kit.w1..][0..gradients_out.len]);
+    }
     kit.adamStep(1.0e-3, 1, float(kit.world_steps));
     const weights: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
     @memcpy(out_weights, weights[kit.w1..][0..out_weights.len]);
@@ -5711,7 +6922,7 @@ test "robot_latent_kit: the world model's window inside a longer kit - its updat
     var losses: [shapes.len]f32 = undefined;
     for (shapes, &losses, 0..) |shape, *loss, run| {
         const run_weights: []f32 = all_weights[run * weights_per_run ..][0..weights_per_run];
-        loss.* = try worldUpdateInARunOfItsOwn(gpa, &setup, shape, world, &starts, run_weights);
+        loss.* = try worldUpdateInARunOfItsOwn(gpa, &setup, shape, world, &starts, run_weights, null);
     }
     const short_weights: []const f32 = all_weights[0..weights_per_run];
     try expect(isFinite(losses[0]));
@@ -5726,6 +6937,79 @@ test "robot_latent_kit: the world model's window inside a longer kit - its updat
         moved += @intFromBool(weight != starting_weight);
     }
     try expect(moved > 0);
+}
+
+test "robot_latent_kit: windows cut after 5 counted steps learn as windows of 5 do - the gradient, to the bit" {
+    // Two runs on the same fleet's data, from the same weights and the same starts, one world model update each
+    // (`worldUpdateInARunOfItsOwn`):
+    //
+    //     cut     a kit of 8 steps, every window's steps counted to 5 (`LatentKit.world_counted_at`): the rollout
+    //             runs on through steps 6 to 8, and `cutWindows` gives those steps their records
+    //     short   the same kit, its world model's window 5
+    //
+    // The world model's gradients are the same, number for number: the cut steps add exactly nothing to the loss's
+    // gradient, through themselves or back through the steps before them. And the loss over the cut kit's 8 steps is
+    // the short kit's over 5 times 5 / 8 - the same squared errors, the cut ones 0, over more steps.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const rows: u32 = 4;
+    const window: u32 = 8;
+    const counted: u32 = 5;
+    try remakeFleet(gpa, &setup);
+    for (0..80) |_| {
+        _ = setup.fleet.step(setup.actions_buffer);
+    }
+    const world: *latent.LatentWorld = try .init(gpa, setup.fleet, .{ .hidden = 16, .steps = window, .batch = rows });
+    defer world.deinit(gpa);
+    var generator: Random.DefaultPrng = .init(29);
+    var starts: [rows]Start = undefined;
+    for (&starts) |*start| {
+        const drawn: track.Replay.Window = setup.fleet.replay.sampleWindow(generator.random(), window) orelse
+            return error.NoData;
+        start.* = .{ .env = @intCast(drawn.env), .index = drawn.first };
+    }
+    const shapes = [2]KitRunShape{
+        .{ .kit_steps = window, .world_steps = window, .staged_steps = window, .counted_steps = counted },
+        .{ .kit_steps = window, .world_steps = counted, .staged_steps = window },
+    };
+    var probe_host: compute_host.Compute(zn_mlp) = .initCpu();
+    const f: u32 = setup.features;
+    const probe_kit: LatentKit(zn_mlp) =
+        try .init(&probe_host, f, setup.references, setup.actions, 16, rows, window, f, 16);
+    const numbers_per_run: usize = probe_kit.param_count;
+    const numbers: []f32 = try gpa.alloc(f32, 2 * shapes.len * numbers_per_run);
+    defer gpa.free(numbers);
+    var losses: [shapes.len]f32 = undefined;
+    for (shapes, &losses, 0..) |shape, *loss, run| {
+        const run_weights: []f32 = numbers[2 * run * numbers_per_run ..][0..numbers_per_run];
+        const run_gradients: []f32 = numbers[(2 * run + 1) * numbers_per_run ..][0..numbers_per_run];
+        loss.* = try worldUpdateInARunOfItsOwn(gpa, &setup, shape, world, &starts, run_weights, run_gradients);
+    }
+    const cut_gradients: []const f32 = numbers[numbers_per_run..][0..numbers_per_run];
+    const short_gradients: []const f32 = numbers[3 * numbers_per_run ..][0..numbers_per_run];
+    var checks: report.Checks = .{};
+    checks.holds(isFinite(losses[0]) and losses[1] > 0, "the losses {d} and {d}\n", .{ losses[0], losses[1] });
+    var differing: usize = 0;
+    var moving: usize = 0;
+    for (cut_gradients, short_gradients) |cut_gradient, short_gradient| {
+        differing += @intFromBool(cut_gradient != short_gradient);
+        moving += @intFromBool(short_gradient != 0);
+    }
+    checks.holds(differing == 0, "{d} of {d} gradients differ between the cut windows and the short\n", .{
+        differing,
+        numbers_per_run,
+    });
+    checks.holds(moving > 0, "no gradient at all: nothing was compared\n", .{});
+    const step_share: f32 = float(counted) / float(window);
+    const loss_ratio_holds: bool = @abs(losses[0] - losses[1] * step_share) <= 1e-6 * losses[1];
+    checks.holds(loss_ratio_holds, "the cut loss {d}, the short loss {d} times 5 / 8 is {d}\n", .{
+        losses[0],
+        losses[1],
+        losses[1] * step_share,
+    });
+    try checks.finish();
 }
 
 /// ONE POLICY UPDATE ON GATHERED WINDOWS, IN A RUN OF ITS OWN, for the reasons and in the way of
@@ -5751,7 +7035,7 @@ fn policyUpdateInARunOfItsOwn(
     const fleet: *track.Fleet = setup.fleet;
     var host: compute_host.Compute(zn_mlp) = .initCpu();
     var kit: LatentKit(zn_mlp) = try .init(&host, f, setup.references, setup.actions, hidden, rows, steps, f, 16);
-    var resident: Resident(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2);
+    var resident: ResidentData(zn_mlp) = try .init(gpa, &host, fleet, kit.total, rows, 2, kit.steps);
     defer resident.deinit();
     var layout: kit_mlp.KitLayout = .{
         .acts_floats = resident.end,
@@ -5780,7 +7064,7 @@ fn policyUpdateInARunOfItsOwn(
     host.upload(.adam_m, poison[0..layout.params_floats]);
     host.upload(.adam_v, poison[0..layout.params_floats]);
     host.upload(.params, starting_weights);
-    resident.uploadTables(fleet);
+    _ = try resident.uploadTables(fleet);
     resident.uploadNormalizer(world.norm);
     for (0..24) |_| {
         _ = fleet.step(setup.actions_buffer);
@@ -6104,17 +7388,24 @@ test "robot_track: windows inside returns, and starts in trouble" {
 }
 
 /// THE FLEET's CURRICULUM GIVEN TO THE TWIN, as a trainer's host gives a device its bins before a run's first decision
-/// (`robotgpu.CpuTwin.setStartBins`): every bin's return, softmax share and long-run weight as the fleet holds them
-/// now, and each clip's mixture as running sums (`Fleet.startBinRunningSums`), which a reset's start draw reads
-/// (`begin_reset`). From then on the twin folds its own episodes and refreshes its bins itself (`curriculum_round`).
-/// `running_sums` is scratch, one number per bin of the fleet.
+/// (`robotgpu.CpuTwin.setStartBins`): every bin's return, softmax share, long-run weight and failure rate as the fleet
+/// holds them now, and each clip's mixture as running sums (`Fleet.startBinRunningSums`), which a reset's start draw
+/// reads (`begin_reset`). From then on the twin folds its own episodes and refreshes its bins itself
+/// (`curriculum_round`). `running_sums` is scratch, one number per bin of the fleet.
 fn giveTwinStartBins(
     fleet: *const track.Fleet,
     twin: robotgpu.CpuTwin,
     running_sums: []f32,
 ) void {
     fleet.startBinRunningSums(running_sums);
-    twin.setStartBins(fleet.bin_returns, fleet.bin_softmax, fleet.bin_history_weights, running_sums);
+    const bins: robotgpu.StartBins = .{
+        .returns = fleet.bin_returns,
+        .softmax = fleet.bin_softmax,
+        .long_run_weights = fleet.bin_history_weights,
+        .failure_rates = fleet.bin_failure_rates,
+        .running_sums = running_sums,
+    };
+    twin.setStartBins(bins);
 }
 
 /// WHERE A FLEET AND THE DEVICE's TWIN FIRST DIFFER, named: one quantity of one world, compared number by number by
@@ -6180,6 +7471,23 @@ const WorldArrayClasses = struct {
         "previous_actions",
         "world_clip",
         "world_frame",
+        "reference_origin",
+        "reference_steps",
+        "reference_speed",
+        "reference_phase",
+        "reference_placement",
+        "blend_trajectory",
+        "blend_leaving_speed",
+        "blend_steps",
+        "blend_leaving_clip",
+        "blend_leaving_origin",
+        "blend_leaving_steps",
+        "follows_way",
+        "home_clip",
+        "home_origin",
+        "home_steps",
+        "home_speed",
+        "home_placement",
         "episode_numbers",
         "episode_steps",
         "episode_decisions",
@@ -6198,21 +7506,32 @@ const WorldArrayClasses = struct {
     const compared_composed = [_][]const u8{"episode_flags"};
     /// A decision's results: compared after a whole decision, never copied (`ComparedMoment.after_a_decision`).
     const decision_results = [_][]const u8{
-        "rewards",              "super_mimic_rewards", "observations",  "tracking_errors",
-        "super_mimic_tracking", "termination_rule",    "effort_energy", "effort_torque_squares",
+        "rewards",              "super_mimic_rewards",  "observations",  "tracking_errors",
+        "super_mimic_tracking", "termination_rule",     "effort_energy", "effort_torque_squares",
+        "return_gaps",          "home_tracking_errors",
     };
     /// The decision's given action: the fleet keeps no asked action, so its caller compares it (the closed loop,
     /// against the trainer's slots).
     const compared_by_caller = [_][]const u8{"actions"};
     /// The device's own scratch, with no counterpart in the fleet - the return's length among it: the fleet only adds
     /// each length into a sum for its log, keeping none per character; the loss fractions the teacher's planners
-    /// are chosen by; and the flow's corrections, which the fleet folds into its raw action at once. The learner's
-    /// record is here too: the fleet keeps a record's source in its replay, and the rows are compared where they are
-    /// packed (`expectTwinRecordRowsAreTheHosts`).
+    /// are chosen by; the flow's corrections, which the fleet folds into its raw action at once; and the decision's
+    /// physics steps taken, which the fleet's step counts in a local of its own (`decision_steps`). The learner's
+    /// records are here too, with each decision re-expressed as a pose command for its pose record, as it was taken
+    /// and without its exploration's noise (`aimed_pose_commands`, `clean_chosen_actions`, `clean_actions`,
+    /// `clean_pose_commands`, `pose_records`): the fleet keeps a record's source in
+    /// its replay, and the rows are compared where they are packed (`expectTwinRecordRowsAreTheHosts`). And the
+    /// action before each decision as the policy reads one (`tracker_actions`), made again from `actions` with the
+    /// policy's inputs: the fleet's host makes it where its judge asks (`Fleet.trackerOffsetsOfCommands`).
     const twin_scratch = [_][]const u8{
-        "policy_inputs",  "chosen_actions",   "body_lowest_points",        "return_lengths",   "records",
-        "copy_source",    "candidate_scores", "candidate_discount_powers", "candidate_lost",   "plan_knots",
-        "plan_following", "loss_fraction",    "previous_loss_fraction",    "flow_corrections", "plan_offsets",
+        "policy_inputs",   "chosen_actions",         "body_lowest_points",      "return_lengths",
+        "records",         "copy_source",            "candidate_scores",        "candidate_discount_powers",
+        "candidate_lost",  "plan_knots",             "candidate_potentials",    "plan_following",
+        "loss_fraction",   "previous_loss_fraction", "flow_corrections",        "plan_offsets",
+        "trouble_errors",  "blended_reference_now",  "blended_reference_ahead", "way_command",
+        "way_clip",        "way_frame",              "way_speed",               "way_trajectory",
+        "decision_steps",  "aimed_pose_commands",    "clean_pose_commands",     "pose_records",
+        "tracker_actions", "clean_chosen_actions",   "clean_actions",           "policy_actions_before",
     };
     /// Recomputed within every step from the carried state: the physics' intermediates, and the solver's integers.
     const recomputed_each_step = [_][]const u8{
@@ -6273,9 +7592,15 @@ comptime {
     }
 }
 
+/// A placement's four numbers, as the device's arrays hold them (robotgpu's `reference_placement`).
+fn placementVec(placement: rbt.ReferencePlacement) Vec {
+    return .{ placement.turn_z, placement.turn_w, placement.offset_x, placement.offset_y };
+}
+
 /// THE FLEET's CARRIED STATE INTO THE TWIN: what each character carries from one decision to the next - its pose and
 /// velocities, its filters' actions (over the fleet's action width; the twin's room for the limbs left as it is), its
-/// clip and frame, and every counter of its episode, whose numbers key each draw a restart makes.
+/// clip, its playhead and the clip time read from it, its placement and its blend, and every counter of its episode,
+/// whose numbers key each draw a restart makes.
 fn adoptFleet(fleet: *const track.Fleet, twin: robotgpu.CpuTwin) void {
     const state: robotgpu.WorldStateLayout = twin.layout.world_f;
     const integers: robotgpu.WorldIntegersLayout = twin.layout.world_u;
@@ -6293,6 +7618,28 @@ fn adoptFleet(fleet: *const track.Fleet, twin: robotgpu.CpuTwin) void {
         }
         integers.world_clip.store(world, 0, @intCast(fleet.clip_of[env]));
         integers.world_frame.store(world, 0, fleet.frame[env]);
+        const head: rbt.ReferencePlayhead = fleet.playheads[env];
+        integers.reference_origin.store(world, 0, head.origin);
+        integers.reference_steps.store(world, 0, head.steps);
+        state.reference_speed.store(world, 0, head.speed);
+        state.reference_phase.store(world, 0, fleet.phase[env]);
+        const placement: rbt.ReferencePlacement = fleet.placements[env];
+        state.reference_placement.storeVec(world, 0, placementVec(placement));
+        const blend: rbt.ReferenceBlend = fleet.blends[env];
+        state.blend_trajectory.storeVec(world, 0, placementVec(blend.trajectory));
+        state.blend_leaving_speed.store(world, 0, blend.leaving.speed);
+        integers.blend_steps.store(world, 0, blend.steps);
+        integers.blend_leaving_clip.store(world, 0, blend.leaving_clip);
+        integers.blend_leaving_origin.store(world, 0, blend.leaving.origin);
+        integers.blend_leaving_steps.store(world, 0, blend.leaving.steps);
+        // Home, kept beside a way: its clip and playhead, its placement - never a blend.
+        const home_clock: rbt.ReferenceClock = fleet.home_clocks[env];
+        integers.follows_way.store(world, 0, @intFromBool(fleet.follows_way[env]));
+        integers.home_clip.store(world, 0, @intCast(fleet.home_clips[env]));
+        integers.home_origin.store(world, 0, home_clock.head.origin);
+        integers.home_steps.store(world, 0, home_clock.head.steps);
+        state.home_speed.store(world, 0, home_clock.head.speed);
+        state.home_placement.storeVec(world, 0, placementVec(home_clock.placement));
         integers.episode_numbers.store(world, 0, fleet.episode_numbers[env]);
         integers.episode_steps.store(world, 0, fleet.steps[env]);
         integers.episode_decisions.store(world, 0, fleet.episode_decisions[env]);
@@ -6355,6 +7702,12 @@ fn expectWorldsAlike(
         const count_names = [_][]const u8{
             "world_clip",
             "world_frame",
+            "reference_origin",
+            "reference_steps",
+            "blend_steps",
+            "blend_leaving_clip",
+            "blend_leaving_origin",
+            "blend_leaving_steps",
             "episode_numbers",
             "episode_steps",
             "episode_decisions",
@@ -6364,9 +7717,16 @@ fn expectWorldsAlike(
             "watched_push_left",
             "start_bins",
         };
+        const fleet_blend: rbt.ReferenceBlend = fleet.blends[env];
         const fleet_counts = [_]u32{
             @intCast(fleet.clip_of[env]),
             fleet.frame[env],
+            fleet.playheads[env].origin,
+            fleet.playheads[env].steps,
+            fleet_blend.steps,
+            fleet_blend.leaving_clip,
+            fleet_blend.leaving.origin,
+            fleet_blend.leaving.steps,
             fleet.episode_numbers[env],
             fleet.steps[env],
             fleet.episode_decisions[env],
@@ -6379,6 +7739,12 @@ fn expectWorldsAlike(
         const twin_counts = [_]u32{
             integers.world_clip.load(world, 0),
             integers.world_frame.load(world, 0),
+            integers.reference_origin.load(world, 0),
+            integers.reference_steps.load(world, 0),
+            integers.blend_steps.load(world, 0),
+            integers.blend_leaving_clip.load(world, 0),
+            integers.blend_leaving_origin.load(world, 0),
+            integers.blend_leaving_steps.load(world, 0),
             integers.episode_numbers.load(world, 0),
             integers.episode_steps.load(world, 0),
             integers.episode_decisions.load(world, 0),
@@ -6393,9 +7759,9 @@ fn expectWorldsAlike(
         }
         // The episode's flags, composed from the fleet's fields as the device's judgement sets them
         // (`judge_episode`): lost, returned, in an aftermath, finished, and ending at the loss - every flag but the
-        // aftermath's beginning, the push and a watched push's end, which the fleet does not keep by character (the
-        // push and the watches' ends are compared by `expectTwinPushesAreTheFleets`, from the fleet's segments and
-        // its counts).
+        // aftermath's beginning, the push, a watched push's end and a reference's skip, which the fleet does not keep
+        // by character (the push and the watches' ends are compared by `expectTwinPushesAreTheFleets`, from the
+        // fleet's segments and its counts; the skips by `expectTwinSkipsAreTheFleets`, from its frames and counts).
         var fleet_flags: u32 = 0;
         if (fleet.failures[env]) {
             fleet_flags |= robotgpu.episodeFlagBit(.lost);
@@ -6413,9 +7779,11 @@ fn expectWorldsAlike(
             }
         }
         const unkept_flags: u32 = robotgpu.episodeFlagBit(.aftermath_begins) | robotgpu.episodeFlagBit(.pushed) |
-            robotgpu.episodeFlagBit(.watched_push_settled) | robotgpu.episodeFlagBit(.watched_push_came_back);
+            robotgpu.episodeFlagBit(.watched_push_settled) | robotgpu.episodeFlagBit(.watched_push_came_back) |
+            robotgpu.episodeFlagBit(.reference_skipped) | robotgpu.episodeFlagBit(.reference_blended);
         const twin_flags: u32 = integers.episode_flags.load(world, 0) & ~unkept_flags;
-        const flags_name: []const u8 = "episode_flags (but the aftermath's beginning, the push and a watch's end)";
+        const flags_name: []const u8 =
+            "episode_flags (but the aftermath's beginning, the push, a watch's end, a skip, a blend)";
         try expectWorldCountAlike(flags_name, decision, env, fleet_flags, twin_flags);
         const fleet_episode = [_]f32{
             fleet.episode_discounted_returns[env],
@@ -6429,6 +7797,60 @@ fn expectWorldsAlike(
         };
         const episode_names: []const u8 = "the episode's discounted return, discount power, reward sum";
         try expectWorldNumbersAlike(episode_names, decision, env, &fleet_episode, &twin_episode);
+        const fleet_playhead = [_]f32{ fleet.playheads[env].speed, fleet.phase[env] };
+        const twin_playhead = [_]f32{ state.reference_speed.load(world, 0), state.reference_phase.load(world, 0) };
+        const playhead_names: []const u8 = "the reference's speed, its phase";
+        try expectWorldNumbersAlike(playhead_names, decision, env, &fleet_playhead, &twin_playhead);
+        // The placement, the blend's trajectory frame and its leaving motion's speed.
+        const fleet_placement: Vec = placementVec(fleet.placements[env]);
+        const fleet_trajectory: Vec = placementVec(fleet_blend.trajectory);
+        const twin_placement: Vec = state.reference_placement.loadVec(world, 0);
+        const twin_trajectory: Vec = state.blend_trajectory.loadVec(world, 0);
+        const fleet_motion = [9]f32{
+            fleet_placement[0],        fleet_placement[1],  fleet_placement[2],  fleet_placement[3],
+            fleet_trajectory[0],       fleet_trajectory[1], fleet_trajectory[2], fleet_trajectory[3],
+            fleet_blend.leaving.speed,
+        };
+        const twin_motion = [9]f32{
+            twin_placement[0],                        twin_placement[1],  twin_placement[2],  twin_placement[3],
+            twin_trajectory[0],                       twin_trajectory[1], twin_trajectory[2], twin_trajectory[3],
+            state.blend_leaving_speed.load(world, 0),
+        };
+        const motion_names: []const u8 = "the placement, the blend's trajectory frame, its leaving motion's speed";
+        try expectWorldNumbersAlike(motion_names, decision, env, &fleet_motion, &twin_motion);
+        // HOME, beside a way: whether the character follows one, and while it does home's clip, playhead and
+        // placement - which hold nothing a world reads while it follows none.
+        const fleet_follows_way: u32 = @intFromBool(fleet.follows_way[env]);
+        try expectWorldCountAlike("follows_way", decision, env, fleet_follows_way, integers.follows_way.load(world, 0));
+        if (fleet.follows_way[env]) {
+            const fleet_home: rbt.ReferenceClock = fleet.home_clocks[env];
+            const fleet_home_counts = [_]u32{
+                @intCast(fleet.home_clips[env]),
+                fleet_home.head.origin,
+                fleet_home.head.steps,
+            };
+            const twin_home_counts = [_]u32{
+                integers.home_clip.load(world, 0),
+                integers.home_origin.load(world, 0),
+                integers.home_steps.load(world, 0),
+            };
+            const home_count_names = [_][]const u8{ "home_clip", "home_origin", "home_steps" };
+            for (home_count_names, fleet_home_counts, twin_home_counts) |name, fleet_count, twin_count| {
+                try expectWorldCountAlike(name, decision, env, fleet_count, twin_count);
+            }
+            const fleet_home_placement: Vec = placementVec(fleet_home.placement);
+            const twin_home_placement: Vec = state.home_placement.loadVec(world, 0);
+            const fleet_home_numbers = [5]f32{
+                fleet_home.head.speed,   fleet_home_placement[0], fleet_home_placement[1],
+                fleet_home_placement[2], fleet_home_placement[3],
+            };
+            const twin_home_numbers = [5]f32{
+                state.home_speed.load(world, 0), twin_home_placement[0], twin_home_placement[1],
+                twin_home_placement[2],          twin_home_placement[3],
+            };
+            const home_names: []const u8 = "home's speed and placement";
+            try expectWorldNumbersAlike(home_names, decision, env, &fleet_home_numbers, &twin_home_numbers);
+        }
         if (moment == .before_any_decision) {
             continue;
         }
@@ -6452,34 +7874,63 @@ fn expectWorldsAlike(
 }
 
 /// THE DECISION's TRACKING TERMS ALIKE, for a character whose episode goes on: the fleet's own measures at its state
-/// and frame - the tracking error by term (`trackingErrorWithHead`), SuperMimic's tracking, and whether the termination
-/// rule fires - against the device's (`tracking_errors`, `super_mimic_tracking`, `termination_rule`), each difference
-/// named. `judged_state`, `reference_data` and `reference_state` are scratch.
+/// and frame - the tracking error by term (`trackingErrorWithHead`), the error from home and the gap from home
+/// (`Fleet.gapFromHome`), SuperMimic's tracking, and whether the termination rule fires on the error from home -
+/// against the device's (`tracking_errors`, `home_tracking_errors`, `return_gaps`, `super_mimic_tracking`,
+/// `termination_rule`), each difference named. `judged_state` is scratch.
 fn expectTrackingAlike(
     fleet: *track.Fleet,
     twin: robotgpu.CpuTwin,
     env: usize,
     decision: usize,
     judged_state: *track.State,
-    reference_data: *rbt.Data,
-    reference_state: *track.State,
 ) !void {
     const world: u32 = @intCast(env);
     const state: robotgpu.WorldStateLayout = twin.layout.world_f;
     const task: track.Task = fleet.options.task;
     const clip: *const dance.Clip = fleet.clips[fleet.clip_of[env]];
     track.stateOf(fleet.m, &fleet.data[env], judged_state);
-    fleet.referenceStateInto(clip, fleet.frame[env], reference_data, reference_state);
+    // The fleet's reference where the character's playhead stands - between two frames at its speed.
+    fleet.referenceAt(clip, env);
+    const reference_state: *const track.State = &fleet.reference.state;
     const fleet_error: track.TrackingError = track.trackingErrorWithHead(
         judged_state.*,
         reference_state.*,
         fleet.root,
         fleet.head,
+        fleet.root_up,
     );
     inline for (@typeInfo(track.TrackingError).@"struct".field_names, 0..) |field_name, term| {
         const fleet_term = [_]f32{@field(fleet_error, field_name)};
         const twin_term = [_]f32{state.tracking_errors.load(world, term)};
         try expectWorldNumbersAlike("tracking error: " ++ field_name, decision, env, &fleet_term, &twin_term);
+    }
+    // HOME: the reference itself for a character on no way; for one on a way, the reference it left, where home
+    // stands (`Fleet.homeReferenceAt`). The error from home and the gap from home are measured to it - the head's
+    // height the root's where the robot is judged without a head - as the device's judgement takes them.
+    const follows_way: bool = fleet.follows_way[env];
+    if (follows_way) {
+        fleet.homeReferenceAt(env);
+    }
+    const home_state: *const track.State = if (follows_way) &fleet.home_reference.state else reference_state;
+    const fleet_error_from_home: track.TrackingError = track.trackingErrorWithHead(
+        judged_state.*,
+        home_state.*,
+        fleet.root,
+        fleet.head,
+        fleet.root_up,
+    );
+    inline for (@typeInfo(track.TrackingError).@"struct".field_names, 0..) |field_name, term| {
+        const fleet_term = [_]f32{@field(fleet_error_from_home, field_name)};
+        const twin_term = [_]f32{state.home_tracking_errors.load(world, term)};
+        const term_name: []const u8 = "tracking error from home: " ++ field_name;
+        try expectWorldNumbersAlike(term_name, decision, env, &fleet_term, &twin_term);
+    }
+    const fleet_gap: rbt.ReturnGap = fleet.gapFromHome(judged_state.*, home_state.*);
+    inline for (@typeInfo(rbt.ReturnGap).@"struct".field_names, 0..) |field_name, number| {
+        const fleet_number = [_]f32{@field(fleet_gap, field_name)};
+        const twin_number = [_]f32{state.return_gaps.load(world, number)};
+        try expectWorldNumbersAlike("gap from home: " ++ field_name, decision, env, &fleet_number, &twin_number);
     }
     const super_mimic: track.SuperMimicTracking = track.superMimicTracking(
         judged_state.*,
@@ -6487,7 +7938,8 @@ fn expectTrackingAlike(
         fleet.root,
         task.super_mimic,
     );
-    const rule_fires: bool = track.terminated(fleet_error, task.termination);
+    // The rule is home's: a character on a way has its reference back only within the limits of home.
+    const rule_fires: bool = track.terminated(fleet_error_from_home, task.termination);
     const fleet_terms = [_]f32{ super_mimic.total, if (rule_fires) 1.0 else 0.0 };
     const twin_terms = [_]f32{ state.super_mimic_tracking.load(world, 0), state.termination_rule.load(world, 0) };
     try expectWorldNumbersAlike("SuperMimic tracking, termination rule", decision, env, &fleet_terms, &twin_terms);
@@ -6497,8 +7949,9 @@ fn expectTrackingAlike(
 /// the test clip from frames 10 and 30, two physics steps a decision, the action filter at the physics rate (0.5, the
 /// limbs' stiffnesses at 0.25), aftermaths of 30 decisions returning after 2, restarts in trouble with pushes of 0.3 to
 /// 0.6 m/s and noise at every start, SuperMimic's curriculum over half-second bins; and the twin given the same clip,
-/// the same reference features and bodies, and every setting the fleet's options and task say. `init` works in place,
-/// as the fleet holds pointers into `setup`; `deinit` frees everything it made.
+/// the same reference features and bodies, and every setting the fleet's options and task say - with `command` the
+/// fleet's command form (`track.CommandForm`), every world of the twin commanded by pose with a fleet commanded so.
+/// `init` works in place, as the fleet holds pointers into `setup`; `deinit` frees everything it made.
 const MatchedFleetAndTwin = struct {
     setup: FleetSetup,
     fleet: *track.Fleet,
@@ -6509,7 +7962,17 @@ const MatchedFleetAndTwin = struct {
     world_count: u32,
     physics_steps: u32,
 
-    fn init(matched: *MatchedFleetAndTwin, gpa: Allocator, limb_stiffness: bool) !void {
+    /// THE TWIN's TABLE OF LYING FRAMES: eight frames of the one clip, from frame 1 - any frames serve, the fallen
+    /// starts' check being that both sides begin on the same one. A fleet with fallen starts is given the same table
+    /// (`expectTwinRestartsAreTheFleets`); with none, the table is never drawn from.
+    const lying_frame_numbers = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+
+    fn init(
+        matched: *MatchedFleetAndTwin,
+        gpa: Allocator,
+        limb_stiffness: bool,
+        command: track.CommandForm,
+    ) !void {
         try matched.setup.init(gpa);
         errdefer matched.setup.deinit();
         const setup: *FleetSetup = &matched.setup;
@@ -6526,6 +7989,7 @@ const MatchedFleetAndTwin = struct {
             // The limbs' stiffness at a share of its own: both parts of the filter checked.
             .stiffness_filter = 0.25,
             .limb_stiffness = limb_stiffness,
+            .command = command,
             // Every character lives on through a loss, 30 decisions, and returns after holding its reference 2.
             .aftermath_steps = 30,
             .return_steps = 2,
@@ -6575,6 +8039,7 @@ const MatchedFleetAndTwin = struct {
             .bin_frames = @intCast(track.binFrames(clip, fleet.options.curriculum)),
             .reference_features = features,
             .reference_bodies = reference_bodies,
+            .lying_frames = &lying_frame_numbers,
         }};
         const twin: robotgpu.CpuTwin = try .initTracking(m, world_count, &clips);
         // Every setting the fleet's options and task say, mirrored in one call.
@@ -6791,9 +8256,13 @@ fn knownChoice(world: u32, action: u32) f32 {
 /// the policy's inputs, the exploration and the filter at each decision have checks of their own, each on worlds of
 /// its own. With `limb_stiffness` on both, each action carries a stiffness per limb after its offsets, every one its
 /// own.
-fn expectTwinDecisionsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
+fn expectTwinDecisionsAreTheFleets(
+    gpa: Allocator,
+    limb_stiffness: bool,
+    command: track.CommandForm,
+) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, command);
     defer matched.deinit(gpa);
     const m: *rbt.Model = &matched.setup.imported.model;
     const clip: *const dance.Clip = &matched.setup.clip;
@@ -6811,14 +8280,10 @@ fn expectTwinDecisionsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
     // Scratch for the fleet's own tracking measures (`expectTrackingAlike`).
     var judged_state: track.State = try .init(gpa, m.body_count);
     defer judged_state.deinit(gpa);
-    var reference_data: rbt.Data = try .init(gpa, m);
-    defer reference_data.deinit();
-    var reference_state: track.State = try .init(gpa, m.body_count);
-    defer reference_state.deinit(gpa);
     // THE EPISODE's EVENTS, on the fleet and the twin alike: character 1 knocked a metre off before decision 1 - a
     // loss, its aftermath - then held on its reference before decisions 2 and 3, so it returns; at decision 5 it asks
-    // an action large enough that its balls' targets leave their boxes, which both engines clamp. Character 0 is left
-    // alone.
+    // an action large enough that its balls' targets leave their boxes, which both engines clamp - or, commanded by
+    // pose, that its numbers run past every range's ends, where both hold them. Character 0 is left alone.
     const knocked: usize = 1;
     for (0..6) |decision| {
         const is_knocked_now: bool = decision == 1;
@@ -6835,7 +8300,7 @@ fn expectTwinDecisionsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
             giveBothTheSameAction(fleet, twin, character, decision, size, actions);
         }
         stepBothOneDecision(&matched, actions);
-        if (clamps_now) {
+        if (clamps_now and command == .tracker) {
             try expectLastTargetsWereClamped(gpa, fleet, clip, knocked);
         }
         // No episode ends in these decisions: every comparison below is of a character in its own episode.
@@ -6845,7 +8310,7 @@ fn expectTwinDecisionsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
         try expectWorldsAlike(fleet, twin, .after_a_decision, decision, scratch.carried_row);
         try expectObservationsAlike(fleet, twin, decision, scratch);
         for (0..world_count) |env| {
-            try expectTrackingAlike(fleet, twin, env, decision, &judged_state, &reference_data, &reference_state);
+            try expectTrackingAlike(fleet, twin, env, decision, &judged_state);
         }
     }
     // The events happened: the knocked character lost its reference and came back.
@@ -6855,8 +8320,151 @@ fn expectTwinDecisionsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
 test "the twin's decision is the CPU fleet's, bit for bit - six decisions through a loss, a return and a clamp" {
     const gpa: Allocator = testing_allocator;
     // The offsets alone, and the offsets with a stiffness per limb.
-    try expectTwinDecisionsAreTheFleets(gpa, false);
-    try expectTwinDecisionsAreTheFleets(gpa, true);
+    try expectTwinDecisionsAreTheFleets(gpa, false, .tracker);
+    try expectTwinDecisionsAreTheFleets(gpa, true, .tracker);
+}
+
+test "the twin's decision commanded by pose is the CPU fleet's, bit for bit - begun at the start pose, on the ramp" {
+    // A fleet commanded by pose (`track.CommandForm.pose`) and its twin, every world commanded so: each character
+    // begun with its start pose's command applied, then the same six decisions as a tracker's - the ramp through each,
+    // a loss and a return, numbers past every range's ends held - with and without a stiffness per limb.
+    const gpa: Allocator = testing_allocator;
+    try expectTwinDecisionsAreTheFleets(gpa, false, .pose);
+    try expectTwinDecisionsAreTheFleets(gpa, true, .pose);
+}
+
+test "the twin's action before, as a tracker's: a tracker's own action; a pose world's, the host's offsets for it" {
+    // THE ACTION BEFORE AS THE POLICY READS ONE (`robotgpu.tracker_actions`, with the policy's inputs), after each of
+    // three decisions of a fleet and its twin given the same actions, a stiffness per limb in each. Trackers first:
+    // each world's is the action it was given, to the bit. Then a fleet commanded by pose: each world's joints'
+    // numbers are the offsets its fleet makes on the host for the command it was given
+    // (`Fleet.trackerOffsetsOfCommands`, the rule the judge reads a student's teacher by) - and not the command's own
+    // numbers - its limbs' stiffnesses the given ones.
+    const gpa: Allocator = testing_allocator;
+    const command_forms = [_]track.CommandForm{ .tracker, .pose };
+    for (command_forms) |command| {
+        var matched: MatchedFleetAndTwin = undefined;
+        try matched.init(gpa, true, command);
+        defer matched.deinit(gpa);
+        const fleet: *track.Fleet = matched.fleet;
+        const twin: robotgpu.CpuTwin = matched.twin;
+        const world_count: u32 = matched.world_count;
+        const offset_count: usize = track.actionSize(&matched.setup.imported.model);
+        const action_count: usize = twin.counts.action_count;
+        try expectEqual(action_count, fleet.action_width);
+        const actions: []f32 = try gpa.alloc(f32, world_count * fleet.action_width);
+        defer gpa.free(actions);
+        const given: []f32 = try gpa.alloc(f32, action_count);
+        defer gpa.free(given);
+        const before: []f32 = try gpa.alloc(f32, action_count);
+        defer gpa.free(before);
+        const host_offsets: []f32 = try gpa.alloc(f32, offset_count);
+        defer gpa.free(host_offsets);
+        var numbers_re_expressed: usize = 0;
+        for (0..3) |decision| {
+            for (0..world_count) |character| {
+                giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+            }
+            stepBothOneDecision(&matched, actions);
+            twin.runProgram(&robotgpu.policy_inputs_program);
+            for (0..world_count) |env| {
+                const world: u32 = @intCast(env);
+                twin.layout.world_f.actions.loadAll(world, given);
+                twin.layout.world_f.tracker_actions.loadAll(world, before);
+                if (command == .tracker) {
+                    try expectEqualSlices(f32, given, before);
+                    continue;
+                }
+                fleet.trackerOffsetsOfCommands(env, given[0..offset_count], host_offsets);
+                for (host_offsets, before[0..offset_count], given[0..offset_count]) |host_offset, offset, number| {
+                    try expectApproxEqAbs(host_offset, offset, 1.0e-4);
+                    numbers_re_expressed += @intFromBool(@abs(offset - number) > 1.0e-3);
+                }
+                try expectEqualSlices(f32, given[offset_count..], before[offset_count..]);
+            }
+        }
+        // A command and its offsets are different numbers: the comparison above was of a re-expression.
+        if (command == .pose) {
+            try expect(numbers_re_expressed > offset_count);
+        }
+    }
+}
+
+/// The index of the tracking error's term `term_name` among `TrackingError`'s fields, as the device stores them.
+fn termIndex(comptime term_name: []const u8) usize {
+    return std.meta.fieldIndex(track.TrackingError, term_name).?;
+}
+
+test "the twin's way is the CPU fleet's, bit for bit - a way begun after a loss, home played beside it, home again" {
+    // Two characters on the test clip (`MatchedFleetAndTwin`). Character 1 is knocked a metre off before decision 1 -
+    // it loses its reference - and before decision 2 both engines give it the same way: the clip's frame 60 at 0.9 of
+    // its speed, placed on the character where it stands (`Fleet.beginWay`, `CpuTwin.giveWays`). For five decisions
+    // it follows the way while its home plays on beside it; before decision 7 both send it home again
+    // (`returnHome`), and two decisions more are stepped. After every decision, everything a world carries - home
+    // among it - its observation and its tracking terms are equal to the bit, the error from home and the rule's
+    // verdict included (`expectWorldsAlike`, `expectObservationsAlike`, `expectTrackingAlike`). THE SPLIT IS
+    // ASSERTED: on the way the character is near its reference - the way, placed on it - and far from its home.
+    const gpa: Allocator = testing_allocator;
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, false, .tracker);
+    defer matched.deinit(gpa);
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    const actions: []f32 = try gpa.alloc(f32, world_count * fleet.action_width);
+    defer gpa.free(actions);
+    const scratch: ComparisonScratch = try .init(gpa, &matched);
+    defer scratch.deinit(gpa);
+    var judged_state: track.State = try .init(gpa, m.body_count);
+    defer judged_state.deinit(gpa);
+    const knocked: usize = 1;
+    const knocked_world: u32 = @intCast(knocked);
+    const way_begins_at: usize = 2;
+    const home_again_at: usize = 7;
+    var decisions_on_the_way: u32 = 0;
+    for (0..9) |decision| {
+        if (decision == 1) {
+            knockCharacterAside(fleet, twin, knocked, 1.0);
+        }
+        if (decision == way_begins_at) {
+            try expect(fleet.canBeginWay(knocked));
+            const where_it_stands: rbt.Pose = fleet.characterTrajectory(knocked);
+            const way: rbt.Way = .{ .clip = 0, .frame = 60, .speed = 0.9, .trajectory = .ofFloorPose(where_it_stands) };
+            fleet.beginWay(knocked, way);
+            const orders = [_]robotgpu.WorldWayOrder{.{ .world = knocked_world, .order = .{ .begin_way = way } }};
+            twin.giveWays(&orders);
+        }
+        if (decision == home_again_at) {
+            fleet.returnHome(knocked);
+            const orders = [_]robotgpu.WorldWayOrder{.{ .world = knocked_world, .order = .return_home }};
+            twin.giveWays(&orders);
+        }
+        for (0..world_count) |character| {
+            giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+        }
+        stepBothOneDecision(&matched, actions);
+        for (fleet.dones[0..world_count]) |done| {
+            try expect(!done);
+        }
+        try expectWorldsAlike(fleet, twin, .after_a_decision, decision, scratch.carried_row);
+        try expectObservationsAlike(fleet, twin, decision, scratch);
+        for (0..world_count) |env| {
+            try expectTrackingAlike(fleet, twin, env, decision, &judged_state);
+        }
+        // On the way: near its reference, the way placed on it; far from home, the metre it was knocked.
+        if (fleet.follows_way[knocked]) {
+            decisions_on_the_way += 1;
+            const root_term: usize = comptime termIndex("root_position");
+            const error_from_the_way: f32 = twin.layout.world_f.tracking_errors.load(knocked_world, root_term);
+            const error_from_home: f32 = twin.layout.world_f.home_tracking_errors.load(knocked_world, root_term);
+            try expect(error_from_the_way < 0.3);
+            try expect(error_from_home > 0.5);
+        }
+    }
+    try expectEqual(@as(u32, home_again_at - way_begins_at), decisions_on_the_way);
+    try expect(!fleet.follows_way[knocked]);
+    try expectEqual(@as(u32, 0), twin.layout.world_u.follows_way.load(knocked_world, 0));
 }
 
 /// THE BOOKS KEPT FROM THE TWIN's FLAGS AGAINST THE CPU FLEET's REPLAY, on worlds of their own - what a learner whose
@@ -6869,7 +8477,7 @@ test "the twin's decision is the CPU fleet's, bit for bit - six decisions throug
 /// EVENTS ARE ASSERTED: rows after the loss, and stretches started by an episode's end and by a push.
 fn expectKeptBooksAreTheReplays(gpa: Allocator, limb_stiffness: bool) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -6981,6 +8589,10 @@ test "the books kept from the twin's flags are the CPU fleet's replay: its stret
     try expectKeptBooksAreTheReplays(gpa, true);
 }
 
+/// How the twin's restarts check begins its new episodes (`expectTwinRestartsAreTheFleets`): in trouble and drifted,
+/// or fallen.
+const TwinRestart = enum { in_trouble_and_drifted, fallen };
+
 /// THE TWIN's RESTARTS AGAINST THE CPU FLEET's, BY WHOLE DECISIONS, on worlds of their own: starts resting on the floor
 /// and a short aftermath (4 decisions), set in the fleet's options and mirrored; one character knocked a metre off -
 /// it loses its reference, lives its aftermath without returning, and its episode ends. Both sides then start it
@@ -6989,16 +8601,38 @@ test "the books kept from the twin's flags are the CPU fleet's replay: its stret
 /// every decision everything each world carries, the decision's results and what each policy sees next are alike to
 /// the bit - through the restart and three decisions past it, so the new episode steps alike and its first judgement
 /// has cleared the ended one's flags. THE EVENTS ARE ASSERTED: the episode ended when its aftermath ran out
-/// (`track.End.aftermath`), one new episode began, and it began in trouble.
-fn expectTwinRestartsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
+/// (`track.End.aftermath`), one new episode began, and it began as `restart` asks - in trouble and drifted, or fallen.
+/// Commanded by pose (`command`), the new episode begins with its start pose's command applied on both sides, the
+/// fleet's start (`track.Fleet.startAt`) and the device's (`start_pose_commands`) alike to the bit.
+fn expectTwinRestartsAreTheFleets(
+    gpa: Allocator,
+    limb_stiffness: bool,
+    restart: TwinRestart,
+    command: track.CommandForm,
+) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, command);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
     const world_count: u32 = matched.world_count;
     fleet.options.task.rest_on_floor = true;
     fleet.options.aftermath_steps = 4;
+    // The twin's table of lying frames as the fleet's (`MatchedFleetAndTwin.lying_frame_numbers`).
+    var lying_table: [MatchedFleetAndTwin.lying_frame_numbers.len]rbt.LyingFrame = undefined;
+    for (MatchedFleetAndTwin.lying_frame_numbers, &lying_table) |frame, *lying| {
+        lying.* = .{ .clip = 0, .frame = frame };
+    }
+    switch (restart) {
+        // Every new episode drifted too (`rbt.drawStartDrift`): its reference moved 1 to 3 m along the floor.
+        .in_trouble_and_drifted => fleet.options.drift_starts = .{ .share = 1, .metres_min = 1, .metres_max = 3 },
+        // Every new episode fallen (`rbt.drawStartFallen`), on one of the eight lying frames of the table: both sides
+        // begin on the same one and place the drawn moment on it alike.
+        .fallen => {
+            fleet.options.fallen_starts = .{ .share = 1 };
+            fleet.lying_frames = &lying_table;
+        },
+    }
     try twin.setTracking(fleet.trackingSettings(.{}));
     const actions: []f32 = try gpa.alloc(f32, world_count * fleet.action_width);
     defer gpa.free(actions);
@@ -7008,6 +8642,8 @@ fn expectTwinRestartsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
     knockCharacterAside(fleet, twin, knocked, 1.0);
     const episode_before: u32 = fleet.episode_numbers[knocked];
     const pushes_before: u64 = fleet.pushes_given;
+    const drifts_before: u64 = fleet.drifted_starts;
+    const fallen_before: u64 = fleet.fallen_starts;
     const decisions_past_the_restart: usize = 3;
     const decision_limit: usize = 24;
     var first_episode_end: ?track.End = null;
@@ -7039,25 +8675,128 @@ fn expectTwinRestartsAreTheFleets(gpa: Allocator, limb_stiffness: bool) !void {
         }
     }
     // The events happened: the knocked character's episode ended when its aftermath ran out (an episode still going
-    // on at the limit reads as null here), one new episode began, and it began in trouble - the only pushes of this
-    // check are starts in trouble.
+    // on at the limit reads as null here), and one new episode began.
     const aftermath_over: ?track.End = .aftermath;
     try expectEqual(aftermath_over, first_episode_end);
     try expectEqual(episode_before + 1, fleet.episode_numbers[knocked]);
     const starts_in_trouble: u64 = fleet.pushes_given - pushes_before;
-    try expect(starts_in_trouble >= 1);
+    // The kind of the new start, as a host counting the device's episodes draws it again from the device's own
+    // settings (`robotgpu.returnLaneStartsOf`), is the fleet's.
+    const expected_kind: rbt.StartKind = switch (restart) {
+        .in_trouble_and_drifted => .drifted,
+        .fallen => .fallen,
+    };
+    const device_starts: rbt.ReturnLaneStarts = robotgpu.returnLaneStartsOf(robotgpu.g.P.options, robotgpu.g.P.counts);
+    const new_episode: u32 = fleet.episode_numbers[knocked];
+    const knocked_world: u32 = @intCast(knocked);
+    const host_kind: rbt.StartKind = rbt.drawStartKind(fleet.draw_seed, knocked_world, new_episode, device_starts);
+    try expectEqual(expected_kind, fleet.start_kinds[knocked]);
+    try expectEqual(expected_kind, host_kind);
+    // Its returns' half (`rbt.ReturnGroup`), as the host draws it again, is the fleet's too.
+    const host_group: rbt.ReturnGroup = rbt.drawReturnGroup(fleet.draw_seed, knocked_world, new_episode);
+    try expectEqual(host_group, fleet.start_groups[knocked]);
+    switch (restart) {
+        // It began in trouble - the only pushes of this check are starts in trouble - and drifted: its reference
+        // placed between 1 and 3 m along the floor from where its clip was captured, the twin's placement alike to
+        // the bit with the rest of what the world carries.
+        .in_trouble_and_drifted => {
+            try expect(starts_in_trouble >= 1);
+            try expect(fleet.drifted_starts - drifts_before >= 1);
+            const placement: rbt.ReferencePlacement = fleet.placements[knocked];
+            const drift: f32 = @sqrt(placement.offset_x * placement.offset_x + placement.offset_y * placement.offset_y);
+            try expect(drift >= 1 and drift <= 3);
+        },
+        // It began fallen, and nothing more: every start fallen, none is pushed.
+        .fallen => {
+            try expect(fleet.fallen_starts - fallen_before >= 1);
+            try expectEqual(@as(u64, 0), starts_in_trouble);
+        },
+    }
+}
+
+/// THE TWIN's REFERENCE AT A SPEED AGAINST THE CPU FLEET's, on worlds of their own: the two characters' playheads set
+/// at 0.8 and 1.2 and carried into the twin with everything else (`adoptFleet`), a speed range of 0.2 on both, the
+/// second character knocked a metre off with an aftermath of 4 decisions, so that its episode ends and the next draws
+/// its speed. Twelve decisions of the same actions: every carried number alike - the playhead, its frame and its
+/// phase among them - every observation, whose reference half lies between two rows, and every tracking term of a
+/// character in its episode, against the reference between two frames - bit for bit. THE EVENTS ARE ASSERTED: phases
+/// between frames on both sides, and a restart whose speed is neither end's.
+fn expectTwinSpeedsAreTheFleets(gpa: Allocator) !void {
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, false, .tracker);
+    defer matched.deinit(gpa);
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    fleet.options.reference_speed_range = 0.2;
+    fleet.options.aftermath_steps = 4;
+    try twin.setTracking(fleet.trackingSettings(.{}));
+    const speeds = [2]f32{ 0.8, 1.2 };
+    for (0..world_count) |character| {
+        const head: rbt.ReferencePlayhead = .{ .origin = fleet.frame[character], .speed = speeds[character % 2] };
+        fleet.placePlayhead(character, head);
+    }
+    adoptFleet(fleet, twin);
+    const actions: []f32 = try gpa.alloc(f32, world_count * fleet.action_width);
+    defer gpa.free(actions);
+    const scratch: ComparisonScratch = try .init(gpa, &matched);
+    defer scratch.deinit(gpa);
+    var judged_state: track.State = try .init(gpa, m.body_count);
+    defer judged_state.deinit(gpa);
+    const knocked: usize = 1;
+    knockCharacterAside(fleet, twin, knocked, 1.0);
+    const episode_before: u32 = fleet.episode_numbers[knocked];
+    var phases_between_frames: u32 = 0;
+    for (0..12) |decision| {
+        for (0..world_count) |character| {
+            giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+        }
+        giveTwinStartBins(fleet, twin, scratch.start_bin_sums);
+        stepBothOneDecision(&matched, actions);
+        try expectWorldsAlike(fleet, twin, .after_a_decision, decision, scratch.carried_row);
+        try expectObservationsAlike(fleet, twin, decision, scratch);
+        for (0..world_count) |env| {
+            phases_between_frames += @intFromBool(fleet.phase[env] > 0);
+            // A character that started again is judged against its new episode's reference: its last decision's
+            // terms were the ended episode's.
+            if (fleet.dones[env]) {
+                continue;
+            }
+            try expectTrackingAlike(fleet, twin, env, decision, &judged_state);
+        }
+    }
+    try expect(phases_between_frames > 0);
+    try expect(fleet.episode_numbers[knocked] > episode_before);
+    const new_speed: f32 = fleet.playheads[knocked].speed;
+    try expect(new_speed >= 0.8 and new_speed <= 1.2 and new_speed != speeds[knocked]);
+}
+
+test "the twin's reference at a speed is the CPU fleet's, bit for bit - between two frames, a new episode's speed" {
+    try expectTwinSpeedsAreTheFleets(testing_allocator);
 }
 
 test "the twin's restarts are the CPU fleet's, bit for bit - a loss, its aftermath run out, a start in trouble" {
     const gpa: Allocator = testing_allocator;
     // The offsets alone, and the offsets with a stiffness per limb.
-    try expectTwinRestartsAreTheFleets(gpa, false);
-    try expectTwinRestartsAreTheFleets(gpa, true);
+    try expectTwinRestartsAreTheFleets(gpa, false, .in_trouble_and_drifted, .tracker);
+    try expectTwinRestartsAreTheFleets(gpa, true, .in_trouble_and_drifted, .tracker);
 }
 
-/// The twin's curriculum bins - its returns, softmax shares, long-run weights and the mixture's running sums, as its
-/// own rounds left them (`robotgpu.curriculum_round`) - against the CPU fleet's, by bit pattern: the first difference
-/// named with its decision, its array and its bin. `fleet_sums` is scratch, one number per bin.
+test "the twin's fallen restarts are the CPU fleet's, bit for bit - begun lying, the drawn moment placed on it" {
+    try expectTwinRestartsAreTheFleets(testing_allocator, false, .fallen, .tracker);
+}
+
+test "the twin's restarts commanded by pose are the CPU fleet's, bit for bit - each begun at its start pose's command" {
+    // In trouble and drifted, its limbs' stiffnesses with it; and fallen, its start pose a lying frame's.
+    const gpa: Allocator = testing_allocator;
+    try expectTwinRestartsAreTheFleets(gpa, true, .in_trouble_and_drifted, .pose);
+    try expectTwinRestartsAreTheFleets(gpa, false, .fallen, .pose);
+}
+
+/// The twin's curriculum bins - its returns, softmax shares, long-run weights, failure rates and the mixture's running
+/// sums, as its own rounds left them (`robotgpu.curriculum_round`) - against the CPU fleet's, by bit pattern: the
+/// first difference named with its decision, its array and its bin. `fleet_sums` is scratch, one number per bin.
 fn expectStartBinsAlike(
     decision: usize,
     fleet: *const track.Fleet,
@@ -7066,19 +8805,27 @@ fn expectStartBinsAlike(
 ) !void {
     fleet.startBinRunningSums(fleet_sums);
     const bins: robotgpu.HostWindowLayout = twin.layout.io;
-    const array_names = [4][]const u8{ "bin_returns", "bin_softmax", "bin_history_weights", "bin_running_sums" };
-    const fleet_arrays = [4][]const f32{
+    const array_names = [5][]const u8{
+        "bin_returns",
+        "bin_softmax",
+        "bin_history_weights",
+        "bin_failure_rates",
+        "bin_running_sums",
+    };
+    const fleet_arrays = [5][]const f32{
         fleet.bin_returns,
         fleet.bin_softmax,
         fleet.bin_history_weights,
+        fleet.bin_failure_rates,
         fleet_sums,
     };
     for (0..fleet_sums.len) |bin_index| {
         const bin: u32 = @intCast(bin_index);
-        const twin_numbers = [4]f32{
+        const twin_numbers = [5]f32{
             bins.bin_returns.load(bin),
             bins.bin_softmax.load(bin),
             bins.bin_history_weights.load(bin),
+            bins.bin_failure_rates.load(bin),
             bins.bin_running_sums.load(bin),
         };
         for (array_names, fleet_arrays, twin_numbers) |array_name, fleet_array, twin_number| {
@@ -7112,15 +8859,16 @@ const CurriculumScene = enum {
 /// THE TWIN's CURRICULUM AGAINST THE CPU FLEET's OWN, with no host between them: the twin is given the fleet's bins
 /// once, before the first decision (`giveTwinStartBins`), and from then on each side keeps its own - the fleet in its
 /// step, the twin in its kernel (`robotgpu.curriculum_round`), each folding the episodes a decision ends into their
-/// start bins, refreshing its bins and drawing the starts that follow from them. After every decision the worlds
-/// must be alike to the bit, and the four arrays of bins too (`expectStartBinsAlike`). The mixture is SuperMimic's
-/// own (half uniform, the rest by the softmax and its history), so a start drawn from bins a decision stale, or from
-/// returns folded in another order, lands on another frame. THE EVENTS ARE ASSERTED: the scene's ends happened, as
-/// the scene says (`CurriculumScene`) - and after them a bin's return and a softmax share have moved from their
-/// start.
+/// start bins, counting them where they ended, refreshing its bins and drawing the starts that follow from them.
+/// After every decision the worlds must be alike to the bit, and the five arrays of bins too
+/// (`expectStartBinsAlike`). The mixture is SuperMimic's (half uniform, the rest by the softmax and its history) with
+/// BlinkMimic's starts before recent failures over it, so a start drawn from bins a decision stale, or from returns
+/// folded in another order, lands on another frame. THE EVENTS ARE ASSERTED: the scene's ends happened, as the scene
+/// says (`CurriculumScene`) - and after them a bin's return and a softmax share have moved from their start, and
+/// where two failed together, a bin's failure rate.
 fn expectTwinCurriculumIsTheFleets(gpa: Allocator, scene: CurriculumScene) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, false);
+    try matched.init(gpa, false, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -7161,6 +8909,7 @@ fn expectTwinCurriculumIsTheFleets(gpa: Allocator, scene: CurriculumScene) !void
     var cut_short_at_the_end: u32 = 0;
     var returns_moved: bool = false;
     var shares_moved: bool = false;
+    var failure_rates_moved: bool = false;
     const decision_count: usize = 10;
     for (0..decision_count) |decision| {
         for (0..world_count) |character| {
@@ -7185,13 +8934,18 @@ fn expectTwinCurriculumIsTheFleets(gpa: Allocator, scene: CurriculumScene) !void
         if (ended_at_the_clip_end and first_decisions_before >= 1) {
             cut_short_at_the_end += 1;
         }
-        for (fleet.bin_returns, fleet.bin_softmax) |bin_return, share| {
+        for (fleet.bin_returns, fleet.bin_softmax, fleet.bin_failure_rates) |bin_return, share, failure_rate| {
             returns_moved = returns_moved or bin_return != first_return_at_start;
             shares_moved = shares_moved or share != first_share_at_start;
+            failure_rates_moved = failure_rates_moved or failure_rate != 0;
         }
     }
+    // The failures counted where they ended, both in one decision: the bin's rate moved toward their share.
     switch (scene) {
-        .failures_in_one_bin => try expect(failures_together_in_one_bin >= 1),
+        .failures_in_one_bin => {
+            try expect(failures_together_in_one_bin >= 1);
+            try expect(failure_rates_moved);
+        },
         .cut_short_at_the_clip_end => try expect(cut_short_at_the_end >= 1),
     }
     try expect(returns_moved);
@@ -7226,7 +8980,7 @@ fn expectTwinPushesAreTheFleets(
     watch: TwinPushesWatch,
 ) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -7338,7 +9092,7 @@ test "the twin's decision from its second world: the first untouched, the second
     // before the decision, to the bit; world 1's are the fleet's character 1's after its decision, to the bit.
     const gpa: Allocator = testing_allocator;
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, false);
+    try matched.init(gpa, false, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -7394,6 +9148,110 @@ test "the twin's watched pushes are the CPU fleet's - twelve decisions, each wat
     try expectTwinPushesAreTheFleets(gpa, false, .watched);
 }
 
+/// THE TWIN's REFERENCE SKIPS ARE THE CPU FLEET's (`skip_references`, `rbt.drawSkip`): skips at eight a second, 0.05
+/// to 0.2 s long, half of them back, no grace, with pushes every third decision beside them - so a world pushed takes
+/// no skip on either side - over twelve decisions: after each, every world alike, its frame among them
+/// (`expectWorldsAlike`), and the twin's skip flags as many as the skips the fleet gave.
+fn expectTwinSkipsAreTheFleets(gpa: Allocator) !void {
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, false, .tracker);
+    defer matched.deinit(gpa);
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    fleet.options.skips = .{ .rate_per_second = 8, .seconds_min = 0.05, .seconds_max = 0.2, .backward_share = 0.5 };
+    fleet.options.pushes.every = 3;
+    fleet.options.task.termination.grace_steps = 0;
+    try twin.setTracking(fleet.trackingSettings(.{}));
+    const actions: []f32 = try gpa.alloc(f32, world_count * fleet.action_width);
+    defer gpa.free(actions);
+    const scratch: ComparisonScratch = try .init(gpa, &matched);
+    defer scratch.deinit(gpa);
+    var skips_seen: u64 = 0;
+    for (0..12) |decision| {
+        for (0..world_count) |character| {
+            giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+        }
+        const skips_before: u64 = fleet.skips_given;
+        stepBothOneDecision(&matched, actions);
+        try expectWorldsAlike(fleet, twin, .after_a_decision, decision, scratch.carried_row);
+        var twin_skips: u64 = 0;
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            const flags: u32 = twin.layout.world_u.episode_flags.load(world, 0);
+            const skipped: bool = flags & robotgpu.episodeFlagBit(.reference_skipped) != 0;
+            const pushed: bool = flags & robotgpu.episodeFlagBit(.pushed) != 0;
+            try expect(!(skipped and pushed));
+            twin_skips += @intFromBool(skipped);
+        }
+        try expectEqual(fleet.skips_given - skips_before, twin_skips);
+        skips_seen += twin_skips;
+    }
+    // Skips were met, and the fleet counted their lengths in the settings' range.
+    try expect(skips_seen > 0);
+    const settings: rbt.SkipSettings = fleet.skipSettings();
+    try expect(fleet.skip_frames_sum >= skips_seen * settings.frames_min);
+    try expect(fleet.skip_frames_sum <= skips_seen * settings.frames_max);
+}
+
+/// THE TWIN's BLENDS ARE THE CPU FLEET's (`skip_references`' `blendWorld`, `advance_frames`, the readers through
+/// `DeviceReference`): blends at twelve a second, 0.15 s long, no grace, over sixteen decisions - after each, every
+/// world alike, its placement, its blend's frame and its leaving motion among them (`expectWorldsAlike`), the
+/// observations alike (`expectObservationsAlike`), every world's tracking alike (`expectTrackingAlike`), and the twin's
+/// blend flags as many as the blends the fleet began. Blends are met, and decisions read through one.
+fn expectTwinBlendsAreTheFleets(gpa: Allocator) !void {
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, false, .tracker);
+    defer matched.deinit(gpa);
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    fleet.options.blends = .{ .rate_per_second = 12, .seconds = 0.15 };
+    fleet.options.task.termination.grace_steps = 0;
+    try twin.setTracking(fleet.trackingSettings(.{}));
+    const actions: []f32 = try gpa.alloc(f32, world_count * fleet.action_width);
+    defer gpa.free(actions);
+    const scratch: ComparisonScratch = try .init(gpa, &matched);
+    defer scratch.deinit(gpa);
+    var judged_state: track.State = try .init(gpa, m.body_count);
+    defer judged_state.deinit(gpa);
+    var blends_seen: u64 = 0;
+    var decisions_blending: u32 = 0;
+    for (0..16) |decision| {
+        for (0..world_count) |character| {
+            giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+        }
+        const blends_before: u64 = fleet.blends_given;
+        stepBothOneDecision(&matched, actions);
+        try expectWorldsAlike(fleet, twin, .after_a_decision, decision, scratch.carried_row);
+        try expectObservationsAlike(fleet, twin, decision, scratch);
+        var twin_blends: u64 = 0;
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            const flags: u32 = twin.layout.world_u.episode_flags.load(world, 0);
+            twin_blends += @intFromBool(flags & robotgpu.episodeFlagBit(.reference_blended) != 0);
+            decisions_blending += @intFromBool(fleet.blends[env].isBlending());
+            if (fleet.dones[env]) {
+                continue;
+            }
+            try expectTrackingAlike(fleet, twin, env, decision, &judged_state);
+        }
+        try expectEqual(fleet.blends_given - blends_before, twin_blends);
+        blends_seen += twin_blends;
+    }
+    try expect(blends_seen > 0);
+    try expect(decisions_blending > 0);
+}
+
+test "the twin's blends are the CPU fleet's, bit for bit - its worlds, observations and tracking through blends" {
+    try expectTwinBlendsAreTheFleets(testing_allocator);
+}
+
+test "the twin's reference skips are the CPU fleet's - the same worlds to the same frames, never a pushed one" {
+    try expectTwinSkipsAreTheFleets(testing_allocator);
+}
+
 /// A PUSH ENDS A PLAN's FOLLOWING, AS A NEW EPISODE DOES (`push_worlds`, `begin_reset`): every world of the twin made
 /// a planner following its plan at every decision before each of three decisions with pushes on a schedule and at
 /// random - the twin and the fleet pushing alike (`expectTwinPushesAreTheFleets`) - and after each decision each
@@ -7402,7 +9260,7 @@ test "the twin's watched pushes are the CPU fleet's - twelve decisions, each wat
 /// acts (`Sim.followPlans`), which these decisions do not call.
 fn expectPushEndsPlanFollowing(gpa: Allocator) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, false);
+    try matched.init(gpa, false, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -7458,7 +9316,7 @@ fn expectTwinPolicyInputsAreTheTrainers(
     root_target: bool,
 ) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, .tracker);
     defer matched.deinit(gpa);
     const m: *rbt.Model = &matched.setup.imported.model;
     const fleet: *track.Fleet = matched.fleet;
@@ -7488,19 +9346,21 @@ fn expectTwinPolicyInputsAreTheTrainers(
     // The trainer's own features of the same characters, with the same normaliser.
     var simulated_state: track.State = try .init(gpa, m.body_count);
     defer simulated_state.deinit(gpa);
-    var reference_state: track.State = try .init(gpa, m.body_count);
-    defer reference_state.deinit(gpa);
-    var reference_probe: rbt.Data = try .init(gpa, m);
-    defer reference_probe.deinit();
+    var reference_scratch: track.ReferenceScratch = try .init(gpa, m);
+    defer reference_scratch.deinit(gpa);
     const raw_features: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(raw_features);
     const feature_scratch: track_resident.FeatureScratch = .{
         .simulated = &simulated_state,
-        .reference = &reference_state,
-        .probe = &reference_probe,
+        .reference = &reference_scratch,
         .raw_features = raw_features,
     };
-    const normalizer: latent.Normalizer = .{ .mean = means, .spread = spreads };
+    // The trainer's rule for the fleet: its normaliser, the root target as switched, a decision the fleet's own clock.
+    const rule: track_resident.FeatureRule = .{
+        .normalizer = .{ .mean = means, .spread = spreads },
+        .root_target = root_target,
+        .decision_steps = fleet.options.decide_every,
+    };
     const goal_width: usize = feature_count + rbt.root_target_size;
     const input_width: usize = goal_width + feature_count;
     const trainer_row: []f32 = try gpa.alloc(f32, input_width);
@@ -7512,7 +9372,7 @@ fn expectTwinPolicyInputsAreTheTrainers(
         const world: u32 = @intCast(env);
         const goal: []f32 = trainer_row[0..goal_width];
         const state: []f32 = trainer_row[goal_width..];
-        track_resident.supertrackFeaturesInto(fleet, env, normalizer, root_target, feature_scratch, goal, state);
+        track_resident.supertrackFeaturesInto(fleet, env, rule, feature_scratch, goal, state);
         twin.layout.world_f.policy_inputs.loadAll(world, twin_row);
         try expectWorldNumbersAlike("policy_inputs (the trainer's as the fleet's)", 0, env, trainer_row, twin_row);
         // With the target on, a character a decision into its clip is somewhere other than its next reference frame:
@@ -7538,83 +9398,26 @@ test "the twin's policy inputs are the trainer's, bit for bit - goal and state f
     try expectTwinPolicyInputsAreTheTrainers(gpa, false, true);
 }
 
-/// THE TWIN's RECORD ROWS AGAINST THE HOST's, on worlds of their own. One whole decision first, so every character has
-/// left its start. Then both are given the next decision's action, and the twin packs every world's record where the
-/// fleet's `step` records - after the action, before the physics (`observe_program` for the state as it is, then
-/// `record_program`). Both step; the fleet's replay then holds that decision's record, and the host packs its own
-/// rows from it (`Resident.buildStepRecords`). Part for part the two rows must be the same bits:
-///
-///     the host's row     [ features | the fleet's action                    | table row | root pose ]
-///     the device's row   [ features | the fleet's action | limbs, as zeros  | table row | root pose ]
-///
-/// The device's action is always `counts.action_count` wide: a world keeps room for the limbs' stiffnesses whether
-/// the task uses them or not, and with the limbs' stiffness off those numbers are zero. With it on, the two rows
-/// have one layout.
-fn expectTwinRecordRowsAreTheHosts(gpa: Allocator, limb_stiffness: bool) !void {
-    var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
-    defer matched.deinit(gpa);
-    const m: *rbt.Model = &matched.setup.imported.model;
-    const fleet: *track.Fleet = matched.fleet;
-    const twin: robotgpu.CpuTwin = matched.twin;
-    const world_count: u32 = matched.world_count;
-    const fleet_action_width: u32 = @intCast(fleet.action_width);
-    const device_action_count: u32 = twin.counts.action_count;
-    try expect(device_action_count >= fleet_action_width);
-    const actions: []f32 = try gpa.alloc(f32, world_count * fleet_action_width);
-    defer gpa.free(actions);
-    for (0..world_count) |character| {
-        giveBothTheSameAction(fleet, twin, character, 0, 0.5, actions);
-    }
-    stepBothOneDecision(&matched, actions);
-    // The next decision's action on both, then the twin's rows - before the physics.
-    for (0..world_count) |character| {
-        giveBothTheSameAction(fleet, twin, character, 1, 0.5, actions);
-    }
-    twin.runProgram(&robotgpu.observe_program);
-    twin.runProgram(&robotgpu.record_program);
-    const feature_count: u32 = @intCast(rbt.localSize(m.body_count));
-    const device_live_floats: u32 = feature_count + device_action_count + 1 + zn_mlp.lat_root_pose_numbers;
-    const twin_rows: []f32 = try gpa.alloc(f32, world_count * device_live_floats);
-    defer gpa.free(twin_rows);
-    for (0..world_count) |env| {
-        const world: u32 = @intCast(env);
-        twin.layout.world_f.records.loadAll(world, twin_rows[env * device_live_floats ..][0..device_live_floats]);
-    }
-    // A world's block on the device is the length of a record in a ring made for the device's action.
-    const device_record: u32 = zn_mlp.latRecordWidth(feature_count, device_action_count);
-    try expectEqual(device_record, twin.layout.world_f.records.stride);
-    stepBothOneDecision(&matched, actions);
-    // The host's rows of the same decision, from the fleet's replay: the record it has just appended.
+/// How many of a step's record clocks were in a blend, and how many placed (`expectRecordRowsAlike`).
+const RecordClocksCounted = struct { blending: u32, placed: u32 };
+
+/// ONE STEP's RECORD ROWS, the host's against the twin's (`expectTwinRecordRowsAreTheHosts`), part for part the same
+/// bits - and how many of their clocks were blending or placed.
+fn expectRecordRowsAlike(
+    host_rows: []const f32,
+    twin_rows: []const f32,
+    world_count: u32,
+    feature_count: u32,
+    fleet_action_width: u32,
+    device_action_count: u32,
+) !RecordClocksCounted {
     const host_record: u32 = zn_mlp.latRecordWidth(feature_count, fleet_action_width);
-    const host_rows: []f32 = try gpa.alloc(f32, world_count * host_record);
-    defer gpa.free(host_rows);
-    // Each clip's first row among the tables' rows: the frames of the clips before it.
-    const clip_rows: []u32 = try gpa.alloc(u32, fleet.clips.len);
-    defer gpa.free(clip_rows);
-    var rows_so_far: u32 = 0;
-    for (fleet.clips, clip_rows) |clip, *first_row| {
-        first_row.* = rows_so_far;
-        rows_so_far += @intCast(clip.frame_count);
-    }
-    var scratch_data: rbt.Data = try .init(gpa, m);
-    defer scratch_data.deinit();
-    var scratch_state: track.State = try .init(gpa, m.body_count);
-    defer scratch_state.deinit(gpa);
-    const index: u64 = fleet.replay.written[0] - 1;
-    Resident(zn_mlp).buildStepRecords(
-        fleet,
-        index,
-        feature_count,
-        fleet_action_width,
-        clip_rows,
-        &scratch_data,
-        &scratch_state,
-        host_rows,
-    );
+    const record_numbers: u32 = zn_mlp.lat_record_clock_numbers + zn_mlp.lat_root_pose_numbers;
+    const device_live_floats: u32 = feature_count + device_action_count + record_numbers;
     const host_action_at: u32 = zn_mlp.latRecordAction(feature_count);
-    const host_table_row_at: u32 = zn_mlp.latRecordTableRow(feature_count, fleet_action_width);
-    const device_table_row_at: u32 = zn_mlp.latRecordTableRow(feature_count, device_action_count);
+    const host_clock_at: u32 = zn_mlp.latRecordClock(feature_count, fleet_action_width);
+    const device_clock_at: u32 = zn_mlp.latRecordClock(feature_count, device_action_count);
+    var counted: RecordClocksCounted = .{ .blending = 0, .placed = 0 };
     for (0..world_count) |env| {
         const host_row: []const f32 = host_rows[env * host_record ..][0..host_record];
         const twin_row: []const f32 = twin_rows[env * device_live_floats ..][0..device_live_floats];
@@ -7625,14 +9428,18 @@ fn expectTwinRecordRowsAreTheHosts(gpa: Allocator, limb_stiffness: bool) !void {
         const twin_action: []const f32 = twin_row[host_action_at..][0..fleet_action_width];
         try expectWorldNumbersAlike("a record's action", 1, env, host_action, twin_action);
         // The limbs' numbers the fleet's action does not have: zeros on the device.
-        const limb_numbers: []const f32 = twin_row[host_action_at + fleet_action_width .. device_table_row_at];
+        const limb_numbers: []const f32 = twin_row[host_action_at + fleet_action_width .. device_clock_at];
         for (limb_numbers) |limb_number| {
             try expectEqual(@as(f32, 0), limb_number);
         }
-        const host_table_row: []const f32 = host_row[host_table_row_at..][0..1];
-        const twin_table_row: []const f32 = twin_row[device_table_row_at..][0..1];
-        try expectWorldNumbersAlike("a record's table row", 1, env, host_table_row, twin_table_row);
-        // The root's world pose after the table row: where the character stood, the same bits.
+        const clock_numbers: u32 = zn_mlp.lat_record_clock_numbers;
+        const host_clock: []const f32 = host_row[host_clock_at..][0..clock_numbers];
+        const twin_clock: []const f32 = twin_row[device_clock_at..][0..clock_numbers];
+        try expectWorldNumbersAlike("a record's clock", 1, env, host_clock, twin_clock);
+        const clock: rbt.ReferenceClock = .ofNumbers(host_clock[0..clock_numbers].*);
+        counted.blending += @intFromBool(clock.blend.isBlending());
+        counted.placed += @intFromBool(!clock.placement.isNone());
+        // The root's world pose after the clock: where the character stood, the same bits.
         const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
         const host_pose_at: u32 = zn_mlp.latRecordRootPose(feature_count, fleet_action_width);
         const device_pose_at: u32 = zn_mlp.latRecordRootPose(feature_count, device_action_count);
@@ -7643,12 +9450,13 @@ fn expectTwinRecordRowsAreTheHosts(gpa: Allocator, limb_stiffness: bool) !void {
         const has_a_rotation: bool = host_pose[3] != 0 or host_pose[4] != 0 or host_pose[5] != 0 or host_pose[6] != 0;
         try expect(has_a_rotation);
     }
+    return counted;
 }
 
 test "the trainer learns a fleet's whole action - the joints' offsets, then each limb's stiffness" {
     const gpa: Allocator = testing_allocator;
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, true);
+    try matched.init(gpa, true, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const m: *rbt.Model = &matched.setup.imported.model;
@@ -7688,7 +9496,7 @@ test "the trainer learns a fleet's whole action - the joints' offsets, then each
 test "a trainer made to act through a simulator: its rows placed after its buffers, its windows from kept books" {
     const gpa: Allocator = testing_allocator;
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, true);
+    try matched.init(gpa, true, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -7712,7 +9520,7 @@ test "a trainer made to act through a simulator: its rows placed after its buffe
     defer learner.deinit();
     // Acting on the fleet first, for long enough that its replay - and the ring - hold whole windows.
     learner.act(48, 1.0);
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     const used_before: u32 = learner.buffers_used.acts_floats;
     const input_stride: u32 = twin.layout.world_f.policy_inputs.stride;
     const action_stride: u32 = twin.layout.world_f.actions.stride;
@@ -7724,62 +9532,499 @@ test "a trainer made to act through a simulator: its rows placed after its buffe
     try expectEqual(action_stride, acting.rows.raw_stride);
     try expect(learner.buffers_used.acts_floats > used_before);
     // The windows are drawn from the kept books now: empty, so none - where the fleet's replay gave one.
-    try expect(!learner.drawWindows(0, .anywhere));
+    try expect(!learner.drawWindows(0));
 }
 
-test "the twin's record rows are the host's, bit for bit - features, action, table row and root pose" {
+test "a student's lane's size: a share of the fleet, one character at least, none without a student" {
+    const student: kit_mod.FlowSettings = .{ .student = true, .lane_share = 0.0625 };
+    try expectEqual(@as(u32, 64), student.laneCharacters(1024));
+    try expectEqual(@as(u32, 4), student.laneCharacters(64));
+    try expectEqual(@as(u32, 1), student.laneCharacters(8));
+    try expectEqual(@as(u32, 1), student.laneCharacters(2));
+    // Every character at most; none where the student only watches, or where there is no student.
+    const whole_fleet: kit_mod.FlowSettings = .{ .student = true, .lane_share = 1 };
+    try expectEqual(@as(u32, 16), whole_fleet.laneCharacters(16));
+    const watching: kit_mod.FlowSettings = .{ .student = true };
+    try expectEqual(@as(u32, 0), watching.laneCharacters(1024));
+    const no_student: kit_mod.FlowSettings = .{ .lane_share = 0.25 };
+    try expectEqual(@as(u32, 0), no_student.laneCharacters(1024));
+}
+
+test "a trainer with a student's lane: its first characters, their rows reserved when it is made to act on a device" {
+    // A learner with a student flow and a lane of half the characters, on the matched fleet's two: one character in
+    // the lane, the first. Made to act through a simulator, it reserves the student's lane over the acting rows - a
+    // lane of one row, its corrections a row for every world - in the place a correcting flow's rows would take.
+    const gpa: Allocator = testing_allocator;
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, false, .tracker);
+    defer matched.deinit(gpa);
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const feature_count: usize = rbt.localSize(m.body_count);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    @memset(means, 0.0);
+    @memset(spreads, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const normalizer: latent.Normalizer = .{ .mean = means, .spread = spreads };
+    const learner: *track_resident.Resident(zn_mlp) = try .init(gpa, &host, fleet, normalizer, .{
+        .rows = 4,
+        .window = 4,
+        .hidden = 16,
+        .policy_hidden = 16,
+        .collect = 4,
+        .flow = .{ .student = true, .fpo_rows = 0, .hidden_width = 16, .step_share = 0, .lane_share = 0.5 },
+    });
+    defer learner.deinit();
+    try expectEqual(@as(u32, 1), learner.studentLaneCount());
+    try expect(learner.inStudentLane(0));
+    try expect(!learner.inStudentLane(1));
+    try expect(!learner.flowActs());
+    const input_stride: u32 = twin.layout.world_f.policy_inputs.stride;
+    const action_stride: u32 = twin.layout.world_f.actions.stride;
+    try learner.acceptDeviceActing(0, matched.world_count, input_stride, action_stride);
+    const acting: track_resident.Resident(zn_mlp).DeviceActing = learner.device_acting.?;
+    const part: LatentKit(zn_mlp).FlowActingPart = acting.flow orelse return error.NoLane;
+    try expect(part == .student_lane);
+    const lane: LatentKit(zn_mlp).StudentLane = part.student_lane;
+    try expectEqual(@as(u32, 1), lane.lane_rows);
+    try expectEqual(@as(u32, 1), lane.actor.sampler.rows);
+    try expect(lane.corrections_at >= acting.rows.inputs_at);
+    try expectEqual(lane.corrections_at, part.correctionsAt());
+    try expect(learner.data.pose_ring != null);
+}
+
+test "a judged student in one Euler step: the judging's own sampler, the learner's left at its five" {
+    // A learner with a student flow, its weights made distinct numbers so that its velocity changes with the flow's
+    // time. A judging lent from it samples the student in the flow's own five steps; set to one step it samples
+    // another action, the learner's student still at five; set back, its five-step action again, bit for bit.
+    const gpa: Allocator = testing_allocator;
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, false, .tracker);
+    defer matched.deinit(gpa);
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const feature_count: usize = rbt.localSize(m.body_count);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    @memset(means, 0.0);
+    @memset(spreads, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const normalizer: latent.Normalizer = .{ .mean = means, .spread = spreads };
+    const learner: *track_resident.Resident(zn_mlp) = try .init(gpa, &host, matched.fleet, normalizer, .{
+        .rows = 4,
+        .window = 4,
+        .hidden = 16,
+        .policy_hidden = 16,
+        .collect = 4,
+        .flow = .{ .student = true, .fpo_rows = 0, .hidden_width = 16, .step_share = 0 },
+    });
+    defer learner.deinit();
+    for (learner.host.flow_mirror, 0..) |*weight, index| {
+        weight.* = 0.2 * @sin(0.37 * float(index));
+    }
+    var judging: track_resident.Resident(zn_mlp).Judging = learner.lendJudging();
+    const own_steps: u32 = learner.options.flow.euler_steps;
+    try expectEqual(@as(u32, 5), own_steps);
+    try expectEqual(own_steps, judging.studentEulerSteps());
+    // One condition for every sample: a goal and a state of distinct numbers, an action before, no noise.
+    for (judging.host.goal, 0..) |*number, index| {
+        number.* = 0.1 * @cos(0.5 * float(index));
+    }
+    for (judging.host.z, 0..) |*number, index| {
+        number.* = 0.1 * @sin(0.3 * float(index));
+    }
+    const action_width: usize = judging.host.raw.len;
+    const applied: []f32 = try gpa.alloc(f32, action_width);
+    defer gpa.free(applied);
+    @memset(applied, 0.05);
+    judging.host.applied = applied;
+    const no_noise: []f32 = try gpa.alloc(f32, action_width);
+    defer gpa.free(no_noise);
+    @memset(no_noise, 0);
+    const in_five: []f32 = try gpa.alloc(f32, action_width);
+    defer gpa.free(in_five);
+    judging.host.studentRow(no_noise);
+    @memcpy(in_five, judging.host.raw);
+    // In one step: another action; the learner's student still at its own steps.
+    judging.setStudentEulerSteps(1);
+    try expectEqual(@as(u32, 1), judging.studentEulerSteps());
+    try expectEqual(own_steps, learner.host.student.?.flow.options.euler_steps);
+    judging.host.studentRow(no_noise);
+    try expect(!eql(f32, in_five, judging.host.raw));
+    // Back at five, the same action as before.
+    judging.setStudentEulerSteps(own_steps);
+    judging.host.studentRow(no_noise);
+    try expectEqualSlices(f32, in_five, judging.host.raw);
+}
+
+test "a pose student's examples: the command before from the record before, the clean label, the row not drawn" {
+    // A POSE STUDENT's EXAMPLES, gathered (`zn_mlp.lat_gather_pose_student`) on the CPU backend from a ring of three
+    // worlds and five slots and a pose ring of three slots beside it - a span of its own - with an action of three
+    // joints' numbers and two limbs' stiffnesses, every number of the rings its own. Three rows:
+    //
+    //     row 0   world 0, the first world - a student's lane's, were there one: gathered and weighed as any other
+    //     row 1   world 2, its record at the ring's slot 0 - the record before it at the ring's LAST slot, the ring
+    //             wrapping - and at the pose ring's slot 0, the record before it at the pose ring's last
+    //     row 2   no record drawn: its condition and its label zeros, weighed 0
+    //
+    // A joint's condition is the pose record before's ACTED aim, its label the filter undone from it toward the
+    // record's CLEAN aim (`rbt.askedActionNumber`); a limb's condition is the stiffness the ring's record before
+    // gave, its label the stiffness the pose record holds as asked. Bit for bit: the same arithmetic.
+    const features: u32 = 5;
+    const actions: u32 = 5;
+    const limbs: u32 = 2;
+    const joints: u32 = actions - limbs;
+    const envs: u32 = 3;
+    const capacity: u32 = 5;
+    const pose_capacity: u32 = 3;
+    const rows: u32 = 3;
+    const record_width: u32 = comptime zn_mlp.latRecordWidth(features, actions);
+    const pose_width: u32 = comptime zn_mlp.latPoseRecordWidth(joints, limbs);
+    const pose_layout: rbt.PoseRecordLayout = .{ .joint_numbers = joints, .limb_count = limbs };
+    try expectEqual(@as(u32, 8), pose_width);
+    const pose_ring_at: u32 = capacity * envs * record_width;
+    const ring_floats: u32 = pose_ring_at + pose_capacity * envs * pose_width;
+    var ring: [ring_floats]f32 = undefined;
+    for (&ring, 0..) |*number, index| {
+        number.* = 0.013 * float(index % 89) - 0.4;
+    }
+    const starts_at: u32 = 0;
+    const pose_slots_at: u32 = starts_at + rows * 2;
+    const applied_at: u32 = pose_slots_at + rows * 2;
+    const labels_at: u32 = applied_at + rows * actions;
+    const weights_at: u32 = labels_at + rows * actions;
+    const acts_floats: u32 = weights_at + rows;
+    // Every number a row's threads write starts as a value none of them writes.
+    var acts: [acts_floats]f32 = @splat(7);
+    const start_worlds = [rows]u32{ 0, 2, 1 };
+    const start_slots = [rows]u32{ 3, 0, 4 };
+    const pose_slots = [rows]f32{ 1, 0, -1 };
+    const pose_slots_before = [rows]f32{ 0, 2, -1 };
+    for (0..rows) |row| {
+        acts[starts_at + row * 2] = float(start_worlds[row]);
+        acts[starts_at + row * 2 + 1] = float(start_slots[row]);
+        acts[pose_slots_at + row * 2] = pose_slots[row];
+        acts[pose_slots_at + row * 2 + 1] = pose_slots_before[row];
+    }
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = acts_floats;
+    host.upload(.acts, &acts);
+    host.uploadAt(.ring, 0, &ring);
+    const offsets_share: f32 = 0.25;
+    host.params = .{
+        .rows = rows,
+        .lat_features = features,
+        .lat_actions = actions,
+        .lat_stiffness_count = limbs,
+        .lat_filter = offsets_share,
+        .lat_envs = envs,
+        .lat_capacity = capacity,
+        .ring_off = 0,
+        .u_off = pose_ring_at,
+        .starts_off = starts_at,
+        .t_off = pose_slots_at,
+        .y_off = applied_at,
+        .z_off = labels_at,
+        .v_off = weights_at,
+    };
+    host.run("lat_gather_pose_student", rows * actions);
+    const gathered: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const drawn_rows: u32 = 2;
+    for (0..drawn_rows) |row| {
+        const world: u32 = start_worlds[row];
+        const pose_slot: u32 = @trunc(pose_slots[row]);
+        const pose_slot_before: u32 = @trunc(pose_slots_before[row]);
+        const pose_at: u32 = pose_ring_at + (pose_slot * envs + world) * pose_width;
+        const pose_before_at: u32 = pose_ring_at + (pose_slot_before * envs + world) * pose_width;
+        // The ring's record before: a slot back, the first slot's the last.
+        const slot_before: u32 = (start_slots[row] + capacity - 1) % capacity;
+        const record_before_at: u32 = (slot_before * envs + world) * record_width;
+        const row_at: usize = row * actions;
+        for (0..joints) |number| {
+            const before: f32 = ring[pose_before_at + pose_layout.actedAimAt() + number];
+            const clean_aim: f32 = ring[pose_at + pose_layout.cleanAimAt() + number];
+            const label: f32 = rbt.askedActionNumber(offsets_share, clean_aim, before);
+            try expectEqual(before, gathered[applied_at + row_at + number]);
+            try expectEqual(label, gathered[labels_at + row_at + number]);
+        }
+        for (joints..actions) |number| {
+            const limb: usize = number - joints;
+            const given_before: f32 = ring[record_before_at + zn_mlp.latRecordAction(features) + number];
+            const asked: f32 = ring[pose_at + pose_layout.cleanStiffnessesAt() + limb];
+            try expectEqual(given_before, gathered[applied_at + row_at + number]);
+            try expectEqual(asked, gathered[labels_at + row_at + number]);
+        }
+    }
+    // The row no record was drawn for: zeros, where the seven stood.
+    const undrawn_at: usize = drawn_rows * actions;
+    for (0..actions) |number| {
+        try expectEqual(@as(f32, 0), gathered[applied_at + undrawn_at + number]);
+        try expectEqual(@as(f32, 0), gathered[labels_at + undrawn_at + number]);
+    }
+    // Every drawn row is taught, whatever its world; the undrawn row weighs nothing.
+    try expectEqualSlices(f32, &.{ 1, 1, 0 }, gathered[weights_at..][0..rows]);
+}
+
+/// THE TWIN's RECORD ROWS AGAINST THE HOST's, on worlds of their own. One whole decision first, so every character has
+/// left its start. Then, decision after decision, both are given the decision's action, and the twin packs every
+/// world's record where the fleet's `step` records - after the action, before the physics (`observe_program` for the
+/// state as it is, then `record_program`). Both step; the fleet's replay then holds that decision's record, and the
+/// host packs its own rows from it (`ResidentData.buildStepRecords`). Part for part the two rows must be the same bits:
+///
+///     the host's row     [ features | the fleet's action                    | clock | root pose ]
+///     the device's row   [ features | the fleet's action | limbs, as zeros  | clock | root pose ]
+///
+/// The device's action is always `counts.action_count` wide: a world keeps room for the limbs' stiffnesses whether
+/// the task uses them or not, and with the limbs' stiffness off those numbers are zero. With it on, the two rows
+/// have one layout. With `blends`, the references blend often (`track.ReferenceBlends`): the clocks compared then
+/// include records in the middle of a blend - its leaving playhead and trajectory frame - and records placed by a
+/// blend that has ended, each seen at least once.
+fn expectTwinRecordRowsAreTheHosts(
+    gpa: Allocator,
+    limb_stiffness: bool,
+    blends: bool,
+) !void {
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.init(gpa, limb_stiffness, .tracker);
+    defer matched.deinit(gpa);
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    if (blends) {
+        fleet.options.blends = .{ .rate_per_second = 12, .seconds = 0.15 };
+        fleet.options.task.termination.grace_steps = 0;
+        try twin.setTracking(fleet.trackingSettings(.{}));
+    }
+    const fleet_action_width: u32 = @intCast(fleet.action_width);
+    const device_action_count: u32 = twin.counts.action_count;
+    try expect(device_action_count >= fleet_action_width);
+    const actions: []f32 = try gpa.alloc(f32, world_count * fleet_action_width);
+    defer gpa.free(actions);
+    for (0..world_count) |character| {
+        giveBothTheSameAction(fleet, twin, character, 0, 0.5, actions);
+    }
+    stepBothOneDecision(&matched, actions);
+    const feature_count: u32 = @intCast(rbt.localSize(m.body_count));
+    const record_numbers: u32 = zn_mlp.lat_record_clock_numbers + zn_mlp.lat_root_pose_numbers;
+    const device_live_floats: u32 = feature_count + device_action_count + record_numbers;
+    const twin_rows: []f32 = try gpa.alloc(f32, world_count * device_live_floats);
+    defer gpa.free(twin_rows);
+    // A world's block on the device is the length of a record in a ring made for the device's action.
+    const device_record: u32 = zn_mlp.latRecordWidth(feature_count, device_action_count);
+    try expectEqual(device_record, twin.layout.world_f.records.stride);
+    const host_record: u32 = zn_mlp.latRecordWidth(feature_count, fleet_action_width);
+    const host_rows: []f32 = try gpa.alloc(f32, world_count * host_record);
+    defer gpa.free(host_rows);
+    // Each clip's first row among the tables' rows: the frames of the clips before it.
+    const clip_rows: []u32 = try gpa.alloc(u32, fleet.clips.len);
+    defer gpa.free(clip_rows);
+    var rows_so_far: u32 = 0;
+    for (fleet.clips, clip_rows) |clip, *first_row| {
+        first_row.* = rows_so_far;
+        rows_so_far += @intCast(clip.frame_count);
+    }
+    var scratch_data: rbt.Data = try .init(gpa, m);
+    defer scratch_data.deinit();
+    var scratch_state: track.State = try .init(gpa, m.body_count);
+    defer scratch_state.deinit(gpa);
+    const decisions: usize = if (blends) 16 else 1;
+    var clocks_blending: u32 = 0;
+    var clocks_placed: u32 = 0;
+    for (1..decisions + 1) |decision| {
+        // The decision's action on both, then the twin's rows - before the physics.
+        for (0..world_count) |character| {
+            giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+        }
+        twin.runProgram(&robotgpu.observe_program);
+        twin.runProgram(&robotgpu.record_program);
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            const twin_row: []f32 = twin_rows[env * device_live_floats ..][0..device_live_floats];
+            twin.layout.world_f.records.loadAll(world, twin_row);
+        }
+        stepBothOneDecision(&matched, actions);
+        // The host's rows of the same decision, from the fleet's replay: the record it has just appended.
+        const index: u64 = fleet.replay.written[0] - 1;
+        ResidentData(zn_mlp).buildStepRecords(
+            fleet,
+            index,
+            feature_count,
+            fleet_action_width,
+            clip_rows,
+            &scratch_data,
+            &scratch_state,
+            host_rows,
+        );
+        const counted: RecordClocksCounted = try expectRecordRowsAlike(
+            host_rows,
+            twin_rows,
+            world_count,
+            feature_count,
+            fleet_action_width,
+            device_action_count,
+        );
+        clocks_blending += counted.blending;
+        clocks_placed += counted.placed;
+    }
+    if (blends) {
+        try expect(clocks_blending > 0);
+        try expect(clocks_placed > 0);
+    }
+}
+
+test "the twin's record rows are the host's, bit for bit - features, action, clock and root pose" {
     const gpa: Allocator = testing_allocator;
     // The offsets alone, and the offsets with a stiffness per limb.
-    try expectTwinRecordRowsAreTheHosts(gpa, false);
-    try expectTwinRecordRowsAreTheHosts(gpa, true);
+    try expectTwinRecordRowsAreTheHosts(gpa, false, false);
+    try expectTwinRecordRowsAreTheHosts(gpa, true, false);
+}
+
+test "the twin's record clocks are the host's through blends - the leaving playhead, the frame, the placement" {
+    try expectTwinRecordRowsAreTheHosts(testing_allocator, false, true);
+}
+
+/// THE SPREAD OF EACH NUMBER OF A WORLD's EXPLORATION, as the CPU's rule gives it from the fleet's model, into `out`
+/// (a number per number of the action): `spread` for a tracker's every number; for a world commanded by pose
+/// (`commands_pose`), each joint's numbers at the spread that moves its target a tracker's radians
+/// (`rbt.poseCommandSpread` of the joint's range, `rbt.poseCommandRange`), and its limbs' stiffnesses, after them, at
+/// `spread`.
+fn explorationSpreadsInto(
+    fleet: *const track.Fleet,
+    commands_pose: bool,
+    spread: f32,
+    out: []f32,
+) void {
+    @memset(out, spread);
+    if (!commands_pose) {
+        return;
+    }
+    const m: *const rbt.Model = fleet.m;
+    const reach: f32 = fleet.options.action_scale;
+    const root_dofs: usize = rbt.rootDofCount(m);
+    for (0..m.joint_count) |joint| {
+        const joint_type: rbt.JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: rbt.PoseCommandRange = rbt.poseCommandRange(m, fleet.rotation_boxes, joint, reach);
+        const lane_spreads: [4]f32 = rbt.poseCommandSpread(range, reach, spread);
+        const first_number: usize = m.joint_first_dof[joint] - root_dofs;
+        const dof_count: usize = joint_type.dofCount();
+        @memcpy(out[first_number..][0..dof_count], lane_spreads[0..dof_count]);
+    }
 }
 
 /// THE EXPLORATION ON THE TWIN AGAINST ITS DRAWS, on worlds of their own: every world's choices set to known numbers,
-/// then given at a spread of 0.3 for decision 11, with no filter (`giveActions`): each explored number is its choice
-/// plus `rbt.explorationNoise` at this seed, world, decision and number, exactly. Only the numbers that are the action
-/// are explored: without the limbs' stiffness, the limbs' numbers pass as they were chosen.
-fn expectTwinExplorationIsItsDraws(gpa: Allocator, limb_stiffness: bool) !void {
+/// then given at a spread of 0.3 with no action filter (`giveActions`): each explored number is its choice plus
+/// `rbt.explorationNoise` at this seed, world, decision and number, exactly - white at decision 11; then through the
+/// trainer's noise filter at a share of 0.25 (`rbt.NoiseFilter`) at decision 40, its sum of 25 draws whole; then
+/// white again with the spread grown by each world's trouble (`rbt.troubledSpread` at a gain of 1), the worlds'
+/// troubles set apart - world w's bodies 4 w cm off; last, the same gain before the pushes have begun - the spread
+/// alone, at every world's trouble. Only the numbers that are the action are explored: without the limbs' stiffness,
+/// the limbs' numbers pass as they were chosen.
+///
+/// WITH A LANE (`lane`, worlds commanded by pose beside the trackers): a lane world's joints' numbers are explored at
+/// the spread that moves their targets a tracker's radians, as the CPU's rule gives it from the fleet's model
+/// (`explorationSpreadsInto`) - the same draws at another size - and its limbs' stiffnesses as a tracker's.
+fn expectTwinExplorationIsItsDraws(
+    gpa: Allocator,
+    limb_stiffness: bool,
+    lane: rbt.PoseCommandWorlds,
+) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
     const world_count: u32 = matched.world_count;
     const state: robotgpu.WorldStateLayout = twin.layout.world_f;
     const action_count: u32 = twin.counts.action_count;
-    for (0..world_count) |env| {
-        const world: u32 = @intCast(env);
-        for (0..action_count) |index| {
-            const action: u32 = @intCast(index);
-            state.chosen_actions.store(world, action, knownChoice(world, action));
+    const explored_width: u32 = if (limb_stiffness) action_count else action_count - twin.counts.limb_count;
+    const spread: f32 = 0.3;
+    // A lane's records read as a tracker's only with the physics-rate filter at 1 (`Fleet.trackingSettings`).
+    if (lane.count > 0) {
+        fleet.options.action_filter = 1;
+    }
+    const number_spreads: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(number_spreads);
+    var lane_spreads_scaled: u32 = 0;
+    const noise_shares = [4]f32{ 1, 0.25, 1, 1 };
+    const explored_decisions = [4]u32{ 11, 40, 12, 13 };
+    const trouble_gains = [4]f32{ 0, 0, 1, 1 };
+    const pushes_begun = [4]bool{ true, true, true, false };
+    for (
+        noise_shares,
+        explored_decisions,
+        trouble_gains,
+        pushes_begun,
+    ) |noise_share, explored_decision, trouble_gain, pushes_have_begun| {
+        const trouble: rbt.ExplorationTrouble = .{ .gain = trouble_gain };
+        const acting: rbt.TrainerActing = .{ .noise = noise_share, .trouble = trouble, .pose_lane = lane };
+        try twin.setTracking(fleet.trackingSettings(acting));
+        const noise_filter: rbt.NoiseFilter = .ofShare(noise_share);
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            for (0..action_count) |index| {
+                const action: u32 = @intCast(index);
+                state.chosen_actions.store(world, action, knownChoice(world, action));
+            }
+            // World w's bodies 4 w cm off the re-anchored reference, as a judgement left them.
+            const metres_off: f32 = 0.04 * float(env);
+            state.trouble_errors.store(world, 0, metres_off * metres_off);
+        }
+        const exploring_clock: robotgpu.DecisionClock = .{
+            .number = explored_decision,
+            .push_top_share = 0,
+            .pushes_have_begun = pushes_have_begun,
+            .exploration_spread = spread,
+        };
+        twin.giveActions(exploring_clock);
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            const trouble_share: f32 = rbt.troubleShare(state.trouble_errors.load(world, 0), trouble.scale);
+            const troubled_spread: f32 = rbt.troubledSpread(spread, trouble, trouble_share);
+            const world_spread: f32 = if (pushes_have_begun) troubled_spread else spread;
+            const in_lane: bool = lane.holds(world);
+            explorationSpreadsInto(fleet, in_lane, world_spread, number_spreads);
+            for (0..action_count) |index| {
+                const action: u32 = @intCast(index);
+                const choice: f32 = knownChoice(world, action);
+                const seed: u32 = fleet.draw_seed;
+                const decision: u32 = explored_decision;
+                const number_spread: f32 = number_spreads[index];
+                const noise: f32 = rbt.explorationNoise(seed, world, decision, action, number_spread, noise_filter);
+                const is_explored: bool = action < explored_width;
+                const expected: f32 = if (is_explored) choice + noise else choice;
+                try expectEqual(expected, state.actions.load(world, action));
+                lane_spreads_scaled += @intFromBool(in_lane and number_spread != world_spread);
+            }
         }
     }
-    const explored_decision: u32 = 11;
-    const spread: f32 = 0.3;
-    const exploring_clock: robotgpu.DecisionClock = .{
-        .number = explored_decision,
-        .push_top_share = 0,
-        .exploration_spread = spread,
-    };
-    twin.giveActions(exploring_clock);
-    const explored_width: u32 = if (limb_stiffness) action_count else action_count - twin.counts.limb_count;
-    for (0..world_count) |env| {
-        const world: u32 = @intCast(env);
-        for (0..action_count) |index| {
-            const action: u32 = @intCast(index);
-            const choice: f32 = knownChoice(world, action);
-            const noise: f32 = rbt.explorationNoise(fleet.draw_seed, world, explored_decision, action, spread);
-            const is_explored: bool = action < explored_width;
-            const expected: f32 = if (is_explored) choice + noise else choice;
-            try expectEqual(expected, state.actions.load(world, action));
-        }
+    // A lane was explored at other spreads than its trackers': the check read the scaling, not its absence.
+    if (lane.count > 0) {
+        try expect(lane_spreads_scaled > 0);
     }
 }
 
 test "the twin's exploration is its draws, exactly - only the numbers that are the action" {
     const gpa: Allocator = testing_allocator;
-    try expectTwinExplorationIsItsDraws(gpa, false);
-    try expectTwinExplorationIsItsDraws(gpa, true);
+    const no_lane: rbt.PoseCommandWorlds = .{};
+    try expectTwinExplorationIsItsDraws(gpa, false, no_lane);
+    try expectTwinExplorationIsItsDraws(gpa, true, no_lane);
+}
+
+test "the twin's exploration in a lane: a pose world's joints at the spreads of a tracker's radians, its limbs alike" {
+    const gpa: Allocator = testing_allocator;
+    // The second of the two worlds commanded by pose, beside a tracker - with the limbs' stiffness and without.
+    const lane: rbt.PoseCommandWorlds = .{ .first = 1, .count = 1 };
+    try expectTwinExplorationIsItsDraws(gpa, false, lane);
+    try expectTwinExplorationIsItsDraws(gpa, true, lane);
 }
 
 /// THE ACTION FILTER AT EACH DECISION ON THE TWIN AGAINST THE TRAINER's RULE, on worlds of their own: first every world
@@ -7789,7 +10034,7 @@ test "the twin's exploration is its draws, exactly - only the numbers that are t
 /// for nothing, and every number is `rbt.filteredActionNumber` at its own share.
 fn expectTwinDecisionFilterIsTheTrainers(gpa: Allocator, limb_stiffness: bool) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, limb_stiffness);
+    try matched.init(gpa, limb_stiffness, .tracker);
     defer matched.deinit(gpa);
     const fleet: *track.Fleet = matched.fleet;
     const twin: robotgpu.CpuTwin = matched.twin;
@@ -7818,7 +10063,7 @@ fn expectTwinDecisionFilterIsTheTrainers(gpa: Allocator, limb_stiffness: bool) !
         state.actions.loadAll(world, given_before[env * action_count ..][0..action_count]);
     }
     // The trainer's shares, mirrored with the fleet's settings; then new choices, the first of each world's not finite.
-    const shares: rbt.DecisionFilterShares = .{ .offsets = 0.25, .stiffness = 0.5 };
+    const shares: rbt.TrainerActing = .{ .offsets = 0.25, .stiffness = 0.5 };
     try twin.setTracking(fleet.trackingSettings(shares));
     for (0..world_count) |env| {
         const world: u32 = @intCast(env);
@@ -7862,7 +10107,7 @@ test "the twin's decision filter is the trainer's rule, exactly - offsets at 0.2
 /// learns the joints' offsets alone, so the fleet has no limb stiffness.
 fn expectClosedLoopIsTheTrainers(gpa: Allocator) !void {
     var matched: MatchedFleetAndTwin = undefined;
-    try matched.init(gpa, false);
+    try matched.init(gpa, false, .tracker);
     defer matched.deinit(gpa);
     const m: *rbt.Model = &matched.setup.imported.model;
     const fleet: *track.Fleet = matched.fleet;
@@ -7912,11 +10157,15 @@ fn expectClosedLoopIsTheTrainers(gpa: Allocator) !void {
     learner_host.element_count = @max(learner_host.element_count, acting_layout.acts_floats);
     learner.syncMirror();
     // The twin gives its actions through the trainer's filter: its shares, mirrored with the fleet's settings.
-    const trainer_filter: rbt.DecisionFilterShares = .{
+    const trainer_filter: rbt.TrainerActing = .{
         .offsets = learner.options.filter,
         .stiffness = learner.options.stiffness_filter,
     };
     try twin.setTracking(fleet.trackingSettings(trainer_filter));
+    // The twin's goals as the trainer's: the root target's slots filled where the trainer's are, as the host sets them
+    // from the trainer's options (`Sim.setRootTarget`).
+    robotgpu.g.P.options.setRootTarget(learner.options.root_target);
+    defer robotgpu.g.P.options.setRootTarget(false);
     // Both sides from the same previous actions: the judge's slots start as the twin's. The twin's rows have room
     // for each limb's stiffness after the joints' offsets; the trainer's slots hold the offsets alone.
     const world_f: []f32 = &robotgpu.g.B.world_f;
@@ -7928,7 +10177,8 @@ fn expectClosedLoopIsTheTrainers(gpa: Allocator) !void {
         const twin_offsets: []const f32 = world_f[world_arrays.actions.at(world, 0)..][0..trainer_width];
         @memcpy(trainer_actions[env * trainer_width ..][0..trainer_width], twin_offsets);
     }
-    const judge: track.Actor = learner.judgeActor();
+    var judging: track_resident.Resident(zn_mlp).Judging = learner.lendJudging();
+    const judge: track.Actor = judging.actor(.policy);
     judge.act(judge.context, fleet, trainer_actions);
     const closed_loop_clock: robotgpu.DecisionClock = .{
         .number = 1,
@@ -7961,10 +10211,6 @@ fn expectClosedLoopIsTheTrainers(gpa: Allocator) !void {
     // Scratch for the fleet's own tracking measures.
     var judged_state: track.State = try .init(gpa, m.body_count);
     defer judged_state.deinit(gpa);
-    var reference_data: rbt.Data = try .init(gpa, m);
-    defer reference_data.deinit();
-    var reference_state: track.State = try .init(gpa, m.body_count);
-    defer reference_state.deinit(gpa);
     const compared_scratch: []f32 = try gpa.alloc(f32, twin_positions.len + twin_velocities.len + 64);
     defer gpa.free(compared_scratch);
     for (0..decision_count) |decision_index| {
@@ -8005,7 +10251,7 @@ fn expectClosedLoopIsTheTrainers(gpa: Allocator) !void {
             // one's frame and state are its new episode's).
             if (!fleet.dones[env]) {
                 const judged_at: usize = decision_index;
-                try expectTrackingAlike(fleet, twin, env, judged_at, &judged_state, &reference_data, &reference_state);
+                try expectTrackingAlike(fleet, twin, env, judged_at, &judged_state);
             }
         }
         for (fleet.dones[0..world_count]) |done| {
@@ -8179,15 +10425,17 @@ test "a fleet whose action carries the limbs' stiffness is judged and probed at 
         report.failure("the softest and the stiffest limbs are judged alike: the stiffness reached no servo\n", .{});
         return error.StiffnessReachedNoServo;
     }
-    // The probe: one band, the same actor through its pushes.
+    // The probe: one speed, its four directions, the same actor through its pushes.
     var probed: LimbStiffnessActor = .{ .limb_stiffness = -1 };
     const probed_actor: track.Actor = .{ .context = &probed, .act = LimbStiffnessActor.act };
     const probe: track.RecoveryProbe = .{ .speeds = &.{1.0} };
-    var bands: [1]track.RecoveryBand = undefined;
+    var bands: [track.PushDirection.count]track.RecoveryBand = undefined;
     try track.probeRecovery(gpa, m, &setup.clip, with_limbs, &starts, probed_actor, probe, &bands);
     try expect(probed.calls > 0);
     try expectEqual(@as(usize, 0), probed.calls_of_another_width);
-    try expectEqual(bands[0].pushes, bands[0].survived + bands[0].lost);
+    for (bands) |band| {
+        try expectEqual(band.pushes, band.kept + band.lost);
+    }
 }
 
 /// An actor whose every offset flips between +`size` and -`size` each decision: the action's rate of change is then
@@ -8217,20 +10465,25 @@ test "the recovery probe's returns: how they moved - the action's rate as given,
     const m: *rbt.Model = &setup.imported.model;
     var flipping: FlippingActor = .{ .size = 0.02 };
     const flipping_actor: track.Actor = .{ .context = &flipping, .act = FlippingActor.act };
-    const starts = [_]usize{ 10, 25, 40, 55 };
-    const probe: track.RecoveryProbe = .{ .speeds = &.{ 1.5, 3.0 }, .return_seconds = 2, .settle_seconds = 0.25 };
-    var bands: [2]track.RecoveryBand = undefined;
+    // A start every twelfth of a second through the clip's first second, pushed at three speeds in the four
+    // directions: 144 pushes, every one lost, of which the servo comes back from a few - returns are rare where the
+    // servo cannot walk back to its reference's place.
+    const starts = [_]usize{ 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60 };
+    const probe: track.RecoveryProbe = .{ .speeds = &.{ 2.0, 3.0, 4.0 }, .return_seconds = 2, .settle_seconds = 0.25 };
+    var bands: [3 * track.PushDirection.count]track.RecoveryBand = undefined;
     const options: track.Fleet.Options = .{};
     try track.probeRecovery(gpa, m, &setup.clip, options, &starts, flipping_actor, probe, &bands);
     var checks: report.Checks = .{};
     var returned: usize = 0;
     for (bands) |band| {
-        report.print("returns at {d} m/s: {d} pushes, {d} lost, {d} returned over {d} decisions, action rate {d}, " ++
-            "jerk {d}\n", .{
+        report.print("returns at {d} m/s {t}: {d} pushes, {d} lost, {d} returned, {d} not, over {d} decisions, " ++
+            "action rate {d}, jerk {d}\n", .{
             band.speed,
+            band.direction,
             band.pushes,
             band.lost,
             band.returned,
+            band.not_returned,
             band.return_fluid_steps,
             band.meanReturnActionRate(),
             band.meanReturnJerk(),
@@ -8290,6 +10543,2737 @@ test "the recovery probe's returns: how they moved - the action's rate as given,
     checks.holds(@abs(yanked_jerk - 2.0) <= 1e-5, "a velocity change of 0.02 in 0.1 s: a jerk of {d}, 2 expected\n", .{
         yanked_jerk,
     });
+    try checks.finish();
+}
+
+test "the recovery probe counts each push once: kept at its watch's end, every loss resolved or not, the fall apart" {
+    // THE FOUR DIRECTIONS (`track.PushDirection`): a quarter turn apart, counterclockwise from the heading - and the
+    // heading is the root's facing turned by its rotation: a root turned 0.7 rad about the vertical, facing x at rest,
+    // faces 0.7 rad from x.
+    //
+    // THE COUNTS. The probe on the robot and clip with the servo alone, a settle of a quarter second and a watch of
+    // half a second, a loss followed two seconds: every start has room for its watch and none for the follow after it.
+    // A start kept through its watch is kept there, whatever its clip does after - so unpushed starts are kept, every
+    // band's pushes are its kept and its lost, and its losses are returned, not returned or unresolved. At 0 m/s
+    // nothing is pushed, and the four directions' bands are one band four times over. At 3 m/s the fall is counted
+    // beside the loss, and never more often than the pushes.
+    //
+    // THE FALL AS THE RULE (`track.Fleet.fallen`): a fleet whose episodes end at SuperMimic's fall, pushed hard and
+    // often, loses its reference at exactly the decisions it reads fallen at.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    var checks: report.Checks = .{};
+    const turn_rad: f32 = 0.7;
+    const turned: Quat = zm.quatFromAxisAngle(vec(0, 0, 1), turn_rad);
+    const heading_rad: f32 = track.rootHeadingRad(turned, vec(1, 0, 0));
+    checks.holds(@abs(heading_rad - turn_rad) <= 1e-6, "a root turned 0.7 rad heads {d} rad\n", .{heading_rad});
+    const quarter_turn: f32 = 0.5 * pi;
+    const turns = [track.PushDirection.count]f32{ 0, quarter_turn, 2 * quarter_turn, 3 * quarter_turn };
+    for (turns, 0..) |expected_turn, direction_index| {
+        const direction: track.PushDirection = @fromBackingInt(@intCast(direction_index));
+        checks.holds(direction.turnRad() == expected_turn, "{t} turns {d} rad from the heading\n", .{
+            direction,
+            direction.turnRad(),
+        });
+    }
+    // The starts: seven, every one nearer the clip's end than its whole follow - room for the settle and the watch, a
+    // decision at each of the fleet's 60 a second, and not for the follow after them - so every kept start is one whose
+    // clip ends before its probe would.
+    const probe: track.RecoveryProbe = .{
+        .speeds = &.{ 0.0, 3.0 },
+        .settle_seconds = 0.25,
+        .watch_seconds = 0.5,
+        .return_seconds = 2,
+    };
+    const frame_count: usize = setup.clip.frame_count;
+    const starts = [_]usize{
+        frame_count - 160,
+        frame_count - 140,
+        frame_count - 120,
+        frame_count - 100,
+        frame_count - 80,
+        frame_count - 60,
+        frame_count - 48,
+    };
+    const decision_seconds: f32 = track.secondsPerDecision(setup.clip.frame_time, 1);
+    const probe_steps: track.ProbeSteps = probe.stepsAt(decision_seconds);
+    const follow_decisions: usize = probe_steps.settle + probe_steps.watch + probe_steps.return_limit;
+    for (starts) |start| {
+        const room_for_watch: bool = start + probe_steps.settle + probe_steps.watch + 1 < frame_count;
+        const room_for_follow: bool = start + follow_decisions < frame_count;
+        checks.holds(room_for_watch and !room_for_follow, "a start at {d} of {d} frames: watch {}, follow {}\n", .{
+            start,
+            frame_count,
+            room_for_watch,
+            room_for_follow,
+        });
+    }
+    var bands: [2 * track.PushDirection.count]track.RecoveryBand = undefined;
+    try track.probeRecovery(gpa, m, &setup.clip, .{}, &starts, null, probe, &bands);
+    for (bands) |band| {
+        const counts_format: []const u8 = "{d} m/s {t}: {d} pushes, {d} kept, {d} fell, {d} lost - {d} returned, " ++
+            "{d} not, {d} unresolved\n";
+        report.print(counts_format, .{
+            band.speed,
+            band.direction,
+            band.pushes,
+            band.kept,
+            band.fell,
+            band.lost,
+            band.returned,
+            band.not_returned,
+            band.unresolved(),
+        });
+        checks.holds(band.pushes == band.kept + band.lost, "{d} m/s {t}: {d} pushes, {d} kept and {d} lost\n", .{
+            band.speed,
+            band.direction,
+            band.pushes,
+            band.kept,
+            band.lost,
+        });
+        checks.holds(band.returned + band.not_returned <= band.lost, "{d} m/s {t}: {d} returned, {d} not, of {d}\n", .{
+            band.speed,
+            band.direction,
+            band.returned,
+            band.not_returned,
+            band.lost,
+        });
+        checks.holds(band.fell <= band.pushes, "{d} m/s {t}: {d} fell of {d}\n", .{
+            band.speed,
+            band.direction,
+            band.fell,
+            band.pushes,
+        });
+    }
+    // Unpushed, the four directions are one band four times over - some of its starts kept, counted at their watch's
+    // end though their clip ends before their follow would.
+    const unpushed: []track.RecoveryBand = track.RecoveryProbe.speedBands(&bands, 0);
+    checks.holds(unpushed[0].kept > 0, "no unpushed start kept: nothing for the watch's end to count\n", .{});
+    const ahead: track.RecoveryBand = unpushed[0];
+    for (unpushed[1..]) |band| {
+        const same_counts: bool = band.pushes == ahead.pushes and band.kept == ahead.kept and
+            band.lost == ahead.lost and band.fell == ahead.fell and band.returned == ahead.returned and
+            band.not_returned == ahead.not_returned and band.recovered == ahead.recovered;
+        checks.holds(same_counts, "unpushed, {t} counts otherwise than ahead\n", .{band.direction});
+    }
+    // THE FALL AS THE RULE: losses exactly where the fleet reads fallen, and some of each.
+    const falling_task: track.Task = .{ .termination_rule = .super_mimic_fall };
+    const shoves: track.Pushes = .{ .rate_per_second = 4, .speed_min = 4, .speed_max = 4 };
+    const falling_fleet: *track.Fleet = try .init(gpa, m, &.{&setup.clip}, .{
+        .envs = 4,
+        .capacity = 32,
+        .task = falling_task,
+        .pushes = shoves,
+    });
+    defer falling_fleet.deinit();
+    const actions: []f32 = try gpa.alloc(f32, falling_fleet.options.envs * falling_fleet.action_width);
+    defer gpa.free(actions);
+    @memset(actions, 0);
+    var falls: usize = 0;
+    var disagreements: usize = 0;
+    for (0..300) |_| {
+        _ = falling_fleet.step(actions);
+        for (falling_fleet.failures, falling_fleet.fallen) |lost, fallen| {
+            falls += @intFromBool(lost);
+            disagreements += @intFromBool(lost != fallen);
+        }
+    }
+    checks.holds(falls > 0, "no fall in 300 decisions of shoves at 4 m/s\n", .{});
+    checks.holds(disagreements == 0, "{d} decisions lost and fallen apart, under the fall as the rule\n", .{
+        disagreements,
+    });
+    try checks.finish();
+}
+
+test "the ways back from the clips: the plainest rule rises from the floor, walks toward home, and goes home" {
+    // The robot's two clips as a menu of ways (`track.wayMenu`): the get-up, whose lying frames a rise begins at, and
+    // the dance standing in for a walk. Three characters, each asked the rule once (`track.ruledWay`):
+    //   0  lying as the get-up lies, under a standing dance: it RISES, the get-up placed on its own trajectory frame;
+    //   1  on the dance, its reference drifted 3 m ahead: it WALKS, and the walk is turned so that its next second
+    //      carries it straight toward home;
+    //   2  on the dance itself: at home, nothing to do - and, said to be on a walk, sent HOME.
+    // Then the ways' probe runs on the same clips, the servo alone: every start's variants, as the plain probe's.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip };
+    const options: track.Fleet.Options = .{
+        .envs = 3,
+        .capacity = 32,
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+    };
+    const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &clips, options);
+    defer fleet.deinit();
+    // A dance travels less than a walk: frames that move 0.2 m in a second can begin its ways.
+    const rule: track.WayRule = .{ .least_travel_metres = 0.2 };
+    const way_clips: track.WayClips = .{ .get_up = 0, .walk = 1 };
+    const lying_share: f32 = (track.ReturnProbe{}).lying_share;
+    var menu: track.WayMenu = try track.wayMenu(gpa, fleet, way_clips, rule, lying_share);
+    defer menu.deinit(gpa);
+    try expect(menu.hasKind(.rise) and menu.hasKind(.walk) and !menu.hasKind(.run));
+    const rise_frames: []const track.WayFrame = menu.rises[0].?.frames;
+    const walk_frames: []const track.WayFrame = menu.walks[0].?.frames;
+    try expect(rise_frames.len > 0 and walk_frames.len > 0);
+    const dance_frame: usize = dance_clip.frame_count / 3;
+    fleet.startFallen(0, 0, rise_frames[0].frame, 1, dance_frame);
+    fleet.startDrifted(1, 1, dance_frame, 3.0, .ahead);
+    fleet.startAt(2, 1, dance_frame);
+
+    // 0: down, so it rises - the get-up, placed where the body lies, at one of its lying frames.
+    const lying_rule: track.RuledWay = track.ruledWay(fleet, 0, &menu, null);
+    try expect(lying_rule == .begin);
+    try expectEqual(track.WayKind.rise, lying_rule.begin.kind);
+    try expectEqual(@as(u32, 0), lying_rule.begin.way.clip);
+    const where_it_lies: rbt.Pose = fleet.characterTrajectory(0);
+    const rise_placed_on: rbt.Pose = lying_rule.begin.way.trajectory.floorPose();
+    try expect(length3(rise_placed_on.pos - where_it_lies.pos) < 1.0e-5);
+
+    // 1: far, so it walks - turned so that the walk's next second points straight at home.
+    const drifted_rule: track.RuledWay = track.ruledWay(fleet, 1, &menu, null);
+    try expect(drifted_rule == .begin);
+    try expectEqual(track.WayKind.walk, drifted_rule.begin.kind);
+    const walk: rbt.Way = drifted_rule.begin.way;
+    const chosen_frame: track.WayFrame = for (walk_frames) |frame| {
+        if (frame.frame == walk.frame) {
+            break frame;
+        }
+    } else return error.WalkFrameNotInTheMenu;
+    const travel_in_the_world: Vec = rotate(walk.trajectory.turn(), chosen_frame.travel);
+    fleet.homeReferenceAt(1);
+    const home_root: Vec = fleet.home_reference.state.positions[fleet.root];
+    const character_root: Vec = fleet.data[1].body_positions[fleet.root];
+    const toward_home: Vec = vec(home_root[0] - character_root[0], home_root[1] - character_root[1], 0);
+    const cosine: f32 = dot3(travel_in_the_world, toward_home) / (length3(travel_in_the_world) * length3(toward_home));
+    try expect(cosine > 0.9999);
+    fleet.beginWay(1, walk);
+    try expect(fleet.follows_way[1]);
+
+    // 2: at home there is nothing to do; on a way, near home, it goes home.
+    try expect(track.ruledWay(fleet, 2, &menu, null) == .keep);
+    try expect(track.ruledWay(fleet, 2, &menu, .walk) == .home);
+
+    // The ways' probe: the plain probe's lines, the fallen and drifted starts shown their ways.
+    const probe_options: track.Fleet.Options = .{
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+    };
+    var ways_probe: track.ReturnProbe = .{
+        .follow_seconds = 2,
+        .blend_settle_seconds = 0.5,
+        .blend_follow_seconds = 1,
+    };
+    ways_probe.ways = way_clips;
+    ways_probe.way_rule = rule;
+    const starts = [_]usize{ dance_clip.frame_count / 5, dance_clip.frame_count / 3 };
+    var lines: ArrayList(track.ReturnLine) = .empty;
+    defer lines.deinit(gpa);
+    try track.probeReturns(gpa, m, &clips, 1, 0, probe_options, &starts, null, ways_probe, &lines);
+    const variant_count: usize = ways_probe.variantCount(true);
+    try expect(lines.items.len > 0 and lines.items.len % variant_count == 0);
+}
+
+/// A SOURCE OF LIVE GET-UPS FOR THE PROBE's TEST (`track.LiveRises`): it gives - the get-up clip from its first frame,
+/// written into each asking body's slot - or refuses every ask. It keeps how many times it was asked and the first
+/// call's asks: how many, and each body's root height.
+const TestLiveRises = struct {
+    getup: *const dance.Clip,
+    gives: bool,
+    calls: usize = 0,
+    asks: usize = 0,
+    first_call_asks: usize = 0,
+    first_call_root_heights: [8]f32 = @splat(0),
+    coordinate_count: usize,
+
+    fn interface(source: *TestLiveRises, slot_frames: u32) track.LiveRises {
+        return .{
+            .context = source,
+            .slot_frames = slot_frames,
+            .frame_seconds = source.getup.frame_time,
+            .give = give,
+        };
+    }
+
+    fn give(
+        context: *anyopaque,
+        gpa: Allocator,
+        asks: []track.LiveRiseAsk,
+    ) anyerror!void {
+        _ = gpa;
+        const source: *TestLiveRises = @ptrCast(@alignCast(context));
+        if (source.calls == 0) {
+            source.first_call_asks = asks.len;
+            for (asks[0..@min(asks.len, 8)], 0..) |ask, index| {
+                source.first_call_root_heights[index] = ask.coordinates[2];
+            }
+        }
+        source.calls += 1;
+        source.asks += asks.len;
+        for (asks) |*ask| {
+            try expectEqual(source.coordinate_count, ask.coordinates.len);
+            if (!source.gives) {
+                ask.outcome = .refused;
+                continue;
+            }
+            track.writeSlotClip(ask.slot, source.getup);
+            ask.outcome = .given;
+            ask.frames = @intCast(@min(source.getup.frame_count, ask.slot.frame_count));
+        }
+    }
+};
+
+test "the live probe: every fallen start asks for its own lie at once; given, it rises by it; refused, asks again" {
+    // The get-up and the dance; two starts on the dance, each a twin and a fallen variant - the live probe follows
+    // nothing else - for 2 s, the servo alone. A source that gives the get-up clip itself: the first call holds both
+    // fallen starts, asked at their first decision, each body low on the floor; every fallen line asked once and given
+    // once, the twins never. A source that refuses: each fallen start asked again a second later, never given.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip };
+    const probe_options: track.Fleet.Options = .{
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+    };
+    const starts = [_]usize{ dance_clip.frame_count / 5, dance_clip.frame_count / 3 };
+    const standing_root_height: f32 = dance_clip.pose(starts[0])[2];
+    for ([2]bool{ true, false }) |gives| {
+        var source: TestLiveRises = .{ .getup = &setup.clip, .gives = gives, .coordinate_count = m.coordinate_count };
+        var live_probe: track.ReturnProbe = .{ .follow_seconds = 2 };
+        live_probe.ways = .{ .get_up = 0, .walk = 1 };
+        live_probe.way_rule = .{ .least_travel_metres = 0.2 };
+        const slot_frames: u32 = @intCast(setup.clip.frame_count);
+        live_probe.live_rises = source.interface(slot_frames);
+        try expectEqual(@as(usize, 2), live_probe.variantCount(true));
+        var lines: ArrayList(track.ReturnLine) = .empty;
+        defer lines.deinit(gpa);
+        try track.probeReturns(gpa, m, &clips, 1, 0, probe_options, &starts, null, live_probe, &lines);
+        try expectEqual(@as(usize, 4), lines.items.len);
+        // Both fallen starts asked together at their first decision, lying low.
+        try expectEqual(@as(usize, 2), source.first_call_asks);
+        for (source.first_call_root_heights[0..2]) |root_height| {
+            try expect(root_height < 0.6 * standing_root_height);
+        }
+        for (lines.items) |line| {
+            if (line.kind == .on_reference) {
+                try expectEqual(@as(u32, 0), line.live_asked);
+                continue;
+            }
+            try expectEqual(track.ReturnKind.fallen, line.kind);
+            if (gives) {
+                try expect(line.live_asked >= 1 and line.live_given >= 1);
+            } else {
+                try expect(line.live_asked >= 2);
+                try expectEqual(@as(u32, 0), line.live_given);
+            }
+        }
+    }
+}
+
+test "a flow's get-ups as ways: never started on, never a fallen start's, and the rule rises by them when told" {
+    // Three clips: the get-up, the dance, and the get-up again standing in for a flow's get-up baked as a way - a clip
+    // past the trained ones (`Fleet.Options.trained_clip_end` 2). Four hundred restarts never land on it, and the
+    // fallen starts' lying frames are the trained get-up's. Then a character lying as the get-up lies, under a
+    // standing dance, asked the rule's rise three ways (`track.WayRule.rise_from`): from the motion's get-up it rises
+    // by clip 0; from the flow's, by clip 2; from both, by the nearer - here a tie, which the motion's keeps.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip, &setup.clip };
+    const options: track.Fleet.Options = .{
+        .envs = 4,
+        .capacity = 32,
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+        .trained_clip_end = 2,
+    };
+    const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &clips, options);
+    defer fleet.deinit();
+    try expectEqual(@as(usize, 2), fleet.trainedClipEnd());
+    var started_on = [3]usize{ 0, 0, 0 };
+    for (0..100) |_| {
+        for (0..options.envs) |env| {
+            fleet.restart(env);
+            started_on[fleet.clip_of[env]] += 1;
+        }
+    }
+    try expect(started_on[0] > 0 and started_on[1] > 0);
+    try expectEqual(@as(usize, 0), started_on[2]);
+    const lying_share: f32 = (track.ReturnProbe{}).lying_share;
+    // Every lying frame on the trained get-up: none on the walk, which stands, nor on the way's own clip.
+    const lying: []rbt.LyingFrame = try fleet.findLyingFrames(gpa, lying_share);
+    defer gpa.free(lying);
+    try expect(lying.len > 0);
+    for (lying) |lying_frame| {
+        try expectEqual(@as(u32, 0), lying_frame.clip);
+    }
+    // The rule's rise, from each source.
+    const way_clips: track.WayClips = .{ .get_up = 0, .walk = 1, .flow_rises = &.{2} };
+    const sources = [3]track.RiseSource{ .mocap, .flow, .both };
+    const expected_clips = [3]u32{ 0, 2, 0 };
+    for (sources, expected_clips) |source, expected_clip| {
+        const rule: track.WayRule = .{ .least_travel_metres = 0.2, .rise_from = source };
+        var menu: track.WayMenu = try track.wayMenu(gpa, fleet, way_clips, rule, lying_share);
+        defer menu.deinit(gpa);
+        try expectEqual(@as(usize, 1), menu.flow_rises.len);
+        const flow_frames: []const track.WayFrame = menu.flow_rises[0].?.frames;
+        try expect(flow_frames.len == menu.rises[0].?.frames.len);
+        const dance_frame: usize = dance_clip.frame_count / 3;
+        fleet.startFallen(0, 0, flow_frames[0].frame, 1, dance_frame);
+        const rise: track.RuledWay = track.ruledWay(fleet, 0, &menu, null);
+        try expect(rise == .begin);
+        try expectEqual(track.WayKind.rise, rise.begin.kind);
+        try expectEqual(expected_clip, rise.begin.way.clip);
+        try expectEqual(expected_clip == 2, track.isFlowRise(&menu, rise));
+    }
+}
+
+test "every lie a fallen start's: the table holds every lying frame of every trained clip, in clip order" {
+    // Three trained clips: the get-up, the dance, and the get-up again - two clips that lie, one that stands. The
+    // table of lying frames (`Fleet.findLyingFrames`) holds every frame a start may take (frame 1 to a decision
+    // before the last) whose root is at most the share of its clip's highest: the same frames of clip 0 and of clip
+    // 2, in clip order then frame order, none of the dance's. The fleet made with fallen starts holds that table, and
+    // with the pushes begun every start is fallen and begins on one of its frames, each clip's reached.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip, &setup.clip };
+    const lying_share: f32 = 0.3;
+    const options: track.Fleet.Options = .{
+        .envs = 4,
+        .capacity = 32,
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+        .fallen_starts = .{ .share = 1, .lying_share = lying_share },
+    };
+    const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &clips, options);
+    defer fleet.deinit();
+    // The get-up's lying frames, found here from its roots alone.
+    const getup: *const dance.Clip = &setup.clip;
+    const roots: []const rbt.Pose = fleet.clip_roots[fleet.clip_root_starts[0]..][0..getup.frame_count];
+    var highest_root: f32 = 0;
+    for (roots) |root| {
+        highest_root = @max(highest_root, root.pos[2]);
+    }
+    const last_start: usize = getup.frame_count - 1 - options.decide_every;
+    var getup_lying: ArrayList(u32) = .empty;
+    defer getup_lying.deinit(gpa);
+    for (1..last_start + 1) |frame| {
+        if (roots[frame].pos[2] <= lying_share * highest_root) {
+            try getup_lying.append(gpa, @intCast(frame));
+        }
+    }
+    try expect(getup_lying.items.len > 0);
+    // The table: the get-up's frames on clip 0, then the same on clip 2 - and the fleet's own, the same entries.
+    const table: []rbt.LyingFrame = try fleet.findLyingFrames(gpa, lying_share);
+    defer gpa.free(table);
+    const lying_count: usize = getup_lying.items.len;
+    try expectEqual(2 * lying_count, table.len);
+    for (getup_lying.items, 0..) |frame, place| {
+        try expectEqual(rbt.LyingFrame{ .clip = 0, .frame = frame }, table[place]);
+        try expectEqual(rbt.LyingFrame{ .clip = 2, .frame = frame }, table[lying_count + place]);
+    }
+    try expectEqualSlices(rbt.LyingFrame, table, fleet.lying_frames);
+    // Every start fallen once the pushes have begun, on an entry of the table, each lying clip's entries drawn.
+    fleet.push_top.began_hours = 0;
+    var drawn_on = [3]bool{ false, false, false };
+    for (0..100) |_| {
+        for (0..options.envs) |env| {
+            fleet.restart(env);
+            try expectEqual(rbt.StartKind.fallen, fleet.start_kinds[env]);
+            const world: u32 = @intCast(env);
+            const episode: u32 = fleet.episode_numbers[env];
+            const entry: u32 = rbt.drawLyingFrame(fleet.draw_seed, world, episode, @intCast(table.len));
+            drawn_on[table[entry].clip] = true;
+        }
+    }
+    try expect(drawn_on[0] and drawn_on[2] and !drawn_on[1]);
+}
+
+test "database takes and kept rises as ways: the rule rises by them as by the motion's get-up, a tie the motion's" {
+    // Four clips, all trained: the get-up, the dance, and the get-up twice more - standing in for a take of a get-up
+    // database the run tracks (`track.WayClips.database_rises`, clip 2) and for a rise a body made in an earlier run,
+    // kept (`track.WayClips.kept_rises`, clip 3). Their lying frames are the get-up's. A character lying as the get-up
+    // lies, under a standing dance: with no get-up of the motion's, the rule rises by the database's take from the
+    // motion capture, and from the flow too, which offers none; with the motion's get-up beside it, the two tie and
+    // the motion's keeps it (clip 0). A kept rise alone is risen by as the database's take is, and counted as kept
+    // (`track.isKeptRise`); beside the database's take it ties, and the take keeps it. None is a flow's rise.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip, &setup.clip, &setup.clip };
+    const options: track.Fleet.Options = .{
+        .envs = 4,
+        .capacity = 32,
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+    };
+    const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &clips, options);
+    defer fleet.deinit();
+    const lying_share: f32 = (track.ReturnProbe{}).lying_share;
+    const Case = struct { way_clips: track.WayClips, source: track.RiseSource, expected_clip: u32 };
+    const database_alone: track.WayClips = .{ .walk = 1, .database_rises = &.{2} };
+    const both_get_ups: track.WayClips = .{ .get_up = 0, .walk = 1, .database_rises = &.{2} };
+    const kept_alone: track.WayClips = .{ .walk = 1, .kept_rises = &.{3} };
+    const database_and_kept: track.WayClips = .{ .walk = 1, .database_rises = &.{2}, .kept_rises = &.{3} };
+    const cases = [_]Case{
+        .{ .way_clips = database_alone, .source = .mocap, .expected_clip = 2 },
+        .{ .way_clips = database_alone, .source = .flow, .expected_clip = 2 },
+        .{ .way_clips = both_get_ups, .source = .mocap, .expected_clip = 0 },
+        .{ .way_clips = both_get_ups, .source = .both, .expected_clip = 0 },
+        .{ .way_clips = kept_alone, .source = .mocap, .expected_clip = 3 },
+        .{ .way_clips = kept_alone, .source = .flow, .expected_clip = 3 },
+        .{ .way_clips = database_and_kept, .source = .mocap, .expected_clip = 2 },
+    };
+    const kept_clip: u32 = 3;
+    for (cases) |case| {
+        const rule: track.WayRule = .{ .least_travel_metres = 0.2, .rise_from = case.source };
+        var menu: track.WayMenu = try track.wayMenu(gpa, fleet, case.way_clips, rule, lying_share);
+        defer menu.deinit(gpa);
+        try expectEqual(case.way_clips.database_rises.len, menu.database_rises.len);
+        try expectEqual(case.way_clips.kept_rises.len, menu.kept_rises.len);
+        // The start lies on the first lying frame of the take or the kept rise - the get-up's own, in either.
+        const listed: []const ?track.WayClipFrames =
+            if (menu.database_rises.len > 0) menu.database_rises else menu.kept_rises;
+        const lying_frames: []const track.WayFrame = listed[0].?.frames;
+        try expect(lying_frames.len > 0);
+        const dance_frame: usize = dance_clip.frame_count / 3;
+        fleet.startFallen(0, 0, lying_frames[0].frame, 1, dance_frame);
+        const rise: track.RuledWay = track.ruledWay(fleet, 0, &menu, null);
+        try expect(rise == .begin);
+        try expectEqual(track.WayKind.rise, rise.begin.kind);
+        try expectEqual(case.expected_clip, rise.begin.way.clip);
+        try expect(!track.isFlowRise(&menu, rise));
+        try expectEqual(case.expected_clip == kept_clip, track.isKeptRise(&menu, rise));
+    }
+}
+
+test "the action's mirror, for the ways' code: twice is nothing, and M a moves the body as the mirror image" {
+    // THE ACTION's MIRROR (`rbt.ActionMirror`) on the robot, which faces x at rest: its left-right axis is y, and the
+    // mirror's plane is the vertical plane through its root along x. What must hold:
+    //   - M M a = a, and M keeps an action's length: mirroring twice is nothing, and a mirror keeps lengths;
+    //   - THE BODY MOVES AS THE MIRROR IMAGE. An action a applied to the rest pose puts every body somewhere; M a
+    //     puts a body at the mirror image of each of those places - exactly, a ball's three numbers and a hinge's one;
+    //   - CONTROL: a itself does not - or the check above would pass for a map that did nothing;
+    //   - with the limbs' stiffness in the action, a limb's stiffness goes to another limb's or stays, and back.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *const rbt.Model = &setup.imported.model;
+    const rest_facing: Vec = (track.Task{}).rest_facing;
+    var mirror: rbt.ActionMirror = try .init(gpa, m, .{ .rest_facing = rest_facing });
+    defer mirror.deinit(gpa);
+    const width: usize = rbt.actionSize(m);
+    try expectEqual(width, mirror.width);
+    var generator: Random.DefaultPrng = .init(11);
+    const random: Random = generator.random();
+    const action: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(action);
+    for (action) |*number| {
+        number.* = 0.5 * random.floatNorm(f32);
+    }
+    const mirrored_action: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(mirrored_action);
+    const mirrored_twice: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(mirrored_twice);
+    mirror.apply(action, mirrored_action);
+    mirror.apply(mirrored_action, mirrored_twice);
+    var length_squared: f32 = 0;
+    var mirrored_length_squared: f32 = 0;
+    for (action, mirrored_action, mirrored_twice) |number, mirrored_number, twice_number| {
+        try expectApproxEqAbs(number, twice_number, 1.0e-5);
+        length_squared += number * number;
+        mirrored_length_squared += mirrored_number * mirrored_number;
+    }
+    try expectApproxEqRel(length_squared, mirrored_length_squared, 1.0e-4);
+
+    // The body under a seen in the mirror, against the body under M a - and, the control, against the body under a.
+    // The robot is drawn symmetric: its frames and its places both agree.
+    const action_scale: f32 = 0.6;
+    const mirrored_gap: rbt.ActionMirror.ImageGap = try mirror.imageGap(gpa, m, action, mirrored_action, action_scale);
+    const unmirrored_gap: rbt.ActionMirror.ImageGap = try mirror.imageGap(gpa, m, action, action, action_scale);
+    try expect(mirrored_gap.turn < 1.0e-4 and mirrored_gap.place < 1.0e-4);
+    try expect(unmirrored_gap.turn > 0.05 and unmirrored_gap.place > 0.01);
+
+    // With a stiffness per limb after the joints: one limb's stiffness alone becomes one limb's stiffness alone.
+    var limb_mirror: rbt.ActionMirror = try .init(gpa, m, .{ .rest_facing = rest_facing, .limb_stiffness = true });
+    defer limb_mirror.deinit(gpa);
+    const limb_width: usize = width + m.limb_count;
+    try expectEqual(limb_width, limb_mirror.width);
+    const limb_action: []f32 = try gpa.alloc(f32, limb_width);
+    defer gpa.free(limb_action);
+    const limb_image: []f32 = try gpa.alloc(f32, limb_width);
+    defer gpa.free(limb_image);
+    const limb_back: []f32 = try gpa.alloc(f32, limb_width);
+    defer gpa.free(limb_back);
+    var limbs_that_change_sides: usize = 0;
+    for (0..m.limb_count) |limb| {
+        @memset(limb_action, 0);
+        limb_action[width + limb] = 1;
+        limb_mirror.apply(limb_action, limb_image);
+        limb_mirror.apply(limb_image, limb_back);
+        var image_sum: f32 = 0;
+        for (limb_image[0..width]) |joint_number| {
+            try expectEqual(@as(f32, 0), joint_number);
+        }
+        for (limb_image[width..]) |limb_number| {
+            try expect(limb_number == 0 or limb_number == 1);
+            image_sum += limb_number;
+        }
+        try expectEqual(@as(f32, 1), image_sum);
+        try expectEqualSlices(f32, limb_action, limb_back);
+        limbs_that_change_sides += @intFromBool(limb_image[width + limb] == 0);
+    }
+    // Two arms and two legs at least change sides.
+    try expect(limbs_that_change_sides >= 4);
+}
+
+test "the ways' code: four numbers of a noise, held through a drift; the mirrored noise reads the other side" {
+    // THE WAY's CODE (`track.WayCode`, `track.WayCodeDirections`) on the robot's action:
+    //   - the four directions are of length 1 and at right angles, so a drawn noise's code is four independent
+    //     standard normals;
+    //   - THE MIRROR: the mirror image of a noise reads the opposite side and the same kind, frame and speed;
+    //   - HELD: a second noise, made to read as the first one's code, reads as it - and is unchanged along a fifth
+    //     direction at right angles to the four: only the code's part of the noise was touched;
+    //   - a normal read as a share and as a choice: the table of `WayCode`'s notes.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *const rbt.Model = &setup.imported.model;
+    var mirror: rbt.ActionMirror = try .init(gpa, m, .{ .rest_facing = (track.Task{}).rest_facing });
+    defer mirror.deinit(gpa);
+    const coded: track.CodedWays = .{};
+    var directions: track.WayCodeDirections = try .init(gpa, mirror, coded.directions_seed);
+    defer directions.deinit(gpa);
+    const width: usize = directions.width;
+    const code_count: usize = track.WayCode.number_count;
+    for (0..code_count) |first| {
+        for (0..code_count) |second| {
+            var product: f32 = 0;
+            for (directions.rowOf(first), directions.rowOf(second)) |first_number, second_number| {
+                product += first_number * second_number;
+            }
+            const expected: f32 = if (first == second) 1 else 0;
+            try expectApproxEqAbs(expected, product, 1.0e-5);
+        }
+    }
+    var generator: Random.DefaultPrng = .init(23);
+    const random: Random = generator.random();
+    const noise: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(noise);
+    const mirrored_noise: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(mirrored_noise);
+    for (noise) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    mirror.apply(noise, mirrored_noise);
+    const code: track.WayCode = directions.read(noise);
+    const mirrored_code: track.WayCode = directions.read(mirrored_noise);
+    try expect(@abs(code.side) > 1.0e-3);
+    try expectApproxEqAbs(-code.side, mirrored_code.side, 1.0e-4);
+    try expectApproxEqAbs(code.kind, mirrored_code.kind, 1.0e-4);
+    try expectApproxEqAbs(code.frame, mirrored_code.frame, 1.0e-4);
+    try expectApproxEqAbs(code.speed, mirrored_code.speed, 1.0e-4);
+
+    // A second noise - the first, drifted - and a fifth direction at right angles to the code's four.
+    const drifted: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(drifted);
+    const fifth: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(fifth);
+    for (drifted, fifth) |*drifted_number, *fifth_number| {
+        drifted_number.* = random.floatNorm(f32);
+        fifth_number.* = random.floatNorm(f32);
+    }
+    for (0..code_count) |index| {
+        const row: []const f32 = directions.rowOf(index);
+        var along_row: f32 = 0;
+        for (fifth, row) |fifth_number, row_number| {
+            along_row += fifth_number * row_number;
+        }
+        for (fifth, row) |*fifth_number, row_number| {
+            fifth_number.* -= along_row * row_number;
+        }
+    }
+    var along_fifth_before: f32 = 0;
+    for (drifted, fifth) |drifted_number, fifth_number| {
+        along_fifth_before += drifted_number * fifth_number;
+    }
+    const drifted_code: track.WayCode = directions.read(drifted);
+    try expect(@abs(drifted_code.side - code.side) > 1.0e-3);
+    directions.hold(code, drifted);
+    const held_code: track.WayCode = directions.read(drifted);
+    for (code.numbers(), held_code.numbers()) |wanted, held| {
+        try expectApproxEqAbs(wanted, held, 1.0e-4);
+    }
+    var along_fifth_after: f32 = 0;
+    for (drifted, fifth) |drifted_number, fifth_number| {
+        along_fifth_after += drifted_number * fifth_number;
+    }
+    try expectApproxEqAbs(along_fifth_before, along_fifth_after, 1.0e-4);
+
+    // A normal as a share, and as one of three.
+    try expectApproxEqAbs(@as(f32, 0.5), track.WayCode.shareOf(0), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.8413447), track.WayCode.shareOf(1), 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 0.0668072), track.WayCode.shareOf(-1.5), 1.0e-5);
+    try expectEqual(@as(usize, 0), track.WayCode.choiceOf(-1.5, 3));
+    try expectEqual(@as(usize, 0), track.WayCode.choiceOf(-0.5, 3));
+    try expectEqual(@as(usize, 1), track.WayCode.choiceOf(0, 3));
+    try expectEqual(@as(usize, 2), track.WayCode.choiceOf(0.5, 3));
+    try expectEqual(@as(usize, 2), track.WayCode.choiceOf(40, 3));
+    try expectEqual(@as(usize, 0), track.WayCode.choiceOf(-40, 1));
+}
+
+test "coded ways: a code chooses the side, the kind, the frame and the speed; a way's promise; the clips' rates" {
+    // The robot's two clips as a menu of ways, the dance standing in for a walk AND, under a third index, for the
+    // walk's mirror image - two sides to tell apart. Four characters, each given codes (`track.codedWays`):
+    //   0  lying as the get-up lies: every code RISES; the lowest frame number takes the rule's own frame, others
+    //      other lying moments, none within the spacing of another; the speed's number sets the speed;
+    //   1  on the dance, home 3 m ahead: every code WALKS (the menu has no run, and home is not yet offered); the
+    //      side's sign takes the clip or its image; the lowest frame number on the clip's side is the rule's frame;
+    //   2  on the dance itself: every code is HOME;
+    //   3  on the dance, home 1.5 m ahead - past the rule's distance, within the coded ways': the kind's number
+    //      chooses between a WALK and HOME.
+    // THE PROMISE (`track.wayPromise`), a second on: home itself, 3 m off, carries the body nowhere - about 3 m are
+    // left, as for a reference kept off any way; a walk begun there leaves less; a body at home is left near it.
+    // THE RATES (`track.wayRatesOf`): the get-up's rise in seconds and the walk's speed, read from the clips.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip, dance_clip };
+    const options: track.Fleet.Options = .{
+        .envs = 4,
+        .capacity = 32,
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+    };
+    const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &clips, options);
+    defer fleet.deinit();
+    const rule: track.WayRule = .{ .least_travel_metres = 0.2 };
+    const way_clips: track.WayClips = .{ .get_up = 0, .walk = 1, .walk_mirrored = 2 };
+    const lying_share: f32 = (track.ReturnProbe{}).lying_share;
+    var menu: track.WayMenu = try track.wayMenu(gpa, fleet, way_clips, rule, lying_share);
+    defer menu.deinit(gpa);
+    const coded: track.CodedWays = .{};
+    const rise_frames: []const track.WayFrame = menu.rises[0].?.frames;
+    const dance_frame: usize = dance_clip.frame_count / 3;
+    fleet.startFallen(0, 0, rise_frames[0].frame, 1, dance_frame);
+    fleet.startDrifted(1, 1, dance_frame, 3.0, .ahead);
+    fleet.startAt(2, 1, dance_frame);
+    fleet.startDrifted(3, 1, dance_frame, 1.5, .ahead);
+
+    // 0: every code rises. The frame's number from the lowest up: the rule's own frame first.
+    const ruled_rise: track.RuledWay = track.ruledWay(fleet, 0, &menu, null);
+    const frame_numbers = [_]f32{ -40, -0.6, 0, 0.6, 40 };
+    var rise_codes: [frame_numbers.len]track.WayCode = undefined;
+    for (&rise_codes, frame_numbers) |*rise_code, frame_number| {
+        rise_code.* = .{ .side = -1, .kind = 1, .frame = frame_number, .speed = 40 };
+    }
+    var rises: [frame_numbers.len]track.RuledWay = undefined;
+    track.codedWays(fleet, 0, &menu, coded, &rise_codes, &rises);
+    const get_up: *const dance.Clip = clips[0];
+    const spacing_frames: u32 = @round(coded.frame_spacing_seconds / get_up.frame_time);
+    for (rises, 0..) |rise, index| {
+        try expect(rise == .begin);
+        try expectEqual(track.WayKind.rise, rise.begin.kind);
+        try expectEqual(@as(u32, 0), rise.begin.way.clip);
+        try expectApproxEqAbs(coded.fastest_speed, rise.begin.way.speed, 1.0e-4);
+        for (rises[0..index]) |earlier| {
+            const frame: u32 = rise.begin.way.frame;
+            const earlier_frame: u32 = earlier.begin.way.frame;
+            const apart: u32 = if (frame > earlier_frame) frame - earlier_frame else earlier_frame - frame;
+            try expect(apart == 0 or apart >= spacing_frames);
+        }
+    }
+    try expectEqual(ruled_rise.begin.way.frame, rises[0].begin.way.frame);
+
+    // 1: every code walks; the side's sign takes the clip (1) or its image (2); the lowest frame number on the
+    // clip's side is the rule's frame; the speed's number spans the clock's range.
+    const ruled_walk: track.RuledWay = track.ruledWay(fleet, 1, &menu, null);
+    const walk_codes = [_]track.WayCode{
+        .{ .side = -0.3, .kind = -40, .frame = -40, .speed = -40 },
+        .{ .side = 0.3, .kind = 40, .frame = -40, .speed = 0 },
+        .{ .side = -2, .kind = 0, .frame = 40, .speed = 40 },
+    };
+    var walks: [walk_codes.len]track.RuledWay = undefined;
+    track.codedWays(fleet, 1, &menu, coded, &walk_codes, &walks);
+    for (walks) |walk| {
+        try expect(walk == .begin);
+        try expectEqual(track.WayKind.walk, walk.begin.kind);
+    }
+    try expectEqual(@as(u32, 1), walks[0].begin.way.clip);
+    try expectEqual(@as(u32, 2), walks[1].begin.way.clip);
+    try expectEqual(@as(u32, 1), walks[2].begin.way.clip);
+    try expectEqual(ruled_walk.begin.way.clip, walks[0].begin.way.clip);
+    try expectEqual(ruled_walk.begin.way.frame, walks[0].begin.way.frame);
+    try expectEqual(walks[0].begin.way.frame, walks[1].begin.way.frame);
+    try expect(walks[2].begin.way.frame != walks[0].begin.way.frame);
+    try expectApproxEqAbs(coded.slowest_speed, walks[0].begin.way.speed, 1.0e-4);
+    try expectApproxEqAbs(@as(f32, 1), walks[1].begin.way.speed, 1.0e-4);
+    try expectApproxEqAbs(coded.fastest_speed, walks[2].begin.way.speed, 1.0e-4);
+
+    // 2: at home, home whatever the code. 3: between the rule's distance and the coded ways', the kind's number
+    // chooses a walk or home.
+    try expect(track.codedWay(fleet, 2, &menu, coded, walk_codes[0]) == .home);
+    try expect(track.codedWay(fleet, 2, &menu, coded, walk_codes[1]) == .home);
+    try expect(track.codedWay(fleet, 3, &menu, coded, .{ .kind = -1 }) == .begin);
+    try expect(track.codedWay(fleet, 3, &menu, coded, .{ .kind = 1 }) == .home);
+
+    // THE PROMISE, a second on. Home, 3 m off, carries the body nowhere: the body where it is against home then,
+    // about the 3 m there are - and a reference kept off any way promises the same. The walk leaves less. A body at
+    // home is left as far as home moves in its second.
+    var scratch: track.ReferenceScratch = try .init(gpa, m);
+    defer scratch.deinit(gpa);
+    const second_of_steps: u32 = @round(1.0 / m.opt.timestep);
+    const walk_promise: rbt.ReturnGap = track.wayPromise(fleet, &scratch, 1, walks[1], second_of_steps);
+    const kept_far_promise: rbt.ReturnGap = track.wayPromise(fleet, &scratch, 1, .keep, second_of_steps);
+    const home_promise: rbt.ReturnGap = track.wayPromise(fleet, &scratch, 1, .home, second_of_steps);
+    const kept_home_promise: rbt.ReturnGap = track.wayPromise(fleet, &scratch, 2, .keep, second_of_steps);
+    try expect(@abs(home_promise.floor_distance - 3.0) < 0.75);
+    try expectEqual(home_promise.floor_distance, kept_far_promise.floor_distance);
+    try expect(walk_promise.floor_distance < home_promise.floor_distance - 0.1);
+    try expect(kept_home_promise.floor_distance < 0.75);
+    const potential: rbt.ReturnPotential = .{};
+
+    // THE RATES: the get-up rises in a time of its own, the walk's frames travel at least the menu's least.
+    const rates: track.WayRates = try track.wayRatesOf(gpa, fleet, way_clips, &menu, .{});
+    const rise_seconds: f32 = rates.rise_seconds orelse return error.NoRiseTimed;
+    const walk_speed: f32 = rates.walk_speed orelse return error.NoWalkTimed;
+    try expect(rise_seconds > 0.2 and rise_seconds < 10);
+    try expect(walk_speed >= rule.least_travel_metres / rule.travel_seconds and walk_speed < 4);
+    const applied: rbt.ReturnPotential = rates.appliedTo(potential);
+    try expectEqual(rise_seconds, applied.rise_seconds);
+    try expectEqual(walk_speed, applied.walk_speed);
+    try expectEqual(potential.turn_rate, applied.turn_rate);
+}
+
+test "a return's replans: the rule read for a body, the code that reads the rule's way, a wide draw over the kinds" {
+    // The coded ways' fleet and menu again (the dance a walk and, under a third index, its mirror image):
+    //   - A SHARE's NUMBER (`WayCode.normalOfShare`) is the share's own: Phi of it gives the share back.
+    //   - THE RULE FOR A BODY (`track.ruledWayFor`) - its body where it is, its home's state - is the fleet's rule
+    //     (`track.ruledWay`) where no way is under way: a rise for the lying character, a walk for the far one.
+    //   - THE RULE's CODE (`track.wayCodeOfAsked`) reads as the rule's way: the same clip, frame and speed.
+    //   - A WIDE DRAW (`track.drawWideCodes`) of fourteen codes: pairs on both sides, alike but for the side; the far
+    //     character walks on both clips, seven each; at 1.5 m - a walk or home - both kinds on both sides.
+    //   - Kept by the rule: on a rise already, a lying body keeps it; on a walk already, a far one keeps it.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip, dance_clip };
+    const options: track.Fleet.Options = .{
+        .envs = 4,
+        .capacity = 32,
+        .task = .{ .head_body = "head" },
+        .body_names = setup.imported.names,
+    };
+    const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &clips, options);
+    defer fleet.deinit();
+    const rule: track.WayRule = .{ .least_travel_metres = 0.2 };
+    const way_clips: track.WayClips = .{ .get_up = 0, .walk = 1, .walk_mirrored = 2 };
+    const lying_share: f32 = (track.ReturnProbe{}).lying_share;
+    var menu: track.WayMenu = try track.wayMenu(gpa, fleet, way_clips, rule, lying_share);
+    defer menu.deinit(gpa);
+    const coded: track.CodedWays = .{};
+    const rise_frames: []const track.WayFrame = menu.rises[0].?.frames;
+    const dance_frame: usize = dance_clip.frame_count / 3;
+    fleet.startFallen(0, 0, rise_frames[0].frame, 1, dance_frame);
+    fleet.startDrifted(1, 1, dance_frame, 3.0, .ahead);
+    fleet.startDrifted(3, 1, dance_frame, 1.5, .ahead);
+
+    // A share's number.
+    const shares = [_]f32{ 0.001, 0.1, 0.25, 0.5, 0.75, 0.97 };
+    for (shares) |share| {
+        const number: f32 = track.WayCode.normalOfShare(share);
+        try expectApproxEqAbs(share, track.WayCode.shareOf(number), 1.0e-5);
+    }
+    try expectApproxEqAbs(@as(f32, 0), track.WayCode.normalOfShare(0.5), 1.0e-5);
+
+    // The rule for a body, and the code that reads the rule's way, for the lying character and the far one.
+    for ([_]usize{ 0, 1 }) |env| {
+        const fleets_rule: track.RuledWay = track.ruledWay(fleet, env, &menu, null);
+        fleet.homeReferenceAt(env);
+        const body: track.WayBody = track.wayBodyOf(fleet, env);
+        const home: track.State = fleet.home_reference.state;
+        const bodys_rule: track.RuledWay = track.ruledWayFor(fleet, body, home, &menu, null);
+        try expect(fleets_rule == .begin and bodys_rule == .begin);
+        try expectEqual(fleets_rule.begin.kind, bodys_rule.begin.kind);
+        try expectEqual(fleets_rule.begin.way, bodys_rule.begin.way);
+        const rules_code: track.WayCode = track.wayCodeOfAsked(fleet, body, home, &menu, coded, bodys_rule);
+        var read_back: [1]track.RuledWay = undefined;
+        track.codedWaysFor(fleet, body, home, &menu, coded, &.{rules_code}, &read_back);
+        try expect(read_back[0] == .begin);
+        try expectEqual(bodys_rule.begin.kind, read_back[0].begin.kind);
+        try expectEqual(bodys_rule.begin.way.clip, read_back[0].begin.way.clip);
+        try expectEqual(bodys_rule.begin.way.frame, read_back[0].begin.way.frame);
+        try expectApproxEqAbs(bodys_rule.begin.way.speed, read_back[0].begin.way.speed, 1.0e-4);
+        // Kept by the rule: the kind it would begin is the kind under way.
+        const kept: track.RuledWay = track.ruledWayFor(fleet, body, home, &menu, bodys_rule.begin.kind);
+        try expect(kept == .keep);
+    }
+
+    // A wide draw of fourteen: seven pairs, alike but for the side, each side once a pair; the pairs' kinds spread.
+    var stream: Random.DefaultPrng = .init(5);
+    const random: Random = stream.random();
+    var wide: [14]track.WayCode = undefined;
+    track.drawWideCodes(random, &wide);
+    for (0..7) |pair| {
+        const first: track.WayCode = wide[2 * pair];
+        const mirror: track.WayCode = wide[2 * pair + 1];
+        try expect(first.side < 0 and mirror.side >= 0);
+        try expectEqual(first.kind, mirror.kind);
+        try expectEqual(first.frame, mirror.frame);
+        try expectEqual(first.speed, mirror.speed);
+        const kind_share: f32 = track.WayCode.shareOf(first.kind);
+        const pair_start: f32 = float(pair) / 7;
+        try expect(kind_share >= pair_start - 1.0e-5 and kind_share <= pair_start + 1.0 / 7.0 + 1.0e-5);
+    }
+    // The far character walks, on both clips alike; at 1.5 m, a walk and home, each on both sides.
+    var far_ways: [14]track.RuledWay = undefined;
+    track.codedWays(fleet, 1, &menu, coded, &wide, &far_ways);
+    var walks_by_clip: [3]usize = .{ 0, 0, 0 };
+    for (far_ways) |way| {
+        try expect(way == .begin and way.begin.kind == .walk);
+        walks_by_clip[way.begin.way.clip] += 1;
+    }
+    try expectEqual(@as(usize, 7), walks_by_clip[1]);
+    try expectEqual(@as(usize, 7), walks_by_clip[2]);
+    var near_ways: [14]track.RuledWay = undefined;
+    track.codedWays(fleet, 3, &menu, coded, &wide, &near_ways);
+    var near_walks: usize = 0;
+    var near_homes: usize = 0;
+    for (near_ways) |way| {
+        near_walks += @intFromBool(way == .begin and way.begin.kind == .walk);
+        near_homes += @intFromBool(way == .home);
+    }
+    try expect(near_walks >= 6 and near_homes >= 6);
+
+    // THE HALVES OF THE RETURNS (`rbt.drawReturnGroup`): of 4,096 episodes - 64 worlds, 64 episodes each - half
+    // planned, half ruled, within five spreads of a coin's count (32); the same draw again the same.
+    var planned_count: u32 = 0;
+    for (0..64) |world| {
+        for (0..64) |episode| {
+            const group: rbt.ReturnGroup = rbt.drawReturnGroup(fleet.draw_seed, @intCast(world), @intCast(episode));
+            planned_count += @intFromBool(group == .planned);
+            try expectEqual(group, rbt.drawReturnGroup(fleet.draw_seed, @intCast(world), @intCast(episode)));
+        }
+    }
+    try expect(planned_count >= 2048 - 160 and planned_count <= 2048 + 160);
+    // The lane's counts by half: a ruled fallen start and its return counted in the totals and the ruled half's; a
+    // planned drifted start in the totals alone.
+    const fallen_starts_before: u64 = fleet.fallen_starts;
+    const fallen_returns_before: u64 = fleet.fallen_returns;
+    const drifted_starts_before: u64 = fleet.drifted_starts;
+    const ruled_before: track.LaneCounts = fleet.ruled_lane;
+    fleet.noteDeviceStart(2, .fallen, .ruled);
+    fleet.noteReturnOf(2);
+    fleet.noteDeviceStart(2, .drifted, .planned);
+    try expectEqual(fallen_starts_before + 1, fleet.fallen_starts);
+    try expectEqual(fallen_returns_before + 1, fleet.fallen_returns);
+    try expectEqual(drifted_starts_before + 1, fleet.drifted_starts);
+    try expectEqual(ruled_before.fallen_starts + 1, fleet.ruled_lane.fallen_starts);
+    try expectEqual(ruled_before.fallen_returns + 1, fleet.ruled_lane.fallen_returns);
+    try expectEqual(ruled_before.drifted_starts, fleet.ruled_lane.drifted_starts);
+    // THE STUDENT's CHARACTERS, in neither half: the fleet told its first character is a pose student's, that
+    // character's episodes are the student's group whatever half is drawn for them - the one under way and those a
+    // host tells from then on. A fallen start told ruled and its return are counted in the totals and the student's
+    // counts; the ruled half's and the planned half's do not move. Another character's are counted as before.
+    const planned_before: track.LaneCounts = fleet.plannedLane();
+    const ruled_before_student: track.LaneCounts = fleet.ruled_lane;
+    const fallen_starts_before_student: u64 = fleet.fallen_starts;
+    try expectEqual(@as(u64, 0), fleet.student_lane.fallen_starts);
+    fleet.setStudentCharacters(1);
+    try expectEqual(rbt.ReturnGroup.student, fleet.start_groups[0]);
+    fleet.noteDeviceStart(0, .fallen, .ruled);
+    fleet.noteReturnOf(0);
+    fleet.noteDeviceStart(0, .drifted, .planned);
+    try expectEqual(rbt.ReturnGroup.student, fleet.start_groups[0]);
+    try expectEqual(fallen_starts_before_student + 1, fleet.fallen_starts);
+    try expectEqual(@as(u64, 1), fleet.student_lane.fallen_starts);
+    try expectEqual(@as(u64, 1), fleet.student_lane.fallen_returns);
+    try expectEqual(@as(u64, 1), fleet.student_lane.drifted_starts);
+    try expectEqual(ruled_before_student, fleet.ruled_lane);
+    try expectEqual(planned_before, fleet.plannedLane());
+    fleet.noteDeviceStart(2, .fallen, .planned);
+    try expectEqual(rbt.ReturnGroup.planned, fleet.start_groups[2]);
+    try expectEqual(planned_before.fallen_starts + 1, fleet.plannedLane().fallen_starts);
+    try expectEqual(@as(u64, 1), fleet.student_lane.fallen_starts);
+}
+
+test "robot_latent_kit: the returns' probe on the robot and clips - each start's variants once, the servo never up" {
+    // THE RETURNS' PROBE (`track.probeReturns`) on the robot with its two clips - the get-up, whose lying frames the
+    // fallen starts begin as, and the dance, judged - with the servo alone, each start followed two seconds, a blended
+    // one a second after its blend:
+    //   - every kept start has each of the probe's variants once, in the probe's order, followed its kind's decisions;
+    //   - no fallen start gets up: the servo holds the reference's joints, and standing up from the floor takes more;
+    //   - a blended start's arriving moment leaves its follow room in its clip.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    var checks: report.Checks = .{};
+    const dance_clip: *const dance.Clip = if (setup.second_clip) |*second| second else return error.NoSecondClip;
+    const clips = [_]*const dance.Clip{ &setup.clip, dance_clip };
+    const options: track.Fleet.Options = .{ .task = .{ .head_body = "head" }, .body_names = setup.imported.names };
+    const probe: track.ReturnProbe = .{ .follow_seconds = 2, .blend_settle_seconds = 0.5, .blend_follow_seconds = 1 };
+    const starts = [_]usize{ dance_clip.frame_count / 5, dance_clip.frame_count / 3 };
+    var lines: ArrayList(track.ReturnLine) = .empty;
+    defer lines.deinit(gpa);
+    try track.probeReturns(gpa, m, &clips, 1, 0, options, &starts, null, probe, &lines);
+    const variant_count: usize = probe.variantCount(true);
+    const line_count: usize = lines.items.len;
+    checks.holds(line_count > 0 and line_count % variant_count == 0, "{d} lines for {d} variants a start\n", .{
+        line_count,
+        variant_count,
+    });
+    const kept_count: usize = line_count / variant_count;
+    const decision_seconds: f32 = track.secondsPerDecision(dance_clip.frame_time, options.decide_every);
+    const steps: track.ReturnSteps = probe.stepsAt(decision_seconds);
+    var kinds_seen: [4]usize = @splat(0);
+    for (lines.items, 0..) |line, index| {
+        const variant: track.ReturnVariant = probe.variantAt(true, index / kept_count);
+        const twin: track.ReturnLine = lines.items[index % kept_count];
+        const is_variant: bool = line.kind == variant.kind and line.drift_metres == variant.drift_metres and
+            line.direction == variant.direction;
+        const is_same_start: bool = line.start_frame == twin.start_frame;
+        const followed_all: bool = line.followed_steps == steps.lengthOf(line.kind);
+        checks.holds(is_variant and is_same_start and followed_all, "line {d}: {t} at {d}, followed {d}\n", .{
+            index,
+            line.kind,
+            line.start_frame,
+            line.followed_steps,
+        });
+        kinds_seen[@backingInt(line.kind)] += 1;
+        report.print("{t} at {d}: {d} m {t}, stayed up {}, back {d}, up {d}, pose {d}, place {d}, path {d:.2}/" ++
+            "{d:.2} m, excess jerk {d:.2}\n", .{
+            line.kind,
+            line.start_frame,
+            line.drift_metres,
+            line.direction,
+            line.stayed_up,
+            line.back_steps,
+            line.got_up_steps,
+            line.pose_back_steps,
+            line.place_back_steps,
+            line.path_metres,
+            line.straight_metres,
+            line.excessJerk(),
+        });
+        if (line.kind == .fallen) {
+            checks.holds(!line.gotUp() and !line.isBack(), "a fallen start at {d} got up under the servo, at {d}\n", .{
+                line.start_frame,
+                line.got_up_steps,
+            });
+        }
+        if (line.kind == .blended) {
+            const arriving: *const dance.Clip = clips[line.arriving_clip];
+            const follow_frames: usize = steps.blend_follow * options.decide_every;
+            const has_room: bool = line.arriving_frame + follow_frames + options.decide_every < arriving.frame_count;
+            checks.holds(has_room, "a blend arriving at {d} of clip {d}'s {d} frames\n", .{
+                line.arriving_frame,
+                line.arriving_clip,
+                arriving.frame_count,
+            });
+        }
+    }
+    const per_start = [4]usize{ 1, 1, probe.drift_metres.len * track.PushDirection.count, 1 };
+    for (kinds_seen, per_start, 0..) |seen, each, kind_index| {
+        checks.holds(seen == each * kept_count, "{d} lines of kind {d} for {d} starts\n", .{
+            seen,
+            kind_index,
+            kept_count,
+        });
+    }
+    try checks.finish();
+}
+
+/// A whole-body state moved as one: every body turned by `turn` about the point `pivot`, then shifted by `shift` - its
+/// velocities turned with it. Seen from its own root, nothing changed.
+fn turnAndShiftState(
+    state: *track.State,
+    pivot: Vec,
+    turn: Quat,
+    shift: Vec,
+) void {
+    for (state.positions, state.rotations, state.velocities, state.angular) |*position, *rotation, *velocity, *spin| {
+        position.* = pivot + zm.rotate(turn, position.* - pivot) + shift;
+        rotation.* = zm.qmul(turn, rotation.*);
+        velocity.* = zm.rotate(turn, velocity.*);
+        spin.* = zm.rotate(turn, spin.*);
+    }
+}
+
+/// One state's copy into another of the same model.
+fn copyState(from: track.State, into: *track.State) void {
+    @memcpy(into.positions, from.positions);
+    @memcpy(into.rotations, from.rotations);
+    @memcpy(into.velocities, from.velocities);
+    @memcpy(into.angular, from.angular);
+    @memcpy(into.lowest, from.lowest);
+}
+
+test "robot_latent_kit: the reward in imagination is robot.zig's, on states posed back from their features and roots" {
+    // THE REWARD IN IMAGINATION (`zn_mlp.lat_super_mimic_reward`) reads a character from its local features - in the
+    // normaliser's units - and its root's pose, as the world model imagines both. Here they are real states: each
+    // encoded as the fleet encodes them (`track.local`, normalised by an uneven normaliser), its root's pose as the
+    // ring records it. Posed back on the device, every term must be robot.zig's on the host's own bodies
+    // (`track.superMimicTracking`), to rounding. Six (row, state) pairs in one dispatch:
+    //   - a character exactly on its reference: every term 1, the total SuperMimic's most;
+    //   - the same character turned 30 degrees about the vertical and moved 0.2 m across the floor: the bodies'
+    //     positions and rotations re-anchored, so still 1; the root's two terms its distance's and its turn's;
+    //   - four of the fleet's recorded states, each against the reference at its record's frame.
+    // The joint limits charged as well, every ball's box narrowed to its middle so that every ball is past it: the
+    // excess read off the posed bodies is the host's on its own (`rbt.superMimicBodiesLimitExcess`), and the turned
+    // character's the one on the reference's - a turn of the whole character turns no joint.
+    // Each state's soft termination is the host's on its own bodies (`rbt.superMimicSoftTermination`), at a fall of
+    // 0.3 m, 0.3 m wide, and a tilt of 0.5, 0.5 wide, along the fleet's root's up axis - wide enough that every pair,
+    // on its reference or a record falling without a policy, reads well inside (0, 1); no raw actions are given, so
+    // no action rate is written.
+    // A second dispatch with every imagined root raised 0.5 m: the same numbers, bit for bit - the root's height is its
+    // height feature, not its pose's.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = fleet.root;
+    const f: u32 = setup.features;
+    const rows: u32 = 3;
+    const steps: u32 = 2;
+    const pairs: u32 = rows * steps;
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    const scales: track.SuperMimicScales = .{};
+    // Records to judge: 40 steps of a small action.
+    const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * track.actionSize(m));
+    defer gpa.free(actions);
+    for (actions, 0..) |*action, i| {
+        action.* = 0.02 * float(i % 5) - 0.04;
+    }
+    for (0..40) |_| {
+        _ = fleet.step(actions);
+    }
+    // The activations: the normaliser, the imagined states, their goals, the two root blocks, the reward's numbers.
+    const norm_at: u32 = 0;
+    const states_at: u32 = norm_at + 2 * f;
+    const goals_at: u32 = states_at + pairs * f;
+    const roots_at: u32 = goals_at + pairs * f;
+    const goal_roots_at: u32 = roots_at + (steps + 1) * rows * pose_numbers;
+    const reward_at: u32 = goal_roots_at + steps * rows * pose_numbers;
+    const limits_at: u32 = reward_at + zn_mlp.lat_reward_numbers * pairs;
+    const total: u32 = limits_at + m.body_count * zn_mlp.lat_limit_numbers;
+    const acts: []f32 = try gpa.alloc(f32, total);
+    defer gpa.free(acts);
+    @memset(acts, 0);
+    // The joint limits: the fleet's boxes, each narrowed to its middle, as the limits table holds them.
+    const narrowed: []?rbt.RotationBox = try gpa.dupe(?rbt.RotationBox, fleet.rotation_boxes);
+    defer gpa.free(narrowed);
+    for (narrowed) |*maybe_box| {
+        if (maybe_box.*) |*box| {
+            const middle: Vec = (box.low + box.high) * splat(0.5);
+            box.low = middle;
+            box.high = middle;
+        }
+    }
+    const limits: rbt.ModelBallLimits = .{ .m = m, .boxes = narrowed };
+    for (0..m.body_count) |body| {
+        if (limits.boxed(body)) {
+            const parent: u32 = @intCast(limits.parent(body));
+            const rest: Quat = limits.rest(body);
+            const row_numbers: [zn_mlp.lat_limit_numbers]f32 = zn_mlp.latLimitRow(parent, rest, limits.box(body));
+            const row_at: usize = limits_at + body * zn_mlp.lat_limit_numbers;
+            @memcpy(acts[row_at..][0..zn_mlp.lat_limit_numbers], &row_numbers);
+        }
+    }
+    // An uneven normaliser, so every feature is taken out of units of its own.
+    for (0..f) |feature| {
+        const phase: f32 = float(feature);
+        acts[norm_at + feature] = 0.05 * @sin(phase);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+    }
+    var sim: track.State = try .init(gpa, m.body_count);
+    defer sim.deinit(gpa);
+    var reference: track.State = try .init(gpa, m.body_count);
+    defer reference.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const raw: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(raw);
+    var expected: [pairs]rbt.SuperMimicTracking = undefined;
+    var expected_limits: [pairs]f32 = undefined;
+    var expected_terminations: [pairs]f32 = undefined;
+    const fall: rbt.SoftFall = .{
+        .height = 0.3,
+        .height_width = 0.3,
+        .tilt = 0.5,
+        .tilt_width = 0.5,
+        .root_up = fleet.root_up,
+    };
+    const turn_angle: f32 = pi / 6.0;
+    const turn: Quat = zm.quatFromAxisAngle(vec(0, 0, 1), turn_angle);
+    const shift: Vec = vec(0.2, 0, 0);
+    for (0..pairs) |pair_index| {
+        const pair: u32 = @intCast(pair_index);
+        const row: u32 = pair % rows;
+        const state: u32 = pair / rows + 1;
+        // The pair: on the reference, turned and moved, or a record against its frame.
+        if (pair < 2) {
+            fleet.referenceStateInto(&setup.clip, 150, &data, &reference);
+            copyState(reference, &sim);
+            if (pair == 1) {
+                // About the root itself, so the root moves by the shift alone.
+                turnAndShiftState(&sim, reference.positions[root], turn, shift);
+            }
+        } else {
+            const env: usize = pair - 2;
+            const index: u64 = 20 + 3 * @as(u64, pair);
+            fleet.stateAt(env, index, &data, &sim);
+            const frame: u32 = fleet.replay.frameAt(env, index);
+            fleet.referenceStateInto(&setup.clip, frame, &data, &reference);
+        }
+        expected[pair] = track.superMimicTracking(sim, reference, root, scales);
+        expected_limits[pair] =
+            rbt.superMimicBodiesLimitExcess(rbt.BodySlices, rbt.ModelBallLimits, track.bodiesOf(sim), limits);
+        expected_terminations[pair] = rbt.superMimicSoftTermination(
+            rbt.BodySlices,
+            track.bodiesOf(sim),
+            track.bodiesOf(reference),
+            root,
+            fall,
+        );
+        // Each encoded as the fleet encodes a state, normalised; its root's pose as the ring records it.
+        const encoded = [_]struct { state: *const track.State, at: u32 }{
+            .{ .state = &sim, .at = states_at + pair * f },
+            .{ .state = &reference, .at = goals_at + pair * f },
+        };
+        for (encoded) |one| {
+            track.local(one.state.*, root, raw);
+            for (raw, 0..) |value, feature| {
+                const mean: f32 = acts[norm_at + feature];
+                const spread: f32 = acts[norm_at + f + feature];
+                acts[one.at + feature] = (value - mean) / spread;
+            }
+        }
+        const sim_root: rbt.Pose = .{ .pos = sim.positions[root], .rot = sim.rotations[root] };
+        const reference_root: rbt.Pose = .{ .pos = reference.positions[root], .rot = reference.rotations[root] };
+        const in_block: u32 = row * pose_numbers;
+        const block_floats: u32 = rows * pose_numbers;
+        const root_at: u32 = roots_at + state * block_floats + in_block;
+        const goal_root_at: u32 = goal_roots_at + (state - 1) * block_floats + in_block;
+        const sim_root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = sim_root.numbers();
+        const reference_root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = reference_root.numbers();
+        @memcpy(acts[root_at..][0..pose_numbers], &sim_root_numbers);
+        @memcpy(acts[goal_root_at..][0..pose_numbers], &reference_root_numbers);
+    }
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = total;
+    host.upload(.acts, acts);
+    const base: zn_mlp.Params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .lat_features = f,
+        .norm_off = norm_at,
+        .x_off = states_at,
+        .t_off = goals_at,
+        .y_off = reward_at,
+        .lat_roots_off = roots_at,
+        .lat_goal_roots_off = goal_roots_at,
+    };
+    const with_reward: zn_mlp.Params =
+        zn_mlp.withSuperMimicReward(base, @intCast(m.body_count), @intCast(root), scales, fall);
+    host.params = zn_mlp.withSuperMimicLimits(with_reward, limits_at);
+    host.run("lat_super_mimic_reward", pairs);
+    const rewarded: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const numbers: []f32 = try gpa.dupe(f32, rewarded[reward_at..][0 .. zn_mlp.lat_reward_numbers * pairs]);
+    defer gpa.free(numbers);
+    var checks: report.Checks = .{};
+    for (0..pairs) |pair| {
+        const tracking: rbt.SuperMimicTracking = expected[pair];
+        const host_numbers = [zn_mlp.lat_reward_numbers]f32{
+            tracking.body_position,
+            tracking.body_rotation,
+            tracking.body_velocity,
+            tracking.body_angular,
+            tracking.root_position,
+            tracking.root_rotation,
+            tracking.total,
+            0,
+            expected_limits[pair],
+            0,
+            expected_terminations[pair],
+        };
+        for (host_numbers, 0..) |host_number, number| {
+            const device_number: f32 = numbers[number * pairs + pair];
+            const term_name: []const u8 = @tagName(@as(zn_mlp.LatRewardNumber, @fromBackingInt(@intCast(number))));
+            checks.holds(@abs(device_number - host_number) <= 1e-4, "pair {d}'s {s}: {d} in imagination, {d} on " ++
+                "the host's bodies\n", .{ pair, term_name, device_number, host_number });
+        }
+    }
+    // On the reference: every term 1. Turned and moved: the bodies re-anchored, the root's two terms by their errors.
+    const most: f32 = scales.maxStepTracking();
+    const total_number: u32 = @backingInt(zn_mlp.LatRewardNumber.total);
+    checks.holds(@abs(numbers[total_number * pairs] - most) <= 1e-4, "on the reference, a total of {d}, not {d}\n", .{
+        numbers[total_number * pairs],
+        most,
+    });
+    const turned_position: f32 = numbers[@backingInt(zn_mlp.LatRewardNumber.body_position) * pairs + 1];
+    const turned_rotation: f32 = numbers[@backingInt(zn_mlp.LatRewardNumber.body_rotation) * pairs + 1];
+    checks.holds(@abs(turned_position - 1) <= 1e-4 and @abs(turned_rotation - 1) <= 1e-4, "turned and moved, the " ++
+        "bodies' re-anchored terms {d} and {d}, not 1\n", .{ turned_position, turned_rotation });
+    const shift_squared: f32 = dot3(shift, shift);
+    const turn_squared: f32 = turn_angle * turn_angle;
+    const expected_root_position: f32 = @exp(-shift_squared / (scales.root_position * scales.root_position));
+    const expected_root_rotation: f32 = @exp(-turn_squared / (scales.root_rotation * scales.root_rotation));
+    const turned_root_position: f32 = numbers[@backingInt(zn_mlp.LatRewardNumber.root_position) * pairs + 1];
+    const turned_root_rotation: f32 = numbers[@backingInt(zn_mlp.LatRewardNumber.root_rotation) * pairs + 1];
+    checks.holds(@abs(turned_root_position - expected_root_position) <= 1e-4, "turned and moved, the root's " ++
+        "position term {d}, not {d}\n", .{ turned_root_position, expected_root_position });
+    checks.holds(@abs(turned_root_rotation - expected_root_rotation) <= 1e-4, "turned and moved, the root's " ++
+        "rotation term {d}, not {d}\n", .{ turned_root_rotation, expected_root_rotation });
+    // The joint limits: every narrowed ball past its box, and the turned character's excess the reference's own.
+    const limit_number: u32 = @backingInt(zn_mlp.LatRewardNumber.joint_limit);
+    const on_reference_excess: f32 = numbers[limit_number * pairs];
+    const turned_excess: f32 = numbers[limit_number * pairs + 1];
+    checks.holds(on_reference_excess > 0.1, "on the reference, the narrowed boxes' excess {d}\n", .{
+        on_reference_excess,
+    });
+    checks.holds(@abs(turned_excess - on_reference_excess) <= 1e-4, "turned and moved, an excess of {d}, not the " ++
+        "reference's {d}\n", .{ turned_excess, on_reference_excess });
+    // The terminations: each inside (0, 1), so that the comparison above measured a sigmoid on its slope.
+    const termination_number: u32 = @backingInt(zn_mlp.LatRewardNumber.termination);
+    for (numbers[termination_number * pairs ..][0..pairs], 0..) |termination, pair| {
+        checks.holds(termination > 0.01 and termination < 0.99, "pair {d}'s soft termination {d}, not on the " ++
+            "sigmoids' slopes\n", .{ pair, termination });
+    }
+    // THE ROOT's HEIGHT IS ITS HEIGHT FEATURE: every imagined root raised 0.5 m, the same numbers.
+    for (1..steps + 1) |state| {
+        for (0..rows) |row| {
+            const root_at: usize = roots_at + (state * rows + row) * pose_numbers;
+            acts[root_at + 2] += 0.5;
+        }
+    }
+    host.upload(.acts, acts);
+    host.run("lat_super_mimic_reward", pairs);
+    const raised: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const raised_numbers: []const f32 = raised[reward_at..][0 .. zn_mlp.lat_reward_numbers * pairs];
+    checks.holds(eql(f32, numbers, raised_numbers), "the imagined roots raised 0.5 m changed the reward: its height " ++
+        "is not its height feature\n", .{});
+    try checks.finish();
+}
+
+/// One row's values of the reward's number `number` at every state, into the reward's blocks at the start of `acts`
+/// (`zn_mlp.LatRewardNumber`'s order, each block [state][row]).
+fn setRewardNumbers(
+    acts: []f32,
+    rows: u32,
+    number: zn_mlp.LatRewardNumber,
+    row: u32,
+    values: []const f32,
+) void {
+    const count: u32 = rows * @as(u32, @intCast(values.len));
+    const block_at: u32 = @backingInt(number) * count;
+    for (values, 0..) |value, state| {
+        acts[block_at + @as(u32, @intCast(state)) * rows + row] = value;
+    }
+}
+
+test "robot_latent_kit: the survival along the rollout - the reward's numbers walked a row at a time, by hand" {
+    // THE SURVIVAL (`zn_mlp.lat_survival`): a thread a row walks the reward's numbers (`lat_super_mimic_reward`'s
+    // blocks) by `rbt.survivalOver`. Two rows of three states, at a discount of 0.5 a decision, a loss's weight of
+    // -0.25 and SuperMimic's weights - the contact term's 0.25, the joint limits' -2, the action rate's -0.1:
+    //   - row 0, its tracking totals alone, 1, 4 and 12 - discounted, 1, 2 and 3 - its terminations 0.1, 0.5 and 0.2:
+    //     `rbt.survivalOver`'s worked example without its bootstrap - survivals 1, 0.9 and 0.45, 0.36 past the
+    //     horizon; nothing to come after the last state, so the walk back's returns 3.5, 3 and 0, and the
+    //     terminations' gradients -3.5, -2.7 and 0, times the loss's weight;
+    //   - row 1, every term charged and a certain fall at its second state: survivals 1, 1 and 0, nothing past the
+    //     horizon; its discounted rewards 1.05, 0.95 and 0.1, so the gradients -0.95, -0.1 and 0 - the third state lies
+    //     past a certain fall, and its termination changes nothing.
+    // Then THE SAME WALK WITH A RETURN PAST THE HORIZON and no critic (`lat_horizon_value` 32, so B = 0.5^3 x 32 = 4
+    // for both rows): the survivals unchanged; row 0 is `rbt.survivalOver`'s worked example whole, its gradients
+    // -5.1, -5.58 and -1.8; row 1's certain fall at its second state now costs the third state's reward and the
+    // return past the horizon, 0.1 + 0.7 x 4 = 2.9 - its gradients -0.95, -2.9 and 0.
+    const rows: u32 = 2;
+    const steps: u32 = 3;
+    const count: u32 = rows * steps;
+    const survival_at: u32 = zn_mlp.lat_reward_numbers * count;
+    const acts_total: u32 = survival_at + (steps + 1) * rows;
+    const gradient_at: u32 = 0;
+    const dacts_total: u32 = gradient_at + count;
+    var acts: [acts_total]f32 = @splat(0);
+    setRewardNumbers(&acts, rows, .total, 0, &.{ 1, 4, 12 });
+    setRewardNumbers(&acts, rows, .termination, 0, &.{ 0.1, 0.5, 0.2 });
+    setRewardNumbers(&acts, rows, .total, 1, &.{ 1.0, 2.0, 0.5 });
+    setRewardNumbers(&acts, rows, .contact, 1, &.{ 1.2, 0.4, 2.0 });
+    setRewardNumbers(&acts, rows, .joint_limit, 1, &.{ 0.1, 0, 0.3 });
+    setRewardNumbers(&acts, rows, .action_rate, 1, &.{ 0.5, 2.0, 0 });
+    setRewardNumbers(&acts, rows, .termination, 1, &.{ 0, 1, 0.3 });
+    const dacts: [dacts_total]f32 = @splat(0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(acts_total, dacts_total);
+    host.upload(.acts, &acts);
+    host.upload(.dacts, &dacts);
+    const scales: rbt.SuperMimicScales = .{};
+    const fall: rbt.SoftFall = .of(scales, 1, vec(0, 0, 1));
+    const loss_weight: f32 = -0.25;
+    const survival_inputs: zn_mlp.Params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .x_off = 0,
+        .lat_survival_off = survival_at,
+        .lat_termination_gradient_off = gradient_at,
+        .loss_weight = loss_weight,
+        .gamma = 0.5,
+    };
+    const no_bodies: u32 = 0;
+    const no_root: u32 = 0;
+    host.params = zn_mlp.withSuperMimicReward(survival_inputs, no_bodies, no_root, scales, fall);
+    host.run("lat_survival", rows);
+    const acts_read: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    var survivals: [(steps + 1) * rows]f32 = undefined;
+    @memcpy(&survivals, acts_read[survival_at..][0 .. (steps + 1) * rows]);
+    const dacts_read: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    var gradients: [count]f32 = undefined;
+    @memcpy(&gradients, dacts_read[gradient_at..][0..count]);
+    // [state][row]: each state's two rows, then the two past the horizon.
+    const expected_survivals = [(steps + 1) * rows]f32{ 1, 1, 0.9, 1, 0.45, 0, 0.36, 0 };
+    const expected_returns_gradients = [count]f32{ -3.5, -0.95, -2.7, -0.1, 0, 0 };
+    var checks: report.Checks = .{};
+    for (survivals, expected_survivals, 0..) |found, expected, index| {
+        checks.holds(@abs(found - expected) <= 1e-6, "survival {d} ([state][row]): {d}, not {d}\n", .{
+            index,
+            found,
+            expected,
+        });
+    }
+    for (gradients, expected_returns_gradients, 0..) |found, return_gradient, index| {
+        const expected: f32 = loss_weight * return_gradient;
+        checks.holds(@abs(found - expected) <= 1e-6, "termination gradient {d} ([state][row]): {d}, not {d}\n", .{
+            index,
+            found,
+            expected,
+        });
+    }
+    // The same walk, a return past the horizon every row shares.
+    var valued_inputs: zn_mlp.Params = survival_inputs;
+    valued_inputs.lat_horizon_value = 32;
+    host.upload(.dacts, &dacts);
+    host.params = zn_mlp.withSuperMimicReward(valued_inputs, no_bodies, no_root, scales, fall);
+    host.run("lat_survival", rows);
+    const valued_acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const valued_survivals: []const f32 = valued_acts[survival_at..][0 .. (steps + 1) * rows];
+    const survivals_unchanged: bool = eql(f32, valued_survivals, &survivals);
+    checks.holds(survivals_unchanged, "a return past the horizon changed the survivals\n", .{});
+    const valued_dacts: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const valued_gradients: []const f32 = valued_dacts[gradient_at..][0..count];
+    const expected_valued_returns_gradients = [count]f32{ -5.1, -0.95, -5.58, -2.9, -1.8, 0 };
+    for (valued_gradients, expected_valued_returns_gradients, 0..) |found, return_gradient, index| {
+        const expected: f32 = loss_weight * return_gradient;
+        checks.holds(@abs(found - expected) <= 1e-5, "valued termination gradient {d} ([state][row]): {d}, not " ++
+            "{d}\n", .{ index, found, expected });
+    }
+    try checks.finish();
+}
+
+test "robot_latent_kit: windows cut at their counts - the predictions, the loss's last step and the means, by hand" {
+    // Three rows of a world model's window of 4 steps, 2 numbers a state, counted to 4, 2 and 0 steps
+    // (`LatentKit.world_counted_at`). Every prediction the value 10 + its index, every target its index:
+    //   - THE CUT (`lat_world_cut`): row 0 keeps its four steps' predictions, row 1 its first two, row 2 none - every
+    //     other prediction made its target;
+    //   - THE LOSS IN ITS OWN UNITS (`stat_world_loss_in_units`, loss weights 1, both numbers of one kind): the counted
+    //     predictions each 10 off, so 100 a number. The mean step over every number counts the cut ones at 0: 6 steps
+    //     of rows counted of 12, 50; the last step is row 0's alone, 100, as XMimic's `wm8` takes its mean over the
+    //     windows that reach it;
+    //   - THE MEANS OVER THE COUNTED STEPS (`stat_counted_mean_and_deviation`): a number a step and row, step x 10 +
+    //     row, over the six counted (steps 0 to 3 of row 0, 0 and 1 of row 1) - 0, 10, 20, 30, 1 and 11: their mean
+    //     12 and sample deviation sqrt(658 / 5), where all twelve would read 16;
+    //   - THE CUT BY JUMPS (the skip model's, `SkipModel.Windows.counted_at`): the same kernel over blocks of 2 steps,
+    //     2 jumps of the 3 rows counted to 4, 3 and 1 steps. A jump counts when its last step does: row 0 keeps both,
+    //     row 1 its first - its third step is counted, the second jump's last is not - and row 2 none.
+    const rows: u32 = 3;
+    const steps: u32 = 4;
+    const numbers: u32 = 2;
+    const value_count: u32 = steps * rows * numbers;
+    const predictions_at: u32 = 0;
+    const targets_at: u32 = value_count;
+    const counted_at: u32 = 2 * value_count;
+    const weights_at: u32 = counted_at + rows;
+    const kinds_at: u32 = weights_at + numbers;
+    const per_step_at: u32 = kinds_at + numbers;
+    const acts_total: u32 = per_step_at + steps * rows;
+    var acts: [acts_total]f32 = @splat(0);
+    for (0..value_count) |index| {
+        acts[predictions_at + index] = 10 + float(index);
+        acts[targets_at + index] = float(index);
+    }
+    const counts = [rows]f32{ 4, 2, 0 };
+    @memcpy(acts[counted_at..][0..rows], &counts);
+    @memset(acts[weights_at..][0..numbers], 1);
+    @memset(acts[kinds_at..][0..numbers], 0);
+    for (0..steps) |step| {
+        for (0..rows) |row| {
+            acts[per_step_at + step * rows + row] = float(step * 10 + row);
+        }
+    }
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const params_total: u32 = 256;
+    host.element_count = @max(acts_total, params_total);
+    host.upload(.acts, &acts);
+    const params_start: [params_total]f32 = @splat(0);
+    host.upload(.params, &params_start);
+    const steps_per_block: u32 = 1;
+    host.params = .{
+        .rows = rows,
+        .count = numbers,
+        .lat_steps = steps,
+        .col = steps_per_block,
+        .x_off = predictions_at,
+        .t_off = targets_at,
+        .mask_off = counted_at,
+    };
+    host.run("lat_world_cut", value_count);
+    const acts_read: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    var checks: report.Checks = .{};
+    for (0..steps) |step| {
+        for (0..rows) |row| {
+            const is_counted: bool = float(step) < counts[row];
+            for (0..numbers) |number| {
+                const index: usize = (step * rows + row) * numbers + number;
+                const expected: f32 = if (is_counted) 10 + float(index) else float(index);
+                checks.holds(acts_read[predictions_at + index] == expected, "step {d} row {d}: {d}, not {d}\n", .{
+                    step,
+                    row,
+                    acts_read[predictions_at + index],
+                    expected,
+                });
+            }
+        }
+    }
+    // The loss in its own units, its two passes (`kit_mlp.runStatistic`), its numbers from params 0.
+    const partials: kit_mlp.StatisticPartials = .{ .at = 64, .floats = 128 };
+    const loss_inputs: zn_mlp.Params = .{
+        .rows = rows,
+        .count = numbers,
+        .lat_steps = steps,
+        .x_off = predictions_at,
+        .t_off = targets_at,
+        .u_off = weights_at,
+        .z_off = kinds_at,
+        .row_mask = @backingInt(zn_mlp.RowMask.counting_column),
+        .mask_off = counted_at,
+        .stat_off = 0,
+    };
+    kit_mlp.runStatistic(zn_mlp, &host, "stat_world_loss_in_units", loss_inputs, partials);
+    // The mean and deviation over the counted steps, at params 32.
+    kit_mlp.runStatistic(zn_mlp, &host, "stat_counted_mean_and_deviation", .{
+        .rows = rows,
+        .lat_steps = steps,
+        .x_off = per_step_at,
+        .mask_off = counted_at,
+        .stat_off = 32,
+    }, partials);
+    const params_read: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
+    const mean_step: f32 = params_read[0];
+    const last_step: f32 = params_read[1];
+    checks.holds(@abs(mean_step - 50) <= 1e-4, "the mean step {d}, not 50\n", .{mean_step});
+    checks.holds(@abs(last_step - 100) <= 1e-4, "the last step {d}, not row 0's 100\n", .{last_step});
+    const counted_mean: f32 = params_read[32];
+    const counted_deviation: f32 = params_read[33];
+    const expected_deviation: f32 = @sqrt(658.0 / 5.0);
+    checks.holds(@abs(counted_mean - 12) <= 1e-5, "the counted mean {d}, not 12\n", .{counted_mean});
+    checks.holds(@abs(counted_deviation - expected_deviation) <= 1e-4, "the counted deviation {d}, not {d}\n", .{
+        counted_deviation,
+        expected_deviation,
+    });
+    // THE CUT BY JUMPS: fresh predictions and targets, the counts 4, 3 and 1.
+    const steps_per_jump: u32 = 2;
+    const jumps: u32 = steps / steps_per_jump;
+    const jump_value_count: u32 = jumps * rows * numbers;
+    var jump_acts: [acts_total]f32 = @splat(0);
+    for (0..jump_value_count) |index| {
+        jump_acts[predictions_at + index] = 10 + float(index);
+        jump_acts[targets_at + index] = float(index);
+    }
+    const jump_counts = [rows]f32{ 4, 3, 1 };
+    @memcpy(jump_acts[counted_at..][0..rows], &jump_counts);
+    host.upload(.acts, &jump_acts);
+    host.params = .{
+        .rows = rows,
+        .count = numbers,
+        .lat_steps = jumps,
+        .col = steps_per_jump,
+        .x_off = predictions_at,
+        .t_off = targets_at,
+        .mask_off = counted_at,
+    };
+    host.run("lat_world_cut", jump_value_count);
+    const jumps_read: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const jumps_kept = [rows]u32{ 2, 1, 0 };
+    for (0..jumps) |jump| {
+        for (0..rows) |row| {
+            const is_counted: bool = jump < jumps_kept[row];
+            for (0..numbers) |number| {
+                const index: usize = (jump * rows + row) * numbers + number;
+                const expected: f32 = if (is_counted) 10 + float(index) else float(index);
+                checks.holds(jumps_read[predictions_at + index] == expected, "jump {d} row {d}: {d}, not {d}\n", .{
+                    jump,
+                    row,
+                    jumps_read[predictions_at + index],
+                    expected,
+                });
+            }
+        }
+    }
+    try checks.finish();
+}
+
+/// REAL STATES FOR THE REWARD's KERNELS, staged in a CPU twin's activations: the fleet's records after 40 steps of a
+/// small action, `rows` x `steps` (row, state) pairs - pair p the record 20 + 3p of character p - each against the
+/// reference at its record's frame, both encoded as the fleet encodes them (`track.local`) under an uneven normaliser,
+/// the record's root as the ring records it in the roots' block and the reference's in the goals'. After the reward's
+/// numbers, `extra` floats of zeros for a block of the caller's own. The activations are the caller's to free
+/// (`deinit`).
+const RewardStates = struct {
+    acts: []f32,
+    norm_at: u32,
+    states_at: u32,
+    goals_at: u32,
+    roots_at: u32,
+    goal_roots_at: u32,
+    reward_at: u32,
+    extra_at: u32,
+    total: u32,
+
+    fn deinit(staged: RewardStates, gpa: Allocator) void {
+        gpa.free(staged.acts);
+    }
+};
+
+fn stageRewardStates(
+    gpa: Allocator,
+    setup: *FleetSetup,
+    rows: u32,
+    steps: u32,
+    extra: u32,
+) !RewardStates {
+    const fleet: *track.Fleet = setup.fleet;
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = fleet.root;
+    const f: u32 = setup.features;
+    const pairs: u32 = rows * steps;
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * track.actionSize(m));
+    defer gpa.free(actions);
+    for (actions, 0..) |*action, i| {
+        action.* = 0.02 * float(i % 5) - 0.04;
+    }
+    for (0..40) |_| {
+        _ = fleet.step(actions);
+    }
+    const norm_at: u32 = 0;
+    const states_at: u32 = norm_at + 2 * f;
+    const goals_at: u32 = states_at + pairs * f;
+    const roots_at: u32 = goals_at + pairs * f;
+    const goal_roots_at: u32 = roots_at + (steps + 1) * rows * pose_numbers;
+    const reward_at: u32 = goal_roots_at + steps * rows * pose_numbers;
+    const extra_at: u32 = reward_at + zn_mlp.lat_reward_numbers * pairs;
+    const total: u32 = extra_at + extra;
+    const acts: []f32 = try gpa.alloc(f32, total);
+    errdefer gpa.free(acts);
+    @memset(acts, 0);
+    for (0..f) |feature| {
+        const phase: f32 = float(feature);
+        acts[norm_at + feature] = 0.05 * @sin(phase);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+    }
+    var sim: track.State = try .init(gpa, m.body_count);
+    defer sim.deinit(gpa);
+    var reference: track.State = try .init(gpa, m.body_count);
+    defer reference.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const raw: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(raw);
+    for (0..pairs) |pair_index| {
+        const pair: u32 = @intCast(pair_index);
+        const row: u32 = pair % rows;
+        const state: u32 = pair / rows + 1;
+        const index: u64 = 20 + 3 * @as(u64, pair);
+        fleet.stateAt(pair, index, &data, &sim);
+        const frame: u32 = fleet.replay.frameAt(pair, index);
+        fleet.referenceStateInto(&setup.clip, frame, &data, &reference);
+        const encoded = [_]struct { state: *const track.State, at: u32 }{
+            .{ .state = &sim, .at = states_at + pair * f },
+            .{ .state = &reference, .at = goals_at + pair * f },
+        };
+        for (encoded) |one| {
+            track.local(one.state.*, root, raw);
+            for (raw, 0..) |value, feature| {
+                const mean: f32 = acts[norm_at + feature];
+                const spread: f32 = acts[norm_at + f + feature];
+                acts[one.at + feature] = (value - mean) / spread;
+            }
+        }
+        const sim_root: rbt.Pose = .{ .pos = sim.positions[root], .rot = sim.rotations[root] };
+        const reference_root: rbt.Pose = .{ .pos = reference.positions[root], .rot = reference.rotations[root] };
+        const block_floats: u32 = rows * pose_numbers;
+        const root_at: u32 = roots_at + state * block_floats + row * pose_numbers;
+        const goal_root_at: u32 = goal_roots_at + (state - 1) * block_floats + row * pose_numbers;
+        const sim_root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = sim_root.numbers();
+        const reference_root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = reference_root.numbers();
+        @memcpy(acts[root_at..][0..pose_numbers], &sim_root_numbers);
+        @memcpy(acts[goal_root_at..][0..pose_numbers], &reference_root_numbers);
+    }
+    const staged: RewardStates = .{
+        .acts = acts,
+        .norm_at = norm_at,
+        .states_at = states_at,
+        .goals_at = goals_at,
+        .roots_at = roots_at,
+        .goal_roots_at = goal_roots_at,
+        .reward_at = reward_at,
+        .extra_at = extra_at,
+        .total = total,
+    };
+    return staged;
+}
+
+test "robot_latent_kit: the reward's gradient in imagination - every feature and the root's pose, by differences" {
+    // THE REWARD's GRADIENT (`zn_mlp.lat_super_mimic_reward_bwd`): the gradient of SuperMimic's total through the
+    // bodies posed from a state's features and its imagined root. Real states - four of the fleet's records, each
+    // against the reference at its frame, encoded as the fleet encodes them under an uneven normaliser - and each of
+    // their numbers moved by plus and minus h on the CPU twin: every feature, in the normaliser's units, and the root's
+    // pose - its place along each world axis, its rotation turned in its own frame about each of its axes. The total's
+    // central difference over 2h (`lat_super_mimic_reward`, run on the moved numbers), times each state's discount,
+    // must be the gradient, to the differences' own error; the pose's height has none - the root's height is its height
+    // feature's. The discount a decision is 0.5, so the second state's gradient is half the first's.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = setup.fleet.root;
+    const f: u32 = setup.features;
+    const rows: u32 = 2;
+    const steps: u32 = 2;
+    const pairs: u32 = rows * steps;
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    const gradient_numbers: u32 = zn_mlp.lat_root_gradient_numbers;
+    const scales: track.SuperMimicScales = .{};
+    const discount_a_decision: f32 = 0.5;
+    const staged: RewardStates = try stageRewardStates(gpa, &setup, rows, steps, 0);
+    defer staged.deinit(gpa);
+    const acts: []f32 = staged.acts;
+    const norm_at: u32 = staged.norm_at;
+    const states_at: u32 = staged.states_at;
+    const goals_at: u32 = staged.goals_at;
+    const roots_at: u32 = staged.roots_at;
+    const goal_roots_at: u32 = staged.goal_roots_at;
+    const reward_at: u32 = staged.reward_at;
+    const total: u32 = staged.total;
+    // The gradient, once: the features' into a block of zeros, the pose's after it.
+    const features_gradient_at: u32 = 0;
+    const pose_gradient_at: u32 = features_gradient_at + pairs * f;
+    const dacts_total: u32 = pose_gradient_at + pairs * gradient_numbers;
+    const dacts: []f32 = try gpa.alloc(f32, dacts_total);
+    defer gpa.free(dacts);
+    @memset(dacts, 0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(total, dacts_total);
+    host.upload(.acts, acts);
+    host.upload(.dacts, dacts);
+    const base: zn_mlp.Params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .lat_features = f,
+        .norm_off = norm_at,
+        .x_off = states_at,
+        .t_off = goals_at,
+        .y_off = reward_at,
+        .dx_off = features_gradient_at,
+        .dy_off = pose_gradient_at,
+        .lat_roots_off = roots_at,
+        .lat_goal_roots_off = goal_roots_at,
+        .loss_weight = 1.0,
+        .gamma = discount_a_decision,
+    };
+    const fall: rbt.SoftFall = .of(scales, setup.fleet.metres_scale, setup.fleet.root_up);
+    host.params = zn_mlp.withSuperMimicReward(base, @intCast(m.body_count), @intCast(root), scales, fall);
+    host.run("lat_super_mimic_reward_bwd", pairs);
+    const gradients_read: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const gradients: []f32 = try gpa.dupe(f32, gradients_read[0..dacts_total]);
+    defer gpa.free(gradients);
+    // The totals of every pair, with `moved` in the activations in place of `acts`.
+    const moved: []f32 = try gpa.dupe(f32, acts);
+    defer gpa.free(moved);
+    const totals_plus: []f32 = try gpa.alloc(f32, pairs);
+    defer gpa.free(totals_plus);
+    const totals_minus: []f32 = try gpa.alloc(f32, pairs);
+    defer gpa.free(totals_minus);
+    const total_block: u32 = reward_at + @backingInt(zn_mlp.LatRewardNumber.total) * pairs;
+    const h: f32 = 1.0e-3;
+    var checks: report.Checks = .{};
+    // Every feature of every pair at once: the pairs' states are apart, so each total moves with its own alone.
+    for (0..f) |feature| {
+        for ([_]f32{ h, -h }, [_][]f32{ totals_plus, totals_minus }) |offset, totals| {
+            @memcpy(moved, acts);
+            for (0..pairs) |pair| {
+                moved[states_at + pair * f + feature] += offset;
+            }
+            host.upload(.acts, moved);
+            host.run("lat_super_mimic_reward", pairs);
+            const rewarded: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+            @memcpy(totals, rewarded[total_block..][0..pairs]);
+        }
+        for (0..pairs) |pair| {
+            const discount: f32 = if (pair < rows) 1.0 else discount_a_decision;
+            const difference: f32 = discount * (totals_plus[pair] - totals_minus[pair]) / (2.0 * h);
+            const analytic: f32 = gradients[features_gradient_at + pair * f + feature];
+            const gap: f32 = @abs(analytic - difference);
+            checks.holds(gap <= 2.0e-3 + 2.0e-2 * @abs(difference), "pair {d} feature {d}: {d} analytic, {d} by " ++
+                "differences\n", .{ pair, feature, analytic, difference });
+        }
+    }
+    // The root's pose: its place along each world axis, its rotation turned in its own frame about each of its axes.
+    const units = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
+    for (0..2) |part| {
+        for (units, 0..) |unit, axis_index| {
+            for ([_]f32{ h, -h }, [_][]f32{ totals_plus, totals_minus }) |offset, totals| {
+                @memcpy(moved, acts);
+                for (0..pairs) |pair_index| {
+                    const pair: u32 = @intCast(pair_index);
+                    const state: u32 = pair / rows + 1;
+                    const root_at: u32 = roots_at + (state * rows + pair % rows) * pose_numbers;
+                    var numbers: [zn_mlp.lat_root_pose_numbers]f32 = undefined;
+                    @memcpy(&numbers, moved[root_at..][0..pose_numbers]);
+                    var pose: rbt.Pose = .fromNumbers(numbers);
+                    if (part == 0) {
+                        pose.pos += unit * splat(offset);
+                    } else {
+                        pose.rot = zm.qmul(pose.rot, zm.quatFromAxisAngle(unit, offset));
+                    }
+                    const moved_numbers: [zn_mlp.lat_root_pose_numbers]f32 = pose.numbers();
+                    @memcpy(moved[root_at..][0..pose_numbers], &moved_numbers);
+                }
+                host.upload(.acts, moved);
+                host.run("lat_super_mimic_reward", pairs);
+                const rewarded: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+                @memcpy(totals, rewarded[total_block..][0..pairs]);
+            }
+            for (0..pairs) |pair| {
+                const discount: f32 = if (pair < rows) 1.0 else discount_a_decision;
+                const difference: f32 = discount * (totals_plus[pair] - totals_minus[pair]) / (2.0 * h);
+                const at: u32 = pose_gradient_at + @as(u32, @intCast(pair)) * gradient_numbers;
+                const analytic: f32 = gradients[at + 3 * @as(u32, @intCast(part)) + @as(u32, @intCast(axis_index))];
+                const gap: f32 = @abs(analytic - difference);
+                checks.holds(gap <= 2.0e-3 + 2.0e-2 * @abs(difference), "pair {d}, the root's {s} along axis {d}: " ++
+                    "{d} analytic, {d} by differences\n", .{
+                    pair,
+                    if (part == 0) "place" else "turn",
+                    axis_index,
+                    analytic,
+                    difference,
+                });
+            }
+        }
+    }
+    try checks.finish();
+}
+
+test "robot_latent_kit: a row inside a return takes the bounded distance's gradient, the others the reward's bits" {
+    // THE WAY BACK UNDER THE DISTANCE (`zn_mlp.lat_super_mimic_reward_bwd`, `latBoundedDistanceBackward`): four of the
+    // fleet's records as the reward's gradient test stages them, two rows of two states, the reward's gradient taken
+    // once without flags and once with the second row flagged inside a return. The first row's gradient is the
+    // reward's to the bit; the second row's root pose takes none, and its features take the bounded distance's,
+    // w 2 d / ((rows f) sqrt(1 + |d|^2 / s^2)) - checked against the formula, and the formula against central
+    // differences of the cost it is the gradient of, w 2 s^2 (sqrt(1 + |d|^2 / s^2) - 1) / (rows f).
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = setup.fleet.root;
+    const f: u32 = setup.features;
+    const rows: u32 = 2;
+    const steps: u32 = 2;
+    const pairs: u32 = rows * steps;
+    const gradient_numbers: u32 = zn_mlp.lat_root_gradient_numbers;
+    const scales: track.SuperMimicScales = .{};
+    // The rows' flags after the staged numbers: the second row inside a return.
+    const staged: RewardStates = try stageRewardStates(gpa, &setup, rows, steps, rows);
+    defer staged.deinit(gpa);
+    const acts: []f32 = staged.acts;
+    const flags_at: u32 = staged.extra_at;
+    acts[flags_at] = 0;
+    acts[flags_at + 1] = 1;
+    const features_gradient_at: u32 = 0;
+    const pose_gradient_at: u32 = features_gradient_at + pairs * f;
+    const dacts_total: u32 = pose_gradient_at + pairs * gradient_numbers;
+    const zeros: []f32 = try gpa.alloc(f32, dacts_total);
+    defer gpa.free(zeros);
+    @memset(zeros, 0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(staged.total, dacts_total);
+    host.upload(.acts, acts);
+    const base: zn_mlp.Params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .lat_features = f,
+        .norm_off = staged.norm_at,
+        .x_off = staged.states_at,
+        .t_off = staged.goals_at,
+        .y_off = staged.reward_at,
+        .dx_off = features_gradient_at,
+        .dy_off = pose_gradient_at,
+        .lat_roots_off = staged.roots_at,
+        .lat_goal_roots_off = staged.goal_roots_at,
+        .loss_weight = 1.0,
+        .gamma = 0.5,
+    };
+    const fall: rbt.SoftFall = .of(scales, setup.fleet.metres_scale, setup.fleet.root_up);
+    const body_count: u32 = @intCast(m.body_count);
+    const root_body: u32 = @intCast(root);
+    const rewarded: zn_mlp.Params = zn_mlp.withSuperMimicReward(base, body_count, root_body, scales, fall);
+    // The reward's gradient over every row.
+    host.upload(.dacts, zeros);
+    host.params = rewarded;
+    host.run("lat_super_mimic_reward_bwd", pairs);
+    const every_row_read: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const every_row: []f32 = try gpa.dupe(f32, every_row_read[0..dacts_total]);
+    defer gpa.free(every_row);
+    // And with the second row inside a return, under the bounded distance - its scale half the smaller of the row's
+    // two distances, so that both states are in the cost's linear part, where the bound is what is tested.
+    var smallest_distance: f32 = inf(f32);
+    for (0..steps) |step| {
+        const pair: u32 = @as(u32, @intCast(step)) * rows + 1;
+        const states: []const f32 = acts[staged.states_at + pair * f ..][0..f];
+        const goals: []const f32 = acts[staged.goals_at + pair * f ..][0..f];
+        var square_sum: f32 = 0;
+        for (states, goals) |state_number, goal_number| {
+            square_sum += (state_number - goal_number) * (state_number - goal_number);
+        }
+        smallest_distance = @min(smallest_distance, @sqrt(square_sum));
+    }
+    try expect(smallest_distance > 0);
+    const weight: f32 = 0.5;
+    const scale: f32 = 0.5 * smallest_distance;
+    host.upload(.dacts, zeros);
+    host.params = rewarded;
+    host.params.lat_distance_rows_off = flags_at;
+    host.params.lat_distance_weight = weight;
+    host.params.lat_distance_scale = scale;
+    host.run("lat_super_mimic_reward_bwd", pairs);
+    const flagged_read: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const flagged: []const f32 = flagged_read[0..dacts_total];
+    var checks: report.Checks = .{};
+    const value_count: f32 = float(rows * f);
+    for (0..pairs) |pair_index| {
+        const pair: u32 = @intCast(pair_index);
+        const features_at: u32 = pair * f;
+        const pose_at: u32 = pose_gradient_at + pair * gradient_numbers;
+        const is_inside_return: bool = pair % rows == 1;
+        if (!is_inside_return) {
+            // THE REWARD's ROWS, untouched: the same bits.
+            const same_features: bool = eql(f32, every_row[features_at..][0..f], flagged[features_at..][0..f]);
+            const pose_before: []const f32 = every_row[pose_at..][0..gradient_numbers];
+            const same_pose: bool = eql(f32, pose_before, flagged[pose_at..][0..gradient_numbers]);
+            checks.holds(same_features and same_pose, "pair {d}: the reward's gradient changed\n", .{pair});
+            continue;
+        }
+        // THE ROW INSIDE A RETURN: no pose gradient, and the formula's features.
+        for (flagged[pose_at..][0..gradient_numbers]) |pose_gradient| {
+            checks.holds(pose_gradient == 0, "pair {d}: a pose gradient of {d}\n", .{ pair, pose_gradient });
+        }
+        const states: []const f32 = acts[staged.states_at + features_at ..][0..f];
+        const goals: []const f32 = acts[staged.goals_at + features_at ..][0..f];
+        var square_sum: f32 = 0;
+        for (states, goals) |state_number, goal_number| {
+            square_sum += (state_number - goal_number) * (state_number - goal_number);
+        }
+        const growth: f32 = @sqrt(1.0 + square_sum / (scale * scale));
+        for (states, goals, 0..) |state_number, goal_number, feature| {
+            const expected: f32 = weight * 2.0 * (state_number - goal_number) / (value_count * growth);
+            const analytic: f32 = flagged[features_at + feature];
+            const gap: f32 = @abs(analytic - expected);
+            checks.holds(gap <= 1.0e-6 * @abs(expected) + 1.0e-12, "pair {d} feature {d}: {d}, the formula's {d}\n", .{
+                pair,
+                feature,
+                analytic,
+                expected,
+            });
+        }
+        // The formula is the cost's gradient: central differences of the cost, in f64, feature by feature.
+        const h: f64 = 1.0e-4;
+        for (0..f) |feature| {
+            var costs: [2]f64 = undefined;
+            for ([2]f64{ h, -h }, &costs) |offset, *cost| {
+                var moved_square_sum: f64 = 0;
+                for (states, goals, 0..) |state_number, goal_number, other| {
+                    const moved_offset: f64 = if (other == feature) offset else 0;
+                    const difference: f64 = @as(f64, state_number) - @as(f64, goal_number) + moved_offset;
+                    moved_square_sum += difference * difference;
+                }
+                const scale_square: f64 = @as(f64, scale) * @as(f64, scale);
+                const growth_moved: f64 = @sqrt(1.0 + moved_square_sum / scale_square);
+                cost.* = @as(f64, weight) * 2.0 * scale_square * (growth_moved - 1.0) / @as(f64, value_count);
+            }
+            const by_differences: f64 = (costs[0] - costs[1]) / (2.0 * h);
+            const analytic: f64 = flagged[features_at + feature];
+            const gap: f64 = @abs(analytic - by_differences);
+            checks.holds(gap <= 1.0e-5 * @abs(by_differences) + 1.0e-9, "pair {d} feature {d}: {d}, by differences " ++
+                "{d}\n", .{ pair, feature, analytic, by_differences });
+        }
+    }
+    try checks.finish();
+}
+
+test "robot_latent_kit: the action rate's pairs weigh each state's survival - a row inside a return's are whole" {
+    // `lat_act_bwd` alone, its rate's two pairs and nothing else: two rows of one action, both rows' next states at a
+    // survival of 0.25 and the states after them at 0.5, the second row flagged inside a return. The first row's pulls
+    // are weighed by its survivals, the second's charged whole.
+    const gpa: Allocator = testing_allocator;
+    const rows: u32 = 2;
+    // acts: raw, the actions before and after, the survival block's two states, the flags.
+    const raw_at: u32 = 0;
+    const before_at: u32 = raw_at + rows;
+    const after_at: u32 = before_at + rows;
+    const survival_at: u32 = after_at + rows;
+    const flags_at: u32 = survival_at + 2 * rows;
+    const acts_total: u32 = flags_at + rows;
+    const acts = [_]f32{ 0.4, 0.4, 0.1, 0.1, 1.0, 1.0, 0.25, 0.25, 0.5, 0.5, 0, 1 };
+    try expectEqual(@as(usize, acts_total), acts.len);
+    // dacts: the action's gradient from the world model (zero), then the raw output's gradient.
+    const action_gradient_at: u32 = 0;
+    const raw_gradient_at: u32 = action_gradient_at + rows;
+    const dacts_total: u32 = raw_gradient_at + rows;
+    const zeros: []f32 = try gpa.alloc(f32, dacts_total);
+    defer gpa.free(zeros);
+    @memset(zeros, 0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(acts_total, dacts_total);
+    host.upload(.acts, &acts);
+    host.upload(.dacts, zeros);
+    const previous_weight: f32 = 2.0;
+    const next_weight: f32 = 3.0;
+    host.params = .{
+        .rows = rows,
+        .count = 1,
+        .stride = 1,
+        .dx_off = action_gradient_at,
+        .x_off = raw_at,
+        .dy_off = raw_gradient_at,
+        .lat_scale = 1,
+        .lat_prev = before_at,
+        .lat_next = after_at,
+        .lat_filter = 1,
+        .lat_stiffness_filter = 1,
+        .lat_rate_previous = previous_weight,
+        .lat_rate_next = next_weight,
+        .lat_rate_survival_off = survival_at,
+        .lat_distance_rows_off = flags_at,
+    };
+    host.run("lat_act_bwd", rows);
+    const gradients: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    // raw 0.4, before 0.1, after 1.0: the pulls 0.3 and -0.6.
+    const weighed: f32 = previous_weight * 0.25 * 0.3 + next_weight * 0.5 * -0.6;
+    const whole: f32 = previous_weight * 0.3 + next_weight * -0.6;
+    try expectApproxEqAbs(weighed, gradients[raw_gradient_at], 1.0e-6);
+    try expectApproxEqAbs(whole, gradients[raw_gradient_at + 1], 1.0e-6);
+}
+
+test "robot_latent_kit: the joint limits' gradient in imagination - every feature and the root's pose, by differences" {
+    // THE JOINT LIMITS' GRADIENT (`zn_mlp.lat_super_mimic_reward_bwd`, the limits charged and the tracking's weights 0,
+    // so that the limits' alone remains): the gradient of -2 x the joints' excess through the bodies posed from a
+    // state's features - each ball's rotation read off its body's two axes and its parent's - against central
+    // differences of the excess the forward writes (`LatRewardNumber.joint_limit`), times -2 and each state's discount.
+    // Real states, every ball's box narrowed to its middle so that every ball is past it. The excess is piecewise
+    // linear in the balls' rotation vectors: where a move of h crosses a component's middle, the two one-sided
+    // differences part, and the feature is not checked there; the rest must agree to the differences' own error, and
+    // nearly all are checked. The root's pose has no part in a joint's turn: its gradient, place and turn, is 0.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = setup.fleet.root;
+    const f: u32 = setup.features;
+    const rows: u32 = 2;
+    const steps: u32 = 2;
+    const pairs: u32 = rows * steps;
+    const gradient_numbers: u32 = zn_mlp.lat_root_gradient_numbers;
+    const scales: track.SuperMimicScales = .{ .body_weight = 0, .root_weight = 0 };
+    const discount_a_decision: f32 = 0.5;
+    const limit_floats: u32 = m.body_count * zn_mlp.lat_limit_numbers;
+    const staged: RewardStates = try stageRewardStates(gpa, &setup, rows, steps, limit_floats);
+    defer staged.deinit(gpa);
+    const acts: []f32 = staged.acts;
+    // The limits table: the fleet's boxes, each narrowed to its middle.
+    const narrowed: []?rbt.RotationBox = try gpa.dupe(?rbt.RotationBox, setup.fleet.rotation_boxes);
+    defer gpa.free(narrowed);
+    for (narrowed) |*maybe_box| {
+        if (maybe_box.*) |*box| {
+            const middle: Vec = (box.low + box.high) * splat(0.5);
+            box.low = middle;
+            box.high = middle;
+        }
+    }
+    const limits: rbt.ModelBallLimits = .{ .m = m, .boxes = narrowed };
+    for (0..m.body_count) |body| {
+        if (limits.boxed(body)) {
+            const parent: u32 = @intCast(limits.parent(body));
+            const rest: Quat = limits.rest(body);
+            const row_numbers: [zn_mlp.lat_limit_numbers]f32 = zn_mlp.latLimitRow(parent, rest, limits.box(body));
+            const row_at: usize = staged.extra_at + body * zn_mlp.lat_limit_numbers;
+            @memcpy(acts[row_at..][0..zn_mlp.lat_limit_numbers], &row_numbers);
+        }
+    }
+    // The gradient, once: the features' into a block of zeros, the pose's after it.
+    const features_gradient_at: u32 = 0;
+    const pose_gradient_at: u32 = features_gradient_at + pairs * f;
+    const dacts_total: u32 = pose_gradient_at + pairs * gradient_numbers;
+    const dacts: []f32 = try gpa.alloc(f32, dacts_total);
+    defer gpa.free(dacts);
+    @memset(dacts, 0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(staged.total, dacts_total);
+    host.upload(.acts, acts);
+    host.upload(.dacts, dacts);
+    const base: zn_mlp.Params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .lat_features = f,
+        .norm_off = staged.norm_at,
+        .x_off = staged.states_at,
+        .t_off = staged.goals_at,
+        .y_off = staged.reward_at,
+        .dx_off = features_gradient_at,
+        .dy_off = pose_gradient_at,
+        .lat_roots_off = staged.roots_at,
+        .lat_goal_roots_off = staged.goal_roots_at,
+        .loss_weight = 1.0,
+        .gamma = discount_a_decision,
+    };
+    const fall: rbt.SoftFall = .of(scales, setup.fleet.metres_scale, setup.fleet.root_up);
+    const with_reward: zn_mlp.Params =
+        zn_mlp.withSuperMimicReward(base, @intCast(m.body_count), @intCast(root), scales, fall);
+    host.params = zn_mlp.withSuperMimicLimits(with_reward, staged.extra_at);
+    host.run("lat_super_mimic_reward_bwd", pairs);
+    const gradients_read: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const gradients: []f32 = try gpa.dupe(f32, gradients_read[0..dacts_total]);
+    defer gpa.free(gradients);
+    // The excess of every pair, as it stands and with `moved` in the activations in place of `acts`.
+    const limit_block: u32 = staged.reward_at + @backingInt(zn_mlp.LatRewardNumber.joint_limit) * pairs;
+    host.run("lat_super_mimic_reward", pairs);
+    const standing_read: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const standing: []f32 = try gpa.dupe(f32, standing_read[limit_block..][0..pairs]);
+    defer gpa.free(standing);
+    const moved: []f32 = try gpa.dupe(f32, acts);
+    defer gpa.free(moved);
+    const excess_plus: []f32 = try gpa.alloc(f32, pairs);
+    defer gpa.free(excess_plus);
+    const excess_minus: []f32 = try gpa.alloc(f32, pairs);
+    defer gpa.free(excess_minus);
+    const h: f32 = 1.0e-3;
+    var checks: report.Checks = .{};
+    var checked: usize = 0;
+    var at_a_crease: usize = 0;
+    var largest: f32 = 0;
+    for (0..f) |feature| {
+        for ([_]f32{ h, -h }, [_][]f32{ excess_plus, excess_minus }) |offset, excess| {
+            @memcpy(moved, acts);
+            for (0..pairs) |pair| {
+                moved[staged.states_at + pair * f + feature] += offset;
+            }
+            host.upload(.acts, moved);
+            host.run("lat_super_mimic_reward", pairs);
+            const rewarded: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+            @memcpy(excess, rewarded[limit_block..][0..pairs]);
+        }
+        for (0..pairs) |pair| {
+            const discount: f32 = if (pair < rows) 1.0 else discount_a_decision;
+            const weight: f32 = discount * scales.joint_limit_weight;
+            const ahead: f32 = weight * (excess_plus[pair] - standing[pair]) / h;
+            const behind: f32 = weight * (standing[pair] - excess_minus[pair]) / h;
+            const difference: f32 = weight * (excess_plus[pair] - excess_minus[pair]) / (2.0 * h);
+            const analytic: f32 = gradients[features_gradient_at + pair * f + feature];
+            largest = @max(largest, @abs(analytic));
+            const creased: bool = @abs(ahead - behind) > 1.0e-2 + 2.0e-2 * @abs(difference);
+            if (creased) {
+                at_a_crease += 1;
+                continue;
+            }
+            checked += 1;
+            const gap: f32 = @abs(analytic - difference);
+            checks.holds(gap <= 2.0e-3 + 2.0e-2 * @abs(difference), "pair {d} feature {d}: {d} analytic, {d} by " ++
+                "differences\n", .{ pair, feature, analytic, difference });
+        }
+    }
+    // The root's pose: nothing.
+    for (0..pairs) |pair| {
+        const pose_at: usize = pose_gradient_at + pair * gradient_numbers;
+        const pose_gradient: []const f32 = gradients[pose_at..][0..gradient_numbers];
+        var pose_size: f32 = 0;
+        for (pose_gradient) |number| {
+            pose_size = @max(pose_size, @abs(number));
+        }
+        checks.holds(pose_size <= 1.0e-4, "pair {d}: the root's pose takes {d} of the joints' gradient\n", .{
+            pair,
+            pose_size,
+        });
+    }
+    checks.holds(largest > 0.1, "the joints' gradient is {d} at most\n", .{largest});
+    checks.holds(at_a_crease * 50 < checked, "{d} features at a crease, {d} checked\n", .{ at_a_crease, checked });
+    report.print("  the joint limits' gradient: {d} features checked, {d} at a crease; the largest {d:.4}\n", .{
+        checked,
+        at_a_crease,
+        largest,
+    });
+    try checks.finish();
+}
+
+/// The critic's view of a state as a test keeps it (`rbt.superMimicCriticErrors`'s sink): its numbers in a slice.
+const CriticViewNumbers = struct {
+    numbers: []f32,
+
+    pub fn put(view: CriticViewNumbers, index: usize, value: f32) void {
+        view.numbers[index] = value;
+    }
+};
+
+/// A record's features, as the fleet encodes them (`track.local`), written under the normaliser at acts `norm_at` -
+/// (raw - mean) / spread - into acts from `at`.
+fn writeEncodedFeatures(
+    acts: []f32,
+    norm_at: u32,
+    state: track.State,
+    root: usize,
+    raw: []f32,
+    at: u32,
+) void {
+    const f: usize = raw.len;
+    track.local(state, root, raw);
+    for (raw, 0..) |value, feature| {
+        const mean: f32 = acts[norm_at + feature];
+        const spread: f32 = acts[norm_at + f + feature];
+        acts[at + feature] = (value - mean) / spread;
+    }
+}
+
+/// A record's root pose (`rbt.Pose.numbers`) into acts from `at`.
+fn writeRootPose(acts: []f32, state: track.State, root: usize, at: u32) void {
+    const pose: rbt.Pose = .{ .pos = state.positions[root], .rot = state.rotations[root] };
+    const numbers: [zn_mlp.lat_root_pose_numbers]f32 = pose.numbers();
+    @memcpy(acts[at..][0..numbers.len], &numbers);
+}
+
+test "robot_latent_kit: the critic's inputs along a rollout - each state's features, goal and view from its blocks" {
+    // THE CRITIC's INPUTS (`zn_mlp.lat_critic_inputs`) along a rollout of 2 decisions for 2 rows: three states a row,
+    // each one of the fleet's records encoded as the fleet encodes them under an uneven normaliser - the start in its
+    // wide row (a row every 7 floats past its features), the two imagined ones in their blocks, each hung from its own
+    // root - and other records as the references at decisions 0 to 3: decision 0's in the start's own block and root,
+    // 1 and 2 in the goal blocks and the goal roots, 3, past the horizon, in its own block. Each state's input against
+    //   - its features, and its goal - the reference a decision on - copied exactly from where they lie;
+    //   - the critic's view of its tracking as the host computes it from the records' own bodies
+    //     (`rbt.superMimicCriticErrors` over `track.bodiesOf`): the kernel reading the same bodies back out of the
+    //     features and the roots, to rounding.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = fleet.root;
+    const f: u32 = setup.features;
+    const bodies: u32 = @intCast(m.body_count);
+    const rows: u32 = 2;
+    const steps: u32 = 2;
+    const states: u32 = steps + 1;
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    const width: u32 = zn_mlp.latCriticWidth(f, bodies);
+    const view_numbers: usize = rbt.superMimicCriticErrorCount(bodies);
+    const stride: u32 = f + 7;
+    const actions: []f32 = try arena.alloc(f32, fleet.options.envs * track.actionSize(m));
+    for (actions, 0..) |*action, i| {
+        action.* = 0.02 * float(i % 5) - 0.04;
+    }
+    for (0..40) |_| {
+        _ = fleet.step(actions);
+    }
+    // The activations: the normaliser, the start's wide rows, the imagined states, the goals, the start's reference
+    // and its root, the reference past the horizon, the states' roots, the goals' roots, and the inputs written.
+    const norm_at: u32 = 0;
+    const start_rows_at: u32 = norm_at + 2 * f;
+    const imagined_at: u32 = start_rows_at + rows * stride;
+    const goals_at: u32 = imagined_at + steps * rows * f;
+    const start_reference_at: u32 = goals_at + steps * rows * f;
+    const start_root_at: u32 = start_reference_at + rows * f;
+    const last_goal_at: u32 = start_root_at + rows * pose_numbers;
+    const roots_at: u32 = last_goal_at + rows * f;
+    const goal_roots_at: u32 = roots_at + states * rows * pose_numbers;
+    const inputs_at: u32 = goal_roots_at + steps * rows * pose_numbers;
+    const total: u32 = inputs_at + states * rows * width;
+    const acts: []f32 = try arena.alloc(f32, total);
+    @memset(acts, 0);
+    for (0..f) |feature| {
+        const phase: f32 = float(feature);
+        acts[norm_at + feature] = 0.05 * @sin(phase);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+    }
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const raw: []f32 = try arena.alloc(f32, f);
+    // Each row's states from character 0, its references at decisions 0 .. steps + 1 from character 1.
+    const sim_states: []track.State = try arena.alloc(track.State, states * rows);
+    const references: []track.State = try arena.alloc(track.State, (states + 1) * rows);
+    for (0..rows) |row_index| {
+        const row: u32 = @intCast(row_index);
+        for (0..states) |state_index| {
+            const state: u32 = @intCast(state_index);
+            const sim: *track.State = &sim_states[state * rows + row];
+            sim.* = try track.State.init(arena, m.body_count);
+            fleet.stateAt(0, 20 + 3 * @as(u64, state) + row, &data, sim);
+            const features_at: u32 = if (state == 0)
+                start_rows_at + row * stride
+            else
+                imagined_at + ((state - 1) * rows + row) * f;
+            writeEncodedFeatures(acts, norm_at, sim.*, root, raw, features_at);
+            writeRootPose(acts, sim.*, root, roots_at + (state * rows + row) * pose_numbers);
+        }
+        for (0..states + 1) |decision_index| {
+            const decision: u32 = @intCast(decision_index);
+            const reference: *track.State = &references[decision * rows + row];
+            reference.* = try track.State.init(arena, m.body_count);
+            fleet.stateAt(1, 24 + 2 * @as(u64, decision) + row, &data, reference);
+            if (decision == 0) {
+                writeEncodedFeatures(acts, norm_at, reference.*, root, raw, start_reference_at + row * f);
+                writeRootPose(acts, reference.*, root, start_root_at + row * pose_numbers);
+            } else if (decision <= steps) {
+                const goal_at: u32 = goals_at + ((decision - 1) * rows + row) * f;
+                const goal_root_at: u32 = goal_roots_at + ((decision - 1) * rows + row) * pose_numbers;
+                writeEncodedFeatures(acts, norm_at, reference.*, root, raw, goal_at);
+                writeRootPose(acts, reference.*, root, goal_root_at);
+            } else {
+                writeEncodedFeatures(acts, norm_at, reference.*, root, raw, last_goal_at + row * f);
+            }
+        }
+    }
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = total;
+    host.upload(.acts, acts);
+    host.params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .lat_features = f,
+        .lat_bodies = bodies,
+        .lat_reward_root = @intCast(root),
+        .norm_off = norm_at,
+        .x_off = start_rows_at,
+        .stride = stride,
+        .z_off = imagined_at,
+        .goals_off = goals_at,
+        .y_off = inputs_at,
+        .lat_roots_off = roots_at,
+        .lat_goal_roots_off = goal_roots_at,
+        .lat_critic_start_reference_off = start_reference_at,
+        .lat_critic_start_root_off = start_root_at,
+        .lat_critic_last_goal_off = last_goal_at,
+    };
+    host.run("lat_critic_inputs", states * rows);
+    const written: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    var checks: report.Checks = .{};
+    const expected_view: []f32 = try arena.alloc(f32, view_numbers);
+    for (0..states) |state_index| {
+        const state: u32 = @intCast(state_index);
+        for (0..rows) |row_index| {
+            const row: u32 = @intCast(row_index);
+            const input: []const f32 = written[inputs_at + (state * rows + row) * width ..][0..width];
+            // The features and the goal, exactly where they lie.
+            const features_at: u32 = if (state == 0)
+                start_rows_at + row * stride
+            else
+                imagined_at + ((state - 1) * rows + row) * f;
+            const goal_at: u32 = if (state == steps) last_goal_at + row * f else goals_at + (state * rows + row) * f;
+            const same_features: bool = eql(f32, input[0..f], acts[features_at..][0..f]);
+            const same_goal: bool = eql(f32, input[f .. 2 * f], acts[goal_at..][0..f]);
+            checks.holds(same_features, "state {d} row {d}: its features not its own\n", .{ state, row });
+            checks.holds(same_goal, "state {d} row {d}: its goal not the reference a decision on\n", .{ state, row });
+            // The view, as the host computes it from the records' bodies.
+            const sim: track.State = sim_states[state * rows + row];
+            const reference: track.State = references[state * rows + row];
+            const sink: CriticViewNumbers = .{ .numbers = expected_view };
+            rbt.superMimicCriticErrors(
+                rbt.BodySlices,
+                CriticViewNumbers,
+                track.bodiesOf(sim),
+                track.bodiesOf(reference),
+                root,
+                sink,
+            );
+            var worst: f32 = 0;
+            for (input[2 * f ..], expected_view) |found, expected| {
+                worst = @max(worst, @abs(found - expected));
+            }
+            checks.holds(worst < 2e-5, "state {d} row {d}: its view {e} from the host's\n", .{ state, row, worst });
+        }
+    }
+    try checks.finish();
+}
+
+/// A column's mean and population variance over `values`, in f64 - the reference a running normaliser is held to.
+fn columnMomentsForTest(values: []const f64) [2]f64 {
+    var sum: f64 = 0;
+    for (values) |value| {
+        sum += value;
+    }
+    const count: f64 = float64(values.len);
+    const mean: f64 = sum / count;
+    var square_sum: f64 = 0;
+    for (values) |value| {
+        const deviation: f64 = value - mean;
+        square_sum += deviation * deviation;
+    }
+    return .{ mean, square_sum / count };
+}
+
+test "robot_latent_kit: the critic's running normaliser - pooled batch by batch, read at its epsilon, stopped" {
+    // THE REWARD CRITIC's NORMALISER (`zn_mlp.lat_critic_moments`) on the CPU twin: rows of 5 inputs - four columns on
+    // scales from 1 to 16 and one that never moves - folded in two batches, 7 rows then 4, from XMimic's start (no
+    // count, a mean of 0, a variance of 1). After each, every column's count, mean and variance are those of all the
+    // rows so far, computed in f64 at once; the affine its first layer reads is (mean, 1 / sqrt(var + eps^2)), the
+    // column that never moves read at a spread of eps, 1e-2. Past the limit - 10 rows - a third batch leaves the
+    // moments as they were; a fold of no rows writes the affine from the moments alone.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const width: u32 = 5;
+    const batch_rows = [3]u32{ 7, 4, 3 };
+    const most_rows: u32 = 7;
+    const epsilon: f32 = 1.0e-2;
+    const limit: f32 = 10;
+    // The params: the moments [count | mean | variance], then the affine [shift | scale]. The acts: one batch's rows.
+    const moments_at: u32 = 0;
+    const affine_at: u32 = moments_at + 3 * width;
+    const params_floats: u32 = affine_at + 2 * width;
+    const params: []f32 = try arena.alloc(f32, params_floats);
+    @memset(params, 0);
+    @memset(params[moments_at + 2 * width ..][0..width], 1);
+    const acts: []f32 = try arena.alloc(f32, most_rows * width);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(params_floats, most_rows * width);
+    host.upload(.params, params);
+    var all_values: [width][]f64 = undefined;
+    for (&all_values) |*column_values| {
+        column_values.* = try arena.alloc(f64, batch_rows[0] + batch_rows[1]);
+    }
+    var rows_so_far: u32 = 0;
+    var checks: report.Checks = .{};
+    for (batch_rows, 0..) |rows, batch_index| {
+        for (0..rows) |row| {
+            for (0..width) |column| {
+                const row_number: f32 = float(rows_so_far + @as(u32, @intCast(row)));
+                const scale: f32 = float((column + 1) * (column + 1));
+                const value: f32 = if (column == width - 1)
+                    3.0
+                else
+                    scale * @sin(0.7 * row_number + 1.3 * float(column)) + 0.5 * float(column);
+                acts[row * width + column] = value;
+                const is_folded: bool = batch_index < 2;
+                if (is_folded) {
+                    all_values[column][rows_so_far + row] = value;
+                }
+            }
+        }
+        host.upload(.acts, acts);
+        host.params = .{
+            .rows = rows,
+            .in_dim = width,
+            .x_off = 0,
+            .y_off = moments_at,
+            .z_off = affine_at,
+            .lat_norm_epsilon = epsilon,
+            .lat_moments_limit = limit,
+        };
+        const before: []f32 = try arena.dupe(f32, host.readLatest(.params) orelse return error.NoReadback);
+        host.run("lat_critic_moments", width);
+        const after: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
+        if (batch_index == 2) {
+            // Past the limit: the moments as they were.
+            const moments_kept: bool = eql(f32, before[0 .. 3 * width], after[0 .. 3 * width]);
+            checks.holds(moments_kept, "the third batch moved the moments\n", .{});
+            continue;
+        }
+        rows_so_far += rows;
+        for (0..width) |column| {
+            const expected: [2]f64 = columnMomentsForTest(all_values[column][0..rows_so_far]);
+            const count: f32 = after[moments_at + column];
+            const mean: f32 = after[moments_at + width + column];
+            const variance: f32 = after[moments_at + 2 * width + column];
+            const shift: f32 = after[affine_at + column];
+            const scale: f32 = after[affine_at + width + column];
+            const tolerance: f64 = 1e-5 * (1 + @abs(expected[0]) + expected[1]);
+            checks.holds(count == float(rows_so_far), "batch {d} column {d}: a count of {d}\n", .{
+                batch_index,
+                column,
+                count,
+            });
+            checks.holds(@abs(@as(f64, mean) - expected[0]) < tolerance and
+                @abs(@as(f64, variance) - expected[1]) < tolerance, "batch {d} column {d}: {d} and {d}, not {d} and " ++
+                "{d}\n", .{ batch_index, column, mean, variance, expected[0], expected[1] });
+            const expected_scale: f32 = 1.0 / @sqrt(variance + epsilon * epsilon);
+            checks.holds(shift == mean and @abs(scale - expected_scale) < 1e-6 * expected_scale, "batch {d} column " ++
+                "{d}: the affine {d}, {d}\n", .{ batch_index, column, shift, scale });
+        }
+        // The column that never moves: read at a spread of eps.
+        const still_scale: f32 = after[affine_at + 2 * width - 1];
+        checks.holds(@abs(still_scale - 1.0 / epsilon) < 1e-3, "the still column's scale {d}\n", .{still_scale});
+    }
+    // A fold of no rows: the affine from the moments alone.
+    const planted = [3]f32{ 3, 2, 4 };
+    var planted_params: []f32 = try arena.dupe(f32, params);
+    for (0..width) |column| {
+        planted_params[moments_at + column] = planted[0];
+        planted_params[moments_at + width + column] = planted[1];
+        planted_params[moments_at + 2 * width + column] = planted[2];
+    }
+    host.upload(.params, planted_params);
+    host.params.rows = 0;
+    host.params.lat_moments_limit = 2.0e8;
+    host.run("lat_critic_moments", width);
+    const refreshed: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
+    const planted_scale: f32 = 1.0 / @sqrt(planted[2] + epsilon * epsilon);
+    for (0..width) |column| {
+        const unchanged: bool = refreshed[moments_at + column] == planted[0] and
+            refreshed[moments_at + 2 * width + column] == planted[2];
+        checks.holds(unchanged and refreshed[affine_at + column] == planted[1] and
+            refreshed[affine_at + width + column] == planted_scale, "column {d}: a fold of no rows\n", .{column});
+    }
+    try checks.finish();
+}
+
+test "robot_latent_kit: the tilt's two sources against what happened - the predicted up, the integrated root's" {
+    // THE TILT's TWO SOURCES (`zn_mlp.lat_world_tilt`): for a predicted state and the recorded one, both in the
+    // normaliser's units, the world's up as the predicted `up` feature says and as the integrated root's rotation says,
+    // each against the recorded `up`. Real states - the fleet's records, encoded as the fleet encodes them under an
+    // uneven normaliser - in four (row, state) pairs:
+    //   - a prediction exactly its record, its root the record's: both errors 0, to rounding;
+    //   - the same, its root tilted 0.3 rad about a horizontal axis: the feature's error 0, the root's the chord
+    //     between two directions 0.3 rad apart, 2 sin(0.15);
+    //   - another record's features in its place, its root the record's: the feature's error the distance between the
+    //     two records' up, the root's 0;
+    //   - another record's features and the tilted root.
+    // Every number against the host's own arithmetic on the raw vectors, to rounding.
+    const gpa: Allocator = testing_allocator;
+    var setup: FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const m: *rbt.Model = &setup.imported.model;
+    const root: usize = fleet.root;
+    const f: u32 = setup.features;
+    const rows: u32 = 2;
+    const steps: u32 = 2;
+    const pairs: u32 = rows * steps;
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    const up_column: u32 = rbt.LocalLayout.of(@intCast(m.body_count)).up_at;
+    const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * track.actionSize(m));
+    defer gpa.free(actions);
+    for (actions, 0..) |*action, i| {
+        action.* = 0.02 * float(i % 5) - 0.04;
+    }
+    for (0..40) |_| {
+        _ = fleet.step(actions);
+    }
+    // The activations: the normaliser, the predicted states, the recorded ones, the roots, the two errors' blocks.
+    const norm_at: u32 = 0;
+    const predicted_at: u32 = norm_at + 2 * f;
+    const recorded_at: u32 = predicted_at + pairs * f;
+    const roots_at: u32 = recorded_at + pairs * f;
+    const errors_at: u32 = roots_at + (steps + 1) * rows * pose_numbers;
+    const total: u32 = errors_at + 2 * pairs;
+    const acts: []f32 = try gpa.alloc(f32, total);
+    defer gpa.free(acts);
+    @memset(acts, 0);
+    for (0..f) |feature| {
+        const phase: f32 = float(feature);
+        acts[norm_at + feature] = 0.05 * @sin(phase);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+    }
+    var recorded: track.State = try .init(gpa, m.body_count);
+    defer recorded.deinit(gpa);
+    var other: track.State = try .init(gpa, m.body_count);
+    defer other.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const recorded_raw: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(recorded_raw);
+    const predicted_raw: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(predicted_raw);
+    const tilt_angle: f32 = 0.3;
+    const tilt: Quat = zm.quatFromAxisAngle(vec(1, 0, 0), tilt_angle);
+    const world_up: Vec = vec(0, 0, 1);
+    var expected_feature: [pairs]f32 = undefined;
+    var expected_root: [pairs]f32 = undefined;
+    for (0..pairs) |pair_index| {
+        const pair: u32 = @intCast(pair_index);
+        const row: u32 = pair % rows;
+        const state: u32 = pair / rows + 1;
+        const index: u64 = 20 + 3 * @as(u64, pair);
+        fleet.stateAt(0, index, &data, &recorded);
+        fleet.stateAt(1, index + 7, &data, &other);
+        const predicts_other: bool = pair >= 2;
+        const tilts_root: bool = pair % 2 == 1;
+        track.local(recorded, root, recorded_raw);
+        track.local(if (predicts_other) other else recorded, root, predicted_raw);
+        const encoded = [_]struct { raw: []const f32, at: u32 }{
+            .{ .raw = predicted_raw, .at = predicted_at + pair * f },
+            .{ .raw = recorded_raw, .at = recorded_at + pair * f },
+        };
+        for (encoded) |one| {
+            for (one.raw, 0..) |value, feature| {
+                const mean: f32 = acts[norm_at + feature];
+                const spread: f32 = acts[norm_at + f + feature];
+                acts[one.at + feature] = (value - mean) / spread;
+            }
+        }
+        const recorded_rotation: Quat = recorded.rotations[root];
+        const root_rotation: Quat = if (tilts_root) zm.qmul(tilt, recorded_rotation) else recorded_rotation;
+        const integrated_root: rbt.Pose = .{ .pos = recorded.positions[root], .rot = root_rotation };
+        const root_at: u32 = roots_at + (state * rows + row) * pose_numbers;
+        const root_numbers: [zn_mlp.lat_root_pose_numbers]f32 = integrated_root.numbers();
+        @memcpy(acts[root_at..][0..pose_numbers], &root_numbers);
+        // The host's own: each up from its raw numbers, the integrated root's turned into its frame.
+        const recorded_up: Vec = vec(recorded_raw[up_column], recorded_raw[up_column + 1], recorded_raw[up_column + 2]);
+        const predicted_up: Vec =
+            vec(predicted_raw[up_column], predicted_raw[up_column + 1], predicted_raw[up_column + 2]);
+        const integrated_up: Vec = zm.rotate(zm.conjugate(root_rotation), world_up);
+        expected_feature[pair] = length3(predicted_up - recorded_up);
+        expected_root[pair] = length3(integrated_up - recorded_up);
+    }
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = total;
+    host.upload(.acts, acts);
+    host.params = .{
+        .rows = rows,
+        .lat_steps = steps,
+        .lat_features = f,
+        .norm_off = norm_at,
+        .x_off = predicted_at,
+        .t_off = recorded_at,
+        .y_off = errors_at,
+        .lat_roots_off = roots_at,
+        .lat_up_column = up_column,
+    };
+    host.run("lat_world_tilt", pairs);
+    const measured: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const feature_errors: []const f32 = measured[errors_at..][0..pairs];
+    const root_errors: []const f32 = measured[errors_at + pairs ..][0..pairs];
+    var checks: report.Checks = .{};
+    for (0..pairs) |pair| {
+        checks.holds(@abs(feature_errors[pair] - expected_feature[pair]) <= 1e-5, "pair {d}: the feature's error " ++
+            "{d}, the host's {d}\n", .{ pair, feature_errors[pair], expected_feature[pair] });
+        checks.holds(@abs(root_errors[pair] - expected_root[pair]) <= 1e-5, "pair {d}: the root's error {d}, the " ++
+            "host's {d}\n", .{ pair, root_errors[pair], expected_root[pair] });
+    }
+    // Exactly the record: both 0. Tilted 0.3 rad: the chord 2 sin(0.15). Another record's up: a distance there is.
+    const chord: f32 = 2 * @sin(tilt_angle / 2);
+    checks.holds(feature_errors[0] <= 1e-5 and root_errors[0] <= 1e-5, "the record itself: errors {d} and {d}\n", .{
+        feature_errors[0],
+        root_errors[0],
+    });
+    checks.holds(feature_errors[1] <= 1e-5 and @abs(root_errors[1] - chord) <= 1e-5, "the root tilted 0.3 rad: " ++
+        "errors {d} and {d}, not 0 and {d}\n", .{ feature_errors[1], root_errors[1], chord });
+    checks.holds(feature_errors[2] > 1e-3 and root_errors[2] <= 1e-5, "another record's features: errors {d} and " ++
+        "{d}\n", .{ feature_errors[2], root_errors[2] });
+    try checks.finish();
+}
+
+test "robot_latent_kit: the kernel check's reward is a character tracking well - every term near 1, none trivial" {
+    // THE START CHECK's DATA FOR THE REWARD (`KernelCheck.fillRewardData`) claims a character near its goals, where
+    // the device's portable atan2 and asin move no term past its rounding: on the CPU twin, every term of every pair
+    // between 0.9 and 1, and below 1 - each term computed from errors that are there, not from a goal equal to its
+    // state - every total between 4.5 and SuperMimic's most, the contact term inside (0, 2), the joints' excess
+    // inside (0, 1) rad: every pair's balls past their narrow boxes, but not far - the action rate some change, and
+    // the soft termination on both sigmoids' slopes, inside (0.05, 0.95), at the check's own fall.
+    const Check: type = kit_mod.KernelCheck(zn_mlp);
+    const gpa: Allocator = testing_allocator;
+    const parameters: []f32 = try gpa.alloc(f32, Check.params_end);
+    defer gpa.free(parameters);
+    const acts: []f32 = try gpa.alloc(f32, Check.acts_end);
+    defer gpa.free(acts);
+    const ring: []f32 = try gpa.alloc(f32, Check.ring_end);
+    defer gpa.free(ring);
+    Check.fillData(parameters, acts, ring);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = Check.acts_end;
+    host.upload(.params, parameters);
+    host.upload(.acts, acts);
+    host.upload(.ring, ring);
+    inline for (Check.sequences) |sequence| {
+        if (comptime eql(u8, sequence.name, "the reward in imagination")) {
+            Check.runSteps(&host, sequence.steps);
+        }
+    }
+    const rewarded: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const pairs: u32 = Check.reward_pairs;
+    const most: f32 = (rbt.SuperMimicScales{}).maxStepTracking();
+    var checks: report.Checks = .{};
+    for (0..zn_mlp.lat_reward_numbers) |number| {
+        const number_tag: zn_mlp.LatRewardNumber = @fromBackingInt(@intCast(number));
+        const name: []const u8 = @tagName(number_tag);
+        const bounds: [2]f32 = switch (number_tag) {
+            // The total: past 4.5, below SuperMimic's most.
+            .total => .{ 4.5, most },
+            // The contact term, its sigmoid wide: neither foot all the way down or up, so strictly inside (0, 2).
+            .contact => .{ 0.01, 2 },
+            // The joints' excess and the action rate: some, at every pair.
+            .joint_limit => .{ 0.01, 1 },
+            .action_rate => .{ 0.01, 10 },
+            // The soft termination, on both sigmoids' slopes.
+            .termination => .{ 0.05, 0.95 },
+            // SuperMimic's six terms: near 1, below it.
+            else => .{ 0.9, 1 },
+        };
+        const low: f32 = bounds[0];
+        const high: f32 = bounds[1];
+        for (0..pairs) |pair| {
+            const value: f32 = rewarded[Check.reward_numbers + number * pairs + pair];
+            checks.holds(value >= low and value < high, "pair {d}'s {s}: {d}, not in [{d}, {d})\n", .{
+                pair,
+                name,
+                value,
+                low,
+                high,
+            });
+        }
+    }
     try checks.finish();
 }
 
@@ -8626,6 +13610,156 @@ test "kit_mlp: Muon - two steps on two matrices inside Adam's range, against tor
         checks.holds(mean_square_singular > 0.5 and mean_square_singular < 1.5, "the matrix from {d}: the update's " ++
             "singular values, a mean square of {d}\n", .{ matrix_start, mean_square_singular });
     }
+    try checks.finish();
+}
+
+test "robot_latent_kit: the kernel check's reward gradient and tilt - every kind of feature reached, no tilt zero" {
+    // THE START CHECK's SEQUENCE FOR THE REWARD's BACKWARD (`KernelCheck`, "the reward's gradient and the tilt in
+    // imagination"), on its data - a character tracking well: the gradient reaches every kind of feature of every
+    // pair but the world's up, which the reward does not read, and every number of each root's pose but its height,
+    // which is the root's height feature's; and no tilt is zero (the data's up numbers are small, not a direction, so
+    // the integrated root's reads near 1 - a distance between two directions is at most 2). So a device that drops a
+    // term, a block or a pair differs from its twin by more than rounding. The forward sequence first, as the check
+    // runs them: its survival weighs each pair's gradient, and its terminations' gradients reach each root.
+    const Check: type = kit_mod.KernelCheck(zn_mlp);
+    const gpa: Allocator = testing_allocator;
+    const parameters: []f32 = try gpa.alloc(f32, Check.params_end);
+    defer gpa.free(parameters);
+    const acts: []f32 = try gpa.alloc(f32, Check.acts_end);
+    defer gpa.free(acts);
+    const ring: []f32 = try gpa.alloc(f32, Check.ring_end);
+    defer gpa.free(ring);
+    Check.fillData(parameters, acts, ring);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = @max(Check.acts_end, Check.dacts_end);
+    host.upload(.params, parameters);
+    host.upload(.acts, acts);
+    host.upload(.ring, ring);
+    inline for (Check.sequences) |sequence| {
+        const is_forward: bool = comptime eql(u8, sequence.name, "the reward in imagination");
+        const is_backward: bool = comptime eql(u8, sequence.name, "the reward's gradient and the tilt in imagination");
+        if (is_forward or is_backward) {
+            Check.runSteps(&host, sequence.steps);
+        }
+    }
+    const gradients: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const tilted: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const features: u32 = Check.reward_features;
+    const layout: rbt.LocalLayout = .of(Check.reward_bodies);
+    const kinds = [_]rbt.LocalFeatureKind{ .position, .rotation_axis, .velocity, .angular_velocity, .height, .up };
+    var checks: report.Checks = .{};
+    for (0..Check.reward_pairs) |pair| {
+        const pair_gradient: []const f32 = gradients[Check.reward_state_gradient + pair * features ..][0..features];
+        for (kinds) |kind| {
+            var largest: f32 = 0;
+            for (pair_gradient, 0..) |number, feature| {
+                if (layout.kindOf(@intCast(feature)) == kind) {
+                    largest = @max(largest, @abs(number));
+                }
+            }
+            const is_read: bool = kind != .up;
+            const as_read: bool = if (is_read) largest > 1e-4 else largest == 0;
+            checks.holds(as_read, "pair {d}, its {s}: the largest gradient {d}\n", .{ pair, @tagName(kind), largest });
+        }
+        const pose_at: u32 = Check.reward_pose_gradient + @as(u32, @intCast(pair)) * zn_mlp.lat_root_gradient_numbers;
+        const pose: []const f32 = gradients[pose_at..][0..zn_mlp.lat_root_gradient_numbers];
+        for (pose, 0..) |number, index| {
+            const is_height: bool = index == 2;
+            const as_read: bool = if (is_height) number == 0 else @abs(number) > 1e-5;
+            checks.holds(as_read, "pair {d}, its root pose's number {d}: {d}\n", .{ pair, index, number });
+        }
+        for (0..2) |source| {
+            const tilt: f32 = tilted[Check.reward_tilts + source * Check.reward_pairs + pair];
+            checks.holds(tilt > 1e-3 and tilt < 2, "pair {d}, tilt {d}: {d}\n", .{ pair, source, tilt });
+        }
+    }
+    try checks.finish();
+}
+
+test "robot_latent_kit: the kernel check's cut - on the CPU twin, the rows cut at their counts and the counted mean" {
+    // THE START CHECK's CUT (`KernelCheck`'s "the windows' cut") on the CPU twin, its 4 windows of 2 steps counted to
+    // 2, 1, 0 and 2: cut by steps, row 1 keeps its first step's prediction and row 2 none, each other number of
+    // theirs its target; cut by jumps of 2 steps, rows 1 and 2 lose their one jump; rows 0 and 3 keep everything;
+    // and the counted mean and sample deviation are those of the five numbers the counts reach - steps 0 and 1 of
+    // rows 0 and 3, step 0 of row 1.
+    const Check: type = kit_mod.KernelCheck(zn_mlp);
+    const gpa: Allocator = testing_allocator;
+    const parameters: []f32 = try gpa.alloc(f32, Check.params_end);
+    defer gpa.free(parameters);
+    const acts: []f32 = try gpa.alloc(f32, Check.acts_end);
+    defer gpa.free(acts);
+    const ring: []f32 = try gpa.alloc(f32, Check.ring_end);
+    defer gpa.free(ring);
+    Check.fillData(parameters, acts, ring);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    host.element_count = Check.acts_end;
+    host.upload(.params, parameters);
+    host.upload(.acts, acts);
+    host.upload(.ring, ring);
+    inline for (Check.sequences) |sequence| {
+        if (comptime eql(u8, sequence.name, "the windows' cut")) {
+            Check.runSteps(&host, sequence.steps);
+        }
+    }
+    const cut: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const rows: u32 = Check.gate_rows;
+    const features: u32 = Check.gate_features;
+    const block_numbers: u32 = Check.gate_block_numbers;
+    const counts = [4]u32{ 2, 1, 0, 2 };
+    var checks: report.Checks = .{};
+    for (0..Check.gate_window_steps) |step| {
+        for (0..rows) |row| {
+            const step_counted: bool = step < counts[row];
+            const jump_counted: bool = counts[row] >= 2;
+            for (0..features) |feature| {
+                const index: usize = step * block_numbers + row * features + feature;
+                const predicted: f32 = acts[Check.gate_predictions + index];
+                const recorded: f32 = acts[Check.gate_targets + index];
+                const by_steps: f32 = if (step_counted) predicted else recorded;
+                // The jump's cut reaches its one block, the window's first step's numbers.
+                const in_the_jump: bool = step == 0;
+                const by_jumps: f32 = if (jump_counted or !in_the_jump) predicted else recorded;
+                checks.holds(cut[Check.cut_step_predictions + index] == by_steps, "by steps, step {d} row {d}\n", .{
+                    step,
+                    row,
+                });
+                checks.holds(cut[Check.cut_jump_predictions + index] == by_jumps, "by jumps, step {d} row {d}\n", .{
+                    step,
+                    row,
+                });
+            }
+        }
+    }
+    // The counted mean and deviation, by hand over the five counted numbers.
+    var counted_values: [5]f32 = undefined;
+    var counted: usize = 0;
+    for (0..Check.gate_window_steps) |step| {
+        for (0..rows) |row| {
+            if (step < counts[row]) {
+                counted_values[counted] = acts[Check.cut_numbers + step * rows + row];
+                counted += 1;
+            }
+        }
+    }
+    try expectEqual(@as(usize, 5), counted);
+    var sum: f32 = 0;
+    for (counted_values) |value| {
+        sum += value;
+    }
+    const mean: f32 = sum / 5;
+    var squares: f32 = 0;
+    for (counted_values) |value| {
+        squares += (value - mean) * (value - mean);
+    }
+    const deviation: f32 = @sqrt(squares / 4);
+    const statistics: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
+    const found_mean: f32 = statistics[Check.cut_counted_statistics];
+    const found_deviation: f32 = statistics[Check.cut_counted_statistics + 1];
+    checks.holds(@abs(found_mean - mean) <= 1e-6, "the counted mean {d}, not {d}\n", .{ found_mean, mean });
+    checks.holds(@abs(found_deviation - deviation) <= 1e-6, "the counted deviation {d}, not {d}\n", .{
+        found_deviation,
+        deviation,
+    });
     try checks.finish();
 }
 

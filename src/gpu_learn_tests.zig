@@ -27,6 +27,7 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
+const expectError = std.testing.expectError;
 const Io = std.Io;
 const Random = std.Random;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -37,15 +38,23 @@ const clamp = zm.clamp;
 const nan = zm.nan;
 const inf = zm.inf;
 const pi = zm.pi;
+const Vec = zm.Vec;
+const pow = zm.pow;
 const Layer = gym.Layer;
 const AdamSet = gym.AdamSet;
 
 const lab = @import("robot_lab.zig");
 const ppo_track = @import("robot_ppo_track.zig");
 const track_env = @import("robot_track_env.zig");
+const character_flow = @import("character_flow.zig");
+const character_flow_kit = @import("character_flow_kit.zig");
+const trainer_sizes = @import("gpu/zn_mlp_sizes_trainer.zig");
+const codecs = @import("codecs.zig");
 const expectEqualSlices = std.testing.expectEqualSlices;
 const ArrayList = std.ArrayList;
 const sortSlice = std.mem.sort;
+const eql = std.mem.eql;
+const sliceAsBytes = std.mem.sliceAsBytes;
 
 /// The learner on the kit as this file imports it.
 const GpuPpo = gym.GpuPpoOn(zn_mlp);
@@ -4800,7 +4809,7 @@ test "gpu learn: the flow on the kit is zimrrl's - the sampler's actions, the fl
     }
     try expect(largest_host_gap <= 1e-6);
     // 2. The flow matching gradient.
-    kit_flow.flowMatchingGradient(&pipe, trainer, 1, .overwrite);
+    kit_flow.flowMatchingGradient(&pipe, trainer, 1, null, .overwrite);
     const grads_after_matching: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
     const matching_gradients: []const f32 = try arena.dupe(f32, grads_after_matching[params_start..params_end]);
     var matching_graph: zn.Graph(f32) = .init(arena);
@@ -4991,7 +5000,7 @@ fn trainFlowOnPlans(
         }
         pipe.uploadAt(.acts, trainer.noise_at, noise);
         pipe.uploadAt(.acts, trainer.times_at, times);
-        kit_flow.flowMatchingGradient(&pipe, trainer, 1, .overwrite);
+        kit_flow.flowMatchingGradient(&pipe, trainer, 1, null, .overwrite);
         optimizer.step(zn_mlp, &pipe, .{ .learning_rate = 3e-3 }, @intCast(update));
     }
     const trained: []const f32 = pipe.readLatest(.params) orelse return error.NoReadback;
@@ -5511,6 +5520,46 @@ test "gpu learn: the world model's gradient tally - three updates about the boun
         try expectApproxEqAbs(want, got, 1e-6);
     }
     const after_restart = [4]f32{ 1, 0, 0.75, 0.75 };
+    try expectEqualSlices(f32, &after_restart, &tallies[3]);
+}
+
+test "gpu learn: the world model's loss tallied by its batches' source - running means, then a restart" {
+    // Three one-step updates of one source, their losses in the clips' units and in their own as the log's block holds
+    // them after each: (0.4, 2.0), (0.1, 1.0), (0.7, 3.0). The tally restarted at the first and folded at the other
+    // two: 3 updates, means 0.4 and 2.0. Then a fourth that restarts: one update, its own two losses. The losses are
+    // read from the parameters - the block the statistics are written to - not from the activations.
+    var layout: kit_mlp.KitLayout = .{};
+    const losses_at: u32 = layout.reserveParams(2);
+    const tally_at: u32 = layout.reserveParams(3);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const Update = struct { clip_units: f32, own_units: f32, continues: u32 };
+    const updates = [4]Update{
+        .{ .clip_units = 0.4, .own_units = 2.0, .continues = 0 },
+        .{ .clip_units = 0.1, .own_units = 1.0, .continues = 1 },
+        .{ .clip_units = 0.7, .own_units = 3.0, .continues = 1 },
+        .{ .clip_units = 0.25, .own_units = 0.5, .continues = 0 },
+    };
+    var tallies: [4][3]f32 = undefined;
+    for (updates, &tallies) |update, *tally| {
+        const losses = [2]f32{ update.clip_units, update.own_units };
+        pipe.uploadAt(.params, losses_at, &losses);
+        pipe.params = .{
+            .x_off = losses_at,
+            .y_off = losses_at + 1,
+            .stat_off = tally_at,
+            .accumulate = update.continues,
+        };
+        pipe.run("stat_loss_tally", 1);
+        const params: []const f32 = pipe.readLatest(.params) orelse return error.NoReadback;
+        tally.* = params[tally_at..][0..3].*;
+    }
+    const after_three = [3]f32{ 3, 0.4, 2.0 };
+    for (after_three, tallies[2]) |want, got| {
+        try expectApproxEqAbs(want, got, 1e-6);
+    }
+    const after_restart = [3]f32{ 1, 0.25, 0.5 };
     try expectEqualSlices(f32, &after_restart, &tallies[3]);
 }
 
@@ -6240,6 +6289,364 @@ test "gpu learn: the blocked products over several blocks - the untiled kernels'
     }
 }
 
+/// How far an f32 sum of `term_count` products may lie from their exact sum, its magnitudes' sum `absolute_sum`: each
+/// of the additions rounds by at most half a unit of its partial sum, which is at most the magnitudes' sum - and one
+/// rounding more for the start added after them, one for the finish's multiply.
+fn f32SumTolerance(term_count: u32, absolute_sum: f64) f64 {
+    const unit_roundoff: f64 = 1.0 / 16_777_216.0;
+    const roundings: f64 = float64(term_count + 2);
+    return roundings * unit_roundoff * absolute_sum;
+}
+
+test "gpu learn: the tensor-core products on the CPU twin - bfloat16 operands' exact products, summed in f32" {
+    // The blocked products' layer - 70 rows, 75 inputs and 130 outputs, every block at an edge partial, its inputs
+    // strided 77 apart and read through an input affine - through the tensor-core kernels on the CPU twin: the forward
+    // through tanh, the weights' gradient (the bias's row with it) written and then added to, the inputs' gradient.
+    // Each value against its sum computed here in f64 from the operands rounded to bfloat16 (`zm.roundToBfloat16`) -
+    // the products a tensor core makes - within the rounding of an f32 sum of that many terms (`f32SumTolerance`).
+    const rows: u32 = 70;
+    const inputs: u32 = 75;
+    const outputs: u32 = 130;
+    const stride: u32 = 77;
+    const gpa: Allocator = testing_allocator;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    // acts: the inputs, then the outputs; params: W, b, the affine's shifts and scales; dacts: the gradient at the
+    // outputs, then at the inputs.
+    const input_at: u32 = 0;
+    const output_at: u32 = input_at + rows * stride;
+    const acts_end: u32 = output_at + rows * outputs;
+    const weights_at: u32 = 0;
+    const bias_at: u32 = weights_at + inputs * outputs;
+    const affine_at: u32 = bias_at + outputs;
+    const params_end: u32 = affine_at + 2 * inputs;
+    const output_gradient_at: u32 = 0;
+    const input_gradient_at: u32 = output_gradient_at + rows * outputs;
+    const dacts_end: u32 = input_gradient_at + rows * inputs;
+    pipe.element_count = acts_end;
+    const acts: []f32 = try gpa.alloc(f32, acts_end);
+    defer gpa.free(acts);
+    for (acts, 0..) |*value, index| {
+        value.* = 1.1 * @sin(0.29 * float(index) + 0.3);
+    }
+    const parameters: []f32 = try gpa.alloc(f32, params_end);
+    defer gpa.free(parameters);
+    for (parameters[weights_at..affine_at], 0..) |*value, index| {
+        value.* = 0.2 * @cos(0.61 * float(index) + 0.1);
+    }
+    for (0..inputs) |column| {
+        parameters[affine_at + column] = 0.1 * @sin(float(column));
+        parameters[affine_at + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * float(column)));
+    }
+    const gradients: []f32 = try gpa.alloc(f32, dacts_end);
+    defer gpa.free(gradients);
+    for (gradients, 0..) |*value, index| {
+        // Gradients of a millionth, as a flow's: bfloat16 keeps their 8 bits where an IEEE half would lose them.
+        value.* = 1.0e-6 * @sin(0.43 * float(index) + 0.8);
+    }
+    pipe.upload(.acts, acts);
+    pipe.upload(.params, parameters);
+    pipe.upload(.dacts, gradients);
+    // Every operand as a tensor core multiplies it: an input through its affine, then rounded; a weight, a gradient.
+    const roundToBfloat16 = zm.roundToBfloat16;
+    const normalisedInput = struct {
+        fn of(
+            values: []const f32,
+            parameters_read: []const f32,
+            row: usize,
+            column: usize,
+        ) f64 {
+            const shift: f32 = parameters_read[affine_at + column];
+            const scale: f32 = parameters_read[affine_at + inputs + column];
+            const shifted: f32 = values[input_at + row * stride + column] - shift;
+            return roundToBfloat16(shifted * scale);
+        }
+    }.of;
+
+    // THE FORWARD, through tanh: y = tanh(sum_i x'[r, i] W[i, o] + b[o]).
+    const tanh_act: u32 = @backingInt(zn_mlp.Act.tanh);
+    pipe.params = .{ .rows = rows, .in_dim = inputs, .out_dim = outputs, .act = tanh_act, .x_off = input_at };
+    pipe.params.stride = stride;
+    pipe.params.y_off = output_at;
+    pipe.params.w_off = weights_at;
+    pipe.params.in_affine_off = affine_at;
+    pipe.run("dense_fwd_tensor", zn_mlp.denseTiledInvocations(rows, outputs));
+    const forward_read: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..rows) |row| {
+        for (0..outputs) |column| {
+            var exact: f64 = 0;
+            var magnitudes: f64 = 0;
+            for (0..inputs) |inner| {
+                const left: f64 = normalisedInput(acts, parameters, row, inner);
+                const right: f64 = roundToBfloat16(parameters[weights_at + inner * outputs + column]);
+                exact += left * right;
+                magnitudes += @abs(left * right);
+            }
+            const bias: f64 = parameters[bias_at + column];
+            const expected: f64 = zm.tanh(exact + bias);
+            // tanh's slope is at most 1, so the sum's rounding passes through it no larger; then f32 tanh's own error.
+            const activation_slack: f64 = 1.0e-6;
+            const tolerance: f64 = f32SumTolerance(inputs, magnitudes + @abs(bias)) + activation_slack;
+            const got: f64 = forward_read[output_at + row * outputs + column];
+            try expect(@abs(got - expected) <= tolerance);
+        }
+    }
+    // THE WEIGHTS' GRADIENT, the bias's row with it: gW[i, o] = sum_r x'[r, i] dz[r, o], gb[o] = sum_r dz[r, o] -
+    // written, then added to: twice the first, exactly.
+    pipe.params = .{ .rows = rows, .in_dim = inputs, .out_dim = outputs, .x_off = input_at, .stride = stride };
+    pipe.params.dy_off = output_gradient_at;
+    pipe.params.w_off = weights_at;
+    pipe.params.in_affine_off = affine_at;
+    const weight_invocations: u32 = zn_mlp.denseTiledInvocations(inputs + 1, outputs);
+    pipe.run("dense_bwd_w_tensor", weight_invocations);
+    const written_read: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
+    const written: []f32 = try gpa.dupe(f32, written_read[weights_at..affine_at]);
+    defer gpa.free(written);
+    for (0..inputs + 1) |weight_row| {
+        for (0..outputs) |column| {
+            var exact: f64 = 0;
+            var magnitudes: f64 = 0;
+            for (0..rows) |row| {
+                const is_bias_row: bool = weight_row == inputs;
+                const left: f64 = if (is_bias_row) 1.0 else normalisedInput(acts, parameters, row, weight_row);
+                const right: f64 = roundToBfloat16(gradients[output_gradient_at + row * outputs + column]);
+                exact += left * right;
+                magnitudes += @abs(left * right);
+            }
+            const got: f64 = written[weight_row * outputs + column];
+            try expect(@abs(got - exact) <= f32SumTolerance(rows, magnitudes));
+        }
+    }
+    pipe.params.accumulate = 1;
+    pipe.run("dense_bwd_w_tensor", weight_invocations);
+    const added_read: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
+    for (written, added_read[weights_at..affine_at]) |once, twice| {
+        try expectEqual(2 * once, twice);
+    }
+    // THE INPUTS' GRADIENT, back through the affine: dx[r, i] = (sum_o dz[r, o] W[i, o]) x scale[i].
+    pipe.params = .{ .rows = rows, .in_dim = inputs, .out_dim = outputs, .dy_off = output_gradient_at };
+    pipe.params.dx_off = input_gradient_at;
+    pipe.params.w_off = weights_at;
+    pipe.params.in_affine_off = affine_at;
+    pipe.run("dense_bwd_x_tensor", zn_mlp.denseTiledInvocations(rows, inputs));
+    const inputs_read: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (0..rows) |row| {
+        for (0..inputs) |column| {
+            var exact: f64 = 0;
+            var magnitudes: f64 = 0;
+            for (0..outputs) |inner| {
+                const left: f64 = roundToBfloat16(gradients[output_gradient_at + row * outputs + inner]);
+                const right: f64 = roundToBfloat16(parameters[weights_at + column * outputs + inner]);
+                exact += left * right;
+                magnitudes += @abs(left * right);
+            }
+            const scale: f64 = parameters[affine_at + inputs + column];
+            const got: f64 = inputs_read[input_gradient_at + row * inputs + column];
+            try expect(@abs(got - exact * scale) <= f32SumTolerance(outputs, magnitudes) * scale);
+        }
+    }
+}
+
+test "gpu learn: the tensor-core products' device path, a workgroup at a time on the CPU - the twin's sums to the bit" {
+    // The same layer through each tensor-core kernel twice: on the CPU twin, lane by lane, and through the device
+    // path's own functions a workgroup at a time (`zn_mlp.emulateTensorWorkgroup`: the slabs of pairs, the subgroups'
+    // tiles on emulated cooperative matrices, the sums back half by half). Both add each sum's products in the inner
+    // index's order, so every value agrees to the bit - every copy's place, every tile's first word and stride, every
+    // half's rows right, or some value would not.
+    const rows: u32 = 70;
+    const inputs: u32 = 75;
+    const outputs: u32 = 130;
+    const stride: u32 = 77;
+    const gpa: Allocator = testing_allocator;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    const input_at: u32 = 0;
+    const twin_output_at: u32 = input_at + rows * stride;
+    const emulated_output_at: u32 = twin_output_at + rows * outputs;
+    const acts_end: u32 = emulated_output_at + rows * outputs;
+    const weights_at: u32 = 0;
+    const affine_at: u32 = weights_at + inputs * outputs + outputs;
+    const params_end: u32 = affine_at + 2 * inputs;
+    const output_gradient_at: u32 = 0;
+    const twin_input_gradient_at: u32 = output_gradient_at + rows * outputs;
+    const emulated_input_gradient_at: u32 = twin_input_gradient_at + rows * inputs;
+    const dacts_end: u32 = emulated_input_gradient_at + rows * inputs;
+    pipe.element_count = acts_end;
+    const values: []f32 = try gpa.alloc(f32, @max(acts_end, @max(params_end, dacts_end)));
+    defer gpa.free(values);
+    for (values, 0..) |*value, index| {
+        value.* = 1.1 * @sin(0.29 * float(index) + 0.3);
+    }
+    pipe.upload(.acts, values[0..acts_end]);
+    for (values[0..params_end], 0..) |*value, index| {
+        value.* = 0.2 * @cos(0.61 * float(index) + 0.1);
+    }
+    for (0..inputs) |column| {
+        values[affine_at + column] = 0.1 * @sin(float(column));
+        values[affine_at + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * float(column)));
+    }
+    pipe.upload(.params, values[0..params_end]);
+    for (values[0..dacts_end], 0..) |*value, index| {
+        value.* = 0.7 * @sin(0.43 * float(index) + 0.8);
+    }
+    pipe.upload(.dacts, values[0..dacts_end]);
+    const workgroup_lanes: u32 = 64;
+
+    // THE FORWARD, through tanh, its inputs through the affine: the twin's outputs, then the emulated workgroups'.
+    const tanh_act: u32 = @backingInt(zn_mlp.Act.tanh);
+    pipe.params = .{ .rows = rows, .in_dim = inputs, .out_dim = outputs, .act = tanh_act, .x_off = input_at };
+    pipe.params.stride = stride;
+    pipe.params.w_off = weights_at;
+    pipe.params.in_affine_off = affine_at;
+    pipe.params.y_off = twin_output_at;
+    const forward_invocations: u32 = zn_mlp.denseTiledInvocations(rows, outputs);
+    pipe.run("dense_fwd_tensor", forward_invocations);
+    pipe.params.y_off = emulated_output_at;
+    zn_mlp.g.P = pipe.params;
+    for (0..forward_invocations / workgroup_lanes) |workgroup| {
+        zn_mlp.emulateTensorWorkgroup(.dense_forward, @intCast(workgroup));
+    }
+    const forward_read: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const twin_outputs: []const f32 = forward_read[twin_output_at..emulated_output_at];
+    try expectEqualSlices(f32, twin_outputs, forward_read[emulated_output_at..acts_end]);
+
+    // THE WEIGHTS' GRADIENT, the bias's row with it, through the affine: the twin's, kept; the emulated over it.
+    pipe.params = .{ .rows = rows, .in_dim = inputs, .out_dim = outputs, .x_off = input_at, .stride = stride };
+    pipe.params.dy_off = output_gradient_at;
+    pipe.params.w_off = weights_at;
+    pipe.params.in_affine_off = affine_at;
+    const weight_invocations: u32 = zn_mlp.denseTiledInvocations(inputs + 1, outputs);
+    pipe.run("dense_bwd_w_tensor", weight_invocations);
+    const twin_gradients_read: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
+    const twin_gradients: []f32 = try gpa.dupe(f32, twin_gradients_read[weights_at..affine_at]);
+    defer gpa.free(twin_gradients);
+    zn_mlp.g.P = pipe.params;
+    for (0..weight_invocations / workgroup_lanes) |workgroup| {
+        zn_mlp.emulateTensorWorkgroup(.dense_weights_gradient, @intCast(workgroup));
+    }
+    const emulated_gradients: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
+    try expectEqualSlices(f32, twin_gradients, emulated_gradients[weights_at..affine_at]);
+
+    // THE INPUTS' GRADIENT, back through the affine.
+    pipe.params = .{ .rows = rows, .in_dim = inputs, .out_dim = outputs, .dy_off = output_gradient_at };
+    pipe.params.w_off = weights_at;
+    pipe.params.in_affine_off = affine_at;
+    pipe.params.dx_off = twin_input_gradient_at;
+    const input_invocations: u32 = zn_mlp.denseTiledInvocations(rows, inputs);
+    pipe.run("dense_bwd_x_tensor", input_invocations);
+    pipe.params.dx_off = emulated_input_gradient_at;
+    zn_mlp.g.P = pipe.params;
+    for (0..input_invocations / workgroup_lanes) |workgroup| {
+        zn_mlp.emulateTensorWorkgroup(.dense_inputs_gradient, @intCast(workgroup));
+    }
+    const inputs_read: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const twin_input_gradients: []const f32 = inputs_read[twin_input_gradient_at..emulated_input_gradient_at];
+    try expectEqualSlices(f32, twin_input_gradients, inputs_read[emulated_input_gradient_at..dacts_end]);
+}
+
+test "gpu learn: the lab's kit holds a kept flow's sampler at the recipe's widths, in both spaces" {
+    // THE LAB's SIZES (`gpu/zn_mlp_sizes_lab.zig`) against what the lab lays (`lab.BodyGetUps`: one body at a time,
+    // its batch the body's candidates): the recipe's flow at its own widths - the network's, the chunk code's, the
+    // frame latent's autoencoder - on the takes' pose (the motion capture's 22 bones and the simulation bone), laid
+    // from an empty layout. Every buffer within the lab's, and every one of the lab's within the 128 MB a storage
+    // binding is guaranteed: a wider recipe fails here, before a lab refuses it.
+    const lab_sizes = @import("gpu/zn_mlp_sizes_lab.zig");
+    const guaranteed_binding_floats: u32 = (128 << 20) / @sizeOf(f32);
+    const lab_lengths = [_]u32{ lab_sizes.acts_len, lab_sizes.ring_len, lab_sizes.dacts_len, lab_sizes.params_len };
+    for (lab_lengths) |length| {
+        try expect(length <= guaranteed_binding_floats);
+    }
+    const prepared_bones: usize = 23;
+    const pose_layout: character_flow.PoseLayout = .{ .bone_count = prepared_bones };
+    const pose_width: u32 = @intCast(pose_layout.width());
+    const frame_seconds: f32 = 1.0 / 30.0;
+    const spaces = [_]character_flow_kit.FlowSpace{ .chunk_code, .frame_latent };
+    for (spaces) |space| {
+        var arena_state: ArenaAllocator = .init(testing_allocator);
+        defer arena_state.deinit();
+        var flow: lab.FlowReference = .{ .space = space };
+        flow.live_getups.batch = flow.live_getups.candidates;
+        var layout: kit_mlp.KitLayout = .{};
+        _ = try lab.LiveFlow(zn_mlp).Layout.lay(arena_state.allocator(), &layout, pose_width, frame_seconds, flow);
+        try expect(layout.params_floats <= lab_sizes.params_len);
+        try expect(layout.acts_floats <= lab_sizes.acts_len);
+        try expect(layout.dacts_floats <= lab_sizes.dacts_len);
+        try expect(layout.ring_floats <= lab_sizes.ring_len);
+    }
+}
+
+test "gpu learn: the tensor-core products standing in for the register blocks, and their start check's sequence" {
+    // THE STAND-IN (`Compute.standIn`): the start check's layer (`latent_kit.BlockedProductCheck`) through the
+    // tensor-core steps by name, then through the register-blocked steps on a pipe where each tensor-core kernel stands
+    // in for its register-blocked twin - every value the same to the bit, and the dispatches counted to the stand-ins.
+    // Both pipes are the CPU twin's, which keeps one module's buffers for all its pipes: each run starts from the same
+    // data uploaded again. THE START CHECK (`latent_kit.checkTensorProducts`) on two such pipes: its sequence run, read
+    // back and judged - with one set of buffers under both, a gap of zero; a device's gaps are its own.
+    const gpa: Allocator = testing_allocator;
+    const Pipe: type = compute_host.Compute(zn_mlp);
+    const Blocked: type = latent_kit.BlockedProductCheck(zn_mlp);
+    const Check: type = latent_kit.KernelCheck(zn_mlp);
+    const parameters: []f32 = try gpa.alloc(f32, Blocked.params_end);
+    defer gpa.free(parameters);
+    const acts: []f32 = try gpa.alloc(f32, Blocked.acts_end);
+    defer gpa.free(acts);
+    const gradients: []f32 = try gpa.alloc(f32, Blocked.dacts_end);
+    defer gpa.free(gradients);
+    Blocked.fillData(parameters, acts, gradients);
+    const uploadCheckData = struct {
+        fn into(
+            pipe: *Pipe,
+            parameters_kept: []const f32,
+            acts_kept: []const f32,
+            gradients_kept: []const f32,
+        ) void {
+            pipe.element_count = Blocked.acts_end;
+            pipe.upload(.params, parameters_kept);
+            pipe.upload(.acts, acts_kept);
+            pipe.upload(.dacts, gradients_kept);
+        }
+    }.into;
+
+    var by_name: Pipe = .initCpu();
+    defer by_name.deinit();
+    uploadCheckData(&by_name, parameters, acts, gradients);
+    Check.runSteps(&by_name, &Blocked.tensor_steps);
+    const named_acts: []f32 = try gpa.dupe(f32, by_name.readLatest(.acts) orelse return error.NoReadback);
+    defer gpa.free(named_acts);
+    const named_gradients: []f32 = try gpa.dupe(f32, by_name.readLatest(.dacts) orelse return error.NoReadback);
+    defer gpa.free(named_gradients);
+    const named_grads: []f32 = try gpa.dupe(f32, by_name.readLatest(.grads) orelse return error.NoReadback);
+    defer gpa.free(named_grads);
+
+    var standing_in: Pipe = .initCpu();
+    defer standing_in.deinit();
+    standing_in.standIn("dense_fwd_tiled", "dense_fwd_tensor");
+    standing_in.standIn("dense_bwd_x_tiled", "dense_bwd_x_tensor");
+    standing_in.standIn("dense_bwd_w_tiled", "dense_bwd_w_tensor");
+    uploadCheckData(&standing_in, parameters, acts, gradients);
+    const layer_steps: u32 = 4;
+    Check.runSteps(&standing_in, Blocked.blocked_steps[0..layer_steps]);
+    try expectEqualSlices(f32, named_acts, standing_in.readLatest(.acts) orelse return error.NoReadback);
+    try expectEqualSlices(f32, named_gradients, standing_in.readLatest(.dacts) orelse return error.NoReadback);
+    try expectEqualSlices(f32, named_grads, standing_in.readLatest(.grads) orelse return error.NoReadback);
+    try expectEqual(@as(u32, 0), standing_in.dispatchesOf("dense_fwd_tiled"));
+    try expectEqual(@as(u32, 0), standing_in.dispatchesOf("dense_bwd_w_tiled"));
+    try expectEqual(@as(u32, 1), standing_in.dispatchesOf("dense_fwd_tensor"));
+    try expectEqual(@as(u32, 2), standing_in.dispatchesOf("dense_bwd_w_tensor"));
+    try expectEqual(@as(u32, 1), standing_in.dispatchesOf("dense_bwd_x_tensor"));
+
+    var device_side: Pipe = .initCpu();
+    defer device_side.deinit();
+    var twin_side: Pipe = .initCpu();
+    defer twin_side.deinit();
+    const options: latent_kit.KernelCheckOptions = .{};
+    const checked: ?latent_kit.KernelCheckReport.Sequence =
+        try latent_kit.checkTensorProducts(zn_mlp, zn_mlp, gpa, &device_side, &twin_side, options);
+    const sequence: latent_kit.KernelCheckReport.Sequence = checked orelse return error.NoReadback;
+    try expect(sequence.worst == null);
+    try expectEqual(@as(f32, 0), sequence.largest_gap);
+}
+
 test "gpu learn: the world model's running statistics - its inputs and its change pooled, frozen at the limit" {
     // A ring of 5 steps of 2 characters, records of 3 features and 2 actions, a reference table of 3 rows of 2 servo
     // targets. Two folds of two steps, the first wrapping the ring (slots 4 and 0), the second slots 1 and 2, each
@@ -6274,8 +6681,8 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
     const increments_at: u32 = flags_at + 2 * envs;
     const weights_at: u32 = increments_at + 2 * features;
     try expect(weights_at + features <= pipe.element_count);
-    var ring: [capacity * envs * 16]f32 = @splat(0);
-    try expect(record_width <= 16);
+    var ring: [capacity * envs * 32]f32 = @splat(0);
+    try expect(record_width <= 32);
     for (0..capacity) |slot| {
         for (0..envs) |env| {
             const record_at: usize = (slot * envs + env) * record_width;
@@ -6288,12 +6695,16 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
                 const action_at: usize = record_at + zn_mlp.latRecordAction(features) + number;
                 ring[action_at] = 0.4 * @sin(float(3 * slot + env + number));
             }
-            ring[record_at + zn_mlp.latRecordTableRow(features, actions)] = float((slot + env) % table_rows);
+            // The record's playhead: its row as the origin, no steps, the clips' own speed.
+            const playhead_at: usize = record_at + zn_mlp.latRecordClock(features, actions);
+            ring[playhead_at] = float((slot + env) % table_rows);
+            ring[playhead_at + 1] = 0;
+            ring[playhead_at + 2] = 1;
         }
     }
     pipe.uploadAt(.ring, ring_at, &ring);
-    var table: [table_rows * 16]f32 = @splat(0);
-    try expect(table_width <= 16);
+    var table: [table_rows * 32]f32 = @splat(0);
+    try expect(table_width <= 32);
     for (0..table_rows * table_width) |index| {
         table[index] = 0.7 * @cos(0.5 * float(index) + 0.1);
     }
@@ -6367,7 +6778,11 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
             const value: f64 = if (column < features)
                 ring[first_at + column]
             else if (column < features + references) value: {
-                const table_row: usize = @trunc(ring[second_at + zn_mlp.latRecordTableRow(features, actions)]);
+                // At the clips' own speed the playhead's row is its origin's plus its steps.
+                const playhead_at: usize = second_at + zn_mlp.latRecordClock(features, actions);
+                const origin_row: usize = @trunc(ring[playhead_at]);
+                const steps_played: usize = @trunc(ring[playhead_at + 1]);
+                const table_row: usize = origin_row + steps_played;
                 break :value table[table_row * table_width + column];
             } else ring[first_at + zn_mlp.latRecordAction(features) + column - features - references];
             sum += value;
@@ -6513,4 +6928,3854 @@ test "gpu learn: the critic's lambda-returns are zimrrl's GAE returns" {
             try expect(@abs(kit_return - expected) <= 1.0e-5 * @abs(expected));
         }
     }
+}
+
+// ---- THE KINEMATIC FLOW (`character_flow_kit.zig`) ----
+
+test "gpu learn: the Control Operators flow's training rows and loss gradient - the reference's step, on the host" {
+    // Four frames of three numbers, the middle one still (spread 0), each with its rise goal (two numbers); three
+    // training rows naming the pairs (2, 3), (0, 1) and (1, 2) by their first frames - the next the row after, the
+    // reference's form (a chunk of one frame, no projection, no scaling) - written into input rows nine wide - [path
+    // point | condition | goal | time]. Each row's path point, noised condition, goal (the next frame's), time and
+    // target against the reference's step computed here from the same hashed draws (`latGaussian`, `latUniform`); then
+    // the loss's gradient for arbitrary velocities: the error spread V - target over the target, 2 spread e / 9 at the
+    // outputs - nothing at the still number, whose noise, condition noise and gradient are all zero. Last, the same
+    // rows with every goal dropped: the goal's numbers zero, the rest as before.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var layout: kit_mlp.KitLayout = .{};
+    const width: u32 = 3;
+    const rows: u32 = 3;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const frames_at: u32 = layout.reserveActs(4 * width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    const previous_table_at: u32 = layout.reserveActs(rows);
+    const goals_at: u32 = layout.reserveActs(4 * goal_width);
+    const stride: u32 = 2 * width + goal_width + 1;
+    const input_rows_at: u32 = layout.reserveActs(rows * stride);
+    const velocities_at: u32 = layout.reserveActs(rows * width);
+    const targets_at: u32 = layout.reserveDacts(rows * width);
+    const gradient_at: u32 = layout.reserveDacts(rows * width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const frames = [12]f32{ 0.1, 0.0, -0.3, 1.1, 0.0, -1.3, 2.1, 0.0, -2.3, 3.1, 0.0, -3.3 };
+    const spreads = [3]f32{ 0.5, 0, 2 };
+    const previous_table = [3]f32{ 2, 0, 1 };
+    // Each frame's goal: counting down to a rise, then up (0, 1).
+    const goals = [8]f32{ 0.75, 1, 0.5, 1, 0.25, 1, 0, 1 };
+    const velocities = [9]f32{ 0.4, -1, 0.2, -0.7, 3, 0.1, 1.5, 2, -0.6 };
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[frames_at..][0..frames.len], &frames);
+    @memcpy(host_acts[spreads_at..][0..spreads.len], &spreads);
+    @memcpy(host_acts[previous_table_at..][0..rows], &previous_table);
+    @memcpy(host_acts[goals_at..][0..goals.len], &goals);
+    @memcpy(host_acts[velocities_at..][0..velocities.len], &velocities);
+    pipe.upload(.acts, host_acts);
+    const seed: u32 = 77;
+    const sigma: f32 = 0.5;
+    const rows_params: zn_mlp.Params = .{
+        .rows = rows,
+        .in_dim = width,
+        .x_off = frames_at,
+        .t_off = previous_table_at,
+        .l_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = sigma,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_goal_drop = 0,
+    };
+    pipe.params = rows_params;
+    pipe.run("flow_reference_rows", rows * width);
+    const dacts_rows: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const targets: [9]f32 = dacts_rows[targets_at..][0..9].*;
+    pipe.params = .{
+        .rows = rows,
+        .in_dim = width,
+        .x_off = velocities_at,
+        .l_off = spreads_at,
+        .dy_off = targets_at,
+        .dx_off = gradient_at,
+    };
+    pipe.run("flow_reference_gradient", rows * width);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const source_seed: u32 = zn_mlp.latStepSeed(seed, 0);
+    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+    const share_seed: u32 = zn_mlp.latStepSeed(seed, 2);
+    const condition_seed: u32 = zn_mlp.latStepSeed(seed, 3);
+    for (0..rows) |row| {
+        const row_index: u32 = @intCast(row);
+        const previous_frame: usize = @trunc(previous_table[row]);
+        const next_frame: usize = previous_frame + 1;
+        const time: f32 = zn_mlp.latUniform(time_seed, row_index);
+        const share: f32 = sigma * zn_mlp.latUniform(share_seed, row_index);
+        const row_at: usize = input_rows_at + row * stride;
+        try expectEqual(time, acts[row_at + 2 * width + goal_width]);
+        // The next frame's goal: the frame this row teaches.
+        for (0..goal_width) |goal_column| {
+            try expectEqual(goals[next_frame * goal_width + goal_column], acts[row_at + 2 * width + goal_column]);
+        }
+        for (0..width) |column| {
+            const column_index: u32 = @intCast(column);
+            const spread: f32 = spreads[column];
+            const source: f32 = spread * zn_mlp.latGaussian(source_seed, row_index, column_index);
+            const next_value: f32 = frames[next_frame * width + column];
+            const previous_value: f32 = frames[previous_frame * width + column];
+            const condition_noise: f32 = spread * zn_mlp.latGaussian(condition_seed, row_index, column_index);
+            const path_point: f32 = (1 - time) * source + time * next_value;
+            const condition: f32 = previous_value + share * condition_noise;
+            const target: f32 = next_value - source;
+            const index: usize = row * width + column;
+            try expectApproxEqAbs(path_point, acts[row_at + column], 1.0e-6);
+            try expectApproxEqAbs(condition, acts[row_at + width + column], 1.0e-6);
+            try expectApproxEqAbs(target, targets[index], 1.0e-6);
+            const error_value: f32 = spread * velocities[index] - target;
+            const gradient: f32 = 2 * spread * error_value / 9;
+            try expectApproxEqAbs(error_value, dacts[targets_at + index], 1.0e-6);
+            try expectApproxEqAbs(gradient, dacts[gradient_at + index], 1.0e-6);
+        }
+        // The still number: its condition the frame itself, its target the frame itself, no gradient.
+        try expectEqual(frames[previous_frame * width + 1], acts[row_at + width + 1]);
+        try expectEqual(frames[next_frame * width + 1], targets[row * width + 1]);
+        try expectEqual(@as(f32, 0), dacts[gradient_at + row * width + 1]);
+    }
+    // Every goal dropped (a uniform draw is always below 1): the goal's numbers zero, the time where it was.
+    var dropped_params: zn_mlp.Params = rows_params;
+    dropped_params.flow_goal_drop = 1;
+    pipe.params = dropped_params;
+    pipe.run("flow_reference_rows", rows * width);
+    const dropped_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..rows) |row| {
+        const row_index: u32 = @intCast(row);
+        const row_at: usize = input_rows_at + row * stride;
+        for (0..goal_width) |goal_column| {
+            try expectEqual(@as(f32, 0), dropped_acts[row_at + 2 * width + goal_column]);
+        }
+        try expectEqual(zn_mlp.latUniform(time_seed, row_index), dropped_acts[row_at + 2 * width + goal_width]);
+    }
+}
+
+test "gpu learn: the flow in chunks - rows projected and scaled, the delta term's gradient, a chunk's frames stepped" {
+    // Five frames of two numbers; two training rows from frames 0 and 2, each a chunk of two frames - (1, 2) and
+    // (3, 4) - projected three frames (K = 3), the path's point scaled. Each row's path point, condition, goal and time
+    // and each number's target against the host's reading of the same draws. Then the loss's gradient for arbitrary
+    // velocities, the delta term's added: each frame's part, 2 spread e / 8, and the change's, 2 spread (e_1 - e_0) / 4
+    // with its sign. Last, a chunk's frames made from its points: each a third of the way from the frame before to its
+    // projection, clipped into the data's range before the next steps from it.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var layout: kit_mlp.KitLayout = .{};
+    const width: u32 = 2;
+    const rows: u32 = 2;
+    const chunk_frames: u32 = 2;
+    const chunk_width: u32 = chunk_frames * width;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const frames_at: u32 = layout.reserveActs(5 * width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    const previous_table_at: u32 = layout.reserveActs(rows);
+    const goals_at: u32 = layout.reserveActs(5 * goal_width);
+    const stride: u32 = (chunk_frames + 1) * width + goal_width + 1;
+    const input_rows_at: u32 = layout.reserveActs(rows * stride);
+    const velocities_at: u32 = layout.reserveActs(rows * chunk_width);
+    const points_at: u32 = layout.reserveActs(rows * chunk_width);
+    const bounds_at: u32 = layout.reserveActs(2 * width);
+    const targets_at: u32 = layout.reserveDacts(rows * chunk_width);
+    const gradient_at: u32 = layout.reserveDacts(rows * chunk_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const frames = [10]f32{ 0.1, -0.2, 0.4, -0.1, 0.9, 0.3, 1.5, 0.2, 2.2, -0.4 };
+    const spreads = [2]f32{ 0.5, 1.5 };
+    const previous_table = [2]f32{ 0, 2 };
+    const goals = [10]f32{ 0.5, 1, 0.4, 1, 0.3, 1, 0.2, 1, 0.1, 1 };
+    const velocities = [8]f32{ 0.4, -1, 0.2, 0.7, -0.3, 0.9, 1.5, -0.6 };
+    // The chunks' points after their Euler steps, [frame of the chunk][row][number]; each row's frame before; the clip.
+    const points = [8]f32{ 0.6, -0.5, 2.0, 0.1, 0.9, 4.0, 2.4, -0.2 };
+    const bounds = [4]f32{ -1, -1, 2, 1 };
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[frames_at..][0..frames.len], &frames);
+    @memcpy(host_acts[spreads_at..][0..spreads.len], &spreads);
+    @memcpy(host_acts[previous_table_at..][0..rows], &previous_table);
+    @memcpy(host_acts[goals_at..][0..goals.len], &goals);
+    @memcpy(host_acts[velocities_at..][0..velocities.len], &velocities);
+    @memcpy(host_acts[points_at..][0..points.len], &points);
+    @memcpy(host_acts[bounds_at..][0..bounds.len], &bounds);
+    pipe.upload(.acts, host_acts);
+    const seed: u32 = 91;
+    const sigma: f32 = 0.5;
+    const projection: f32 = 3;
+    pipe.params = .{
+        .rows = rows,
+        .in_dim = width,
+        .x_off = frames_at,
+        .t_off = previous_table_at,
+        .l_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = sigma,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_chunk_frames = chunk_frames,
+        .flow_frame_step = 1,
+        .flow_projection = projection,
+        .flow_path_scaling = 1,
+    };
+    pipe.run("flow_reference_rows", rows * chunk_width);
+    const dacts_rows: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const targets: [8]f32 = dacts_rows[targets_at..][0..8].*;
+    pipe.params = .{
+        .rows = rows,
+        .in_dim = width,
+        .x_off = velocities_at,
+        .l_off = spreads_at,
+        .dy_off = targets_at,
+        .dx_off = gradient_at,
+        .flow_chunk_frames = chunk_frames,
+    };
+    pipe.run("flow_reference_gradient", rows * chunk_width);
+    pipe.run("flow_chunk_delta_gradient", rows * chunk_width);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const source_seed: u32 = zn_mlp.latStepSeed(seed, 0);
+    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+    const share_seed: u32 = zn_mlp.latStepSeed(seed, 2);
+    const condition_seed: u32 = zn_mlp.latStepSeed(seed, 3);
+    for (0..rows) |row| {
+        const row_index: u32 = @intCast(row);
+        const previous_frame: usize = @trunc(previous_table[row]);
+        const time: f32 = zn_mlp.latUniform(time_seed, row_index);
+        const rest: f32 = 1 - time;
+        const path_scale: f32 = 1 / @sqrt(time * time + rest * rest);
+        const share: f32 = sigma * zn_mlp.latUniform(share_seed, row_index);
+        const row_at: usize = input_rows_at + row * stride;
+        try expectEqual(time, acts[row_at + chunk_width + width + goal_width]);
+        // The chunk's first frame's goal.
+        for (0..goal_width) |goal_column| {
+            const goal: f32 = goals[(previous_frame + 1) * goal_width + goal_column];
+            try expectEqual(goal, acts[row_at + chunk_width + width + goal_column]);
+        }
+        var errors: [4]f32 = undefined;
+        for (0..chunk_frames) |chunk_frame| {
+            for (0..width) |column| {
+                const chunk_number: usize = chunk_frame * width + column;
+                const number_index: u32 = @intCast(chunk_number);
+                const spread: f32 = spreads[column];
+                const before: f32 = frames[(previous_frame + chunk_frame) * width + column];
+                const frame: f32 = frames[(previous_frame + chunk_frame + 1) * width + column];
+                const projected: f32 = projection * frame - (projection - 1) * before;
+                const source: f32 = spread * zn_mlp.latGaussian(source_seed, row_index, number_index);
+                const path_point: f32 = (1 - time) * source + time * projected;
+                const target: f32 = projected - source;
+                const index: usize = row * chunk_width + chunk_number;
+                try expectApproxEqAbs(path_scale * path_point, acts[row_at + chunk_number], 1.0e-5);
+                try expectApproxEqAbs(target, targets[index], 1.0e-5);
+                errors[chunk_number] = spread * velocities[index] - target;
+                try expectApproxEqAbs(errors[chunk_number], dacts[targets_at + index], 1.0e-5);
+            }
+        }
+        for (0..width) |column| {
+            const column_index: u32 = @intCast(column);
+            const condition_noise: f32 = spreads[column] * zn_mlp.latGaussian(condition_seed, row_index, column_index);
+            const condition: f32 = frames[previous_frame * width + column] + share * condition_noise;
+            try expectApproxEqAbs(condition, acts[row_at + chunk_width + column], 1.0e-5);
+            // Each frame's part, then the change's: its sign + for the later frame, - for the earlier.
+            const change: f32 = errors[width + column] - errors[column];
+            const first_gradient: f32 = 2 * spreads[column] * errors[column] / 8 - 2 * spreads[column] * change / 4;
+            const second_gradient: f32 = 2 * spreads[column] * errors[width + column] / 8 + 2 * spreads[column] *
+                change / 4;
+            try expectApproxEqAbs(first_gradient, dacts[gradient_at + row * chunk_width + column], 1.0e-5);
+            const second_at: usize = gradient_at + row * chunk_width + width + column;
+            try expectApproxEqAbs(second_gradient, dacts[second_at], 1.0e-5);
+        }
+    }
+    // A chunk's frames from its points.
+    pipe.params = .{
+        .rows = rows,
+        .in_dim = width,
+        .z_off = frames_at,
+        .u_off = points_at,
+        .l_off = bounds_at,
+        .flow_chunk_frames = chunk_frames,
+        .flow_projection = projection,
+    };
+    // The frames before: rows 0 and 1 of a packed block - frames 0 and 1 of the table, here.
+    pipe.run("flow_sample_end", rows * width);
+    const ended: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..rows) |row| {
+        for (0..width) |column| {
+            var frame_value: f32 = frames[row * width + column];
+            for (0..chunk_frames) |chunk_frame| {
+                const at: usize = (chunk_frame * rows + row) * width + column;
+                const stepped: f32 = points[at] / projection + (1 - 1 / projection) * frame_value;
+                frame_value = clamp(stepped, bounds[column], bounds[width + column]);
+                try expectApproxEqAbs(frame_value, ended[points_at + at], 1.0e-5);
+            }
+        }
+    }
+}
+
+test "gpu learn: the exact GELU's kernels - zimrmath's geluExact forward, its slope backward" {
+    // Seven pre-activations across both tails; the forward's values against `zm.geluExact`, the backward's against
+    // the arriving gradient times `zm.geluExactSlope` - the kernels call those very functions, so to the last bit.
+    var layout: kit_mlp.KitLayout = .{};
+    const count: u32 = 7;
+    const inputs_at: u32 = layout.reserveActs(count);
+    const outputs_at: u32 = layout.reserveActs(count);
+    const arriving_at: u32 = layout.reserveDacts(count);
+    const leaving_at: u32 = layout.reserveDacts(count);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const inputs = [7]f32{ -6, -2.5, -0.75, 0, 0.3, 1.4, 8 };
+    const arriving = [7]f32{ 1, -2, 0.5, 3, -1, 0.25, 2 };
+    pipe.uploadAt(.acts, inputs_at, &inputs);
+    pipe.uploadAt(.dacts, arriving_at, &arriving);
+    pipe.params = .{ .rows = 1, .out_dim = count, .x_off = inputs_at, .y_off = outputs_at };
+    pipe.run("gelu_fwd", count);
+    pipe.params = .{ .rows = 1, .out_dim = count, .x_off = inputs_at, .dy_off = arriving_at, .dx_off = leaving_at };
+    pipe.run("gelu_bwd", count);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (inputs, arriving, 0..) |input, gradient, index| {
+        try expectEqual(zm.geluExact(input), acts[outputs_at + index]);
+        try expectEqual(gradient * zm.geluExactSlope(input), dacts[leaving_at + index]);
+    }
+}
+
+test "gpu learn: hashed Gaussian noise - mean 0, spread 1, a normal's fourth moment" {
+    // 16,384 draws of `hashed_gaussian` at sigma 1: their mean within 0.03 of 0, their variance within 0.04 of 1, and
+    // their fourth moment over the variance squared within 0.2 of a normal's 3 - where `latNoise`'s sum of four
+    // uniforms has 2.7, and its tails end at 3.46.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var layout: kit_mlp.KitLayout = .{};
+    const rows: u32 = 256;
+    const columns: u32 = 64;
+    const noise_at: u32 = layout.reserveActs(rows * columns);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const zeros: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(zeros, 0);
+    pipe.upload(.acts, zeros);
+    pipe.params = .{
+        .rows = rows,
+        .count = columns,
+        .y_off = noise_at,
+        .stride = columns,
+        .col = 0,
+        .lat_sigma = 1,
+        .lat_seed = 2024,
+    };
+    pipe.run("hashed_gaussian", rows * columns);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const draws: []const f32 = acts[noise_at..][0 .. rows * columns];
+    var sum: f64 = 0;
+    for (draws) |draw| {
+        sum += draw;
+    }
+    const draw_count: f64 = @floatFromInt(draws.len);
+    const mean: f64 = sum / draw_count;
+    var square_sum: f64 = 0;
+    var fourth_sum: f64 = 0;
+    var largest: f64 = 0;
+    for (draws) |draw| {
+        const deviation: f64 = draw - mean;
+        square_sum += deviation * deviation;
+        fourth_sum += deviation * deviation * deviation * deviation;
+        largest = @max(largest, @abs(deviation));
+    }
+    const variance: f64 = square_sum / draw_count;
+    const kurtosis: f64 = (fourth_sum / draw_count) / (variance * variance);
+    try expect(@abs(mean) < 0.03);
+    try expect(@abs(variance - 1) < 0.04);
+    try expect(@abs(kurtosis - 3) < 0.2);
+    // Past the four uniforms' bound, as a normal's 16,384 draws reach about 3.9 (and within Box-Muller's 5.77).
+    try expect(largest > 3.46 and largest < 5.8);
+}
+
+test "gpu learn: AdamW with AMSGrad - PyTorch's step, its decoupled decay and its largest second moment" {
+    // Three parameters through three updates, against PyTorch's AdamW(amsgrad=True) transcribed in f64: the first
+    // parameter's gradient spikes at the second update and falls at the third, where AMSGrad keeps the spike's second
+    // moment and Adam would not; the second's gradient is zero throughout - only the decay moves it; the third's
+    // changes sign.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var layout: kit_mlp.KitLayout = .{};
+    const count: u32 = 3;
+    const params_start: u32 = layout.reserveParams(count);
+    const adam: kit_mlp.KitAdamW = .reserve(&layout, params_start, count);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const start = [3]f32{ 0.5, -2, 1 };
+    const gradients = [3][3]f32{
+        .{ 1, 0, 0.3 },
+        .{ 10, 0, -0.2 },
+        .{ 0.1, 0, 0.4 },
+    };
+    const params_zeros: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(params_zeros, 0);
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    @memcpy(host_params[params_start..][0..count], &start);
+    pipe.upload(.params, host_params);
+    pipe.upload(.adam_m, params_zeros);
+    pipe.upload(.adam_v, params_zeros);
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 1);
+    adam.zeroLargestMoments(host_acts);
+    pipe.upload(.acts, host_acts);
+    const settings: kit_mlp.KitAdamW.Settings = .{ .learning_rate = 0.01, .weight_decay = 0.1 };
+    var weights = [3]f64{ 0.5, -2, 1 };
+    var first_moments = [3]f64{ 0, 0, 0 };
+    var second_moments = [3]f64{ 0, 0, 0 };
+    var largest_moments = [3]f64{ 0, 0, 0 };
+    const rate: f64 = settings.learning_rate;
+    const beta1: f64 = settings.beta1;
+    const beta2: f64 = settings.beta2;
+    for (gradients, 1..) |update_gradients, update| {
+        const host_grads: []f32 = try arena.alloc(f32, layout.params_floats);
+        @memset(host_grads, 0);
+        @memcpy(host_grads[params_start..][0..count], &update_gradients);
+        pipe.upload(.grads, host_grads);
+        adam.step(zn_mlp, &pipe, settings, @intCast(update));
+        const step_number: f64 = @floatFromInt(update);
+        const correction1: f64 = 1 - pow(beta1, step_number);
+        const correction2: f64 = 1 - pow(beta2, step_number);
+        for (0..count) |index| {
+            const gradient: f64 = update_gradients[index];
+            weights[index] *= 1 - rate * settings.weight_decay;
+            first_moments[index] = beta1 * first_moments[index] + (1 - beta1) * gradient;
+            second_moments[index] = beta2 * second_moments[index] + (1 - beta2) * gradient * gradient;
+            largest_moments[index] = @max(largest_moments[index], second_moments[index]);
+            const denominator: f64 = @sqrt(largest_moments[index]) / @sqrt(correction2) + settings.epsilon;
+            weights[index] -= (rate / correction1) * first_moments[index] / denominator;
+        }
+    }
+    const kit_params: []const f32 = pipe.readLatest(.params) orelse return error.NoReadback;
+    const kit_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..count) |index| {
+        try expectApproxEqAbs(weights[index], kit_params[params_start + index], 2e-6);
+        const kit_largest: f32 = kit_acts[adam.largest_second_moments_at + index];
+        try expectApproxEqAbs(largest_moments[index], kit_largest, 1e-7);
+    }
+    // The spike's second moment kept: past the third update's running one.
+    try expect(largest_moments[0] > second_moments[0]);
+    // The decay alone on the second: -2 shrunk three times by 1 - rate x decay.
+    const decay_per_update: f64 = 1 - rate * settings.weight_decay;
+    const decayed_alone: f64 = start[1] * pow(decay_per_update, @as(f64, 3));
+    try expectApproxEqAbs(decayed_alone, kit_params[params_start + 1], 1e-6);
+}
+
+/// The loss a skip network's gradient test differentiates: the sum over `rows` rows of `inputs` (each `stride` apart,
+/// from column 1) of the arriving weights times the host's outputs - whose gradient the kit's backward computes from
+/// those weights at its outputs.
+fn skipNetworkLoss(
+    network: kit_mlp.KitSkipNetwork,
+    host_params: []const f32,
+    inputs: []const f32,
+    rows: usize,
+    stride: usize,
+    arriving: []const f32,
+    scratch: kit_mlp.KitSkipNetwork.HostScratch,
+    output: []f32,
+) f64 {
+    const width: usize = network.shape.input_width;
+    var loss: f64 = 0;
+    for (0..rows) |row| {
+        const row_input: []const f32 = inputs[row * stride + 1 ..][0..width];
+        network.forwardHost(host_params, row_input, scratch, output);
+        for (output, 0..) |value, column| {
+            const weight: f64 = arriving[row * output.len + column];
+            loss += weight * value;
+        }
+    }
+    return loss;
+}
+
+test "gpu learn: the skip network - the kit's pass against the host's, every gradient against central differences" {
+    // A small SkipCatMLP - 5 inputs read from rows 7 apart at column 1, 8 hidden, depth 3, 4 outputs, 6 rows -
+    // initialised as PyTorch initialises it, its norms' gains and biases then moved off 1 and 0 so that their
+    // gradients show. The kit's outputs against the host's pass (within 1e-5); the kit's gradient of the loss
+    // sum(G out), G drawn at the outputs, against central differences of the host's - every one of its 360 parameters.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const shape: kit_mlp.KitSkipNetwork.Shape = .{ .input_width = 5, .hidden_width = 8, .depth = 3, .output_width = 4 };
+    const rows: u32 = 6;
+    const input_stride: u32 = 7;
+    var layout: kit_mlp.KitLayout = .{};
+    const inputs_at: u32 = layout.reserveActs(rows * input_stride);
+    const network: kit_mlp.KitSkipNetwork = .reserve(&layout, shape, rows);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    var generator: Random.DefaultPrng = .init(77);
+    const random: Random = generator.random();
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    network.writeInitialParams(random, host_params);
+    for (1..shape.depth) |layer| {
+        const norm_at: u32 = network.layerAt(@intCast(layer));
+        for (host_params[norm_at..][0 .. 2 * shape.hidden_width]) |*norm_parameter| {
+            norm_parameter.* += 0.6 * (random.float(f32) - 0.5);
+        }
+    }
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    const inputs: []f32 = host_acts[inputs_at..][0 .. rows * input_stride];
+    for (inputs) |*value| {
+        value.* = 2 * random.float(f32) - 1;
+    }
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    const arriving: []f32 = host_dacts[network.outputs_gradient_at..][0 .. rows * shape.output_width];
+    for (arriving) |*value| {
+        value.* = 2 * random.float(f32) - 1;
+    }
+    pipe.upload(.params, host_params);
+    pipe.upload(.acts, host_acts);
+    pipe.upload(.dacts, host_dacts);
+    const input: kit_mlp.RowColumns = .{ .offset = inputs_at, .row_stride = input_stride, .first_column = 1 };
+    network.forward(zn_mlp, &pipe, rows, input);
+    network.backward(zn_mlp, &pipe, rows, input, .overwrite);
+    const kit_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const kit_grads: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
+    var scratch: kit_mlp.KitSkipNetwork.HostScratch = try .init(arena, shape);
+    var host_output: [4]f32 = undefined;
+    for (0..rows) |row| {
+        const row_input: []const f32 = inputs[row * input_stride + 1 ..][0..shape.input_width];
+        network.forwardHost(host_params, row_input, scratch, &host_output);
+        for (host_output, 0..) |value, column| {
+            const kit_value: f32 = kit_acts[network.outputs_at + row * shape.output_width + column];
+            try expectApproxEqAbs(value, kit_value, 1e-5);
+        }
+    }
+    const step: f32 = 1e-2;
+    for (0..network.parameter_count) |index| {
+        const at: usize = network.params_start + index;
+        const kept: f32 = host_params[at];
+        host_params[at] = kept + step;
+        const above: f32 = host_params[at];
+        const loss_above: f64 =
+            skipNetworkLoss(network, host_params, inputs, rows, input_stride, arriving, scratch, &host_output);
+        host_params[at] = kept - step;
+        const below: f32 = host_params[at];
+        const loss_below: f64 =
+            skipNetworkLoss(network, host_params, inputs, rows, input_stride, arriving, scratch, &host_output);
+        host_params[at] = kept;
+        const difference: f64 = (loss_above - loss_below) / (above - below);
+        const kit_gradient: f64 = kit_grads[at];
+        const tolerance: f64 = 2e-3 + 1e-2 * @abs(difference);
+        try expect(@abs(difference - kit_gradient) <= tolerance);
+    }
+    scratch.deinit(arena);
+}
+
+test "gpu learn: the skip network along a direction - the host's tangent its differences', the kit's the host's" {
+    // A SkipCatMLP of 9 inputs read from rows 12 apart at column 2, 70 hidden - past one 64-wide block - depth 3, 5
+    // outputs, on 67 rows - past one block of rows - each row with a direction of its own, read from rows laid out as
+    // the inputs'; its norms' gains and biases moved off 1 and 0, so that the gain in the norm's tangent shows. On the
+    // host, in f64: each row's tangent against the central difference of its outputs at inputs 1e-5 along the
+    // direction either side - the tangent's arithmetic against the forward's own. On the kit's twin: the forward, then
+    // the tangent pass - its outputs' tangent against the host's to f32's rounding, and every value the forward kept
+    // the same bits after it.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const shape: kit_mlp.KitSkipNetwork.Shape = .{
+        .input_width = 9,
+        .hidden_width = 70,
+        .depth = 3,
+        .output_width = 5,
+    };
+    const rows: u32 = 67;
+    const input_stride: u32 = 12;
+    const first_column: u32 = 2;
+    var layout: kit_mlp.KitLayout = .{};
+    const inputs_at: u32 = layout.reserveActs(rows * input_stride);
+    const directions_at: u32 = layout.reserveActs(rows * input_stride);
+    const network: kit_mlp.KitSkipNetwork = .reserve(&layout, shape, rows);
+    const regions: kit_mlp.KitSkipNetwork.TangentRegions = network.reserveTangent(&layout);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    var generator: Random.DefaultPrng = .init(91);
+    const random: Random = generator.random();
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    network.writeInitialParams(random, host_params);
+    for (1..shape.depth) |layer| {
+        const norm_at: u32 = network.layerAt(@intCast(layer));
+        for (host_params[norm_at..][0 .. 2 * shape.hidden_width]) |*norm_parameter| {
+            norm_parameter.* += 0.6 * (random.float(f32) - 0.5);
+        }
+    }
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    for (host_acts[inputs_at..][0 .. rows * input_stride]) |*value| {
+        value.* = 2 * random.float(f32) - 1;
+    }
+    for (host_acts[directions_at..][0 .. rows * input_stride]) |*value| {
+        value.* = 2 * random.float(f32) - 1;
+    }
+    pipe.upload(.params, host_params);
+    pipe.upload(.acts, host_acts);
+    const input: kit_mlp.RowColumns = .{
+        .offset = inputs_at,
+        .row_stride = input_stride,
+        .first_column = first_column,
+    };
+    const direction: kit_mlp.RowColumns = .{
+        .offset = directions_at,
+        .row_stride = input_stride,
+        .first_column = first_column,
+    };
+    network.forward(zn_mlp, &pipe, rows, input);
+    // What the forward kept - its joined rows, sums, normalised rows, inverse spreads, scratch and outputs, one run of
+    // acts - copied before the tangent pass: the twin hands over its live buffer.
+    const kept_start: u32 = network.joined_at;
+    const kept_end: u32 = network.outputs_at + rows * shape.output_width;
+    const forward_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const kept_before: []f32 = try arena.dupe(f32, forward_acts[kept_start..kept_end]);
+    network.tangent(zn_mlp, &pipe, rows, direction, regions);
+    const kit_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    try expectEqualSlices(f32, kept_before, kit_acts[kept_start..kept_end]);
+    var scratch: kit_mlp.KitSkipNetwork.TangentHostScratch = try .init(arena, shape);
+    defer scratch.deinit(arena);
+    const width: usize = shape.input_width;
+    const outputs: usize = shape.output_width;
+    const row_input: []f64 = try arena.alloc(f64, width);
+    const row_direction: []f64 = try arena.alloc(f64, width);
+    const nudged_input: []f64 = try arena.alloc(f64, width);
+    const host_output: []f64 = try arena.alloc(f64, outputs);
+    const host_tangent: []f64 = try arena.alloc(f64, outputs);
+    const output_above: []f64 = try arena.alloc(f64, outputs);
+    const output_below: []f64 = try arena.alloc(f64, outputs);
+    const unread_tangent: []f64 = try arena.alloc(f64, outputs);
+    const step: f64 = 1e-5;
+    var largest_difference_gap: f64 = 0;
+    var largest_kit_gap: f64 = 0;
+    var largest_output_gap: f64 = 0;
+    for (0..rows) |row| {
+        const input_row_at: usize = inputs_at + row * input_stride + first_column;
+        const direction_row_at: usize = directions_at + row * input_stride + first_column;
+        for (row_input, row_direction, 0..) |*value, *direction_value, column| {
+            value.* = host_acts[input_row_at + column];
+            direction_value.* = host_acts[direction_row_at + column];
+        }
+        network.tangentHost(host_params, row_input, row_direction, scratch, host_output, host_tangent);
+        for (nudged_input, row_input, row_direction) |*nudged, value, direction_value| {
+            nudged.* = value + step * direction_value;
+        }
+        network.tangentHost(host_params, nudged_input, row_direction, scratch, output_above, unread_tangent);
+        for (nudged_input, row_input, row_direction) |*nudged, value, direction_value| {
+            nudged.* = value - step * direction_value;
+        }
+        network.tangentHost(host_params, nudged_input, row_direction, scratch, output_below, unread_tangent);
+        // Each gap as a share of the row's largest tangent: the scale its outputs move on.
+        var row_scale: f64 = 1e-3;
+        for (host_tangent) |tangent_value| {
+            row_scale = @max(row_scale, @abs(tangent_value));
+        }
+        for (0..outputs) |column| {
+            const difference: f64 = (output_above[column] - output_below[column]) / (2 * step);
+            const difference_gap: f64 = @abs(difference - host_tangent[column]) / row_scale;
+            largest_difference_gap = @max(largest_difference_gap, difference_gap);
+            const kit_tangent: f64 = kit_acts[regions.outputs_at + row * outputs + column];
+            const kit_gap: f64 = @abs(kit_tangent - host_tangent[column]) / row_scale;
+            largest_kit_gap = @max(largest_kit_gap, kit_gap);
+            const kit_output: f64 = kit_acts[network.outputs_at + row * outputs + column];
+            largest_output_gap = @max(largest_output_gap, @abs(kit_output - host_output[column]));
+        }
+    }
+    report.print("\n  the skip network's tangent: central differences {e:.2}, the kit's {e:.2}, outputs {e:.2}\n", .{
+        largest_difference_gap,
+        largest_kit_gap,
+        largest_output_gap,
+    });
+    try expect(largest_output_gap < 1e-5);
+    try expect(largest_difference_gap < 1e-5);
+    try expect(largest_kit_gap < 1e-4);
+}
+
+/// The slope of |value|, PyTorch's: the sign, 0 at 0 - the host's side of the autoencoder kernels' `absSlope`.
+fn slopeOfAbs(value: f32) f32 {
+    if (value > 0) {
+        return 1;
+    }
+    if (value < 0) {
+        return -1;
+    }
+    return 0;
+}
+
+test "gpu learn: the pose autoencoder's loss kernels - the reference's four losses and their gradients, on the host" {
+    // Three pairs of frames of four numbers, the third number still (spread 0) and each weighed its own: the frames'
+    // kernel's gradient at the decoder's outputs and its shares of the loss, against the reference's two frame losses
+    // computed here - and the shares' sum against the losses themselves, taken as the reference takes them (a mean over
+    // both frames, a mean over the pairs). Then the latents' kernel over three pairs of latents of three numbers, one
+    // of them exactly 0 (|z|'s slope 0 there), its gradient ADDED to one already at the latents.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var layout: kit_mlp.KitLayout = .{};
+    const pairs: u32 = 3;
+    const width: u32 = 4;
+    const latent_width: u32 = 3;
+    const frames_at: u32 = layout.reserveActs(2 * pairs * width);
+    const decoded_at: u32 = layout.reserveActs(2 * pairs * width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    const weights_at: u32 = layout.reserveActs(width);
+    const latents_at: u32 = layout.reserveActs(2 * pairs * latent_width);
+    const gradient_at: u32 = layout.reserveDacts(2 * pairs * width);
+    const terms_at: u32 = layout.reserveDacts(pairs * width);
+    const latent_gradient_at: u32 = layout.reserveDacts(2 * pairs * latent_width);
+    const latent_terms_at: u32 = layout.reserveDacts(pairs * latent_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const frames = [24]f32{
+        0.1, -0.4, 0.0, 1.2, 0.3,  0.2,  0.0, -0.9, -1.1, 0.5,  0.0, 0.4,
+        0.2, -0.1, 0.0, 1.0, 0.25, 0.35, 0.0, -0.6, -0.8, 0.45, 0.0, 0.1,
+    };
+    const decoded = [24]f32{
+        0.3,  -0.2, 0.7, 0.5, 0.5, 0.1,  -0.3, -0.4, -2.0, 0.3, 0.2,  0.3,
+        0.45, -0.1, 0.9, 0.6, 0.6, 0.25, -0.1, -0.2, -1.5, 0.4, -0.4, 0.2,
+    };
+    const spreads = [4]f32{ 0.5, 1.5, 0, 2 };
+    const weights = [4]f32{ 1, 2, 0.5, 0.25 };
+    const latents = [18]f32{
+        0.3,  -0.2,  0.0, 1.1, 0.4, -0.6, -0.5, 0.2, 0.9,
+        0.35, -0.25, 0.1, 1.0, 0.7, -0.6, -0.2, 0.2, 1.2,
+    };
+    const arriving = [18]f32{
+        0.01, -0.02, 0.03, 0.0,   0.05, -0.01, 0.02, 0.02,  -0.03,
+        0.04, 0.0,   0.01, -0.05, 0.03, 0.02,  0.01, -0.01, 0.0,
+    };
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[frames_at..][0..frames.len], &frames);
+    @memcpy(host_acts[decoded_at..][0..decoded.len], &decoded);
+    @memcpy(host_acts[spreads_at..][0..spreads.len], &spreads);
+    @memcpy(host_acts[weights_at..][0..weights.len], &weights);
+    @memcpy(host_acts[latents_at..][0..latents.len], &latents);
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    @memcpy(host_dacts[latent_gradient_at..][0..arriving.len], &arriving);
+    pipe.upload(.dacts, host_dacts);
+    pipe.params = .{
+        .rows = pairs,
+        .in_dim = width,
+        .x_off = frames_at,
+        .z_off = decoded_at,
+        .l_off = spreads_at,
+        .u_off = weights_at,
+        .dx_off = gradient_at,
+        .dy_off = terms_at,
+        .autoencoder_value_weight = 3,
+        .autoencoder_change_weight = 15,
+    };
+    pipe.run("autoencoder_reconstruction_gradient", pairs * width);
+    pipe.params = .{
+        .rows = pairs,
+        .in_dim = latent_width,
+        .x_off = latents_at,
+        .dx_off = latent_gradient_at,
+        .dy_off = latent_terms_at,
+        .autoencoder_value_weight = 0.01,
+        .autoencoder_change_weight = 0.1,
+    };
+    pipe.run("autoencoder_latent_gradient", pairs * latent_width);
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    // The frames': d loss / d decoded, and each (pair, number)'s share.
+    const value_count: f32 = float(pairs * width);
+    var frame_absolute_sum: f64 = 0;
+    var change_absolute_sum: f64 = 0;
+    var frame_terms_sum: f64 = 0;
+    for (0..pairs) |pair| {
+        for (0..width) |column| {
+            const first_at: usize = pair * width + column;
+            const second_at: usize = (pairs + pair) * width + column;
+            const spread: f32 = spreads[column];
+            const weight: f32 = weights[column];
+            const first_error: f32 = spread * decoded[first_at] - frames[first_at];
+            const second_error: f32 = spread * decoded[second_at] - frames[second_at];
+            const change_error: f32 = second_error - first_error;
+            const value_slope: f32 = 3 / (2 * value_count);
+            const change_slope: f32 = 15 / value_count * slopeOfAbs(change_error);
+            const first_gradient: f32 = spread * weight * (value_slope * slopeOfAbs(first_error) - change_slope);
+            const second_gradient: f32 = spread * weight * (value_slope * slopeOfAbs(second_error) + change_slope);
+            try expectApproxEqAbs(first_gradient, dacts[gradient_at + first_at], 1.0e-6);
+            try expectApproxEqAbs(second_gradient, dacts[gradient_at + second_at], 1.0e-6);
+            frame_absolute_sum += weight * (@abs(first_error) + @abs(second_error));
+            change_absolute_sum += weight * @abs(change_error);
+            frame_terms_sum += dacts[terms_at + pair * width + column];
+        }
+    }
+    // The reference's two frame losses: 3 x the mean over both frames, 15 x the mean over the pairs.
+    const frame_loss: f64 = 3 * frame_absolute_sum / (2 * value_count) + 15 * change_absolute_sum / value_count;
+    try expectApproxEqAbs(frame_loss, frame_terms_sum, 1.0e-5);
+    // The latents': the arriving gradient, plus the two latent losses' slopes.
+    const latent_count: f32 = float(pairs * latent_width);
+    var latent_loss: f64 = 0;
+    var latent_terms_sum: f64 = 0;
+    for (0..pairs) |pair| {
+        for (0..latent_width) |column| {
+            const first_at: usize = pair * latent_width + column;
+            const second_at: usize = (pairs + pair) * latent_width + column;
+            const change: f32 = latents[second_at] - latents[first_at];
+            const value_slope: f32 = 0.01 / (2 * latent_count);
+            const change_slope: f32 = 0.1 / latent_count * slopeOfAbs(change);
+            const first_gradient: f32 = arriving[first_at] + value_slope * slopeOfAbs(latents[first_at]) - change_slope;
+            const second_gradient: f32 = arriving[second_at] + value_slope * slopeOfAbs(latents[second_at]) +
+                change_slope;
+            try expectApproxEqAbs(first_gradient, dacts[latent_gradient_at + first_at], 1.0e-6);
+            try expectApproxEqAbs(second_gradient, dacts[latent_gradient_at + second_at], 1.0e-6);
+            latent_loss += 0.01 * (@abs(latents[first_at]) + @abs(latents[second_at])) / (2 * latent_count);
+            latent_loss += 0.1 * @abs(change) / latent_count;
+            latent_terms_sum += dacts[latent_terms_at + pair * latent_width + column];
+        }
+    }
+    try expectApproxEqAbs(latent_loss, latent_terms_sum, 1.0e-6);
+    // The latent at exactly 0 (pair 0's third) takes no slope from |z|: its gradient is the arriving one less the
+    // change's.
+    const zero_change_slope: f32 = 0.1 / latent_count * slopeOfAbs(latents[pairs * latent_width + 2] - latents[2]);
+    try expectApproxEqAbs(arriving[2] - zero_change_slope, dacts[latent_gradient_at + 2], 1.0e-6);
+}
+
+/// The text of a file under the working directory, from `gpa` - or the test skipped where it is not there.
+fn readMotionFile(gpa: Allocator, path: []const u8) ![]u8 {
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io: Io = threaded.io();
+    var file: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch return error.SkipZigTest;
+    defer file.close(io);
+    const info: Io.File.Stat = try file.stat(io);
+    const bytes: []u8 = try gpa.alloc(u8, info.size);
+    errdefer gpa.free(bytes);
+    _ = try file.readPositionalAll(io, bytes, 0);
+    return bytes;
+}
+
+/// A ROW OF THE DATA AT ANOTHER SPEED ON THE HOST, as `timescale_rows` reads it: frame `frame` of the window, the
+/// motion `frame` x speed frames' time after its first - between the lower row and the upper where that is not whole,
+/// a contact the nearer's - a pushed window's push still held at that frame added to every number but a contact and
+/// the travel (`zm.restSpringShare` at `push_rate` a frame), and every velocity and the travel times the speed, moved
+/// by the speed's change times its offset over its scale.
+fn timescaledRowHost(
+    table: []const f32,
+    width: usize,
+    window: character_flow_kit.TimescaledWindow,
+    frame: u32,
+    readings: []const f32,
+    velocity_offsets: []const f32,
+    push_rate: f32,
+    out_row: []f32,
+) void {
+    const time: f32 = float(frame) * window.speed;
+    const whole: usize = @trunc(time);
+    const share: f32 = time - float(whole);
+    const first_row: usize = @trunc(window.first_row);
+    const lower_row: usize = first_row + whole;
+    const upper_row: usize = if (share > 0) lower_row + 1 else lower_row;
+    const push_row: usize = @trunc(window.push_row);
+    const push_left: f32 = zm.restSpringShare(f32, push_rate, float(frame)) * window.push_share;
+    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const travel: f32 = float(@backingInt(zn_mlp.TimescaleColumn.travel));
+    for (out_row, readings, velocity_offsets, 0..) |*number, reading, offset_share, column| {
+        const lower_value: f32 = table[lower_row * width + column];
+        const upper_value: f32 = table[upper_row * width + column];
+        const between: f32 = (1 - share) * lower_value + share * upper_value;
+        const nearer: f32 = if (share < 0.5) lower_value else upper_value;
+        const value: f32 = if (reading == nearest) nearer else between;
+        const is_pushed: bool = window.push_share > 0 and reading != nearest and reading != travel;
+        const push_way: f32 = table[push_row * width + column] - table[first_row * width + column];
+        const pushed_value: f32 = if (is_pushed) value + push_left * push_way else value;
+        const sped_value: f32 = window.speed * pushed_value + (window.speed - 1) * offset_share;
+        const is_sped: bool = reading == velocity or reading == travel;
+        number.* = if (is_sped) sped_value else pushed_value;
+    }
+}
+
+test "gpu learn: the data at another speed - frames between frames, velocities and countdowns scaled" {
+    // A table of four frames of four numbers - a velocity, a place, a contact, a velocity - on the twin, and three
+    // windows of three frames (a chunk of two after the first): from frame 0 at the data's speed, from frame 1 half as
+    // fast, from frame 0 one and a half times as fast. Each window's frame k at k x its speed's time, between its two
+    // rows where that is not whole, its contact the nearer's, its velocities scaled; the rows laid frame by frame. Then
+    // each window's frame 1's rise goal, its countdown divided by the speed and none past the cap.
+    const gpa: Allocator = testing_allocator;
+    const width: u32 = 4;
+    const table = [16]f32{
+        1, 10, 0, 2, // frame 0
+        2, 20, 1, 4, // frame 1
+        4, 30, 1, 6, // frame 2
+        8, 40, 0, 8, // frame 3
+    };
+    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const interpolated: f32 = float(@backingInt(zn_mlp.TimescaleColumn.interpolated));
+    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const readings = [4]f32{ velocity, interpolated, nearest, velocity };
+    // The first velocity normalised with an offset of 0, the second with an offset of 3 times its scale.
+    const velocity_offsets = [4]f32{ 0, 0, 0, 3 };
+    const windows = [3]character_flow_kit.TimescaledWindow{
+        .{ .first_row = 0, .speed = 1 },
+        .{ .first_row = 1, .speed = 0.5 },
+        .{ .first_row = 0, .speed = 1.5 },
+    };
+    // The goals: frame 2 a rise 0.6 caps away, frame 3 up and staying up; frames 0 and 1 a rise 0.95 away.
+    const goals = [8]f32{ 0.95, 1, 0.95, 1, 0.6, 1, 0, 1 };
+    const table_at: u32 = 0;
+    const readings_at: u32 = 16;
+    const offsets_at: u32 = 20;
+    const windows_at: u32 = 24;
+    const goals_at: u32 = 40;
+    const rows_at: u32 = 48;
+    const sped_goals_at: u32 = 88;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = 128;
+    pipe.uploadAt(.acts, table_at, &table);
+    pipe.uploadAt(.acts, readings_at, &readings);
+    pipe.uploadAt(.acts, offsets_at, &velocity_offsets);
+    pipe.uploadAt(.acts, windows_at, character_flow_kit.TimescaledWindow.floatsOf(&windows));
+    pipe.uploadAt(.acts, goals_at, &goals);
+    // The nine rows, a call of five and a call of four: every window's first frame, then every window's frame 1, then
+    // every window's frame 2.
+    for ([2][2]u32{ .{ 0, 5 }, .{ 5, 4 } }) |call| {
+        pipe.params = .{
+            .rows = call[1],
+            .in_dim = width,
+            .x_off = table_at,
+            .t_off = windows_at,
+            .u_off = readings_at,
+            .l_off = offsets_at,
+            .y_off = rows_at + call[0] * width,
+            .timescale_pairs = windows.len,
+            .timescale_first_row = call[0],
+        };
+        pipe.run("timescale_rows", call[1] * width);
+    }
+    pipe.params = .{ .rows = windows.len, .x_off = goals_at, .t_off = windows_at, .y_off = sped_goals_at };
+    pipe.run("timescale_goals", windows.len);
+    var rows: [36]f32 = undefined;
+    var rows_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, rows_at, rows.len);
+    rows_request.wait(&rows);
+    var sped_goals: [6]f32 = undefined;
+    var goals_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, sped_goals_at, sped_goals.len);
+    goals_request.wait(&sped_goals);
+    // A velocity v at speed s is s v + (s - 1) offset; a frame halfway between two, where the share is a half, takes
+    // the upper frame's contact.
+    const expected = [36]f32{
+        1, 10, 0, 2, // the data's speed, frame 0: table frame 0
+        1, 20, 1, 0.5, // half as fast, frame 0: table frame 1, velocities halved - the second 2, moved by -0.5 x 3
+        1.5, 10, 0, 4.5, // one and a half times as fast, frame 0: table frame 0, velocities x 1.5, moved by 0.5 x 3
+        2, 20, 1, 4, // the data's speed, frame 1: table frame 1, exactly
+        1.5, 25, 1, 1, // half as fast, frame 1: halfway from table frame 1 to 2, (3, 25, 1, 5), slowed
+        4.5, 25, 1, 9, // one and a half, frame 1: halfway from table frame 1 to 2, (3, 25, 1, 5), sped
+        4, 30, 1, 6, // the data's speed, frame 2: table frame 2
+        2, 30, 1, 1.5, // half as fast, frame 2: a whole frame on, table frame 2, slowed
+        12, 40, 0, 13.5, // one and a half, frame 2: three frames on, table frame 3, sped
+    };
+    for (expected, rows, 0..) |expected_number, number, index| {
+        try expectApproxEqAbs(expected_number, number, 1.0e-6);
+        // The host's reading of the same row, as the trainer's checks use it.
+        const batch_row: u32 = @intCast(index / width);
+        const window_count: u32 = windows.len;
+        const window: character_flow_kit.TimescaledWindow = windows[batch_row % window_count];
+        const window_frame: u32 = batch_row / window_count;
+        var host_row: [4]f32 = undefined;
+        timescaledRowHost(&table, width, window, window_frame, &readings, &velocity_offsets, 0, &host_row);
+        try expectApproxEqAbs(host_row[index % width], number, 1.0e-6);
+    }
+    // The goals at frame 1: at the data's speed, table frame 1's own; half as fast, the nearer of frames 1 and 2 -
+    // frame 2's 0.6 twice as far, past the cap, none; one and a half times as fast, frame 2's 0.6 at 0.4.
+    const expected_goals = [6]f32{ 0.95, 1, 0, 0, 0.4, 1 };
+    for (expected_goals, sped_goals) |expected_goal, goal| {
+        try expectApproxEqAbs(expected_goal, goal, 1.0e-6);
+    }
+}
+
+test "gpu learn: a pushed window - its first frame partway to its partner, then eased back, travel and contact kept" {
+    // The four frames of the speed's test - a number of travel, a place, a contact, a velocity - and three windows of
+    // three frames laid window by window, as the chunk autoencoder reads them, a push's spring at 0.5 a frame:
+    //   A from frame 0 at the data's speed, pushed half of the way toward frame 3;
+    //   B from frame 0 one and a half times as fast, pushed a quarter of the way toward frame 2;
+    //   C from frame 1, unpushed - the table's rows themselves.
+    // A pushed number at frame k moves by (1 + 0.5 k) e^(-0.5 k) of its push: all of it at the first frame, 0.910 at
+    // the second, 0.736 at the third. The travel and the contact never move; a velocity is pushed, then sped.
+    const gpa: Allocator = testing_allocator;
+    const width: u32 = 4;
+    const table = [16]f32{
+        1, 10, 0, 2, // frame 0
+        2, 20, 1, 4, // frame 1
+        4, 30, 1, 6, // frame 2
+        8, 40, 0, 8, // frame 3
+    };
+    const travel: f32 = float(@backingInt(zn_mlp.TimescaleColumn.travel));
+    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const interpolated: f32 = float(@backingInt(zn_mlp.TimescaleColumn.interpolated));
+    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const readings = [4]f32{ travel, interpolated, nearest, velocity };
+    const velocity_offsets = [4]f32{ 0, 0, 0, 3 };
+    const windows = [3]character_flow_kit.TimescaledWindow{
+        .{ .first_row = 0, .speed = 1, .push_row = 3, .push_share = 0.5 },
+        .{ .first_row = 0, .speed = 1.5, .push_row = 2, .push_share = 0.25 },
+        .{ .first_row = 1, .speed = 1 },
+    };
+    const push_rate: f32 = 0.5;
+    const window_frames: u32 = 3;
+    const table_at: u32 = 0;
+    const readings_at: u32 = 16;
+    const offsets_at: u32 = 20;
+    const windows_at: u32 = 24;
+    const rows_at: u32 = 40;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = 128;
+    pipe.uploadAt(.acts, table_at, &table);
+    pipe.uploadAt(.acts, readings_at, &readings);
+    pipe.uploadAt(.acts, offsets_at, &velocity_offsets);
+    pipe.uploadAt(.acts, windows_at, character_flow_kit.TimescaledWindow.floatsOf(&windows));
+    const frame_rows: u32 = windows.len * window_frames;
+    pipe.params = .{
+        .rows = frame_rows,
+        .in_dim = width,
+        .x_off = table_at,
+        .t_off = windows_at,
+        .u_off = readings_at,
+        .l_off = offsets_at,
+        .y_off = rows_at,
+        .timescale_window_frames = window_frames,
+        .timescale_push_rate = push_rate,
+    };
+    pipe.run("timescale_rows", frame_rows * width);
+    var rows: [36]f32 = undefined;
+    var rows_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, rows_at, rows.len);
+    rows_request.wait(&rows);
+    const expected = [36]f32{
+        1, 25, 0, 5, // A, frame 0: frame 0 and half its way to frame 3, (7, 30, 0, 6), but for the travel and contact
+        2, 33.64694, 1, 6.729388, // A, frame 1: frame 1, and 0.910 of the half way
+        4, 41.036383, 1, 8.207277, // A, frame 2: frame 2, and 0.736 of it
+        1.5, 15, 0, 6, // B, frame 0: frame 0 and a quarter of its way to frame 2, (3, 20, 1, 4), sped
+        4.5, 29.54898, 1, 10.364694, // B, frame 1: halfway from frame 1 to 2, (3, 25, 1, 5), pushed, sped
+        12, 43.678794, 0, 14.603638, // B, frame 2: frame 3, pushed, sped
+        2, 20, 1, 4, // C: the table's frames 1 to 3, as they are
+        4, 30, 1, 6,
+        8, 40, 0, 8,
+    };
+    for (expected, rows, 0..) |expected_number, number, index| {
+        try expectApproxEqAbs(expected_number, number, 1.0e-5);
+        const frame_row: usize = index / width;
+        const window: character_flow_kit.TimescaledWindow = windows[frame_row / window_frames];
+        const window_frame: u32 = @intCast(frame_row % window_frames);
+        var host_row: [4]f32 = undefined;
+        timescaledRowHost(&table, width, window, window_frame, &readings, &velocity_offsets, push_rate, &host_row);
+        try expectApproxEqAbs(host_row[index % width], number, 1.0e-5);
+    }
+}
+
+/// A CHUNK's FRAME REBUILT ON THE HOST, as `chunk_autoencoder_gradient` rebuilds it: frame `frame` of a window's row
+/// ([x_0 | x_1 .. x_C], `width` numbers a frame), number `column`, from the decoder's changes for the chunk (`changes`,
+/// C frames of `width`) - x_0 itself at frame 0, x_0 + s d_k after it.
+fn chunkFrameRebuiltHost(
+    window_row: []const f32,
+    changes: []const f32,
+    spread: f32,
+    width: usize,
+    frame: usize,
+    column: usize,
+) f32 {
+    const first_value: f32 = window_row[column];
+    if (frame == 0) {
+        return first_value;
+    }
+    return first_value + spread * changes[(frame - 1) * width + column];
+}
+
+test "gpu learn: a rollout's chunks and room - the start given, every chunk whole, none for a rollout of none" {
+    // Twenty frames in chunks of six (`rolloutChunks`' worked example): nineteen after the start, four chunks, a room
+    // of twenty-five. A start alone needs no chunk; one frame past it, a whole chunk; a flow only trained, no room.
+    try expectEqual(@as(u32, 4), character_flow_kit.rolloutChunks(20, 6));
+    try expectEqual(@as(u32, 25), character_flow_kit.rolloutRoomFrames(20, 6));
+    try expectEqual(@as(u32, 0), character_flow_kit.rolloutChunks(1, 6));
+    try expectEqual(@as(u32, 1), character_flow_kit.rolloutRoomFrames(1, 6));
+    try expectEqual(@as(u32, 1), character_flow_kit.rolloutChunks(2, 6));
+    try expectEqual(@as(u32, 7), character_flow_kit.rolloutRoomFrames(2, 6));
+    try expectEqual(@as(u32, 0), character_flow_kit.rolloutChunks(0, 6));
+    try expectEqual(@as(u32, 0), character_flow_kit.rolloutRoomFrames(0, 6));
+    // A chunk of one frame - the reference's - rolls out frame by frame: the room is the frames asked.
+    try expectEqual(@as(u32, 19), character_flow_kit.rolloutChunks(20, 1));
+    try expectEqual(@as(u32, 20), character_flow_kit.rolloutRoomFrames(20, 1));
+}
+
+test "gpu learn: the chunk code's kernels - windows row by row, the chunk's losses, the code's flow, a chunk decoded" {
+    // Each chunk-code kernel on the twin against the host's arithmetic, on hand-made numbers: five frames of three
+    // numbers (a velocity, a place, a contact) and two windows of a frame and a chunk of two after it - from frame 0
+    // at the data's speed, from frame 1 half as fast.
+    //   1. The windows' rows, window by window (`timescale_rows`): each frame against the host's reading.
+    //   2. The chunk autoencoder's losses for arbitrary decoder outputs (`chunk_autoencoder_gradient`): each frame
+    //      rebuilt as x_0 + s d_k, the gradient and each number's share of the loss against the host's.
+    //   3. The code's gradient (`chunk_code_gradient`): the decoder's input gradient's code columns, the L1 added.
+    //   4. The flow's training rows for codes of two numbers after a frame of three (`code_flow_rows`): path, noised
+    //      condition, goal, time and target against the host's reading of the same draws.
+    //   5. A sample begun (`code_sample_begin`) and one Euler step (`flow_sample_step`), the time in its column past
+    //      the frame.
+    //   6. The decoder's inputs, the code clipped and un-normalised (`chunk_decoder_inputs`), and a chunk decoded into
+    //      the rollouts' room (`chunk_decode_frames`).
+    //   7. The pipe cleared for a job after this one (`kit_mlp.clearBuffers`).
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const width: u32 = 3;
+    const chunk_frames: u32 = 2;
+    const window_count: u32 = 2;
+    const window_frames: u32 = chunk_frames + 1;
+    const window_width: u32 = window_frames * width;
+    const chunk_width: u32 = chunk_frames * width;
+    const code_width: u32 = 2;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const table = [15]f32{
+        1.0, 0.5, 0, // frame 0
+        2.0, 0.7, 1, // frame 1
+        3.0, 0.4, 1, // frame 2
+        5.0, 0.1, 0, // frame 3
+        8.0, 0.3, 0, // frame 4
+    };
+    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const interpolated: f32 = float(@backingInt(zn_mlp.TimescaleColumn.interpolated));
+    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const readings = [3]f32{ velocity, interpolated, nearest };
+    const velocity_offsets = [3]f32{ 0.5, 0, 0 };
+    const windows = [2]character_flow_kit.TimescaledWindow{
+        .{ .first_row = 0, .speed = 1 },
+        .{ .first_row = 1, .speed = 0.5 },
+    };
+    const spreads = [3]f32{ 0.5, 2, 1 };
+    const weights = [3]f32{ 1, 0.25, 3 };
+    // The decoder's outputs: each window's two frames' changes, in the spreads' units.
+    const decoded = [12]f32{ 0.4, -0.2, 0.9, 1.6, 0.1, 0.3, -0.5, 0.05, 0.7, 0.2, -0.3, 1.1 };
+    // The decoder's inputs' gradient, [x_0 | code] a row, and the codes the encoder wrote.
+    const decoder_input_gradient = [10]f32{ 0.1, 0.2, 0.3, -0.04, 0.06, 0.5, 0.6, 0.7, 0.02, -0.08 };
+    const codes = [4]f32{ 0.3, -0.7, 0, 1.2 };
+    const code_spreads = [2]f32{ 0.8, 1.3 };
+    const row_goals = [4]f32{ 0.5, 1, 0, 0 };
+    const sample_noise = [4]f32{ 0.2, -1.1, 0.9, 0.4 };
+    // The network's velocities for the Euler step, a code's two numbers a rollout.
+    const sample_velocities = [4]f32{ 0.5, -0.25, 1, 2 };
+    const code_bounds = [4]f32{ -1, -0.5, 1, 0.5 };
+    const code_scales = [2]f32{ 2, 3 };
+    const code_offsets = [2]f32{ 0.1, -0.2 };
+    var layout: kit_mlp.KitLayout = .{};
+    const table_at: u32 = layout.reserveActs(table.len);
+    const readings_at: u32 = layout.reserveActs(width);
+    const offsets_at: u32 = layout.reserveActs(width);
+    const windows_at: u32 = layout.reserveActs(window_count * zn_mlp.timescale_window_floats);
+    const window_rows_at: u32 = layout.reserveActs(window_count * window_width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    const weights_at: u32 = layout.reserveActs(width);
+    const decoded_at: u32 = layout.reserveActs(window_count * chunk_width);
+    const codes_at: u32 = layout.reserveActs(window_count * code_width);
+    const code_spreads_at: u32 = layout.reserveActs(code_width);
+    const goals_at: u32 = layout.reserveActs(window_count * goal_width);
+    const stride: u32 = code_width + width + goal_width + 1;
+    const input_rows_at: u32 = layout.reserveActs(window_count * stride);
+    const noise_at: u32 = layout.reserveActs(window_count * code_width);
+    const points_at: u32 = layout.reserveActs(window_count * code_width);
+    const velocities_at: u32 = layout.reserveActs(window_count * code_width);
+    const bounds_at: u32 = layout.reserveActs(2 * code_width);
+    const code_scales_at: u32 = layout.reserveActs(code_width);
+    const code_offsets_at: u32 = layout.reserveActs(code_width);
+    const decoder_inputs_at: u32 = layout.reserveActs(window_count * (width + code_width));
+    const room_at: u32 = layout.reserveActs(chunk_frames * window_count * width);
+    // The rollouts' frames before, packed rows: here each window's first frame.
+    const before_rows_at: u32 = layout.reserveActs(window_count * width);
+    const chunk_gradient_at: u32 = layout.reserveDacts(window_count * chunk_width);
+    const chunk_terms_at: u32 = layout.reserveDacts(window_count * chunk_width);
+    const input_gradient_at: u32 = layout.reserveDacts(window_count * (width + code_width));
+    const code_gradient_at: u32 = layout.reserveDacts(window_count * code_width);
+    const code_terms_at: u32 = layout.reserveDacts(window_count * code_width);
+    const targets_at: u32 = layout.reserveDacts(window_count * code_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[table_at..][0..table.len], &table);
+    @memcpy(host_acts[readings_at..][0..width], &readings);
+    @memcpy(host_acts[offsets_at..][0..width], &velocity_offsets);
+    const window_floats: []const f32 = character_flow_kit.TimescaledWindow.floatsOf(&windows);
+    @memcpy(host_acts[windows_at..][0..window_floats.len], window_floats);
+    @memcpy(host_acts[spreads_at..][0..width], &spreads);
+    @memcpy(host_acts[weights_at..][0..width], &weights);
+    @memcpy(host_acts[decoded_at..][0..decoded.len], &decoded);
+    @memcpy(host_acts[codes_at..][0..codes.len], &codes);
+    @memcpy(host_acts[code_spreads_at..][0..code_width], &code_spreads);
+    @memcpy(host_acts[goals_at..][0..row_goals.len], &row_goals);
+    @memcpy(host_acts[noise_at..][0..sample_noise.len], &sample_noise);
+    @memcpy(host_acts[bounds_at..][0..code_bounds.len], &code_bounds);
+    @memcpy(host_acts[code_scales_at..][0..code_width], &code_scales);
+    @memcpy(host_acts[code_offsets_at..][0..code_width], &code_offsets);
+    @memcpy(host_acts[velocities_at..][0..sample_velocities.len], &sample_velocities);
+    var before_rows: [6]f32 = undefined;
+    for (windows, 0..) |window, window_index| {
+        const before_row: []f32 = before_rows[window_index * width ..][0..width];
+        timescaledRowHost(&table, width, window, 0, &readings, &velocity_offsets, 0, before_row);
+    }
+    @memcpy(host_acts[before_rows_at..][0..before_rows.len], &before_rows);
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    @memcpy(host_dacts[input_gradient_at..][0..decoder_input_gradient.len], &decoder_input_gradient);
+    pipe.upload(.dacts, host_dacts);
+    // THE WINDOWS, ROW BY ROW: each window's three frames one wide row.
+    pipe.params = .{
+        .rows = window_count * window_frames,
+        .in_dim = width,
+        .x_off = table_at,
+        .t_off = windows_at,
+        .u_off = readings_at,
+        .l_off = offsets_at,
+        .y_off = window_rows_at,
+        .timescale_pairs = window_count,
+        .timescale_window_frames = window_frames,
+    };
+    pipe.run("timescale_rows", window_count * window_frames * width);
+    // THE CHUNK's LOSSES, THE CODE's GRADIENT.
+    const value_weight: f32 = 3;
+    const change_weight: f32 = 15;
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = width,
+        .x_off = window_rows_at,
+        .z_off = decoded_at,
+        .l_off = spreads_at,
+        .u_off = weights_at,
+        .dx_off = chunk_gradient_at,
+        .dy_off = chunk_terms_at,
+        .autoencoder_value_weight = value_weight,
+        .autoencoder_change_weight = change_weight,
+        .flow_chunk_frames = chunk_frames,
+    };
+    pipe.run("chunk_autoencoder_gradient", window_count * chunk_width);
+    const code_weight: f32 = 0.01;
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .dy_off = input_gradient_at,
+        .dx_off = code_gradient_at,
+        .stride = width + code_width,
+        .col = width,
+        .autoencoder_value_weight = code_weight,
+        .code_terms_off = code_terms_at,
+    };
+    pipe.run("chunk_code_gradient", window_count * code_width);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const window_rows: []const f32 = acts[window_rows_at..][0 .. window_count * window_width];
+    var host_row: [3]f32 = undefined;
+    for (windows, 0..) |window, window_index| {
+        for (0..window_frames) |frame| {
+            timescaledRowHost(&table, width, window, @intCast(frame), &readings, &velocity_offsets, 0, &host_row);
+            const row: []const f32 = window_rows[window_index * window_width + frame * width ..][0..width];
+            for (host_row, row) |host_number, number| {
+                try expectApproxEqAbs(host_number, number, 1.0e-6);
+            }
+        }
+    }
+    const value_count: f32 = float(window_count * chunk_width);
+    for (0..window_count) |window| {
+        const window_row: []const f32 = window_rows[window * window_width ..][0..window_width];
+        for (0..chunk_frames) |chunk_frame| {
+            for (0..width) |column| {
+                const changes: []const f32 = decoded[window * chunk_width ..][0..chunk_width];
+                const spread: f32 = spreads[column];
+                const frame: usize = chunk_frame + 1;
+                const value: f32 = window_row[frame * width + column];
+                const value_before: f32 = window_row[chunk_frame * width + column];
+                const made: f32 = chunkFrameRebuiltHost(window_row, changes, spread, width, frame, column);
+                const made_before: f32 = chunkFrameRebuiltHost(window_row, changes, spread, width, chunk_frame, column);
+                const value_error: f32 = made - value;
+                const change_error: f32 = (made - made_before) - (value - value_before);
+                var change_slope: f32 = slopeOfAbs(change_error);
+                if (frame < chunk_frames) {
+                    const value_after: f32 = window_row[(frame + 1) * width + column];
+                    const frame_after: usize = frame + 1;
+                    const made_after: f32 =
+                        chunkFrameRebuiltHost(window_row, changes, spread, width, frame_after, column);
+                    change_slope -= slopeOfAbs((made_after - made) - (value_after - value));
+                }
+                const weight: f32 = weights[column];
+                const slope: f32 = value_weight * weight * slopeOfAbs(value_error) / value_count +
+                    change_weight * weight * change_slope / value_count;
+                const term: f32 = value_weight * weight * @abs(value_error) / value_count +
+                    change_weight * weight * @abs(change_error) / value_count;
+                const index: usize = window * chunk_width + chunk_frame * width + column;
+                try expectApproxEqAbs(spread * slope, dacts[chunk_gradient_at + index], 1.0e-5);
+                try expectApproxEqAbs(term, dacts[chunk_terms_at + index], 1.0e-5);
+            }
+        }
+        for (0..code_width) |column| {
+            const code: f32 = codes[window * code_width + column];
+            const code_count: f32 = float(window_count * code_width);
+            const upstream: f32 = decoder_input_gradient[window * (width + code_width) + width + column];
+            const expected: f32 = upstream + code_weight * slopeOfAbs(code) / code_count;
+            const index: usize = window * code_width + column;
+            try expectApproxEqAbs(expected, dacts[code_gradient_at + index], 1.0e-6);
+            try expectApproxEqAbs(code_weight * @abs(code) / code_count, dacts[code_terms_at + index], 1.0e-6);
+        }
+    }
+    // THE FLOW OVER CODES: its training rows, its targets.
+    const seed: u32 = 23;
+    const sigma: f32 = 0.5;
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = window_rows_at,
+        .count = window_width,
+        .l_off = code_spreads_at,
+        .u_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = sigma,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+    };
+    pipe.run("code_flow_rows", window_count * (code_width + width));
+    const row_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const row_dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const source_seed: u32 = zn_mlp.latStepSeed(seed, 0);
+    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+    const share_seed: u32 = zn_mlp.latStepSeed(seed, 2);
+    const condition_seed: u32 = zn_mlp.latStepSeed(seed, 3);
+    for (0..window_count) |row| {
+        const row_index: u32 = @intCast(row);
+        const time: f32 = zn_mlp.latUniform(time_seed, row_index);
+        const rest: f32 = 1 - time;
+        const path_scale: f32 = 1 / @sqrt(time * time + rest * rest);
+        const share: f32 = sigma * zn_mlp.latUniform(share_seed, row_index);
+        const row_at: usize = input_rows_at + row * stride;
+        for (0..code_width) |column| {
+            const column_index: u32 = @intCast(column);
+            const source: f32 = code_spreads[column] * zn_mlp.latGaussian(source_seed, row_index, column_index);
+            const code: f32 = codes[row * code_width + column];
+            const path_point: f32 = (1 - time) * source + time * code;
+            try expectApproxEqAbs(path_scale * path_point, row_acts[row_at + column], 1.0e-5);
+            try expectApproxEqAbs(code - source, row_dacts[targets_at + row * code_width + column], 1.0e-5);
+        }
+        for (0..width) |column| {
+            const column_index: u32 = @intCast(column);
+            const noise: f32 = spreads[column] * zn_mlp.latGaussian(condition_seed, row_index, column_index);
+            const first_value: f32 = window_rows[row * window_width + column];
+            const condition_at: usize = row_at + code_width + column;
+            try expectApproxEqAbs(first_value + share * noise, row_acts[condition_at], 1.0e-5);
+        }
+        for (0..goal_width) |goal_column| {
+            const goal: f32 = row_goals[row * goal_width + goal_column];
+            try expectEqual(goal, row_acts[row_at + code_width + width + goal_column]);
+        }
+        try expectEqual(time, row_acts[row_at + code_width + width + goal_width]);
+    }
+    // ITS SAMPLE BEGUN from the windows' first frames as the rollouts' frames before, one Euler step, the decoder's
+    // inputs, and the chunk decoded into the room.
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = code_width,
+        .x_off = noise_at,
+        .z_off = before_rows_at,
+        .u_off = points_at,
+        .l_off = code_spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .flow_time = 0,
+        .flow_goal_off = goals_at,
+        .flow_goal_elapsed = 0.1,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+    };
+    pipe.run("code_sample_begin", window_count * (code_width + width));
+    const step_share: f32 = 0.25;
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = code_width,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .z_off = velocities_at,
+        .u_off = points_at,
+        .l_off = code_spreads_at,
+        .flow_step = step_share,
+        .flow_time = step_share,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+    };
+    pipe.run("flow_sample_step", window_count * code_width);
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = code_width,
+        .z_off = before_rows_at,
+        .u_off = points_at,
+        .l_off = bounds_at,
+        .x_off = code_scales_at,
+        .t_off = code_offsets_at,
+        .y_off = decoder_inputs_at,
+        .flow_condition_width = width,
+    };
+    pipe.run("chunk_decoder_inputs", window_count * (width + code_width));
+    pipe.params = .{
+        .rows = window_count,
+        .in_dim = width,
+        .x_off = decoded_at,
+        .z_off = before_rows_at,
+        .l_off = spreads_at,
+        .u_off = room_at,
+        .flow_chunk_frames = chunk_frames,
+    };
+    pipe.run("chunk_decode_frames", window_count * chunk_width);
+    const sampled: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const step_rest: f32 = 1 - step_share;
+    const scale_after_step: f32 = 1 / @sqrt(step_share * step_share + step_rest * step_rest);
+    for (0..window_count) |row| {
+        const row_at: usize = input_rows_at + row * stride;
+        for (0..code_width) |column| {
+            const index: usize = row * code_width + column;
+            const point: f32 = code_spreads[column] * sample_noise[index] +
+                step_share * code_spreads[column] * sample_velocities[index];
+            try expectApproxEqAbs(point, sampled[points_at + index], 1.0e-5);
+            try expectApproxEqAbs(scale_after_step * point, sampled[row_at + column], 1.0e-5);
+            const lowest: f32 = code_bounds[column];
+            const highest: f32 = code_bounds[code_width + column];
+            const code: f32 = clamp(point, lowest, highest) * code_scales[column] + code_offsets[column];
+            const input_at: usize = decoder_inputs_at + row * (width + code_width) + width + column;
+            try expectApproxEqAbs(code, sampled[input_at], 1.0e-5);
+        }
+        for (0..width) |column| {
+            const before: f32 = before_rows[row * width + column];
+            try expectEqual(before, sampled[row_at + code_width + column]);
+            try expectEqual(before, sampled[decoder_inputs_at + row * (width + code_width) + column]);
+            for (0..chunk_frames) |chunk_frame| {
+                const change: f32 = spreads[column] * decoded[row * chunk_width + chunk_frame * width + column];
+                const room_index: usize = room_at + (chunk_frame * window_count + row) * width + column;
+                try expectApproxEqAbs(before + change, sampled[room_index], 1.0e-5);
+            }
+        }
+        // The goal counted down a tenth of the cap, the mask kept; the time where a code's row has it, after the step.
+        const countdown: f32 = @max(row_goals[row * goal_width] - 0.1, 0) * row_goals[row * goal_width + 1];
+        try expectApproxEqAbs(countdown, sampled[row_at + code_width + width], 1.0e-6);
+        try expectEqual(row_goals[row * goal_width + 1], sampled[row_at + code_width + width + 1]);
+        try expectEqual(step_share, sampled[row_at + code_width + width + goal_width]);
+    }
+    // THE PIPE CLEARED for a job after this one: the activations, their gradients and a parameter's five buffers zero
+    // again, as a fresh device hands them over.
+    pipe.uploadAt(.params, 0, &[3]f32{ 1, 2, 3 });
+    pipe.uploadAt(.adam_m, 0, &[3]f32{ 4, 5, 6 });
+    kit_mlp.clearBuffers(zn_mlp, &pipe);
+    const cleared_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const cleared_dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const cleared_params: []const f32 = pipe.readLatest(.params) orelse return error.NoReadback;
+    const cleared_moments: []const f32 = pipe.readLatest(.adam_m) orelse return error.NoReadback;
+    for (cleared_acts[0..layout.acts_floats]) |number| {
+        try expectEqual(0, number);
+    }
+    for (cleared_dacts[0..layout.dacts_floats]) |number| {
+        try expectEqual(0, number);
+    }
+    for (cleared_params[0..3], cleared_moments[0..3]) |parameter, moment| {
+        try expectEqual(0, parameter);
+        try expectEqual(0, moment);
+    }
+}
+
+/// The path scale at time `time` with the path scaled (`zn_mlp.flowPathScale`): 1 / sqrt(t^2 + (1 - t)^2).
+fn pathScaleAt(time: f32) f32 {
+    const rest: f32 = 1 - time;
+    return 1 / @sqrt(time * time + rest * rest);
+}
+
+/// The path scale at `time` in f64 (`pathScaleAt`), for a difference taken across a small step of time.
+fn pathScaleAt64(time: f64) f64 {
+    const rest: f64 = 1 - time;
+    return 1 / @sqrt(time * time + rest * rest);
+}
+
+/// A number clipped to four of its spreads either way (`zn_mlp.shortcutClip`).
+fn shortcutClipHost(value: f32, spread: f32) f32 {
+    return clamp(value, -4 * spread, 4 * spread);
+}
+
+test "gpu learn: the chunk code's shortcut - the finest grid, consistency rows begun, half steps taken, targets made" {
+    // The shortcut's kernels on the twin against the host's arithmetic, on hand-made numbers: a batch of eight rows
+    // of codes of two numbers after frames of three, a shortcut of three levels - steps of 1, 1/2 and 1/4 taught from
+    // their halves, the finest 1/8 - its last three rows consistency rows, a row of each level.
+    //   1. The training rows (`code_flow_rows`): every row's time on the eighths' grid, its path and its target at
+    //      that time, its step column the finest level's, 1.
+    //   2. The consistency rows begun (`shortcut_rows`): each its level's time - a multiple of its step - its path's
+    //      point there, its step column the half step's level; the flow-matching rows left as they were.
+    //   3. The first half step (`shortcut_midpoint`) from made-up velocities of the averaged network: each velocity
+    //      kept as the row's target in the code's units, the point moved half a step at the half step's time and
+    //      clipped to four spreads - one velocity large enough to be clipped.
+    //   4. The target (`shortcut_target`): the two half steps' mean, clipped; the row's own start given back, its
+    //      step column its own level's.
+    //   5. A sample begun (`code_sample_begin`) at four steps and at one: the step column 2/3, then 0.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const rows: u32 = 8;
+    const code_width: u32 = 2;
+    const width: u32 = 3;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const levels: u32 = 3;
+    const first_row: u32 = 5;
+    const consistency_rows: u32 = rows - first_row;
+    const stride: u32 = code_width + width + goal_width + 2;
+    const time_column: u32 = code_width + width + goal_width;
+    const step_column: u32 = time_column + 1;
+    const seed: u32 = 31;
+    const finest_count: f32 = 8;
+    const code_spreads = [2]f32{ 0.8, 1.3 };
+    const spreads = [3]f32{ 0.5, 2, 1 };
+    const codes = [16]f32{ 0.3, -0.7, 0, 1.2, -1.1, 0.4, 0.9, 0.2, -0.3, -0.8, 1.5, -0.1, 0.6, 0.7, -0.4, 1.0 };
+    // The averaged network's velocities for the consistency rows' two half steps, in the spreads' units - the last
+    // row's first large enough to throw its midpoint and its target past four spreads.
+    const first_velocities = [6]f32{ 0.5, -0.25, 1.0, 0.75, 100.0, -0.5 };
+    const second_velocities = [6]f32{ -0.5, 0.25, 0.2, -0.4, 1.0, 2.0 };
+    var layout: kit_mlp.KitLayout = .{};
+    const codes_at: u32 = layout.reserveActs(rows * code_width);
+    const code_spreads_at: u32 = layout.reserveActs(code_width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    // Each row's window a frame alone, its condition; each row's goal none.
+    const frames_at: u32 = layout.reserveActs(rows * width);
+    const goals_at: u32 = layout.reserveActs(rows * goal_width);
+    const input_rows_at: u32 = layout.reserveActs(rows * stride);
+    const velocities_at: u32 = layout.reserveActs(consistency_rows * code_width);
+    const points_at: u32 = layout.reserveActs(rows * code_width);
+    const targets_at: u32 = layout.reserveDacts(rows * code_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[codes_at..][0..codes.len], &codes);
+    @memcpy(host_acts[code_spreads_at..][0..code_width], &code_spreads);
+    @memcpy(host_acts[spreads_at..][0..width], &spreads);
+    @memcpy(host_acts[velocities_at..][0..first_velocities.len], &first_velocities);
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    pipe.upload(.dacts, host_dacts);
+    // THE TRAINING ROWS, every one flow matching's on the finest grid.
+    const shortcut_form: zn_mlp.Params = .{
+        .rows = rows,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = frames_at,
+        .count = width,
+        .l_off = code_spreads_at,
+        .u_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = 0.5,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+        .flow_shortcut_levels = levels,
+        .flow_shortcut_first_row = first_row,
+    };
+    pipe.params = shortcut_form;
+    pipe.run("code_flow_rows", rows * (code_width + width));
+    const laid_acts: []f32 = try arena.dupe(f32, pipe.readLatest(.acts) orelse return error.NoReadback);
+    const laid_dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const source_seed: u32 = zn_mlp.latStepSeed(seed, 0);
+    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+    for (0..rows) |row| {
+        const row_index: u32 = @intCast(row);
+        const multiple: f32 = @min(@floor(zn_mlp.latUniform(time_seed, row_index) * finest_count), finest_count - 1);
+        const time: f32 = multiple / finest_count;
+        const row_at: usize = input_rows_at + row * stride;
+        try expectEqual(time, laid_acts[row_at + time_column]);
+        try expectEqual(@as(f32, 1), laid_acts[row_at + step_column]);
+        for (0..code_width) |column| {
+            const column_index: u32 = @intCast(column);
+            const source: f32 = code_spreads[column] * zn_mlp.latGaussian(source_seed, row_index, column_index);
+            const code: f32 = codes[row * code_width + column];
+            const path_point: f32 = (1 - time) * source + time * code;
+            try expectApproxEqAbs(pathScaleAt(time) * path_point, laid_acts[row_at + column], 1.0e-5);
+            try expectApproxEqAbs(code - source, laid_dacts[targets_at + row * code_width + column], 1.0e-5);
+        }
+    }
+    // THE CONSISTENCY ROWS: each one's level, step, time and path point as the host reads them.
+    const level_time_seed: u32 = zn_mlp.latStepSeed(seed, 5);
+    const ConsistencyRow = struct { level: u32, step: f32, time: f32, points: [2]f32 };
+    var consistency: [3]ConsistencyRow = undefined;
+    for (&consistency, 0..) |*row_draw, consistency_index| {
+        const row: u32 = first_row + @as(u32, @intCast(consistency_index));
+        const level: u32 = @as(u32, @intCast(consistency_index)) * levels / consistency_rows;
+        const step_count: f32 = float(@as(u32, 1) << @intCast(level));
+        const multiple: f32 = @min(@floor(zn_mlp.latUniform(level_time_seed, row) * step_count), step_count - 1);
+        const step: f32 = 1 / step_count;
+        const time: f32 = multiple * step;
+        var points: [2]f32 = undefined;
+        for (&points, 0..) |*point, column| {
+            const column_index: u32 = @intCast(column);
+            const source: f32 = code_spreads[column] * zn_mlp.latGaussian(source_seed, row, column_index);
+            point.* = (1 - time) * source + time * codes[row * code_width + column];
+        }
+        row_draw.* = .{ .level = level, .step = step, .time = time, .points = points };
+    }
+    try expectEqual(@as(u32, 0), consistency[0].level);
+    try expectEqual(@as(u32, 2), consistency[2].level);
+    pipe.params = shortcut_form;
+    pipe.params.z_off = velocities_at;
+    pipe.run("shortcut_rows", consistency_rows * code_width);
+    const begun: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..first_row * stride) |index| {
+        try expectEqual(laid_acts[input_rows_at + index], begun[input_rows_at + index]);
+    }
+    for (consistency, 0..) |row_draw, consistency_index| {
+        const row_at: usize = input_rows_at + (first_row + consistency_index) * stride;
+        try expectEqual(row_draw.time, begun[row_at + time_column]);
+        const half_step_column: f32 = float(row_draw.level + 1) / float(levels);
+        try expectEqual(half_step_column, begun[row_at + step_column]);
+        for (0..code_width) |column| {
+            const scaled: f32 = pathScaleAt(row_draw.time) * row_draw.points[column];
+            try expectApproxEqAbs(scaled, begun[row_at + column], 1.0e-5);
+        }
+    }
+    // THE FIRST HALF STEP, from the averaged network's made-up velocities.
+    pipe.params = shortcut_form;
+    pipe.params.z_off = velocities_at;
+    pipe.run("shortcut_midpoint", consistency_rows * code_width);
+    const halfway_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const halfway_dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    var was_clipped: bool = false;
+    for (consistency, 0..) |row_draw, consistency_index| {
+        const row: usize = first_row + consistency_index;
+        const row_at: usize = input_rows_at + row * stride;
+        const half_step: f32 = 0.5 * row_draw.step;
+        const middle_time: f32 = row_draw.time + half_step;
+        try expectEqual(middle_time, halfway_acts[row_at + time_column]);
+        for (0..code_width) |column| {
+            const spread: f32 = code_spreads[column];
+            const first_velocity: f32 = spread * first_velocities[consistency_index * code_width + column];
+            try expectEqual(first_velocity, halfway_dacts[targets_at + row * code_width + column]);
+            const moved: f32 = row_draw.points[column] + half_step * first_velocity;
+            const middle_point: f32 = shortcutClipHost(moved, spread);
+            was_clipped = was_clipped or middle_point != moved;
+            const scaled: f32 = pathScaleAt(middle_time) * middle_point;
+            try expectApproxEqAbs(scaled, halfway_acts[row_at + column], 1.0e-5);
+        }
+    }
+    try expect(was_clipped);
+    // THE TARGET, from the second half step's velocities, and every row's start given back.
+    pipe.uploadAt(.acts, velocities_at, &second_velocities);
+    pipe.params = shortcut_form;
+    pipe.params.z_off = velocities_at;
+    pipe.run("shortcut_target", consistency_rows * code_width);
+    const targeted_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const targeted_dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (consistency, 0..) |row_draw, consistency_index| {
+        const row: usize = first_row + consistency_index;
+        const row_at: usize = input_rows_at + row * stride;
+        try expectEqual(row_draw.time, targeted_acts[row_at + time_column]);
+        const own_step_column: f32 = float(row_draw.level) / float(levels);
+        try expectEqual(own_step_column, targeted_acts[row_at + step_column]);
+        for (0..code_width) |column| {
+            const spread: f32 = code_spreads[column];
+            const velocity_index: usize = consistency_index * code_width + column;
+            const first_velocity: f32 = spread * first_velocities[velocity_index];
+            const second_velocity: f32 = spread * second_velocities[velocity_index];
+            const target: f32 = shortcutClipHost(0.5 * (first_velocity + second_velocity), spread);
+            try expectApproxEqAbs(target, targeted_dacts[targets_at + row * code_width + column], 1.0e-5);
+            const scaled: f32 = pathScaleAt(row_draw.time) * row_draw.points[column];
+            try expectApproxEqAbs(scaled, targeted_acts[row_at + column], 1.0e-5);
+        }
+    }
+    // A SAMPLE BEGUN at four steps - their level 2 of 3 - and at one, the whole way.
+    for ([2]u32{ 4, 1 }, [2]u32{ 2, 0 }) |steps, level| {
+        pipe.params = .{
+            .rows = 2,
+            .in_dim = code_width,
+            .x_off = codes_at,
+            .z_off = frames_at,
+            .u_off = points_at,
+            .l_off = code_spreads_at,
+            .y_off = input_rows_at,
+            .stride = stride,
+            .flow_step = 1 / float(steps),
+            .flow_time = 0,
+            .flow_goal_off = goals_at,
+            .flow_path_scaling = 1,
+            .flow_condition_width = width,
+            .flow_shortcut_levels = levels,
+        };
+        pipe.run("code_sample_begin", 2 * (code_width + width));
+        const sampled: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+        const sample_column: f32 = float(level) / float(levels);
+        for (0..2) |row| {
+            try expectEqual(sample_column, sampled[input_rows_at + row * stride + step_column]);
+        }
+    }
+}
+
+test "gpu learn: the chunk code's mean flow - starts and jumps drawn, the boundary, the direction, the gradient" {
+    // The mean flow's kernels on the twin against the host's arithmetic, on hand-made numbers: a batch of six rows of
+    // codes of two numbers after frames of three, its first three rows jumping.
+    //   1. The training rows (`code_flow_rows`): each row's two times from logit-normal(0.4, 1), the earlier its start;
+    //      a jump row's jump the later less the earlier, the others' none; the path and the target at the start.
+    //   2. The boundary (`mean_flow_boundary`): the jump rows' jumps 0, nothing else moved.
+    //   3. The direction (`mean_flow_tangent_rows`) from made-up boundary velocities: each jump row's code moving as
+    //      c(t) z_t moves along the velocity - against the formula and against the difference of the input a little
+    //      earlier and a little later - its condition and goal still, its time 1, its jump -1; the jumps given back.
+    //   4. The gradient (`mean_flow_gradient`) from made-up outputs and tangents: each row's error spread (u - h u')
+    //      less its target, written over the target; each row's gradient its error weighted by 1 / (|e|^2 + c), so
+    //      every row's weighted loss is near 1; the rows of flow matching never reading a tangent.
+    //   5. A sample begun (`code_sample_begin`) at two jumps: the jump column 1/2.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const rows: u32 = 6;
+    const jump_rows: u32 = 3;
+    const code_width: u32 = 2;
+    const width: u32 = 3;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const stride: u32 = code_width + width + goal_width + 2;
+    const time_column: u32 = code_width + width + goal_width;
+    const jump_column: u32 = time_column + 1;
+    const seed: u32 = 47;
+    const time_location: f32 = 0.4;
+    const loss_floor: f32 = 0.001;
+    const code_spreads = [2]f32{ 0.8, 1.3 };
+    const spreads = [3]f32{ 0.5, 2, 1 };
+    const codes = [12]f32{ 0.3, -0.7, 0, 1.2, -1.1, 0.4, 0.9, 0.2, -0.3, -0.8, 1.5, -0.1 };
+    // The boundary pass's velocities for the jump rows, in the spreads' units; the full pass's outputs for every row;
+    // the tangent pass's for the jump rows - the rows after them a number no row may read.
+    const boundary_velocities = [6]f32{ 0.5, -0.25, 1.0, 0.75, -0.6, 0.3 };
+    const outputs = [12]f32{ 0.2, -0.1, 0.4, 0.3, -0.5, 0.6, 0.1, 0.0, -0.2, 0.7, 0.3, -0.4 };
+    const unread: f32 = 1.0e6;
+    const tangents = [12]f32{ 0.3, -0.2, 0.1, 0.5, -0.4, 0.2, unread, unread, unread, unread, unread, unread };
+    var layout: kit_mlp.KitLayout = .{};
+    const codes_at: u32 = layout.reserveActs(rows * code_width);
+    const code_spreads_at: u32 = layout.reserveActs(code_width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    // Each row's window a frame alone, its condition; each row's goal none.
+    const frames_at: u32 = layout.reserveActs(rows * width);
+    const goals_at: u32 = layout.reserveActs(rows * goal_width);
+    const input_rows_at: u32 = layout.reserveActs(rows * stride);
+    const boundary_at: u32 = layout.reserveActs(jump_rows * code_width);
+    const directions_at: u32 = layout.reserveActs(jump_rows * stride);
+    const outputs_at: u32 = layout.reserveActs(rows * code_width);
+    const tangents_at: u32 = layout.reserveActs(rows * code_width);
+    const points_at: u32 = layout.reserveActs(rows * code_width);
+    const targets_at: u32 = layout.reserveDacts(rows * code_width);
+    const gradient_at: u32 = layout.reserveDacts(rows * code_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[codes_at..][0..codes.len], &codes);
+    @memcpy(host_acts[code_spreads_at..][0..code_width], &code_spreads);
+    @memcpy(host_acts[spreads_at..][0..width], &spreads);
+    @memcpy(host_acts[boundary_at..][0..boundary_velocities.len], &boundary_velocities);
+    @memcpy(host_acts[outputs_at..][0..outputs.len], &outputs);
+    @memcpy(host_acts[tangents_at..][0..tangents.len], &tangents);
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    pipe.upload(.dacts, host_dacts);
+    // THE TRAINING ROWS, each at its start, the jump rows' jumps in the column after the time.
+    const mean_form: zn_mlp.Params = .{
+        .rows = rows,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = frames_at,
+        .count = width,
+        .l_off = code_spreads_at,
+        .u_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = 0.5,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+        .flow_mean = 1,
+        .flow_mean_jump_rows = jump_rows,
+        .flow_mean_time_location = time_location,
+        .flow_mean_time_scale = 1,
+        .flow_mean_loss_floor = loss_floor,
+    };
+    pipe.params = mean_form;
+    pipe.run("code_flow_rows", rows * (code_width + width));
+    const laid_acts: []f32 = try arena.dupe(f32, pipe.readLatest(.acts) orelse return error.NoReadback);
+    const laid_dacts: []f32 = try arena.dupe(f32, pipe.readLatest(.dacts) orelse return error.NoReadback);
+    const source_seed: u32 = zn_mlp.latStepSeed(seed, 0);
+    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+    const RowDraw = struct { start: f32, jump: f32, points: [2]f32 };
+    var draws: [6]RowDraw = undefined;
+    for (&draws, 0..) |*row_draw, row| {
+        const row_index: u32 = @intCast(row);
+        var times: [2]f32 = undefined;
+        for (&times, 0..) |*time, draw| {
+            const logit: f32 = time_location + zn_mlp.latGaussian(time_seed, row_index, @intCast(draw));
+            time.* = 1 / (1 + @exp(-logit));
+        }
+        const start: f32 = @min(times[0], times[1]);
+        const jump: f32 = if (row < jump_rows) @max(times[0], times[1]) - start else 0;
+        var points: [2]f32 = undefined;
+        for (&points, 0..) |*point, column| {
+            const column_index: u32 = @intCast(column);
+            const source: f32 = code_spreads[column] * zn_mlp.latGaussian(source_seed, row_index, column_index);
+            const code: f32 = codes[row * code_width + column];
+            point.* = (1 - start) * source + start * code;
+            const target_at: usize = targets_at + row * code_width + column;
+            try expectApproxEqAbs(code - source, laid_dacts[target_at], 1.0e-5);
+        }
+        row_draw.* = .{ .start = start, .jump = jump, .points = points };
+        const row_at: usize = input_rows_at + row * stride;
+        try expectApproxEqAbs(start, laid_acts[row_at + time_column], 1.0e-6);
+        try expectApproxEqAbs(jump, laid_acts[row_at + jump_column], 1.0e-6);
+        for (points, 0..) |point, column| {
+            try expectApproxEqAbs(pathScaleAt(start) * point, laid_acts[row_at + column], 1.0e-5);
+        }
+        if (row < jump_rows) {
+            try expect(jump > 0 and start + jump < 1);
+        } else {
+            try expectEqual(@as(f32, 0), laid_acts[row_at + jump_column]);
+        }
+    }
+    // THE BOUNDARY: the jump rows' jumps 0 - and nothing else moved.
+    pipe.params = mean_form;
+    pipe.run("mean_flow_boundary", jump_rows);
+    const bounded: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..rows * stride) |index| {
+        const row: usize = index / stride;
+        const is_jump: bool = row < jump_rows and index % stride == jump_column;
+        const expected: f32 = if (is_jump) 0 else laid_acts[input_rows_at + index];
+        try expectEqual(expected, bounded[input_rows_at + index]);
+    }
+    // THE DIRECTION, from the boundary's made-up velocities: the code's columns as the formula says and as the input
+    // moves between a little earlier and a little later, its point carried along the velocity.
+    pipe.params = mean_form;
+    pipe.params.z_off = boundary_at;
+    pipe.params.u_off = directions_at;
+    pipe.run("mean_flow_tangent_rows", jump_rows * stride);
+    const directed: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const nudge: f64 = 1.0e-3;
+    for (draws[0..jump_rows], 0..) |row_draw, row| {
+        const direction_at: usize = directions_at + row * stride;
+        const start: f32 = row_draw.start;
+        const scale: f32 = pathScaleAt(start);
+        const scale_slope: f32 = (1 - 2 * start) * scale * scale * scale;
+        for (row_draw.points, 0..) |point, column| {
+            const velocity: f32 = code_spreads[column] * boundary_velocities[row * code_width + column];
+            const formula: f32 = scale_slope * point + scale * velocity;
+            try expectApproxEqAbs(formula, directed[direction_at + column], 1.0e-5);
+            const start_wide: f64 = start;
+            const point_wide: f64 = point;
+            const velocity_wide: f64 = velocity;
+            const direction_wide: f64 = directed[direction_at + column];
+            const later_read: f64 = pathScaleAt64(start_wide + nudge) * (point_wide + nudge * velocity_wide);
+            const earlier_read: f64 = pathScaleAt64(start_wide - nudge) * (point_wide - nudge * velocity_wide);
+            const difference: f64 = (later_read - earlier_read) / (2 * nudge);
+            try expectApproxEqAbs(difference, direction_wide, 1.0e-4);
+        }
+        for (code_width..time_column) |column| {
+            try expectEqual(@as(f32, 0), directed[direction_at + column]);
+        }
+        try expectEqual(@as(f32, 1), directed[direction_at + time_column]);
+        try expectEqual(@as(f32, -1), directed[direction_at + jump_column]);
+    }
+    // Every input row as it was laid: the jumps given back.
+    for (input_rows_at..input_rows_at + rows * stride) |index| {
+        try expectEqual(laid_acts[index], directed[index]);
+    }
+    // THE GRADIENT, from the made-up outputs and tangents.
+    pipe.params = mean_form;
+    pipe.params.x_off = outputs_at;
+    pipe.params.z_off = tangents_at;
+    pipe.params.dy_off = targets_at;
+    pipe.params.dx_off = gradient_at;
+    pipe.run("mean_flow_gradient", rows);
+    const graded: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (draws, 0..) |row_draw, row| {
+        var errors: [2]f32 = undefined;
+        var squared_error: f32 = 0;
+        for (&errors, 0..) |*error_value, column| {
+            const at: usize = row * code_width + column;
+            const tangent: f32 = if (row < jump_rows) tangents[at] else 0;
+            const compound_velocity: f32 = outputs[at] - row_draw.jump * tangent;
+            error_value.* = code_spreads[column] * compound_velocity - laid_dacts[targets_at + at];
+            squared_error += error_value.* * error_value.*;
+            try expectApproxEqAbs(error_value.*, graded[targets_at + at], 1.0e-5);
+        }
+        const weight: f32 = 1 / (squared_error + loss_floor);
+        try expect(weight * squared_error > 0.99 and weight * squared_error < 1);
+        for (errors, 0..) |error_value, column| {
+            const gradient: f32 = 2 * code_spreads[column] * error_value * weight / float(rows);
+            try expectApproxEqAbs(gradient, graded[gradient_at + row * code_width + column], 1.0e-5);
+        }
+    }
+    // A SAMPLE BEGUN at two jumps: each jump half the way.
+    pipe.params = .{
+        .rows = 2,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = frames_at,
+        .u_off = points_at,
+        .l_off = code_spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .flow_step = 0.5,
+        .flow_time = 0,
+        .flow_goal_off = goals_at,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+        .flow_mean = 1,
+    };
+    pipe.run("code_sample_begin", 2 * (code_width + width));
+    const sampled: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..2) |row| {
+        try expectEqual(@as(f32, 0), sampled[input_rows_at + row * stride + time_column]);
+        try expectEqual(@as(f32, 0.5), sampled[input_rows_at + row * stride + jump_column]);
+    }
+}
+
+test "gpu learn: the chunk code's goal gain - gains drawn, free rows, the guided target and its fixed point" {
+    // The goal's gain as a mean flow's column, on the twin against the host's arithmetic: a batch of six rows of codes
+    // of two numbers after frames of three, its first three rows jumping, every row given a goal.
+    //   1. The training rows (`code_flow_rows`): each row's gain column 1 - 1/w, w drawn from w^-1 on [1, 8] - and
+    //      from w^-2 on the same range, the law's other branch.
+    //   2. The free rows (`goal_gain_free_rows`): each input row with its goal, its jump and its gain's column 0.
+    //   3. The free share (`goal_gain_free_target`): each target less its row's gain share of a made-up free velocity -
+    //      and, every goal dropped, no target moved.
+    //   4. The goal's share for the jump rows (`mean_flow_tangent_rows`): their targets plus their share of the
+    //      boundary's velocities; the other rows' targets untouched.
+    //   5. The goal's share for the rows of flow matching (`mean_flow_gradient`), from the batch's own outputs, set at
+    //      the guided field's fixed point - v_free + w (code - z~ - v_free) - where their errors are zero.
+    //   6. A sample begun (`code_sample_begin`) asked at a gain of 2.5: the column 1 - 1/2.5.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const rows: u32 = 6;
+    const jump_rows: u32 = 3;
+    const code_width: u32 = 2;
+    const width: u32 = 3;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const stride: u32 = code_width + width + goal_width + 3;
+    const goal_column: u32 = code_width + width;
+    const time_column: u32 = goal_column + goal_width;
+    const jump_column: u32 = time_column + 1;
+    const gain_column: u32 = time_column + 2;
+    const seed: u32 = 53;
+    const most_gain: f32 = 8;
+    const code_spreads = [2]f32{ 0.8, 1.3 };
+    const spreads = [3]f32{ 0.5, 2, 1 };
+    const codes = [12]f32{ 0.3, -0.7, 0, 1.2, -1.1, 0.4, 0.9, 0.2, -0.3, -0.8, 1.5, -0.1 };
+    // Every row asked to rise in a second, with its mask.
+    const goals = [12]f32{ 0.25, 1, 0.25, 1, 0.25, 1, 0.25, 1, 0.25, 1, 0.25, 1 };
+    const free_velocities = [12]f32{ 0.1, -0.3, 0.2, 0.0, -0.4, 0.5, 0.3, -0.1, 0.6, 0.2, -0.2, 0.4 };
+    const boundary_velocities = [6]f32{ 0.5, -0.25, 1.0, 0.75, -0.6, 0.3 };
+    var layout: kit_mlp.KitLayout = .{};
+    const codes_at: u32 = layout.reserveActs(rows * code_width);
+    const code_spreads_at: u32 = layout.reserveActs(code_width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    const frames_at: u32 = layout.reserveActs(rows * width);
+    const goals_at: u32 = layout.reserveActs(rows * goal_width);
+    const input_rows_at: u32 = layout.reserveActs(rows * stride);
+    const free_rows_at: u32 = layout.reserveActs(rows * stride);
+    const free_velocities_at: u32 = layout.reserveActs(rows * code_width);
+    const boundary_at: u32 = layout.reserveActs(jump_rows * code_width);
+    const directions_at: u32 = layout.reserveActs(jump_rows * stride);
+    const outputs_at: u32 = layout.reserveActs(rows * code_width);
+    const tangents_at: u32 = layout.reserveActs(rows * code_width);
+    const points_at: u32 = layout.reserveActs(rows * code_width);
+    const targets_at: u32 = layout.reserveDacts(rows * code_width);
+    const gradient_at: u32 = layout.reserveDacts(rows * code_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[codes_at..][0..codes.len], &codes);
+    @memcpy(host_acts[code_spreads_at..][0..code_width], &code_spreads);
+    @memcpy(host_acts[spreads_at..][0..width], &spreads);
+    @memcpy(host_acts[goals_at..][0..goals.len], &goals);
+    @memcpy(host_acts[free_velocities_at..][0..free_velocities.len], &free_velocities);
+    @memcpy(host_acts[boundary_at..][0..boundary_velocities.len], &boundary_velocities);
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    pipe.upload(.dacts, host_dacts);
+    const gain_form: zn_mlp.Params = .{
+        .rows = rows,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = frames_at,
+        .count = width,
+        .l_off = code_spreads_at,
+        .u_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = 0.5,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+        .flow_mean = 1,
+        .flow_mean_jump_rows = jump_rows,
+        .flow_mean_time_location = 0.4,
+        .flow_mean_time_scale = 1,
+        .flow_mean_loss_floor = 0.001,
+        .flow_goal_gain = 1,
+        .flow_goal_gain_most = most_gain,
+        .flow_goal_gain_power = 1,
+    };
+    // THE TRAINING ROWS: first under the law w^-2, then w^-1 - the batch the rest of the test reads.
+    const gain_seed: u32 = zn_mlp.latStepSeed(seed, 6);
+    pipe.params = gain_form;
+    pipe.params.flow_goal_gain_power = 2;
+    pipe.run("code_flow_rows", rows * (code_width + width));
+    const squared_law: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..rows) |row| {
+        const uniform: f32 = zn_mlp.latUniform(gain_seed, @intCast(row));
+        const gain: f32 = 1 / (1 + uniform * (1 / most_gain - 1));
+        try expectApproxEqAbs(1 - 1 / gain, squared_law[input_rows_at + row * stride + gain_column], 1.0e-5);
+    }
+    pipe.params = gain_form;
+    pipe.run("code_flow_rows", rows * (code_width + width));
+    const laid_acts: []f32 = try arena.dupe(f32, pipe.readLatest(.acts) orelse return error.NoReadback);
+    const laid_dacts: []f32 = try arena.dupe(f32, pipe.readLatest(.dacts) orelse return error.NoReadback);
+    var gain_shares: [6]f32 = undefined;
+    for (&gain_shares, 0..) |*gain_share, row| {
+        const uniform: f32 = zn_mlp.latUniform(gain_seed, @intCast(row));
+        const gain: f32 = pow(most_gain, uniform);
+        gain_share.* = laid_acts[input_rows_at + row * stride + gain_column];
+        try expectApproxEqAbs(1 - 1 / gain, gain_share.*, 1.0e-5);
+        try expect(gain_share.* >= 0 and gain_share.* < 1 - 1 / most_gain);
+    }
+    // THE FREE ROWS: the goal, the jump and the gain's column 0 - a gain of 1 - and the rest as laid.
+    pipe.params = gain_form;
+    pipe.params.u_off = free_rows_at;
+    pipe.run("goal_gain_free_rows", rows * stride);
+    const freed: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..rows * stride) |index| {
+        const column: usize = index % stride;
+        const is_goal: bool = column >= goal_column and column < time_column;
+        const is_dropped: bool = is_goal or column == jump_column or column == gain_column;
+        const expected: f32 = if (is_dropped) 0 else laid_acts[input_rows_at + index];
+        try expectEqual(expected, freed[free_rows_at + index]);
+    }
+    // EVERY GOAL DROPPED, no free share taken: each target the data's velocity alone.
+    pipe.params = gain_form;
+    pipe.params.z_off = free_velocities_at;
+    pipe.params.flow_goal_drop = 1;
+    pipe.run("goal_gain_free_target", rows * code_width);
+    const all_dropped: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (0..rows * code_width) |at| {
+        try expectEqual(laid_dacts[targets_at + at], all_dropped[targets_at + at]);
+    }
+    // THE FREE SHARE, from the made-up free velocities, no goal dropped.
+    pipe.params = gain_form;
+    pipe.params.z_off = free_velocities_at;
+    pipe.run("goal_gain_free_target", rows * code_width);
+    const free_shared: []f32 = try arena.dupe(f32, pipe.readLatest(.dacts) orelse return error.NoReadback);
+    for (0..rows) |row| {
+        for (0..code_width) |column| {
+            const at: usize = row * code_width + column;
+            const free_velocity: f32 = code_spreads[column] * free_velocities[at];
+            const expected: f32 = laid_dacts[targets_at + at] - gain_shares[row] * free_velocity;
+            try expectApproxEqAbs(expected, free_shared[targets_at + at], 1.0e-6);
+        }
+    }
+    // THE GOAL's SHARE FOR THE JUMP ROWS, beside their directions; the rows of flow matching untouched.
+    pipe.params = gain_form;
+    pipe.params.z_off = boundary_at;
+    pipe.params.u_off = directions_at;
+    pipe.run("mean_flow_tangent_rows", jump_rows * stride);
+    const boundary_shared: []f32 = try arena.dupe(f32, pipe.readLatest(.dacts) orelse return error.NoReadback);
+    for (0..rows) |row| {
+        for (0..code_width) |column| {
+            const at: usize = row * code_width + column;
+            const boundary_velocity: f32 = if (row < jump_rows) code_spreads[column] * boundary_velocities[at] else 0;
+            const expected: f32 = free_shared[targets_at + at] + gain_shares[row] * boundary_velocity;
+            try expectApproxEqAbs(expected, boundary_shared[targets_at + at], 1.0e-6);
+        }
+    }
+    // THE ROWS OF FLOW MATCHING AT THE GUIDED FIELD's FIXED POINT: each output the free velocity plus w times the
+    // data's velocity less it - in the spreads' units - where the guided target is the output itself. The jump rows'
+    // outputs and tangents made up.
+    var outputs: [12]f32 = .{ 0.2, -0.1, 0.4, 0.3, -0.5, 0.6, 0, 0, 0, 0, 0, 0 };
+    const tangents = [12]f32{ 0.3, -0.2, 0.1, 0.5, -0.4, 0.2, 0, 0, 0, 0, 0, 0 };
+    for (jump_rows..rows) |row| {
+        const gain: f32 = 1 / (1 - gain_shares[row]);
+        for (0..code_width) |column| {
+            const at: usize = row * code_width + column;
+            const data_velocity: f32 = laid_dacts[targets_at + at] / code_spreads[column];
+            outputs[at] = free_velocities[at] + gain * (data_velocity - free_velocities[at]);
+        }
+    }
+    pipe.uploadAt(.acts, outputs_at, &outputs);
+    pipe.uploadAt(.acts, tangents_at, &tangents);
+    pipe.params = gain_form;
+    pipe.params.x_off = outputs_at;
+    pipe.params.z_off = tangents_at;
+    pipe.params.dy_off = targets_at;
+    pipe.params.dx_off = gradient_at;
+    pipe.run("mean_flow_gradient", rows);
+    const graded: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+    for (0..rows) |row| {
+        for (0..code_width) |column| {
+            const at: usize = row * code_width + column;
+            const error_value: f32 = graded[targets_at + at];
+            if (row >= jump_rows) {
+                try expectApproxEqAbs(@as(f32, 0), error_value, 1.0e-5);
+                continue;
+            }
+            // A jump row's error against the target its two shares made: no share added here.
+            var times: [2]f32 = undefined;
+            for (&times, 0..) |*time, draw| {
+                const logit: f32 = 0.4 + zn_mlp.latGaussian(time_seed, @intCast(row), @intCast(draw));
+                time.* = 1 / (1 + @exp(-logit));
+            }
+            const jump: f32 = @abs(times[1] - times[0]);
+            const compound_velocity: f32 = outputs[at] - jump * tangents[at];
+            const expected: f32 = code_spreads[column] * compound_velocity - boundary_shared[targets_at + at];
+            try expectApproxEqAbs(expected, error_value, 1.0e-5);
+        }
+    }
+    // A SAMPLE BEGUN asked at a gain of 2.5.
+    pipe.params = .{
+        .rows = 2,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = frames_at,
+        .u_off = points_at,
+        .l_off = code_spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .flow_step = 1,
+        .flow_time = 0,
+        .flow_goal_off = goals_at,
+        .flow_goal_guidance = 2.5,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+        .flow_mean = 1,
+        .flow_goal_gain = 1,
+    };
+    pipe.run("code_sample_begin", 2 * (code_width + width));
+    const sampled: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    for (0..2) |row| {
+        try expectEqual(@as(f32, 1), sampled[input_rows_at + row * stride + jump_column]);
+        try expectApproxEqAbs(@as(f32, 0.6), sampled[input_rows_at + row * stride + gain_column], 1.0e-6);
+    }
+}
+
+test "gpu learn: the chunk code's paired noise - a row's source the noise its window names, the others drawn afresh" {
+    // A batch of four rows of codes of two numbers after frames of three, its windows naming noise rows -1, 1, -1 and
+    // 0 of a table of two (`TimescaledWindow.noise_row`), on the twin:
+    //   1. Not paired (`flow_noise_pairs` 0): every row's source its own draw, whatever its window names.
+    //   2. Paired: rows 1 and 3 the table's rows 1 and 0 in the code's spreads, their targets code - source; rows 0
+    //      and 2 their own draws, as unpaired.
+    //   3. A shortcut of one level over the last two rows (`shortcut_rows`): row 3's point at its time read from the
+    //      same paired source.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const rows: u32 = 4;
+    const code_width: u32 = 2;
+    const width: u32 = 3;
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const window_floats: u32 = zn_mlp.timescale_window_floats;
+    const stride: u32 = code_width + width + goal_width + 1;
+    const seed: u32 = 41;
+    const code_spreads = [2]f32{ 0.8, 1.3 };
+    const spreads = [3]f32{ 0.5, 2, 1 };
+    const codes = [8]f32{ 0.3, -0.7, 0, 1.2, -1.1, 0.4, 0.9, 0.2 };
+    const noise_rows = [4]f32{ -1, 1, -1, 0 };
+    const noise_table = [4]f32{ 0.25, -1.5, 2.0, 0.75 };
+    var layout: kit_mlp.KitLayout = .{};
+    const codes_at: u32 = layout.reserveActs(rows * code_width);
+    const code_spreads_at: u32 = layout.reserveActs(code_width);
+    const spreads_at: u32 = layout.reserveActs(width);
+    const frames_at: u32 = layout.reserveActs(rows * width);
+    const goals_at: u32 = layout.reserveActs(rows * goal_width);
+    const input_rows_at: u32 = layout.reserveActs(rows * (stride + 1));
+    const windows_at: u32 = layout.reserveActs(rows * window_floats);
+    const noises_at: u32 = layout.reserveActs(noise_table.len);
+    const targets_at: u32 = layout.reserveDacts(rows * code_width);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, 0);
+    @memcpy(host_acts[codes_at..][0..codes.len], &codes);
+    @memcpy(host_acts[code_spreads_at..][0..code_width], &code_spreads);
+    @memcpy(host_acts[spreads_at..][0..width], &spreads);
+    @memcpy(host_acts[noises_at..][0..noise_table.len], &noise_table);
+    for (noise_rows, 0..) |noise_row, row| {
+        host_acts[windows_at + row * window_floats + 4] = noise_row;
+    }
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
+    @memset(host_dacts, 0);
+    pipe.upload(.dacts, host_dacts);
+    const form: zn_mlp.Params = .{
+        .rows = rows,
+        .in_dim = code_width,
+        .x_off = codes_at,
+        .z_off = frames_at,
+        .count = width,
+        .l_off = code_spreads_at,
+        .u_off = spreads_at,
+        .y_off = input_rows_at,
+        .stride = stride,
+        .dx_off = targets_at,
+        .lat_sigma = 0.5,
+        .lat_seed = seed,
+        .flow_goal_off = goals_at,
+        .flow_path_scaling = 1,
+        .flow_condition_width = width,
+        .flow_windows_off = windows_at,
+        .flow_noises_off = noises_at,
+    };
+    const source_seed: u32 = zn_mlp.latStepSeed(seed, 0);
+    // NOT PAIRED, then PAIRED: each row's target code - source, its source its own draw or its window's noise.
+    for ([2]bool{ false, true }) |is_paired| {
+        pipe.params = form;
+        pipe.params.flow_noise_pairs = @intFromBool(is_paired);
+        pipe.run("code_flow_rows", rows * (code_width + width));
+        const targets: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+        for (0..rows) |row| {
+            const row_index: u32 = @intCast(row);
+            const noise_row: f32 = noise_rows[row];
+            const reads_table: bool = is_paired and noise_row >= 0;
+            for (0..code_width) |column| {
+                const column_index: u32 = @intCast(column);
+                const table_row: usize = if (reads_table) @trunc(noise_row) else 0;
+                const own_draw: f32 = zn_mlp.latGaussian(source_seed, row_index, column_index);
+                const draw: f32 = if (reads_table) noise_table[table_row * code_width + column] else own_draw;
+                const source: f32 = code_spreads[column] * draw;
+                const code: f32 = codes[row * code_width + column];
+                try expectApproxEqAbs(code - source, targets[targets_at + row * code_width + column], 1.0e-6);
+            }
+        }
+    }
+    // A SHORTCUT of one level over the last two rows - steps of the whole way, from halves of 1/2 - stride one wider:
+    // row 3's point at its level's time, t = 0, is its source alone, the paired noise.
+    pipe.params = form;
+    pipe.params.stride = stride + 1;
+    pipe.params.flow_noise_pairs = 1;
+    pipe.params.flow_shortcut_levels = 1;
+    pipe.params.flow_shortcut_first_row = 2;
+    pipe.run("shortcut_rows", 2 * code_width);
+    const begun: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const row_at: usize = input_rows_at + 3 * (stride + 1);
+    for (0..code_width) |column| {
+        const source: f32 = code_spreads[column] * noise_table[column];
+        try expectApproxEqAbs(source, begun[row_at + column], 1.0e-6);
+    }
+}
+
+test "gpu learn: the pose autoencoder learns the walk, and a flow over its latents rolls out poses on the device" {
+    // A small autoencoder - 329 -> 16 -> 8 -> 16 -> 329, batches of 32 pairs of the tracking set's walk at random
+    // speeds - on four seconds of it, on the twin: 150 updates, the loss over the first ten against the last ten. Then
+    // every frame encoded on the device, its latents against the host's encoder; their statistics - one scale, every
+    // normalised number centred with its spread as its deviation; a small flow over the normalised latents in chunks of
+    // three frames, each a third of the way to its projection, its path scaled, trained on the walk at random speeds -
+    // a batch at the data's speed encoded as the table's rows, three windows of one at other speeds against the host's
+    // reading, encoder and normalisation; two rollouts of two seconds sampled and decoded on the device, the decoded
+    // poses against the host's decoder; one rollout made a motion, every bone's place and turn finite.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
+    defer gpa.free(source);
+    var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
+    defer prepared.deinit(gpa);
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared, .first = 300, .count = 240 }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    var examples: character_flow.FlowExamples = try .ofRanges(gpa, statistics, &ranges);
+    defer examples.deinit(gpa);
+    const pose_width: u32 = @intCast(examples.width);
+    const frame_count: u32 = @intCast(examples.frame_count);
+    const weights: []f32 = try arena.alloc(f32, pose_width);
+    try character_flow.writePoseWeights(statistics.layout, prepared.skeleton.names, weights);
+    const PoseAutoencoder: type = character_flow_kit.PoseAutoencoder(zn_mlp);
+    const KinematicFlow: type = character_flow_kit.KinematicFlow(zn_mlp);
+    const autoencoder_settings: character_flow_kit.AutoencoderSettings = .{
+        .latent_width = 8,
+        .hidden_width = 16,
+        .batch_pairs = 32,
+        .training_steps = 150,
+        .learning_rate = 3.0e-3,
+    };
+    const flow_settings: character_flow_kit.KinematicFlowSettings = .{
+        .hidden_width = 16,
+        .depth = 2,
+        .batch_rows = 48,
+        .training_steps = 100,
+        .learning_rate = 3.0e-3,
+        .chunk_frames = 3,
+        .projection_frames = 3,
+        .path_scaling = true,
+    };
+    const TimescaledWindow: type = character_flow_kit.TimescaledWindow;
+    const ExampleWindows: type = character_flow_kit.ExampleWindows;
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 2, .frames = 120 };
+    const decoded_rows: u32 = rollout_shape.rollouts * rollout_shape.frames;
+    const latent_width: u32 = autoencoder_settings.latent_width;
+    var layout: kit_mlp.KitLayout = .{};
+    var autoencoder: PoseAutoencoder =
+        try .init(arena, &layout, frame_count, pose_width, autoencoder_settings, decoded_rows);
+    var kinematic_flow: KinematicFlow = .init(&layout, frame_count, latent_width, flow_settings, rollout_shape);
+    try layout.checkFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    try autoencoder.upload(gpa, &pipe, examples.normalised, statistics, weights);
+    // The autoencoder's updates, on the walk at random speeds.
+    var generator: Random.DefaultPrng = .init(7);
+    const random: Random = generator.random();
+    const pairs: usize = autoencoder_settings.batch_pairs;
+    const timescale_spread: f32 = 0.1;
+    const previous_rows: []const u32 = examples.previous_rows;
+    const next_rows: []const u32 = examples.next_rows;
+    var pair_windows: ExampleWindows = try .init(gpa, previous_rows, next_rows, 1);
+    defer pair_windows.deinit(gpa);
+    const batch_pairs: []TimescaledWindow = try arena.alloc(TimescaledWindow, pairs);
+    var first_losses: f32 = 0;
+    var last_losses: f32 = 0;
+    const measured_updates: u32 = 10;
+    for (0..autoencoder_settings.training_steps) |step| {
+        pair_windows.drawTimescaled(random, timescale_spread, batch_pairs);
+        autoencoder.trainStep(&pipe, batch_pairs);
+        autoencoder.recordLoss(&pipe);
+        const loss: f32 = try autoencoder.readLoss(gpa, &pipe);
+        try expect(zm.isFinite(loss));
+        if (step < measured_updates) {
+            first_losses += loss;
+        }
+        if (step + measured_updates >= autoencoder_settings.training_steps) {
+            last_losses += loss;
+        }
+    }
+    // Measured: 3.43 over the first ten updates, 2.23 over the last.
+    try expect(last_losses < 0.75 * first_losses);
+    // Every frame encoded; three of them against the host's encoder.
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    try autoencoder.readWeights(gpa, &pipe, host_params);
+    const latents: []f32 = try arena.alloc(f32, frame_count * latent_width);
+    try autoencoder.encodeFrames(gpa, &pipe, latents);
+    const widest: u32 = @max(autoencoder.encoder.widestOutput(), autoencoder.decoder.widestOutput());
+    const layer_scratch: []f32 = try arena.alloc(f32, 2 * widest);
+    const host_latent: []f32 = try arena.alloc(f32, latent_width);
+    for ([3]usize{ 0, 117, frame_count - 1 }) |frame| {
+        autoencoder.encoder.forwardHost(host_params, examples.rowOf(frame), layer_scratch, host_latent);
+        for (host_latent, latents[frame * latent_width ..][0..latent_width]) |host_number, device_number| {
+            try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+        }
+    }
+    // The latents' statistics.
+    var latent_statistics: character_flow_kit.LatentStatistics = try .ofLatents(gpa, latents, latent_width);
+    defer latent_statistics.deinit(gpa);
+    // Poses from elsewhere: the same three frames given as poses (`encodePoses`) and normalised, each its own row of
+    // the table - the way a simulated body's pose becomes a start.
+    const given_frames = [3]usize{ 0, 117, frame_count - 1 };
+    const given_poses: []f32 = try arena.alloc(f32, given_frames.len * pose_width);
+    for (given_frames, 0..) |frame, given| {
+        @memcpy(given_poses[given * pose_width ..][0..pose_width], examples.rowOf(frame));
+    }
+    const given_latents: []f32 = try arena.alloc(f32, given_frames.len * latent_width);
+    try autoencoder.encodePoses(gpa, &pipe, given_poses, given_latents);
+    const given_starts: []f32 = try arena.alloc(f32, given_frames.len * latent_width);
+    latent_statistics.normaliseLatents(given_latents, given_starts);
+    for (given_frames, 0..) |frame, given| {
+        const start: []const f32 = given_starts[given * latent_width ..][0..latent_width];
+        for (start, latent_statistics.rowOf(frame)) |start_number, table_number| {
+            try expectApproxEqAbs(table_number, start_number, 1.0e-4);
+        }
+    }
+    for (0..latent_width) |number| {
+        var sum: f64 = 0;
+        var squares: f64 = 0;
+        for (0..frame_count) |frame| {
+            const value: f32 = latent_statistics.normalised[frame * latent_width + number];
+            sum += value;
+            squares += value * value;
+        }
+        const mean: f64 = sum / float(frame_count);
+        const deviation: f64 = @sqrt(squares / float(frame_count) - mean * mean);
+        try expectApproxEqAbs(0, mean, 1.0e-4);
+        try expectApproxEqAbs(deviation, latent_statistics.spreads[number], 1.0e-4);
+        try expectEqual(latent_statistics.scales[0], latent_statistics.scales[number]);
+    }
+    try autoencoder.uploadLatentStatistics(gpa, &pipe, latent_statistics);
+    // A small flow over the normalised latents, trained on the walk at random speeds: each batch's frames encoded on
+    // the device, a pass's rows at a time - its 192 rows, four frames of 48 windows, three passes of 64.
+    const flow_spreads: []const f32 = latent_statistics.spreads;
+    const flow_frames: []const f32 = latent_statistics.normalised;
+    const lowest: []const f32 = latent_statistics.lowest;
+    const highest: []const f32 = latent_statistics.highest;
+    // No frame of a walk is asked to rise: every goal none, as a free flow's.
+    const flow_goals: []f32 = try arena.alloc(f32, frame_count * character_flow.RiseGoal.width);
+    @memset(flow_goals, 0);
+    try kinematic_flow.upload(gpa, &pipe, flow_frames, flow_goals, flow_spreads, lowest, highest);
+    const flow_rows: usize = flow_settings.batch_rows;
+    const chunk_frames: u32 = flow_settings.chunk_frames;
+    const window_frames: usize = chunk_frames + 1;
+    var chunk_windows: ExampleWindows = try .init(gpa, previous_rows, next_rows, chunk_frames);
+    defer chunk_windows.deinit(gpa);
+    const flow_windows: []TimescaledWindow = try arena.alloc(TimescaledWindow, flow_rows);
+    const batch_floats: usize = window_frames * flow_rows * latent_width;
+    const batch_frames: []f32 = try arena.alloc(f32, batch_floats);
+    const batch_frames_at: u32 = kinematic_flow.timescaled_frames_at;
+    // A batch at the data's speed: its frames the table's rows - every window's first frame, then every window's
+    // frame 1, and so on.
+    chunk_windows.drawTimescaled(random, 0, flow_windows);
+    kinematic_flow.trainStepTimescaled(&pipe, &autoencoder, flow_windows);
+    var same_speed_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, batch_frames_at, @intCast(batch_floats));
+    same_speed_request.wait(batch_frames);
+    for (flow_windows, 0..) |window, row| {
+        try expectEqual(@as(f32, 1), window.speed);
+        const first_row: usize = @trunc(window.first_row);
+        for (0..window_frames) |frame| {
+            const batch_row: usize = frame * flow_rows + row;
+            const batch_frame: []const f32 = batch_frames[batch_row * latent_width ..][0..latent_width];
+            for (batch_frame, latent_statistics.rowOf(first_row + frame)) |batch_number, table_number| {
+                try expectApproxEqAbs(table_number, batch_number, 1.0e-4);
+            }
+        }
+    }
+    // A batch at speeds from 0.8 to 1.2: three of its windows against the host's - each frame read between frames, its
+    // velocities scaled, encoded and normalised.
+    chunk_windows.drawTimescaled(random, 0.1, flow_windows);
+    kinematic_flow.trainStepTimescaled(&pipe, &autoencoder, flow_windows);
+    var sped_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, batch_frames_at, @intCast(batch_floats));
+    sped_request.wait(batch_frames);
+    const readings: []f32 = try arena.alloc(f32, pose_width);
+    const velocity_offsets: []f32 = try arena.alloc(f32, pose_width);
+    PoseAutoencoder.writeTimescaleReadings(statistics, readings, velocity_offsets);
+    const host_pose_row: []f32 = try arena.alloc(f32, pose_width);
+    const host_normalised: []f32 = try arena.alloc(f32, latent_width);
+    for ([3]usize{ 0, 29, flow_rows - 1 }) |row| {
+        const window: TimescaledWindow = flow_windows[row];
+        try expect(window.speed >= 0.8 and window.speed <= 1.2);
+        for (0..window_frames) |frame| {
+            const table: []const f32 = examples.normalised;
+            const frame_index: u32 = @intCast(frame);
+            timescaledRowHost(table, pose_width, window, frame_index, readings, velocity_offsets, 0, host_pose_row);
+            autoencoder.encoder.forwardHost(host_params, host_pose_row, layer_scratch, host_latent);
+            latent_statistics.normaliseLatents(host_latent, host_normalised);
+            const batch_row: usize = frame * flow_rows + row;
+            const device_row: []const f32 = batch_frames[batch_row * latent_width ..][0..latent_width];
+            for (host_normalised, device_row) |host_number, device_number| {
+                try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+            }
+        }
+    }
+    // The same windows pushed, every one of them (`Funnel` at a share of 1): three of them against the host's reading
+    // with the push - each a step toward its partner of at most the funnel's most, the push eased away frame by frame.
+    var funnel: character_flow_kit.Funnel = try .init(gpa, .{ .share = 1 }, examples, statistics.layout, weights);
+    defer funnel.deinit(gpa);
+    try expect(funnel.mean_step > 0);
+    funnel.pushWindows(random, flow_windows);
+    const push_rate: f32 = funnel.settings.frameRate(statistics.frame_seconds);
+    autoencoder.push_rate = push_rate;
+    kinematic_flow.trainStepTimescaled(&pipe, &autoencoder, flow_windows);
+    var pushed_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, batch_frames_at, @intCast(batch_floats));
+    pushed_request.wait(batch_frames);
+    var pushed_count: usize = 0;
+    for (flow_windows) |window| {
+        const first_row: usize = @trunc(window.first_row);
+        const push_row: usize = @trunc(window.push_row);
+        const moved: f32 = window.push_share * funnel.distance(first_row, push_row);
+        try expect(window.push_share >= 0 and window.push_share < 1);
+        try expect(moved <= funnel.most_distance * (1 + 1.0e-5));
+        pushed_count += if (window.push_share > 0) 1 else 0;
+    }
+    try expect(pushed_count > flow_rows / 2);
+    for ([3]usize{ 0, 29, flow_rows - 1 }) |row| {
+        const window: TimescaledWindow = flow_windows[row];
+        for (0..window_frames) |frame| {
+            const table: []const f32 = examples.normalised;
+            const frame_index: u32 = @intCast(frame);
+            timescaledRowHost(
+                table,
+                pose_width,
+                window,
+                frame_index,
+                readings,
+                velocity_offsets,
+                push_rate,
+                host_pose_row,
+            );
+            autoencoder.encoder.forwardHost(host_params, host_pose_row, layer_scratch, host_latent);
+            latent_statistics.normaliseLatents(host_latent, host_normalised);
+            const batch_row: usize = frame * flow_rows + row;
+            const device_row: []const f32 = batch_frames[batch_row * latent_width ..][0..latent_width];
+            for (host_normalised, device_row) |host_number, device_number| {
+                try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+            }
+        }
+    }
+    autoencoder.push_rate = 0;
+    for (2..flow_settings.training_steps) |_| {
+        chunk_windows.drawTimescaled(random, timescale_spread, flow_windows);
+        kinematic_flow.trainStepTimescaled(&pipe, &autoencoder, flow_windows);
+    }
+    kinematic_flow.recordLoss(&pipe);
+    try expect(zm.isFinite(try kinematic_flow.readLoss(gpa, &pipe)));
+    // Two rollouts from two frames' latents, sampled and decoded on the device.
+    const starts: []f32 = try arena.alloc(f32, rollout_shape.rollouts * latent_width);
+    @memcpy(starts[0..latent_width], latent_statistics.rowOf(0));
+    @memcpy(starts[latent_width..][0..latent_width], latent_statistics.rowOf(120));
+    const noise: []f32 = try arena.alloc(f32, kinematic_flow.rolloutNoiseFloats());
+    const rollout_noise: character_flow_kit.RolloutNoise = .{};
+    kinematic_flow.drawRolloutNoise(rollout_noise, random, noise);
+    const latent_frames: []f32 = try arena.alloc(f32, kinematic_flow.rolloutFramesFloats());
+    const free_goals: []f32 = try arena.alloc(f32, rollout_shape.rollouts * character_flow.RiseGoal.width);
+    @memset(free_goals, 0);
+    const rollout_goals: character_flow_kit.RolloutGoals = .{ .starts = free_goals };
+    try kinematic_flow.sampleRollouts(gpa, &pipe, starts, rollout_goals, noise, latent_frames);
+    // Each rollout's first three chunks against the host's sampler: each chunk from the device's frame before it and
+    // the chunk's noise, its frames a third of the way to their projections, one after another, clipped.
+    try kinematic_flow.readWeights(gpa, &pipe, host_params);
+    var sample_scratch: KinematicFlow.SampleScratch = try .init(gpa, kinematic_flow);
+    defer sample_scratch.deinit(gpa);
+    const chunk_width: usize = chunk_frames * latent_width;
+    const chunk_noise: []f32 = try arena.alloc(f32, chunk_width);
+    const host_chunk: []f32 = try arena.alloc(f32, chunk_width);
+    const block_floats: usize = rollout_shape.rollouts * latent_width;
+    const free_goal: [character_flow.RiseGoal.width]f32 = character_flow.RiseGoal.none;
+    for (0..rollout_shape.rollouts) |rollout| {
+        const rollout_at: usize = rollout * latent_width;
+        for (0..3) |chunk| {
+            const first_frame: usize = 1 + chunk * chunk_frames;
+            const previous_at: usize = (first_frame - 1) * block_floats + rollout_at;
+            const previous: []const f32 = latent_frames[previous_at..][0..latent_width];
+            for (0..chunk_frames) |chunk_frame| {
+                const noise_at: usize = (first_frame - 1 + chunk_frame) * block_floats + rollout_at;
+                const frame_noise: []const f32 = noise[noise_at..][0..latent_width];
+                @memcpy(chunk_noise[chunk_frame * latent_width ..][0..latent_width], frame_noise);
+            }
+            kinematic_flow.sampleHost(
+                host_params,
+                previous,
+                &free_goal,
+                chunk_noise,
+                flow_spreads,
+                lowest,
+                highest,
+                sample_scratch,
+                host_chunk,
+            );
+            for (0..chunk_frames) |chunk_frame| {
+                const device_at: usize = (first_frame + chunk_frame) * block_floats + rollout_at;
+                const device_frame: []const f32 = latent_frames[device_at..][0..latent_width];
+                const host_frame: []const f32 = host_chunk[chunk_frame * latent_width ..][0..latent_width];
+                for (host_frame, device_frame) |host_number, device_number| {
+                    try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+                }
+            }
+        }
+    }
+    const poses: []f32 = try arena.alloc(f32, decoded_rows * pose_width);
+    try autoencoder.decodeRows(gpa, &pipe, kinematic_flow.rollout_frames_at, decoded_rows, poses);
+    // Three decoded poses against the host's: the latent un-normalised, the decoder, the spreads.
+    const raw_latent: []f32 = try arena.alloc(f32, latent_width);
+    const host_pose: []f32 = try arena.alloc(f32, pose_width);
+    for ([3]usize{ 0, 101, decoded_rows - 1 }) |row| {
+        const latent_row: []const f32 = latent_frames[row * latent_width ..][0..latent_width];
+        const latent_scales: []const f32 = latent_statistics.scales;
+        const latent_offsets: []const f32 = latent_statistics.offsets;
+        for (raw_latent, latent_row, latent_scales, latent_offsets) |*raw, normalised, scale, offset| {
+            raw.* = normalised * scale + offset;
+        }
+        autoencoder.decoder.forwardHost(host_params, raw_latent, layer_scratch, host_pose);
+        const device_pose: []const f32 = poses[row * pose_width ..][0..pose_width];
+        for (host_pose, statistics.spreads, device_pose) |network_output, spread, device_number| {
+            try expectApproxEqAbs(network_output * spread, device_number, 1.0e-4);
+        }
+    }
+    // The first rollout made a motion: every bone's place and turn finite.
+    const bone_count: usize = prepared.skeleton.jointCount();
+    var motion: character_flow.Motion = try .init(gpa, bone_count, rollout_shape.frames, 1.0 / 60.0);
+    defer motion.deinit(gpa);
+    const rollouts: usize = rollout_shape.rollouts;
+    const smoothed: character_flow_kit.PoseDisplay = .{ .smoothing = rollout_noise.smoothing };
+    _ = try character_flow_kit.decodePoseRollout(gpa, statistics, poses, rollouts, 0, smoothed, &motion);
+    for (motion.local_positions, motion.local_rotations) |position, rotation| {
+        try expect(zm.isFinite(position[0]) and zm.isFinite(position[1]) and zm.isFinite(position[2]));
+        try expect(zm.isFinite(rotation[0]) and zm.isFinite(rotation[3]));
+    }
+}
+
+test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls out poses on the device" {
+    // The chunk code on four seconds of the tracking set's walk, on the twin, small: windows of a frame and the three
+    // after it, 1,316 numbers -> 16 -> a code of 8, and [x_0 | code] 337 -> 16 -> the three frames' changes.
+    //   1. The chunk autoencoder trained 150 updates at random speeds: the loss over the last ten updates under three
+    //      quarters of the first ten's.
+    //   2. Every window at the data's speed encoded on the device; three codes against the host's encoder.
+    //   3. The codes' statistics, and a small flow over the normalised codes: a batch at the data's speed - each
+    //      window's row the table's frames exactly, its code the encoded window's, normalised - then trained at
+    //      random speeds.
+    //   4. Two rollouts of two seconds sampled on the device from two frames of the walk: each rollout's first frame
+    //      its start exactly - nothing of it encoded - and its first three chunks against the host's sampler and
+    //      decoder.
+    //   5. A mean flow started from the trained flow's weights, its jump's and gain's columns at zero: its host
+    //      samples in four jumps the trained flow's in four Euler steps, number for number, whatever gain is asked.
+    //   6. The same flow as a shortcut, trained 60 updates: its averaged network lagging behind it, and its rollouts
+    //      sampled in a single step a chunk against the host's.
+    //   7. The same flow as a mean flow with its goal's gain a column, trained 60 updates - half of every batch
+    //      jumping, taught through the network's own derivative along its path, the guided velocity its target: its
+    //      loss finite, its weights moved, its rollouts sampled in a single jump a chunk against the host's - and,
+    //      asked to rise at a gain of 2.5 in one pass, against the host's and apart from a gain of 1.
+    //   8. One rollout made a motion: every bone's place and turn finite.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
+    defer gpa.free(source);
+    var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
+    defer prepared.deinit(gpa);
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared, .first = 300, .count = 240 }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    var examples: character_flow.FlowExamples = try .ofRanges(gpa, statistics, &ranges);
+    defer examples.deinit(gpa);
+    const pose_width: u32 = @intCast(examples.width);
+    const frame_count: u32 = @intCast(examples.frame_count);
+    const weights: []f32 = try arena.alloc(f32, pose_width);
+    try character_flow.writePoseWeights(statistics.layout, prepared.skeleton.names, weights);
+    const ChunkAutoencoder: type = character_flow_kit.ChunkAutoencoder(zn_mlp);
+    const ChunkCodeFlow: type = character_flow_kit.ChunkCodeFlow(zn_mlp);
+    const TimescaledWindow: type = character_flow_kit.TimescaledWindow;
+    const ExampleWindows: type = character_flow_kit.ExampleWindows;
+    const code_settings: character_flow_kit.ChunkCodeSettings = .{
+        .code_width = 8,
+        .chunk_frames = 3,
+        .hidden_width = 16,
+        .hidden_layers = 1,
+        .batch_windows = 16,
+        .training_steps = 150,
+        .learning_rate = 3.0e-3,
+    };
+    const flow_settings: character_flow_kit.KinematicFlowSettings = .{
+        .hidden_width = 16,
+        .depth = 2,
+        .batch_rows = 24,
+        .training_steps = 100,
+        .learning_rate = 3.0e-3,
+        .path_scaling = true,
+    };
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 2, .frames = 120 };
+    const code_width: u32 = code_settings.code_width;
+    const chunk_frames: u32 = code_settings.chunk_frames;
+    const window_frames: usize = chunk_frames + 1;
+    const window_width: u32 = code_settings.windowWidth(pose_width);
+    var layout: kit_mlp.KitLayout = .{};
+    var autoencoder: ChunkAutoencoder = try .init(arena, &layout, frame_count, pose_width, code_settings);
+    var code_flow: ChunkCodeFlow = .init(&layout, autoencoder, flow_settings, rollout_shape);
+    // The same flow as a shortcut of two levels - steps of 1 and 1/2 taught from their halves, the finest 1/4 - its
+    // samples one step each.
+    var shortcut_settings: character_flow_kit.KinematicFlowSettings = flow_settings;
+    shortcut_settings.shortcut_levels = 2;
+    shortcut_settings.euler_steps = 1;
+    var shortcut_flow: ChunkCodeFlow = .init(&layout, autoencoder, shortcut_settings, rollout_shape);
+    // The same flow as a mean flow, half of every batch jumping, its goal's gain a column, its samples one jump each.
+    var mean_settings: character_flow_kit.KinematicFlowSettings = flow_settings;
+    mean_settings.mean_flow = true;
+    mean_settings.euler_steps = 1;
+    mean_settings.goal_gain_column = true;
+    var mean_flow: ChunkCodeFlow = .init(&layout, autoencoder, mean_settings, rollout_shape);
+    // The mean flow the trained flow starts: four jumps a sample, as the flow's four Euler steps.
+    var warm_settings: character_flow_kit.KinematicFlowSettings = mean_settings;
+    warm_settings.euler_steps = flow_settings.euler_steps;
+    var warm_flow: ChunkCodeFlow = .init(&layout, autoencoder, warm_settings, rollout_shape);
+    try layout.checkFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    try autoencoder.upload(gpa, &pipe, examples.normalised, statistics, weights);
+    // The autoencoder's updates, on the walk at random speeds.
+    var generator: Random.DefaultPrng = .init(7);
+    const random: Random = generator.random();
+    const timescale_spread: f32 = 0.1;
+    var chunk_windows: ExampleWindows = try .init(gpa, examples.previous_rows, examples.next_rows, chunk_frames);
+    defer chunk_windows.deinit(gpa);
+    const batch_windows: []TimescaledWindow = try arena.alloc(TimescaledWindow, code_settings.batch_windows);
+    var first_losses: f32 = 0;
+    var last_losses: f32 = 0;
+    const measured_updates: u32 = 10;
+    for (0..code_settings.training_steps) |step| {
+        chunk_windows.drawTimescaled(random, timescale_spread, batch_windows);
+        autoencoder.trainStep(&pipe, batch_windows);
+        autoencoder.recordLoss(&pipe);
+        const loss: f32 = try autoencoder.readLoss(gpa, &pipe);
+        try expect(zm.isFinite(loss));
+        if (step < measured_updates) {
+            first_losses += loss;
+        }
+        if (step + measured_updates >= code_settings.training_steps) {
+            last_losses += loss;
+        }
+    }
+    const measured_count: f32 = float(measured_updates);
+    report.print("  the chunk autoencoder's loss: {d:.3} over the first ten updates, {d:.3} over the last\n", .{
+        first_losses / measured_count,
+        last_losses / measured_count,
+    });
+    // Measured: 5.32 over the first ten updates, 1.87 over the last.
+    try expect(last_losses < 0.75 * first_losses);
+    // Every window at the data's speed encoded; three of them against the host's encoder on the table's rows.
+    const window_first_rows: []u32 = try arena.alloc(u32, chunk_windows.eligible.len);
+    for (window_first_rows, chunk_windows.eligible) |*first_row, pair| {
+        first_row.* = examples.previous_rows[pair];
+    }
+    const window_count: usize = window_first_rows.len;
+    const codes: []f32 = try arena.alloc(f32, window_count * code_width);
+    try autoencoder.encodeWindows(gpa, &pipe, window_first_rows, codes);
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    try autoencoder.readWeights(gpa, &pipe, host_params);
+    const widest: u32 = @max(autoencoder.encoder.widestOutput(), autoencoder.decoder.widestOutput());
+    const layer_scratch: []f32 = try arena.alloc(f32, 2 * widest);
+    const host_window: []f32 = try arena.alloc(f32, window_width);
+    const host_code: []f32 = try arena.alloc(f32, code_width);
+    for ([3]usize{ 0, 101, window_count - 1 }) |window| {
+        const first_row: usize = window_first_rows[window];
+        for (0..window_frames) |frame| {
+            @memcpy(host_window[frame * pose_width ..][0..pose_width], examples.rowOf(first_row + frame));
+        }
+        autoencoder.encoder.forwardHost(host_params, host_window, layer_scratch, host_code);
+        for (host_code, codes[window * code_width ..][0..code_width]) |host_number, device_number| {
+            try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+        }
+    }
+    var code_statistics: character_flow_kit.LatentStatistics = try .ofLatents(gpa, codes, code_width);
+    defer code_statistics.deinit(gpa);
+    try autoencoder.uploadCodeStatistics(gpa, &pipe, code_statistics.scales, code_statistics.offsets);
+    // A small flow over the normalised codes. No frame of a walk is asked to rise: every goal none, as a free flow's.
+    const flow_goals: []f32 = try arena.alloc(f32, frame_count * character_flow.RiseGoal.width);
+    @memset(flow_goals, 0);
+    const code_spreads: []const f32 = code_statistics.spreads;
+    try code_flow.upload(gpa, &pipe, flow_goals, code_spreads, code_statistics.lowest, code_statistics.highest);
+    const flow_rows: usize = flow_settings.batch_rows;
+    const flow_windows: []TimescaledWindow = try arena.alloc(TimescaledWindow, flow_rows);
+    // A batch at the data's speed, its 24 windows two passes of the encoder's 16: each window's row the table's frames
+    // side by side, exactly; its code the encoded window's, normalised.
+    chunk_windows.drawTimescaled(random, 0, flow_windows);
+    code_flow.trainStep(&pipe, &autoencoder, flow_windows);
+    const batch_rows_floats: u32 = @intCast(flow_rows * window_width);
+    const batch_window_rows: []f32 = try arena.alloc(f32, batch_rows_floats);
+    var rows_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, code_flow.window_rows_at, batch_rows_floats);
+    rows_request.wait(batch_window_rows);
+    const batch_codes_floats: u32 = @intCast(flow_rows * code_width);
+    const batch_codes: []f32 = try arena.alloc(f32, batch_codes_floats);
+    var codes_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, code_flow.codes_at, batch_codes_floats);
+    codes_request.wait(batch_codes);
+    const host_normalised: []f32 = try arena.alloc(f32, code_width);
+    for (flow_windows, 0..) |window, row| {
+        try expectEqual(@as(f32, 1), window.speed);
+        const first_row: u32 = @trunc(window.first_row);
+        for (0..window_frames) |frame| {
+            const frame_at: usize = row * window_width + frame * pose_width;
+            const device_frame: []const f32 = batch_window_rows[frame_at..][0..pose_width];
+            try expectEqualSlices(f32, examples.rowOf(first_row + frame), device_frame);
+        }
+        const window_index: usize = for (window_first_rows, 0..) |candidate, index| {
+            if (candidate == first_row) {
+                break index;
+            }
+        } else return error.NoSuchWindow;
+        const encoded: []const f32 = codes[window_index * code_width ..][0..code_width];
+        code_statistics.normaliseLatents(encoded, host_normalised);
+        for (host_normalised, batch_codes[row * code_width ..][0..code_width]) |host_number, device_number| {
+            try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+        }
+    }
+    for (1..flow_settings.training_steps) |_| {
+        chunk_windows.drawTimescaled(random, timescale_spread, flow_windows);
+        code_flow.trainStep(&pipe, &autoencoder, flow_windows);
+    }
+    code_flow.recordLoss(&pipe);
+    try expect(zm.isFinite(try code_flow.readLoss(gpa, &pipe)));
+    // Two rollouts from two frames of the walk, sampled and decoded on the device.
+    const starts: []f32 = try arena.alloc(f32, rollout_shape.rollouts * pose_width);
+    @memcpy(starts[0..pose_width], examples.rowOf(0));
+    @memcpy(starts[pose_width..][0..pose_width], examples.rowOf(120));
+    const noise: []f32 = try arena.alloc(f32, code_flow.rolloutNoiseFloats());
+    const rollout_noise: character_flow_kit.RolloutNoise = .{};
+    code_flow.drawRolloutNoise(rollout_noise, random, noise);
+    const poses: []f32 = try arena.alloc(f32, code_flow.rolloutFramesFloats());
+    const free_goals: []f32 = try arena.alloc(f32, rollout_shape.rollouts * character_flow.RiseGoal.width);
+    @memset(free_goals, 0);
+    const rollout_goals: character_flow_kit.RolloutGoals = .{ .starts = free_goals };
+    try code_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, rollout_goals, noise, poses);
+    // The starts are the rollouts' first frames, exactly: nothing of them was encoded.
+    try expectEqualSlices(f32, starts, poses[0..starts.len]);
+    // Each rollout's first three chunks against the host's: each from the device's frame before it and the chunk's
+    // noise, the code's Euler steps, clipped, un-normalised and decoded with the frame before.
+    try code_flow.readWeights(gpa, &pipe, host_params);
+    var sample_scratch: ChunkCodeFlow.SampleScratch = try .init(gpa, code_flow);
+    defer sample_scratch.deinit(gpa);
+    var decode_scratch: ChunkAutoencoder.DecodeScratch = try .init(gpa, autoencoder);
+    defer decode_scratch.deinit(gpa);
+    const host_chunk: []f32 = try arena.alloc(f32, code_settings.chunkWidth(pose_width));
+    const pose_block_floats: usize = rollout_shape.rollouts * pose_width;
+    const code_block_floats: usize = rollout_shape.rollouts * code_width;
+    const free_goal: [character_flow.RiseGoal.width]f32 = character_flow.RiseGoal.none;
+    for (0..rollout_shape.rollouts) |rollout| {
+        for (0..3) |chunk| {
+            const first_frame: usize = 1 + chunk * chunk_frames;
+            const before_at: usize = (first_frame - 1) * pose_block_floats + rollout * pose_width;
+            const frame_before: []const f32 = poses[before_at..][0..pose_width];
+            const noise_at: usize = chunk * code_block_floats + rollout * code_width;
+            const chunk_noise: []const f32 = noise[noise_at..][0..code_width];
+            code_flow.sampleChunkHost(
+                autoencoder,
+                host_params,
+                frame_before,
+                &free_goal,
+                chunk_noise,
+                code_statistics,
+                statistics.spreads,
+                sample_scratch,
+                decode_scratch,
+                host_chunk,
+            );
+            for (0..chunk_frames) |chunk_frame| {
+                const device_at: usize = (first_frame + chunk_frame) * pose_block_floats + rollout * pose_width;
+                const device_frame: []const f32 = poses[device_at..][0..pose_width];
+                const host_frame: []const f32 = host_chunk[chunk_frame * pose_width ..][0..pose_width];
+                for (host_frame, device_frame) |host_number, device_number| {
+                    try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+                }
+            }
+        }
+    }
+    // The same two rollouts asked to rise within a second, sampled as trained and then guided toward the goal
+    // (`goal_guidance` 2.5: two passes a step, the rows and their free twins side by side): each guided rollout's first
+    // chunk against the host's guided steps from the same noise and goal, and apart from the unguided chunk.
+    const rise_goal: character_flow.RiseGoal = .{};
+    const rise_numbers: [character_flow.RiseGoal.width]f32 = rise_goal.ofSeconds(1);
+    const goal_numbers: usize = character_flow.RiseGoal.width;
+    const rise_starts: []f32 = try arena.alloc(f32, rollout_shape.rollouts * goal_numbers);
+    for (0..rollout_shape.rollouts) |rollout| {
+        @memcpy(rise_starts[rollout * goal_numbers ..][0..goal_numbers], &rise_numbers);
+    }
+    const asked_goals: character_flow_kit.RolloutGoals = .{
+        .starts = rise_starts,
+        .countdown_step = rise_goal.countdownStep(statistics.frame_seconds),
+    };
+    const asked_poses: []f32 = try arena.alloc(f32, code_flow.rolloutFramesFloats());
+    try code_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, asked_goals, noise, asked_poses);
+    code_flow.settings.goal_guidance = 2.5;
+    const guided_poses: []f32 = try arena.alloc(f32, code_flow.rolloutFramesFloats());
+    try code_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, asked_goals, noise, guided_poses);
+    var guided_apart: f32 = 0;
+    for (0..rollout_shape.rollouts) |rollout| {
+        const frame_before: []const f32 = starts[rollout * pose_width ..][0..pose_width];
+        const chunk_noise: []const f32 = noise[rollout * code_width ..][0..code_width];
+        const chunk_goal: [character_flow.RiseGoal.width]f32 = asked_goals.goalAt(rollout, 1);
+        code_flow.sampleChunkHost(
+            autoencoder,
+            host_params,
+            frame_before,
+            &chunk_goal,
+            chunk_noise,
+            code_statistics,
+            statistics.spreads,
+            sample_scratch,
+            decode_scratch,
+            host_chunk,
+        );
+        for (0..chunk_frames) |chunk_frame| {
+            const device_at: usize = (1 + chunk_frame) * pose_block_floats + rollout * pose_width;
+            const guided_frame: []const f32 = guided_poses[device_at..][0..pose_width];
+            const asked_frame: []const f32 = asked_poses[device_at..][0..pose_width];
+            const host_frame: []const f32 = host_chunk[chunk_frame * pose_width ..][0..pose_width];
+            for (host_frame, guided_frame, asked_frame) |host_number, guided_number, asked_number| {
+                try expectApproxEqAbs(host_number, guided_number, 1.0e-4);
+                guided_apart = @max(guided_apart, @abs(guided_number - asked_number));
+            }
+        }
+    }
+    try expect(guided_apart > 1.0e-3);
+    code_flow.settings.goal_guidance = 1;
+    // THE MEAN FLOW STARTED FROM THE TRAINED FLOW (`uploadPlainWeights`), its jump's and gain's columns at zero
+    // weights: sampled on the host in four jumps of a quarter, asked at a gain of 2.5 - which it cannot read yet - each
+    // chunk the trained flow's four Euler steps', number for number.
+    const plain_count: u32 = code_flow.network.parameter_count;
+    try expectEqual(plain_count, warm_flow.plainWeightCount());
+    const plain_weights: []const f32 = host_params[code_flow.network.params_start..][0..plain_count];
+    try warm_flow.uploadPlainWeights(gpa, &pipe, plain_weights);
+    try warm_flow.readWeights(gpa, &pipe, host_params);
+    var warm_scratch: ChunkCodeFlow.SampleScratch = try .init(gpa, warm_flow);
+    defer warm_scratch.deinit(gpa);
+    const warm_chunk: []f32 = try arena.alloc(f32, code_settings.chunkWidth(pose_width));
+    warm_flow.settings.goal_guidance = 2.5;
+    for (0..rollout_shape.rollouts) |rollout| {
+        const frame_before: []const f32 = starts[rollout * pose_width ..][0..pose_width];
+        const chunk_noise: []const f32 = noise[rollout * code_width ..][0..code_width];
+        const chunk_goal: [character_flow.RiseGoal.width]f32 = asked_goals.goalAt(rollout, 1);
+        code_flow.sampleChunkHost(
+            autoencoder,
+            host_params,
+            frame_before,
+            &chunk_goal,
+            chunk_noise,
+            code_statistics,
+            statistics.spreads,
+            sample_scratch,
+            decode_scratch,
+            host_chunk,
+        );
+        warm_flow.sampleChunkHost(
+            autoencoder,
+            host_params,
+            frame_before,
+            &chunk_goal,
+            chunk_noise,
+            code_statistics,
+            statistics.spreads,
+            warm_scratch,
+            decode_scratch,
+            warm_chunk,
+        );
+        try expectEqualSlices(f32, host_chunk, warm_chunk);
+    }
+    // THE SHORTCUT, trained as the flow was - a quarter of every batch taught by the averaged network's half steps -
+    // its loss finite; the averaged network started as the network's start and lagging behind it, moved by its follow
+    // and less far than the network.
+    try shortcut_flow.upload(gpa, &pipe, flow_goals, code_spreads, code_statistics.lowest, code_statistics.highest);
+    const averaged: kit_mlp.KitSkipNetwork = shortcut_flow.averaged orelse return error.NoAveragedNetwork;
+    const shortcut_count: u32 = shortcut_flow.network.parameter_count;
+    const start_weights: []f32 = try arena.alloc(f32, shortcut_count);
+    var start_request: compute_host.Compute(zn_mlp).RangeRequest(.params) =
+        try pipe.requestRange(gpa, .params, averaged.params_start, shortcut_count);
+    start_request.wait(start_weights);
+    const shortcut_updates: u32 = 60;
+    for (0..shortcut_updates) |_| {
+        chunk_windows.drawTimescaled(random, timescale_spread, flow_windows);
+        shortcut_flow.trainStep(&pipe, &autoencoder, flow_windows);
+    }
+    shortcut_flow.recordLoss(&pipe);
+    try expect(zm.isFinite(try shortcut_flow.readLoss(gpa, &pipe)));
+    const averaged_weights: []f32 = try arena.alloc(f32, shortcut_count);
+    var averaged_request: compute_host.Compute(zn_mlp).RangeRequest(.params) =
+        try pipe.requestRange(gpa, .params, averaged.params_start, shortcut_count);
+    averaged_request.wait(averaged_weights);
+    try shortcut_flow.readWeights(gpa, &pipe, host_params);
+    const trained_weights: []const f32 = host_params[shortcut_flow.network.params_start..][0..shortcut_count];
+    var averaged_moved: f32 = 0;
+    var network_moved: f32 = 0;
+    for (start_weights, averaged_weights, trained_weights) |start, average, trained| {
+        averaged_moved += @abs(average - start);
+        network_moved += @abs(trained - start);
+    }
+    report.print("  the shortcut's weights moved: {d:.4} by the network, {d:.4} by its average\n", .{
+        network_moved,
+        averaged_moved,
+    });
+    try expect(averaged_moved > 0 and averaged_moved < network_moved);
+    // Its rollouts sampled in one step a chunk on the device, from the same starts and noise: each rollout's first
+    // three chunks against the host's single step - the step's column read as the whole way, level 0.
+    const shortcut_poses: []f32 = try arena.alloc(f32, shortcut_flow.rolloutFramesFloats());
+    try shortcut_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, rollout_goals, noise, shortcut_poses);
+    try expectEqualSlices(f32, starts, shortcut_poses[0..starts.len]);
+    var shortcut_scratch: ChunkCodeFlow.SampleScratch = try .init(gpa, shortcut_flow);
+    defer shortcut_scratch.deinit(gpa);
+    for (0..rollout_shape.rollouts) |rollout| {
+        for (0..3) |chunk| {
+            const first_frame: usize = 1 + chunk * chunk_frames;
+            const before_at: usize = (first_frame - 1) * pose_block_floats + rollout * pose_width;
+            const frame_before: []const f32 = shortcut_poses[before_at..][0..pose_width];
+            const noise_at: usize = chunk * code_block_floats + rollout * code_width;
+            const chunk_noise: []const f32 = noise[noise_at..][0..code_width];
+            shortcut_flow.sampleChunkHost(
+                autoencoder,
+                host_params,
+                frame_before,
+                &free_goal,
+                chunk_noise,
+                code_statistics,
+                statistics.spreads,
+                shortcut_scratch,
+                decode_scratch,
+                host_chunk,
+            );
+            for (0..chunk_frames) |chunk_frame| {
+                const device_at: usize = (first_frame + chunk_frame) * pose_block_floats + rollout * pose_width;
+                const device_frame: []const f32 = shortcut_poses[device_at..][0..pose_width];
+                const host_frame: []const f32 = host_chunk[chunk_frame * pose_width ..][0..pose_width];
+                for (host_frame, device_frame) |host_number, device_number| {
+                    try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+                }
+            }
+        }
+    }
+    // THE MEAN FLOW, trained as the flow was - its first half of every batch jumping, each jump row taught through the
+    // network's derivative along its path - its loss finite and its weights moved.
+    try mean_flow.upload(gpa, &pipe, flow_goals, code_spreads, code_statistics.lowest, code_statistics.highest);
+    const mean_count: u32 = mean_flow.network.parameter_count;
+    const mean_start_weights: []f32 = try arena.alloc(f32, mean_count);
+    var mean_start_request: compute_host.Compute(zn_mlp).RangeRequest(.params) =
+        try pipe.requestRange(gpa, .params, mean_flow.network.params_start, mean_count);
+    mean_start_request.wait(mean_start_weights);
+    const mean_updates: u32 = 60;
+    for (0..mean_updates) |_| {
+        chunk_windows.drawTimescaled(random, timescale_spread, flow_windows);
+        mean_flow.trainStep(&pipe, &autoencoder, flow_windows);
+    }
+    mean_flow.recordLoss(&pipe);
+    const mean_loss: f32 = try mean_flow.readLoss(gpa, &pipe);
+    try expect(zm.isFinite(mean_loss));
+    try mean_flow.readWeights(gpa, &pipe, host_params);
+    const mean_weights: []const f32 = host_params[mean_flow.network.params_start..][0..mean_count];
+    var mean_moved: f32 = 0;
+    for (mean_start_weights, mean_weights) |start, trained| {
+        mean_moved += @abs(trained - start);
+    }
+    report.print("  the mean flow's loss {d:.4}, its weights moved {d:.4}\n", .{ mean_loss, mean_moved });
+    try expect(mean_moved > 0);
+    // Its rollouts sampled in one jump a chunk on the device, from the same starts and noise: each rollout's first
+    // three chunks against the host's single jump - the jump's column the whole way, 1.
+    const mean_poses: []f32 = try arena.alloc(f32, mean_flow.rolloutFramesFloats());
+    try mean_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, rollout_goals, noise, mean_poses);
+    try expectEqualSlices(f32, starts, mean_poses[0..starts.len]);
+    var mean_scratch: ChunkCodeFlow.SampleScratch = try .init(gpa, mean_flow);
+    defer mean_scratch.deinit(gpa);
+    for (0..rollout_shape.rollouts) |rollout| {
+        for (0..3) |chunk| {
+            const first_frame: usize = 1 + chunk * chunk_frames;
+            const before_at: usize = (first_frame - 1) * pose_block_floats + rollout * pose_width;
+            const frame_before: []const f32 = mean_poses[before_at..][0..pose_width];
+            const noise_at: usize = chunk * code_block_floats + rollout * code_width;
+            const chunk_noise: []const f32 = noise[noise_at..][0..code_width];
+            mean_flow.sampleChunkHost(
+                autoencoder,
+                host_params,
+                frame_before,
+                &free_goal,
+                chunk_noise,
+                code_statistics,
+                statistics.spreads,
+                mean_scratch,
+                decode_scratch,
+                host_chunk,
+            );
+            for (0..chunk_frames) |chunk_frame| {
+                const device_at: usize = (first_frame + chunk_frame) * pose_block_floats + rollout * pose_width;
+                const device_frame: []const f32 = mean_poses[device_at..][0..pose_width];
+                const host_frame: []const f32 = host_chunk[chunk_frame * pose_width ..][0..pose_width];
+                for (host_frame, device_frame) |host_number, device_number| {
+                    try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+                }
+            }
+        }
+    }
+    // Asked to rise, at a gain of 1 and of 2.5 - each one pass a jump, the gain read from its column: at 2.5, each
+    // rollout's first chunk against the host's, and apart from the same asked at 1.
+    const mean_asked: []f32 = try arena.alloc(f32, mean_flow.rolloutFramesFloats());
+    try mean_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, asked_goals, noise, mean_asked);
+    mean_flow.settings.goal_guidance = 2.5;
+    const mean_gained: []f32 = try arena.alloc(f32, mean_flow.rolloutFramesFloats());
+    try mean_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, asked_goals, noise, mean_gained);
+    var gained_apart: f32 = 0;
+    for (0..rollout_shape.rollouts) |rollout| {
+        const frame_before: []const f32 = starts[rollout * pose_width ..][0..pose_width];
+        const chunk_noise: []const f32 = noise[rollout * code_width ..][0..code_width];
+        const chunk_goal: [character_flow.RiseGoal.width]f32 = asked_goals.goalAt(rollout, 1);
+        mean_flow.sampleChunkHost(
+            autoencoder,
+            host_params,
+            frame_before,
+            &chunk_goal,
+            chunk_noise,
+            code_statistics,
+            statistics.spreads,
+            mean_scratch,
+            decode_scratch,
+            host_chunk,
+        );
+        for (0..chunk_frames) |chunk_frame| {
+            const device_at: usize = (1 + chunk_frame) * pose_block_floats + rollout * pose_width;
+            const gained_frame: []const f32 = mean_gained[device_at..][0..pose_width];
+            const asked_frame: []const f32 = mean_asked[device_at..][0..pose_width];
+            const host_frame: []const f32 = host_chunk[chunk_frame * pose_width ..][0..pose_width];
+            for (host_frame, gained_frame, asked_frame) |host_number, gained_number, asked_number| {
+                try expectApproxEqAbs(host_number, gained_number, 1.0e-4);
+                gained_apart = @max(gained_apart, @abs(gained_number - asked_number));
+            }
+        }
+    }
+    report.print("  the mean flow asked at a gain of 2.5 against 1: {d:.4} apart at most\n", .{gained_apart});
+    try expect(gained_apart > 1.0e-3);
+    mean_flow.settings.goal_guidance = 1;
+    // The first rollout made a motion: every bone's place and turn finite.
+    const bone_count: usize = prepared.skeleton.jointCount();
+    var motion: character_flow.Motion = try .init(gpa, bone_count, rollout_shape.frames, 1.0 / 60.0);
+    defer motion.deinit(gpa);
+    const smoothed: character_flow_kit.PoseDisplay = .{ .smoothing = rollout_noise.smoothing };
+    _ = try character_flow_kit.decodePoseRollout(gpa, statistics, poses, rollout_shape.rollouts, 0, smoothed, &motion);
+    for (motion.local_positions, motion.local_rotations) |position, rotation| {
+        try expect(zm.isFinite(position[0]) and zm.isFinite(position[1]) and zm.isFinite(position[2]));
+        try expect(zm.isFinite(rotation[0]) and zm.isFinite(rotation[3]));
+    }
+}
+
+test "gpu learn: the weighted PCA latent - the walk's principal axes, its poses through them and back on the device" {
+    // Ten seconds of the tracking set's walk. Its weighted principal axes at full rank, on the host: each axis unit
+    // and square to every other, zero on every still number, the variances largest first, the whole weighted variance
+    // kept - and one axis more than the numbers that move refused. Then a weighted PCA of 24 axes as the autoencoder,
+    // on the twin: every frame encoded on the device, each latent the frame's weighted projection onto the axes; the
+    // latents normalised and decoded back into poses on the device; and the frames' mean weighted error,
+    // sum over numbers of w (x - x')^2, exactly the variance of the axes left out - what makes them the best linear
+    // code of 24 numbers.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
+    defer gpa.free(source);
+    var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
+    defer prepared.deinit(gpa);
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared, .first = 300, .count = 600 }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    var examples: character_flow.FlowExamples = try .ofRanges(gpa, statistics, &ranges);
+    defer examples.deinit(gpa);
+    const pose_width: u32 = @intCast(examples.width);
+    const frame_count: u32 = @intCast(examples.frame_count);
+    const weights: []f32 = try arena.alloc(f32, pose_width);
+    try character_flow.writePoseWeights(statistics.layout, prepared.skeleton.names, weights);
+    const spreads: []const f32 = statistics.spreads;
+    const frames: []const f32 = examples.normalised;
+    // The axes at full rank: as many as the numbers that move.
+    var moving_count: usize = 0;
+    for (spreads) |spread| {
+        const is_moving: bool = spread >= character_flow.PoseStatistics.stillest_spread;
+        moving_count += @intFromBool(is_moving);
+    }
+    var full: character_flow_kit.PrincipalAxes = try .ofFrames(gpa, frames, pose_width, weights, spreads, moving_count);
+    defer full.deinit(gpa);
+    try expectApproxEqAbs(@as(f64, 1), full.keptShare(), 1.0e-9);
+    for (0..moving_count) |first| {
+        const first_axis: []const f64 = full.axes[first * pose_width ..][0..pose_width];
+        if (first > 0) {
+            try expect(full.variances[first] <= full.variances[first - 1]);
+        }
+        for (first_axis, spreads) |axis_number, spread| {
+            const is_still: bool = spread < character_flow.PoseStatistics.stillest_spread;
+            try expect(!is_still or axis_number == 0);
+        }
+        for (first..moving_count) |second| {
+            const second_axis: []const f64 = full.axes[second * pose_width ..][0..pose_width];
+            var alignment: f64 = 0;
+            for (first_axis, second_axis) |first_number, second_number| {
+                alignment += first_number * second_number;
+            }
+            const expected_alignment: f64 = if (first == second) 1 else 0;
+            try expectApproxEqAbs(expected_alignment, alignment, 1.0e-9);
+        }
+    }
+    const one_too_many: usize = moving_count + 1;
+    const refused: anyerror!character_flow_kit.PrincipalAxes =
+        character_flow_kit.PrincipalAxes.ofFrames(gpa, frames, pose_width, weights, spreads, one_too_many);
+    try expectError(error.MoreAxesThanMovingNumbers, refused);
+    // A weighted PCA of 24 axes as the autoencoder on the twin, with room to decode every frame.
+    const PoseAutoencoder: type = character_flow_kit.PoseAutoencoder(zn_mlp);
+    const latent_width: u32 = 24;
+    const settings: character_flow_kit.AutoencoderSettings = .{
+        .kind = .weighted_pca,
+        .latent_width = latent_width,
+        .batch_pairs = 32,
+    };
+    var layout: kit_mlp.KitLayout = .{};
+    var autoencoder: PoseAutoencoder = try .init(arena, &layout, frame_count, pose_width, settings, frame_count);
+    try expectEqual(@as(usize, 1), autoencoder.encoder.layers.len);
+    try expectEqual(@as(usize, 1), autoencoder.decoder.layers.len);
+    try layout.checkFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    try autoencoder.upload(gpa, &pipe, frames, statistics, weights);
+    try expect(autoencoder.pca_variance_kept > 0.5 and autoencoder.pca_variance_kept < 1);
+    // Every frame encoded on the device: each latent number the frame's weighted projection onto its axis.
+    const latents: []f32 = try arena.alloc(f32, frame_count * latent_width);
+    try autoencoder.encodeFrames(gpa, &pipe, latents);
+    for ([3]usize{ 0, 299, frame_count - 1 }) |frame| {
+        const row: []const f32 = examples.rowOf(frame);
+        for (0..latent_width) |axis| {
+            const axis_numbers: []const f64 = full.axes[axis * pose_width ..][0..pose_width];
+            var projection: f64 = 0;
+            for (axis_numbers, row, weights, full.means) |axis_number, value, weight, mean| {
+                const wide_weight: f64 = weight;
+                projection += axis_number * @sqrt(wide_weight) * (value - mean);
+            }
+            try expectApproxEqAbs(projection, latents[frame * latent_width + axis], 1.0e-3);
+        }
+    }
+    // The latents normalised, then every frame decoded on the device from its normalised latent.
+    var latent_statistics: character_flow_kit.LatentStatistics = try .ofLatents(gpa, latents, latent_width);
+    defer latent_statistics.deinit(gpa);
+    try autoencoder.uploadLatentStatistics(gpa, &pipe, latent_statistics);
+    pipe.uploadAt(.acts, autoencoder.latents_at, latent_statistics.normalised);
+    const poses: []f32 = try arena.alloc(f32, frame_count * pose_width);
+    try autoencoder.decodeRows(gpa, &pipe, autoencoder.latents_at, frame_count, poses);
+    // The frames' mean weighted error: the variance of the axes left out.
+    var error_sum: f64 = 0;
+    for (0..frame_count) |frame| {
+        const row: []const f32 = examples.rowOf(frame);
+        const rebuilt: []const f32 = poses[frame * pose_width ..][0..pose_width];
+        for (row, rebuilt, weights) |value, rebuilt_value, weight| {
+            const gap: f64 = value - rebuilt_value;
+            const wide_weight: f64 = weight;
+            error_sum += wide_weight * gap * gap;
+        }
+    }
+    const mean_error: f64 = error_sum / float64(frame_count);
+    var left_out_variance: f64 = 0;
+    for (full.variances[latent_width..]) |variance| {
+        left_out_variance += variance;
+    }
+    try expectApproxEqRel(left_out_variance, mean_error, 1.0e-3);
+}
+
+test "gpu learn: the reference's autoencoder and flow fit the trainer's buffers, with eight minute rollouts" {
+    // The reference's settings - its autoencoder 329 -> 512 -> 256 -> 512 -> 329 over batches of 2,048 pairs, its flow
+    // a 10 x 1,024 skip network over [z_bar | z_prev | goal | t] in the latent of 256, batches of 2,048, a frame a
+    // sample - on 28,800 frames (the minute's takes and their mirror images hold a quarter of that), with room for
+    // eight rollouts of 3,600 frames and their poses decoded: every buffer inside the headless trainer's lengths. The
+    // rise goal's two inputs are read by every layer of the skip network, the joined rows carrying the input: 2 x (10 x
+    // 1,024 + 256) weights more than the reference's 15,112,704. Then the flow in the settings' own form, chunks of
+    // six frames in batches of 1,024: its network reads [the chunk | z_prev | goal | t], 1,795 numbers, at each of its
+    // ten hidden layers and its output, and writes the chunk's 1,536 - 1,795 x (10 x 1,024 + 1,536) weights from the
+    // input, 9 x 1,024^2 between the hidden layers, 1,024 x 1,536 into the output, the biases (10 x 1,024 + 1,536)
+    // and the nine later layers' norms' gains and biases (18,432): 32,178,176. Inside the trainer's lengths too.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const PoseAutoencoder: type = character_flow_kit.PoseAutoencoder(zn_mlp);
+    const KinematicFlow: type = character_flow_kit.KinematicFlow(zn_mlp);
+    const frame_count: u32 = 8 * 3600;
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 8, .frames = 3600 };
+    const decoded_rows: u32 = rollout_shape.rollouts * rollout_shape.frames;
+    const reference_form: character_flow_kit.KinematicFlowSettings = .{
+        .batch_rows = 2048,
+        .chunk_frames = 1,
+        .projection_frames = 1,
+        .path_scaling = false,
+    };
+    var layout: kit_mlp.KitLayout = .{};
+    const autoencoder: PoseAutoencoder = try .init(arena, &layout, frame_count, 329, .{}, decoded_rows);
+    const latent_width: u32 = autoencoder.settings.latent_width;
+    const kinematic_flow: KinematicFlow = .init(&layout, frame_count, latent_width, reference_form, rollout_shape);
+    const autoencoder_parameters: u32 = autoencoder.decoder.paramsEnd() - autoencoder.encoder.paramsStart();
+    try expectEqual(@as(u32, 600_649), autoencoder_parameters);
+    try expectEqual(@as(u32, 15_112_704 + 20_992), kinematic_flow.network.parameter_count);
+    try expect(layout.params_floats <= trainer_sizes.params_len);
+    try expect(layout.acts_floats <= trainer_sizes.acts_len);
+    try expect(layout.dacts_floats <= trainer_sizes.dacts_len);
+    // The settings' own form.
+    var chunked_layout: kit_mlp.KitLayout = .{};
+    const chunked_autoencoder: PoseAutoencoder = try .init(arena, &chunked_layout, frame_count, 329, .{}, decoded_rows);
+    try expectEqual(latent_width, chunked_autoencoder.settings.latent_width);
+    const chunked_flow: KinematicFlow = .init(&chunked_layout, frame_count, latent_width, .{}, rollout_shape);
+    try expectEqual(@as(u32, 6), chunked_flow.settings.chunk_frames);
+    try expectEqual(@as(u32, 32_178_176), chunked_flow.network.parameter_count);
+    try expect(chunked_layout.params_floats <= trainer_sizes.params_len);
+    try expect(chunked_layout.acts_floats <= trainer_sizes.acts_len);
+    try expect(chunked_layout.dacts_floats <= trainer_sizes.dacts_len);
+}
+
+test "gpu learn: a pool of the table's last rows drawn at its share, each side uniformly within itself" {
+    const gpa: Allocator = testing_allocator;
+    const ExampleWindows: type = character_flow_kit.ExampleWindows;
+    // Three ranges of 10, 10 and 80 rows, their pairs as a table lays them: 9 + 9 + 79. The third, from row 20, the
+    // pool - takes laid after the others.
+    const range_rows = [3]u32{ 10, 10, 80 };
+    const pair_count: usize = 97;
+    var previous_rows: [pair_count]u32 = undefined;
+    var next_rows: [pair_count]u32 = undefined;
+    var pair: usize = 0;
+    var range_first: u32 = 0;
+    for (range_rows) |rows| {
+        for (1..rows) |offset| {
+            const row: u32 = range_first + @as(u32, @intCast(offset));
+            previous_rows[pair] = row - 1;
+            next_rows[pair] = row;
+            pair += 1;
+        }
+        range_first += rows;
+    }
+    try expectEqual(pair_count, pair);
+    var windows: ExampleWindows = try .init(gpa, &previous_rows, &next_rows, 1);
+    defer windows.deinit(gpa);
+    const pool_share: f32 = 0.3;
+    windows.poolLastRows(20, pool_share);
+    try expectEqual(@as(usize, 18), windows.pool_first);
+    // Many windows drawn: the pool's share of them its share, whatever its 79 pairs against the others' 18.
+    var generator: Random.DefaultPrng = .init(5);
+    const draw_count: usize = 200_000;
+    const first_rows: []u32 = try gpa.alloc(u32, draw_count);
+    defer gpa.free(first_rows);
+    windows.drawFirstRows(generator.random(), first_rows);
+    var row_draws: [100]u32 = @splat(0);
+    for (first_rows) |row| {
+        row_draws[row] += 1;
+    }
+    var pool_draws: u32 = 0;
+    for (row_draws[20..]) |draws| {
+        pool_draws += draws;
+    }
+    const drawn_share: f32 = float(pool_draws) / float(draw_count);
+    try expect(@abs(drawn_share - pool_share) < 0.01);
+    // Each side uniform within itself: every pair's first row near its side's share over its side's pairs.
+    for (previous_rows) |row| {
+        const is_pool: bool = row >= 20;
+        const side_pairs: f32 = if (is_pool) 79 else 18;
+        const side_share: f32 = if (is_pool) pool_share else 1 - pool_share;
+        const expected: f32 = side_share / side_pairs * float(draw_count);
+        try expect(@abs(float(row_draws[row]) - expected) < 0.15 * expected);
+    }
+    // A pool with no window in it draws as no pool, number for number.
+    var plain: ExampleWindows = try .init(gpa, &previous_rows, &next_rows, 1);
+    defer plain.deinit(gpa);
+    var empty_pool: ExampleWindows = try .init(gpa, &previous_rows, &next_rows, 1);
+    defer empty_pool.deinit(gpa);
+    empty_pool.poolLastRows(1000, pool_share);
+    var plain_generator: Random.DefaultPrng = .init(9);
+    var empty_generator: Random.DefaultPrng = .init(9);
+    var plain_rows: [64]u32 = undefined;
+    var empty_rows: [64]u32 = undefined;
+    plain.drawFirstRows(plain_generator.random(), &plain_rows);
+    empty_pool.drawFirstRows(empty_generator.random(), &empty_rows);
+    try expectEqualSlices(u32, &plain_rows, &empty_rows);
+}
+
+test "gpu learn: the chunk code's paired pool - drawn among its paired windows alone, at speed 1, each its noise" {
+    const gpa: Allocator = testing_allocator;
+    const ExampleWindows: type = character_flow_kit.ExampleWindows;
+    const PairedWindow: type = character_flow_kit.PairedWindow;
+    const TimescaledWindow: type = character_flow_kit.TimescaledWindow;
+    // Two ranges of 40 rows, the second the pool, read in chunks of four; three of its windows paired, the noise
+    // table's rows 2, 0 and 1.
+    const range_rows = [2]u32{ 40, 40 };
+    const pair_count: usize = 78;
+    var previous_rows: [pair_count]u32 = undefined;
+    var next_rows: [pair_count]u32 = undefined;
+    var pair: usize = 0;
+    var range_first: u32 = 0;
+    for (range_rows) |rows| {
+        for (1..rows) |offset| {
+            const row: u32 = range_first + @as(u32, @intCast(offset));
+            previous_rows[pair] = row - 1;
+            next_rows[pair] = row;
+            pair += 1;
+        }
+        range_first += rows;
+    }
+    const paired = [3]PairedWindow{
+        .{ .first_row = 44, .noise_row = 2 },
+        .{ .first_row = 48, .noise_row = 0 },
+        .{ .first_row = 52, .noise_row = 1 },
+    };
+    var windows: ExampleWindows = try .init(gpa, &previous_rows, &next_rows, 4);
+    defer windows.deinit(gpa);
+    const pool_share: f32 = 0.25;
+    windows.poolLastRows(40, pool_share);
+    windows.pairPool(&paired);
+    var generator: Random.DefaultPrng = .init(3);
+    const draw_count: usize = 40_000;
+    const drawn: []TimescaledWindow = try gpa.alloc(TimescaledWindow, draw_count);
+    defer gpa.free(drawn);
+    windows.drawTimescaled(generator.random(), 0.1, drawn);
+    // The pool's share drawn among the paired windows, each its noise and at the data's speed; the rest from the
+    // first range, at their drawn speeds, with no noise of their own; no other window of the pool ever drawn.
+    var paired_draws: [3]u32 = @splat(0);
+    var sped_windows: u32 = 0;
+    for (drawn) |window| {
+        const first_row: u32 = @trunc(window.first_row);
+        if (window.noise_row < 0) {
+            try expect(first_row < 40);
+            sped_windows += @intFromBool(window.speed != 1);
+            continue;
+        }
+        const pairing: usize = for (paired, 0..) |candidate, index| {
+            if (candidate.first_row == first_row) {
+                break index;
+            }
+        } else return error.NotAPairedWindow;
+        try expectEqual(float(paired[pairing].noise_row), window.noise_row);
+        try expectEqual(@as(f32, 1), window.speed);
+        paired_draws[pairing] += 1;
+    }
+    var pool_draws: u32 = 0;
+    for (paired_draws) |draws| {
+        pool_draws += draws;
+        const expected: f32 = pool_share / 3 * float(draw_count);
+        try expect(@abs(float(draws) - expected) < 0.1 * expected);
+    }
+    const drawn_share: f32 = float(pool_draws) / float(draw_count);
+    try expect(@abs(drawn_share - pool_share) < 0.01);
+    try expect(sped_windows > draw_count / 2);
+}
+
+test "gpu learn: both spaces' flows fit the trainer's buffers on a night's takes, with its rollouts and probes" {
+    // A night's flow phase as the trainer lays it (`FlowNetworks.init`), in each space at the settings' own sizes: the
+    // minute's takes, the get-up database's five and 32 falls carried into rises, each with its mirror image - about
+    // a hundred thousand frames, taken here as 140,000 - and room for 24 rollouts of 20 s (601 frames), which the
+    // curve and the get-up probes sample in too. The chunk code: the chunk autoencoder's table of every frame, its two
+    // networks of two layers of 1,024, the flow over its codes 10 x 1,024. The frame latent: the pose autoencoder's
+    // table, its latents and the rollouts' decoded rows, the flow in chunks of six. Every buffer inside the headless
+    // trainer's lengths.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const frame_count: u32 = 140_000;
+    const pose_width: u32 = 329;
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 24, .frames = 601 };
+    const ChunkAutoencoder: type = character_flow_kit.ChunkAutoencoder(zn_mlp);
+    const ChunkCodeFlow: type = character_flow_kit.ChunkCodeFlow(zn_mlp);
+    var chunk_layout: kit_mlp.KitLayout = .{};
+    const chunk_autoencoder: ChunkAutoencoder = try .init(arena, &chunk_layout, frame_count, pose_width, .{});
+    const code_flow: ChunkCodeFlow = .init(&chunk_layout, chunk_autoencoder, .{}, rollout_shape);
+    try expect(code_flow.network.parameter_count > 10_000_000);
+    try expect(chunk_layout.params_floats <= trainer_sizes.params_len);
+    try expect(chunk_layout.acts_floats <= trainer_sizes.acts_len);
+    try expect(chunk_layout.dacts_floats <= trainer_sizes.dacts_len);
+    const PoseAutoencoder: type = character_flow_kit.PoseAutoencoder(zn_mlp);
+    const KinematicFlow: type = character_flow_kit.KinematicFlow(zn_mlp);
+    const decoded_rows: u32 = rollout_shape.rollouts * rollout_shape.frames;
+    var latent_layout: kit_mlp.KitLayout = .{};
+    const autoencoder: PoseAutoencoder = try .init(arena, &latent_layout, frame_count, pose_width, .{}, decoded_rows);
+    const latent_width: u32 = autoencoder.settings.latent_width;
+    const frame_flow: KinematicFlow = .init(&latent_layout, frame_count, latent_width, .{}, rollout_shape);
+    try expectEqual(@as(u32, 32_178_176), frame_flow.network.parameter_count);
+    try expect(latent_layout.params_floats <= trainer_sizes.params_len);
+    try expect(latent_layout.acts_floats <= trainer_sizes.acts_len);
+    try expect(latent_layout.dacts_floats <= trainer_sizes.dacts_len);
+}
+
+test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls, its device rollouts the host's" {
+    // A small flow - two layers of 16, batches of 64, a frame a sample: the twin's parameters hold 2^18, and the output
+    // layer alone, reading [h | x], is 677 x 329 - each frame a third of the way to its projection, the path's point
+    // scaled, on four seconds of the tracking set's walk, on the twin: 150 updates, the loss over the first ten against
+    // the last ten. The loss starts near twice the mean of the spreads' squares - the target P - z~ has a variance of
+    // about 2 spread^2 a number, and the first velocities are small - and falls as the network learns where each frame
+    // goes: never to zero, as the noised condition leaves the next frame uncertain. Each frame's rise goal is its own
+    // (`character_flow.writeRiseGoals`): a walk is up throughout. Then three rollouts of two seconds sampled side by
+    // side on the device, the noise drifting, one free and two asked to rise: each of their first frames against the
+    // host's sampler from the same noise, the device's frame before and the countdown at that frame (within 1e-4),
+    // every frame inside the data's range; one decoded, written as a capture and read back as a take - every frame
+    // finite, the skeleton the walk's, the hips above the floor and below two metres.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
+    defer gpa.free(source);
+    var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
+    defer prepared.deinit(gpa);
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared, .first = 300, .count = 240 }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    var examples: character_flow.FlowExamples = try .ofRanges(gpa, statistics, &ranges);
+    defer examples.deinit(gpa);
+    const KinematicFlow: type = character_flow_kit.KinematicFlow(zn_mlp);
+    const settings: character_flow_kit.KinematicFlowSettings = .{
+        .hidden_width = 16,
+        .depth = 2,
+        .batch_rows = 64,
+        .training_steps = 150,
+        .learning_rate = 3.0e-3,
+        .chunk_frames = 1,
+        .projection_frames = 3,
+        .path_scaling = true,
+    };
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 3, .frames = 120 };
+    const pose_width: u32 = @intCast(examples.width);
+    const frame_count: u32 = @intCast(examples.frame_count);
+    var layout: kit_mlp.KitLayout = .{};
+    var kinematic_flow: KinematicFlow = .init(&layout, frame_count, pose_width, settings, rollout_shape);
+    try layout.checkFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const normalised: []const f32 = examples.normalised;
+    // The walk's rise goals, from its own head: it stands throughout, so its frames are up and staying up - (0, 1) -
+    // but its last second's, whose hold is past the range's end: none.
+    const head: usize = prepared.skeleton.jointNamed("Head") orelse return error.NoHead;
+    const heights: []f32 = try arena.alloc(f32, frame_count);
+    try character_flow.rangesHeadHeights(gpa, &ranges, head, heights);
+    const standing_head: f32 = try character_flow.standingHeadHeight(gpa, heights);
+    const goals: []f32 = try arena.alloc(f32, frame_count * character_flow.RiseGoal.width);
+    const range_counts = [1]usize{frame_count};
+    const rise_goal: character_flow.RiseGoal = .{};
+    const goal_counts: character_flow.RiseGoalCounts =
+        character_flow.writeRiseGoals(heights, &range_counts, standing_head, .{}, rise_goal, 1.0 / 60.0, goals);
+    try expectEqual(@as(usize, 0), goal_counts.rising);
+    try expectEqual(@as(usize, 180), goal_counts.up);
+    const statistics_spreads: []const f32 = statistics.spreads;
+    const lowest: []const f32 = statistics.lowest;
+    const highest: []const f32 = statistics.highest;
+    try kinematic_flow.upload(gpa, &pipe, normalised, goals, statistics_spreads, lowest, highest);
+    var generator: Random.DefaultPrng = .init(5);
+    const random: Random = generator.random();
+    const previous_rows: []const u32 = examples.previous_rows;
+    const next_rows: []const u32 = examples.next_rows;
+    var windows: character_flow_kit.ExampleWindows = try .init(gpa, previous_rows, next_rows, settings.chunk_frames);
+    defer windows.deinit(gpa);
+    const batch_first_rows: []u32 = try arena.alloc(u32, settings.batch_rows);
+    const table_scratch: []f32 = try arena.alloc(f32, settings.batch_rows);
+    var first_losses: f32 = 0;
+    var last_losses: f32 = 0;
+    const measured_updates: u32 = 10;
+    for (0..settings.training_steps) |step| {
+        windows.drawFirstRows(random, batch_first_rows);
+        kinematic_flow.trainStep(&pipe, batch_first_rows, table_scratch);
+        kinematic_flow.recordLoss(&pipe);
+        const loss: f32 = try kinematic_flow.readLoss(gpa, &pipe);
+        try expect(zm.isFinite(loss));
+        if (step < measured_updates) {
+            first_losses += loss;
+        }
+        if (step + measured_updates >= settings.training_steps) {
+            last_losses += loss;
+        }
+    }
+    var spreads_square_sum: f64 = 0;
+    for (statistics.spreads) |spread| {
+        spreads_square_sum += spread * spread;
+    }
+    const mean_spread_square: f64 = spreads_square_sum / float(pose_width);
+    // Measured: the spreads' squares 2.64 on average; the loss 5.33 a number over the first ten updates, 1.78 over the
+    // last - two thirds gone in 150 updates of a tiny network.
+    try expect(first_losses > 1.5 * mean_spread_square * float(measured_updates));
+    try expect(last_losses < 0.75 * first_losses);
+    // Three rollouts side by side, from three frames of the walk.
+    const rollouts: usize = rollout_shape.rollouts;
+    const block_floats: usize = rollouts * pose_width;
+    const start_rows = [3]usize{ 0, 100, 200 };
+    const starts: []f32 = try arena.alloc(f32, block_floats);
+    for (start_rows, 0..) |start_row, rollout| {
+        @memcpy(starts[rollout * pose_width ..][0..pose_width], examples.rowOf(start_row));
+    }
+    const rollout_noise: character_flow_kit.RolloutNoise = .{ .persistence = 0.9, .smoothing = 0.75 };
+    const noise: []f32 = try arena.alloc(f32, kinematic_flow.rolloutNoiseFloats());
+    kinematic_flow.drawRolloutNoise(rollout_noise, random, noise);
+    const frames: []f32 = try arena.alloc(f32, kinematic_flow.rolloutFramesFloats());
+    // The first rollout free; the second asked to rise in 2 s, the third in a twentieth of a second - whose countdown
+    // reaches zero by its fourth frame and holds there.
+    const rollout_goal_starts = [3][character_flow.RiseGoal.width]f32{
+        character_flow.RiseGoal.none,
+        rise_goal.ofSeconds(2),
+        rise_goal.ofSeconds(0.05),
+    };
+    const rollout_goals: character_flow_kit.RolloutGoals = .{
+        .starts = @ptrCast(&rollout_goal_starts),
+        .countdown_step = rise_goal.countdownStep(1.0 / 60.0),
+    };
+    try expectEqual([2]f32{ 0, 0 }, rollout_goals.goalAt(0, 5));
+    try expectApproxEqAbs(@as(f32, 0.5 - 5.0 / 240.0), rollout_goals.goalAt(1, 5)[0], 1.0e-6);
+    try expectEqual([2]f32{ 0, 1 }, rollout_goals.goalAt(2, 5));
+    try kinematic_flow.sampleRollouts(gpa, &pipe, starts, rollout_goals, noise, frames);
+    // Their first frames against the host's sampler, each from the device's frame before and its goal at that frame.
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    try kinematic_flow.readWeights(gpa, &pipe, host_params);
+    var scratch: KinematicFlow.SampleScratch = try .init(gpa, kinematic_flow);
+    defer scratch.deinit(gpa);
+    const next: []f32 = try arena.alloc(f32, pose_width);
+    const compared_frames: usize = 8;
+    for (0..rollouts) |rollout| {
+        for (1..compared_frames) |frame| {
+            const previous: []const f32 = frames[(frame - 1) * block_floats + rollout * pose_width ..][0..pose_width];
+            const frame_noise: []const f32 = noise[(frame - 1) * block_floats + rollout * pose_width ..][0..pose_width];
+            const frame_goal: [character_flow.RiseGoal.width]f32 = rollout_goals.goalAt(rollout, @intCast(frame));
+            const spreads: []const f32 = statistics.spreads;
+            kinematic_flow.sampleHost(
+                host_params,
+                previous,
+                &frame_goal,
+                frame_noise,
+                spreads,
+                lowest,
+                highest,
+                scratch,
+                next,
+            );
+            const device_frame: []const f32 = frames[frame * block_floats + rollout * pose_width ..][0..pose_width];
+            for (next, device_frame) |host_number, device_number| {
+                try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+            }
+        }
+    }
+    for (0..rollout_shape.frames) |frame| {
+        const block: []const f32 = frames[frame * block_floats ..][0..block_floats];
+        for (block, 0..) |number, index| {
+            const column: usize = index % pose_width;
+            try expect(zm.isFinite(number));
+            try expect(number >= statistics.lowest[column] and number <= statistics.highest[column]);
+        }
+    }
+    // THE SAME FLOW AS A SAMPLER ALONE (`initSampler`: no table, no optimiser, passes of the rollouts' rows), laid from
+    // the pipe's start over the trained flow's own regions - the twin's parameters hold one network of this size -
+    // given the trained weights and the statistics (`uploadSampling`): the same rollouts, frame for frame.
+    var sampler_layout: kit_mlp.KitLayout = .{};
+    const sampler: KinematicFlow = .initSampler(&sampler_layout, pose_width, settings, rollout_shape);
+    try sampler_layout.checkFitsKit(zn_mlp);
+    try expect(sampler.optimizer == null);
+    try expectEqual(kinematic_flow.network.parameter_count, sampler.network.parameter_count);
+    try expect(sampler_layout.acts_floats < layout.acts_floats);
+    const trained_weights: []const f32 =
+        host_params[kinematic_flow.network.params_start..][0..kinematic_flow.network.parameter_count];
+    sampler.uploadSampling(&pipe, statistics_spreads, lowest, highest);
+    sampler.uploadWeights(&pipe, trained_weights);
+    const sampler_frames: []f32 = try arena.alloc(f32, sampler.rolloutFramesFloats());
+    try sampler.sampleRollouts(gpa, &pipe, starts, rollout_goals, noise, sampler_frames);
+    try expectEqualSlices(f32, frames, sampler_frames);
+    // The first rollout decoded and shown as the reference's controller shows it - the pose smoothed, the feet locked
+    // and the legs reaching them on Geno's bind pose's floor - written as a capture and read back as a take.
+    const rollout_frames: usize = rollout_shape.frames;
+    var motion: character_flow.Motion = try .init(gpa, prepared.skeleton.jointCount(), rollout_frames, 1.0 / 60.0);
+    defer motion.deinit(gpa);
+    const bind_source: []u8 = try readMotionFile(gpa, "src/tests/fixtures/robot/geno_bind.bvh");
+    defer gpa.free(bind_source);
+    const feet: character_flow.FeetRig = try .ofSkeleton(gpa, prepared.skeleton, bind_source, .{});
+    const shown: character_flow_kit.PoseDisplay = .{ .smoothing = rollout_noise.smoothing, .feet = feet };
+    // Every number inside the takes (above): every frame holds a pose, and every frame is decoded.
+    try expectEqual(rollout_frames, try character_flow_kit.decodePoseRollout(
+        gpa,
+        statistics,
+        frames,
+        rollouts,
+        0,
+        shown,
+        &motion,
+    ));
+    var capture: codecs.bvh.Data = try character_flow.captureOfMotion(gpa, take.skeleton, motion);
+    defer capture.deinit();
+    const capture_text: []u8 = try codecs.bvh.encode(gpa, capture);
+    defer gpa.free(capture_text);
+    var read_back: character_flow.Take = try character_flow.readTake(gpa, capture_text, .{});
+    defer read_back.deinit(gpa);
+    try expectEqual(rollout_frames, read_back.frame_count);
+    try expectEqual(take.skeleton.jointCount(), read_back.skeleton.jointCount());
+    for (0..rollout_frames) |frame| {
+        const hips: Vec = read_back.local_positions[read_back.at(frame, 0)];
+        try expect(zm.isFinite(hips[0]) and zm.isFinite(hips[2]));
+        try expect(hips[1] > 0 and hips[1] < 2);
+    }
+}
+
+test "decodePoseRollout: a rollout that leaves the takes is decoded to its last pose and held there (E8)" {
+    // THE EIGHTH NIGHT's CRASH ON THE CPU (robotgpu_plan.md, F14 and E8). Its chunk chain diverged until its hips stood
+    // 1e7 to 4e11 m from the floor (its curve); at such a place a float's step is metres, every joint of a leg rounds
+    // to one place, and locking the feet normalised the leg's hip-to-heel of no length (`reachHeel`) - an assert: the
+    // night's flow run ended, and the tracker run after it never trained a round. Here: a rollout of the walk's own
+    // frames, normalised as a flow writes them, its frame 40 as the night's - the hips 1e10 normalised units away.
+    // Decoded raw, and as the tracker is shown it (smoothed, the feet locked): frames 0 to 39 exactly the whole walk's,
+    // frame 39 held to the end, every place and turn finite. A NaN ends the decode the same way; a rollout with no
+    // first pose is refused by name. (A NaN in a rotation's axes is no crash: `zm.fromTwoAxis` falls back to a fixed
+    // axis - this test's first form, which passed on the unfixed decode, showed it; its second form, the hips far
+    // away, crashed it with the night's own assert.)
+    const gpa: Allocator = testing_allocator;
+    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
+    defer gpa.free(source);
+    var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
+    defer prepared.deinit(gpa);
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared, .first = 300, .count = 240 }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    var examples: character_flow.FlowExamples = try .ofRanges(gpa, statistics, &ranges);
+    defer examples.deinit(gpa);
+    const pose_width: usize = examples.width;
+    // Every frame of the takes holds a pose (`PoseStatistics.holdsPose`): it is inside their range by construction.
+    for (0..examples.frame_count) |row| {
+        try expect(statistics.holdsPose(examples.rowOf(row)));
+    }
+    // One rollout of 60 frames - [frame][rollout][number], a rollout alone - the walk's first 60 normalised frames; and
+    // the same with its frame 40 as the night's.
+    const rollout_count: usize = 1;
+    const frame_count: usize = 60;
+    const diverging_frame: usize = 40;
+    const walk: []f32 = try gpa.alloc(f32, frame_count * pose_width);
+    defer gpa.free(walk);
+    for (0..frame_count) |frame| {
+        @memcpy(walk[frame * pose_width ..][0..pose_width], examples.rowOf(frame));
+    }
+    const diverged: []f32 = try gpa.dupe(f32, walk);
+    defer gpa.free(diverged);
+    const hips_first: usize = statistics.layout.rangeOf(.hips_position).first;
+    const diverged_pose: []f32 = diverged[diverging_frame * pose_width ..][0..pose_width];
+    diverged_pose[hips_first] = 1.0e10;
+    diverged_pose[hips_first + 1] = -1.0e10;
+    diverged_pose[hips_first + 2] = 1.0e10;
+    // The two displays: raw, and the tracker's - the reference controller's smoothing, the feet locked on Geno's floor.
+    const bind_source: []u8 = try readMotionFile(gpa, "src/tests/fixtures/robot/geno_bind.bvh");
+    defer gpa.free(bind_source);
+    const feet: character_flow.FeetRig = try .ofSkeleton(gpa, prepared.skeleton, bind_source, .{});
+    const rollout_noise: character_flow_kit.RolloutNoise = .{};
+    const raw: character_flow_kit.PoseDisplay = .{};
+    const shown: character_flow_kit.PoseDisplay = .{ .smoothing = rollout_noise.smoothing, .feet = feet };
+    const bone_count: usize = prepared.skeleton.jointCount();
+    const bones_before: usize = diverging_frame * bone_count;
+    const last_held: usize = (diverging_frame - 1) * bone_count;
+    for ([2]character_flow_kit.PoseDisplay{ raw, shown }) |display| {
+        var whole: character_flow.Motion = try .init(gpa, bone_count, frame_count, statistics.frame_seconds);
+        defer whole.deinit(gpa);
+        var held: character_flow.Motion = try .init(gpa, bone_count, frame_count, statistics.frame_seconds);
+        defer held.deinit(gpa);
+        // The walk as it is: every frame holds a pose, every frame decoded.
+        try expectEqual(frame_count, try character_flow_kit.decodePoseRollout(
+            gpa,
+            statistics,
+            walk,
+            rollout_count,
+            0,
+            display,
+            &whole,
+        ));
+        // The night's frame 40: decoded to frame 39 and that frame held to the end - nothing before it moved.
+        try expectEqual(diverging_frame, try character_flow_kit.decodePoseRollout(
+            gpa,
+            statistics,
+            diverged,
+            rollout_count,
+            0,
+            display,
+            &held,
+        ));
+        const positions_before_agree: bool = eql(
+            u8,
+            sliceAsBytes(whole.local_positions[0..bones_before]),
+            sliceAsBytes(held.local_positions[0..bones_before]),
+        );
+        const rotations_before_agree: bool = eql(
+            u8,
+            sliceAsBytes(whole.local_rotations[0..bones_before]),
+            sliceAsBytes(held.local_rotations[0..bones_before]),
+        );
+        try expect(positions_before_agree and rotations_before_agree);
+        for (diverging_frame..frame_count) |frame| {
+            const first: usize = frame * bone_count;
+            const positions_held: bool = eql(
+                u8,
+                sliceAsBytes(held.local_positions[last_held..][0..bone_count]),
+                sliceAsBytes(held.local_positions[first..][0..bone_count]),
+            );
+            const rotations_held: bool = eql(
+                u8,
+                sliceAsBytes(held.local_rotations[last_held..][0..bone_count]),
+                sliceAsBytes(held.local_rotations[first..][0..bone_count]),
+            );
+            try expect(positions_held and rotations_held);
+        }
+        for (held.local_positions, held.local_rotations) |position, rotation| {
+            try expect(zm.isFinite(position[0]) and zm.isFinite(position[1]) and zm.isFinite(position[2]));
+            const rotation_is_finite: bool = zm.isFinite(rotation[0]) and zm.isFinite(rotation[1]) and
+                zm.isFinite(rotation[2]) and zm.isFinite(rotation[3]);
+            try expect(rotation_is_finite);
+        }
+    }
+    // A NaN leaves the takes too - in the root's velocity, as an overflowing chain's last frames hold one: decoded to
+    // the frame before it.
+    const with_nan: []f32 = try gpa.dupe(f32, walk);
+    defer gpa.free(with_nan);
+    const nan_frame: usize = 25;
+    const root_velocity_first: usize = statistics.layout.rangeOf(.root_velocity).first;
+    with_nan[nan_frame * pose_width + root_velocity_first] = nan(f32);
+    var nan_motion: character_flow.Motion = try .init(gpa, bone_count, frame_count, statistics.frame_seconds);
+    defer nan_motion.deinit(gpa);
+    try expectEqual(nan_frame, try character_flow_kit.decodePoseRollout(
+        gpa,
+        statistics,
+        with_nan,
+        rollout_count,
+        0,
+        raw,
+        &nan_motion,
+    ));
+    // A rollout whose very first frame holds no pose has nothing to hold: refused by name.
+    const unsound_start: []f32 = try gpa.dupe(f32, walk);
+    defer gpa.free(unsound_start);
+    unsound_start[hips_first + 1] = -1.0e10;
+    var never: character_flow.Motion = try .init(gpa, bone_count, frame_count, statistics.frame_seconds);
+    defer never.deinit(gpa);
+    try expectError(error.RolloutWithoutPose, character_flow_kit.decodePoseRollout(
+        gpa,
+        statistics,
+        unsound_start,
+        rollout_count,
+        0,
+        raw,
+        &never,
+    ));
 }

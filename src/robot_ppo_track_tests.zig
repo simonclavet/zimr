@@ -50,6 +50,8 @@ const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
 const bufPrint = std.fmt.bufPrint;
+const Random = std.Random;
+const DefaultPrng = Random.DefaultPrng;
 
 const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 
@@ -801,8 +803,8 @@ test "robot_ppo_track: Geno holds the T-pose - the model-free baseline (S2b)" {
     defer held.deinit();
     const clips = [_]*const dance.Clip{&held};
     var host: Host = .initCpu();
-    // Geno's whole task (plan T1) - this test used to set only the servo, floor and bodies, and so ran
-    // without the action scale, the floor rest, the gated reward and the task's failure rule.
+    // Geno's whole task: the servo, the floor and the bodies, and with them the action scale, the floor rest, the
+    // gated reward and the task's failure rule.
     const geno_options: Options = .{
         .task = geno.tracking_task,
         .bodies = geno.drecon_bodies,
@@ -874,8 +876,8 @@ test "robot_ppo_track: D5 step 3 - PPO's policy cloned from the teacher, judged 
     const m: *rbt.Model = &task.imported.model;
     const clips = [_]*const dance.Clip{&task.clip};
     var host: Host = .initCpu();
-    // Geno's whole task (plan T1): this trainer used to be judged WITHOUT the gravity gate and with the old
-    // limits, because it spelled the task out by hand and predated both.
+    // Geno's whole task: the trainer is judged with the gravity gate and the task's own limits, handed the task
+    // whole rather than spelled out by hand.
     const trainer: *Trainer(zn_mlp) = try .init(gpa, &host, m, task.imported.names, &clips, .{
         .task = geno.tracking_task,
         .bodies = geno.drecon_bodies,
@@ -1094,8 +1096,8 @@ test "robot_ppo_track: episodes CUT by the step cap are bootstrapped from where 
     const m: *rbt.Model = &task.imported.model;
     const clips = [_]*const dance.Clip{&task.clip};
     var host: Host = .initCpu();
-    // Under Geno's WHOLE task since plan T1 (the gated reward and the task's failure rule included - it used to
-    // run with the old limits). The task's rule has no grace and COULD end an episode on its first step; it does
+    // Under Geno's WHOLE task (the gated reward and the task's failure rule included). The task's rule has no
+    // grace and COULD end an episode on its first step; it does
     // not here because every episode starts on the reference's own pose, rested on the floor, and six steps are
     // nowhere near its limits (1 m, 90 degrees, 0.4 m relative height). So episodes still end by the cap - the
     // thing under test - and the counts below would say so if that ever changed.
@@ -1111,7 +1113,7 @@ test "robot_ppo_track: episodes CUT by the step cap are bootstrapped from where 
         .max_episode_steps = 6,
     });
     defer trainer.deinit();
-    // The known answer for plan T1 on the PPO path: the task the trainer was given is the one its FLEET runs,
+    // The whole task's known answer on the PPO path: the task the trainer was given is the one its FLEET runs,
     // whole - the trainer hands it over in one assignment instead of copying it field by field. (Equal here
     // because `assist_start` is 0: the trainer writes its root assist into the fleet's `task.gains.assist`, so
     // with assist on, the TRAINING fleet's task differs by that one field on purpose; the judge's never does.)
@@ -1373,6 +1375,8 @@ test "judgePolicy: a judgement's sums are its starts' own - each start judged al
     var failed_starts_steps: f64 = 0;
     var tracked_share_sum: f64 = 0;
     var tracked_share_squares: f64 = 0;
+    var reference_losses: usize = 0;
+    var reference_kept_steps: usize = 0;
     for (starts) |start| {
         const alone: track.Judgement = try lab.judgePolicy(gpa, arena, m, names, &setup.clip, null, .{
             .starts = &.{start},
@@ -1388,6 +1392,8 @@ test "judgePolicy: a judgement's sums are its starts' own - each start judged al
         failed_starts_steps += alone.failed_starts_steps;
         tracked_share_sum += alone.tracked_share_sum;
         tracked_share_squares += alone.tracked_share_squares;
+        reference_losses += alone.reference_losses;
+        reference_kept_steps += alone.reference_kept_steps;
     }
     try expectEqual(watched_steps, together.watched_steps);
     try expectEqual(failures, together.failures);
@@ -1395,6 +1401,142 @@ test "judgePolicy: a judgement's sums are its starts' own - each start judged al
     try expectApproxEqRel(failed_starts_steps, together.failed_starts_steps, 1.0e-12);
     try expectApproxEqRel(tracked_share_sum, together.tracked_share_sum, 1.0e-12);
     try expectApproxEqRel(tracked_share_squares, together.tracked_share_squares, 1.0e-12);
+    try expectEqual(reference_losses, together.reference_losses);
+    try expectEqual(reference_kept_steps, together.reference_kept_steps);
+}
+
+/// A start's first episode on a fleet stepped by hand (the judge's two counts' test): its decisions, and whether it
+/// ended by the fleet's rule rather than at the clip's end.
+const FirstEpisode = struct {
+    decisions: usize = 0,
+    has_ended: bool = false,
+    ended_by_rule: bool = false,
+
+    /// One more decision of `fleet`'s character `env`, counted while its first episode lasts.
+    fn note(episode: *FirstEpisode, fleet: *const track.Fleet, env: usize) void {
+        if (episode.has_ended) {
+            return;
+        }
+        episode.decisions += 1;
+        if (!fleet.dones[env]) {
+            return;
+        }
+        episode.has_ended = true;
+        const end: track.End = fleet.ends[env];
+        episode.ended_by_rule = end == .lost or end == .aftermath;
+    }
+};
+
+test "track.judge: its falls, and the reference lost by the task's own limits beside them, as two fleets find them" {
+    // THE JUDGE's TWO COUNTS on one fleet, against two fleets stepped by hand from the judge's starts with the servo
+    // alone: one ending its episodes at the judge's rule, SuperMimic's fall (`track.judgeTask`), the other at the
+    // task's own limits. Until either ends a start's episode the two are the same simulation, so for each start - its
+    // first episode lasting F decisions on the first fleet, to its fall or to the clip's end, and losing the reference
+    // at decision L on the second (never, where it ran to the clip's end) - the judgement must be:
+    //
+    //     its falls, its starts run to the end, its decisions watched     the first fleet's, start by start
+    //     a loss of the reference counted                                 where the second lost it, L <= F
+    //     the decisions kept with the reference                           L where counted, else F
+    //
+    // And the servo must lose the reference before it falls on some start, or the two counts were never told apart.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var setup: Setup = undefined;
+    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const task: track.Task = (Options{}).task;
+    const starts: []usize = try track.evenStarts(gpa, &setup.clip, 30);
+    defer gpa.free(starts);
+    const fleet_options: track.Fleet.Options = .{ .task = task, .body_names = setup.imported.names };
+    const judged: track.Judgement = try track.judge(gpa, m, &setup.clip, fleet_options, starts, null);
+    // The two fleets, the judge's own options each: its task's rule SuperMimic's fall on one, the task's own limits on
+    // the other.
+    var falling_options: track.Fleet.Options = track.judgeOptions(fleet_options, starts.len, &setup.clip);
+    falling_options.task = track.judgeTask(falling_options.task);
+    var own_options: track.Fleet.Options = track.judgeOptions(fleet_options, starts.len, &setup.clip);
+    own_options.task.termination_rule = .task_limits;
+    const clips = [_]*const dance.Clip{&setup.clip};
+    const falling: *track.Fleet = try .init(gpa, m, &clips, falling_options);
+    defer falling.deinit();
+    const own: *track.Fleet = try .init(gpa, m, &clips, own_options);
+    defer own.deinit();
+    for (starts, 0..) |frame, env| {
+        falling.startAt(env, 0, frame);
+        own.startAt(env, 0, frame);
+    }
+    const actions: []f32 = try gpa.alloc(f32, starts.len * falling.action_width);
+    defer gpa.free(actions);
+    @memset(actions, 0);
+    const episodes: []FirstEpisode = try gpa.alloc(FirstEpisode, 2 * starts.len);
+    defer gpa.free(episodes);
+    @memset(episodes, .{});
+    const fall_episodes: []FirstEpisode = episodes[0..starts.len];
+    const loss_episodes: []FirstEpisode = episodes[starts.len..];
+    // Every start's first episode ends within the clip's length (the judge caps nothing before it).
+    for (0..setup.clip.frame_count) |_| {
+        _ = falling.step(actions);
+        _ = own.step(actions);
+        for (fall_episodes, loss_episodes, 0..) |*fall_episode, *loss_episode, env| {
+            fall_episode.note(falling, env);
+            loss_episode.note(own, env);
+        }
+    }
+    var falls: usize = 0;
+    var reached_end: usize = 0;
+    var watched_steps: usize = 0;
+    var reference_losses: usize = 0;
+    var reference_kept_steps: usize = 0;
+    var lost_before_falling: usize = 0;
+    for (fall_episodes, loss_episodes) |fall_episode, loss_episode| {
+        try expect(fall_episode.has_ended and loss_episode.has_ended);
+        watched_steps += fall_episode.decisions;
+        if (fall_episode.ended_by_rule) {
+            falls += 1;
+        } else {
+            reached_end += 1;
+        }
+        const is_lost_while_watched: bool = loss_episode.ended_by_rule and
+            loss_episode.decisions <= fall_episode.decisions;
+        if (is_lost_while_watched) {
+            reference_losses += 1;
+            reference_kept_steps += loss_episode.decisions;
+        } else {
+            reference_kept_steps += fall_episode.decisions;
+        }
+        const is_lost_before_falling: bool = loss_episode.ended_by_rule and
+            loss_episode.decisions < fall_episode.decisions;
+        lost_before_falling += @intFromBool(is_lost_before_falling);
+    }
+    report.print("\n  the judge's two counts, the servo on the walk from {d} starts: {d} fell, {d} reached the end," ++
+        " {d} lost the reference ({d} before falling); falls every {d:.2} s, the reference lost every {d:.2} s\n", .{
+        starts.len,
+        judged.failures,
+        judged.reached_end,
+        judged.reference_losses,
+        lost_before_falling,
+        judged.meanTimeToFailure(),
+        judged.meanTimeToReferenceLoss(),
+    });
+    var checks: report.Checks = .{};
+    checks.holds(judged.failures == falls, "{d} falls judged, {d} on the falling fleet\n", .{ judged.failures, falls });
+    checks.holds(judged.reached_end == reached_end, "{d} starts to the end judged, {d} on the falling fleet\n", .{
+        judged.reached_end,
+        reached_end,
+    });
+    checks.holds(judged.watched_steps == watched_steps, "{d} decisions watched, {d} on the falling fleet\n", .{
+        judged.watched_steps,
+        watched_steps,
+    });
+    checks.holds(judged.reference_losses == reference_losses, "{d} losses judged, {d} by the two fleets\n", .{
+        judged.reference_losses,
+        reference_losses,
+    });
+    checks.holds(judged.reference_kept_steps == reference_kept_steps, "{d} decisions kept judged, {d} by the" ++
+        " two fleets\n", .{ judged.reference_kept_steps, reference_kept_steps });
+    checks.holds(lost_before_falling > 0, "the reference never lost before a fall: the two counts untold\n", .{});
+    try checks.finish();
 }
 
 test "Fleet: a lost character lives on through its aftermath - the failure once, at the loss - then is cut" {
@@ -1474,11 +1616,121 @@ test "Fleet: a lost character lives on through its aftermath - the failure once,
     try expect(!with_aftermath.in_aftermath[0]);
 }
 
+test "Fleet: a fall's own state recorded - one decision lived on after it, then the episode's end" {
+    // SuperMimic's fall on the walk, the servo alone, every character keeping one decision of aftermath - the least a
+    // learner's fleet may keep (`lab.SuperTrackLearner.aftermath_steps`, 180 by default). The replay records the state
+    // each decision starts from, so at each fall:
+    //
+    //     decision    k (the fall)          k + 1                      k + 2
+    //     record      the state before it   THE STATE IT REACHED       a new episode's first
+    //     segment     s                     s, after the loss          another
+    //
+    // the state the fall reached is the next record, bit for bit the character's state at the fall's end, flagged
+    // after the loss and in the fall's segment - so a world-model window can end on the transition across the limit -
+    // and the episode ends at that decision (`End.aftermath`), its next record a new segment's. A policy's start is
+    // never drawn after a loss.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var setup: Setup = undefined;
+    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const clips = [_]*const dance.Clip{&setup.clip};
+    var falling_task: track.Task = (Options{}).task;
+    falling_task.termination_rule = .super_mimic_fall;
+    const aftermath_steps: u32 = 1;
+    const envs: usize = 4;
+    const decisions: usize = 240;
+    const fleet: *track.Fleet = try .init(gpa, m, &clips, .{
+        .envs = envs,
+        .capacity = decisions + 1,
+        .seed = 3,
+        .task = falling_task,
+        .body_names = setup.imported.names,
+        .aftermath_steps = aftermath_steps,
+    });
+    defer fleet.deinit();
+    const actions: []f32 = try gpa.alloc(f32, envs * fleet.action_width);
+    defer gpa.free(actions);
+    @memset(actions, 0);
+    // Per character: the record its fall's state is to be, and that state - null while none is awaited.
+    const FallAwaited = struct { record: u64, positions: []f32, velocities: []f32 };
+    const awaited: []?FallAwaited = try gpa.alloc(?FallAwaited, envs);
+    defer gpa.free(awaited);
+    @memset(awaited, null);
+    const positions: []f32 = try gpa.alloc(f32, envs * m.coordinate_count);
+    defer gpa.free(positions);
+    const velocities: []f32 = try gpa.alloc(f32, envs * m.dof_count);
+    defer gpa.free(velocities);
+    var falls_recorded: usize = 0;
+    var checks: report.Checks = .{};
+    for (0..decisions) |_| {
+        _ = fleet.step(actions);
+        const books: track.Replay.Books = fleet.replay.books();
+        for (0..envs) |env| {
+            // The decision after a fall: its record is the state the fall reached, and the episode ends here.
+            if (awaited[env]) |fall| {
+                awaited[env] = null;
+                const recorded_positions: []const f32 = fleet.replay.poseAt(env, fall.record);
+                const recorded_velocities: []const f32 = fleet.replay.velocityAt(env, fall.record);
+                const is_the_state: bool = eql(f32, recorded_positions, fall.positions) and
+                    eql(f32, recorded_velocities, fall.velocities);
+                checks.holds(is_the_state, "character {d}: record {d} is not the state its fall reached\n", .{
+                    env,
+                    fall.record,
+                });
+                checks.holds(books.afterLossAt(env, fall.record), "character {d}: record {d} not after the loss\n", .{
+                    env,
+                    fall.record,
+                });
+                const same_segment: bool = books.segmentAt(env, fall.record) == books.segmentAt(env, fall.record - 1);
+                checks.holds(same_segment, "character {d}: the fall's state in another segment\n", .{env});
+                const has_ended: bool = fleet.dones[env] and fleet.ends[env] == .aftermath;
+                checks.holds(has_ended, "character {d}: the episode goes on a decision after its fall\n", .{env});
+                falls_recorded += 1;
+                continue;
+            }
+            // The fall's decision: the character lives on, its state the fall's end.
+            const has_fallen: bool = fleet.failures[env] and !fleet.dones[env];
+            if (has_fallen) {
+                const fall_positions: []f32 = positions[env * m.coordinate_count ..][0..m.coordinate_count];
+                const fall_velocities: []f32 = velocities[env * m.dof_count ..][0..m.dof_count];
+                @memcpy(fall_positions, fleet.data[env].joint_positions);
+                @memcpy(fall_velocities, fleet.data[env].joint_velocities);
+                awaited[env] = .{
+                    .record = fleet.replay.written[env],
+                    .positions = fall_positions,
+                    .velocities = fall_velocities,
+                };
+            }
+        }
+    }
+    report.print("\n  a fall's own state recorded: {d} falls on {d} characters in {d} decisions\n", .{
+        falls_recorded,
+        envs,
+        decisions,
+    });
+    checks.holds(falls_recorded > 0, "no fall in {d} decisions: nothing was checked\n", .{decisions});
+    // A policy's start is never after a loss: every draw, many of them, lands before one.
+    var start_generator: DefaultPrng = .init(11);
+    const start_random: Random = start_generator.random();
+    var books: track.Replay.Books = fleet.replay.books();
+    const clip_frames = [_]u32{@intCast(setup.clip.frame_count)};
+    books.clip_frames = &clip_frames;
+    for (0..512) |_| {
+        const start: track.Replay.Window = books.sampleStart(start_random, 1, .before_loss) orelse continue;
+        checks.holds(!books.afterLossAt(start.env, start.first), "a start drawn after a loss\n", .{});
+    }
+    try checks.finish();
+}
+
 test "probePolicy: a policy probed where some starts have no room - it acts on the probe's fleet alone" {
     // The judge's starts across the whole clip, every half second, so the last of them have no room for a push and
-    // the watch after it before the clip ends: the probe keeps only the starts that do, and its fleet is smaller than
-    // the starts. The policy's actor, built for every start, must act on the fleet it is given and no more: the probe
-    // completes, and every band pushes only starts with room.
+    // the watch after it before the clip ends: the probe keeps only the starts that do, and its fleet - four
+    // characters a start, one a direction - is smaller than the starts' four. The policy's actor, built for every
+    // start's four, must act on the fleet it is given and no more: the probe completes, and every band pushes only
+    // starts with room.
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -1505,7 +1757,7 @@ test "probePolicy: a policy probed where some starts have no room - it acts on t
         with_room += @intFromBool(start + probe_frames + 1 < setup.clip.frame_count);
     }
     try expect(with_room < starts.len);
-    const bands: []track.RecoveryBand = try arena.alloc(track.RecoveryBand, probe.speeds.len);
+    const bands: []track.RecoveryBand = try arena.alloc(track.RecoveryBand, probe.bandCount());
     try lab.probePolicy(gpa, arena, m, names, &setup.clip, &policy, settings, probe, bands);
     for (bands) |band| {
         try expect(band.pushes <= with_room);

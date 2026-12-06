@@ -2,7 +2,7 @@
 //
 // The Julia set on WebGPU: a fullscreen fragment-shader demo, the sibling of
 // mandel_sidebyside's GPU half. Same escape-iteration shader family
-// (cmandelbrot_step), but z starts at the pixel coordinate and the constant is
+// (cmandelbrotStep), but z starts at the pixel coordinate and the constant is
 // the animated `julia_c` - so the fractal morphs continuously as julia_c orbits
 // a small circle.
 //

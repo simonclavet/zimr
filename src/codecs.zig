@@ -5373,7 +5373,7 @@ pub const truetype = struct {
         vertices: [*]Vertex,
         flags: Flags,
 
-        const Flags = packed struct(u8) {
+        const Flags = bitpack struct(u8) {
             started: bool = false,
             mode: enum(u1) {
                 /// set min/max and num_vertices
@@ -17859,7 +17859,7 @@ const bvh_expect = std.testing.expect;
 const bvh_expectError = expectError;
 const bvh_expectApproxEqAbs = expectApproxEqAbs;
 
-fn bvh_qmul(a: [4]f32, b: [4]f32) [4]f32 {
+fn bvhQuatMultiply(a: [4]f32, b: [4]f32) [4]f32 {
     return .{
         a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
         a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -17867,12 +17867,12 @@ fn bvh_qmul(a: [4]f32, b: [4]f32) [4]f32 {
         a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
     };
 }
-fn bvh_qaxis(ax: [3]f32, deg: f32) [4]f32 {
+fn bvhAxisQuat(ax: [3]f32, deg: f32) [4]f32 {
     const r: f32 = radFromDeg(deg) * 0.5;
     const s: f32 = @sin(r);
     return .{ @cos(r), ax[0] * s, ax[1] * s, ax[2] * s };
 }
-fn bvh_qrot(q: [4]f32, v: [3]f32) [3]f32 {
+fn bvhQuatRotate(q: [4]f32, v: [3]f32) [3]f32 {
     const t: [3]f32 = .{
         2 * (q[2] * v[2] - q[3] * v[1]),
         2 * (q[3] * v[0] - q[1] * v[2]),
@@ -17887,7 +17887,7 @@ fn bvh_qrot(q: [4]f32, v: [3]f32) [3]f32 {
 
 /// Sample one frame then run forward kinematics - the reference semantics, written here so
 /// the test does not depend on engine code that does not exist yet.
-fn bvh_fk(gpa: Allocator, d: bvh.Data, frame: usize) ![]const [3]f32 {
+fn bvhReferenceKinematics(gpa: Allocator, d: bvh.Data, frame: usize) ![]const [3]f32 {
     const n: usize = d.joints.len;
     const lp: [][3]f32 = try gpa.alloc([3]f32, n);
     defer gpa.free(lp);
@@ -17904,9 +17904,9 @@ fn bvh_fk(gpa: Allocator, d: bvh.Data, frame: usize) ![]const [3]f32 {
                 .x_position => pos[0] = v,
                 .y_position => pos[1] = v,
                 .z_position => pos[2] = v,
-                .x_rotation => rot = bvh_qmul(rot, bvh_qaxis(.{ 1, 0, 0 }, v)),
-                .y_rotation => rot = bvh_qmul(rot, bvh_qaxis(.{ 0, 1, 0 }, v)),
-                .z_rotation => rot = bvh_qmul(rot, bvh_qaxis(.{ 0, 0, 1 }, v)),
+                .x_rotation => rot = bvhQuatMultiply(rot, bvhAxisQuat(.{ 1, 0, 0 }, v)),
+                .y_rotation => rot = bvhQuatMultiply(rot, bvhAxisQuat(.{ 0, 1, 0 }, v)),
+                .z_rotation => rot = bvhQuatMultiply(rot, bvhAxisQuat(.{ 0, 0, 1 }, v)),
             }
         }
         lp[i] = pos;
@@ -17922,9 +17922,9 @@ fn bvh_fk(gpa: Allocator, d: bvh.Data, frame: usize) ![]const [3]f32 {
             gr[i] = lr[i];
         } else {
             const p: usize = @intCast(j.parent);
-            const r: [3]f32 = bvh_qrot(gr[p], lp[i]);
+            const r: [3]f32 = bvhQuatRotate(gr[p], lp[i]);
             gp[i] = .{ r[0] + gp[p][0], r[1] + gp[p][1], r[2] + gp[p][2] };
-            gr[i] = bvh_qmul(gr[p], lr[i]);
+            gr[i] = bvhQuatMultiply(gr[p], lr[i]);
         }
     }
     return gp;
@@ -17997,7 +17997,7 @@ test "bvh: dance1 - 6 channels on every joint, ZYX order" {
     try bvh_expectEqual(bvh.Channel.y_rotation, d.joints[0].channels[4]);
     try bvh_expectEqual(bvh.Channel.x_rotation, d.joints[0].channels[5]);
 
-    const gp: []const [3]f32 = try bvh_fk(gpa, d, 0);
+    const gp: []const [3]f32 = try bvhReferenceKinematics(gpa, d, 0);
     defer gpa.free(gp);
     const hips: [3]f32 = gp[bvh_findJoint(d, "Hips")];
     try bvh_expectApproxEqAbs(@as(f32, 179.2447), hips[0], 1e-3);
@@ -18041,7 +18041,7 @@ test "bvh: 2FeetJump - 6/3 layout, XYZ order, 120fps" {
     }
     try bvh_expectEqual(@as(usize, 5), ends);
 
-    const gp: []const [3]f32 = try bvh_fk(gpa, d, 0);
+    const gp: []const [3]f32 = try bvhReferenceKinematics(gpa, d, 0);
     defer gpa.free(gp);
     const hips: [3]f32 = gp[bvh_findJoint(d, "Hips")];
     try bvh_expectApproxEqAbs(@as(f32, 1.1473), hips[0], 1e-3);
@@ -18064,7 +18064,7 @@ test "bvh: synthetic - a rest-pose chain has a closed-form FK answer" {
     try bvh_expectEqual(@as(usize, 4), d.joints.len);
     // 6 on the root + 3 + 3 = 12; the end site contributes none.
     try bvh_expectEqual(@as(usize, 12), d.channel_count);
-    const gp: []const [3]f32 = try bvh_fk(gpa, d, 0);
+    const gp: []const [3]f32 = try bvhReferenceKinematics(gpa, d, 0);
     defer gpa.free(gp);
     // No rotation, bones along +Y: joint i sits at y = 10*i, end site at 30.
     for (0..3) |i| {
@@ -18084,7 +18084,7 @@ test "bvh: synthetic - Z-up puts the chain on Z, the path no real fixture reache
     defer gpa.free(src);
     var d: bvh.Data = try bvh.parse(gpa, src, null);
     defer d.deinit();
-    const gp: []const [3]f32 = try bvh_fk(gpa, d, 0);
+    const gp: []const [3]f32 = try bvhReferenceKinematics(gpa, d, 0);
     defer gpa.free(gp);
     try bvh_expectApproxEqAbs(@as(f32, 20.0), gp[2][2], 1e-4);
     try bvh_expectApproxEqAbs(@as(f32, 0.0), gp[2][1], 1e-4);
@@ -18113,9 +18113,9 @@ test "bvh: rotation order changes the pose - proof the composition is data-drive
     defer da.deinit();
     var db: bvh.Data = try bvh.parse(gpa, b, null);
     defer db.deinit();
-    const ga: []const [3]f32 = try bvh_fk(gpa, da, 0);
+    const ga: []const [3]f32 = try bvhReferenceKinematics(gpa, da, 0);
     defer gpa.free(ga);
-    const gb: []const [3]f32 = try bvh_fk(gpa, db, 0);
+    const gb: []const [3]f32 = try bvhReferenceKinematics(gpa, db, 0);
     defer gpa.free(gb);
     // Rotating the root 45 deg about Z swings the child into X; about X swings it into Z.
     try bvh_expect(@abs(ga[1][0]) > 1.0);
@@ -18872,7 +18872,7 @@ test "bvh fromFbx: the FBX of the same capture yields the BVH's own skeleton and
     // * THE WHOLE POINT: sampling the CONVERTED data with the BVH sampler must land on the
     // same golden values the native .bvh does. Same capture, two formats, four FBX layers, one
     // adapter, and the BVH pipeline downstream of all of it.
-    const gp: []const [3]f32 = try bvh_fk(gpa, data, 0);
+    const gp: []const [3]f32 = try bvhReferenceKinematics(gpa, data, 0);
     defer gpa.free(gp);
     const hips: [3]f32 = gp[bvh_findJoint(data, "Hips")];
     try bvh_expectApproxEqAbs(@as(f32, 179.2447), hips[0], 1.0e-2);

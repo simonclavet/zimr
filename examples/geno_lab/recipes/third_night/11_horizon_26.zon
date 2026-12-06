@@ -1,0 +1,88 @@
+// THE THIRD NIGHT, RUN 11: THE POLICY's HORIZON 1.3 TIMES.
+// The change: the policy's rollouts 26 decisions long (0.87 s) in place of 20 (0.67 s, C2's) - the longest whose
+// blocks fit the trainer's buffer of activations with the reward's critic beside them, with a margin: 93% of it (28
+// decisions would fill it, 30 would not fit). Each decision of horizon holds 18.3 million floats.
+// Every run of the night is run 1's recipe - THE FOUNDATION: SuperMimic's whole objective (its reward, its soft
+// termination and survival, its critic bootstrapping the horizon) on XMimic's world model, data, iteration and action
+// (no filter, the imagined actions without noise; the stiffness per limb kept, as the device's actions carry it) -
+// with one change, named above. Each trains to iteration 1,000, judged at 100, 200, 300, 500 and 1,000 with the
+// recovery probe's pushes of 1, 2 and 3 m/s; every run at seed 1 but run 5. The report reads them by the training's
+// own failures between those iterations.
+// WHAT IT SAYS: with run 10, how the foundation depends on its horizon - a longer one sees more of a fall coming,
+// through a world model that drifts further.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .return_distance_weight = 0,
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 1,
+            .return_steps = 0,
+            .candidate_batch_share = 0.25,
+            .phases = .{},
+            .teacher = .{},
+            // The hand run's characters, decisions and episodes; XMimic's replay of 20 s (C2).
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // The halved batches (C1): 1,024 windows of 8 for the world model, 1,024 starts of 26 decisions
+            // (0.87 s) for the policy. The world model 3 x 1,024 wide; the policy the hand run's 680.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 26,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            // XMimic's iteration halved: 10 decisions of every character, then 10 updates of the world model and 2 of
+            // the policy - each policy update followed by its critic's fit on the same rollout.
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            // XMimic's rates over the square root of 2 for the halved batches: the world model's 4e-4 - the reward's
+            // critic fits at the world model's rate, as XMimic's does - the policy's 4e-4 with its boost of 4
+            // (`pi_mult`) for 1,400 rounds, ramped to 1 over 300. The policy's optimiser otherwise the hand run's.
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            // B7: the cosine over 500,000 of each network's updates, down to 3%: at iteration 1,000 every rate is
+            // still above 99% of its base, as SuperMimic's are at its 1,000th.
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // SuperMimic's reward as the loss, at gamma 0.983 a decision (C2's), its critic's value past the horizon
+            // (`policy_bootstrap`).
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = true,
+            // XMimic's action: the decision applied at once, no filter; its imagined actions without noise.
+            .filter = 1,
+            .stiffness_filter = 1,
+            .rollout_sigma = 0,
+            // Judged as its slow average, as the hand run was.
+            .policy_average_decay = 0.995,
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        // Iteration 1,000, the warm-up's rounds left out: twelve runs in a night of 12 hours.
+        .stop_after_training_rounds = 1000,
+        // B8: judged at the tables' rows to 1,000; the policy kept every 500 iterations, the state saved every 2
+        // minutes and none of its checkpoints kept.
+        .judge = .{ .at_iterations = .{ 100, 200, 300, 500, 1000 }, .every_iterations = 1000 },
+        // THE RECOVERY PROBE at every judgement: pushes of 1, 2 and 3 m/s on every judged start where the reference
+        // stands, each watched 3 s - where the judge nears its ceiling, the pushes still part the runs. A character
+        // that loses the reference is not followed for a return.
+        .probe = .{ .speeds = .{ 1, 2, 3 }, .return_seconds = 0 },
+        .checkpoint_every_iterations = 500,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

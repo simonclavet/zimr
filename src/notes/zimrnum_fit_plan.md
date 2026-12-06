@@ -7,8 +7,44 @@ procedure (claude.md:146). Every build and test is Simon's to run (his rule); ev
 is cited `file:line`. v1 and its revisions are summarised in the journal (section 7), which says how each item came
 about.
 
-WHAT REMAINS (Nov 22, after S4 - kept current here). No code is left to write unless a run asks for it: Simon's runs
-first, then what they decide. Nothing is committed - Simon commits.
+WHAT REMAINS (Nov 22 evening, after the phone's report - kept current here). Simon's runs first, then what they
+decide. Nothing is committed - Simon commits.
+
+  0. THE PHONE's GPU DOES NOT LEARN (Simon, Nov 22 evening, a screenshot on the phone, relu at a rate of 0.075): the
+     network's curve is a flat line at the drawing's mean, the loss flat on both machines. On lavapipe the page's GPU
+     path learns (loss 0.03 after 164 GPU steps, natively, headless). So the fault is in what the phone runs and
+     lavapipe does not: the WGSL path (spv2wgsl, then Chrome's Dawn and Tint) or the phone's GPU. THE GPU CHECK
+     (`DeviceCheck`, the panel's "check the GPU") was added to find out on the phone itself: a fresh network of the
+     panel's shape trained by SGD on both machines - one step, then 64 in one recording - every stage of a step
+     compared (forward, loss, backward, update). On lavapipe it agrees: 3.6e-7 / 6.0e-8 / 5.2e-8 / 7.5e-9 at one step,
+     tanh; relu bit-exact. ON THE PHONE (20:36): forward 2.0e-1 at ONE step (loss 1.1e-1, backward 4.5e-1, update
+     2.3e-3 = the rate x the backward gap) - the forward kernel, `dense_fwd_tiled`, is wrong there from the start.
+     THE WGSL IS RIGHT: all eight kernels' WGSL, translated back to SPIR-V by naga 30.0.2 (built from crates.io, a
+     dev oracle only) and run on lavapipe in place of their own SPIR-V, gave the twin's numbers to the digit. So the
+     fault is after the WGSL: Chrome's Tint, or the phone's driver. The zimrnum kernels (zn_matmul's tiles, barriers)
+     passed on the phone before, so it is something of this kernel's own - the 64 x 64 register blocks, 64 sums a
+     lane as 16 vec4s, the largest kernel the phone has compiled. NEXT: the check's FORWARD PROBE (`ForwardProbe`),
+     added for this - each layer's outputs on the blocked kernel and on the plain `dense_fwd`, against the twin. On
+     lavapipe every layer agrees on both (1.8e-7 to 4.5e-7). Simon presses it on the phone (and, if he can, in the
+     laptop's Chrome: does the WGSL path work on a desktop GPU?). ON THE PHONE (21:58): blocked 1.7e0 / plain 1.8e-7
+     at layer 1, the same on every layer - the blocked kernel is wrong from its first step, the plain one right.
+     THE CAUSE, by the WGSL's shape: `inputAffine` returns early, and the blocked load unrolls it eight times, so in
+     the forward's and the weights-gradient's WGSL the step's barriers sat ten `if`s deep (depth 11-12); every kernel
+     known good on the phone (matmul_tiled, sum_all_tiled) and the inputs-gradient (no affine) have them one or two
+     deep. FIX: `inputAffineMasked` in zn_mlp.zig - the same bits, chosen by masks, no branch - in both blocked loads;
+     all three blocked kernels now have their barriers one or two `if`s deep, and the forward's WGSL is half the size.
+     Bit-exact on the twin ("the untiled kernels' sums to the bit" passes), lavapipe unchanged to the digit. The kit's
+     device check gained "tiled layer through an input affine" (the affine path had no device check), seen to fail
+     at 3.9e-2 when the device alone read the scale one slot off. NEXT: Simon presses the check on the phone again;
+     every line should agree. Also seen in the cache: robotgpu's `newton_solve` has barriers up to five `if`s deep -
+     the next suspect if the solver misbehaves on the phone.
+     ON THE PHONE (23:11): Chrome REJECTED the new WGSL - `let _: u32 = !(x)`. The mask's `~` is SPIR-V's `OpNot`,
+     which spv2wgsl translated as `!`, WGSL's boolean not; no kernel had used `~` before. Fixed in spv2wgsl
+     (`OpNot` -> `~`, `OpLogicalNot` -> `!`), with a test. Every gate had passed the broken WGSL: none type-checks
+     it. Now checked with naga before sending: all 239 rebuilt shaders validate, and the eight kernels' WGSL,
+     compiled by naga, matches the twin on lavapipe (tanh 3.6e-7, relu exact).
+     A flat line at the mean is what a network gives whose hidden units all output the same for every row - dead relus
+     at that rate would do it on any machine; zero weights, or inputs that do not reach the GPU, would too.
 
   1. THE PLAN's FULL GATE - Simon's runs, none of them made yet:
      a. `zbuild --complete test`: every quick test - `test-zimrnum-fit` (S2's job checks: the job against KitMlp bit
@@ -16,10 +52,12 @@ first, then what they decide. Nothing is committed - Simon commits.
         log-axis tests, S1's kit tests, S0's jobs test.
      b. `zbuild --complete vk-host-test`: the device against the twin - S3b's hand-over check ("zimrnum_fit's network
         handed between the device and the twin, both ways, ...") and the kit's existing checks, `sgd`'s pipeline among
-        them.
+        them. RUN Nov 22 evening, `-Dtest-filter=zimrnum_fit`, on lavapipe: the hand-over FAILED for Adam (2.6e-2
+        device to twin), from a cold start that no two machines can hold to 1e-5 (journal); it now starts warm and
+        passes (3.6e-7 Adam, 0 SGD), and the new device check passes too. The rest of vk-host-test not run.
      c. Each new check SEEN TO FAIL ONCE (3.9), by the mutations the journal names: drop `beginFrameRaw`'s new line;
         swap relu and tanh in `networkSpec`; `.step_count = 0` in `trainSteps`' `putState`; `.step_count = 0` in
-        vk_host_test's `fitStepsHandedOver`.
+        vk_host_test's `fitRun`'s `putState`.
      d. The launcher, for the web (`zbuild --complete launcher -Dplatform=web -Dmode=release`) and natively, and
         `flagships-check`, which runs zimrnum_fit now (one of 36). On the phone: does the launcher still start
         comfortably, its main wasm and every worker now reserving the kit twin's ~21 MB?
@@ -670,3 +708,23 @@ menu, size presets, the hidden units' curves, `Group` fan-out, a job-length slid
       parameter-sized buffers 5) - so the launcher's main wasm and each of its workers now reserve it, zimrnum_fit
       opened or not; untouched pages of a wasm memory are usually not backed by RAM, but a phone may say otherwise.
     - fmt, ast-check and zimrlint clean: the page, both launcher files, build.zig.
+- Nov 22 evening - Simon, from the phone: "On gpu the mlp fit example does not work well" (the screenshot: relu, Adam
+  at 0.075, the network's curve flat at the drawing's mean, the loss flat on both machines). Not reproduced natively:
+  on lavapipe the page's GPU path learns. Done:
+    - VK-HOST-TEST's FIT CHECKS RUN for the first time, on lavapipe. The hand-over failed for Adam by 2.6e-2, and the
+      fault was the check's, not the kernels': after ONE step from fresh weights the moments agreed to 5.6e-9 and the
+      weights by up to 4.2e-3. The worst weight was a bias whose gradient is a near-cancelling sum over the 512 rows:
+      m 2.7e-10 on the device, -1.7e-9 on the twin (the device's tanh differs from the twin's in the last bit), and
+      Adam's first step divides m by its own size, so it moved -0.21 x rate on one machine and +0.63 x rate on the
+      other. The hand-over's runs now start from a state 8 steps in on the twin (`fit_warm_steps`): 3.6e-7 for Adam,
+      0 for SGD. The three run helpers became one, `fitRun` (a network from a seed or from a state, for some steps).
+    - THE GPU CHECK on the page (`DeviceCheck`, `CheckStage`): the panel's network, fresh, by SGD - Adam's cold start
+      being chaotic as above - on the GPU as a batch and on the twin as a job, one step then 64, the stages' gaps
+      drawn under the button. Seen working headless on lavapipe, both on the CPU and with the training on the GPU
+      (which restarts afresh after it). Its headless twin: vk-host-test's "zimrnum_fit's device check" (relu and
+      tanh, 1 and 64 steps), the old fresh-steps probe replaced.
+    - THE SMOKE HARNESS could not run this page: `js_device_create_compute_pipeline_async` (pipelines made in the
+      background) had no shim, answered 0, and `initGpuMaking`'s assert fired. wgpu_smoke.zig now lists the three
+      background-pipeline imports, the runner answers them (ready, 0 ms), the census counts a background create as a
+      compute pipeline's. And on a trap the runner now prints the wasm's own output (the assert's text, from js_log
+      and fd_write) and every import it had no shim for - before, a trap showed only a stack.

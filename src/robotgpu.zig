@@ -29,11 +29,15 @@
 //!         integration                      next_velocities ... next_positions   INTEGRATION
 //!       after each physics step            advance_frames                       THE TRACKING TASK
 //!     on the GPU, once a decision, after it - the OBSERVATION PROGRAM (`Sim.submitDecisionEnd`): the step's own
-//!       kinematics and velocity kernels, then observe_character and observe_reference, into `observations`
+//!       kinematics and velocity kernels, then observe_character, blend_reference_now (a blending world's reference
+//!       walked joint by joint, kept for its readers) and observe_reference, into `observations`
 //!     then the JUDGEMENT PROGRAM (in `Sim.submitDecisionEnd`): body_lowest_points, judge_tracking, judge_rewards -
 //!       each world's tracking error and rewards                  THE TRACKING TASK, THE OBSERVATION AND THE JUDGEMENT
-//!     then the RESET PROGRAM (`Sim.runResets`): the pushes, the curriculum's round (curriculum_round: the ended
-//!       episodes folded into their start bins, the bins refreshed) and the new episodes (begin_reset ...)
+//!     then the RESET PROGRAM (`Sim.runResets`): the pushes, the references' skips and blends begun
+//!       (skip_references), the curriculum's round (curriculum_round: the ended episodes folded into their start bins,
+//!       the bins refreshed) and the new episodes (begin_reset ...)
+//!     the POLICY's INPUTS (`policy_inputs_program`): the observation's kernels, then blend_reference_ahead (the
+//!       blended goal, a decision ahead), policy_inputs and tracker_actions (the action before, as a tracker's)
 //!     - the three one submission, a decision recorded whole (`Sim.stepDecision`)
 //!     on the CPU, the same kernels as loops - CpuTwin                       DISPATCHING AND THE CPU TWIN
 //!
@@ -97,10 +101,14 @@ const clamp = zm.clamp;
 const float = zm.float;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
+const maxInt = zm.maxInt;
 const vec = zm.vec;
 const poseSeenFrom = zm.poseSeenFrom;
 const pose_numbers = zm.pose_numbers;
 const robot = @import("robot");
+const record_clock_numbers = robot.ReferenceClock.number_count;
+/// The five vectors of a reference's body (`robot.ReferenceVectorKind`).
+const reference_vector_kinds: u32 = @typeInfo(robot.ReferenceVectorKind).@"enum".field_names.len;
 const program = @import("robotgpu_program.zig");
 const sizes = @import("robotgpu_sizes");
 /// Whether this build keeps the simulator's CPU twin (the sizes file says; `compute_host.Compute`'s `has_cpu_twin`):
@@ -243,8 +251,10 @@ pub const Counts = extern struct {
     /// leave the planners' candidates out: they are the batch's first worlds, and between replans nothing reads their
     /// state - the next replan copies its planner over it (`Sim.actTrainerOnDevice`). The layouts stay every world's.
     first_world: u32 = 0,
+    /// The entries of the table of lying frames a fallen start draws from (`lying_frame_clip`,
+    /// `ClipPoses.lying_frames`), every clip's together; 0, no fallen start.
+    lying_frame_total: u32 = 0,
     /// The rest of the bin total's row: the counts stay whole 16-byte rows of the uniform.
-    _padding_curriculum_1: u32 = 0,
     _padding_curriculum_2: u32 = 0,
     /// The policy's action: a number per dof but the free root's six (`robot.actionSize`), then one per limb - its
     /// stiffness, read where the task's `limb_stiffness` is on.
@@ -258,12 +268,21 @@ pub const Counts = extern struct {
     reference_feature_frames: u32 = 0,
     /// THE PLAN's SHAPE (`plan_knots`, `follow_plans`): the action at `plan_knot_count` knots spread evenly over
     /// `plan_horizon` decisions, straight lines between - 3 knots over 8 decisions by default, the horizon's start,
-    /// middle and end. At least two knots: a plan is a line. Run options, set before the simulator is made - the knot
-    /// count sizes every world's knots. A row with its padding.
+    /// middle and end. At least two knots: a plan is a line. A run's option (`robot.PlanShape`), set when the simulator
+    /// is made (`countsWithShape`) - the knot count sizes every world's knots. A row with its padding.
     plan_knot_count: u32 = 3,
     plan_horizon: u32 = 8,
     _padding_plan_0: u32 = 0,
     _padding_plan_1: u32 = 0,
+    /// THE POSE COMMANDS EACH POSE RECORD CARRIES (`record_rows`, `pose_records`, `robot.PoseRecordLayout`): the
+    /// joints' numbers of each of its two - the decision as it was taken (`aimed_pose_commands`) and the decision
+    /// without its exploration's noise (`clean_pose_commands`) - where the run teaches a pose student
+    /// (`SimShape.records_pose_commands`): `action_count - limb_count`, else 0, and no pose record. Set when the
+    /// simulator is made (`countsWithShape`). A row with its padding.
+    record_pose_command_numbers: u32 = 0,
+    _padding_record_0: u32 = 0,
+    _padding_record_1: u32 = 0,
+    _padding_record_2: u32 = 0,
 };
 
 /// A dof's place in a body's chain when the dof does not move the body (`ModelTablesLayout.body_chain_place`).
@@ -313,6 +332,25 @@ pub fn maskWords(dof_count: u32) u32 {
 /// One half of an observation's numbers for a model of `counts` - robot_track's `local` (`robot.localSize`).
 fn localSizeOf(counts: Counts) u32 {
     return @intCast(robot.localSize(counts.body_count));
+}
+
+/// A pose record's layout for a model of `counts` (`robot.PoseRecordLayout`): its joints' numbers and its limbs.
+/// Read only where the records carry pose commands (`Counts.record_pose_command_numbers` above 0).
+fn poseRecordLayoutOf(counts: Counts) robot.PoseRecordLayout {
+    const layout: robot.PoseRecordLayout = .{
+        .joint_numbers = counts.record_pose_command_numbers,
+        .limb_count = counts.limb_count,
+    };
+    return layout;
+}
+
+/// The numbers of a world's pose record for a model of `counts`: the layout's, or none where the records carry no
+/// pose commands.
+fn poseRecordFloats(counts: Counts) u32 {
+    if (counts.record_pose_command_numbers == 0) {
+        return 0;
+    }
+    return poseRecordLayoutOf(counts).liveFloats();
 }
 
 /// How many f32 fields a struct of the judgement's has (`robot.RewardWeights`, `robot.SuperMimicScales`: all of
@@ -369,24 +407,41 @@ pub const ItemKind = enum {
     constraint_row_nonzeros,
     clips,
     clip_coordinates,
+    /// The table of lying frames a fallen start draws from (`Counts.lying_frame_total`), an entry each.
+    lying_frames,
     actions,
+    /// The joints' numbers of an action - a number per actuated dof, the limbs' stiffnesses after them left out: a
+    /// pose command's joints (`aimed_pose_commands`).
+    action_joint_numbers,
     observations,
     policy_input_numbers,
     clip_reference_numbers,
     clip_reference_body_numbers,
     tracking_error_terms,
+    return_gap_terms,
     judgement_numbers,
     model_single,
     joint_box_numbers,
     curriculum_bins,
     state_features,
     record_floats,
+    /// A pose ring's record (`pose_records`, `robot.PoseRecordLayout`): a decision's aim as taken, its aim without
+    /// its noise, and its limbs' stiffnesses as asked, where a pose student learns from them
+    /// (`Counts.record_pose_command_numbers`), or nothing.
+    pose_record_floats,
     plan_knot_numbers,
+    /// A reference's placement or a blend's trajectory frame (`robot.ReferencePlacement`): its turn's z and w, then
+    /// its offset along the floor.
+    placement,
+    /// A blended reference's bodies (`blend_reference_now`): each body's five vectors - position, rotation, velocity,
+    /// angular velocity, lowest point - four numbers each.
+    reference_body_vectors,
 
     /// How many items one copy holds, for a model of `counts`.
     fn itemsPerCopy(item_kind: ItemKind, counts: Counts) u32 {
         return switch (item_kind) {
-            .single => 1,
+            .single, .placement => 1,
+            .reference_body_vectors => counts.body_count * reference_vector_kinds,
             .coordinates => counts.coordinate_count,
             .dofs, .dof_motions => counts.dof_count,
             .actuators, .actuator_vectors, .actuator_pairs => counts.actuator_count,
@@ -409,14 +464,20 @@ pub const ItemKind = enum {
             .constraint_row_nonzeros => counts.constraint_capacity * counts.row_nonzero_capacity,
             .clips => counts.clip_count,
             .clip_coordinates => counts.clip_frame_total * counts.coordinate_count,
+            .lying_frames => counts.lying_frame_total,
             .actions => counts.action_count,
+            .action_joint_numbers => counts.action_count - counts.limb_count,
             // Two halves of robot_track's `local` each: the character's, and the reference's.
             .observations => 2 * localSizeOf(counts),
             // The policy's inputs (`policy_inputs`): the goal's features, the root target's slots, the state's.
             .policy_input_numbers => 2 * localSizeOf(counts) + @as(u32, robot.root_target_size),
             // One record of the learner's ring (`record_rows`): the character's half of an observation, the action,
-            // the table row of its frame, and the root's world pose.
-            .record_floats => localSizeOf(counts) + counts.action_count + 1 + @as(u32, pose_numbers),
+            // the reference's clock - its playhead, its placement, its blend - and the root's world pose.
+            .record_floats => localSizeOf(counts) + counts.action_count + record_clock_numbers +
+                @as(u32, pose_numbers),
+            // One record of the learner's pose ring, where a pose student learns from it (`record_rows`): the two
+            // aims and the limbs' stiffnesses (`robot.PoseRecordLayout`), or nothing.
+            .pose_record_floats => poseRecordFloats(counts),
             // A plan: the whole action at each knot, knot after knot.
             .plan_knot_numbers => counts.plan_knot_count * counts.action_count,
             .clip_reference_numbers => counts.reference_feature_frames * localSizeOf(counts),
@@ -433,6 +494,8 @@ pub const ItemKind = enum {
             .state_features => @intCast(robot.localSize(counts.body_count)),
             // The tracking error's terms, one number each (`robot.TrackingError`'s fields, in their order).
             .tracking_error_terms => @intCast(@typeInfo(robot.TrackingError).@"struct".field_names.len),
+            // A character's gap from home, one number each (`robot.ReturnGap`'s fields, in their order).
+            .return_gap_terms => robot.ReturnGap.number_count,
         };
     }
 
@@ -462,22 +525,28 @@ pub const ItemKind = enum {
             .constraint_row_nonzeros,
             .clips,
             .clip_coordinates,
+            .lying_frames,
             .actions,
+            .action_joint_numbers,
             .observations,
             .policy_input_numbers,
             .clip_reference_numbers,
             .clip_reference_body_numbers,
             .tracking_error_terms,
+            .return_gap_terms,
             .judgement_numbers,
             .model_single,
             .joint_box_numbers,
             .curriculum_bins,
             .state_features,
             .record_floats,
+            .pose_record_floats,
             .plan_knot_numbers,
             => 1,
             .joint_pairs, .actuator_pairs => 2,
             .body_vectors, .joint_vectors, .geom_vectors, .site_vectors, .actuator_vectors, .floor_slot_vectors => 4,
+            .placement => robot.ReferencePlacement.numbers,
+            .reference_body_vectors => 4,
             .joint_impedances => 5,
             .dof_motions, .body_motions, .body_forces => 8,
             .body_inertias => 16,
@@ -964,6 +1033,18 @@ pub const WorldStateLayout = extern struct {
     /// The action each world's servo is driven by: the filter's state, moved toward `actions` before each physics step
     /// (`filter_actions`), zero at a reset - `reference_targets` scales it and adds it to the reference.
     applied_actions: WorldArray(.world_f, .actions) = .{},
+    /// EACH WORLD's DECISION AS A POSE COMMAND, its joints' numbers (`aim_pose_commands`): what a world commanded by
+    /// pose is given to aim where this world's servo aims through the decision - each joint's pose command of its
+    /// target on the decision's last physics step (`robot.poseCommandOf`), where a pose world's ramp arrives. A
+    /// tracker's action re-expressed; a world commanded by pose, its own command as its ranges hold it. The limbs'
+    /// stiffnesses need no re-expression: every world's pass through the same filter, so a decision's are its given
+    /// action's own (`actions`).
+    aimed_pose_commands: WorldArray(.world_f, .action_joint_numbers) = .{},
+    /// EACH WORLD's DECISION WITHOUT ITS EXPLORATION's NOISE, AS A POSE COMMAND, its joints' numbers
+    /// (`aim_pose_commands`, from `clean_actions`): where the decision would have aimed had its choice been given as
+    /// the policy made it - the label a pose student learns (`robot.PoseRecordLayout`). `aimed_pose_commands` to the
+    /// bit for a world that explored nothing. Written where the records carry pose commands.
+    clean_pose_commands: WorldArray(.world_f, .action_joint_numbers) = .{},
     /// EACH BODY's LOWEST POINT (world z) of its collision shapes (`robot.bodyLowestPoints`), `robot.no_shape_height`
     /// for a body without one and for the world - which body touches the floor, for the judgement's unexpected
     /// contact. Written at a decision's end (`body_lowest_points`).
@@ -972,16 +1053,20 @@ pub const WorldStateLayout = extern struct {
     /// in the root's frame as robot_track's `local` lays it out - written once a decision by `observe_program`.
     observations: WorldArray(.world_f, .observations) = .{},
     /// THE POLICY's ROW for each world (`policy_inputs`), in the order the policy's first layer reads it: the goal -
-    /// the reference one frame ahead, then the root target's slots - then the state, the features in their root's
+    /// the reference a decision ahead, then the root target's slots - then the state, the features in their root's
     /// frame and normalised. One block, world after world, so a single copy hands every world's row to the learning
     /// kit.
     policy_inputs: WorldArray(.world_f, .policy_input_numbers) = .{},
     /// EACH WORLD's RECORD for the learner's ring (`record_rows`), as the learning kit lays a record out: the
-    /// character's raw features, the action it took, the table row of the frame it was at, its root's world pose. A
-    /// world's block is the
-    /// record's length in the ring (zn_mlp's `latRecordWidth`: the live floats padded to four), so a single copy
-    /// hands every world's record to the ring.
+    /// character's raw features, the action it took, its reference's clock, its root's world pose. A world's block
+    /// is the record's length in the ring (zn_mlp's `latRecordWidth`: the live floats padded to four), so a single
+    /// copy hands every world's record to the ring.
     records: WorldArray(.world_f, .record_floats) = .{},
+    /// EACH WORLD's RECORD for the learner's POSE RING, where a pose student learns from it (`record_rows`,
+    /// `Counts.record_pose_command_numbers`): the decision's aim as it was taken, its aim without its noise, and its
+    /// limbs' stiffnesses as asked (`robot.PoseRecordLayout`) - a block of zn_mlp's `latPoseRecordWidth`, copied into
+    /// the pose ring at the record's index.
+    pose_records: WorldArray(.world_f, .pose_record_floats) = .{},
     /// A CANDIDATE's SCORE over its lookahead (`score_candidates`): its SuperMimic rewards discounted from the
     /// lookahead's first decision, less the cost of losing its reference if it did - and the discount its next
     /// decision's reward will take.
@@ -993,13 +1078,55 @@ pub const WorldStateLayout = extern struct {
     /// following planner's flow would have had to add - teacher 2's example (`robot_track_resident.FlowExamples`).
     plan_offsets: WorldArray(.world_f, .actions) = .{},
     candidate_discount_powers: WorldArray(.world_f, .single) = .{},
+    /// A CANDIDATE's RETURN POTENTIAL at its last scored decision (`score_candidates`, `robot.ReturnPotential`): the
+    /// potential the next decision's shaping is taken from.
+    candidate_potentials: WorldArray(.world_f, .single) = .{},
     /// EACH WORLD's TRACKING ERROR at a decision's end (`judge_tracking`): `robot.TrackingError`'s terms, in order.
     tracking_errors: WorldArray(.world_f, .tracking_error_terms) = .{},
+    /// EACH WORLD's GAP FROM HOME at a decision's end (`judge_tracking`): `robot.ReturnGap`'s numbers, in order - the
+    /// floor left to walk, the bearing and the heading left to turn, the head height left to rise. What the return's
+    /// potential is taken from (`score_candidates`), and what the planners' characters are ranked by (the host's
+    /// `choosePlanners`).
+    return_gaps: WorldArray(.world_f, .return_gap_terms) = .{},
+    /// EACH WORLD's TRACKING ERROR FROM HOME at a decision's end (`judge_tracking`): for a world that follows a way,
+    /// its error against the reference it left (`home_clip`, `home_origin`, ...); for every other world, a copy of
+    /// `tracking_errors`. What the episode's rule is judged on (`judge_rewards`, `judge_episode`): a world on a way
+    /// has its reference back only when it is back within the limits of home, however well it follows the way.
+    home_tracking_errors: WorldArray(.world_f, .tracking_error_terms) = .{},
+    /// HOME's PLAYHEAD SPEED AND PLACEMENT, beside `home_origin` and `home_steps`: the rest of a world's home clock
+    /// while it follows a way (`begin_ways`). Home never blends: a way begins only outside a blend.
+    home_speed: WorldArray(.world_f, .single) = .{},
+    home_placement: WorldArray(.world_f, .placement) = .{},
+    /// THE HOST's WAY ORDER's NUMBERS for a world (`WayOrder`, `begin_ways`), beside `way_command`, `way_clip` and
+    /// `way_frame`: the speed the way plays at, and the frame of the floor it is placed on, as a placement's four
+    /// numbers (`robot.ReferencePlacement.ofFloorPose`).
+    way_speed: WorldArray(.world_f, .single) = .{},
+    way_trajectory: WorldArray(.world_f, .placement) = .{},
     /// Each world's tracker reward at a decision's end (`judge_rewards`: `robot.reward` of its tracking error).
     rewards: WorldArray(.world_f, .single) = .{},
     /// Each world's SuperMimic tracking reward at a decision's end (`judge_rewards`: `robot.superMimicTrackingOver`'s
     /// total) - its action rate and joint-limit terms not yet in it.
     super_mimic_tracking: WorldArray(.world_f, .single) = .{},
+    /// The speed each world's reference plays at (`robot.ReferencePlayhead.speed`, drawn at each reset), and the phase
+    /// of its clip time, the share of the way from `world_frame` to the next frame (`robot.ClipTime`).
+    reference_speed: WorldArray(.world_f, .single) = .{},
+    reference_phase: WorldArray(.world_f, .single) = .{},
+    /// EACH WORLD's REFERENCE PLACEMENT (`robot.ReferencePlacement`, its four numbers): where its motion's clip is
+    /// placed in the world - none from a start, the trajectory frame a blend ended on after one. And through a blend
+    /// (`robot.ReferenceBlend`, `blend_steps`), the blend's trajectory frame in the world and the speed of the motion
+    /// it leaves.
+    reference_placement: WorldArray(.world_f, .placement) = .{},
+    blend_trajectory: WorldArray(.world_f, .placement) = .{},
+    blend_leaving_speed: WorldArray(.world_f, .single) = .{},
+    /// THE BLENDED REFERENCE's BODIES of a world through a blend, where it stands and a decision ahead - the policy's
+    /// goal (`blend_reference_now`, `blend_reference_ahead`): each body's five vectors, which every reader through a
+    /// blend takes (`DeviceReference`) - the blend's walk computed once, in a kernel of its own.
+    blended_reference_now: WorldArray(.world_f, .reference_body_vectors) = .{},
+    blended_reference_ahead: WorldArray(.world_f, .reference_body_vectors) = .{},
+    /// EACH WORLD's TROUBLE at a decision's end: its bodies' mean squared distance from the re-anchored reference
+    /// (`judge_rewards`: `robot.SuperMimicTracking.body_position_error`, m^2), which the next decision's exploration
+    /// grows with (`explore_actions`, `robot.troubleShare`). Zero at a start (`begin_reset`).
+    trouble_errors: WorldArray(.world_f, .single) = .{},
     /// Whether the termination rule fires on each world's tracking error at a decision's end (`robot.terminated`, 1 or
     /// 0) - before the episode's grace and aftermath weigh it.
     termination_rule: WorldArray(.world_f, .single) = .{},
@@ -1010,9 +1137,26 @@ pub const WorldStateLayout = extern struct {
     previous_loss_fraction: WorldArray(.world_f, .single) = .{},
     /// Each world's previous decision's action, for SuperMimic's action rate - zero at an episode's start.
     previous_actions: WorldArray(.world_f, .actions) = .{},
+    /// EACH WORLD's ACTION BEFORE ITS DECISION, IN A TRACKER's FORM (the `tracker_actions` kernel, with the policy's
+    /// inputs): the action given at the decision before as the policy reads it - offsets on the reference. A
+    /// tracker's world, its `actions`; a world commanded by pose, the offsets that aim where its command aims.
+    tracker_actions: WorldArray(.world_f, .actions) = .{},
+    /// THAT ACTION BEFORE AS THE POLICY READS IT (the `tracker_actions` kernel): `tracker_actions`, a world commanded
+    /// by pose's joints' numbers each held inside the bound of the trackers' own actions
+    /// (`StepOptions.lane_action_hold`, `robot.heldActionBefore`). The kit's rows take these; the decision filter
+    /// and the records keep the true ones.
+    policy_actions_before: WorldArray(.world_f, .actions) = .{},
     /// THE POLICY's CHOICE AT THIS DECISION, explored (`explore_actions`): what the action filter blends into the
     /// action given at the previous decision (`filter_decision`), the blend becoming `actions`.
     chosen_actions: WorldArray(.world_f, .actions) = .{},
+    /// THE CHOICE BEFORE ITS EXPLORATION's NOISE (`explore_actions`), and THE ACTION IT WOULD HAVE BEEN GIVEN AS
+    /// (`filter_decision`: the same filter, from the same action before) - the decision the policy meant, beside the
+    /// one it took. Equal to `chosen_actions` and `actions`, to the bit, for a world that explored nothing; a world
+    /// following a whole-action plan holds its plan's action in both (`storePlanAction`). Kept where the records
+    /// carry pose commands (`Counts.record_pose_command_numbers`), for the pose record's clean aim and its limbs'
+    /// stiffnesses (`robot.PoseRecordLayout`).
+    clean_chosen_actions: WorldArray(.world_f, .actions) = .{},
+    clean_actions: WorldArray(.world_f, .actions) = .{},
     /// THE FLOW's CORRECTION AT THIS DECISION, from the learner's flow actor (`LatentKit.correctOnRows`): added to the
     /// policy's choice before it is given (`add_flow_corrections`), where `StepOptions.flow_corrections` says this
     /// decision has one.
@@ -1027,7 +1171,7 @@ pub const WorldStateLayout = extern struct {
     episode_discount_powers: WorldArray(.world_f, .single) = .{},
     episode_reward_sums: WorldArray(.world_f, .single) = .{},
     /// THE SERVO's EFFORT through each world's decision (`robot.EffortSums`, `accumulate_effort`): the energy, and the
-    /// torques' squares against the character's weight - zeroed at each decision's start (`zero_effort`).
+    /// torques' squares against the character's weight - zeroed at each decision's start (`begin_decision`).
     effort_energy: WorldArray(.world_f, .single) = .{},
     effort_torque_squares: WorldArray(.world_f, .single) = .{},
 };
@@ -1052,6 +1196,57 @@ pub const PlanFollowing = enum(u32) {
     every_decision = 2,
 };
 
+/// WHAT A HOST ASKS OF A WORLD's REFERENCE between two decisions (`begin_ways`, as its `way_command` holds it).
+pub const WayCommand = enum(u32) {
+    /// Nothing: zero, as a fresh arena holds it, and as `begin_ways` leaves it once it has carried out an order.
+    none = 0,
+    /// A way begun (`robot.Way`): the world's reference cut to it, the reference it leaves kept as its home.
+    begin_way = 1,
+    /// The way left: the world's reference cut back to its home, where home has got to.
+    return_home = 2,
+};
+
+/// A HOST's ORDER FOR ONE WORLD's REFERENCE (`Sim.giveWays`, `CpuTwin.giveWays`): a way to begin, or home.
+pub const WayOrder = union(enum) {
+    begin_way: robot.Way,
+    return_home,
+};
+
+/// A WAY ORDER AND THE WORLD IT IS FOR.
+pub const WorldWayOrder = struct {
+    world: u32,
+    order: WayOrder,
+};
+
+/// A WAY ORDER AS A WORLD's ARRAYS HOLD IT (`way_command`, `way_clip`, `way_frame`, `way_speed`, `way_trajectory`): the
+/// one encoding the host's uploads and the twin's stores both write. A return home carries its command alone.
+pub const WayOrderNumbers = struct {
+    command: u32,
+    clip: u32 = 0,
+    frame: u32 = 0,
+    speed: f32 = 0,
+    trajectory: [robot.ReferencePlacement.numbers]f32 = @splat(0),
+
+    pub fn ofOrder(order: WayOrder) WayOrderNumbers {
+        switch (order) {
+            .return_home => {
+                const numbers: WayOrderNumbers = .{ .command = @backingInt(WayCommand.return_home) };
+                return numbers;
+            },
+            .begin_way => |way| {
+                const numbers: WayOrderNumbers = .{
+                    .command = @backingInt(WayCommand.begin_way),
+                    .clip = way.clip,
+                    .frame = way.frame,
+                    .speed = way.speed,
+                    .trajectory = way.trajectory.writtenNumbers(),
+                };
+                return numbers;
+            },
+        }
+    }
+};
+
 /// WHETHER A WORLD WHOSE FOLLOWING IS `following` (`PlanFollowing`, as its `plan_following` holds it) TAKES ITS PLAN's
 /// ACTION at a decision of its plan - the replan's own (`is_replan_decision`), or a later one. The one rule, read by
 /// the kernel that gives the actions (`follow_plans`) and by the host that labels the records
@@ -1062,7 +1257,9 @@ pub fn followsPlanAt(following: u32, is_replan_decision: bool) bool {
     return at_every_decision or (at_first_decision and is_replan_decision);
 }
 
-/// THE PER-WORLD INTEGERS OF `world_u`.
+/// THE PER-WORLD INTEGERS OF `world_u`: first the collision's and the constraint rows' - most of the arena, a world's
+/// rows each with its Jacobian's dofs - then, from `world_clip` to the end, the tracking task's counters
+/// (`countersFirst`).
 pub const WorldIntegersLayout = extern struct {
     /// Each world's OVERFLOW word: a bit for each fixed capacity the world ran past in a step (more contacts or
     /// constraint rows than its slots), so the host learns of it instead of the results going quietly wrong; cleared
@@ -1089,9 +1286,42 @@ pub const WorldIntegersLayout = extern struct {
     /// The points Newton's line searches evaluated this step, each a pass over the rows. robot.zig's name:
     /// `solver_line_evaluations` (MuJoCo's `neval`, summed).
     newton_line_evaluations: WorldArray(.world_u, .single) = .{},
-    /// The tracking task's clip each world follows, and the frame of it the world is at (`Sim.setWorldClip`).
+    /// The physics steps each world has taken in its current decision: zero at the decision's start
+    /// (`begin_decision`), one more after each step (`advance_frames`) - where a world commanded by pose is on its
+    /// ramp (`filter_actions`).
+    decision_steps: WorldArray(.world_u, .single) = .{},
+    /// The tracking task's clip each world follows, and the frame of it the world is at (`Sim.setWorldClip`) - kept
+    /// from the world's playhead at every change (`placeWorldPlayhead`), with the phase toward the next frame
+    /// (`reference_phase`).
     world_clip: WorldArray(.world_u, .single) = .{},
     world_frame: WorldArray(.world_u, .single) = .{},
+    /// EACH WORLD's REFERENCE PLAYHEAD (`robot.ReferencePlayhead`): its origin frame and the physics steps played since
+    /// it - with its speed (`reference_speed`), where the world's reference stands; a reset, a physics step and a skip
+    /// move it (`placeWorldPlayhead`).
+    reference_origin: WorldArray(.world_u, .single) = .{},
+    reference_steps: WorldArray(.world_u, .single) = .{},
+    /// EACH WORLD's BLEND (`robot.ReferenceBlend`): its length in physics steps - 0, none - and the motion it leaves,
+    /// its clip and its playhead's origin and steps (its speed in `blend_leaving_speed`).
+    blend_steps: WorldArray(.world_u, .single) = .{},
+    blend_leaving_clip: WorldArray(.world_u, .single) = .{},
+    blend_leaving_origin: WorldArray(.world_u, .single) = .{},
+    blend_leaving_steps: WorldArray(.world_u, .single) = .{},
+    /// HOME AND THE WAY (robot_track's `Fleet.beginWay`). A world given a way back (`begin_ways`) plays the way as its
+    /// reference - what its servo, its observation, its rewards and its records read - and keeps the reference it
+    /// left as its HOME: `follows_way` set (1), home's clip and its playhead's origin and steps here, its speed and
+    /// placement in `home_speed` and `home_placement`. Home plays on at its own time (`advance_frames`); the episode's
+    /// rule, the gap from home and the clip's end are read against it (`judge_tracking`, `judge_episode`). A world
+    /// whose `follows_way` is 0 is at home on its reference, and these hold nothing it reads.
+    follows_way: WorldArray(.world_u, .single) = .{},
+    home_clip: WorldArray(.world_u, .single) = .{},
+    home_origin: WorldArray(.world_u, .single) = .{},
+    home_steps: WorldArray(.world_u, .single) = .{},
+    /// THE HOST's WAY ORDER for a world (`WayOrder`, `Sim.giveWays`): its command (`WayCommand`) and, for a way begun,
+    /// the clip and frame it begins at - the rest in `way_speed` and `way_trajectory`. Carried out and cleared by
+    /// `begin_ways`.
+    way_command: WorldArray(.world_u, .single) = .{},
+    way_clip: WorldArray(.world_u, .single) = .{},
+    way_frame: WorldArray(.world_u, .single) = .{},
     /// THE EPISODE's COUNTERS, per world (`robot.EpisodeCounters`, `judge_episode`): decisions since its start,
     /// decisions left in an aftermath, the return streak, decisions since the loss.
     episode_steps: WorldArray(.world_u, .single) = .{},
@@ -1123,6 +1353,17 @@ pub const WorldIntegersLayout = extern struct {
     start_bins: WorldArray(.world_u, .single) = .{},
     /// The last decision's return length (`robot.EpisodeVerdict.return_length`), 0 unless it returned.
     return_lengths: WorldArray(.world_u, .single) = .{},
+
+    /// WHERE THE TRACKING TASK's COUNTERS BEGIN: the arrays from `world_clip` to the arena's end - each world's clip
+    /// and frame, its playheads' clocks, its blend, home and way, its episode's counters and flags, its plan's
+    /// following - placed after the collision's and the constraint rows' integers (the arrays are placed in their
+    /// declared order, `placeArrays`). Those come first and are nearly all of the arena: at a night's sizes, 1,152
+    /// worlds, ten million integers come before `world_clip` and 129,024 from it on - 28 counters a world, each block
+    /// padded to four. What the host reads back at every decision and at every replan begins here
+    /// (`robotgpu_host.Sim.requestCounters`), so every counter the host reads is declared from `world_clip` on.
+    pub fn countersFirst(layout: WorldIntegersLayout) u32 {
+        return layout.world_clip.offset;
+    }
 };
 
 /// THE CONSTRAINT ROWS OF `efc_f`, every world's (MuJoCo's `efc_` arrays): each limit candidate's distance to its end
@@ -1275,6 +1516,10 @@ pub const ModelTablesLayout = extern struct {
     clip_first_bin: ModelTable(.model_u, .clips) = .{},
     clip_bin_count: ModelTable(.model_u, .clips) = .{},
     clip_bin_frames: ModelTable(.model_u, .clips) = .{},
+    /// THE LYING FRAMES a fallen start draws from (`robot.LyingFrame`, the fleet's `lying_frames`), entry by entry in
+    /// clip order then frame order: each entry's clip, and its frame in that clip (`begin_reset`).
+    lying_frame_clip: ModelTable(.model_u, .lying_frames) = .{},
+    lying_frame_number: ModelTable(.model_u, .lying_frames) = .{},
 };
 
 /// THE REAL-VALUED CONSTANTS OF `model_f` (`pack` writes them): every body's, joint's, dof's, geom's and site's own
@@ -1383,20 +1628,36 @@ pub const ModelConstantsLayout = extern struct {
     feature_spreads: ModelTable(.model_f, .state_features) = .{},
 };
 
+/// THE CURRICULUM's BINS AS A FLEET HOLDS THEM, one number per bin of every clip each (robot_track's `Fleet`): what a
+/// device is given before a run's first decision (the twin's `setStartBins`, the host's `Sim.uploadStartBins`).
+pub const StartBins = struct {
+    returns: []const f32,
+    softmax: []const f32,
+    long_run_weights: []const f32,
+    failure_rates: []const f32,
+    running_sums: []const f32,
+};
+
 /// THE HOST's WINDOW, the arrays of `io`: the little state the worlds share and the host gives or reads - none of it
 /// per world, none of it the model's.
 ///
 /// SUPERMIMIC's START CURRICULUM lives here, one number per bin of every clip, bin after bin and clip after clip
-/// (`ModelTablesLayout.clip_first_bin`): each bin's return estimate G, its softmax share, its long-run weight, and the
-/// mixture as running sums within its clip. The device keeps them itself: each decision one kernel folds the episodes
-/// that ended into their start bins and, if any did, refreshes the shares and the sums (`curriculum_round`), and the
-/// resets that follow draw their starts against the sums (`begin_reset`) - the CPU fleet's own order
-/// (robot_track's `Fleet.step`, `restartEnded`), with nothing read back and nothing uploaded. The host gives the bins
-/// once, before a run's first decision (`Sim.uploadStartBins`).
+/// (`ModelTablesLayout.clip_first_bin`): each bin's return estimate G, its softmax share, its long-run weight, its
+/// failure rate with the decision's counts of the episodes that ended in it and failed (BlinkMimic's starts before
+/// recent failures), and the mixture as running sums within its clip. The device keeps them itself: each decision one
+/// kernel folds the episodes that ended into their start bins and, if any did, refreshes the shares and the sums
+/// (`curriculum_round`), and the resets that follow draw their starts against the sums (`begin_reset`) - the CPU
+/// fleet's own order (robot_track's `Fleet.step`, `restartEnded`), with nothing read back and nothing uploaded. The
+/// host gives the bins once, before a run's first decision (`Sim.uploadStartBins`).
 pub const HostWindowLayout = extern struct {
     bin_returns: SharedArray(.io, .curriculum_bins) = .{},
     bin_softmax: SharedArray(.io, .curriculum_bins) = .{},
     bin_history_weights: SharedArray(.io, .curriculum_bins) = .{},
+    /// Each bin's failure rate (`robot.startBinFailureAfter`), and through a decision the episodes that ended in it and
+    /// those of them that failed - counted in `curriculum_round`'s walk, folded into the rates after it, cleared.
+    bin_failure_rates: SharedArray(.io, .curriculum_bins) = .{},
+    bin_failed_counts: SharedArray(.io, .curriculum_bins) = .{},
+    bin_ended_counts: SharedArray(.io, .curriculum_bins) = .{},
     /// The mixture as running sums, bin after bin within each clip (`robot.startBinProbability`, summed in order): a
     /// start draws a uniform number and takes the first bin whose sum exceeds it.
     bin_running_sums: SharedArray(.io, .curriculum_bins) = .{},
@@ -1436,6 +1697,12 @@ pub const EpisodeFlag = enum(u5) {
     /// world came back from it: kept or returned (`robot.WatchedPushEnd`). The host counts both for the pushes' top.
     watched_push_settled,
     watched_push_came_back,
+    /// The world's reference skipped this decision (`skip_references`): its frame moved, its state untouched - no new
+    /// stretch of motion. The host counts it, and the skip's length made again from its draw.
+    reference_skipped,
+    /// The world's reference began a blend this decision (`skip_references`, `robot.drawBlend`): its state untouched,
+    /// no new stretch of motion. The host counts it.
+    reference_blended,
 };
 
 /// The bit of `flag` in a world's `episode_flags`.
@@ -1546,25 +1813,30 @@ pub const StepOptions = extern struct {
     draw_seed: u32 = 0,
     /// How a world's clip is chosen at a start (`ClipAssignment`).
     clip_assignment: ClipAssignment = .random,
-    /// Whether a start rests the character on the floor, and how far above it (`rest_on_floor`, the fleet's task's
-    /// `rest_on_floor` and `rest_clearance`); a row of the uniform with its padding.
+    /// HOW A START IS PLACED, a row of the uniform: whether it rests the character on the floor, and how far above it
+    /// (`rest_on_floor`, the fleet's task's `rest_on_floor` and `rest_clearance`); then its noise (`perturb_start`,
+    /// the fleet's `start_noise`) - each actuated dof turned by this many radians times a normal draw, and the root's
+    /// horizontal velocity kicked by this many metres per second times two more.
     rest_on_floor: Switch = .disabled,
     rest_clearance: f32 = 0.001,
-    _padding_rest_0: u32 = 0,
-    _padding_rest_1: u32 = 0,
-    /// A start's noise (`perturb_start`, the fleet's `start_noise`): each actuated dof turned by this many radians
-    /// times a normal draw, and the root's horizontal velocity kicked by this many metres per second times two more; a
-    /// row.
     start_noise_pose: f32 = 0,
     start_noise_velocity: f32 = 0,
-    _padding_noise_0: u32 = 0,
-    _padding_noise_1: u32 = 0,
+    /// THE CLIPS A START MAY BE ON, and a blend arrive at, a row: the TRAINED CLIPS, from `first_trained_clip` up to
+    /// `trained_clip_end`, the fleet's (`trainedClipEnd`) - the clips before them are judged and never trained on,
+    /// those after them are a way's alone (a flow's get-ups, given by the rule); an end past the last clip is the last
+    /// clip's. Then the share of the starts held for the judged clips, those before `judged_clip_end`
+    /// (`robot.JudgedStarts`, the fleet's `judged_start_share`).
+    first_trained_clip: u32 = 0,
+    trained_clip_end: u32 = maxInt(u32),
+    judged_start_share: f32 = 0,
+    judged_clip_end: u32 = 0,
     /// THE PUSHES (`push_worlds`, `start_in_trouble`, the fleet's `Pushes`), three rows: a scheduled push every this
     /// many decisions of an episode (0: none), random pushes at this rate per second, their speeds' range, the share of
     /// starts in trouble; then, set each decision by the host, how far the range has opened (`robot.PushTop`), the
     /// decision's number (the counter of its pushes' draws) and its seconds; then the brake's watch
     /// (`robot.PushBrake`) - the top share of the open range whose pushes are watched, 0 for none, and the decisions
-    /// a watch lasts.
+    /// a watch lasts - and, set each decision by the host, whether the pushes have begun (`robot.PushTop.began_hours`:
+    /// disabled while the trainer's fleet waits for its training's take-off).
     push_every: u32 = 0,
     push_rate_per_second: f32 = 0,
     push_speed_min: f32 = 0,
@@ -1575,12 +1847,54 @@ pub const StepOptions = extern struct {
     decision_seconds: f32 = 0,
     push_watched_share: f32 = 0,
     push_watch_decisions: u32 = 0,
-    _padding_push_0: u32 = 0,
+    push_begun: Switch = .enabled,
     _padding_push_1: u32 = 0,
-    /// SUPERMIMIC's CURRICULUM, two rows: whether starts follow it (`begin_reset`, the accumulators of
+    /// THE DRIFTED STARTS (`start_drifted`, the fleet's `robot.DriftStarts`), a row: the share of the episodes whose
+    /// reference begins moved along the floor, the least and the most distance, and a padding word. They begin with
+    /// the pushes (`push_begun`).
+    drift_share: f32 = 0,
+    drift_metres_min: f32 = 1,
+    drift_metres_max: f32 = 3,
+    _padding_drift_0: u32 = 0,
+    /// THE FALLEN STARTS (`begin_reset`, `start_fallen`, the fleet's `robot.FallenStarts`), a row: the share of the
+    /// episodes that begin lying - on a frame of the table of lying frames (`ModelTablesLayout.lying_frame_clip`) - and
+    /// three padding words. They begin with the pushes (`push_begun`).
+    fallen_share: f32 = 0,
+    _padding_fallen_0: u32 = 0,
+    _padding_fallen_1: u32 = 0,
+    _padding_fallen_2: u32 = 0,
+    /// THE REFERENCE's SKIPS (`skip_references`, `robot.SkipSettings`), two rows: random skips at this rate per second,
+    /// their lengths' range in frames and the share that go back; then the most a skip may lift or lower the
+    /// reference's root, the frames a skip forward keeps before its clip's last, and two padding words. They begin with
+    /// the pushes (`push_begun`).
+    skip_rate_per_second: f32 = 0,
+    skip_frames_min: u32 = 0,
+    skip_frames_max: u32 = 0,
+    skip_backward_share: f32 = 0,
+    skip_root_height_most: f32 = 0,
+    skip_frames_kept_after: u32 = 0,
+    /// The reference's speeds, beside its skips (`begin_reset`, `robot.drawReferenceSpeed`): each episode's drawn
+    /// uniform in [1 - this, 1 + this]; 0, the clips' own speed.
+    reference_speed_range: f32 = 0,
+    _padding_skip_1: u32 = 0,
+    /// THE REFERENCE's BLENDS (`skip_references`, `robot.BlendSettings`), two rows: random blends at this rate per
+    /// second, a blend's physics steps, the most a blend may lift or lower the reference's root, the frames its
+    /// arriving moment must leave after it; then whether the arriving moment is drawn among every clip, and three
+    /// padding words. They begin with the pushes (`push_begun`).
+    blend_rate_per_second: f32 = 0,
+    blend_steps: u32 = 0,
+    blend_root_height_most: f32 = 0,
+    blend_frames_kept_after: u32 = 0,
+    blend_across_clips: Switch = .disabled,
+    _padding_blend_0: u32 = 0,
+    _padding_blend_1: u32 = 0,
+    _padding_blend_2: u32 = 0,
+    /// SUPERMIMIC's CURRICULUM, three rows: whether starts follow it (`begin_reset`, the accumulators of
     /// `judge_rewards`, `curriculum_round`), the discount of its episode returns, the largest return - the scale its
     /// softmax compares returns at - and a bin's memory of its return; then its mixture's two shares, its softmax's
-    /// sharpness and its long-run average's memory (`robot.StartCurriculumRule`, `curriculumRule`).
+    /// sharpness and its long-run average's memory; then BlinkMimic's starts before recent failures - their share of
+    /// the starts, a bin's memory of its failure rate, and every rate's keep at a decision that ended episodes - with
+    /// a padding word (`robot.StartCurriculumRule`, `curriculumRule`).
     curriculum: Switch = .disabled,
     curriculum_discount: f32 = 0.99,
     curriculum_return_scale: f32 = 1,
@@ -1589,12 +1903,23 @@ pub const StepOptions = extern struct {
     curriculum_hard_share: f32 = 0,
     curriculum_sharpness: f32 = 0,
     curriculum_history_memory: f32 = 0,
-    /// The exploration's spread this decision (`explore_actions`, the decision's clock): the noise scale times sigma; a
-    /// row with its padding.
+    curriculum_failure_share: f32 = 0,
+    curriculum_failure_memory: f32 = 0,
+    curriculum_failure_keep: f32 = 1,
+    _padding_curriculum_0: u32 = 0,
+    /// The exploration's spread this decision (`explore_actions`, the decision's clock): the noise scale times sigma;
+    /// then its filter, a tracking setting (`robot.NoiseFilter`): the share of a new draw in each action's noise and
+    /// the draws a decision's sum takes - 1 and 1, white noise. A row with its padding.
     exploration_spread: f32 = 0,
+    exploration_noise_share: f32 = 1,
+    exploration_noise_terms: u32 = 1,
     _padding_exploration_0: u32 = 0,
-    _padding_exploration_1: u32 = 0,
-    _padding_exploration_2: u32 = 0,
+    /// The exploration's growth with trouble, a tracking setting (`robot.ExplorationTrouble`, `explore_actions`): the
+    /// spread's gain at full trouble and the trouble's scale in metres - 0, none; a row with its padding.
+    exploration_trouble_gain: f32 = 0,
+    exploration_trouble_scale: f32 = 0.1,
+    _padding_trouble_0: u32 = 0,
+    _padding_trouble_1: u32 = 0,
     /// The limbs' stiffness share of the physics-rate filter (`filter_actions`), as `action_filter` is the joints'
     /// offsets' (`setActionFilter`); a row with its padding.
     stiffness_filter: f32 = 1,
@@ -1608,15 +1933,35 @@ pub const StepOptions = extern struct {
     _padding_decision_filter_0: u32 = 0,
     _padding_decision_filter_1: u32 = 0,
     /// A CANDIDATE's SCORE (`score_candidates`): the discount of its rewards from one lookahead decision to the next,
-    /// and the cost of losing its reference, in the reward's units - larger than any lookahead's rewards can differ
-    /// by, so a candidate that loses ranks below every one that does not. Both run options, to be measured. Then the
-    /// decision of a plan whose action the plans give next (`follow_plans`), counted from the plan's first - its
-    /// replan's own decision - and what the plans' numbers are (`robot.PlanForm`): whole actions, or offsets added to
-    /// the policy's choice. A row.
-    plan_discount: f32 = 0.99,
-    plan_loss_cost: f32 = 10,
+    /// and the cost of losing its reference, in the reward's units, so that a candidate that loses ranks below every
+    /// one that does not. A trainer sets both (robotgpu_host's `Sim.setPlanScore`): its policy's own discount -
+    /// SuperMimic's 0.983 a decision, the default - and its planners' cost (`robot.PlanningOptions.loss_cost`, the
+    /// default's source). Then the decision of a plan whose action the plans give next (`follow_plans`), counted from
+    /// the plan's first - its replan's own decision - and what the plans' numbers are (`robot.PlanForm`): whole
+    /// actions, or offsets added to the policy's choice. A row.
+    plan_discount: f32 = 0.983,
+    plan_loss_cost: f32 = (robot.PlanningOptions{}).loss_cost,
     plan_decision: f32 = 0,
     plan_form: robot.PlanForm = .whole_actions,
+    /// THE RETURN's POTENTIAL a candidate's score is shaped by (`score_candidates`, `robot.ReturnPotential`): the
+    /// reward a decision of the way back forgoes, the rise's seconds and height, the walk's speed, the turn's rate,
+    /// and the two distances the turn left is blended between - `Sim.setPlanScore` sets them from the planners'. Two
+    /// rows with their padding.
+    potential_reward_per_decision: f32 = (robot.ReturnPotential{}).reward_per_decision,
+    potential_rise_seconds: f32 = (robot.ReturnPotential{}).rise_seconds,
+    potential_rise_height: f32 = (robot.ReturnPotential{}).rise_height,
+    potential_walk_speed: f32 = (robot.ReturnPotential{}).walk_speed,
+    potential_turn_rate: f32 = (robot.ReturnPotential{}).turn_rate,
+    potential_near_distance: f32 = (robot.ReturnPotential{}).near_distance,
+    potential_far_distance: f32 = (robot.ReturnPotential{}).far_distance,
+    _padding_potential_0: u32 = 0,
+    /// THE WAY THE ROOT FACES IN ITS OWN FRAME (robot_track's `Fleet.root_facing`, `setRootFacing`): what a world's
+    /// heading along the floor is read along for its gap from home (`judge_tracking`, `robot.returnGapOf`). Three
+    /// scalars, as gravity is; a row with its padding.
+    root_facing_x: f32 = 1,
+    root_facing_y: f32 = 0,
+    root_facing_z: f32 = 0,
+    _padding_root_facing_0: u32 = 0,
     /// WHETHER THIS DECISION's CHOICES HAVE A FLOW's CORRECTION to take (`add_flow_corrections`): the learner's flow
     /// actor wrote one for every acting world into `flow_corrections`. Then whether the policy's inputs hold the ROOT
     /// TARGET in their slots (`policy_inputs`, `robot.root_target_size`) - where the goal's reference root is, seen
@@ -1625,6 +1970,26 @@ pub const StepOptions = extern struct {
     root_target: Switch = .disabled,
     _padding_flow_corrections_1: u32 = 0,
     _padding_flow_corrections_2: u32 = 0,
+    /// THE WORLDS COMMANDED BY POSE, a row with its padding (`setPoseCommandWorlds`): `pose_command_worlds` worlds from
+    /// `first_pose_world` - a student's lane, the learner's first characters, which a planner's candidates may sit
+    /// before - each joint's target its command placed in its range (`robot.PoseCommandRange`), with no reference under
+    /// it (`reference_targets`), reached along a ramp through each decision (`filter_actions`).
+    ///
+    /// And WHETHER A STUDENT ACTS IN THEM AT THIS DECISION (`lane_student_acts`, the host's `Sim.correctWithFlow`):
+    /// the policy has chosen for each of them, in a tracker's form and from the world's own state, and the decision's
+    /// correction replaces its choice with the student's action (`add_flow_corrections`). The policy's choice there
+    /// is then the teacher's decision at a state the student reached: kept, and recorded as what the student is
+    /// taught there (`studentActsIn`).
+    ///
+    /// And THE BOUND THE POLICY's READING OF THEIR ACTION BEFORE IS HELD IN (`lane_action_hold`,
+    /// `setLaneActionHold`): a world commanded by pose can stand far from its reference, its action before in a
+    /// tracker's form several times a tracker's own. The policy reads each joint's number held inside this bound
+    /// (`robot.heldActionBefore`, `policy_actions_before`), the size of the trackers' own actions, which a trainer's
+    /// host measures and sets each round. Zero reads them all as zero.
+    first_pose_world: u32 = 0,
+    pose_command_worlds: u32 = 0,
+    lane_student_acts: Switch = .disabled,
+    lane_action_hold: f32 = 0,
 
     /// The options of `model`, as a step reads them.
     pub fn of(model: *const robot.Model) StepOptions {
@@ -1698,6 +2063,30 @@ pub const StepOptions = extern struct {
         options.limb_stiffness = limb_stiffness;
     }
 
+    /// THE WORLDS COMMANDED BY POSE, for the decisions after (`robot.PoseCommandWorlds`): `worlds.count` worlds from
+    /// `worlds.first` (`first_pose_world`, `pose_command_worlds`).
+    pub fn setPoseCommandWorlds(options: *StepOptions, worlds: robot.PoseCommandWorlds) void {
+        options.first_pose_world = worlds.first;
+        options.pose_command_worlds = worlds.count;
+    }
+
+    /// THE BOUND A POLICY's READING OF A POSE WORLD's ACTION BEFORE IS HELD IN, for the decisions after
+    /// (`lane_action_hold`, `robot.heldActionBefore`): the size of the trackers' own actions, as its caller measured
+    /// it - never below zero.
+    pub fn setLaneActionHold(options: *StepOptions, bound: f32) void {
+        options.lane_action_hold = @max(bound, 0);
+    }
+
+    /// The worlds commanded by pose, as `setPoseCommandWorlds` was last given them: what the kernels and the host
+    /// ask which worlds they are (`robot.PoseCommandWorlds.holds`).
+    pub fn poseCommandWorlds(options: StepOptions) robot.PoseCommandWorlds {
+        const worlds: robot.PoseCommandWorlds = .{
+            .first = options.first_pose_world,
+            .count = options.pose_command_worlds,
+        };
+        return worlds;
+    }
+
     /// Whether the policy's inputs hold the root target in their slots or zeros (`policy_inputs`), from the next
     /// inputs on.
     pub fn setRootTarget(options: *StepOptions, root_target: bool) void {
@@ -1707,6 +2096,19 @@ pub const StepOptions = extern struct {
     /// The head body the judgement measures, or none (robot_track's `Fleet.head`).
     pub fn setHeadBody(options: *StepOptions, head: ?usize) void {
         options.head_body = if (head) |body| @intCast(body) else no_head_body;
+    }
+
+    /// The way the root faces in its own frame (robot_track's `Fleet.root_facing`), for every gap from home judged
+    /// after (`judge_tracking`).
+    pub fn setRootFacing(options: *StepOptions, root_facing: Vec) void {
+        options.root_facing_x = root_facing[0];
+        options.root_facing_y = root_facing[1];
+        options.root_facing_z = root_facing[2];
+    }
+
+    /// The way the root faces in its own frame, as `setRootFacing` set it.
+    pub fn rootFacing(options: StepOptions) Vec {
+        return vec(options.root_facing_x, options.root_facing_y, options.root_facing_z);
     }
 
     /// The episode's rules (`EpisodeOptions`), for the decisions after.
@@ -1736,6 +2138,9 @@ pub const StepOptions = extern struct {
         options.curriculum_hard_share = rule.hard_share;
         options.curriculum_sharpness = rule.sharpness;
         options.curriculum_history_memory = rule.history_memory;
+        options.curriculum_failure_share = rule.failure_share;
+        options.curriculum_failure_memory = rule.failure_memory;
+        options.curriculum_failure_keep = rule.failure_keep;
     }
 
     /// The curriculum's rule as the uniform holds it (`setCurriculum`), robot.zig's value again.
@@ -1746,6 +2151,9 @@ pub const StepOptions = extern struct {
             .sharpness = options.curriculum_sharpness,
             .history_memory = options.curriculum_history_memory,
             .return_memory = options.curriculum_return_memory,
+            .failure_share = options.curriculum_failure_share,
+            .failure_memory = options.curriculum_failure_memory,
+            .failure_keep = options.curriculum_failure_keep,
         };
         return rule;
     }
@@ -2437,18 +2845,27 @@ pub const ClipPoses = struct {
     /// `robot.reference_body_numbers` numbers a body, every body, frame after frame - given with the features, or
     /// neither.
     reference_bodies: []const f32 = &.{},
+    /// The clip's frames a fallen start may lie at (the fleet's `lying_frames` that are this clip's, in their order):
+    /// the clips' together, in clip order, are the device's table of lying frames (`lying_frame_clip`). None for a
+    /// clip that does not lie, or a run without fallen starts.
+    lying_frames: []const u32 = &.{},
 };
 
-/// `counts` with the clips' sizes: how many, and their frames together.
+/// `counts` with the clips' sizes: how many, their frames together, and their lying frames together.
 pub fn countsWithClips(counts: Counts, clips: []const ClipPoses) Counts {
     var frame_total: u32 = 0;
+    var lying_frame_total: u32 = 0;
     var clips_with_features: usize = 0;
     for (clips) |clip| {
         frame_total += clip.frame_count;
+        lying_frame_total += @intCast(clip.lying_frames.len);
         if (clip.reference_features.len > 0) {
             clips_with_features += 1;
         }
     }
+    assertf(lying_frame_total <= robot.LyingFrame.table_most, @src(), "countsWithClips: {d} lying frames", .{
+        lying_frame_total,
+    });
     // The reference's tables for every clip or for none: one table each, its rows the clips' frames; a clip observed is
     // a clip judged, so its features and its bodies come together.
     for (clips, 0..) |clip, clip_index| {
@@ -2465,6 +2882,7 @@ pub fn countsWithClips(counts: Counts, clips: []const ClipPoses) Counts {
     var with_clips: Counts = counts;
     with_clips.clip_count = @intCast(clips.len);
     with_clips.clip_frame_total = frame_total;
+    with_clips.lying_frame_total = lying_frame_total;
     var bin_total: u32 = 0;
     for (clips) |clip| {
         bin_total += clip.curriculum_bins;
@@ -2474,9 +2892,38 @@ pub fn countsWithClips(counts: Counts, clips: []const ClipPoses) Counts {
     return with_clips;
 }
 
+/// THE SHAPES A SIMULATOR IS MADE WITH, beside its model and its clips (`countsWithShape`): its planners' plans
+/// (`robot.PlanShape`), and whether each world keeps a pose record beside its record, the two pose commands a pose
+/// student learns from (`pose_records`, `Counts.record_pose_command_numbers`). Both size its worlds' arrays, so both
+/// are fixed when it is made.
+pub const SimShape = struct {
+    plan: robot.PlanShape = .{},
+    records_pose_commands: bool = false,
+};
+
+/// THE COUNTS WITH A RUN's SHAPE (`SimShape`), before the layout is made from them: the plan's knots and horizon in
+/// place of the counts' own - the knots size every world's plan (`plan_knot_numbers`), two knots at least and a
+/// horizon of a decision at least, a plan being a line over some time - and the pose records' commands, the joints'
+/// numbers of each or none (`pose_record_floats`).
+pub fn countsWithShape(counts: Counts, shape: SimShape) Counts {
+    const plan: robot.PlanShape = shape.plan;
+    const is_line: bool = plan.knot_count >= 2 and plan.horizon >= 1;
+    assertf(is_line, @src(), "a plan of {d} knots over {d} decisions: a plan is a line, over some time", .{
+        plan.knot_count,
+        plan.horizon,
+    });
+    var with_shape: Counts = counts;
+    with_shape.plan_knot_count = plan.knot_count;
+    with_shape.plan_horizon = plan.horizon;
+    const joint_numbers: u32 = counts.action_count - counts.limb_count;
+    with_shape.record_pose_command_numbers = if (shape.records_pose_commands) joint_numbers else 0;
+    return with_shape;
+}
+
 /// THE CLIPS PACKED into the model's images: each clip's first frame among all the clips' frames and its frame count
-/// (`model_u`), and every frame's coordinates, frame after frame and clip after clip (`model_f`) - at the places
-/// `layout` gives them, its counts holding the clips' (`countsWithClips`). Every clip has a frame at least.
+/// (`model_u`), and every frame's coordinates, frame after frame and clip after clip (`model_f`), then the table of
+/// lying frames (`model_u`) - at the places `layout` gives them, its counts holding the clips' (`countsWithClips`).
+/// Every clip has a frame at least.
 pub fn packClips(
     clips: []const ClipPoses,
     counts: Counts,
@@ -2537,6 +2984,20 @@ pub fn packClips(
             model_f[constants.clip_reference_bodies.at(first_body_number + @as(u32, @intCast(number)))] = value;
         }
         first_frame += clip.frame_count;
+    }
+    // THE TABLE OF LYING FRAMES: each clip's in clip order, as the fleet's table holds them.
+    var lying_entry: u32 = 0;
+    for (clips, 0..) |clip, clip_index| {
+        for (clip.lying_frames) |frame| {
+            assertf(frame < clip.frame_count, @src(), "packClips: clip {d} lies at frame {d} of {d}", .{
+                clip_index,
+                frame,
+                clip.frame_count,
+            });
+            model_u[tables.lying_frame_clip.at(lying_entry)] = @intCast(clip_index);
+            model_u[tables.lying_frame_number.at(lying_entry)] = frame;
+            lying_entry += 1;
+        }
     }
 }
 
@@ -2662,6 +3123,16 @@ pub fn clear_overflow(invocation: u32) void {
 // Read: joint_positions, and the model's tree, offsets and joint axes. Written: body_positions and body_orientations
 // (each body's frame), body_centres_of_mass (its centre of mass), joint_anchors and joint_axes (each joint's anchor and
 // axis in the world), geom_positions and geom_orientations, site_positions and site_orientations.
+
+/// Whether joint `joint`, of type `joint_type`, is a ball with a rotation box in the table (`rotationBoxNumbers`' flag:
+/// its low's fourth number 1).
+fn isBoxedBall(
+    boxes: ModelTable(.model_f, .joint_box_numbers),
+    joint: u32,
+    joint_type: robot.JointType,
+) bool {
+    return joint_type == .ball and boxes.load(12 * joint + 3) == 1.0;
+}
 
 /// Joint `joint`'s rotation box from the table (`rotationBoxNumbers`' layout): its low, its high, its center.
 fn loadBallBox(boxes: ModelTable(.model_f, .joint_box_numbers), joint: u32) robot.RotationBox {
@@ -3852,15 +4323,17 @@ pub fn accumulate_effort(invocation: u32) void {
     state.effort_torque_squares.store(world, 0, sums.torque_squares);
 }
 
-/// EACH WORLD's EFFORT ZEROED, one invocation per world, at a decision's start (`decision_start_program`), as the CPU
-/// fleet's `step` zeroes its characters'.
-pub fn zero_effort(invocation: u32) void {
+/// EACH WORLD's DECISION BEGUN, one invocation per world, at a decision's start (`decision_start_program`): its effort
+/// zeroed for the decision's sums, as the CPU fleet's `step` zeroes its characters', and no physics step of it taken
+/// yet (`decision_steps`), where a world commanded by pose begins its ramp (`filter_actions`).
+pub fn begin_decision(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
         return;
     }
     params.layout.world_f.effort_energy.store(world, 0, 0.0);
     params.layout.world_f.effort_torque_squares.store(world, 0, 0.0);
+    params.layout.world_u.decision_steps.store(world, 0, 0);
 }
 
 // -- THE SMOOTH ACCELERATION --
@@ -5427,7 +5900,9 @@ pub const begin_candidate_scores_program = program.begin_candidate_scores_progra
 pub const score_candidates_program = program.score_candidates_program;
 pub const follow_plans_program = program.follow_plans_program;
 pub const copy_program = program.copy_program;
+pub const ways_program = program.ways_program;
 pub const give_program = program.give_program;
+pub const pose_aims_program = program.pose_aims_program;
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE TRACKING TASK, THE OBSERVATION AND THE JUDGEMENT - the decision program's kernels around the step, and after it
@@ -5437,6 +5912,8 @@ pub const give_program = program.give_program;
 // observe_character, observe_reference once a decision (observe_program, after the step's derived quantities
 //                                      are brought forward): each world's observation, the character's half
 //                                      and the reference's
+// blend_reference_now,                 before the reference's observation and the policy's inputs: a blending
+// blend_reference_ahead                world's reference walked joint by joint, kept for every reader
 // body_lowest_points, judge_tracking,  once a decision, after the observation (judge_program): each body's lowest
 // judge_rewards                        point, each world's tracking error and its rewards, by robot.zig's judgement
 // ------------------------------------------------------------------------------------------------------------------
@@ -5500,21 +5977,659 @@ pub fn observe_character(invocation: u32) void {
     storeObservationVector(world, up_at, rotate(to_local, vec(0, 0, 1)));
 }
 
-/// THE ROW OF WORLD `world`'s CLIP FRAME among all the clips' frames - its frame held at its clip's last, as
-/// `referenceStateInto` holds it: the row every reference table is read at (`observe_reference`, the judgement).
-fn referenceFrameRow(world: u32) u32 {
-    const tables: ModelTablesLayout = params.layout.model_u;
+/// The last frame of clip `clip`.
+fn clipLastFrame(clip: u32) u32 {
+    return params.layout.model_u.clip_frame_count.load(clip) - 1;
+}
+
+/// The last frame of the clip world `world` follows.
+fn worldLastFrame(world: u32) u32 {
+    const clip: u32 = params.layout.world_u.world_clip.load(world, 0);
+    return clipLastFrame(clip);
+}
+
+/// WORLD `world`'s PLAYHEAD (`robot.ReferencePlayhead`), as its arrays hold it.
+fn worldPlayhead(world: u32) robot.ReferencePlayhead {
     const integers: WorldIntegersLayout = params.layout.world_u;
-    const clip: u32 = integers.world_clip.load(world, 0);
-    const last_frame: u32 = tables.clip_frame_count.load(clip) - 1;
-    const frame: u32 = @min(integers.world_frame.load(world, 0), last_frame);
-    return tables.clip_first_frame.load(clip) + frame;
+    const head: robot.ReferencePlayhead = .{
+        .origin = integers.reference_origin.load(world, 0),
+        .steps = integers.reference_steps.load(world, 0),
+        .speed = params.layout.world_f.reference_speed.load(world, 0),
+    };
+    return head;
+}
+
+/// WORLD `world`'s PLAYHEAD SET, and the clip time it reads with it - `world_frame` and `reference_phase` - the one way
+/// a world's reference moves, as the fleet's `placePlayhead` is the fleet's: a reset, a physics step, a skip. The
+/// world's clip set first: its end holds the playhead.
+fn placeWorldPlayhead(world: u32, head: robot.ReferencePlayhead) void {
+    const time: robot.ClipTime = head.clipTime(worldLastFrame(world));
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    integers.reference_origin.store(world, 0, head.origin);
+    integers.reference_steps.store(world, 0, head.steps);
+    state.reference_speed.store(world, 0, head.speed);
+    integers.world_frame.store(world, 0, time.frame);
+    state.reference_phase.store(world, 0, time.phase);
+}
+
+/// A REFERENCE BETWEEN TWO OF THE TABLES' ROWS (`robot.ClipTime` in a clip): its frame's row and the next's - the same
+/// row at no phase - the phase between them and the reference's speed. At no phase and a speed of 1, the frame's row
+/// itself (`isRow`), read as the tables hold it; otherwise every reader interpolates the two rows by robot.zig's rules
+/// (`robot.interpolateReferenceVector`, `interpolateReferenceFeature`, `interpolateJointCoordinates`), as the fleet
+/// interpolates its two frames' states.
+const ReferenceRows = struct {
+    row: u32,
+    next_row: u32,
+    phase: f32 = 0,
+    speed: f32 = 1,
+
+    /// Clip `clip`'s rows around `time`, at `speed`.
+    fn atTime(clip: u32, time: robot.ClipTime, speed: f32) ReferenceRows {
+        const first: u32 = params.layout.model_u.clip_first_frame.load(clip);
+        const rows: ReferenceRows = .{
+            .row = first + time.frame,
+            .next_row = first + time.nextFrame(),
+            .phase = time.phase,
+            .speed = speed,
+        };
+        return rows;
+    }
+
+    /// Whether the reference is its frame's row as the tables hold it: no phase, the clip's own speed.
+    fn isRow(rows: ReferenceRows) bool {
+        return rows.phase == 0 and rows.speed == 1;
+    }
+};
+
+/// Clip `clip`'s rows around the playhead `head` (`ReferenceRows`), held at its last frame.
+fn clipRows(clip: u32, head: robot.ReferencePlayhead) ReferenceRows {
+    const time: robot.ClipTime = head.clipTime(clipLastFrame(clip));
+    return .atTime(clip, time, head.speed);
+}
+
+/// ONE NUMBER OF THE REFERENCE's FEATURES between two rows of `clip_reference_features` (`ReferenceRows`), number
+/// `feature` of `local`'s layout: the row's own, or the two rows' a phase of the way between and the velocities' times
+/// the speed (`robot.interpolateReferenceFeature`).
+fn referenceFeatureBetween(rows: ReferenceRows, feature: u32) f32 {
+    const table: ModelTable(.model_f, .clip_reference_numbers) = params.layout.model_f.clip_reference_features;
+    const row_size: u32 = @intCast(robot.localSize(params.counts.body_count));
+    const from: f32 = table.load(rows.row * row_size + feature);
+    if (rows.isRow()) {
+        return from;
+    }
+    const to: f32 = table.load(rows.next_row * row_size + feature);
+    const kind: robot.LocalFeatureKind = robot.LocalLayout.of(params.counts.body_count).kindOf(feature);
+    return robot.interpolateReferenceFeature(kind, from, to, rows.phase, rows.speed);
+}
+
+/// One of a row's five vectors for `body` (`robot.ReferenceVectorKind`), as `clip_reference_bodies` holds it.
+fn rowVector(row: u32, body: u32, kind: robot.ReferenceVectorKind) Vec {
+    const per_body: u32 = @intCast(robot.reference_body_numbers);
+    const frame_numbers: u32 = params.counts.body_count * per_body;
+    const at: u32 = row * frame_numbers + body * per_body + 4 * @backingInt(kind);
+    const table: ModelTable(.model_f, .clip_reference_body_numbers) = params.layout.model_f.clip_reference_bodies;
+    // All four numbers: a rotation's w is the fourth (`vec` would set it to zero).
+    const numbers: Vec = .{ table.load(at), table.load(at + 1), table.load(at + 2), table.load(at + 3) };
+    return numbers;
+}
+
+/// One of the reference's five vectors for `body`, between its two rows (`rows`) by its kind's rule
+/// (`robot.interpolateReferenceVector`) - the frame's own at no phase and the clips' own speed: the fleet's
+/// `interpolateState`.
+fn rowsVector(rows: ReferenceRows, body: u32, kind: robot.ReferenceVectorKind) Vec {
+    const from: Vec = rowVector(rows.row, body, kind);
+    if (rows.isRow()) {
+        return from;
+    }
+    const to: Vec = rowVector(rows.next_row, body, kind);
+    return robot.interpolateReferenceVector(kind, from, to, rows.phase, rows.speed);
+}
+
+/// The root's pose of clip `clip` at the playhead `head`, as the clip holds it: between the two rows around its time,
+/// its position on the line and its rotation along the arc - the fleet's `clipRootAt`.
+fn clipRootAt(clip: u32, head: robot.ReferencePlayhead) robot.Pose {
+    const rows: ReferenceRows = clipRows(clip, head);
+    const root: u32 = params.counts.root_body;
+    const position: Vec = rowsVector(rows, root, .position);
+    const rotation: robot.Quat = rowsVector(rows, root, .rotation);
+    const root_pose: robot.Pose = .{ .pos = position, .rot = rotation };
+    return root_pose;
+}
+
+/// A placement as its four numbers, as `reference_placement` and `blend_trajectory` hold them.
+fn placementNumbers(placement: robot.ReferencePlacement) Vec {
+    return .{ placement.turn_z, placement.turn_w, placement.offset_x, placement.offset_y };
+}
+
+/// A placement back from its four numbers (`placementNumbers`). A turn of zeros - a fresh arena's - is no turn
+/// (`robot.ReferencePlacement.ofNumbers`).
+fn placementOfNumbers(numbers: Vec) robot.ReferencePlacement {
+    const written: [robot.ReferencePlacement.numbers]f32 = .{ numbers[0], numbers[1], numbers[2], numbers[3] };
+    const placement: robot.ReferencePlacement = .ofNumbers(written);
+    return placement;
+}
+
+/// World `world`'s placement (`reference_placement`).
+fn worldPlacement(world: u32) robot.ReferencePlacement {
+    return placementOfNumbers(params.layout.world_f.reference_placement.loadVec(world, 0));
+}
+
+/// World `world`'s placement set.
+fn storeWorldPlacement(world: u32, placement: robot.ReferencePlacement) void {
+    params.layout.world_f.reference_placement.storeVec(world, 0, placementNumbers(placement));
+}
+
+/// WORLD `world`'s BLEND (`robot.ReferenceBlend`), as its arrays hold it.
+fn worldBlend(world: u32) robot.ReferenceBlend {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const blend: robot.ReferenceBlend = .{
+        .leaving_clip = integers.blend_leaving_clip.load(world, 0),
+        .leaving = .{
+            .origin = integers.blend_leaving_origin.load(world, 0),
+            .steps = integers.blend_leaving_steps.load(world, 0),
+            .speed = state.blend_leaving_speed.load(world, 0),
+        },
+        .steps = integers.blend_steps.load(world, 0),
+        .trajectory = placementOfNumbers(state.blend_trajectory.loadVec(world, 0)),
+    };
+    return blend;
+}
+
+/// World `world`'s blend set.
+fn storeWorldBlend(world: u32, blend: robot.ReferenceBlend) void {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    integers.blend_leaving_clip.store(world, 0, blend.leaving_clip);
+    integers.blend_leaving_origin.store(world, 0, blend.leaving.origin);
+    integers.blend_leaving_steps.store(world, 0, blend.leaving.steps);
+    state.blend_leaving_speed.store(world, 0, blend.leaving.speed);
+    integers.blend_steps.store(world, 0, blend.steps);
+    state.blend_trajectory.storeVec(world, 0, placementNumbers(blend.trajectory));
+}
+
+/// The roots a blend's physics step reads (`robot.BlendStepRoots`): the leaving motion's, clip `leaving_clip` at
+/// `leaving`, and the arriving motion's, clip `arriving_clip` at `arriving`, each at its playhead and a step on
+/// (`clipRootAt`) - the fleet's `blendStepRoots`.
+fn blendStepRoots(
+    leaving_clip: u32,
+    leaving: robot.ReferencePlayhead,
+    arriving_clip: u32,
+    arriving: robot.ReferencePlayhead,
+) robot.BlendStepRoots {
+    const roots: robot.BlendStepRoots = .{
+        .leaving_from = clipRootAt(leaving_clip, leaving),
+        .leaving_to = clipRootAt(leaving_clip, leaving.ahead(1)),
+        .arriving_from = clipRootAt(arriving_clip, arriving),
+        .arriving_to = clipRootAt(arriving_clip, arriving.ahead(1)),
+    };
+    return roots;
+}
+
+/// A BLEND's TRAJECTORY FRAME ONE PHYSICS STEP ON, from `trajectory`, where the blend's arriving motion - clip
+/// `arriving_clip` - stands at `arriving` and its leaving motion at `leaving` (`robot.blendFrameStepped`): the frame
+/// a reference read a step ahead stands on.
+fn blendTrajectoryStepped(
+    blend: robot.ReferenceBlend,
+    leaving: robot.ReferencePlayhead,
+    arriving_clip: u32,
+    arriving: robot.ReferencePlayhead,
+    trajectory: robot.Pose,
+) robot.Pose {
+    const roots: robot.BlendStepRoots = blendStepRoots(blend.leaving_clip, leaving, arriving_clip, arriving);
+    return robot.blendFrameStepped(blend, trajectory, arriving.steps, roots, params.options.timestep);
+}
+
+/// Three numbers of the reference's features from `first`, between two rows (`referenceFeatureBetween`), as a vector.
+fn featureVectorBetween(rows: ReferenceRows, first: u32) Vec {
+    const x: f32 = referenceFeatureBetween(rows, first);
+    const y: f32 = referenceFeatureBetween(rows, first + 1);
+    const z: f32 = referenceFeatureBetween(rows, first + 2);
+    return vec(x, y, z);
+}
+
+/// A BLEND's TWO MOTIONS AS THE DEVICE READS THEM (`robot.blendedBodyMotion`'s `Motions`): each motion's features
+/// between the two rows around its time (`referenceFeatureBetween`), the model's parents - the fleet's
+/// `FeatureMotions`, from the same numbers.
+const DeviceMotions = struct {
+    root: u32,
+    leaving: ReferenceRows,
+    arriving: ReferenceRows,
+
+    /// The body in its motion's root frame, as its features hold it (`robot.featureMotion`).
+    pub fn localMotion(
+        motions: DeviceMotions,
+        side: robot.BlendSide,
+        body: u32,
+    ) robot.MovingPose {
+        const rows: ReferenceRows = if (side == .leaving) motions.leaving else motions.arriving;
+        const layout: robot.LocalLayout = .of(params.counts.body_count);
+        const index: u32 = body - 1;
+        const position: Vec = featureVectorBetween(rows, 3 * index);
+        var axes: [6]f32 = undefined;
+        inline for (0..6) |axis_number| {
+            const feature: u32 = layout.rotations_at + 6 * index + @as(u32, axis_number);
+            axes[axis_number] = referenceFeatureBetween(rows, feature);
+        }
+        const velocity: Vec = featureVectorBetween(rows, layout.velocities_at + 3 * index);
+        const angular: Vec = featureVectorBetween(rows, layout.angular_at + 3 * index);
+        return robot.featureMotion(position, axes, velocity, angular);
+    }
+
+    /// The body's parent in the tree.
+    pub fn parentOf(motions: DeviceMotions, body: u32) u32 {
+        _ = motions;
+        return params.layout.model_u.body_parent.load(body);
+    }
+};
+
+/// One motion's root as the blend moves it (`robot.blendedBodyMotion`): its pose and velocities between its rows, as
+/// its clip holds them.
+fn motionRoot(rows: ReferenceRows) robot.MovingPose {
+    const root: u32 = params.counts.root_body;
+    const motion: robot.MovingPose = .{
+        .pose = .{ .pos = rowsVector(rows, root, .position), .rot = rowsVector(rows, root, .rotation) },
+        .velocity = rowsVector(rows, root, .velocity),
+        .angular = rowsVector(rows, root, .angular),
+    };
+    return motion;
+}
+
+/// WHERE A BLENDED REFERENCE IS KEPT: where it stands (`blended_reference_now`), or a decision ahead - where the
+/// decision's physics steps will have brought it, the policy's goal (`blended_reference_ahead`) - the two times the
+/// readers take a blended reference's bodies at. The servo's aim, a physics step ahead, reads the two motions'
+/// coordinates and the blend's weight alone, never kept bodies.
+const BlendedMoment = enum {
+    now,
+    ahead,
+
+    /// The physics steps ahead of the playhead the moment is.
+    fn steps(moment: BlendedMoment) u32 {
+        return switch (moment) {
+            .now => 0,
+            .ahead => params.options.decision_physics_steps,
+        };
+    }
+};
+
+/// The array a blended reference at `moment` is kept in.
+fn blendedArray(moment: BlendedMoment) WorldArray(.world_f, .reference_body_vectors) {
+    return switch (moment) {
+        .now => params.layout.world_f.blended_reference_now,
+        .ahead => params.layout.world_f.blended_reference_ahead,
+    };
+}
+
+/// WHERE A WORLD's REFERENCE IS, some physics steps on (`worldReference`): the rows of the motion it plays and the
+/// motion's placement - and through a blend, the rows of the motion it leaves, the blend's progress and its
+/// trajectory frame in the world. Outside a blend, and where one begins - the motion it leaves - the rows read
+/// placed (`robot.ReferencePlacement`); through it, every body blended joint by joint (`robot.blendedBodyMotion`) -
+/// the fleet's `referenceAt`, `referenceFeaturesAt` and `blendedReferenceInto`.
+const DeviceReference = struct {
+    world: u32 = 0,
+    rows: ReferenceRows,
+    placement: robot.ReferencePlacement = .{},
+    is_blending: bool = false,
+    /// Where the blended bodies are kept (`blend_reference_now`, `blend_reference_ahead`).
+    blended_at: BlendedMoment = .now,
+    leaving_rows: ReferenceRows = .{ .row = 0, .next_row = 0 },
+    progress: robot.BlendProgress = .{ .done = 0, .seconds = 1 },
+    trajectory: robot.Pose = .identity,
+
+    /// Body `body` of the blended reference in the world, walked (`robot.blendedBodyMotion`): the blend kernels' alone
+    /// (`blendReferenceBodies`) - every other reader takes what they kept (`vector`).
+    fn blendedBody(reference: DeviceReference, body: u32) robot.MovingPose {
+        const motions: DeviceMotions = .{
+            .root = params.counts.root_body,
+            .leaving = reference.leaving_rows,
+            .arriving = reference.rows,
+        };
+        const leaving_root: robot.MovingPose = motionRoot(reference.leaving_rows);
+        const arriving_root: robot.MovingPose = motionRoot(reference.rows);
+        const progress: robot.BlendProgress = reference.progress;
+        const trajectory: robot.Pose = reference.trajectory;
+        return robot.blendedBodyMotion(DeviceMotions, motions, trajectory, leaving_root, arriving_root, body, progress);
+    }
+
+    /// The blended body's five vectors for `body` from ONE walk up the tree (`blendedBody`): its pose's position and
+    /// rotation, its velocity and angular velocity, and its lowest point from the two motions' depths
+    /// (`robot.blendedLowestPoint`), in `robot.ReferenceVectorKind`'s order. The walk is the costly part - a shader
+    /// compiler inlines it whole wherever it is called - so it is called once here, not once a vector. The world's
+    /// body is the arriving motion's own, as the fleet keeps it.
+    fn blendedVectors(reference: DeviceReference, body: u32) [reference_vector_kinds]Vec {
+        if (body == 0) {
+            const own: [reference_vector_kinds]Vec = .{
+                rowsVector(reference.rows, body, .position),
+                rowsVector(reference.rows, body, .rotation),
+                rowsVector(reference.rows, body, .velocity),
+                rowsVector(reference.rows, body, .angular),
+                rowsVector(reference.rows, body, .lowest),
+            };
+            return own;
+        }
+        const blended: robot.MovingPose = reference.blendedBody(body);
+        const weight: f32 = reference.progress.weightIn(0);
+        const leaving_lowest: f32 = rowsVector(reference.leaving_rows, body, .lowest)[0];
+        const leaving_height: f32 = rowsVector(reference.leaving_rows, body, .position)[2];
+        const arriving_lowest: f32 = rowsVector(reference.rows, body, .lowest)[0];
+        const arriving_height: f32 = rowsVector(reference.rows, body, .position)[2];
+        const height: f32 = blended.pose.pos[2];
+        const lowest: f32 = robot.blendedLowestPoint(
+            height,
+            leaving_lowest,
+            leaving_height,
+            arriving_lowest,
+            arriving_height,
+            weight,
+        );
+        const vectors: [reference_vector_kinds]Vec = .{
+            blended.pose.pos,
+            blended.pose.rot,
+            blended.velocity,
+            blended.angular,
+            vec(lowest, 0, 0),
+        };
+        return vectors;
+    }
+
+    /// The reference's vector of kind `kind` for `body`: its rows' placed - a position as a point, a rotation turned, a
+    /// velocity or an angular velocity as a direction, a lowest point as it is - or through a blend the blended body's,
+    /// as the blend kernels kept it (`blend_reference_now`, `blend_reference_ahead`). The world's body is the motion's
+    /// own, unplaced, as the fleet keeps it.
+    fn vector(
+        reference: DeviceReference,
+        body: u32,
+        kind: robot.ReferenceVectorKind,
+    ) Vec {
+        if (reference.is_blending) {
+            const array: WorldArray(.world_f, .reference_body_vectors) = blendedArray(reference.blended_at);
+            return array.loadVec(reference.world, body * reference_vector_kinds + @backingInt(kind));
+        }
+        const placement: robot.ReferencePlacement = if (body > 0) reference.placement else .{};
+        const own: Vec = rowsVector(reference.rows, body, kind);
+        return switch (kind) {
+            .position => placement.placePoint(own),
+            .rotation => placement.placeRotation(own),
+            .velocity, .angular => placement.placeDirection(own),
+            .lowest => own,
+        };
+    }
+};
+
+/// WORLD `world`'s REFERENCE `steps` physics steps ahead of its playhead (`DeviceReference`) - 0, where it stands; 1,
+/// the servo's aim, a step ahead; a decision's steps, the policy's goal (`BlendedMoment.ahead`). Through a blend, the
+/// blend's progress there, the leaving motion moved on alike and the trajectory frame stepped as the physics steps
+/// between will step it (`blendTrajectoryStepped`); where the blend has not begun to move - its first reading - the
+/// motion it leaves, placed as it was. Its blended bodies are kept for the two moments alone (`BlendedMoment`): a
+/// reference read at another step count - the servo's aim, with two physics steps a decision - reads rows only.
+fn worldReference(world: u32, steps: u32) DeviceReference {
+    const clip: u32 = params.layout.world_u.world_clip.load(world, 0);
+    const playing: robot.ReferencePlayhead = worldPlayhead(world);
+    const head: robot.ReferencePlayhead = playing.ahead(steps);
+    var reference: DeviceReference = .{
+        .world = world,
+        .rows = clipRows(clip, head),
+        .placement = worldPlacement(world),
+    };
+    const blend: robot.ReferenceBlend = worldBlend(world);
+    if (!blend.isBlending()) {
+        return reference;
+    }
+    const progress: robot.BlendProgress = blend.progressAt(head.steps, params.options.timestep);
+    const leaving_rows: ReferenceRows = clipRows(blend.leaving_clip, blend.leaving.ahead(steps));
+    if (progress.done == 0) {
+        reference.rows = leaving_rows;
+        return reference;
+    }
+    var trajectory: robot.Pose = blend.trajectory.floorPose();
+    var step: u32 = 0;
+    while (step < steps) : (step += 1) {
+        const leaving: robot.ReferencePlayhead = blend.leaving.ahead(step);
+        trajectory = blendTrajectoryStepped(blend, leaving, clip, playing.ahead(step), trajectory);
+    }
+    reference.is_blending = true;
+    reference.blended_at = if (steps == 0) .now else .ahead;
+    reference.leaving_rows = leaving_rows;
+    reference.progress = progress;
+    reference.trajectory = trajectory;
+    return reference;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// HOME AND THE WAY (robot_track's `Fleet.beginWay`, `returnHome`, `homeClockOf`): a world given a way back plays the
+// way as its reference and keeps the reference it left as its home - a clip, a playhead and a placement, never a
+// blend - stepped beside it (`advance_frames`) and judged against (`judge_tracking`, `judge_episode`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// Whether world `world` follows a way (`follows_way`).
+fn worldFollowsWay(world: u32) bool {
+    return params.layout.world_u.follows_way.load(world, 0) != 0;
+}
+
+/// WORLD `world`'s HOME PLAYHEAD while it follows a way (`home_origin`, `home_steps`, `home_speed`).
+fn homePlayhead(world: u32) robot.ReferencePlayhead {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const head: robot.ReferencePlayhead = .{
+        .origin = integers.home_origin.load(world, 0),
+        .steps = integers.home_steps.load(world, 0),
+        .speed = params.layout.world_f.home_speed.load(world, 0),
+    };
+    return head;
+}
+
+/// WHERE A HOME STANDS: its clip and its playhead.
+const HomeMoment = struct {
+    clip: u32,
+    head: robot.ReferencePlayhead,
+
+    /// The frame of its clip the moment is at (`robot.ReferencePlayhead.clipTime`).
+    fn frame(moment: HomeMoment) u32 {
+        return moment.head.clipTime(clipLastFrame(moment.clip)).frame;
+    }
+};
+
+/// WORLD `world`'s HOME's CLIP AND PLAYHEAD: home's while it follows a way, its reference's own otherwise - where the
+/// reference it has to come back to stands (the fleet's `homeClipOf`, `homeClockOf`).
+fn homeMomentOf(world: u32) HomeMoment {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    if (!worldFollowsWay(world)) {
+        const moment_on_reference: HomeMoment = .{
+            .clip = integers.world_clip.load(world, 0),
+            .head = worldPlayhead(world),
+        };
+        return moment_on_reference;
+    }
+    const moment_at_home: HomeMoment = .{
+        .clip = integers.home_clip.load(world, 0),
+        .head = homePlayhead(world),
+    };
+    return moment_at_home;
+}
+
+/// WORLD `world`'s HOME WHERE ITS CLOCK STANDS (`DeviceReference`), for a world that follows a way: home's clip at its
+/// playhead, placed by its placement - never blending. For a world that follows none, its reference itself
+/// (`worldReference` where it stands).
+fn homeReference(world: u32) DeviceReference {
+    if (!worldFollowsWay(world)) {
+        return worldReference(world, 0);
+    }
+    const moment: HomeMoment = homeMomentOf(world);
+    const home_placement: robot.ReferencePlacement =
+        placementOfNumbers(params.layout.world_f.home_placement.loadVec(world, 0));
+    const reference: DeviceReference = .{
+        .world = world,
+        .rows = clipRows(moment.clip, moment.head),
+        .placement = home_placement,
+    };
+    return reference;
+}
+
+/// A WAY BEGUN FOR WORLD `world`, from its order's numbers (`way_clip`, `way_frame`, `way_speed`, `way_trajectory`) -
+/// the fleet's `beginWay`. Refused for a world in a blend (the fleet's `canBeginWay`). If the world follows no way yet,
+/// the reference it plays becomes its home: its clip, its playhead and its placement. Then its reference is cut to
+/// the way: the way's clip - stored first, as the playhead's clip time reads the clip's end - the way's frame at its
+/// speed from no steps, no blend, and placed with the trajectory frame of the way's first frame on the way's frame of
+/// the floor (`robot.placementOnto`).
+fn beginWorldWay(world: u32) void {
+    if (worldBlend(world).isBlending()) {
+        return;
+    }
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    if (!worldFollowsWay(world)) {
+        const leaving_head: robot.ReferencePlayhead = worldPlayhead(world);
+        integers.home_clip.store(world, 0, integers.world_clip.load(world, 0));
+        integers.home_origin.store(world, 0, leaving_head.origin);
+        integers.home_steps.store(world, 0, leaving_head.steps);
+        state.home_speed.store(world, 0, leaving_head.speed);
+        state.home_placement.storeVec(world, 0, state.reference_placement.loadVec(world, 0));
+        integers.follows_way.store(world, 0, 1);
+    }
+    const way_clip: u32 = integers.way_clip.load(world, 0);
+    const way_head: robot.ReferencePlayhead = .{
+        .origin = integers.way_frame.load(world, 0),
+        .speed = state.way_speed.load(world, 0),
+    };
+    integers.world_clip.store(world, 0, way_clip);
+    placeWorldPlayhead(world, way_head);
+    storeWorldBlend(world, .{});
+    const way_trajectory: robot.Pose = placementOfNumbers(state.way_trajectory.loadVec(world, 0)).floorPose();
+    const way_root_in_its_clip: robot.Pose = clipRootAt(way_clip, way_head);
+    storeWorldPlacement(world, robot.placementOnto(way_trajectory, way_root_in_its_clip));
+}
+
+/// WORLD `world`'s REFERENCE CUT BACK TO ITS HOME, where home has got to - the fleet's `returnHome`: home's clip
+/// (stored first), its playhead, its placement, no blend, and the world on no way. Nothing for a world on none.
+fn returnWorldHome(world: u32) void {
+    if (!worldFollowsWay(world)) {
+        return;
+    }
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const moment: HomeMoment = homeMomentOf(world);
+    integers.world_clip.store(world, 0, moment.clip);
+    placeWorldPlayhead(world, moment.head);
+    storeWorldPlacement(world, placementOfNumbers(state.home_placement.loadVec(world, 0)));
+    storeWorldBlend(world, .{});
+    integers.follows_way.store(world, 0, 0);
+}
+
+/// EACH WORLD's WAY ORDER CARRIED OUT, one invocation per world, between two decisions (`ways_program`): the host's
+/// order in `way_command` (`WayOrder`, `Sim.giveWays`) - a way begun (`beginWorldWay`) or home again
+/// (`returnWorldHome`) - then cleared, so that an order is carried out once. Worlds with no order are left alone.
+pub fn begin_ways(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const command_number: u32 = integers.way_command.load(world, 0);
+    if (command_number == @backingInt(WayCommand.none)) {
+        return;
+    }
+    integers.way_command.store(world, 0, @backingInt(WayCommand.none));
+    if (command_number == @backingInt(WayCommand.begin_way)) {
+        beginWorldWay(world);
+        return;
+    }
+    if (command_number == @backingInt(WayCommand.return_home)) {
+        returnWorldHome(world);
+    }
+}
+
+/// A blended reference's body as the blend kernels kept it (`DeviceReference.vector`): its pose and velocities.
+fn keptBody(reference: DeviceReference, body: u32) robot.MovingPose {
+    const kept: robot.MovingPose = .{
+        .pose = .{ .pos = reference.vector(body, .position), .rot = reference.vector(body, .rotation) },
+        .velocity = reference.vector(body, .velocity),
+        .angular = reference.vector(body, .angular),
+    };
+    return kept;
+}
+
+/// WHERE A REFERENCE's FEATURES GO (`writeReferenceFeatures`): a world's observation, its second half; or its policy's
+/// inputs, the goal at their start, normalised.
+const FeatureDestination = enum { observation, policy_goal };
+
+/// One number of the reference's features into `destination`.
+fn storeReferenceFeature(
+    world: u32,
+    comptime destination: FeatureDestination,
+    feature: u32,
+    value: f32,
+) void {
+    const state: WorldStateLayout = params.layout.world_f;
+    switch (destination) {
+        .observation => {
+            const half_at: u32 = @intCast(robot.localSize(params.counts.body_count));
+            state.observations.store(world, half_at + feature, value);
+        },
+        .policy_goal => {
+            const mean: f32 = params.layout.model_f.feature_means.load(feature);
+            const spread: f32 = params.layout.model_f.feature_spreads.load(feature);
+            state.policy_inputs.store(world, feature, (value - mean) / spread);
+        },
+    }
+}
+
+/// THE REFERENCE's FEATURES of world `world` where `reference` stands (`local`'s layout), into `destination`: outside a
+/// blend its rows' (`referenceFeatureBetween`) - a placement changes none of them; through one, each body of the
+/// blended reference seen from the blended root (`robot.localBody`), and the world's up in its frame - as the fleet's
+/// `local` sees the blended state.
+fn writeReferenceFeatures(
+    world: u32,
+    reference: DeviceReference,
+    comptime destination: FeatureDestination,
+) void {
+    const body_count: u32 = params.counts.body_count;
+    const row_size: u32 = @intCast(robot.localSize(body_count));
+    if (!reference.is_blending) {
+        var number: u32 = 0;
+        while (number < row_size) : (number += 1) {
+            storeReferenceFeature(world, destination, number, referenceFeatureBetween(reference.rows, number));
+        }
+        return;
+    }
+    const root: robot.MovingPose = keptBody(reference, params.counts.root_body);
+    const to_local: robot.Quat = conjugate(root.pose.rot);
+    const layout: robot.LocalLayout = .of(body_count);
+    var body: u32 = 1;
+    while (body < body_count) : (body += 1) {
+        const blended: robot.MovingPose = keptBody(reference, body);
+        const seen: robot.LocalBody = robot.localBody(
+            to_local,
+            root.pose.pos,
+            blended.pose.pos,
+            blended.pose.rot,
+            blended.velocity,
+            blended.angular,
+        );
+        const index: u32 = body - 1;
+        inline for (0..3) |lane| {
+            const offset: u32 = lane;
+            storeReferenceFeature(world, destination, 3 * index + offset, seen.position[lane]);
+            storeReferenceFeature(world, destination, layout.velocities_at + 3 * index + offset, seen.velocity[lane]);
+            storeReferenceFeature(world, destination, layout.angular_at + 3 * index + offset, seen.angular[lane]);
+        }
+        inline for (0..6) |lane| {
+            const offset: u32 = lane;
+            storeReferenceFeature(world, destination, layout.rotations_at + 6 * index + offset, seen.rotation[lane]);
+        }
+        storeReferenceFeature(world, destination, layout.heights_at + index, seen.height);
+    }
+    const up: Vec = rotate(to_local, vec(0, 0, 1));
+    inline for (0..3) |lane| {
+        const offset: u32 = lane;
+        storeReferenceFeature(world, destination, layout.up_at + offset, up[lane]);
+    }
 }
 
 /// THE REFERENCE's HALF OF EACH WORLD's OBSERVATION, one invocation per world, once a decision - what robot_track's
-/// `observe` writes second: the reference's state in the root's frame at the world's frame, its row computed once per
-/// clip on the host (`ClipPoses.reference_features`) and copied after the character's half - the frame clamped to the
-/// clip's last, as `referenceStateInto` clamps it.
+/// `observe` writes second: the reference's state in the root's frame where the world's playhead stands, its rows
+/// computed once per clip on the host (`ClipPoses.reference_features`) - the frame's row, or the two rows around the
+/// clip time interpolated at the reference's speed (`referenceFeatureBetween`), as the fleet's `referenceFeaturesAt`
+/// interpolates - copied after the character's half.
 pub fn observe_reference(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -5524,18 +6639,8 @@ pub fn observe_reference(invocation: u32) void {
     if (params.counts.reference_feature_frames == 0) {
         return;
     }
-    const constants: ModelConstantsLayout = params.layout.model_f;
-    const state: WorldStateLayout = params.layout.world_f;
-    const row: u32 = referenceFrameRow(world);
-    const row_size: u32 = @intCast(robot.localSize(params.counts.body_count));
-    const first_feature: u32 = row * row_size;
     // The character's half comes first; the reference's follows it.
-    const half_at: u32 = row_size;
-    var number: u32 = 0;
-    while (number < row_size) : (number += 1) {
-        const feature: f32 = constants.clip_reference_features.load(first_feature + number);
-        state.observations.store(world, half_at + number, feature);
-    }
+    writeReferenceFeatures(world, worldReference(world, 0), .observation);
 }
 
 /// THE BODIES THE JUDGEMENT READS on the device (`robot.trackingErrorOver`'s storage; robot.zig's `BodySlices` on
@@ -5545,25 +6650,27 @@ pub fn observe_reference(invocation: u32) void {
 ///     a world's        each body's pose, the velocity of its frame origin (`robot.motionPointVelocity`, as
 ///                      `stateOf` takes it), its angular velocity and its lowest point - the derived quantities
 ///                      the decision's end brings forward
-///     a reference's    a row of `clip_reference_bodies`, each body `robot.reference_body_numbers` numbers
-///                      (position, rotation, velocity, angular velocity, lowest point)
+///     a reference's    where it stands (`DeviceReference`): its rows of `clip_reference_bodies`, each body
+///                      `robot.reference_body_numbers` numbers (position, rotation, velocity, angular velocity,
+///                      lowest point), the frame's row or each vector between the two rows by its kind's rule
+///                      (`robot.interpolateReferenceVector`) - the fleet's `interpolateState` - placed; or through
+///                      a blend, the blended body (`robot.blendedBodyMotion`)
 const DeviceBodies = struct {
     source: Source,
     /// The world, for a world's bodies.
     world: u32 = 0,
-    /// The row's first number in `clip_reference_bodies`, for a reference's.
-    first_number: u32 = 0,
+    /// The reference, for a reference's.
+    reference: DeviceReference = .{ .rows = .{ .row = 0, .next_row = 0 } },
 
     const Source = enum { world, reference };
 
-    /// One of the reference's five vectors for `body`: 0 position, 1 rotation, 2 velocity, 3 angular, 4 lowest.
-    fn referenceVector(bodies: DeviceBodies, body: usize, vector: u32) Vec {
-        const per_body: u32 = @intCast(robot.reference_body_numbers);
-        const at: u32 = bodies.first_number + @as(u32, @intCast(body)) * per_body + 4 * vector;
-        const table: ModelTable(.model_f, .clip_reference_body_numbers) = params.layout.model_f.clip_reference_bodies;
-        // All four numbers: a rotation's w is the fourth (`vec` would set it to zero).
-        const numbers: Vec = .{ table.load(at), table.load(at + 1), table.load(at + 2), table.load(at + 3) };
-        return numbers;
+    /// One of the reference's five vectors for `body` (`DeviceReference.vector`).
+    fn referenceVector(
+        bodies: DeviceBodies,
+        body: usize,
+        kind: robot.ReferenceVectorKind,
+    ) Vec {
+        return bodies.reference.vector(@intCast(body), kind);
     }
 
     pub fn count(bodies: DeviceBodies) usize {
@@ -5573,21 +6680,21 @@ const DeviceBodies = struct {
 
     pub fn position(bodies: DeviceBodies, body: usize) Vec {
         if (bodies.source == .reference) {
-            return bodies.referenceVector(body, 0);
+            return bodies.referenceVector(body, .position);
         }
         return params.layout.world_f.body_positions.loadVec(bodies.world, @intCast(body));
     }
 
     pub fn rotation(bodies: DeviceBodies, body: usize) robot.Quat {
         if (bodies.source == .reference) {
-            return bodies.referenceVector(body, 1);
+            return bodies.referenceVector(body, .rotation);
         }
         return params.layout.world_f.body_orientations.loadVec(bodies.world, @intCast(body));
     }
 
     pub fn velocity(bodies: DeviceBodies, body: usize) Vec {
         if (bodies.source == .reference) {
-            return bodies.referenceVector(body, 2);
+            return bodies.referenceVector(body, .velocity);
         }
         const state: WorldStateLayout = params.layout.world_f;
         const index: u32 = @intCast(body);
@@ -5599,26 +6706,25 @@ const DeviceBodies = struct {
 
     pub fn angular(bodies: DeviceBodies, body: usize) Vec {
         if (bodies.source == .reference) {
-            return bodies.referenceVector(body, 3);
+            return bodies.referenceVector(body, .angular);
         }
         return params.layout.world_f.body_velocities.loadMotion(bodies.world, @intCast(body)).ang;
     }
 
     pub fn lowest(bodies: DeviceBodies, body: usize) f32 {
         if (bodies.source == .reference) {
-            return bodies.referenceVector(body, 4)[0];
+            return bodies.referenceVector(body, .lowest)[0];
         }
         return params.layout.world_f.body_lowest_points.load(bodies.world, @intCast(body));
     }
 };
 
-/// THE ROOT TARGET of world `world` toward the reference at clip row `goal_row` (`robot.root_target_size`): the
-/// reference's root as `clip_reference_bodies` holds it - the reference state the judgement reads - seen from the
-/// world's root (`poseSeenFrom`).
-fn rootTargetOfWorld(world: u32, goal_row: u32) [robot.root_target_size]f32 {
-    const frame_numbers: u32 = params.counts.body_count * @as(u32, @intCast(robot.reference_body_numbers));
+/// THE ROOT TARGET of world `world` toward the reference at its goal (`goal`, `robot.root_target_size`): the
+/// reference's root as the judgement reads it (`DeviceReference`) - placed, or blended - seen from the world's root
+/// (`poseSeenFrom`).
+fn rootTargetOfWorld(world: u32, goal: DeviceReference) [robot.root_target_size]f32 {
     const sim: DeviceBodies = .{ .source = .world, .world = world };
-    const reference: DeviceBodies = .{ .source = .reference, .first_number = goal_row * frame_numbers };
+    const reference: DeviceBodies = .{ .source = .reference, .reference = goal };
     const root: usize = params.counts.root_body;
     const character_root: robot.Pose = .{ .pos = sim.position(root), .rot = sim.rotation(root) };
     const reference_root: robot.Pose = .{
@@ -5633,9 +6739,10 @@ fn rootTargetOfWorld(world: u32, goal_row: u32) [robot.root_target_size]f32 {
 ///
 ///     [ goal | root target | state ]
 ///
-/// the GOAL, the reference one frame ahead of the world's frame (held at the clip's last frame, as the fleet holds
-/// it), read from the clips' precomputed reference features; the ROOT TARGET, where that frame's reference root is
-/// seen from the world's root (`rootTargetOfWorld`) - or zeros, with the root target off (`StepOptions.root_target`);
+/// the GOAL, the reference a decision ahead of the world's playhead (`Fleet.clockAhead`'s clock: held at the clip's
+/// last frame, a blend stepped through), read from the clips' precomputed reference features; the ROOT TARGET, where
+/// the goal's root is seen from the world's root (`rootTargetOfWorld`) - or zeros, with the root target off
+/// (`StepOptions.root_target`);
 /// then the STATE, the observation's first half - the simulated bodies in the root's frame. Each feature becomes
 /// `(x - mean) / spread` with the normaliser's tables; the root target's numbers, metres and unit axes already, are
 /// read as they are. Run after the observation program.
@@ -5649,29 +6756,23 @@ pub fn policy_inputs(invocation: u32) void {
     }
     const constants: ModelConstantsLayout = params.layout.model_f;
     const state: WorldStateLayout = params.layout.world_f;
-    const counters: WorldIntegersLayout = params.layout.world_u;
-    const tables: ModelTablesLayout = params.layout.model_u;
     const feature_count: u32 = @intCast(robot.localSize(params.counts.body_count));
-    const clip: u32 = counters.world_clip.load(world, 0);
-    const frame: u32 = counters.world_frame.load(world, 0);
-    const last_frame: u32 = tables.clip_frame_count.load(clip) - 1;
-    const goal_frame: u32 = @min(frame + 1, last_frame);
-    const goal_row: u32 = tables.clip_first_frame.load(clip) + goal_frame;
-    const goal_first: u32 = goal_row * feature_count;
+    // The goal: the reference a decision ahead of the playhead, where the decision's physics will have brought it -
+    // the clock of the record the decision's end writes, which the learner reads the goal back from.
+    const goal: DeviceReference = worldReference(world, BlendedMoment.ahead.steps());
+    writeReferenceFeatures(world, goal, .policy_goal);
     const root_target_size: u32 = @intCast(robot.root_target_size);
     const state_at: u32 = feature_count + root_target_size;
     var feature: u32 = 0;
     while (feature < feature_count) : (feature += 1) {
         const mean: f32 = constants.feature_means.load(feature);
         const spread: f32 = constants.feature_spreads.load(feature);
-        const goal_raw: f32 = constants.clip_reference_features.load(goal_first + feature);
-        state.policy_inputs.store(world, feature, (goal_raw - mean) / spread);
         const state_raw: f32 = state.observations.load(world, feature);
         state.policy_inputs.store(world, state_at + feature, (state_raw - mean) / spread);
     }
     const root_target_on: bool = params.options.root_target == .enabled;
     const no_target: [robot.root_target_size]f32 = @splat(0);
-    const target: [robot.root_target_size]f32 = if (root_target_on) rootTargetOfWorld(world, goal_row) else no_target;
+    const target: [robot.root_target_size]f32 = if (root_target_on) rootTargetOfWorld(world, goal) else no_target;
     var slot: u32 = 0;
     while (slot < root_target_size) : (slot += 1) {
         state.policy_inputs.store(world, feature_count + slot, target[slot]);
@@ -5761,8 +6862,44 @@ pub fn copy_world_state(invocation: u32) void {
     }
 }
 
+/// The return's potential as the step's options hold it (`robot.ReturnPotential`).
+fn returnPotentialOf(options: StepOptions) robot.ReturnPotential {
+    const potential: robot.ReturnPotential = .{
+        .reward_per_decision = options.potential_reward_per_decision,
+        .rise_seconds = options.potential_rise_seconds,
+        .rise_height = options.potential_rise_height,
+        .walk_speed = options.potential_walk_speed,
+        .turn_rate = options.potential_turn_rate,
+        .near_distance = options.potential_near_distance,
+        .far_distance = options.potential_far_distance,
+    };
+    return potential;
+}
+
+/// World `world`'s gap from home at its last decision's end (`judge_tracking`), number by number.
+fn loadReturnGap(world: u32) robot.ReturnGap {
+    const state: WorldStateLayout = params.layout.world_f;
+    var gap: robot.ReturnGap = undefined;
+    inline for (@typeInfo(robot.ReturnGap).@"struct".field_names, 0..) |field_name, number| {
+        @field(gap, field_name) = state.return_gaps.load(world, number);
+    }
+    return gap;
+}
+
+/// WORLD `world`'s RETURN POTENTIAL NOW (`robot.ReturnPotential.of`): of its gap from home at its last decision's end,
+/// at the plans' discount - the policy's own - and the decision's length.
+fn worldReturnPotential(world: u32) f32 {
+    const potential: robot.ReturnPotential = returnPotentialOf(params.options);
+    const gap_from_home: robot.ReturnGap = loadReturnGap(world);
+    const discount: f32 = params.options.plan_discount;
+    const decision_seconds: f32 = params.options.decision_seconds;
+    return potential.of(gap_from_home, discount, decision_seconds);
+}
+
 /// A CANDIDATE's SCORE BEGUN, one invocation per world, before a lookahead: its score zero, its next reward's
-/// discount one, not yet lost. Worlds that are no candidates are left alone.
+/// discount one, not yet lost, and its potential the one it starts the lookahead at - its character's, copied with
+/// the rest of its world, from the gap its character's last decision left. Worlds that are no candidates are left
+/// alone.
 pub fn begin_candidate_scores(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -5771,8 +6908,10 @@ pub fn begin_candidate_scores(invocation: u32) void {
     if (!isCandidate(world)) {
         return;
     }
+    const start_potential: f32 = worldReturnPotential(world);
     params.layout.world_f.candidate_scores.store(world, 0, 0);
     params.layout.world_f.candidate_discount_powers.store(world, 0, 1);
+    params.layout.world_f.candidate_potentials.store(world, 0, start_potential);
     params.layout.world_u.candidate_lost.store(world, 0, 0);
 }
 
@@ -5782,7 +6921,19 @@ pub fn begin_candidate_scores(invocation: u32) void {
 /// same discount (a loss later in the lookahead costs less), and from then on the candidate scores nothing: a body
 /// that has fallen keeps being judged, but what it earns after the fall is no part of the plan.
 ///
-///     score  =  sum over decisions d before the loss of  gamma^d r_d   -   gamma^loss  cost   (if it lost)
+/// SHAPED BY THE RETURN's POTENTIAL (`robot.ReturnPotential`, Ng, Harada and Russell 1999): each decision adds the
+/// potential it ends at, discounted once more, less the potential it began at - F = gamma Phi(s') - Phi(s) - so that
+/// over the lookahead the shaping telescopes to its two ends:
+///
+///     score  =  sum over d before the loss of  gamma^d (r_d + gamma Phi(s_{d+1}) - Phi(s_d))   -   gamma^loss cost
+///            =  sum of gamma^d r_d  +  gamma^H Phi(s_H)  -  Phi(s_0)                           (no loss)
+///
+/// Far from the reference every reward term is saturated, and two candidates that both lie on the floor score
+/// alike whatever they did; the potential - the reward forgone over the time the way back still takes - tells the
+/// one that rose, turned toward where home is or got nearer from the one that did not. Phi(s_0) is the same for every
+/// candidate of a planner, so it changes no ranking; and near the reference, where the reward says everything, the
+/// potential is near zero. On the reference's terms the best policy is unchanged: shaping of this form adds the same
+/// amount to every path between two states.
 pub fn score_candidates(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -5803,9 +6954,14 @@ pub fn score_candidates(invocation: u32) void {
     const flags: u32 = counters.episode_flags.load(world, 0);
     const lost_now: bool = flags & episodeFlagBit(.lost) != 0;
     const loss_cost: f32 = if (lost_now) params.options.plan_loss_cost else 0;
-    const score_after: f32 = score_before + discount_power * (reward - loss_cost);
+    const discount: f32 = params.options.plan_discount;
+    const potential_before: f32 = state.candidate_potentials.load(world, 0);
+    const potential_now: f32 = worldReturnPotential(world);
+    const shaping: f32 = discount * potential_now - potential_before;
+    const score_after: f32 = score_before + discount_power * (reward + shaping - loss_cost);
     state.candidate_scores.store(world, 0, score_after);
-    state.candidate_discount_powers.store(world, 0, discount_power * params.options.plan_discount);
+    state.candidate_discount_powers.store(world, 0, discount_power * discount);
+    state.candidate_potentials.store(world, 0, potential_now);
     if (lost_now) {
         counters.candidate_lost.store(world, 0, 1);
     }
@@ -5847,15 +7003,30 @@ fn planNumberAt(world: u32, point: PlanPoint, number: u32) f32 {
     return at_lower + point.share_of_upper * (at_upper - at_lower);
 }
 
+/// Whether each decision is kept without its exploration's noise beside what was taken (`clean_chosen_actions`,
+/// `clean_actions`, `clean_pose_commands`): where the records carry pose commands, for a pose student's labels
+/// (`Counts.record_pose_command_numbers`). A run without a student keeps none, and does none of the work.
+fn recordsCleanDecisions() bool {
+    return params.counts.record_pose_command_numbers > 0;
+}
+
 /// A WHOLE-ACTION PLAN's ACTION at decision `plan_decision` (`robot.PlanForm.whole_actions`), written into `actions` -
-/// where the physics' servo reads its target - over what the decision gave.
+/// where the physics' servo reads its target - over what the decision gave. A plan's action carries no exploration:
+/// where the records keep the decision without its noise (`recordsCleanDecisions`), the plan's action is that too -
+/// the choice and the action it was given as (`clean_chosen_actions`, `clean_actions`), the plan having passed no
+/// filter.
 fn storePlanAction(world: u32, plan_decision: f32) void {
     const state: WorldStateLayout = params.layout.world_f;
     const point: PlanPoint = planPointAt(plan_decision);
+    const keeps_clean: bool = recordsCleanDecisions();
     var number: u32 = 0;
     while (number < params.counts.action_count) : (number += 1) {
         const action: f32 = planNumberAt(world, point, number);
         state.actions.store(world, number, action);
+        if (keeps_clean) {
+            state.clean_chosen_actions.store(world, number, action);
+            state.clean_actions.store(world, number, action);
+        }
     }
 }
 
@@ -5929,62 +7100,6 @@ pub fn follow_plans(invocation: u32) void {
     storePlanAction(world, plan_decision);
 }
 
-/// EACH WORLD's RECORD for the learner's ring, one invocation per world - the row robot_latent_kit's
-/// `buildStepRecords` packs on the host from a CPU fleet's replay, in the kit's layout (zn_mlp's `latRecordAction`,
-/// `latRecordTableRow`, `latRecordRootPose`): the character's raw features, the action it took, the table row of the
-/// frame it was at, and the root's world pose (`Pose.numbers`) - where the character stood, which its
-/// features, all in the root's own frame, do not say.
-/// Run WHERE THE FLEET's `step` RECORDS: after the decision's action is given and before its physics, so the row is
-/// the state the action was taken from. The features are the observation's first half - the character in its
-/// root's frame, robot_track's `local` - as the observation program has just written it; the action is `actions`;
-/// the frame is the world's own, held at its clip's last as the host holds it. The table row is kept as a float,
-/// like everything else in the ring. What is left of the block after the root pose is padding: nothing writes it -
-/// the arena's zero stays, the zero a host's record holds there - and nothing reads it.
-/// Every world of the batch packs its record - a candidate too, in its lookahead (`Sim.stepCandidatesAhead`); which
-/// worlds' records a ring keeps is the ring's to choose: a trainer's characters' ring takes its characters' blocks,
-/// its candidates' ring their blocks during a lookahead.
-pub fn record_rows(invocation: u32) void {
-    const world: u32 = worldOf(invocation);
-    if (world >= params.counts.world_count) {
-        return;
-    }
-    if (params.counts.reference_feature_frames == 0) {
-        return;
-    }
-    const state: WorldStateLayout = params.layout.world_f;
-    const counters: WorldIntegersLayout = params.layout.world_u;
-    const tables: ModelTablesLayout = params.layout.model_u;
-    const feature_count: u32 = @intCast(robot.localSize(params.counts.body_count));
-    const action_count: u32 = params.counts.action_count;
-    var feature: u32 = 0;
-    while (feature < feature_count) : (feature += 1) {
-        const raw_feature: f32 = state.observations.load(world, feature);
-        state.records.store(world, feature, raw_feature);
-    }
-    var number: u32 = 0;
-    while (number < action_count) : (number += 1) {
-        const action: f32 = state.actions.load(world, number);
-        state.records.store(world, feature_count + number, action);
-    }
-    const clip: u32 = counters.world_clip.load(world, 0);
-    const frame: u32 = counters.world_frame.load(world, 0);
-    const last_frame: u32 = tables.clip_frame_count.load(clip) - 1;
-    const held_frame: u32 = @min(frame, last_frame);
-    const table_row: f32 = @floatFromInt(tables.clip_first_frame.load(clip) + held_frame);
-    state.records.store(world, feature_count + action_count, table_row);
-    const root: u32 = params.counts.root_body;
-    const root_pose: robot.Pose = .{
-        .pos = state.body_positions.loadVec(world, root),
-        .rot = state.body_orientations.loadVec(world, root),
-    };
-    const pose_at: u32 = feature_count + action_count + 1;
-    const root_pose_numbers: [pose_numbers]f32 = root_pose.numbers();
-    var pose_number: u32 = 0;
-    while (pose_number < pose_numbers) : (pose_number += 1) {
-        state.records.store(world, pose_at + pose_number, root_pose_numbers[pose_number]);
-    }
-}
-
 /// EACH BODY's LOWEST POINT, one invocation per world and body, at a decision's end - `robot.bodyLowestPoints`: the
 /// lowest of its geoms' lowest points, each geom placed on its body as robot.zig places it (`geomLowestPoint`) and
 /// measured by robot.zig's own functions for its shape. The world, and a body with no geom, keep
@@ -6029,6 +7144,12 @@ pub fn body_lowest_points(invocation: u32) void {
 /// EACH WORLD's TRACKING ERROR, one invocation per world, at a decision's end - what the CPU fleet's `step` measures
 /// after its physics (`trackingErrorWithHead`): the world against the reference at its clip frame (held at the
 /// clip's last), by robot.zig's own `trackingErrorOver` over the device's storages. Its terms into `tracking_errors`.
+///
+/// AND ITS ERROR FROM HOME, into `home_tracking_errors` - the error the episode's rule is judged on: for a world on a
+/// way, against the reference it left (`homeReference`); for any other, the same error again. AND ITS GAP FROM HOME
+/// (`robot.returnGapOf`), into `return_gaps`: the floor between its root and home's, the bearing and the heading it
+/// has left to turn, the height its head has left to gain - what the return's potential is made of
+/// (`robot.ReturnPotential`). The head's height is the root's for a robot judged without a head.
 pub fn judge_tracking(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -6038,17 +7159,50 @@ pub fn judge_tracking(invocation: u32) void {
     if (params.counts.reference_feature_frames == 0) {
         return;
     }
-    const row: u32 = referenceFrameRow(world);
-    const frame_numbers: u32 = params.counts.body_count * @as(u32, @intCast(robot.reference_body_numbers));
     const sim: DeviceBodies = .{ .source = .world, .world = world };
-    const reference: DeviceBodies = .{ .source = .reference, .first_number = row * frame_numbers };
+    const reference: DeviceBodies = .{ .source = .reference, .reference = worldReference(world, 0) };
     const head_body: u32 = params.options.head_body;
     const head: ?usize = if (head_body == no_head_body) null else head_body;
     const root: usize = params.counts.root_body;
-    const err: robot.TrackingError = robot.trackingErrorOver(DeviceBodies, sim, reference, root, head);
+    // SuperMimic's tilt along the root's up axis, from its rest rotation, as the fleet reads it (`robot.rootUpAxis`).
+    const root_rest: robot.Quat = params.layout.model_f.body_rest_rotation.loadVec(params.counts.root_body);
+    const root_up: Vec = robot.rootUpAxis(root_rest);
+    const err: robot.TrackingError = robot.trackingErrorOver(DeviceBodies, sim, reference, root, head, root_up);
     const errors: WorldArray(.world_f, .tracking_error_terms) = params.layout.world_f.tracking_errors;
     inline for (@typeInfo(robot.TrackingError).@"struct".field_names, 0..) |field_name, term| {
         errors.store(world, term, @field(err, field_name));
+    }
+    // HOME: the reference itself for a world on no way; for one on a way, the reference it left, where home stands -
+    // the error the episode's rule is judged on, and the bodies the gap is measured to.
+    const follows_way: bool = worldFollowsWay(world);
+    const home: DeviceBodies = if (follows_way)
+        .{ .source = .reference, .reference = homeReference(world) }
+    else
+        reference;
+    const err_from_home: robot.TrackingError = if (follows_way)
+        robot.trackingErrorOver(DeviceBodies, sim, home, root, head, root_up)
+    else
+        err;
+    const home_errors: WorldArray(.world_f, .tracking_error_terms) = params.layout.world_f.home_tracking_errors;
+    inline for (@typeInfo(robot.TrackingError).@"struct".field_names, 0..) |field_name, term| {
+        home_errors.store(world, term, @field(err_from_home, field_name));
+    }
+    const head_or_root: usize = head orelse root;
+    const character_root: robot.Pose = .{ .pos = sim.position(root), .rot = sim.rotation(root) };
+    const home_root: robot.Pose = .{ .pos = home.position(root), .rot = home.rotation(root) };
+    const character_head_height: f32 = sim.position(head_or_root)[2];
+    const home_head_height: f32 = home.position(head_or_root)[2];
+    const root_facing: Vec = params.options.rootFacing();
+    const gap_from_home: robot.ReturnGap = robot.returnGapOf(
+        character_root,
+        character_head_height,
+        home_root,
+        home_head_height,
+        root_facing,
+    );
+    const gaps: WorldArray(.world_f, .return_gap_terms) = params.layout.world_f.return_gaps;
+    inline for (@typeInfo(robot.ReturnGap).@"struct".field_names, 0..) |field_name, number| {
+        gaps.store(world, number, @field(gap_from_home, field_name));
     }
 }
 
@@ -6112,22 +7266,27 @@ pub fn judge_rewards(invocation: u32) void {
     }
     const judgement_weights: JudgementWeights = loadJudgementWeights();
     state.rewards.store(world, 0, robot.reward(err, judgement_weights.reward_weights));
+    // The termination rule's verdict and how far toward it the world is are HOME's (`home_tracking_errors`): a world
+    // on a way has its reference back only within the limits of home, whatever its rewards for following the way.
+    var err_from_home: robot.TrackingError = undefined;
+    inline for (@typeInfo(robot.TrackingError).@"struct".field_names, 0..) |field_name, term| {
+        @field(err_from_home, field_name) = state.home_tracking_errors.load(world, term);
+    }
     // The termination rule's verdict on this error, before the episode's grace and aftermath weigh it.
-    const rule_fires: bool = robot.terminated(err, judgement_weights.termination);
+    const rule_fires: bool = robot.terminated(err_from_home, judgement_weights.termination);
     state.termination_rule.store(world, 0, if (rule_fires) 1.0 else 0.0);
     // How far toward the rule firing, now and at the decision before.
     const fraction_before: f32 = state.loss_fraction.load(world, 0);
     state.previous_loss_fraction.store(world, 0, fraction_before);
-    state.loss_fraction.store(world, 0, robot.lossFraction(err, judgement_weights.termination));
-    // SuperMimic's, the world against the same reference row the tracking error read.
-    const row: u32 = referenceFrameRow(world);
-    const frame_numbers: u32 = params.counts.body_count * @as(u32, @intCast(robot.reference_body_numbers));
+    state.loss_fraction.store(world, 0, robot.lossFraction(err_from_home, judgement_weights.termination));
+    // SuperMimic's, the world against the same reference the tracking error read.
     const sim: DeviceBodies = .{ .source = .world, .world = world };
-    const reference: DeviceBodies = .{ .source = .reference, .first_number = row * frame_numbers };
+    const reference: DeviceBodies = .{ .source = .reference, .reference = worldReference(world, 0) };
     const scales: robot.SuperMimicScales = judgement_weights.scales;
     const root: usize = params.counts.root_body;
     const tracking: robot.SuperMimicTracking = robot.superMimicTrackingOver(DeviceBodies, sim, reference, root, scales);
     state.super_mimic_tracking.store(world, 0, tracking.total);
+    state.trouble_errors.store(world, 0, tracking.body_position_error);
     // SuperMimic's penalties, as the fleet's `superMimicReward` adds them. The action rate: each number's change since
     // the previous decision, squared and summed in order; this decision's action then the previous - over the numbers
     // that are the action (`actionWidth`), as the fleet's action holds them.
@@ -6152,7 +7311,7 @@ pub fn judge_rewards(invocation: u32) void {
         const first: u32 = joint_tables.joint_first_coordinate.load(joint);
         const positions: WorldArray(.world_f, .coordinates) = state.joint_positions;
         const coordinates: robot.JointCoordinates = loadJointCoordinates(positions, world, joint_type, first);
-        if (joint_type == .ball and boxes.load(12 * joint + 3) == 1.0) {
+        if (isBoxedBall(boxes, joint, joint_type)) {
             const box: robot.RotationBox = loadBallBox(boxes, joint);
             joint_excess += robot.ballBoxExcess(coordinates.ballOrientation(), box);
             continue;
@@ -6195,11 +7354,12 @@ pub fn judge_rewards(invocation: u32) void {
 ///
 ///     1  every episode the decision ended, folded into its start bin's return (`robot.startBinReturnAfter`) - the
 ///        worlds walked in their order, because two episodes that end in one bin are folded one after the other, and
-///        the bin's average depends on which comes first
-///     2  if any ended: each clip's softmax over its bins' returns, folded into the bins' long-run weights
-///        (`robot.startBinExponent`, `robot.startBinHistoryAfter`)
-///     3  and each clip's mixture as running sums (`robot.startBinProbability`), which the resets that follow draw
-///        their starts against (`begin_reset`)
+///        the bin's average depends on which comes first - and counted in the bin it ended in (`robot.binOfFrame`)
+///     2  if any ended: every bin's failure rate kept and moved toward its share of the decision's failures
+///        (`robot.startBinFailureAfter`), the counts cleared; each clip's softmax over its bins' returns, folded into
+///        the bins' long-run weights (`robot.startBinExponent`, `robot.startBinHistoryAfter`)
+///     3  and each clip's mixture as running sums (`robot.startBinProbability`, the failures' weights by
+///        `robot.failureWeightOf`), which the resets that follow draw their starts against (`begin_reset`)
 ///
 /// A decision that ended no episode changes nothing: the fleet refreshes its bins only for a round with a start, and
 /// the long-run weights are folded once a round. ONE INVOCATION (`Invocations.once`), not one a world: the folds are
@@ -6218,8 +7378,9 @@ pub fn curriculum_round(invocation: u32) void {
     const counters: WorldIntegersLayout = params.layout.world_u;
     const episode_sums: WorldStateLayout = params.layout.world_f;
     const bins: HostWindowLayout = params.layout.io;
+    const tables: ModelTablesLayout = params.layout.model_u;
     const rule: robot.StartCurriculumRule = options.curriculumRule();
-    // 1  The ended episodes into their start bins, in world order.
+    // 1  The ended episodes into their start bins, in world order, each counted where it ended.
     var ended_count: u32 = 0;
     var world: u32 = params.counts.first_world;
     while (world < params.counts.world_count) : (world += 1) {
@@ -6244,14 +7405,39 @@ pub fn curriculum_round(invocation: u32) void {
         const bin_return: f32 = bins.bin_returns.load(ended.start_bin);
         const folded_return: f32 = robot.startBinReturnAfter(rule, options.curriculum_discount, bin_return, ended);
         bins.bin_returns.store(ended.start_bin, folded_return);
+        // The bin it ended in: its home's clip's, at home's last frame - the moment it was judged against, not a
+        // way's (the fleet's `countEndingInBin`).
+        const ended_home: HomeMoment = homeMomentOf(world);
+        const ended_clip: u32 = ended_home.clip;
+        const ended_frame: u32 = if (worldFollowsWay(world))
+            ended_home.frame()
+        else
+            counters.world_frame.load(world, 0);
+        const clip_bin_frames: u32 = tables.clip_bin_frames.load(ended_clip);
+        const clip_bin_count: u32 = tables.clip_bin_count.load(ended_clip);
+        const bin_in_clip: u32 = robot.binOfFrame(ended_frame, clip_bin_frames, clip_bin_count);
+        const ended_bin: u32 = tables.clip_first_bin.load(ended_clip) + bin_in_clip;
+        bins.bin_ended_counts.store(ended_bin, bins.bin_ended_counts.load(ended_bin) + 1);
+        if (ended.ended_by_failure) {
+            bins.bin_failed_counts.store(ended_bin, bins.bin_failed_counts.load(ended_bin) + 1);
+        }
         ended_count += 1;
     }
     if (ended_count == 0) {
         return;
     }
+    // 2  Every bin's failure rate kept, then moved toward its share of this decision's failures; the counts cleared.
+    var rate_bin: u32 = 0;
+    while (rate_bin < bin_total) : (rate_bin += 1) {
+        const kept_rate: f32 = bins.bin_failure_rates.load(rate_bin) * rule.failure_keep;
+        const failed: f32 = bins.bin_failed_counts.load(rate_bin);
+        const ended_here: f32 = bins.bin_ended_counts.load(rate_bin);
+        bins.bin_failure_rates.store(rate_bin, robot.startBinFailureAfter(rule, kept_rate, failed, ended_here));
+        bins.bin_failed_counts.store(rate_bin, 0);
+        bins.bin_ended_counts.store(rate_bin, 0);
+    }
     // 2 and 3  Each clip's bins refreshed, in robot.zig's order of operations (`startBinSoftmax`,
     // `foldStartBinHistory`, `startBinMixture`): a pass over the clip's bins for each.
-    const tables: ModelTablesLayout = params.layout.model_u;
     const return_scale: f32 = options.curriculum_return_scale;
     var clip: u32 = 0;
     while (clip < params.counts.clip_count) : (clip += 1) {
@@ -6284,6 +7470,12 @@ pub fn curriculum_round(invocation: u32) void {
             bins.bin_history_weights.store(first_bin + bin, weight);
             long_run_sum += weight;
         }
+        // The clip's failure rates' sum, in order.
+        var failure_sum: f32 = 0;
+        bin = 0;
+        while (bin < bin_count) : (bin += 1) {
+            failure_sum += bins.bin_failure_rates.load(first_bin + bin);
+        }
         // The mixture, summed in order: the sums a start's draw is read against.
         const bins_in_clip: f32 = float(bin_count);
         var running_sum: f32 = 0;
@@ -6291,7 +7483,20 @@ pub fn curriculum_round(invocation: u32) void {
         while (bin < bin_count) : (bin += 1) {
             const share: f32 = bins.bin_softmax.load(first_bin + bin);
             const weight: f32 = bins.bin_history_weights.load(first_bin + bin);
-            running_sum += robot.startBinProbability(rule, bins_in_clip, share, weight, long_run_sum);
+            // The bin's weight by failures: the next bin's rate within the clip, the first bin's own too.
+            const has_next_bin: bool = bin + 1 < bin_count;
+            const next_bin_rate: f32 = if (has_next_bin) bins.bin_failure_rates.load(first_bin + bin + 1) else 0;
+            const own_rate: f32 = bins.bin_failure_rates.load(first_bin + bin);
+            const failure_weight: f32 = robot.failureWeightOf(next_bin_rate, own_rate, bin == 0);
+            running_sum += robot.startBinProbability(
+                rule,
+                bins_in_clip,
+                share,
+                weight,
+                long_run_sum,
+                failure_weight,
+                failure_sum,
+            );
             bins.bin_running_sums.store(first_bin + bin, running_sum);
         }
     }
@@ -6324,6 +7529,68 @@ fn curriculumStartFrame(world: u32, episode: u32, clip: u32, last_start: u32) u3
     return clamp(bin_first + within, 1, last_start);
 }
 
+/// A START's MOMENT: the clip and the frame its reference begins at.
+const StartMoment = struct {
+    clip: u32,
+    frame: u32,
+};
+
+/// A NEW EPISODE's MOMENT, as the fleet's `restart` draws it at the episode's number: its clip by the run's assignment,
+/// its frame uniform over the frames that leave a whole decision before the clip's end (the fleet's `lastStartFrame`)
+/// or from the curriculum's mixture (`curriculumStartFrame`). The same draw wherever it is made within one reset - the
+/// bins change only at the round before it - so `start_fallen` finds the moment `begin_reset` drew.
+fn drawnStartMoment(world: u32, episode: u32) StartMoment {
+    const options: StepOptions = params.options;
+    const trained_end: u32 = @min(options.trained_clip_end, params.counts.clip_count);
+    // A start is on the trained clips alone: those from `first_trained_clip` up to the trained clips' end - or, held
+    // for the judged clips, on one of those.
+    const judged: robot.JudgedStarts = .{ .share = options.judged_start_share, .clip_end = options.judged_clip_end };
+    const clip: u32 = robot.drawStartClip(
+        options.clip_assignment,
+        options.draw_seed,
+        world,
+        episode,
+        options.first_trained_clip,
+        trained_end,
+        judged,
+    );
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const frame_count: u32 = tables.clip_frame_count.load(clip);
+    const last_start: u32 = frame_count - 1 - options.decision_physics_steps;
+    const bin_count: u32 = tables.clip_bin_count.load(clip);
+    const by_curriculum: bool = options.curriculum == .enabled and bin_count > 0;
+    const frame: u32 = if (by_curriculum)
+        curriculumStartFrame(world, episode, clip, last_start)
+    else
+        1 + robot.drawBelow(options.draw_seed, world, episode, .start_frame, 0, last_start);
+    return .{ .clip = clip, .frame = frame };
+}
+
+/// The return lane's settings as the step's options and the counts hold them (`robot.ReturnLaneStarts`): the kinds
+/// drawn only once the pushes have begun, a fallen start only where the table of lying frames has an entry.
+pub fn returnLaneStartsOf(options: StepOptions, counts: Counts) robot.ReturnLaneStarts {
+    const starts: robot.ReturnLaneStarts = .{
+        .pushes_begun = options.push_begun == .enabled,
+        .drift_share = options.drift_share,
+        .fallen_share = options.fallen_share,
+        .lying_frame_count = counts.lying_frame_total,
+    };
+    return starts;
+}
+
+/// HOW WORLD `world`'s EPISODE `episode` BEGINS (`robot.drawStartKind`) - the fleet's `restart`'s draw, made again by
+/// every kernel of the reset that must know, and by the host that counts the kinds.
+fn startKindOf(world: u32, episode: u32) robot.StartKind {
+    const options: StepOptions = params.options;
+    const starts: robot.ReturnLaneStarts = returnLaneStartsOf(options, params.counts);
+    return robot.drawStartKind(options.draw_seed, world, episode, starts);
+}
+
+/// Whether world `world`'s episode `episode` begins fallen (`startKindOf`).
+fn startsFallen(world: u32, episode: u32) bool {
+    return startKindOf(world, episode) == .fallen;
+}
+
 /// A WORLD WHOSE EPISODE ENDED BEGINS ANOTHER - the CPU fleet's `restart` and its `startEpisodeAt`, up to the pose: its
 /// episode number advanced (the counter of every draw its start makes), its clip chosen and its start frame drawn as
 /// the fleet draws them, and what a start clears, cleared - the episode's sums among them, which the curriculum's
@@ -6348,27 +7615,34 @@ pub fn begin_reset(invocation: u32) void {
     const options: StepOptions = params.options;
     const episode: u32 = counters.episode_numbers.load(world, 0) +% 1;
     counters.episode_numbers.store(world, 0, episode);
-    const clip_count: u32 = params.counts.clip_count;
-    const clip: u32 = switch (options.clip_assignment) {
-        .random => robot.drawBelow(options.draw_seed, world, episode, .start_clip, 0, clip_count),
-        .by_character => world % clip_count,
-    };
-    const frame_count: u32 = params.layout.model_u.clip_frame_count.load(clip);
-    const last_start: u32 = frame_count - 1 - options.decision_physics_steps;
+    const drawn: StartMoment = drawnStartMoment(world, episode);
+    // A fallen start begins on its lying frame, an entry of the table (`start_fallen` then places the drawn moment on
+    // it); every other at the drawn moment.
     const tables: ModelTablesLayout = params.layout.model_u;
-    const bin_count: u32 = tables.clip_bin_count.load(clip);
-    const by_curriculum: bool = options.curriculum == .enabled and bin_count > 0;
-    const frame: u32 = if (by_curriculum)
-        curriculumStartFrame(world, episode, clip, last_start)
+    const is_fallen: bool = startsFallen(world, episode);
+    const lying_entry: u32 = if (is_fallen)
+        robot.drawLyingFrame(options.draw_seed, world, episode, params.counts.lying_frame_total)
     else
-        1 + robot.drawBelow(options.draw_seed, world, episode, .start_frame, 0, last_start);
+        0;
+    const clip: u32 = if (is_fallen) tables.lying_frame_clip.load(lying_entry) else drawn.clip;
+    const frame: u32 = if (is_fallen) tables.lying_frame_number.load(lying_entry) else drawn.frame;
     counters.world_clip.store(world, 0, clip);
-    counters.world_frame.store(world, 0, frame);
-    // The curriculum's view of the new episode (`startEpisodeAt`): the bin it starts in, nothing earned yet.
+    // The episode's reference at its own speed, from the start's frame (`robot.drawReferenceSpeed`).
+    const speed: f32 = robot.drawReferenceSpeed(options.draw_seed, world, episode, options.reference_speed_range);
+    placeWorldPlayhead(world, .{ .origin = frame, .speed = speed });
+    // The clip where it was captured, no blend, and no way: the new episode's reference is its home
+    // (`startEpisodeAt`).
+    storeWorldPlacement(world, .{});
+    storeWorldBlend(world, .{});
+    counters.follows_way.store(world, 0, 0);
+    // The curriculum's view of the new episode (`startEpisodeAt`): the bin it starts in, nothing earned yet - the bin
+    // of the drawn moment, which a fallen start is judged against (the fleet's `placeReferenceOnCharacter`), not of
+    // the lying frame it begins on.
+    const bin_count: u32 = tables.clip_bin_count.load(drawn.clip);
     if (options.curriculum == .enabled and bin_count > 0) {
-        const bin_frames: u32 = tables.clip_bin_frames.load(clip);
-        const bin_in_clip: u32 = @min(frame / bin_frames, bin_count - 1);
-        counters.start_bins.store(world, 0, tables.clip_first_bin.load(clip) + bin_in_clip);
+        const bin_frames: u32 = tables.clip_bin_frames.load(drawn.clip);
+        const bin_in_clip: u32 = @min(drawn.frame / bin_frames, bin_count - 1);
+        counters.start_bins.store(world, 0, tables.clip_first_bin.load(drawn.clip) + bin_in_clip);
         counters.episode_decisions.store(world, 0, 0);
         const sums: WorldStateLayout = params.layout.world_f;
         sums.episode_discounted_returns.store(world, 0, 0);
@@ -6392,6 +7666,8 @@ pub fn begin_reset(invocation: u32) void {
     // A plan it was following (`follow_plans`): drawn from the ended episode's state, it means nothing from the new
     // start - the world's policy acts until its next replan.
     counters.plan_following.store(world, 0, @backingInt(PlanFollowing.none));
+    // No trouble judged yet: the new episode's first decision explores at the run's spread.
+    arrays.trouble_errors.store(world, 0, 0);
 }
 
 /// A RESET WORLD's POSE - the CPU fleet's `resetToFrame`, one joint per invocation: the joint's coordinates at the
@@ -6555,12 +7831,13 @@ fn pushRoot(world: u32, speed: f32, direction_rad: f32) void {
     velocities.store(world, 1, velocities.load(world, 1) + velocity_change_y);
 }
 
-/// A DECISION's PUSHES, for every world still in its episode - the fleet's step's, by robot.zig's one rule
-/// (`robot.drawPush`): on the schedule (every `push_every` decisions of the episode), or at a random moment, a Poisson
-/// process of `push_rate_per_second` made one decision at a time; the speed uniform in the range as far as it has
-/// opened (`push_top_share`), the direction uniform round the vertical - each draw at the decision's number. A world
-/// with a watched push takes none, and a push near the top of the range begins a watch (`watched_push_left`). A pushed
-/// world is flagged for the learner's books, and stops following any plan (`PlanFollowing`) until its next replan.
+/// A DECISION's PUSHES, for every world still in its episode once the pushes have begun (`push_begun`) - the fleet's
+/// step's, by robot.zig's one rule (`robot.drawPush`): on the schedule (every `push_every` decisions of the episode),
+/// or at a random moment, a Poisson process of `push_rate_per_second` made one decision at a time; the speed uniform in
+/// the range as far as it has opened (`push_top_share`), the direction uniform round the vertical - each draw at the
+/// decision's number. A world with a watched push takes none, and a push near the top of the range begins a watch
+/// (`watched_push_left`). A pushed world is flagged for the learner's books, and stops following any plan
+/// (`PlanFollowing`) until its next replan.
 pub fn push_worlds(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -6577,6 +7854,7 @@ pub fn push_worlds(invocation: u32) void {
     }
     const options: StepOptions = params.options;
     const rule: robot.PushRule = .{
+        .has_begun = options.push_begun == .enabled,
         .every = options.push_every,
         .rate_per_second = options.push_rate_per_second,
         .speed_min = options.push_speed_min,
@@ -6612,6 +7890,164 @@ pub fn push_worlds(invocation: u32) void {
     counters.plan_following.store(world, 0, @backingInt(PlanFollowing.none));
 }
 
+/// The reference's root height at clip row `row` (`clip_coordinates`): its free root's height - the model's first
+/// joint, as the servo reads it (`servoRootDofCount`) - or 0 for a model whose root is fixed, whose height no skip can
+/// move. The fleet's `clipRootHeight`.
+fn clipRootHeight(row: u32) f32 {
+    if (servoRootDofCount() == 0) {
+        return 0;
+    }
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const first_coordinate: u32 = tables.joint_first_coordinate.load(0);
+    const root: robot.JointCoordinates = loadClipCoordinates(row, .free, first_coordinate);
+    return root.numbers[2];
+}
+
+/// A BLEND FOR WORLD `world` AT THIS DECISION, if one is drawn (`robot.drawBlend`) and kept - the fleet's `tryBlend`:
+/// its frame in its clip (`robot.drawBlendFrame`), the motion it leaves lasting the blend, its root within reach
+/// (`robot.blendKeepsTheRoot`), its speed its own (`robot.drawBlendSpeed`). The motion the world plays becomes the one
+/// it leaves, its trajectory frame the blend's first, and the arriving motion its clip and playhead; its flags, `flags`
+/// as they stood, say it began a blend.
+fn blendWorld(world: u32, flags: u32) void {
+    // A world on a way draws no blend: its reference is the way, and its home never blends (the fleet's `tryBlend`).
+    if (worldFollowsWay(world)) {
+        return;
+    }
+    const options: StepOptions = params.options;
+    const rule: robot.BlendRule = .{
+        .has_begun = options.push_begun == .enabled,
+        .blends = .{
+            .rate_per_second = options.blend_rate_per_second,
+            .steps = options.blend_steps,
+            .root_height_most = options.blend_root_height_most,
+            .frames_kept_after = options.blend_frames_kept_after,
+            .across_clips = options.blend_across_clips == .enabled,
+        },
+        .decision_seconds = options.decision_seconds,
+        .grace_steps = options.grace_steps,
+        .first_trained_clip = options.first_trained_clip,
+    };
+    const counters: WorldIntegersLayout = params.layout.world_u;
+    const clip: u32 = counters.world_clip.load(world, 0);
+    const steps: u32 = counters.episode_steps.load(world, 0);
+    const watched_left: u32 = counters.watched_push_left.load(world, 0);
+    const in_aftermath: bool = counters.aftermath_steps_left.load(world, 0) > 0;
+    const seed: u32 = options.draw_seed;
+    const decision: u32 = options.decision_number;
+    // A blend arrives among the trained clips alone.
+    const trained_end: u32 = @min(options.trained_clip_end, params.counts.clip_count);
+    const drawn: robot.DrawnBlend =
+        robot.drawBlend(rule, seed, world, decision, steps, clip, trained_end, watched_left, in_aftermath, false);
+    if (!drawn.is_blended) {
+        return;
+    }
+    const arriving_frames: u32 = params.layout.model_u.clip_frame_count.load(drawn.clip);
+    const placed: robot.DrawnBlend =
+        robot.drawBlendFrame(drawn, seed, world, decision, arriving_frames, rule.blends.frames_kept_after);
+    if (!placed.is_blended) {
+        return;
+    }
+    const head: robot.ReferencePlayhead = worldPlayhead(world);
+    if (head.reachesPast(rule.blends.steps, clipLastFrame(clip))) {
+        return;
+    }
+    const root_now: robot.Pose = clipRootAt(clip, head);
+    const root_then: robot.Pose = clipRootAt(placed.clip, .{ .origin = placed.frame });
+    if (!robot.blendKeepsTheRoot(rule.blends, root_now.pos[2], root_then.pos[2])) {
+        return;
+    }
+    const speed: f32 = robot.drawBlendSpeed(seed, world, decision, options.reference_speed_range);
+    const placed_root: robot.Pose = worldPlacement(world).placePose(root_now);
+    const blend: robot.ReferenceBlend = .{
+        .leaving_clip = clip,
+        .leaving = head,
+        .steps = rule.blends.steps,
+        .trajectory = .ofFloorPose(robot.trajectoryOf(placed_root)),
+    };
+    storeWorldBlend(world, blend);
+    counters.world_clip.store(world, 0, placed.clip);
+    placeWorldPlayhead(world, .{ .origin = placed.frame, .speed = speed });
+    counters.episode_flags.store(world, 0, flags | episodeFlagBit(.reference_blended));
+}
+
+/// A DECISION's REFERENCE SKIPS AND BLENDS, for every world still in its episode, not pushed at this decision and not
+/// in a blend - the fleet's step's, by robot.zig's one rule (`robot.drawSkip`): at a random moment, a Poisson process
+/// of `skip_rate_per_second` made one decision at a time, the world's frame moved forward or back in its clip by a
+/// length drawn in its range - kept only where the reference's root stays within reach (`robot.skipKeepsTheRoot`); and
+/// where no skip is given, a blend (`blendWorld`). The world's state is untouched; its flags say it skipped or began a
+/// blend, for the host's counts.
+pub fn skip_references(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const options: StepOptions = params.options;
+    if (options.skip_rate_per_second <= 0 and options.blend_rate_per_second <= 0) {
+        return;
+    }
+    // A candidate is no episode of its own (`isCandidate`).
+    if (isCandidate(world)) {
+        return;
+    }
+    const counters: WorldIntegersLayout = params.layout.world_u;
+    const flags: u32 = counters.episode_flags.load(world, 0);
+    const ended: bool = flags & episodeFlagBit(.finished) != 0;
+    const pushed: bool = flags & episodeFlagBit(.pushed) != 0;
+    if (ended or pushed) {
+        return;
+    }
+    // A world blending takes no skip, nor another blend.
+    if (worldBlend(world).isBlending()) {
+        return;
+    }
+    const rule: robot.SkipRule = .{
+        .has_begun = options.push_begun == .enabled,
+        .skips = .{
+            .rate_per_second = options.skip_rate_per_second,
+            .frames_min = options.skip_frames_min,
+            .frames_max = options.skip_frames_max,
+            .backward_share = options.skip_backward_share,
+            .root_height_most = options.skip_root_height_most,
+            .frames_kept_after = options.skip_frames_kept_after,
+        },
+        .decision_seconds = options.decision_seconds,
+        .grace_steps = options.grace_steps,
+    };
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const clip: u32 = counters.world_clip.load(world, 0);
+    const frame: u32 = counters.world_frame.load(world, 0);
+    const frame_count: u32 = tables.clip_frame_count.load(clip);
+    const steps: u32 = counters.episode_steps.load(world, 0);
+    const watched_left: u32 = counters.watched_push_left.load(world, 0);
+    const in_aftermath: bool = counters.aftermath_steps_left.load(world, 0) > 0;
+    const drawn: robot.DrawnSkip = robot.drawSkip(
+        rule,
+        options.draw_seed,
+        world,
+        options.decision_number,
+        steps,
+        frame,
+        frame_count,
+        watched_left,
+        in_aftermath,
+    );
+    if (!drawn.is_skipped) {
+        blendWorld(world, flags);
+        return;
+    }
+    const first_row: u32 = tables.clip_first_frame.load(clip);
+    const root_height_now: f32 = clipRootHeight(first_row + frame);
+    const root_height_then: f32 = clipRootHeight(first_row + drawn.to_frame);
+    if (!robot.skipKeepsTheRoot(rule.skips, root_height_now, root_height_then)) {
+        blendWorld(world, flags);
+        return;
+    }
+    // The playhead begun again at the skip's frame, at its speed: a skip lands on a frame, its phase 0.
+    const speed: f32 = params.layout.world_f.reference_speed.load(world, 0);
+    placeWorldPlayhead(world, .{ .origin = drawn.to_frame, .speed = speed });
+    counters.episode_flags.store(world, 0, flags | episodeFlagBit(.reference_skipped));
+}
+
 /// A RESET WORLD's START IN TROUBLE - the fleet's `restart`'s: drawn at the episode against the start share times the
 /// top's share (`robot.PushTop`); a push at the top of the range open, the direction uniform round the vertical.
 pub fn start_in_trouble(invocation: u32) void {
@@ -6633,6 +8069,10 @@ pub fn start_in_trouble(invocation: u32) void {
         return;
     }
     const episode: u32 = counters.episode_numbers.load(world, 0);
+    // A fallen start is neither pushed nor drifted (the fleet's `restart`).
+    if (startsFallen(world, episode)) {
+        return;
+    }
     const share: f32 = options.push_top_share;
     const trouble_draw: f32 = robot.drawUniform(options.draw_seed, world, episode, .start_in_trouble, 0);
     if (!(trouble_draw < options.push_start_share * share)) {
@@ -6643,11 +8083,150 @@ pub fn start_in_trouble(invocation: u32) void {
     pushRoot(world, top_speed, 2.0 * pi * direction_draw);
 }
 
+/// A RESET WORLD's FALLEN START, SECOND HALF - the fleet's `placeReferenceOnCharacter`: the world began on its lying
+/// frame (`begin_reset`), its pose settled and its kinematics run again; now its reference is made the episode's drawn
+/// moment (`drawnStartMoment`), at the speed drawn for the episode, and placed on the character - the moment's
+/// trajectory frame on the character's root's (`robot.placementOnto`), its root over the character's root, its
+/// heading the character's. Nothing for a start that is not fallen.
+pub fn start_fallen(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    if (isCandidate(world)) {
+        return;
+    }
+    const counters: WorldIntegersLayout = params.layout.world_u;
+    const ended: bool = counters.episode_flags.load(world, 0) & episodeFlagBit(.finished) != 0;
+    if (!ended) {
+        return;
+    }
+    const episode: u32 = counters.episode_numbers.load(world, 0);
+    if (!startsFallen(world, episode)) {
+        return;
+    }
+    const drawn: StartMoment = drawnStartMoment(world, episode);
+    const state: WorldStateLayout = params.layout.world_f;
+    const root: u32 = params.counts.root_body;
+    const character_root: robot.Pose = .{
+        .pos = state.body_positions.loadVec(world, root),
+        .rot = state.body_orientations.loadVec(world, root),
+    };
+    const speed: f32 = params.layout.world_f.reference_speed.load(world, 0);
+    counters.world_clip.store(world, 0, drawn.clip);
+    const head: robot.ReferencePlayhead = .{ .origin = drawn.frame, .speed = speed };
+    placeWorldPlayhead(world, head);
+    const reference_root: robot.Pose = clipRootAt(drawn.clip, head);
+    storeWorldPlacement(world, robot.placementOnto(robot.trajectoryOf(character_root), reference_root));
+}
+
+/// A RESET WORLD's DRIFTED START - the fleet's `restart`'s, after its start in trouble: drawn at the episode
+/// (`robot.drawStartDrift`) once the pushes have begun, the reference's placement moved along the floor; the
+/// character's pose untouched.
+pub fn start_drifted(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    if (isCandidate(world)) {
+        return;
+    }
+    const options: StepOptions = params.options;
+    if (options.drift_share <= 0 or options.push_begun != .enabled) {
+        return;
+    }
+    const counters: WorldIntegersLayout = params.layout.world_u;
+    const ended: bool = counters.episode_flags.load(world, 0) & episodeFlagBit(.finished) != 0;
+    if (!ended) {
+        return;
+    }
+    const episode: u32 = counters.episode_numbers.load(world, 0);
+    if (startKindOf(world, episode) != .drifted) {
+        return;
+    }
+    const drifts: robot.DriftStarts = .{
+        .share = options.drift_share,
+        .metres_min = options.drift_metres_min,
+        .metres_max = options.drift_metres_max,
+    };
+    storeWorldPlacement(world, robot.drawStartDrift(options.draw_seed, world, episode, drifts));
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// A WORLD COMMANDED BY POSE: which worlds are (`isPoseWorld`), and the range each joint's command spans
+// (`poseCommandRangeOfJoint`, `robot.PoseCommandRange`). The exploration reads both - its noise is sized by the
+// range (`explore_actions`) - and so do the servo's targets and the pose command's kernels further down.
+// ------------------------------------------------------------------------------------------------------------------
+
+/// Whether world `world` is commanded by pose (`robot.PoseCommandWorlds.holds`): one of the worlds from the first
+/// pose world on, as many as there are. The span is read from its two numbers of the step's options
+/// (`StepOptions.first_pose_world`, `pose_command_worlds`), not through a copy of the options whole.
+fn isPoseWorld(world: u32) bool {
+    const pose_worlds: robot.PoseCommandWorlds = .{
+        .first = params.options.first_pose_world,
+        .count = params.options.pose_command_worlds,
+    };
+    return pose_worlds.holds(world);
+}
+
+/// Whether world `world` is a STUDENT's LANE's at this decision (`StepOptions.lane_student_acts`): commanded by pose,
+/// its policy's choice replaced by a student's action when the decision's corrections are added
+/// (`add_flow_corrections`).
+///
+/// THE POLICY's CHOICE THERE IS THE TEACHER's DECISION AT THE STUDENT's STATE. A student taught only where its
+/// teacher went learns nothing about the states its own errors lead to, and its errors compound. Letting the
+/// student act and labelling the states it reaches with the teacher's decision there is DAgger (Ross, Gordon and
+/// Bagnell, 2011). The policy reads a lane's world as it reads any other - its state, and its action before as a
+/// tracker's offsets (`tracker_actions`) - so its choice is that label, made at no cost: kept as the world's clean
+/// choice before the student's action replaces it, given through the decision filter from the action before in a
+/// tracker's form (`filter_decision`), and aimed on the world's own reference (`aim_pose_commands`).
+fn studentActsIn(world: u32) bool {
+    return params.options.lane_student_acts == .enabled and isPoseWorld(world);
+}
+
+/// A joint's rest coordinates, the model's (`reference_joint_positions`): as many as its type has, from its first.
+fn restCoordinatesOf(joint_type: robot.JointType, first: u32) robot.JointCoordinates {
+    const rest: ModelTable(.model_f, .coordinates) = params.layout.model_f.reference_joint_positions;
+    return switch (joint_type) {
+        .slide, .hinge => .ofSingle(rest.load(first)),
+        .ball => .ofBall(.{ rest.load(first), rest.load(first + 1), rest.load(first + 2), rest.load(first + 3) }),
+        .free => .ofFree(
+            vec(rest.load(first), rest.load(first + 1), rest.load(first + 2)),
+            .{ rest.load(first + 3), rest.load(first + 4), rest.load(first + 5), rest.load(first + 6) },
+        ),
+    };
+}
+
+/// JOINT `joint`'s POSE COMMAND RANGE from the device's tables (`robot.PoseCommandRange`), the rule robot.zig's
+/// `poseCommandRange` follows from a model: a boxed ball's box (`ball_boxes`), a limited hinge's or slide's limits
+/// (`jnt_limited`, `joint_range`), else the tracker's reach (`action_scale`) about its rest coordinates.
+fn poseCommandRangeOfJoint(joint: u32, joint_type: robot.JointType) robot.PoseCommandRange {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const constants: ModelConstantsLayout = params.layout.model_f;
+    const boxes: ModelTable(.model_f, .joint_box_numbers) = constants.ball_boxes;
+    if (isBoxedBall(boxes, joint, joint_type)) {
+        return .ofBox(loadBallBox(boxes, joint));
+    }
+    const may_have_limits: bool = joint_type == .hinge or joint_type == .slide;
+    const limited: bool = may_have_limits and tables.jnt_limited.load(joint) != 0;
+    if (limited) {
+        return .ofLimits(constants.joint_range.loadPair(joint));
+    }
+    const first_coordinate: u32 = tables.joint_first_coordinate.load(joint);
+    const rest: robot.JointCoordinates = restCoordinatesOf(joint_type, first_coordinate);
+    return .ofReach(joint_type, rest, params.options.action_scale);
+}
+
 /// A WORLD's FLOW CORRECTION, after the policy has written its choice and before its exploration: the correction the
 /// learner's flow actor wrote for it added to the choice (`flow_corrections`) - the policy's choice plus the flow's
 /// residual is the actor's. Nothing where the decision has none (`StepOptions.flow_corrections`), and nothing for a
 /// world that follows a plan around the policy now (`followsPlanAroundPolicyNow`): its plan's offset takes the
 /// flow's place, so it acts as its winning candidate - which no flow corrected - was scored.
+///
+/// A WORLD A STUDENT ACTS IN (`studentActsIn`): its correction is the student's action less the policy's choice, so
+/// the sum is the student's action and the policy's choice is gone from `chosen_actions`. That choice is the
+/// teacher's decision at the student's state; where the records keep clean decisions it is kept first, as the
+/// world's clean choice (`clean_chosen_actions`).
 pub fn add_flow_corrections(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -6660,22 +8239,93 @@ pub fn add_flow_corrections(invocation: u32) void {
         return;
     }
     const arrays: WorldStateLayout = params.layout.world_f;
+    const keeps_teachers_choice: bool = recordsCleanDecisions() and studentActsIn(world);
     var number: u32 = 0;
     while (number < params.counts.action_count) : (number += 1) {
         const chosen: f32 = arrays.chosen_actions.load(world, number);
+        if (keeps_teachers_choice) {
+            arrays.clean_chosen_actions.store(world, number, chosen);
+        }
         const correction: f32 = arrays.flow_corrections.load(world, number);
         arrays.chosen_actions.store(world, number, chosen + correction);
     }
 }
 
+/// ONE NUMBER OF A WORLD's CHOICE EXPLORED (`explore_actions`): its noise at `spread` (`robot.explorationNoise`, drawn
+/// at the world, the decision's number and the number's own place in the action) added to the choice, in place.
+fn exploreNumber(
+    world: u32,
+    number: u32,
+    spread: f32,
+    noise_filter: robot.NoiseFilter,
+) void {
+    const options: StepOptions = params.options;
+    const chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.chosen_actions;
+    const decision: u32 = options.decision_number;
+    const noise: f32 = robot.explorationNoise(options.draw_seed, world, decision, number, spread, noise_filter);
+    const chosen: f32 = chosen_actions.load(world, number);
+    chosen_actions.store(world, number, chosen + noise);
+}
+
+/// A WORLD COMMANDED BY POSE EXPLORED IN A TRACKER's RADIANS (`explore_actions`): each joint's numbers of its choice
+/// at the spread that moves the servo's target as far as `spread` moves a tracker's - `spread` times the tracker's
+/// reach over the half width of the joint's range, lane by lane (`robot.poseCommandSpread`, `poseCommandRangeOfJoint`).
+/// A command's number is a place in its joint's range, so one spread for every number would shake a wide joint far
+/// and a narrow one hardly; scaled, the characters commanded by pose are explored with the torques of the trackers
+/// beside them. The draws are the tracker's own - the same counters - at another size.
+fn explorePoseCommand(world: u32, spread: f32, noise_filter: robot.NoiseFilter) void {
+    const first_dofs: ModelTable(.model_u, .joints) = params.layout.model_u.joint_first_dof;
+    const root_dofs: u32 = servoRootDofCount();
+    const reach: f32 = params.options.action_scale;
+    var joint: u32 = 0;
+    while (joint < params.counts.joint_count) : (joint += 1) {
+        const joint_type: robot.JointType = typeOfJoint(joint);
+        // No servo drives a free root, and no number of the action is its own.
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: robot.PoseCommandRange = poseCommandRangeOfJoint(joint, joint_type);
+        const lane_spreads: [4]f32 = robot.poseCommandSpread(range, reach, spread);
+        const first_number: u32 = first_dofs.load(joint) - root_dofs;
+        var dof_offset: u32 = 0;
+        while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+            exploreNumber(world, first_number + dof_offset, lane_spreads[dof_offset], noise_filter);
+        }
+    }
+}
+
 /// A WORLD's EXPLORATION, after the policy has written its actions: every action plus its noise
-/// (`robot.explorationNoise`, at the decision's number). Nothing at a spread of zero - acting without exploring - and
-/// nothing for a world that follows a plan around the policy now (`followsPlanAroundPolicyNow`): its plan's offset is
-/// its exploration, and the action it takes is the one its plan was scored with.
+/// (`robot.explorationNoise`, at the decision's number), white or through the trainer's noise filter
+/// (`robot.NoiseFilter`), its spread grown with the world's trouble at the decision before (`trouble_errors`,
+/// `robot.troubledSpread`) once the pushes have begun (`push_begun`): before the training's take-off nearly every
+/// character is in trouble, and a spread grown everywhere at once would be a larger exploration for all, under which
+/// a policy may never take off. Nothing at a spread of zero - acting without exploring - and nothing for a world that
+/// follows a plan around the policy now (`followsPlanAroundPolicyNow`): its plan's offset is its exploration, and the
+/// action it takes is the one its plan was scored with.
+///
+/// THE SPREAD IS A TRACKER's: the size of the noise in a tracker's offsets. A world commanded by pose takes its
+/// joints' numbers at the spread that moves its targets the same radians (`explorePoseCommand`); the limbs'
+/// stiffnesses read alike in both forms, and are explored alike.
+///
+/// THE CHOICE IS KEPT AS IT WAS BEFORE THE NOISE, where the records keep clean decisions (`recordsCleanDecisions`,
+/// `clean_chosen_actions`): every world's, whether it explores or not - the flow's correction and a plan's offset in
+/// it, which are the decision, and none of the noise, which is not. A world a student acts in (`studentActsIn`)
+/// already holds its teacher's choice there (`add_flow_corrections`), and keeps it: its clean decision is the one
+/// it is taught, not the student's own.
 pub fn explore_actions(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
         return;
+    }
+    const keeps_own_choice: bool = recordsCleanDecisions() and !studentActsIn(world);
+    if (keeps_own_choice) {
+        const chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.chosen_actions;
+        const clean_chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.clean_chosen_actions;
+        var number: u32 = 0;
+        while (number < params.counts.action_count) : (number += 1) {
+            const chosen_before_noise: f32 = chosen_actions.load(world, number);
+            clean_chosen_actions.store(world, number, chosen_before_noise);
+        }
     }
     const options: StepOptions = params.options;
     if (options.exploration_spread == 0) {
@@ -6684,16 +8334,42 @@ pub fn explore_actions(invocation: u32) void {
     if (followsPlanAroundPolicyNow(world)) {
         return;
     }
-    const chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.chosen_actions;
-    const width: u32 = actionWidth();
-    var action: u32 = 0;
-    while (action < width) : (action += 1) {
-        const spread: f32 = options.exploration_spread;
-        const noise: f32 = robot.explorationNoise(options.draw_seed, world, options.decision_number, action, spread);
-        const chosen: f32 = chosen_actions.load(world, action);
-        const explored: f32 = chosen + noise;
-        chosen_actions.store(world, action, explored);
+    const noise_filter: robot.NoiseFilter = .{
+        .share = options.exploration_noise_share,
+        .terms = options.exploration_noise_terms,
+    };
+    const pushes_have_begun: bool = options.push_begun == .enabled;
+    const trouble: robot.ExplorationTrouble = .{
+        .gain = if (pushes_have_begun) options.exploration_trouble_gain else 0,
+        .scale = options.exploration_trouble_scale,
+    };
+    const trouble_error: f32 = params.layout.world_f.trouble_errors.load(world, 0);
+    const trouble_share: f32 = robot.troubleShare(trouble_error, trouble.scale);
+    const spread: f32 = robot.troubledSpread(options.exploration_spread, trouble, trouble_share);
+    // The numbers explored in the action's own units: a tracker's every number; a world commanded by pose's limbs'
+    // stiffnesses, after its joints' numbers, which take their own spreads.
+    const explores_as_pose: bool = isPoseWorld(world);
+    const offset_count: u32 = params.counts.action_count - params.counts.limb_count;
+    if (explores_as_pose) {
+        explorePoseCommand(world, spread, noise_filter);
     }
+    var number: u32 = if (explores_as_pose) offset_count else 0;
+    while (number < actionWidth()) : (number += 1) {
+        exploreNumber(world, number, spread, noise_filter);
+    }
+}
+
+/// ONE NUMBER OF A DECISION's ACTION AS IT IS GIVEN (`filter_decision`): the choice `chosen_raw` - made zero where
+/// it is not finite, never into the physics - blended into the number given at the decision before (`previous`) at
+/// `share` (`robot.filteredActionNumber`); at a share of 1 the choice itself, copied - a blend would turn a negative
+/// zero positive.
+fn givenAtDecision(chosen_raw: f32, previous: f32, share: f32) f32 {
+    const usable: bool = isFinite(chosen_raw);
+    const chosen: f32 = if (usable) chosen_raw else 0.0;
+    if (share == 1.0) {
+        return chosen;
+    }
+    return robot.filteredActionNumber(share, chosen, previous);
 }
 
 /// THE ACTION FILTER AT EACH DECISION (the trainer's `giveAction`), one world per invocation: the policy's explored
@@ -6702,6 +8378,15 @@ pub fn explore_actions(invocation: u32) void {
 /// the limbs' stiffnesses after them at `decision_stiffness_filter`, each by the CPU's own
 /// `robot.filteredActionNumber`. A number at a share of 1 is copied exactly - a blend would turn a negative zero
 /// positive. The result is the decision's action, which the physics-rate filter then ramps in (`filter_actions`).
+///
+/// AND THE DECISION WITHOUT ITS NOISE, where the records keep it (`recordsCleanDecisions`): the choice as it was
+/// before the exploration (`clean_chosen_actions`) through the same rule from the same action before, into
+/// `clean_actions` - so a world that explored nothing holds its action there to the bit.
+///
+/// A WORLD A STUDENT ACTS IN (`studentActsIn`) holds two forms: its action is the student's pose command, and its
+/// clean choice its teacher's, a tracker's offsets. The teacher's is given from the action before IN A TRACKER's FORM
+/// (`tracker_actions`, what the policy read as it chose): the offsets a tracker in the world's place would be given
+/// at this decision, the filter's state the student's own.
 pub fn filter_decision(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -6710,26 +8395,28 @@ pub fn filter_decision(invocation: u32) void {
     const options: StepOptions = params.options;
     const arrays: WorldStateLayout = params.layout.world_f;
     const offset_count: u32 = params.counts.action_count - params.counts.limb_count;
+    const keeps_clean: bool = recordsCleanDecisions();
+    const clean_is_teachers: bool = keeps_clean and studentActsIn(world);
     var number: u32 = 0;
     while (number < params.counts.action_count) : (number += 1) {
-        const chosen_raw: f32 = arrays.chosen_actions.load(world, number);
-        const usable: bool = isFinite(chosen_raw);
-        const chosen: f32 = if (usable) chosen_raw else 0.0;
         const is_offset: bool = number < offset_count;
         const share: f32 = if (is_offset) options.decision_filter else options.decision_stiffness_filter;
-        if (share == 1.0) {
-            arrays.actions.store(world, number, chosen);
-            continue;
-        }
         const previous: f32 = arrays.actions.load(world, number);
-        const given: f32 = robot.filteredActionNumber(share, chosen, previous);
-        arrays.actions.store(world, number, given);
+        const chosen_raw: f32 = arrays.chosen_actions.load(world, number);
+        arrays.actions.store(world, number, givenAtDecision(chosen_raw, previous, share));
+        if (keeps_clean) {
+            const clean_raw: f32 = arrays.clean_chosen_actions.load(world, number);
+            const tracker_previous: f32 = arrays.tracker_actions.load(world, number);
+            const clean_previous: f32 = if (clean_is_teachers) tracker_previous else previous;
+            arrays.clean_actions.store(world, number, givenAtDecision(clean_raw, clean_previous, share));
+        }
     }
 }
 
 /// EACH WORLD's EPISODE JUDGED, one invocation per world, after its rewards - robot.zig's `judgeEpisode`, the CPU
 /// fleet's own rule: its counters advanced (a decision more), grace, failure, aftermath, return and end decided from
-/// the tracking error `judge_tracking` stored and the termination's limits, the verdict into `episode_flags`.
+/// the error from home `judge_tracking` stored and the termination's limits, the verdict into `episode_flags`. For a
+/// world on a way the error and the clip's end are home's; for any other, its reference's.
 pub fn judge_episode(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -6741,9 +8428,10 @@ pub fn judge_episode(invocation: u32) void {
     const state: WorldStateLayout = params.layout.world_f;
     const integers: WorldIntegersLayout = params.layout.world_u;
     const options: StepOptions = params.options;
-    var err: robot.TrackingError = undefined;
+    // The error from home (`home_tracking_errors`): the reference's own for a world on no way.
+    var err_from_home: robot.TrackingError = undefined;
     inline for (@typeInfo(robot.TrackingError).@"struct".field_names, 0..) |field_name, term| {
-        @field(err, field_name) = state.tracking_errors.load(world, term);
+        @field(err_from_home, field_name) = state.home_tracking_errors.load(world, term);
     }
     const judgement_weights: JudgementWeights = loadJudgementWeights();
     // The step counter advanced before the judgement reads it, as the fleet's `step` advances it.
@@ -6760,12 +8448,13 @@ pub fn judge_episode(invocation: u32) void {
         .max_steps = options.max_steps,
         .keeps_aftermath = world < options.aftermath_world_count,
     };
-    // Over when another decision would run past the clip's last frame.
-    const clip: u32 = integers.world_clip.load(world, 0);
-    const frame: u32 = integers.world_frame.load(world, 0);
-    const clip_over: bool = frame + options.decision_physics_steps >= params.layout.model_u.clip_frame_count.load(clip);
+    // Over when another decision would run home past its clip's last frame (`robot.ReferencePlayhead.reachesPast`): a
+    // way's own clip running out ends nothing.
+    const steps_ahead: u32 = options.decision_physics_steps;
+    const home_moment: HomeMoment = homeMomentOf(world);
+    const clip_over: bool = home_moment.head.reachesPast(steps_ahead, clipLastFrame(home_moment.clip));
     const limits: robot.Termination = judgement_weights.termination;
-    const verdict: robot.EpisodeVerdict = robot.judgeEpisode(&counters, rules, err, limits, clip_over);
+    const verdict: robot.EpisodeVerdict = robot.judgeEpisode(&counters, rules, err_from_home, limits, clip_over);
     integers.episode_steps.store(world, 0, counters.steps);
     integers.aftermath_steps_left.store(world, 0, counters.aftermath_steps_left);
     integers.return_streaks.store(world, 0, counters.return_streak);
@@ -6806,9 +8495,27 @@ pub fn judge_episode(invocation: u32) void {
     integers.return_lengths.store(world, 0, verdict.return_length);
 }
 
+/// THE SHARE OF ITS RAMP world `world`, commanded by pose, takes at this physics step (`robot.poseRampShare`): from the
+/// steps of its decision taken (`decision_steps`) and the decision's steps.
+fn worldRampShare(world: u32) f32 {
+    const steps_taken: u32 = params.layout.world_u.decision_steps.load(world, 0);
+    return robot.poseRampShare(steps_taken, params.options.decision_physics_steps);
+}
+
 /// THE ACTION FILTER, one invocation per world and number of the action, before each physics step: the world's applied
 /// action moved toward its policy's by the task's share (`robot.filteredActionNumber`, as robot_track's `driveOnce`
 /// filters it) - so a new decision ramps in over its physics steps rather than jumping at its start; 1 is none.
+///
+/// A WORLD COMMANDED BY POSE moves its joints' numbers along a straight RAMP instead (`worldRampShare`,
+/// `robot.poseRampShare`): from where they stood at the decision's start to its command, a share of the way at each
+/// physics step, arriving at the decision's last. A tracker's target moves at every physics step - its reference goes
+/// on beneath its action - and a pose held for a whole decision stops while the tracker's goes on: its joints leave the
+/// decision moving at another speed. On the ramp a world aims where a tracker aims at every step, but for the
+/// reference's curve between them and the tracker's change of action at the decision's start. Measured on Geno
+/// following a tracker's filtered decisions with its joints at up to five radians a second (robotgpu_tests' check of
+/// the pose command): the ramp left the joints' velocities 0.32 rad/s from the tracker's after a decision, holding the
+/// mean of its two aims 1.4; on the floor the bodies 8.1 mm from the tracker's on the ramp, 8.7 held. Its limbs'
+/// stiffnesses keep the task's share, as a tracker's do: no reference moves beneath a stiffness.
 pub fn filter_actions(invocation: u32) void {
     const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
     if (!handled.in_range) {
@@ -6822,23 +8529,190 @@ pub fn filter_actions(invocation: u32) void {
     // The joints' offsets first, then one stiffness per limb (`actionWidth`): each part at its own share.
     const offset_count: u32 = params.counts.action_count - params.counts.limb_count;
     const is_offset: bool = number < offset_count;
-    const share: f32 = if (is_offset) params.options.action_filter else params.options.stiffness_filter;
+    const on_ramp: bool = is_offset and isPoseWorld(world);
+    const offsets_share: f32 = if (on_ramp) worldRampShare(world) else params.options.action_filter;
+    const share: f32 = if (is_offset) offsets_share else params.options.stiffness_filter;
     const filtered: f32 = robot.filteredActionNumber(share, asked, applied);
     state.applied_actions.store(world, number, filtered);
 }
 
-/// THE SERVO's TARGETS FROM THE REFERENCE, one invocation per world and joint - the joint's targets as robot_track's
-/// `Fleet.driveOnce` forms them each physics step (`robot.applyAction`, then `robot.clampHinges`):
+/// A joint's coordinates between the two rows `rows`: the row's own, or the two rows' a phase of the way between
+/// (`robot.interpolateJointCoordinates`).
+fn coordinatesBetween(
+    rows: ReferenceRows,
+    joint_type: robot.JointType,
+    first_coordinate: u32,
+) robot.JointCoordinates {
+    const from: robot.JointCoordinates = loadClipCoordinates(rows.row, joint_type, first_coordinate);
+    const to: robot.JointCoordinates = loadClipCoordinates(rows.next_row, joint_type, first_coordinate);
+    return robot.interpolateJointCoordinates(joint_type, from, to, rows.phase);
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE SERVO's TARGETS: a tracker's - its reference a step ahead, displaced by its action - or, for a world commanded by
+// pose, its command placed in each joint's range with nothing under it (`robot.PoseCommandRange`). One joint's pieces
+// first (`jointActionNumbers`, `trackerTargetOf`, `poseTargetOf`), then the kernels: the targets before each physics
+// step (`reference_targets`), any world's decision re-expressed as a pose command (`aim_pose_commands`), and a pose
+// world's start (`start_pose_commands`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// A JOINT's NUMBERS OF A WORLD's ACTION - one array of `actions`, `applied_actions` - a number per dof from the
+/// joint's first, none for the free root's six (`servoRootDofCount`), which no action reaches. Held as a joint's
+/// velocity is (`robot.JointVelocity`): a tracker's numbers are a displacement in velocity space.
+fn jointActionNumbers(
+    array: WorldArray(.world_f, .actions),
+    world: u32,
+    joint_type: robot.JointType,
+    first_dof: u32,
+) robot.JointVelocity {
+    const root_dofs: u32 = servoRootDofCount();
+    var numbers: robot.JointVelocity = .{};
+    var dof_offset: u32 = 0;
+    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+        const dof: u32 = first_dof + dof_offset;
+        if (dof >= root_dofs) {
+            numbers.numbers[dof_offset] = array.load(world, dof - root_dofs);
+        }
+    }
+    return numbers;
+}
+
+/// A JOINT's NUMBERS AS THE PHYSICS-RATE FILTER WILL HAVE APPLIED THEM after `steps` of a decision's physics steps:
+/// `applied` moved toward `given` by `share` once a step (`robot.filteredActionNumber`, as `filter_actions` moves it) -
+/// `given` itself at a share of 1.
+fn appliedAfterSteps(
+    joint_type: robot.JointType,
+    given: robot.JointVelocity,
+    applied: robot.JointVelocity,
+    steps: u32,
+    share: f32,
+) robot.JointVelocity {
+    var filtered: robot.JointVelocity = applied;
+    var step: u32 = 0;
+    while (step < steps) : (step += 1) {
+        var dof_offset: u32 = 0;
+        while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+            const now: f32 = filtered.numbers[dof_offset];
+            filtered.numbers[dof_offset] = robot.filteredActionNumber(share, given.numbers[dof_offset], now);
+        }
+    }
+    return filtered;
+}
+
+/// A JOINT's POSE COMMAND stored in a world's array of commands, a number per dof from the joint's first - an
+/// action's array (`actions`, `applied_actions`, `previous_actions`) or the joints' alone (`aimed_pose_commands`),
+/// whose numbers both run in dof order past the free root's six.
+fn storeJointCommand(
+    comptime kind_of_item: ItemKind,
+    array: WorldArray(.world_f, kind_of_item),
+    world: u32,
+    joint_type: robot.JointType,
+    first_dof: u32,
+    command: Vec,
+) void {
+    const numbers: [4]f32 = command;
+    const first_number: u32 = first_dof - servoRootDofCount();
+    var dof_offset: u32 = 0;
+    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+        array.store(world, first_number + dof_offset, numbers[dof_offset]);
+    }
+}
+
+/// A JOINT's REFERENCE `steps` PHYSICS STEPS AHEAD of world `world`'s playhead, held at the clip's last frame: its
+/// coordinates between the two rows around that time (`robot.interpolateJointCoordinates`); through a blend, the two
+/// motions' so, taken between at the blend's weight there. What a tracker's action displaces (`trackerTargetOf`), and
+/// what a pose command is read against in a tracker's form (`recordCommandAsTracker`).
+fn referenceCoordinatesAhead(
+    world: u32,
+    joint: u32,
+    joint_type: robot.JointType,
+    steps: u32,
+) robot.JointCoordinates {
+    const first_coordinate: u32 = params.layout.model_u.joint_first_coordinate.load(joint);
+    const aimed: DeviceReference = worldReference(world, steps);
+    const arriving: robot.JointCoordinates = coordinatesBetween(aimed.rows, joint_type, first_coordinate);
+    const weight: f32 = aimed.progress.weightIn(0);
+    const blends_the_joint: bool = aimed.is_blending and weight < 1;
+    if (!blends_the_joint) {
+        return arriving;
+    }
+    const leaving: robot.JointCoordinates = coordinatesBetween(aimed.leaving_rows, joint_type, first_coordinate);
+    return robot.interpolateJointCoordinates(joint_type, leaving, arriving, weight);
+}
+
+/// A JOINT's TARGET UNDER A TRACKER's ACTION: the reference `steps` physics steps ahead of world `world`'s playhead,
+/// displaced by `applied` - the joint's numbers of the applied action - as robot_track's `Fleet.driveOnce` forms a
+/// target each physics step (`robot.applyAction`, then `robot.clampBalls` and `robot.clampHinges`):
 ///
-///   * the clip's pose at the frame AFTER the world's - the servo aims where the reference is going, as SuperTrack's
-///     PD targets do - held at the clip's last frame;
-///   * the world's applied action (`filter_actions`) added to it as a DISPLACEMENT IN VELOCITY SPACE: scaled by
-///     `action_scale`, the free root's
-///     six dofs none - a policy cannot push on the world - and integrated over a step of one
-///     (`robot.integrateJointPosition`, which knows a hinge's offset is an angle added and a ball's is exp(a/2)
+///   * the reference ahead of the playhead, held at the clip's last frame - the coordinates between the two rows
+///     around that time (`robot.interpolateJointCoordinates`); through a blend, the two motions' so, taken between at
+///     the blend's weight there;
+///   * the action added as a DISPLACEMENT IN VELOCITY SPACE: scaled by `action_scale` and integrated over a step of
+///     one (`robot.integrateJointPosition`, which knows a hinge's offset is an angle added and a ball's is exp(a/2)
 ///     composed on its right, in the child's frame where its dofs live);
-///   * a hinge's or a slide's target then held inside its range: a reference is in range, a reference plus an offset
-///     need not be, and a target past a limit is a servo pushing against a wall.
+///   * a hinge's or a slide's target then held inside its range, and a boxed ball's inside its box
+///     (`robot.ballTargetInBox`): a reference is in range, a reference plus an offset need not be, and a target past
+///     a limit is a servo pushing against a wall.
+///
+/// At one step ahead, the servo's target (`reference_targets`); at a decision's last step, the decision's last aim
+/// (`aim_pose_commands`).
+fn trackerTargetOf(
+    world: u32,
+    joint: u32,
+    joint_type: robot.JointType,
+    steps: u32,
+    applied: robot.JointVelocity,
+) robot.JointCoordinates {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const constants: ModelConstantsLayout = params.layout.model_f;
+    const reference: robot.JointCoordinates = referenceCoordinatesAhead(world, joint, joint_type, steps);
+    // The action as a displacement in velocity space, scaled (the free root's numbers are none: `jointActionNumbers`).
+    const scale: f32 = params.options.action_scale;
+    var displacement: robot.JointVelocity = .{};
+    var dof_offset: u32 = 0;
+    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+        displacement.numbers[dof_offset] = scale * applied.numbers[dof_offset];
+    }
+    const displaced: robot.JointCoordinates = robot.integrateJointPosition(joint_type, reference, displacement, 1.0);
+    // A hinge's or a slide's target inside its range, as `robot.clampHinges` holds it.
+    const has_range: bool = tables.jnt_limited.load(joint) != 0;
+    const held_in_range: bool = (joint_type == .hinge or joint_type == .slide) and has_range;
+    // A ball's target inside its rotation box, as `robot.clampBalls` holds it (`robot.ballTargetInBox`).
+    const boxes: ModelTable(.model_f, .joint_box_numbers) = constants.ball_boxes;
+    const boxed: bool = isBoxedBall(boxes, joint, joint_type);
+    const target: robot.JointCoordinates = if (held_in_range) blk: {
+        const range: [2]f32 = constants.joint_range.loadPair(joint);
+        break :blk .ofSingle(clamp(displaced.single(), range[0], range[1]));
+    } else if (boxed) blk: {
+        const box: robot.RotationBox = loadBallBox(boxes, joint);
+        break :blk .ofBall(robot.ballTargetInBox(displaced.ballOrientation(), box));
+    } else displaced;
+    return target;
+}
+
+/// A JOINT's TARGET UNDER A POSE COMMAND (`robot.poseCommandTarget`): `applied`, the joint's numbers of the applied
+/// command, placed in its range (`poseCommandRangeOfJoint`) - with no reference under it.
+fn poseTargetOf(
+    joint: u32,
+    joint_type: robot.JointType,
+    applied: robot.JointVelocity,
+) robot.JointCoordinates {
+    const range: robot.PoseCommandRange = poseCommandRangeOfJoint(joint, joint_type);
+    const command: Vec = vec(applied.numbers[0], applied.numbers[1], applied.numbers[2]);
+    return robot.poseCommandTarget(joint_type, range, command);
+}
+
+/// Whether world `world`'s joint of type `joint_type` is commanded by pose (`isPoseWorld`): every joint of those worlds
+/// but a free root, which no servo drives - its target stays the reference's.
+fn commandsPose(world: u32, joint_type: robot.JointType) bool {
+    return isPoseWorld(world) and joint_type != .free;
+}
+
+/// THE SERVO's TARGETS, one invocation per world and joint, before each physics step: a tracker's joint aims at its
+/// reference a physics step AFTER the playhead - where the reference is going, as SuperTrack's PD targets do -
+/// displaced by its applied action (`trackerTargetOf`); a world commanded by pose aims at its applied command placed
+/// in each joint's range (`poseTargetOf`, `StepOptions.pose_command_worlds`). Either way the action is the filter's
+/// state (`filter_actions`).
 pub fn reference_targets(invocation: u32) void {
     const handled: WorldElement = worldElementOf(invocation, params.counts.joint_count);
     if (!handled.in_range) {
@@ -6847,58 +8721,440 @@ pub fn reference_targets(invocation: u32) void {
     const world: u32 = handled.world;
     const joint: u32 = handled.element;
     const tables: ModelTablesLayout = params.layout.model_u;
-    const constants: ModelConstantsLayout = params.layout.model_f;
     const state: WorldStateLayout = params.layout.world_f;
-    const integers: WorldIntegersLayout = params.layout.world_u;
-    // The frame the servo aims at: the one after the world's, held at the clip's last.
-    const clip: u32 = integers.world_clip.load(world, 0);
-    const frame: u32 = integers.world_frame.load(world, 0);
-    const last_frame: u32 = tables.clip_frame_count.load(clip) - 1;
-    const aimed_frame: u32 = @min(frame + 1, last_frame);
     const joint_type: robot.JointType = typeOfJoint(joint);
     const first_coordinate: u32 = tables.joint_first_coordinate.load(joint);
     const first_dof: u32 = tables.joint_first_dof.load(joint);
-    // The aimed frame's row among every clip's frames: its clip's first row, and the frame within the clip.
-    const row: u32 = tables.clip_first_frame.load(clip) + aimed_frame;
-    const reference: robot.JointCoordinates = loadClipCoordinates(row, joint_type, first_coordinate);
-    // The action as a displacement in velocity space: scaled, and none on the free root's dofs.
-    const root_dofs: u32 = servoRootDofCount();
-    const scale: f32 = params.options.action_scale;
-    var displacement: robot.JointVelocity = .{};
-    var dof_offset: u32 = 0;
-    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
-        const dof: u32 = first_dof + dof_offset;
-        if (dof >= root_dofs) {
-            displacement.numbers[dof_offset] = scale * state.applied_actions.load(world, dof - root_dofs);
-        }
-    }
-    const displaced: robot.JointCoordinates = robot.integrateJointPosition(joint_type, reference, displacement, 1.0);
-    // A hinge's or a slide's target inside its range, as `robot.clampHinges` holds it.
-    const has_range: bool = tables.jnt_limited.load(joint) != 0;
-    const held_in_range: bool = (joint_type == .hinge or joint_type == .slide) and has_range;
-    // A ball's target inside its rotation box, as `robot.clampBalls` holds it (`robot.ballTargetInBox`).
-    const boxes: ModelTable(.model_f, .joint_box_numbers) = constants.ball_boxes;
-    const boxed: bool = joint_type == .ball and boxes.load(12 * joint + 3) == 1.0;
-    const target: robot.JointCoordinates = if (held_in_range) blk: {
-        const range: [2]f32 = constants.joint_range.loadPair(joint);
-        break :blk .ofSingle(clamp(displaced.single(), range[0], range[1]));
-    } else if (boxed) blk: {
-        const box: robot.RotationBox = loadBallBox(boxes, joint);
-        break :blk .ofBall(robot.ballTargetInBox(displaced.ballOrientation(), box));
-    } else displaced;
+    const applied: robot.JointVelocity = jointActionNumbers(state.applied_actions, world, joint_type, first_dof);
+    const target: robot.JointCoordinates = if (commandsPose(world, joint_type))
+        poseTargetOf(joint, joint_type, applied)
+    else
+        trackerTargetOf(world, joint, joint_type, 1, applied);
     storeJointCoordinates(state.servo_targets, world, joint_type, first_coordinate, target);
 }
 
-/// EACH WORLD's FRAME ADVANCED, one invocation per world, after each physics step: the clock of robot_track's
-/// `Fleet.step`, which moves every character's reference on a frame after each of a decision's physics steps.
+/// A TRACKER's LAST AIM, AS A POSE COMMAND: where a tracker in world `world`'s place aims at the joint on the
+/// decision's last physics step with `applied_last` - the joint's offsets as applied on that step - its reference
+/// that many steps ahead displaced by them, held in the joint's box or limits (`trackerTargetOf`), read as a pose
+/// command (`robot.poseCommandOf`). The world's own reference, whatever commands the world: for a tracker its own
+/// last aim, and for a world a student acts in the aim of the teacher's offsets there.
+fn trackerAimAsPoseCommand(
+    world: u32,
+    joint: u32,
+    joint_type: robot.JointType,
+    applied_last: robot.JointVelocity,
+) Vec {
+    const steps: u32 = params.options.decision_physics_steps;
+    const last_target: robot.JointCoordinates = trackerTargetOf(world, joint, joint_type, steps, applied_last);
+    const range: robot.PoseCommandRange = poseCommandRangeOfJoint(joint, joint_type);
+    return robot.poseCommandOf(joint_type, range, last_target);
+}
+
+/// A JOINT's LAST AIM UNDER AN ACTION, AS A POSE COMMAND: where world `world`'s servo aims at the joint on the
+/// decision's last physics step were `given` - the joint's numbers of an action - the action it was given, read as
+/// a pose command (`robot.poseCommandOf`). A world commanded by pose: its command's own target (`poseTargetOf`). A
+/// tracker: its reference that many steps ahead, displaced by the action as the physics-rate filter will have
+/// applied it by then (`appliedAfterSteps` from `applied_actions`, `trackerAimAsPoseCommand`). The rule of
+/// `aim_pose_commands` for an action in the world's own form: the one it took, and the one it would have taken
+/// without its noise.
+fn lastAimAsPoseCommand(
+    world: u32,
+    joint: u32,
+    joint_type: robot.JointType,
+    first_dof: u32,
+    given: robot.JointVelocity,
+) Vec {
+    if (commandsPose(world, joint_type)) {
+        const own_target: robot.JointCoordinates = poseTargetOf(joint, joint_type, given);
+        const range: robot.PoseCommandRange = poseCommandRangeOfJoint(joint, joint_type);
+        return robot.poseCommandOf(joint_type, range, own_target);
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const steps: u32 = params.options.decision_physics_steps;
+    const applied: robot.JointVelocity = jointActionNumbers(state.applied_actions, world, joint_type, first_dof);
+    const share: f32 = params.options.action_filter;
+    const applied_last: robot.JointVelocity = appliedAfterSteps(joint_type, given, applied, steps, share);
+    return trackerAimAsPoseCommand(world, joint, joint_type, applied_last);
+}
+
+/// EACH WORLD's DECISION RE-EXPRESSED AS A POSE COMMAND (`aimed_pose_commands`), one invocation per world and joint,
+/// once the decision's actions are final and before its physics steps (`pose_aims_program`).
+///
+/// Through a decision a tracker's servo aims at a new target each physics step: the reference moves on beneath its
+/// action, a step at a time. A world commanded by pose moves along a straight ramp from the command before to the one
+/// it is given, arriving at the decision's last step (`filter_actions`). So the decision is given to it as its LAST
+/// AIM: the target the tracker's servo aims at on the decision's last physics step - the reference that many steps
+/// ahead, the action as the physics-rate filter will have applied it by then (`appliedAfterSteps`,
+/// `trackerTargetOf`) - read as a pose command (`robot.poseCommandOf`). The ramp from the decision before's last aim
+/// passes, at each step between, within the reference's curve of the tracker's own aim:
+///
+///     a decision of two physics steps, a tracker's joint, the decision before ending at c0
+///         step 1   tracker aims at reference 1 ahead (+) action      pose world at (c0 + c2) / 2
+///         step 2   tracker aims at reference 2 ahead (+) action      pose world at c2 = poseCommandOf(that aim)
+///
+/// A world commanded by pose is re-expressed by the same rule - its last aim is its own command's target, so its own
+/// command as its ranges hold it - and a world's decision has one form whoever acts in it. The limbs' stiffnesses need
+/// none: every world's pass through the same physics-rate filter, so a decision's are its given action's own.
+///
+/// TWO AIMS, where the records keep clean decisions (`recordsCleanDecisions`): the decision as it was taken
+/// (`actions`, into `aimed_pose_commands`) and the decision without its exploration's noise (`clean_actions`, into
+/// `clean_pose_commands`) - the same reference, the same filter's state, the same rule (`lastAimAsPoseCommand`), so
+/// the two are one number where no noise was added. A pose record carries both (`record_rows`,
+/// `robot.PoseRecordLayout`): the first is what the next decision starts from, the second what a student is taught.
+///
+/// A WORLD A STUDENT ACTS IN (`studentActsIn`): its clean action is its teacher's, a tracker's offsets
+/// (`filter_decision`), so its second aim is where a tracker in its place would aim with them on the decision's last
+/// step (`trackerAimAsPoseCommand`) - the offsets applied whole, a lane's physics-rate filter being at 1. Its two
+/// aims then differ by more than noise: the first is the student's decision, the second the teacher's at the same
+/// state.
+pub fn aim_pose_commands(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.joint_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const joint: u32 = handled.element;
+    const joint_type: robot.JointType = typeOfJoint(joint);
+    if (joint_type == .free) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const first_dof: u32 = params.layout.model_u.joint_first_dof.load(joint);
+    const given: robot.JointVelocity = jointActionNumbers(state.actions, world, joint_type, first_dof);
+    const acted_aim: Vec = lastAimAsPoseCommand(world, joint, joint_type, first_dof, given);
+    storeJointCommand(.action_joint_numbers, state.aimed_pose_commands, world, joint_type, first_dof, acted_aim);
+    if (!recordsCleanDecisions()) {
+        return;
+    }
+    const given_clean: robot.JointVelocity = jointActionNumbers(state.clean_actions, world, joint_type, first_dof);
+    const clean_aim: Vec = if (studentActsIn(world))
+        trackerAimAsPoseCommand(world, joint, joint_type, given_clean)
+    else
+        lastAimAsPoseCommand(world, joint, joint_type, first_dof, given_clean);
+    storeJointCommand(.action_joint_numbers, state.clean_pose_commands, world, joint_type, first_dof, clean_aim);
+}
+
+/// A WORLD COMMANDED BY POSE BEGINS ITS EPISODE HOLDING ITS START POSE, one invocation per world and joint, last of
+/// the new episodes' kernels: for such a world whose episode has just begun (`begin_reset`), the joint's numbers of
+/// the pose command of its start pose (`robot.poseCommandOf`) become its command given and applied (`actions`,
+/// `applied_actions`) and its action before (`previous_actions`, the action rate's) - its servo holding the body where
+/// it was placed. A start clears a tracker's to zero, its reference with no offset; a pose command of zero is the
+/// middle of every joint's range, a pose no start is in. The limbs' stiffnesses stay at the start's zero. A
+/// tracker's world is left as its start left it.
+pub fn start_pose_commands(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.joint_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const joint: u32 = handled.element;
+    const joint_type: robot.JointType = typeOfJoint(joint);
+    if (!commandsPose(world, joint_type)) {
+        return;
+    }
+    const began: bool = params.layout.world_u.episode_flags.load(world, 0) & episodeFlagBit(.finished) != 0;
+    if (!began) {
+        return;
+    }
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const first_coordinate: u32 = tables.joint_first_coordinate.load(joint);
+    const first_dof: u32 = tables.joint_first_dof.load(joint);
+    const coordinates: robot.JointCoordinates =
+        loadJointCoordinates(state.joint_positions, world, joint_type, first_coordinate);
+    const range: robot.PoseCommandRange = poseCommandRangeOfJoint(joint, joint_type);
+    const command: Vec = robot.poseCommandOf(joint_type, range, coordinates);
+    storeJointCommand(.actions, state.actions, world, joint_type, first_dof, command);
+    storeJointCommand(.actions, state.applied_actions, world, joint_type, first_dof, command);
+    storeJointCommand(.actions, state.previous_actions, world, joint_type, first_dof, command);
+}
+
+/// A JOINT's POSE COMMAND AS A TRACKER's OFFSETS: the offsets that, on world `world`'s reference `steps` physics steps
+/// ahead of its playhead (`referenceCoordinatesAhead`), aim where the world's command given aims (`poseTargetOf` of
+/// its `actions`) - the two's difference in velocity space (`robot.jointPositionDifference`, the inverse of the
+/// integration a tracker's target is made by: a hinge's angle between, a ball's turn composed on the reference's
+/// right, the shorter way round) over the action's scale. A tracker given these numbers aims, on that step, where the
+/// command aims, to rounding - its physics-rate filter at 1, the one share at which what it is given is what it
+/// applies (robot_track's `Fleet.trackingSettings` refuses a lane below it). robot.zig's
+/// `trackerOffsetsOfPoseCommands` is the same rule over a whole pose.
+fn commandAsTrackerOffsets(
+    world: u32,
+    joint: u32,
+    joint_type: robot.JointType,
+    first_dof: u32,
+    steps: u32,
+) robot.JointVelocity {
+    const state: WorldStateLayout = params.layout.world_f;
+    const scale: f32 = params.options.action_scale;
+    const given: robot.JointVelocity = jointActionNumbers(state.actions, world, joint_type, first_dof);
+    const target: robot.JointCoordinates = poseTargetOf(joint, joint_type, given);
+    const reference: robot.JointCoordinates = referenceCoordinatesAhead(world, joint, joint_type, steps);
+    const displacement: robot.JointVelocity = robot.jointPositionDifference(joint_type, reference, target, 1.0);
+    var offsets: robot.JointVelocity = .{};
+    var dof_offset: u32 = 0;
+    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+        offsets.numbers[dof_offset] = displacement.numbers[dof_offset] / scale;
+    }
+    return offsets;
+}
+
+/// A WORLD COMMANDED BY POSE's DECISION IN A TRACKER's FORM, its joints' numbers into world `world`'s record from
+/// `action_at` (`record_rows`): each joint's offsets on its reference that aim, on the decision's last physics step,
+/// where the world's command aims (`commandAsTrackerOffsets`, the decision's steps ahead) - so the world model and
+/// the policy, which read a record's action as a tracker's, read the decision that was taken. The limbs' stiffnesses
+/// are the given ones, as for any world.
+fn recordCommandAsTracker(world: u32, action_at: u32) void {
+    const first_dofs: ModelTable(.model_u, .joints) = params.layout.model_u.joint_first_dof;
+    const state: WorldStateLayout = params.layout.world_f;
+    const steps: u32 = params.options.decision_physics_steps;
+    const root_dofs: u32 = servoRootDofCount();
+    var joint: u32 = 0;
+    while (joint < params.counts.joint_count) : (joint += 1) {
+        const joint_type: robot.JointType = typeOfJoint(joint);
+        if (joint_type == .free) {
+            continue;
+        }
+        const first_dof: u32 = first_dofs.load(joint);
+        const offsets: robot.JointVelocity = commandAsTrackerOffsets(world, joint, joint_type, first_dof, steps);
+        var dof_offset: u32 = 0;
+        while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+            const number: u32 = first_dof + dof_offset - root_dofs;
+            state.records.store(world, action_at + number, offsets.numbers[dof_offset]);
+        }
+    }
+}
+
+/// EACH WORLD's ACTION BEFORE ITS DECISION, IN A TRACKER's FORM (`tracker_actions`), one invocation per world, with
+/// the policy's inputs: what the policy reads as the action applied before the decision it is about to make. A policy
+/// reads every action as a tracker's - offsets on the reference - so:
+///
+///     a tracker's world            the action it was given at the decision before (`actions`), number for number
+///     a world commanded by pose    its joints' numbers the offsets that, on its reference where the playhead
+///                                  stands, aim where its command aims (`commandAsTrackerOffsets`, no step ahead) -
+///                                  the aim its servo holds as the decision begins; its limbs' stiffnesses its own
+///
+/// The reference where the playhead stands is where a tracker's decision before aimed on its last physics step: a
+/// tracker in the pose world's place, holding the same aim, would read these offsets as its action before. So the
+/// policy's choice in a student's lane is the decision the policy itself would take there - what a lane taught by its
+/// teacher is labelled with. robot_track's `Fleet.trackerOffsetsOfCommands` is the same rule on the host, where the
+/// judge reads a student's teacher's label. Nothing is kept from one decision to the next: the offsets are made again
+/// from `actions` and the reference each time, so a new episode, a skip of the reference and a way begun between two
+/// decisions are each read as they stand.
+///
+/// AND THE POLICY's READING OF IT (`policy_actions_before`), which the kit's rows take: the same numbers, but a world
+/// commanded by pose's joints each held inside the bound of the trackers' own actions (`robot.heldActionBefore`,
+/// `StepOptions.lane_action_hold`). A student's command can stand far from the reference, its offsets several times
+/// any the policy has read; held, the policy is asked at the nearest action before it knows. The true offsets stay
+/// in `tracker_actions`: the decision filter gives the policy's answer from them (`filter_decision`), and a trainer
+/// measures how far out they are.
+pub fn tracker_actions(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    var number: u32 = 0;
+    while (number < params.counts.action_count) : (number += 1) {
+        const given: f32 = state.actions.load(world, number);
+        state.tracker_actions.store(world, number, given);
+        state.policy_actions_before.store(world, number, given);
+    }
+    if (!isPoseWorld(world)) {
+        return;
+    }
+    const first_dofs: ModelTable(.model_u, .joints) = params.layout.model_u.joint_first_dof;
+    const root_dofs: u32 = servoRootDofCount();
+    const no_steps_ahead: u32 = 0;
+    const hold: f32 = params.options.lane_action_hold;
+    var joint: u32 = 0;
+    while (joint < params.counts.joint_count) : (joint += 1) {
+        const joint_type: robot.JointType = typeOfJoint(joint);
+        if (joint_type == .free) {
+            continue;
+        }
+        const first_dof: u32 = first_dofs.load(joint);
+        const offsets: robot.JointVelocity =
+            commandAsTrackerOffsets(world, joint, joint_type, first_dof, no_steps_ahead);
+        var dof_offset: u32 = 0;
+        while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+            const joint_number: u32 = first_dof + dof_offset - root_dofs;
+            const offset: f32 = offsets.numbers[dof_offset];
+            state.tracker_actions.store(world, joint_number, offset);
+            state.policy_actions_before.store(world, joint_number, robot.heldActionBefore(offset, hold));
+        }
+    }
+}
+
+/// EACH WORLD's RECORD for the learner's ring, one invocation per world - the row robot_latent_kit's
+/// `buildStepRecords` packs on the host from a CPU fleet's replay, in the kit's layout (zn_mlp's `latRecordAction`,
+/// `latRecordClock`, `latRecordRootPose`): the character's raw features, the action it took, its reference's clock
+/// (`robot.ReferenceClock`: its playhead - its origin's row among every clip's tables, the physics steps played since
+/// it, its speed - its placement, and its blend, the leaving playhead's origin a row too) and the root's world pose
+/// (`Pose.numbers`) - where the character stood, which its features, all in the root's own frame, do not say. The
+/// learner reads the reference from the clock (zn_mlp's `latReferenceOf`).
+/// Run WHERE THE FLEET's `step` RECORDS: after the decision's action is given and before its physics, so the row is
+/// the state the action was taken from. The features are the observation's first half - the character in its
+/// root's frame, robot_track's `local` - as the observation program has just written it; the action is `actions`.
+/// The clock's integers are kept as floats, like everything else in the ring (exact below 2^24). What is
+/// left of the block after the root pose is padding: nothing writes it - the arena's zero stays, the zero a host's
+/// record holds there - and nothing reads it.
+/// Every world of the batch packs its record - a candidate too, in its lookahead (`Sim.stepCandidatesAhead`); which
+/// worlds' records a ring keeps is the ring's to choose: a trainer's characters' ring takes its characters' blocks,
+/// its candidates' ring their blocks during a lookahead.
+/// A WORLD COMMANDED BY POSE records its decision in a tracker's form (`recordCommandAsTracker`): the world model and
+/// the policy read a record's action as a tracker's. And where a pose student learns from them, each world packs its
+/// POSE RECORD too (`pose_records`, `robot.PoseRecordLayout`): the decision's aim as it was taken and its aim without
+/// its exploration's noise, both pose commands (`aimed_pose_commands`, `clean_pose_commands`, which
+/// `pose_aims_program` writes before this kernel runs), and its limbs' stiffnesses as asked before the noise. The
+/// command applied before the decision is not in it: it is the record before's aim.
+pub fn record_rows(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    if (params.counts.reference_feature_frames == 0) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const counters: WorldIntegersLayout = params.layout.world_u;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const feature_count: u32 = @intCast(robot.localSize(params.counts.body_count));
+    const action_count: u32 = params.counts.action_count;
+    var feature: u32 = 0;
+    while (feature < feature_count) : (feature += 1) {
+        const raw_feature: f32 = state.observations.load(world, feature);
+        state.records.store(world, feature, raw_feature);
+    }
+    var number: u32 = 0;
+    while (number < action_count) : (number += 1) {
+        const action: f32 = state.actions.load(world, number);
+        state.records.store(world, feature_count + number, action);
+    }
+    // A world commanded by pose: its joints' numbers re-expressed in a tracker's form, the decision that was taken.
+    if (isPoseWorld(world)) {
+        recordCommandAsTracker(world, feature_count);
+    }
+    const clip: u32 = counters.world_clip.load(world, 0);
+    const head: robot.ReferencePlayhead = worldPlayhead(world);
+    const blend: robot.ReferenceBlend = worldBlend(world);
+    const head_first_row: u32 = tables.clip_first_frame.load(clip);
+    const leaving_first_row: u32 = tables.clip_first_frame.load(blend.leaving_clip);
+    const placement: robot.ReferencePlacement = worldPlacement(world);
+    const clock: robot.ReferenceClock = .ofRows(head, head_first_row, placement, blend, leaving_first_row);
+    const clock_at: u32 = feature_count + action_count;
+    const clock_numbers: [record_clock_numbers]f32 = clock.numbers();
+    var clock_number: u32 = 0;
+    while (clock_number < record_clock_numbers) : (clock_number += 1) {
+        state.records.store(world, clock_at + clock_number, clock_numbers[clock_number]);
+    }
+    const root: u32 = params.counts.root_body;
+    const root_pose: robot.Pose = .{
+        .pos = state.body_positions.loadVec(world, root),
+        .rot = state.body_orientations.loadVec(world, root),
+    };
+    const pose_at: u32 = clock_at + record_clock_numbers;
+    const root_pose_numbers: [pose_numbers]f32 = root_pose.numbers();
+    var pose_number: u32 = 0;
+    while (pose_number < pose_numbers) : (pose_number += 1) {
+        state.records.store(world, pose_at + pose_number, root_pose_numbers[pose_number]);
+    }
+    // Where a pose student learns from the records, the pose ring's record (`robot.PoseRecordLayout`): the decision's
+    // aim as it was taken, its aim without its noise (`pose_aims_program` has run), and each limb's stiffness as it
+    // was asked before the noise - a number that is not finite made zero, as the giving makes it.
+    if (!recordsCleanDecisions()) {
+        return;
+    }
+    const pose_layout: robot.PoseRecordLayout = poseRecordLayoutOf(params.counts);
+    var command_number: u32 = 0;
+    while (command_number < pose_layout.joint_numbers) : (command_number += 1) {
+        const acted_aim: f32 = state.aimed_pose_commands.load(world, command_number);
+        const clean_aim: f32 = state.clean_pose_commands.load(world, command_number);
+        state.pose_records.store(world, pose_layout.actedAimAt() + command_number, acted_aim);
+        state.pose_records.store(world, pose_layout.cleanAimAt() + command_number, clean_aim);
+    }
+    var limb: u32 = 0;
+    while (limb < pose_layout.limb_count) : (limb += 1) {
+        const asked_raw: f32 = state.clean_chosen_actions.load(world, pose_layout.joint_numbers + limb);
+        const asked: f32 = if (isFinite(asked_raw)) asked_raw else 0.0;
+        state.pose_records.store(world, pose_layout.cleanStiffnessesAt() + limb, asked);
+    }
+}
+
+/// EACH WORLD's REFERENCE A PHYSICS STEP ON, one invocation per world, after each physics step: the clock of
+/// robot_track's `Fleet.step`, which moves every character's playhead a step after each of a decision's physics steps -
+/// a frame at the clips' own speed, `reference_speed` of one at another. Through a blend, its trajectory frame stepped
+/// by the two motions' steps (`blendTrajectoryStepped`), both motions a step on - and, the blend done, the arriving
+/// motion placed on the frame it carried to (`robot.placementOnto`): the fleet's `advanceReferenceFrame`. And a world
+/// on a way has its home's playhead a step on beside it: home plays on at its own time, never in a blend. Every world's
+/// count of its decision's physics steps goes one more (`decision_steps`).
 pub fn advance_frames(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
         return;
     }
-    const integers: WorldIntegersLayout = params.layout.world_u;
-    const frame: u32 = integers.world_frame.load(world, 0);
-    integers.world_frame.store(world, 0, frame + 1);
+    // A step more of the world's decision (`decision_steps`).
+    const decision_steps: WorldArray(.world_u, .single) = params.layout.world_u.decision_steps;
+    decision_steps.store(world, 0, decision_steps.load(world, 0) + 1);
+    if (worldFollowsWay(world)) {
+        const home_head_stepped: robot.ReferencePlayhead = homePlayhead(world).ahead(1);
+        params.layout.world_u.home_steps.store(world, 0, home_head_stepped.steps);
+    }
+    const head: robot.ReferencePlayhead = worldPlayhead(world);
+    const blend: robot.ReferenceBlend = worldBlend(world);
+    if (!blend.isBlending()) {
+        placeWorldPlayhead(world, head.ahead(1));
+        return;
+    }
+    // Through a blend, the clock's step (`robot.ReferenceClock.blendStepped`) on the roots as the rows hold them.
+    const clip: u32 = params.layout.world_u.world_clip.load(world, 0);
+    const clock: robot.ReferenceClock = .{ .head = head, .placement = worldPlacement(world), .blend = blend };
+    const roots: robot.BlendStepRoots = blendStepRoots(blend.leaving_clip, blend.leaving, clip, head);
+    const stepped: robot.ReferenceClock = clock.blendStepped(roots, params.options.timestep);
+    placeWorldPlayhead(world, stepped.head);
+    storeWorldBlend(world, stepped.blend);
+    if (!stepped.blend.isBlending()) {
+        storeWorldPlacement(world, stepped.placement);
+    }
+}
+
+/// THE BLENDED REFERENCE's BODIES, one invocation per (world, body), for a world through a blend: each body of the
+/// reference at `moment` (`BlendedMoment`) walked joint by joint (`DeviceReference.blendedVectors`), its five vectors
+/// into the moment's array, which every reader through a blend takes (`DeviceReference.vector`). The blend's walk is
+/// a kernel of its own, run once where the readers need it, rather than inlined at every reader's every read. A world
+/// outside a blend, or where one begins, is left alone: its readers read its rows.
+fn blendReferenceBodies(invocation: u32, comptime moment: BlendedMoment) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.body_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    // Most worlds are not in a blend: they are left before their reference is read at all.
+    const blend: robot.ReferenceBlend = worldBlend(world);
+    if (!blend.isBlending()) {
+        return;
+    }
+    const body: u32 = handled.element;
+    const reference: DeviceReference = worldReference(world, moment.steps());
+    if (!reference.is_blending) {
+        return;
+    }
+    const array: WorldArray(.world_f, .reference_body_vectors) = blendedArray(moment);
+    const vectors: [reference_vector_kinds]Vec = reference.blendedVectors(body);
+    inline for (0..reference_vector_kinds) |kind_index| {
+        const kind: u32 = kind_index;
+        const item: u32 = body * reference_vector_kinds + kind;
+        array.storeVec(world, item, vectors[kind_index]);
+    }
+}
+
+/// The blended reference where it stands (`blendReferenceBodies`), before the observation and the judgement.
+pub fn blend_reference_now(invocation: u32) void {
+    blendReferenceBodies(invocation, .now);
+}
+
+/// The blended reference a decision ahead (`blendReferenceBodies`), before the policy's inputs: its goal.
+pub fn blend_reference_ahead(invocation: u32) void {
+    blendReferenceBodies(invocation, .ahead);
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -6951,11 +9207,15 @@ pub fn rotationBoxNumbers(boxes: []const ?robot.RotationBox, out: []f32) void {
 
 /// A DECISION's CLOCK, what changes from one decision to the next: its number (the counter of its draws - its pushes'
 /// and its exploration's), how far the pushes' range of speeds has opened by then (`robot.PushTop`: 1 for the full
-/// range), and the exploration's spread, which training anneals. Every program that draws takes it as an argument
-/// (`runResets`, `giveActions`), so no draw is made at a stale number.
+/// range) and whether they have begun at all, and the exploration's spread, which training anneals. Every program
+/// that draws takes it as an argument (`runResets`, `giveActions`), so no draw is made at a stale number.
 pub const DecisionClock = struct {
     number: u32,
     push_top_share: f32,
+    /// Whether the pushes have begun (`robot.PushTop.began_hours`): from the start, unless a trainer's fleet waits for
+    /// its training's take-off. The exploration's growth with trouble (`explore_actions`) and the reference's skips
+    /// (`skip_references`) wait for the same beginning.
+    pushes_have_begun: bool = true,
     /// The exploration's spread (`explore_actions`): the noise scale times sigma, which training anneals.
     exploration_spread: f32 = 0,
 
@@ -6963,6 +9223,7 @@ pub const DecisionClock = struct {
     pub fn applyTo(clock: DecisionClock, options: *StepOptions) void {
         options.decision_number = clock.number;
         options.push_top_share = clock.push_top_share;
+        options.push_begun = if (clock.pushes_have_begun) .enabled else .disabled;
         options.exploration_spread = clock.exploration_spread;
     }
 };
@@ -6981,11 +9242,21 @@ pub fn applyTrackingSettings(settings: TrackingSettings, options: *StepOptions) 
     options.setActionFilter(settings.action_filter, settings.stiffness_filter);
     options.decision_filter = settings.decision_filter;
     options.decision_stiffness_filter = settings.decision_stiffness_filter;
+    const noise_filter: robot.NoiseFilter = .ofShare(settings.decision_noise_filter);
+    options.exploration_noise_share = noise_filter.share;
+    options.exploration_noise_terms = noise_filter.terms;
+    options.exploration_trouble_gain = settings.decision_trouble.gain;
+    options.exploration_trouble_scale = settings.decision_trouble.scale;
     options.setLimbStiffness(settings.limb_stiffness);
     options.setHeadBody(settings.head);
+    options.setRootFacing(settings.root_facing);
     options.setEpisodeRules(settings.episode);
     options.draw_seed = settings.draw_seed;
     options.clip_assignment = settings.clip_assignment;
+    options.first_trained_clip = settings.first_trained_clip;
+    options.trained_clip_end = settings.trained_clip_end;
+    options.judged_start_share = settings.judged_starts.share;
+    options.judged_clip_end = settings.judged_starts.clip_end;
     options.rest_on_floor = settings.rest_on_floor;
     options.rest_clearance = settings.rest_clearance;
     options.start_noise_pose = settings.start_noise_pose;
@@ -6997,13 +9268,41 @@ pub fn applyTrackingSettings(settings: TrackingSettings, options: *StepOptions) 
     options.push_start_share = settings.push_start_share;
     options.push_watched_share = settings.push_watched_share;
     options.push_watch_decisions = settings.push_watch_decisions;
+    options.drift_share = settings.drift_starts.share;
+    options.drift_metres_min = settings.drift_starts.metres_min;
+    options.drift_metres_max = settings.drift_starts.metres_max;
+    options.fallen_share = settings.fallen_share;
     options.decision_seconds = settings.decision_seconds;
+    options.skip_rate_per_second = settings.skips.rate_per_second;
+    options.skip_frames_min = settings.skips.frames_min;
+    options.skip_frames_max = settings.skips.frames_max;
+    options.skip_backward_share = settings.skips.backward_share;
+    options.skip_root_height_most = settings.skips.root_height_most;
+    options.skip_frames_kept_after = settings.skips.frames_kept_after;
+    options.reference_speed_range = settings.reference_speed_range;
+    options.blend_rate_per_second = settings.blends.rate_per_second;
+    options.blend_steps = settings.blends.steps;
+    options.blend_root_height_most = settings.blends.root_height_most;
+    options.blend_frames_kept_after = settings.blends.frames_kept_after;
+    options.blend_across_clips = if (settings.blends.across_clips) .enabled else .disabled;
     options.setCurriculum(
         settings.curriculum,
         settings.curriculum_discount,
         settings.curriculum_return_scale,
         settings.curriculum_rule,
     );
+    options.setPoseCommandWorlds(settings.pose_command_worlds);
+}
+
+/// THE WORLDS COMMANDED BY POSE FIT IN A SIMULATOR's `world_count` worlds (`robot.PoseCommandWorlds`): refused, the
+/// numbers named, where they would run past its last.
+pub fn requirePoseWorldsFit(worlds: robot.PoseCommandWorlds, world_count: u32) void {
+    const fits: bool = worlds.first + worlds.count <= world_count;
+    assertf(fits, @src(), "{d} worlds commanded by pose from world {d}, of {d} worlds", .{
+        worlds.count,
+        worlds.first,
+        world_count,
+    });
 }
 
 /// A JUDGED SIMULATOR TAKES NO HULLS: the device packs no hull's points, so a hull would have no floor contact and no
@@ -7103,12 +9402,24 @@ pub const CpuTwin = struct {
         world_count: u32,
         clips: []const ClipPoses,
     ) LayoutError!CpuTwin {
+        const default_shape: SimShape = .{};
+        return initTrackingShaped(model, world_count, clips, default_shape);
+    }
+
+    /// `initTracking`, made with `shape` (`SimShape`): its planners' plans, and whether its worlds keep the pose
+    /// records a pose student learns from.
+    pub fn initTrackingShaped(
+        model: *const robot.Model,
+        world_count: u32,
+        clips: []const ClipPoses,
+        shape: SimShape,
+    ) LayoutError!CpuTwin {
         requireNoHullsWhenJudged(model, clips);
         @memset(&g.B.world_f, 0);
         @memset(&g.B.world_u, 0);
         @memset(&g.B.efc_f, 0);
         @memset(&g.B.io, 0);
-        const counts: Counts = countsWithClips(countsOf(model, world_count), clips);
+        const counts: Counts = countsWithShape(countsWithClips(countsOf(model, world_count), clips), shape);
         const layout: Layout = try layoutFor(counts, .{});
         pack(model, layout, &g.B.model_u, &g.B.model_f);
         packClips(clips, counts, layout, &g.B.model_u, &g.B.model_f);
@@ -7122,6 +9433,26 @@ pub const CpuTwin = struct {
         g.P = .{ .counts = counts, .layout = layout, .options = options };
         const twin: CpuTwin = .{ .counts = counts, .layout = layout };
         return twin;
+    }
+
+    /// The tracking task's clip `clip` world `world` follows, and the frame of it the world is at: its playhead begun
+    /// at the frame, at the clip's own speed (`robot.ReferencePlayhead`), the clip where it was captured and no blend -
+    /// the host's `Sim.setWorldClip`, on the twin.
+    pub fn setWorldClip(twin: CpuTwin, world: u32, clip: u32, frame: u32) void {
+        assertf(clip < twin.counts.clip_count, @src(), "setWorldClip: clip {d} of {d}", .{
+            clip,
+            twin.counts.clip_count,
+        });
+        assertf(world < twin.counts.world_count, @src(), "setWorldClip: world {d} of {d}", .{
+            world,
+            twin.counts.world_count,
+        });
+        twin.layout.world_u.world_clip.store(world, 0, clip);
+        const head: robot.ReferencePlayhead = .{ .origin = frame };
+        placeWorldPlayhead(world, head);
+        const no_placement: robot.ReferencePlacement = .{};
+        storeWorldPlacement(world, no_placement);
+        twin.layout.world_u.blend_steps.store(world, 0, 0);
     }
 
     /// Kernel `kernel_name`, called for invocations 0 to `invocation_count - 1`, in order.
@@ -7149,6 +9480,7 @@ pub const CpuTwin = struct {
         if (settings.curriculum == .enabled and twin.counts.curriculum_bin_total == 0) {
             return error.CurriculumWithoutBins;
         }
+        requirePoseWorldsFit(settings.pose_command_worlds, twin.counts.world_count);
         try applyTrackingSettings(settings, &g.P.options);
         twin.setJudgementWeights(settings.judgement);
         const boxes_at: u32 = twin.layout.model_f.ball_boxes.at(0);
@@ -7156,24 +9488,44 @@ pub const CpuTwin = struct {
         rotationBoxNumbers(settings.rotation_boxes, box_numbers);
     }
 
+    /// THE HOST's WAY ORDERS CARRIED OUT ON THE TWIN, between two decisions - the host's `Sim.giveWays`: each order's
+    /// numbers stored in its world's arrays (`WayOrderNumbers`), then every world's order carried out and cleared
+    /// (`ways_program`, `begin_ways`).
+    pub fn giveWays(twin: CpuTwin, orders: []const WorldWayOrder) void {
+        const integers: WorldIntegersLayout = twin.layout.world_u;
+        const state: WorldStateLayout = twin.layout.world_f;
+        for (orders) |world_order| {
+            const world: u32 = world_order.world;
+            assertf(world < twin.counts.world_count, @src(), "giveWays: world {d} of {d}", .{
+                world,
+                twin.counts.world_count,
+            });
+            const numbers: WayOrderNumbers = .ofOrder(world_order.order);
+            integers.way_command.store(world, 0, numbers.command);
+            integers.way_clip.store(world, 0, numbers.clip);
+            integers.way_frame.store(world, 0, numbers.frame);
+            state.way_speed.store(world, 0, numbers.speed);
+            const trajectory: Vec = numbers.trajectory;
+            state.way_trajectory.storeVec(world, 0, trajectory);
+        }
+        twin.runProgram(&ways_program);
+    }
+
     /// THE CURRICULUM's BINS GIVEN TO THE TWIN, as a fleet holds them (the host's `Sim.uploadStartBins`): every bin's
-    /// return, softmax share and long-run weight, and each clip's mixture as running sums (robot_track's
-    /// `Fleet.startBinRunningSums`) - once, before the first decision. From then on the twin keeps them itself
-    /// (`curriculum_round`).
-    pub fn setStartBins(
-        twin: CpuTwin,
-        returns: []const f32,
-        softmax: []const f32,
-        long_run_weights: []const f32,
-        running_sums: []const f32,
-    ) void {
+    /// return, softmax share, long-run weight and failure rate, and each clip's mixture as running sums (robot_track's
+    /// `Fleet.startBinRunningSums`), no ending counted - once, before the first decision. From then on the twin keeps
+    /// them itself (`curriculum_round`).
+    pub fn setStartBins(twin: CpuTwin, given: StartBins) void {
         const bins: HostWindowLayout = twin.layout.io;
-        for (returns, softmax, long_run_weights, running_sums, 0..) |bin_return, share, weight, sum, index| {
+        for (given.returns, 0..) |bin_return, index| {
             const bin: u32 = @intCast(index);
             bins.bin_returns.store(bin, bin_return);
-            bins.bin_softmax.store(bin, share);
-            bins.bin_history_weights.store(bin, weight);
-            bins.bin_running_sums.store(bin, sum);
+            bins.bin_softmax.store(bin, given.softmax[index]);
+            bins.bin_history_weights.store(bin, given.long_run_weights[index]);
+            bins.bin_failure_rates.store(bin, given.failure_rates[index]);
+            bins.bin_failed_counts.store(bin, 0);
+            bins.bin_ended_counts.store(bin, 0);
+            bins.bin_running_sums.store(bin, given.running_sums[index]);
         }
     }
 

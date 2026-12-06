@@ -204,6 +204,8 @@ test "robot_track_resident: a window starts from the action given before it, acr
     // learner's rule read off the replay itself (robot_latent's `Learner.appliedBefore`): REST on an episode's first
     // step; otherwise the action recorded one step earlier - ACROSS A PUSH TOO, which ends a segment but never an
     // episode, so what the controller applies carries straight through it. Bit for bit: the same numbers, copied.
+    // Windows drawn across cuts begin at any record, an episode's first one among a hundred or more: batches are
+    // drawn until every case has been met, at most 256 of them.
     const gpa: Allocator = testing_allocator;
     var setup: kit_tests.FleetSetup = undefined;
     try setup.init(gpa);
@@ -239,8 +241,13 @@ test "robot_track_resident: a window starts from the action given before it, acr
     var continuing_rows: usize = 0;
     var opening_rows: usize = 0;
     var rows_just_after_a_push: usize = 0;
-    for (0..12) |_| {
-        try expect(learner.drawWindows(0, .anywhere));
+    const most_batches: usize = 256;
+    for (0..most_batches) |_| {
+        const every_case_met: bool = continuing_rows > 0 and opening_rows > 0 and rows_just_after_a_push > 0;
+        if (every_case_met) {
+            break;
+        }
+        try expect(learner.drawWindows(0));
         learner.data.gather(kit, 0);
         const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
         for (learner.starts, 0..) |start, row| {
@@ -265,12 +272,84 @@ test "robot_track_resident: a window starts from the action given before it, acr
             }
         }
     }
+    report.print("\n  starting actions: {d} windows continuing their episode ({d} just after a push), " ++
+        "{d} opening it\n", .{ continuing_rows, rows_just_after_a_push, opening_rows });
     // Every case was met: the test checked the gather across a push, after an episode's start and from rest.
     try expect(continuing_rows > 0);
     try expect(opening_rows > 0);
     try expect(rows_just_after_a_push > 0);
-    report.print("\n  starting actions: {d} windows continuing their episode ({d} just after a push), " ++
-        "{d} opening it\n", .{ continuing_rows, rows_just_after_a_push, opening_rows });
+}
+
+test "robot_track_resident: the world model's windows drawn across cuts - each staged with its count, a critic's not" {
+    // Learners on the test robot's fleet, pushed every 12 steps so that windows of 8 often run past a segment's end,
+    // after a few rounds. The world model's windows (`drawWindows`) are drawn across cuts where the world model alone
+    // learns from them (`windowsCrossCuts`): each start's count is its window's steps in its first record's segment,
+    // as the books count them (`track.Replay.Books.stepsInSegment`), never 0; the counts staged for the gather are
+    // the starts'; and some windows are cut - the draw is not the one inside a segment. A learner with a critic over
+    // the windows draws them inside one segment: no start counted, every window whole.
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    fleet.options.pushes.every = 12;
+    const f: usize = track.localSize(fleet.m.body_count);
+    const mean: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(mean);
+    const spread: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(spread);
+    @memset(mean, 0.0);
+    @memset(spread, 1.0);
+    const window: u32 = 8;
+    var checks: report.Checks = .{};
+    for ([_]bool{ false, true }) |with_critic| {
+        var host: compute_host.Compute(zn_mlp) = .initCpu();
+        const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+            .rows = 8,
+            .window = window,
+            .hidden = 32,
+            .policy_hidden = 32,
+            .collect = 32,
+            .train_critic = with_critic,
+        });
+        defer learner.deinit();
+        host.element_count = @max(host.element_count, learner.data.end);
+        for (0..4) |_| {
+            learner.simulateAndTrain();
+        }
+        checks.holds(learner.windowsCrossCuts() != with_critic, "with a critic {}: windows across cuts {}\n", .{
+            with_critic,
+            learner.windowsCrossCuts(),
+        });
+        const books: track.Replay.Books = fleet.replay.books();
+        var cut_windows: usize = 0;
+        for (0..6) |_| {
+            checks.holds(learner.drawWindows(0), "no windows drawn\n", .{});
+            const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+            const staged_counts: []const f32 = acts[learner.data.countedAt(0)..][0..learner.starts.len];
+            for (learner.starts, staged_counts) |start, staged_count| {
+                const counted: u32 = start.counted_steps orelse window;
+                checks.holds(staged_count == float(counted), "a start counting {d} steps staged as {d}\n", .{
+                    counted,
+                    staged_count,
+                });
+                if (with_critic) {
+                    checks.holds(start.counted_steps == null, "a critic's window counted\n", .{});
+                    continue;
+                }
+                const in_segment: usize = books.stepsInSegment(start.env, start.index, window);
+                checks.holds(counted == in_segment and counted > 0, "a window counting {d}, {d} in its segment\n", .{
+                    counted,
+                    in_segment,
+                });
+                cut_windows += @intFromBool(counted < window);
+            }
+        }
+        if (!with_critic) {
+            checks.holds(cut_windows > 0, "no window across a cut in 48\n", .{});
+        }
+    }
+    try checks.finish();
 }
 
 test "robot_track_resident: the mirror acts as the GPU's policy would" {
@@ -313,7 +392,7 @@ test "robot_track_resident: the mirror acts as the GPU's policy would" {
     }
     const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
     const actions: usize = learner.host.raw.len;
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     learner.data.gather(kit, 0);
     // No exploration noise: the mirror's forward has none either, and this compares the policies, not
     // their noise.
@@ -349,8 +428,25 @@ test "robot_track_resident: the mirror acts as the GPU's policy would" {
     try expect(worst < 1.0e-5 * @max(largest, 1.0e-3));
 }
 
+/// A JUDGEMENT ON A THREAD OF ITS OWN (`ThreadJudgement.run`, spawned by `std.Thread`): `actor` judged on `clip`
+/// from `starts` on a fleet of `fleet_options`, the judgement or its error left in `result`. Memory: the judge's fleets
+/// with the testing allocator, freed before it returns.
+const ThreadJudgement = struct {
+    m: *rbt.Model,
+    clip: *const dance.Clip,
+    fleet_options: track.Fleet.Options,
+    starts: []const usize,
+    actor: track.Actor,
+    result: anyerror!track.Judgement = error.NotJudged,
+
+    fn run(job: *ThreadJudgement) void {
+        job.result = track.judge(testing_allocator, job.m, job.clip, job.fleet_options, job.starts, job.actor);
+    }
+};
+
 test "robot_track_resident: the judge's actor - zero weights ARE the servo, trained ones act, training untouched" {
-    // Plan F1b's known answers. With every mirrored weight zero the policy's output is exactly zero, so judging the
+    // The judge's actor's known answers. With every mirrored weight zero the policy's output is exactly zero, so
+    // judging the
     // learner must give the servo's judgement to the bit. After a few rounds the policy has moved, and its judgement
     // must differ - the actor really acts. And judging borrows only the learner's scratch: its own fleet and its
     // random stream are byte-for-byte what they were, so a judged run trains exactly as an unjudged one.
@@ -387,9 +483,13 @@ test "robot_track_resident: the judge's actor - zero weights ARE the servo, trai
     defer gpa.free(starts);
     const servo: track.Judgement = try track.judge(gpa, fleet.m, clip, fleet.options, starts, null);
 
-    // Zero weights: the servo, exactly.
+    // Zero weights: the servo, exactly. The judge plays the judged weights - the slow average, which starts as the
+    // seeded policy - so those are the ones made zero, the live ones with them.
     @memset(learner.host.mirror, 0.0);
-    const silent: track.Judgement = try track.judge(gpa, fleet.m, clip, fleet.options, starts, learner.judgeActor());
+    @memset(learner.host.judged, 0.0);
+    var silent_judging: Resident(zn_mlp).Judging = learner.lendJudging();
+    const silent_actor: track.Actor = silent_judging.actor(.policy);
+    const silent: track.Judgement = try track.judge(gpa, fleet.m, clip, fleet.options, starts, silent_actor);
     try expect(std.meta.eql(silent, servo));
 
     // Trained weights: a different judgement - and the learner's own fleet and random stream untouched by judging.
@@ -401,7 +501,9 @@ test "robot_track_resident: the judge's actor - zero weights ARE the servo, trai
     const fleet_rng_before: @TypeOf(fleet.rng) = fleet.rng;
     const frames_before: []u32 = try gpa.dupe(u32, fleet.frame);
     defer gpa.free(frames_before);
-    const acting: track.Judgement = try track.judge(gpa, fleet.m, clip, fleet.options, starts, learner.judgeActor());
+    var acting_judging: Resident(zn_mlp).Judging = learner.lendJudging();
+    const acting_actor: track.Actor = acting_judging.actor(.policy);
+    const acting: track.Judgement = try track.judge(gpa, fleet.m, clip, fleet.options, starts, acting_actor);
     try expect(!std.meta.eql(acting, servo));
     try expect(std.meta.eql(learner.rng, rng_before));
     try expect(std.meta.eql(fleet.rng, fleet_rng_before));
@@ -414,13 +516,78 @@ test "robot_track_resident: the judge's actor - zero weights ARE the servo, trai
     });
 }
 
+test "robot_track_resident: a judging copied judges as lent, to the bit, on a thread of its own as the weights move" {
+    // The judge off the training's clock (`Resident.copyJudging`). The learner's weights set to small numbers drawn
+    // from a fixed seed - a policy that acts, with no training. The lent judging's judgement, then a copy made at the
+    // same moment judged on a thread of its own while the learner's weights are drawn afresh: the copy's judgement is
+    // the lent one's, to the bit, and the lent judging now gives another - the copy read nothing the learner changed.
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const f: usize = track.localSize(fleet.m.body_count);
+    const mean: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(mean);
+    const spread: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(spread);
+    @memset(mean, 0.0);
+    @memset(spread, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+        .rows = 8,
+        .window = 8,
+        .hidden = 32,
+        .policy_hidden = 32,
+        .collect = 32,
+    });
+    defer learner.deinit();
+    host.element_count = @max(learner.data.end, learner.kit.param_count + learner.kit.policy_count);
+    var weights_prng: Random.DefaultPrng = .init(45);
+    const weights_random: Random = weights_prng.random();
+    for (learner.host.judged, learner.host.mirror) |*judged, *live| {
+        judged.* = 0.05 * (2 * weights_random.float(f32) - 1);
+        live.* = judged.*;
+    }
+    const clip: *const dance.Clip = fleet.clips[0];
+    const starts: []usize = try track.evenStarts(gpa, clip, 90);
+    defer gpa.free(starts);
+    var lent: Resident(zn_mlp).Judging = learner.lendJudging();
+    const lent_judgement: track.Judgement =
+        try track.judge(gpa, fleet.m, clip, fleet.options, starts, lent.actor(.policy));
+    var copy_arena_state: ArenaAllocator = .init(gpa);
+    defer copy_arena_state.deinit();
+    var copied: Resident(zn_mlp).Judging = try learner.copyJudging(copy_arena_state.allocator(), fleet.m);
+    var off_thread: ThreadJudgement = .{
+        .m = fleet.m,
+        .clip = clip,
+        .fleet_options = fleet.options,
+        .starts = starts,
+        .actor = copied.actor(.policy),
+    };
+    const judging_thread: std.Thread = try .spawn(.{}, ThreadJudgement.run, .{&off_thread});
+    // The learner's weights moved while the copy judges.
+    for (learner.host.judged, learner.host.mirror) |*judged, *live| {
+        judged.* = 0.05 * (2 * weights_random.float(f32) - 1);
+        live.* = judged.*;
+    }
+    judging_thread.join();
+    const copied_judgement: track.Judgement = try off_thread.result;
+    try expect(std.meta.eql(copied_judgement, lent_judgement));
+    var moved: Resident(zn_mlp).Judging = learner.lendJudging();
+    const moved_judgement: track.Judgement =
+        try track.judge(gpa, fleet.m, clip, fleet.options, starts, moved.actor(.policy));
+    try expect(!std.meta.eql(moved_judgement, lent_judgement));
+}
+
 test "robot_track_resident: the policy's slow average follows every update, and the judge plays it, not the live one" {
-    // A learner keeping its policy's slow average at d = 0.9 - quick, so a few updates set it apart - on the kit's CPU
-    // twin. It starts as the seeded policy. After every round of one policy update it must be the CPU recurrence
-    // avg <- avg + (1 - d)(w - avg) over the live weights read back after the update, bit for bit (`zm.polyakFollow`,
-    // the kernel's own arithmetic). Then the judged weights the host holds are the average, the policy file's parts
-    // are the judged weights, and the judge's actor acts with them: its actions do not change when the live weights
-    // are made the average's, and do when the judged weights are made the live ones.
+    // A learner keeping its policy's slow average at d = 0.9 on the kit's CPU twin. It starts as the seeded policy.
+    // After every round of one policy update it must be the CPU recurrence avg <- avg + (1 - d_n)(w - avg) over the
+    // live weights read back after the update, bit for bit (`zm.polyakFollow`, the kernel's own arithmetic), d_n the
+    // decay warmed up at the policy's n-th update (`zm.polyakWarmDecay`: 0.18, 0.25, 0.31, ... - below 0.9 until the
+    // 80th). Then the judged weights the host holds are the average, the policy file's parts are the judged weights,
+    // and the judge's actor acts with them: its actions do not change when the live weights are made the average's,
+    // and do when the judged weights are made the live ones.
     const gpa: Allocator = testing_allocator;
     var setup: kit_tests.FleetSetup = undefined;
     try setup.init(gpa);
@@ -457,7 +624,6 @@ test "robot_track_resident: the policy's slow average follows every update, and 
         const starts_as_the_policy: bool = eql(f32, expected_average, params[policy_at..][0..policy_count]);
         checks.holds(starts_as_the_policy, "the average does not start as the seeded policy\n", .{});
     }
-    const follow: f32 = 1.0 - decay;
     var rounds_with_an_update: u32 = 0;
     for (0..6) |round| {
         const updates_before: u64 = learner.policy_updates;
@@ -471,6 +637,8 @@ test "robot_track_resident: the policy's slow average follows every update, and 
         });
         if (updates_made == 1) {
             rounds_with_an_update += 1;
+            const warm_decay: f32 = zm.polyakWarmDecay(f32, decay, learner.policy_updates);
+            const follow: f32 = 1.0 - warm_decay;
             const live: []const f32 = params[policy_at..][0..policy_count];
             for (expected_average, live) |*held, online| {
                 held.* = zm.polyakFollow(f32, held.*, online, follow);
@@ -496,7 +664,8 @@ test "robot_track_resident: the policy's slow average follows every update, and 
     defer gpa.free(actions);
     const judged_actions: []f32 = try gpa.alloc(f32, actions.len);
     defer gpa.free(judged_actions);
-    const judge: track.Actor = learner.judgeActor();
+    var judging: Resident(zn_mlp).Judging = learner.lendJudging();
+    const judge: track.Actor = judging.actor(.policy);
     @memset(actions, 0);
     judge.act(judge.context, fleet, actions);
     @memcpy(judged_actions, actions);
@@ -517,7 +686,7 @@ test "robot_track_resident: the policy's slow average follows every update, and 
 }
 
 test "robot_track_resident: a saved state resumes the same learner; another learner's file is refused by name" {
-    // Plan A1's known answers, on the kit's CPU twin. A learner is trained a few rounds - so its weights, Adam's
+    // The state file's known answers, on the kit's CPU twin. A learner is trained a few rounds - so its weights, Adam's
     // moments, its counters and its random stream have all moved from where a fresh learner starts - and saved. A
     // fresh learner then loads the file. What must hold:
     //
@@ -565,6 +734,7 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
     const saved_action: []f32 = try gpa.alloc(f32, action_count);
     defer gpa.free(saved_action);
     const saved_top_share: f32 = 0.375;
+    const saved_began_hours: f32 = 0.25;
 
     const saved_state: []u8 = saved: {
         const saved_learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{
@@ -580,15 +750,18 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
         saved_learner.features(0);
         saved_learner.host.policyRow();
         @memcpy(saved_action, saved_learner.host.raw);
-        // The pushes' top where a brake had held it, three eighths of the range open.
+        // The pushes' top where a brake had held it, three eighths of the range open, the pushes begun at the
+        // training's take-off a quarter of an hour in.
         fleet.push_top.share = saved_top_share;
+        fleet.push_top.began_hours = saved_began_hours;
         break :saved try saved_learner.exportState(gpa);
     };
     defer gpa.free(saved_state);
-    // The two learners share the fleet: its top is moved on, with a clock running, so that loading has to bring
-    // back the saved one.
+    // The two learners share the fleet: its top is moved on, with a clock running and the pushes waiting again, so
+    // that loading has to bring back the saved one.
     fleet.push_top.share = 0.875;
     fleet.push_top.told_hours = 2.0;
+    fleet.push_top.began_hours = null;
 
     const resumed_learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{
         .mean = means,
@@ -603,6 +776,7 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
 
     try resumed_learner.importState(gpa, saved_state);
     try expectEqual(saved_top_share, fleet.push_top.share);
+    try expectEqual(@as(?f32, saved_began_hours), fleet.push_top.began_hours);
     try expectEqual(@as(?f32, null), fleet.push_top.told_hours);
     const state_saved_again: []u8 = try resumed_learner.exportState(gpa);
     defer gpa.free(state_saved_again);
@@ -643,6 +817,18 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
             return error.TestExpectedRefusal;
         try expectEqualStrings("numbers.push_top_share: from 0 to 1", top_problem);
     }
+    // A beginning before the training's start: refused by name.
+    const other_beginning_state: []u8 = try gpa.dupe(u8, saved_state);
+    defer gpa.free(other_beginning_state);
+    var other_beginning_header: resident.StateHeader = std.mem.bytesToValue(
+        resident.StateHeader,
+        other_beginning_state[0..header_size],
+    );
+    other_beginning_header.pushes_began_hours = -0.5;
+    @memcpy(other_beginning_state[0..header_size], asBytes(&other_beginning_header));
+    const beginning_problem: []const u8 = resumed_learner.stateProblem(other_beginning_state) orelse
+        return error.TestExpectedRefusal;
+    try expectEqualStrings("numbers.pushes_began_hours: 0 or more", beginning_problem);
 
     // Numbers that cannot be: a NaN first parameter, and a zero last spread (the file's last four bytes). Each refused
     // by its section's name before anything is loaded.
@@ -675,6 +861,180 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
     resumed_learner.host.policyRow();
     const damaged_file_acts_otherwise: bool = !eql(f32, resumed_learner.host.raw, saved_action);
     try expect(damaged_file_acts_otherwise);
+}
+
+test "robot_track_resident: a tracker's file starts another learner from its networks; another shape is refused" {
+    // On the kit's CPU twin. A learner trained a few rounds writes its tracker (`exportTracker`): its networks as
+    // named blocks, each with its shape. A SECOND learner starts from the file (`importTracker`) - one trained
+    // otherwise (another policy step size, which a state file refuses by name), seeded otherwise, built with a
+    // normaliser of its own, and with a slow average of the world model that the first never kept. What must hold:
+    //
+    //   * it chooses the first learner's action on the same features, bit for bit: the host's mirror is the file's
+    //     policy at once, read through the file's normaliser;
+    //   * every block of the file is on the device where this learner keeps it, bit for bit: its own file, written
+    //     again, holds each of the first learner's blocks unchanged;
+    //   * the average the file lacks begins at the file's live world model, not at this learner's starting weights;
+    //   * its counters are its own - no update taken - so its schedules begin at their beginning;
+    //   * a file cut short, and a file without a required part, are refused, and nothing of them is written;
+    //   * a learner whose policy is of another width is refused by the block's shape and acts as it did before.
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const feature_count: usize = track.localSize(fleet.m.body_count);
+    const action_count: usize = track.actionSize(fleet.m);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    @memset(means, 0.0);
+    @memset(spreads, 1.0);
+    const trained_options: resident.Options = .{
+        .rows = 8,
+        .window = 8,
+        .hidden = 32,
+        .policy_hidden = 32,
+        .collect = 32,
+        .policy_average_decay = 0.99,
+        .train_critic = true,
+        .world_form = .dense_tanh,
+        // The world model with its skip head, and nothing for that head to be consistent with: no slow average.
+        .skip_steps = 4,
+        .skip_consistency_share = 0,
+    };
+    // One CPU pipe for every learner: the kit's buffers are the kernel module's own, so each `init` seeds its fresh
+    // weights over the learner before it - what a new run's start would see.
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const trained_action: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(trained_action);
+    const NetworkFile = kit_mlp.NetworkFile;
+    const Learner = Resident(zn_mlp);
+
+    const tracker_file: []u8 = written: {
+        const trained_learner: *Learner = try .init(gpa, &host, fleet, .{
+            .mean = means,
+            .spread = spreads,
+        }, trained_options);
+        defer trained_learner.deinit();
+        for (0..4) |_| {
+            trained_learner.simulateAndTrain();
+        }
+        try expect(trained_learner.world_updates > 0 and trained_learner.policy_updates > 0);
+        trained_learner.waitForReadback();
+        trained_learner.features(0);
+        trained_learner.host.policyRow();
+        @memcpy(trained_action, trained_learner.host.raw);
+        break :written try trained_learner.exportTracker(gpa);
+    };
+    defer gpa.free(tracker_file);
+    // The file holds what that learner had - and no average of the world model, which it never kept.
+    try expect(try NetworkFile.hasBlock(tracker_file, "world_model"));
+    try expect(try NetworkFile.hasBlock(tracker_file, "policy_average"));
+    try expect(try NetworkFile.hasBlock(tracker_file, "critic"));
+    try expect(!try NetworkFile.hasBlock(tracker_file, "world_average"));
+    try expect(!try NetworkFile.hasBlock(tracker_file, "flow"));
+
+    // The second learner: another step size, another seed, a normaliser of its own, the world model's slow average
+    // kept (the skip head's consistency reads it), and a skip model, which the file's learner never had.
+    const other_means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(other_means);
+    const other_spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(other_spreads);
+    @memset(other_means, 0.25);
+    @memset(other_spreads, 2.0);
+    var started_options: resident.Options = trained_options;
+    started_options.policy_rate = 2 * trained_options.policy_rate;
+    started_options.seed = trained_options.seed + 6;
+    started_options.skip_consistency_share = 0.5;
+    started_options.skip_span = 4;
+    const started_learner: *Learner = try .init(gpa, &host, fleet, .{
+        .mean = other_means,
+        .spread = other_spreads,
+    }, started_options);
+    defer started_learner.deinit();
+    try expect(started_learner.world_average_count > 0);
+    started_learner.features(0);
+    started_learner.host.policyRow();
+    const fresh_learner_acts_otherwise: bool = !eql(f32, started_learner.host.raw, trained_action);
+    try expect(fresh_learner_acts_otherwise);
+
+    const parts_taken: Learner.TrackerParts = try started_learner.importTracker(gpa, tracker_file);
+    try expect(parts_taken.contains(.world_model) and parts_taken.contains(.policy));
+    try expect(parts_taken.contains(.policy_average) and parts_taken.contains(.critic));
+    try expect(parts_taken.contains(.normaliser_mean) and parts_taken.contains(.normaliser_spread));
+    try expect(!parts_taken.contains(.world_average) and !parts_taken.contains(.skip_model));
+    // No update is this learner's yet.
+    try expectEqual(@as(u64, 0), started_learner.world_updates);
+    try expectEqual(@as(u64, 0), started_learner.policy_updates);
+    // The first learner's action, through the file's policy and the file's normaliser.
+    started_learner.features(0);
+    started_learner.host.policyRow();
+    try expect(eql(f32, started_learner.host.raw, trained_action));
+    try expectEqualSlices(f32, means, started_learner.norm.mean);
+    try expectEqualSlices(f32, spreads, started_learner.norm.spread);
+
+    // Its own file, written from the device: every block the first file holds comes back unchanged, and the average
+    // the first file lacks is the file's live world model.
+    const file_written_again: []u8 = try started_learner.exportTracker(gpa);
+    defer gpa.free(file_written_again);
+    const world_count: usize = started_learner.kit.param_count;
+    const first_world: []f32 = try gpa.alloc(f32, world_count);
+    defer gpa.free(first_world);
+    const second_world: []f32 = try gpa.alloc(f32, world_count);
+    defer gpa.free(second_world);
+    const world_shape: Learner.TrackerShape = started_learner.trackerShapeOf(.world_model);
+    try NetworkFile.readBlock(tracker_file, "world_model", world_shape.slice(), first_world);
+    try NetworkFile.readBlock(file_written_again, "world_model", world_shape.slice(), second_world);
+    try expectEqualSlices(f32, first_world, second_world);
+    try NetworkFile.readBlock(file_written_again, "world_average", world_shape.slice(), second_world);
+    try expectEqualSlices(f32, first_world, second_world);
+    const policy_count: usize = started_learner.kit.policy_count;
+    const first_policy: []f32 = try gpa.alloc(f32, policy_count);
+    defer gpa.free(first_policy);
+    const second_policy: []f32 = try gpa.alloc(f32, policy_count);
+    defer gpa.free(second_policy);
+    const policy_shape: Learner.TrackerShape = started_learner.trackerShapeOf(.policy);
+    for ([_][]const u8{ "policy", "policy_average" }) |policy_block| {
+        try NetworkFile.readBlock(tracker_file, policy_block, policy_shape.slice(), first_policy);
+        try NetworkFile.readBlock(file_written_again, policy_block, policy_shape.slice(), second_policy);
+        try expectEqualSlices(f32, first_policy, second_policy);
+    }
+    // The trained policy moved from its average: the two blocks are two things, each put back in its own place.
+    try NetworkFile.readBlock(tracker_file, "policy", policy_shape.slice(), first_policy);
+    try expect(!eql(f32, first_policy, second_policy));
+
+    // A file cut short is no file of networks; a file of the policy alone lacks a required part. Both refused.
+    const cut_file: []const u8 = tracker_file[0 .. tracker_file.len / 2];
+    try expectError(error.NotANetworkFile, started_learner.importTracker(gpa, cut_file));
+    const policy_alone = [1]NetworkFile.Block{
+        .{ .name = "policy", .shape = policy_shape.slice(), .numbers = first_policy },
+    };
+    const policy_file: []u8 = try NetworkFile.encode(gpa, &policy_alone);
+    defer gpa.free(policy_file);
+    try expectError(error.BlockMissing, started_learner.importTracker(gpa, policy_file));
+    // The refusals wrote nothing: the learner still chooses the first learner's action.
+    started_learner.features(0);
+    started_learner.host.policyRow();
+    try expect(eql(f32, started_learner.host.raw, trained_action));
+
+    // A learner whose policy is of another width: its policy's block is of another shape. Refused, and it acts as it
+    // did before the file was offered.
+    var wider_options: resident.Options = trained_options;
+    wider_options.policy_hidden = 48;
+    const wider_learner: *Learner = try .init(gpa, &host, fleet, .{
+        .mean = means,
+        .spread = spreads,
+    }, wider_options);
+    defer wider_learner.deinit();
+    wider_learner.features(0);
+    wider_learner.host.policyRow();
+    const wider_action: []f32 = try gpa.dupe(f32, wider_learner.host.raw);
+    defer gpa.free(wider_action);
+    try expectError(error.BlockShapeDiffers, wider_learner.importTracker(gpa, tracker_file));
+    wider_learner.features(0);
+    wider_learner.host.policyRow();
+    try expect(eql(f32, wider_learner.host.raw, wider_action));
 }
 
 /// A SUPERTRACK POLICY FILE AGAINST THE LEARNER THAT WROTE IT, on `fleet` - whose action is the joints' offsets, or
@@ -741,7 +1101,7 @@ fn expectPolicyFileActsAsItsLearner(gpa: Allocator, fleet: *track.Fleet) !void {
 
     // The kit's own rows: real windows gathered on the device, the acting rollout with no noise.
     const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     learner.data.gather(kit, 0);
     const sigma: f32 = kit.sigma;
     kit.sigma = 0.0;
@@ -909,12 +1269,15 @@ fn expectZeroPolicyJudgedAsTheServo(gpa: Allocator, stiffness_count: usize) !voi
     try expectEqual(servo.reached_end, zero.reached_end);
     try expectEqual(servo.watched_steps, zero.watched_steps);
     try expectEqual(servo.reward_sum, zero.reward_sum);
-    // Probed: the same policy through a push, on a fleet the probe makes for it - every push survived or lost.
+    // Probed: the same policy through a push in each direction, on a fleet the probe makes for it - every push kept or
+    // lost.
     const probe: track.RecoveryProbe = .{ .speeds = &.{1.0} };
-    var bands: [1]track.RecoveryBand = undefined;
+    var bands: [track.PushDirection.count]track.RecoveryBand = undefined;
     try lab.probePolicy(gpa, arena, m, names, &setup.clip, &policy, settings, probe, &bands);
-    try expect(bands[0].pushes > 0);
-    try expectEqual(bands[0].pushes, bands[0].survived + bands[0].lost);
+    for (bands) |band| {
+        try expect(band.pushes > 0);
+        try expectEqual(band.pushes, band.kept + band.lost);
+    }
     // Shown: a fleet of the policy's own action, stepped under it.
     const clips = [_]*const dance.Clip{&setup.clip};
     var show: lab.PolicyShow = try .start(arena, m, names, &clips, &policy, .{});
@@ -1161,12 +1524,14 @@ test "robot_track_resident: a flow at rest, judged through the learner's actor, 
     const clip: *const dance.Clip = fleet.clips[0];
     const starts: []usize = try track.evenStarts(gpa, clip, 90);
     defer gpa.free(starts);
+    var with_flow_judging: Resident(zn_mlp).Judging = learner.lendJudging();
     const with_flow: track.Judgement =
-        try track.judge(gpa, fleet.m, clip, fleet.options, starts, learner.judgeActor());
+        try track.judge(gpa, fleet.m, clip, fleet.options, starts, with_flow_judging.actor(.policy));
     const flow_actor: ?kit_mod.FlowActor(zn_mlp) = learner.kit.flow_actor;
     learner.kit.flow_actor = null;
+    var policy_alone_judging: Resident(zn_mlp).Judging = learner.lendJudging();
     const policy_alone: track.Judgement =
-        try track.judge(gpa, fleet.m, clip, fleet.options, starts, learner.judgeActor());
+        try track.judge(gpa, fleet.m, clip, fleet.options, starts, policy_alone_judging.actor(.policy));
     learner.kit.flow_actor = flow_actor;
     try expect(std.meta.eql(with_flow, policy_alone));
 }
@@ -1550,6 +1915,9 @@ test "robot_track_resident: a planning character acts from its own plan, at the 
         }
     }
     try expect(decided);
+    // The actions compared as chosen: the action filter, which blends each into its slot, opened.
+    learner.options.filter = 1.0;
+    learner.options.stiffness_filter = 1.0;
     const planner: kit_mod.TrackingPlanner(zn_mlp) = learner.planner.?;
     const shape: bmpc_kit.SearchShape = planner.scorer.searchShape();
     const action_width: usize = shape.action_width;
@@ -1655,8 +2023,21 @@ test "robot_track_resident: planning keeps to its frame - one decision per call,
         try expect(learner.decisions_made - decisions_before <= 1);
     }
     try expect(learner.decisions_made > 0);
-    // A judged step: the pushed character, planning, acts as the policy does for the state it is in.
+    // A judged step: the pushed character, planning, acts as the policy does for the state it is in. By now it may
+    // have come back and given its slot up, calm, so it is pushed again and stepped until it plans - in this episode,
+    // or in the next if the push ends it first (a new episode's first steps endanger it too) - within two seconds.
+    fleet.push(0, 4.0, 0.0);
+    const most_steps_to_plan: usize = 120;
+    for (0..most_steps_to_plan) |_| {
+        if (learner.planning_flags.?.slots[0] != null) {
+            break;
+        }
+        learner.act(1, 1.0);
+    }
     try expect(learner.planning_flags.?.slots[0] != null);
+    // The judged step's action compared as chosen: the action filter, which blends it into the slot, opened.
+    learner.options.filter = 1.0;
+    learner.options.stiffness_filter = 1.0;
     const action_width: usize = track.actionSize(fleet.m);
     learner.features(0);
     learner.host.policyRow();
@@ -1807,7 +2188,7 @@ test "robot_track_resident: the host corrects the policy as the kit does" {
     host.element_count = 0xffff_ffff;
     const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
     const action_count: usize = learner.host.raw.len;
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     learner.data.gather(kit, 0);
     const sigma: f32 = kit.sigma;
     kit.sigma = 0.0;
@@ -1892,7 +2273,7 @@ test "robot_track_resident: a flow run's policy file acts as its learner judges 
     // The kit's own rows, as the slow test of the corrected policy reads them.
     host.element_count = 0xffff_ffff;
     const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     learner.data.gather(kit, 0);
     kit.forward();
     const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
@@ -2475,6 +2856,139 @@ test "robot_track_resident: the skip head changes nothing the world model and th
     try expectEqualSlices(f32, plain_weights, headed_weights);
 }
 
+test "robot_track_resident: the teacher's labels' two forms - a command's offsets aim where the command aims" {
+    // A command patterned inside every joint's range, re-expressed as a tracker's offsets on a reference pose
+    // (`rbt.trackerOffsetsOfPoseCommands`); the tracker's targets from those offsets on the same reference, held in
+    // boxes and limits as a fleet holds them, read back as a pose command (`rbt.poseCommandsOf`): the command itself,
+    // to rounding, at every number - the two forms of one decision, as the judge's labels and the device's records
+    // use them.
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const scale: f32 = fleet.options.action_scale;
+    const root_len: usize = setup.clip.nq - m.coordinate_count;
+    const reference_pose: []const f32 = setup.clip.pose(10)[root_len..];
+    const offset_count: usize = track.actionSize(m);
+    const commands: []f32 = try gpa.alloc(f32, offset_count);
+    defer gpa.free(commands);
+    for (commands, 0..) |*command, number| {
+        command.* = 0.1 * float(number % 15) - 0.7;
+    }
+    const offsets: []f32 = try gpa.alloc(f32, offset_count);
+    defer gpa.free(offsets);
+    rbt.trackerOffsetsOfPoseCommands(m, fleet.rotation_boxes, scale, reference_pose, commands, offsets);
+    const scratch: []f32 = try gpa.alloc(f32, m.dof_count);
+    defer gpa.free(scratch);
+    const targets: []f32 = try gpa.alloc(f32, m.coordinate_count);
+    defer gpa.free(targets);
+    rbt.applyAction(m, reference_pose, offsets, scale, scratch, targets);
+    rbt.clampBalls(m, fleet.rotation_boxes, targets);
+    rbt.clampHinges(m, targets);
+    const read_back: []f32 = try gpa.alloc(f32, offset_count);
+    defer gpa.free(read_back);
+    rbt.poseCommandsOf(m, fleet.rotation_boxes, scale, targets, read_back);
+    var largest_error: f32 = 0;
+    for (commands, read_back) |command, read| {
+        largest_error = @max(largest_error, @abs(read - command));
+    }
+    report.print("\n  a pose command through a tracker's form and back: largest error {e:.2}\n", .{largest_error});
+    try expect(largest_error < 1e-4);
+}
+
+test "robot_track_resident: a student's gaps to its teacher's labels - at rest the labels, the judging unmoved" {
+    // A learner with a student flow at rest, judged alone on its fleet commanded by pose for one decision with its
+    // gaps measured (`Resident.beginStudentGaps`). From zero noise a flow at rest asks for zero, so its gap at each
+    // judged decision is the label the policy would teach there: the command before re-expressed as a tracker's
+    // offsets for the policy to read, the policy's raw action through the decision filter, its aim a decision ahead
+    // read as a pose command, and the filter undone toward it from the command before; the limbs' stiffnesses the
+    // policy's raw ones. The measurement's root mean square equals the one computed here from those steps, every
+    // decision in an episode's first second. The decision measured gives every character the same action as the
+    // decision not measured, from the same state.
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    fleet.options.command = .pose;
+    const feature_count: usize = track.localSize(fleet.m.body_count);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    @memset(means, 0.0);
+    @memset(spreads, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = means, .spread = spreads }, .{
+        .rows = 8,
+        .window = 8,
+        .hidden = 32,
+        .policy_hidden = 32,
+        .collect = 16,
+        .flow = .{ .student = true, .fpo_rows = 0, .hidden_width = 32, .step_share = 0 },
+    });
+    defer learner.deinit();
+    const envs: usize = fleet.options.envs;
+    const action_width: usize = fleet.action_width;
+    const slots: []f32 = try gpa.alloc(f32, envs * action_width);
+    defer gpa.free(slots);
+    for (slots, 0..) |*slot, number| {
+        slot.* = 0.05 * float(number % 7) - 0.1;
+    }
+    const slots_before: []f32 = try gpa.dupe(f32, slots);
+    defer gpa.free(slots_before);
+    // THE LABELS at the judged features, here: the student at rest asks for zero, so they are the gaps.
+    const offset_count: usize = track.actionSize(fleet.m);
+    const offsets_share: f32 = learner.options.filter;
+    const tracker_applied: []f32 = try gpa.alloc(f32, action_width);
+    defer gpa.free(tracker_applied);
+    const aimed: []f32 = try gpa.alloc(f32, offset_count);
+    defer gpa.free(aimed);
+    var squares: f64 = 0;
+    for (0..envs) |env| {
+        learner.featuresOf(fleet, env);
+        const slot: []const f32 = slots[env * action_width ..][0..action_width];
+        const commands_before: []const f32 = slot[0..offset_count];
+        fleet.trackerOffsetsOfCommands(env, commands_before, tracker_applied[0..offset_count]);
+        @memcpy(tracker_applied[offset_count..], slot[offset_count..]);
+        learner.host.applied = tracker_applied;
+        learner.host.policyRowOf(learner.host.mirror);
+        const raw: []const f32 = learner.host.raw;
+        track.filterAction(offsets_share, raw[0..offset_count], tracker_applied[0..offset_count]);
+        fleet.poseCommandsOfTrackerAim(env, tracker_applied[0..offset_count], aimed);
+        for (aimed, commands_before) |aimed_number, before| {
+            const label: f64 = rbt.askedActionNumber(offsets_share, aimed_number, before);
+            squares += label * label;
+        }
+        for (raw[offset_count..]) |stiffness| {
+            const stiffness_wide: f64 = stiffness;
+            squares += stiffness_wide * stiffness_wide;
+        }
+    }
+    const expected_rms: f32 = @floatCast(@sqrt(squares / float64(envs * action_width)));
+    // THE DECISION MEASURED, and the same decision again from the same slots, not measured.
+    var student_judging: Resident(zn_mlp).Judging = learner.lendJudging();
+    const student_actor: track.Actor = student_judging.actor(.student);
+    student_judging.beginStudentGaps();
+    student_actor.act(student_actor.context, fleet, slots);
+    const gaps: resident.StudentGaps = student_judging.endStudentGaps();
+    const measured_slots: []f32 = try gpa.dupe(f32, slots);
+    defer gpa.free(measured_slots);
+    @memcpy(slots, slots_before);
+    student_actor.act(student_actor.context, fleet, slots);
+    try expectEqualSlices(f32, slots, measured_slots);
+    report.print("\n  a student's gaps at rest: {d:.5} measured, {d:.5} from its teacher's labels\n", .{
+        gaps.firstSecondRms(),
+        expected_rms,
+    });
+    try expect(expected_rms > 0);
+    try expectEqual(@as(u64, envs * action_width), gaps.first_second_numbers);
+    try expectEqual(@as(u64, 0), gaps.after_numbers);
+    try expectApproxEqRel(expected_rms, gaps.firstSecondRms(), 1e-6);
+}
+
 test "robot_track_resident: two clips in one run - every character keeps its own, every record reads its own rows" {
     // The learner on a fleet of two different clips, each character fixed to one (character i on clip i mod 2). After
     // 300 exploring steps - with restarts among them - every step the replay holds is on its character's clip, and
@@ -2518,10 +3032,10 @@ test "robot_track_resident: two clips in one run - every character keeps its own
         while (index < written) : (index += 1) {
             try expectEqual(@as(u16, @intCast(own_clip)), fleet.replay.clipAt(env, index));
         }
-        // The record the learner last staged for this character: its table row inside its clip's rows.
+        // The record the learner last staged for this character: its playhead's row inside its clip's rows.
         const data: @TypeOf(learner.data) = learner.data;
         const record: []const f32 = data.staging[env * data.ring.record ..][0..data.ring.record];
-        const table_row: u32 = @trunc(record[zn_mlp.latRecordTableRow(data.features, data.actions)]);
+        const table_row: u32 = @trunc(record[zn_mlp.latRecordClock(data.features, data.actions)]);
         const first_row: u32 = data.clip_rows[own_clip];
         const row_count: u32 = @intCast(fleet.clips[own_clip].frame_count);
         try expect(table_row >= first_row and table_row < first_row + row_count);
@@ -2692,6 +3206,62 @@ test "robot_track_resident: the warm-up folds the statistics and updates nothing
     try expect(!eql(f32, weights_before, trained[0..network_floats]));
 }
 
+test "robot_track_resident: a run stops at its count of training rounds, its warm-up's rounds not counted" {
+    // THE TRAINER's LIMIT (`lab.GenoControls.limitReached`, the first check's `stop_after_training_rounds`) on a
+    // learner that warms up for one round (24 decisions, 12 a round, the round that reaches 24 the first to train):
+    // driven round by round until the limit says stop, as the trainer's loop is, it stops after its warm-up's round
+    // and then exactly the 3 rounds of training asked for - each with its updates.
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.init(gpa);
+    defer setup.deinit();
+    const fleet: *track.Fleet = setup.fleet;
+    const f: usize = track.localSize(fleet.m.body_count);
+    const mean: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(mean);
+    const spread: []f32 = try gpa.alloc(f32, f);
+    defer gpa.free(spread);
+    @memset(mean, 0.0);
+    @memset(spread, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+        .rows = 8,
+        .window = 8,
+        .hidden = 16,
+        .policy_hidden = 16,
+        .collect = 12,
+        .warmup_decisions = 24,
+    });
+    defer learner.deinit();
+    host.element_count = @max(learner.data.end, learner.params_end);
+    const controls: lab.GenoControls = .{ .stop_after_training_rounds = 3 };
+    const most_rounds: u32 = 10;
+    var rounds: u32 = 0;
+    var warm_up_rounds: u32 = 0;
+    while (!controls.limitReached(0, learner.policy_updates, learner.training_rounds)) : (rounds += 1) {
+        if (rounds >= most_rounds) {
+            report.failure("the run did not stop within {d} rounds: {d} rounds of training\n", .{
+                most_rounds,
+                learner.training_rounds,
+            });
+            return error.RunDidNotStop;
+        }
+        // A round of the warm-up is one that leaves the count of training rounds where it was.
+        const trained_before: u64 = learner.training_rounds;
+        learner.simulateAndTrain();
+        const is_warm_up_round: bool = learner.training_rounds == trained_before;
+        if (is_warm_up_round) {
+            warm_up_rounds += 1;
+        }
+    }
+    try expectEqual(@as(u32, 1), warm_up_rounds);
+    try expectEqual(@as(u32, 4), rounds);
+    try expectEqual(@as(u64, 3), learner.training_rounds);
+    // Each round of training updated the world model and the policy once.
+    try expectEqual(@as(u32, 3), learner.world_updates);
+    try expectEqual(@as(u32, 3), learner.policy_updates);
+}
+
 test "robot_track_resident: the rates' schedule - every network's rate on its cosine, the floor after it" {
     // A learner with a critic and a flow, its rates on a cosine over four updates to 0.03 of their bases. After each
     // round, the critic's rate is its base times the schedule's share at the critic's own count, and the flow's at
@@ -2797,9 +3367,10 @@ test "robot_track_resident: a planning decision waits for its round's last step 
 
 test "robot_track_resident: the policy's starts inside returns - all of them at a share of 1, before a loss at 0" {
     // A learner on a fleet with an aftermath and returns, its untrained policy falling. With every start to be drawn
-    // inside a return, each start the policy stages is a record after a loss; with none, the policy stages exactly
-    // the starts `before_loss` draws from the same random stream (`track.Replay.Books.sampleStart`) - a learner
-    // without returns takes nothing more from it.
+    // inside a return, each start the policy stages is a record after a loss, flagged so - and its loss, which learns
+    // those windows under the distance, finds every row flagged once the starts are gathered; with none, the policy
+    // stages exactly the starts `before_loss` draws from the same random stream (`track.Replay.Books.sampleStart`),
+    // none flagged - a learner without returns takes nothing more from it.
     const gpa: Allocator = testing_allocator;
     var setup: kit_tests.FleetSetup = undefined;
     try setup.init(gpa);
@@ -2829,6 +3400,9 @@ test "robot_track_resident: the policy's starts inside returns - all of them at 
         .policy_hidden = 32,
         .collect = 32,
         .return_window_share = 1,
+        .policy_objective = .super_mimic_reward,
+        .policy_bootstrap = false,
+        .return_distance_weight = 0.05,
     });
     defer learner.deinit();
     learner.act(300, 1.0);
@@ -2837,6 +3411,17 @@ test "robot_track_resident: the policy's starts inside returns - all of them at 
     try expect(learner.drawPolicyStarts(0));
     for (learner.starts) |start| {
         try expect(fleet.replay.afterLossAt(start.env, start.index));
+        try expect(start.inside_return);
+    }
+    // Gathered, every row's flag in the loss's own column (`LatentKit.ImaginedRoot.ReturnDistance`).
+    const root: kit_mod.LatentKit(zn_mlp).ImaginedRoot = learner.kit.imagined_root orelse return error.NoImaginedRoot;
+    const return_distance: kit_mod.LatentKit(zn_mlp).ImaginedRoot.ReturnDistance = root.returnDistance() orelse
+        return error.NoReturnDistance;
+    host.element_count = 0xffff_ffff;
+    learner.data.gather(&learner.kit, 0);
+    const gathered: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    for (gathered[return_distance.rows_at..][0..learner.kit.rows]) |flag| {
+        try expectEqual(@as(f32, 1), flag);
     }
     // A share of 0: the starts `before_loss` draws from the same stream, one draw a start - the ring holds every
     // record, so none is drawn again - and nothing else taken from it.
@@ -2853,6 +3438,7 @@ test "robot_track_resident: the policy's starts inside returns - all of them at 
         try expectEqual(@as(usize, start.env), drawn.env);
         try expectEqual(start.index, drawn.first);
         try expect(!fleet.replay.afterLossAt(start.env, start.index));
+        try expect(!start.inside_return);
     }
 }
 
@@ -2861,8 +3447,10 @@ test "robot_track_resident: a policy's start gathers what its window would - goa
     // from its replay, are staged as windows (`stageStarts`) and gathered - the reference; their first records are then
     // staged as starts (`stagePolicyStarts`) and gathered again, over blocks first filled with NaN. A start's rows come
     // from the clip's tables, a window's from its records: along an unbroken horizon they are the same rows, so the
-    // first state, every goal and reference, the root's blocks and the action given before the start - all a rollout
-    // reads - are the window's to the bit, and none is left unwritten.
+    // first state, every goal and reference, the first root and the action given before the start - all a rollout
+    // reads - are the window's to the bit, and none is left unwritten. The second root block alone differs, by design:
+    // a start's holds the reference's root at each step's goal, what the policy's rollout is judged against; a
+    // window's the root each record holds, what the world model's rollout over it is judged against.
     const gpa: Allocator = testing_allocator;
     var setup: kit_tests.FleetSetup = undefined;
     try setup.init(gpa);
@@ -2958,10 +3546,38 @@ test "robot_track_resident: a policy's start gathers what its window would - goa
     const roots_alike: bool =
         eql(f32, from_windows[root.roots_at..][0..first_roots], from_starts[root.roots_at..][0..first_roots]);
     checks.holds(roots_alike, "the first roots differ\n", .{});
-    const goal_roots: usize = horizon * rows * pose_numbers;
-    const goal_roots_alike: bool =
-        eql(f32, from_windows[root.goal_roots_at..][0..goal_roots], from_starts[root.goal_roots_at..][0..goal_roots]);
-    checks.holds(goal_roots_alike, "the goals' roots differ\n", .{});
+    // The second root block, step by step: the start's the table row's root its window's record holds, the window's
+    // the record's own root.
+    const ring: kit_mod.RecordRing = learner.data.ring;
+    const records: []f32 = try gpa.alloc(f32, learner.data.ring_end);
+    defer gpa.free(records);
+    host.readRange(.ring, 0, records);
+    const table_width: u32 = zn_mlp.latTableWidth(features, references);
+    const table_root: u32 = zn_mlp.latTableRootPose(features, references);
+    const record_root: u32 = zn_mlp.latRecordRootPose(features, kit.actions);
+    // A record's playhead at the clips' own speed: its origin's row and its steps, one row a physics step.
+    const record_playhead: u32 = zn_mlp.latRecordClock(features, kit.actions);
+    var starts_aim_at_the_reference: bool = true;
+    var windows_hold_the_records: bool = true;
+    for (learner.starts[0..rows], 0..) |start, row| {
+        for (1..horizon + 1) |step| {
+            const slot: u64 = (start.index + step) % ring.capacity;
+            const record_at: u64 = ring.at + (slot * ring.envs + start.env) * ring.record;
+            const origin_row: u32 = @trunc(records[record_at + record_playhead]);
+            const steps_played: u32 = @trunc(records[record_at + record_playhead + 1]);
+            const table_row: u32 = origin_row + steps_played;
+            const table_root_at: usize = learner.data.table_at + table_row * table_width + table_root;
+            const block_at: usize = root.goal_roots_at + ((step - 1) * rows + row) * pose_numbers;
+            const reference_root: []const f32 = from_starts[table_root_at..][0..pose_numbers];
+            const recorded_root: []const f32 = records[record_at + record_root ..][0..pose_numbers];
+            starts_aim_at_the_reference = starts_aim_at_the_reference and
+                eql(f32, from_starts[block_at..][0..pose_numbers], reference_root);
+            windows_hold_the_records = windows_hold_the_records and
+                eql(f32, from_windows[block_at..][0..pose_numbers], recorded_root);
+        }
+    }
+    checks.holds(starts_aim_at_the_reference, "a start's second root block is not the reference's roots\n", .{});
+    checks.holds(windows_hold_the_records, "a window's second root block is not its records' roots\n", .{});
     const actions_before: usize = rows * kit.actions;
     const applied_alike: bool = eql(
         f32,
@@ -2970,6 +3586,208 @@ test "robot_track_resident: a policy's start gathers what its window would - goa
     );
     checks.holds(applied_alike, "the actions given before the starts differ\n", .{});
     try checks.finish();
+}
+
+/// The clock record `index` of character `env` holds (`track.Replay.appendStep`): its playhead, its placement, its
+/// blend.
+fn clockOfRecord(replay: track.Replay, env: usize, index: u64) rbt.ReferenceClock {
+    const clock: rbt.ReferenceClock = .{
+        .head = replay.playheadAt(env, index),
+        .placement = replay.placementAt(env, index),
+        .blend = replay.blendAt(env, index),
+    };
+    return clock;
+}
+
+/// The largest gap between two runs of numbers, number by number.
+fn largestGap(a: []const f32, b: []const f32) f32 {
+    var largest: f32 = 0;
+    for (a, b) |a_number, b_number| {
+        largest = @max(largest, @abs(a_number - b_number));
+    }
+    return largest;
+}
+
+test "robot_track_resident: what the policy acts from is what it learns from - each goal a decision ahead, blends too" {
+    // A learner on a fleet of the two clips at two physics steps a decision, each new episode's reference played at a
+    // speed within 0.2 of its clip's own and blended across the clips three times a second, 0.15 s a blend. Before
+    // every decision each character's goal - what its policy acts from (`Resident.featuresOf`) - is kept beside the
+    // record the decision writes. The windows of the policy's horizon gathered from those records (one segment each,
+    // every record in the ring) hold at every step the goal its decision acted from: the reference a decision ahead
+    // (`Fleet.clockAhead`), the learner reading it from the next record's clock and its tables, the fleet from its own
+    // clock and the clips' frames - and at the first row the root target. Blends and speeds other than 1 are met. The
+    // reference a physics step ahead, where the servo aims, is not that goal: its gap is a hundred times the bar. And
+    // a start's carried clocks gather its window's goals to the bit wherever the window's records run on as a clock
+    // carried with nothing drawn between (`Fleet.clockCarried`).
+    const gpa: Allocator = testing_allocator;
+    var setup: kit_tests.FleetSetup = undefined;
+    try setup.initTwoClips(gpa);
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const decisions: u32 = 120;
+    const physics_steps: u32 = 2;
+    const blending_fleet: *track.Fleet = try .init(gpa, m, &.{ &setup.clip, &setup.second_clip.? }, .{
+        .envs = 4,
+        .capacity = decisions + 8,
+        .clip_assignment = .by_character,
+        .decide_every = physics_steps,
+        .reference_speed_range = 0.2,
+        .blends = .{ .rate_per_second = 3, .seconds = 0.15, .across_clips = true },
+    });
+    setup.fleet.deinit();
+    setup.fleet = blending_fleet;
+    const fleet: *track.Fleet = setup.fleet;
+    fleet.options.task.termination.grace_steps = 0;
+    const feature_count: usize = track.localSize(m.body_count);
+    const mean: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(mean);
+    const spread: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spread);
+    for (mean, spread, 0..) |*mu, *sigma, c| {
+        mu.* = 0.01 * float(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * float(c % 17);
+    }
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+        .rows = 8,
+        .window = 8,
+        .hidden = 16,
+        .policy_hidden = 16,
+        .collect = 4,
+        .root_target = true,
+    });
+    defer learner.deinit();
+    host.element_count = @max(learner.data.end, learner.params_end);
+    // EVERY DECISION's GOAL, kept by the record the decision writes, [env][record][number]; and beside it the reference
+    // a physics step ahead - the servo's aim - normalised as the goal's features are, [env][record][feature].
+    const envs: usize = fleet.options.envs;
+    const goal_width: usize = learner.host.goal.len;
+    const acted_goals: []f32 = try gpa.alloc(f32, envs * decisions * goal_width);
+    defer gpa.free(acted_goals);
+    const servo_aims: []f32 = try gpa.alloc(f32, envs * decisions * feature_count);
+    defer gpa.free(servo_aims);
+    var aim_scratch: track.ReferenceScratch = try .init(gpa, m);
+    defer aim_scratch.deinit(gpa);
+    const raw: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(raw);
+    for (0..decisions) |_| {
+        for (0..envs) |env| {
+            const record: usize = @intCast(fleet.replay.written[env]);
+            learner.featuresOf(fleet, env);
+            @memcpy(acted_goals[(env * decisions + record) * goal_width ..][0..goal_width], learner.host.goal);
+            const aim_clock: rbt.ReferenceClock = fleet.clockAhead(env, 1);
+            fleet.referenceFeaturesOfClock(fleet.clips[fleet.clip_of[env]], aim_clock, raw, &aim_scratch);
+            learner.norm.toNormal(raw, servo_aims[(env * decisions + record) * feature_count ..][0..feature_count]);
+        }
+        learner.act(1, 1.0);
+    }
+    // THE WINDOWS AND THE STARTS, eight gathers of the kit's rows: the policy's horizon before a loss, one segment.
+    const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
+    const horizon: u32 = learner.policy_window_records;
+    const books: track.Replay.Books = fleet.replay.books();
+    const range: kit_mod.RecordRing.HeldSteps = learner.data.ring.held() orelse return error.NoRecords;
+    const acts_floats: usize = learner.buffers_used.acts_floats;
+    const from_windows: []f32 = try gpa.alloc(f32, acts_floats);
+    defer gpa.free(from_windows);
+    const from_starts: []f32 = try gpa.alloc(f32, acts_floats);
+    defer gpa.free(from_starts);
+    const rows: u32 = kit.rows;
+    const lead: u32 = kit.lead;
+    const step_seconds: f32 = m.opt.timestep;
+    var rng: Random.DefaultPrng = .init(5);
+    var largest_goal_gap: f32 = 0;
+    var largest_target_gap: f32 = 0;
+    var largest_aim_gap: f32 = 0;
+    var largest_unblended_aim_gap: f32 = 0;
+    var steps_blending: u32 = 0;
+    var steps_at_other_speeds: u32 = 0;
+    var steps_unbroken: u32 = 0;
+    var steps_broken: u32 = 0;
+    var starts_hold_their_windows: bool = true;
+    for (0..8) |_| {
+        for (learner.starts) |*start| {
+            var tries: u32 = 0;
+            start.* = while (tries < 64) : (tries += 1) {
+                const window: track.Replay.Window =
+                    books.sampleWindowStarting(rng.random(), horizon, .before_loss) orelse return error.NoWindow;
+                if (resident.windowStartInRing(books, range, window, horizon)) |in_ring| {
+                    break in_ring;
+                }
+            } else return error.NoWindow;
+        }
+        learner.data.stageStarts(learner.starts, 0, horizon);
+        learner.data.gather(kit, 0);
+        host.readRange(.acts, 0, from_windows);
+        learner.data.stagePolicyStarts(learner.starts, 1, horizon);
+        learner.data.gather(kit, 1);
+        host.readRange(.acts, 0, from_starts);
+        for (learner.starts[0..rows], 0..) |start, row| {
+            const env: usize = start.env;
+            const first_clip: usize = fleet.replay.clipAt(env, start.index);
+            const first_clock: rbt.ReferenceClock = clockOfRecord(fleet.replay, env, start.index);
+            for (1..horizon + 1) |step| {
+                // The decision of block `step - 1` was taken at record `start.index + step - 1`; its goal is read
+                // from the next record's clock.
+                const acted_record: usize = @intCast(start.index + step - 1);
+                const acted_at: usize = env * decisions + acted_record;
+                const acted: []const f32 = acted_goals[acted_at * goal_width ..][0..goal_width];
+                const aimed: []const f32 = servo_aims[acted_at * feature_count ..][0..feature_count];
+                const row_at: usize = kit.blockX(@intCast(step - 1)) + row * kit.width;
+                const gathered: []const f32 = from_windows[row_at..][0..lead];
+                const gathered_features: []const f32 = gathered[0..feature_count];
+                largest_goal_gap = @max(largest_goal_gap, largestGap(acted[0..feature_count], gathered_features));
+                const aim_gap: f32 = largestGap(aimed, gathered_features);
+                largest_aim_gap = @max(largest_aim_gap, aim_gap);
+                if (step == 1) {
+                    const target_gap: f32 = largestGap(acted[feature_count..goal_width], gathered[feature_count..lead]);
+                    largest_target_gap = @max(largest_target_gap, target_gap);
+                }
+                const goal_record: u64 = start.index + step;
+                const goal_clock: rbt.ReferenceClock = clockOfRecord(fleet.replay, env, goal_record);
+                const blend_moves: bool = goal_clock.blend.isBlending() and
+                    goal_clock.blend.progressAt(goal_clock.head.steps, step_seconds).done > 0;
+                steps_blending += @intFromBool(blend_moves);
+                steps_at_other_speeds += @intFromBool(goal_clock.head.speed != 1);
+                // The servo's aim outside a blend: the gap a physics step of the motion makes alone.
+                if (!goal_clock.blend.isBlending()) {
+                    largest_unblended_aim_gap = @max(largest_unblended_aim_gap, aim_gap);
+                }
+                // Unbroken: the goal's record holds the first record's clock carried as many decisions on.
+                const carried: rbt.ReferenceClock =
+                    fleet.clockCarried(first_clip, first_clock, @as(u32, @intCast(step)) * physics_steps);
+                const same_clip: bool = fleet.replay.clipAt(env, goal_record) == first_clip;
+                const same_clock: bool = eql(u8, asBytes(&carried.numbers()), asBytes(&goal_clock.numbers()));
+                if (!same_clip or !same_clock) {
+                    steps_broken += 1;
+                    continue;
+                }
+                steps_unbroken += 1;
+                const start_goal: []const f32 = from_starts[row_at..][0..feature_count];
+                const start_holds: bool = eql(u8, sliceAsBytes(start_goal), sliceAsBytes(gathered_features));
+                starts_hold_their_windows = starts_hold_their_windows and start_holds;
+            }
+        }
+    }
+    report.print("\n  each goal a decision ahead: the largest gap {e:.2} (the root target's {e:.2}); " ++
+        "the servo's aim's {e:.3} ({e:.3} outside a blend); {d} steps blending, {d} at other speeds, {d} unbroken, " ++
+        "{d} broken\n", .{
+        largest_goal_gap,
+        largest_target_gap,
+        largest_aim_gap,
+        largest_unblended_aim_gap,
+        steps_blending,
+        steps_at_other_speeds,
+        steps_unbroken,
+        steps_broken,
+    });
+    const bar: f32 = 1e-4;
+    try expect(largest_goal_gap < bar);
+    try expect(largest_target_gap < bar);
+    try expect(largest_aim_gap > 100 * bar);
+    try expect(steps_blending > 0);
+    try expect(steps_at_other_speeds > 0);
+    try expect(steps_unbroken > 0);
+    try expect(starts_hold_their_windows);
 }
 
 test "robot_track_resident: steps in an aftermath are not watched - the time to failure counts only time at risk" {
@@ -3321,6 +4139,18 @@ const HandKeptTrainer = struct {
         options: resident.Options,
         step_count: usize,
     ) !void {
+        const default_task: track.Task = .{};
+        return self.initWithTask(gpa, options, step_count, default_task);
+    }
+
+    /// `init`, with the fleet's task `task` in place of the default one - a task naming the robot's feet, say.
+    fn initWithTask(
+        self: *HandKeptTrainer,
+        gpa: Allocator,
+        options: resident.Options,
+        step_count: usize,
+        task: track.Task,
+    ) !void {
         // The whole struct first, every field named; each is made in its turn below.
         self.* = .{
             .setup = undefined,
@@ -3331,6 +4161,7 @@ const HandKeptTrainer = struct {
         };
         try self.setup.init(gpa);
         errdefer self.setup.deinit();
+        try self.setup.useTask(task);
         const fleet: *track.Fleet = self.setup.fleet;
         const feature_count: usize = track.localSize(fleet.m.body_count);
         self.mean = try gpa.alloc(f32, feature_count);
@@ -3347,7 +4178,7 @@ const HandKeptTrainer = struct {
         const input_width: u32 = kit.lead + kit.features;
         try self.learner.acceptDeviceActing(0, world_count, input_width, kit.actions);
         self.host.element_count = @max(self.learner.data.end, self.learner.params_end);
-        self.learner.data.uploadTables(fleet);
+        _ = try self.learner.data.uploadTables(fleet);
         self.stepWithBooksKeptByHand(step_count);
     }
 
@@ -3398,15 +4229,15 @@ const HandKeptTrainer = struct {
 
 test "robot_track_resident: the world model's windows and the policy's starts reach the fall, each at its share" {
     // Books kept by hand (`HandKeptTrainer`) over 32 records of every character, the episode lost at record 23 - the
-    // last of its segment, as plain SuperTrack's fleet ends an episode at its loss, no aftermath - and a new segment
-    // from 24, too short for any window. The world model's windows are 8 decisions long (9 records), the policy's
-    // horizon 16. Of the 24 first records a ring of 32 offers a window of 8, the 16 inside the first segment are
-    // windows, and one of them - from record 15 - ends on the transition into the loss: 1 in 16 of the world model's
-    // windows, within 4 standard deviations over 2,000 draws, where a window as long as the policy's would never
-    // reach it. The records track the clip's last 32 frames, record 31 its last: a policy's start needs 16 frames of
-    // clip after it, so records 0 to 15 are starts and no start runs past its clip; and of those, 8 to 15 lie in the
-    // last horizon before the loss - a half of the starts, within 4 standard deviations, where windows of the
-    // policy's horizon never began there.
+    // last of its segment, the fallen state - and a new segment from 24. The world model's windows are 8 decisions
+    // long (9 records), the policy's horizon 16, and the windows are drawn across cuts: a ring of 32 offers a window
+    // of 8 from records 0 to 23, record 23 begins no transition of its segment, so the first records are 0 to 22,
+    // each window counting min(8, 23 - first) of its steps. The transition into the loss (22 to 23) is counted by the
+    // windows from 15 to 22: 8 in 23 of the world model's windows, within 4 standard deviations over 2,000 draws,
+    // where windows kept inside the segment would count it in only the one from record 15. The records track the
+    // clip's last 32 frames, record 31 its last: a policy's start needs 16 frames of clip after it, so records 0 to 15
+    // are starts and no start runs past its clip; and of those, 8 to 15 lie in the last horizon before the loss - a
+    // half of the starts, within 4 standard deviations, where windows of the policy's horizon never began there.
     const gpa: Allocator = testing_allocator;
     const options: resident.Options = .{
         .rows = 8,
@@ -3450,30 +4281,34 @@ test "robot_track_resident: the world model's windows and the policy's starts re
         }
         books.appendStep(moments);
     }
-    // THE WORLD MODEL's WINDOWS: 250 batches of 8.
+    // THE WORLD MODEL's WINDOWS: 250 batches of 8, drawn across cuts.
+    try expect(learner.windowsCrossCuts());
     const batches: usize = 250;
     const window_steps: u64 = learner.world_window_records;
-    const last_window_start: u64 = loss_record - window_steps;
-    var ending_on_the_loss: usize = 0;
-    var starts_seen: [16]bool = @splat(false);
+    const first_counting_the_loss: u64 = loss_record - window_steps;
+    var counting_the_loss: usize = 0;
+    var starts_seen: [23]bool = @splat(false);
     for (0..batches) |_| {
-        try expect(learner.drawWindows(0, .anywhere));
+        try expect(learner.drawWindows(0));
         for (learner.starts) |start| {
-            // Inside the first segment, whole: no window crosses the loss into the next episode.
-            try expect(start.index <= last_window_start);
+            // From the first segment, never its last record, each counting its steps up to the loss.
+            try expect(start.index < loss_record);
+            const steps_to_the_loss: u64 = loss_record - start.index;
+            const counted_steps: u64 = @min(window_steps, steps_to_the_loss);
+            try expectEqual(@as(?u32, @intCast(counted_steps)), start.counted_steps);
             starts_seen[@intCast(start.index)] = true;
-            if (start.index == last_window_start) {
-                ending_on_the_loss += 1;
+            if (start.index >= first_counting_the_loss) {
+                counting_the_loss += 1;
             }
         }
     }
     const draws: f64 = float64(batches * options.rows);
-    const share: f64 = 1.0 / 16.0;
+    const share: f64 = 8.0 / 23.0;
     const expected: f64 = draws * share;
     const deviation: f64 = @sqrt(draws * share * (1.0 - share));
-    const found: f64 = float64(ending_on_the_loss);
-    report.print("\n  the world model's windows ending on the loss: {d} of {d:.0} (expected {d:.1}, sd {d:.1})\n", .{
-        ending_on_the_loss,
+    const found: f64 = float64(counting_the_loss);
+    report.print("\n  the world model's windows counting the loss: {d} of {d:.0} (expected {d:.1}, sd {d:.1})\n", .{
+        counting_the_loss,
         draws,
         expected,
         deviation,
@@ -3548,7 +4383,7 @@ test "robot_track_resident: the skip head's batches - its schedule from the reco
         learner.skip_schedule[0] == 4 and learner.skip_schedule[1] == 4;
     checks.holds(schedule_is_two_of_four, "the skip schedule is {any}\n", .{learner.skip_schedule});
     // THE GATHER ON THE SCHEDULE, against the ring read back.
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     const schedule: kit_mod.GatherSchedule = .{ .steps = 2, .records = 8, .at = learner.skip_schedule_at };
     learner.data.gatherOnSchedule(kit, 0, schedule);
     const acts: []f32 = try gpa.alloc(f32, learner.data.end);
@@ -3642,7 +4477,7 @@ test "robot_track_resident: the skip head's consistency - the averaged one-step 
     const f: u32 = kit.features;
     const rows: u32 = kit.rows;
     // BY HAND: the windows drawn and gathered, the actions held, the starting model chained four steps.
-    try expect(learner.drawWindows(0, .anywhere));
+    try expect(learner.drawWindows(0));
     learner.data.gather(kit, 0);
     kit.pipe.params = .{
         .rows = rows,
@@ -3735,6 +4570,574 @@ test "robot_track_resident: the skip head's consistency - the averaged one-step 
     try checks.finish();
 }
 
+test "robot_track_resident: the root imagined unread - the reward logged, the slots zeros, the update its own" {
+    // EVERY LEARNER IMAGINES THE ROOT (`LatentKit.ImaginedRoot`): here with the root target off, so the policy reads
+    // none of it. Two hand-kept trainers alike, the second's root taken away, each given one world model update and
+    // one policy update on the CPU twin:
+    //   - the first's log holds SuperMimic's reward in imagination - the policy's rollout and the world model's own,
+    //     each total in [0, 5], 5 a state on its reference - and the tilt's two errors, each a distance between two
+    //     unit directions, in [0, 2];
+    //   - the root target's slots in every row of the first's policy rollout are zeros;
+    //   - both trainers' networks after the two updates are the same, bit for bit: the root unread changes no update.
+    const gpa: Allocator = testing_allocator;
+    var options: resident.Options = handKeptOptions(.{});
+    options.root_target = false;
+    var with_root: HandKeptTrainer = undefined;
+    try with_root.init(gpa, options, 40);
+    defer with_root.deinit(gpa);
+    var without_root: HandKeptTrainer = undefined;
+    try without_root.init(gpa, options, 40);
+    defer without_root.deinit(gpa);
+    var checks: report.Checks = .{};
+    const root: kit_mod.LatentKit(zn_mlp).ImaginedRoot = with_root.learner.kit.imagined_root orelse
+        return error.NoImaginedRoot;
+    checks.holds(!root.feeds_policy and root.gradient_at == null and !root.hasCost(), "the root target off, a " ++
+        "root the policy reads\n", .{});
+    without_root.learner.kit.imagined_root = null;
+    for ([_]*HandKeptTrainer{ &with_root, &without_root }) |trainer| {
+        const learner: *Resident(zn_mlp) = trainer.learner;
+        learner.kit.pipe.beginRecording();
+        learner.trainWorld(0);
+        learner.trainPolicy(1);
+        learner.kit.pipe.submitRecording();
+        learner.syncMirror();
+        learner.refreshDeviceStats();
+    }
+    // The log's numbers.
+    const stats: kit_mod.DeviceStats = with_root.learner.device_stats;
+    const most: f32 = (track.SuperMimicScales{}).maxStepTracking();
+    const rewards = [_]f32{ stats.policy_super_mimic_reward, stats.world_super_mimic_reward };
+    for (rewards) |reward| {
+        checks.holds(isFinite(reward) and reward >= 0 and reward <= most, "a reward in imagination of {d}\n", .{
+            reward,
+        });
+    }
+    const tilts = [_]f32{ stats.world_tilt_error_up, stats.world_tilt_error_root };
+    for (tilts) |tilt_error| {
+        checks.holds(isFinite(tilt_error) and tilt_error >= 0 and tilt_error <= 2, "a tilt's error of {d}\n", .{
+            tilt_error,
+        });
+    }
+    // The slots: zeros in every row of the policy's rollout.
+    const kit: *const kit_mod.LatentKit(zn_mlp) = &with_root.learner.kit;
+    const acts: []f32 = try gpa.alloc(f32, with_root.learner.data.end);
+    defer gpa.free(acts);
+    with_root.host.readRange(.acts, 0, acts);
+    const root_target_size: u32 = @intCast(rbt.root_target_size);
+    var slots_zero: bool = true;
+    for (0..kit.steps) |step| {
+        for (0..kit.rows) |row| {
+            const slots_at: usize = kit.blockX(@intCast(step)) + row * kit.width + kit.features;
+            for (acts[slots_at..][0..root_target_size]) |slot| {
+                slots_zero = slots_zero and slot == 0;
+            }
+        }
+    }
+    checks.holds(slots_zero, "a root target's slot written in the policy's rollout\n", .{});
+    // The networks: the same, bit for bit.
+    const network_floats: u32 = kit.p_at + kit.policy_count;
+    const with_weights: []f32 = try gpa.alloc(f32, network_floats);
+    defer gpa.free(with_weights);
+    const without_weights: []f32 = try gpa.alloc(f32, network_floats);
+    defer gpa.free(without_weights);
+    with_root.host.readRange(.params, 0, with_weights);
+    without_root.host.readRange(.params, 0, without_weights);
+    checks.holds(eql(f32, with_weights, without_weights), "the root unread changed the networks' updates\n", .{});
+    try checks.finish();
+}
+
+test "robot_track_resident: the reward's contacts and joint limits - from the tables, both in the log" {
+    // A hand-kept trainer whose task names the robot's feet, its policy's loss SuperMimic's reward: the reward charges
+    // the contact term, at the feet the tables were read with, and the joint limits, at the boxes of the fleet's balls.
+    // After one policy update, every row's contacts at every decision's goal are those of its start's clip `k`
+    // decisions on - the table row the start record's plus k, a decision a frame here (`lat_gather_policy_starts`);
+    // the limits table holds a row for each body hung by one boxed ball and zeros for every other
+    // (`rbt.ModelBallLimits`); the contact term in the log is in [0, 2], the joints' excess 0 or more and the survival
+    // past the horizon in [0, 1], at SuperMimic's fall in the fleet's metres; and the policy learned, finitely.
+    const gpa: Allocator = testing_allocator;
+    var options: resident.Options = handKeptOptions(.{});
+    options.policy_objective = .super_mimic_reward;
+    const task: track.Task = .{ .contact_feet = .{ "foot_left", "foot_right" } };
+    var trainer: HandKeptTrainer = undefined;
+    try trainer.initWithTask(gpa, options, 40, task);
+    defer trainer.deinit(gpa);
+    const learner: *Resident(zn_mlp) = trainer.learner;
+    const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
+    var checks: report.Checks = .{};
+    const root: kit_mod.LatentKit(zn_mlp).ImaginedRoot = kit.imagined_root orelse return error.NoImaginedRoot;
+    const reward: kit_mod.LatentKit(zn_mlp).ImaginedRoot.ImaginedReward = root.reward orelse return error.NoReward;
+    const contacts: kit_mod.LatentKit(zn_mlp).ImaginedRoot.ImaginedContacts = reward.contacts orelse
+        return error.NoContactTerm;
+    const limits: kit_mod.LatentKit(zn_mlp).ImaginedRoot.JointLimits = reward.limits orelse
+        return error.NoJointLimits;
+    checks.holds(limits.at == learner.data.limits_at, "the limits at {d}, the tables' upload wrote them at {d}\n", .{
+        limits.at,
+        learner.data.limits_at,
+    });
+    const named: [2]usize = (try track.contactFeet(task.contact_feet, trainer.setup.imported.names)).?;
+    checks.holds(eql(usize, &contacts.feet, &named), "the term's feet {any}, the task's {any}\n", .{
+        contacts.feet,
+        named,
+    });
+    const policy_before: []f32 = try gpa.alloc(f32, kit.policy_count);
+    defer gpa.free(policy_before);
+    trainer.host.readRange(.params, kit.p_at, policy_before);
+    learner.kit.pipe.beginRecording();
+    learner.trainPolicy(0);
+    learner.kit.pipe.submitRecording();
+    learner.syncMirror();
+    learner.refreshDeviceStats();
+    checks.holds(learner.policy_updates == 1, "{d} policy updates\n", .{learner.policy_updates});
+    // The goals' contacts, in their block past the resident's data, against the tables.
+    const acts: []f32 = try gpa.alloc(f32, learner.data.end);
+    defer gpa.free(acts);
+    trainer.host.readRange(.acts, 0, acts);
+    const contact_floats: u32 = kit_mod.LatentKit(zn_mlp).ImaginedRoot.contactBlockFloats(kit.steps, kit.rows);
+    const gathered_contacts: []f32 = try gpa.alloc(f32, contact_floats);
+    defer gpa.free(gathered_contacts);
+    trainer.host.readRange(.acts, contacts.at, gathered_contacts);
+    const records: []f32 = try gpa.alloc(f32, learner.data.ring_end);
+    defer gpa.free(records);
+    trainer.host.readRange(.ring, 0, records);
+    const ring: kit_mod.RecordRing = learner.data.ring;
+    const f: u32 = kit.features;
+    const table_width: u32 = zn_mlp.latTableWidth(f, kit.references);
+    const table_contacts: u32 = zn_mlp.latTableContacts(f, kit.references);
+    try expectEqual(@as(u32, 1), learner.data.decision_frames);
+    var goals_hold_the_tables: bool = true;
+    for (learner.starts[0..kit.rows], 0..) |start, row| {
+        const start_slot: u64 = start.index % ring.capacity;
+        const start_record_at: u64 = ring.at + (start_slot * ring.envs + start.env) * ring.record;
+        const start_playhead_at: u64 = start_record_at + zn_mlp.latRecordClock(f, kit.actions);
+        const start_origin_row: u32 = @trunc(records[start_playhead_at]);
+        const start_steps: u32 = @trunc(records[start_playhead_at + 1]);
+        const start_table_row: u32 = start_origin_row + start_steps;
+        for (1..kit.steps + 1) |step| {
+            const table_row: u32 = start_table_row + @as(u32, @intCast(step));
+            const feet_floats: u32 = zn_mlp.lat_table_contacts;
+            const tabled_at: u32 = learner.data.table_at + table_row * table_width + table_contacts;
+            const tabled: []const f32 = acts[tabled_at..][0..feet_floats];
+            const state_in_block: usize = (step - 1) * kit.rows + row;
+            const gathered: []const f32 = gathered_contacts[feet_floats * state_in_block ..][0..feet_floats];
+            goals_hold_the_tables = goals_hold_the_tables and eql(f32, tabled, gathered);
+        }
+    }
+    checks.holds(goals_hold_the_tables, "a goal's feet - contacts and heights - are not its table row's\n", .{});
+    // The limits table against the model's limits, row by row.
+    const m: *const rbt.Model = &trainer.setup.imported.model;
+    const ball_limits: rbt.ModelBallLimits = .{ .m = m, .boxes = trainer.setup.fleet.rotation_boxes };
+    var limited_bodies: usize = 0;
+    var rows_hold_the_model: bool = true;
+    for (0..m.body_count) |body| {
+        var expected_row: [zn_mlp.lat_limit_numbers]f32 = @splat(0);
+        if (ball_limits.boxed(body)) {
+            const parent: u32 = @intCast(ball_limits.parent(body));
+            expected_row = zn_mlp.latLimitRow(parent, ball_limits.rest(body), ball_limits.box(body));
+            limited_bodies += 1;
+        }
+        const row_at: usize = limits.at + body * zn_mlp.lat_limit_numbers;
+        const table_row: []const f32 = acts[row_at..][0..zn_mlp.lat_limit_numbers];
+        rows_hold_the_model = rows_hold_the_model and eql(f32, &expected_row, table_row);
+    }
+    checks.holds(rows_hold_the_model and limited_bodies > 0, "the limits table is not the model's ({d} limited)\n", .{
+        limited_bodies,
+    });
+    // The term in the log, and the policy's update.
+    const stats: kit_mod.DeviceStats = learner.device_stats;
+    const contact_term: f32 = stats.policy_super_mimic_contact;
+    checks.holds(isFinite(contact_term) and contact_term >= 0 and contact_term <= 2, "a contact term of {d}\n", .{
+        contact_term,
+    });
+    const joint_excess: f32 = stats.policy_super_mimic_joint_limit;
+    checks.holds(isFinite(joint_excess) and joint_excess >= 0, "a joints' excess of {d}\n", .{joint_excess});
+    const survival: f32 = stats.policy_survival;
+    checks.holds(isFinite(survival) and survival >= 0 and survival <= 1, "a survival of {d}\n", .{survival});
+    const fall: rbt.SoftFall = reward.fall;
+    const metres_fall: f32 = task.super_mimic.fall_height * trainer.setup.fleet.metres_scale;
+    checks.holds(fall.height == metres_fall, "a fall of {d} m, the fleet's metres give {d}\n", .{
+        fall.height,
+        metres_fall,
+    });
+    const policy_after: []f32 = try gpa.alloc(f32, kit.policy_count);
+    defer gpa.free(policy_after);
+    trainer.host.readRange(.params, kit.p_at, policy_after);
+    var all_finite: bool = true;
+    for (policy_after) |weight| {
+        all_finite = all_finite and isFinite(weight);
+    }
+    checks.holds(all_finite and !eql(f32, policy_before, policy_after), "the policy did not learn, finitely\n", .{});
+    report.print("the reward's contact term: {d:.4} in the log, the feet read against their clips' heights; the " ++
+        "joints' excess {d:.4} rad over {d} limited bodies; the survival past the horizon {d:.4}\n", .{
+        contact_term,
+        joint_excess,
+        limited_bodies,
+        survival,
+    });
+    try checks.finish();
+}
+
+test "robot_track_resident: the reward's critic - its inputs along a rollout, its values, its returns and its fit" {
+    // A hand-kept trainer, its policy's loss SuperMimic's reward and the reward's critic on, as by default. After one
+    // policy update, for every row: the starts' gather wrote the critic's two ends from the start record's clip - the
+    // reference at the start's own frame, its features under the normaliser and its root pose, and the features a
+    // decision past the horizon (`zn_mlp.latGatherCriticEnds`), which lies in the start's own clip: the starts are
+    // drawn with a decision more (`Resident.policyStartDecisions`). And the critic's input of every state was written
+    // after the rollout's forward (`recordCriticInputs`): the start's features those of its wide row, each imagined
+    // state's those of its block, each state's goal the reference a decision on - the last state's the end gathered
+    // past the horizon - and its view finite. Each imagined state's view is read off the bodies and the reference the
+    // reward read for the policy's loss: its errors' squared lengths - the bodies' mean, the root's - give back the
+    // reward's two position terms. THE NORMALISER AND THE VALUES (`criticValues`): started at XMimic's start - no
+    // count, a mean of 0, a variance of 1, its affine read from them - then given the one rollout, every column's
+    // moments are that rollout's inputs' own (a count of (H + 1) x rows, their mean and variance), its affine (mean,
+    // 1 / sqrt(var + eps^2)); and every state's value is the host's network - its starting weights, the fit comes
+    // after - on its input read through that affine, the log's mean theirs. THE RETURNS AND THE FIT
+    // (`trainRewardCritic`): each step's reward the reward block's terms at their weights times a decision's seconds;
+    // each state's return XMimic's recursion on the host, G_H = V_H, G_t = r_t + gamma (1 - d) ((1 - lambda) V_(t+1) +
+    // lambda G_(t+1)), d the reached state's soft termination; the log's returns and pre-fit error theirs; the fit's
+    // steps counted, and the network moved by them. THE BOOTSTRAP (`criticBootstrap`): each row's value past the
+    // horizon in the policy's loss is the host's network at the critic's starting affine and weights - the critic as
+    // it stood before the update - on the last state's input, the log's mean theirs. Without the reward as the loss,
+    // the learner has no such critic.
+    const gpa: Allocator = testing_allocator;
+    var options: resident.Options = handKeptOptions(.{});
+    options.policy_objective = .super_mimic_reward;
+    options.policy_bootstrap = true;
+    var trainer: HandKeptTrainer = undefined;
+    try trainer.init(gpa, options, 40);
+    defer trainer.deinit(gpa);
+    const learner: *Resident(zn_mlp) = trainer.learner;
+    const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
+    const Root: type = kit_mod.LatentKit(zn_mlp).ImaginedRoot;
+    const root: Root = kit.imagined_root orelse return error.NoImaginedRoot;
+    const reward: Root.ImaginedReward = root.reward orelse return error.NoReward;
+    const critic: Root.RewardCritic = kit.rewardCritic() orelse return error.NoRewardCritic;
+    try expectEqual(learner.policy_window_records + 1, learner.policyStartDecisions());
+    const width: u32 = critic.width;
+    const epsilon: f32 = critic.shape.inputs_epsilon;
+    const params_count: u32 = learner.params_end;
+    const starting_params: []f32 = try gpa.alloc(f32, params_count);
+    defer gpa.free(starting_params);
+    trainer.host.readRange(.params, 0, starting_params);
+    var starts_as_xmimic: bool = true;
+    for (0..width) |column| {
+        const count: f32 = starting_params[critic.moments_at + column];
+        const mean: f32 = starting_params[critic.moments_at + width + column];
+        const variance: f32 = starting_params[critic.moments_at + 2 * width + column];
+        const shift: f32 = starting_params[critic.affine_at + column];
+        const scale: f32 = starting_params[critic.affine_at + width + column];
+        const expected_scale: f32 = 1.0 / @sqrt(1.0 + epsilon * epsilon);
+        starts_as_xmimic = starts_as_xmimic and count == 0 and mean == 0 and variance == 1 and shift == 0 and
+            scale == expected_scale;
+    }
+    try expect(starts_as_xmimic);
+    learner.kit.pipe.beginRecording();
+    learner.trainPolicy(0);
+    learner.kit.pipe.submitRecording();
+    learner.syncMirror();
+    learner.refreshDeviceStats();
+    try expectEqual(@as(u32, 1), learner.policy_updates);
+    const acts: []f32 = try gpa.alloc(f32, learner.buffers_used.acts_floats);
+    defer gpa.free(acts);
+    trainer.host.readRange(.acts, 0, acts);
+    const records: []f32 = try gpa.alloc(f32, learner.data.ring_end);
+    defer gpa.free(records);
+    trainer.host.readRange(.ring, 0, records);
+    const ring: kit_mod.RecordRing = learner.data.ring;
+    const f: u32 = kit.features;
+    const rows: u32 = kit.rows;
+    const steps: u32 = kit.steps;
+    const pose_numbers: u32 = zn_mlp.lat_root_pose_numbers;
+    const table_width: u32 = zn_mlp.latTableWidth(f, kit.references);
+    const table_root: u32 = zn_mlp.latTableRootPose(f, kit.references);
+    const means: []const f32 = acts[learner.data.norm_at..][0..f];
+    const spreads: []const f32 = acts[learner.data.norm_at + f ..][0..f];
+    const decision_frames: u32 = learner.data.decision_frames;
+    const total_rows: u32 = (learner.data.norm_at - learner.data.table_at) / table_width;
+    // The reward's numbers, [number][state - 1][row], and the scales of its two position terms.
+    const reward_count: u32 = steps * rows;
+    const body_position_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.body_position) * reward_count;
+    const root_position_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.root_position) * reward_count;
+    const scales: rbt.SuperMimicScales = reward.scales;
+    const character_bodies: u32 = reward.bodies - 1;
+    var largest_term_gap: f32 = 0;
+    var smallest_body_term: f32 = 1;
+    var smallest_root_term: f32 = 1;
+    var checks: report.Checks = .{};
+    for (learner.starts[0..rows], 0..) |start, row_index| {
+        const row: u32 = @intCast(row_index);
+        const start_slot: u64 = start.index % ring.capacity;
+        const start_record_at: u64 = ring.at + (start_slot * ring.envs + start.env) * ring.record;
+        const start_playhead_at: u64 = start_record_at + zn_mlp.latRecordClock(f, kit.actions);
+        const start_origin_row: u32 = @trunc(records[start_playhead_at]);
+        const start_steps: u32 = @trunc(records[start_playhead_at + 1]);
+        const start_table_row: u32 = start_origin_row + start_steps;
+        const past_horizon_row: u32 = start_table_row + (steps + 1) * decision_frames;
+        // The row past the horizon lies in the start's own clip.
+        var clip_end: u32 = total_rows;
+        for (learner.data.clip_rows) |clip_first_row| {
+            if (clip_first_row > start_table_row) {
+                clip_end = @min(clip_end, clip_first_row);
+            }
+        }
+        checks.holds(past_horizon_row < clip_end, "row {d}: a decision past the horizon is past its clip\n", .{row});
+        // The two ends, from the tables.
+        var ends_hold_the_tables: bool = true;
+        for (0..f) |column| {
+            const start_raw: f32 = acts[learner.data.table_at + start_table_row * table_width + column];
+            const last_raw: f32 = acts[learner.data.table_at + past_horizon_row * table_width + column];
+            const start_expected: f32 = (start_raw - means[column]) / spreads[column];
+            const last_expected: f32 = (last_raw - means[column]) / spreads[column];
+            const start_found: f32 = acts[critic.start_reference_at + row * f + column];
+            const last_found: f32 = acts[critic.last_goal_at + row * f + column];
+            ends_hold_the_tables = ends_hold_the_tables and start_found == start_expected and
+                last_found == last_expected;
+        }
+        const tabled_root_at: u32 = learner.data.table_at + start_table_row * table_width + table_root;
+        const tabled_root: []const f32 = acts[tabled_root_at..][0..pose_numbers];
+        const gathered_root: []const f32 = acts[critic.start_root_at + row * pose_numbers ..][0..pose_numbers];
+        ends_hold_the_tables = ends_hold_the_tables and eql(f32, tabled_root, gathered_root);
+        checks.holds(ends_hold_the_tables, "row {d}: the critic's ends are not the tables'\n", .{row});
+        // Every state's input: its features and its goal from where they lie, its view finite.
+        for (0..steps + 1) |state_index| {
+            const state: u32 = @intCast(state_index);
+            const input: []const f32 = acts[critic.inputs_at + (state * rows + row) * critic.width ..][0..critic.width];
+            const features_at: u32 = if (state == 0)
+                kit.blockX(0) + row * kit.width + kit.lead
+            else
+                kit.blockZ(state) + row * f;
+            const goal_at: u32 = if (state == steps)
+                critic.last_goal_at + row * f
+            else
+                kit.g_at + (state * rows + row) * f;
+            const features_alike: bool = eql(f32, input[0..f], acts[features_at..][0..f]);
+            const goal_alike: bool = eql(f32, input[f .. 2 * f], acts[goal_at..][0..f]);
+            var view_finite: bool = true;
+            for (input[2 * f ..]) |number| {
+                view_finite = view_finite and isFinite(number);
+            }
+            checks.holds(features_alike and goal_alike and view_finite, "row {d} state {d}: its input\n", .{
+                row,
+                state,
+            });
+            if (state == 0) {
+                continue;
+            }
+            // The view against the reward: the root's error, then each body's, their squared lengths as the reward's
+            // position terms square them - rotated into the heading frame, a length is kept.
+            const view: []const f32 = input[2 * f ..];
+            const root_error: []const f32 = view[0..3];
+            const root_squared: f32 = root_error[0] * root_error[0] + root_error[1] * root_error[1] +
+                root_error[2] * root_error[2];
+            var bodies_squared: f32 = 0;
+            for (0..character_bodies) |body| {
+                const body_error: []const f32 = view[3 + 3 * body ..][0..3];
+                bodies_squared += body_error[0] * body_error[0] + body_error[1] * body_error[1] +
+                    body_error[2] * body_error[2];
+            }
+            const bodies_mean: f32 = bodies_squared / float(character_bodies);
+            const body_scale_squared: f32 = scales.body_position * scales.body_position;
+            const root_scale_squared: f32 = scales.root_position * scales.root_position;
+            const body_term: f32 = @exp(-bodies_mean / body_scale_squared);
+            const root_term: f32 = @exp(-root_squared / root_scale_squared);
+            const pair: u32 = (state - 1) * rows + row;
+            const body_gap: f32 = @abs(body_term - acts[body_position_at + pair]);
+            const root_gap: f32 = @abs(root_term - acts[root_position_at + pair]);
+            largest_term_gap = @max(largest_term_gap, @max(body_gap, root_gap));
+            smallest_body_term = @min(smallest_body_term, body_term);
+            smallest_root_term = @min(smallest_root_term, root_term);
+            checks.holds(body_gap < 1e-5 and root_gap < 1e-5, "row {d} state {d}: the view's terms {d} and {d} " ++
+                "off the reward's\n", .{ row, state, body_gap, root_gap });
+        }
+    }
+    // Some imagined state far enough off its reference for both terms to tell the views apart.
+    checks.holds(smallest_body_term < 0.99 and smallest_root_term < 0.99, "every state on its reference: the " ++
+        "terms {d} and {d} at least\n", .{ smallest_body_term, smallest_root_term });
+    report.print("the critic's view against the reward's position terms: {e} at most; the terms down to {d:.4} " ++
+        "(the bodies') and {d:.4} (the root's)\n", .{ largest_term_gap, smallest_body_term, smallest_root_term });
+    // The normaliser, given the rollout: every column's moments its inputs' own, its affine read from them.
+    const params: []f32 = try gpa.alloc(f32, params_count);
+    defer gpa.free(params);
+    trainer.host.readRange(.params, 0, params);
+    const state_rows: u32 = (steps + 1) * rows;
+    const inputs: []const f32 = acts[critic.inputs_at..][0 .. state_rows * width];
+    var column_values: []f64 = try gpa.alloc(f64, state_rows);
+    defer gpa.free(column_values);
+    var normaliser_holds: bool = true;
+    for (0..width) |column| {
+        for (0..state_rows) |state_row| {
+            column_values[state_row] = inputs[state_row * width + column];
+        }
+        var sum: f64 = 0;
+        for (column_values) |value| {
+            sum += value;
+        }
+        const mean: f64 = sum / float64(state_rows);
+        var square_sum: f64 = 0;
+        for (column_values) |value| {
+            square_sum += (value - mean) * (value - mean);
+        }
+        const variance: f64 = square_sum / float64(state_rows);
+        const tolerance: f64 = 1e-4 * (1 + @abs(mean) + variance);
+        const found_count: f32 = params[critic.moments_at + column];
+        const found_mean: f32 = params[critic.moments_at + width + column];
+        const found_variance: f32 = params[critic.moments_at + 2 * width + column];
+        const found_scale: f32 = params[critic.affine_at + width + column];
+        const expected_scale: f32 = 1.0 / @sqrt(found_variance + epsilon * epsilon);
+        const moments_hold: bool = found_count == float(state_rows) and
+            @abs(@as(f64, found_mean) - mean) < tolerance and @abs(@as(f64, found_variance) - variance) < tolerance;
+        const affine_holds: bool = params[critic.affine_at + column] == found_mean and
+            @abs(found_scale - expected_scale) <= 1e-6 * found_scale;
+        normaliser_holds = normaliser_holds and moments_hold and affine_holds;
+    }
+    checks.holds(normaliser_holds, "the critic's normaliser is not its rollout's moments\n", .{});
+    // The values: the host's network - at its starting weights, the values coming before the fit - on every state's
+    // input read through the affine.
+    const value_params: []f32 = try gpa.alloc(f32, params_count);
+    defer gpa.free(value_params);
+    @memcpy(value_params, params);
+    const network_range: []const f32 = starting_params[critic.network_params_start..critic.network_params_end];
+    @memcpy(value_params[critic.network_params_start..critic.network_params_end], network_range);
+    const scratch: []f32 = try gpa.alloc(f32, 2 * critic.network.widestOutput());
+    defer gpa.free(scratch);
+    const normalised: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(normalised);
+    const values: []const f32 = acts[critic.valuesAt()..][0..state_rows];
+    var largest_value_gap: f32 = 0;
+    var value_sum: f64 = 0;
+    for (0..state_rows) |state_row| {
+        for (normalised, 0..) |*number, column| {
+            const shift: f32 = params[critic.affine_at + column];
+            const scale: f32 = params[critic.affine_at + width + column];
+            number.* = (inputs[state_row * width + column] - shift) * scale;
+        }
+        var host_value: [1]f32 = undefined;
+        critic.network.forwardHost(value_params, normalised, scratch, &host_value);
+        largest_value_gap = @max(largest_value_gap, @abs(host_value[0] - values[state_row]));
+        value_sum += values[state_row];
+    }
+    checks.holds(largest_value_gap < 1e-4, "the critic's values {e} from the host's network\n", .{largest_value_gap});
+    const value_mean: f32 = @floatCast(value_sum / float64(state_rows));
+    const logged: f32 = learner.device_stats.reward_critic_value;
+    checks.holds(@abs(logged - value_mean) < 1e-4 * (1 + @abs(value_mean)), "the log's value {d}, theirs {d}\n", .{
+        logged,
+        value_mean,
+    });
+    report.print("the critic's values: mean {d:.4}, {e} at most from the host's network\n", .{
+        value_mean,
+        largest_value_gap,
+    });
+    // The bootstrap (`criticBootstrap`): the policy's loss read the critic as it stood before the update - its
+    // starting affine and its starting weights - on each row's last state; the log's mean its own.
+    const bootstrap_values: []const f32 = acts[critic.bootstrap.outputsOffset()..][0..rows];
+    var largest_bootstrap_gap: f32 = 0;
+    var bootstrap_sum: f64 = 0;
+    for (bootstrap_values, 0..) |bootstrap_value, row| {
+        const state_row: usize = steps * rows + row;
+        for (normalised, 0..) |*number, column| {
+            const shift: f32 = starting_params[critic.affine_at + column];
+            const scale: f32 = starting_params[critic.affine_at + width + column];
+            number.* = (inputs[state_row * width + column] - shift) * scale;
+        }
+        var host_value: [1]f32 = undefined;
+        critic.network.forwardHost(starting_params, normalised, scratch, &host_value);
+        largest_bootstrap_gap = @max(largest_bootstrap_gap, @abs(host_value[0] - bootstrap_value));
+        bootstrap_sum += bootstrap_value;
+    }
+    checks.holds(largest_bootstrap_gap < 1e-4, "the bootstrap's values {e} from the host's network before the " ++
+        "update\n", .{largest_bootstrap_gap});
+    const bootstrap_mean: f32 = @floatCast(bootstrap_sum / float64(rows));
+    const logged_bootstrap: f32 = learner.device_stats.reward_critic_bootstrap;
+    checks.holds(@abs(logged_bootstrap - bootstrap_mean) < 1e-4 * (1 + @abs(bootstrap_mean)), "the log's " ++
+        "bootstrap {d}, theirs {d}\n", .{ logged_bootstrap, bootstrap_mean });
+    report.print("the bootstrap: mean {d:.4}, {e} at most from the host's network before the update\n", .{
+        bootstrap_mean,
+        largest_bootstrap_gap,
+    });
+    // The rewards: the reward block's terms at their weights, times a decision's seconds.
+    const total_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.total) * reward_count;
+    const contact_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.contact) * reward_count;
+    const joint_limit_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.joint_limit) * reward_count;
+    const action_rate_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.action_rate) * reward_count;
+    const termination_at: u32 = reward.at + @backingInt(zn_mlp.LatRewardNumber.termination) * reward_count;
+    const rewards: []const f32 = acts[critic.rewards_at..][0..reward_count];
+    var largest_reward_gap: f32 = 0;
+    for (rewards, 0..) |found, pair| {
+        const weighted: f32 = acts[total_at + pair] + scales.contact_weight * acts[contact_at + pair] +
+            scales.joint_limit_weight * acts[joint_limit_at + pair] +
+            scales.action_rate_weight * acts[action_rate_at + pair];
+        const expected: f32 = root.decision_seconds * weighted;
+        largest_reward_gap = @max(largest_reward_gap, @abs(found - expected));
+    }
+    checks.holds(largest_reward_gap < 1e-6, "the critic's rewards {e} off the reward's\n", .{largest_reward_gap});
+    // The returns: XMimic's recursion on the host, from the values the fit started from.
+    const reward_loss: Root.RewardLoss = root.reward_loss.?;
+    const lambda: f32 = critic.fit.lambda;
+    const targets: []const f32 = acts[critic.targets_at..][0..reward_count];
+    var largest_return_gap: f32 = 0;
+    var smallest_continuation: f32 = 1;
+    var target_sum: f64 = 0;
+    var error_sum: f64 = 0;
+    for (0..rows) |row| {
+        var following_return: f32 = values[steps * rows + row];
+        var step: usize = steps;
+        while (step > 0) {
+            step -= 1;
+            const pair: usize = step * rows + row;
+            const continuation: f32 = 1 - acts[termination_at + pair];
+            const next_value: f32 = values[pair + rows];
+            const blended: f32 = (1 - lambda) * next_value + lambda * following_return;
+            const expected: f32 = rewards[pair] + reward_loss.discount * continuation * blended;
+            largest_return_gap = @max(largest_return_gap, @abs(targets[pair] - expected) / (1 + @abs(expected)));
+            smallest_continuation = @min(smallest_continuation, continuation);
+            following_return = expected;
+            target_sum += targets[pair];
+            const value_error: f64 = values[pair] - targets[pair];
+            error_sum += value_error * value_error;
+        }
+    }
+    checks.holds(largest_return_gap < 1e-5, "the critic's returns {e} off XMimic's recursion\n", .{
+        largest_return_gap,
+    });
+    const target_mean: f32 = @floatCast(target_sum / float64(reward_count));
+    const error_mean: f32 = @floatCast(error_sum / float64(reward_count));
+    const logged_target: f32 = learner.device_stats.reward_critic_target;
+    const logged_error: f32 = learner.device_stats.reward_critic_error;
+    checks.holds(@abs(logged_target - target_mean) < 1e-4 * (1 + @abs(target_mean)), "the log's return {d}, " ++
+        "theirs {d}\n", .{ logged_target, target_mean });
+    checks.holds(@abs(logged_error - error_mean) < 1e-4 * (1 + error_mean), "the log's error {d}, theirs {d}\n", .{
+        logged_error,
+        error_mean,
+    });
+    // The fit: its steps counted, the network moved, its last loss finite.
+    try expectEqual(critic.fitUpdates(), learner.reward_critic_updates);
+    try expectEqual(critic.fit.epochs * critic.fit.minibatches, critic.fitUpdates());
+    const fitted_range: []const f32 = params[critic.network_params_start..critic.network_params_end];
+    checks.holds(!eql(f32, fitted_range, network_range), "the fit left the critic's network as it was\n", .{});
+    const logged_loss: f32 = learner.device_stats.reward_critic_loss;
+    checks.holds(isFinite(logged_loss), "the fit's last loss {d}\n", .{logged_loss});
+    report.print("the critic's returns: mean {d:.4}, {e} at most from XMimic's recursion, survival down to {d:.4}; " ++
+        "its error before the fit {d:.5}, its last minibatch's loss {d:.5}\n", .{
+        target_mean,
+        largest_return_gap,
+        smallest_continuation,
+        error_mean,
+        logged_loss,
+    });
+    // Without the reward as the loss: no critic, the starts a horizon long.
+    var distance_options: resident.Options = handKeptOptions(.{});
+    distance_options.policy_objective = .supertrack_distance;
+    var distance_trainer: HandKeptTrainer = undefined;
+    try distance_trainer.init(gpa, distance_options, 40);
+    defer distance_trainer.deinit(gpa);
+    const distance_learner: *Resident(zn_mlp) = distance_trainer.learner;
+    const distance_root: Root = distance_learner.kit.imagined_root orelse return error.NoImaginedRoot;
+    checks.holds(distance_root.reward_loss == null, "a distance learner with the reward's loss\n", .{});
+    checks.holds(distance_learner.policyStartDecisions() == distance_learner.policy_window_records, "{d}\n", .{
+        distance_learner.policyStartDecisions(),
+    });
+    try checks.finish();
+}
+
 test "robot_track_resident: the policy through skips - a horizon of its decisions, goals on its schedule" {
     // The window's 8 single steps, then 2 steps of the skip head's 4 decisions: 10 steps over 16 decisions. The
     // policy's starts are drawn with a clip of 16 decisions after them; its update gathers them on its schedule - its
@@ -3782,7 +5185,10 @@ test "robot_track_resident: the policy through skips - a horizon of its decision
     for (learner.starts[0..kit.rows], 0..) |start, row| {
         const start_slot: u64 = start.index % ring.capacity;
         const start_record_at: u64 = ring.at + (start_slot * ring.envs + start.env) * ring.record;
-        const start_table_row: u32 = @trunc(records[start_record_at + zn_mlp.latRecordTableRow(f, kit.actions)]);
+        const start_playhead_at: u64 = start_record_at + zn_mlp.latRecordClock(f, kit.actions);
+        const start_origin_row: u32 = @trunc(records[start_playhead_at]);
+        const start_steps: u32 = @trunc(records[start_playhead_at + 1]);
+        const start_table_row: u32 = start_origin_row + start_steps;
         const table_row: u32 = start_table_row + 16;
         const frame: []const f32 = acts[learner.data.table_at + table_row * table_width ..][0..f];
         const goal: []const f32 = acts[kit.blockG(10) + row * f ..][0..f];
@@ -3870,18 +5276,17 @@ test "robot_track_resident: the policy learns the planners' kept labels - one-st
 }
 
 test "robot_track_resident: the labels' share of the policy's updates - all in phase 1, then ramped down and held" {
-    // `labelUpdateShare` against its worked numbers: a ramp of 3 minutes down to 0.1 - all in phase 1; at phase 2's
-    // start still all; a minute in 1 - 0.9 x 1/3 = 0.7; at three minutes and after, 0.1. A ramp of no minutes falls
-    // at once.
-    const phases: resident.Phases = .{ .enabled = true, .ramp_minutes = 3, .label_share_after_ramp = 0.1 };
-    const minute: f32 = 1.0 / 60.0;
+    // `labelUpdateShare` against its worked numbers: a ramp of 60 rounds down to 0.1 - all in phase 1; at phase 2's
+    // start still all; 20 rounds in 1 - 0.9 x 20/60 = 0.7; at 60 rounds and after, 0.1. A ramp of no rounds falls at
+    // once.
+    const phases: resident.Phases = .{ .enabled = true, .ramp_iterations = 60, .label_share_after_ramp = 0.1 };
     try expectEqual(@as(f32, 1.0), resident.labelUpdateShare(phases, null));
     try expectEqual(@as(f32, 1.0), resident.labelUpdateShare(phases, 0));
-    try expectApproxEqAbs(@as(f32, 0.7), resident.labelUpdateShare(phases, minute), 1.0e-6);
-    try expectApproxEqAbs(@as(f32, 0.1), resident.labelUpdateShare(phases, 3 * minute), 1.0e-6);
-    try expectApproxEqAbs(@as(f32, 0.1), resident.labelUpdateShare(phases, 60 * minute), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.7), resident.labelUpdateShare(phases, 20), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.1), resident.labelUpdateShare(phases, 60), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.1), resident.labelUpdateShare(phases, 1_000), 1.0e-6);
     var at_once: resident.Phases = phases;
-    at_once.ramp_minutes = 0;
+    at_once.ramp_iterations = 0;
     try expectApproxEqAbs(@as(f32, 0.1), resident.labelUpdateShare(at_once, 0), 1.0e-6);
 }
 
@@ -3984,6 +5389,105 @@ const PooledExpectation = struct {
     }
 };
 
+test "robot_track_resident: a projected state's statistics - a third for every feature, or each feature's own pace" {
+    // The world model's output a projected state (`resident.WorldOutput`), on a hand-kept trainer after 40 steps of 4
+    // characters. After a fold of its running statistics, the three blocks its steps read (`LatentKit.anchor_at`)
+    // follow from what the fold wrote - the affine its first layer reads its state by, and the change's spreads:
+    //
+    //     share            1 / 3 with a projection 3 decisions on; at a feature's own pace, its change's spread
+    //                      times its scale - its typical change over its spread - and never more than 1
+    //     the blocks       share x shift, share / scale, 1 - share
+    //
+    // At their own pace the features do not all take one share. Then the model learns through it, as it does with
+    // its output the change: over 96 updates on the trainer's own ring, at a step of 2e-3, the mean loss of its last
+    // 16 batches is under that of its first 16 - a batch's loss alone says little, the batches being 8 windows drawn
+    // afresh - and every number stays finite.
+    const gpa: Allocator = testing_allocator;
+    const world_outputs = [_]resident.WorldOutput{ .change, .projected_state, .projected_at_own_pace };
+    for (world_outputs) |world_output| {
+        var options: resident.Options = handKeptOptions(.{});
+        options.world_output = world_output;
+        options.projection_steps = 3;
+        options.world_rate = 2.0e-3;
+        var trainer: HandKeptTrainer = undefined;
+        try trainer.init(gpa, options, 40);
+        defer trainer.deinit(gpa);
+        const learner: *Resident(zn_mlp) = trainer.learner;
+        const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
+        const feature_count: u32 = kit.features;
+        const input_count: u32 = kit.inputs;
+        learner.foldWorldStatistics();
+        const is_projected: bool = world_output != .change;
+        try expectEqual(is_projected, kit.anchor_at != null);
+        if (kit.anchor_at) |anchor_at| {
+            const affine: []f32 = try gpa.alloc(f32, 2 * input_count);
+            defer gpa.free(affine);
+            const change_statistics: []f32 = try gpa.alloc(f32, 2 * feature_count);
+            defer gpa.free(change_statistics);
+            const projection_statistics: []f32 = try gpa.alloc(f32, 3 * feature_count);
+            defer gpa.free(projection_statistics);
+            trainer.host.readRange(.params, kit.inputs_affine_at.?, affine);
+            trainer.host.readRange(.acts, kit.increments_at.?, change_statistics);
+            trainer.host.readRange(.acts, anchor_at, projection_statistics);
+            var least_share: f32 = 1;
+            var most_share: f32 = 0;
+            for (0..feature_count) |feature| {
+                const shift: f32 = affine[feature];
+                const scale: f32 = affine[input_count + feature];
+                const change_spread: f32 = change_statistics[feature_count + feature];
+                const own_pace: f32 = @min(change_spread * scale, 1.0);
+                const one_share: f32 = 1.0 / 3.0;
+                const share: f32 = if (world_output == .projected_state) one_share else own_pace;
+                least_share = @min(least_share, share);
+                most_share = @max(most_share, share);
+                const mean_tolerance: f32 = 1.0e-6 + 1.0e-5 * @abs(share * shift);
+                try expectApproxEqAbs(share * shift, projection_statistics[feature], mean_tolerance);
+                try expectApproxEqRel(share / scale, projection_statistics[feature_count + feature], 1.0e-5);
+                try expectApproxEqAbs(1.0 - share, projection_statistics[2 * feature_count + feature], 1.0e-6);
+            }
+            report.print("\n  a projected state ({s}): the features' shares from {d:.4} to {d:.4}\n", .{
+                @tagName(world_output),
+                least_share,
+                most_share,
+            });
+            if (world_output == .projected_at_own_pace) {
+                try expect(most_share > 2.0 * least_share);
+            }
+        }
+        // THE MODEL LEARNS THROUGH IT: the mean loss of its last batches under that of its first.
+        const update_count: usize = 96;
+        const averaged_count: usize = 16;
+        var first_losses: f64 = 0;
+        var last_losses: f64 = 0;
+        const start_slot: u32 = 0;
+        for (0..update_count) |update| {
+            learner.kit.pipe.beginRecording();
+            learner.trainWorld(start_slot);
+            learner.kit.pipe.submitRecording();
+            learner.syncMirror();
+            learner.refreshDeviceStats();
+            const loss: f32 = learner.device_stats.world_model_loss;
+            try expect(isFinite(loss));
+            if (update < averaged_count) {
+                first_losses += loss;
+            }
+            if (update >= update_count - averaged_count) {
+                last_losses += loss;
+            }
+        }
+        const first_mean: f64 = first_losses / float64(averaged_count);
+        const last_mean: f64 = last_losses / float64(averaged_count);
+        report.print("  the world model's loss ({s}): its first {d} batches {d:.4}, its last {d} {d:.4}\n", .{
+            @tagName(world_output),
+            averaged_count,
+            first_mean,
+            averaged_count,
+            last_mean,
+        });
+        try expect(last_mean < first_mean);
+    }
+}
+
 test "robot_track_resident: the world model's running statistics - from their start, folded from the books" {
     // A hand-kept trainer after 40 steps of 4 characters, its ring of 32 holding the last 32. AT ITS START every
     // moment is XMimic's - mean 0, variance 1 - so the inputs' affine reads each column as it is over sqrt(1 + eps^2),
@@ -4044,11 +5548,14 @@ test "robot_track_resident: the world model's running statistics - from their st
     const ring_numbers: []f32 = try gpa.alloc(f32, ring.floats());
     defer gpa.free(ring_numbers);
     trainer.host.readRange(.ring, ring.at, ring_numbers);
-    const table_row_column: u32 = zn_mlp.latRecordTableRow(feature_count, action_count);
+    // A record's playhead at the clips' own speed: its origin's row and its steps, one row a physics step.
+    const playhead_column: u32 = zn_mlp.latRecordClock(feature_count, action_count);
     var table_rows: usize = 0;
     var record_at: usize = 0;
     while (record_at < ring_numbers.len) : (record_at += ring.record) {
-        const table_row: usize = @trunc(ring_numbers[record_at + table_row_column]);
+        const origin_row: usize = @trunc(ring_numbers[record_at + playhead_column]);
+        const steps_played: usize = @trunc(ring_numbers[record_at + playhead_column + 1]);
+        const table_row: usize = origin_row + steps_played;
         table_rows = @max(table_rows, table_row + 1);
     }
     const table_width: usize = zn_mlp.latTableWidth(feature_count, reference_count);
@@ -4078,7 +5585,9 @@ test "robot_track_resident: the world model's running statistics - from their st
             }
             const first: []const f32 = ring_numbers[ring.recordAt(env, index - 1) - ring.at ..];
             const second: []const f32 = ring_numbers[ring.recordAt(env, index) - ring.at ..];
-            const table_row: usize = @trunc(second[table_row_column]);
+            const second_origin: usize = @trunc(second[playhead_column]);
+            const second_steps: usize = @trunc(second[playhead_column + 1]);
+            const table_row: usize = second_origin + second_steps;
             for (inputs, 0..) |*input, column| {
                 const value: f32 = if (column < feature_count)
                     first[column]
@@ -4126,15 +5635,15 @@ test "robot_track_resident: the world model's running statistics - from their st
 }
 
 test "robot_track_resident: phase 1 until its bound, then the labels' share ramped down - the candidates' share too" {
-    // A trainer with phases - phase 1 at most 10 minutes, a ramp of 3 down to 0.1, phase 1's candidates' share 0.8 -
-    // told the training's hours round by round, as the program that trains tells them. Phase 1 lasts to its bound;
-    // there phase 2 begins, the round's hour noted; the labels' share falls over the ramp and is held; the
+    // A trainer with phases - phase 1 for at most 1 round of training, a ramp of 3 rounds down to 0.1, phase 1's
+    // candidates' share 0.8. Phase 1 lasts its round; at the next round's start one round has trained, the bound is
+    // reached, and phase 2 begins, that round noted; the labels' share falls over the ramp and is held; the
     // candidates' share of the world model's batches is the run's from phase 2 on.
     const gpa: Allocator = testing_allocator;
     const phases: resident.Phases = .{
         .enabled = true,
-        .phase_one_minutes = 10,
-        .ramp_minutes = 3,
+        .phase_one_iterations = 1,
+        .ramp_iterations = 3,
         .label_share_after_ramp = 0.1,
         .phase_one_candidate_batch_share = 0.8,
     };
@@ -4142,39 +5651,36 @@ test "robot_track_resident: phase 1 until its bound, then the labels' share ramp
     try trainer.init(gpa, handKeptOptions(phases), 40);
     defer trainer.deinit(gpa);
     const learner: *Resident(zn_mlp) = trainer.learner;
-    const minute: f32 = 1.0 / 60.0;
     try expect(learner.inPhaseOne());
     try expectEqual(@as(f32, 1.0), learner.labelShare());
     try expectEqual(@as(f32, 0.8), learner.candidateBatchShare());
-    // A round before the bound: phase 1 still.
-    learner.training_hours = 9.5 * minute;
+    // The first round: none trained before it, so phase 1 still.
     learner.train();
     try expect(learner.inPhaseOne());
-    // The round at the bound: phase 2 begins there.
-    learner.training_hours = 10 * minute;
+    // The second: one round trained, the bound reached - phase 2 begins at its start.
     learner.train();
     try expect(!learner.inPhaseOne());
-    try expectEqual(@as(?f32, 10 * minute), learner.phase_two_began_hours);
+    try expectEqual(@as(?u64, 1), learner.phase_two_began_iteration);
     try expectEqual(learner.options.candidate_batch_share, learner.candidateBatchShare());
-    // The ramp: a minute in, 0.7; at its end and after, 0.1.
-    learner.training_hours = 11 * minute;
+    // The ramp: a round into it, 1 - 0.9 x 1/3 = 0.7; at its end and after, 0.1.
+    try expectEqual(@as(u64, 2), learner.training_rounds);
     try expectApproxEqAbs(@as(f32, 0.7), learner.labelShare(), 1.0e-5);
-    learner.training_hours = 13 * minute;
+    learner.training_rounds = 4;
     try expectApproxEqAbs(@as(f32, 0.1), learner.labelShare(), 1.0e-5);
-    learner.training_hours = 30 * minute;
+    learner.training_rounds = 30;
     try expectApproxEqAbs(@as(f32, 0.1), learner.labelShare(), 1.0e-5);
-    // Every round so far trained the policy on labels alone: the share was whole until phase 2 began.
+    // Every round so far trained the policy on labels alone: the share was whole in phase 1, and at phase 2's start.
     try expectEqual(@as(u64, 2), learner.label_updates);
     try expectEqual(@as(u32, 2), learner.policy_updates);
 }
 
 test "robot_track_resident: the policy's updates by kind - labels at their share; none in phase 1 without labels" {
     const gpa: Allocator = testing_allocator;
-    // AT A SHARE OF ONE HALF: phase 2 begun with a ramp of no minutes down to 0.5. Twenty turns, each in a recording
+    // AT A SHARE OF ONE HALF: phase 2 begun with a ramp of no rounds down to 0.5. Twenty turns, each in a recording
     // of its own as a round's: every second one a label update (`dueAtShare`), the others rollouts through the world
     // model.
     {
-        const phases: resident.Phases = .{ .enabled = true, .ramp_minutes = 0, .label_share_after_ramp = 0.5 };
+        const phases: resident.Phases = .{ .enabled = true, .ramp_iterations = 0, .label_share_after_ramp = 0.5 };
         var trainer: HandKeptTrainer = undefined;
         try trainer.init(gpa, handKeptOptions(phases), 40);
         defer trainer.deinit(gpa);
@@ -4226,9 +5732,9 @@ test "robot_track_resident: the policy's updates by kind - labels at their share
 }
 
 test "robot_track_resident: a resumed learner carries on in its phase - phase 2's start saved, phase 1 kept as it was" {
-    // Two learners with phases on one CPU pipe, as the resume check has them: one whose phase 2 began at 12 minutes,
+    // Two learners with phases on one CPU pipe, as the resume check has them: one whose phase 2 began at round 12,
     // one still in phase 1. Each saved, and loaded by a fresh learner: the first resumes in phase 2 from the same
-    // hour, the second in phase 1.
+    // round, the second in phase 1.
     const gpa: Allocator = testing_allocator;
     var setup: kit_tests.FleetSetup = undefined;
     try setup.init(gpa);
@@ -4244,13 +5750,12 @@ test "robot_track_resident: a resumed learner carries on in its phase - phase 2'
     const normalizer: latent.Normalizer = .{ .mean = mean, .spread = spread };
     const options: resident.Options = handKeptOptions(.{ .enabled = true });
     var host: compute_host.Compute(zn_mlp) = .initCpu();
-    const minute: f32 = 1.0 / 60.0;
     for ([_]bool{ true, false }) |in_phase_two| {
         const saved_state: []u8 = saved: {
             const saved_learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, normalizer, options);
             defer saved_learner.deinit();
             if (in_phase_two) {
-                saved_learner.training_hours = 12 * minute;
+                saved_learner.training_rounds = 12;
                 saved_learner.beginPhaseTwo();
             }
             break :saved try saved_learner.exportState(gpa);
@@ -4259,8 +5764,8 @@ test "robot_track_resident: a resumed learner carries on in its phase - phase 2'
         const resumed_learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, normalizer, options);
         defer resumed_learner.deinit();
         try resumed_learner.importState(gpa, saved_state);
-        const expected: ?f32 = if (in_phase_two) 12 * minute else null;
-        try expectEqual(expected, resumed_learner.phase_two_began_hours);
+        const expected: ?u64 = if (in_phase_two) 12 else null;
+        try expectEqual(expected, resumed_learner.phase_two_began_iteration);
         try expectEqual(!in_phase_two, resumed_learner.inPhaseOne());
     }
 }
@@ -4564,15 +6069,16 @@ fn recordLookaheadByHand(trainer: *HandKeptTrainer, gpa: Allocator) !void {
 
 /// A HAND-KEPT TRAINER RECORDING ITS PLANNERS' CANDIDATES, for the gate's checks: two planners of four candidates each,
 /// lookaheads as long as the world model's window, four kept - two of them already written by hand
-/// (`recordLookaheadByHand`). Its world model in the dense form, whose random start already answers an action: a
-/// normed model's last layer starts at zero, so its first readings have no response for the gate to judge, and a
-/// check of how the gate counts its readings needs readings that can pass. `deinit` as any hand-kept trainer.
+/// (`recordLookaheadByHand`) - its options `options_given`. Its world model in the dense form, whose random start
+/// already answers an action: a normed model's last layer starts at zero, so its first readings have no response for
+/// the gate to judge, and a check of how the gate counts its readings needs readings that can pass. `deinit` as any
+/// hand-kept trainer.
 fn initGateTrainer(
     trainer: *HandKeptTrainer,
     gpa: Allocator,
-    phases: resident.Phases,
+    options_given: resident.Options,
 ) !void {
-    var options: resident.Options = handKeptOptions(phases);
+    var options: resident.Options = options_given;
     options.world_form = .dense_tanh;
     try trainer.init(gpa, options, 40);
     errdefer trainer.deinit(gpa);
@@ -4597,7 +6103,7 @@ test "robot_track_resident: the world model measured for its gate - pairs from o
     // makes every complete lookahead the updates' - and made at the first round with a fresh one.
     const gpa: Allocator = testing_allocator;
     var trainer: HandKeptTrainer = undefined;
-    try initGateTrainer(&trainer, gpa, .{ .enabled = true });
+    try initGateTrainer(&trainer, gpa, handKeptOptions(.{ .enabled = true }));
     defer trainer.deinit(gpa);
     const learner: *Resident(zn_mlp) = trainer.learner;
     const kit: *kit_mod.LatentKit(zn_mlp) = &learner.kit;
@@ -4639,11 +6145,11 @@ test "robot_track_resident: the world model measured for its gate - pairs from o
     }
     try expect(stats[Stats.slot("gate_no_change_error")] > 0);
 
-    // THE CADENCE. Measured at hours 0: not again before half a minute.
+    // THE CADENCE. Measured at round 0: not again before the interval's rounds.
     learner.train();
     try expectEqual(@as(u64, 1), learner.gate_measurements);
-    // A minute on: due, but the round before made both lookaheads the updates' - refused, and due still.
-    learner.training_hours = 1.0 / 60.0;
+    // The interval on: due, but the round before made both lookaheads the updates' - refused, and due still.
+    learner.training_rounds = learner.options.phases.gate.measure_every_iterations;
     learner.train();
     try expectEqual(@as(u64, 1), learner.gate_measurements);
     try expectEqual(@as(u64, 1), learner.gate_measurements_refused);
@@ -4652,6 +6158,50 @@ test "robot_track_resident: the world model measured for its gate - pairs from o
     learner.train();
     try expectEqual(@as(u64, 2), learner.gate_measurements);
     try expectEqual(@as(u64, 1), learner.gate_measurements_refused);
+}
+
+test "robot_track_resident: the world model's loss tallied by source, each round afresh; the gate without phases" {
+    // A trainer of the gate's checks WITHOUT phases (`initGateTrainer`), four world-model updates a round, half of them
+    // on its candidates' lookaheads (`candidate_batch_share` 0.5, spread evenly). Each round: two updates tallied on
+    // each source (`DeviceStats.world_updates_on_characters`, `world_updates_on_lookaheads`), as the learner counted
+    // them; each source's mean loss in the clips' units finite and above 0, and in its own units where the learner
+    // weighs its features. The second round's counts are two again, not four: every round restarts its tallies. And
+    // the gate - measured in every run with planners, phases or not - was measured at the first round.
+    const gpa: Allocator = testing_allocator;
+    var options: resident.Options = handKeptOptions(.{});
+    options.world_updates = 4;
+    options.candidate_batch_share = 0.5;
+    var trainer: HandKeptTrainer = undefined;
+    try initGateTrainer(&trainer, gpa, options);
+    defer trainer.deinit(gpa);
+    const learner: *Resident(zn_mlp) = trainer.learner;
+    const Stats = kit_mod.DeviceStats;
+    const weighs_features: bool = learner.kit.loss_weights_at != null;
+    const updates_fields = [2][]const u8{ "world_updates_on_characters", "world_updates_on_lookaheads" };
+    const clip_units_fields = [2][]const u8{ "world_model_loss_on_characters", "world_model_loss_on_lookaheads" };
+    const own_units_fields = [2][]const u8{ "world_loss_on_characters", "world_loss_on_lookaheads" };
+    for (0..2) |_| {
+        const lookahead_updates_before: u64 = learner.candidate_world_updates;
+        const world_updates_before: u32 = learner.world_updates;
+        learner.train();
+        const lookahead_updates: u64 = learner.candidate_world_updates - lookahead_updates_before;
+        const all_updates: u64 = learner.world_updates - world_updates_before;
+        const character_updates: u64 = all_updates - lookahead_updates;
+        try expectEqual(@as(u64, 2), lookahead_updates);
+        try expectEqual(@as(u64, 2), character_updates);
+        const params: []const f32 = trainer.host.readLatest(.params) orelse return error.NoReadback;
+        const stats: []const f32 = params[learner.stats_at..][0..Stats.floats];
+        const counted = [2]u64{ character_updates, lookahead_updates };
+        inline for (updates_fields, clip_units_fields, own_units_fields, counted) |updates, clip_units, own, count| {
+            try expectEqual(float(count), stats[Stats.slot(updates)]);
+            const clip_units_mean: f32 = stats[Stats.slot(clip_units)];
+            try expect(isFinite(clip_units_mean) and clip_units_mean > 0);
+            const own_units_mean: f32 = stats[Stats.slot(own)];
+            try expect(isFinite(own_units_mean));
+            try expectEqual(weighs_features, own_units_mean > 0);
+        }
+    }
+    try expect(learner.gate_measurements >= 1);
 }
 
 test "robot_track_resident: the gate's bars - each failing alone, each passed at its edge, none by numbers not finite" {
@@ -4715,22 +6265,21 @@ test "robot_track_resident: the gate opens after its passes in a row - a failure
     // fresh lookahead written before each, its bars set round by round: lenient - every finite reading passes - or
     // strict - an error of at most none of the no-change model's, which no model reaches. The CPU's readback is
     // immediate, so each measurement is judged at its own round's end (`judgeGate`). Two passes needed: pass, fail,
-    // pass stays in phase 1; the next pass opens phase 2 at its round's hours; after it the gate is judged for the
+    // pass stays in phase 1; the next pass opens phase 2 at its round; after it the gate is judged for the
     // log alone. A measurement awaited from a readback that has not come is not judged, and no other is made
     // meanwhile; once its readback has come it is judged, and the next is made. And a gate that needs no passes never
     // opens.
     const gpa: Allocator = testing_allocator;
     const lenient: resident.Gate = .{
-        .measure_every_minutes = 0,
+        .measure_every_iterations = 0,
         .state_error_ratio_bar = 1.0e30,
         .response_cosine_bar = -1,
         .response_ratio_band = 1.0e30,
     };
     var strict: resident.Gate = lenient;
     strict.state_error_ratio_bar = 0;
-    const minute: f32 = 1.0 / 60.0;
     var trainer: HandKeptTrainer = undefined;
-    try initGateTrainer(&trainer, gpa, .{ .enabled = true, .gate = lenient });
+    try initGateTrainer(&trainer, gpa, handKeptOptions(.{ .enabled = true, .gate = lenient }));
     defer trainer.deinit(gpa);
     const learner: *Resident(zn_mlp) = trainer.learner;
     const Round = struct { gate: resident.Gate, passes_in_a_row: u32, in_phase_one: bool };
@@ -4743,31 +6292,28 @@ test "robot_track_resident: the gate opens after its passes in a row - a failure
     };
     for (rounds, 1..) |round, round_number| {
         learner.options.phases.gate = round.gate;
-        learner.training_hours = float(round_number) * minute;
         try recordLookaheadByHand(&trainer, gpa);
         learner.train();
         try expectEqual(@as(u64, round_number), learner.gate_judged);
         try expectEqual(round.passes_in_a_row, learner.gate_passes_in_a_row);
         try expectEqual(round.in_phase_one, learner.inPhaseOne());
     }
-    try expectEqual(@as(?f32, 4 * minute), learner.phase_two_began_hours);
+    // Opened at the fourth round's end: four rounds trained.
+    try expectEqual(@as(?u64, 4), learner.phase_two_began_iteration);
 
     // AWAITED: a measurement recorded in a submission the CPU's readback - generation 0 - never reflects.
     const judged_before: u64 = learner.gate_judged;
     const measurements_before: u64 = learner.gate_measurements;
     learner.gate_awaited_submission = 7;
-    learner.training_hours = 6 * minute;
     try recordLookaheadByHand(&trainer, gpa);
     learner.train();
     try expectEqual(judged_before, learner.gate_judged);
     try expectEqual(measurements_before, learner.gate_measurements);
     // Its readback come: judged at that round's end - none made in it, awaited at its start - then measured again.
     learner.gate_awaited_submission = 0;
-    learner.training_hours = 7 * minute;
     learner.train();
     try expectEqual(judged_before + 1, learner.gate_judged);
     try expectEqual(measurements_before, learner.gate_measurements);
-    learner.training_hours = 8 * minute;
     try recordLookaheadByHand(&trainer, gpa);
     learner.train();
     try expectEqual(judged_before + 2, learner.gate_judged);
@@ -4777,11 +6323,10 @@ test "robot_track_resident: the gate opens after its passes in a row - a failure
     var closed_gate: resident.Gate = lenient;
     closed_gate.passes_needed = 0;
     var closed_trainer: HandKeptTrainer = undefined;
-    try initGateTrainer(&closed_trainer, gpa, .{ .enabled = true, .gate = closed_gate });
+    try initGateTrainer(&closed_trainer, gpa, handKeptOptions(.{ .enabled = true, .gate = closed_gate }));
     defer closed_trainer.deinit(gpa);
     const closed_learner: *Resident(zn_mlp) = closed_trainer.learner;
     for (1..4) |round_number| {
-        closed_learner.training_hours = float(round_number) * minute;
         try recordLookaheadByHand(&closed_trainer, gpa);
         closed_learner.train();
         try expectEqual(@as(u32, @intCast(round_number)), closed_learner.gate_passes_in_a_row);

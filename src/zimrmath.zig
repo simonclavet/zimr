@@ -410,7 +410,7 @@ const builtin = @import("builtin");
 /// Was originally a separate module `math_intrinsic.zig`; Stage 3
 /// of the math-unification plan inlined it here for a flatter file
 /// layout.  See `src/notes/math_unification.md` Stage 3 entry.
-pub const is_gpu: bool = builtin.target.cpu.arch.isSpirV();
+pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();
 
 const std = @import("std");
 const Random = std.Random;
@@ -502,6 +502,7 @@ pub fn degFromRad(r: anytype) @TypeOf(r) {
     return r * (180.0 / pi);
 }
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
 
 const expectEqual = std.testing.expectEqual;
 
@@ -1830,7 +1831,7 @@ pub fn cosTurns(x_turns: anytype) @TypeOf(x_turns) {
 }
 
 /// One turn, in radians.
-fn sin_turn_scale(comptime T: type) T {
+fn turnRadians(comptime T: type) T {
     return splatLike(T, 6.283185307179586);
 }
 
@@ -1860,7 +1861,7 @@ pub fn tanTurns(x_turns: anytype) @TypeOf(x_turns) {
     if (wrapped == half) {
         return if (x_turns < 0) -inf(T) else inf(T);
     }
-    return tanRad(sin_turn_scale(T) * (wrapped * half));
+    return tanRad(turnRadians(T) * (wrapped * half));
 }
 
 /// Both of a turn angle's coordinates on the unit circle.
@@ -2241,6 +2242,79 @@ test "zm silu: x times its sigmoid, its least value, its slope 1/2 at zero and t
     try expect(@abs(siluSlope(@as(f32, -100))) < 1e-30);
 }
 
+/// `elu(x) = x` above zero and `alpha (e^x - 1)` at and below it - the exponential linear unit (Clevert, Unterthiner
+/// and Hochreiter, 2016): the hidden layers' activation of XMimic's and BlinkMimic's critics, at PyTorch's default
+/// alpha of 1. Above zero it is the identity, so its slope there is 1 and never fades; below, it bends smoothly toward
+/// -alpha, so a layer's outputs can average near zero, which a ReLU's cannot.
+///
+///     x          -20          -1          -0.1        0     1        (alpha 1)
+///     elu(x)     -1.0         -0.63212    -0.09516    0     1
+///
+/// The branch below zero is `expm1`, which keeps its digits where e^x - 1 cancels: at x = -1e-6 the f32 difference
+/// e^x - 1 is 1.3% off. Both branches give 0 at zero, so the function is continuous for every alpha; its slope is
+/// continuous only at alpha = 1 (`eluSlope`).
+pub fn elu(x: anytype, alpha: @TypeOf(x)) @TypeOf(x) {
+    if (comptime @typeInfo(@TypeOf(x)) == .vector) {
+        return perLane2(elu, x, alpha);
+    }
+    requireFloatLike(@TypeOf(x));
+    if (x > 0) {
+        return x;
+    }
+    return alpha * expm1(x);
+}
+
+/// The slope of `elu` from its INPUT: 1 above zero, alpha e^x at and below it. The two sides meet at zero only for
+/// alpha = 1, where the slope is 1 on both.
+pub fn eluSlope(x: anytype, alpha: @TypeOf(x)) @TypeOf(x) {
+    if (comptime @typeInfo(@TypeOf(x)) == .vector) {
+        return perLane2(eluSlope, x, alpha);
+    }
+    requireFloatLike(@TypeOf(x));
+    if (x > 0) {
+        return 1;
+    }
+    return alpha * @exp(x);
+}
+
+/// The slope of `elu` from its OUTPUT y: 1 where y is above zero, y + alpha at and below it - there y is
+/// alpha (e^x - 1), so alpha e^x is y + alpha. A layer that keeps only its outputs reads its slope so, as a tanh layer
+/// reads 1 - y^2. For alpha above zero, y is above zero exactly where x is, so the branch taken is the input's.
+pub fn eluSlopeOfOutput(y: anytype, alpha: @TypeOf(y)) @TypeOf(y) {
+    if (comptime @typeInfo(@TypeOf(y)) == .vector) {
+        return perLane2(eluSlopeOfOutput, y, alpha);
+    }
+    requireFloatLike(@TypeOf(y));
+    if (y > 0) {
+        return 1;
+    }
+    return y + alpha;
+}
+
+test "zm elu: the identity above zero, e^x - 1 below, its slope from its input and its output, central differences" {
+    try expectEqual(@as(f64, 0), elu(@as(f64, 0), 1));
+    try expectEqual(@as(f64, 3), elu(@as(f64, 3), 1));
+    try expectApproxEqAbs(@as(f64, -0.6321205588285577), elu(@as(f64, -1), 1), 1e-15);
+    try expectApproxEqAbs(@as(f64, -0.09516258196404048), elu(@as(f64, -0.1), 1), 1e-16);
+    // Near zero, expm1's digits: in f32 at -1e-6, within a rounding of the true -9.999995e-7.
+    try expectApproxEqAbs(@as(f32, -9.999995e-7), elu(@as(f32, -1e-6), 1), 1e-12);
+    // Saturated far below: -alpha, finite.
+    try expectEqual(@as(f32, -2), elu(@as(f32, -100), 2));
+    // The slope against central differences on both branches, at alpha 1 and 2, and read from the output.
+    const h: f64 = 1e-6;
+    for ([_]f64{ 1, 2 }) |alpha| {
+        var x: f64 = -6.03;
+        while (x <= 6) : (x += 0.37) {
+            const difference: f64 = (elu(x + h, alpha) - elu(x - h, alpha)) / (2 * h);
+            try expectApproxEqAbs(difference, eluSlope(x, alpha), 1e-8);
+            try expectApproxEqAbs(eluSlope(x, alpha), eluSlopeOfOutput(elu(x, alpha), alpha), 1e-15);
+        }
+    }
+    // At zero, alpha 1: the slope 1 from the input and from the output.
+    try expectEqual(@as(f64, 1), eluSlope(@as(f64, 0), 1));
+    try expectEqual(@as(f64, 1), eluSlopeOfOutput(@as(f64, 0), 1));
+}
+
 pub fn gelu(x: anytype) @TypeOf(x) {
     if (comptime @typeInfo(@TypeOf(x)) == .vector) {
         return perLane(gelu, x);
@@ -2260,6 +2334,131 @@ pub fn gelu(x: anytype) @TypeOf(x) {
     // It is also one call instead of three operations, which is the part worth having: the
     // cancellation-free form is the SHORTER one.
     return x * sigmoid(2.0 * inner);
+}
+
+/// THE COMPLEMENTARY ERROR FUNCTION, erfc(x) = 1 - erf(x) = (2 / sqrt(pi)) times the integral of exp(-u^2) from x to
+/// infinity: 2 far below zero, 1 at zero, 0 far above. Computed by the Chebyshev fit of Press, Teukolsky, Vetterling
+/// and Flannery (Numerical Recipes, section 6.2, `erfcc`), whose relative error is under 1.2e-7 everywhere - an f32's
+/// precision, which is all a kernel keeps:
+///
+///     t = 1 / (1 + |x| / 2)
+///     erfc(|x|) = t exp(-x^2 + P(t))       P of degree nine in t, its coefficients below, lowest first
+///     erfc(x) = 2 - erfc(-x)               for x below zero
+///
+/// The form keeps its digits in the upper tail, where erfc is tiny and 1 - erf(x) would keep only rounding: there it
+/// is a product, and nothing cancels. Plain arithmetic and one exponential, so a kernel calls this very function.
+///
+///     x          -1         0     0.5        1          2          3
+///     erfc(x)    1.8427008  1     0.4795001  0.1572992  0.0046777  2.20905e-5
+pub fn erfc(x: anytype) @TypeOf(x) {
+    if (comptime @typeInfo(@TypeOf(x)) == .vector) {
+        return perLane(erfc, x);
+    }
+    requireFloatLike(@TypeOf(x));
+    const T = @TypeOf(x);
+    const coefficients = [10]T{
+        -1.26551223, 1.00002368,  0.37409196, 0.09678418,  -0.18628806,
+        0.27886807,  -1.13520398, 1.48851587, -0.82215223, 0.17087277,
+    };
+    const magnitude: T = @abs(x);
+    const t: T = 1 / (1 + 0.5 * magnitude);
+    // Horner's rule from the highest coefficient down.
+    var polynomial: T = 0;
+    inline for (0..coefficients.len) |rank_from_top| {
+        const coefficient: T = coefficients[coefficients.len - 1 - rank_from_top];
+        polynomial = coefficient + t * polynomial;
+    }
+    const exponent: T = -magnitude * magnitude + polynomial;
+    const upper_tail: T = t * @exp(exponent);
+    return if (x >= 0) upper_tail else 2 - upper_tail;
+}
+
+/// THE GELU, EXACTLY - x Phi(x), Phi the standard normal's cumulative distribution (Hendrycks and Gimpel, 2016): what
+/// PyTorch's `nn.GELU()` computes by default (`approximate="none"`), and the activation of the Control Operators flow
+/// network (`SkipCatMLP`). `gelu` above is its tanh approximation, within 5e-4 of it. Since
+/// Phi(x) = erfc(-x / sqrt 2) / 2,
+///
+///     geluExact(x) = (x / 2) erfc(-x / sqrt 2)
+///
+/// - a product, accurate in the lower tail where Phi is tiny (`erfc`'s upper tail), to `erfc`'s 1.2e-7 relative.
+///
+///     x              -3          -1          0     1           3
+///     geluExact(x)   -0.0040497  -0.1586553  0     0.8413447   2.9959503
+pub fn geluExact(x: anytype) @TypeOf(x) {
+    if (comptime @typeInfo(@TypeOf(x)) == .vector) {
+        return perLane(geluExact, x);
+    }
+    requireFloatLike(@TypeOf(x));
+    const T = @TypeOf(x);
+    const inverse_sqrt2: T = 0.7071067811865476;
+    const normal_share: T = 0.5 * erfc(-x * inverse_sqrt2);
+    return x * normal_share;
+}
+
+/// The slope of `geluExact`: Phi(x) + x phi(x), phi(x) = exp(-x^2 / 2) / sqrt(2 pi) the normal's density - 1/2 at zero,
+/// at most 1.1289 (at x = sqrt 2, where phi (2 - x^2) vanishes), and zero where the function is least (-0.1700, at
+/// x = -0.7518).
+pub fn geluExactSlope(x: anytype) @TypeOf(x) {
+    if (comptime @typeInfo(@TypeOf(x)) == .vector) {
+        return perLane(geluExactSlope, x);
+    }
+    requireFloatLike(@TypeOf(x));
+    const T = @TypeOf(x);
+    const inverse_sqrt2: T = 0.7071067811865476;
+    const inverse_sqrt_two_pi: T = 0.3989422804014327;
+    const normal_share: T = 0.5 * erfc(-x * inverse_sqrt2);
+    const density: T = inverse_sqrt_two_pi * @exp(-0.5 * x * x);
+    return normal_share + x * density;
+}
+
+test "zm erfc: known values to 2e-7 relative, 2 - erfc(-x) below zero, both tails finite" {
+    const cases = [_][2]f64{
+        .{ -1, 1.8427007929497148 },
+        .{ 0, 1 },
+        .{ 0.5, 0.4795001221869535 },
+        .{ 1, 0.15729920705028513 },
+        .{ 2, 0.004677734981047266 },
+        .{ 3, 2.209049699858544e-05 },
+    };
+    for (cases) |case| {
+        try expectApproxEqRel(case[1], erfc(case[0]), 2e-7);
+    }
+    var x: f64 = -6;
+    while (x <= 6) : (x += 0.29) {
+        try expectApproxEqAbs(@as(f64, 2), erfc(x) + erfc(-x), 1e-15);
+    }
+    try expectEqual(@as(f32, 2), erfc(@as(f32, -30)));
+    try expect(erfc(@as(f32, 30)) >= 0 and erfc(@as(f32, 30)) < 1e-30);
+}
+
+test "zm geluExact: PyTorch's nn.GELU() values, its least value, its slope against central differences" {
+    // torch.nn.GELU()(x) at five points.
+    const cases = [_][2]f64{
+        .{ -3, -0.0040496940948903 },
+        .{ -1, -0.15865525393145707 },
+        .{ 0, 0 },
+        .{ 1, 0.8413447460685429 },
+        .{ 3, 2.9959502733956297 },
+    };
+    for (cases) |case| {
+        try expectApproxEqAbs(case[1], geluExact(case[0]), 2e-7 * @max(1, @abs(case[1])));
+    }
+    // Within 5e-4 of the tanh approximation.
+    var x: f64 = -6;
+    while (x <= 6) : (x += 0.11) {
+        try expectApproxEqAbs(gelu(x), geluExact(x), 5e-4);
+    }
+    try expectApproxEqAbs(@as(f64, 0.5), geluExactSlope(@as(f64, 0)), 1e-7);
+    try expectApproxEqAbs(@as(f64, 0), geluExactSlope(@as(f64, -0.7517915)), 1e-6);
+    try expectApproxEqAbs(@as(f64, 1.1289), geluExactSlope(@as(f64, std.math.sqrt2)), 1e-4);
+    // The slope against the central difference of the function as computed - the fit is smooth, its own slope
+    // within a few parts in a million of the exact one.
+    const h: f64 = 1e-4;
+    x = -8;
+    while (x <= 8) : (x += 0.37) {
+        const difference: f64 = (geluExact(x + h) - geluExact(x - h)) / (2 * h);
+        try expectApproxEqAbs(difference, geluExactSlope(x), 1e-5);
+    }
 }
 
 // ===== Row reductions for layer kernels =====
@@ -3006,7 +3205,7 @@ test "zm.log10 / exp10 / ceilPowerOf10" {
 }
 
 /// floor(log2(x)) for x > 0.
-pub fn log2_int(comptime T: type, x: T) Log2Int(T) {
+pub fn log2Int(comptime T: type, x: T) Log2Int(T) {
     // floor(log2(x)) for x > 0 (matches std.math.log2_int, which likewise
     // requires x != 0 - here x == 0 would @intCast a negative, trapping).
     const bits = @typeInfo(T).int.bits;
@@ -4733,6 +4932,57 @@ pub fn polyakFollow(comptime T: type, held: T, online: T, follow: T) T {
     return held + follow * gap;
 }
 
+/// A SLOW AVERAGE's DECAY, WARMED UP: the decay at the average's update `update`, counted from 1 - the smaller of the
+/// constant decay d and (1 + n) / (10 + n), the warm-up of TensorFlow's `ExponentialMovingAverage` given its count of
+/// updates. Its follow, the share of the way the average moves toward the live weights, is 1 minus this:
+///
+///     update n         1      2      10     100    1000    1790
+///     (1+n)/(10+n)     0.18   0.25   0.55   0.92   0.991   0.995
+///
+/// WHY: an average that follows at a constant d from its first update holds d^n of the weights it started from after
+/// n updates - at 0.995, 99% after 2, 37% after 200, 5% after 600. Whatever reads it early reads mostly the start: an
+/// untrained network, while the live one has already learned. Warmed up, the start's share is the product of the
+/// decays so far, 10! (n + 1)! / (n + 10)!: 4.5% after 2 updates, 0.006% after 10.
+///
+/// THE SPAN: an average at decay d spans about its last 1 / (1 - d) updates. The warm decay's span is (10 + n) / 9 -
+/// about the last ninth of the updates so far, so the average keeps up with a network that changes fast early on -
+/// until it reaches d's own span, 200 updates at 0.995, at update 1790. From there on the decay is d, and the average
+/// is close to the constant decay's: both have forgotten the early updates.
+///
+/// THE SHAPE: during the warm-up, after n updates, the weights of update k weigh 9 (k+2)(k+3)...(k+9) over
+/// (n+2)(n+3)...(n+10) in the average - nearly k^8, the power-function average of EDM2 (Karras et al. 2024) with an
+/// exponent of 8 - and the average is behind the live weights by about (n + 1) / 10 updates.
+pub fn polyakWarmDecay(comptime T: type, decay: T, update: u32) T {
+    const count: T = @floatFromInt(update);
+    const warm_decay: T = (1 + count) / (10 + count);
+    return @min(decay, warm_decay);
+}
+
+test "zm polyakWarmDecay: (1 + n) / (10 + n), then the constant decay; the start's share forgotten fast" {
+    try expectApproxEqAbs(@as(f64, 2.0 / 11.0), polyakWarmDecay(f64, 0.995, 1), 1e-15);
+    try expectApproxEqAbs(@as(f64, 0.25), polyakWarmDecay(f64, 0.995, 2), 1e-15);
+    try expectApproxEqAbs(@as(f64, 0.55), polyakWarmDecay(f64, 0.995, 10), 1e-15);
+    try expectApproxEqAbs(@as(f64, 1790.0 / 1799.0), polyakWarmDecay(f64, 0.995, 1789), 1e-15);
+    try expectEqual(@as(f64, 0.995), polyakWarmDecay(f64, 0.995, 1791));
+    try expectEqual(@as(f32, 0.995), polyakWarmDecay(f32, 0.995, 100_000));
+    // A small decay is reached sooner: 0.5 at update 8, (1 + 8) / (10 + 8).
+    try expectEqual(@as(f64, 0.5), polyakWarmDecay(f64, 0.5, 8));
+    try expectEqual(@as(f64, 0.5), polyakWarmDecay(f64, 0.5, 9));
+    // The start's share, the product of the decays: 10! 3! / 12! after 2 updates, 10! 11! / 20! after 10 - against the
+    // constant decay's 0.995^2 and 0.995^10.
+    var warm_start_share: f64 = 1;
+    var constant_start_share: f64 = 1;
+    for (1..11) |update| {
+        warm_start_share *= polyakWarmDecay(f64, 0.995, @intCast(update));
+        constant_start_share *= 0.995;
+        if (update == 2) {
+            try expectApproxEqRel(@as(f64, 6.0 / 132.0), warm_start_share, 1e-14);
+            try expectApproxEqRel(@as(f64, 0.990025), constant_start_share, 1e-14);
+        }
+    }
+    try expectApproxEqRel(@as(f64, 39916800.0 / 670442572800.0), warm_start_share, 1e-13);
+}
+
 // ---- Values as distributions over bins: the two-hot ----
 //
 // A head that predicts one number - a reward, a value - outputs logits over `bin_count` bins spread evenly from `low`
@@ -5975,7 +6225,7 @@ pub fn cross(v0: Vec, v1: Vec) Vec {
     xmm1 = swizzle(xmm1, .z, .x, .y, .w);
     result = result - xmm0 * xmm1;
     // Zero the w lane via @shuffle.  This used to be
-    // `andInt(result, f32x4_mask3())` which relies on a vector-level
+    // `andInt(result, xyzLaneMask())` which relies on a vector-level
     // bitcast `@bitCast(Vec, @Vector(4, u32))` that SPIR-V's Logical
     // addressing model rejects (verified empirically: the Stage 3
     // smoke shader trips `OpLoad Pointer is not a logical pointer`).
@@ -6961,7 +7211,8 @@ test "zm.matrix.inverse" {
     try expectVecApproxEqAbs(m_inv[3], f32x4(0.18986, 0.103096, 0.272882, 0.10854), 0.0001);
 }
 
-fn f32x4_mask3() Vec {
+/// Every bit of x, y and z set, none of w: ANDed with a vector, it keeps x, y and z and zeroes w.
+fn xyzLaneMask() Vec {
     return Vec{
         @as(f32, @bitCast(@as(u32, 0xffff_ffff))),
         @as(f32, @bitCast(@as(u32, 0xffff_ffff))),
@@ -6985,7 +7236,7 @@ pub fn matFromNormAxisAngle(axis: Vec, angle_rad: f32) Mat {
     const r1: Vec = c0 * axis + v0;
     var r2: Vec = v0 - c0 * axis;
 
-    v0 = andInt(r0, f32x4_mask3());
+    v0 = andInt(r0, xyzLaneMask());
 
     var v1 = @shuffle(f32, r1, r2, [4]i32{ 0, 2, ~@as(i32, 1), ~@as(i32, 2) });
     v1 = swizzle(v1, .y, .z, .w, .x);
@@ -7049,10 +7300,10 @@ pub fn matFromQuat(q: Quat) Mat {
     var q1: Vec = q * q0;
 
     var v0: Vec = swizzle(q1, .y, .x, .x, .w);
-    v0 = andInt(v0, f32x4_mask3());
+    v0 = andInt(v0, xyzLaneMask());
 
     var v1: Vec = swizzle(q1, .z, .z, .y, .w);
-    v1 = andInt(v1, f32x4_mask3());
+    v1 = andInt(v1, xyzLaneMask());
 
     const r0: Vec = (f32x4(1.0, 1.0, 1.0, 0.0) - v0) - v1;
 
@@ -7470,7 +7721,8 @@ test "zm.quaternion.rotate" {
     try expectVecApproxEqAbs(rotate(q, right), mulMatVec(mat, right), 0.0001);
 }
 
-fn f32x4_mask2() Vec {
+/// Every bit of x and y set, none of z and w: ANDed with a vector, it keeps x and y and zeroes z and w.
+fn xyLaneMask() Vec {
     return Vec{
         @as(f32, @bitCast(@as(u32, 0xffff_ffff))),
         @as(f32, @bitCast(@as(u32, 0xffff_ffff))),
@@ -7479,7 +7731,8 @@ fn f32x4_mask2() Vec {
     };
 }
 
-fn f32x4_sign_mask1() Vec {
+/// The sign bit of x alone: XORed with a vector, it flips the sign of x.
+fn xSignMask() Vec {
     return Vec{ @as(f32, @bitCast(@as(u32, 0x8000_0000))), 0, 0, 0 };
 }
 
@@ -7497,7 +7750,7 @@ pub fn slerpV(
     const omega: Vec = atan2Rad(sin_omega, cos_omega);
 
     var v01: Vec = t;
-    v01 = xorInt(andInt(v01, f32x4_mask2()), f32x4_sign_mask1());
+    v01 = xorInt(andInt(v01, xyLaneMask()), xSignMask());
     v01 = f32x4(1.0, 0.0, 0.0, 0.0) + v01;
 
     var s0: Vec = sinRad(v01 * omega) / sin_omega;
@@ -7711,6 +7964,81 @@ pub fn fromTwoAxis(axes: [6]f32) Quat {
         orthogonalTo(a);
     const c: Vec = cross(a, b);
     return quatFromColumns(a, b, c);
+}
+
+/// THE GRADIENT THROUGH `fromTwoAxis`: given a function's gradient with respect to a small turn of the rotation
+/// `fromTwoAxis(axes)` makes - `gradient`, a rotation vector in the frame the rotation lives in, the turn applied on
+/// the left (q' = exp(e) q) - its gradient with respect to the six numbers. The rotation's columns are a (the first
+/// axis, normalised), b (the second, straightened against a and normalised) and c = a x b. A turn e moves each column
+/// by e x it, so e's three parts are read off the columns' changes - e.a = db.c, e.b = -da.c, e.c = da.b - and each
+/// column's change is the Gram-Schmidt step's own:
+///
+///     e.a = (d second . c - (second . a) (d first . c) / |first|) / |across|
+///     e.b = -(d first . c) / |first|
+///     e.c = (d first . b) / |first|
+///
+/// with across = second - (second . a) a. The gradient's parts g.a, g.b and g.c, each times its line's coefficients,
+/// are the two axes' gradients. Where `fromTwoAxis` falls back to a fixed axis - a first axis, or an across, of no
+/// length - the rotation no longer follows the numbers, and the whole gradient is 0.
+pub fn fromTwoAxisBackward(axes: [6]f32, gradient: Vec) [6]f32 {
+    const smallest_length: f32 = 1.0e-6;
+    const first: Vec = vec(axes[0], axes[1], axes[2]);
+    const first_length: f32 = length3(first);
+    if (!(first_length > smallest_length)) {
+        return @splat(0);
+    }
+    const a: Vec = first / splat(first_length);
+    const second: Vec = vec(axes[3], axes[4], axes[5]);
+    const second_along: f32 = dot3(second, a);
+    const across: Vec = second - a * splat(second_along);
+    const across_length: f32 = length3(across);
+    if (!(across_length > smallest_length)) {
+        return @splat(0);
+    }
+    const b: Vec = across / splat(across_length);
+    const c: Vec = cross(a, b);
+    const along_a: f32 = dot3(gradient, a);
+    const along_b: f32 = dot3(gradient, b);
+    const along_c: f32 = dot3(gradient, c);
+    const second_gradient: Vec = c * splat(along_a / across_length);
+    const on_c: f32 = -along_a * second_along / across_length - along_b;
+    const first_gradient: Vec = (c * splat(on_c) + b * splat(along_c)) / splat(first_length);
+    return .{
+        first_gradient[0],
+        first_gradient[1],
+        first_gradient[2],
+        second_gradient[0],
+        second_gradient[1],
+        second_gradient[2],
+    };
+}
+
+test "zm.quaternion.fromTwoAxisBackward: each number's gradient is the rotation's turn by central differences" {
+    // Two axes neither unit nor perpendicular, and a gradient with respect to the rotation's turn. Each of the six
+    // numbers moved by plus and minus h: the rotation's turn between the two, read as twice the vector part of their
+    // relative quaternion (a turn's rotation vector, for a small one), dotted with the gradient, over 2h - against
+    // the gradient through the Gram-Schmidt step.
+    const axes = [6]f32{ 0.9, 0.3, -0.2, 0.4, 1.1, 0.5 };
+    const turn_gradient: Vec = vec(0.7, -1.3, 0.4);
+    const analytic: [6]f32 = fromTwoAxisBackward(axes, turn_gradient);
+    const h: f32 = 1.0e-3;
+    for (0..6) |number| {
+        var plus: [6]f32 = axes;
+        var minus: [6]f32 = axes;
+        plus[number] += h;
+        minus[number] -= h;
+        const from_minus: Quat = qmul(fromTwoAxis(plus), conjugate(fromTwoAxis(minus)));
+        const signed: Quat = if (from_minus[3] < 0) -from_minus else from_minus;
+        const turn: Vec = vec(signed[0], signed[1], signed[2]) * splat(2.0);
+        const difference: f32 = dot3(turn, turn_gradient) / (2.0 * h);
+        try expectApproxEqAbs(difference, analytic[number], 1.0e-3);
+    }
+    // A first axis of no length: the fixed fallback, no gradient at all.
+    const degenerate = [6]f32{ 0, 0, 0, 0.4, 1.1, 0.5 };
+    const nothing: [6]f32 = fromTwoAxisBackward(degenerate, turn_gradient);
+    for (nothing) |number_gradient| {
+        try expectEqual(@as(f32, 0), number_gradient);
+    }
 }
 
 /// How many numbers a pose takes where it is written down (`Pose.numbers`): its position's three, then its rotation's
@@ -9005,7 +9333,7 @@ fn fftUnswizzle(input: []const Vec, output: []Vec) void {
     assert(input.len == output.len, @src());
     assert(input.ptr != output.ptr, @src());
 
-    const log2_length = log2_int(usize, input.len * 4);
+    const log2_length = log2Int(usize, input.len * 4);
     assert(log2_length >= 2, @src());
 
     const len_n: usize = input.len;
@@ -10112,6 +10440,89 @@ test "zm.halfFloatRoundTrip" {
     }
     // a value not exactly representable comes back close
     try expectApproxEqAbs(@as(f32, 3.14159), halfToFloat(floatToHalf(3.14159)), 1.0e-3);
+}
+
+/// `f32` -> BFLOAT16 bit pattern ("brain float"): an f32's sign, its 8 exponent bits, and its 23 fraction bits rounded
+/// to 7 - the top half of the f32's bits, rounded to the nearest and ties to the even.
+///
+///     f32        s eeeeeeee fffffffffffffffffffffff        sign, exponent, 23 fraction bits
+///     bfloat16   s eeeeeeee fffffff                        the top 16 bits, rounded
+///
+/// The format keeps the whole range of f32, its exponent being f32's, and gives up precision: 8 significant bits,
+/// so a rounded value is within a relative 2^-8 of the f32 - half a unit of the last of 8 bits, at the bottom of a
+/// binade where that unit is largest beside the value. It is what tensor cores multiply: the tensor-core
+/// products (`zn_mlp`'s `dense_fwd_tensor` and its two backwards) round their operands so, and keep their sums in
+/// f32. Unlike IEEE's half (`floatToHalf`), whose exponent stops at 2^-14, a gradient of 1e-6 keeps its 8 bits.
+///
+/// ROUNDING WITH INTEGERS ALONE. The dropped low half is a fraction of the kept half's last bit: adding 0x7FFF to the
+/// f32's bits carries into the kept half exactly when that fraction is past one half, and adding the kept half's last
+/// bit too makes an exact half carry only from an odd kept half - ties to the even. A carry out of the fraction raises
+/// the exponent: the right rounding of a value at the top of its binade, and of the largest f32 to infinity. A NaN's
+/// low bits would carry it into infinity or round its payload away, so a NaN is kept a NaN, quiet, with its sign.
+/// Integer operations only, so a kernel on a device rounds to the bits the host does.
+pub fn floatToBfloat16(x: f32) u16 {
+    const bits: u32 = @bitCast(x);
+    const kept_last_bit: u32 = (bits >> 16) & 1;
+    const rounding_bias: u32 = 0x7FFF + kept_last_bit;
+    // Wrapping: only a NaN's bits (above 0xFFFF7FFF) can pass 32 bits, and a NaN takes the other branch.
+    const rounded: u32 = (bits +% rounding_bias) >> 16;
+    const magnitude_bits: u32 = bits & 0x7FFF_FFFF;
+    const infinity_bits: u32 = 0x7F80_0000;
+    const is_nan: bool = magnitude_bits > infinity_bits;
+    const quiet_bit: u32 = 0x0040;
+    const quiet_nan: u32 = (bits >> 16) | quiet_bit;
+    const chosen: u32 = if (is_nan) quiet_nan else rounded;
+    return @truncate(chosen);
+}
+
+/// BFLOAT16 bit pattern -> `f32`, exactly: the 16 bits as the top half of an f32's, the low half zero.
+pub fn bfloat16ToFloat(bits: u16) f32 {
+    const widened: u32 = @as(u32, bits) << 16;
+    return @bitCast(widened);
+}
+
+/// `x` rounded to the nearest bfloat16, as an f32 (`floatToBfloat16`): what a tensor core multiplies in place of `x`.
+pub fn roundToBfloat16(x: f32) f32 {
+    return bfloat16ToFloat(floatToBfloat16(x));
+}
+
+test "zm.floatToBfloat16: the top half, rounded to the nearest and ties to the even" {
+    // Exact values keep their bits: 1, -2, the smallest normal f32.
+    try expectEqual(@as(u16, 0x3F80), floatToBfloat16(1.0));
+    try expectEqual(@as(u16, 0xC000), floatToBfloat16(-2.0));
+    try expectEqual(@as(u16, 0x0080), floatToBfloat16(@bitCast(@as(u32, 0x0080_0000))));
+    // Past one half of the last kept bit: up. Below it: down.
+    try expectEqual(@as(u16, 0x3F81), floatToBfloat16(@bitCast(@as(u32, 0x3F80_8001))));
+    try expectEqual(@as(u16, 0x3F80), floatToBfloat16(@bitCast(@as(u32, 0x3F80_7FFF))));
+    // Exactly one half: to the even kept half - down from 0x3F80, up from 0x3F81.
+    try expectEqual(@as(u16, 0x3F80), floatToBfloat16(@bitCast(@as(u32, 0x3F80_8000))));
+    try expectEqual(@as(u16, 0x3F82), floatToBfloat16(@bitCast(@as(u32, 0x3F81_8000))));
+    // The carry out of the fraction raises the exponent; the largest f32 rounds to infinity; signs are kept.
+    try expectEqual(@as(u16, 0x4000), floatToBfloat16(@bitCast(@as(u32, 0x3FFF_FFFF))));
+    try expectEqual(@as(u16, 0x7F80), floatToBfloat16(@bitCast(@as(u32, 0x7F7F_FFFF))));
+    try expectEqual(@as(u16, 0xFF80), floatToBfloat16(@bitCast(@as(u32, 0xFF7F_FFFF))));
+    try expectEqual(@as(u16, 0x8000), floatToBfloat16(-0.0));
+    // Infinities stay; a NaN stays a NaN, quiet, its sign kept - a signalling one too.
+    try expectEqual(@as(u16, 0x7F80), floatToBfloat16(@bitCast(@as(u32, 0x7F80_0000))));
+    try expectEqual(@as(u16, 0x7FC0), floatToBfloat16(@bitCast(@as(u32, 0x7FC0_0000))));
+    try expectEqual(@as(u16, 0x7FC0), floatToBfloat16(@bitCast(@as(u32, 0x7F80_0001))));
+    try expectEqual(@as(u16, 0xFFC1), floatToBfloat16(@bitCast(@as(u32, 0xFF81_0000))));
+    // The f32's gradients of a millionth keep their 8 bits - where an IEEE half would keep almost none.
+    const gradient: f32 = 1.234567e-6;
+    const relative_error: f32 = @abs(roundToBfloat16(gradient) - gradient) / gradient;
+    try expect(relative_error <= 1.0 / 256.0);
+}
+
+test "zm.roundToBfloat16: within a relative 2^-8 of every finite value, and a fixed point once rounded" {
+    var value: f32 = 1.0e-30;
+    while (value < 1.0e30) : (value *= 1.37) {
+        inline for (.{ 1.0, -1.0 }) |value_sign| {
+            const signed_value: f32 = value_sign * value;
+            const rounded: f32 = roundToBfloat16(signed_value);
+            try expect(@abs(rounded - signed_value) <= @abs(signed_value) / 256.0);
+            try expectEqual(rounded, roundToBfloat16(rounded));
+        }
+    }
 }
 
 // Z2 / Category 1 - Vec2
@@ -11672,8 +12083,10 @@ pub fn smootherStep(e0: f32, e1: f32, x: anytype) F32Lanes(@TypeOf(x)) {
 ///     x(t) = goal + (j0 + j1 t) e^(-y t),      v(t) = (v - j1 y t) e^(-y t),      j1 = v + j0 y
 ///
 /// so `step` advances it by `dt` in closed form - no integration error, at any frame rate. The damping is chosen from
-/// a half-life, the time in which the offset halves when starting from rest: `y = 2 ln 2 / half_life`, to within
-/// the guard 1e-5 s added to the half-life, which makes a zero blend snap to the goal rather than divide by zero.
+/// a half-life as Holden's code chooses it, `y = 2 ln 2 / half_life`, to within the guard 1e-5 s added to the
+/// half-life, which makes a zero blend snap to the goal rather than divide by zero. Under that convention the envelope
+/// e^(-y t) halves twice in a half-life, and one spring released from rest still holds 0.6 of its offset then
+/// (`restSpringShare`); the damping at which it holds half is `restSpringRate`'s.
 ///
 /// TWO IN SERIES. `blend_seconds` is about how long the trip takes; each spring gets a quarter of it as its
 /// half-life. The hidden point steps first, toward the goal; the shown point then steps toward the hidden point's new
@@ -11745,6 +12158,30 @@ pub fn DoubleSpring(comptime T: type) type {
             velocity.* = decay_lanes * (velocity.* - offset_term * damping_lanes * dt_lanes);
         }
     };
+}
+
+/// THE SHARE OF ITS OFFSET A CRITICALLY DAMPED SPRING RELEASED FROM REST STILL HOLDS `time` after its release, at the
+/// damping `rate` (y, in the inverse of `time`'s unit) - `DoubleSpring`'s one spring with its velocity 0 at release:
+///
+///     share(t) = (1 + y t) e^(-y t)          its slope  -y^2 t e^(-y t)
+///
+/// 1 at release and flat there - the offset starts moving with no jump in velocity - fastest at t = 1 / y, then gone
+/// without overshooting. It is how inertialisation lets a pose that jumped settle onto the motion after the jump: the
+/// jump's offset carried, then eased away.
+///
+///     y t      0      0.5    1      1.68   2      3      5
+///     share    1      0.91   0.74   0.5    0.41   0.20   0.04
+pub fn restSpringShare(comptime T: type, rate: T, time: T) T {
+    const rate_time: T = rate * time;
+    return (1 + rate_time) * @exp(-rate_time);
+}
+
+/// THE DAMPING AT WHICH A SPRING RELEASED FROM REST HOLDS HALF ITS OFFSET AFTER `half_life` (`restSpringShare`):
+/// y = u / half_life, u the root of (1 + u) e^(-u) = 1/2 - 1.6783469900166608, by Newton's iteration from 1.7. Not
+/// `DoubleSpring`'s 2 ln 2 / half_life, under which such a spring still holds 0.6 of its offset at the half-life.
+pub fn restSpringRate(comptime T: type, half_life: T) T {
+    const halving_rate_time: T = 1.6783469900166608;
+    return halving_rate_time / half_life;
 }
 
 test "smoothStep and smootherStep: ends, middles, values worked by hand, symmetry, flat ends, edges, lanes, literals" {
@@ -11851,6 +12288,38 @@ test "DoubleSpring: the first step worked by hand, no overshoot, arrival, lanes 
     pair.step(.{ 5.0, 5.0 }, blend_seconds, 0.0);
     try expectEqual(before.value, pair.value);
     try expectEqual(before.hidden_value, pair.hidden_value);
+}
+
+test "zm restSpringShare and restSpringRate: the table's shares, half at the half-life, flat at first, DoubleSpring's" {
+    // The shares the doc's table gives, (1 + y t) e^(-y t) worked by hand.
+    const rate_times = [6]f64{ 0, 0.5, 1, 2, 3, 5 };
+    const shares_by_hand = [6]f64{
+        1,
+        1.5 * 0.6065306597,
+        2 * 0.3678794412,
+        3 * 0.1353352832,
+        4 * 0.0497870684,
+        6 * 0.006737947,
+    };
+    for (rate_times, shares_by_hand) |rate_time, share_by_hand| {
+        try expectApproxEqAbs(share_by_hand, restSpringShare(f64, 1, rate_time), 1e-9);
+    }
+    // Half the offset is left at the half-life, whatever the half-life; and in f32, a tenth of a second at 60 Hz.
+    for ([3]f64{ 0.05, 0.15, 2 }) |half_life| {
+        try expectApproxEqAbs(@as(f64, 0.5), restSpringShare(f64, restSpringRate(f64, half_life), half_life), 1e-15);
+    }
+    const frame_rate: f32 = restSpringRate(f32, 0.1) / 60;
+    try expectApproxEqAbs(@as(f32, 0.5), restSpringShare(f32, frame_rate, 6), 1e-6);
+    // Flat at release: a hundredth of a millisecond on, the share has moved by a second-order amount only.
+    const release_seconds: f64 = 1e-5;
+    const moved: f64 = 1 - restSpringShare(f64, 10, release_seconds);
+    try expect(moved < 1e-8);
+    try expect(moved > 0);
+    // DoubleSpring's convention, 2 ln 2 over the half-life, leaves 0.6 of a resting spring's offset at its half-life.
+    const holden_share: f64 = restSpringShare(f64, 2 * ln2, 1);
+    const holden_by_hand: f64 = (1 + 2 * ln2) / 4.0;
+    try expectApproxEqAbs(holden_by_hand, holden_share, 1e-12);
+    try expect(holden_share > 0.59 and holden_share < 0.6);
 }
 
 /// Generic dot product over `@Vector(N, f32)`.  Use the arity-suffixed
@@ -12015,7 +12484,7 @@ pub fn cpow(z: Complex, n: f32) Complex {
 /// Julia set fixes `c` (mouse parameter or constant) and varies
 /// `z0` per pixel.  Iteration math is identical; only the meaning
 /// of `c` and `z0` differs.
-pub fn cmandelbrot_step(z: Complex, c: Complex) Complex {
+pub fn cmandelbrotStep(z: Complex, c: Complex) Complex {
     return cmul(z, z) + c;
 }
 
@@ -12111,21 +12580,21 @@ test "cpow: z^2 matches cmul(z,z) for non-edge z" {
     try expectApproxEqAbs(mul_path[1], pow_path[1], 1e-5);
 }
 
-test "cmandelbrot_step: z=0, c=0 stays at 0" {
-    const r: Complex = cmandelbrot_step(c_zero, c_zero);
+test "cmandelbrotStep: z=0, c=0 stays at 0" {
+    const r: Complex = cmandelbrotStep(c_zero, c_zero);
     try expectEqual(@as(f32, 0), r[0]);
     try expectEqual(@as(f32, 0), r[1]);
 }
 
-test "cmandelbrot_step: z=0, c=1 -> 1, then 2, then 5" {
+test "cmandelbrotStep: z=0, c=1 -> 1, then 2, then 5" {
     // Classic divergence sequence for c=1 (in the set's exterior).
     var z: Complex = c_zero;
     const c: Complex = c_one;
-    z = cmandelbrot_step(z, c);
+    z = cmandelbrotStep(z, c);
     try expectEqual(@as(f32, 1), z[0]);
-    z = cmandelbrot_step(z, c);
+    z = cmandelbrotStep(z, c);
     try expectEqual(@as(f32, 2), z[0]);
-    z = cmandelbrot_step(z, c);
+    z = cmandelbrotStep(z, c);
     try expectEqual(@as(f32, 5), z[0]);
 }
 

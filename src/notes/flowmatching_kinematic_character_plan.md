@@ -1,5 +1,21 @@
 # The flow-matching kinematic character - the plan (v1 FINAL, Nov 22 2026)
 
+SINCE DEC 5: THE ANNEX OF `robotgpu_plan.md` v7 (its section 9), which keeps v6's names; v6 is
+`archive/robotgpu_plan_v6.md`, and every "v6" below reads there. v7's Track N (the navigator) is this file's control
+operators and its hand-off's last stage.
+SINCE NOV 29: THIS FILE IS THE ANNEX OF `robotgpu_plan.md` v6 (its V29). v6 merges this plan in as its Track K - K n
+is this file's F n - and its hand-off as Track H - H n is this file's T n. This file keeps the DESIGN: the pose vector,
+the database, the autoencoder, the skip network, the control operators, the trainer and the frame kernel by kernel, the
+speed levers and the risks. The ORDER of the stages and every DECISION are v6's; where the two differ, v6 wins. v6's
+three amendments (its section 8): the pose vector described, not fixed (KA); PRMF's query as a second schema (KB); the
+frame's noise drifting (KC). SINCE NOV 29 (EVENING): v6's track KU builds this file's flow FIRST UNCONDITIONED, on the
+minute's four takes, as the tracker's reference for the sixth night. THEN AUDITED (Nov 29, v6's V36 and section 8's
+"THE REFERENCE AUDITED"): the reference implementation is followed precisely - its autoencoder at latent 256 (not
+this file's 128), the flow in its unwhitened latent with Zdist's noise, velocity and loss (not 2.G's whitened
+latents, which change what the network reads), SkipCatMLP 10 x 1,024 with the exact GELU and PyTorch's
+initialisation, the time one column, AdamW with AMSGrad, Box-Muller noise, the trained weights sampled (S6 an A/B),
+the reference controller's feet.
+
 STATUS: FINAL (Nov 22) - D0-D9, the sizes decided again after D8, and the smaller choices confirmed by Simon ("i agree.
 Don't implement it just yet"). NOT IMPLEMENTED: stage F0 starts only when Simon says go. Written under claude.md's "MAKE
 A PLAN" procedure (claude.md:146-164): study, brainstorm every option, pick, write it down here, then ask the open

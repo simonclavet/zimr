@@ -795,6 +795,57 @@ pub extern "user32" fn GetClipboardData(uFormat: UINT) callconv(.winapi) ?*anyop
 pub extern "user32" fn GetKeyState(nVirtKey: i32) callconv(.winapi) i16;
 /// Tells Windows what the program needs kept on - the display, the system - until it says otherwise.
 pub extern "kernel32" fn SetThreadExecutionState(esFlags: u32) callconv(.winapi) u32;
+/// A standard handle of the process: its input, its output, its error output; null when it has none, all bits set
+/// when the system cannot say.
+pub extern "kernel32" fn GetStdHandle(nStdHandle: DWORD) callconv(.winapi) ?HANDLE;
+/// `GetStdHandle`'s choice of the standard input: minus 10, as a DWORD.
+pub const STD_INPUT_HANDLE: DWORD = @bitCast(@as(i32, -10));
+/// A console handle's mode, read and written: for its input, which keys it handles itself and how the mouse acts.
+pub extern "kernel32" fn GetConsoleMode(hConsoleHandle: HANDLE, lpMode: *DWORD) callconv(.winapi) BOOL;
+pub extern "kernel32" fn SetConsoleMode(hConsoleHandle: HANDLE, dwMode: DWORD) callconv(.winapi) BOOL;
+/// A console input's QuickEdit mode: a press of the mouse starts a text selection. While a selection is open, the
+/// console writes no output, and every program writing to it waits at its next write.
+pub const ENABLE_QUICK_EDIT_MODE: DWORD = 0x0040;
+/// Set with a console input's mode, so that its QuickEdit bit is read at all: without it the bit is ignored.
+pub const ENABLE_EXTENDED_FLAGS: DWORD = 0x0080;
+/// The kinds of a process's information `SetProcessInformation` sets: a C enumeration, one of its numbers.
+pub const PROCESS_INFORMATION_CLASS = i32;
+/// The process's power throttling (`PROCESS_POWER_THROTTLING_STATE`).
+pub const ProcessPowerThrottling: PROCESS_INFORMATION_CLASS = 4;
+/// POWER THROTTLING, Windows 10 1709's quality of service for background work (EcoQoS): a process Windows judges to
+/// be in the background - its window minimised or hidden, its session locked - runs on a hybrid processor's efficient
+/// cores at low clocks, and with `IGNORE_TIMER_RESOLUTION` its timer requests are ignored too. A process takes itself
+/// out by naming a behaviour in `ControlMask` and leaving it out of `StateMask`: the system then never throttles it
+/// for that behaviour. The structure's version is `PROCESS_POWER_THROTTLING_CURRENT_VERSION`.
+pub const PROCESS_POWER_THROTTLING_STATE = extern struct {
+    Version: DWORD,
+    ControlMask: DWORD,
+    StateMask: DWORD,
+};
+pub const PROCESS_POWER_THROTTLING_CURRENT_VERSION: DWORD = 1;
+pub const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: DWORD = 0x1;
+pub const PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION: DWORD = 0x4;
+/// Sets one kind of the process `hProcess`'s information, from the structure at `ProcessInformation` of
+/// `ProcessInformationSize` bytes. Nonzero when it was set.
+pub extern "kernel32" fn SetProcessInformation(
+    hProcess: HANDLE,
+    ProcessInformationClass: PROCESS_INFORMATION_CLASS,
+    ProcessInformation: *anyopaque,
+    ProcessInformationSize: DWORD,
+) callconv(.winapi) BOOL;
+/// A date and a time of day, to the millisecond, as Windows writes them; the day of the week 0 for Sunday.
+pub const SYSTEMTIME = extern struct {
+    wYear: WORD,
+    wMonth: WORD,
+    wDayOfWeek: WORD,
+    wDay: WORD,
+    wHour: WORD,
+    wMinute: WORD,
+    wSecond: WORD,
+    wMilliseconds: WORD,
+};
+/// The local date and time: the computer's clock in its own time zone, summer time included.
+pub extern "kernel32" fn GetLocalTime(lpSystemTime: *SYSTEMTIME) callconv(.winapi) void;
 /// An input method's context for a window: the state of its compositions. The window has none while its input
 /// method is off (`ImmAssociateContextEx` with no context): Windows then sends its keys straight on as `WM_CHAR`.
 pub const HIMC = *opaque {};

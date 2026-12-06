@@ -1,0 +1,97 @@
+// THE FOURTH NIGHT, RUN 7: THE SEARCH ON THE TRUE PHYSICS, PUSHED (robotgpu_plan.md, P0 and the fourth night's
+// question 2).
+// Run 6's planners alone, pushed from the first minute: a push every two seconds a character, its speed drawn up to a
+// top that opens from 0.5 to 5 m/s over the run's first quarter hour and holds while the planners come back from
+// fewer than 0.6 of the pushes near it. Nothing the planners use learns, so pushes from the start cost no learning.
+// WHAT IT SAYS: whether the search through the true physics finds the ways back the policy does not - the share of the
+// watched pushes come back from (log.csv's `watched_pushes`, `watched_came_back`) and the top's speed the brake lets
+// it reach (`push_top_speed`), against run 6's failures without pushes.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .return_distance_weight = 0,
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 1,
+            .return_steps = 0,
+            .candidate_batch_share = 0.25,
+            // Thirty-two characters, every one a planner: 2,048 candidate worlds beside them.
+            .characters = 32,
+            .physics = .device,
+            // THE PUSHES, from the first minute: one every two seconds a character, at 0.5 m/s up to a top opening to
+            // 5 m/s over a quarter hour, braked while fewer than 0.6 of the watched pushes near it are come back from.
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 0.25,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // The foundation's world model and its batches (V9's), learning from the planners' data alone.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // The foundation's objective and action (V9): SuperMimic's reward without its critic; the action filter
+            // at 0.25 and the stiffnesses' at 0.5 - the planners' plans pass through it as the policy's choices do,
+            // in the characters and in their candidates alike - the imagined actions at the collection's noise.
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            .seed = 1,
+            // THE PLANNERS, ALONE: whole actions about the servo, every plan followed at every decision. The
+            // candidates' noise at one and a half of the characters' exploration spread a knot (0.09 rad), the
+            // newest 4 lookaheads of every candidate kept for the world model's batches.
+            .teacher = .{
+                .planners = 32,
+                .lookaheads_kept = 4,
+                .planning = .{
+                    .alone = true,
+                    .candidates_per_planner = 64,
+                    .replan_interval = 2,
+                    .rounds = 3,
+                    .round_spread_share = 0.5,
+                    .shape = .{ .knot_count = 5, .horizon = 16 },
+                    .drawing = .{ .offset_noise_spreads = 1.5 },
+                    .loss_cost = 300,
+                },
+            },
+            // A first phase that lasts the run: the policy learns from the planners' labels alone, the world model
+            // from their records and lookaheads, and the gate - measured - never opens.
+            .phases = .{ .enabled = true, .phase_one_iterations = 1000000, .gate = .{ .passes_needed = 0 } },
+        },
+    },
+    .controls = .{
+        // Twenty minutes of training: the search's cost, not the iteration, bounds a point of the curve.
+        .stop_after_hours = 0.33,
+        // Judged at its end alone - the planners' student - its interval past any iteration the run reaches; no
+        // pushes: the probe is the foundation's question, not the search's.
+        .judge = .{ .at_iterations = .{}, .every_iterations = 1000000 },
+        .probe = .{ .speeds = .{}, .return_seconds = 0 },
+        .checkpoint_every_iterations = 0,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

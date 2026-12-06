@@ -27,7 +27,7 @@ const gpu_abi = @import("gpu_abi.zig");
 /// Packed state-combination identifier.  Compared by value; cheap to
 /// hash.  Every field of the pipeline state that affects WHICH
 /// pipeline object WebGPU needs goes in here.
-pub const StateCombo = packed struct(u64) {
+pub const StateCombo = bitpack struct(u64) {
     topology: u4 = @backingInt(wgpu.PrimitiveTopology.triangle_list),
     blend: u4 = @backingInt(wgpu.BlendMode.alpha),
     depth: u4 = @backingInt(wgpu.DepthMode.none),
@@ -58,7 +58,7 @@ pub const StateCombo = packed struct(u64) {
     }
 };
 
-pub const CacheKey = packed struct(u128) {
+pub const CacheKey = bitpack struct(u128) {
     source_hash: u64,
     state_combo: u64,
 

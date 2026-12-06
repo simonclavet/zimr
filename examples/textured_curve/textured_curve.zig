@@ -243,7 +243,7 @@ fn hit(m: Vec2, p: Vec2, r: f32) bool {
 }
 
 // small local Rectangle helpers (types.Rectangle via z)
-fn z_rect(x: f32, y: f32, w: f32, h: f32) z.Rectangle {
+fn rectangle(x: f32, y: f32, w: f32, h: f32) z.Rectangle {
     return .{ .x = x, .y = y, .width = w, .height = h };
 }
 
@@ -272,7 +272,7 @@ fn update(f: *z.Frame, s: *State) void {
     const ssx0: f32 = w * 0.56;
     const ssx1: f32 = w * 0.94;
     const sy: f32 = h - 26.0;
-    const toggle: z.Rectangle = z_rect(w * 0.06, 14, 150, 26);
+    const toggle: z.Rectangle = rectangle(w * 0.06, 14, 150, 26);
 
     if (z.isMouseButtonPressed(f.input, .left)) {
         if (hit(m, s.p_start, 12)) {

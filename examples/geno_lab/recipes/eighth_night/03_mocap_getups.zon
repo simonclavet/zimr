@@ -1,0 +1,118 @@
+// THE EIGHTH NIGHT, RUN 3: THE CONTROL - THE TRACKER WITHOUT LIVE GET-UPS, SEVEN HOURS.
+// Run 2 with no flow: the seventh night's run 1 trained on with the same recipe, every fall rising by the ways' rule
+// alone - the motion capture's get-ups, the nearest lying frame among the minute's get-up and the database's takes.
+// The same start, the same changes from the seventh night (6 s lived on after a fall, no rate boost at the start),
+// the same judgements.
+// WHAT IT SAYS: against run 2 at the same iterations, what the live get-ups bring; and against run 2's world model's
+// loss, whether a flow kept on the same pipe leaves anything in the tracker's training (B504's clear).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{ .source = .mocap },
+        // The takes in the package's folder getups\, two folders up from this run's.
+        .getup_database = .{
+            .folder = "../../getups",
+            .takes = .{
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // The seventh night's run 1, from its file in the package's folder seventh\ (README.txt).
+            .start_from = "../../seventh/tracker.znet",
+            // The hand run's characters, decisions and episodes; XMimic's replay of 20 s (C2).
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // THE PUSHES FROM THE FIRST ROUND (V13), as the fifth run's control.
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            // THE REFERENCE's BLENDS (R2, V13): a blend every 3 s a character into a moment of any trained clip.
+            .blends = .{ .rate_per_second = 0.333, .seconds = 0.3, .across_clips = true },
+            // RETURNS: 6 s lived on after a fall - time to rise - 0.5 s held, a quarter of the starts inside returns.
+            .aftermath_steps = 180,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            // THE RETURN LANE's FALLEN STARTS: a quarter of the episodes begin lying, the reference standing over the
+            // character.
+            .fallen_starts = .{ .share = 0.25 },
+            // THE ROOT TARGET (V20).
+            .root_target = true,
+            // The halved batches (C1), the world model 3 x 1,024 wide, the policy 680.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // V9: SuperMimic's reward as the loss, the action filter, the imagined actions at 0.1.
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            // THE PLANNERS AT A FIFTH OF THE SIMULATION, WITH THE WAYS BACK (W4), as run 2's; THE RULE RISES BY THE
+            // MOTION CAPTURE.
+            .teacher = .{
+                .planners = 8,
+                .lookaheads_kept = 4,
+                .planning = .{
+                    .candidates_per_planner = 16,
+                    .replan_interval = 8,
+                    .plan_following_share = 0.5,
+                    .trouble_planners = 8,
+                },
+                .ways = true,
+                .rise_from = .mocap,
+            },
+            .candidate_batch_share = 0,
+            // The planners' recorded actions a tenth of the policy's updates from the first iteration.
+            .phases = .{
+                .enabled = true,
+                .phase_one_iterations = 0,
+                .ramp_iterations = 0,
+                .label_share_after_ramp = 0.1,
+            },
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        // Seven hours of the tracker's training: run 2's first half, judged where run 2 is.
+        .stop_after_hours = 7,
+        // Judged at iterations 1,000 and 2,500, then every 2,500 - where run 2 is judged too - and at the run's end.
+        .judge = .{ .at_iterations = .{ 1000, 2500 }, .every_iterations = 2500 },
+        // THE RECOVERY PROBE at every judgement (V15).
+        .probe = .{ .speeds = .{ 1, 2, 3, 4 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 1000,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

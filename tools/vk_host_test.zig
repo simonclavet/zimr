@@ -86,16 +86,20 @@ const testing = std.testing;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = testing.expectEqualSlices;
+const expectApproxEqAbs = testing.expectApproxEqAbs;
 const copyForwards = std.mem.copyForwards;
 const fieldNames = std.meta.fieldNames;
 const FieldEnum = std.meta.FieldEnum;
 const float = zm.float;
 const float64 = zm.float64;
 const inf = zm.inf;
+const isNan = zm.isNan;
 const nan = zm.nan;
 const pi = zm.pi;
 const sinTurns = zm.sinTurns;
+const Vec = zm.Vec;
 const sliceAsBytes = std.mem.sliceAsBytes;
+const Wyhash = std.hash.Wyhash;
 const Random = std.Random;
 const sort = sortSlice;
 
@@ -199,6 +203,9 @@ const TestDevice = struct {
             return error.ValidationLayerMissing;
         }
         const queue: wgpu.QueueHandle = wgpu.getQueue(device);
+        // The tests share one device: what the test before released, the GPU done with it, is destroyed before this
+        // one makes its own - one scene's memory at a time, not two.
+        wgpu.queueWaitIdle(queue);
         const errors_at_open: u32 = vulkan_host.messageCounts().errors;
         const opened: TestDevice = .{ .device = device, .queue = queue, .errors_at_open = errors_at_open };
         return opened;
@@ -1747,11 +1754,20 @@ fn runRobotgpuDecision(
     }
     const clips = [_]robotgpu.ClipPoses{.{ .poses = poses, .frame_count = frame_count, .frame_time = 0.05 }};
     const world_count: u32 = 64;
-    var on_device: robotgpu_host.Sim = try .initGpuTracking(gpa, device, queue, &entries, model, world_count, &clips);
+    var on_device: robotgpu_host.Sim = try .initGpuTracking(
+        gpa,
+        device,
+        queue,
+        &entries,
+        model,
+        world_count,
+        &clips,
+        .{},
+    );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
     defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, &clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, &clips, .{});
     defer twin.deinit();
     const ground: z.robot.Floor = .{ .friction = 1.0 };
     const law: z.robot.ServoLaw = .{ .frequency = 20.0, .damping = 1.0, .max_acceleration = 3000.0 };
@@ -1835,6 +1851,12 @@ const tracking_float_arrays = [_]TrackedFloatArray{
     .{ .name = "previous_actions", .bar_epsilons = 4 },
     // The judgement's measures and the episode's sums [37, 28].
     .{ .name = "tracking_errors", .bar_epsilons = 1024 },
+    .{ .name = "home_tracking_errors", .bar_epsilons = 1024 },
+    // The gap from home: distances, and angles through a device's own arctangent.
+    .{ .name = "return_gaps", .bar_epsilons = 4096 },
+    // Home beside a way: its speed and placement, copied numbers - every GPU's to the bit.
+    .{ .name = "home_speed", .bar_epsilons = 0 },
+    .{ .name = "home_placement", .bar_epsilons = 0 },
     .{ .name = "super_mimic_tracking", .bar_epsilons = 1024 },
     .{ .name = "termination_rule", .bar_epsilons = 1024 },
     .{ .name = "rewards", .bar_epsilons = 1024 },
@@ -1845,6 +1867,14 @@ const tracking_float_arrays = [_]TrackedFloatArray{
     // The effort's sums over the decision's physics steps: torques times velocities [155, 177].
     .{ .name = "effort_energy", .bar_epsilons = 4096 },
     .{ .name = "effort_torque_squares", .bar_epsilons = 4096 },
+    // The reference's playhead: its speed as drawn, its phase a product rounded once - every GPU's to the bit.
+    .{ .name = "reference_speed", .bar_epsilons = 0 },
+    .{ .name = "reference_phase", .bar_epsilons = 0 },
+    // A blend's placement and trajectory frame: steps along arcs, through a device's own sine, cosine and arctangent -
+    // half an epsilon measured on llvmpipe; its leaving motion's speed a draw, every GPU's to the bit.
+    .{ .name = "reference_placement", .bar_epsilons = 256 },
+    .{ .name = "blend_trajectory", .bar_epsilons = 256 },
+    .{ .name = "blend_leaving_speed", .bar_epsilons = 0 },
 };
 
 /// THE TRACKING TASK's INTEGER ARRAYS A WHOLE DECISION LEAVES: each world's clip and frame, its episode's number,
@@ -1853,6 +1883,16 @@ const tracking_float_arrays = [_]TrackedFloatArray{
 const tracking_integer_arrays = [_][:0]const u8{
     "world_clip",
     "world_frame",
+    "reference_origin",
+    "reference_steps",
+    "blend_steps",
+    "blend_leaving_clip",
+    "blend_leaving_origin",
+    "blend_leaving_steps",
+    "follows_way",
+    "home_clip",
+    "home_origin",
+    "home_steps",
     "episode_numbers",
     "episode_steps",
     "episode_decisions",
@@ -1864,18 +1904,20 @@ const tracking_integer_arrays = [_][:0]const u8{
     "return_lengths",
 };
 
-/// THE CURRICULUM's BINS A WHOLE DECISION LEAVES, the four shared arrays of the host's window
+/// THE CURRICULUM's BINS A WHOLE DECISION LEAVES, the five shared arrays of the host's window
 /// (`robotgpu.HostWindowLayout`), as each side's own round kept them (`robotgpu.curriculum_round`): the bins' returns,
 /// folded from the episodes the decision ended; their softmax shares, through the device's own exponential; their
-/// long-run weights; and the mixture's running sums a start is drawn against. Each bar is many times the gap
-/// measured on lavapipe (in brackets), in epsilons of the array's largest number, as the tracking arrays' are: a
-/// GPU's exponential is its own.
+/// long-run weights; their failure rates, from the episodes that ended in each; and the mixture's running sums a
+/// start is drawn against. Each bar is many times the gap measured on lavapipe (in brackets), in epsilons of the
+/// array's largest number, as the tracking arrays' are: a GPU's exponential is its own. The failure rates are
+/// products and quotients of counts, which every device rounds alike.
 const tracking_bin_arrays = [_]TrackedFloatArray{
     // A fold of the episode's sums [3.50]: their kind, and their bar.
     .{ .name = "bin_returns", .bar_epsilons = 1024 },
     // Shares of at most 1, through the exponential [0.25], and what is folded and summed from them [0, 0].
     .{ .name = "bin_softmax", .bar_epsilons = 64 },
     .{ .name = "bin_history_weights", .bar_epsilons = 64 },
+    .{ .name = "bin_failure_rates", .bar_epsilons = 64 },
     .{ .name = "bin_running_sums", .bar_epsilons = 64 },
 };
 
@@ -1898,6 +1940,9 @@ const TrackingOutcome = struct {
     worlds_pushed: u32,
     /// Watched pushes ended in a way the brake counts - kept, returned or failed (`robot.PushBrake`).
     watched_pushes_ended: u32,
+    /// Blends begun - and whether the check's references blend in place of its pushes (`TrackingSize`).
+    blends_begun: u32 = 0,
+    reference_blends: bool = false,
     /// THE DEVICE ALONE, AFTER THE COMPARISON: how many more whole decisions it ran back to back, and the wall
     /// seconds they took - with the size they ran at, so the cost of a decision can be read by its worlds.
     timed_decisions: u32,
@@ -1919,6 +1964,9 @@ const TrackingOutcome = struct {
 const TrackingSize = struct {
     world_count: u32,
     timed_decisions: u32,
+    /// Whether the characters' references blend in place of their pushes: blends at twelve a second, 0.05 s long - so
+    /// the check's decisions begin blends, read through them and end them - no push, no grace.
+    reference_blends: bool = false,
     /// Decisions the device runs before the clock starts, so the timed ones find worlds in the middle of their
     /// episodes - on the floor, in contact - at every size alike.
     warmup_decisions: u32 = 0,
@@ -1931,6 +1979,10 @@ const TrackingSize = struct {
     /// Whether one more decision is then run with the GPU's timestamps on, and its kernels' times printed
     /// (`reportKernelTimes`): where a decision's time goes at this many worlds.
     profiles_kernels: bool = false,
+    /// Whether the character knocked off its reference is given a way before the first compared decision, on both
+    /// simulators from one state (`Sim.giveWays`), and sent home again before the third: held on its home's pose in
+    /// between, it returns - judged against home, not against the way.
+    gives_a_way: bool = false,
 };
 
 /// THE CHECK's ACTIONS FOR ONE DECISION, INTO THE TWIN: for every world the joints' offsets, then a stiffness per limb
@@ -2277,6 +2329,9 @@ fn countTwinEvents(
         if (watched_push_ended) {
             out_outcome.watched_pushes_ended += 1;
         }
+        if (world_flags & robotgpu.episodeFlagBit(.reference_blended) != 0) {
+            out_outcome.blends_begun += 1;
+        }
         if (returned) {
             out_outcome.returns += 1;
         }
@@ -2381,6 +2436,11 @@ fn runRobotgpuTracking(
     defer clip.deinit();
     const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
     defer fleet.deinit();
+    if (size.reference_blends) {
+        fleet.options.pushes = .{};
+        fleet.options.blends = .{ .rate_per_second = 12, .seconds = 0.05 };
+        fleet.options.task.termination.grace_steps = 0;
+    }
     const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
     defer tables.deinit(gpa);
     const poses: []const f32 = tables.poses;
@@ -2393,11 +2453,12 @@ fn runRobotgpuTracking(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
     defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
     // The fleet's task on both, as a trainer mirrors it: one value, one call each.
     const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{});
@@ -2445,6 +2506,7 @@ fn runRobotgpuTracking(
         .returns = 0,
         .worlds_pushed = 0,
         .watched_pushes_ended = 0,
+        .reference_blends = size.reference_blends,
         .timed_decisions = 0,
         .timed_seconds = 0,
         .timed_dispatches = 0,
@@ -2473,6 +2535,29 @@ fn runRobotgpuTracking(
         try giveDeviceTheTwinsWorlds(gpa, &twin, &on_device, twin_floats, twin_integers);
         try readHostWindow(gpa, &twin, twin_window);
         on_device.pipe.uploadAt(.io, 0, twin_window);
+        // A way for the knocked character, then home again: the same orders on both, from one state.
+        if (size.gives_a_way) {
+            const way_world: u32 = starts.knocked_and_living_on;
+            const begins_the_way: bool = decision == 0;
+            const goes_home: bool = decision == 2;
+            if (begins_the_way) {
+                // The clip's frame 40, placed with its trajectory frame a metre along x, turned nowhere.
+                const way_trajectory: z.robot.ReferencePlacement = .{
+                    .turn_z = 0,
+                    .turn_w = 1,
+                    .offset_x = 1,
+                    .offset_y = 0,
+                };
+                const way: z.robot.Way = .{ .clip = 0, .frame = 40, .speed = 1, .trajectory = way_trajectory };
+                const orders = [_]robotgpu.WorldWayOrder{.{ .world = way_world, .order = .{ .begin_way = way } }};
+                twin.giveWays(&orders);
+                on_device.giveWays(&orders);
+            } else if (goes_home) {
+                const orders = [_]robotgpu.WorldWayOrder{.{ .world = way_world, .order = .return_home }};
+                twin.giveWays(&orders);
+                on_device.giveWays(&orders);
+            }
+        }
         const clock: robotgpu.DecisionClock = .{ .number = decision + 1, .push_top_share = 1.0 };
         on_device.stepDecision(physics_steps, clock);
         // The twin's decision in its parts, its velocities read before its resets: a world whose velocities the resets
@@ -2557,18 +2642,30 @@ const GivingBars = struct {
     actions: f32 = 8,
 };
 
+/// THE EXPLORATION a give check runs at (`runRobotgpuGiving`): the noise filter's share, the decision's number and the
+/// exploration's growth with trouble. A share of 1 is white noise, one draw; 0.25 at decision 40 sums 25 draws
+/// (`robot.NoiseFilter`), those of decisions 16 to 40. A trouble gain above 0 grows each world's spread with the
+/// trouble its bodies' distance reads (`robot.troubledSpread`), world w's set 4 w cm off.
+const GivingExploration = struct {
+    noise_share: f32,
+    decision: u32,
+    trouble_gain: f32 = 0,
+};
+
 /// THE GIVE PROGRAM, DEVICE AGAINST TWIN, FROM ONE STATE: what stands between a policy's choices and the physics
-/// (`Sim.giveActions`) - `explore_actions`, which adds a draw of noise to every number of the action, and
-/// `filter_decision`, which blends each explored choice with the action given at the last decision.
+/// (`Sim.giveActions`) - `explore_actions`, which adds noise to every number of the action - a draw, or the noise
+/// filter's sum of the decision's draw and those before it - and `filter_decision`, which blends each explored choice
+/// with the action given at the last decision.
 ///
-///     chosen_actions   the policy's choice    ->   choice + spread x a normal draw          explore_actions, in place
+///     chosen_actions   the policy's choice    ->   choice + spread x the noise              explore_actions, in place
 ///     actions          the last decision's    ->   a share of the explored choice,          filter_decision
 ///                                                  the rest the last action
 ///
-/// The scene is the tracking check's, with a trainer's filter at each decision: a quarter of a new choice in the
-/// joints' offsets, a half in the limbs' stiffnesses. The twin is given the last decision's actions and this
-/// decision's choices, known numbers different in every world; the device takes the twin's worlds whole; both run the
-/// program at a decision whose exploration is on; the two arrays are compared. A draw goes through a logarithm and a
+/// The scene is the tracking check's, with a trainer's filters at each decision: a quarter of a new choice in the
+/// joints' offsets, a half in the limbs' stiffnesses, and the noise at `exploration`'s share. The twin is given the
+/// last decision's actions and this decision's choices, known numbers different in every world; the device takes the
+/// twin's worlds whole; both run the program at `exploration`'s decision, its exploration on; the two arrays are
+/// compared. A draw goes through a logarithm and a
 /// cosine, which a GPU rounds in its own way, so the explored choices are the twin's within a bar and not bit for bit.
 /// TWO OF THE CHOICES ARE NOT FINITE - a joint's offset that is not a number, a limb's stiffness that is infinite. Such
 /// a choice asks for nothing: the filter takes it as zero, and the physics never sees it. That guard is a comparison
@@ -2578,6 +2675,7 @@ fn runRobotgpuGiving(
     device: wgpu.DeviceHandle,
     queue: wgpu.QueueHandle,
     coverage: *DeviceCoverage,
+    exploration: GivingExploration,
 ) !GivingOutcome {
     const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
     const world_count: u32 = 8;
@@ -2601,14 +2699,20 @@ fn runRobotgpuGiving(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
     defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
-    // The fleet's task on both, with a trainer's filter at each decision.
-    const shares: z.robot.DecisionFilterShares = .{ .offsets = 0.25, .stiffness = 0.5 };
+    // The fleet's task on both, with a trainer's filters at each decision.
+    const shares: z.robot.TrainerActing = .{
+        .offsets = 0.25,
+        .stiffness = 0.5,
+        .noise = exploration.noise_share,
+        .trouble = .{ .gain = exploration.trouble_gain },
+    };
     const settings: z.robot.TrackingSettings = fleet.trackingSettings(shares);
     try on_device.setTracking(gpa, settings);
     try twin.setTracking(gpa, settings);
@@ -2635,6 +2739,10 @@ fn runRobotgpuGiving(
     while (choosing_world < world_count) : (choosing_world += 1) {
         const world_choices: []const f32 = choices[choosing_world * action_count ..][0..action_count];
         twin.uploadWorldArray("chosen_actions", choosing_world, world_choices);
+        // Its trouble, as a judgement left it: its bodies 4 w cm off.
+        const metres_off: f32 = 0.04 * float(choosing_world);
+        const trouble_error = [1]f32{metres_off * metres_off};
+        twin.uploadWorldArray("trouble_errors", choosing_world, &trouble_error);
     }
     // Every world's state, the float arena whole, as read from each simulator; the integers for the device's copy.
     const float_count: u32 = twin.worldArenaEnd(.world_f);
@@ -2646,7 +2754,11 @@ fn runRobotgpuGiving(
     defer gpa.free(twin_integers);
     // The device takes the twin's worlds whole - its seeds among them - so the program starts from one state on both.
     try giveDeviceTheTwinsWorlds(gpa, &twin, &on_device, twin_floats, twin_integers);
-    const clock: robotgpu.DecisionClock = .{ .number = 1, .push_top_share = 1.0, .exploration_spread = 0.3 };
+    const clock: robotgpu.DecisionClock = .{
+        .number = exploration.decision,
+        .push_top_share = 1.0,
+        .exploration_spread = 0.3,
+    };
     on_device.giveActions(clock);
     twin.giveActions(clock);
     try readWorldFloats(gpa, &twin, 0, twin_floats);
@@ -2791,11 +2903,12 @@ fn runRobotgpuPolicyInputs(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
     defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
     const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{});
     try on_device.setTracking(gpa, settings);
@@ -3006,14 +3119,15 @@ fn runRobotgpuActing(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
     defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
     // The fleet's task on both, with a trainer's filter at each decision.
-    const shares: z.robot.DecisionFilterShares = .{ .offsets = 0.25, .stiffness = 0.5 };
+    const shares: z.robot.TrainerActing = .{ .offsets = 0.25, .stiffness = 0.5 };
     const settings: z.robot.TrackingSettings = fleet.trackingSettings(shares);
     try on_device.setTracking(gpa, settings);
     try twin.setTracking(gpa, settings);
@@ -3192,11 +3306,12 @@ fn runRobotgpuRecordsIntoRing(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
     defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
     const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{});
     try on_device.setTracking(gpa, settings);
@@ -3211,7 +3326,7 @@ fn runRobotgpuRecordsIntoRing(
     try placeTrackingStarts(gpa, &twin, starts, tables.poses, model.coordinate_count, still);
     // ONE RING ON TWO PIPES, each laid out for the simulator's action: the GPU's beside the simulator, a CPU's for
     // the twin's rows. Laid out after some floats of other use, with room for a few windows' starts.
-    const Ring: type = z.robot_latent_kit.Resident(zn_mlp);
+    const Ring: type = z.robot_latent_kit.ResidentData(zn_mlp);
     var device_kit_pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
     defer device_kit_pipe.deinit();
     var twin_kit_pipe: z.Compute(zn_mlp) = .initCpu();
@@ -3219,7 +3334,9 @@ fn runRobotgpuRecordsIntoRing(
     const ring_start: u32 = 1000;
     const window_rows: u32 = 4;
     const start_slots: u32 = 2;
+    const window_steps: u32 = 4;
     const action_count: u32 = twin.counts.action_count;
+    const no_pose_records: latent_kit.PoseRingShape = .{};
     var device_ring: Ring = try .initWithActions(
         gpa,
         &device_kit_pipe,
@@ -3227,7 +3344,9 @@ fn runRobotgpuRecordsIntoRing(
         ring_start,
         window_rows,
         start_slots,
+        window_steps,
         action_count,
+        no_pose_records,
     );
     defer device_ring.deinit();
     var twin_ring: Ring = try .initWithActions(
@@ -3237,7 +3356,9 @@ fn runRobotgpuRecordsIntoRing(
         ring_start,
         window_rows,
         start_slots,
+        window_steps,
         action_count,
+        no_pose_records,
     );
     defer twin_ring.deinit();
     const records: @FieldType(robotgpu.WorldStateLayout, "records") = twin.layout.world_f.records;
@@ -3326,15 +3447,14 @@ fn runRobotgpuRecordsIntoRing(
     try expect(readBufferInto(device, queue, kit_ring_buffer, kit_ring_bytes));
     @memcpy(sliceAsBytes(device_ring_floats), kit_ring_bytes[ring_first_byte..]);
     twin_kit_pipe.readRange(.ring, twin_ring.ring.at, twin_ring_floats);
-    // A record that was written holds its table row, which is never zero here: every world starts past its clip's
-    // first frames.
+    // A record that was written holds its reference's speed, never zero; a record never written, the arena's zeros.
     const feature_count: u32 = @intCast(z.robot_track.localSize(model.body_count));
-    const table_row_at: u32 = zn_mlp.latRecordTableRow(feature_count, action_count);
+    const speed_at: u32 = zn_mlp.latRecordClock(feature_count, action_count) + 2;
     var records_in_the_device_ring: u32 = 0;
     var record_start: usize = 0;
     while (record_start < ring_floats) : (record_start += record) {
-        const table_row: f32 = device_ring_floats[record_start + table_row_at];
-        if (table_row != 0) {
+        const speed: f32 = device_ring_floats[record_start + speed_at];
+        if (speed != 0) {
             records_in_the_device_ring += 1;
         }
     }
@@ -3350,6 +3470,429 @@ fn runRobotgpuRecordsIntoRing(
         .stretches_started = stretches_started,
         .dispatches_per_decision = dispatches_per_decision,
     };
+}
+
+/// THE ARRAYS A LANE CHECK COMPARES AFTER A DECISION's ACTING, BEFORE ITS PHYSICS (`runRobotgpuLane`), each with its
+/// bar in epsilons at a world's scale: what the policy reads, the decision as it is given, and the decision as it
+/// is recorded. An array another check compares keeps that check's bar; an array compared here alone has a bar several
+/// times the gap measured on a software Vulkan (in brackets), as the tracking arrays' are.
+const lane_acting_arrays = [_]TrackedFloatArray{
+    // What the policy reads: the observation and its inputs, the inputs check's kind and bars.
+    .{ .name = "observations", .bar_epsilons = 64 },
+    .{ .name = "policy_inputs", .bar_epsilons = 64 },
+    // The action before in a tracker's form: a lane world's command read back through its target and a turn's
+    // rotation vector, in units of the tracker's reach [18.4]. And the policy's reading of it, a lane world's joints
+    // held inside a bound: the same numbers or the bound itself - its kind and bar.
+    .{ .name = "tracker_actions", .bar_epsilons = 128 },
+    .{ .name = "policy_actions_before", .bar_epsilons = 128 },
+    // The choices: explored through a draw's logarithm and cosine, a lane's joints at their own spreads; kept clean,
+    // a copy - a tracker's as it was before its noise, a lane world's its policy's - every GPU's to the bit; then
+    // the explored one filtered.
+    .{ .name = "chosen_actions", .bar_epsilons = 16 },
+    .{ .name = "clean_chosen_actions", .bar_epsilons = 0 },
+    .{ .name = "actions", .bar_epsilons = 8 },
+    // The clean action: a lane world's is its teacher's, given from the action before in a tracker's form - that
+    // array's kind and bar [13.0].
+    .{ .name = "clean_actions", .bar_epsilons = 128 },
+    // The decision as a pose command, as taken and without its noise: a tracker's through its reference a decision's
+    // steps ahead, a turn and its rotation vector, in units of each joint's half range [15.8, 14.8].
+    .{ .name = "aimed_pose_commands", .bar_epsilons = 128 },
+    .{ .name = "clean_pose_commands", .bar_epsilons = 128 },
+    // The records: the learner's - a lane world's action in it the tracker's form of its command, small beside the
+    // record's table row, the inputs check's bar - and the pose record beside it, the two aims [15.8].
+    .{ .name = "records", .bar_epsilons = 16 },
+    .{ .name = "pose_records", .bar_epsilons = 128 },
+};
+
+/// THE ARRAYS A LANE CHECK COMPARES AFTER THE DECISION: where its physics left every world - a lane world moved along
+/// its command's ramp - and the commands it leaves, a lane world that began an episode holding its start pose's.
+const lane_decision_arrays = [_]TrackedFloatArray{
+    // Poses, targets and velocities: the tracking check's kinds and bars.
+    .{ .name = "joint_positions", .bar_epsilons = 256 },
+    .{ .name = "servo_targets", .bar_epsilons = 256 },
+    .{ .name = "joint_velocities", .bar_epsilons = 4096 },
+    // The commands: given, applied at the ramp's last step, and the one before - a new episode's the pose command of
+    // its start pose, through a turn's rotation vector [8.5, each].
+    .{ .name = "actions", .bar_epsilons = 64 },
+    .{ .name = "applied_actions", .bar_epsilons = 64 },
+    .{ .name = "previous_actions", .bar_epsilons = 64 },
+};
+
+/// What `runRobotgpuLane` measured, over its decisions.
+const LaneOutcome = struct {
+    /// Each compared array's largest gap between the device and the twin, in epsilons: after a decision's acting
+    /// (`lane_acting_arrays`' order), and after the decision (`lane_decision_arrays`' order).
+    acting_gaps_epsilons: [lane_acting_arrays.len]f32,
+    decision_gaps_epsilons: [lane_decision_arrays.len]f32,
+    /// How many integers of the tracking task's arrays differed after a decision (`tracking_integer_arrays`).
+    integer_differences: u32,
+    /// What happened on the twin, so the lane compared was a lane in these situations: its episodes that ended and
+    /// began again; its numbers whose clean choice is NOT the policy's choice the check gave it - none, a lane
+    /// world keeping its teacher's; and its joints whose teacher's aim is not the student's own.
+    lane_restarts: u32,
+    lane_teachers_choices_lost: u32,
+    lane_aims_apart: u32,
+    /// How many of the lane's joints' numbers the policy read held at the bound, their true offsets past it.
+    lane_readings_held: u32,
+};
+
+/// THE POLICY's CHOICE THE LANE CHECK GIVES world `world` for number `number` of its action at decision `decision`: a
+/// tracker's number of up to 0.3, different in every world, number and decision.
+fn lanePolicyChoice(world: u32, number: usize, decision: u32) f32 {
+    const phase: f32 = 0.7 * float(number + 1) + float(world) + 0.3 * float(decision);
+    return 0.3 * @sin(phase);
+}
+
+/// EACH ARRAY OF `arrays`, DEVICE AGAINST TWIN: its gap in epsilons, a world's block sharing one scale
+/// (`largestGapEpsilons`), kept in `gaps` where it is the largest so far. The two slices are the simulators' float
+/// arenas, whole, as far as the worlds reach.
+fn noteLaneGaps(
+    comptime arrays: []const TrackedFloatArray,
+    layout: robotgpu.Layout,
+    world_count: u32,
+    device_floats: []const f32,
+    twin_floats: []const f32,
+    gaps: []f32,
+) void {
+    inline for (arrays, 0..) |tracked, index| {
+        const array: @FieldType(robotgpu.WorldStateLayout, tracked.name) = @field(layout.world_f, tracked.name);
+        const array_length: usize = array.stride * world_count;
+        const device_numbers: []const f32 = device_floats[array.offset..][0..array_length];
+        const twin_numbers: []const f32 = twin_floats[array.offset..][0..array_length];
+        const gap: f32 = robotgpu_host.largestGapEpsilons(device_numbers, twin_numbers, array.stride);
+        gaps[index] = @max(gaps[index], gap);
+    }
+}
+
+/// A STUDENT's LANE ON THE DEVICE AGAINST THE TWIN, BY WHOLE DECISIONS: worlds commanded by pose beside trackers, every
+/// kernel that treats the two apart run on a driver and compared.
+///
+///     the action before, as a tracker's      tracker_actions        the policy's inputs program
+///     the exploration, in a tracker's        explore_actions        the give program
+///       radians at each joint
+///     the decision as a pose command,        aim_pose_commands      the pose aims program
+///       taken and without its noise
+///     the record, its action a tracker's;    record_rows            the record program
+///       the pose record beside it
+///     the command's ramp, its target         filter_actions,        every physics step
+///       with no reference under it             reference_targets
+///     a new episode holding its start pose   start_pose_commands    the resets
+///
+/// The scene is the tracking check's - eight worlds of Geno on his get-up clip, pushed at every decision - with a
+/// trainer's filters at each decision and a LANE OF TWO: the knocked character whose episode ends at its loss, so a
+/// lane world begins an episode by the device's own resets, and the world after it, which tracks. Each lane world
+/// starts holding the pose command of its start pose, as the CPU's rule gives it from the model
+/// (`robot.poseCommandsOf`). The physics-rate filter is at 1, as a lane asks (`Fleet.trackingSettings`).
+///
+/// A STUDENT ACTS IN THE LANE, as in a trainer (`StepOptions.lane_student_acts`): every world is given a policy's
+/// choice, a tracker's, and a lane world a correction that makes it a student's command. The lane's clean choice is
+/// then its teacher's - the policy's choice, kept - given from its action before in a tracker's form and aimed as a
+/// tracker in its place would aim: the kernels of a lane taught by its teacher, on a driver.
+///
+/// A GPU's numbers are the twin's only within rounding, so NO TRAJECTORY IS COMPARED: before each of three decisions
+/// the twin is given its choices and corrections - a lane world's student's command its command before moved by up to
+/// a fifth of each half range - the device takes the twin's worlds whole and its curriculum's bins, both act (inputs,
+/// give with exploration, aims, record) and are compared, both live the decision and are compared again, their
+/// integers exactly.
+fn runRobotgpuLane(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) !LaneOutcome {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const world_count: u32 = 8;
+    const physics_steps: u32 = 2;
+    // THE SCENE, as the tracking check's, the physics-rate filter at 1: a lane's decisions read as a tracker's only
+    // there.
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    fleet.options.action_filter = 1;
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    // Both simulators keep a pose record beside each world's record, as a trainer's with a pose student does.
+    const sim_shape: robotgpu.SimShape = .{ .records_pose_commands = true };
+    var on_device: robotgpu_host.Sim = try .initGpuTracking(
+        gpa,
+        device,
+        queue,
+        &entries,
+        model,
+        world_count,
+        tables.clips,
+        sim_shape,
+    );
+    defer on_device.deinit();
+    // This simulator's dispatches counted for the run's coverage, before it is freed.
+    defer coverage.add(&on_device);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, sim_shape);
+    defer twin.deinit();
+    // THE LANE: the knocked character whose episode ends at its loss, and the world after it.
+    const starts: TrackingStarts = .forWorlds(world_count);
+    try expect(clip.frame_count > starts.lastFrameReached());
+    const lane: z.robot.PoseCommandWorlds = .{ .first = starts.knocked_to_its_end, .count = 2 };
+    const acting: z.robot.TrainerActing = .{ .offsets = 0.25, .stiffness = 0.5, .pose_lane = lane };
+    const settings: z.robot.TrackingSettings = fleet.trackingSettings(acting);
+    try on_device.setTracking(gpa, settings);
+    try twin.setTracking(gpa, settings);
+    try on_device.uploadStartBins(gpa, fleet);
+    try twin.uploadStartBins(gpa, fleet);
+    const coordinate_count: usize = model.coordinate_count;
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &twin, starts, tables.poses, coordinate_count, still);
+    // A LANE WORLD HOLDS ITS START POSE: its command given, applied and before made the pose command of the pose it
+    // starts in, the limbs' stiffnesses zero - what a device's start gives a world it starts
+    // (`start_pose_commands`), here by the CPU's rule from the model.
+    const action_count: u32 = twin.counts.action_count;
+    const joint_numbers: usize = z.robot.actionSize(model);
+    const command_row: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(command_row);
+    @memset(command_row, 0);
+    const reach: f32 = fleet.options.action_scale;
+    const lane_end: u32 = lane.first + lane.count;
+    var lane_world: u32 = lane.first;
+    while (lane_world < lane_end) : (lane_world += 1) {
+        const start_frame: u32 = starts.frameOf(lane_world);
+        const start_pose: []const f32 = tables.poses[start_frame * coordinate_count ..][0..coordinate_count];
+        z.robot.poseCommandsOf(model, fleet.rotation_boxes, reach, start_pose, command_row[0..joint_numbers]);
+        twin.uploadWorldArray("actions", lane_world, command_row);
+        twin.uploadWorldArray("applied_actions", lane_world, command_row);
+        twin.uploadWorldArray("previous_actions", lane_world, command_row);
+    }
+    // THE NORMALISER, distinct numbers for every feature, onto both: the policy's inputs divide by its spreads.
+    const feature_count: usize = z.robot_track.localSize(model.body_count);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    for (means, spreads, 0..) |*mean, *spread, feature| {
+        const position: f32 = float(feature);
+        mean.* = 0.01 * position;
+        spread.* = 0.5 + 0.001 * position;
+    }
+    on_device.setFeatureNormalizer(means, spreads);
+    twin.setFeatureNormalizer(means, spreads);
+    // Every world's state, both arenas whole, as read from each simulator; and the twin's host window, its bins.
+    const float_count: u32 = twin.worldArenaEnd(.world_f);
+    const integer_count: u32 = twin.worldArenaEnd(.world_u);
+    const twin_floats: []f32 = try gpa.alloc(f32, float_count);
+    defer gpa.free(twin_floats);
+    const device_floats: []f32 = try gpa.alloc(f32, float_count);
+    defer gpa.free(device_floats);
+    const twin_integers: []u32 = try gpa.alloc(u32, integer_count);
+    defer gpa.free(twin_integers);
+    const device_integers: []u32 = try gpa.alloc(u32, integer_count);
+    defer gpa.free(device_integers);
+    const twin_window: []f32 = try gpa.alloc(f32, twin.worldArenaEnd(.io));
+    defer gpa.free(twin_window);
+    const choices_row: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(choices_row);
+    const corrections_row: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(corrections_row);
+    const arrays: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const flags: robotgpu.WorldArray(.world_u, .single) = twin.layout.world_u.episode_flags;
+    // A STUDENT ACTS IN THE LANE, as a trainer's host tells its simulator (`Sim.correctWithFlow`): each decision's
+    // choices take a correction, and the policy's choice at a lane world is kept as its teacher's decision.
+    on_device.pipe.params.options.flow_corrections = .enabled;
+    on_device.pipe.params.options.lane_student_acts = .enabled;
+    twin.pipe.params.options.flow_corrections = .enabled;
+    twin.pipe.params.options.lane_student_acts = .enabled;
+    // The policy's reading of a lane world's action before is held inside a bound, small enough that some of the
+    // lane's joints are past it.
+    const lane_action_hold: f32 = 0.1;
+    on_device.setLaneActionHold(lane_action_hold);
+    twin.setLaneActionHold(lane_action_hold);
+    var outcome: LaneOutcome = .{
+        .acting_gaps_epsilons = @splat(0),
+        .decision_gaps_epsilons = @splat(0),
+        .integer_differences = 0,
+        .lane_restarts = 0,
+        .lane_teachers_choices_lost = 0,
+        .lane_aims_apart = 0,
+        .lane_readings_held = 0,
+    };
+    const decision_count: u32 = 3;
+    var decision: u32 = 0;
+    while (decision < decision_count) : (decision += 1) {
+        // THE CHOICES, INTO THE TWIN, different in every world, number and decision - as a trainer's acting leaves
+        // them before the giving. The policy's choice at EVERY world, a tracker's: numbers of up to 0.3. And a
+        // correction a world: none for a tracker; for a lane world a student's action less the policy's choice - the
+        // student's action its command given before moved by up to a fifth of each joint's half range, and a
+        // stiffness a limb.
+        var world: u32 = 0;
+        while (world < world_count) : (world += 1) {
+            const in_lane: bool = lane.holds(world);
+            if (in_lane) {
+                try readWorldFloats(gpa, &twin, arrays.actions.at(world, 0), command_row);
+            }
+            for (choices_row, corrections_row, 0..) |*choice, *correction, number| {
+                const policy_choice: f32 = lanePolicyChoice(world, number, decision);
+                const is_joint: bool = number < joint_numbers;
+                const command_before: f32 = if (is_joint) command_row[number] else 0;
+                const students_action: f32 = command_before + 0.2 * @sin(1.1 * float(number + 1) + float(world));
+                choice.* = policy_choice;
+                correction.* = if (in_lane) students_action - policy_choice else 0;
+            }
+            twin.uploadWorldArray("chosen_actions", world, choices_row);
+            twin.uploadWorldArray("flow_corrections", world, corrections_row);
+        }
+        // One state on both - the worlds whole, and the curriculum's bins a new start is drawn from.
+        try giveDeviceTheTwinsWorlds(gpa, &twin, &on_device, twin_floats, twin_integers);
+        try readHostWindow(gpa, &twin, twin_window);
+        on_device.pipe.uploadAt(.io, 0, twin_window);
+        // THE DECISION's ACTING, as a trainer composes it: the policy's inputs, the choices given with their
+        // exploration, the decision's aims, the records.
+        const clock: robotgpu.DecisionClock = .{
+            .number = decision + 1,
+            .push_top_share = 1.0,
+            .exploration_spread = 0.3,
+        };
+        on_device.submitDispatches(&robotgpu.policy_inputs_program);
+        twin.submitDispatches(&robotgpu.policy_inputs_program);
+        on_device.giveActions(clock);
+        twin.giveActions(clock);
+        on_device.submitDispatches(&robotgpu.pose_aims_program);
+        twin.submitDispatches(&robotgpu.pose_aims_program);
+        on_device.submitDispatches(&robotgpu.record_program);
+        twin.submitDispatches(&robotgpu.record_program);
+        try readWorldFloats(gpa, &twin, 0, twin_floats);
+        try readWorldFloats(gpa, &on_device, 0, device_floats);
+        noteLaneGaps(
+            &lane_acting_arrays,
+            twin.layout,
+            world_count,
+            device_floats,
+            twin_floats,
+            &outcome.acting_gaps_epsilons,
+        );
+        // What the twin's lane holds: its clean choice the policy's, to the bit - the teacher's, kept before the
+        // student's action replaced it - and a teacher's aim that is not the student's own.
+        lane_world = lane.first;
+        while (lane_world < lane_end) : (lane_world += 1) {
+            var number: u32 = 0;
+            while (number < action_count) : (number += 1) {
+                const policy_choice: f32 = lanePolicyChoice(lane_world, number, decision);
+                const kept: f32 = twin_floats[arrays.clean_chosen_actions.at(lane_world, number)];
+                outcome.lane_teachers_choices_lost += @intFromBool(kept != policy_choice);
+            }
+            var joint_number: u32 = 0;
+            while (joint_number < joint_numbers) : (joint_number += 1) {
+                const students_aim: f32 = twin_floats[arrays.aimed_pose_commands.at(lane_world, joint_number)];
+                const teachers_aim: f32 = twin_floats[arrays.clean_pose_commands.at(lane_world, joint_number)];
+                outcome.lane_aims_apart += @intFromBool(students_aim != teachers_aim);
+                const true_offset: f32 = twin_floats[arrays.tracker_actions.at(lane_world, joint_number)];
+                const read_offset: f32 = twin_floats[arrays.policy_actions_before.at(lane_world, joint_number)];
+                outcome.lane_readings_held += @intFromBool(read_offset != true_offset);
+            }
+        }
+        // THE DECISION: its physics, its judgement and its resets, on both.
+        on_device.stepDecision(physics_steps, clock);
+        twin.stepDecision(physics_steps, clock);
+        try readWorldFloats(gpa, &twin, 0, twin_floats);
+        try readWorldIntegers(gpa, &twin, 0, twin_integers);
+        try readWorldFloats(gpa, &on_device, 0, device_floats);
+        try readWorldIntegers(gpa, &on_device, 0, device_integers);
+        noteLaneGaps(
+            &lane_decision_arrays,
+            twin.layout,
+            world_count,
+            device_floats,
+            twin_floats,
+            &outcome.decision_gaps_epsilons,
+        );
+        inline for (tracking_integer_arrays) |array_name| {
+            const array: @FieldType(robotgpu.WorldIntegersLayout, array_name) = @field(twin.layout.world_u, array_name);
+            const array_length: usize = array.stride * world_count;
+            const device_numbers: []const u32 = device_integers[array.offset..][0..array_length];
+            const twin_numbers: []const u32 = twin_integers[array.offset..][0..array_length];
+            for (device_numbers, twin_numbers) |device_number, twin_number| {
+                outcome.integer_differences += @intFromBool(device_number != twin_number);
+            }
+        }
+        lane_world = lane.first;
+        while (lane_world < lane_end) : (lane_world += 1) {
+            const world_flags: u32 = twin_integers[flags.at(lane_world, 0)];
+            const began_again: bool = world_flags & robotgpu.episodeFlagBit(.finished) != 0;
+            outcome.lane_restarts += @intFromBool(began_again);
+        }
+    }
+    return outcome;
+}
+
+/// WHETHER THE LANE CHECK HOLDS: every float array within its bar, every integer the twin's exactly, and what the
+/// check is built around all there - a lane world that began an episode again, every lane world's clean choice its
+/// teacher's, and teacher's aims that are not the student's own. A miss is named, with its numbers.
+fn laneHolds(lane: LaneOutcome) bool {
+    var holds: bool = true;
+    inline for (lane_acting_arrays, 0..) |tracked, index| {
+        const gap_epsilons: f32 = lane.acting_gaps_epsilons[index];
+        // Written so a gap that is not a number misses its bar too.
+        const within_its_bar: bool = gap_epsilons <= tracked.bar_epsilons;
+        if (!within_its_bar) {
+            print("vk-host-test: lane, acting: {s} is {d:.1} epsilons from the twin's, its bar {d:.0}\n", .{
+                tracked.name,
+                gap_epsilons,
+                tracked.bar_epsilons,
+            });
+            holds = false;
+        }
+    }
+    inline for (lane_decision_arrays, 0..) |tracked, index| {
+        const gap_epsilons: f32 = lane.decision_gaps_epsilons[index];
+        const within_its_bar: bool = gap_epsilons <= tracked.bar_epsilons;
+        if (!within_its_bar) {
+            print("vk-host-test: lane, the decision: {s} is {d:.1} epsilons from the twin's, its bar {d:.0}\n", .{
+                tracked.name,
+                gap_epsilons,
+                tracked.bar_epsilons,
+            });
+            holds = false;
+        }
+    }
+    if (lane.integer_differences != 0) {
+        print("vk-host-test: lane: {d} of the worlds' integers are not the twin's\n", .{lane.integer_differences});
+        holds = false;
+    }
+    const events_happened: bool = lane.lane_restarts >= 1 and lane.lane_teachers_choices_lost == 0 and
+        lane.lane_aims_apart >= 1 and lane.lane_readings_held >= 1;
+    if (!events_happened) {
+        print("vk-host-test: lane: {d} restarts, {d} teacher's aims apart from the student's, {d} readings held - " ++
+            "each at least once; {d} of the lane's clean choices not the policy's - none\n", .{
+            lane.lane_restarts,
+            lane.lane_aims_apart,
+            lane.lane_readings_held,
+            lane.lane_teachers_choices_lost,
+        });
+        holds = false;
+    }
+    return holds;
+}
+
+/// THE LANE CHECK's GAPS, PRINTED: each float array's gap beside its bar - what a device measured, which the bars are
+/// refined from.
+fn reportLaneGaps(lane: LaneOutcome) void {
+    inline for (lane_acting_arrays, 0..) |tracked, index| {
+        print("vk-host-test: robotgpu lane, acting: {s} {d:.2} epsilons from the twin (bar {d:.0})\n", .{
+            tracked.name,
+            lane.acting_gaps_epsilons[index],
+            tracked.bar_epsilons,
+        });
+    }
+    inline for (lane_decision_arrays, 0..) |tracked, index| {
+        print("vk-host-test: robotgpu lane, the decision: {s} {d:.2} epsilons from the twin (bar {d:.0})\n", .{
+            tracked.name,
+            lane.decision_gaps_epsilons[index],
+            tracked.bar_epsilons,
+        });
+    }
 }
 
 /// What `runRobotgpuTrainerOnDevice` found.
@@ -3372,6 +3915,11 @@ const TrainerOnDeviceOutcome = struct {
     /// Whether the candidates in front of the characters were left exactly as they were - every coordinate, to the bit
     /// - by the decisions: a decision runs over the characters alone (`Counts.first_world`). True with no candidates.
     candidates_untouched: bool,
+    /// THE POSES RECORDED (`robotgpu_host.PoseRecording`): whether every call recorded each of its decisions, its
+    /// first pose for each recorded character its coordinates before the call, to the bit; and the digest of every
+    /// pose recorded, in order - the recorded motion, the same in either pattern of calls.
+    poses_recorded_right: bool,
+    motion_digest: u64,
     /// The trainer's counts - decisions at risk and losses of the reference - and the same counted by the check
     /// from each decision's flags, read by itself. Everything the check counts itself is counted with one decision a
     /// call only (`TrainerCalls`), and is zero otherwise.
@@ -3450,6 +3998,7 @@ fn runRobotgpuTrainerOnDevice(
         model,
         simulated_worlds,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
@@ -3535,8 +4084,33 @@ fn runRobotgpuTrainerOnDevice(
     // The pushes' settings as the simulator holds them, and how far the fleet's top is open.
     const push_options: robotgpu.StepOptions = on_device.pipe.params.options;
     const push_top_share: f32 = fleet.pushTopShare();
+    // THE POSES OF THREE CHARACTERS RECORDED at every decision (`robotgpu_host.PoseRecording`): each call's first held
+    // against the characters' coordinates read before the call - the pose that decision's action is taken from - and
+    // every pose, in order, hashed into the motion's digest, which the two patterns of calls must share.
+    const recorded_characters = [3]u32{ 1, 4, 6 };
+    var recorded_worlds: [recorded_characters.len]u32 = undefined;
+    for (&recorded_worlds, recorded_characters) |*recorded_world, character| {
+        recorded_world.* = first_world + character;
+    }
+    const coordinate_count: u32 = model.coordinate_count;
+    var longest_call: u32 = 0;
+    for (call_lengths) |call_length| {
+        longest_call = @max(longest_call, call_length);
+    }
+    const recorded_poses: []f32 = try gpa.alloc(f32, longest_call * recorded_worlds.len * coordinate_count);
+    defer gpa.free(recorded_poses);
+    var recording: robotgpu_host.PoseRecording = .{
+        .worlds = &recorded_worlds,
+        .coordinate_count = coordinate_count,
+        .poses = recorded_poses,
+    };
+    const characters_before: []f32 = try gpa.alloc(f32, world_count * coordinates.stride);
+    defer gpa.free(characters_before);
+    var poses_recorded_right: bool = true;
+    var motion_digest: Wyhash = .init(0);
     for (call_lengths) |call_length| {
         const first_decision_number: u32 = 1 + decision_count;
+        try readWorldFloats(gpa, &on_device, coordinates.at(first_world, 0), characters_before);
         try on_device.actTrainerOnDevice(
             zn_mlp,
             gpa,
@@ -3547,8 +4121,19 @@ fn runRobotgpuTrainerOnDevice(
             .{ .exploration_spread = exploration_spread, .flow_scale = 1 },
             null,
             &device_events,
+            &recording,
         );
         decision_count += call_length;
+        poses_recorded_right = poses_recorded_right and recording.decisions_recorded == call_length;
+        for (recorded_characters, 0..) |character, recorded| {
+            const before: []const f32 = characters_before[character * coordinates.stride ..][0..coordinate_count];
+            poses_recorded_right = poses_recorded_right and eql(f32, before, recording.poseAt(0, recorded));
+        }
+        for (0..call_length) |decision| {
+            for (0..recorded_worlds.len) |recorded| {
+                motion_digest.update(sliceAsBytes(recording.poseAt(decision, recorded)));
+            }
+        }
         if (calls != .one_decision_each) {
             continue;
         }
@@ -3619,7 +4204,7 @@ fn runRobotgpuTrainerOnDevice(
             }
         }
     }
-    const windows_drawn: bool = trainer.drawWindows(0, .anywhere);
+    const windows_drawn: bool = trainer.drawWindows(0);
     // THE RING's LAST STEP AGAINST THE CHARACTERS' RECORD BLOCK: the records stay where the last decision packed them
     // (its physics writes none), so the ring's newest slot must be the characters' block, to the bit - not the
     // first worlds', whose blocks the decision packed too.
@@ -3641,6 +4226,8 @@ fn runRobotgpuTrainerOnDevice(
     return .{
         .ring_holds_the_characters = ring_holds_the_characters,
         .candidates_untouched = candidates_untouched,
+        .poses_recorded_right = poses_recorded_right,
+        .motion_digest = motion_digest.final(),
         .decisions = decision_count,
         .books_records_short = books_records_short,
         .stretches_started = books.next_segment - world_count,
@@ -3780,6 +4367,7 @@ fn runRobotgpuTrainerFedTwoWays(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
@@ -3871,6 +4459,7 @@ fn runRobotgpuTrainerFedTwoWays(
         .{ .exploration_spread = 0.3, .flow_scale = 1 },
         null,
         &device_events,
+        null,
     );
     // THE CPU-FED TRAINER's DATA: the device-fed trainer's ring and books.
     try giveTrainerDataTo(gpa, device, queue, device_fed, cpu_fed);
@@ -3986,6 +4575,7 @@ const PhaseTimes = struct {
         const measured: z.robot_lab.RoundTimeLog.Measured = .{
             .round = 1,
             .training_minutes = 0,
+            .unix_seconds = 0,
             .between_rounds_ms = 0,
             .gpu_microseconds = times.microseconds,
             .gpu_segments = times.segments,
@@ -4164,6 +4754,7 @@ fn runRobotgpuTrainingSmoke(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
@@ -4251,6 +4842,7 @@ fn runRobotgpuTrainingSmoke(
         .{ .exploration_spread = exploration_spread, .flow_scale = 1 },
         no_planners,
         &device_events,
+        null,
     );
     const pipe_phases_after_acting = [_]u32{ on_device.pipe.phase, kit_pipe.phase };
     const acting_left_in_other: bool =
@@ -4303,6 +4895,214 @@ fn runRobotgpuTrainingSmoke(
     return outcome;
 }
 
+/// How many rounds `runRobotgpuStudentBesideControl` trains each trainer for.
+const student_control_rounds: u32 = 6;
+
+/// What `runRobotgpuStudentBesideControl` found.
+const StudentBesideControlOutcome = struct {
+    /// Whether the two trainers began alike in everything the control keeps - its world model, its policy, their
+    /// statistics - number for number, to the bit.
+    started_alike: bool,
+    /// Those numbers after the rounds: how many were compared, and how many differ in a bit.
+    numbers_compared: u32,
+    numbers_differing: u32,
+    /// Each trainer's policy updates through the rounds.
+    policy_updates: u64,
+    control_policy_updates: u64,
+    /// The world model's loss at each one's last update.
+    world_model_loss: f32,
+    control_world_model_loss: f32,
+    /// The student's own weights: how many the rounds moved; and its flow matching loss at its last update - the
+    /// control, which has no student, records none.
+    student_weights_moved: u32,
+    student_loss: f32,
+    control_student_loss: f32,
+    /// The rows of the student's last batch, and how many of them a record was drawn for and taught - its own starts,
+    /// among the records its pose ring holds.
+    student_rows: u32,
+    student_rows_taught: u32,
+};
+
+/// A WATCHING STUDENT BESIDE ITS CONTROL: a pose student with no lane writes nothing the training reads, so a trainer
+/// with one trains exactly as the same trainer without it.
+///
+///     the trainer   a pose student beside its policy (`FlowSettings.student`, no lane); driven on the device for 64
+///                   decisions (`actTrainerOnDevice`), its ring, its pose ring and its books filled there
+///     the control   the same options and seed without the student, on a kit pipe of its own, given the trainer's
+///                   records and books (`giveTrainerDataTo`)
+///
+/// Both then train the same rounds on that data (`train`), on the same device's kernels: the same windows, the same
+/// arithmetic. Everything the control keeps - its world model, its policy, their statistics, in the parameter
+/// buffer's first part on both - must be the trainer's to the bit, before the rounds and after them: a student that
+/// drew from the training's random numbers, shared a region with it or moved a weight of it would set them apart.
+/// And the student itself learns beside it, at starts of its own - every row of its batch a record its pose ring
+/// holds, the record before it with it: its weights move, and its loss is recorded.
+fn runRobotgpuStudentBesideControl(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) !StudentBesideControlOutcome {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const world_count: u32 = 8;
+    const physics_steps: u32 = 2;
+    // THE SCENE, as the training smoke's: a night's pushes, so windows exist.
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    // The simulator keeps a pose record beside each world's record: what a pose student learns from.
+    const sim_shape: robotgpu.SimShape = .{ .records_pose_commands = true };
+    var on_device: robotgpu_host.Sim = try .initGpuTracking(
+        gpa,
+        device,
+        queue,
+        &entries,
+        model,
+        world_count,
+        tables.clips,
+        sim_shape,
+    );
+    defer on_device.deinit();
+    defer coverage.add(&on_device);
+    fleet.options.pushes.every = 12;
+    fleet.options.pushes.rate_per_second = 0;
+    const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{ .offsets = 0.25, .stiffness = 0.5 });
+    try on_device.setTracking(gpa, settings);
+    try on_device.uploadStartBins(gpa, fleet);
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &on_device, starts, tables.poses, model.coordinate_count, still);
+    const feature_count: usize = z.robot_track.localSize(model.body_count);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    @memset(means, 0.0);
+    @memset(spreads, 1.0);
+    const normalizer: z.robot_latent.Normalizer = .{ .mean = means, .spread = spreads };
+    // THE TWO TRAINERS: the control's options, and the same with a student that only watches.
+    const Trainer: type = z.robot_track_resident.Resident(zn_mlp);
+    const control_options: z.robot_track_resident.Options = .{
+        .rows = 4,
+        .window = 4,
+        .hidden = 16,
+        .policy_hidden = 16,
+        .collect = 8,
+        .world_updates = 2,
+        .policy_updates = 2,
+    };
+    var student_options: z.robot_track_resident.Options = control_options;
+    student_options.flow = .{ .student = true, .fpo_rows = 0, .hidden_width = 16 };
+    var kit_pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
+    defer kit_pipe.deinit();
+    const trainer: *Trainer = try .init(gpa, &kit_pipe, fleet, normalizer, student_options);
+    defer trainer.deinit();
+    var control_kit_pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
+    defer control_kit_pipe.deinit();
+    const control: *Trainer = try .init(gpa, &control_kit_pipe, fleet, normalizer, control_options);
+    defer control.deinit();
+    const arrays: robotgpu.WorldStateLayout = on_device.layout.world_f;
+    const input_stride: u32 = arrays.policy_inputs.stride;
+    const action_stride: u32 = arrays.actions.stride;
+    try trainer.acceptDeviceActing(0, world_count, input_stride, action_stride);
+    try control.acceptDeviceActing(0, world_count, input_stride, action_stride);
+    // WHAT IS COMPARED: everything the control keeps, the parameter buffer's first part on both - the student's
+    // network lies after it, among the trainer's extras.
+    const DeviceStats: type = z.robot_latent_kit.DeviceStats;
+    const shared_end: u32 = control.params_end;
+    const student_network: kit_mlp.KitNetwork(zn_mlp) = trainer.kit.flow_actor.?.flow.network;
+    const student_start: u32 = student_network.paramsStart();
+    const student_end: u32 = student_network.paramsEnd();
+    try expect(student_start >= shared_end and student_end <= trainer.params_end);
+    const trainer_numbers: []f32 = try gpa.alloc(f32, trainer.stats_at + DeviceStats.floats);
+    defer gpa.free(trainer_numbers);
+    const control_numbers: []f32 = try gpa.alloc(f32, control.stats_at + DeviceStats.floats);
+    defer gpa.free(control_numbers);
+    const student_before: []f32 = try gpa.alloc(f32, student_end - student_start);
+    defer gpa.free(student_before);
+    try readTrainerParameters(device, queue, trainer, trainer_numbers);
+    try readTrainerParameters(device, queue, control, control_numbers);
+    const trainer_start_bytes: []const u8 = sliceAsBytes(trainer_numbers[0..shared_end]);
+    const control_start_bytes: []const u8 = sliceAsBytes(control_numbers[0..shared_end]);
+    const started_alike: bool = eql(u8, trainer_start_bytes, control_start_bytes);
+    @memcpy(student_before, trainer_numbers[student_start..student_end]);
+    // THE DATA: 64 decisions on the device, the student's trainer acting; then the control given its records.
+    const decisions_collected: u32 = 64;
+    const no_planners: ?robotgpu_host.TrainerPlanners = null;
+    var device_events: robotgpu_host.DeviceEvents = .{};
+    try on_device.actTrainerOnDevice(
+        zn_mlp,
+        gpa,
+        trainer,
+        decisions_collected,
+        1,
+        physics_steps,
+        .{ .exploration_spread = 0.3, .flow_scale = 1 },
+        no_planners,
+        &device_events,
+        null,
+    );
+    try giveTrainerDataTo(gpa, device, queue, trainer, control);
+    // THE ROUNDS, side by side.
+    var training_round: u32 = 0;
+    while (training_round < student_control_rounds) : (training_round += 1) {
+        trainer.train();
+        control.train();
+    }
+    try readTrainerParameters(device, queue, trainer, trainer_numbers);
+    try readTrainerParameters(device, queue, control, control_numbers);
+    var numbers_differing: u32 = 0;
+    for (trainer_numbers[0..shared_end], control_numbers[0..shared_end]) |trainer_number, control_number| {
+        const trainer_bits: u32 = @bitCast(trainer_number);
+        const control_bits: u32 = @bitCast(control_number);
+        numbers_differing += @intFromBool(trainer_bits != control_bits);
+    }
+    var student_weights_moved: u32 = 0;
+    for (trainer_numbers[student_start..student_end], student_before) |weight_now, weight_before| {
+        student_weights_moved += @intFromBool(weight_now != weight_before);
+    }
+    const trainer_stats_numbers: []const f32 = trainer_numbers[trainer.stats_at..][0..DeviceStats.floats];
+    const trainer_stats: DeviceStats = bytesToValue(DeviceStats, sliceAsBytes(trainer_stats_numbers));
+    const control_stats_numbers: []const f32 = control_numbers[control.stats_at..][0..DeviceStats.floats];
+    const control_stats: DeviceStats = bytesToValue(DeviceStats, sliceAsBytes(control_stats_numbers));
+    // The student's last batch: each row's weight, 1 where a record of its own draw is taught.
+    const student_examples: latent_kit.FlowActor(zn_mlp).PoseExamples = trainer.kit.flow_actor.?.pose_examples.?;
+    const student_rows: u32 = trainer.kit.rows;
+    const weights_end: usize = student_examples.weights_at + student_rows;
+    const activations: []f32 = try gpa.alloc(f32, weights_end);
+    defer gpa.free(activations);
+    const activations_buffer: wgpu.BufferHandle = trainer.kit.pipe.deviceField(.acts).buffer;
+    try expect(readBufferInto(device, queue, activations_buffer, sliceAsBytes(activations)));
+    var student_rows_taught: u32 = 0;
+    for (activations[student_examples.weights_at..weights_end]) |row_weight| {
+        student_rows_taught += @intFromBool(row_weight == 1);
+    }
+    const outcome: StudentBesideControlOutcome = .{
+        .started_alike = started_alike,
+        .numbers_compared = shared_end,
+        .numbers_differing = numbers_differing,
+        .policy_updates = trainer.policy_updates,
+        .control_policy_updates = control.policy_updates,
+        .world_model_loss = trainer_stats.world_model_loss,
+        .control_world_model_loss = control_stats.world_model_loss,
+        .student_weights_moved = student_weights_moved,
+        .student_loss = trainer_stats.student_loss,
+        .control_student_loss = control_stats.student_loss,
+        .student_rows = student_rows,
+        .student_rows_taught = student_rows_taught,
+    };
+    return outcome;
+}
+
 /// THE COPY ON THE DEVICE (`Sim.copyWorlds`): Geno's worlds made different by a few decisions with pushes, then
 /// world 3 made a copy of world 1. Every block of both world arenas - every array the layouts list but the copy
 /// table - must be world 1's to the bit: a copy is no arithmetic, so a device rounds nothing. Returns how many
@@ -4334,6 +5134,7 @@ fn runRobotgpuCopy(
         model,
         world_count,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
@@ -4456,7 +5257,7 @@ fn runRobotgpuTwoClips(gpa: Allocator) !TwoClipsOutcome {
     fleet.refreshStartBins();
     const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
     defer tables.deinit(gpa);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
     try twin.setTracking(gpa, fleet.trackingSettings(.{}));
     try twin.uploadStartBins(gpa, fleet);
@@ -4581,7 +5382,7 @@ fn runRobotgpuCandidates(gpa: Allocator) !CandidatesOutcome {
     defer fleet.deinit();
     const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
     defer tables.deinit(gpa);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer twin.deinit();
     try twin.setTracking(gpa, fleet.trackingSettings(.{}));
     try twin.uploadStartBins(gpa, fleet);
@@ -4785,9 +5586,9 @@ fn runRobotgpuLookahead(
     defer tables.deinit(gpa);
     const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
     var sim: robotgpu_host.Sim = if (on_a_device) |opened|
-        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips)
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, .{})
     else
-        try .initTwinTracking(gpa, model, world_count, tables.clips);
+        try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer sim.deinit();
     // On a device, its dispatches counted for the run's coverage, before the simulator is freed.
     defer if (on_a_device != null) coverage.add(&sim);
@@ -4918,9 +5719,17 @@ fn runRobotgpuLookahead(
 
 /// What `runRobotgpuCandidateScores` found.
 const CandidateScoresOutcome = struct {
-    /// The candidates' scores, kept on the simulator and computed by the check from each decision's rewards and flags.
+    /// The candidates' scores, kept on the simulator and computed by the check from each decision's rewards, flags and
+    /// gaps from home - and the same shaping telescoped (`robotgpu.score_candidates`): the rewards' discounted sum,
+    /// plus the last potential at the lookahead's discount, less the first. Telescoped and computed agree for a
+    /// candidate that kept its reference; one that lost it also paid the loss's cost.
     kept: [4]f32,
     computed: [4]f32,
+    telescoped: [4]f32,
+    /// Which candidates lost their reference, and the largest size of a potential the check met (at least 1): the
+    /// telescoped form's unit.
+    lost: [4]bool,
+    largest_potential_size: f32,
     /// How many candidates lost their reference in the lookahead.
     candidates_lost: u32,
     /// Each planner's best candidate - of the knocked planner's two, and of each of the two others' one - chosen
@@ -4929,11 +5738,27 @@ const CandidateScoresOutcome = struct {
     best_of_computed: [3]usize,
 };
 
+/// World `world`'s gap from home (`robot.ReturnGap`) in `floats`, a read of the whole world state from its first
+/// float: its numbers in their field order, as the device stores them (`robotgpu.judge_tracking`).
+fn returnGapIn(
+    floats: []const f32,
+    gaps: @FieldType(robotgpu.WorldStateLayout, "return_gaps"),
+    world: u32,
+) z.robot.ReturnGap {
+    var gap: z.robot.ReturnGap = undefined;
+    inline for (@typeInfo(z.robot.ReturnGap).@"struct".field_names, 0..) |field_name, number| {
+        @field(gap, field_name) = floats[gaps.at(world, number)];
+    }
+    return gap;
+}
+
 /// A LOOKAHEAD SCORED (`score_candidates`), on the twin or a device: the lookahead scene of `runRobotgpuLookahead`,
-/// six decisions stepped one at a time; after each, the check reads every candidate's SuperMimic reward and flags and
-/// computes the scores itself - each decision's reward at its discount, a loss's cost at the loss's, nothing after a
-/// loss. The kept and the computed must agree; the knocked planner's candidates must lose; each planner's best, chosen
-/// from either, must be the same candidate.
+/// six decisions stepped one at a time; after each, the check reads every candidate's SuperMimic reward, flags and
+/// gap from home and computes the scores itself - each decision's reward and its shaping by the return's potential
+/// (`robot.ReturnPotential`) at its discount, a loss's cost at the loss's, nothing after a loss - and the shaping's
+/// telescoped form beside them. The kept and the computed must agree, and the telescoped with the computed where no
+/// loss intervened; the knocked planner's candidates must lose; each planner's best, chosen from either, must be the
+/// same candidate.
 fn runRobotgpuCandidateScores(
     gpa: Allocator,
     on_a_device: ?TestDevice,
@@ -4955,9 +5780,9 @@ fn runRobotgpuCandidateScores(
     defer tables.deinit(gpa);
     const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
     var sim: robotgpu_host.Sim = if (on_a_device) |opened|
-        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips)
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, .{})
     else
-        try .initTwinTracking(gpa, model, world_count, tables.clips);
+        try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer sim.deinit();
     // On a device, its dispatches counted for the run's coverage, before the simulator is freed.
     defer if (on_a_device != null) coverage.add(&sim);
@@ -4979,19 +5804,33 @@ fn runRobotgpuCandidateScores(
     sources[3] = 7;
     try sim.copyWorlds(gpa, &sources);
     sim.beginCandidateScores(candidate_count);
-    // The check's own scores, decision by decision.
+    // The check's own scores, decision by decision - shaped by the return's potential, each decision's from the
+    // gaps from home the check reads - and the telescoped form of the same shaping beside them: the rewards'
+    // discounted sum, plus the last potential discounted to the lookahead's end, less the first.
     const plan_discount: f32 = sim.pipe.params.options.plan_discount;
     const plan_loss_cost: f32 = sim.pipe.params.options.plan_loss_cost;
+    const decision_seconds: f32 = sim.pipe.params.options.decision_seconds;
+    const potential: z.robot.ReturnPotential = .{};
     var computed: [4]f32 = @splat(0);
     var discount_powers: [4]f32 = @splat(1);
     var lost: [4]bool = @splat(false);
+    var potentials: [4]f32 = undefined;
+    var first_potentials: [4]f32 = undefined;
+    var reward_sums: [4]f32 = @splat(0);
     const floats: []f32 = try gpa.alloc(f32, sim.worldArenaEnd(.world_f));
     defer gpa.free(floats);
     const integers: []u32 = try gpa.alloc(u32, sim.worldArenaEnd(.world_u));
     defer gpa.free(integers);
     const rewards: @FieldType(robotgpu.WorldStateLayout, "super_mimic_rewards") =
         sim.layout.world_f.super_mimic_rewards;
+    const gaps: @FieldType(robotgpu.WorldStateLayout, "return_gaps") = sim.layout.world_f.return_gaps;
     const counters: robotgpu.WorldIntegersLayout = sim.layout.world_u;
+    try readWorldFloats(gpa, &sim, 0, floats);
+    for (&potentials, &first_potentials, 0..) |*candidate_potential, *first_potential, candidate| {
+        const gap_at_the_start: z.robot.ReturnGap = returnGapIn(floats, gaps, @intCast(candidate));
+        candidate_potential.* = potential.of(gap_at_the_start, plan_discount, decision_seconds);
+        first_potential.* = candidate_potential.*;
+    }
     var decision: u32 = 0;
     while (decision < lookahead_decisions) : (decision += 1) {
         const one_decision: u32 = 1;
@@ -5007,14 +5846,31 @@ fn runRobotgpuCandidateScores(
             const flags: u32 = integers[counters.episode_flags.at(candidate, 0)];
             const lost_now: bool = flags & robotgpu.episodeFlagBit(.lost) != 0;
             const loss_cost: f32 = if (lost_now) plan_loss_cost else 0;
-            computed[candidate] += discount_powers[candidate] * (reward - loss_cost);
+            const gap_now: z.robot.ReturnGap = returnGapIn(floats, gaps, candidate);
+            const potential_now: f32 = potential.of(gap_now, plan_discount, decision_seconds);
+            const shaping: f32 = plan_discount * potential_now - potentials[candidate];
+            computed[candidate] += discount_powers[candidate] * (reward + shaping - loss_cost);
+            reward_sums[candidate] += discount_powers[candidate] * reward;
             discount_powers[candidate] *= plan_discount;
+            potentials[candidate] = potential_now;
             lost[candidate] = lost_now;
         }
+    }
+    var telescoped: [4]f32 = undefined;
+    for (&telescoped, 0..) |*sum, candidate| {
+        const last_discounted: f32 = discount_powers[candidate] * potentials[candidate];
+        sum.* = reward_sums[candidate] + last_discounted - first_potentials[candidate];
+    }
+    var largest_potential_size: f32 = 1;
+    for (first_potentials, potentials) |first, last| {
+        largest_potential_size = @max(largest_potential_size, @max(@abs(first), @abs(last)));
     }
     var outcome: CandidateScoresOutcome = .{
         .kept = undefined,
         .computed = computed,
+        .telescoped = telescoped,
+        .lost = lost,
+        .largest_potential_size = largest_potential_size,
         .candidates_lost = 0,
         .best_of_kept = undefined,
         .best_of_computed = undefined,
@@ -5070,9 +5926,9 @@ fn runRobotgpuPlanActions(
     defer tables.deinit(gpa);
     const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
     var sim: robotgpu_host.Sim = if (on_a_device) |opened|
-        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips)
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, .{})
     else
-        try .initTwinTracking(gpa, model, world_count, tables.clips);
+        try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer sim.deinit();
     // On a device, its dispatches counted for the run's coverage, before the simulator is freed.
     defer if (on_a_device != null) coverage.add(&sim);
@@ -5201,10 +6057,10 @@ fn worldsNumbersDiffering(
 const ReplanOutcome = struct {
     /// The characters' numbers the replan changed: none - a lookahead steps the candidates alone.
     character_numbers_changed: u32,
-    /// Whether each planner's candidate 0 was its warm start, and whether its new plan is the knots of the candidate
-    /// the check finds best from the scores itself.
+    /// Whether each planner's candidate 0 was its warm start, and whether its new plan is its candidates' knots
+    /// weighed as the check weighs them from the scores itself - within a few float epsilons of each number's size.
     warm_starts_kept: bool,
-    plans_are_the_best: bool,
+    plans_are_the_mean: bool,
     /// Whether the candidates' scores moved from zero: the lookahead ran.
     scores_moved: bool,
     /// Whether some planner's best was another than its candidate 0: the choice was exercised.
@@ -5237,9 +6093,9 @@ fn runRobotgpuReplan(
     defer tables.deinit(gpa);
     const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
     var sim: robotgpu_host.Sim = if (on_a_device) |opened|
-        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips)
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, .{})
     else
-        try .initTwinTracking(gpa, model, world_count, tables.clips);
+        try .initTwinTracking(gpa, model, world_count, tables.clips, .{});
     defer sim.deinit();
     // On a device, its dispatches counted for the run's coverage, before the simulator is freed.
     defer if (on_a_device != null) coverage.add(&sim);
@@ -5260,6 +6116,8 @@ fn runRobotgpuReplan(
     // A share of 0: each planner will take its plan's first action alone. A replan writes the planners' knots and
     // following, and must leave every other number of every character as it was.
     const plan_following_share: f32 = 0;
+    // The candidates' noise is in units of the characters' exploration: the trainer's own.
+    const trainer_exploration: f32 = (z.robot_track_resident.Options{}).sigma;
     var planning: robotgpu_host.Planning = try .init(
         gpa,
         sim.counts,
@@ -5267,6 +6125,7 @@ fn runRobotgpuReplan(
         &planner_worlds,
         offset_count,
         fleet.options.action_scale,
+        trainer_exploration,
         .{
             .candidates_per_planner = candidates_per_planner,
             .replan_interval = replan_interval,
@@ -5307,7 +6166,7 @@ fn runRobotgpuReplan(
     var outcome: ReplanOutcome = .{
         .character_numbers_changed = 0,
         .warm_starts_kept = true,
-        .plans_are_the_best = true,
+        .plans_are_the_mean = true,
         .scores_moved = false,
         .some_best_not_the_warm_start = false,
     };
@@ -5320,7 +6179,9 @@ fn runRobotgpuReplan(
     }
     const characters: []const u32 = character_worlds[candidate_count..];
     outcome.character_numbers_changed = worldsNumbersDiffering(sim.layout, characters, before, after);
-    // Each planner: candidate 0 its warm start; its new plan its best candidate's knots, by the check's own search.
+    // Each planner: candidate 0 its warm start; its new plan its candidates' knots weighed by the check's own
+    // arithmetic - exp((score - best) / (temperature x spread)), the spread the scores' standard deviation.
+    const temperature: f32 = planning.options.temperature;
     for (planner_worlds, 0..) |_, planner_index| {
         const first_candidate: usize = planner_index * candidates_per_planner;
         const warm_start: []const f32 = plans_before[planner_index * plan_numbers ..][0..plan_numbers];
@@ -5342,9 +6203,36 @@ fn runRobotgpuReplan(
         if (best != first_candidate) {
             outcome.some_best_not_the_warm_start = true;
         }
-        const best_knots: []const f32 = planning.candidateKnots(best);
-        if (!eql(f32, best_knots, planning.planOf(planner_index))) {
-            outcome.plans_are_the_best = false;
+        const block_scores: []const f32 = planning.candidate_scores[first_candidate..][0..candidates_per_planner];
+        var score_mean: f32 = 0;
+        for (block_scores) |score| {
+            score_mean += score / float(candidates_per_planner);
+        }
+        var squares_mean: f32 = 0;
+        for (block_scores) |score| {
+            squares_mean += (score - score_mean) * (score - score_mean) / float(candidates_per_planner);
+        }
+        const scale: f32 = temperature * @sqrt(squares_mean);
+        const best_score: f32 = planning.candidate_scores[best];
+        var weights: [candidates_per_planner]f32 = undefined;
+        var weight_sum: f32 = 0;
+        for (&weights, block_scores) |*weight, score| {
+            weight.* = @exp((score - best_score) / scale);
+            weight_sum += weight.*;
+        }
+        const plan: []const f32 = planning.planOf(planner_index);
+        for (plan, 0..) |number, at| {
+            var expected: f32 = 0;
+            var size: f32 = 0;
+            for (weights, 0..) |weight, in_block| {
+                const knot_number: f32 = planning.candidateKnots(first_candidate + in_block)[at];
+                expected += weight / weight_sum * knot_number;
+                size += @abs(knot_number);
+            }
+            const tolerance: f32 = 1e-5 * @max(size, 1);
+            if (@abs(number - expected) > tolerance) {
+                outcome.plans_are_the_mean = false;
+            }
         }
     }
     return outcome;
@@ -5639,7 +6527,7 @@ fn measureGateOnDevice(
 ) !GateOnDevice {
     var gate_on_device: GateOnDevice = .{};
     trainer.options.phases.enabled = true;
-    trainer.options.phases.gate.measure_every_minutes = 0;
+    trainer.options.phases.gate.measure_every_iterations = 0;
     trainer.options.world_updates = 0;
     trainer.options.policy_updates = 0;
     trainer.train();
@@ -5829,6 +6717,7 @@ fn runRobotgpuPlannersInTheLoop(
         model,
         simulated_worlds,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     // This simulator's dispatches counted for the run's coverage, before it is freed.
@@ -5859,6 +6748,11 @@ fn runRobotgpuPlannersInTheLoop(
         .planners_following_every_decision, .planners_around_policy => 1,
     };
     const around_policy: bool = planning_mode == .planners_around_policy;
+    // The candidates' noise is in units of the characters' exploration: the trainer's own.
+    const trainer_exploration: f32 = (z.robot_track_resident.Options{}).sigma;
+    // A temperature near 0, read against the scores' spread: the weighted mean is the best candidate alone, to the
+    // bit (`robotgpu_host.candidateWeights` - every other weight underflows to 0).
+    const temperature_of_the_best_alone: f32 = 1e-12;
     var planning: robotgpu_host.Planning = try .init(
         gpa,
         on_device.counts,
@@ -5866,13 +6760,17 @@ fn runRobotgpuPlannersInTheLoop(
         &planner_worlds,
         offset_count,
         fleet.options.action_scale,
+        trainer_exploration,
         // No baseline candidate: the checks follow the test's own ramps, which the policy alone, or the servo, could
-        // beat (the baseline and the plans it ranks are checked with the planners chosen by trouble).
+        // beat (the baseline and the plans it ranks are checked with the planners chosen by trouble). At a temperature
+        // near 0 each new plan is its best candidate's alone - so a planner following it lives that candidate's
+        // lookahead to the bit, which the scene checks (the mean itself is the replan's check's).
         .{
             .candidates_per_planner = candidates_per_planner,
             .replan_interval = replan_interval,
             .plan_following_share = plan_following_share,
             .baseline_candidate = false,
+            .temperature = temperature_of_the_best_alone,
         },
     );
     defer planning.deinit(gpa);
@@ -5922,7 +6820,8 @@ fn runRobotgpuPlannersInTheLoop(
     const normalizer: z.robot_latent.Normalizer = .{ .mean = means, .spread = spreads };
     // Around the policy, the training is in its second phase from the start - the plans switch to offsets at the
     // first replan - and its actor is a flow correcting the policy: the planners that follow their plans take their
-    // plans' offsets in its place, and every other character its correction.
+    // plans' offsets in its place, and every other character its correction. The other planners' runs stay in the
+    // first phase, the only one whose plans are whole actions: a run without phases plans around the policy.
     const trainer_options: z.robot_track_resident.Options = .{
         .rows = 4,
         .window = 4,
@@ -5930,7 +6829,7 @@ fn runRobotgpuPlannersInTheLoop(
         .policy_hidden = 16,
         .collect = 4,
         .train_critic = true,
-        .phases = .{ .enabled = around_policy },
+        .phases = .{ .enabled = planners != null },
         .actor = if (around_policy) .flow else .gaussian,
         // The flow learns from the plans alone, and corrects the policy's slow average: the characters, the
         // candidates and the model planner act through the average, and teacher 2's targets are taken against it.
@@ -6053,6 +6952,7 @@ fn runRobotgpuPlannersInTheLoop(
             .{ .exploration_spread = exploration_spread, .flow_scale = 1 },
             planners,
             &device_events,
+            null,
         );
         const pipe_phases = [_]u32{ on_device.pipe.phase, kit_pipe.phase };
         const left_in_other: bool = MeasuredPhases.leftInOther(phases.clock, &pipe_phases);
@@ -6198,10 +7098,10 @@ fn runRobotgpuPlannersInTheLoop(
         const corrections: @FieldType(robotgpu.WorldStateLayout, "flow_corrections") = arrays.flow_corrections;
         const correction_row: []f32 = try gpa.alloc(f32, corrections.stride);
         defer gpa.free(correction_row);
-        const state_width: usize = trainer.kit.features + 2;
+        const state_count: u32 = @intCast(trainer.slot_owners.len);
         const chosen_end: usize = @max(
             planner.mppi.actions_offset + trainer.slot_owners.len * trainer.kit.actions,
-            @max(planner.state_inputs_at + trainer.slot_owners.len * state_width, raw_rows_end),
+            @max(planner.stateInputsAt(state_count), raw_rows_end),
         );
         const kit_acts_to_chosen: []f32 = try gpa.alloc(f32, chosen_end);
         defer gpa.free(kit_acts_to_chosen);
@@ -6221,7 +7121,9 @@ fn runRobotgpuPlannersInTheLoop(
             const inputs_at: usize = character_rows.inputs_at + character * character_rows.input_stride;
             const state_at: usize = inputs_at + trainer.kit.lead;
             const acting_state: []const f32 = kit_acts_to_chosen[state_at..][0..trainer.kit.features];
-            const planned_at: usize = planner.state_inputs_at + state * state_width;
+            // Each state's inputs as the planner lays them out (`stateInputsAt`): its features, its two rows, and the
+            // root target where the planner imagines the root.
+            const planned_at: usize = planner.stateInputsAt(@intCast(state));
             const planned_from: []const f32 = kit_acts_to_chosen[planned_at..][0..trainer.kit.features];
             for (acting_state, planned_from) |acting_number, planned_number| {
                 model_state_numbers_differing += @intFromBool(acting_number != planned_number);
@@ -6629,12 +7531,15 @@ fn runRobotgpuPlannersInTheLoop(
     books.copyFrom(kept);
     // THE WORLD MODEL's BATCHES BY KIND, with planners, after everything above is read: an update at a candidates'
     // share of 1 trains on the candidates' lookaheads and leaves the critic alone; one at 0 trains on the characters'
-    // records, and the critic with them.
+    // records, and the critic with them. The share the update reads is the run's, or phase 1's in the first phase:
+    // both are set.
     if (planners != null) {
         trainer.options.candidate_batch_share = 1.0;
+        trainer.options.phases.phase_one_candidate_batch_share = 1.0;
         trainer.trainWorld(0);
         candidates_recorded.after_candidates_update = worldUpdateCountsOf(trainer);
         trainer.options.candidate_batch_share = 0.0;
+        trainer.options.phases.phase_one_candidate_batch_share = 0.0;
         trainer.trainWorld(1);
         candidates_recorded.after_characters_update = worldUpdateCountsOf(trainer);
     }
@@ -7108,7 +8013,7 @@ fn lowerTriangleGap(
 ///     L L^T - A                  the factorisation itself, relative to A's largest entry
 ///     device L - twin L          the same arithmetic in the same order: only fused multiplies may differ
 ///     twin L - zimrnum's L       two independent implementations
-///     device run 1 - run 2       bit for bit (D7)
+///     device run 1 - run 2       bit for bit: the device repeats itself
 ///
 /// The bars: measured 0 epsilons both ways on lavapipe, which fuses no multiplies. A GPU whose compiler fuses each
 /// subtraction's multiply rounds once less per step, and over the 76 columns that can accumulate - 128 epsilons, the
@@ -7987,7 +8892,16 @@ const fit_hidden_widths = [_]u32{ 64, 64, 64 };
 const fit_rows: u32 = 512;
 /// The steps on each side of a hand-over: enough for Adam's corrections and SGD's velocity to have moved.
 const fit_steps: u32 = 4;
+/// The steps a hand-over's runs are into the training when they start (`runFitHandOver` says why not from fresh).
+const fit_warm_steps: u32 = 8;
 const fit_seed: u64 = 1;
+/// THE PAGE's DEVICE CHECK (`DeviceCheck` in examples/zimrnum_fit): the page's shape over each activation, learning by
+/// SGD at the check's rate and momentum, and the steps of its two runs.
+const fit_check_cases = [_]FitCase{
+    .{ .activation = .tanh, .optimizer = .{ .sgd = .{ .momentum = 0.9 } }, .rate = 5.0e-3 },
+    .{ .activation = .relu, .optimizer = .{ .sgd = .{ .momentum = 0.9 } }, .rate = 5.0e-3 },
+};
+const fit_check_run_steps = [_]u32{ 1, 64 };
 
 /// A case's network as the kit's `Spec`, from `seed`.
 fn fitSpec(fit_case: FitCase, seed: u64) kit_mlp.Spec {
@@ -8031,65 +8945,82 @@ fn readFitNumbers(gpa: Allocator, network: *FitNetwork, out: []f32) !u32 {
     return state.step_count;
 }
 
-/// `2 x fit_steps` of a case's network on `pipe`, uninterrupted: what a hand-over must reproduce. Its numbers, owned by
-/// the caller.
-fn fitStepsStraight(
+/// The page's grid and its starting curve: 512 samples over [-1, 1], two periods of a sine.
+fn fillFitGrid(inputs: *[fit_rows]f32, targets: *[fit_rows]f32) void {
+    for (inputs, targets, 0..) |*input, *target, sample_index| {
+        input.* = -1.0 + 2.0 * float(sample_index) / float(fit_rows - 1);
+        target.* = 0.8 * sinTurns(input.*);
+    }
+}
+
+/// ONE RUN of the page's network: its numbers (`readFitNumbers`) - owned by the caller - and the step count it ended
+/// with. Its numbers and step count are also a state another run may start from.
+const FitRun = struct {
+    numbers: []f32,
+    step_count: u32,
+};
+
+/// A case's network on `pipe`, made from `seed`, put in `start`'s state if there is one, then trained `steps` steps
+/// over the grid. Without a start, the network is the seed's fresh one; with one, the seed's weights are overwritten
+/// and nothing but the state carries the training into the run.
+fn fitRun(
     gpa: Allocator,
     pipe: *z.Compute(zn_mlp),
     fit_case: FitCase,
     inputs: []const f32,
     targets: []const f32,
-) ![]f32 {
-    const network: *FitNetwork = try FitNetwork.init(gpa, pipe, fitSpec(fit_case, fit_seed));
+    seed: u64,
+    start: ?FitRun,
+    steps: u32,
+) !FitRun {
+    const network: *FitNetwork = try FitNetwork.init(gpa, pipe, fitSpec(fit_case, seed));
     defer network.deinit();
+    const parameter_count: usize = network.param_count;
+    if (start) |state| {
+        network.putState(.{
+            .weights = state.numbers[0..parameter_count],
+            .first_moments = state.numbers[parameter_count..][0..parameter_count],
+            .second_moments = state.numbers[2 * parameter_count ..][0..parameter_count],
+            .step_count = state.step_count,
+        });
+    }
     network.setBatch(inputs, targets);
-    network.trainSteps(2 * fit_steps);
-    const numbers: []f32 = try gpa.alloc(f32, fitNumberCount(network.param_count));
+    network.trainSteps(steps);
+    const numbers: []f32 = try gpa.alloc(f32, fitNumberCount(parameter_count));
     errdefer gpa.free(numbers);
-    _ = try readFitNumbers(gpa, network, numbers);
-    return numbers;
+    const step_count: u32 = try readFitNumbers(gpa, network, numbers);
+    const run: FitRun = .{ .numbers = numbers, .step_count = step_count };
+    return run;
 }
 
-/// THE PAGE's HAND-OVER: `fit_steps` of a case's network on `first`, its state put on a network on `second` - made from
-/// another seed, so that nothing but the state carries the training across - and `fit_steps` more there. Its numbers,
-/// owned by the caller.
-fn fitStepsHandedOver(
+/// THE PAGE's HAND-OVER: `fit_steps` of a case's network on `first` from `start`, its state put on a network on
+/// `second` - made from another seed, so that nothing but the state carries the training across - and `fit_steps`
+/// more there.
+fn fitHandedOver(
     gpa: Allocator,
     first: *z.Compute(zn_mlp),
     second: *z.Compute(zn_mlp),
     fit_case: FitCase,
     inputs: []const f32,
     targets: []const f32,
-) ![]f32 {
-    const first_network: *FitNetwork = try FitNetwork.init(gpa, first, fitSpec(fit_case, fit_seed));
-    defer first_network.deinit();
-    first_network.setBatch(inputs, targets);
-    first_network.trainSteps(fit_steps);
-    const parameter_count: usize = first_network.param_count;
-    const handed: []f32 = try gpa.alloc(f32, fitNumberCount(parameter_count));
-    defer gpa.free(handed);
-    const step_count: u32 = try readFitNumbers(gpa, first_network, handed);
-
-    const second_network: *FitNetwork = try FitNetwork.init(gpa, second, fitSpec(fit_case, fit_seed + 1));
-    defer second_network.deinit();
-    second_network.putState(.{
-        .weights = handed[0..parameter_count],
-        .first_moments = handed[parameter_count..][0..parameter_count],
-        .second_moments = handed[2 * parameter_count ..][0..parameter_count],
-        .step_count = step_count,
-    });
-    second_network.setBatch(inputs, targets);
-    second_network.trainSteps(fit_steps);
-    const numbers: []f32 = try gpa.alloc(f32, fitNumberCount(parameter_count));
-    errdefer gpa.free(numbers);
-    _ = try readFitNumbers(gpa, second_network, numbers);
-    return numbers;
+    start: FitRun,
+) !FitRun {
+    const first_half: FitRun = try fitRun(gpa, first, fit_case, inputs, targets, fit_seed, start, fit_steps);
+    defer gpa.free(first_half.numbers);
+    return fitRun(gpa, second, fit_case, inputs, targets, fit_seed + 1, first_half, fit_steps);
 }
 
 /// ZIMRNUM_FIT's TOGGLE, BOTH WAYS: the page's network handed from the device to the twin and from the twin to the
 /// device, each against the twin's own uninterrupted run - equal to rounding only if the device steps as the twin does
 /// AND the state carries everything a step reads. Every number is compared: the weights, both moments, the curve and
 /// the loss. Returns the largest relative gap (`latent_kit.largestRelativeGap`).
+///
+/// The three runs start from one state, `fit_warm_steps` into the training on the twin, never from the seed's fresh
+/// weights. On Adam's first steps from fresh weights, a gradient that should be about zero - its terms over the 512
+/// rows nearly cancelling - is divided by its own size, so its rounding moves its weight by a large part of the rate,
+/// in whichever direction the rounding gives. A device whose tanh differs from the twin's in the last bit then ends a
+/// cold start thousandths away from it, on correct kernels. From a warm state the weights have moved off those
+/// cancellations and each second moment holds the gradients of the steps before, so rounding stays rounding.
 fn runFitHandOver(
     gpa: Allocator,
     device: wgpu.DeviceHandle,
@@ -8099,24 +9030,23 @@ fn runFitHandOver(
     defer on_device.deinit();
     var twin: z.Compute(zn_mlp) = .initCpu();
     defer twin.deinit();
-    // The page's grid and its starting curve: two periods of a sine.
     var inputs: [fit_rows]f32 = undefined;
     var targets: [fit_rows]f32 = undefined;
-    for (&inputs, &targets, 0..) |*input, *target, sample_index| {
-        input.* = -1.0 + 2.0 * float(sample_index) / float(fit_rows - 1);
-        target.* = 0.8 * sinTurns(input.*);
-    }
+    fillFitGrid(&inputs, &targets);
     const options: latent_kit.KernelCheckOptions = .{};
     var largest_gap: f32 = 0;
     for (fit_cases) |fit_case| {
-        const straight: []f32 = try fitStepsStraight(gpa, &twin, fit_case, &inputs, &targets);
-        defer gpa.free(straight);
-        const device_to_twin: []f32 = try fitStepsHandedOver(gpa, &on_device, &twin, fit_case, &inputs, &targets);
-        defer gpa.free(device_to_twin);
-        const twin_to_device: []f32 = try fitStepsHandedOver(gpa, &twin, &on_device, fit_case, &inputs, &targets);
-        defer gpa.free(twin_to_device);
-        const device_to_twin_gap: f32 = latent_kit.largestRelativeGap(device_to_twin, straight);
-        const twin_to_device_gap: f32 = latent_kit.largestRelativeGap(twin_to_device, straight);
+        const warm: FitRun = try fitRun(gpa, &twin, fit_case, &inputs, &targets, fit_seed, null, fit_warm_steps);
+        defer gpa.free(warm.numbers);
+        const straight_steps: u32 = 2 * fit_steps;
+        const straight: FitRun = try fitRun(gpa, &twin, fit_case, &inputs, &targets, fit_seed, warm, straight_steps);
+        defer gpa.free(straight.numbers);
+        const device_to_twin: FitRun = try fitHandedOver(gpa, &on_device, &twin, fit_case, &inputs, &targets, warm);
+        defer gpa.free(device_to_twin.numbers);
+        const twin_to_device: FitRun = try fitHandedOver(gpa, &twin, &on_device, fit_case, &inputs, &targets, warm);
+        defer gpa.free(twin_to_device.numbers);
+        const device_to_twin_gap: f32 = latent_kit.largestRelativeGap(device_to_twin.numbers, straight.numbers);
+        const twin_to_device_gap: f32 = latent_kit.largestRelativeGap(twin_to_device.numbers, straight.numbers);
         print("vk-host-test: zimrnum_fit's hand-over, {s}: device to twin {e:.2}, twin to device {e:.2} from the " ++
             "twin's own run (bar {e:.0})\n", .{
             @tagName(fit_case.optimizer),
@@ -8125,6 +9055,79 @@ fn runFitHandOver(
             options.gap_limit,
         });
         largest_gap = @max(largest_gap, @max(device_to_twin_gap, twin_to_device_gap));
+    }
+    return largest_gap;
+}
+
+/// The gap between two runs' numbers at each stage of a step, as the page's device check reads them (`DeviceCheck` in
+/// examples/zimrnum_fit): the curve is the forward pass, the loss the loss kernel, SGD's velocity the backward pass,
+/// the weights the update.
+const FitStageGaps = struct {
+    forward: f32,
+    loss: f32,
+    backward: f32,
+    update: f32,
+};
+
+/// Each stage's largest relative gap (`latent_kit.largestRelativeGap`) between a device run's numbers and a twin
+/// run's, both in `readFitNumbers`' order.
+fn fitStageGaps(device_numbers: []const f32, twin_numbers: []const f32) FitStageGaps {
+    const parameter_count: usize = (device_numbers.len - fit_rows - 1) / 3;
+    const curve_start: usize = 3 * parameter_count;
+    const loss_index: usize = curve_start + fit_rows;
+    const device_weights: []const f32 = device_numbers[0..parameter_count];
+    const twin_weights: []const f32 = twin_numbers[0..parameter_count];
+    const device_velocity: []const f32 = device_numbers[parameter_count..][0..parameter_count];
+    const twin_velocity: []const f32 = twin_numbers[parameter_count..][0..parameter_count];
+    const device_curve: []const f32 = device_numbers[curve_start..loss_index];
+    const twin_curve: []const f32 = twin_numbers[curve_start..loss_index];
+    const device_loss: []const f32 = device_numbers[loss_index..][0..1];
+    const twin_loss: []const f32 = twin_numbers[loss_index..][0..1];
+    const gaps: FitStageGaps = .{
+        .forward = latent_kit.largestRelativeGap(device_curve, twin_curve),
+        .loss = latent_kit.largestRelativeGap(device_loss, twin_loss),
+        .backward = latent_kit.largestRelativeGap(device_velocity, twin_velocity),
+        .update = latent_kit.largestRelativeGap(device_weights, twin_weights),
+    };
+    return gaps;
+}
+
+/// THE PAGE's DEVICE CHECK, HEADLESS (`DeviceCheck` in examples/zimrnum_fit): a fresh network of each check case - the
+/// page's shape, learning by SGD - trained on the device and on the twin from the same seed, for each of the check's
+/// runs, and compared stage by stage. One step names the stage that goes wrong; many steps in one recording check the
+/// recording's per-dispatch parameters across steps. Prints each run's gaps; returns the largest.
+fn runFitDeviceCheck(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+) !f32 {
+    var on_device: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
+    defer on_device.deinit();
+    var twin: z.Compute(zn_mlp) = .initCpu();
+    defer twin.deinit();
+    var inputs: [fit_rows]f32 = undefined;
+    var targets: [fit_rows]f32 = undefined;
+    fillFitGrid(&inputs, &targets);
+    var largest_gap: f32 = 0;
+    for (fit_check_cases) |fit_case| {
+        for (fit_check_run_steps) |steps| {
+            const device_run: FitRun = try fitRun(gpa, &on_device, fit_case, &inputs, &targets, fit_seed, null, steps);
+            defer gpa.free(device_run.numbers);
+            const twin_run: FitRun = try fitRun(gpa, &twin, fit_case, &inputs, &targets, fit_seed, null, steps);
+            defer gpa.free(twin_run.numbers);
+            const gaps: FitStageGaps = fitStageGaps(device_run.numbers, twin_run.numbers);
+            print("vk-host-test: zimrnum_fit's device check, {s}, {d} step(s): forward {e:.2}, loss {e:.2}, " ++
+                "backward {e:.2}, update {e:.2}\n", .{
+                @tagName(fit_case.activation),
+                steps,
+                gaps.forward,
+                gaps.loss,
+                gaps.backward,
+                gaps.update,
+            });
+            const run_gap: f32 = @max(@max(gaps.forward, gaps.loss), @max(gaps.backward, gaps.update));
+            largest_gap = @max(largest_gap, run_gap);
+        }
     }
     return largest_gap;
 }
@@ -9016,10 +10019,15 @@ fn trackingHolds(tracking: TrackingOutcome) bool {
     const an_episode_began_again: bool = tracking.episodes_restarted >= 1;
     const an_aftermath_began: bool = tracking.aftermaths_begun >= 1;
     const a_character_returned: bool = tracking.returns >= 1;
-    const worlds_were_pushed: bool = tracking.worlds_pushed >= 1;
-    const a_watched_push_ended: bool = tracking.watched_pushes_ended >= 1;
+    // With blends in place of the pushes, blends begun in place of pushes and watches ended.
+    const worlds_were_pushed: bool = tracking.worlds_pushed >= 1 or tracking.reference_blends;
+    const a_watched_push_ended: bool = tracking.watched_pushes_ended >= 1 or tracking.reference_blends;
+    const blends_began: bool = tracking.blends_begun >= 1 or !tracking.reference_blends;
+    if (!blends_began) {
+        std.debug.print("vk-host-test: tracking: no blend began, its references blending\n", .{});
+    }
     const events_happened: bool = an_episode_began_again and an_aftermath_began and a_character_returned and
-        worlds_were_pushed and a_watched_push_ended;
+        worlds_were_pushed and a_watched_push_ended and blends_began;
     if (!events_happened) {
         std.debug.print("vk-host-test: tracking: {d} restarts, {d} aftermaths, {d} returns, {d} pushes, {d} " ++
             "watched pushes ended - each must happen at least once\n", .{
@@ -9289,6 +10297,13 @@ test "zimrnum_fit's network handed between the device and the twin, both ways, g
     try expect(kitMatches(try runFitHandOver(testing.allocator, opened.device, opened.queue)));
 }
 
+test "zimrnum_fit's device check: a fresh network by SGD agrees with the twin at every stage of a step" {
+    const timer: TestTimer = .start("zimrnum_fit device check");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try expect(kitMatches(try runFitDeviceCheck(testing.allocator, opened.device, opened.queue)));
+}
+
 test "robotgpu probe's reductions are the twin's within rounding, and repeat exactly" {
     const timer: TestTimer = .start("robotgpu probe");
     defer timer.report();
@@ -9434,18 +10449,67 @@ test "robotgpu tracking: whole decisions on the device are the twin's - a loss, 
     try opened.expectNoNewValidationErrors();
 }
 
+test "robotgpu tracking with a way: whole decisions on the device are the twin's, a way begun, home again" {
+    const timer: TestTimer = .start("robotgpu tracking with a way");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const size: TrackingSize = .{ .world_count = 8, .timed_decisions = 0, .gives_a_way = true };
+    const tracking: TrackingOutcome = try runRobotgpuTracking(
+        testing.allocator,
+        opened.device,
+        opened.queue,
+        coverage,
+        size,
+    );
+    try expect(trackingHolds(tracking));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu tracking through blends: whole decisions on the device are the twin's, blends begun, read and ended" {
+    const timer: TestTimer = .start("robotgpu tracking through blends");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const size: TrackingSize = .{ .world_count = 8, .timed_decisions = 0, .reference_blends = true };
+    const tracking: TrackingOutcome = try runRobotgpuTracking(
+        testing.allocator,
+        opened.device,
+        opened.queue,
+        coverage,
+        size,
+    );
+    try expect(trackingHolds(tracking));
+    try opened.expectNoNewValidationErrors();
+}
+
 test "robotgpu giving: the device explores and filters a policy's choices as the twin does, the non-finite ones too" {
     const timer: TestTimer = .start("robotgpu giving");
     defer timer.report();
     const opened: TestDevice = try .open();
     const coverage: *DeviceCoverage = &tests_device_coverage;
-    const giving: GivingOutcome = try runRobotgpuGiving(testing.allocator, opened.device, opened.queue, coverage);
     const bars: GivingBars = .{};
-    // At full size the run is on a real GPU, whose gaps the bars are refined from: printed, pass or not.
-    if (test_options.long_checks) {
-        reportGivingGaps(giving, bars);
+    // White noise at decision 1, the noise filter at a quarter at decision 40, its sum of 25 draws whole, then white
+    // noise grown with each world's trouble.
+    const explorations = [3]GivingExploration{
+        .{ .noise_share = 1, .decision = 1 },
+        .{ .noise_share = 0.25, .decision = 40 },
+        .{ .noise_share = 1, .decision = 2, .trouble_gain = 1 },
+    };
+    for (explorations) |exploration| {
+        const giving: GivingOutcome = try runRobotgpuGiving(
+            testing.allocator,
+            opened.device,
+            opened.queue,
+            coverage,
+            exploration,
+        );
+        // At full size the run is on a real GPU, whose gaps the bars are refined from: printed, pass or not.
+        if (test_options.long_checks) {
+            reportGivingGaps(giving, bars);
+        }
+        try expect(givingHolds(giving, bars));
     }
-    try expect(givingHolds(giving, bars));
     try opened.expectNoNewValidationErrors();
 }
 
@@ -9548,6 +10612,7 @@ fn expectTrainerDataWhole(found: TrainerOnDeviceOutcome) !void {
     try expect(found.windows_drawn);
     try expect(found.ring_holds_the_characters);
     try expect(found.candidates_untouched);
+    try expect(found.poses_recorded_right);
 }
 
 fn expectTrainerOnDevice(candidate_count: u32) !void {
@@ -9679,6 +10744,13 @@ fn expectTrainerOnDevice(candidate_count: u32) !void {
     alike.holds(fleet_came_back_alike, "the fleet told of {d} come back from, {d} a decision a call", .{
         in_long_calls.fleet_watched_came_back,
         found.fleet_watched_came_back,
+    });
+    // The recorded motion: within a long call each decision's poses are kept as its own call's would be - every pose
+    // where a decision a call put it, to the bit.
+    const motion_alike: bool = in_long_calls.motion_digest == found.motion_digest;
+    alike.holds(motion_alike, "the recorded motion's digest {x}, {x} a decision a call", .{
+        in_long_calls.motion_digest,
+        found.motion_digest,
     });
     try counts.finish();
     try alike.finish();
@@ -9834,6 +10906,53 @@ test "robotgpu training smoke: on the device path, the world model learns - its 
     try opened.expectNoNewValidationErrors();
 }
 
+test "robotgpu student beside a control: a watching student leaves the training its control's, to the bit" {
+    const timer: TestTimer = .start("robotgpu student beside a control");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const found: StudentBesideControlOutcome =
+        try runRobotgpuStudentBesideControl(testing.allocator, opened.device, opened.queue, coverage);
+    if (test_options.long_checks) {
+        print("vk-host-test: robotgpu student beside a control: {d} of {d} numbers differ after {d} policy " ++
+            "updates; the student's loss {d:.4}, {d} of its weights moved\n", .{
+            found.numbers_differing,
+            found.numbers_compared,
+            found.policy_updates,
+            found.student_loss,
+            found.student_weights_moved,
+        });
+    }
+    // The same start, the same training: the control's world model, policy and statistics, to the bit.
+    try expect(found.started_alike);
+    try expect(found.numbers_compared > 0);
+    try expectEqual(@as(u32, 0), found.numbers_differing);
+    try expect(found.policy_updates >= student_control_rounds);
+    try expectEqual(found.control_policy_updates, found.policy_updates);
+    try expectEqual(found.control_world_model_loss, found.world_model_loss);
+    // And the student learned beside it, from starts of its own - every row of its last batch a record its pose ring
+    // holds: its weights moved, its loss a number above zero - the control records none.
+    try expectEqual(found.student_rows, found.student_rows_taught);
+    try expect(found.student_weights_moved > 0);
+    try expect(isFinite(found.student_loss) and found.student_loss > 0);
+    try expectEqual(@as(f32, 0), found.control_student_loss);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu lane: worlds commanded by pose beside trackers act, record and step on the device as on the twin" {
+    const timer: TestTimer = .start("robotgpu lane");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const lane: LaneOutcome = try runRobotgpuLane(testing.allocator, opened.device, opened.queue, coverage);
+    // At full size the run is on a real GPU, whose gaps the bars are refined from: printed, pass or not.
+    if (test_options.long_checks) {
+        reportLaneGaps(lane);
+    }
+    try expect(laneHolds(lane));
+    try opened.expectNoNewValidationErrors();
+}
+
 test "robotgpu copies: a world made a copy of another on the device holds its source's whole state, to the bit" {
     const timer: TestTimer = .start("robotgpu copies");
     defer timer.report();
@@ -9911,7 +11030,51 @@ test "a planner's best candidate is its block's highest score, the first on a ti
     try expectEqual(@as(usize, 0), robotgpu_host.bestInBlock(&.{ 2.0, failed, 1.0 }));
 }
 
-test "robotgpu candidate scores: rewards discounted, a loss's cost, on the twin and the device as the host computes" {
+test "a planner's candidates weighed: the best most, by the scores' spread, a failed one nothing, none if all failed" {
+    // The worked example (`robotgpu_host.candidateWeights`): scores 1, 0 and 2 at a temperature of 1 - spread 0.816 -
+    // weigh 0.21, 0.06 and 0.72.
+    var weights: [3]f32 = undefined;
+    try expect(robotgpu_host.candidateWeights(&.{ 1.0, 0.0, 2.0 }, 1, &weights));
+    const spread: f32 = @sqrt(2.0 / 3.0);
+    const unnormalised = [3]f32{ @exp(-1.0 / spread), @exp(-2.0 / spread), 1.0 };
+    const sum: f32 = unnormalised[0] + unnormalised[1] + unnormalised[2];
+    for (weights, unnormalised) |weight, expected| {
+        try expectApproxEqAbs(expected / sum, weight, 1e-6);
+    }
+    try expectApproxEqAbs(@as(f32, 0.72), weights[2], 0.005);
+    try expectApproxEqAbs(@as(f32, 1), weights[0] + weights[1] + weights[2], 1e-6);
+    // Read against the spread: the same scores in other units - ten times them, shifted - weigh the same.
+    var scaled_weights: [3]f32 = undefined;
+    try expect(robotgpu_host.candidateWeights(&.{ 13.0, 3.0, 23.0 }, 1, &scaled_weights));
+    for (weights, scaled_weights) |weight, scaled_weight| {
+        try expectApproxEqAbs(weight, scaled_weight, 1e-6);
+    }
+    // A failed candidate weighs nothing, and the others are weighed as if it were not there.
+    const failed: f32 = nan(f32);
+    var with_failed: [4]f32 = undefined;
+    try expect(robotgpu_host.candidateWeights(&.{ 1.0, failed, 0.0, 2.0 }, 1, &with_failed));
+    try expectEqual(@as(f32, 0), with_failed[1]);
+    try expectApproxEqAbs(weights[0], with_failed[0], 1e-6);
+    try expectApproxEqAbs(weights[2], with_failed[3], 1e-6);
+    // Near 0 the best alone, exactly; high, every candidate nearly alike; equal scores, alike exactly.
+    var coldest: [3]f32 = undefined;
+    try expect(robotgpu_host.candidateWeights(&.{ 1.0, 0.0, 2.0 }, 1e-12, &coldest));
+    try expectEqualSlices(f32, &.{ 0, 0, 1 }, &coldest);
+    var hottest: [3]f32 = undefined;
+    try expect(robotgpu_host.candidateWeights(&.{ 1.0, 0.0, 2.0 }, 1e6, &hottest));
+    for (hottest) |weight| {
+        try expectApproxEqAbs(@as(f32, 1.0 / 3.0), weight, 1e-5);
+    }
+    var equal: [3]f32 = undefined;
+    try expect(robotgpu_host.candidateWeights(&.{ 0.5, 0.5, 0.5 }, 1, &equal));
+    try expectEqualSlices(f32, &.{ 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0 }, &equal);
+    // No finite score: no weight, and false.
+    var none: [2]f32 = undefined;
+    try expect(!robotgpu_host.candidateWeights(&.{ failed, inf(f32) }, 1, &none));
+    try expectEqualSlices(f32, &.{ 0, 0 }, &none);
+}
+
+test "robotgpu candidate scores: rewards and the potential's shaping discounted, a loss's cost, as the host computes" {
     const timer: TestTimer = .start("robotgpu candidate scores");
     defer timer.report();
     const opened: TestDevice = try .open();
@@ -9920,11 +11083,27 @@ test "robotgpu candidate scores: rewards discounted, a loss's cost, on the twin 
     const on_the_device: CandidateScoresOutcome =
         try runRobotgpuCandidateScores(testing.allocator, opened, coverage);
     for ([_]CandidateScoresOutcome{ on_the_twin, on_the_device }) |found| {
-        // A score is a sum of a few products: kept and computed agree to a few epsilons of its size.
+        // A score is a sum of a few products, its shaping differences of potentials of a few hundred - a device may
+        // divide to a few epsilons of its own (Vulkan's precision for a quotient): kept and computed agree to some
+        // tens of epsilons of the largest number met.
         for (found.kept, found.computed) |kept, computed| {
-            const unit: f32 = 0x1p-23 * @max(1.0, @abs(computed));
-            try expect(robotgpu_host.gapInUnits(kept, computed, unit) <= 8);
+            const size: f32 = @max(@abs(computed), found.largest_potential_size);
+            const unit: f32 = 0x1p-23 * size;
+            try expect(robotgpu_host.gapInUnits(kept, computed, unit) <= 32);
         }
+        // The shaping telescopes: summed decision by decision, it is the last potential at the lookahead's discount
+        // less the first - where no loss intervened. Each decision rounds a difference of two potentials of a few
+        // hundred, so the two sums agree to some tens of epsilons of the largest potential.
+        var candidates_kept_their_reference: u32 = 0;
+        for (found.computed, found.telescoped, found.lost) |computed, telescoped, candidate_lost| {
+            if (candidate_lost) {
+                continue;
+            }
+            const unit: f32 = 0x1p-23 * found.largest_potential_size;
+            try expect(robotgpu_host.gapInUnits(telescoped, computed, unit) <= 64);
+            candidates_kept_their_reference += 1;
+        }
+        try expect(candidates_kept_their_reference >= 1);
         try expect(found.candidates_lost >= 2);
         for (found.best_of_kept, found.best_of_computed) |kept_best, computed_best| {
             try expectEqual(computed_best, kept_best);
@@ -9972,6 +11151,96 @@ test "the characters in most trouble: the largest, in increasing order, ties to 
     try expectEqualSlices(u32, &[_]u32{ 0, 1, 2 }, &three);
 }
 
+test "the trouble the planners are chosen by: a character whose reference is lost behind every other" {
+    // The worked example: the lost character's 1.3 ranks behind 0.4 and 0.9.
+    const troubles = [3]f32{ 0.4, 1.3, 0.9 };
+    const aftermaths_left = [3]u32{ 0, 25, 0 };
+    var ranked: [3]f32 = undefined;
+    for (&ranked, troubles, aftermaths_left) |*rank, trouble, steps_left| {
+        rank.* = robotgpu_host.troubleHoldingTheReference(trouble, steps_left);
+    }
+    try expectEqual(@as(f32, 0.4), ranked[0]);
+    try expectEqual(-inf(f32), ranked[1]);
+    var two: [2]u32 = undefined;
+    robotgpu_host.mostInTrouble(&ranked, &two);
+    try expectEqualSlices(u32, &[_]u32{ 0, 2 }, &two);
+    // With fewer characters holding their reference than planners, a lost one plans too.
+    var three: [3]u32 = undefined;
+    robotgpu_host.mostInTrouble(&ranked, &three);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1, 2 }, &three);
+}
+
+test "the planners' characters: a return's first moments first, the farthest first, then the most in trouble" {
+    // The worked example (`choosePlannerCharacters`): early returns are under 45 decisions since their loss.
+    const readings = [5]robotgpu_host.PlannerReading{
+        .{ .trouble = 0.9, .in_aftermath = false, .decisions_since_loss = 0, .potential = 0 },
+        .{ .trouble = 0, .in_aftermath = true, .decisions_since_loss = 10, .potential = -120 },
+        .{ .trouble = 0, .in_aftermath = true, .decisions_since_loss = 70, .potential = -400 },
+        .{ .trouble = 0, .in_aftermath = true, .decisions_since_loss = 30, .potential = -260 },
+        .{ .trouble = 0.3, .in_aftermath = false, .decisions_since_loss = 0, .potential = 0 },
+    };
+    const early_return_decisions: u32 = 45;
+    var scratch: [5]f32 = undefined;
+    var three: [3]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(&readings, early_return_decisions, &scratch, &three);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1, 3 }, &three);
+    // One planner: the farthest of the early returns, the third character - not the second, farther but late.
+    var one: [1]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(&readings, early_return_decisions, &scratch, &one);
+    try expectEqualSlices(u32, &[_]u32{3}, &one);
+    // Every character: the late return last, after the characters holding their reference.
+    var five: [5]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(&readings, early_return_decisions, &scratch, &five);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1, 2, 3, 4 }, &five);
+    // No early returns: the trouble's own ranking - the late return behind those holding their reference.
+    var two: [2]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(&readings, 0, &scratch, &two);
+    try expectEqualSlices(u32, &[_]u32{ 0, 4 }, &two);
+}
+
+test "the planners' characters beside a student's lane: no world commanded by pose is chosen, however few the others" {
+    // The worked example (`packPlannableReadings`): five characters from world 8, worlds 8 and 9 commanded by pose -
+    // the two most in trouble, and neither may follow a plan.
+    const holding: robotgpu_host.PlannerReading =
+        .{ .trouble = 0, .in_aftermath = false, .decisions_since_loss = 0, .potential = 0 };
+    var readings: [5]robotgpu_host.PlannerReading = @splat(holding);
+    const troubles = [5]f32{ 0.9, 0.8, 0.1, 0.3, 0.2 };
+    for (&readings, troubles) |*reading, trouble| {
+        reading.trouble = trouble;
+    }
+    const first_character: u32 = 8;
+    const lane: z.robot.PoseCommandWorlds = .{ .first = first_character, .count = 2 };
+    var characters: [5]u32 = undefined;
+    const plannable_count: u32 = robotgpu_host.packPlannableReadings(&readings, first_character, lane, &characters);
+    try expectEqual(@as(u32, 3), plannable_count);
+    try expectEqualSlices(u32, &[_]u32{ 2, 3, 4 }, characters[0..plannable_count]);
+    const packed_troubles = [3]f32{ 0.1, 0.3, 0.2 };
+    for (readings[0..plannable_count], packed_troubles) |reading, trouble| {
+        try expectEqual(trouble, reading.trouble);
+    }
+    // Two planners among the three: the most in trouble of them, characters 3 and 4 - read back through the packing.
+    var scratch: [3]f32 = undefined;
+    var two: [2]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(readings[0..plannable_count], 45, &scratch, &two);
+    try expectEqualSlices(u32, &[_]u32{ 1, 2 }, &two);
+    try expectEqual(@as(u32, 3), characters[two[0]]);
+    try expectEqual(@as(u32, 4), characters[two[1]]);
+    // Three planners take all three, the least in trouble with them - and still neither of the lane's.
+    var three: [3]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(readings[0..plannable_count], 45, &scratch, &three);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1, 2 }, &three);
+    // Without a lane every reading stays in its place, each character its own.
+    var all_readings: [5]robotgpu_host.PlannerReading = @splat(holding);
+    for (&all_readings, troubles) |*reading, trouble| {
+        reading.trouble = trouble;
+    }
+    const no_lane: z.robot.PoseCommandWorlds = .{};
+    const all_count: u32 = robotgpu_host.packPlannableReadings(&all_readings, first_character, no_lane, &characters);
+    try expectEqual(@as(u32, 5), all_count);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1, 2, 3, 4 }, &characters);
+    try expectEqual(@as(f32, 0.9), all_readings[0].trouble);
+}
+
 test "the top share's start: the lowest of the top share of sorted numbers, at least one of them" {
     // Ten at 0.4: the top four, from index 6; at 1, all of them, from 0; a share too small for one still keeps the
     // highest; one number is its own top.
@@ -10007,27 +11276,38 @@ test "a warm start is the previous plan moved on: each knot at its time plus the
     try expectEqualSlices(f32, &[_]f32{ 2, 12, 6, 16, 8, 18 }, &shifted);
 }
 
-test "a candidate drawn about the warm start: offsets within the reach, stiffnesses held, at the noise's scale" {
-    // Three knots of an action of five numbers - four offsets, one limb's stiffness - and 63 candidates drawn.
+test "a candidate drawn about the policy: offsets within the reach, at the exploration's scale; stiffnesses by theirs" {
+    // Three knots of an action of five numbers - four offsets, one limb's stiffness - and 63 candidates drawn, at an
+    // exploration of 1.5 units: a spread of 0.3 rad at a scale of 0.2, against a reach of 0.6 rad, 3 units.
     const knot_count: u32 = 3;
     const action_count: u32 = 5;
     const offset_count: u32 = 4;
     const drawn_count: usize = 63;
     const plan_numbers: usize = knot_count * action_count;
     const action_scale: f32 = 0.2;
+    const exploration_spread: f32 = 1.5;
     const drawing: robotgpu_host.PlanDrawing = .{};
-    var warm_start: [plan_numbers]f32 = @splat(0);
-    for (0..knot_count) |knot| {
-        warm_start[knot * action_count + offset_count] = 0.7;
-    }
+    // A first round's draws: about zeros, at the whole spread.
+    const first_round_share: f32 = 1;
+    const about_zero: ?[]const f32 = null;
     var plans: [drawn_count * plan_numbers]f32 = undefined;
     var stream: Random.DefaultPrng = .init(7);
     const random: Random = stream.random();
     for (0..drawn_count) |drawn| {
         const plan: []f32 = plans[drawn * plan_numbers ..][0..plan_numbers];
-        robotgpu_host.drawPlanAbout(random, &warm_start, action_count, offset_count, action_scale, drawing, plan);
+        robotgpu_host.drawPlan(
+            random,
+            action_count,
+            offset_count,
+            action_scale,
+            exploration_spread,
+            drawing,
+            first_round_share,
+            about_zero,
+            plan,
+        );
     }
-    // Every offset within the reach, in action units; every stiffness the warm start's (no stiffness noise).
+    // Every offset within the reach, in action units; every stiffness the policy's own, 0 (no stiffness noise).
     const reach: f32 = drawing.offset_reach_radians / action_scale;
     var offsets_drawn: f32 = 0;
     var squares_sum: f32 = 0;
@@ -10038,12 +11318,13 @@ test "a candidate drawn about the warm start: offsets within the reach, stiffnes
             offsets_drawn += 1;
             squares_sum += number * number;
         } else {
-            try expectEqual(@as(f32, 0.7), number);
+            try expectEqual(@as(f32, 0), number);
         }
     }
-    // The noise is there, at about its scale: a normal of 1.5 units clamped at 3 keeps some 0.94 of its spread.
+    // The noise is there, at about one exploration's spread: a normal of 1.5 units clamped at 3 keeps some 0.94 of
+    // its spread.
     const spread: f32 = @sqrt(squares_sum / offsets_drawn);
-    const noise: f32 = drawing.offset_noise_radians / action_scale;
+    const noise: f32 = drawing.offset_noise_spreads * exploration_spread;
     try expect(spread > 0.8 * noise and spread < 1.05 * noise);
     // The same stream draws the same candidates.
     var again: [drawn_count * plan_numbers]f32 = undefined;
@@ -10051,12 +11332,1157 @@ test "a candidate drawn about the warm start: offsets within the reach, stiffnes
     const same_random: Random = same_stream.random();
     for (0..drawn_count) |drawn| {
         const plan: []f32 = again[drawn * plan_numbers ..][0..plan_numbers];
-        robotgpu_host.drawPlanAbout(same_random, &warm_start, action_count, offset_count, action_scale, drawing, plan);
+        robotgpu_host.drawPlan(
+            same_random,
+            action_count,
+            offset_count,
+            action_scale,
+            exploration_spread,
+            drawing,
+            first_round_share,
+            about_zero,
+            plan,
+        );
     }
     try expectEqualSlices(f32, &plans, &again);
+    // With the stiffnesses' own noise, half a spread, they move too, unclamped: their spread about 0.75 units.
+    const stiff_drawing: robotgpu_host.PlanDrawing = .{ .stiffness_noise_spreads = 0.5 };
+    var stiff_stream: Random.DefaultPrng = .init(9);
+    const stiff_random: Random = stiff_stream.random();
+    var stiffness_squares: f32 = 0;
+    var stiffnesses_drawn: f32 = 0;
+    for (0..drawn_count) |drawn| {
+        const plan: []f32 = plans[drawn * plan_numbers ..][0..plan_numbers];
+        robotgpu_host.drawPlan(
+            stiff_random,
+            action_count,
+            offset_count,
+            action_scale,
+            exploration_spread,
+            stiff_drawing,
+            first_round_share,
+            about_zero,
+            plan,
+        );
+        for (0..knot_count) |knot| {
+            const stiffness: f32 = plan[knot * action_count + offset_count];
+            stiffness_squares += stiffness * stiffness;
+            stiffnesses_drawn += 1;
+        }
+    }
+    const stiffness_spread: f32 = @sqrt(stiffness_squares / stiffnesses_drawn);
+    try expect(stiffness_spread > 0.6 and stiffness_spread < 0.9);
 }
 
-test "robotgpu replan: candidates drawn about each warm start, scored ahead, the best kept - characters untouched" {
+test "a later round's candidate drawn about the last mean: at the round's share of the spread, within the reach" {
+    // Three knots of an action of five numbers - four offsets, one limb's stiffness - drawn 255 times about a mean,
+    // at a quarter of an exploration of 1.5 units and the stiffnesses' noise at half a spread: deviations from the
+    // mean of 0.375 units for the offsets and 0.1875 for the stiffnesses, every offset within the reach of 3 units.
+    const knot_count: u32 = 3;
+    const action_count: u32 = 5;
+    const offset_count: u32 = 4;
+    const drawn_count: usize = 255;
+    const plan_numbers: usize = knot_count * action_count;
+    const action_scale: f32 = 0.2;
+    const exploration_spread: f32 = 1.5;
+    const drawing: robotgpu_host.PlanDrawing = .{ .stiffness_noise_spreads = 0.5 };
+    const spread_share: f32 = 0.25;
+    const reach: f32 = drawing.offset_reach_radians / action_scale;
+    // The mean: the offsets from -2.8 up by 0.4 a number - the first near the reach, to be clamped there - and the
+    // stiffnesses at 0.4.
+    var mean: [plan_numbers]f32 = undefined;
+    for (&mean, 0..) |*number, at| {
+        const is_offset: bool = at % action_count < offset_count;
+        number.* = if (is_offset) -2.8 + 0.4 * float(at) else 0.4;
+    }
+    var stream: Random.DefaultPrng = .init(5);
+    const random: Random = stream.random();
+    var plan: [plan_numbers]f32 = undefined;
+    // The deviations' squares: of the offsets whose mean is three noises inside the reach, which are never clamped,
+    // and of the stiffnesses.
+    const offset_noise: f32 = spread_share * drawing.offset_noise_spreads * exploration_spread;
+    const stiffness_noise: f32 = spread_share * drawing.stiffness_noise_spreads * exploration_spread;
+    var inside_squares: f32 = 0;
+    var inside_count: f32 = 0;
+    var stiffness_squares: f32 = 0;
+    var stiffness_count: f32 = 0;
+    for (0..drawn_count) |_| {
+        robotgpu_host.drawPlan(
+            random,
+            action_count,
+            offset_count,
+            action_scale,
+            exploration_spread,
+            drawing,
+            spread_share,
+            &mean,
+            &plan,
+        );
+        for (plan, mean, 0..) |number, center, at| {
+            const deviation: f32 = number - center;
+            const is_offset: bool = at % action_count < offset_count;
+            if (!is_offset) {
+                stiffness_squares += deviation * deviation;
+                stiffness_count += 1;
+                continue;
+            }
+            try expect(@abs(number) <= reach);
+            const never_clamped: bool = @abs(center) + 3 * offset_noise < reach;
+            if (never_clamped) {
+                inside_squares += deviation * deviation;
+                inside_count += 1;
+            }
+        }
+    }
+    const inside_spread: f32 = @sqrt(inside_squares / inside_count);
+    const stiffness_spread: f32 = @sqrt(stiffness_squares / stiffness_count);
+    try expect(inside_spread > 0.9 * offset_noise and inside_spread < 1.1 * offset_noise);
+    try expect(stiffness_spread > 0.85 * stiffness_noise and stiffness_spread < 1.15 * stiffness_noise);
+    // One definition: about no centre at the whole spread, a first round's draw is the draw about zeros.
+    const zeros: [plan_numbers]f32 = @splat(0);
+    var about_nothing: [plan_numbers]f32 = undefined;
+    var about_zeros: [plan_numbers]f32 = undefined;
+    var first_stream: Random.DefaultPrng = .init(6);
+    var second_stream: Random.DefaultPrng = .init(6);
+    const whole_spread: f32 = 1;
+    const no_center: ?[]const f32 = null;
+    robotgpu_host.drawPlan(
+        first_stream.random(),
+        action_count,
+        offset_count,
+        action_scale,
+        exploration_spread,
+        drawing,
+        whole_spread,
+        no_center,
+        &about_nothing,
+    );
+    robotgpu_host.drawPlan(
+        second_stream.random(),
+        action_count,
+        offset_count,
+        action_scale,
+        exploration_spread,
+        drawing,
+        whole_spread,
+        &zeros,
+        &about_zeros,
+    );
+    try expectEqualSlices(f32, &about_nothing, &about_zeros);
+}
+
+/// WHAT A REPLAN OF SEVERAL ROUNDS LEFT (`runRobotgpuReplanRounds`), each read where it can only be right or wrong.
+const ReplanRoundsOutcome = struct {
+    /// The characters' numbers the rounds changed: none - every round's lookahead steps the candidates alone.
+    character_numbers_changed: u32,
+    /// Whether each later round's candidate 0 was the round before's mean, and its candidate 1 the baseline's zeros.
+    rounds_start_from_the_last_mean: bool,
+    baselines_in_every_round: bool,
+    /// The drawn offsets' spread about the last mean in rounds 1 and 2, against the expected share of the first
+    /// round's spread: their ratios, 1 when exactly as drawn.
+    round_one_spread_ratio: f32,
+    round_two_spread_ratio: f32,
+    /// Whether every new plan is its last round's candidates' weighted mean (`candidateWeights` on that round's
+    /// scores), within a few float epsilons of each number's size.
+    plans_are_the_last_mean: bool,
+    /// The plans' knots and horizon, as the simulator was made with them and the planning took them.
+    knot_count: u32,
+    horizon: u32,
+};
+
+/// A REPLAN OF THREE ROUNDS (`robot.PlanningOptions.rounds`), on the twin or a device, by its halves - the first round
+/// begun (`Sim.beginReplan`), each later one chosen and begun (`Sim.chooseRound`, `Sim.beginRound`), the last ended
+/// (`Sim.endReplan`), each round's lookahead between them - so that each round's block can be read: sixteen worlds,
+/// eight candidates first - four for each of two planners - then eight characters - and plans of a shape of the run's
+/// own, five knots over sixteen decisions. The plans start from a poor action held, every offset at half a radian, so
+/// the rounds have something to find. Every character's number must be what it was.
+fn runRobotgpuReplanRounds(
+    gpa: Allocator,
+    on_a_device: ?TestDevice,
+    coverage: *DeviceCoverage,
+) !ReplanRoundsOutcome {
+    const world_count: u32 = 16;
+    const candidates_per_planner: u32 = 4;
+    const physics_steps: u32 = 2;
+    const rounds: u32 = 3;
+    const round_spread_share: f32 = 0.5;
+    // A shape of the run's own, not the simulator's default: five knots over sixteen decisions.
+    const plan_shape: z.robot.PlanShape = .{ .knot_count = 5, .horizon = 16 };
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const sim_shape: robotgpu.SimShape = .{ .plan = plan_shape };
+    var sim: robotgpu_host.Sim = if (on_a_device) |opened|
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, sim_shape)
+    else
+        try .initTwinTracking(gpa, model, world_count, tables.clips, sim_shape);
+    defer sim.deinit();
+    defer if (on_a_device != null) coverage.add(&sim);
+    try sim.setTracking(gpa, fleet.trackingSettings(.{}));
+    try sim.uploadStartBins(gpa, fleet);
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &sim, starts, tables.poses, model.coordinate_count, still);
+    const actions_row: []f32 = try gpa.alloc(f32, sim.counts.action_count);
+    defer gpa.free(actions_row);
+    uploadTrackingActions(&sim, world_count, 0, actions_row);
+    const planner_worlds = [_]u32{ starts.knocked_to_its_end, 10 };
+    const offset_count: u32 = @intCast(z.robot.actionSize(model));
+    const trainer_exploration: f32 = (z.robot_track_resident.Options{}).sigma;
+    var planning: robotgpu_host.Planning = try .init(
+        gpa,
+        sim.counts,
+        sim.layout,
+        &planner_worlds,
+        offset_count,
+        fleet.options.action_scale,
+        trainer_exploration,
+        .{
+            .candidates_per_planner = candidates_per_planner,
+            .rounds = rounds,
+            .round_spread_share = round_spread_share,
+        },
+    );
+    defer planning.deinit(gpa);
+    try sim.startPlansFromActions(gpa, &planning);
+    const poor_offset: f32 = 0.5 / fleet.options.action_scale;
+    for (planning.plans, 0..) |*number, at| {
+        const is_offset: bool = at % planning.action_count < offset_count;
+        if (is_offset) {
+            number.* = poor_offset;
+        }
+    }
+    const candidate_count: u32 = planning.candidateCount();
+    const floats_before: []f32 = try gpa.alloc(f32, sim.worldArenaEnd(.world_f));
+    defer gpa.free(floats_before);
+    const integers_before: []u32 = try gpa.alloc(u32, sim.worldArenaEnd(.world_u));
+    defer gpa.free(integers_before);
+    const floats_after: []f32 = try gpa.alloc(f32, sim.worldArenaEnd(.world_f));
+    defer gpa.free(floats_after);
+    const integers_after: []u32 = try gpa.alloc(u32, sim.worldArenaEnd(.world_u));
+    defer gpa.free(integers_after);
+    try readWorldFloats(gpa, &sim, 0, floats_before);
+    try readWorldIntegers(gpa, &sim, 0, integers_before);
+    var outcome: ReplanRoundsOutcome = .{
+        .character_numbers_changed = 0,
+        .rounds_start_from_the_last_mean = true,
+        .baselines_in_every_round = true,
+        .round_one_spread_ratio = 0,
+        .round_two_spread_ratio = 0,
+        .plans_are_the_last_mean = true,
+        .knot_count = planning.knot_count,
+        .horizon = planning.horizon,
+    };
+    // THE ROUNDS, by their halves; the last round's mean kept before each later round begins.
+    var stream: Random.DefaultPrng = .init(13);
+    const random: Random = stream.random();
+    const plans_begin: u32 = 0;
+    const first_spread: f32 = planning.options.drawing.offset_noise_spreads * trainer_exploration;
+    const last_means: []f32 = try gpa.dupe(f32, planning.plans);
+    defer gpa.free(last_means);
+    try sim.beginReplan(gpa, &planning, random);
+    sim.stepCandidatesAhead(candidate_count, plans_begin, planning.horizon, physics_steps);
+    var round_number: u32 = 1;
+    while (round_number < rounds) : (round_number += 1) {
+        try sim.chooseRound(gpa, &planning);
+        @memcpy(last_means, planning.plans);
+        try sim.beginRound(gpa, &planning, random, round_number);
+        // The round's blocks: candidate 0 the last mean, candidate 1 zeros, the others its draws about the mean.
+        var squares_sum: f32 = 0;
+        var drawn_offsets: f32 = 0;
+        for (planner_worlds, 0..) |_, planner_index| {
+            const first_candidate: usize = planning.firstCandidateOf(planner_index);
+            const plan_numbers: usize = planning.plan_numbers;
+            const last_mean: []const f32 = last_means[planner_index * plan_numbers ..][0..plan_numbers];
+            if (!eql(f32, planning.candidateKnots(first_candidate), last_mean)) {
+                outcome.rounds_start_from_the_last_mean = false;
+            }
+            for (planning.candidateKnots(first_candidate + 1)) |number| {
+                if (number != 0) {
+                    outcome.baselines_in_every_round = false;
+                }
+            }
+            var candidate: usize = first_candidate + 2;
+            while (candidate < first_candidate + candidates_per_planner) : (candidate += 1) {
+                for (planning.candidateKnots(candidate), last_mean, 0..) |number, center, at| {
+                    const is_offset: bool = at % planning.action_count < offset_count;
+                    if (!is_offset) {
+                        continue;
+                    }
+                    const deviation: f32 = number - center;
+                    squares_sum += deviation * deviation;
+                    drawn_offsets += 1;
+                }
+            }
+        }
+        const expected_spread: f32 = planning.roundSpreadShare(round_number) * first_spread;
+        const spread_ratio: f32 = @sqrt(squares_sum / drawn_offsets) / expected_spread;
+        if (round_number == 1) {
+            outcome.round_one_spread_ratio = spread_ratio;
+        } else {
+            outcome.round_two_spread_ratio = spread_ratio;
+        }
+        sim.stepCandidatesAhead(candidate_count, plans_begin, planning.horizon, physics_steps);
+    }
+    try sim.endReplan(gpa, &planning, random);
+    try readWorldFloats(gpa, &sim, 0, floats_after);
+    try readWorldIntegers(gpa, &sim, 0, integers_after);
+    const before: WorldReadBack = .{ .floats = floats_before, .integers = integers_before };
+    const after: WorldReadBack = .{ .floats = floats_after, .integers = integers_after };
+    var character_worlds: [world_count]u32 = undefined;
+    for (&character_worlds, 0..) |*character_world, index| {
+        character_world.* = @intCast(index);
+    }
+    const characters: []const u32 = character_worlds[candidate_count..];
+    outcome.character_numbers_changed = worldsNumbersDiffering(sim.layout, characters, before, after);
+    // Each new plan: the last round's block weighed by its scores.
+    var weights: [candidates_per_planner]f32 = undefined;
+    for (planner_worlds, 0..) |_, planner_index| {
+        const first_candidate: usize = planning.firstCandidateOf(planner_index);
+        const block_scores: []const f32 = planning.candidate_scores[first_candidate..][0..candidates_per_planner];
+        _ = robotgpu_host.candidateWeights(block_scores, planning.options.temperature, &weights);
+        for (planning.planOf(planner_index), 0..) |number, at| {
+            var expected: f32 = 0;
+            var size: f32 = 0;
+            for (weights, 0..) |weight, in_block| {
+                const knot_number: f32 = planning.candidateKnots(first_candidate + in_block)[at];
+                expected += weight * knot_number;
+                size += @abs(knot_number);
+            }
+            const tolerance: f32 = 1e-5 * @max(size, 1);
+            if (@abs(number - expected) > tolerance) {
+                outcome.plans_are_the_last_mean = false;
+            }
+        }
+    }
+    return outcome;
+}
+
+test "robotgpu replan in rounds: each round about the last mean at a shrinking spread, the plan the last mean" {
+    const timer: TestTimer = .start("robotgpu replan in rounds");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const on_the_twin: ReplanRoundsOutcome = try runRobotgpuReplanRounds(testing.allocator, null, coverage);
+    const on_the_device: ReplanRoundsOutcome = try runRobotgpuReplanRounds(testing.allocator, opened, coverage);
+    for ([_]ReplanRoundsOutcome{ on_the_twin, on_the_device }) |found| {
+        try expectEqual(@as(u32, 0), found.character_numbers_changed);
+        try expect(found.rounds_start_from_the_last_mean);
+        try expect(found.baselines_in_every_round);
+        try expect(found.plans_are_the_last_mean);
+        // Two drawn candidates of two planners a round: some 2 x 2 x 3 knots of the action's offsets, each drawn
+        // spread's estimate within a fifth of the round's own share.
+        try expect(found.round_one_spread_ratio > 0.8 and found.round_one_spread_ratio < 1.2);
+        try expect(found.round_two_spread_ratio > 0.8 and found.round_two_spread_ratio < 1.2);
+        // The run's plan shape, five knots over sixteen decisions, from the simulator's making to the planning.
+        try expectEqual(@as(u32, 5), found.knot_count);
+        try expectEqual(@as(u32, 16), found.horizon);
+    }
+    try opened.expectNoNewValidationErrors();
+}
+
+/// WHAT A REPLAN WITH WAYS DID (`runRobotgpuWays`), counted against what the host asked.
+const WaysOutcome = struct {
+    /// The planners in their aftermaths at the replan, and those that chose ways: both, each lying after its loss,
+    /// home standing over it.
+    planners_in_aftermath: u32 = 0,
+    planners_choosing: u32 = 0,
+    /// The highest of the planners' heads at the replan, and the frames the menu's rise may begin at - what a rise's
+    /// offer turns on.
+    highest_planner_head: f32 = 0,
+    rise_frames: usize = 0,
+    /// The candidates holding a code - all but those as they are - whose every knot reads their code back, and those
+    /// that do not.
+    codes_held: u32 = 0,
+    codes_not_held: u32 = 0,
+    /// THE FIRST CHOICE: the planners whose first candidate is the rule's way - a rise - and whose drawn candidates'
+    /// codes are on both sides.
+    planners_ruled_first: u32 = 0,
+    planners_drawn_on_both_sides: u32 = 0,
+    /// The planners whose records are their candidates' - each ended where its candidate's world ended, its gap from
+    /// home and its loss as the world holds them, scored as the planning scored it, one lived, the one chosen - and
+    /// those whose records are not.
+    planners_recorded: u32 = 0,
+    planners_misrecorded: u32 = 0,
+    /// THE COMMITTED REPLAN, after the planners lived their first choice: the planners committed to a rise; those whose
+    /// first candidate keeps the way under way, holding the code the commitment holds; the varied candidates, holding
+    /// the commitment's side and kind; the candidates given the switch's margin as their bonus - every one, a rise on
+    /// the get-up's one clip keeping the way - and the planners that live their chosen candidate again.
+    planners_committed: u32 = 0,
+    planners_keeping_first: u32 = 0,
+    varied_holding_the_way: u32 = 0,
+    varied_not_holding_it: u32 = 0,
+    candidates_with_the_margin: u32 = 0,
+    committed_living_their_choice: u32 = 0,
+    committed_replans_counted: u64 = 0,
+    /// THE RULE's WAYS: the lying character without a planner following a rise of the get-up after the first replan -
+    /// the motion's, or the flow's where the rule rises by the flow's - the standing characters without a planner
+    /// given a way (none), the rule's rises counted then; of them, those counted under its own kind of start (fallen:
+    /// the scene's books give it that kind) and those counted the flow's; after the second, the ruled character
+    /// committed to its rise and the rule's rises counted still once.
+    ruled_rising: u32 = 0,
+    standing_given_ways: u32 = 0,
+    rule_rises_counted: u64 = 0,
+    rule_rises_as_fallen: u64 = 0,
+    rule_flow_rises_counted: u64 = 0,
+    /// THE PLANNERS' RISES: those their chosen ways asked, and of them those counted under the planners' own kind of
+    /// start (drifted, as the scene's books have them) - every one.
+    planned_rises_counted: u64 = 0,
+    planned_rises_as_drifted: u64 = 0,
+    /// THE FLEET's RISES BY THEIR ORIGIN (`robot_track.RiseCounts`) after the first replan: every rise the ways
+    /// committed to - the rule's and the planners' - told to the fleet's books once, and of them the flow's.
+    fleet_rises_begun: u64 = 0,
+    fleet_flow_rises_begun: u64 = 0,
+    ruled_committed_to_its_rise: bool = false,
+    rule_rises_after_two_replans: u64 = 0,
+    /// The candidates given a rise, and those whose reference after the orders is not what their way asked.
+    rises_given: u32 = 0,
+    references_differing: u32 = 0,
+    /// The planners whose plan is their best candidate's knots, followed at every decision, and their reference the
+    /// best candidate's way; and those whose plan or reference is not.
+    planners_living_their_best: u32 = 0,
+    planners_differing: u32 = 0,
+    /// The planners stepped through the lookahead's decisions whose bodies end where their best candidate's did -
+    /// to the bit - and those that do not.
+    planners_where_their_best_ended: u32 = 0,
+    planners_elsewhere: u32 = 0,
+};
+
+/// Whether every knot of candidate `candidate`'s plan reads `code` back along `directions`, at the scale the code was
+/// held at (`robotgpu_host.PlannerWays`): the first round's noise on the joints' offsets.
+fn planFromKnotsReads(
+    planning: *const robotgpu_host.Planning,
+    directions: *const z.robot_track.WayCodeDirections,
+    candidate: usize,
+    code: z.robot_track.WayCode,
+) bool {
+    const offset_noise: f32 = planning.options.drawing.offset_noise_spreads * planning.exploration_spread;
+    const action_count: u32 = planning.action_count;
+    const knots: []const f32 = planning.candidateKnots(candidate);
+    const code_numbers: [4]f32 = code.numbers();
+    for (0..planning.knot_count) |knot| {
+        const knot_numbers: []const f32 = knots[knot * action_count ..][0..action_count];
+        const read_numbers: [4]f32 = directions.read(knot_numbers).numbers();
+        for (code_numbers, read_numbers) |held, read_number| {
+            const read_as_drawn: f32 = read_number / offset_noise;
+            if (@abs(read_as_drawn - held) >= 1.0e-3) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// A REPLAN WITH WAYS (`robotgpu_host.PlannerWays`), on the twin or a device: sixteen worlds - eight candidates first,
+/// four for each of two planners, then eight characters - on the whole get-up, its lying frames the ways' menu
+/// (`track.WayClips.get_up`). Every character stands at a standing frame of the get-up, its home, but the two
+/// planners, whose bodies lie as the get-up's lying frames lie: one decision on, each has lost its reference and is in
+/// its aftermath - coming back, down. One replan of servo plans, with the ways' code drawn at a fixed seed:
+///
+///     the codes        every drawn candidate's code read back from every knot of its plan
+///     the ways         each candidate's reference, read back, what its way asked: a rise begun at the clip's frame
+///                      and speed the code chose, or its planner's reference kept; at least one rise a planner
+///     the choice       each planner's plan its best candidate's knots, followed at every decision, its reference
+///                      that candidate's way
+///     lived            the characters stepped through the lookahead's decisions, each planner following its plan:
+///                      its bodies end where its best candidate's ended, to the bit
+///
+/// With the rule rising by a flow's get-ups (`rise_from` not `.mocap`), the scene holds the cut get-up a second time,
+/// past its trained clips (`track.Fleet.Options.trained_clip_end`): the flow's get-up (`track.WayClips.flow_rises`),
+/// never a start, which the rule may rise by - the same frames as the motion's, so the rule's choice between them is
+/// its source's alone.
+fn runRobotgpuWays(
+    gpa: Allocator,
+    on_a_device: ?TestDevice,
+    coverage: *DeviceCoverage,
+    rise_from: z.robot_track.RiseSource,
+) !WaysOutcome {
+    const world_count: u32 = 16;
+    const candidates_per_planner: u32 = 4;
+    const physics_steps: u32 = 2;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    // The get-up - which goes down, lies, and rises at its end - cut to sixty of its lying frames, the ways' rises,
+    // then its last sixty, standing: the scene's tables as small as every other scene's.
+    var clip: z.robot_dance.Clip = try .fromBytes(gpa, getup_zclip);
+    defer clip.deinit();
+    clip.frame_time = model.opt.timestep;
+    const kept_frames: usize = 60;
+    const numbers_a_frame: usize = clip.nq;
+    // THE LYING FRAMES as the ways' menu finds them on the whole get-up - its rise's frames - and sixty frames from
+    // half a second into them, before the last sixty.
+    const standing_first: usize = clip.frame_count - kept_frames;
+    const first_lying: usize = lying: {
+        const whole: *z.robot_track.Fleet = try z.robot_track.Fleet.init(gpa, model, &.{&clip}, .{
+            .envs = 1,
+            .task = z.robot_geno.tracking_task,
+            .body_names = geno.names,
+        });
+        defer whole.deinit();
+        const probe: z.robot_track.ReturnProbe = .{};
+        const get_up_alone: z.robot_track.WayClips = .{ .get_up = 0 };
+        var whole_menu: z.robot_track.WayMenu =
+            try z.robot_track.wayMenu(gpa, whole, get_up_alone, .{}, probe.lying_share);
+        defer whole_menu.deinit(gpa);
+        const rise: z.robot_track.WayClipFrames = whole_menu.rises[0] orelse return error.NoLyingFrames;
+        const half_a_second: usize = 30;
+        break :lying rise.frames[0].frame + half_a_second;
+    };
+    try expect(first_lying + kept_frames <= standing_first);
+    const Cut = struct {
+        fn move(
+            comptime T: type,
+            items: []T,
+            per_frame: usize,
+            from_frame: usize,
+            to_frame: usize,
+            frames: usize,
+        ) void {
+            const source: []const T = items[from_frame * per_frame ..][0 .. frames * per_frame];
+            copyForwards(T, items[to_frame * per_frame ..][0 .. frames * per_frame], source);
+        }
+    };
+    Cut.move(f32, clip.targets, numbers_a_frame, first_lying, 0, kept_frames);
+    Cut.move(f32, clip.residual, 1, first_lying, 0, kept_frames);
+    Cut.move(u32, clip.residual_body, 1, first_lying, 0, kept_frames);
+    Cut.move(f32, clip.targets, numbers_a_frame, standing_first, kept_frames, kept_frames);
+    Cut.move(f32, clip.residual, 1, standing_first, kept_frames, kept_frames);
+    Cut.move(u32, clip.residual_body, 1, standing_first, kept_frames, kept_frames);
+    clip.frame_count = 2 * kept_frames;
+    // With the rule rising by the flow's: the cut get-up again, after the trained one - the flow's get-up.
+    const rises_by_flow: bool = rise_from != .mocap;
+    const both_clips = [2]*const z.robot_dance.Clip{ &clip, &clip };
+    const clip_count: usize = if (rises_by_flow) 2 else 1;
+    const scene_clips: []const *const z.robot_dance.Clip = both_clips[0..clip_count];
+    const trained_clip_end: ?usize = if (rises_by_flow) 1 else null;
+    // Geno's own task, its head and its feet named: what the ways read of a body and of a clip's frames.
+    const fleet: *z.robot_track.Fleet = try z.robot_track.Fleet.init(gpa, model, scene_clips, .{
+        .envs = world_count,
+        .capacity = 32,
+        .decide_every = physics_steps,
+        .limb_stiffness = true,
+        .aftermath_steps = 60,
+        .return_steps = 15,
+        .task = z.robot_geno.tracking_task,
+        .body_names = geno.names,
+        .trained_clip_end = trained_clip_end,
+    });
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    // A plan of three knots over eight decisions.
+    const shape: robotgpu.SimShape = .{ .plan = .{ .knot_count = 3, .horizon = 8 } };
+    var sim: robotgpu_host.Sim = if (on_a_device) |opened|
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, shape)
+    else
+        try .initTwinTracking(gpa, model, world_count, tables.clips, shape);
+    defer sim.deinit();
+    defer if (on_a_device != null) coverage.add(&sim);
+    try sim.setTracking(gpa, fleet.trackingSettings(.{}));
+    try sim.uploadStartBins(gpa, fleet);
+    // THE STARTS: every world at rest on a standing frame, its home; the planners' bodies as a lying frame lies, and
+    // one more character's, 11, which has no planner: the rule's to give a way.
+    const coordinate_count: usize = model.coordinate_count;
+    const home_frame: u32 = @intCast(kept_frames + 10);
+    const lying_frame: u32 = 20;
+    const planner_worlds = [_]u32{ 10, 13 };
+    const lying_worlds = [_]u32{ 10, 11, 13 };
+    const ruled_world: u32 = 11;
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    const pose: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(pose);
+    // A lying planner's root moved along x, as a knocked character's is: far past the root's limit from its home.
+    const knock_distance: f32 = 1.5;
+    for (0..world_count) |world_index| {
+        const world: u32 = @intCast(world_index);
+        const lies: bool = indexOfScalar(u32, &lying_worlds, world) != null;
+        const body_frame: u32 = if (lies) lying_frame else home_frame;
+        @memcpy(pose, tables.poses[body_frame * coordinate_count ..][0..coordinate_count]);
+        if (lies) {
+            pose[0] += knock_distance;
+        }
+        sim.uploadWorldPositions(world, pose);
+        sim.uploadWorldArray("joint_velocities", world, still);
+        sim.setWorldClip(world, 0, home_frame);
+    }
+    // ONE DECISION of the servo: the planners lose their references, and live on in their aftermaths.
+    const servo_actions: []f32 = try gpa.alloc(f32, sim.counts.action_count);
+    defer gpa.free(servo_actions);
+    @memset(servo_actions, 0);
+    for (0..world_count) |world_index| {
+        sim.uploadWorldArray("actions", @intCast(world_index), servo_actions);
+    }
+    sim.stepDecision(physics_steps, .{ .number = 1, .push_top_share = 0 });
+    // THE PLANNING AND ITS WAYS: servo plans, the code's directions on Geno's mirror, the get-up as the rises.
+    const offset_count: u32 = @intCast(z.robot.actionSize(model));
+    const exploration: f32 = (z.robot_track_resident.Options{}).sigma;
+    var planning: robotgpu_host.Planning = try .init(
+        gpa,
+        sim.counts,
+        sim.layout,
+        &planner_worlds,
+        offset_count,
+        fleet.options.action_scale,
+        exploration,
+        // No baseline: every plan teaches, and every planner follows its plan - the scene checks the ways, not the
+        // bar a plan must clear to be followed.
+        .{
+            .candidates_per_planner = candidates_per_planner,
+            .replan_interval = 4,
+            .shape = shape.plan,
+            .baseline_candidate = false,
+        },
+    );
+    defer planning.deinit(gpa);
+    const mirror_settings: z.robot.ActionMirror.Settings = .{
+        .rest_facing = z.robot_geno.tracking_task.rest_facing,
+        .limb_stiffness = true,
+    };
+    var mirror: z.robot.ActionMirror = try .init(gpa, model, mirror_settings);
+    defer mirror.deinit(gpa);
+    const coded: z.robot_track.CodedWays = .{};
+    const directions: z.robot_track.WayCodeDirections = try .init(gpa, mirror, coded.directions_seed);
+    const flow_rises = [1]usize{1};
+    const flow_rise_clips: []const usize = if (rises_by_flow) &flow_rises else &.{};
+    const way_clips: z.robot_track.WayClips = .{ .get_up = 0, .flow_rises = flow_rise_clips };
+    const rule: z.robot_track.WayRule = .{ .rise_from = rise_from };
+    var ways: robotgpu_host.PlannerWays =
+        try .init(gpa, fleet, way_clips, directions, &planning, world_count, .{}, rule);
+    defer ways.deinit(gpa);
+    // THE REPLAN, as a trainer's: the stands, the draws, the codes and ways, the lookahead, the choice, the ways lived.
+    var stream: Random.DefaultPrng = .init(23);
+    const random: Random = stream.random();
+    const lookahead_steps: u32 = planning.horizon * physics_steps;
+    const candidate_count: u32 = planning.candidateCount();
+    const first_character: u32 = candidate_count;
+    const character_count: u32 = world_count - first_character;
+    // The fleet's books are a character's, after the candidates' worlds: the ruled character begun fallen, the
+    // planners' drifted, every other one ordinary - so a rise counted under another world's kind shows.
+    for (planner_worlds) |planner_world| {
+        fleet.start_kinds[planner_world - first_character] = .drifted;
+    }
+    fleet.start_kinds[ruled_world - first_character] = .fallen;
+    try sim.prepareWays(gpa, &planning, &ways, first_character, character_count);
+    try sim.beginReplan(gpa, &planning, random);
+    sim.orderCandidateWays(&planning, &ways, random, lookahead_steps);
+    sim.stepCandidatesAhead(candidate_count, 0, planning.horizon, physics_steps);
+    try sim.endReplan(gpa, &planning, random);
+    try sim.orderChosenWays(gpa, &planning, &ways);
+    sim.orderRuledWays(&planning, &ways, first_character, character_count);
+    var outcome: WaysOutcome = .{};
+    for (ways.stands[0..planning.planner_count]) |stand| {
+        outcome.planners_in_aftermath += @intFromBool(stand.in_aftermath);
+        outcome.highest_planner_head = @max(outcome.highest_planner_head, stand.body.head_height);
+    }
+    const rise_frames: ?z.robot_track.WayClipFrames = ways.menu.rises[0];
+    outcome.rise_frames = if (rise_frames) |frames| frames.frames.len else 0;
+    // Every world's numbers as the replan left them.
+    const floats: []f32 = try gpa.alloc(f32, sim.worldArenaEnd(.world_f));
+    defer gpa.free(floats);
+    const integers: []u32 = try gpa.alloc(u32, sim.worldArenaEnd(.world_u));
+    defer gpa.free(integers);
+    try readWorldFloats(gpa, &sim, 0, floats);
+    try readWorldIntegers(gpa, &sim, 0, integers);
+    const layout_u: robotgpu.WorldIntegersLayout = sim.layout.world_u;
+    const layout_f: robotgpu.WorldStateLayout = sim.layout.world_f;
+    // THE RULE's WAY: the lying character without a planner follows a rise on the get-up - the flow's, where the rule
+    // rises by it; the standing ones none.
+    const rise_clip: u32 = if (rises_by_flow) 1 else 0;
+    for (first_character..world_count) |character_world| {
+        const world: u32 = @intCast(character_world);
+        if (indexOfScalar(u32, &planner_worlds, world) != null) {
+            continue;
+        }
+        const follows_way: bool = integers[layout_u.follows_way.at(world, 0)] != 0;
+        const plays_the_rise: bool = integers[layout_u.world_clip.at(world, 0)] == rise_clip;
+        if (world == ruled_world) {
+            outcome.ruled_rising += @intFromBool(follows_way and plays_the_rise);
+        } else {
+            outcome.standing_given_ways += @intFromBool(follows_way);
+        }
+    }
+    outcome.rule_rises_counted = ways.ruled_taken.rise;
+    outcome.rule_rises_as_fallen = ways.ruled_taken.risesOf(.fallen).all;
+    outcome.rule_flow_rises_counted = ways.ruled_taken.risesOf(.fallen).by_flow;
+    outcome.planned_rises_counted = ways.taken.rise;
+    outcome.planned_rises_as_drifted = ways.taken.risesOf(.drifted).all;
+    const fleet_rises: z.robot_track.RiseCounts = ways.fleet.rises;
+    for (fleet_rises.begun) |begun| {
+        outcome.fleet_rises_begun += begun;
+    }
+    outcome.fleet_flow_rises_begun = fleet_rises.begun[@backingInt(z.robot_track.RiseOrigin.flow)];
+    // WHETHER A WORLD's REFERENCE IS NOT WHAT `asked` ASKED of it: a way begun at its clip, frame and speed - or, kept
+    // or home, no way at all (the scene's worlds were on none before the replan).
+    const Read = struct {
+        floats: []const f32,
+        integers: []const u32,
+        layout_u: robotgpu.WorldIntegersLayout,
+        layout_f: robotgpu.WorldStateLayout,
+
+        fn differs(read: @This(), world: u32, asked: z.robot_track.RuledWay) bool {
+            const follows_way: bool = read.integers[read.layout_u.follows_way.at(world, 0)] != 0;
+            switch (asked) {
+                .keep, .home => return follows_way,
+                .begin => |begun| {
+                    const clip_now: u32 = read.integers[read.layout_u.world_clip.at(world, 0)];
+                    const frame_now: u32 = read.integers[read.layout_u.reference_origin.at(world, 0)];
+                    const speed_now: f32 = read.floats[read.layout_f.reference_speed.at(world, 0)];
+                    const is_the_way: bool = clip_now == begun.way.clip and frame_now == begun.way.frame and
+                        speed_now == begun.way.speed;
+                    return !(follows_way and is_the_way);
+                },
+            }
+        }
+    };
+    const read: Read = .{ .floats = floats, .integers = integers, .layout_u = layout_u, .layout_f = layout_f };
+    for (planning.planners(), 0..) |planner_world, planner_index| {
+        outcome.planners_choosing += @intFromBool(ways.chooses_way[planner_index]);
+        const first_candidate: usize = planning.firstCandidateOf(planner_index);
+        const block_records: []const z.robot_track.WayRecord =
+            ways.records[first_candidate..][0..candidates_per_planner];
+        // THE CODES, each read back from every knot of its candidate's plan.
+        for (block_records, first_candidate..) |record, candidate| {
+            if (record.origin == .as_is) {
+                continue;
+            }
+            const holds_it: bool = planFromKnotsReads(&planning, &ways.directions, candidate, ways.codes[candidate]);
+            outcome.codes_held += @intFromBool(holds_it);
+            outcome.codes_not_held += @intFromBool(!holds_it);
+        }
+        // THE FIRST CHOICE: the rule's rise first; the drawn codes on both sides.
+        const first_asks_a_rise: bool = block_records[0].asked == .begin and block_records[0].asked.begin.kind == .rise;
+        outcome.planners_ruled_first += @intFromBool(block_records[0].origin == .ruled and first_asks_a_rise);
+        var drawn_sides: [2]bool = .{ false, false };
+        for (block_records, first_candidate..) |record, candidate| {
+            if (record.origin != .drawn) {
+                continue;
+            }
+            const is_mirror_side: bool = ways.codes[candidate].side >= 0;
+            drawn_sides[@intFromBool(is_mirror_side)] = true;
+        }
+        outcome.planners_drawn_on_both_sides += @intFromBool(drawn_sides[0] and drawn_sides[1]);
+        // THE WAYS: each candidate's reference what its way asked.
+        for (0..candidates_per_planner) |in_block| {
+            const candidate: u32 = @intCast(first_candidate + in_block);
+            const asked: z.robot_track.RuledWay = ways.ways[candidate];
+            const is_rise: bool = asked == .begin and asked.begin.kind == .rise;
+            outcome.rises_given += @intFromBool(is_rise);
+            outcome.references_differing += @intFromBool(read.differs(candidate, asked));
+        }
+        // THE CHOICE: the planner's plan its chosen candidate's knots, followed at every decision, and its way; its
+        // records scored as the planning scored them, the chosen one lived.
+        const block_scores: []const f32 = planning.candidate_scores[first_candidate..][0..candidates_per_planner];
+        const block_bonuses: []const f32 = planning.choice_bonuses[first_candidate..][0..candidates_per_planner];
+        const best: usize = robotgpu_host.bestWithBonuses(block_scores, block_bonuses);
+        // Each record ended where its candidate's world ended: its gap from home, whether it lost its reference.
+        const gaps: @FieldType(robotgpu.WorldStateLayout, "return_gaps") = layout_f.return_gaps;
+        var records_agree: bool = true;
+        for (block_records, block_scores, first_candidate.., 0..) |record, score, candidate, in_block| {
+            const scored_alike: bool = record.score == score or (isNan(record.score) and isNan(score));
+            const world_gap: []const f32 = floats[gaps.at(@intCast(candidate), 0)..][0..4];
+            const recorded_gap = [4]f32{
+                record.end_gap.floor_distance,
+                record.end_gap.bearing_error,
+                record.end_gap.heading_error,
+                record.end_gap.head_height_gap,
+            };
+            const lost_in_world: bool = integers[layout_u.candidate_lost.at(@intCast(candidate), 0)] != 0;
+            const ended_alike: bool = eql(f32, world_gap, &recorded_gap) and record.lost == lost_in_world;
+            records_agree = records_agree and scored_alike and ended_alike and record.lived == (in_block == best);
+        }
+        outcome.planners_recorded += @intFromBool(records_agree);
+        outcome.planners_misrecorded += @intFromBool(!records_agree);
+        const best_knots: []const f32 = planning.candidateKnots(first_candidate + best)[0..planning.plan_numbers];
+        const plan_is_best: bool = eql(f32, planning.planOf(planner_index), best_knots);
+        const following: u32 = integers[layout_u.plan_following.at(planner_world, 0)];
+        const follows_every_decision: bool = following == @backingInt(robotgpu.PlanFollowing.every_decision);
+        const asked_of_best: z.robot_track.RuledWay = ways.ways[first_candidate + best];
+        const planner_differs: bool = read.differs(planner_world, asked_of_best);
+        const lives_best: bool = plan_is_best and follows_every_decision and !planner_differs;
+        outcome.planners_living_their_best += @intFromBool(lives_best);
+        outcome.planners_differing += @intFromBool(!lives_best);
+    }
+    // LIVED: the characters stepped through the lookahead's decisions - the characters alone, the worlds after the
+    // candidates, as a trainer steps them, the candidates left where their lookahead ended - the planners following
+    // their plans.
+    sim.pipe.params.counts.first_world = candidate_count;
+    for (0..planning.horizon) |decision| {
+        sim.followPlans(@intCast(decision));
+        sim.stepDecision(physics_steps, .{ .number = @intCast(2 + decision), .push_top_share = 0 });
+    }
+    sim.pipe.params.counts.first_world = 0;
+    try readWorldFloats(gpa, &sim, 0, floats);
+    const positions: @FieldType(robotgpu.WorldStateLayout, "body_positions") = layout_f.body_positions;
+    for (planning.planners(), 0..) |planner_world, planner_index| {
+        const first_candidate: usize = planning.firstCandidateOf(planner_index);
+        const block_scores: []const f32 = planning.candidate_scores[first_candidate..][0..candidates_per_planner];
+        const block_bonuses: []const f32 = planning.choice_bonuses[first_candidate..][0..candidates_per_planner];
+        const best_world: u32 = @intCast(first_candidate + robotgpu_host.bestWithBonuses(block_scores, block_bonuses));
+        const planner_bodies: []const f32 = floats[positions.at(planner_world, 0)..][0..positions.stride];
+        const best_bodies: []const f32 = floats[positions.at(best_world, 0)..][0..positions.stride];
+        const ended_alike: bool = eql(f32, planner_bodies, best_bodies);
+        outcome.planners_where_their_best_ended += @intFromBool(ended_alike);
+        outcome.planners_elsewhere += @intFromBool(!ended_alike);
+    }
+    // THE COMMITTED REPLAN: the planners, risen a little along their chosen rises, replan - committed to them.
+    try sim.prepareWays(gpa, &planning, &ways, first_character, character_count);
+    for (planning.planners()) |planner_world| {
+        const commitment: robotgpu_host.PlannerWays.Commitment = ways.commitments[planner_world] orelse continue;
+        outcome.planners_committed += @intFromBool(commitment.kind == .rise);
+    }
+    try sim.beginReplan(gpa, &planning, random);
+    sim.orderCandidateWays(&planning, &ways, random, lookahead_steps);
+    sim.stepCandidatesAhead(candidate_count, 0, planning.horizon, physics_steps);
+    try sim.endReplan(gpa, &planning, random);
+    // The commitments as the replan read them, before its choice commits again.
+    var commitments_read: [planner_worlds.len]?robotgpu_host.PlannerWays.Commitment = undefined;
+    for (planning.planners(), &commitments_read) |planner_world, *read_commitment| {
+        read_commitment.* = ways.commitments[planner_world];
+    }
+    try sim.orderChosenWays(gpa, &planning, &ways);
+    sim.orderRuledWays(&planning, &ways, first_character, character_count);
+    outcome.committed_replans_counted = ways.taken.committed_replans;
+    // The ruled character, still down on its rise, keeps it: the rule asks nothing again.
+    const ruled_commitment: ?robotgpu_host.PlannerWays.Commitment = ways.commitments[ruled_world];
+    outcome.ruled_committed_to_its_rise = ruled_commitment != null and ruled_commitment.?.kind == .rise;
+    outcome.rule_rises_after_two_replans = ways.ruled_taken.rise;
+    for (planning.planners(), commitments_read, 0..) |_, maybe_commitment, planner_index| {
+        const commitment: robotgpu_host.PlannerWays.Commitment = maybe_commitment orelse continue;
+        const first_candidate: usize = planning.firstCandidateOf(planner_index);
+        const block_records: []const z.robot_track.WayRecord =
+            ways.records[first_candidate..][0..candidates_per_planner];
+        // The way under way kept first, holding the commitment's code.
+        const keeps_first: bool = block_records[0].origin == .kept and block_records[0].asked == .keep and
+            planFromKnotsReads(&planning, &ways.directions, first_candidate, commitment.code);
+        outcome.planners_keeping_first += @intFromBool(keeps_first);
+        // The varied, holding its side and kind.
+        for (block_records, first_candidate..) |record, candidate| {
+            if (record.origin != .varied) {
+                continue;
+            }
+            const code: z.robot_track.WayCode = ways.codes[candidate];
+            const holds_the_way: bool = code.side == commitment.code.side and code.kind == commitment.code.kind;
+            outcome.varied_holding_the_way += @intFromBool(holds_the_way);
+            outcome.varied_not_holding_it += @intFromBool(!holds_the_way);
+        }
+        // Every candidate a rise of the one clip, or the way kept: every one keeps the way, with the margin.
+        const block_bonuses: []const f32 = planning.choice_bonuses[first_candidate..][0..candidates_per_planner];
+        for (block_bonuses) |bonus| {
+            outcome.candidates_with_the_margin += @intFromBool(bonus == ways.switch_margin);
+        }
+        // The chosen candidate lived again: the plan its knots, its record the one lived.
+        const block_scores: []const f32 = planning.candidate_scores[first_candidate..][0..candidates_per_planner];
+        const chosen: usize = robotgpu_host.bestWithBonuses(block_scores, block_bonuses);
+        const chosen_knots: []const f32 = planning.candidateKnots(first_candidate + chosen)[0..planning.plan_numbers];
+        const lives_it: bool = eql(f32, planning.planOf(planner_index), chosen_knots) and block_records[chosen].lived;
+        outcome.committed_living_their_choice += @intFromBool(lives_it);
+    }
+    return outcome;
+}
+
+test "robotgpu ways: a planner coming back gives its candidates ways by their codes, and lives its best whole" {
+    const timer: TestTimer = .start("robotgpu ways");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const on_the_twin: WaysOutcome = try runRobotgpuWays(testing.allocator, null, coverage, .mocap);
+    const on_the_device: WaysOutcome = try runRobotgpuWays(testing.allocator, opened, coverage, .mocap);
+    for ([_]WaysOutcome{ on_the_twin, on_the_device }) |found| {
+        if (test_options.long_checks) {
+            print("vk-host-test: robotgpu ways: {any}\n", .{found});
+        }
+        // Two planners, each down after its loss: both choose ways. At their first choice the rule's rise first, three
+        // codes drawn wide on both sides; all four candidates of each read their codes; their records scored.
+        try expectEqual(@as(u32, 2), found.planners_in_aftermath);
+        try expectEqual(@as(u32, 2), found.planners_choosing);
+        try expectEqual(@as(u32, 2 * 4), found.codes_held);
+        try expectEqual(@as(u32, 0), found.codes_not_held);
+        try expectEqual(@as(u32, 2), found.planners_ruled_first);
+        try expectEqual(@as(u32, 2), found.planners_drawn_on_both_sides);
+        try expect(found.rises_given >= 2);
+        try expectEqual(@as(u32, 0), found.references_differing);
+        try expectEqual(@as(u32, 2), found.planners_recorded);
+        try expectEqual(@as(u32, 0), found.planners_misrecorded);
+        try expectEqual(@as(u32, 2), found.planners_living_their_best);
+        try expectEqual(@as(u32, 0), found.planners_differing);
+        try expectEqual(@as(u32, 2), found.planners_where_their_best_ended);
+        try expectEqual(@as(u32, 0), found.planners_elsewhere);
+        // The committed replan: each planner committed to its rise and keeping it first, its code held; of the three
+        // drawn, two vary the rise - half, rounded - holding its side and kind; every candidate keeps the way, with
+        // the margin; each planner lives its choice again.
+        try expectEqual(@as(u32, 2), found.planners_committed);
+        try expectEqual(@as(u32, 2), found.planners_keeping_first);
+        try expectEqual(@as(u32, 2 * 2), found.varied_holding_the_way);
+        try expectEqual(@as(u32, 0), found.varied_not_holding_it);
+        try expectEqual(@as(u32, 2 * 4), found.candidates_with_the_margin);
+        try expectEqual(@as(u32, 2), found.committed_living_their_choice);
+        try expectEqual(@as(u64, 2), found.committed_replans_counted);
+        // The rule's way: the third lying character, without a planner, rises on the get-up at the first replan and
+        // keeps its rise at the second; the standing characters are given nothing.
+        try expectEqual(@as(u32, 1), found.ruled_rising);
+        try expectEqual(@as(u32, 0), found.standing_given_ways);
+        try expectEqual(@as(u64, 1), found.rule_rises_counted);
+        try expectEqual(@as(u64, 1), found.rule_rises_as_fallen);
+        try expectEqual(@as(u64, 0), found.rule_flow_rises_counted);
+        try expectEqual(found.planned_rises_counted, found.planned_rises_as_drifted);
+        // Every rise committed to told to the fleet's books once, none of them the flow's.
+        try expectEqual(found.rule_rises_counted + found.planned_rises_counted, found.fleet_rises_begun);
+        try expectEqual(@as(u64, 0), found.fleet_flow_rises_begun);
+        try expect(found.ruled_committed_to_its_rise);
+        try expectEqual(@as(u64, 1), found.rule_rises_after_two_replans);
+    }
+    try opened.expectNoNewValidationErrors();
+}
+
+/// `out.len` floats of `sim`'s `model_f` arena from `offset`, read back into `out` - waiting for the copy, as only a
+/// test may.
+fn readModelFloats(
+    gpa: Allocator,
+    sim: *robotgpu_host.Sim,
+    offset: u32,
+    out: []f32,
+) !void {
+    const count: u32 = @intCast(out.len);
+    var request: robotgpu_host.Pipe.RangeRequest(.model_f) = try sim.pipe.requestRange(gpa, .model_f, offset, count);
+    while (!request.collect(out)) {
+        std.atomic.spinLoopHint();
+    }
+}
+
+/// Whether two positions are the same to the bit.
+fn eqlPositions(position: Vec, other: Vec) bool {
+    return @reduce(.And, position == other);
+}
+
+/// A SLOT WRITTEN AGAIN (`Sim.writeClipFrames`), on the twin or a device: Geno on two clips of the get-up's first
+/// sixty frames - the second past the trained clips, a slot - the simulator made from their tables; then the slot's
+/// frames overwritten in place by sixty of the get-up's lying frames and written again. Every one of the slot's
+/// three tables - coordinates, the reference's features, the reference's bodies - is then, to the bit, what a fresh
+/// making of the tables from the clips as they now are holds (`RunTables`); the first clip's are as they were; and
+/// the fleet's roots of the slot are those of its new frames (`Fleet.refreshClipRoots`). Returns how many of the
+/// tables' numbers the rewrite changed.
+fn runSlotWrite(gpa: Allocator, on_a_device: ?TestDevice) !usize {
+    const world_count: u32 = 4;
+    const kept_frames: usize = 60;
+    const lying_first: usize = 600;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var trained: z.robot_dance.Clip = try .fromBytes(gpa, getup_zclip);
+    defer trained.deinit();
+    var slot: z.robot_dance.Clip = try .fromBytes(gpa, getup_zclip);
+    defer slot.deinit();
+    var source: z.robot_dance.Clip = try .fromBytes(gpa, getup_zclip);
+    defer source.deinit();
+    try expect(lying_first + kept_frames <= source.frame_count);
+    trained.frame_count = kept_frames;
+    slot.frame_count = kept_frames;
+    const fleet: *z.robot_track.Fleet = try z.robot_track.Fleet.init(gpa, model, &.{ &trained, &slot }, .{
+        .envs = world_count,
+        .capacity = 32,
+        .task = z.robot_geno.tracking_task,
+        .body_names = geno.names,
+        .trained_clip_end = 1,
+    });
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const shape: robotgpu.SimShape = .{};
+    var sim: robotgpu_host.Sim = if (on_a_device) |opened|
+        try .initGpuTracking(gpa, opened.device, opened.queue, &entries, model, world_count, tables.clips, shape)
+    else
+        try .initTwinTracking(gpa, model, world_count, tables.clips, shape);
+    defer sim.deinit();
+    // The slot's frames overwritten in place by the get-up's lying frames, and written again.
+    const numbers_a_frame: usize = slot.nq;
+    const kept_numbers: usize = kept_frames * numbers_a_frame;
+    const lying_poses: []const f32 = source.targets[lying_first * numbers_a_frame ..][0..kept_numbers];
+    @memcpy(slot.targets[0..kept_numbers], lying_poses);
+    try sim.writeClipFrames(gpa, fleet, 1);
+    fleet.refreshClipRoots(1);
+    // A fresh making of the tables from the clips as they now are, against what the simulator holds.
+    const fresh: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer fresh.deinit(gpa);
+    const layout: robotgpu.ModelConstantsLayout = sim.layout.model_f;
+    const coordinate_count: usize = model.coordinate_count;
+    const Table = struct {
+        offset: u32,
+        fresh: []const f32,
+        was: []const f32,
+    };
+    const first_slot_frame: u32 = @intCast(kept_frames);
+    const feature_row: u32 = @intCast(fresh.clips[1].reference_features.len / kept_frames);
+    const body_row: u32 = @intCast(fresh.clips[1].reference_bodies.len / kept_frames);
+    const coordinates_row: u32 = @intCast(coordinate_count);
+    const slot_tables = [3]Table{
+        .{
+            .offset = layout.clip_coordinates.at(first_slot_frame * coordinates_row),
+            .fresh = fresh.clips[1].poses,
+            .was = tables.clips[1].poses,
+        },
+        .{
+            .offset = layout.clip_reference_features.at(first_slot_frame * feature_row),
+            .fresh = fresh.clips[1].reference_features,
+            .was = tables.clips[1].reference_features,
+        },
+        .{
+            .offset = layout.clip_reference_bodies.at(first_slot_frame * body_row),
+            .fresh = fresh.clips[1].reference_bodies,
+            .was = tables.clips[1].reference_bodies,
+        },
+    };
+    var changed: usize = 0;
+    for (slot_tables) |table| {
+        const held: []f32 = try gpa.alloc(f32, table.fresh.len);
+        defer gpa.free(held);
+        try readModelFloats(gpa, &sim, table.offset, held);
+        try expectEqualSlices(f32, table.fresh, held);
+        for (table.fresh, table.was) |now, before| {
+            changed += @intFromBool(now != before);
+        }
+    }
+    // The trained clip's coordinates as they were.
+    const trained_held: []f32 = try gpa.alloc(f32, tables.clips[0].poses.len);
+    defer gpa.free(trained_held);
+    try readModelFloats(gpa, &sim, layout.clip_coordinates.at(0), trained_held);
+    try expectEqualSlices(f32, tables.clips[0].poses, trained_held);
+    // The fleet's roots of the slot: its new frames'.
+    var scratch_data: z.robot.Data = try .init(gpa, model);
+    defer scratch_data.deinit();
+    var scratch_state: z.robot_track.State = try .init(gpa, model.body_count);
+    defer scratch_state.deinit(gpa);
+    const slot_roots: []const z.robot.Pose = fleet.clip_roots[fleet.clip_root_starts[1]..][0..kept_frames];
+    for (slot_roots, 0..) |root_pose, frame| {
+        fleet.referenceStateInto(&slot, @intCast(frame), &scratch_data, &scratch_state);
+        try expect(eqlPositions(root_pose.pos, scratch_state.positions[fleet.root]));
+    }
+    return changed;
+}
+
+test "robotgpu slots: a slot's frames written again lie in its own rows of the tables, as a fresh making's" {
+    const timer: TestTimer = .start("robotgpu slots");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const changed_on_the_twin: usize = try runSlotWrite(testing.allocator, null);
+    const changed_on_the_device: usize = try runSlotWrite(testing.allocator, opened);
+    // The lying frames are not the standing ones: the rewrite changed the tables, alike on both.
+    try expect(changed_on_the_twin > 0);
+    try expectEqual(changed_on_the_twin, changed_on_the_device);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu ways: the rule rises by a flow's get-up past the trained clips, counted the flow's" {
+    const timer: TestTimer = .start("robotgpu ways by a flow's get-up");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const on_the_twin: WaysOutcome = try runRobotgpuWays(testing.allocator, null, coverage, .flow);
+    const on_the_device: WaysOutcome = try runRobotgpuWays(testing.allocator, opened, coverage, .flow);
+    for ([_]WaysOutcome{ on_the_twin, on_the_device }) |found| {
+        if (test_options.long_checks) {
+            print("vk-host-test: robotgpu ways by a flow's get-up: {any}\n", .{found});
+        }
+        // The lying character without a planner rises on the flow's get-up - the second clip, which no start takes -
+        // at the first replan and keeps its rise at the second; the rise counted once, and counted the flow's.
+        try expectEqual(@as(u32, 1), found.ruled_rising);
+        try expectEqual(@as(u32, 0), found.standing_given_ways);
+        try expectEqual(@as(u64, 1), found.rule_rises_counted);
+        try expectEqual(@as(u64, 1), found.rule_rises_as_fallen);
+        try expectEqual(@as(u64, 1), found.rule_flow_rises_counted);
+        try expectEqual(found.planned_rises_counted, found.planned_rises_as_drifted);
+        // Every rise committed to told to the fleet's books once, the rule's the flow's among them.
+        try expectEqual(found.rule_rises_counted + found.planned_rises_counted, found.fleet_rises_begun);
+        try expect(found.fleet_flow_rises_begun >= found.rule_flow_rises_counted);
+        try expect(found.ruled_committed_to_its_rise);
+        try expectEqual(@as(u64, 1), found.rule_rises_after_two_replans);
+        // The planners: the rule's rise - the flow's - first, every candidate's reference what its way asked, and
+        // each planner living its best candidate whole.
+        try expectEqual(@as(u32, 2), found.planners_ruled_first);
+        try expectEqual(@as(u32, 0), found.references_differing);
+        try expectEqual(@as(u32, 2), found.planners_living_their_best);
+        try expectEqual(@as(u32, 0), found.planners_differing);
+        try expectEqual(@as(u32, 2), found.planners_where_their_best_ended);
+        try expectEqual(@as(u32, 0), found.planners_elsewhere);
+    }
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu ways: a way under way kept unless another beats it by the margin; the best alone, one-hot" {
+    // The worked example (`bestWithBonuses`): the first and second keep the way, with a bonus of 2.
+    const scores = [4]f32{ 4.0, 3.1, 5.2, nan(f32) };
+    const bonuses = [4]f32{ 2, 2, 0, 0 };
+    try expectEqual(@as(usize, 0), robotgpu_host.bestWithBonuses(&scores, &bonuses));
+    // Beaten by more than the margin: the switch.
+    const switching_scores = [4]f32{ 4.0, 3.1, 6.5, nan(f32) };
+    try expectEqual(@as(usize, 2), robotgpu_host.bestWithBonuses(&switching_scores, &bonuses));
+    // No bonus: the best score's, whose weight is all.
+    const no_bonuses = [4]f32{ 0, 0, 0, 0 };
+    try expectEqual(@as(usize, 2), robotgpu_host.bestWithBonuses(&scores, &no_bonuses));
+    var weights: [4]f32 = undefined;
+    try expect(robotgpu_host.bestAlone(&scores, &no_bonuses, &weights));
+    try expectEqualSlices(f32, &[_]f32{ 0, 0, 1, 0 }, &weights);
+    // No score a number: no weight.
+    const failed = [2]f32{ nan(f32), nan(f32) };
+    var two_weights: [2]f32 = undefined;
+    try expect(!robotgpu_host.bestAlone(&failed, no_bonuses[0..2], &two_weights));
+}
+
+test "robotgpu ways: a return's progress - risen by the rise that counts, or not; another return afresh" {
+    // The worked example (`ReturnProgress.note`), at a rise of 3.
+    var progress: robotgpu_host.PlannerWays.ReturnProgress = .{};
+    const rise: f32 = 3;
+    const decisions = [5]u32{ 0, 10, 20, 30, 40 };
+    const potentials = [5]f32{ -60, -50, -48, -49, -40 };
+    const without_rise = [5]u32{ 0, 0, 10, 20, 0 };
+    for (decisions, potentials, without_rise) |decision, potential, expected| {
+        try expectEqual(expected, progress.note(7, decision, potential, rise));
+    }
+    // Fewer decisions since the loss than at the last note - or another episode - is another return.
+    try expectEqual(@as(u32, 0), progress.note(7, 5, -90, rise));
+    try expectEqual(@as(f32, -90), progress.best_potential);
+    try expectEqual(@as(u32, 0), progress.note(8, 50, -95, rise));
+    try expectEqual(@as(u32, 8), progress.episode);
+}
+
+test "robotgpu ways: a return still coming nearer keeps its planner past its first moments; a stuck one not" {
+    // Two returns past their first 45 decisions, both planning now: the one still rising ranks with the early return,
+    // by its potential; the stuck one comes after the character in trouble. An early return of the ruled half, the
+    // farthest of all, may not plan (`robot.ReturnGroup`): chosen neither among the returns nor by its trouble.
+    const readings = [5]robotgpu_host.PlannerReading{
+        .{ .trouble = 0, .in_aftermath = true, .decisions_since_loss = 10, .potential = -120 },
+        .{ .trouble = 0, .in_aftermath = true, .decisions_since_loss = 70, .potential = -300, .is_progressing = true },
+        .{ .trouble = 0, .in_aftermath = true, .decisions_since_loss = 80, .potential = -500 },
+        .{ .trouble = 0.6, .in_aftermath = false, .decisions_since_loss = 0, .potential = 0 },
+        .{ .trouble = 0.9, .in_aftermath = true, .decisions_since_loss = 5, .potential = -900, .may_plan = false },
+    };
+    const early_return_decisions: u32 = 45;
+    var scratch: [5]f32 = undefined;
+    var two: [2]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(&readings, early_return_decisions, &scratch, &two);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1 }, &two);
+    var three: [3]u32 = undefined;
+    robotgpu_host.choosePlannerCharacters(&readings, early_return_decisions, &scratch, &three);
+    try expectEqualSlices(u32, &[_]u32{ 0, 1, 3 }, &three);
+}
+
+test "robotgpu replan: candidates drawn about the servo, scored ahead, their weighted mean kept - characters alone" {
     const timer: TestTimer = .start("robotgpu replan");
     defer timer.report();
     const opened: TestDevice = try .open();
@@ -10066,7 +12492,7 @@ test "robotgpu replan: candidates drawn about each warm start, scored ahead, the
     for ([_]ReplanOutcome{ on_the_twin, on_the_device }) |found| {
         try expectEqual(@as(u32, 0), found.character_numbers_changed);
         try expect(found.warm_starts_kept);
-        try expect(found.plans_are_the_best);
+        try expect(found.plans_are_the_mean);
         try expect(found.scores_moved);
         try expect(found.some_best_not_the_warm_start);
     }
@@ -10182,6 +12608,9 @@ const PlannersByTroubleOutcome = struct {
     /// The largest trouble read, and the number of characters with a loss fraction above zero: the measure is alive.
     largest_trouble: f32 = 0,
     characters_with_a_fraction: u32 = 0,
+    /// The characters in their aftermath at the replans, their references lost: ranked by the check as by the replan
+    /// (`robotgpu_host.choosePlannerCharacters`) - first in a return's first moments, behind every other after.
+    characters_lost_at_replans: u32 = 0,
     /// At each replan, the plans that teach the flow (`Planning.judgePlans`), judged again by the check: the plans
     /// judged, those that teach, those judged otherwise than the check would; and the policy's candidates - each
     /// block's place 1 - that were not all zero.
@@ -10204,14 +12633,20 @@ const PlannersByTroubleOutcome = struct {
     /// The first replan's scores judged again as whole actions, the servo's candidate the baseline: the judgements
     /// that differ from around the policy's.
     hand_whole_action_judgements_off: u32 = 0,
+    /// AT THE DEFAULT TEMPERATURE, by hand: the numbers of the planners' new plans further than a few epsilons from the
+    /// candidates' knots weighed by the check's own arithmetic, and the advantages not the weighted mean score less
+    /// the baseline's.
+    mean_plan_numbers_off: u32 = 0,
+    mean_advantages_off: u32 = 0,
 };
 
-/// THE PLANNERS CHOSEN BY TROUBLE (`robot.PlanningOptions.trouble_planners`), on the device: the trainer-on-device
-/// scene with four blocks of four candidates in front of eight characters, the trainer in its second phase, two
-/// planners chosen at each replan among the characters. Before each of the two replans (decisions 4 and 8), the
-/// characters' loss fractions are read back and ranked by the check itself (`robot.projectedHazard`,
-/// `robotgpu_host.mostInTrouble`); the replan's planners must be its ranking's, their blocks the only copies, the
-/// recorded lookahead theirs alone - and after the second, the planners the only characters that follow a plan.
+/// THE PLANNERS CHOSEN AGAIN (`robot.PlanningOptions.trouble_planners`), on the device: the trainer-on-device scene
+/// with four blocks of four candidates in front of eight characters, the trainer in its second phase, two planners
+/// chosen at each replan among the characters. Before each of the two replans (decisions 4 and 8), the characters'
+/// readings - loss fractions, aftermaths, decisions since a loss, tracking errors - are read back by the check itself
+/// and ranked (`robotgpu_host.choosePlannerCharacters`); the replan's planners must be its ranking's, their blocks
+/// the only copies, the recorded lookahead theirs alone - and after the second, the planners the only characters that
+/// follow a plan.
 fn runRobotgpuPlannersByTrouble(
     gpa: Allocator,
     device: wgpu.DeviceHandle,
@@ -10244,6 +12679,7 @@ fn runRobotgpuPlannersByTrouble(
         model,
         simulated_worlds,
         tables.clips,
+        .{},
     );
     defer on_device.deinit();
     defer coverage.add(&on_device);
@@ -10264,6 +12700,11 @@ fn runRobotgpuPlannersByTrouble(
     const replan_interval: u32 = 4;
     const trouble_planners: u32 = 2;
     const lookahead_decisions: f32 = 4;
+    // The candidates' noise is in units of the characters' exploration: the trainer's own.
+    const trainer_exploration: f32 = (z.robot_track_resident.Options{}).sigma;
+    // A temperature near 0, read against the scores' spread: the weighted mean is the best candidate alone, to the
+    // bit (`robotgpu_host.candidateWeights` - every other weight underflows to 0).
+    const temperature_of_the_best_alone: f32 = 1e-12;
     var planning: robotgpu_host.Planning = try .init(
         gpa,
         on_device.counts,
@@ -10271,6 +12712,7 @@ fn runRobotgpuPlannersByTrouble(
         &first_planners,
         offset_count,
         fleet.options.action_scale,
+        trainer_exploration,
         .{
             .candidates_per_planner = candidates_per_planner,
             .replan_interval = replan_interval,
@@ -10280,6 +12722,8 @@ fn runRobotgpuPlannersByTrouble(
             // The plans teach in the top half of a window of three advantages - shorter than the run's, so it wraps.
             .teach_share = 0.5,
             .teach_window = 3,
+            // Each plan its best candidate's alone, which the check below judges again by its winner.
+            .temperature = temperature_of_the_best_alone,
         },
     );
     defer planning.deinit(gpa);
@@ -10325,6 +12769,11 @@ fn runRobotgpuPlannersByTrouble(
     defer gpa.free(fractions_before);
     const troubles: []f32 = try gpa.alloc(f32, world_count);
     defer gpa.free(troubles);
+    const readings: []robotgpu_host.PlannerReading = try gpa.alloc(robotgpu_host.PlannerReading, world_count);
+    defer gpa.free(readings);
+    const potential: z.robot.ReturnPotential = planning.options.return_potential;
+    const decision_seconds: f32 = trainer.fleet.decisionSeconds();
+    const early_return_decisions: u32 = @round(planning.options.return_planning_seconds / decision_seconds);
     const one_decision: u32 = 1;
     const exploration_spread: f32 = 0.3;
     // Decisions 3 to 8: the replans at 4 and 8, each preceded by the check's own ranking.
@@ -10344,14 +12793,37 @@ fn runRobotgpuPlannersByTrouble(
                 try readWorldFloats(gpa, &on_device, before_array.at(world, 0), &number);
                 before.* = number[0];
             }
-            for (troubles, fractions_now, fractions_before) |*trouble, now, before| {
-                trouble.* = z.robot.projectedHazard(now, before, lookahead_decisions);
-                outcome.largest_trouble = @max(outcome.largest_trouble, trouble.*);
+            // Each character's reading as the replan reads it: its projected trouble, its aftermath, its decisions
+            // since a loss and its return's potential from its gap from home, at the plans' discount.
+            const integer_arrays: robotgpu.WorldIntegersLayout = on_device.layout.world_u;
+            const gap_array: @FieldType(robotgpu.WorldStateLayout, "return_gaps") = arrays.return_gaps;
+            const plan_discount: f32 = on_device.pipe.params.options.plan_discount;
+            for (readings, fractions_now, fractions_before, 0..) |*reading, now, before, character| {
+                const world: u32 = first_world + @as(u32, @intCast(character));
+                var steps_left: [1]u32 = undefined;
+                try readWorldIntegers(gpa, &on_device, integer_arrays.aftermath_steps_left.at(world, 0), &steps_left);
+                var since_loss: [1]u32 = undefined;
+                try readWorldIntegers(gpa, &on_device, integer_arrays.steps_since_loss.at(world, 0), &since_loss);
+                var gap_numbers: [z.robot.ReturnGap.number_count]f32 = undefined;
+                try readWorldFloats(gpa, &on_device, gap_array.at(world, 0), &gap_numbers);
+                var gap_from_home: z.robot.ReturnGap = undefined;
+                inline for (@typeInfo(z.robot.ReturnGap).@"struct".field_names, 0..) |field_name, number| {
+                    @field(gap_from_home, field_name) = gap_numbers[number];
+                }
+                const projected: f32 = z.robot.projectedHazard(now, before, lookahead_decisions);
+                reading.* = .{
+                    .trouble = projected,
+                    .in_aftermath = steps_left[0] > 0,
+                    .decisions_since_loss = since_loss[0],
+                    .potential = potential.of(gap_from_home, plan_discount, decision_seconds),
+                };
+                outcome.largest_trouble = @max(outcome.largest_trouble, projected);
+                outcome.characters_lost_at_replans += @intFromBool(steps_left[0] > 0);
             }
             for (fractions_now) |fraction| {
                 outcome.characters_with_a_fraction += @intFromBool(fraction > 0);
             }
-            robotgpu_host.mostInTrouble(troubles, &ranked);
+            robotgpu_host.choosePlannerCharacters(readings, early_return_decisions, troubles, &ranked);
             for (&ranked) |*character| {
                 character.* += first_world;
             }
@@ -10367,6 +12839,7 @@ fn runRobotgpuPlannersByTrouble(
             .{ .exploration_spread = exploration_spread, .flow_scale = 1 },
             planners,
             &device_events,
+            null,
         );
         // The examples this decision kept: each a character's whose plan teaches now.
         if (trainer.device_acting.?.flow_examples) |examples| {
@@ -10442,7 +12915,13 @@ fn runRobotgpuPlannersByTrouble(
         &hand_worlds,
         offset_count,
         fleet.options.action_scale,
-        .{ .candidates_per_planner = 4, .teach_share = 0.5, .teach_window = 4 },
+        trainer_exploration,
+        .{
+            .candidates_per_planner = 4,
+            .teach_share = 0.5,
+            .teach_window = 4,
+            .temperature = temperature_of_the_best_alone,
+        },
     );
     defer by_hand.deinit(gpa);
     by_hand.planAroundPolicy();
@@ -10472,13 +12951,73 @@ fn runRobotgpuPlannersByTrouble(
         &hand_worlds,
         offset_count,
         fleet.options.action_scale,
-        .{ .candidates_per_planner = 4, .teach_share = 0.5, .teach_window = 4 },
+        trainer_exploration,
+        .{
+            .candidates_per_planner = 4,
+            .teach_share = 0.5,
+            .teach_window = 4,
+            .temperature = temperature_of_the_best_alone,
+        },
     );
     defer whole_actions.deinit(gpa);
     @memcpy(whole_actions.candidate_scores, &hand_scores[0]);
     whole_actions.judgePlans();
     for (whole_actions.teaches, hand_teaches[0]) |teaches, expected_teaches| {
         outcome.hand_whole_action_judgements_off += @intFromBool(teaches != expected_teaches);
+    }
+    // AT THE DEFAULT TEMPERATURE: the first replan's scores again, each candidate's knots set by hand - candidate i of
+    // planner p every number p + i / 4 - and each new plan the candidates' weighted mean by the check's own arithmetic,
+    // each advantage the weighted mean score less the baseline's (`robotgpu_host.candidateWeights`).
+    var by_mean: robotgpu_host.Planning = try .init(
+        gpa,
+        on_device.counts,
+        on_device.layout,
+        &hand_worlds,
+        offset_count,
+        fleet.options.action_scale,
+        trainer_exploration,
+        .{ .candidates_per_planner = 4, .teach_share = 0.5, .teach_window = 4 },
+    );
+    defer by_mean.deinit(gpa);
+    by_mean.planAroundPolicy();
+    @memcpy(by_mean.candidate_scores, &hand_scores[0]);
+    for (0..hand_worlds.len) |planner_index| {
+        for (0..4) |in_block| {
+            const knots: []f32 = by_mean.candidateKnots(by_mean.firstCandidateOf(planner_index) + in_block);
+            @memset(knots, float(planner_index) + float(in_block) / 4);
+        }
+        by_mean.meanPlan(planner_index);
+    }
+    by_mean.judgePlans();
+    for (0..hand_worlds.len) |planner_index| {
+        const scores: []const f32 = hand_scores[0][planner_index * 4 ..][0..4];
+        var best_score: f32 = scores[0];
+        var score_mean: f32 = 0;
+        for (scores) |score| {
+            best_score = @max(best_score, score);
+            score_mean += score / 4;
+        }
+        var squares_mean: f32 = 0;
+        for (scores) |score| {
+            squares_mean += (score - score_mean) * (score - score_mean) / 4;
+        }
+        const scale: f32 = by_mean.options.temperature * @sqrt(squares_mean);
+        var weight_sum: f32 = 0;
+        var weighted_knot: f32 = 0;
+        var weighted_score: f32 = 0;
+        for (scores, 0..) |score, in_block| {
+            const weight: f32 = @exp((score - best_score) / scale);
+            weight_sum += weight;
+            weighted_knot += weight * (float(planner_index) + float(in_block) / 4);
+            weighted_score += weight * score;
+        }
+        const expected_number: f32 = weighted_knot / weight_sum;
+        for (by_mean.planOf(planner_index)) |number| {
+            outcome.mean_plan_numbers_off += @intFromBool(@abs(number - expected_number) > 1e-5);
+        }
+        const expected_advantage: f32 = weighted_score / weight_sum - scores[1];
+        const advantage_off: bool = @abs(by_mean.plan_advantages[planner_index] - expected_advantage) > 1e-5;
+        outcome.mean_advantages_off += @intFromBool(advantage_off);
     }
     // Who follows a plan after the second replan: the planners, by a following share of 1; no other character.
     const counters: robotgpu.WorldIntegersLayout = on_device.layout.world_u;
@@ -10503,9 +13042,10 @@ test "robotgpu planners by trouble: each replan's planners are the characters in
     const found: PlannersByTroubleOutcome =
         try runRobotgpuPlannersByTrouble(testing.allocator, opened.device, opened.queue, coverage);
     if (test_options.long_checks) {
-        print("vk-host-test: robotgpu planners by trouble: largest trouble {d:.3}, {d} characters off\n", .{
+        print("vk-host-test: robotgpu planners by trouble: largest trouble {d:.3}, {d} characters off, {d} lost\n", .{
             found.largest_trouble,
             found.characters_with_a_fraction,
+            found.characters_lost_at_replans,
         });
     }
     // The measure is alive: knocked characters are off their references.
@@ -10535,6 +13075,8 @@ test "robotgpu planners by trouble: each replan's planners are the characters in
     try expectEqual(@as(u64, 2), found.hand_teaching_plans);
     try testing.expectApproxEqAbs(@as(f64, 1.4), found.hand_advantage_sum, 1e-6);
     try expectEqual(@as(u32, 0), found.hand_whole_action_judgements_off);
+    try expectEqual(@as(u32, 0), found.mean_plan_numbers_off);
+    try expectEqual(@as(u32, 0), found.mean_advantages_off);
     try opened.expectNoNewValidationErrors();
 }
 

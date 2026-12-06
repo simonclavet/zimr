@@ -1,11 +1,15 @@
 # zimr
 
-Hello, I am Simon Clavet, and this is my big monorepo of many different projects. 
+Zimr is an opinionated monorepo of different libraries that I use to build hobby games, demos, machine learning and robotics projects.
 
-Graphics, physics, mocap, reinforcement learnings. All in zig including shaders, without dependencies except the compiler.
+Contains idiomatic zig ports of for example raylib, imgui, physics engines, pytorch, sound libraries, etc.
+
+All in zig including shaders, without dependencies except the compiler.
+
+Works on windows, linux, android, webgpu.
 
 - Hundreds of live demos: https://simonclavet.github.io/zimr/
-- Overview, with hero demos running in the page: https://simonclavet.github.io/zimr/readme.html
+- Overview: https://simonclavet.github.io/zimr/readme.html
 
 ## Start a project
 

@@ -5068,8 +5068,10 @@ fn drawGhost(
 ///     x(t) = goal + (j0 + j1 t) e^(-y t),      v(t) = (v - j1 y t) e^(-y t),      j1 = v + j0 y
 ///
 /// so `step` advances it by `dt` in closed form - no integration error, at any frame rate. The damping is chosen from
-/// a half-life, the time in which the offset halves when starting from rest: `y = 2 ln 2 / half_life`, to within
-/// the guard 1e-5 s added to the half-life, which makes a zero blend snap to the goal rather than divide by zero.
+/// a half-life as Holden's code chooses it, `y = 2 ln 2 / half_life`, to within the guard 1e-5 s added to the
+/// half-life, which makes a zero blend snap to the goal rather than divide by zero. Under that convention the envelope
+/// e^(-y t) halves twice in a half-life, and one spring released from rest still holds 0.6 of its offset then
+/// (`restSpringShare`); the damping at which it holds half is `restSpringRate`'s.
 ///
 /// TWO IN SERIES. `blend_seconds` is about how long the trip takes; each spring gets a quarter of it as its
 /// half-life. The hidden point steps first, toward the goal; the shown point then steps toward the hidden point's new

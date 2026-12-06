@@ -139,7 +139,7 @@ fn runTool(io: Io, arena: Allocator, argv: []const []const u8) !void {
         return fail(io, arena, "cannot start {s}: {t}", .{ argv[0], err });
     };
     const term: std.process.Child.Term = try child.wait(io);
-    if (!term.success()) {
+    if (!term.eql(.success)) {
         return fail(io, arena, "{s} {f}", .{ std.fs.path.basename(argv[0]), term });
     }
 }
@@ -488,7 +488,7 @@ fn classFiles(io: Io, arena: Allocator, classes_dir: []const u8) ![]const []cons
     var dir: Io.Dir = try Io.Dir.cwd().openDir(io, classes_dir, .{ .iterate = true });
     defer dir.close(io);
     var walker: Io.Dir.Walker = try dir.walk(arena);
-    defer walker.deinit();
+    defer walker.deinit(io);
     var files: ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
         const is_class_file: bool = entry.kind == .file and endsWith(u8, entry.basename, ".class");

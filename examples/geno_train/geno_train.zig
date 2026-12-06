@@ -75,8 +75,8 @@ const ground_col: Color = .{ .r = 74, .g = 80, .b = 92, .a = 255 };
 
 /// Characters stepped together. Every one of them is another sample per step and another row the
 /// ring carries, so this is the page's main dial on a device's appetite.
-/// The run file's default (`robot_lab.SuperTrackLearner.characters`), sized for a phone.
-const envs: usize = (lab.SuperTrackLearner{}).characters;
+/// The training page's learner's (`robot_lab.SuperTrackLearner.phone`), sized for a phone.
+const envs: usize = lab.SuperTrackLearner.phone.characters;
 
 /// How long a callback may take, by mode. Shown, that is the 20 fps this panel is perfectly happy
 /// at; training only, it is as long as a page can go without feeling stuck when the toggle is tapped.
@@ -87,13 +87,13 @@ const shown_budget: f32 = 0.050;
 const max_rounds_in_flight: u64 = 8;
 const training_budget: f32 = 0.250;
 
-/// The learner, sized for a phone: small networks, short windows, a handful of windows per update - SuperTrack's
-/// recipe as a run file defaults it (`robot_lab.SuperTrackLearner`), one definition for the page and the trainer.
-const learner_options: resident.Options = (lab.SuperTrackLearner{}).options();
+/// The learner, sized for a phone: small networks, short windows, a handful of windows per update - the training
+/// page's learner as the lab names it (`robot_lab.SuperTrackLearner.phone`), one definition for the page and the lab.
+const learner_options: resident.Options = lab.SuperTrackLearner.phone.options();
 
-/// Geno's task with a training window's grace after every reset (`robot_lab.superTrackTrainingTask`), as the trainer
-/// trains on it too.
-const training_task: track.Task = lab.superTrackTrainingTask(.{});
+/// Geno's task, its episodes ending at SuperMimic's fall (`robot_lab.superTrackTrainingTask`), as the trainer trains on
+/// it too.
+const training_task: track.Task = lab.superTrackTrainingTask();
 
 /// Steps of servo-only simulation before the learner exists: the normaliser is measured from them, so
 /// the networks see features in sensible units from their very first update.
@@ -219,14 +219,16 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const clips = [_]*const dance.Clip{&s.clip};
     const fleet: *track.Fleet = try .init(gpa, m, &clips, .{
         .envs = envs,
-        .capacity = (lab.SuperTrackLearner{}).replay_steps,
+        .capacity = lab.SuperTrackLearner.phone.replay_steps,
         .action_scale = geno.supertrack_action_scale,
         .task = training_task,
         // Geno's task exempts its feet from unexpected contact BY NAME; the fleet resolves them through these.
         .body_names = s.imported.names,
+        // A decision lived on after each fall, so that the state the fall reached is recorded, as the trainer's fleet.
+        .aftermath_steps = lab.SuperTrackLearner.phone.aftermath_steps,
     });
     // The servo alone, counted exactly as the learner counts itself: a step watched per character,
-    // and a failure for each that lost its reference on that step.
+    // and a failure for each that fell on that step.
     var servo_failures: u64 = 0;
     for (0..warmup_steps) |_| {
         _ = fleet.step(s.zero_actions);

@@ -1,4 +1,4 @@
-// Packed-struct ARRAY stride. A packed struct lowers to one `bitpack__...` word
+// Bitpack-struct ARRAY stride. A bitpack struct lowers to one `bitpack__...` word
 // (here u64) and its fields are read/written by masked __ld*64/__st64 (8-byte ops).
 // An array of it must therefore stride by 8. Two bugs made it stride by 4 (elements
 // overlapping, silent garbage):
@@ -9,7 +9,7 @@
 //      element defaulted to a 32-bit int - parseStructDef now resolves it via
 //      bitpack_sizes to the real byte width.
 // Self-checks (returns 0 on success).
-const F = packed struct { x: u24, y: u24, z: u16 }; // 64 bits -> bitpack u64
+const F = bitpack struct { x: u24, y: u24, z: u16 }; // 64 bits -> bitpack u64
 var arr: [3]F = undefined;
 
 export fn run_test() i32 {

@@ -72,7 +72,7 @@ pub const TextureFormat = enum(u32) {
     depth32_float = 11,
 };
 
-pub const BufferUsage = packed struct(u32) {
+pub const BufferUsage = bitpack struct(u32) {
     map_read: bool = false,
     map_write: bool = false,
     copy_src: bool = false,
@@ -86,7 +86,7 @@ pub const BufferUsage = packed struct(u32) {
     _pad: u22 = 0,
 };
 
-pub const TextureUsage = packed struct(u32) {
+pub const TextureUsage = bitpack struct(u32) {
     copy_src: bool = false,
     copy_dst: bool = false,
     texture_binding: bool = false,
@@ -95,7 +95,7 @@ pub const TextureUsage = packed struct(u32) {
     _pad: u27 = 0,
 };
 
-pub const ShaderStage = packed struct(u32) {
+pub const ShaderStage = bitpack struct(u32) {
     vertex: bool = false,
     fragment: bool = false,
     compute: bool = false,

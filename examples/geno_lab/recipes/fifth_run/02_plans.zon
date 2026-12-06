@@ -1,0 +1,130 @@
+// THE FIFTH RUN, RUN 2: THE PLANS TEACH THE POLICY - THE CONTROL WITH THE PHYSICS' PLANNERS, SIX HOURS.
+// The change: run 1 with the teacher's planners searching through the true physics around the policy - at each replan
+// the 8 characters in most trouble that still hold their reference, the pushed ones first, 16 candidates each, 8
+// decisions ahead - their plans' recorded actions a tenth of the policy's updates from the first iteration, and none
+// of their lookaheads in the world model's batches. Run 1's student flow rides along on its lane, taught by the policy
+// alone.
+// Every run of the fifth is run 1 with the change its header names (robotgpu_plan.md, the run book), judged as run 1
+// is: at iterations 1,000, then every 3,000, and at its end; pushed at 1 to 4 m/s four ways; the returns' probe.
+// WHAT IT SAYS: L1 and L3b - whether the plans find ways back the policy does not (log.csv's `teacher_mean_advantage`,
+// `teacher_teaching_share`, `labels_kept`), and whether a Gaussian policy taught their actions comes back from more
+// pushes, falls and drifts than run 1 - or learns their average and comes back from fewer.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .fallen_starts = .{},
+            // The hand run's characters, decisions and episodes; XMimic's replay of 20 s (C2).
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // THE PUSHES FROM THE FIRST ROUND (V13): one every two seconds a character, its speed drawn from 0.5 m/s
+            // up to a top that opens to 5 m/s an hour and a half in and holds while the characters come back from
+            // fewer than 0.6 of the pushes near it.
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            // THE REFERENCE's BLENDS (R2, V13): a blend every 3 s a character, at random moments, into a moment of
+            // any of the run's clips over 0.3 s by the cubic; begun with the pushes.
+            .blends = .{ .rate_per_second = 0.333, .seconds = 0.3, .across_clips = true },
+            // RETURNS: a character that loses its reference lives on for 60 decisions (2 s), and has returned once it
+            // holds the reference again for 15 (0.5 s). A quarter of the policy's starts are drawn inside returns,
+            // learned under SuperTrack's distance bounded at 8, at 0.05 against the reward (B149).
+            .aftermath_steps = 60,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            // THE ROOT TARGET (V20): where the reference's root is, seen from the character's, in the policy's goal.
+            .root_target = true,
+            // The halved batches (C1): 1,024 windows of 8 for the world model, 1,024 starts of 20 decisions
+            // (0.67 s) for the policy. The world model 3 x 1,024 wide; the policy the hand run's 680.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            // XMimic's iteration halved: 10 decisions of every character, then 10 updates of the world model and 2 of
+            // the policy.
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            // XMimic's rates over the square root of 2 for the halved batches, the policy's boosted 4 times for 1,400
+            // rounds and ramped to 1 over 300; the policy's optimiser otherwise the hand run's.
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            // B7: the cosine over 500,000 of each network's updates, down to 3%.
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // V9: SuperMimic's reward as the loss without its critic past the horizon; the action filter at 0.25 and
+            // the stiffnesses' at 0.5; the imagined actions at the collection's noise.
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            // Judged as its slow average, as the hand run was.
+            .policy_average_decay = 0.995,
+            // THE PLANS (P0's search through the true physics, around the policy): room for 8 planners, at each
+            // replan the 8 characters in most trouble that still hold their reference - the pushed ones first - each
+            // running 16 candidates of offsets around the policy 8 decisions ahead, a replan every 8 decisions, its
+            // plan followed whole after half the replans. Their lookaheads stay out of the world model's batches
+            // (`candidate_batch_share` 0): the fourth night's world model learned three times worse with them in.
+            .teacher = .{
+                .planners = 8,
+                .lookaheads_kept = 4,
+                .planning = .{
+                    .candidates_per_planner = 16,
+                    .replan_interval = 8,
+                    .plan_following_share = 0.5,
+                    .trouble_planners = 8,
+                },
+            },
+            .candidate_batch_share = 0,
+            // THE LABELS FROM THE START: the phases' second from the first iteration - no phase of labels alone, no
+            // ramp - a tenth of the policy's updates on the planners' recorded actions, the rest V9's rollouts.
+            .phases = .{
+                .enabled = true,
+                .phase_one_iterations = 0,
+                .ramp_iterations = 0,
+                .label_share_after_ramp = 0.1,
+            },
+            .seed = 1,
+            // Run 1's student flow, taught where it acts (B236, B237): the policy's whole action at the real starts,
+            // a FlowDPG step of 0.1 beyond it, acting alone for a sixteenth of the characters.
+            .flow = .{
+                .student = true,
+                .lane_share = 0.0625,
+                .fpo_rows = 0,
+                .hidden_width = 680,
+                .step_share = 0.1,
+            },
+        },
+    },
+    .controls = .{
+        // Six hours of training, its judgements among them.
+        .stop_after_hours = 6,
+        // Judged at iteration 1,000, then every 3,000, and at the run's end; the policy kept every 1,000 iterations,
+        // the state saved every 2 minutes and none of its checkpoints kept.
+        .judge = .{ .at_iterations = .{1000}, .every_iterations = 3000 },
+        // THE RECOVERY PROBE at every judgement (V15): pushes of 1 to 4 m/s, four directions, each watched 3 s, a
+        // lost reference followed 5 s more for its return, counted once the reference is held half a second.
+        .probe = .{ .speeds = .{ 1, 2, 3, 4 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 1000,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

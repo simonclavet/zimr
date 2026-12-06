@@ -110,12 +110,14 @@ const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
 const swap = std.mem.swap;
 const sortSlice = std.mem.sort;
+const ascending = std.sort.asc;
 const indexOf = std.mem.indexOf;
 const startsWith = std.mem.startsWith;
 const zeroes = std.mem.zeroes;
 
 const zm = @import("zm");
 const float = zm.float;
+const float64 = zm.float64;
 const isFinite = zm.isFinite;
 const turnsFromRad = zm.turnsFromRad;
 const radFromTurns = zm.radFromTurns;
@@ -137,12 +139,14 @@ const quat_identity = zm.quat_identity;
 const splat = zm.splat;
 const dot3 = zm.dot3;
 const cross = zm.cross;
+const sigmoid = zm.sigmoid;
 const length3 = zm.length3;
 const normalize3 = zm.normalize3;
 pub const qmul = zm.qmul;
 const rotate = zm.rotate;
 const conjugate = zm.conjugate;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
+const dot4 = zm.dot4;
 const clamp = zm.clamp;
 const acosRad = zm.acosRad;
 const asinRad = zm.asinRad;
@@ -8254,6 +8258,475 @@ pub fn applyAction(
     integratePos(m, out, scratch, 1.0);
 }
 
+/// THE ACTION's MIRROR: what an action becomes when the body is mirrored left for right - the linear map M for which
+/// the mirrored body acting M a moves as the mirror image of the body acting a. Built once, for a body that has a pose
+/// in which it is its own mirror image.
+///
+/// THE PLANE is the body's own: through the root, its normal n the root's own axis that lies left to right - the one
+/// nearest the vertical's cross with the direction the body faces (`Settings.rest_facing`). A point p mirrors to
+/// R p = p - 2 n (n . (p - root)).
+///
+/// THE POSE THE MIRROR IS FOUND IN is one where the body is its own image (`ImagePose`). A measured body is not one at
+/// rest - its pose at rest is a capture's, one leg turned a few degrees more than the other - but its bones are laid
+/// out alike on both sides in their own frames, so it is one with every ball turned back to its parent's frame: the
+/// pose tried first, which for a body of hinges is its pose at rest. In that pose every body has a PARTNER, the body
+/// whose place is the mirror image of its own - itself, for a body on the plane - found down the tree: a body's
+/// partner hangs from its parent's partner. Found in a pose that is not its own image, the map would carry that
+/// pose's lopsidedness into every action.
+///
+/// A TURN MIRRORS WITH ITS SENSE REVERSED. A small turn by an angle about a unit axis w is the vector angle x w, and
+/// its mirror image is a turn by the same angle about -R w: the axis reflects, and the sense flips with it, as a
+/// right hand's image is a left hand (a rotation vector is an axial vector). So one unit of dof i - a turn about
+/// w_i, its axis in the world in that pose, on body b - is in the mirrored body a turn about -R w_i of b's partner.
+/// Column i of M is that turn written on the partner's own axes w_k, the numbers c with
+///
+///     sum over k of c_k w_k = -R w_i      for the turning dofs k of the partner of dof i's body
+///     sum over k of c_k w_k =  R w_i      for sliding dofs, whose offset is a displacement: a true vector
+///
+/// and M[k][i] = c_k. Where the partner's axes are at right angles, c_k is the inner product w_k . (-R w_i); a
+/// shoulder of three hinges has three axes that are not, and its numbers are solved for (`partsAlong`). A hinge's
+/// axis is its own; a ball's three dofs are its child's frame's three axes (`applyAction`: its offset is a turn
+/// composed in the child's frame), so a ball's block is the 3 x 3 matrix -Q'^T R Q of the two bodies' turns in that
+/// pose. The axes turn with their bodies, and a body and its partner turn as mirror images of one another, so the
+/// map found there holds at every pose. With `Settings.limb_stiffness`, each limb's stiffness goes to its partner
+/// limb's, unchanged.
+///
+/// M IS ITS OWN INVERSE AND ITS OWN TRANSPOSE - mirroring twice changes nothing, and a mirror keeps lengths. So any
+/// direction v of the action splits into v + M v, which the mirror leaves as it is, and v - M v, whose sign the
+/// mirror changes, the two at right angles: what lets one number read from an action's noise say LEFT or RIGHT and
+/// the others say the same thing for a body and for its mirror image (robot_track's `WayCodeDirections`).
+pub const ActionMirror = struct {
+    /// The action's width: one number per actuated dof (`actionSize`), then one per limb where the mirror was built
+    /// with the limbs' stiffness.
+    width: usize,
+    /// How many of the action's first numbers are the joints' offsets: the numbers after them, if any, are the
+    /// limbs' stiffnesses. The mirror never mixes the two kinds - an offset's image is offsets, a stiffness's a
+    /// stiffness.
+    offset_count: usize,
+    /// M, `width` rows of `width` numbers: row k is what each number of an action gives number k of its mirror image.
+    matrix: []f32,
+    /// THE POSE THE BODY IS ITS OWN MIRROR IMAGE IN (`ImagePose`), as the model's coordinates: where the mirror was
+    /// found, and where it is checked (`imageGap`).
+    base_coordinates: []f32,
+    /// Every body's partner, by body: itself for a body on the plane.
+    partners: []u32,
+    /// The plane, in the world with the root where the model's reference coordinates have it: a point of it and its
+    /// unit normal, the root's own left-to-right axis.
+    plane_point: Vec,
+    plane_normal: Vec,
+
+    pub const Settings = struct {
+        /// The direction the body faces at rest, in the world (robot_track's `Task.rest_facing`).
+        rest_facing: Vec,
+        /// Whether a stiffness per limb follows the joints' offsets in the action
+        /// (robot_track's `Fleet.Options.limb_stiffness`).
+        limb_stiffness: bool = false,
+        /// How far a body's place may lie from the mirror image of its partner's, in metres, in the pose the mirror
+        /// is found in. A measured body is not drawn symmetric - one forearm a centimetre longer than the other -
+        /// and its joints mirror all the same.
+        place_tolerance: f32 = 0.05,
+        /// How far a mirrored axis may lie from what its partner's dofs can turn about, as the squared length of what
+        /// is left of it once it is written on their axes: a hinge whose mirrored axis its partner's hinges do not
+        /// span has no mirror in the action.
+        axis_tolerance: f32 = 1.0e-3,
+    };
+
+    pub const MirrorError = error{ BodyHasNoMirrorImage, JointAxisNotMirrored } || Allocator.Error;
+
+    /// The mirror of `m`'s action (`ActionMirror`), found in the first pose the body is its own image in
+    /// (`ImagePose`). Refused: a body with no partner within `place_tolerance` in any of them
+    /// (`error.BodyHasNoMirrorImage`), and a dof whose mirrored axis its partner's dofs do not hold
+    /// (`error.JointAxisNotMirrored`). Memory: the matrix, the pose and the partners from `gpa`, the mirror's own
+    /// (`deinit`); scratch freed before the return.
+    pub fn init(
+        gpa: Allocator,
+        m: *const Model,
+        settings: Settings,
+    ) MirrorError!ActionMirror {
+        const body_count: usize = m.body_count;
+        const root: u32 = rootBody(m);
+        const root_dofs: usize = rootDofCount(m);
+        const joint_actions: usize = actionSize(m);
+        const limb_actions: usize = if (settings.limb_stiffness) m.limb_count else 0;
+        const width: usize = joint_actions + limb_actions;
+        // THE PLANE: through the root, its normal the root's OWN axis that lies left to right - the one nearest the
+        // vertical's cross with the facing. The root's own, so that the body's two halves are images in it exactly,
+        // however the root's frame is turned in the world by a degree.
+        const root_pose: Pose = restPose(m, root);
+        const plane_point: Vec = root_pose.pos;
+        const left_to_right: Vec = normalize3(cross(vec(0, 0, 1), settings.rest_facing));
+        var plane_normal: Vec = left_to_right;
+        var most_along: f32 = 0;
+        for (frame_axes) |root_axis| {
+            const axis_in_world: Vec = rotate(root_pose.rot, root_axis);
+            const along: f32 = @abs(dot3(axis_in_world, left_to_right));
+            if (along > most_along) {
+                most_along = along;
+                plane_normal = axis_in_world;
+            }
+        }
+        // THE POSE THE BODY IS ITS OWN IMAGE IN, and every body's partner in it: the first of the candidates
+        // (`ImagePose`) in which every body has one.
+        const base_coordinates: []f32 = try gpa.alloc(f32, m.coordinate_count);
+        errdefer gpa.free(base_coordinates);
+        const partners: []u32 = try gpa.alloc(u32, body_count);
+        errdefer gpa.free(partners);
+        var data: Data = try .init(gpa, m);
+        defer data.deinit();
+        const image_poses = [2]ImagePose{ .balls_undone, .at_rest };
+        const is_paired: bool = for (image_poses) |image_pose| {
+            writeImagePose(m, image_pose, base_coordinates);
+            @memcpy(data.joint_positions, base_coordinates);
+            kinematics(m, &data);
+            const places: []const Vec = data.body_positions[0..body_count];
+            if (pairBodies(m, places, plane_point, plane_normal, settings.place_tolerance, partners)) {
+                break true;
+            }
+        } else false;
+        if (!is_paired) {
+            return error.BodyHasNoMirrorImage;
+        }
+        // The bodies' turns in that pose, which the kinematics above left in `data`.
+        const base_turns: []const Quat = data.body_orientations[0..body_count];
+        // THE MAP, a dof at a time: its mirrored axis read on the dofs of its body's partner.
+        const matrix: []f32 = try gpa.alloc(f32, width * width);
+        errdefer gpa.free(matrix);
+        @memset(matrix, 0);
+        for (root_dofs..m.dof_count) |dof| {
+            const body: u32 = m.dof_body[dof];
+            const turns: bool = dofTurns(m, dof);
+            const axis: Vec = dofAxisIn(m, dof, base_turns[body]);
+            const reflected_axis: Vec = mirroredDirection(axis, plane_normal);
+            const mirrored_axis: Vec = if (turns) -reflected_axis else reflected_axis;
+            // The partner's dofs of the same kind, and their axes: three at most span every axis.
+            const partner: u32 = partners[body];
+            const partner_first_dof: usize = m.body_first_dof[partner];
+            const partner_dof_count: usize = m.body_dof_count[partner];
+            var partner_dofs: [most_axes]usize = undefined;
+            var partner_axes: [most_axes]Vec = undefined;
+            var partner_axis_count: usize = 0;
+            for (partner_first_dof..partner_first_dof + partner_dof_count) |partner_dof| {
+                const is_actuated: bool = partner_dof >= root_dofs;
+                if (!is_actuated or dofTurns(m, partner_dof) != turns) {
+                    continue;
+                }
+                if (partner_axis_count == most_axes) {
+                    return error.JointAxisNotMirrored;
+                }
+                partner_dofs[partner_axis_count] = partner_dof;
+                partner_axes[partner_axis_count] = dofAxisIn(m, partner_dof, base_turns[partner]);
+                partner_axis_count += 1;
+            }
+            // The mirrored axis written on them, and what is left of it: nothing, where the partner can turn about it.
+            const axes: []const Vec = partner_axes[0..partner_axis_count];
+            const parts: [most_axes]f32 = partsAlong(axes, mirrored_axis) orelse return error.JointAxisNotMirrored;
+            var left_over: Vec = mirrored_axis;
+            for (axes, parts[0..partner_axis_count]) |partner_axis, part| {
+                left_over -= partner_axis * splat(part);
+            }
+            if (dot3(left_over, left_over) > settings.axis_tolerance) {
+                return error.JointAxisNotMirrored;
+            }
+            for (partner_dofs[0..partner_axis_count], parts[0..partner_axis_count]) |partner_dof, part| {
+                matrix[(partner_dof - root_dofs) * width + (dof - root_dofs)] = part;
+            }
+        }
+        // THE LIMBS' STIFFNESSES: each limb's to its partner limb's - the limb of the partner of any of its bodies.
+        for (0..limb_actions) |limb| {
+            const limb_dof: usize = for (root_dofs..m.dof_count) |dof| {
+                if (m.dof_limb[dof] == limb) {
+                    break dof;
+                }
+            } else continue;
+            const partner_body: u32 = partners[m.dof_body[limb_dof]];
+            const partner_limb: usize = m.dof_limb[m.body_first_dof[partner_body]];
+            matrix[(joint_actions + partner_limb) * width + (joint_actions + limb)] = 1;
+        }
+        return .{
+            .width = width,
+            .offset_count = joint_actions,
+            .matrix = matrix,
+            .base_coordinates = base_coordinates,
+            .partners = partners,
+            .plane_point = plane_point,
+            .plane_normal = plane_normal,
+        };
+    }
+
+    pub fn deinit(mirror: *ActionMirror, gpa: Allocator) void {
+        gpa.free(mirror.matrix);
+        gpa.free(mirror.base_coordinates);
+        gpa.free(mirror.partners);
+        mirror.* = undefined;
+    }
+
+    /// A POSE A BODY MAY BE ITS OWN MIRROR IMAGE IN - what the mirror is found in (`init`), tried in this order:
+    ///
+    ///     balls_undone   every ball joint turned back by its body's turn at rest, so that each such body's frame is
+    ///                    its parent's and the bones alone place the bodies: a body whose pose at rest is a capture's
+    ///                    - one leg turned a few degrees more than the other - but whose bones are laid out alike on
+    ///                    both sides in their own frames, as Geno's. A body of hinges alone has no ball to turn
+    ///                    back: this is its pose at rest
+    ///     at_rest        the model's own reference coordinates: a body drawn symmetric at rest whose two sides'
+    ///                    frames are laid out as images by their turns at rest, which the first pose undoes
+    ///
+    /// The bones' pose comes first: a capture's pose at rest may lie near enough its own image for every body to
+    /// find a partner in it, and a map found there would carry the capture's lopsidedness into every action.
+    const ImagePose = enum { balls_undone, at_rest };
+
+    /// The coordinates of `image_pose` into `out_coordinates` (`m.coordinate_count` numbers).
+    fn writeImagePose(
+        m: *const Model,
+        image_pose: ImagePose,
+        out_coordinates: []f32,
+    ) void {
+        @memcpy(out_coordinates, m.reference_joint_positions);
+        if (image_pose == .at_rest) {
+            return;
+        }
+        for (0..m.joint_count) |joint| {
+            if (m.joint_type[joint] != .ball) {
+                continue;
+            }
+            // A ball's turn is composed after its body's turn at rest: the turn's inverse undoes it.
+            const undone: Quat = conjugate(m.body_rest_rotation[m.joint_body[joint]]);
+            const undone_numbers: [4]f32 = undone;
+            const first_coordinate: usize = m.joint_first_coordinate[joint];
+            @memcpy(out_coordinates[first_coordinate..][0..4], &undone_numbers);
+        }
+    }
+
+    /// EVERY BODY's PARTNER in the pose whose bodies stand at `places`, into `out_partners` - or false where some
+    /// body has none. Down the tree (a body's index is above its parent's): a body's partner is, among the bodies
+    /// that hang from its parent's partner and are not yet paired, the one nearest its mirror image, and no further
+    /// from it than `place_tolerance`. A body on the plane is its own.
+    fn pairBodies(
+        m: *const Model,
+        places: []const Vec,
+        plane_point: Vec,
+        plane_normal: Vec,
+        place_tolerance: f32,
+        out_partners: []u32,
+    ) bool {
+        @memset(out_partners, no_partner);
+        out_partners[world_body] = world_body;
+        for (1..places.len) |body| {
+            if (out_partners[body] != no_partner) {
+                continue;
+            }
+            const parents_partner: u32 = out_partners[m.body_parent[body]];
+            const mirrored_place: Vec = mirroredPoint(places[body], plane_point, plane_normal);
+            var nearest: ?u32 = null;
+            var nearest_distance: f32 = 0;
+            for (1..places.len) |candidate| {
+                const hangs_from_the_partner: bool = m.body_parent[candidate] == parents_partner;
+                if (!hangs_from_the_partner or out_partners[candidate] != no_partner) {
+                    continue;
+                }
+                const distance: f32 = length3(places[candidate] - mirrored_place);
+                const is_nearer: bool = nearest == null or distance < nearest_distance;
+                if (is_nearer) {
+                    nearest = @intCast(candidate);
+                    nearest_distance = distance;
+                }
+            }
+            const partner: u32 = nearest orelse return false;
+            if (nearest_distance > place_tolerance) {
+                return false;
+            }
+            out_partners[body] = partner;
+            out_partners[partner] = @intCast(body);
+        }
+        return true;
+    }
+
+    /// The mirror image of `action` into `out_mirrored` (both `width` long, not the same memory): M a.
+    pub fn apply(
+        mirror: ActionMirror,
+        action: []const f32,
+        out_mirrored: []f32,
+    ) void {
+        const width: usize = mirror.width;
+        const lengths_fit: bool = action.len == width and out_mirrored.len == width;
+        assertf(lengths_fit, @src(), "an action of {d} and its image of {d}, the mirror's {d}", .{
+            action.len,
+            out_mirrored.len,
+            width,
+        });
+        for (out_mirrored, 0..) |*mirrored_number, row| {
+            const row_weights: []const f32 = mirror.matrix[row * width ..][0..width];
+            var sum: f32 = 0;
+            for (row_weights, action) |weight, number| {
+                sum += weight * number;
+            }
+            mirrored_number.* = sum;
+        }
+    }
+
+    /// HOW FAR A BODY UNDER ONE ACTION IS FROM THE MIRROR IMAGE OF THE BODY UNDER ANOTHER (`imageGap`), at worst over
+    /// the bodies. `turn` is the sine of the angle between a body's frame and the image of its partner's - 0 for a
+    /// true mirror's action whatever the bones' lengths, since joints mirror exactly. `place` is the distance between
+    /// a body and the image of its partner, in metres - 0 for a body drawn symmetric, and the bones' own asymmetry,
+    /// carried down each limb, for a measured one.
+    pub const ImageGap = struct {
+        turn: f32 = 0,
+        place: f32 = 0,
+    };
+
+    /// HOW WELL THE MIRROR HOLDS ON THE BODY, for one action and what is said to be its image: the body in the pose
+    /// the mirror was found in with `action` applied to its joints (`applyAction`, a unit of action `action_scale`
+    /// radians), and with `image_action` applied; then each body under `image_action` against the mirror image of
+    /// its partner under `action` (`ImageGap`). Nothing for M `action`; a large fraction of a radian for an action
+    /// that is not its own image: the check a body is held to before anything reads a side from its noise. Both
+    /// actions are the joints' numbers alone (`actionSize`): a limb's stiffness moves nothing.
+    ///
+    /// A frame's image is read on two of its axes. In the pose the mirror was found in, body b's partner's axis e
+    /// is the image of some direction fixed in b - R of it, seen from b. That direction turns with b, so under the
+    /// action the partner's axis should be R of where b has carried it. Memory: scratch from `gpa`, freed before
+    /// the return.
+    pub fn imageGap(
+        mirror: ActionMirror,
+        gpa: Allocator,
+        m: *const Model,
+        action: []const f32,
+        image_action: []const f32,
+        action_scale: f32,
+    ) !ImageGap {
+        const body_count: usize = m.body_count;
+        var data: Data = try .init(gpa, m);
+        defer data.deinit();
+        const velocity_scratch: []f32 = try gpa.alloc(f32, m.dof_count);
+        defer gpa.free(velocity_scratch);
+        const base_turns: []Quat = try gpa.alloc(Quat, body_count);
+        defer gpa.free(base_turns);
+        const places: []Vec = try gpa.alloc(Vec, body_count);
+        defer gpa.free(places);
+        const turns: []Quat = try gpa.alloc(Quat, body_count);
+        defer gpa.free(turns);
+        const base: []const f32 = mirror.base_coordinates;
+        @memcpy(data.joint_positions, base);
+        kinematics(m, &data);
+        @memcpy(base_turns, data.body_orientations[0..body_count]);
+        applyAction(m, base, action, action_scale, velocity_scratch, data.joint_positions);
+        kinematics(m, &data);
+        @memcpy(places, data.body_positions[0..body_count]);
+        @memcpy(turns, data.body_orientations[0..body_count]);
+        applyAction(m, base, image_action, action_scale, velocity_scratch, data.joint_positions);
+        kinematics(m, &data);
+        const normal: Vec = mirror.plane_normal;
+        var gap: ImageGap = .{};
+        for (1..body_count) |body| {
+            const partner: u32 = mirror.partners[body];
+            const image_of_place: Vec = mirroredPoint(places[body], mirror.plane_point, normal);
+            gap.place = @max(gap.place, length3(data.body_positions[partner] - image_of_place));
+            for (frame_axes[0..2]) |partner_axis| {
+                const at_base: Vec = rotate(base_turns[partner], partner_axis);
+                const fixed_in_body: Vec = rotate(conjugate(base_turns[body]), mirroredDirection(at_base, normal));
+                const expected: Vec = mirroredDirection(rotate(turns[body], fixed_in_body), normal);
+                const found: Vec = rotate(data.body_orientations[partner], partner_axis);
+                gap.turn = @max(gap.turn, length3(cross(expected, found)));
+            }
+        }
+        return gap;
+    }
+
+    /// No partner yet: above every body's index.
+    const no_partner: u32 = maxInt(u32);
+
+    /// The most dofs of one kind - turning, or sliding - one body's joints may have for its mirror to be read: three
+    /// axes span every axis.
+    const most_axes: usize = 3;
+
+    /// `target` WRITTEN ON `axes` - one, two or three unit axes, in general not at right angles (a shoulder of three
+    /// hinges has its own three): the numbers c for which the sum of c_k axes_k is nearest `target`. They solve
+    /// G c = b, with G_jk = axes_j . axes_k and b_j = axes_j . target - the axes' products with one another and with
+    /// the target - by elimination, the largest pivot first. At right angles G is the identity and c is b. Null where
+    /// there is no axis, or two of them lie along one line: they span less than their count.
+    fn partsAlong(axes: []const Vec, target: Vec) ?[most_axes]f32 {
+        const count: usize = axes.len;
+        if (count == 0) {
+            return null;
+        }
+        // The system's rows, each G's row then b's number.
+        var rows: [most_axes][most_axes + 1]f32 = undefined;
+        for (0..count) |row| {
+            for (0..count) |column| {
+                rows[row][column] = dot3(axes[row], axes[column]);
+            }
+            rows[row][count] = dot3(axes[row], target);
+        }
+        const least_pivot: f32 = 1.0e-6;
+        for (0..count) |column| {
+            var pivot_row: usize = column;
+            for (column..count) |row| {
+                if (@abs(rows[row][column]) > @abs(rows[pivot_row][column])) {
+                    pivot_row = row;
+                }
+            }
+            if (@abs(rows[pivot_row][column]) < least_pivot) {
+                return null;
+            }
+            swap([most_axes + 1]f32, &rows[column], &rows[pivot_row]);
+            for (0..count) |row| {
+                if (row == column) {
+                    continue;
+                }
+                const factor: f32 = rows[row][column] / rows[column][column];
+                for (column..count + 1) |entry| {
+                    rows[row][entry] -= factor * rows[column][entry];
+                }
+            }
+        }
+        var parts: [most_axes]f32 = @splat(0);
+        for (0..count) |row| {
+            parts[row] = rows[row][count] / rows[row][row];
+        }
+        return parts;
+    }
+
+    /// The mirror image of the point `point` in the plane through `plane_point` with the unit normal `plane_normal`.
+    fn mirroredPoint(point: Vec, plane_point: Vec, plane_normal: Vec) Vec {
+        const distance_from_plane: f32 = dot3(plane_normal, point - plane_point);
+        return point - plane_normal * splat(2 * distance_from_plane);
+    }
+
+    /// The mirror image of the direction `direction` in a plane with the unit normal `plane_normal`: R direction.
+    fn mirroredDirection(direction: Vec, plane_normal: Vec) Vec {
+        return direction - plane_normal * splat(2 * dot3(plane_normal, direction));
+    }
+
+    /// Whether dof `dof` turns its body (a hinge's, a ball's, a free joint's last three) or slides it.
+    fn dofTurns(m: *const Model, dof: usize) bool {
+        const joint: u32 = m.dof_joint[dof];
+        const dof_in_joint: usize = dof - m.joint_first_dof[joint];
+        return switch (m.joint_type[joint]) {
+            .hinge, .ball => true,
+            .slide => false,
+            .free => dof_in_joint >= 3,
+        };
+    }
+
+    /// A frame's three own axes.
+    const frame_axes = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
+
+    /// Dof `dof`'s unit axis in the world, its body turned `body_turn`: a hinge's or a slide's own axis, and for a
+    /// ball - or a free joint - the axis of its body's frame the dof is along.
+    fn dofAxisIn(
+        m: *const Model,
+        dof: usize,
+        body_turn: Quat,
+    ) Vec {
+        const joint: u32 = m.dof_joint[dof];
+        const dof_in_joint: usize = dof - m.joint_first_dof[joint];
+        const local_axis: Vec = switch (m.joint_type[joint]) {
+            .hinge, .slide => m.joint_local_axis[joint],
+            .ball => frame_axes[dof_in_joint],
+            .free => frame_axes[dof_in_joint % 3],
+        };
+        return rotate(body_turn, local_axis);
+    }
+};
+
 /// Put every hinge back inside its range. A reference is already in range, but a reference plus an
 /// offset need not be, and a target outside a limit is a servo pushing against a wall forever.
 pub fn clampHinges(m: *const Model, pose: []f32) void {
@@ -8272,6 +8745,31 @@ pub fn clampHinges(m: *const Model, pose: []f32) void {
 /// values, so robotgpu's `filter_actions` computes each number as `filterAction` does.
 pub fn filteredActionNumber(factor: f32, asked: f32, applied: f32) f32 {
     return factor * asked + (1.0 - factor) * applied;
+}
+
+/// THE ACTION FILTER UNDONE: the number the filter at `factor` must be asked, with `applied_before` applied, for what
+/// it applies to be `applied` - `filteredActionNumber` solved for its `asked`:
+///
+///     asked = (applied - (1 - factor) applied_before) / factor
+///
+/// Exact at a factor of 1, where `applied` is asked for itself whatever came before. This is what a student that acts
+/// through the filter is taught when it copies a teacher: the teacher's applied command is known, the student's own
+/// filter holds what it applied before, and the filter passes on only `factor` of each change - so a change is asked
+/// for at 1 / `factor` of its size, and an error in what is asked reaches the servo at `factor` of its size.
+pub fn askedActionNumber(factor: f32, applied: f32, applied_before: f32) f32 {
+    const kept: f32 = (1.0 - factor) * applied_before;
+    return (applied - kept) / factor;
+}
+
+/// THE SHARE OF ITS RAMP A COMMAND MOVES AT A PHYSICS STEP, with `steps_taken` of a decision's `decision_steps` taken:
+/// 1 / (steps left) of the way still to go, as `filteredActionNumber` takes a share - a half, then the rest, at two
+/// steps a decision; a third, a half, the rest at three. Equal steps, arriving on the decision's last exactly (a share
+/// of 1). Past the decision's steps, the whole way at once. A world commanded by pose moves its joints' numbers so
+/// (robotgpu's `filter_actions`): a tracker's target moves at every physics step as its reference goes on, and a pose
+/// held through a decision would stop while it moves.
+pub fn poseRampShare(steps_taken: u32, decision_steps: u32) f32 {
+    const steps_left: u32 = if (steps_taken < decision_steps) decision_steps - steps_taken else 1;
+    return 1.0 / float(steps_left);
 }
 
 /// THE ACTION FILTER (DReCon's action smoothing): what the policy asked for, blended into what is applied -
@@ -8295,6 +8793,30 @@ pub fn motionPointVelocity(motion: Motion, origin: Vec, at: Vec) Vec {
     return motion.lin + cross(motion.ang, at - origin);
 }
 
+/// THE KINDS OF NUMBER robot_track's `local` writes, each in its own unit: metres for the positions and heights,
+/// the numbers of unit vectors for the rotations' two axes and the world's up (radians, for a small turn), metres a
+/// second and radians a second for the velocities.
+pub const LocalFeatureKind = enum { position, rotation_axis, velocity, angular_velocity, height, up };
+
+/// WHERE ONE FEATURE IS in `local`'s layout (`LocalLayout.placeOf`): its kind, the body whose number it is - the
+/// world's up belongs to none, 0 - and its lane among that body's numbers of its kind (0 to 2, a rotation's 0 to 5, a
+/// height's 0).
+pub const LocalFeaturePlace = struct { kind: LocalFeatureKind, body: u32, lane: u32 };
+
+/// Lane `lane` of `vector`, read by a branch for each lane - a shader indexes a vector's lanes by constants alone.
+fn vectorLane(vector: Vec, lane: u32) f32 {
+    if (lane == 0) {
+        return vector[0];
+    }
+    if (lane == 1) {
+        return vector[1];
+    }
+    if (lane == 2) {
+        return vector[2];
+    }
+    return vector[3];
+}
+
 /// ONE BODY's FEATURES AS A NETWORK SEES THEM (robot_track's `local`): its position relative to the root's, its
 /// rotation as two axes, its velocity and its angular velocity - each turned into the root's frame by `to_local`, the
 /// root's rotation undone - and its height, kept in world.
@@ -8304,6 +8826,18 @@ pub const LocalBody = struct {
     velocity: Vec,
     angular: Vec,
     height: f32,
+
+    /// The body's number of kind `kind` at lane `lane` among its numbers of that kind (`LocalFeaturePlace`): what
+    /// `local` writes at the feature the place names. The world's up is no body's: it is not this function's.
+    pub fn number(seen: LocalBody, kind: LocalFeatureKind, lane: u32) f32 {
+        return switch (kind) {
+            .position => vectorLane(seen.position, lane),
+            .rotation_axis => seen.rotation[lane],
+            .velocity => vectorLane(seen.velocity, lane),
+            .angular_velocity => vectorLane(seen.angular, lane),
+            .height, .up => seen.height,
+        };
+    }
 };
 
 /// One body's `LocalBody` from its world pose and velocities, `origin` the root's position.
@@ -8335,10 +8869,11 @@ pub fn localSize(bodies: usize) usize {
     return (bodies - 1) * (3 + 6 + 3 + 3 + 1) + 3;
 }
 
-/// THE KINDS OF NUMBER robot_track's `local` writes, each in its own unit: metres for the positions and heights,
-/// the numbers of unit vectors for the rotations' two axes and the world's up (radians, for a small turn), metres a
-/// second and radians a second for the velocities.
-pub const LocalFeatureKind = enum { position, rotation_axis, velocity, angular_velocity, height, up };
+/// The model's bodies, the world among them, whose `local` features are `feature_count` numbers (`localSize`'s
+/// inverse): for a reader that knows the features' width alone.
+pub fn bodiesOfLocalSize(feature_count: u32) u32 {
+    return (feature_count - 3) / (3 + 6 + 3 + 3 + 1) + 1;
+}
 
 /// WHERE EACH KIND OF NUMBER STARTS in `local`'s layout (`localSize` numbers), for a model of `bodies` bodies, the
 /// world among them - B = bodies - 1 character bodies, the positions from 0:
@@ -8388,6 +8923,30 @@ pub const LocalLayout = struct {
             return .height;
         }
         return .up;
+    }
+
+    /// Where `feature` is (`LocalFeaturePlace`), below `localSize`: a reader that writes one number from a body's
+    /// local view (`LocalBody.number`) finds the body and the number from it.
+    pub fn placeOf(layout: LocalLayout, feature: u32) LocalFeaturePlace {
+        const kind: LocalFeatureKind = layout.kindOf(feature);
+        const in_kind: u32 = switch (kind) {
+            .position => feature,
+            .rotation_axis => feature - layout.rotations_at,
+            .velocity => feature - layout.velocities_at,
+            .angular_velocity => feature - layout.angular_at,
+            .height => feature - layout.heights_at,
+            .up => feature - layout.up_at,
+        };
+        const per_body: u32 = switch (kind) {
+            .rotation_axis => 6,
+            .height => 1,
+            .position, .velocity, .angular_velocity, .up => 3,
+        };
+        const is_up: bool = kind == .up;
+        const body: u32 = if (is_up) 0 else in_kind / per_body + 1;
+        const lane: u32 = if (is_up) in_kind else in_kind % per_body;
+        const place: LocalFeaturePlace = .{ .kind = kind, .body = body, .lane = lane };
+        return place;
     }
 };
 
@@ -8493,6 +9052,17 @@ pub const TrackingError = struct {
     /// ends when this passes 25 cm. 0 when no head was given (`trackingError`); a judge names the head
     /// per robot (`Task.head_body`) and asks `trackingErrorWithHead`.
     head_height: f32,
+    /// SUPERMIMIC's FIRST FALL: the root's height off the reference root's (metres, world z). Its training
+    /// termination ends an episode past 0.25 m at the G1's size (`SuperMimicScales.fall_height`), scaled here to the
+    /// robot's (`superMimicTermination`).
+    root_height: f32,
+    /// SUPERMIMIC's SECOND: how far the root leans from upright against how far the reference's does - each root's up
+    /// axis turned into the world, the difference of their vertical parts (0 to 2). SuperMimic reads its G1 pelvis's
+    /// R[2][2], the pelvis's own z being its up; here the root's up axis is the one the world's up has in the model's
+    /// rest pose (`rootUpAxis`) - Geno's hips are up along their y, their frame being the capture's. The termination
+    /// ends past 0.8: a root leaning 78 degrees further than the reference's. It reads how far the root leans, not
+    /// which way: lying on the front where the reference lies on its back is no fall.
+    up_vertical: f32,
 };
 
 /// How close to the floor a body's lowest point must be to count as touching it (metres). Resting contact
@@ -8503,14 +9073,38 @@ pub const contact_band: f32 = 0.01;
 /// The angle between two rotations (`zm.angleBetween`): one definition for the judgement and the device.
 pub const angleBetween = zm.angleBetween;
 
+/// THE ROOT's OWN AXIS THAT IS `world_axis` AT REST: `world_axis` seen from a root whose rotation at rest is
+/// `rest_rotation` - what its up axis (`rootUpAxis`) and its facing (`robot_track.Task.rest_facing`) are read along.
+pub fn rootAxisAtRest(rest_rotation: Quat, world_axis: Vec) Vec {
+    return rotate(conjugate(rest_rotation), world_axis);
+}
+
+/// THE ROOT's UP AXIS, in the root's own frame: the axis the world's up has when the model stands at rest - the root's
+/// rest rotation `rest_rotation` (its world rotation at rest, a free root's) undone on the world's z. SuperMimic's
+/// G1 has its pelvis's z up; Geno's hips have their y up, their frame being the capture's. What SuperMimic's tilt is
+/// read along (`TrackingError.up_vertical`).
+pub fn rootUpAxis(rest_rotation: Quat) Vec {
+    return rootAxisAtRest(rest_rotation, vec(0, 0, 1));
+}
+
+/// HOW UPRIGHT A ROOT IS: the vertical part of its up axis `root_up` turned into the world by its rotation - the
+/// cosine of its lean from upright, 1 standing, 0 lying, -1 upside down. SuperMimic's R[2][2] for a root whose up is
+/// its z.
+pub fn uprightness(rotation: Quat, root_up: Vec) f32 {
+    const up_in_world: Vec = rotate(rotation, root_up);
+    return up_in_world[2];
+}
+
 /// `trackingError` with the head's height gap measured too (`TrackingError.head_height`) - what a judge asks, having
-/// resolved the robot's head (`Task.head_body`). One implementation: `trackingError` is this with no head.
+/// resolved the robot's head (`Task.head_body`) - and SuperMimic's tilt read along the root's own up axis
+/// (`root_up`, `rootUpAxis`). One implementation: `trackingError` is this with no head.
 pub fn trackingErrorOver(
     comptime Bodies: type,
     sim: Bodies,
     reference: Bodies,
     root: usize,
     head: ?usize,
+    root_up: Vec,
 ) TrackingError {
     comptime requireBodies(Bodies);
     const bodies: usize = sim.count();
@@ -8532,6 +9126,8 @@ pub fn trackingErrorOver(
         .up = length3(rotate(to_local, vec(0.0, 0.0, 1.0)) - rotate(to_local_ref, vec(0.0, 0.0, 1.0))),
         .unexpected_contact = 0.0,
         .head_height = if (head) |h| @abs(sim.position(h)[2] - reference.position(h)[2]) else 0.0,
+        .root_height = @abs(sim.position(root)[2] - reference.position(root)[2]),
+        .up_vertical = @abs(uprightness(sim.rotation(root), root_up) - uprightness(reference.rotation(root), root_up)),
     };
     // Body 0 is the world, and the root's own pose terms are zero by construction; both are still
     // counted so the mean is over the same number of bodies every time, which keeps a reward
@@ -8646,12 +9242,29 @@ pub const SuperMimicScales = struct {
     /// - the range narrowed about its middle to `soft_limit_share` of its width.
     action_rate_weight: f32 = -0.1,
     joint_limit_weight: f32 = -2.0,
+    /// THE CONTACT TERM (`superMimicContactOver`), InstantTrack's, which BlinkMimic charges in imagination alone: its
+    /// weight; the width of the sigmoid that says how far down a foot is (metres); and the slip's scale, a foot's
+    /// speed across the floor at which a planted foot's term falls to exp(-1) (metres a second).
+    contact_weight: f32 = 0.25,
+    contact_width: f32 = 0.005,
+    contact_slip_scale: f32 = 0.3,
     soft_limit_share: f32 = 0.9,
     /// THE SERVO's EFFORT (`EffortSums`), charged per decision - zero by default; the night's recipe sets the torque's
     /// very small. The torque's on the mean of (tau / (m g))^2 over the actuated dofs and the decision's steps...
     torque_weight: f32 = 0.0,
     /// ...the energy's on the energy per unit of mass.
     energy_weight: f32 = 0.0,
+    /// SUPERMIMIC's FALL (`superMimicTermination`, and the soft termination its imagined rollouts are weighed by): the
+    /// root's height off the reference's past `fall_height` metres at the G1's size, or its lean from upright off the
+    /// reference's past `fall_tilt` (`TrackingError.root_height`, `up_vertical`). The G1's root stands
+    /// `fall_standing_height` high; a robot's metres are scaled by its own standing root height over that
+    /// (`metresScale`). The soft termination's two sigmoids are `fall_height_width` metres (at the G1's size) and
+    /// `fall_tilt_width` wide.
+    fall_height: f32 = 0.25,
+    fall_tilt: f32 = 0.8,
+    fall_height_width: f32 = 0.02,
+    fall_tilt_width: f32 = 0.04,
+    fall_standing_height: f32 = 0.76,
 
     /// The most one step's tracking earns: every term at 1.
     pub fn maxStepTracking(scales: SuperMimicScales) f32 {
@@ -8691,6 +9304,69 @@ fn boundedTerm(squared_error: f32, scale: f32) f32 {
     return @exp(-squared_error / (scale * scale));
 }
 
+/// The slope of a bounded term (`boundedTerm`) at its squared error: d exp(-e / s^2) / de = -exp(-e / s^2) / s^2.
+fn boundedTermSlope(squared_error: f32, scale: f32) f32 {
+    const scale_squared: f32 = scale * scale;
+    return -@exp(-squared_error / scale_squared) / scale_squared;
+}
+
+/// SUPERMIMIC's RE-ANCHORING of the reference onto the character (XMimic's `_anchored_ref`): the reference's bodies
+/// carried rigidly so that its root stands where the character's root stands across the floor, at the reference's own
+/// height, turned about the vertical by the heading of the roots' RELATIVE rotation - which differs from the difference
+/// of their headings when a root is tilted. What is left between a body and its re-anchored reference is the body's
+/// error in the pose itself, the root's drift across the floor and its turn taken out: the error the reward's body
+/// terms read (`superMimicTrackingOver`), and the critic sees (`superMimicCriticErrors`).
+///
+///     anchored(r_b) = anchor + turn (r_b - r_root),   anchor = (x_root, y_root, r_root z)
+///     anchored(q_b) = turn q_b,                       turn = the heading of q_root q_ref_root^-1, about the vertical
+pub const SuperMimicAnchoring = struct {
+    /// The roots' relative rotation q_root q_ref_root^-1, whose heading is the turn: the reward's gradient reaches the
+    /// root's rotation through it (`headingGradient`).
+    relative_rotation: Quat,
+    /// The turn about the vertical every reference body is carried by.
+    turn: Quat,
+    /// Where the reference's root lands: the character's root across the floor, at the reference's height.
+    anchor: Vec,
+    /// The reference's root, which every reference body is carried from.
+    reference_root: Vec,
+
+    pub fn of(
+        comptime Bodies: type,
+        sim: Bodies,
+        reference: Bodies,
+        root: usize,
+    ) SuperMimicAnchoring {
+        comptime requireBodies(Bodies);
+        const relative_rotation: Quat = qmul(sim.rotation(root), conjugate(reference.rotation(root)));
+        const up: Vec = vec(0, 0, 1);
+        const turn: Quat = quatFromAxisAngle(up, headingAngle(relative_rotation));
+        const sim_root: Vec = sim.position(root);
+        const reference_root: Vec = reference.position(root);
+        const anchor: Vec = vec(sim_root[0], sim_root[1], reference_root[2]);
+        return .{
+            .relative_rotation = relative_rotation,
+            .turn = turn,
+            .anchor = anchor,
+            .reference_root = reference_root,
+        };
+    }
+
+    /// A reference body's offset from the reference's root, turned: where it lands seen from the anchor.
+    pub fn fromRoot(anchoring: SuperMimicAnchoring, reference_position: Vec) Vec {
+        return rotate(anchoring.turn, reference_position - anchoring.reference_root);
+    }
+
+    /// Where a reference body's position lands.
+    pub fn position(anchoring: SuperMimicAnchoring, reference_position: Vec) Vec {
+        return anchoring.anchor + anchoring.fromRoot(reference_position);
+    }
+
+    /// A reference body's rotation, turned.
+    pub fn rotation(anchoring: SuperMimicAnchoring, reference_rotation: Quat) Quat {
+        return qmul(anchoring.turn, reference_rotation);
+    }
+};
+
 /// SuperMimic's tracking terms (`SuperMimicScales`) for `sim` against `reference`, both whole-body states in world
 /// space, `root` the character's root body.
 pub fn superMimicTrackingOver(
@@ -8701,22 +9377,17 @@ pub fn superMimicTrackingOver(
     scales: SuperMimicScales,
 ) SuperMimicTracking {
     comptime requireBodies(Bodies);
-    // The re-anchoring: the turn about the vertical is the heading of the roots' RELATIVE rotation, which differs
-    // from the difference of their headings when a root is tilted; the anchor is the character's ground position at
-    // the reference's height.
-    const relative_rotation: Quat = qmul(sim.rotation(root), conjugate(reference.rotation(root)));
-    const turn: Quat = quatFromAxisAngle(vec(0, 0, 1), headingAngle(relative_rotation));
+    const anchoring: SuperMimicAnchoring = .of(Bodies, sim, reference, root);
     const sim_root: Vec = sim.position(root);
-    const reference_root: Vec = reference.position(root);
-    const anchor: Vec = vec(sim_root[0], sim_root[1], reference_root[2]);
+    const reference_root: Vec = anchoring.reference_root;
     const bodies: usize = sim.count();
     var position_error_sum: f32 = 0;
     var rotation_error_sum: f32 = 0;
     var velocity_error_sum: f32 = 0;
     var angular_error_sum: f32 = 0;
     for (1..bodies) |body| {
-        const anchored_position: Vec = anchor + rotate(turn, reference.position(body) - reference_root);
-        const anchored_rotation: Quat = qmul(turn, reference.rotation(body));
+        const anchored_position: Vec = anchoring.position(reference.position(body));
+        const anchored_rotation: Quat = anchoring.rotation(reference.rotation(body));
         const position_gap: Vec = anchored_position - sim.position(body);
         const rotation_gap: f32 = angleBetween(anchored_rotation, sim.rotation(body));
         const velocity_gap: Vec = reference.velocity(body) - sim.velocity(body);
@@ -8755,6 +9426,494 @@ pub fn superMimicTrackingOver(
         .body_rotation_error = rotation_error,
         .root_position_error = root_position_error,
     };
+}
+
+/// Checks at compile time that `Sink` takes what the critic's view of a state writes (`superMimicCriticErrors`):
+/// `put(index, value)`, the view's number `index` - so a caller with no storage of its own, a GPU thread, writes each
+/// number straight to where it goes. A pointer to a struct offers its struct's public functions.
+fn requireCriticErrorSink(comptime Sink: type) void {
+    const Target: type = switch (@typeInfo(Sink)) {
+        .pointer => |pointer| pointer.child,
+        else => Sink,
+    };
+    if (!@hasDecl(Target, "put")) {
+        @compileError(@typeName(Sink) ++ " lacks `put`, which the critic's view writes its numbers through");
+    }
+}
+
+/// How many numbers the critic's view of a state's tracking has (`superMimicCriticErrors`), for a model of `bodies`
+/// bodies, the world among them: 3 for the root's error, 3 for each body of the character (every body but the
+/// world's, the root among them), 6 for the reference's turn.
+pub fn superMimicCriticErrorCount(bodies: usize) usize {
+    const character_bodies: usize = bodies - 1;
+    return 3 + 3 * character_bodies + 6;
+}
+
+/// THE CRITIC's VIEW OF ONE STATE's TRACKING (XMimic's `critic_features`, the numbers a value reads beyond the state
+/// and the goal): the root's error and every body's re-anchored error (`SuperMimicAnchoring`), each seen in the
+/// character's HEADING FRAME - the world turned about the vertical by the heading of the character's root, so the
+/// numbers stay the same as the character turns and walks - then the reference root's rotation relative to the
+/// character's root, as two axes (`twoAxis`: the first two columns of R_root^T R_ref_root, the continuous form a
+/// network reads). Written to `sink` number by number (`requireCriticErrorSink`), in this order:
+///
+///     root error         H^T (r_root - x_root)                         3
+///     body errors        H^T (anchored(r_b) - x_b), b = 1 .. n - 1     3 (n - 1)
+///     reference's turn   twoAxis(q_root^-1 q_ref_root)                 6
+///
+/// H the turn about the vertical by the root's heading. The body errors are the reward's position errors before they
+/// are squared and summed (`superMimicTrackingOver`, the same bodies, so the root's error and the bodies' have the
+/// lengths the reward's position terms read): the value reads their directions, where the reward reads only their
+/// size. The root's own body error is its height's, the anchor being at the reference's height. The three parts split
+/// a state's tracking as the reward does: a character holding the reference's pose exactly but standing aside from it
+/// and facing another way reads zero body errors, its drift across the floor in the root's error, and its turn from
+/// the reference's in the turn's two axes - the identity's (1, 0, 0, 0, 1, 0) when it faces the reference's way. The
+/// whole scene turned about the vertical reads the same numbers.
+pub fn superMimicCriticErrors(
+    comptime Bodies: type,
+    comptime Sink: type,
+    sim: Bodies,
+    reference: Bodies,
+    root: usize,
+    sink: Sink,
+) void {
+    comptime requireBodies(Bodies);
+    comptime requireCriticErrorSink(Sink);
+    const anchoring: SuperMimicAnchoring = .of(Bodies, sim, reference, root);
+    const sim_root: Vec = sim.position(root);
+    const sim_root_rotation: Quat = sim.rotation(root);
+    const up: Vec = vec(0, 0, 1);
+    const heading: Quat = quatFromAxisAngle(up, headingAngle(sim_root_rotation));
+    const into_heading_frame: Quat = conjugate(heading);
+    var number: usize = 0;
+    const root_error: Vec = rotate(into_heading_frame, anchoring.reference_root - sim_root);
+    // A vector's lane is chosen at compile time.
+    inline for (0..3) |axis| {
+        sink.put(number, root_error[axis]);
+        number += 1;
+    }
+    for (1..sim.count()) |body| {
+        const anchored_position: Vec = anchoring.position(reference.position(body));
+        const body_error: Vec = rotate(into_heading_frame, anchored_position - sim.position(body));
+        inline for (0..3) |axis| {
+            sink.put(number, body_error[axis]);
+            number += 1;
+        }
+    }
+    const reference_turn: Quat = qmul(conjugate(sim_root_rotation), reference.rotation(root));
+    const turn_axes: [6]f32 = twoAxis(reference_turn);
+    for (turn_axes) |value| {
+        sink.put(number, value);
+        number += 1;
+    }
+}
+
+/// THE TURN FROM `b` TO `a` AS A ROTATION VECTOR in the world's axes: the axis of a b^-1 times its angle, the angle
+/// `angleBetween` measures - the shorter way round. With b turned on the left by a small rotation vector d
+/// (b' = exp(d) b), the angle between them changes by minus this vector's direction dotted with d; so the gradient of
+/// the angle's square with respect to such a turn of b is -2 times this vector, and with respect to a's, +2 times it.
+/// Smooth through no turn at all: there the vector's length is twice the quaternion's vector part's.
+fn turnBetween(a: Quat, b: Quat) Vec {
+    var relative: Quat = qmul(a, conjugate(b));
+    if (relative[3] < 0.0) {
+        relative = -relative;
+    }
+    const axis_part: Vec = vec(relative[0], relative[1], relative[2]);
+    const half_sine: f32 = length3(axis_part);
+    // angle / sin(angle / 2) = 2 asin(s) / s, which tends to 2 as s vanishes.
+    const smallest_half_sine: f32 = 1.0e-6;
+    if (half_sine < smallest_half_sine) {
+        return axis_part * splat(2.0);
+    }
+    const bounded_half_sine: f32 = @min(1.0, half_sine);
+    const angle_per_half_sine: f32 = 2.0 * asinRad(bounded_half_sine) / half_sine;
+    return axis_part * splat(angle_per_half_sine);
+}
+
+/// HOW A ROTATION's HEADING (`headingAngle`) CHANGES as the rotation is turned on the left by a small rotation vector
+/// d in the world's axes: the gradient of the heading with respect to d. The facing direction f (where the rotation
+/// points x) moves by d x f; the heading atan2(f_y, f_x) moves by d_z less d's horizontal part along f, scaled by
+/// f_z over the facing's horizontal length squared:
+///
+///     d heading / d d  =  ( -f_x f_z / rho^2,  -f_y f_z / rho^2,  1 ),     rho^2 = f_x^2 + f_y^2
+///
+/// A level rotation's heading turns with the vertical alone. Facing straight up or down, it has no heading, and none
+/// of the gradient is given.
+fn headingGradient(rotation: Quat) Vec {
+    const facing: Vec = rotate(rotation, vec(1, 0, 0));
+    const horizontal_squared: f32 = facing[0] * facing[0] + facing[1] * facing[1];
+    const smallest_horizontal_squared: f32 = 1.0e-10;
+    if (horizontal_squared < smallest_horizontal_squared) {
+        return vec_zero;
+    }
+    const lean: f32 = facing[2] / horizontal_squared;
+    return vec(-facing[0] * lean, -facing[1] * lean, 1.0);
+}
+
+/// What a type receiving SuperMimic's tracking gradient must offer (`superMimicTrackingBackward`): a function for
+/// each kind of a body's gradient, by name, each taking the body and a vector in the world's axes - checked where the
+/// gradient is taken, so a missing one is named. A pointer to a struct offers its struct's public functions.
+fn requireTrackingGradientSink(comptime Sink: type) void {
+    const Target: type = switch (@typeInfo(Sink)) {
+        .pointer => |pointer| pointer.child,
+        else => Sink,
+    };
+    const writes = [_][]const u8{ "addPosition", "addRotation", "addVelocity", "addAngular" };
+    for (writes) |name| {
+        if (!@hasDecl(Target, name)) {
+            @compileError(@typeName(Sink) ++ " lacks `" ++ name ++ "`, which the tracking gradient writes");
+        }
+    }
+}
+
+/// THE GRADIENT OF SUPERMIMIC's TRACKING TOTAL (`superMimicTrackingOver`) with respect to the simulated character, the
+/// reference held still, times `total_gradient` - the total's own gradient in whatever is differentiated (-1 for a
+/// loss that is minus the reward). For each body, written to `sink` (`requireTrackingGradientSink`) so that a caller
+/// with no storage of its own - a GPU thread - takes each straight into what it was made of: its position's, its
+/// velocity's and its angular velocity's gradients in the world's axes, and its rotation's as a rotation vector in the
+/// world's axes - the change per radian of a turn applied to the body's rotation on the left. A body may be given
+/// several of a kind; the sink adds them.
+///
+/// The forward, taken apart. Each term is B = exp(-E / s^2), so dB / dE = -B / s^2, and the total's coefficient on
+/// each error is C = total_gradient x weight x (-B / s^2). Over the n bodies:
+///
+///     positions    E = mean |a_b - x_b|^2, a_b = anchor + turn(r_b - r_root) the reference re-anchored:
+///                    to x_b                   -2 C / n (a_b - x_b)
+///                    to the anchor's x and y  +2 C / n sum (a_b - x_b)   - the character's root across the floor
+///                    to the heading psi       +2 C / n sum (a_b - x_b) . (z x turn(r_b - r_root))
+///     rotations    E = mean angle(turn q_ref_b, q_b)^2:
+///                    to q_b                   -2 C / n turnBetween(turn q_ref_b, q_b)
+///                    to psi                   +2 C / n sum turnBetween(turn q_ref_b, q_b) . z
+///     velocities   E = mean |v_ref_b - v_b|^2, to v_b: -2 C / n (v_ref_b - v_b); the angular velocities alike
+///     root         E = |r_root - x_root|^2, to x_root: -2 C (r_root - x_root);
+///                  E = angle(q_ref_root, q_root)^2, to q_root: -2 C turnBetween(q_ref_root, q_root)
+///
+/// and the heading psi - of the roots' relative rotation q_root q_ref_root^-1 - reaches the root's rotation through
+/// `headingGradient`, turning that relative rotation as the root's own turns it. The reference's height in the anchor
+/// is the reference's: it takes nothing. Two passes over the bodies: the errors' sums first, for the terms' values
+/// that scale every gradient; then each body's gradient.
+pub fn superMimicTrackingBackward(
+    comptime Bodies: type,
+    comptime Sink: type,
+    sim: Bodies,
+    reference: Bodies,
+    root: usize,
+    scales: SuperMimicScales,
+    total_gradient: f32,
+    sink: Sink,
+) void {
+    comptime requireBodies(Bodies);
+    comptime requireTrackingGradientSink(Sink);
+    const up: Vec = vec(0, 0, 1);
+    const anchoring: SuperMimicAnchoring = .of(Bodies, sim, reference, root);
+    const sim_root: Vec = sim.position(root);
+    const reference_root: Vec = anchoring.reference_root;
+    const bodies: usize = sim.count();
+    const body_count: f32 = float(bodies - 1);
+    // The first pass: the errors, as the forward sums them.
+    var position_error_sum: f32 = 0;
+    var rotation_error_sum: f32 = 0;
+    var velocity_error_sum: f32 = 0;
+    var angular_error_sum: f32 = 0;
+    for (1..bodies) |body| {
+        const anchored_position: Vec = anchoring.position(reference.position(body));
+        const anchored_rotation: Quat = anchoring.rotation(reference.rotation(body));
+        const position_gap: Vec = anchored_position - sim.position(body);
+        const rotation_gap: f32 = angleBetween(anchored_rotation, sim.rotation(body));
+        const velocity_gap: Vec = reference.velocity(body) - sim.velocity(body);
+        const angular_gap: Vec = reference.angular(body) - sim.angular(body);
+        position_error_sum += dot3(position_gap, position_gap);
+        rotation_error_sum += rotation_gap * rotation_gap;
+        velocity_error_sum += dot3(velocity_gap, velocity_gap);
+        angular_error_sum += dot3(angular_gap, angular_gap);
+    }
+    const root_position_gap: Vec = reference_root - sim_root;
+    const root_rotation_gap: f32 = angleBetween(reference.rotation(root), sim.rotation(root));
+    // Each error's coefficient in the total, times the total's own gradient: weight x dB/dE.
+    const body_weight: f32 = total_gradient * scales.body_weight;
+    const root_weight: f32 = total_gradient * scales.root_weight;
+    const position_coefficient: f32 =
+        boundedTermSlope(position_error_sum / body_count, scales.body_position) * body_weight;
+    const rotation_coefficient: f32 =
+        boundedTermSlope(rotation_error_sum / body_count, scales.body_rotation) * body_weight;
+    const velocity_coefficient: f32 =
+        boundedTermSlope(velocity_error_sum / body_count, scales.body_velocity) * body_weight;
+    const angular_coefficient: f32 =
+        boundedTermSlope(angular_error_sum / body_count, scales.body_angular) * body_weight;
+    const root_position_coefficient: f32 =
+        boundedTermSlope(dot3(root_position_gap, root_position_gap), scales.root_position) * root_weight;
+    const root_rotation_coefficient: f32 =
+        boundedTermSlope(root_rotation_gap * root_rotation_gap, scales.root_rotation) * root_weight;
+    // The second pass: each body's gradient, and what the anchor and the heading gather from every body.
+    const per_body: f32 = 2.0 / body_count;
+    var anchor_gradient: Vec = vec_zero;
+    var heading_gradient: f32 = 0;
+    for (1..bodies) |body| {
+        const from_root: Vec = anchoring.fromRoot(reference.position(body));
+        const anchored_position: Vec = anchoring.anchor + from_root;
+        const anchored_rotation: Quat = anchoring.rotation(reference.rotation(body));
+        const position_gap: Vec = anchored_position - sim.position(body);
+        const rotation_turn: Vec = turnBetween(anchored_rotation, sim.rotation(body));
+        const velocity_gap: Vec = reference.velocity(body) - sim.velocity(body);
+        const angular_gap: Vec = reference.angular(body) - sim.angular(body);
+        const position_scale: f32 = per_body * position_coefficient;
+        const rotation_scale: f32 = per_body * rotation_coefficient;
+        sink.addPosition(body, position_gap * splat(-position_scale));
+        sink.addRotation(body, rotation_turn * splat(-rotation_scale));
+        sink.addVelocity(body, velocity_gap * splat(-per_body * velocity_coefficient));
+        sink.addAngular(body, angular_gap * splat(-per_body * angular_coefficient));
+        anchor_gradient += position_gap * splat(position_scale);
+        heading_gradient += position_scale * dot3(position_gap, cross(up, from_root));
+        heading_gradient += rotation_scale * rotation_turn[2];
+    }
+    // The root: the anchor across the floor, its own two terms, and the heading through its rotation.
+    const across_floor: Vec = vec(anchor_gradient[0], anchor_gradient[1], 0);
+    const root_position_gradient: Vec = root_position_gap * splat(-2.0 * root_position_coefficient);
+    sink.addPosition(root, across_floor + root_position_gradient);
+    const root_turn: Vec = turnBetween(reference.rotation(root), sim.rotation(root));
+    const root_rotation_gradient: Vec = root_turn * splat(-2.0 * root_rotation_coefficient);
+    const heading_through_root: Vec = headingGradient(anchoring.relative_rotation) * splat(heading_gradient);
+    sink.addRotation(root, root_rotation_gradient + heading_through_root);
+}
+
+/// Checks at compile time that `Gradients` gives what the critic's view's backward reads
+/// (`superMimicCriticErrorsBackward`): `get(index)`, the gradient of the view's number `index` - so that a caller with
+/// no storage of its own, a GPU thread, reads each straight from where it lies. A pointer to a struct offers its
+/// struct's public functions.
+fn requireCriticErrorGradients(comptime Gradients: type) void {
+    const Target: type = switch (@typeInfo(Gradients)) {
+        .pointer => |pointer| pointer.child,
+        else => Gradients,
+    };
+    if (!@hasDecl(Target, "get")) {
+        @compileError(@typeName(Gradients) ++ " lacks `get`, which the critic's view's backward reads gradients by");
+    }
+}
+
+/// The gradients of three of the view's numbers from `at`, as a vector (`superMimicCriticErrorsBackward`).
+fn criticErrorGradientVec(
+    comptime Gradients: type,
+    gradients: Gradients,
+    at: usize,
+) Vec {
+    return vec(gradients.get(at), gradients.get(at + 1), gradients.get(at + 2));
+}
+
+/// THE GRADIENT OF THE CRITIC's VIEW (`superMimicCriticErrors`) with respect to the simulated character, the reference
+/// held still: given the gradient of each of the view's numbers (`gradients`, `requireCriticErrorGradients`), each
+/// body's position's gradient in the world's axes and the root's rotation's as a rotation vector in the world's axes -
+/// the change per radian of a turn applied to it on the left - written to `sink` as the tracking gradient's are
+/// (`requireTrackingGradientSink`). The view reads no velocity, and of the rotations only the root's.
+///
+/// The forward, taken apart. With psi the heading of the root's rotation and H the turn about the vertical by it, phi
+/// the heading of the roots' relative rotation q_root q_ref_root^-1 and the anchoring's turn by it
+/// (`SuperMimicAnchoring`), and g_0, g_b, G_x, G_y the gradients of the root's error, body b's error and the turn's
+/// two axes:
+///
+///     root error     e_0 = H^T (r_root - x_root)            to x_root        -H g_0
+///                                                            to psi           -g_0 . (z x e_0)
+///     body errors    e_b = H^T (a_b - x_b),                  to x_b           -H g_b
+///                    a_b = anchor + turn(r_b - r_root)       to the anchor    +H g_b, x_root's across the floor
+///                                                            to phi           (H g_b) . (z x turn(r_b - r_root))
+///                                                            to psi           -g_b . (z x e_b)
+///     the turn       the columns R_root^T R_ref e_x, R_root^T R_ref e_y of R_root^T R_ref_root:
+///                    to the root's turn                      sum over the two of (R_root G_c) x (R_ref_root e_c)
+///
+/// H^T e turns by -psi, so a change of psi turns each error about the vertical: -z x e. A turn d of the root on the
+/// left changes R_root^T R_ref by -R_root^T [d]x R_ref, so a column's gradient G reaches d as (R_root G) x (R_ref e).
+/// psi and phi reach the root's rotation through `headingGradient` - psi from the root's own rotation, phi from the
+/// relative one, which a turn of the root turns alike. The root is one of the bodies: its own error is its height's,
+/// what its x_b takes across the floor coming back through the anchor. The reference's height in the anchor is the
+/// reference's: it takes nothing.
+pub fn superMimicCriticErrorsBackward(
+    comptime Bodies: type,
+    comptime Gradients: type,
+    comptime Sink: type,
+    sim: Bodies,
+    reference: Bodies,
+    root: usize,
+    gradients: Gradients,
+    sink: Sink,
+) void {
+    comptime requireBodies(Bodies);
+    comptime requireCriticErrorGradients(Gradients);
+    comptime requireTrackingGradientSink(Sink);
+    const up: Vec = vec(0, 0, 1);
+    const anchoring: SuperMimicAnchoring = .of(Bodies, sim, reference, root);
+    const sim_root: Vec = sim.position(root);
+    const sim_root_rotation: Quat = sim.rotation(root);
+    const heading: Quat = quatFromAxisAngle(up, headingAngle(sim_root_rotation));
+    const into_heading_frame: Quat = conjugate(heading);
+    var number: usize = 0;
+    // The root's error: its place's gradient, and what it gives the heading.
+    const root_error: Vec = rotate(into_heading_frame, anchoring.reference_root - sim_root);
+    const root_error_gradient: Vec = criticErrorGradientVec(Gradients, gradients, number);
+    number += 3;
+    const root_error_gradient_in_world: Vec = rotate(heading, root_error_gradient);
+    var heading_gradient: f32 = -dot3(root_error_gradient, cross(up, root_error));
+    // Each body's error: its place's gradient, and what it gives the anchor, the anchoring's turn and the heading.
+    var anchor_gradient: Vec = vec_zero;
+    var turn_gradient: f32 = 0;
+    for (1..sim.count()) |body| {
+        const from_root: Vec = anchoring.fromRoot(reference.position(body));
+        const anchored_position: Vec = anchoring.anchor + from_root;
+        const body_error: Vec = rotate(into_heading_frame, anchored_position - sim.position(body));
+        const body_error_gradient: Vec = criticErrorGradientVec(Gradients, gradients, number);
+        number += 3;
+        const body_error_gradient_in_world: Vec = rotate(heading, body_error_gradient);
+        sink.addPosition(body, -body_error_gradient_in_world);
+        anchor_gradient += body_error_gradient_in_world;
+        turn_gradient += dot3(body_error_gradient_in_world, cross(up, from_root));
+        heading_gradient -= dot3(body_error_gradient, cross(up, body_error));
+    }
+    // The reference's turn as two axes: each axis's gradient turned into the world, crossed with the reference's axis.
+    const x_axis_gradient: Vec = criticErrorGradientVec(Gradients, gradients, number);
+    const y_axis_gradient: Vec = criticErrorGradientVec(Gradients, gradients, number + 3);
+    const reference_root_rotation: Quat = reference.rotation(root);
+    const reference_x_axis: Vec = rotate(reference_root_rotation, vec(1, 0, 0));
+    const reference_y_axis: Vec = rotate(reference_root_rotation, vec(0, 1, 0));
+    const through_x_axis: Vec = cross(rotate(sim_root_rotation, x_axis_gradient), reference_x_axis);
+    const through_y_axis: Vec = cross(rotate(sim_root_rotation, y_axis_gradient), reference_y_axis);
+    // The root: its own error's place and the anchor across the floor; its turn through the reference's turn, the
+    // heading and the anchoring's turn.
+    const across_floor: Vec = vec(anchor_gradient[0], anchor_gradient[1], 0);
+    sink.addPosition(root, across_floor - root_error_gradient_in_world);
+    const through_heading: Vec = headingGradient(sim_root_rotation) * splat(heading_gradient);
+    const through_anchoring: Vec = headingGradient(anchoring.relative_rotation) * splat(turn_gradient);
+    sink.addRotation(root, through_x_axis + through_y_axis + through_heading + through_anchoring);
+}
+
+/// THE CONTACT TERM's FEET for one character's state (`superMimicContactOver`): the two bodies a foot's contact is read
+/// from - each foot's own body, whose origin rides at the ankle - and, a foot each, the origin's height under which it
+/// counts as down, in metres: that foot's own floor in the goal's clip plus the reference rule's margin
+/// (`ReferenceContactRule`), the height the reference's own contacts were read against - so the character's contacts
+/// and the reference's are read alike in every clip. One height for all clips would misread them: the floors of a
+/// lying get-up's ankles sit centimetres below a standing walk's, a few of the sigmoid's widths.
+pub const ContactFeet = struct {
+    bodies: [2]usize,
+    heights: [2]f32,
+};
+
+/// HOW FAR DOWN A FOOT IS, from 0 to 1: a sigmoid of its height `height` under `contact_height`, `width` wide,
+/// 1 / (1 + exp((height - contact_height) / width)) - one half at the height, 0.88 two widths below it, 0.12 two above.
+pub fn footContact(height: f32, contact_height: f32, width: f32) f32 {
+    const widths_above: f32 = (height - contact_height) / width;
+    return 1.0 / (1.0 + @exp(widths_above));
+}
+
+/// INSTANTTRACK's CONTACT TERM, which BlinkMimic adds to SuperMimic's reward in imagination alone (at
+/// `SuperMimicScales.contact_weight`; the simulator's reward has none): each foot's contact against the reference's,
+/// and its slip where the reference's foot is down. Per foot, with c its contact (`footContact`), c_ref the
+/// reference's (0 or 1, `referenceFootContacts`) and v its velocity,
+///
+///     r_foot = (1 - (c - c_ref)^2) + c_ref exp(-|v_xy|^2 / s^2)          s = `contact_slip_scale`
+///
+/// the first part 1 when the two contacts agree and 0 when they are opposite; the second 1 for a foot down where the
+/// reference's is and not sliding, falling as it skates. The term is their mean over the two feet: at most 2.
+pub fn superMimicContactOver(
+    comptime Bodies: type,
+    sim: Bodies,
+    feet: ContactFeet,
+    reference_contacts: [2]f32,
+    scales: SuperMimicScales,
+) f32 {
+    comptime requireBodies(Bodies);
+    const slip_scale_squared: f32 = scales.contact_slip_scale * scales.contact_slip_scale;
+    var foot_sum: f32 = 0;
+    for (feet.bodies, feet.heights, reference_contacts) |foot, contact_height, reference_contact| {
+        const position: Vec = sim.position(foot);
+        const velocity: Vec = sim.velocity(foot);
+        const contact: f32 = footContact(position[2], contact_height, scales.contact_width);
+        const contact_gap: f32 = contact - reference_contact;
+        const slip: f32 = velocity[0] * velocity[0] + velocity[1] * velocity[1];
+        const planted: f32 = reference_contact * @exp(-slip / slip_scale_squared);
+        foot_sum += 1.0 - contact_gap * contact_gap + planted;
+    }
+    return foot_sum / 2.0;
+}
+
+/// THE CONTACT TERM's GRADIENT (`superMimicContactOver`'s), times `term_gradient` - the gradient with respect to the
+/// term itself - with respect to each foot's position and velocity, written to `sink` as the tracking terms' are
+/// (`requireTrackingGradientSink`). Per foot, with c = footContact(z), whose slope is dc/dz = -c (1 - c) / width:
+///
+///     d r_foot / d z      = -2 (c - c_ref) dc/dz                              the foot's height alone
+///     d r_foot / d v_xy   = -2 c_ref exp(-|v_xy|^2 / s^2) v_xy / s^2          its velocity across the floor
+///
+/// each halved by the mean over the feet. A foot far above or below the height has a slope of nearly 0 there: the
+/// term pulls a foot down only near where it would land.
+pub fn superMimicContactBackward(
+    comptime Bodies: type,
+    comptime Sink: type,
+    sim: Bodies,
+    feet: ContactFeet,
+    reference_contacts: [2]f32,
+    scales: SuperMimicScales,
+    term_gradient: f32,
+    sink: Sink,
+) void {
+    comptime requireBodies(Bodies);
+    comptime requireTrackingGradientSink(Sink);
+    const slip_scale_squared: f32 = scales.contact_slip_scale * scales.contact_slip_scale;
+    const foot_gradient: f32 = term_gradient / 2.0;
+    for (feet.bodies, feet.heights, reference_contacts) |foot, contact_height, reference_contact| {
+        const position: Vec = sim.position(foot);
+        const velocity: Vec = sim.velocity(foot);
+        const contact: f32 = footContact(position[2], contact_height, scales.contact_width);
+        const contact_gap: f32 = contact - reference_contact;
+        const contact_slope: f32 = -contact * (1.0 - contact) / scales.contact_width;
+        const height_gradient: f32 = -2.0 * contact_gap * contact_slope * foot_gradient;
+        const slip: f32 = velocity[0] * velocity[0] + velocity[1] * velocity[1];
+        const planted: f32 = reference_contact * @exp(-slip / slip_scale_squared);
+        const across_floor_factor: f32 = -2.0 * planted / slip_scale_squared * foot_gradient;
+        const across_floor: Vec = vec(velocity[0] * across_floor_factor, velocity[1] * across_floor_factor, 0);
+        sink.addPosition(foot, vec(0, 0, height_gradient));
+        sink.addVelocity(foot, across_floor);
+    }
+}
+
+/// BLINKMIMIC's REFERENCE FOOT CONTACTS (its `--ref_contact_fix`): a reference foot is down at a frame where it is
+/// lower than its clip's own floor plus `margin` and slower across the floor than `speed`. Its floor is the
+/// `floor_quantile` of its heights over the clip's frames, so a clip that stands a little high or low reads its feet
+/// down all the same.
+pub const ReferenceContactRule = struct {
+    /// Metres above the floor a foot may be and still be down.
+    margin: f32 = 0.015,
+    /// Metres a second: a foot moving faster across the floor is not down, however low.
+    speed: f32 = 0.5,
+    /// The share of a clip's frames whose foot is at or below its floor.
+    floor_quantile: f32 = 0.05,
+};
+
+/// THE `share` QUANTILE of `values` - 0 the least, 1 the most: the values sorted into `scratch` (as long as they are),
+/// then read at share x (count - 1), between the two values around it on a straight line, as numpy's default reads it.
+pub fn quantileOf(values: []const f32, share: f32, scratch: []f32) f32 {
+    const fits: bool = values.len > 0 and scratch.len == values.len;
+    assertf(fits, @src(), "the quantile of {d} values, in {d} of scratch", .{ values.len, scratch.len });
+    @memcpy(scratch, values);
+    sortSlice(f32, scratch, {}, ascending(f32));
+    const place: f32 = share * float(values.len - 1);
+    const below: usize = @trunc(place);
+    const above: usize = @min(below + 1, values.len - 1);
+    const past_below: f32 = place - float(below);
+    return scratch[below] + past_below * (scratch[above] - scratch[below]);
+}
+
+/// ONE FOOT's REFERENCE CONTACTS OVER A CLIP (`ReferenceContactRule`): from its height and its speed across the floor
+/// at every frame, 1 where the foot is down and 0 elsewhere, into `contacts`. `scratch` holds a number a frame.
+/// Returns the foot's floor in the clip.
+pub fn referenceFootContacts(
+    heights: []const f32,
+    floor_speeds: []const f32,
+    rule: ReferenceContactRule,
+    scratch: []f32,
+    contacts: []f32,
+) f32 {
+    const floor_height: f32 = quantileOf(heights, rule.floor_quantile, scratch);
+    const down_below: f32 = floor_height + rule.margin;
+    for (heights, floor_speeds, contacts) |height, speed, *contact| {
+        const is_down: bool = height < down_below and speed < rule.speed;
+        contact.* = if (is_down) 1 else 0;
+    }
+    return floor_height;
 }
 
 /// One number's change between two actions, squared - what SuperMimic's action rate sums over an action's numbers, in
@@ -8918,6 +10077,335 @@ pub fn clampBalls(m: *const Model, boxes: []const ?RotationBox, pose: []f32) voi
     }
 }
 
+// =============================================================================
+// THE POSE COMMAND: a servo target given outright, each number in units of its joint's range
+// =============================================================================
+
+/// THE RANGE A JOINT's POSE COMMAND SPANS. A tracker's action is an offset on its reference (`applyAction`); a
+/// command with no reference under it is the servo's target given outright, a number per actuated dof, and each
+/// number says where in its joint's range the target lies: -1 at one end, 1 at the other, 0 in the middle. Every
+/// number then has the same scale whatever its joint's reach - a hip that swings a radian and a half and a wrist that
+/// turns a few tenths alike - so a network's error in a command is the same share of every joint's motion.
+///
+/// A joint's VALUE is its coordinates measured from the range's `origin`, a number per dof (`poseCommandValueOf`), and
+/// a command c lands at
+///
+///     value = middle + half width x c          lane by lane, c held between -1 and 1 where the range is `held`
+///
+///     joint            origin                    value                                     the range's two ends
+///     ball, boxed      its box's center          the turn from the center to it, as a      its box's corners
+///                                                rotation vector (`rotationVectorOf`)
+///     hinge, slide     zero                      its position                              its two limits
+///       with limits
+///     any other        its rest coordinates      its offset from rest, as an action's      the tracker's reach,
+///                                                offset is: a ball's turn on the right     -scale and +scale
+///
+/// A box or limits HOLD a command at -1 and 1, so a target never lies where the captures never went, as a tracker's
+/// targets do not (`ballTargetInBox`, `clampHinges`); the tracker's reach holds none, as an offset on a joint without
+/// limits is held nowhere. The command of a pose is the mapping undone (`poseCommandOf`). The lanes past a joint's own
+/// dofs, and every fourth lane, have a middle of zero and a half width of one, so their command is zero.
+///
+/// A ball's turn is measured from its box's center, the captures' mean rotation, as the box itself measures it: every
+/// captured rotation then sits far from the half turn where a rotation vector flips, and the box's corners are the
+/// command's -1 and 1 in each of its three numbers.
+pub const PoseCommandRange = struct {
+    /// Where the joint's values are measured from (`poseCommandValueOf`).
+    origin: JointCoordinates,
+    /// The value at a command of zero, and how far a command of one moves it - lane by lane, every half width
+    /// positive.
+    middle: Vec,
+    half_width: Vec,
+    /// Whether a command past -1 or 1 is held there.
+    held: bool,
+
+    /// A boxed ball's range: its box (`RotationBox`) about its center.
+    pub fn ofBox(box: RotationBox) PoseCommandRange {
+        const middle: Vec = splat(0.5) * (box.low + box.high);
+        const half_width: Vec = splat(0.5) * (box.high - box.low);
+        const range: PoseCommandRange = .{
+            .origin = .ofBall(box.center),
+            .middle = .{ middle[0], middle[1], middle[2], 0 },
+            .half_width = .{ half_width[0], half_width[1], half_width[2], 1 },
+            .held = true,
+        };
+        return range;
+    }
+
+    /// A hinge's or a slide's range between its two limits, `limits[0]` below `limits[1]`, its position measured
+    /// from zero.
+    pub fn ofLimits(limits: [2]f32) PoseCommandRange {
+        const range: PoseCommandRange = .{
+            .origin = .ofSingle(0),
+            .middle = .{ 0.5 * (limits[0] + limits[1]), 0, 0, 0 },
+            .half_width = .{ 0.5 * (limits[1] - limits[0]), 1, 1, 1 },
+            .held = true,
+        };
+        return range;
+    }
+
+    /// A joint with neither a box nor limits: the tracker's reach (`reach`, its action scale) either way about its
+    /// rest coordinates `rest`, never held - a ball's three numbers, a hinge's or a slide's one.
+    pub fn ofReach(
+        joint_type: JointType,
+        rest: JointCoordinates,
+        reach: f32,
+    ) PoseCommandRange {
+        const is_ball: bool = joint_type == .ball;
+        const second_reach: f32 = if (is_ball) reach else 1;
+        const range: PoseCommandRange = .{
+            .origin = rest,
+            .middle = splat(0),
+            .half_width = .{ reach, second_reach, second_reach, 1 },
+            .held = false,
+        };
+        return range;
+    }
+};
+
+/// ONE JOINT's VALUE (`PoseCommandRange`): its coordinates measured from the range's origin, a number per dof - a
+/// ball's turn from the origin as a rotation vector, the shorter way round; a hinge's or a slide's position less the
+/// origin's. A function of values, so robotgpu's kernels call it on a world's joint as the CPU calls it on a pose.
+pub fn poseCommandValueOf(
+    joint_type: JointType,
+    range: PoseCommandRange,
+    coordinates: JointCoordinates,
+) Vec {
+    return switch (joint_type) {
+        .ball => rotationVectorOf(qmul(conjugate(range.origin.ballOrientation()), coordinates.ballOrientation())),
+        .slide, .hinge => vec(coordinates.single() - range.origin.single(), 0, 0),
+        .free => splat(0),
+    };
+}
+
+/// The coordinates a joint's value stands for (`poseCommandValueOf` undone): a ball's origin turned on the right by
+/// the value's rotation, as an action's offset turns a ball (`integrateJointPosition`); a hinge's or a slide's origin
+/// moved by it.
+pub fn poseCommandCoordinatesOf(
+    joint_type: JointType,
+    range: PoseCommandRange,
+    value: Vec,
+) JointCoordinates {
+    return switch (joint_type) {
+        .ball => .ofBall(qmul(range.origin.ballOrientation(), rotationOfVector(value))),
+        .slide, .hinge => .ofSingle(range.origin.single() + value[0]),
+        .free => range.origin,
+    };
+}
+
+/// ONE JOINT's TARGET FROM ITS POSE COMMAND (`PoseCommandRange`): each number held between -1 and 1 where the range
+/// holds, placed in the range - value = middle + half width x command - and turned into coordinates. A function of
+/// values: robotgpu's `reference_targets` forms a world's targets with it as `poseCommandTargets` forms a pose's.
+pub fn poseCommandTarget(
+    joint_type: JointType,
+    range: PoseCommandRange,
+    command: Vec,
+) JointCoordinates {
+    const held_command: Vec = if (range.held) clamp(command, splat(-1), splat(1)) else command;
+    const value: Vec = range.middle + range.half_width * held_command;
+    return poseCommandCoordinatesOf(joint_type, range, value);
+}
+
+/// ONE JOINT's POSE COMMAND OF ITS COORDINATES: where in its range the joint stands, a number per dof - the target's
+/// mapping undone (`poseCommandTarget`), back to the command of a target made inside its range, to the rounding of a
+/// turn's way to a rotation vector and back. Past a box or a limit a number passes -1 or 1: a body pushed beyond its
+/// captures reads as such. The reading of a body's pose in its command's units, and the re-expression of any target -
+/// a tracker's among them - as a pose command.
+pub fn poseCommandOf(
+    joint_type: JointType,
+    range: PoseCommandRange,
+    coordinates: JointCoordinates,
+) Vec {
+    const value: Vec = poseCommandValueOf(joint_type, range, coordinates);
+    return (value - range.middle) / range.half_width;
+}
+
+/// AN ACTION BEFORE AS A POLICY ASKED OUTSIDE ITS OWN ACTIONS READS IT: `offset`, one number of a tracker's offsets,
+/// held inside `bound` either way.
+///
+/// A policy reads the action given at the decision before, and it has only ever read its own: offsets of the size
+/// its own choices have. Asked at a state another actor reached - a student's lane, read as a tracker's offsets
+/// (`trackerOffsetsOfPoseCommands`) - that input can be several times larger, a command far from the reference, and
+/// a network's answer so far from its data is a guess. Held at the bound, number by number, the input is the
+/// nearest action before the policy knows: the numbers inside the bound are read as they are, and the policy
+/// answers for that state. The bound is not a constant - a policy's last layer is linear, its actions as large as
+/// its training made them - so it is measured: the size of the trackers' own actions beside the lane
+/// (robotgpu_host's `Sim.readStudentLane`). A bound of zero reads every number as zero, the action before of an
+/// episode's first decision.
+///
+/// ONLY THE READING IS HELD. The decision filter's state is the true action before: the policy's answer is still
+/// given from it, so what it teaches moves the real command toward where the policy aims.
+pub fn heldActionBefore(offset: f32, bound: f32) f32 {
+    return clamp(offset, -bound, bound);
+}
+
+/// AN EXPLORATION's SPREAD IN A POSE COMMAND's UNITS, lane by lane of a joint's range: the spread that moves the
+/// servo's target as far as `spread` moves a tracker's.
+///
+/// An exploration adds noise to the numbers a policy chose, and a number means another distance in each form. A
+/// tracker's number is an offset in units of its reach (`reach`, its action scale): one unit moves the target `reach`
+/// radians, whatever the joint. A pose command's number is a place in the joint's range: one unit moves the target
+/// the range's half width, a hip's far and a wrist's little.
+///
+///     a tracker's number    target moves   spread x reach              the same for every joint
+///     a pose command's      target moves   spread x half width         by the joint's own range
+///
+///     the command's spread for the tracker's radians:   spread x reach / half width
+///
+/// The servo's torque is its stiffness times the target's distance, so equal radians are equal torques: a world
+/// commanded by pose explored at this spread is shaken as hard as a tracker explored at `spread`. Unscaled, the
+/// same 0.1 at a reach of 0.6 rad would move a joint whose range is a radian and a half wide by 0.075 rad where the
+/// tracker's moves 0.06, and a joint whose range is a fifth of a radian wide by 0.01. A range that is the tracker's
+/// reach itself (`PoseCommandRange.ofReach`) gives the spread back. The lanes past a joint's own dofs hold no
+/// command, and their spread is read by nothing.
+pub fn poseCommandSpread(range: PoseCommandRange, reach: f32, spread: f32) Vec {
+    const target_spread: Vec = splat(spread * reach);
+    return target_spread / range.half_width;
+}
+
+/// JOINT `joint`'s POSE COMMAND RANGE on model `m` (`PoseCommandRange`): a ball's rotation box where `boxes` has one
+/// for it, a hinge's or a slide's limits where it has them, else the tracker's reach `reach` about its rest coordinates
+/// - the rule robotgpu's kernels follow from the device's tables. `boxes` is a fleet's (`rotationBoxes`), or empty for
+/// none.
+pub fn poseCommandRange(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    joint: usize,
+    reach: f32,
+) PoseCommandRange {
+    const joint_type: JointType = m.joint_type[joint];
+    const has_box_slot: bool = joint < boxes.len;
+    if (joint_type == .ball and has_box_slot) {
+        if (boxes[joint]) |box| {
+            return .ofBox(box);
+        }
+    }
+    const may_have_limits: bool = joint_type == .hinge or joint_type == .slide;
+    if (may_have_limits) {
+        if (m.joint_range[joint]) |limits| {
+            return .ofLimits(limits);
+        }
+    }
+    const rest: JointCoordinates = readJointCoordinates(m, joint, m.reference_joint_positions);
+    return .ofReach(joint_type, rest, reach);
+}
+
+/// EVERY ACTUATED JOINT's POSE COMMAND of `pose` (`poseCommandOf`), a model's coordinates: into `out`, a number per
+/// actuated dof in the action's order (`actionSize`) - a free joint's dofs none, as no servo drives them.
+pub fn poseCommandsOf(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    reach: f32,
+    pose: []const f32,
+    out: []f32,
+) void {
+    const sizes_match: bool = pose.len == m.coordinate_count and out.len == actionSize(m);
+    assertf(sizes_match, @src(), "poseCommandsOf: pose {d} (wants {d}), out {d} (wants {d})", .{
+        pose.len,
+        m.coordinate_count,
+        out.len,
+        actionSize(m),
+    });
+    const root_dofs: usize = rootDofCount(m);
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
+        const coordinates: JointCoordinates = readJointCoordinates(m, joint, pose);
+        const command: [4]f32 = poseCommandOf(joint_type, range, coordinates);
+        const first_number: usize = m.joint_first_dof[joint] - root_dofs;
+        const dof_count: usize = joint_type.dofCount();
+        @memcpy(out[first_number..][0..dof_count], command[0..dof_count]);
+    }
+}
+
+/// THE SERVO's TARGETS OF A POSE COMMAND (`poseCommandTarget`): every actuated joint's target from its numbers of
+/// `commands` (a number per actuated dof, `actionSize`), into the model's coordinates `out` - a free joint's copied
+/// from `free_from`, as no servo drives it.
+pub fn poseCommandTargets(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    reach: f32,
+    commands: []const f32,
+    free_from: []const f32,
+    out: []f32,
+) void {
+    const sizes_match: bool = commands.len == actionSize(m) and
+        free_from.len == m.coordinate_count and out.len == m.coordinate_count;
+    assertf(sizes_match, @src(), "poseCommandTargets: commands {d} (wants {d}), poses {d} and {d} (want {d})", .{
+        commands.len,
+        actionSize(m),
+        free_from.len,
+        out.len,
+        m.coordinate_count,
+    });
+    const root_dofs: usize = rootDofCount(m);
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            writeJointCoordinates(m, joint, readJointCoordinates(m, joint, free_from), out);
+            continue;
+        }
+        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
+        const first_number: usize = m.joint_first_dof[joint] - root_dofs;
+        var command_numbers: [4]f32 = @splat(0);
+        const dof_count: usize = joint_type.dofCount();
+        @memcpy(command_numbers[0..dof_count], commands[first_number..][0..dof_count]);
+        const command: Vec = command_numbers;
+        const target: JointCoordinates = poseCommandTarget(joint_type, range, command);
+        writeJointCoordinates(m, joint, target, out);
+    }
+}
+
+/// A POSE COMMAND IN A TRACKER's FORM: every actuated joint's offset on `reference_pose` (a model's coordinates) that
+/// aims where its numbers of `commands` aim - the command's target (`poseCommandTarget`) less the reference in
+/// velocity space (`jointPositionDifference`: a hinge's angle between, a ball's turn composed on the reference's
+/// right, the shorter way round), over the action's scale `scale` - into `out`, a number per actuated dof in the
+/// action's order (`actionSize`). The inverse of the integration a tracker's target is made by (`applyAction`): a
+/// tracker given these offsets on this reference aims at the command's target, to rounding, and its clamps after
+/// change nothing, the command's target being inside its box or limits where its range holds. `scale` is also the
+/// reach of a joint with neither box nor limits (`poseCommandRange`), as a fleet's action scale is both.
+/// robotgpu's `recordCommandAsTracker` re-expresses a world's decision so, joint by joint on the device.
+pub fn trackerOffsetsOfPoseCommands(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    scale: f32,
+    reference_pose: []const f32,
+    commands: []const f32,
+    out: []f32,
+) void {
+    const sizes_match: bool = reference_pose.len == m.coordinate_count and
+        commands.len == actionSize(m) and out.len == actionSize(m);
+    assertf(sizes_match, @src(), "trackerOffsetsOfPoseCommands: reference {d} (wants {d}), commands {d} and out " ++
+        "{d} (want {d})", .{
+        reference_pose.len,
+        m.coordinate_count,
+        commands.len,
+        out.len,
+        actionSize(m),
+    });
+    const root_dofs: usize = rootDofCount(m);
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, scale);
+        const first_number: usize = m.joint_first_dof[joint] - root_dofs;
+        var command_numbers: [4]f32 = @splat(0);
+        const dof_count: usize = joint_type.dofCount();
+        @memcpy(command_numbers[0..dof_count], commands[first_number..][0..dof_count]);
+        const command: Vec = command_numbers;
+        const target: JointCoordinates = poseCommandTarget(joint_type, range, command);
+        const reference: JointCoordinates = readJointCoordinates(m, joint, reference_pose);
+        const displacement: JointVelocity = jointPositionDifference(joint_type, reference, target, 1.0);
+        for (0..dof_count) |dof_offset| {
+            out[first_number + dof_offset] = displacement.numbers[dof_offset] / scale;
+        }
+    }
+}
+
 /// SUPERMIMIC's JOINT-LIMIT TERM: every limited hinge's and slide's excess past its soft limit (`jointLimitExcess`),
 /// and every boxed ball's excess past its box (`ballBoxExcess`), summed in joint order.
 pub fn superMimicJointLimitExcess(
@@ -8937,6 +10425,159 @@ pub fn superMimicJointLimitExcess(
         excess += jointLimitExcess(coordinates, m.joint_type[joint], range, soft_limit_share);
     }
     return excess;
+}
+
+/// THE BALL's ROTATION BETWEEN TWO BODIES: the turn a ball joint makes, recovered from the world rotations of the body
+/// it moves and of the body's parent. `kinematics` composes the body's as its parent's, then its rest rotation `rest`
+/// in the parent's frame, then the ball's - R = R_parent rest q - so q = (R_parent rest)^-1 R.
+pub fn ballRotationOf(parent_rotation: Quat, rest: Quat, body_rotation: Quat) Quat {
+    const rest_in_world: Quat = qmul(parent_rotation, rest);
+    return qmul(conjugate(rest_in_world), body_rotation);
+}
+
+/// THE GRADIENT THROUGH `rotationVectorOf`: given a function's gradient with respect to the rotation vector v of a
+/// rotation q - `gradient` - its gradient with respect to a small turn of q on the left (q' = exp(e) q), a rotation
+/// vector in the axes q lives in. A turn e moves v by J^-1(v) e, J^-1 the inverse of the rotations' left Jacobian, so
+/// the gradient is its transpose's product, with theta = |v|:
+///
+///     J^-T(v) g = g + (1/2) v x g + c v x (v x g),      c = 1/theta^2 - cos(theta/2) / (2 theta sin(theta/2))
+///
+/// c tends to 1/12 as theta vanishes, where its two parts cancel in f32; under a tenth of a radian it is their series,
+/// 1/12 + theta^2/720, whose next term is under 4e-9 there. At a half turn it is 1/pi^2: finite all the way.
+pub fn rotationVectorOfBackward(rotation_vector: Vec, gradient: Vec) Vec {
+    const angle: f32 = length3(rotation_vector);
+    const series_below: f32 = 0.1;
+    const half_angle: f32 = 0.5 * angle;
+    const second_order: f32 = if (angle < series_below)
+        1.0 / 12.0 + angle * angle / 720.0
+    else
+        1.0 / (angle * angle) - @cos(half_angle) / (2.0 * angle * @sin(half_angle));
+    const across: Vec = cross(rotation_vector, gradient);
+    const across_twice: Vec = cross(rotation_vector, across);
+    return gradient + across * splat(0.5) + across_twice * splat(second_order);
+}
+
+/// How the excess past one box component changes with the rotation vector's component: 1 above the box's high, -1
+/// below its low, 0 inside (`ballBoxExcess` sums the distances outside).
+fn boxExcessSlope(component: f32, low: f32, high: f32) f32 {
+    const slope: f32 = if (component > high) 1.0 else if (component < low) -1.0 else 0.0;
+    return slope;
+}
+
+/// What a type of ball limits must offer the joint-limit term on bodies - `ModelBallLimits`' functions, by name:
+/// checked where the term is taken, so a missing one is named rather than found deep in an instantiation.
+fn requireBallLimits(comptime Limits: type) void {
+    const reads = [_][]const u8{ "boxed", "parent", "rest", "box" };
+    for (reads) |name| {
+        if (!@hasDecl(Limits, name)) {
+            @compileError(@typeName(Limits) ++ " lacks `" ++ name ++ "`, which the joint-limit term on bodies reads" ++
+                " (see ModelBallLimits)");
+        }
+    }
+}
+
+/// EACH BODY's BALL LIMIT AS THE MODEL HAS IT, for the joint-limit term on bodies (`superMimicBodiesLimitExcess`): a
+/// body hung from its parent by one ball with a rotation box (`rotationBoxes`, the fleet's) is limited - by that box,
+/// past its rest rotation in its parent's frame. Every other body - the world, a free root, a body on hinges or on
+/// more than one joint - is not.
+pub const ModelBallLimits = struct {
+    m: *const Model,
+    /// Each joint's box, null for a joint that is not a ball (`rotationBoxes`).
+    boxes: []const ?RotationBox,
+
+    /// The ball joint body `body` hangs by, if it hangs by one ball alone and the ball has a box.
+    fn boxedBall(limits: ModelBallLimits, body: usize) ?u32 {
+        const m: *const Model = limits.m;
+        const single_joint: bool = m.body_joint_count[body] == 1;
+        if (!single_joint) {
+            return null;
+        }
+        const joint: u32 = m.body_first_joint[body];
+        const has_box: bool = m.joint_type[joint] == .ball and limits.boxes[joint] != null;
+        return if (has_box) joint else null;
+    }
+
+    pub fn boxed(limits: ModelBallLimits, body: usize) bool {
+        return limits.boxedBall(body) != null;
+    }
+    pub fn parent(limits: ModelBallLimits, body: usize) usize {
+        return limits.m.body_parent[body];
+    }
+    pub fn rest(limits: ModelBallLimits, body: usize) Quat {
+        return limits.m.body_rest_rotation[body];
+    }
+    pub fn box(limits: ModelBallLimits, body: usize) RotationBox {
+        const joint: u32 = limits.boxedBall(body).?;
+        return limits.boxes[joint].?;
+    }
+};
+
+/// SUPERMIMIC's JOINT-LIMIT TERM ON BODIES: every body hung from its parent by one boxed ball (`limits.boxed`), its
+/// ball's rotation recovered from the two bodies' (`ballRotationOf`) and its excess past its box (`ballBoxExcess`),
+/// summed in body order. For a model whose jointed bodies each hang by one ball - Geno's - it is
+/// `superMimicJointLimitExcess` of the pose the bodies hold: so a state that holds bodies and no joint coordinates,
+/// an imagined one, is charged the judge's term. A hinge or a slide is not read from bodies.
+pub fn superMimicBodiesLimitExcess(
+    comptime Bodies: type,
+    comptime Limits: type,
+    bodies: Bodies,
+    limits: Limits,
+) f32 {
+    comptime requireBodies(Bodies);
+    comptime requireBallLimits(Limits);
+    var excess: f32 = 0;
+    for (1..bodies.count()) |body| {
+        if (limits.boxed(body)) {
+            const parent: usize = limits.parent(body);
+            const ball: Quat = ballRotationOf(bodies.rotation(parent), limits.rest(body), bodies.rotation(body));
+            excess += ballBoxExcess(ball, limits.box(body));
+        }
+    }
+    return excess;
+}
+
+/// THE JOINT-LIMIT TERM's GRADIENT ON BODIES (`superMimicBodiesLimitExcess`'s), times `term_gradient` - the gradient
+/// with respect to the term itself - into each limited body's rotation and its parent's: turns in the world's axes,
+/// written to `sink` as the tracking terms' are (`requireTrackingGradientSink`). The ball's rotation as its box
+/// measures it is u = F^-1 R, with F = R_parent rest center (the box's center). A turn d of the body on the left turns
+/// u on the left by F^-1 d; the same turn of the parent, by -F^-1 d. So with g_u the excess's gradient with respect to
+/// u's turn - its slope in u's rotation vector v (`boxExcessSlope`, per component) through `rotationVectorOfBackward` -
+/// the body takes F g_u and its parent minus that:
+///
+///     d excess / d body's turn  =  F J^-T(v) slope(v)  =  - d excess / d parent's turn
+///
+/// The term turns the two bodies against each other, never the pair as a whole.
+pub fn superMimicBodiesLimitBackward(
+    comptime Bodies: type,
+    comptime Limits: type,
+    comptime Sink: type,
+    bodies: Bodies,
+    limits: Limits,
+    term_gradient: f32,
+    sink: Sink,
+) void {
+    comptime requireBodies(Bodies);
+    comptime requireBallLimits(Limits);
+    comptime requireTrackingGradientSink(Sink);
+    for (1..bodies.count()) |body| {
+        if (limits.boxed(body)) {
+            const parent: usize = limits.parent(body);
+            const box: RotationBox = limits.box(body);
+            const rest_in_world: Quat = qmul(bodies.rotation(parent), limits.rest(body));
+            const box_frame: Quat = qmul(rest_in_world, box.center);
+            const in_box: Quat = qmul(conjugate(box_frame), bodies.rotation(body));
+            const rotation_vector: Vec = rotationVectorOf(in_box);
+            const slope: Vec = vec(
+                boxExcessSlope(rotation_vector[0], box.low[0], box.high[0]),
+                boxExcessSlope(rotation_vector[1], box.low[1], box.high[1]),
+                boxExcessSlope(rotation_vector[2], box.low[2], box.high[2]),
+            );
+            const turn_gradient: Vec = rotationVectorOfBackward(rotation_vector, slope);
+            const body_gradient: Vec = rotate(box_frame, turn_gradient) * splat(term_gradient);
+            sink.addRotation(body, body_gradient);
+            sink.addRotation(parent, -body_gradient);
+        }
+    }
 }
 
 /// When to give up on an episode.
@@ -8969,6 +10610,11 @@ pub const Termination = struct {
     /// (25 cm), clip-agnostic and relative, so a get-up's floor is fine while the reference lies there too
     /// (`TrackingError.head_height`; the head resolved from `Task.head_body`). Off by default.
     head_height: f32 = 1.0e30,
+    /// ...and SUPERMIMIC's TWO: when the root's height is further than this from the reference root's (metres,
+    /// `TrackingError.root_height`), or its lean from upright from the reference's (`TrackingError.up_vertical`) -
+    /// the whole of its training termination (`superMimicTermination`). Off by default.
+    root_height: f32 = 1.0e30,
+    up_vertical: f32 = 1.0e30,
 
     /// Steps after a reset during which losing the reference does not end the episode. A policy bad enough
     /// to fail within a training window's length leaves NO window in its data - training then stops for
@@ -9006,6 +10652,206 @@ pub const Termination = struct {
     }
 };
 
+/// A ROBOT's METRES AGAINST SUPERMIMIC's: its standing root height - the median of its root's height over every
+/// frame of its clips, `root_heights` (`scratch` as long) - over the G1's (`SuperMimicScales.fall_standing_height`).
+/// A median, so the frames a get-up spends lying down move it little while most frames stand. SuperMimic's falls are
+/// in the G1's metres; times this, they are the robot's.
+pub fn metresScale(
+    root_heights: []const f32,
+    scales: SuperMimicScales,
+    scratch: []f32,
+) f32 {
+    const standing_height: f32 = quantileOf(root_heights, 0.5, scratch);
+    return standing_height / scales.fall_standing_height;
+}
+
+/// SUPERMIMIC's TRAINING TERMINATION (`Termination`): its two limits alone - the root's height off the reference's
+/// past `fall_height` in the robot's metres (`metres_scale`, `metresScale`), its lean from upright past `fall_tilt` -
+/// and every other limit off (no grace either).
+pub fn superMimicTermination(scales: SuperMimicScales, metres_scale: f32) Termination {
+    // A limit nothing reaches, as the struct's own defaults write "off".
+    const off: f32 = 1.0e30;
+    var termination: Termination = .{};
+    const info = @typeInfo(Termination).@"struct";
+    inline for (info.field_names, info.field_types) |name, field_type| {
+        if (field_type == f32) {
+            @field(termination, name) = off;
+        }
+    }
+    termination.root_height = scales.fall_height * metres_scale;
+    termination.up_vertical = scales.fall_tilt;
+    return termination;
+}
+
+/// SUPERMIMIC's SOFT TERMINATION IN A ROBOT's UNITS (`superMimicSoftTermination`): its fall's height and the height's
+/// sigmoid's width in the robot's metres - SuperMimic's in the G1's, times the metres' scale (`metresScale`) - its tilt
+/// and the tilt's width, and the root's up axis the tilt is read along (`rootUpAxis`).
+pub const SoftFall = struct {
+    height: f32,
+    height_width: f32,
+    tilt: f32,
+    tilt_width: f32,
+    root_up: Vec,
+
+    /// SuperMimic's fall for a robot whose metres are `metres_scale` of the G1's, its root up along `root_up`.
+    pub fn of(scales: SuperMimicScales, metres_scale: f32, root_up: Vec) SoftFall {
+        const fall: SoftFall = .{
+            .height = scales.fall_height * metres_scale,
+            .height_width = scales.fall_height_width * metres_scale,
+            .tilt = scales.fall_tilt,
+            .tilt_width = scales.fall_tilt_width,
+            .root_up = root_up,
+        };
+        return fall;
+    }
+};
+
+/// THE SOFT TERMINATION's TWO PARTS at a state (`superMimicSoftTermination`): each sigmoid - the height's, the tilt's -
+/// each gap's sign, the way it grows with the character's own number, and the root's up axis in the world.
+const SoftFallParts = struct {
+    height: f32,
+    tilt: f32,
+    height_sign: f32,
+    tilt_sign: f32,
+    up_in_world: Vec,
+};
+
+/// The soft termination's two parts for `sim` against `reference` at root `root` (`SoftFallParts`). A gap of exactly 0
+/// takes the sign +1: there its sigmoid's slope is the one far inside its limit, nothing.
+fn softFallParts(
+    comptime Bodies: type,
+    sim: Bodies,
+    reference: Bodies,
+    root: usize,
+    fall: SoftFall,
+) SoftFallParts {
+    const height_difference: f32 = sim.position(root)[2] - reference.position(root)[2];
+    const up_in_world: Vec = rotate(sim.rotation(root), fall.root_up);
+    const upright_difference: f32 = up_in_world[2] - uprightness(reference.rotation(root), fall.root_up);
+    const height_gap: f32 = @abs(height_difference);
+    const tilt_gap: f32 = @abs(upright_difference);
+    const parts: SoftFallParts = .{
+        .height = sigmoid((height_gap - fall.height) / fall.height_width),
+        .tilt = sigmoid((tilt_gap - fall.tilt) / fall.tilt_width),
+        .height_sign = if (height_difference < 0) -1.0 else 1.0,
+        .tilt_sign = if (upright_difference < 0) -1.0 else 1.0,
+        .up_in_world = up_in_world,
+    };
+    return parts;
+}
+
+/// SUPERMIMIC's SOFT TERMINATION OF A STATE, from 0 to 1: how far its imagined character has fallen there - the
+/// training termination's two limits (`superMimicTermination`) made smooth. With e_z the roots' height gap and e_tilt
+/// their uprightness gap (`TrackingError.root_height`, `.up_vertical`),
+///
+///     d = 1 - (1 - sig((e_z - height) / height_width)) (1 - sig((e_tilt - tilt) / tilt_width))
+///
+/// near 0 inside both limits, near 1 past either, one half at one limit with the other far inside. The survival of a
+/// rollout is the running product of 1 - d (`survivalOver`). Read off bodies, as the tracking terms are
+/// (`requireBodies`): the root's height and rotation, the character's and the reference's.
+///
+/// Worked, for Geno (metres 1.049 of the G1's: height 0.262 m, width 0.021 m): a root 0.25 m below its reference's,
+/// upright as it is - sig(-0.012 / 0.021) = 0.36 and sig(-0.8 / 0.04) = 2e-9 - d = 0.36.
+pub fn superMimicSoftTermination(
+    comptime Bodies: type,
+    sim: Bodies,
+    reference: Bodies,
+    root: usize,
+    fall: SoftFall,
+) f32 {
+    comptime requireBodies(Bodies);
+    const parts: SoftFallParts = softFallParts(Bodies, sim, reference, root, fall);
+    return 1.0 - (1.0 - parts.height) * (1.0 - parts.tilt);
+}
+
+/// THE SOFT TERMINATION's GRADIENT (`superMimicSoftTermination`'s), times `termination_gradient`, with respect to the
+/// character's root, the reference held still - written to `sink` as the tracking terms' are
+/// (`requireTrackingGradientSink`). With s_z and s_t the two sigmoids,
+///
+///     d d / d e_z     = (1 - s_t) s_z (1 - s_z) / height_width
+///     d d / d e_tilt  = (1 - s_z) s_t (1 - s_t) / tilt_width
+///
+/// e_z = |z - z_ref| moves with the root's height by the gap's sign. e_tilt = |u - u_ref|, u the vertical part of R a -
+/// a the root's up axis - moves with a turn delta of the root on the left, in the world's axes, as
+/// d u = z . (delta x R a) = delta . ((R a) x z): the root's turn takes that axis times the slope and the sign.
+pub fn superMimicSoftTerminationBackward(
+    comptime Bodies: type,
+    comptime Sink: type,
+    sim: Bodies,
+    reference: Bodies,
+    root: usize,
+    fall: SoftFall,
+    termination_gradient: f32,
+    sink: Sink,
+) void {
+    comptime requireBodies(Bodies);
+    comptime requireTrackingGradientSink(Sink);
+    const parts: SoftFallParts = softFallParts(Bodies, sim, reference, root, fall);
+    const height_slope: f32 = (1.0 - parts.tilt) * parts.height * (1.0 - parts.height) / fall.height_width;
+    const tilt_slope: f32 = (1.0 - parts.height) * parts.tilt * (1.0 - parts.tilt) / fall.tilt_width;
+    const height_gradient: f32 = termination_gradient * height_slope * parts.height_sign;
+    const tilt_gradient: f32 = termination_gradient * tilt_slope * parts.tilt_sign;
+    sink.addPosition(root, vec(0, 0, height_gradient));
+    const turn_axis: Vec = cross(parts.up_in_world, vec(0, 0, 1));
+    sink.addRotation(root, turn_axis * splat(tilt_gradient));
+}
+
+/// WHAT `survivalOver` READS AND WRITES OF ONE ROLLOUT (a type of steps): `count()`, its states; for each state t
+/// from 0, `discountedReward(t)` - its reward, discounted to the rollout's start - and `softTermination(t)`
+/// (`superMimicSoftTermination`); `setSurvival(t, c)` and `survival(t)`, its survival written and read back; and
+/// `setTerminationGradient(t, g)`, the rollout's return's gradient with respect to its termination. A type of steps is
+/// a value whose writes go where it points: a host's slices, a device's buffers.
+fn requireSurvivalSteps(comptime Steps: type) void {
+    const needs = [_][]const u8{
+        "count",
+        "discountedReward",
+        "softTermination",
+        "survival",
+        "setSurvival",
+        "setTerminationGradient",
+    };
+    for (needs) |name| {
+        if (!@hasDecl(Steps, name)) {
+            @compileError(@typeName(Steps) ++ " lacks `" ++ name ++ "`, which the survival reads or writes");
+        }
+    }
+}
+
+/// THE SURVIVAL ALONG ONE ROLLOUT, SUPERMIMIC's EQUATION (1): with A_t the states' discounted rewards, d_t their soft
+/// terminations and B the return bootstrapped at the horizon (the critic's, already discounted),
+///
+///     J = sum_t c_t A_t + alive B          c_t = prod_(i < t) (1 - d_i),   alive = prod_(i < H) (1 - d_i)
+///
+/// a state's reward counted as far as the character lived to reach it - the state a fall happens at still earns, the
+/// states after it no longer. Each state's survival c_t is written (`setSurvival`): the weight its reward's gradient
+/// takes. And each termination's gradient, by the walk back from the horizon,
+///
+///     d J / d d_t = -c_t R_t,      R_(H-1) = B,   R_(t-1) = A_t + (1 - d_t) R_t
+///
+/// R_t the return still to come after state t for a character alive past it - no division by a survival that may be
+/// 0. Returns the survival at the horizon, alive. `Steps` as `requireSurvivalSteps` says.
+///
+/// Worked: rewards 1, 2, 3, terminations 0.1, 0.5, 0.2 and B 4 give survivals 1, 0.9, 0.45, alive 0.36, J 5.59; the
+/// walk back R = 5.1, 6.2, 4, and the gradients -5.1, -5.58, -1.8.
+pub fn survivalOver(comptime Steps: type, steps: Steps, bootstrap: f32) f32 {
+    comptime requireSurvivalSteps(Steps);
+    const count: u32 = steps.count();
+    var alive: f32 = 1;
+    var state: u32 = 0;
+    while (state < count) : (state += 1) {
+        steps.setSurvival(state, alive);
+        alive *= 1.0 - steps.softTermination(state);
+    }
+    var still_to_come: f32 = bootstrap;
+    state = count;
+    while (state > 0) {
+        state -= 1;
+        steps.setTerminationGradient(state, -steps.survival(state) * still_to_come);
+        still_to_come = steps.discountedReward(state) + (1.0 - steps.softTermination(state)) * still_to_come;
+    }
+    return alive;
+}
+
 /// Has the reference been lost? True when ANY error exceeds its limit - each `Termination` field against the
 /// `TrackingError` field of the same name (see "THE STRUCT IS THE LIST" in `Termination`).
 pub fn terminated(err: TrackingError, limits: Termination) bool {
@@ -9016,6 +10862,36 @@ pub fn terminated(err: TrackingError, limits: Termination) bool {
         }
     }
     return false;
+}
+
+/// Whether a character is BROKEN: its tracking error no longer finite - a body thrown to infinity, a NaN in the
+/// physics. Its episode ends whatever the termination says (`judgeEpisode`): every comparison with NaN is false, so the
+/// limits alone would let it run on.
+pub fn trackingBroken(err: TrackingError) bool {
+    const finite_position: bool = err.pose_position == err.pose_position and err.pose_rotation == err.pose_rotation;
+    const finite_root: bool = err.root_position == err.root_position and err.root_rotation == err.root_rotation;
+    return !(finite_position and finite_root);
+}
+
+/// WHETHER A DECISION IS OUTSIDE A SET OF LIMITS, asked as `judgeEpisode` asks its termination before an aftermath:
+/// a broken character always (`trackingBroken`), otherwise `terminated` once the episode's `steps` are past its
+/// grace. A fleet asks it of its task's own limits beside the rule that ends its episodes
+/// (`robot_track.Fleet.outside_own_limits`): a judge whose episodes end at a fall still sees where the reference
+/// was lost.
+pub fn outsideLimits(
+    err: TrackingError,
+    limits: Termination,
+    steps: u32,
+    grace_steps: u32,
+) bool {
+    if (trackingBroken(err)) {
+        return true;
+    }
+    const graced: bool = steps < grace_steps;
+    if (graced) {
+        return false;
+    }
+    return terminated(err, limits);
 }
 
 /// HOW FAR TOWARD LOSING ITS REFERENCE a character is, by the termination's own measures: the largest of its error
@@ -9057,6 +10933,195 @@ pub fn projectedHazard(hazard: f32, previous_hazard: f32, lookahead_steps: f32) 
     const rise_per_step: f32 = @max(hazard - previous_hazard, 0);
     return hazard + lookahead_steps * rise_per_step;
 }
+
+/// HOW FAR A CHARACTER IS FROM HOME, IN WHAT THE WAY BACK IS MADE OF. HOME is the reference a character has to come
+/// back to; getting back to it takes four things, and the gap measures what is left of each:
+///
+///     floor_distance      the floor between the two roots (metres): what is left to WALK
+///     bearing_error       how far the root faces from the direction of home's root along the floor (radians, 0 to
+///                         pi): what is left to TURN before walking there
+///     heading_error       how far the root faces from the way home's root faces (radians, 0 to pi): what is left to
+///                         turn once there
+///     head_height_gap     how far the head is from home's head's height (metres, never negative): what is left to
+///                         RISE - or to go down, under a home that lies on the floor
+///
+///                 home's root  o--->  (home's heading)
+///                             /
+///                            /   floor_distance
+///                           /
+///        the character's   o--->  (its heading)
+///        root               \_/   bearing_error: the angle from its heading to the line toward home's root
+///
+/// A character pushed three metres ahead of a home that faces the same way reads: floor_distance 3, bearing_error pi
+/// (home is straight behind it), heading_error 0, head_height_gap 0. Once it has turned round to walk back it reads
+/// bearing_error 0 and heading_error pi: the bearing is what its first turn has to close, the heading what its last
+/// turn has to. The return's potential (`ReturnPotential`) prices the four as the time each takes.
+pub const ReturnGap = struct {
+    floor_distance: f32 = 0,
+    bearing_error: f32 = 0,
+    heading_error: f32 = 0,
+    head_height_gap: f32 = 0,
+
+    /// How many numbers a gap is, as a device keeps one a world (robotgpu's `return_gaps`): its fields, in order.
+    pub const number_count: u32 = @intCast(@typeInfo(ReturnGap).@"struct".field_names.len);
+};
+
+/// THE WAY A ROOT FACES ALONG THE FLOOR: `root_facing`, the way the root faces in its own frame (robot_track's
+/// `Fleet.root_facing`), turned into the world by the root's `rotation`, its vertical part dropped. Not made unit: a
+/// root that faces straight up or down - a body lying on its back or its front - has nearly no facing along the
+/// floor, and the vector says so by its shortness.
+pub fn facingAlongFloor(rotation: Quat, root_facing: Vec) Vec {
+    const facing_in_world: Vec = rotate(rotation, root_facing);
+    return vec(facing_in_world[0], facing_in_world[1], 0);
+}
+
+/// THE ANGLE BETWEEN TWO DIRECTIONS ALONG THE FLOOR, 0 to pi, whichever way round: from their cross product's size
+/// and their dot product, so that it stays exact near 0 and near pi, where an arc cosine loses its digits. A
+/// direction with no length along the floor has no angle to anything: 0.
+pub fn angleAlongFloor(first: Vec, second: Vec) f32 {
+    const first_length_squared: f32 = first[0] * first[0] + first[1] * first[1];
+    const second_length_squared: f32 = second[0] * second[0] + second[1] * second[1];
+    // A direction shorter than a thousandth along the floor is what rounding leaves of one that points straight up
+    // or down: its angle would be the angle of the rounding.
+    const least_length_squared: f32 = 1.0e-6;
+    const first_has_a_direction: bool = first_length_squared >= least_length_squared;
+    const second_has_a_direction: bool = second_length_squared >= least_length_squared;
+    if (!first_has_a_direction or !second_has_a_direction) {
+        return 0;
+    }
+    const cross_vertical: f32 = first[0] * second[1] - first[1] * second[0];
+    const dot_along_floor: f32 = first[0] * second[0] + first[1] * second[1];
+    return atan2Rad(@abs(cross_vertical), dot_along_floor);
+}
+
+/// THE GAP BETWEEN A CHARACTER AND HOME (`ReturnGap`): from the two roots' poses in the world, `character_root` and
+/// `home_root`; the two heads' heights above the floor, `character_head_height` and `home_head_height` (the roots'
+/// own heights for a robot judged without a head); and `root_facing`, the way the root faces in its own frame.
+pub fn returnGapOf(
+    character_root: Pose,
+    character_head_height: f32,
+    home_root: Pose,
+    home_head_height: f32,
+    root_facing: Vec,
+) ReturnGap {
+    const toward_home: Vec = home_root.pos - character_root.pos;
+    const toward_home_along_floor: Vec = vec(toward_home[0], toward_home[1], 0);
+    const floor_distance: f32 = length3(toward_home_along_floor);
+    const character_facing: Vec = facingAlongFloor(character_root.rot, root_facing);
+    const home_facing: Vec = facingAlongFloor(home_root.rot, root_facing);
+    const heading_error: f32 = angleAlongFloor(character_facing, home_facing);
+    // Standing on home's own spot there is no direction toward it to be turned from: within a centimetre the bearing
+    // reads 0, and the turn left is the heading's alone.
+    const least_distance_with_a_bearing: f32 = 0.01;
+    const has_bearing: bool = floor_distance > least_distance_with_a_bearing;
+    const bearing_error: f32 = if (has_bearing) angleAlongFloor(character_facing, toward_home_along_floor) else 0;
+    const gap: ReturnGap = .{
+        .floor_distance = floor_distance,
+        .bearing_error = bearing_error,
+        .heading_error = heading_error,
+        .head_height_gap = @abs(home_head_height - character_head_height),
+    };
+    return gap;
+}
+
+/// THE RETURN's POTENTIAL - how far a character is from getting back home, as a number that rises as it gets back.
+/// Far from the reference every term of the tracking reward is saturated: a character lying two metres away scores
+/// the same as one lying three metres away, so the reward alone cannot rank two ways back. The potential can.
+///
+/// IT IS THE REWARD FORGONE ON THE WAY BACK. A character that needs N more decisions to be home earns nothing over
+/// them that it would have earned there. At the tracking reward's best, r a decision, discounted at the policy's
+/// gamma, that is
+///
+///     Phi(s) = - r (1 + gamma + ... + gamma^(N-1)) = - (r / (1 - gamma)) (1 - gamma^N(s))
+///
+/// and N(s) is the way back's time in decisions, the time of its three parts (`secondsToReturn`):
+///
+///     RISE    rise_seconds x min(head_height_gap / rise_height, 1)      a body on the floor has the whole rise left
+///     WALK    floor_distance / walk_speed
+///     TURN    (the turn left) / turn_rate
+///
+/// THE TURN LEFT depends on where the character is. Far from home (beyond `far_distance`) it is the BEARING's error:
+/// to walk home it must first face home, whatever way home faces. Near home (within `near_distance`) it is the
+/// HEADING's error: it has arrived, and must face the way home faces. Between the two, the two blended. And a body on
+/// the floor has no heading worth reading - lying on its back, the way it "faces" is the sky - so while its head is
+/// down its turn counts as a quarter turn, the mean of a heading drawn at random, and its own heading comes in as it
+/// rises.
+///
+/// WHY THE BEARING. Priced against home's heading alone, a character pushed three metres ahead of a home that faces
+/// the same way would have to pay for a half turn in order to walk back - and over a lookahead of a second the half
+/// turn costs more than the metre walked gains: standing still would score above turning round and walking home.
+/// Priced by time, turning toward home is progress: the bearing's error falls, and the way back gets shorter.
+///
+/// ONE SCALE WITH A LOSS. Infinitely far away the potential tends to -r / (1 - gamma) - at r = 5 and gamma = 0.983,
+/// -294: the reward forgone for ever, which is what the planners' cost of a lost reference stands for
+/// (`PlanningOptions.loss_cost`, 300). A loss is the end of an endless way back.
+///
+/// Worked, at the defaults, gamma 0.983, thirty decisions a second: standing on home's spot, turned a quarter turn -
+/// 1 s, N = 30, Phi = -294 x (1 - 0.983^30) = -294 x 0.402 = -118. Standing 3 m ahead of home with its back to it -
+/// a half turn (2 s) and 3 m (2.5 s), N = 135, Phi = -294 x 0.901 = -265; turned round, 2.5 s left, Phi = -213: the
+/// turn alone gained 52. Lying 3 m away - 2.5 s to rise, 1 s to turn, 2.5 s to walk, N = 180, Phi = -281.
+///
+/// Used two ways. It RANKS the characters in a return for the planners - the farthest from home first (robotgpu_host's
+/// `choosePlannerCharacters`). And it SHAPES a candidate's score (robotgpu's `score_candidates`), as Ng, Harada and
+/// Russell's shaping (1999): each decision adds gamma Phi(s') - Phi(s), so that over a lookahead the score gains the
+/// potential at its end, discounted, less the potential at its start, gamma^H Phi(s_H) - Phi(s_0). It ranks
+/// candidates where the reward cannot, without changing which policy is best: a potential is a function of the state
+/// alone, and summed along any path its shaping telescopes to the path's two ends.
+pub const ReturnPotential = struct {
+    /// The tracking reward's best, a decision - 5, as the planners' cost of a loss counts it
+    /// (`PlanningOptions.loss_cost`): what each decision of the way back forgoes.
+    reward_per_decision: f32 = 5,
+    /// RISE: the seconds a body lying on the floor takes to stand - the get-up clip's own time from lying to
+    /// standing - and the head height a whole rise gains (metres): a head `rise_height` or more off home's has the
+    /// whole rise left, one half of it off has half.
+    rise_seconds: f32 = 2.5,
+    rise_height: f32 = 1.0,
+    /// WALK: the speed the way back is walked at (metres a second) - the walk clip's own.
+    walk_speed: f32 = 1.2,
+    /// TURN: how fast a body turns (radians a second) - a quarter turn a second.
+    turn_rate: f32 = 0.5 * pi,
+    /// Within `near_distance` of home along the floor (metres) the turn left is the heading's error alone; beyond
+    /// `far_distance`, the bearing's alone; between the two, blended. `far_distance` above `near_distance`.
+    near_distance: f32 = 0.5,
+    far_distance: f32 = 1.0,
+
+    /// THE TIME THE WAY BACK TAKES across `gap`, in seconds: the rise, the turn and the walk (`ReturnPotential`). 0
+    /// at home; it falls as the head rises (while `rise_seconds` x `turn_rate` is above a quarter turn, which a
+    /// run's options are checked for), as the character turns toward where it has to go, and as it gets nearer.
+    pub fn secondsToReturn(potential: ReturnPotential, gap: ReturnGap) f32 {
+        const rise_share: f32 = @min(gap.head_height_gap / potential.rise_height, 1);
+        const rise_seconds: f32 = potential.rise_seconds * rise_share;
+        const walk_seconds: f32 = gap.floor_distance / potential.walk_speed;
+        // The turn left on its feet: the bearing's error far from home, the heading's near it, blended between.
+        const blend_span: f32 = potential.far_distance - potential.near_distance;
+        const beyond_near: f32 = gap.floor_distance - potential.near_distance;
+        const far_share: f32 = clamp(beyond_near / blend_span, 0, 1);
+        const turn_on_its_feet: f32 = far_share * gap.bearing_error + (1 - far_share) * gap.heading_error;
+        // On the floor a body's heading says nothing: its turn counts as a quarter turn, the mean of a heading drawn
+        // at random, and its own heading comes in as its head rises.
+        const turn_on_the_floor: f32 = 0.5 * pi;
+        const turn_left: f32 = rise_share * turn_on_the_floor + (1 - rise_share) * turn_on_its_feet;
+        const turn_seconds: f32 = turn_left / potential.turn_rate;
+        return rise_seconds + turn_seconds + walk_seconds;
+    }
+
+    /// THE POTENTIAL OF A CHARACTER `gap` FROM HOME (0 at home, below 0 away from it, never below -r / (1 - gamma)):
+    /// the reward forgone over the decisions its way back takes, discounted at `discount` a decision - the policy's
+    /// own, below 1 - with a decision `decision_seconds` long.
+    pub fn of(
+        potential: ReturnPotential,
+        gap: ReturnGap,
+        discount: f32,
+        decision_seconds: f32,
+    ) f32 {
+        const seconds_to_return: f32 = potential.secondsToReturn(gap);
+        const decisions_to_return: f32 = seconds_to_return / decision_seconds;
+        const forgone_for_ever: f32 = potential.reward_per_decision / (1 - discount);
+        // gamma^N for a fractional N: exp(N ln gamma).
+        const share_still_earned: f32 = @exp(decisions_to_return * @log(discount));
+        return -forgone_for_ever * (1 - share_still_earned);
+    }
+};
 
 /// AN EPISODE's COUNTERS for one character, carried by the judgement from decision to decision.
 pub const EpisodeCounters = struct {
@@ -9148,6 +11213,30 @@ pub const DrawPurpose = enum(u32) {
     start_noise,
     /// An action's exploration noise (`explorationNoise`), drawn at the decision's number, one per action.
     explore_action,
+    /// A reference skip's chance, its length and its direction (`drawSkip`), each at the decision's number.
+    skip_chance,
+    skip_length,
+    skip_direction,
+    /// The speed an episode's reference plays at (`drawReferenceSpeed`), at the episode's number.
+    reference_speed,
+    /// A blend's chance, its clip, its frame and its speed (`drawBlend`, `drawBlendFrame`, `drawBlendSpeed`), each at
+    /// the decision's number.
+    blend_chance,
+    blend_clip,
+    blend_frame,
+    blend_speed,
+    /// A drifted start's chance, its distance and its direction (`drawStartDrift`), each at the episode's number.
+    start_drifted,
+    start_drift_distance,
+    start_drift_direction,
+    /// A fallen start's chance and its lying frame (`drawStartFallen`, `drawLyingFrame`), at the episode's number.
+    start_fallen,
+    start_lying_frame,
+    /// The group of an episode's returns (`drawReturnGroup`), at the episode's number.
+    return_group,
+    /// Whether an episode's falls are offered live get-ups (the lab's `LiveGetUps.serve_share`), at the episode's
+    /// number: the episodes left out keep the ways' rule's rises, a run's own control.
+    live_getup_share,
 };
 
 /// One word scrambled - the PCG family's output permutation (O'Neill 2014): integer multiplies, xors and shifts, which
@@ -9230,18 +11319,70 @@ pub fn drawNormal(
     return radius * cosTurns(second);
 }
 
+/// THE EXPLORATION NOISE's FILTER (`explorationNoise`), a trainer's at each decision: the share of a new draw in each
+/// action's noise, the rest being the noise of the decision before, and the number of draws a decision's sum takes.
+/// A share of 1 and one term is white noise, a new draw at every decision - SuperTrack's exploration.
+///
+/// The action filter at a share beta (`filteredActionNumber`) blends each new choice into the action given before.
+/// A choice is the policy's mean plus white noise, so that filter acts on both parts alike: the mean's changes are
+/// delayed - a quarter of the way after one decision at 0.25, 58% after three - and the noise is made slower and
+/// smaller. This filter is the second half alone: the noise filtered, the policy's mean acting at once. The filter's
+/// recursion n_t = (1 - beta) n_(t-1) + beta e_t, each e the decision's own normal draw, unrolls into a sum over the
+/// decisions before:
+///
+///     n_t = beta (e_t + (1 - beta) e_(t-1) + (1 - beta)^2 e_(t-2) + ...)
+///
+/// Every e is a counter's draw (`drawNormal` at the decision's number), so a decision computes its sum afresh from
+/// the last `terms` draws instead of keeping the noise as a state: there is nothing to reset at an episode's start
+/// and nothing to save, and a device and the CPU agree to the bit. The weights the sum leaves out add up to
+/// (1 - beta)^terms of all of them. In the long run the noise's variance is beta^2 / (1 - (1 - beta)^2) =
+/// beta / (2 - beta) of the white noise's - at 0.25 a seventh, its spread 0.38 of the white noise's, 2.6 times
+/// smaller - and each decision's noise is correlated with the next one's at 1 - beta.
+pub const NoiseFilter = struct {
+    share: f32 = 1,
+    terms: u32 = 1,
+
+    /// The filter at `share`, its sum long enough to leave out a thousandth of the weights: the fewest terms with
+    /// (1 - share)^terms below 0.001 - 25 at a share of 0.25, 66 at 0.1, 135 at 0.05. White noise at a share of 1.
+    pub fn ofShare(share: f32) NoiseFilter {
+        if (share >= 1.0) {
+            const white: NoiseFilter = .{};
+            return white;
+        }
+        const left_out_weight: f32 = 0.001;
+        const kept_per_decision: f32 = 1.0 - share;
+        const terms_needed: u32 = @ceil(@log(left_out_weight) / @log(kept_per_decision));
+        const filter: NoiseFilter = .{ .share = share, .terms = terms_needed };
+        return filter;
+    }
+};
+
 /// AN ACTION's EXPLORATION NOISE - SuperTrack's: the policy's action plus `spread` (the noise scale times sigma) times
-/// a normal number, independent for every action and every decision. Drawn by counter, at the world, the decision's
-/// number and the action, so the device and the CPU explore with the very same numbers.
+/// a normal number at each decision, independent for every action - white at a filter of share 1, or the sum of the
+/// noise filter (`NoiseFilter`) over the decision's own draw and those of the decisions before. Drawn by counter, at
+/// the world, the decision's number and the action, so the device and the CPU explore with the very same numbers. A
+/// run's first decisions sum the draws there are, from decision 0 on.
 pub fn explorationNoise(
     seed: u32,
     world: u32,
     decision: u32,
     action: u32,
     spread: f32,
+    filter: NoiseFilter,
 ) f32 {
-    const normal: f32 = drawNormal(seed, world, decision, .explore_action, action);
-    return spread * normal;
+    const kept_per_decision: f32 = 1.0 - filter.share;
+    const earlier_decisions: u32 = @min(filter.terms - 1, decision);
+    // The decision's own draw first: at a share of 1 the noise is that draw times the spread, to the bit.
+    const own_normal: f32 = drawNormal(seed, world, decision, .explore_action, action);
+    var weight: f32 = filter.share;
+    var filtered: f32 = weight * own_normal;
+    var back: u32 = 1;
+    while (back <= earlier_decisions) : (back += 1) {
+        weight *= kept_per_decision;
+        const earlier_normal: f32 = drawNormal(seed, world, decision - back, .explore_action, action);
+        filtered += weight * earlier_normal;
+    }
+    return spread * filtered;
 }
 
 /// A SETTING THAT IS ON OR OFF, as a device's uniform holds it (robotgpu's `StepOptions`).
@@ -9268,6 +11409,59 @@ pub const EpisodeOptions = struct {
 /// world's own by its index (`by_character`: world modulo the clips).
 pub const ClipAssignment = enum(u32) { random, by_character };
 
+/// THE STARTS HELD FOR THE JUDGED CLIPS (the fleet's `Options.judged_start_share`): a share of every world's starts
+/// begins on the clips the judge reads - the motion's own and their mirror images, the clips from 0 up to `clip_end`
+/// - however many clips are trained besides. A tracker trained on a database of motions starts on the judged clips as
+/// often as their count among the trained says: a few clips among a hundred, a few starts in a hundred, while the
+/// judge reads them alone. Held, the share is theirs whatever the database's size; the other starts are drawn as
+/// before, over every trained clip, the judged among them. Only where the judged clips are trained on: a fleet whose
+/// judged clips are judged alone (`first_trained_clip` past them) holds none. A share of 0, none.
+pub const JudgedStarts = struct {
+    share: f32 = 0,
+    clip_end: u32 = 0,
+};
+
+/// WHETHER A START IS HELD FOR THE JUDGED CLIPS (`JudgedStarts`), drawn at the world's episode: never at a share of 0
+/// or with no judged clip.
+pub fn drawsJudgedStart(seed: u32, world: u32, episode: u32, judged: JudgedStarts) bool {
+    if (judged.share <= 0 or judged.clip_end == 0) {
+        return false;
+    }
+    const chance: f32 = drawUniform(seed, world, episode, .start_clip, 1);
+    return chance < judged.share;
+}
+
+/// THE CLIP A START IS ON - the CPU fleet's `restart` and the device's `begin_reset` alike: among the TRAINED clips
+/// alone, those from `first_trained_clip` up to `trained_clip_end` (the ones before them are judged, never started
+/// on; the ones after them are a way's alone, never started on either) - drawn at the world's episode (`random`), or
+/// the world's own by its index (`by_character`: the world modulo the trained clips). A start held for the judged
+/// clips (`drawsJudgedStart`) is on one of them instead, chosen by the same assignment among them alone. With
+/// `first_trained_clip` 0, the end the clips' count and no start held, every clip is trained on, and the draw is the
+/// one a fleet has always made.
+pub fn drawStartClip(
+    assignment: ClipAssignment,
+    seed: u32,
+    world: u32,
+    episode: u32,
+    first_trained_clip: u32,
+    trained_clip_end: u32,
+    judged: JudgedStarts,
+) u32 {
+    if (drawsJudgedStart(seed, world, episode, judged)) {
+        const judged_clip: u32 = switch (assignment) {
+            .random => drawBelow(seed, world, episode, .start_clip, 2, judged.clip_end),
+            .by_character => world % judged.clip_end,
+        };
+        return judged_clip;
+    }
+    const trained_count: u32 = trained_clip_end - first_trained_clip;
+    const trained_clip: u32 = switch (assignment) {
+        .random => drawBelow(seed, world, episode, .start_clip, 0, trained_count),
+        .by_character => world % trained_count,
+    };
+    return first_trained_clip + trained_clip;
+}
+
 /// THE JUDGEMENT's WEIGHTS: the tracker's reward weights and SuperMimic's scales, as robot_track's `Task` holds them
 /// (`weights`, `super_mimic`).
 pub const JudgementWeights = struct {
@@ -9277,48 +11471,189 @@ pub const JudgementWeights = struct {
     termination: Termination = .{},
 };
 
-/// THE TRAINER's FILTER AT EACH DECISION, as a device takes it (`filter_decision`): the share of a new choice in the
-/// joints' offsets and in the limbs' stiffnesses. 1 is no filter - a fleet has none of its own at the decision's rate;
-/// a trainer has, and names its shares.
-pub const DecisionFilterShares = struct {
+/// EXPLORATION THAT GROWS WITH TROUBLE: each world's exploration spread times 1 + `gain` g, g its trouble
+/// (`troubleShare`) at the decision before - the share of its full trouble a character's re-anchored body error
+/// reads, at `scale` metres. A character tracking its reference explores as the run's spread says; one being pushed
+/// off it, or falling, explores up to 1 + `gain` times as widely, so the recoveries a push needs are tried where they
+/// are needed while good tracking is left quiet. A gain of 0 is the spread alone.
+pub const ExplorationTrouble = struct {
+    gain: f32 = 0,
+    scale: f32 = 0.1,
+};
+
+/// THE WORLDS A DEVICE COMMANDS BY POSE (`PoseCommandRange`): `count` worlds from world `first`, each joint's target
+/// its world's command placed in its range with no reference under it, reached along a ramp through each decision
+/// (`poseRampShare`). None by default. Every world of a CPU fleet commanded by pose (robot_track's `CommandForm`), or
+/// a trainer's student's lane (`TrainerActing.pose_lane`): its first characters, after any planner's candidates.
+pub const PoseCommandWorlds = struct {
+    first: u32 = 0,
+    count: u32 = 0,
+
+    /// Whether world `world` is one of them: from the first on, as many as there are. A function of values, so the
+    /// device's kernels and the host ask it alike - which target a world's servo aims at, and which worlds may follow
+    /// a plan, whose knots are a tracker's actions.
+    pub fn holds(worlds: PoseCommandWorlds, world: u32) bool {
+        const past_first: bool = world >= worlds.first;
+        return past_first and world - worlds.first < worlds.count;
+    }
+};
+
+/// A POSE RECORD: what a pose student learns from, one a world at every decision, beside the learner's record of the
+/// same decision. A device packs it (robotgpu's `record_rows`) and a learner's kit reads it
+/// (zn_mlp's `lat_gather_pose_student`), both through these places:
+///
+///     [ acted aim | clean aim | clean stiffnesses asked ]
+///       a joint's   a joint's   one a limb
+///       numbers     numbers
+///
+///     ACTED AIM    the decision as it was taken, as a pose command: the pose its servo aims at on the decision's
+///                  last physics step - its exploration in it. The record AFTER reads it as the command applied
+///                  before its own decision: what the filter really held.
+///     CLEAN AIM    the same decision without its exploration's noise, through the same filter from the same action
+///                  before: what the teacher meant. The student's label is made from it.
+///     STIFFNESSES  each limb's stiffness as the teacher asked it, before its noise and before the filter: the
+///                  label for a limb as it is.
+///
+/// WHY TWO AIMS. A student distilled from a noisy teacher learns best from the states the noise reached, labelled
+/// with the action the teacher chose there without the noise (PDP: Truong, Piseno, Xie and Liu, 2024): the state
+/// carries the exploration's coverage, the label carries none of its error. A world that explored nothing records
+/// the same aim twice.
+pub const PoseRecordLayout = struct {
+    /// The joints' numbers of a pose command: one a dof but the free root's.
+    joint_numbers: u32,
+    /// The limbs, each with a stiffness in the action.
+    limb_count: u32,
+
+    /// Where the acted aim's numbers begin in a record.
+    pub fn actedAimAt(layout: PoseRecordLayout) u32 {
+        _ = layout;
+        return 0;
+    }
+
+    /// Where the clean aim's numbers begin.
+    pub fn cleanAimAt(layout: PoseRecordLayout) u32 {
+        return layout.joint_numbers;
+    }
+
+    /// Where the limbs' clean stiffnesses begin.
+    pub fn cleanStiffnessesAt(layout: PoseRecordLayout) u32 {
+        return 2 * layout.joint_numbers;
+    }
+
+    /// The numbers a record holds, before any padding its keeper adds.
+    pub fn liveFloats(layout: PoseRecordLayout) u32 {
+        return 2 * layout.joint_numbers + layout.limb_count;
+    }
+};
+
+/// THE TRAINER's ACTING AT EACH DECISION, as a device takes it: the share of a new choice in the joints' offsets and
+/// in the limbs' stiffnesses (`filter_decision`); the share of a new draw in the exploration's noise
+/// (`explore_actions`, `NoiseFilter`); how much the exploration grows with trouble (`troubledSpread`); and the worlds
+/// its student's lane commands by pose (`PoseCommandWorlds`). The defaults are none of them - a fleet has no acting of
+/// its own at the decision's rate; a trainer has, and names it.
+pub const TrainerActing = struct {
     offsets: f32 = 1,
     stiffness: f32 = 1,
+    noise: f32 = 1,
+    trouble: ExplorationTrouble = .{},
+    pose_lane: PoseCommandWorlds = .{},
 };
+
+/// A CHARACTER's TROUBLE, from 0 to 1: g = 1 - exp(-e / s^2), e its bodies' mean squared distance from the
+/// re-anchored reference (`SuperMimicTracking.body_position_error`, m^2) - the reward's own measure - and s `scale`,
+/// in metres. Smooth and bounded: at s 0.1 m, tracking at 3 cm reads 0.09; bodies 10 cm off, 0.63; 20 cm off, 0.98.
+pub fn troubleShare(body_position_error: f32, scale: f32) f32 {
+    const scale_squared: f32 = scale * scale;
+    return 1.0 - @exp(-body_position_error / scale_squared);
+}
+
+/// The exploration's spread for a character of trouble `share` (`troubleShare`): the run's `spread` times
+/// 1 + `trouble.gain` times the share - the spread itself at a gain of 0, to the bit.
+pub fn troubledSpread(spread: f32, trouble: ExplorationTrouble, share: f32) f32 {
+    if (trouble.gain == 0) {
+        return spread;
+    }
+    return spread * (1.0 + trouble.gain * share);
+}
 
 /// WHAT A PLAN's NUMBERS ARE (robotgpu's `follow_plans`), knot by knot:
 ///
 ///     whole_actions           the action itself - the joints' offsets on the reference and the limbs' stiffnesses -
 ///                             given to the world over whatever the policy chose. The teacher's form while the policy
-///                             is no anchor: in the training's first phase, a policy still learning to stand.
+///                             is no anchor: in the training's first phase alone, a policy still learning from the
+///                             teacher.
 ///     offsets_around_policy   an offset ADDED TO THE POLICY's CHOICE at each decision: the world acts with the
 ///                             policy's action plus the plan's offset, through the action filter as any choice. A plan
 ///                             of zeros is the policy itself, so the search explores around what the policy already
-///                             does - the form of the model's own planner's plans, corrections around the policy.
+///                             does - the form of the model's own planner's plans, corrections around the policy. Every
+///                             trainer's form outside the first phase, a run without phases from its first replan.
 ///
 /// A plan's shape, its warm start and its draws are the same in both forms; what changes is what the numbers are
-/// added to - nothing, or the policy's choice at the state the world is in.
+/// added to - nothing, or the policy's choice at the state the world is in. Whole actions cannot teach a policy better
+/// than the servo: their candidates are drawn about the servo's plan of zeros and judged against it, so once the
+/// policy beats the servo a plan that beats the servo is no better than the policy. In training, the whole-action
+/// plans taught at 3% to 16% of the replans until the policy passed the servo, and rarely after.
 pub const PlanForm = enum(u32) {
     whole_actions = 0,
     offsets_around_policy = 1,
 };
 
-/// HOW A REPLAN DRAWS ITS CANDIDATES (robotgpu_host's `drawPlanAbout`), in the units the planning is thought in. The
-/// joints' offsets: noise of `offset_noise_radians` about the warm start at every knot, each offset kept within
-/// `offset_reach_radians` of the reference - a planned offset past it asks the servo for a pose the motion never
-/// needs. The limbs' stiffnesses, after the offsets in an action: noise of `stiffness_noise`, in the action's own
-/// units, zero by default - the plan moves the joints, and the stiffnesses keep the warm start's.
+/// HOW A REPLAN DRAWS ITS CANDIDATES (robotgpu_host's `drawPlan`): about a plan of zeros - the policy itself around
+/// the policy - each number's noise in units of the characters' own EXPLORATION, the spread SuperTrack's acting adds to
+/// every choice (`exploration_spread`, in the action's units). The joints' offsets: noise of `offset_noise_spreads`
+/// spreads at every knot, each offset kept within `offset_reach_radians` of what it is added to - a planned offset
+/// past it asks the servo for a pose the motion never needs. The limbs' stiffnesses, after the offsets in an action:
+/// noise of `stiffness_noise_spreads` spreads, none by default - the plan moves the joints, and the stiffnesses stay
+/// the policy's.
+///
+/// WHY THE EXPLORATION's UNITS. The lookaheads are the world model's richest data - many actions from one state, its
+/// answer to an action measured directly - and data where the policy acts is the data its gradient is read from. A
+/// candidate that explores as the characters do, from one state, lies where the characters' own states lie; one drawn
+/// at a fixed 0.3 rad a knot, five times the exploration, leaves them, and training measured the cost: the world
+/// model's loss on such lookaheads stayed 70 times its loss on the characters' windows, and its loss on those doubled.
+/// A knot's noise is held over the decisions it spans, so one spread a knot already moves a character further than the
+/// exploration's fresh noise each decision does.
+///
+/// WHY ABOUT ZEROS, NOT ABOUT THE WARM START. A best-of-many search drawn about the last winner climbs the score, and
+/// every number the score does not see - most of a plan's, at any moment - walks with it, a draw's noise at each replan
+/// that kept a drawn candidate, until it meets the reach. Drawn about the policy, a plan's numbers are never further
+/// from it than one draw: the warm start still competes, and a winner the score keeps choosing lives on through it.
 pub const PlanDrawing = struct {
-    offset_noise_radians: f32 = 0.3,
+    offset_noise_spreads: f32 = 1,
     offset_reach_radians: f32 = 0.6,
-    stiffness_noise: f32 = 0,
+    stiffness_noise_spreads: f32 = 0,
+};
+
+/// THE PLAN's SHAPE (robotgpu's `Counts.plan_knot_count`, `plan_horizon`; `follow_plans`): the action at `knot_count`
+/// knots spread evenly over `horizon` decisions, straight lines between them - at the horizon's start, its end, and
+/// evenly between - and the last knot held past the end. At least two knots, for a plan is a line, and a horizon of a
+/// decision at least. Set before the simulator is made: the knots size every world's plan.
+///
+///     knot_count 3, horizon 8     knots at decisions 0, 4, 8                 a knot every 4 decisions (0.13 s)
+///     knot_count 5, horizon 16    knots at decisions 0, 4, 8, 12, 16         the same spacing, twice as far
+pub const PlanShape = struct {
+    knot_count: u32 = 3,
+    horizon: u32 = 8,
 };
 
 /// HOW A TRAINER's PLANNERS PLAN (robotgpu_host's `Planning`): how many candidates each planner runs ahead, how often
-/// it replans, how often it follows a plan whole, and how it draws its candidates - every one a run option
-/// (robot_lab's `Teacher`).
+/// it replans, how often it follows a plan whole, how it draws its candidates, how far its plans reach and how their
+/// lookaheads are scored - every one a run option (robot_lab's `Teacher`).
 pub const PlanningOptions = struct {
     /// Candidates a planner runs ahead at each replan, its warm start among them.
     candidates_per_planner: u32 = 16,
+    /// The plans' knots and horizon (`PlanShape`): what every candidate's lookahead runs, and what a candidates'
+    /// window of the world model is drawn inside.
+    shape: PlanShape = .{},
+    /// THE COST OF LOSING THE REFERENCE in a lookahead (robotgpu's `score_candidates`, `StepOptions.plan_loss_cost`),
+    /// in the reward's units, taken at the discount of the decision that lost it. A candidate scores its rewards,
+    /// discounted at the policy's own discount, up to its loss and nothing after it. The policy's objective prices a
+    /// fall by the value its critic says the fall forfeits; the planners have no critic, so this cost stands for that
+    /// value: about the return of the reward's best - 5 a decision - kept for ever at the policy's discount, 5 / (1 -
+    /// 0.983) = 294. At 300 a candidate that loses its reference within 40 decisions scores below every candidate that
+    /// keeps it: losing at the 40th, its best is 5 x 29.2 - 0.504 x 300 = -5, where one that keeps its feet scores
+    /// its rewards, about 0 or more. 0 or more.
+    loss_cost: f32 = 300,
     /// Decisions from one replan to the next: a new plan starts this far into its predecessor.
     replan_interval: u32 = 4,
     /// THE SHARE OF REPLANS AFTER WHICH A PLANNER FOLLOWS ITS PLAN AT EVERY DECISION: at each replan every planner
@@ -9327,27 +11662,65 @@ pub const PlanningOptions = struct {
     /// action alone; 1 one that follows every plan whole.
     plan_following_share: f32 = 0.5,
     drawing: PlanDrawing = .{},
-    /// The form of the plans once the training's second phase begins (`PlanForm`): offsets around the policy, the
-    /// search around what the policy does; whole actions keeps the first phase's form throughout. Before the second
-    /// phase, and in a run without phases, plans are whole actions.
-    phase_two_form: PlanForm = .offsets_around_policy,
-    /// THE PLANNERS CHOSEN BY TROUBLE, from the training's second phase: at each replan the planners are this many of
-    /// the characters, those in most trouble - their loss fraction (`lossFraction`) projected along its rise over
-    /// `trouble_lookahead_decisions` decisions (`projectedHazard`). The physics' search then goes where the policy
-    /// and the world model are least right, at a share of the physics this count sets: P planners of C candidates
-    /// over a horizon of H decisions, replanning every R, step P C H / R candidate decisions a decision. 0: the first
-    /// phase's planners plan throughout. At most the teacher's planners, and with plans around the policy only - a
-    /// character that begins to plan starts from the policy itself, a plan of zero offsets.
+    /// THE PLAN AS ITS CANDIDATES' WEIGHTED MEAN (robotgpu_host's `candidateWeights`, MPPI's): each candidate weighed
+    /// by exp((score - best) / (temperature x spread)), spread the standard deviation of its block's scores, and the
+    /// new plan the weighted mean of their knots. The best of many keeps every draw's noise in the directions its score
+    /// does not see - most of a plan's numbers at any moment; the mean averages that noise down by the square root of
+    /// the weights' effective count, and in the directions the score does see it leans toward the gain: at a high
+    /// temperature it is the evolution strategies' estimate of the physics' own gradient with respect to the plan. At
+    /// 1, normal scores give an effective count of about a third of the candidates. Near 0 the mean is the best alone.
+    /// Above 0.
+    temperature: f32 = 1,
+    /// THE SEARCH's ROUNDS (robotgpu_host's `Sim.beginRound`): how many times a replan refines its plans. The first
+    /// round is the replan as it always is - the warm start, the baseline and the candidates drawn about zeros - and
+    /// its weighted mean is the round's plan. Each round after it copies the planners' states into their candidates
+    /// again and draws about the last round's mean, at `round_spread_share` of the last round's spread, the mean itself
+    /// and the baseline among the candidates; the last round's mean is the replan's plan. These are the iterations of
+    /// the cross-entropy method and of MPPI: the first round finds the direction the score rises in, and the later
+    /// ones refine along it with noise that shrinks, so that a plan's numbers settle where one round would leave them
+    /// a draw's noise apart. A replan of R rounds runs R lookaheads - R times a round's physics - and a trainer that
+    /// records its candidates keeps each round as a lookahead of its own. At least 1.
+    rounds: u32 = 1,
+    /// Each round's spread as a share of the round's before it (`rounds`): the second round draws at this share of
+    /// the first round's spread, the third at its square. Above 0, at most 1.
+    round_spread_share: f32 = 0.5,
+    /// THE PLANNERS ACT ALONE - the search on the simulator's own physics, with no network acting. Every character is
+    /// a planner (robot_lab's `Teacher.planners`, all of the characters), the plans are whole actions - offsets from
+    /// the servo's targets - throughout, and every new plan is followed at every decision until the next replan,
+    /// whether or not it teaches: the candidates' weighted mean, MPPI's, is the characters' only action. What the
+    /// characters then do measures the search itself - its candidates, rounds and horizon - with nothing learned in
+    /// it. Between a new episode's start, or a push, and the next replan a character follows no plan
+    /// (`robotgpu.begin_reset`), so for fewer than a replan interval's decisions its policy acts. The policy learns as
+    /// the run's phases say: in a first phase that lasts the run, from the plans' labels - the planners' student.
+    alone: bool = false,
+    /// THE PLANNERS CHOSEN AGAIN, wherever the plans are around the policy - from the training's second phase, and
+    /// from the first replan of a run without phases: at each replan the planners are this many of the characters -
+    /// those in a return's first moments first (`return_planning_seconds`), then those in most trouble: their loss
+    /// fraction (`lossFraction`) projected along its rise over `trouble_lookahead_decisions` decisions
+    /// (`projectedHazard`), a character whose reference is lost behind every other still holding its own
+    /// (robotgpu_host's `troubleHoldingTheReference`). The physics' search then goes where the policy and the
+    /// world model are least right, at a share of the physics this count sets: P planners of C candidates over a
+    /// horizon of H decisions, replanning every R, step P C H / R candidate decisions a decision. 0: the teacher's
+    /// first planners plan throughout. At most the teacher's planners - a character that begins to plan starts from the
+    /// policy itself, a plan of zero offsets.
     trouble_planners: u32 = 0,
     trouble_lookahead_decisions: f32 = 4,
-    /// THE PLANS THAT TEACH (robotgpu_host's `Planning.judgePlans`): a plan's ADVANTAGE is its lookahead score less
-    /// its baseline's - the plan of zeros every lookahead runs (`baseline_candidate`), the same physics from the same
-    /// state - and a plan teaches only when it beats the baseline and its advantage is in the top `teach_share` of
-    /// the last `teach_window` plans'. A share, not a bar: the bar rises as the plans improve, and the student is
-    /// taught at a steady rate. 1: every plan that beats its baseline. Around the policy a plan teaches the flow
-    /// (teacher 2); as whole actions it is the one a planner follows, and so the one its records label - every plan
-    /// that beats the servo, whatever the share; a plan that does not teach is followed by no one, its planner's
-    /// character acting from the policy until the next replan.
+    /// THE RETURNS FIRST: at each replan, the characters in a return's first `return_planning_seconds` - their
+    /// reference lost, their aftermath under way - take the planners before any other, the farthest from their
+    /// reference first by `return_potential` (robotgpu_host's `choosePlannerCharacters`); the slots left go by trouble
+    /// as above. The first seconds of a return are where its way back is chosen: whether to roll, to kneel, which way
+    /// to turn - the moments the physics' search is worth most, and the policy least sure.
+    return_planning_seconds: f32 = 1.5,
+    return_potential: ReturnPotential = .{},
+    /// THE PLANS THAT TEACH (robotgpu_host's `Planning.judgePlans`): a plan's ADVANTAGE is its candidates' weighted
+    /// mean score (`temperature`) less its baseline's - the plan of zeros every lookahead runs (`baseline_candidate`),
+    /// the same physics from the same state - and a plan teaches only when it beats the baseline and its advantage is
+    /// in the top `teach_share` of the last `teach_window` plans'. A share, not a bar: the bar rises as the plans
+    /// improve, and the student is taught at a steady rate. 1: every plan that beats its baseline. Around the policy a
+    /// plan teaches the flow (teacher 2); as whole actions - the first phase's - it is the one a planner follows, and
+    /// so the one its records label - every plan that beats the servo, whatever the share; a plan that does not teach
+    /// is followed by no one, its planner's character acting from the policy until the next replan - unless the
+    /// planners act alone (`alone`), who follow every plan.
     teach_share: f32 = 1.0,
     teach_window: u32 = 256,
     /// WHETHER EVERY LOOKAHEAD RUNS ITS BASELINE, right after the warm start: a plan of zeros - around the policy, the
@@ -9462,12 +11835,1019 @@ pub const PhaseClock = struct {
 /// drawn `uniform_share` uniformly, `hard_share` by a softmax of -`sharpness` G / scale (towards bins of low return),
 /// and the rest by that softmax's long-run average, which keeps `history_memory` of itself at each draw; a finished
 /// episode moves its start bin's G to `return_memory` G + (1 - `return_memory`) of its return.
+///
+/// THEN BLINKMIMIC's STARTS BEFORE RECENT FAILURES (its `--fail_reset`, XMimic's `fail_reset` 0.3), mixed over that:
+/// `failure_share` of the starts drawn in proportion to where characters fail now, a bin earlier. Each bin keeps a
+/// failure rate: at every decision in which some episode ended, every bin's rate is first kept at `failure_keep`
+/// (0.999), then each bin in which episodes ended moves toward the share of them that ended by failure, keeping
+/// `failure_memory` (0.9) of its rate (`startBinFailureAfter`). A bin's rate counts where episodes ENDED, not where
+/// they started; the start is drawn a bin before it (`failureWeightOf`), a second before where characters fall, with
+/// time to meet what made them fall. A failure share of 0 is SuperMimic's mixture alone.
 pub const StartCurriculumRule = struct {
     uniform_share: f32 = 0.5,
     hard_share: f32 = 0.4,
     sharpness: f32 = 25.0,
     history_memory: f32 = 0.999,
     return_memory: f32 = 0.8,
+    failure_share: f32 = 0.3,
+    failure_memory: f32 = 0.9,
+    failure_keep: f32 = 0.999,
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE REFERENCE AT ITS SPEED: where a reference stands in its clip, and the reference there between two frames
+// ------------------------------------------------------------------------------------------------------------------
+
+/// HOW MANY NUMBERS A PLAYHEAD TAKES where it is written down - twice in a learner's record (`ReferenceClock`): its
+/// origin, the physics steps played since it, its speed.
+pub const reference_playhead_numbers: u32 = 3;
+
+/// A TIME IN A CLIP (`ReferencePlayhead.clipTime`): a frame, and the phase - the share of the way to the next frame,
+/// in [0, 1). The reference there lies between the two frames' (`interpolateJointCoordinates`,
+/// `interpolateReferenceVector`, `interpolateReferenceFeature`); at a phase of 0, the frame's own.
+pub const ClipTime = struct {
+    frame: u32,
+    phase: f32,
+
+    /// The frame the reference moves toward: the next, or this one where there is no phase - never past a clip's
+    /// last, whose phase is always 0.
+    pub fn nextFrame(time: ClipTime) u32 {
+        return if (time.phase > 0) time.frame + 1 else time.frame;
+    }
+};
+
+/// THE REFERENCE's PLAYHEAD - where a character's reference stands in its clip, and the speed it plays at: an ORIGIN,
+/// a frame of the clip; the physics STEPS played since it; and the SPEED, in the clip's frames a physics step - 1 the
+/// clip as captured, 0.8 a fifth slower. The clip's time is
+///
+///     played = steps x speed       frame = origin + floor(played)       phase = played - floor(played)
+///
+/// the phase the share of the way from the frame to the next, in [0, 1). Every reader that asks where a reference
+/// stands - the fleet at each physics step, the device's kernels, the learner a horizon past a record - gets the same
+/// frame and phase to the bit: the product is rounded once, from integers every reader holds, never summed step after
+/// step, and the whole frames are carried as an integer. A skip moves the origin (`drawSkip`); a push moves nothing.
+/// At a speed of 1 the phase is 0 at every step and the frame the origin plus the steps: the clip's own frames, read
+/// from its tables as they were before the reference had a speed.
+///
+///     origin 100, speed 0.8     steps 0   frame 100 phase 0      steps 1   frame 100 phase 0.8
+///                               steps 2   frame 101 phase 0.6    steps 5   frame 104 phase 0
+pub const ReferencePlayhead = struct {
+    origin: u32 = 0,
+    steps: u32 = 0,
+    speed: f32 = 1,
+
+    /// The playhead's time with no clip's end to hold it: the product of its steps and its speed rounded once, its
+    /// whole frames carried onto the origin - which may be a row of every clip's tables as well as a frame of one
+    /// clip: the learner's records hold their origin's row (robotgpu's `record_rows`).
+    pub fn unheldTime(head: ReferencePlayhead) ClipTime {
+        const played: f32 = float(head.steps) * head.speed;
+        const whole_frames: f32 = @floor(played);
+        const moved: u32 = @floor(played);
+        return .{ .frame = head.origin + moved, .phase = played - whole_frames };
+    }
+
+    /// The playhead `steps` physics steps further on - where the servo aims (a step ahead), or a horizon's goal.
+    pub fn ahead(head: ReferencePlayhead, steps: u32) ReferencePlayhead {
+        var further: ReferencePlayhead = head;
+        further.steps += steps;
+        return further;
+    }
+
+    /// The playhead's time in a clip whose last frame is `last_frame` (`ClipTime`): held at the last frame, with no
+    /// phase, once the clip has run out - there is no frame after it to move toward.
+    pub fn clipTime(head: ReferencePlayhead, last_frame: u32) ClipTime {
+        const unheld: ClipTime = head.unheldTime();
+        if (unheld.frame >= last_frame) {
+            return .{ .frame = last_frame, .phase = 0 };
+        }
+        return unheld;
+    }
+
+    /// WHETHER `steps` MORE PHYSICS STEPS WOULD ASK FOR THE REFERENCE PAST a clip's last frame `last_frame`: the frame
+    /// there, or - where there is a phase - the frame after it, which the reference between the two reads. At a speed
+    /// of 1, whether the frame `steps` on is past the last: a decision of 2 steps from frame f runs past a clip of n
+    /// frames when f + 2 >= n.
+    pub fn reachesPast(head: ReferencePlayhead, steps: u32, last_frame: u32) bool {
+        const there: ClipTime = head.ahead(steps).unheldTime();
+        return there.nextFrame() > last_frame;
+    }
+};
+
+/// ONE JOINT's COORDINATES A PHASE OF THE WAY from one frame's, `from`, to the next's, `to` - each joint along its own
+/// kind of path, as `interpolatePose` takes a whole pose: a hinge's or a slide's number on the line
+/// between its two, a place on the straight line, a quaternion along the shortest arc between its two - a slerp,
+/// written as the velocity that carries `from` to `to` in one second (`jointPositionDifference`) applied for `phase` of
+/// a second (`integrateJointPosition`). At a phase of 0, `from` itself, to the bit. A function of values, so the fleet
+/// and the device's servo targets call it alike.
+pub fn interpolateJointCoordinates(
+    joint_type: JointType,
+    from: JointCoordinates,
+    to: JointCoordinates,
+    phase: f32,
+) JointCoordinates {
+    if (phase == 0) {
+        return from;
+    }
+    const velocity: JointVelocity = jointPositionDifference(joint_type, from, to, 1.0);
+    return integrateJointPosition(joint_type, from, velocity, phase);
+}
+
+/// A WHOLE POSE A PHASE OF THE WAY from one frame's coordinates, `from`, to the next's, `to`, joint by joint
+/// (`interpolateJointCoordinates`), into `out` - the reference's coordinates at a clip time between two frames, which
+/// the servo aims at. At a phase of 0, `from` itself, to the bit. The one definition of a pose between two: a clip
+/// resampled at another speed (robot_dance's `Clip.atSpeed`) is made of these too.
+pub fn interpolatePose(
+    m: *const Model,
+    from: []const f32,
+    to: []const f32,
+    phase: f32,
+    out: []f32,
+) void {
+    for (0..m.joint_count) |joint| {
+        const joint_from: JointCoordinates = readJointCoordinates(m, joint, from);
+        const joint_to: JointCoordinates = readJointCoordinates(m, joint, to);
+        const between: JointCoordinates = interpolateJointCoordinates(m.joint_type[joint], joint_from, joint_to, phase);
+        writeJointCoordinates(m, joint, between, out);
+    }
+}
+
+/// THE FIVE VECTORS OF A REFERENCE's BODY, as its tables hold them (`reference_body_numbers`, robot_track's
+/// `Fleet.clipReferenceBodies`): its position, rotation, velocity, angular velocity and lowest point, in that order -
+/// what each is decides how it lies between two frames (`interpolateReferenceVector`).
+pub const ReferenceVectorKind = enum(u32) {
+    position = 0,
+    rotation = 1,
+    velocity = 2,
+    angular = 3,
+    lowest = 4,
+};
+
+/// The point `phase` of the way from `from` to `to` on the straight line - `from` itself, to the bit, at a phase of 0.
+fn vectorOnTheLine(from: Vec, to: Vec, phase: f32) Vec {
+    if (phase == 0) {
+        return from;
+    }
+    return from + splat(phase) * (to - from);
+}
+
+/// ONE VECTOR OF A REFERENCE's BODY A PHASE OF THE WAY from one frame's, `from`, to the next's, `to`, at the
+/// reference's `speed`: a position or a lowest point on the straight line between the two; a rotation along the
+/// shortest arc (a slerp, as `interpolateJointCoordinates` turns a ball); a velocity or an angular velocity on the line
+/// and times the speed - a clip played at 1.2 moves every body 1.2 times as fast, its poses unchanged. At a phase of 0
+/// and a speed of 1, the frame's own vector, to the bit. Between two frames a sixtieth of a second apart the line
+/// lies within a millimetre of the pose's own path: a body accelerating at 20 m/s^2 leaves it by a^2 t / 8, 0.7 mm.
+pub fn interpolateReferenceVector(
+    kind: ReferenceVectorKind,
+    from: Vec,
+    to: Vec,
+    phase: f32,
+    speed: f32,
+) Vec {
+    return switch (kind) {
+        .position, .lowest => vectorOnTheLine(from, to, phase),
+        .rotation => if (phase == 0) from else rotateQuatByAngularVel(from, angularVelBetween(from, to, 1.0), phase),
+        .velocity, .angular => vectorOnTheLine(from, to, phase) * splat(speed),
+    };
+}
+
+/// ONE NUMBER OF A REFERENCE's FEATURES A PHASE OF THE WAY from one frame's to the next's, at the reference's speed -
+/// robot_track's `local` layout, whose kind says the number's rule (`LocalLayout.kindOf`): on the line between the
+/// two, and a velocity or an angular velocity times the speed as well (`interpolateReferenceVector`'s rules for the
+/// numbers the features hold of them). At a phase of 0 and a speed of 1, the frame's own number, to the bit.
+pub fn interpolateReferenceFeature(
+    kind: LocalFeatureKind,
+    from: f32,
+    to: f32,
+    phase: f32,
+    speed: f32,
+) f32 {
+    const on_the_line: f32 = if (phase == 0) from else from + phase * (to - from);
+    return switch (kind) {
+        .velocity, .angular_velocity => on_the_line * speed,
+        .position, .rotation_axis, .height, .up => on_the_line,
+    };
+}
+
+/// THE FRAMES OF ITS CLIP A HORIZON OF `steps` PHYSICS STEPS READS PAST ITS START's FRAME, at the fastest speed a
+/// range of `speed_range` plays (`drawReferenceSpeed`): the steps times that speed, rounded up, and the one frame
+/// more a time between two frames reads - `steps` itself at the clips' own speed. A learner's books check a start's
+/// horizon by its frame alone against it (robot_track's `Replay.Books.sampleStart`): a start near its clip's end at
+/// a slower speed is left out, where its horizon would have fitted - a sliver of each clip's last decisions.
+pub fn framesReadAhead(steps: u32, speed_range: f32) u32 {
+    if (speed_range == 0) {
+        return steps;
+    }
+    const fastest: f32 = 1 + speed_range;
+    const frames_at_the_fastest: u32 = @ceil(float(steps) * fastest);
+    return frames_at_the_fastest + 1;
+}
+
+/// THE SPEED AN EPISODE's REFERENCE PLAYS AT (`ReferencePlayhead.speed`): uniform in [1 - `range`, 1 + `range`], drawn
+/// from the character's own numbers at its episode's start (`drawUniform`, its episode the counter) - so the fleet and
+/// the device play each episode at the same speed. A range of 0 is the clip as captured, exactly 1. A training's
+/// reference at runtime takes every tempo between the two ends, where copies of the clips baked at three speeds held
+/// three.
+pub fn drawReferenceSpeed(seed: u32, world: u32, episode: u32, range: f32) f32 {
+    if (range == 0) {
+        return 1;
+    }
+    const uniform: f32 = drawUniform(seed, world, episode, .reference_speed, 0);
+    return 1 + range * (2 * uniform - 1);
+}
+
+/// THE PLACEMENT OF A REFERENCE's MOTION in the world: a turn about the world's vertical, then an offset along the
+/// floor - the rigid move that carries a clip's root path to where the reference stands. The motion a blend arrives at
+/// is placed so where the blend ends (`placementOnto`): its trajectory frame (`trajectoryOf`) put on the one the blend
+/// has carried to there, so the reference plays on from where the blend left it, with no jump. An episode's first
+/// motion has no placement: the clip where it was captured. A placement is also a trajectory frame's own form - a
+/// turn and a point on the floor (`floorPose`, `ofFloorPose`) - which is how a blend's frame is kept.
+///
+/// A placement moves only what is seen from the world - each body's position, rotation, velocity and angular velocity,
+/// the root's pose. What is seen from the root is the same wherever the motion is placed - the features (`local`:
+/// each body in the root's frame, its height, the world's up), the servo's targets, the feet's contacts: a turn about
+/// the vertical and a move along the floor change none of them.
+pub const ReferencePlacement = struct {
+    /// The turn: a quaternion about the world's vertical, its z and w numbers (its x and y are 0) - 0 and 1 for none.
+    turn_z: f32 = 0,
+    turn_w: f32 = 1,
+    /// The offset along the floor after the turn, in metres.
+    offset_x: f32 = 0,
+    offset_y: f32 = 0,
+
+    /// How many numbers a placement takes where it is written down: the turn's two, then the offset's two.
+    pub const numbers: u32 = 4;
+
+    /// A placement from its four numbers, as they are written down: the turn's z and w, the offset's x and y. A turn
+    /// of zeros - numbers nothing has written, a fresh buffer's - is no turn.
+    pub fn ofNumbers(written: [numbers]f32) ReferencePlacement {
+        const has_a_turn: bool = written[0] != 0 or written[1] != 0;
+        const turn_w: f32 = if (has_a_turn) written[1] else 1;
+        const placement: ReferencePlacement = .{
+            .turn_z = written[0],
+            .turn_w = turn_w,
+            .offset_x = written[2],
+            .offset_y = written[3],
+        };
+        return placement;
+    }
+
+    /// The placement's four numbers as they are written down (`ofNumbers` reads them back): the turn's z and w, the
+    /// offset's x and y.
+    pub fn writtenNumbers(placement: ReferencePlacement) [numbers]f32 {
+        const written: [numbers]f32 = .{ placement.turn_z, placement.turn_w, placement.offset_x, placement.offset_y };
+        return written;
+    }
+
+    /// Whether this is no placement at all: the clip where it was captured, every number its own.
+    pub fn isNone(placement: ReferencePlacement) bool {
+        const has_no_turn: bool = placement.turn_z == 0 and placement.turn_w == 1;
+        return has_no_turn and placement.offset_x == 0 and placement.offset_y == 0;
+    }
+
+    /// The turn as a quaternion.
+    pub fn turn(placement: ReferencePlacement) Quat {
+        return .{ 0, 0, placement.turn_z, placement.turn_w };
+    }
+
+    /// A point of the motion placed: turned about the vertical through the world's origin, then moved along the floor.
+    pub fn placePoint(placement: ReferencePlacement, point: Vec) Vec {
+        if (placement.isNone()) {
+            return point;
+        }
+        const turned: Vec = rotate(placement.turn(), point);
+        return turned + vec(placement.offset_x, placement.offset_y, 0);
+    }
+
+    /// A direction of the motion placed - a velocity, an angular velocity: turned alone.
+    pub fn placeDirection(placement: ReferencePlacement, direction: Vec) Vec {
+        if (placement.isNone()) {
+            return direction;
+        }
+        return rotate(placement.turn(), direction);
+    }
+
+    /// A rotation of the motion placed: the turn applied after it.
+    pub fn placeRotation(placement: ReferencePlacement, rotation: Quat) Quat {
+        if (placement.isNone()) {
+            return rotation;
+        }
+        return qmul(placement.turn(), rotation);
+    }
+
+    /// A pose of the motion placed: its position as a point, its rotation turned.
+    pub fn placePose(placement: ReferencePlacement, pose: Pose) Pose {
+        const placed: Pose = .{ .pos = placement.placePoint(pose.pos), .rot = placement.placeRotation(pose.rot) };
+        return placed;
+    }
+
+    /// The placement as a pose: its offset on the floor and its turn.
+    pub fn floorPose(placement: ReferencePlacement) Pose {
+        const pose: Pose = .{ .pos = vec(placement.offset_x, placement.offset_y, 0), .rot = placement.turn() };
+        return pose;
+    }
+
+    /// A pose on the floor turned about the vertical alone - a trajectory frame, or a placement composed with another
+    /// - as a placement: its position's x and y, its rotation's z and w made unit.
+    pub fn ofFloorPose(pose: Pose) ReferencePlacement {
+        const z: f32 = pose.rot[2];
+        const w: f32 = pose.rot[3];
+        const size: f32 = @sqrt(z * z + w * w);
+        const placement: ReferencePlacement = .{
+            .turn_z = z / size,
+            .turn_w = w / size,
+            .offset_x = pose.pos[0],
+            .offset_y = pose.pos[1],
+        };
+        return placement;
+    }
+};
+
+/// DRIFTED STARTS - the return lane's: a share of the episodes begin with their reference moved along the floor, its
+/// own pose and its own motion somewhere else, so the policy learns from the first round to walk back to where its
+/// reference is - the returns' probe's drifted starts, made a training's. A share of 0, none. The distance is uniform
+/// between `metres_min` and `metres_max`, the direction uniform about the vertical; they begin with the pushes.
+pub const DriftStarts = struct {
+    share: f32 = 0,
+    metres_min: f32 = 1,
+    metres_max: f32 = 3,
+};
+
+/// WHETHER A START DRIFTS: the chance drawn at the character's episode against `share` - the first draw of
+/// `drawStartDrift`, made alone where only the kind of the start is wanted (`drawStartKind`).
+pub fn drawStartDrifts(seed: u32, world: u32, episode: u32, share: f32) bool {
+    if (share <= 0) {
+        return false;
+    }
+    const chance: f32 = drawUniform(seed, world, episode, .start_drifted, 0);
+    return chance < share;
+}
+
+/// A START's DRIFT, drawn from the character's own numbers at its episode (`drawUniform`, the episode the counter),
+/// so the fleet and the device drift the same episodes the same way: the chance against `share` (`drawStartDrifts`);
+/// then the distance and the direction. The placement of an undrifted start is none - the clip where it was captured.
+pub fn drawStartDrift(
+    seed: u32,
+    world: u32,
+    episode: u32,
+    drifts: DriftStarts,
+) ReferencePlacement {
+    if (!drawStartDrifts(seed, world, episode, drifts.share)) {
+        return .{};
+    }
+    const distance_draw: f32 = drawUniform(seed, world, episode, .start_drift_distance, 0);
+    const direction_draw: f32 = drawUniform(seed, world, episode, .start_drift_direction, 0);
+    const distance: f32 = drifts.metres_min + (drifts.metres_max - drifts.metres_min) * distance_draw;
+    const direction_rad: f32 = 2.0 * pi * direction_draw;
+    const placement: ReferencePlacement = .{
+        .offset_x = distance * @cos(direction_rad),
+        .offset_y = distance * @sin(direction_rad),
+    };
+    return placement;
+}
+
+/// FALLEN STARTS - the return lane's other half: a share of the episodes begin with the character lying as a get-up
+/// lies and its reference standing over it, so the policy learns from the first round to get up toward where its
+/// reference is - the returns' probe's fallen starts, made a training's. A share of 0, none. The lying frames are
+/// every frame of every trained clip whose root is at most `lying_share` of its clip's highest (`LyingFrame`, the
+/// fleet's `findLyingFrames`) - on the back, on the side, face down, as the clips lie; they begin with the pushes.
+pub const FallenStarts = struct {
+    share: f32 = 0,
+    lying_share: f32 = 0.3,
+};
+
+/// ONE LYING FRAME a fallen start may begin on (`FallenStarts`): frame `frame` of clip `clip`, a frame before it and a
+/// decision after it. The run's lying frames are a table of these in clip order then frame order - the fleet's
+/// `lying_frames`, the device's `lying_frame_clip` and `lying_frame_number` - and a fallen start draws one of the
+/// table's entries, every entry as likely (`drawLyingFrame`).
+pub const LyingFrame = struct {
+    clip: u32,
+    frame: u32,
+
+    /// THE MOST ENTRIES A TABLE HOLDS: the most `drawBelow` draws among. Clips that lie longer are kept a frame in
+    /// every few, evenly (`lyingFrameStride`) - a frame and its neighbour lie nearly alike.
+    pub const table_most: u32 = 65536;
+};
+
+/// THE STRIDE A TABLE OF LYING FRAMES IS KEPT AT, for `lying_count` frames found lying: 1, every one, up to the most a
+/// table holds (`LyingFrame.table_most`); past it, the smallest stride that brings the kept frames under it.
+pub fn lyingFrameStride(lying_count: u32) u32 {
+    const table_most: u32 = LyingFrame.table_most;
+    const stride: u32 = (lying_count + table_most - 1) / table_most;
+    return @max(stride, 1);
+}
+
+/// WHETHER A START IS FALLEN, drawn from the character's own numbers at its episode (`drawUniform`, the episode the
+/// counter), so the fleet and the device lay down the same episodes: never at a share of 0 or without lying frames
+/// (`lying_frame_count`, the entries of the run's table).
+pub fn drawStartFallen(
+    seed: u32,
+    world: u32,
+    episode: u32,
+    share: f32,
+    lying_frame_count: u32,
+) bool {
+    if (share <= 0 or lying_frame_count == 0) {
+        return false;
+    }
+    const chance: f32 = drawUniform(seed, world, episode, .start_fallen, 0);
+    return chance < share;
+}
+
+/// A FALLEN START's LYING FRAME, as its entry in the run's table of `lying_frame_count` lying frames (`LyingFrame`):
+/// every entry as likely, at the episode's number.
+pub fn drawLyingFrame(seed: u32, world: u32, episode: u32, lying_frame_count: u32) u32 {
+    return drawBelow(seed, world, episode, .start_lying_frame, 0, lying_frame_count);
+}
+
+/// HOW AN EPISODE BEGAN, for the return lane's counts: an ordinary start, a drifted one (`DriftStarts`) or a fallen
+/// one (`FallenStarts`). A start in trouble is a push and counted as one; it may be ordinary or drifted besides.
+pub const StartKind = enum(u8) {
+    ordinary,
+    drifted,
+    fallen,
+
+    /// How many kinds there are: the length of a count kept by kind.
+    pub const count: usize = @typeInfo(StartKind).@"enum".field_names.len;
+};
+
+/// THE RETURN LANE's SETTINGS AT A RESTART: whether the pushes had begun - neither kind is drawn before - the shares
+/// of drifted and fallen starts, and the entries of the table of lying frames a fallen start draws from.
+pub const ReturnLaneStarts = struct {
+    pushes_begun: bool = false,
+    drift_share: f32 = 0,
+    fallen_share: f32 = 0,
+    lying_frame_count: u32 = 0,
+};
+
+/// THE KIND OF THE START of a character's episode `episode` (`StartKind`), from its own draws - those the fleet's
+/// `restart` and the device's reset make - so anyone holding the run's seed and settings can say it without being
+/// told: a host counting the device's episodes, a fleet booking its returns. Fallen first: a fallen start is never
+/// drifted.
+pub fn drawStartKind(
+    seed: u32,
+    world: u32,
+    episode: u32,
+    starts: ReturnLaneStarts,
+) StartKind {
+    if (!starts.pushes_begun) {
+        return .ordinary;
+    }
+    if (drawStartFallen(seed, world, episode, starts.fallen_share, starts.lying_frame_count)) {
+        return .fallen;
+    }
+    if (drawStartDrifts(seed, world, episode, starts.drift_share)) {
+        return .drifted;
+    }
+    return .ordinary;
+}
+
+/// WHICH GROUP OF THE RETURNS A RETURN IS IN, where planners choose ways back (`robotgpu_host.PlannerWays`). Two
+/// halves are drawn (`drawReturnGroup`): PLANNED - its way a planner's when one is free, the rule's way when none is -
+/// or RULED, the rule's way alone, never searched. A return keeps the group it was drawn in whatever happens to it, so
+/// the two halves compare what the planners add over the rule, counted as drawn: a planned return that found no free
+/// planner is still counted planned.
+///
+/// The third group is never drawn. STUDENT: a return of a character a pose student acts in, a trainer's lane
+/// (`PoseCommandWorlds`). Such a character follows no plan, so its way is the rule's, and its actions are the
+/// student's, not the tracker's. Counted in a half it would be a return that is neither what the half's name says nor
+/// made by the policy the halves compare; the books that count the returns are told the student's characters
+/// (`robot_track.Fleet.setStudentCharacters`) and count theirs apart.
+pub const ReturnGroup = enum(u8) {
+    planned,
+    ruled,
+    student,
+};
+
+/// THE HALF OF THE RETURNS OF character `world`'s EPISODE `episode` (`ReturnGroup`): planned or ruled, half and half,
+/// drawn from the character's own numbers at the episode (`drawBelow`), so the host that gives the ways and the books
+/// that count the returns say the same without telling each other.
+pub fn drawReturnGroup(seed: u32, world: u32, episode: u32) ReturnGroup {
+    const half: u32 = drawBelow(seed, world, episode, .return_group, 0, 2);
+    return if (half == 0) .planned else .ruled;
+}
+
+/// THE TURN ABOUT THE WORLD's VERTICAL A ROTATION MAKES - its twist about the vertical, its heading: with the
+/// rotation written as the twist after a swing about some horizontal axis, q = t s, the twist t is the quaternion's z
+/// and w numbers made unit - a swing has no z, so t s has t's z and w scaled by s's w. A rotation that turns the
+/// vertical upside down has no heading (z and w both near 0): no turn.
+pub fn twistAboutVertical(rotation: Quat) Quat {
+    const z: f32 = rotation[2];
+    const w: f32 = rotation[3];
+    const size: f32 = @sqrt(z * z + w * w);
+    if (size < 1.0e-6) {
+        return quat_identity;
+    }
+    const twist: Quat = .{ 0, 0, z / size, w / size };
+    return twist;
+}
+
+/// A POSE A SHARE `weight` OF THE WAY from `from` to `to`: its position on the straight line, its rotation along the
+/// shortest arc - the rules between two frames (`interpolateReferenceVector`). `from` itself at a weight of 0 and `to`
+/// at 1, to the bit.
+pub fn poseBetween(from: Pose, to: Pose, weight: f32) Pose {
+    if (weight == 0) {
+        return from;
+    }
+    if (weight == 1) {
+        return to;
+    }
+    const position: Vec = vectorOnTheLine(from.pos, to.pos, weight);
+    const rotation: Quat = interpolateReferenceVector(.rotation, from.rot, to.rot, weight, 1);
+    const between: Pose = .{ .pos = position, .rot = rotation };
+    return between;
+}
+
+/// THE TRAJECTORY FRAME OF A ROOT - the frame a game engine's root motion moves: on the floor under the root, turned to
+/// its heading (`twistAboutVertical`). A root is its trajectory frame, then its pose on it (`rootOnTrajectory`): its
+/// height above the floor's point and its tilt. A motion's trajectory frame moving from one step to the next is where
+/// the motion carries the character - forward, sideways, turning - and its pose on the frame is how the body is held.
+pub fn trajectoryOf(root: Pose) Pose {
+    const frame: Pose = .{ .pos = vec(root.pos[0], root.pos[1], 0), .rot = twistAboutVertical(root.rot) };
+    return frame;
+}
+
+/// A root's pose on its trajectory frame (`trajectoryOf`): its height above the frame's point on the floor, and the
+/// swing from the frame's axes to its own.
+pub fn rootOnTrajectory(root: Pose) Pose {
+    return trajectoryOf(root).inverse().compose(root);
+}
+
+/// THE PLACEMENT THAT PUTS A ROOT's TRAJECTORY FRAME ON ANOTHER: `arriving` - the root of a motion as its clip holds
+/// it - placed so that its trajectory frame (`trajectoryOf`) is `trajectory`, a frame in the world: turned about the
+/// vertical to its heading and moved along the floor to its point. Its height and its tilt stay its own. Where a blend
+/// ends, its arriving motion is placed on the frame the blend has carried to there (`trajectoryStepped`).
+pub fn placementOnto(trajectory: Pose, arriving: Pose) ReferencePlacement {
+    const placement: Pose = trajectory.compose(trajectoryOf(arriving).inverse());
+    return .ofFloorPose(placement);
+}
+
+/// A WAY BACK, as a character that lost its reference is given one (robot_track's `Fleet.beginWay`): the motion its
+/// reference becomes until it is home again - a get-up where it lies, a walk toward where its reference went. The
+/// way is a moment of a clip, the speed it plays at, and where on the floor it is placed.
+///
+/// IT BEGINS AS A CUT, not a blend. A blend moves a reference smoothly from one pose to another, for a character
+/// that is on its reference; a character that is given a way is not - it lies on the floor under a reference that
+/// stands, or stands three metres from one. The way's first frame is chosen near the pose the body is in, and placed
+/// on the body: the reference comes to the character, then leads it.
+pub const Way = struct {
+    /// The clip the way plays, and the frame of it the way begins at.
+    clip: u32,
+    frame: u32,
+    /// The speed it plays at: 1, the clip's own.
+    speed: f32 = 1,
+    /// WHERE IT IS PLACED: the frame on the floor - a point and a heading, `trajectoryOf` of some root, kept as a
+    /// placement's four numbers (`ReferencePlacement.ofFloorPose`) as a blend's trajectory frame is - that the
+    /// trajectory frame of the way's first frame is put on (`placementOnto` of its `floorPose`). A get-up is placed on
+    /// the character's own trajectory frame; a walk on the character's point, turned toward where it has to go. The
+    /// fleet and a device both place from these same four numbers, so the two place a way alike to the bit.
+    trajectory: ReferencePlacement,
+};
+
+/// THE BLEND's TRAJECTORY FRAME ONE STEP ON - ROOT MOTION, as a game engine plays a blend: `trajectory`, where the
+/// blended reference's trajectory frame stands in the world, moved by the two motions' own steps - each motion's
+/// trajectory frame at the step's end seen from its frame at the step's start (its roots `*_from` and `*_to`, as its
+/// clip holds them) - taken a share `weight` of the way from the leaving motion's step to the arriving one's, the
+/// weight at the step's middle (`BlendProgress.weightIn`). The reference goes where the two motions' steps, blended,
+/// take it: a walk blending into a sidestep turns its way along the floor, as a character would, where the two roots'
+/// places taken between on the line would slide it - the weight's rate times the gap between the two roots' paths, a
+/// velocity no foot of either motion makes. On the floor and about the vertical, as every step is.
+pub fn trajectoryStepped(
+    trajectory: Pose,
+    leaving_from: Pose,
+    leaving_to: Pose,
+    arriving_from: Pose,
+    arriving_to: Pose,
+    weight: f32,
+) Pose {
+    const leaving_step: Pose = trajectoryOf(leaving_from).inverse().compose(trajectoryOf(leaving_to));
+    const arriving_step: Pose = trajectoryOf(arriving_from).inverse().compose(trajectoryOf(arriving_to));
+    const blended_step: Pose = poseBetween(leaving_step, arriving_step, weight);
+    const placement: ReferencePlacement = .ofFloorPose(trajectory.compose(blended_step));
+    return placement.floorPose();
+}
+
+/// THE CUBIC BLEND's WEIGHT at the share `done` of a blend, in [0, 1]: w = 3 x^2 - 2 x^3 - 0 at the blend's start, 1 at
+/// its end, a half at its middle, and its rate 0 at both ends (`blendWeightRate`), so a reference blended from one
+/// motion to another has no jump of velocity where the blend begins or ends.
+pub fn blendWeight(done: f32) f32 {
+    return done * done * (3 - 2 * done);
+}
+
+/// The cubic's rate of change per share of the blend done: 6 x (1 - x) - 0 at both ends, 1.5 at the middle. Over a
+/// blend of T seconds the weight moves at this over T a second: at its middle 1.5 / 0.3 = 5 a second for a blend of
+/// 0.3 s.
+pub fn blendWeightRate(done: f32) f32 {
+    return 6 * done * (1 - done);
+}
+
+/// A BODY's POSE AND ITS VELOCITIES in some frame: its pose, the velocity of its origin and its angular velocity, in
+/// that frame's axes. Which frame the velocities are seen from, each use says: a root in the world, or a reference's
+/// body in its motion's root frame as its features hold it (`localBody`: the world's velocities, turned into the
+/// root's axes).
+pub const MovingPose = struct {
+    pose: Pose = .identity,
+    velocity: Vec = vec_zero,
+    angular: Vec = vec_zero,
+};
+
+/// A pose moved on along its own velocities for `seconds` - back, for a negative time: its position along its
+/// velocity, its rotation turned at its angular velocity - the path its motion takes to first order, as the reference
+/// between two frames takes the line.
+fn poseMovedOn(moving: MovingPose, seconds: f32) Pose {
+    const position: Vec = moving.pose.pos + splat(seconds) * moving.velocity;
+    const angular_in_body: Vec = rotate(conjugate(moving.pose.rot), moving.angular);
+    const rotation: Quat = rotateQuatByAngularVel(moving.pose.rot, angular_in_body, seconds);
+    const moved: Pose = .{ .pos = position, .rot = rotation };
+    return moved;
+}
+
+/// A body of a motion as its root's frame sees it move: from the body and the root as features hold them (the
+/// world's velocities in the root's axes), the body's pose and its velocities with the root's own carrying taken
+/// away - v - v_root - w_root x p and w - w_root, p the body's place in the root's frame.
+fn motionSeenFromRoot(root: MovingPose, body: MovingPose) MovingPose {
+    const carried: Vec = root.velocity + cross(root.angular, body.pose.pos);
+    const seen: MovingPose = .{
+        .pose = body.pose,
+        .velocity = body.velocity - carried,
+        .angular = body.angular - root.angular,
+    };
+    return seen;
+}
+
+/// WHERE A BLEND IS: the share of it done, in [0, 1], and its length in seconds.
+pub const BlendProgress = struct {
+    done: f32,
+    seconds: f32,
+
+    /// The cubic's weight `shift` seconds from now (`blendWeight`), the share done held inside [0, 1].
+    pub fn weightIn(progress: BlendProgress, shift: f32) f32 {
+        const done: f32 = progress.done + shift / progress.seconds;
+        return blendWeight(clamp(done, 0, 1));
+    }
+};
+
+/// A REFERENCE's BLEND, as a world, a fleet's character and a record keep it: the motion it leaves - its clip and its
+/// playhead, moving on at its own speed - the blend's length in physics steps (0: no blend), and its trajectory frame
+/// in the world (`trajectoryStepped`), stepped with every physics step. The motion it arrives at is the reference's
+/// own clip and playhead, begun with the blend: its steps since are the blend's steps done.
+pub const ReferenceBlend = struct {
+    leaving_clip: u32 = 0,
+    leaving: ReferencePlayhead = .{},
+    steps: u32 = 0,
+    trajectory: ReferencePlacement = .{},
+
+    /// Whether a blend is under way.
+    pub fn isBlending(blend: ReferenceBlend) bool {
+        return blend.steps > 0;
+    }
+
+    /// The blend's progress once its arriving motion has played `steps_played` physics steps of `step_seconds`: the
+    /// share done, held at 1, and the blend's length in seconds.
+    pub fn progressAt(
+        blend: ReferenceBlend,
+        steps_played: u32,
+        step_seconds: f32,
+    ) BlendProgress {
+        const done: f32 = @min(float(steps_played) / float(blend.steps), 1);
+        const progress: BlendProgress = .{ .done = done, .seconds = float(blend.steps) * step_seconds };
+        return progress;
+    }
+};
+
+/// THE ROOTS A BLEND's PHYSICS STEP READS (`blendFrameStepped`, `ReferenceClock.blendStepped`): each motion's root at
+/// its playhead and a physics step on, as its clip holds it - between the two frames around each time, the position
+/// on the line and the rotation along the arc (`poseBetween`). A fleet reads them from its clips, a simulator from
+/// its rows, a learner from its tables: the same numbers, so the same frames.
+pub const BlendStepRoots = struct {
+    leaving_from: Pose,
+    leaving_to: Pose,
+    arriving_from: Pose,
+    arriving_to: Pose,
+};
+
+/// THE TRAJECTORY FRAME OF `blend` A PHYSICS STEP ON from `frame_now`, its arriving motion `arriving_steps` into it:
+/// the two motions' steps over the physics step (`roots`) blended at the step's MIDDLE weight - the weight half a
+/// step on from where the blend stands (`BlendProgress.weightIn`) - and composed onto the frame
+/// (`trajectoryStepped`). The middle weight is the one the step's displacement is mostly made at: a weight from either
+/// end would lean the whole step toward one motion.
+pub fn blendFrameStepped(
+    blend: ReferenceBlend,
+    frame_now: Pose,
+    arriving_steps: u32,
+    roots: BlendStepRoots,
+    step_seconds: f32,
+) Pose {
+    const progress: BlendProgress = blend.progressAt(arriving_steps, step_seconds);
+    const weight: f32 = progress.weightIn(0.5 * step_seconds);
+    const frame_on: Pose = trajectoryStepped(
+        frame_now,
+        roots.leaving_from,
+        roots.leaving_to,
+        roots.arriving_from,
+        roots.arriving_to,
+        weight,
+    );
+    return frame_on;
+}
+
+/// A REFERENCE's CLOCK AS A LEARNER's RECORD HOLDS IT: everything that says where a character's reference stood and
+/// what it played - its playhead, its placement in the world, and its blend - written by a simulator's kernel
+/// (robotgpu's `record_rows`) and by a host from a fleet's replay (robot_latent_kit's `buildStepRecords`), read by the
+/// learner's gathers (zn_mlp's `latReferenceOf`). Each playhead's origin is a ROW of every clip's tables - its clip's
+/// first row plus its frame - where a world or a fleet keeps a frame of one clip and the clip beside it, so a reader
+/// holding the tables alone finds both motions of a blend. The clock's blend has no clip, then: its leaving clip is
+/// 0. Outside a blend the clock's blend is none, every number its default, whatever a world kept of its last one.
+/// Fifteen numbers, in this order (`numbers`):
+///
+///     [ origin row, steps, speed | turn z, turn w, offset x, offset y |
+///       leaving origin row, leaving steps, leaving speed, blend steps |
+///       trajectory turn z, turn w, offset x, offset y ]
+///
+/// The integers are written as floats, as everything in a learner's buffer is - exact below 2^24.
+pub const ReferenceClock = struct {
+    head: ReferencePlayhead = .{},
+    placement: ReferencePlacement = .{},
+    blend: ReferenceBlend = .{},
+
+    /// How many numbers a clock takes in a record: a playhead's, a placement's, the leaving playhead's, the blend's
+    /// length, the trajectory frame's.
+    pub const number_count: u32 = 2 * reference_playhead_numbers + 2 * ReferencePlacement.numbers + 1;
+
+    /// The clock of a reference whose playhead `head` plays the clip whose tables begin at row `head_first_row`,
+    /// placed by `placement`, through `blend` from the clip whose tables begin at row `leaving_first_row` - read only
+    /// while the blend is under way.
+    pub fn ofRows(
+        head: ReferencePlayhead,
+        head_first_row: u32,
+        placement: ReferencePlacement,
+        blend: ReferenceBlend,
+        leaving_first_row: u32,
+    ) ReferenceClock {
+        var row_head: ReferencePlayhead = head;
+        row_head.origin += head_first_row;
+        var row_blend: ReferenceBlend = .{};
+        if (blend.isBlending()) {
+            row_blend = blend;
+            row_blend.leaving_clip = 0;
+            row_blend.leaving.origin += leaving_first_row;
+        }
+        const clock: ReferenceClock = .{ .head = row_head, .placement = placement, .blend = row_blend };
+        return clock;
+    }
+
+    /// A CLOCK THROUGH A BLEND, A PHYSICS STEP ON - the step a fleet, a simulator and a learner all take, one
+    /// definition: both playheads a step on, the blend's trajectory frame stepped (`blendFrameStepped`), and on the
+    /// blend's last step the arriving motion placed on the frame it has carried to (`placementOnto`, from its root a
+    /// step on), the blend then none. A clock outside a blend is not this function's - its caller's to see: its
+    /// playhead alone moves. Whatever its origins count - a clip's frames, as a world keeps them, or the tables' rows,
+    /// as a record's clock - the step reads only the roots it is given (`BlendStepRoots`).
+    pub fn blendStepped(
+        clock: ReferenceClock,
+        roots: BlendStepRoots,
+        step_seconds: f32,
+    ) ReferenceClock {
+        const frame_now: Pose = clock.blend.trajectory.floorPose();
+        const frame_on: Pose = blendFrameStepped(clock.blend, frame_now, clock.head.steps, roots, step_seconds);
+        var stepped: ReferenceClock = clock;
+        stepped.head = clock.head.ahead(1);
+        const is_done: bool = clock.head.steps + 1 >= clock.blend.steps;
+        if (!is_done) {
+            stepped.blend.trajectory = .ofFloorPose(frame_on);
+            stepped.blend.leaving = clock.blend.leaving.ahead(1);
+            return stepped;
+        }
+        stepped.placement = placementOnto(frame_on, roots.arriving_to);
+        stepped.blend = .{};
+        return stepped;
+    }
+
+    /// The clock's numbers, in the record's order.
+    pub fn numbers(clock: ReferenceClock) [number_count]f32 {
+        const head: ReferencePlayhead = clock.head;
+        const placement: ReferencePlacement = clock.placement;
+        const leaving: ReferencePlayhead = clock.blend.leaving;
+        const trajectory: ReferencePlacement = clock.blend.trajectory;
+        const written: [number_count]f32 = .{
+            float(head.origin),
+            float(head.steps),
+            head.speed,
+            placement.turn_z,
+            placement.turn_w,
+            placement.offset_x,
+            placement.offset_y,
+            float(leaving.origin),
+            float(leaving.steps),
+            leaving.speed,
+            float(clock.blend.steps),
+            trajectory.turn_z,
+            trajectory.turn_w,
+            trajectory.offset_x,
+            trajectory.offset_y,
+        };
+        return written;
+    }
+
+    /// A clock back from its numbers (`numbers`), the integers rounded back - each placement by its own rule, a turn
+    /// of zeros no turn (`ReferencePlacement.ofNumbers`).
+    pub fn ofNumbers(written: [number_count]f32) ReferenceClock {
+        const origin: u32 = @trunc(written[0]);
+        const steps: u32 = @trunc(written[1]);
+        const leaving_origin: u32 = @trunc(written[7]);
+        const leaving_steps: u32 = @trunc(written[8]);
+        const blend_steps: u32 = @trunc(written[10]);
+        const placement_numbers: [ReferencePlacement.numbers]f32 = .{ written[3], written[4], written[5], written[6] };
+        const trajectory_numbers: [ReferencePlacement.numbers]f32 = .{
+            written[11],
+            written[12],
+            written[13],
+            written[14],
+        };
+        const clock: ReferenceClock = .{
+            .head = .{ .origin = origin, .steps = steps, .speed = written[2] },
+            .placement = .ofNumbers(placement_numbers),
+            .blend = .{
+                .leaving = .{ .origin = leaving_origin, .steps = leaving_steps, .speed = written[9] },
+                .steps = blend_steps,
+                .trajectory = .ofNumbers(trajectory_numbers),
+            },
+        };
+        return clock;
+    }
+};
+
+/// THE TWO MOTIONS OF A BLEND: the one it leaves and the one it arrives at.
+pub const BlendSide = enum { leaving, arriving };
+
+/// A REFERENCE's BODY AS ITS FEATURES HOLD IT (`local`'s layout), as a blend reads it (`requireBlendMotions`): its
+/// pose in the root's frame - its place, and its rotation back from its two axes (`fromTwoAxis`) - and its velocity
+/// and angular velocity, the world's in the root's axes.
+pub fn featureMotion(
+    position: Vec,
+    rotation_axes: [6]f32,
+    velocity: Vec,
+    angular: Vec,
+) MovingPose {
+    const motion: MovingPose = .{
+        .pose = .{ .pos = position, .rot = zm.fromTwoAxis(rotation_axes) },
+        .velocity = velocity,
+        .angular = angular,
+    };
+    return motion;
+}
+
+/// A BLENDED BODY's LOWEST POINT: the height of its origin in the blend, `origin_height`, less the depth of its
+/// shapes below its origin taken a share `weight` of the way from the leaving motion's to the arriving one's - each
+/// motion's lowest point less its origin's height. A body without shapes has none (`no_shape_height`).
+pub fn blendedLowestPoint(
+    origin_height: f32,
+    leaving_lowest: f32,
+    leaving_height: f32,
+    arriving_lowest: f32,
+    arriving_height: f32,
+    weight: f32,
+) f32 {
+    const has_shapes: bool = leaving_lowest != no_shape_height and arriving_lowest != no_shape_height;
+    if (!has_shapes) {
+        return no_shape_height;
+    }
+    const leaving_depth: f32 = leaving_height - leaving_lowest;
+    const arriving_depth: f32 = arriving_height - arriving_lowest;
+    return origin_height - (leaving_depth + weight * (arriving_depth - leaving_depth));
+}
+
+/// What a blend reads of its two motions (`blendedBodyMotion`): `Motions` has a field `root: u32`, the root body, and
+///
+///     fn localMotion(motions, side: BlendSide, body: u32) MovingPose    the body in its motion's root frame at its
+///                                                                        time, as its features hold it: its pose,
+///                                                                        and the world's velocities in the root's
+///                                                                        axes (`localBody`) - the root's own pose
+///                                                                        the identity
+///     fn parentOf(motions, body: u32) u32                                 the body's parent in the tree
+///
+/// both public. Each reader of the reference gives its own (the fleet's tables, the device's, the learner's), so every
+/// reader blends by the one definition. The tests' `BlendChain` is an example.
+fn requireBlendMotions(comptime Motions: type) void {
+    comptime {
+        const has_reads: bool = @hasDecl(Motions, "localMotion") and @hasDecl(Motions, "parentOf");
+        if (!has_reads or !@hasField(Motions, "root")) {
+            @compileError("a blend's motions have a root, localMotion and parentOf: " ++ @typeName(Motions));
+        }
+    }
+}
+
+/// THE BLENDED BODY IN THE WORLD - its pose, a share of the way (`BlendProgress.weightIn`) from the leaving motion's to
+/// the arriving one's, and its velocities. `trajectory` is the blend's trajectory frame in the world now
+/// (`trajectoryStepped`); `leaving_root` and `arriving_root` are the two motions' roots as their clips hold them,
+/// their velocities in the clips' axes - no placement: a blend reads of each motion only its steps and its poses.
+///
+/// THE ROOT on the blend's trajectory frame: its pose on the frame - height and tilt (`rootOnTrajectory`) - taken
+/// between the two motions' as a joint's is; the frame itself carried by the motions' blended steps (root motion), so
+/// nothing slides. Its velocity is the frame's - each motion's own step rate, blended, with no part from the gap
+/// between their paths - and the height's and tilt's change between the two.
+///
+/// JOINT BY JOINT below it. Each body's pose relative to its parent's - for the tree's fixed offsets, its joint's
+/// motion - is taken between the two motions' (`poseBetween`) and composed up the tree to the root: a hinge's relative
+/// rotation along the arc between its two is the hinge at the angle between its two angles, a ball's its slerp, so the
+/// blended pose is the one forward kinematics would give the two poses' joint coordinates blended. Every blended pose
+/// is a pose of the skeleton: a body keeps its distance from its parent's joint, where bodies taken between one by one
+/// in the root's frame would cut a limb's arc by its chord - a hand swung through 90 degrees held at cos 45 = 0.71 of
+/// its reach at the blend's middle. The walk goes up from the body to the root, each joint placed outside what lies
+/// below it, so nothing is kept but the body's own pose so far: a device's kernel walks it for each body it asks.
+///
+/// THE VELOCITIES, the velocities of that pose itself: the blend taken a thousandth of a second before and after, each
+/// motion moved along its own velocities (`poseMovedOn`), the frame by the motions' steps over that time at the
+/// weight now, and the weight along the cubic - and the two poses' centred difference: the motions' own velocities,
+/// and the motion the moving weight makes of the body's pose, carried through the tree as the joints carry it. At
+/// either end of a blend, where the weight stands still, each motion's own velocities; between, the exact rates of the
+/// blended pose to a centred difference's error, a few hundred-thousandths of a metre a second.
+pub fn blendedBodyMotion(
+    comptime Motions: type,
+    motions: Motions,
+    trajectory: Pose,
+    leaving_root: MovingPose,
+    arriving_root: MovingPose,
+    body: u32,
+    progress: BlendProgress,
+) MovingPose {
+    requireBlendMotions(Motions);
+    const shift: f32 = 1.0e-3;
+    const shifts = [3]f32{ -shift, 0, shift };
+    var below: [3]Pose = @splat(.identity);
+    const leaving_own: MovingPose = motions.localMotion(.leaving, motions.root);
+    const arriving_own: MovingPose = motions.localMotion(.arriving, motions.root);
+    var leaving_child: MovingPose = motionSeenFromRoot(leaving_own, motions.localMotion(.leaving, body));
+    var arriving_child: MovingPose = motionSeenFromRoot(arriving_own, motions.localMotion(.arriving, body));
+    var at: u32 = body;
+    while (at != motions.root) {
+        const parent: u32 = motions.parentOf(at);
+        const leaving_parent: MovingPose = motionSeenFromRoot(leaving_own, motions.localMotion(.leaving, parent));
+        const arriving_parent: MovingPose = motionSeenFromRoot(arriving_own, motions.localMotion(.arriving, parent));
+        inline for (0..3) |moment| {
+            const seconds: f32 = shifts[moment];
+            const weight: f32 = progress.weightIn(seconds);
+            const leaving_joint: Pose =
+                poseMovedOn(leaving_parent, seconds).inverse().compose(poseMovedOn(leaving_child, seconds));
+            const arriving_joint: Pose =
+                poseMovedOn(arriving_parent, seconds).inverse().compose(poseMovedOn(arriving_child, seconds));
+            below[moment] = poseBetween(leaving_joint, arriving_joint, weight).compose(below[moment]);
+        }
+        leaving_child = leaving_parent;
+        arriving_child = arriving_parent;
+        at = parent;
+    }
+    const weight_now: f32 = progress.weightIn(0);
+    var world: [3]Pose = undefined;
+    inline for (0..3) |moment| {
+        const seconds: f32 = shifts[moment];
+        const leaving: Pose = poseMovedOn(leaving_root, seconds);
+        const arriving: Pose = poseMovedOn(arriving_root, seconds);
+        const leaving_from: Pose = leaving_root.pose;
+        const arriving_from: Pose = arriving_root.pose;
+        const frame: Pose = trajectoryStepped(trajectory, leaving_from, leaving, arriving_from, arriving, weight_now);
+        const weight: f32 = progress.weightIn(seconds);
+        const on_frame: Pose = poseBetween(rootOnTrajectory(leaving), rootOnTrajectory(arriving), weight);
+        world[moment] = frame.compose(on_frame).compose(below[moment]);
+    }
+    const velocity: Vec = (world[2].pos - world[0].pos) / splat(2 * shift);
+    const turning_in_body: Vec = angularVelBetween(world[0].rot, world[2].rot, 1 / (2 * shift));
+    const angular: Vec = rotate(world[0].rot, turning_in_body);
+    const blended: MovingPose = .{ .pose = world[1], .velocity = velocity, .angular = angular };
+    return blended;
+}
+
+/// THE REFERENCE's SKIPS AS A DECISION DRAWS THEM (`drawSkip`), in the clock's frames - a frame a physics step - from
+/// the fleet's `ReferenceSkips` (`Fleet.skipSettings`), mirrored onto the device (`TrackingSettings.skips`):
+///
+///     rate_per_second     skips a second at random moments, a Poisson process made one decision at a time; 0: none
+///     frames_min, max     a skip's length, uniform between the two, in frames
+///     backward_share      the share of the skips that go back in time
+///     root_height_most    the most a skip may lift or lower the reference's root: a skip the termination rule would
+///                         take for a fall at once is not given
+///     frames_kept_after   the frames a skip forward must leave before its clip's last, so that its episode goes on
+pub const SkipSettings = struct {
+    rate_per_second: f32 = 0,
+    frames_min: u32 = 0,
+    frames_max: u32 = 0,
+    backward_share: f32 = 0,
+    root_height_most: f32 = 0,
+    frames_kept_after: u32 = 0,
+};
+
+/// THE REFERENCE's BLENDS AS A DECISION DRAWS THEM (`drawBlend`), in physics steps and the clips' frames - from the
+/// fleet's blends (robot_track's `ReferenceBlends`), mirrored onto the device:
+///
+///     rate_per_second     blends a second at random moments, a Poisson process made one decision at a time; 0: none
+///     steps               a blend's length in physics steps: 0.3 s is 18 at 60 Hz
+///     root_height_most    the most a blend may lift or lower the reference's root: the two roots' heights where it
+///                         begins no further apart - a blend the termination rule would take for a fall is not given
+///     frames_kept_after   the frames the arriving motion must leave after its first before its clip's last
+///     across_clips        whether the arriving motion is drawn among every clip of the run, or in the world's own
+pub const BlendSettings = struct {
+    rate_per_second: f32 = 0,
+    steps: u32 = 0,
+    root_height_most: f32 = 0,
+    frames_kept_after: u32 = 0,
+    across_clips: bool = false,
 };
 
 /// THE TRACKING TASK's SETTINGS, every world's, as ONE VALUE - what a CPU fleet's options and task say (robot_track's
@@ -9486,16 +12866,31 @@ pub const TrackingSettings = struct {
     /// The limbs' stiffness share (the fleet's `stiffness_filter`).
     stiffness_filter: f32,
     /// The action filter at each decision (`filter_decision`): the trainer's `filter` and `stiffness_filter`. 1: no
-    /// filter - the explored choice is the decision's action exactly.
+    /// filter - the explored choice is the decision's action exactly. With the two below, the trainer's acting
+    /// (`TrainerActing`).
     decision_filter: f32 = 1,
     decision_stiffness_filter: f32 = 1,
+    /// The exploration noise's filter at each decision (`explore_actions`, `NoiseFilter`): the trainer's
+    /// `exploration_filter`, the share of a new draw. 1: white noise.
+    decision_noise_filter: f32 = 1,
+    /// The exploration's growth with trouble at each decision (`explore_actions`, `troubledSpread`): the trainer's
+    /// `exploration_trouble` and `trouble_scale`. A gain of 0: none.
+    decision_trouble: ExplorationTrouble = .{},
     limb_stiffness: Switch,
     head: ?usize,
+    /// The way the root faces in its own frame (the fleet's `root_facing`): what a character's heading along the
+    /// floor is read along, for its gap from home (`returnGapOf`).
+    root_facing: Vec,
     episode: EpisodeOptions,
     judgement: JudgementWeights,
-    /// The run's draw seed and how a world's clip is chosen at a start (`begin_reset`).
+    /// The run's draw seed and how a world's clip is chosen at a start (`begin_reset`), among the TRAINED clips: from
+    /// `first_trained_clip` up to `trained_clip_end` - those before them judged alone, those after them a way's alone
+    /// - and the share of the starts held for the judged clips (`JudgedStarts`).
     draw_seed: u32,
     clip_assignment: ClipAssignment,
+    first_trained_clip: u32,
+    trained_clip_end: u32,
+    judged_starts: JudgedStarts = .{},
     /// Whether a start rests on the floor, and its clearance (`rest_on_floor`).
     rest_on_floor: Switch,
     rest_clearance: f32,
@@ -9512,7 +12907,19 @@ pub const TrackingSettings = struct {
     push_start_share: f32,
     push_watched_share: f32 = 0,
     push_watch_decisions: u32 = 0,
+    /// The drifted starts (`start_drifted`): the fleet's `DriftStarts`.
+    drift_starts: DriftStarts = .{},
+    /// The fallen starts' share (`begin_reset`, `start_fallen`); the lying frames the fleet found go with its clips
+    /// (robotgpu's `ClipPoses.lying_frames`).
+    fallen_share: f32 = 0,
     decision_seconds: f32,
+    /// The reference's skips (`skip_references`): the fleet's `ReferenceSkips` in its clock's frames (`SkipSettings`).
+    skips: SkipSettings = .{},
+    /// The reference's blends (`skip_references`): the fleet's `ReferenceBlends` in physics steps (`BlendSettings`).
+    blends: BlendSettings = .{},
+    /// The reference's speeds (`begin_reset`, `drawReferenceSpeed`): each episode's drawn uniform in [1 - this,
+    /// 1 + this]; 0, the clips' own speed (the fleet's `reference_speed_range`).
+    reference_speed_range: f32 = 0,
     /// SuperMimic's curriculum on the device (`curriculum_round`, `begin_reset`): whether starts follow it, its
     /// returns' discount, its rule, and the largest return - the largest step reward over 1 - the discount, the scale
     /// its softmax compares returns at.
@@ -9523,6 +12930,9 @@ pub const TrackingSettings = struct {
     /// Each joint's rotation box, or null (the fleet's `rotation_boxes`): each ball's servo target clamped into its
     /// own.
     rotation_boxes: []const ?RotationBox,
+    /// The worlds commanded by pose (`PoseCommandWorlds`): every world of a fleet commanded by pose, or a trainer's
+    /// student's lane.
+    pose_command_worlds: PoseCommandWorlds = .{},
 };
 
 /// ONE BIN's EXPONENT in the softmax (`startBinSoftmax`): -sharpness G / scale. The one expression the CPU's loop
@@ -9576,54 +12986,126 @@ pub fn foldStartBinHistory(
     }
 }
 
-/// ONE BIN's PROBABILITY in the mixture (`startBinMixture`), among its clip's `bin_count` bins: `uniform_share`
-/// spread evenly, `hard_share` of its softmax share, and the rest by its long-run average over the clip's sum of
-/// them - the one expression the CPU's loop and a device's kernel both evaluate.
+/// ONE BIN's PROBABILITY in the mixture (`startBinMixture`), among its clip's `bin_count` bins: SuperMimic's -
+/// `uniform_share` spread evenly, `hard_share` of its softmax share, and the rest by its long-run average over the
+/// clip's sum of them - then BlinkMimic's starts before recent failures over it: `failure_share` of the clip's
+/// starts by the bin's weight by failures (`failureWeightOf`) over the clip's rates' sum, the rest SuperMimic's. A
+/// clip where nothing has failed is drawn by SuperMimic's mixture alone. The one expression the CPU's loop and a
+/// device's kernel both evaluate.
 pub fn startBinProbability(
     rule: StartCurriculumRule,
     bin_count: f32,
     share: f32,
     average: f32,
     long_run_sum: f32,
+    failure_weight: f32,
+    failure_sum: f32,
 ) f32 {
     const history_share: f32 = 1.0 - rule.uniform_share - rule.hard_share;
     const uniform_part: f32 = rule.uniform_share / bin_count;
     const hard_part: f32 = rule.hard_share * share;
     const history_part: f32 = history_share * average / long_run_sum;
-    return uniform_part + hard_part + history_part;
+    const super_mimic: f32 = uniform_part + hard_part + history_part;
+    const has_failures: bool = failure_sum > 0 and rule.failure_share > 0;
+    if (!has_failures) {
+        return super_mimic;
+    }
+    const by_failures: f32 = failure_weight / failure_sum;
+    return (1.0 - rule.failure_share) * super_mimic + rule.failure_share * by_failures;
+}
+
+/// A START BIN's WEIGHT BY FAILURES (BlinkMimic's `bin_prev`), from the failure rates of the bin after it in its clip
+/// (`next_bin_rate`, 0 for the clip's last bin) and its own: the next bin's rate - a start lands a bin, a second,
+/// before where characters fail now - and, for the clip's first bin, its own as well, having no bin before it to give
+/// it to. Every bin's rate is so counted once, and a clip's weights sum to its rates' sum. The one expression the CPU
+/// fleet and a device's kernel both evaluate.
+pub fn failureWeightOf(next_bin_rate: f32, own_rate: f32, is_first_bin: bool) f32 {
+    const own: f32 = if (is_first_bin) own_rate else 0;
+    return next_bin_rate + own;
+}
+
+/// `failureWeightOf` for bin `bin` of one clip's failure `rates`.
+pub fn failureWeightOfStartBin(rates: []const f32, bin: usize) f32 {
+    const next_bin_rate: f32 = if (bin + 1 < rates.len) rates[bin + 1] else 0;
+    return failureWeightOf(next_bin_rate, rates[bin], bin == 0);
+}
+
+/// A BIN's FAILURE RATE AFTER A DECISION in which some episode ended (`StartCurriculumRule`'s failures, XMimic's
+/// `step_tail`): `kept_rate` - its rate times `failure_keep`, as every bin's is - moved toward the share of the
+/// decision's episodes that ended in it by failure, `failed` of `ended`, keeping `failure_memory` of itself. A bin
+/// where no episode ended keeps the kept rate. The one expression the CPU fleet and a device's kernel both evaluate.
+pub fn startBinFailureAfter(
+    rule: StartCurriculumRule,
+    kept_rate: f32,
+    failed: f32,
+    ended: f32,
+) f32 {
+    if (ended == 0) {
+        return kept_rate;
+    }
+    const failed_share: f32 = failed / ended;
+    return rule.failure_memory * kept_rate + (1.0 - rule.failure_memory) * failed_share;
+}
+
+/// THE BIN AN EPISODE ENDED IN, among its clip's `bin_count` bins of `bin_frames` frames: its last frame's, the last
+/// bin for a frame past them.
+pub fn binOfFrame(frame: u32, bin_frames: u32, bin_count: u32) u32 {
+    const bin: u32 = frame / @max(bin_frames, 1);
+    return @min(bin, bin_count - 1);
 }
 
 /// THE MIXTURE A START IS DRAWN FROM - pure, so a start reads it without changing it: `uniform_share` spread evenly,
-/// `hard_share` by the softmax, the rest by the long-run average (normalized). Into `out`, one per bin, summing to 1.
+/// `hard_share` by the softmax, the rest by the long-run average (normalized), and `failure_share` of it all by the
+/// bins' weights by failures (`failureWeightOfStartBin` of `failure_rates`, the clip's bins'). Into `out`, one per
+/// bin, summing to 1.
 pub fn startBinMixture(
     rule: StartCurriculumRule,
     softmax: []const f32,
     long_run: []const f32,
+    failure_rates: []const f32,
     out: []f32,
 ) void {
+    assertf(failure_rates.len == softmax.len, @src(), "startBinMixture: {d} failure rates for {d} bins", .{
+        failure_rates.len,
+        softmax.len,
+    });
     const bin_count: f32 = float(softmax.len);
     var long_run_sum: f32 = 0;
     for (long_run) |average| {
         long_run_sum += average;
     }
-    for (out, softmax, long_run) |*probability, share, average| {
-        probability.* = startBinProbability(rule, bin_count, share, average, long_run_sum);
+    var failure_sum: f32 = 0;
+    for (failure_rates) |rate| {
+        failure_sum += rate;
+    }
+    for (out, softmax, long_run, 0..) |*probability, share, average, bin| {
+        const failure_weight: f32 = failureWeightOfStartBin(failure_rates, bin);
+        probability.* = startBinProbability(
+            rule,
+            bin_count,
+            share,
+            average,
+            long_run_sum,
+            failure_weight,
+            failure_sum,
+        );
     }
 }
 
-/// SUPERMIMIC's WHOLE SAMPLING CALL on one set of bins: the softmax of `bin_returns`, folded into `long_run`, then the
-/// mixture into `out` - `startBinSoftmax`, `foldStartBinHistory`, `startBinMixture` in turn. `out` holds the softmax
-/// between them.
+/// THE WHOLE SAMPLING CALL on one set of bins: the softmax of `bin_returns`, folded into `long_run`, then the mixture
+/// with the bins' failure rates (`failure_rates`) into `out` - `startBinSoftmax`, `foldStartBinHistory`,
+/// `startBinMixture` in turn. `out` holds the softmax between them.
 pub fn startBinProbabilities(
     rule: StartCurriculumRule,
     bin_returns: []const f32,
     long_run: []f32,
+    failure_rates: []const f32,
     return_scale: f32,
     out: []f32,
 ) void {
     startBinSoftmax(rule, bin_returns, return_scale, out);
     foldStartBinHistory(rule, long_run, out);
-    startBinMixture(rule, out, long_run, out);
+    startBinMixture(rule, out, long_run, failure_rates, out);
 }
 
 /// A FINISHED EPISODE INTO ITS START BIN's RETURN ESTIMATE (SuperMimic's `update_start_bin_returns`):
@@ -9700,10 +13182,10 @@ pub fn foldEndedEpisode(
 }
 
 /// THE EPISODE JUDGED after a decision - grace, failure, aftermath, return and end, the one rule the CPU fleet and the
-/// device both follow. A character whose error is no longer finite is BROKEN, grace or not (every comparison with NaN
-/// is false, so the limits alone would let it run on). Out of grace and outside an aftermath, the termination rule
-/// (`terminated`) is asked; its firing LOSES the reference - and a character that keeps an aftermath lives on through
-/// one, the rule asked the other way round (is the reference held again?) until it RETURNS or the aftermath runs out.
+/// device both follow. A character whose error is no longer finite is BROKEN (`trackingBroken`), grace or not. Out of
+/// grace and outside an aftermath, the termination rule (`terminated`) is asked; its firing LOSES the reference - and
+/// a character that keeps an aftermath lives on through one, the rule asked the other way round (is the reference held
+/// again?) until it RETURNS or the aftermath runs out.
 /// The episode ends at a loss with no aftermath, at a break, when an aftermath runs out, at the longest episode, or
 /// when `clip_over` (another decision would run past the clip). `counters` advanced in place.
 pub fn judgeEpisode(
@@ -9713,9 +13195,7 @@ pub fn judgeEpisode(
     limits: Termination,
     clip_over: bool,
 ) EpisodeVerdict {
-    const finite_position: bool = err.pose_position == err.pose_position and err.pose_rotation == err.pose_rotation;
-    const finite_root: bool = err.root_position == err.root_position and err.root_rotation == err.root_rotation;
-    const broken: bool = !(finite_position and finite_root);
+    const broken: bool = trackingBroken(err);
     const graced: bool = counters.steps < rules.grace_steps;
     const was_in_aftermath: bool = counters.aftermath_steps_left > 0;
     const rule_fires: bool = !graced and !was_in_aftermath and terminated(err, limits);
@@ -9824,14 +13304,51 @@ pub const PushBrake = struct {
     }
 };
 
+/// THE TRAINING's RECENT FAILURES, as the program that trains counts them over its last rounds: the character-seconds
+/// its characters lived there, summed over every character, and how many times one of them lost its reference. What
+/// the pushes' beginning is held against (`PushTop.beginAtTakeOff`).
+pub const RecentFailures = struct {
+    watched_seconds: f64 = 0,
+    failures: u64 = 0,
+    /// The characters the seconds were watched over: what each of them lived through the window, on average, is the
+    /// seconds over them (`spanSeconds`).
+    characters: u64 = 1,
+
+    /// The seconds between failures, AT THE LEAST: the seconds watched over the failures - over one failure where
+    /// none came, since a window without a failure shows only that its characters last at least that long. Nothing
+    /// watched gives 0: no time to failure is shown yet.
+    pub fn secondsToFailureAtLeast(recent: RecentFailures) f64 {
+        const failures_counted: u64 = @max(recent.failures, 1);
+        return recent.watched_seconds / float64(failures_counted);
+    }
+
+    /// THE WINDOW's SPAN: the seconds each character lived through it, on average - the seconds watched over the
+    /// characters. A rate needs the time its events take to come. Summed over a thousand characters, a first round in
+    /// which each lived a third of a second is 341 s watched without a failure - and says nothing of failures, since
+    /// no character had the time to fall. A window shows a time to failure of T at the least only once each character
+    /// in it has had about T to fail in.
+    pub fn spanSeconds(recent: RecentFailures) f64 {
+        const characters_counted: u64 = @max(recent.characters, 1);
+        return recent.watched_seconds / float64(characters_counted);
+    }
+};
+
 /// THE PUSHES' TOP: how far a fleet's range of push speeds has opened, from 0 - every push at the lowest speed - to
-/// 1, the full range. The program that trains tells it the training hours (`advanceTo`), and the fleet or the
-/// device's host each watched push that ends (`noteSettled`).
+/// 1, the full range. The program that trains tells it the training hours (`advanceTo`) and the training's recent
+/// failures (`beginAtTakeOff`), and the fleet or the device's host each watched push that ends (`noteSettled`).
 ///
-/// THE CLOCK's LINE is a straight line from 0 at the run's start to 1 at `full_hours` (`lineShare`). The top follows
-/// it while the brake allows (`PushBrake.allowsAdvance`), holds while it does not, and after a hold gains on the line
-/// at `catch_up_pace` times the line's own pace until it is back on it - never ahead of it, never falling. A run of
-/// eight hours whose line is full at the sixth, pushes from 0.5 to 5 m/s, the top held through the third hour:
+/// THE PUSHES BEGIN with the run, or at the TRAINING's TAKE-OFF: a fleet given a take-off bar of so many seconds
+/// gives no push of any kind until its training's characters, over the recent rounds, fail no more often than once
+/// every that many seconds. Pushed from the first minute, a policy that cannot yet stand meets each push as a fall
+/// it cannot learn from, and its characters never learn to stand at all. Waiting for the take-off, a recipe that
+/// learns slowly is not pushed before it stands, and one that learns fast is not held back by a clock set for the
+/// slowest. Once begun the pushes go on, however the failures go after - the pushes themselves bring failures.
+///
+/// THE CLOCK's LINE is a straight line from 0 where the pushes begin - the run's start, or its take-off - to 1
+/// `full_hours` later (`lineShare`). The top follows it while the brake allows (`PushBrake.allowsAdvance`), holds
+/// while it does not, and after a hold gains on the line at `catch_up_pace` times the line's own pace until it is back
+/// on it - never ahead of it, never falling. A run of eight hours whose pushes begin with it and whose line is full at
+/// the sixth, pushes from 0.5 to 5 m/s, the top held through the third hour:
 ///
 ///     hours               0      1      2      3      4      5      6      7      8
 ///     the clock's line    0     1/6    2/6    3/6    4/6    5/6     1      1      1
@@ -9839,11 +13356,15 @@ pub const PushBrake = struct {
 ///     top speed (m/s)    0.5   1.25    2.0    2.0    3.5   4.25    5.0    5.0    5.0
 ///
 /// Held from hour 2 to hour 3, the top then gains 2/6 an hour - twice the line's 1/6 - and is back on the line at
-/// hour 4. THE RATE of the pushes is not the top's: they come as often in the first minute as in the last, and only
-/// their speeds grow - early pushes are small, not rare.
+/// hour 4. THE RATE of the pushes is not the top's: from their beginning on they come as often in the first minute
+/// as in the last, and only their speeds grow - early pushes are small, not rare.
 pub const PushTop = struct {
     /// How far the range has opened.
     share: f32 = 1,
+    /// The training hours the pushes began at: 0 for a fleet that pushes from the run's start, null while a fleet
+    /// that waits for its take-off waits (`beginAtTakeOff`). Until then no push is given, and the top stays closed at
+    /// 0 - so no start is in trouble either.
+    began_hours: ?f32 = 0,
     /// The training hours last told, null before the first: a run's start, or its resume - the top then starts its
     /// clock at the hours it is told first, wherever in the run they are.
     told_hours: ?f32 = null,
@@ -9855,28 +13376,73 @@ pub const PushTop = struct {
     window_settled: u32 = 0,
     window_came_back: u32 = 0,
 
-    /// The top at a run's start: closed with a line to follow (`full_hours` above 0), fully open without one.
-    pub fn startingWith(full_hours: f32) PushTop {
+    /// The top at a run's start: closed with a line to follow (`full_hours` above 0) or a take-off to wait for
+    /// (`take_off_seconds` above 0), fully open with neither. The pushes begin with the run unless they wait.
+    pub fn startingWith(full_hours: f32, take_off_seconds: f32) PushTop {
         const has_line: bool = full_hours > 0;
-        const top: PushTop = .{ .share = if (has_line) 0 else 1 };
+        const waits_for_take_off: bool = take_off_seconds > 0;
+        const is_closed: bool = has_line or waits_for_take_off;
+        const top: PushTop = .{
+            .share = if (is_closed) 0 else 1,
+            .began_hours = if (waits_for_take_off) null else 0,
+        };
         return top;
     }
 
-    /// The top of a resumed run: as far open as it was saved, its clock and its window starting afresh at the hours
-    /// it is told first.
-    pub fn resumedAt(share: f32) PushTop {
-        const top: PushTop = .{ .share = share };
+    /// The top of a resumed run: as far open as it was saved, the pushes begun at the hours saved or still waiting
+    /// (null), its clock and its window starting afresh at the hours it is told first.
+    pub fn resumedAt(share: f32, began_hours: ?f32) PushTop {
+        const top: PushTop = .{ .share = share, .began_hours = began_hours };
         return top;
     }
 
-    /// The clock's line at `hours`: 0 at the start, 1 from `full_hours` on, straight between - and 1 throughout
-    /// without a line (`full_hours` 0).
-    pub fn lineShare(full_hours: f32, hours: f32) f32 {
+    /// Whether the pushes have begun (`began_hours`).
+    pub fn hasBegun(top: PushTop) bool {
+        return top.began_hours != null;
+    }
+
+    /// THE PUSHES BEGIN AT THE TRAINING's TAKE-OFF: the first time they are told, the training's recent failures
+    /// come no oftener than once every `take_off_seconds` (`RecentFailures.secondsToFailureAtLeast`) over a window
+    /// that spans that long in each character's life (`RecentFailures.spanSeconds`), the pushes begin at the hours
+    /// told, and the clock's line counts from there. Nothing for pushes begun already - with the run, for a fleet that
+    /// does not wait.
+    pub fn beginAtTakeOff(
+        top: *PushTop,
+        take_off_seconds: f32,
+        hours: f32,
+        recent: RecentFailures,
+    ) void {
+        if (top.hasBegun()) {
+            return;
+        }
+        // A window shorter than the bar in each character's life cannot show the bar: its characters have not had
+        // the time to fail as seldom as that.
+        const spans_the_bar: bool = recent.spanSeconds() >= take_off_seconds;
+        if (!spans_the_bar) {
+            return;
+        }
+        const seconds_to_failure: f64 = recent.secondsToFailureAtLeast();
+        const has_taken_off: bool = seconds_to_failure >= take_off_seconds;
+        if (!has_taken_off) {
+            return;
+        }
+        top.began_hours = hours;
+    }
+
+    /// The clock's line `hours_since_beginning` after the pushes began: 0 at their beginning, 1 from `full_hours`
+    /// on, straight between - and 1 throughout without a line (`full_hours` 0).
+    pub fn lineShare(full_hours: f32, hours_since_beginning: f32) f32 {
         const has_line: bool = full_hours > 0;
         if (!has_line) {
             return 1;
         }
-        return clamp(hours / full_hours, 0, 1);
+        return clamp(hours_since_beginning / full_hours, 0, 1);
+    }
+
+    /// The clock's line at `hours` of training (`lineShare`): 0 while the pushes wait for their take-off.
+    pub fn lineShareAt(top: PushTop, full_hours: f32, hours: f32) f32 {
+        const began_hours: f32 = top.began_hours orelse return 0;
+        return lineShare(full_hours, hours - began_hours);
     }
 
     /// A watched push ended - kept, returned or failed (`WatchedPushEnd.isCounted`) - in the window in progress.
@@ -9889,13 +13455,17 @@ pub const PushTop = struct {
 
     /// THE TOP ADVANCED TO `hours` OF TRAINING. A window that has lasted `brake.window_minutes` is judged and a new
     /// one begins; then, where the last window judged allows it, the top moves on by the hours since it was last
-    /// told, at up to `catch_up_pace` times the line's pace and no further than the line.
+    /// told, at up to `catch_up_pace` times the line's pace and no further than the line. Nothing moves while the
+    /// pushes wait for their take-off: the first hours told after the beginning start the top's clock.
     pub fn advanceTo(
         top: *PushTop,
         brake: PushBrake,
         full_hours: f32,
         hours: f32,
     ) void {
+        if (!top.hasBegun()) {
+            return;
+        }
         const has_line: bool = full_hours > 0;
         if (!has_line) {
             top.share = 1;
@@ -9921,7 +13491,7 @@ pub const PushTop = struct {
         const elapsed_hours: f32 = @max(hours - last_hours, 0);
         const line_pace: f32 = 1.0 / full_hours;
         const reach: f32 = top.share + brake.catch_up_pace * line_pace * elapsed_hours;
-        const on_or_behind_the_line: f32 = @min(reach, lineShare(full_hours, hours));
+        const on_or_behind_the_line: f32 = @min(reach, top.lineShareAt(full_hours, hours));
         top.share = @max(top.share, on_or_behind_the_line);
     }
 };
@@ -9985,6 +13555,8 @@ pub fn settleWatchedPush(decisions_left: *u32, verdict: EpisodeVerdict) WatchedP
 /// A FLEET's PUSHES AS A DECISION DRAWS THEM: the numbers a CPU fleet's settings and a device's uniform both hold
 /// (`drawPush`).
 pub const PushRule = struct {
+    /// Whether the pushes have begun (`PushTop.began_hours`): none of any kind before.
+    has_begun: bool,
     /// A push every this many decisions of an episode; 0 for none.
     every: u32,
     /// Random pushes a second: a Poisson process made one decision at a time, the chance in a decision the rate times
@@ -10027,11 +13599,11 @@ pub fn pushSpeed(
 /// ONE WORLD's PUSH AT A DECISION - the one rule the CPU fleet's step and the device's `push_worlds` both follow, each
 /// draw the world's own at the decision's number (`drawUniform`), so both draw the same pushes.
 ///
-/// A world with a watched push takes none (`watched_left` above 0). Otherwise it is pushed on the schedule, or at
-/// random with the rate's chance - the same chance however far the top has opened. The speed is uniform in the open
-/// range and the direction uniform round the vertical. The push is WATCHED when its speed's draw falls in the top
-/// `watched_share` of the range and the world is being judged: out of its start's grace, and not in an aftermath,
-/// where the reference is lost already.
+/// No world is pushed before the pushes begin (`PushRule.has_begun`), and a world with a watched push takes none
+/// (`watched_left` above 0). Otherwise it is pushed on the schedule, or at random with the rate's chance - the same
+/// chance however far the top has opened. The speed is uniform in the open range and the direction uniform round the
+/// vertical. The push is WATCHED when its speed's draw falls in the top `watched_share` of the range and the world is
+/// being judged: out of its start's grace, and not in an aftermath, where the reference is lost already.
 pub fn drawPush(
     rule: PushRule,
     seed: u32,
@@ -10042,6 +13614,9 @@ pub fn drawPush(
     in_aftermath: bool,
 ) DrawnPush {
     const no_push: DrawnPush = .{};
+    if (!rule.has_begun) {
+        return no_push;
+    }
     if (watched_left > 0) {
         return no_push;
     }
@@ -10063,6 +13638,195 @@ pub fn drawPush(
         .watch_decisions = if (is_near_top and is_judged) rule.watch_decisions else 0,
     };
     return push;
+}
+
+/// A DECISION's SKIPS - the one rule the CPU fleet's step and the device's `skip_references` both follow: the settings,
+/// whether the pushes have begun (`PushTop.began_hours` - the skips begin with them, at the training's take-off), a
+/// decision's seconds and an episode's grace.
+pub const SkipRule = struct {
+    has_begun: bool,
+    skips: SkipSettings,
+    decision_seconds: f32,
+    grace_steps: u32,
+};
+
+/// WHAT A DECISION DRAWS FOR ONE WORLD's REFERENCE (`drawSkip`): no skip, or the frame its reference moves to, and
+/// whether that is back in time.
+pub const DrawnSkip = struct {
+    is_skipped: bool = false,
+    to_frame: u32 = 0,
+    goes_back: bool = false,
+};
+
+/// ONE WORLD's REFERENCE SKIP AT A DECISION - a switch of pose the reference makes at once, within its own clip: the
+/// character, tracking one pose of the motion, is asked in an instant for another a fraction of a second away, and must
+/// make its own way to it. Its state is untouched - nothing jumps but what it is asked to follow - so no stretch of
+/// motion is cut; the world model sees the servo's targets jump, as it sees any reference move, and the policy a goal
+/// it must close on.
+///
+/// A world is skipped only while it is judged - out of its start's grace, not in an aftermath, no push watched - and
+/// after the pushes have begun, with the rate's chance a decision; its length uniform in [`frames_min`, `frames_max`],
+/// back in time with `backward_share`'s chance. A skip that would leave the clip - before its second frame (a
+/// reference's velocity needs the frame before), or within `frames_kept_after` of its last - goes the other way; where
+/// neither way fits, none is given. Each draw is the world's own at the decision's number (`drawUniform`), so the CPU
+/// fleet and the device skip the same worlds to the same frames. The caller then asks whether the skip keeps the root
+/// (`skipKeepsTheRoot`), reading the two frames' root heights from its own copy of the clip.
+pub fn drawSkip(
+    rule: SkipRule,
+    seed: u32,
+    world: u32,
+    decision: u32,
+    episode_steps: u32,
+    frame: u32,
+    frame_count: u32,
+    watched_left: u32,
+    in_aftermath: bool,
+) DrawnSkip {
+    const no_skip: DrawnSkip = .{};
+    const skips: SkipSettings = rule.skips;
+    if (!rule.has_begun or skips.rate_per_second <= 0) {
+        return no_skip;
+    }
+    const is_judged: bool = episode_steps >= rule.grace_steps and !in_aftermath and watched_left == 0;
+    if (!is_judged) {
+        return no_skip;
+    }
+    const chance: f32 = skips.rate_per_second * rule.decision_seconds;
+    const chance_draw: f32 = drawUniform(seed, world, decision, .skip_chance, 0);
+    if (!(chance_draw < chance)) {
+        return no_skip;
+    }
+    const length_choices: u32 = skips.frames_max - skips.frames_min + 1;
+    const frames_skipped: u32 = skips.frames_min + drawBelow(seed, world, decision, .skip_length, 0, length_choices);
+    const direction_draw: f32 = drawUniform(seed, world, decision, .skip_direction, 0);
+    const asks_back: bool = direction_draw < skips.backward_share;
+    // The frames a skip may land on: from the clip's second, to the last that leaves `frames_kept_after` behind it - by
+    // a comparison, not a saturating subtraction, which a device's compiler may not have.
+    const first_frame: u32 = 1;
+    const frames_kept: u32 = skips.frames_kept_after + 1;
+    const last_frame: u32 = if (frame_count > frames_kept) frame_count - frames_kept else 0;
+    const back_fits: bool = frame >= first_frame + frames_skipped;
+    const forward_fits: bool = frame + frames_skipped <= last_frame;
+    const goes_back: bool = (asks_back and back_fits) or (!forward_fits and back_fits);
+    if (!goes_back and !forward_fits) {
+        return no_skip;
+    }
+    const to_frame: u32 = if (goes_back) frame - frames_skipped else frame + frames_skipped;
+    const drawn: DrawnSkip = .{ .is_skipped = true, .to_frame = to_frame, .goes_back = goes_back };
+    return drawn;
+}
+
+/// Whether a skip keeps the reference's root within reach: its height at the new frame no further than
+/// `root_height_most` from its height now - so that the termination rule, which compares the character's root height
+/// with the reference's, does not take the skip itself for a fall.
+pub fn skipKeepsTheRoot(skips: SkipSettings, height_now: f32, height_then: f32) bool {
+    return @abs(height_then - height_now) <= skips.root_height_most;
+}
+
+/// What a decision's blend draw needs beside the world's own numbers (`drawBlend`), as `SkipRule` for the skips:
+/// whether the pushes have begun (the blends begin with them, at the training's take-off), a decision's seconds, an
+/// episode's grace, and the first clip a blend may arrive in - the clips before it are judged alone (the fleet's
+/// `first_trained_clip`).
+pub const BlendRule = struct {
+    has_begun: bool,
+    blends: BlendSettings,
+    decision_seconds: f32,
+    grace_steps: u32,
+    first_trained_clip: u32 = 0,
+};
+
+/// WHAT A DECISION DRAWS FOR ONE WORLD's BLEND (`drawBlend`): none, or the clip the blend arrives at - and its frame,
+/// drawn in that clip's own frames (`drawBlendFrame`).
+pub const DrawnBlend = struct {
+    is_blended: bool = false,
+    clip: u32 = 0,
+    frame: u32 = 0,
+};
+
+/// ONE WORLD's REFERENCE BLEND AT A DECISION - a switch of pose the reference makes over a fraction of a second: from
+/// the motion it plays to another moment of a clip, the two blended by the cubic (`blendWeight`) joint by joint
+/// (`blendedBodyMotion`), the reference carried along the floor by the two motions' steps blended (`trajectoryStepped`)
+/// and the arriving motion placed where the blend ends (`placementOnto`). The character's state is untouched; the
+/// reference it follows moves smoothly from one pose to the other, a switch of pose no clip holds.
+///
+/// A world blends only while it is judged - out of its start's grace, not in an aftermath, no push watched - not
+/// while a blend of its own lasts, and after the pushes have begun, with the rate's chance a decision. The arriving
+/// clip is the world's own, or with `across_clips` uniform among the run's trained clips - from the rule's first
+/// trained clip up to `trained_clip_end`. Each draw is the world's own at the decision's number (`drawUniform`), so the
+/// CPU fleet and the device blend the same worlds to the same moments.
+pub fn drawBlend(
+    rule: BlendRule,
+    seed: u32,
+    world: u32,
+    decision: u32,
+    episode_steps: u32,
+    clip: u32,
+    trained_clip_end: u32,
+    watched_left: u32,
+    in_aftermath: bool,
+    is_blending: bool,
+) DrawnBlend {
+    const no_blend: DrawnBlend = .{};
+    const blends: BlendSettings = rule.blends;
+    if (!rule.has_begun or blends.rate_per_second <= 0 or blends.steps == 0 or is_blending) {
+        return no_blend;
+    }
+    const is_judged: bool = episode_steps >= rule.grace_steps and !in_aftermath and watched_left == 0;
+    if (!is_judged) {
+        return no_blend;
+    }
+    const chance: f32 = blends.rate_per_second * rule.decision_seconds;
+    const chance_draw: f32 = drawUniform(seed, world, decision, .blend_chance, 0);
+    if (!(chance_draw < chance)) {
+        return no_blend;
+    }
+    // Across the clips, among the trained ones alone: those from the rule's first trained clip up to their end.
+    const first_trained: u32 = rule.first_trained_clip;
+    const trained_count: u32 = trained_clip_end - first_trained;
+    const drawn_clip: u32 = first_trained + drawBelow(seed, world, decision, .blend_clip, 0, trained_count);
+    const arriving_clip: u32 = if (blends.across_clips) drawn_clip else clip;
+    const drawn: DrawnBlend = .{ .is_blended = true, .clip = arriving_clip };
+    return drawn;
+}
+
+/// THE FRAME A BLEND ARRIVES AT, `drawn`'s, in its clip of `frame_count` frames: uniform from the clip's second (a
+/// reference's velocity needs the frame before) to the last that leaves `frames_kept_after` frames after it - or no
+/// blend where the clip has no such frame. The world's own draw at the decision's number, as `drawBlend`.
+pub fn drawBlendFrame(
+    drawn: DrawnBlend,
+    seed: u32,
+    world: u32,
+    decision: u32,
+    frame_count: u32,
+    frames_kept_after: u32,
+) DrawnBlend {
+    const no_blend: DrawnBlend = .{};
+    const first_frame: u32 = 1;
+    const frames_kept: u32 = frames_kept_after + 1;
+    if (!drawn.is_blended or frame_count <= frames_kept + first_frame) {
+        return no_blend;
+    }
+    const last_frame: u32 = frame_count - frames_kept;
+    const choices: u32 = last_frame - first_frame + 1;
+    var placed: DrawnBlend = drawn;
+    placed.frame = first_frame + drawBelow(seed, world, decision, .blend_frame, 0, choices);
+    return placed;
+}
+
+/// THE SPEED A BLEND's ARRIVING MOTION PLAYS AT: its own, drawn as an episode's is (`drawReferenceSpeed`'s range) at
+/// the decision's number - 1 at a range of 0.
+pub fn drawBlendSpeed(seed: u32, world: u32, decision: u32, range: f32) f32 {
+    if (range == 0) {
+        return 1;
+    }
+    const uniform: f32 = drawUniform(seed, world, decision, .blend_speed, 0);
+    return 1 + range * (2 * uniform - 1);
+}
+
+/// Whether a blend keeps the reference's root within reach: the arriving root's height no further than
+/// `root_height_most` from the reference's root's height where the blend begins.
+pub fn blendKeepsTheRoot(blends: BlendSettings, height_now: f32, height_then: f32) bool {
+    return @abs(height_then - height_now) <= blends.root_height_most;
 }
 
 /// Renormalize every quaternion in `pos`. Integration walks a quaternion off the unit
@@ -11105,6 +14869,7 @@ pub fn restOnFloor(m: *const Model, d: *Data, clearance: f32) f32 {
 const expect = std.testing.expect;
 
 const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
 
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
@@ -11344,8 +15109,8 @@ test "kinematics: body positions match MuJoCo" {
 }
 
 test "comPos: subtree com, cinert and cdof all match MuJoCo" {
-    // The decisive test for phase 1. `dof_axes` in particular is the one the plan flagged as
-    // P2 - the highest-cost trap in the port, because a wrong sign or a wrong offset there
+    // The decisive test of the kinematics. `dof_axes` in particular is the highest-cost trap in
+    // the port from MuJoCo, because a wrong sign or a wrong offset there
     // produces a simulation that runs and looks alive and is quietly wrong. Comparing
     // against an independent implementation is the only way to be sure.
     const gpa: Allocator = testing_allocator;
@@ -12268,6 +16033,180 @@ test "oracle: ball chain - three rotational DOFs from one joint" {
     try checkAgainstOracle("ball_chain", &m, &d, 2.0e-4);
 }
 
+test "pose command: a joint's target from its command and back - a box, limits, a reach - held at its ends" {
+    // A box about a turned center: its corners are the command's -1 and 1 in each of the ball's three numbers.
+    const center: Quat = normalizeQuat(.{ 0.1, -0.2, 0.05, 1 });
+    const box: RotationBox = .{ .center = center, .low = vec(-0.4, -0.9, -0.2), .high = vec(0.6, 0.3, 0.2) };
+    const ball: PoseCommandRange = .ofBox(box);
+    const command: Vec = vec(0.5, -0.25, 0.75);
+    const target: JointCoordinates = poseCommandTarget(.ball, ball, command);
+    const read_back: Vec = poseCommandOf(.ball, ball, target);
+    inline for (0..3) |lane| {
+        try expectApproxEqAbs(command[lane], read_back[lane], 1.0e-5);
+    }
+    try expectEqual(@as(f32, 0), read_back[3]);
+    // The corner (1, -1, 1): the box's high, low and high.
+    const corner: JointCoordinates = poseCommandTarget(.ball, ball, vec(1, -1, 1));
+    const corner_value: Vec = poseCommandValueOf(.ball, ball, corner);
+    try expectApproxEqAbs(@as(f32, 0.6), corner_value[0], 1.0e-5);
+    try expectApproxEqAbs(@as(f32, -0.9), corner_value[1], 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 0.2), corner_value[2], 1.0e-5);
+    // Past the corner the target is held on it.
+    const past: JointCoordinates = poseCommandTarget(.ball, ball, vec(1.5, -3, 1));
+    for (0..4) |component| {
+        try expectApproxEqAbs(corner.numbers[component], past.numbers[component], 1.0e-6);
+    }
+    // A hinge between its limits: 0 is the middle, 1 the upper limit, 2 held there; a position past the limit reads
+    // past 1.
+    const knee: PoseCommandRange = .ofLimits(.{ -0.5, 1.5 });
+    try expectEqual(@as(f32, 0.5), poseCommandTarget(.hinge, knee, vec(0, 0, 0)).single());
+    try expectEqual(@as(f32, 1.5), poseCommandTarget(.hinge, knee, vec(1, 0, 0)).single());
+    try expectEqual(@as(f32, 1.5), poseCommandTarget(.hinge, knee, vec(2, 0, 0)).single());
+    try expectEqual(@as(f32, 1.5), poseCommandOf(.hinge, knee, .ofSingle(2.0))[0]);
+    // A hinge with neither: the tracker's reach either way about its rest, never held.
+    const loose: PoseCommandRange = .ofReach(.hinge, .ofSingle(0.25), 0.5);
+    try expectEqual(@as(f32, 0.75), poseCommandTarget(.hinge, loose, vec(1, 0, 0)).single());
+    try expectEqual(@as(f32, 1.25), poseCommandTarget(.hinge, loose, vec(2, 0, 0)).single());
+    // A ball with neither: its offset from rest composed on the right, as an action's offset is
+    // (`integrateJointPosition`): the turn of reach x command.
+    const rest: Quat = normalizeQuat(.{ 0, 0.3, 0, 1 });
+    const loose_ball: PoseCommandRange = .ofReach(.ball, .ofBall(rest), 0.5);
+    const turned: Quat = poseCommandTarget(.ball, loose_ball, vec(0.4, 0, -0.2)).ballOrientation();
+    const offset: JointVelocity = .ofBall(vec(0.2, 0, -0.1));
+    const as_action: Quat = integrateJointPosition(.ball, .ofBall(rest), offset, 1.0).ballOrientation();
+    inline for (0..4) |component| {
+        try expectApproxEqAbs(as_action[component], turned[component], 1.0e-6);
+    }
+}
+
+test "pose command: an action before held for a policy - inside the bound as it is, past it at the bound" {
+    const bound: f32 = 0.4;
+    try expectEqual(@as(f32, 0.25), heldActionBefore(0.25, bound));
+    try expectEqual(@as(f32, -0.4), heldActionBefore(-0.4, bound));
+    try expectEqual(@as(f32, 0.4), heldActionBefore(2.6, bound));
+    try expectEqual(@as(f32, -0.4), heldActionBefore(-1.9, bound));
+    // A bound of zero reads every number as zero: the action before of an episode's first decision.
+    try expectEqual(@as(f32, 0), heldActionBefore(1.3, 0));
+}
+
+test "pose command: an exploration's spread in a command's units moves the target a tracker's radians" {
+    // A tracker explored at a spread of 0.1 with a reach of 0.6 rad moves its target 0.06 rad a unit of noise.
+    const reach: f32 = 0.6;
+    const spread: f32 = 0.1;
+    const tracker_radians: f32 = spread * reach;
+    // A hinge between limits two radians apart: a unit of command is one radian, so the command's spread is 0.06 -
+    // and a unit of noise at that spread moves the target the tracker's 0.06 rad.
+    const knee: PoseCommandRange = .ofLimits(.{ -0.5, 1.5 });
+    const knee_spread: Vec = poseCommandSpread(knee, reach, spread);
+    try expectApproxEqAbs(@as(f32, 0.06), knee_spread[0], 1.0e-7);
+    const knee_middle: f32 = poseCommandTarget(.hinge, knee, vec(0, 0, 0)).single();
+    const knee_moved: f32 = poseCommandTarget(.hinge, knee, vec(knee_spread[0], 0, 0)).single();
+    try expectApproxEqAbs(tracker_radians, knee_moved - knee_middle, 1.0e-6);
+    // A box of three different widths: each lane's spread by its own half width, each moving the value the same
+    // radians.
+    const box: RotationBox = .{ .low = vec(-0.4, -0.9, -0.05), .high = vec(0.6, 0.3, 0.05) };
+    const ball: PoseCommandRange = .ofBox(box);
+    const ball_spread: Vec = poseCommandSpread(ball, reach, spread);
+    inline for (0..3) |lane| {
+        try expectApproxEqAbs(tracker_radians, ball_spread[lane] * ball.half_width[lane], 1.0e-7);
+    }
+    // The narrow lane's spread is the widest lane's twelve times over: 0.06 rad is more of a tenth of a radian.
+    try expectApproxEqAbs(@as(f32, 12), ball_spread[2] / ball_spread[1], 1.0e-4);
+    // A joint with neither box nor limits spans the tracker's reach: its command's spread is the tracker's own.
+    const loose: PoseCommandRange = .ofReach(.ball, .ofBall(quat_identity), reach);
+    const loose_spread: Vec = poseCommandSpread(loose, reach, spread);
+    inline for (0..3) |lane| {
+        try expectApproxEqAbs(spread, loose_spread[lane], 1.0e-7);
+    }
+}
+
+test "pose command: the action filter undone - what is asked, filtered, applies what was wanted" {
+    // At the tracker's two shares and at none: the number asked, through the filter after what was applied before,
+    // applies the number wanted; at a share of 1 it is that number exactly.
+    const shares = [_]f32{ 0.25, 0.5, 1.0 };
+    for (shares) |share| {
+        const before: f32 = -0.2;
+        const wanted: f32 = 0.7;
+        const asked: f32 = askedActionNumber(share, wanted, before);
+        try expectApproxEqAbs(wanted, filteredActionNumber(share, asked, before), 1.0e-6);
+    }
+    try expectEqual(@as(f32, 0.7), askedActionNumber(1.0, 0.7, -0.2));
+    // At a quarter, a change of 0.1 in what is applied is asked for at 0.4: four times its size.
+    try expectApproxEqAbs(@as(f32, 0.4), askedActionNumber(0.25, 0.1, 0), 1.0e-7);
+}
+
+test "pose command: the ramp's shares - equal steps, arriving on the decision's last exactly" {
+    // Two steps a decision: a half, then the rest. Three: from 0 toward 1 the ramp lands on the thirds, and on 1
+    // exactly.
+    try expectEqual(@as(f32, 0.5), poseRampShare(0, 2));
+    try expectEqual(@as(f32, 1.0), poseRampShare(1, 2));
+    const landings = [3]f32{ 1.0 / 3.0, 2.0 / 3.0, 1.0 };
+    var applied: f32 = 0;
+    for (landings, 0..) |landing, steps_taken| {
+        applied = filteredActionNumber(poseRampShare(@intCast(steps_taken), 3), 1.0, applied);
+        try expectApproxEqAbs(landing, applied, 1.0e-6);
+    }
+    try expectEqual(@as(f32, 1.0), applied);
+    // Past the decision's steps, the whole way at once.
+    try expectEqual(@as(f32, 1.0), poseRampShare(5, 2));
+}
+
+test "pose command: a pose record's places - the aim taken, the aim without its noise, a stiffness a limb" {
+    // Geno's: 69 joints' numbers and six limbs.
+    const layout: PoseRecordLayout = .{ .joint_numbers = 69, .limb_count = 6 };
+    try expectEqual(@as(u32, 0), layout.actedAimAt());
+    try expectEqual(@as(u32, 69), layout.cleanAimAt());
+    try expectEqual(@as(u32, 138), layout.cleanStiffnessesAt());
+    try expectEqual(@as(u32, 144), layout.liveFloats());
+    // A body with no limb's stiffness: the two aims alone.
+    const no_limbs: PoseRecordLayout = .{ .joint_numbers = 3, .limb_count = 0 };
+    try expectEqual(@as(u32, 6), no_limbs.liveFloats());
+}
+
+test "pose command: the worlds commanded by pose - a span's worlds and no other, none for an empty span" {
+    const lane: PoseCommandWorlds = .{ .first = 32, .count = 4 };
+    try expect(!lane.holds(31));
+    try expect(lane.holds(32));
+    try expect(lane.holds(35));
+    try expect(!lane.holds(36));
+    try expect(!lane.holds(0));
+    const none: PoseCommandWorlds = .{};
+    try expect(!none.holds(0));
+    try expect(!none.holds(7));
+}
+
+test "pose command: a pose's commands and their targets over a model - a boxed ball and a hinge, there and back" {
+    const gpa: Allocator = testing_allocator;
+    var m: Model = try BallChain.build(gpa);
+    defer m.deinit();
+    // The ball's box drawn from three poses, as a fleet draws its boxes from its clips; the hinge has no limits.
+    const frame_count: usize = 3;
+    const poses: []f32 = try gpa.alloc(f32, frame_count * m.coordinate_count);
+    defer gpa.free(poses);
+    const turns = [frame_count]Vec{ vec(0.3, 0, 0), vec(0, -0.5, 0.2), vec(-0.2, 0.4, -0.3) };
+    for (turns, 0..) |turn, frame| {
+        const pose: []f32 = poses[frame * m.coordinate_count ..][0..m.coordinate_count];
+        @memcpy(pose, m.reference_joint_positions);
+        pose[0..4].* = rotationOfVector(turn);
+        pose[4] = 0.1 * float(frame);
+    }
+    var boxes: [2]?RotationBox = undefined;
+    rotationBoxes(&m, poses, frame_count, 0.1, &boxes);
+    try expect(boxes[0] != null and boxes[1] == null);
+    const reach: f32 = 0.6;
+    const commands = [_]f32{ 0.3, -0.6, 0.9, 0.4 };
+    const targets: []f32 = try gpa.alloc(f32, m.coordinate_count);
+    defer gpa.free(targets);
+    poseCommandTargets(&m, &boxes, reach, &commands, m.reference_joint_positions, targets);
+    // The hinge's target: its rest plus reach x command.
+    try expectApproxEqAbs(m.reference_joint_positions[4] + reach * commands[3], targets[4], 1.0e-6);
+    var read_back: [4]f32 = undefined;
+    poseCommandsOf(&m, &boxes, reach, targets, &read_back);
+    for (commands, read_back) |given, read| {
+        try expectApproxEqAbs(given, read, 1.0e-5);
+    }
+}
+
 /// Takes local +Y (zimr's capsule axis) to +X. A quarter turn the negative way about Z.
 const y_to_x: Quat = zm.quatFromNormAxisAngle(vec(0, 0, 1), -pi * 0.5);
 
@@ -12314,8 +16253,8 @@ const Arm3 = Spec(.{
     },
 });
 
-/// A 1000:1 mass ratio - a heavy box driving a tiny sliver. The P1 conditioning probe,
-/// made into a model so the diagnostic can be checked against a case that should trip it.
+/// A 1000:1 mass ratio - a heavy box driving a tiny sliver. The conditioning probe, made into
+/// a model so the diagnostic can be checked against a case that should trip it.
 const MassRatio = Spec(.{
     .bodies = &.{
         .{
@@ -12641,9 +16580,8 @@ test "mulM agrees with the dense matrix" {
 }
 
 test "determinism: the same initial state gives the same trajectory" {
-    // P12 in miniature. Nothing here is random, but nothing GUARANTEES that until it is
-    // asserted -- and the moment contacts arrive (phase 7) this becomes the test that
-    // catches an unsorted manifold list.
+    // Determinism in miniature. Nothing here is random, but nothing GUARANTEES that until it
+    // is asserted -- and with contacts this is the test that catches an unsorted manifold list.
     const gpa: Allocator = testing_allocator;
     var m: Model = try DoublePendulum.build(gpa);
     defer m.deinit();
@@ -19484,10 +23422,6 @@ test "solveTwoBoneLimb: the hand lands EXACTLY on the target when it is in reach
     try expect(far.joint_position[0] == far.joint_position[0]);
 }
 
-fn acos_cos(angle: f32) f32 {
-    return @cos(angle);
-}
-
 /// The hinge coordinate that produces a given bend, for an axis not perpendicular to the bone.
 ///
 /// -- *** `qpos` IS A COORDINATE, NOT AN ANGLE BETWEEN BONES --
@@ -19526,7 +23460,7 @@ pub fn hingeAngleForFlexion(axis: Vec, bone: Vec, flexion: f32) ?f32 {
         return null;
     }
 
-    const cosine: f32 = (acos_cos(flexion) - cos_gamma * cos_gamma) / sin_squared;
+    const cosine: f32 = (@cos(flexion) - cos_gamma * cos_gamma) / sin_squared;
     if (cosine < -1.0 or cosine > 1.0) {
         return null;
     }
@@ -20693,7 +24627,7 @@ test "one joint's integration is its difference's inverse: a slide, a hinge, a b
 }
 
 test "filterAction - a fifth of the new, four fifths of the old; 1 is no filter" {
-    // Plan F6's formula, exactly: from rest, asking for 1 three times at DReCon's 0.2 applies 0.2, 0.36, 0.488; at 1
+    // The filter's formula, exactly: from rest, asking for 1 three times at DReCon's 0.2 applies 0.2, 0.36, 0.488; at 1
     // the applied action IS the asked one, whatever was applied before.
     var applied = [_]f32{ 0.0, 0.0 };
     const asked = [_]f32{ 1.0, -1.0 };
@@ -20875,6 +24809,18 @@ test "counter-based draws: in [0, 1), the same for the same inputs, apart for ap
     try expect(@abs(mean - 0.5) < 0.01);
 }
 
+test "the exploration's trouble: 0.09 at 3 cm, 0.63 at 10 cm, 0.98 at 20 cm; the spread itself at a gain of 0" {
+    const scale: f32 = 0.1;
+    try expectApproxEqAbs(@as(f32, 0.086), troubleShare(0.03 * 0.03, scale), 1e-3);
+    try expectApproxEqAbs(@as(f32, 0.632), troubleShare(0.1 * 0.1, scale), 1e-3);
+    try expectApproxEqAbs(@as(f32, 0.982), troubleShare(0.2 * 0.2, scale), 1e-3);
+    try expectEqual(@as(f32, 0), troubleShare(0, scale));
+    // A gain of 1: the spread doubled at full trouble, 1.63 times at 10 cm off; a gain of 0, the spread to the bit.
+    const doubling: ExplorationTrouble = .{ .gain = 1, .scale = scale };
+    try expectApproxEqAbs(@as(f32, 0.1 * 1.632), troubledSpread(0.1, doubling, troubleShare(0.01, scale)), 1e-4);
+    try expectEqual(@as(f32, 0.1), troubledSpread(0.1, .{}, 0.7));
+}
+
 test "counter-based indices: always below their count, every index reached" {
     // A clip of 600 frames - where a float times the count could round up to 600 - and one of 3: every draw below its
     // count, and every one of the 3 reached.
@@ -20888,6 +24834,49 @@ test "counter-based indices: always below their count, every index reached" {
     // The largest word: its index still below the count.
     const largest_top_bits: u32 = 0xffff_ffff >> 16;
     try expect((largest_top_bits * 600) >> 16 < 600);
+}
+
+test "the noise filter: the recursion unrolled, white at a share of 1, a seventh of the variance at a share of 0.25" {
+    const seed: u32 = 5;
+    const spread: f32 = 0.1;
+    // At a share of 1, one term: the decision's own draw times the spread, to the bit.
+    const white: NoiseFilter = .ofShare(1);
+    try expectEqual(@as(u32, 1), white.terms);
+    const own_draw: f32 = drawNormal(seed, 2, 40, .explore_action, 3);
+    try expectEqual(spread * own_draw, explorationNoise(seed, 2, 40, 3, spread, white));
+    // At 0.25, 25 terms: 0.75^24 leaves out just over a thousandth, 0.75^25 just under.
+    const quarter: NoiseFilter = .ofShare(0.25);
+    try expectEqual(@as(u32, 25), quarter.terms);
+    // Against the recursion run from decision 0, n_t = 0.75 n_(t-1) + 0.25 e_t: the same sum while it holds every draw
+    // since decision 0, then apart by the weights left out - a thousandth of the noise; and over the long run the
+    // noise's variance a seventh of the white noise's, 0.25 / (2 - 0.25). Four worlds of four actions, 4,000
+    // decisions each: 64,000 numbers correlated at 0.75, worth some 18,000 independent ones for a variance
+    // (64,000 (1 - 0.75^2) / (1 + 0.75^2)) - read to about 1%, checked to 6%.
+    const decision_count: u32 = 4000;
+    var squares: f64 = 0;
+    var counted: u32 = 0;
+    var world: u32 = 0;
+    while (world < 4) : (world += 1) {
+        var action: u32 = 0;
+        while (action < 4) : (action += 1) {
+            var recursion: f32 = 0;
+            var decision: u32 = 0;
+            while (decision < decision_count) : (decision += 1) {
+                const draw: f32 = drawNormal(seed, world, decision, .explore_action, action);
+                recursion = 0.75 * recursion + 0.25 * spread * draw;
+                const filtered: f32 = explorationNoise(seed, world, decision, action, spread, quarter);
+                const sums_every_draw: bool = decision < quarter.terms;
+                const tolerance: f32 = if (sums_every_draw) 1e-6 else 0.004 * spread;
+                try expectApproxEqAbs(recursion, filtered, tolerance);
+                squares += filtered * filtered;
+                counted += 1;
+            }
+        }
+    }
+    const variance: f64 = squares / float64(counted);
+    const white_variance: f64 = spread * spread;
+    const expected_share: f64 = 0.25 / (2.0 - 0.25);
+    try expectApproxEqRel(expected_share, variance / white_variance, 0.06);
 }
 
 test "the loss fraction: the largest limited term's share of its limit, 1 where the termination rule fires" {
@@ -20911,13 +24900,996 @@ test "the loss fraction: the largest limited term's share of its limit, 1 where 
     try expectEqual(@as(f32, 0.3), projectedHazard(0.3, 0.4, 10));
 }
 
+/// The tracking gradient's test character: the world, its root and three bodies.
+const tracking_test_bodies: usize = 5;
+
+/// The gradients the tracking gradient's test collects (`superMimicTrackingBackward`'s sink): each body's four, added.
+const TrackingGradientsForTest = struct {
+    positions: [tracking_test_bodies]Vec = @splat(vec_zero),
+    rotations: [tracking_test_bodies]Vec = @splat(vec_zero),
+    velocities: [tracking_test_bodies]Vec = @splat(vec_zero),
+    angular: [tracking_test_bodies]Vec = @splat(vec_zero),
+
+    pub fn addPosition(
+        gradients: *TrackingGradientsForTest,
+        body: usize,
+        gradient: Vec,
+    ) void {
+        gradients.positions[body] += gradient;
+    }
+    pub fn addRotation(
+        gradients: *TrackingGradientsForTest,
+        body: usize,
+        gradient: Vec,
+    ) void {
+        gradients.rotations[body] += gradient;
+    }
+    pub fn addVelocity(
+        gradients: *TrackingGradientsForTest,
+        body: usize,
+        gradient: Vec,
+    ) void {
+        gradients.velocities[body] += gradient;
+    }
+    pub fn addAngular(
+        gradients: *TrackingGradientsForTest,
+        body: usize,
+        gradient: Vec,
+    ) void {
+        gradients.angular[body] += gradient;
+    }
+};
+
+/// A character for the tracking gradient's test, by formulas: each body a little apart from the root, turned, moving -
+/// `spread` scales how far every number strays from the pose `phase` names, so two characters of one phase and
+/// different spreads are a reference and a character near it, or far from it. The root stays within 0.4 rad of level,
+/// where its heading is well defined.
+const TrackingTestCharacter = struct {
+    positions: [tracking_test_bodies]Vec,
+    rotations: [tracking_test_bodies]Quat,
+    velocities: [tracking_test_bodies]Vec,
+    angular: [tracking_test_bodies]Vec,
+    lowest: [tracking_test_bodies]f32 = @splat(no_shape_height),
+
+    fn of(phase: f32, spread: f32) TrackingTestCharacter {
+        var character: TrackingTestCharacter = .{
+            .positions = @splat(vec_zero),
+            .rotations = @splat(quat_identity),
+            .velocities = @splat(vec_zero),
+            .angular = @splat(vec_zero),
+        };
+        for (1..tracking_test_bodies) |body| {
+            const b: f32 = float(body);
+            const wobble: f32 = spread * @sin(1.7 * b + 3.1 * phase);
+            const sway: f32 = spread * @cos(2.3 * b + 1.3 * phase);
+            const base: Vec = if (body == 1) vec(0.3, -0.2, 0.9) else vec(0.2 * b, 0.1 - 0.05 * b, 0.9 - 0.15 * b);
+            character.positions[body] = base + vec(wobble, sway, 0.5 * wobble);
+            const axis: Vec = normalize3(vec(0.3 + @sin(b), 0.5 * @cos(2 * b), 1.0));
+            const angle: f32 = if (body == 1) 0.2 + 0.2 * @sin(phase) + wobble else 0.7 * b + 2.0 * sway;
+            const yaw: Quat = quatFromAxisAngle(vec(0, 0, 1), 0.5 + phase + 3.0 * sway);
+            character.rotations[body] = qmul(yaw, quatFromAxisAngle(axis, angle));
+            character.velocities[body] = vec(0.5 + wobble, -0.3 + 2.0 * sway, 0.1 * b + wobble);
+            character.angular[body] = vec(sway - 0.2, 0.4 * b + wobble, 1.5 * sway);
+        }
+        return character;
+    }
+
+    fn slices(character: *const TrackingTestCharacter) BodySlices {
+        return .{
+            .positions = &character.positions,
+            .rotations = &character.rotations,
+            .velocities = &character.velocities,
+            .angular_velocities = &character.angular,
+            .lowest_points = &character.lowest,
+        };
+    }
+};
+
+/// The critic's view of a state (`superMimicCriticErrors`) as a test keeps it: every number by its index, and how many
+/// times each was written.
+const CriticViewForTest = struct {
+    numbers: [superMimicCriticErrorCount(tracking_test_bodies)]f32 = @splat(0),
+    writes: [superMimicCriticErrorCount(tracking_test_bodies)]u32 = @splat(0),
+
+    pub fn put(view: *CriticViewForTest, index: usize, value: f32) void {
+        view.numbers[index] = value;
+        view.writes[index] += 1;
+    }
+
+    fn rootError(view: *const CriticViewForTest) Vec {
+        return vec(view.numbers[0], view.numbers[1], view.numbers[2]);
+    }
+
+    fn bodyError(view: *const CriticViewForTest, body: usize) Vec {
+        const at: usize = 3 * body;
+        return vec(view.numbers[at], view.numbers[at + 1], view.numbers[at + 2]);
+    }
+
+    fn turnAxes(view: *const CriticViewForTest) [6]f32 {
+        const at: usize = 3 + 3 * (tracking_test_bodies - 1);
+        return view.numbers[at..][0..6].*;
+    }
+};
+
+/// A character moved rigidly: turned about the vertical through `pivot` by `yaw`, then moved by `shift` - every body's
+/// position about the pivot, its rotation and its velocities turned with it.
+fn movedRigidlyForTest(
+    character: TrackingTestCharacter,
+    pivot: Vec,
+    yaw: f32,
+    shift: Vec,
+) TrackingTestCharacter {
+    const turn: Quat = quatFromAxisAngle(vec(0, 0, 1), yaw);
+    var moved: TrackingTestCharacter = character;
+    for (1..tracking_test_bodies) |body| {
+        moved.positions[body] = pivot + rotate(turn, character.positions[body] - pivot) + shift;
+        moved.rotations[body] = qmul(turn, character.rotations[body]);
+        moved.velocities[body] = rotate(turn, character.velocities[body]);
+        moved.angular[body] = rotate(turn, character.angular[body]);
+    }
+    return moved;
+}
+
+test "SuperMimic's critic view: zero on the re-anchored reference, a body's offset, the root's, the turn, by hand" {
+    // A reference of five bodies - the world, the root and three - and the character as that reference carried
+    // rigidly: turned 0.7 rad about the vertical and moved 0.4 m and -0.3 m across the floor. Re-anchored, the
+    // reference lands on the character exactly: every body error 0, the root's the floor's move undone, seen in the
+    // character's heading frame (its length 0.5 m, nothing vertical). Facing the reference's way, the turn is the
+    // identity's two axes. One body moved by d in the world reads -d turned into the heading frame, the others 0. The
+    // whole scene turned about the vertical reads the same numbers. Every number written once.
+    const root: usize = 1;
+    const reference: TrackingTestCharacter = .of(0.4, 0.1);
+    const pivot: Vec = reference.positions[root];
+    const shift: Vec = vec(0.4, -0.3, 0);
+    const carried: TrackingTestCharacter = movedRigidlyForTest(reference, pivot, 0.7, shift);
+    var view: CriticViewForTest = .{};
+    superMimicCriticErrors(BodySlices, *CriticViewForTest, carried.slices(), reference.slices(), root, &view);
+    for (view.writes) |writes| {
+        try expectEqual(@as(u32, 1), writes);
+    }
+    for (1..tracking_test_bodies) |body| {
+        try expect(length3(view.bodyError(body)) < 1e-5);
+    }
+    const heading: Quat = quatFromAxisAngle(vec(0, 0, 1), headingAngle(carried.rotations[root]));
+    const expected_root_error: Vec = rotate(conjugate(heading), -shift);
+    try expect(length3(view.rootError() - expected_root_error) < 1e-5);
+    try expectApproxEqAbs(@as(f32, 0.5), length3(view.rootError()), 1e-5);
+    try expectApproxEqAbs(@as(f32, 0), view.rootError()[2], 1e-6);
+    // Facing the reference's way: the identity's axes.
+    const moved: TrackingTestCharacter = movedRigidlyForTest(reference, pivot, 0, shift);
+    var facing: CriticViewForTest = .{};
+    superMimicCriticErrors(BodySlices, *CriticViewForTest, moved.slices(), reference.slices(), root, &facing);
+    const identity_axes = [6]f32{ 1, 0, 0, 0, 1, 0 };
+    for (facing.turnAxes(), identity_axes) |found, expected| {
+        try expectApproxEqAbs(expected, found, 1e-6);
+    }
+    // One body moved by d in the world.
+    const moved_body: usize = 3;
+    const offset: Vec = vec(0.05, -0.02, 0.03);
+    var bent: TrackingTestCharacter = carried;
+    bent.positions[moved_body] += offset;
+    var bent_view: CriticViewForTest = .{};
+    superMimicCriticErrors(BodySlices, *CriticViewForTest, bent.slices(), reference.slices(), root, &bent_view);
+    for (1..tracking_test_bodies) |body| {
+        const expected: Vec = if (body == moved_body) rotate(conjugate(heading), -offset) else vec_zero;
+        try expect(length3(bent_view.bodyError(body) - expected) < 1e-5);
+    }
+    // The whole scene turned about the vertical: the same numbers.
+    const scene_turn: f32 = 1.9;
+    const turned_reference: TrackingTestCharacter = movedRigidlyForTest(reference, pivot, scene_turn, vec_zero);
+    const turned_bent: TrackingTestCharacter = movedRigidlyForTest(bent, pivot, scene_turn, vec_zero);
+    var turned_view: CriticViewForTest = .{};
+    superMimicCriticErrors(
+        BodySlices,
+        *CriticViewForTest,
+        turned_bent.slices(),
+        turned_reference.slices(),
+        root,
+        &turned_view,
+    );
+    for (turned_view.numbers, bent_view.numbers) |turned, unturned| {
+        try expectApproxEqAbs(unturned, turned, 1e-5);
+    }
+}
+
+/// A gradient for each of the critic's view's numbers (`superMimicCriticErrorsBackward`'s source), by index.
+const CriticViewGradientForTest = struct {
+    numbers: [superMimicCriticErrorCount(tracking_test_bodies)]f32,
+
+    pub fn get(gradients: CriticViewGradientForTest, index: usize) f32 {
+        return gradients.numbers[index];
+    }
+};
+
+/// The critic's view of `character` against `reference` (`superMimicCriticErrors`), each number weighed by its
+/// gradient in `gradients` and summed in f64: the loss whose slope the view's backward gives.
+fn weightedCriticViewForTest(
+    character: TrackingTestCharacter,
+    reference: TrackingTestCharacter,
+    root: usize,
+    gradients: CriticViewGradientForTest,
+) f64 {
+    var view: CriticViewForTest = .{};
+    superMimicCriticErrors(BodySlices, *CriticViewForTest, character.slices(), reference.slices(), root, &view);
+    var weighted_sum: f64 = 0;
+    for (view.numbers, gradients.numbers) |number, gradient| {
+        weighted_sum += @as(f64, number) * @as(f64, gradient);
+    }
+    return weighted_sum;
+}
+
+test "SuperMimic's critic view: its gradient against central differences, near and far, the reference turned away" {
+    // A character of five bodies - the world, the root and three - against a reference carried rigidly 0.7 rad about
+    // the vertical, 40 cm across the floor and 5 cm up, so that every part of the view is away from zero - the root's
+    // error, the bodies', the turn's axes - once near the reference's own pose and once far from it, its root tilted
+    // so that its heading leans. A fixed gradient for every number of the view, by formula; the loss the view's
+    // numbers weighed by it (`weightedCriticViewForTest`). Each body's position moved by plus and minus h along each
+    // world axis, and its rotation turned on the left about each: the loss's central difference over 2h must be the
+    // gradient (`superMimicCriticErrorsBackward`) to the differences' own error. The velocities, which the view does
+    // not read, take exactly nothing, and of the rotations only the root's takes any.
+    const root: usize = 1;
+    const nudge_size: f32 = 1.0e-3;
+    const units = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
+    var view_gradients: CriticViewGradientForTest = .{ .numbers = undefined };
+    for (&view_gradients.numbers, 0..) |*number, index| {
+        number.* = @sin(1.3 * float(index) + 0.4);
+    }
+    const posed: TrackingTestCharacter = .of(0.4, 0.0);
+    const pivot: Vec = vec(0.3, -0.2, 0.0);
+    const reference: TrackingTestCharacter = movedRigidlyForTest(posed, pivot, 0.7, vec(0.4, 0.1, 0.05));
+    const spreads = [_]f32{ 0.05, 0.5 };
+    for (spreads) |spread| {
+        const character: TrackingTestCharacter = .of(0.4, spread);
+        var gradients: TrackingGradientsForTest = .{};
+        superMimicCriticErrorsBackward(
+            BodySlices,
+            CriticViewGradientForTest,
+            *TrackingGradientsForTest,
+            character.slices(),
+            reference.slices(),
+            root,
+            view_gradients,
+            &gradients,
+        );
+        for (1..tracking_test_bodies) |body| {
+            try expectEqual(vec_zero, gradients.velocities[body]);
+            try expectEqual(vec_zero, gradients.angular[body]);
+            if (body != root) {
+                try expectEqual(vec_zero, gradients.rotations[body]);
+            }
+            for (0..2) |kind| {
+                for (units, 0..) |unit, axis_index| {
+                    var plus: TrackingTestCharacter = character;
+                    var minus: TrackingTestCharacter = character;
+                    const is_position: bool = kind == 0;
+                    if (is_position) {
+                        const nudge: Vec = unit * splat(nudge_size);
+                        plus.positions[body] += nudge;
+                        minus.positions[body] -= nudge;
+                    } else {
+                        plus.rotations[body] = qmul(quatFromAxisAngle(unit, nudge_size), plus.rotations[body]);
+                        minus.rotations[body] = qmul(quatFromAxisAngle(unit, -nudge_size), minus.rotations[body]);
+                    }
+                    const gradient: Vec = if (is_position) gradients.positions[body] else gradients.rotations[body];
+                    const analytic: f32 = dot3(gradient, unit);
+                    const loss_plus: f64 = weightedCriticViewForTest(plus, reference, root, view_gradients);
+                    const loss_minus: f64 = weightedCriticViewForTest(minus, reference, root, view_gradients);
+                    const difference: f32 = @floatCast((loss_plus - loss_minus) / (2.0 * @as(f64, nudge_size)));
+                    const tolerance: f32 = 2.0e-3 + 2.0e-2 * @abs(difference);
+                    expectApproxEqAbs(difference, analytic, tolerance) catch |err| {
+                        std.log.err("spread {d}, body {d}, kind {d}, axis {d}: {d} analytic, {d} by differences", .{
+                            spread,
+                            body,
+                            kind,
+                            axis_index,
+                            analytic,
+                            difference,
+                        });
+                        return err;
+                    };
+                }
+            }
+        }
+    }
+}
+
+test "SuperMimic's soft termination: by hand at Geno's metres, and its gradient against central differences" {
+    // Geno's fall (metres 1.049 of the G1's): a root 0.25 m below its reference's, upright as it is, reads
+    // sig(-0.012 / 0.021) = 0.36; 0.5 m below, near 1; lying on its side at the reference's height - its up axis
+    // level, the uprightness gap 1, past the 0.8 limit by five widths - the tilt alone, sig(5) = 0.993.
+    const scales: SuperMimicScales = .{};
+    const fall: SoftFall = .of(scales, 1.049, vec(0, 0, 1));
+    var reference: TrackingTestCharacter = .of(0.4, 0.1);
+    reference.rotations[1] = quat_identity;
+    var dropped: TrackingTestCharacter = reference;
+    dropped.positions[1][2] -= 0.25;
+    const at_dropped: f32 = superMimicSoftTermination(BodySlices, dropped.slices(), reference.slices(), 1, fall);
+    const height_part: f32 = sigmoid((0.25 - fall.height) / fall.height_width);
+    try expectApproxEqAbs(height_part, at_dropped, 1e-6);
+    try expectApproxEqAbs(@as(f32, 0.358), at_dropped, 0.005);
+    var fallen: TrackingTestCharacter = reference;
+    fallen.positions[1][2] -= 0.5;
+    try expect(superMimicSoftTermination(BodySlices, fallen.slices(), reference.slices(), 1, fall) > 0.999);
+    var lying: TrackingTestCharacter = reference;
+    lying.rotations[1] = quatFromAxisAngle(vec(1, 0, 0), 0.5 * pi);
+    const at_lying: f32 = superMimicSoftTermination(BodySlices, lying.slices(), reference.slices(), 1, fall);
+    try expectApproxEqAbs(sigmoid(@as(f32, 5)), at_lying, 1e-4);
+    // THE GRADIENT, at a state near both limits - 0.26 m low and leaning 0.79 further than the reference - with
+    // sigmoids twice as wide as Geno's, so that every slope is far above f32's rounding: each of the root's position's
+    // and turn's numbers moved by plus and minus h, the termination's central difference over 2h times the gradient
+    // given must be the gradient (`superMimicSoftTerminationBackward`), and every other body's gradient zero.
+    const wide: SoftFall = .{
+        .height = fall.height,
+        .height_width = 2 * fall.height_width,
+        .tilt = fall.tilt,
+        .tilt_width = 2 * fall.tilt_width,
+        .root_up = vec(0, 0, 1),
+    };
+    var near: TrackingTestCharacter = reference;
+    near.positions[1][2] -= 0.26;
+    // A lean whose uprightness is 0.79 below the reference's upright 1: cos(lean) = 0.21.
+    const lean_angle: f32 = acosRad(@as(f32, 0.21));
+    near.rotations[1] = quatFromAxisAngle(normalize3(vec(0.6, -0.8, 0)), lean_angle);
+    const termination_gradient: f32 = -0.75;
+    var gradients: TrackingGradientsForTest = .{};
+    superMimicSoftTerminationBackward(
+        BodySlices,
+        *TrackingGradientsForTest,
+        near.slices(),
+        reference.slices(),
+        1,
+        wide,
+        termination_gradient,
+        &gradients,
+    );
+    const nudge_size: f32 = 1.0e-4;
+    const units = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
+    for (0..2) |kind| {
+        for (units, 0..) |unit, axis_index| {
+            var plus: TrackingTestCharacter = near;
+            var minus: TrackingTestCharacter = near;
+            const is_position: bool = kind == 0;
+            if (is_position) {
+                plus.positions[1] += unit * splat(nudge_size);
+                minus.positions[1] -= unit * splat(nudge_size);
+            } else {
+                plus.rotations[1] = qmul(quatFromAxisAngle(unit, nudge_size), plus.rotations[1]);
+                minus.rotations[1] = qmul(quatFromAxisAngle(unit, -nudge_size), minus.rotations[1]);
+            }
+            const analytic: f32 = dot3(if (is_position) gradients.positions[1] else gradients.rotations[1], unit);
+            const plus_value: f32 = superMimicSoftTermination(BodySlices, plus.slices(), reference.slices(), 1, wide);
+            const minus_value: f32 =
+                superMimicSoftTermination(BodySlices, minus.slices(), reference.slices(), 1, wide);
+            const difference: f32 = termination_gradient * (plus_value - minus_value) / (2.0 * nudge_size);
+            const tolerance: f32 = 1.0e-3 + 2.0e-2 * @abs(difference);
+            expectApproxEqAbs(difference, analytic, tolerance) catch |err| {
+                std.log.err("kind {d}, axis {d}: {d} analytic, {d} by differences", .{
+                    kind,
+                    axis_index,
+                    analytic,
+                    difference,
+                });
+                return err;
+            };
+        }
+    }
+    // Both parts have a slope there: the height's and the turn's gradients are well away from 0.
+    try expect(@abs(gradients.positions[1][2]) > 1.0);
+    try expect(dot3(gradients.rotations[1], gradients.rotations[1]) > 1.0);
+    for ([_]usize{ 0, 2, 3, 4 }) |body| {
+        try expect(dot3(gradients.positions[body], gradients.positions[body]) == 0);
+        try expect(dot3(gradients.rotations[body], gradients.rotations[body]) == 0);
+    }
+}
+
+/// A rollout's steps on the host, for the survival's checks (`survivalOver`, `requireSurvivalSteps`): its discounted
+/// rewards and soft terminations given, its survivals and termination gradients written.
+const SurvivalStepsForTest = struct {
+    rewards: []const f32,
+    terminations: []const f32,
+    survivals: []f32,
+    termination_gradients: []f32,
+
+    pub fn count(steps: SurvivalStepsForTest) u32 {
+        return @intCast(steps.rewards.len);
+    }
+
+    pub fn discountedReward(steps: SurvivalStepsForTest, state: u32) f32 {
+        return steps.rewards[state];
+    }
+
+    pub fn softTermination(steps: SurvivalStepsForTest, state: u32) f32 {
+        return steps.terminations[state];
+    }
+
+    pub fn survival(steps: SurvivalStepsForTest, state: u32) f32 {
+        return steps.survivals[state];
+    }
+
+    pub fn setSurvival(steps: SurvivalStepsForTest, state: u32, value: f32) void {
+        steps.survivals[state] = value;
+    }
+
+    pub fn setTerminationGradient(
+        steps: SurvivalStepsForTest,
+        state: u32,
+        value: f32,
+    ) void {
+        steps.termination_gradients[state] = value;
+    }
+};
+
+/// SuperMimic's equation (1) for the survival's check, written out directly: sum_t prod_(i < t) (1 - d_i) A_t, plus
+/// the survival at the horizon times the bootstrap.
+fn survivalReturnForTest(
+    rewards: []const f32,
+    terminations: []const f32,
+    bootstrap: f32,
+) f32 {
+    var total: f32 = 0;
+    var alive: f32 = 1;
+    for (rewards, terminations) |state_reward, state_termination| {
+        total += alive * state_reward;
+        alive *= 1.0 - state_termination;
+    }
+    return total + alive * bootstrap;
+}
+
+test "SuperMimic's survival: the running product and the walk back, by hand and against central differences" {
+    // The worked example (`survivalOver`): rewards 1, 2, 3, terminations 0.1, 0.5, 0.2 and a bootstrap of 4 - the
+    // survivals 1, 0.9, 0.45, alive 0.36 at the horizon, the return 5.59, and the terminations' gradients -5.1,
+    // -5.58, -1.8; each against the return's central difference in its termination.
+    const rewards = [3]f32{ 1, 2, 3 };
+    const terminations = [3]f32{ 0.1, 0.5, 0.2 };
+    const bootstrap: f32 = 4;
+    var survivals: [3]f32 = undefined;
+    var termination_gradients: [3]f32 = undefined;
+    const steps: SurvivalStepsForTest = .{
+        .rewards = &rewards,
+        .terminations = &terminations,
+        .survivals = &survivals,
+        .termination_gradients = &termination_gradients,
+    };
+    const alive: f32 = survivalOver(SurvivalStepsForTest, steps, bootstrap);
+    try expectApproxEqAbs(@as(f32, 0.36), alive, 1e-6);
+    const expected_survivals = [3]f32{ 1, 0.9, 0.45 };
+    const expected_gradients = [3]f32{ -5.1, -5.58, -1.8 };
+    for (survivals, expected_survivals, termination_gradients, expected_gradients) |found, want, gradient, wanted| {
+        try expectApproxEqAbs(want, found, 1e-6);
+        try expectApproxEqAbs(wanted, gradient, 1e-5);
+    }
+    try expectApproxEqAbs(@as(f32, 5.59), survivalReturnForTest(&rewards, &terminations, bootstrap), 1e-5);
+    const nudge_size: f32 = 1.0e-3;
+    for (0..terminations.len) |state| {
+        var plus: [3]f32 = terminations;
+        var minus: [3]f32 = terminations;
+        plus[state] += nudge_size;
+        minus[state] -= nudge_size;
+        const plus_return: f32 = survivalReturnForTest(&rewards, &plus, bootstrap);
+        const minus_return: f32 = survivalReturnForTest(&rewards, &minus, bootstrap);
+        const difference: f32 = (plus_return - minus_return) / (2.0 * nudge_size);
+        try expectApproxEqAbs(difference, termination_gradients[state], 1e-3);
+    }
+    // A fall that is certain at the first state: every later reward lost, the first still earned, and the
+    // gradient there the whole return still to come.
+    const certain = [3]f32{ 1, 0, 0 };
+    const certain_steps: SurvivalStepsForTest = .{
+        .rewards = &rewards,
+        .terminations = &certain,
+        .survivals = &survivals,
+        .termination_gradients = &termination_gradients,
+    };
+    try expectEqual(@as(f32, 0), survivalOver(SurvivalStepsForTest, certain_steps, bootstrap));
+    try expectEqualSlices(f32, &.{ 1, 0, 0 }, &survivals);
+    try expectApproxEqAbs(@as(f32, -(2 + 3 + 4)), termination_gradients[0], 1e-6);
+}
+
+test "SuperMimic's falls: the root's height and its lean from upright, against the reference's, whichever axis is up" {
+    // A root and one body, posed by hand against a reference standing upright 0.9 m up. SuperMimic's two quantities
+    // (`TrackingError.root_height`, `up_vertical`): the root dropped 0.3 m reads 0.3 and leans nothing; the root
+    // turned 60 degrees about a horizontal axis reads 1 - cos 60 = 0.5 whichever horizontal axis; lying on its back
+    // where the reference lies on its front reads 0 - the lean, not its direction. The same poses for a root whose up
+    // is its y - Geno's hips, their rest rotation a quarter turn about x (`rootUpAxis`) - read the same. SuperMimic's
+    // termination (`superMimicTermination`), in a robot's metres 1.2 times the G1's: its two limits alone, the
+    // height's 0.25 x 1.2 = 0.3 m - past it at 0.31, not at 0.29 - and the lean's 0.8, every other limit off. The
+    // metres' scale is the root's median height over the G1's 0.76 m.
+    const scales: SuperMimicScales = .{};
+    const no_turn: Quat = quat_identity;
+    const geno_like_rest: Quat = zm.quatFromNormAxisAngle(vec(1, 0, 0), 0.5 * pi);
+    const rests = [_]Quat{ no_turn, geno_like_rest };
+    const still: [2]Vec = .{ vec_zero, vec_zero };
+    const no_lowest: [2]f32 = .{ no_shape_height, no_shape_height };
+    for (rests) |rest| {
+        const root_up: Vec = rootUpAxis(rest);
+        // The reference stands: its root at its rest rotation, 0.9 m up.
+        const reference_positions: [2]Vec = .{ vec(0, 0, 0.9), vec(0, 0, 1.2) };
+        const reference_rotations: [2]Quat = .{ rest, rest };
+        const reference: BodySlices = .{
+            .positions = &reference_positions,
+            .rotations = &reference_rotations,
+            .velocities = &still,
+            .angular_velocities = &still,
+            .lowest_points = &no_lowest,
+        };
+        // Dropped 0.3 m, upright.
+        const dropped_positions: [2]Vec = .{ vec(0, 0, 0.6), vec(0, 0, 0.9) };
+        const dropped: BodySlices = .{
+            .positions = &dropped_positions,
+            .rotations = &reference_rotations,
+            .velocities = &still,
+            .angular_velocities = &still,
+            .lowest_points = &no_lowest,
+        };
+        const dropped_error: TrackingError = trackingErrorOver(BodySlices, dropped, reference, 0, null, root_up);
+        try expectApproxEqAbs(@as(f32, 0.3), dropped_error.root_height, 1.0e-6);
+        try expectApproxEqAbs(@as(f32, 0.0), dropped_error.up_vertical, 1.0e-6);
+        // Leaning 60 degrees, about either horizontal axis of the world.
+        for ([_]Vec{ vec(1, 0, 0), vec(0, 1, 0) }) |axis| {
+            const lean: Quat = zm.quatFromNormAxisAngle(axis, pi / 3.0);
+            const leaning_rotations: [2]Quat = .{ qmul(lean, rest), qmul(lean, rest) };
+            const leaning: BodySlices = .{
+                .positions = &reference_positions,
+                .rotations = &leaning_rotations,
+                .velocities = &still,
+                .angular_velocities = &still,
+                .lowest_points = &no_lowest,
+            };
+            const leaning_error: TrackingError = trackingErrorOver(BodySlices, leaning, reference, 0, null, root_up);
+            try expectApproxEqAbs(@as(f32, 0.5), leaning_error.up_vertical, 1.0e-5);
+        }
+        // Lying on its back where the reference lies on its front: both lean a quarter turn, opposite ways.
+        const on_front: Quat = qmul(zm.quatFromNormAxisAngle(vec(1, 0, 0), 0.5 * pi), rest);
+        const on_back: Quat = qmul(zm.quatFromNormAxisAngle(vec(1, 0, 0), -0.5 * pi), rest);
+        const front_rotations: [2]Quat = .{ on_front, on_front };
+        const back_rotations: [2]Quat = .{ on_back, on_back };
+        const lying_reference: BodySlices = .{
+            .positions = &reference_positions,
+            .rotations = &front_rotations,
+            .velocities = &still,
+            .angular_velocities = &still,
+            .lowest_points = &no_lowest,
+        };
+        const lying_other_way: BodySlices = .{
+            .positions = &reference_positions,
+            .rotations = &back_rotations,
+            .velocities = &still,
+            .angular_velocities = &still,
+            .lowest_points = &no_lowest,
+        };
+        const lying_error: TrackingError =
+            trackingErrorOver(BodySlices, lying_other_way, lying_reference, 0, null, root_up);
+        try expectApproxEqAbs(@as(f32, 0.0), lying_error.up_vertical, 1.0e-6);
+    }
+    // The termination, in a robot's metres 1.2 times the G1's: the height past 0.3 m, the lean past 0.8.
+    const termination: Termination = superMimicTermination(scales, 1.2);
+    try expectApproxEqAbs(@as(f32, 0.3), termination.root_height, 1.0e-6);
+    try expect(termination.up_vertical == scales.fall_tilt);
+    try expect(termination.pose_position == 1.0e30 and termination.root_rotation == 1.0e30);
+    var err: TrackingError = zeroes(TrackingError);
+    err.root_height = 0.31;
+    try expect(terminated(err, termination));
+    err.root_height = 0.29;
+    err.up_vertical = 0.79;
+    try expect(!terminated(err, termination));
+    err.up_vertical = 0.81;
+    try expect(terminated(err, termination));
+    // The metres' scale: the median of the heights over the G1's standing root.
+    const heights = [_]f32{ 0.2, 0.9, 0.95, 0.91, 0.3 };
+    var scratch: [heights.len]f32 = undefined;
+    try expectApproxEqAbs(@as(f32, 0.9 / 0.76), metresScale(&heights, scales, &scratch), 1.0e-6);
+}
+
+test "SuperMimic's tracking gradient: every number against the total's central differences, near and far" {
+    // A character of five bodies - the world, the root and three - against a reference, once near it (every number a
+    // few centimetres, radians and tenths away) and once far (ten times as far, every term well below 1). Each of the
+    // character's numbers is moved by plus and minus h - a position's, a velocity's or an angular velocity's three,
+    // and a rotation turned on the left about each world axis - and the total's central difference, over 2h, must be
+    // the gradient (`superMimicTrackingBackward`) to the differences' own error: f32 rounding over 2h, and h^2 of
+    // curvature. The gradient taken at a total's gradient of -1, as a loss that is minus the reward takes it.
+    const scales: SuperMimicScales = .{};
+    const root: usize = 1;
+    const total_gradient: f32 = -1.0;
+    const nudge_size: f32 = 1.0e-3;
+    const reference: TrackingTestCharacter = .of(0.4, 0.0);
+    const spreads = [_]f32{ 0.05, 0.5 };
+    const units = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
+    for (spreads) |spread| {
+        const near_or_far: TrackingTestCharacter = .of(0.4, spread);
+        var gradients: TrackingGradientsForTest = .{};
+        superMimicTrackingBackward(
+            BodySlices,
+            *TrackingGradientsForTest,
+            near_or_far.slices(),
+            reference.slices(),
+            root,
+            scales,
+            total_gradient,
+            &gradients,
+        );
+        for (1..tracking_test_bodies) |body| {
+            for (0..4) |kind| {
+                for (units, 0..) |unit, axis_index| {
+                    var plus: TrackingTestCharacter = near_or_far;
+                    var minus: TrackingTestCharacter = near_or_far;
+                    const nudge: Vec = unit * splat(nudge_size);
+                    const analytic: f32 = switch (kind) {
+                        0 => analytic: {
+                            plus.positions[body] += nudge;
+                            minus.positions[body] -= nudge;
+                            break :analytic dot3(gradients.positions[body], unit);
+                        },
+                        1 => analytic: {
+                            plus.rotations[body] = qmul(quatFromAxisAngle(unit, nudge_size), plus.rotations[body]);
+                            minus.rotations[body] = qmul(quatFromAxisAngle(unit, -nudge_size), minus.rotations[body]);
+                            break :analytic dot3(gradients.rotations[body], unit);
+                        },
+                        2 => analytic: {
+                            plus.velocities[body] += nudge;
+                            minus.velocities[body] -= nudge;
+                            break :analytic dot3(gradients.velocities[body], unit);
+                        },
+                        else => analytic: {
+                            plus.angular[body] += nudge;
+                            minus.angular[body] -= nudge;
+                            break :analytic dot3(gradients.angular[body], unit);
+                        },
+                    };
+                    const tracked_plus: SuperMimicTracking =
+                        superMimicTrackingOver(BodySlices, plus.slices(), reference.slices(), root, scales);
+                    const tracked_minus: SuperMimicTracking =
+                        superMimicTrackingOver(BodySlices, minus.slices(), reference.slices(), root, scales);
+                    const total_change: f32 = tracked_plus.total - tracked_minus.total;
+                    const difference: f32 = total_gradient * total_change / (2.0 * nudge_size);
+                    const tolerance: f32 = 2.0e-3 + 2.0e-2 * @abs(difference);
+                    expectApproxEqAbs(difference, analytic, tolerance) catch |err| {
+                        std.log.err("spread {d}, body {d}, kind {d}, axis {d}: {d} analytic, {d} by differences", .{
+                            spread,
+                            body,
+                            kind,
+                            axis_index,
+                            analytic,
+                            difference,
+                        });
+                        return err;
+                    };
+                }
+            }
+        }
+    }
+}
+
+test "SuperMimic's contact term: its gradient against central differences, a foot landing and a foot lifted" {
+    // A character of five bodies whose last two are its feet, each at its own contact height - 10 cm and 9 cm: one foot
+    // 3 mm under its height, its reference down - its contact's slope steep, its slip counted - and the other 8 mm
+    // above its height, its reference up. Each foot's position and velocity moved by plus and minus h along each world
+    // axis: the term's central difference over 2h (`superMimicContactOver`), times the term's gradient, must be the
+    // gradient (`superMimicContactBackward`), and every other body's gradient zero. h is a fiftieth of the sigmoid's
+    // width.
+    const scales: SuperMimicScales = .{};
+    var character: TrackingTestCharacter = .of(0.4, 0.1);
+    const feet: ContactFeet = .{ .bodies = .{ 3, 4 }, .heights = .{ 0.1, 0.09 } };
+    character.positions[3] = vec(0.4, -0.1, 0.097);
+    character.positions[4] = vec(0.5, 0.2, 0.098);
+    character.velocities[3] = vec(0.2, -0.15, 0.05);
+    character.velocities[4] = vec(0.6, 0.3, -0.1);
+    const reference_contacts = [2]f32{ 1, 0 };
+    const term_gradient: f32 = -0.25;
+    const nudge_size: f32 = 1.0e-4;
+    var gradients: TrackingGradientsForTest = .{};
+    superMimicContactBackward(
+        BodySlices,
+        *TrackingGradientsForTest,
+        character.slices(),
+        feet,
+        reference_contacts,
+        scales,
+        term_gradient,
+        &gradients,
+    );
+    const units = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
+    for (feet.bodies) |foot| {
+        for (0..2) |kind| {
+            for (units, 0..) |unit, axis_index| {
+                var plus: TrackingTestCharacter = character;
+                var minus: TrackingTestCharacter = character;
+                const nudge: Vec = unit * splat(nudge_size);
+                const is_position: bool = kind == 0;
+                if (is_position) {
+                    plus.positions[foot] += nudge;
+                    minus.positions[foot] -= nudge;
+                } else {
+                    plus.velocities[foot] += nudge;
+                    minus.velocities[foot] -= nudge;
+                }
+                const gradient: Vec = if (is_position) gradients.positions[foot] else gradients.velocities[foot];
+                const analytic: f32 = dot3(gradient, unit);
+                const term_plus: f32 =
+                    superMimicContactOver(BodySlices, plus.slices(), feet, reference_contacts, scales);
+                const term_minus: f32 =
+                    superMimicContactOver(BodySlices, minus.slices(), feet, reference_contacts, scales);
+                const difference: f32 = term_gradient * (term_plus - term_minus) / (2.0 * nudge_size);
+                const tolerance: f32 = 2.0e-3 + 2.0e-2 * @abs(difference);
+                expectApproxEqAbs(difference, analytic, tolerance) catch |err| {
+                    std.log.err("foot {d}, kind {d}, axis {d}: {d} analytic, {d} by differences", .{
+                        foot,
+                        kind,
+                        axis_index,
+                        analytic,
+                        difference,
+                    });
+                    return err;
+                };
+            }
+        }
+    }
+    // The landing foot's height is what moves its term: its slope through the sigmoid, steep 3 mm under the height.
+    try expect(@abs(gradients.positions[3][2]) > 1.0);
+    for (0..3) |body| {
+        try expect(dot3(gradients.positions[body], gradients.positions[body]) == 0);
+        try expect(dot3(gradients.velocities[body], gradients.velocities[body]) == 0);
+    }
+    // Each foot read against its own height: the second, 8 mm above its 9 cm, is mostly up, as its reference is; read
+    // against the first's 10 cm it would be 2 mm under, mostly down, and the term lower.
+    try expect(footContact(character.positions[4][2], feet.heights[1], scales.contact_width) < 0.5);
+    var one_height: ContactFeet = feet;
+    one_height.heights[1] = feet.heights[0];
+    const own_heights: f32 = superMimicContactOver(BodySlices, character.slices(), feet, reference_contacts, scales);
+    const one_for_both: f32 =
+        superMimicContactOver(BodySlices, character.slices(), one_height, reference_contacts, scales);
+    try expect(own_heights > one_for_both);
+}
+
+/// The joint-limit term on bodies' test character: a free root and three bodies, each hung by a ball and set at a
+/// rest rotation of its own - a thigh with a shin below it, and an arm off the root: five bodies with the world, as
+/// the tracking gradient's sink counts them (`tracking_test_bodies`). Its joints: the root's, the hip, the knee and
+/// the shoulder.
+const BallTree = Spec(.{
+    .bodies = &.{
+        .{
+            .name = "root",
+            .joints = &.{.{ .name = "root", .kind = .free }},
+            .geoms = &.{.{ .shape = .{ .box = .{ .half_extent = vec(0.1, 0.15, 0.2) } } }},
+        },
+        .{
+            .name = "thigh",
+            .parent = "root",
+            .pos = vec(0.08, 0, -0.2),
+            .rot = zm.quatFromNormAxisAngle(vec(0, 1, 0), 0.4),
+            .joints = &.{.{ .name = "hip", .kind = .ball, .armature = 0 }},
+            .geoms = &.{.{ .shape = .{ .capsule = .{ .half_height = 0.15, .radius = 0.04 } } }},
+        },
+        .{
+            .name = "shin",
+            .parent = "thigh",
+            .pos = vec(0, 0, -0.3),
+            .rot = zm.quatFromNormAxisAngle(vec(1, 0, 0), -0.3),
+            .joints = &.{.{ .name = "knee", .kind = .ball, .armature = 0 }},
+            .geoms = &.{.{ .shape = .{ .capsule = .{ .half_height = 0.12, .radius = 0.035 } } }},
+        },
+        .{
+            .name = "arm",
+            .parent = "root",
+            .pos = vec(0, 0.15, 0.15),
+            .rot = zm.quatFromNormAxisAngle(vec(0, 0, 1), 0.9),
+            .joints = &.{.{ .name = "shoulder", .kind = .ball, .armature = 0 }},
+            .geoms = &.{.{ .shape = .{ .capsule = .{ .half_height = 0.1, .radius = 0.03 } } }},
+        },
+    },
+});
+
+/// BallTree's joints' boxes: none for the root's, then the hip's, the knee's and the shoulder's - each about a center
+/// turned from its rest, and wider one way than the other.
+fn ballTreeBoxes() [4]?RotationBox {
+    const boxes: [4]?RotationBox = .{
+        null,
+        .{
+            .center = zm.quatFromNormAxisAngle(vec(1, 0, 0), 0.3),
+            .low = vec(-0.5, -0.3, -0.4),
+            .high = vec(0.2, 0.6, 0.3),
+        },
+        .{
+            .center = zm.quatFromNormAxisAngle(vec(0, 1, 0), -0.4),
+            .low = vec(-0.2, -0.9, -0.1),
+            .high = vec(0.1, 0.4, 0.15),
+        },
+        .{
+            .center = zm.quatFromNormAxisAngle(vec(0, 0, 1), 0.7),
+            .low = vec(-0.6, -0.5, -0.7),
+            .high = vec(0.5, 0.5, 0.6),
+        },
+    };
+    return boxes;
+}
+
+/// BallTree's three test poses, as its balls' rotation vectors in their boxes - the hip's, the knee's and the
+/// shoulder's - with the excess each pose has by hand: every component inside; five outside, by 0.3, 0.3, 0.2, 0.3 and
+/// 0.4; all nine outside, by 5.7 in all. Every component at least 0.05 from its box's faces, so a turn of a hundredth
+/// of a radian never crosses one.
+const BallTreePose = struct {
+    in_boxes: [3]Vec,
+    excess: f32,
+};
+
+fn ballTreePoses() [3]BallTreePose {
+    const poses: [3]BallTreePose = .{
+        .{ .in_boxes = .{ vec(0.0, 0.1, -0.1), vec(0.0, -0.3, 0.0), vec(0.2, -0.1, 0.3) }, .excess = 0 },
+        .{ .in_boxes = .{ vec(0.5, 0.1, -0.7), vec(0.3, -1.2, 0.05), vec(0.0, 0.9, -0.2) }, .excess = 1.5 },
+        .{ .in_boxes = .{ vec(-1.0, 1.2, 0.9), vec(-0.8, 0.9, -0.6), vec(1.4, -1.1, 1.5) }, .excess = 5.7 },
+    };
+    return poses;
+}
+
+/// BallTree placed (`kinematics`): its root at `root`, each ball turned by its rotation vector in `in_boxes` past its
+/// box's center.
+fn poseBallTree(
+    m: *const Model,
+    d: *Data,
+    boxes: []const ?RotationBox,
+    root: Pose,
+    in_boxes: [3]Vec,
+) void {
+    const root_first: u32 = m.joint_first_coordinate[0];
+    d.joint_positions[root_first..][0..3].* = .{ root.pos[0], root.pos[1], root.pos[2] };
+    d.joint_positions[root_first + 3 ..][0..4].* = root.rot;
+    for (in_boxes, 1..) |rotation_vector, joint| {
+        const box: RotationBox = boxes[joint].?;
+        const first: u32 = m.joint_first_coordinate[joint];
+        d.joint_positions[first..][0..4].* = qmul(box.center, rotationOfVector(rotation_vector));
+    }
+    d.stage = .stale;
+    kinematics(m, d);
+}
+
+/// BallTree's root in pose `index`: a little off the floor's middle, tilted more each pose.
+fn ballTreeRoot(index: usize) Pose {
+    const tilt_axis: Vec = normalize3(vec(1, 2, 3));
+    const root: Pose = .{ .pos = vec(0.1, -0.2, 1.0), .rot = zm.quatFromNormAxisAngle(tilt_axis, 0.8 * float(index)) };
+    return root;
+}
+
+test "rotationVectorOfBackward: a turn's gradient through the rotation vector, from almost none to almost a half turn" {
+    // A reading of a rotation's vector, g . rotationVectorOf(q): its gradient with respect to q's turn on the left
+    // (`rotationVectorOfBackward`) against central differences over turns of 0.01 rad about each world axis, at angles
+    // from 1e-4 rad to 3 rad - both sides of the series' switch at 0.1 among them.
+    const direction: Vec = normalize3(vec(1, -2, 0.5));
+    const reading: Vec = vec(0.3, 0.7, -0.4);
+    const angles = [_]f32{ 1.0e-4, 0.05, 0.0999, 0.1001, 1.0, 3.0 };
+    const turn: f32 = 0.01;
+    var worst: f32 = 0;
+    for (angles) |angle| {
+        const rotation_vector: Vec = direction * splat(angle);
+        const rotation: Quat = rotationOfVector(rotation_vector);
+        const gradient: Vec = rotationVectorOfBackward(rotation_vector, reading);
+        for (0..3) |axis| {
+            const along: Vec = worldAxisAt(@intCast(axis));
+            const small_turn: Vec = along * splat(turn);
+            const ahead: f32 = dot3(reading, rotationVectorOf(qmul(rotationOfVector(small_turn), rotation)));
+            const behind: f32 = dot3(reading, rotationVectorOf(qmul(rotationOfVector(-small_turn), rotation)));
+            const slope: f32 = (ahead - behind) / (2.0 * turn);
+            worst = @max(worst, @abs(slope - dot3(gradient, along)));
+        }
+    }
+    try expect(worst < 1.0e-3);
+}
+
+test "SuperMimic's joint-limit term on bodies: the judge's, from the bodies' rotations alone, in and past the boxes" {
+    // BallTree - a free root and three bodies, each hung by a ball and set at a rest rotation of its own - in its three
+    // poses: the term read from the bodies' world rotations (`superMimicBodiesLimitExcess`) is what the judge reads
+    // from the joints' coordinates (`superMimicJointLimitExcess`), and both the excess set by hand - 0, 1.5 and 5.7.
+    const gpa: Allocator = testing_allocator;
+    var m: Model = try BallTree.build(gpa);
+    defer m.deinit();
+    var d: Data = try .init(gpa, &m);
+    defer d.deinit();
+    const boxes: [4]?RotationBox = ballTreeBoxes();
+    const limits: ModelBallLimits = .{ .m = &m, .boxes = &boxes };
+    const still: [tracking_test_bodies]Vec = @splat(vec_zero);
+    const no_lowest: [tracking_test_bodies]f32 = @splat(0);
+    for (ballTreePoses(), 0..) |pose, index| {
+        poseBallTree(&m, &d, &boxes, ballTreeRoot(index), pose.in_boxes);
+        const bodies: BodySlices = .{
+            .positions = d.body_positions,
+            .rotations = d.body_orientations,
+            .velocities = &still,
+            .angular_velocities = &still,
+            .lowest_points = &no_lowest,
+        };
+        const from_bodies: f32 = superMimicBodiesLimitExcess(BodySlices, ModelBallLimits, bodies, limits);
+        const from_joints: f32 = superMimicJointLimitExcess(&m, &boxes, d.joint_positions, 0.9);
+        try expectApproxEqAbs(pose.excess, from_joints, 1.0e-4);
+        try expectApproxEqAbs(from_joints, from_bodies, 1.0e-4);
+    }
+}
+
+test "SuperMimic's joint-limit term on bodies: its gradient against central differences of every body's turn" {
+    // BallTree in its two poses past the boxes: the term's gradient at the judge's weight, -2
+    // (`superMimicBodiesLimitBackward`), with respect to each body's turn on the left - its own ball and its children's
+    // both move - against central differences of the weighed term over turns of 0.01 rad about each world axis, every
+    // body. The root, a parent twice, takes the turns its two children's balls give it.
+    const gpa: Allocator = testing_allocator;
+    var m: Model = try BallTree.build(gpa);
+    defer m.deinit();
+    var d: Data = try .init(gpa, &m);
+    defer d.deinit();
+    const boxes: [4]?RotationBox = ballTreeBoxes();
+    const limits: ModelBallLimits = .{ .m = &m, .boxes = &boxes };
+    const still: [tracking_test_bodies]Vec = @splat(vec_zero);
+    const no_lowest: [tracking_test_bodies]f32 = @splat(0);
+    const weight: f32 = (SuperMimicScales{}).joint_limit_weight;
+    const turn: f32 = 0.01;
+    var worst: f32 = 0;
+    var largest: f32 = 0;
+    const poses: [3]BallTreePose = ballTreePoses();
+    for (poses[1..], 1..) |pose, index| {
+        poseBallTree(&m, &d, &boxes, ballTreeRoot(index), pose.in_boxes);
+        var rotations: [tracking_test_bodies]Quat = d.body_orientations[0..tracking_test_bodies].*;
+        const bodies: BodySlices = .{
+            .positions = d.body_positions,
+            .rotations = &rotations,
+            .velocities = &still,
+            .angular_velocities = &still,
+            .lowest_points = &no_lowest,
+        };
+        var gradients: TrackingGradientsForTest = .{};
+        const Sink: type = *TrackingGradientsForTest;
+        superMimicBodiesLimitBackward(BodySlices, ModelBallLimits, Sink, bodies, limits, weight, &gradients);
+        for (1..tracking_test_bodies) |body| {
+            const placed: Quat = rotations[body];
+            for (0..3) |axis| {
+                const along: Vec = worldAxisAt(@intCast(axis));
+                const small_turn: Vec = along * splat(turn);
+                rotations[body] = qmul(rotationOfVector(small_turn), placed);
+                const ahead: f32 = weight * superMimicBodiesLimitExcess(BodySlices, ModelBallLimits, bodies, limits);
+                rotations[body] = qmul(rotationOfVector(-small_turn), placed);
+                const behind: f32 = weight * superMimicBodiesLimitExcess(BodySlices, ModelBallLimits, bodies, limits);
+                rotations[body] = placed;
+                const slope: f32 = (ahead - behind) / (2.0 * turn);
+                const gradient: f32 = dot3(gradients.rotations[body], along);
+                worst = @max(worst, @abs(slope - gradient));
+                largest = @max(largest, @abs(gradient));
+            }
+        }
+    }
+    try expect(largest > 1.0);
+    try expect(worst < 2.0e-3);
+}
+
+test "the reference's foot contacts: down under the clip's floor plus the margin and slow, up in the swing or sliding" {
+    // A foot's twenty frames: standing at 8.5 cm, a frame sliding at 0.8 m/s, a swing up to 20 cm and back, standing
+    // again 1 cm higher. The floor is the 5% quantile of the heights - 8.5 cm here, the lowest frames' - so a foot is
+    // down below 10 cm and slower than 0.5 m/s: every standing frame, the raised stance's included, and no swing frame
+    // or sliding one.
+    const heights = [20]f32{
+        0.085, 0.085, 0.085, 0.085, 0.085, 0.086, 0.12,  0.17,  0.2,   0.17,
+        0.12,  0.095, 0.095, 0.095, 0.095, 0.095, 0.095, 0.095, 0.095, 0.095,
+    };
+    const speeds = [20]f32{ 0, 0, 0, 0.8, 0, 0.1, 1.2, 1.5, 1.6, 1.5, 1.2, 0.3, 0, 0, 0, 0, 0, 0, 0, 0 };
+    const expected = [20]f32{ 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+    var scratch: [20]f32 = undefined;
+    var contacts: [20]f32 = undefined;
+    const floor_height: f32 = referenceFootContacts(&heights, &speeds, .{}, &scratch, &contacts);
+    try expectApproxEqAbs(@as(f32, 0.085), floor_height, 1.0e-6);
+    try expectEqualSlices(f32, &expected, &contacts);
+}
+
+test "quantileOf: numpy's default - sorted, then read between the two values around share x (count - 1)" {
+    const values = [5]f32{ 5, 1, 4, 2, 3 };
+    var scratch: [5]f32 = undefined;
+    try expectApproxEqAbs(@as(f32, 1.2), quantileOf(&values, 0.05, &scratch), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 1), quantileOf(&values, 0, &scratch), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 3), quantileOf(&values, 0.5, &scratch), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 5), quantileOf(&values, 1, &scratch), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 4.6), quantileOf(&values, 0.9, &scratch), 1.0e-6);
+}
+
 test "SuperMimic's start curriculum: their mixture, low-return bins favoured, a cut-short episode's tail" {
     // Three bins, returns 10, 5, 0 against a largest return of 20: the softmax of -25 G / 20, its long-run average from
     // equal shares, half uniform - computed here from their formula, and the lowest-return bin the most probable.
     const returns: [3]f32 = .{ 10.0, 5.0, 0.0 };
     var long_run: [3]f32 = .{ 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0 };
     var probabilities: [3]f32 = undefined;
-    startBinProbabilities(.{}, &returns, &long_run, 20.0, &probabilities);
+    const no_failures: [3]f32 = .{ 0, 0, 0 };
+    startBinProbabilities(.{}, &returns, &long_run, &no_failures, 20.0, &probabilities);
     const exponents: [3]f32 = .{ @exp(-12.5), @exp(-6.25), 1.0 };
     const exponent_sum: f32 = exponents[0] + exponents[1] + exponents[2];
     var total: f32 = 0;
@@ -20939,6 +25911,46 @@ test "SuperMimic's start curriculum: their mixture, low-return bins favoured, a 
     updateStartBinReturn(.{}, &cut_estimate, 4.0, 0.5, 20.0, 0.99, false);
     const tail: f32 = @exp(20.0 * @log(@as(f32, 0.99))) * 0.5 / 0.01;
     try expect(@abs(cut_estimate - (0.8 * 10.0 + 0.2 * (4.0 + tail))) < 1.0e-3);
+}
+
+test "the starts before recent failures: the rates kept and moved where episodes ended, a start drawn a bin earlier" {
+    const rule: StartCurriculumRule = .{};
+    // A decision in which episodes ended: every rate kept at 0.999 first; a bin where two of four ended by failure
+    // moves a tenth of the way to a half; one where none ended keeps the kept rate.
+    const kept: f32 = 0.2 * rule.failure_keep;
+    try expectApproxEqAbs(0.9 * kept + 0.1 * 0.5, startBinFailureAfter(rule, kept, 2, 4), 1e-7);
+    try expectEqual(kept, startBinFailureAfter(rule, kept, 0, 0));
+    // Three bins failing at 0, 0.5 and 0.2: a start in bin 0 is drawn by bin 1's failures (and its own), one in bin 1
+    // by bin 2's, one in bin 2 by none - a bin before where characters fail. 30% of the starts by them, over their
+    // sum 0.7; the rest SuperMimic's mixture - here returns all equal, so the softmax and the long-run weights even.
+    const rates: [3]f32 = .{ 0, 0.5, 0.2 };
+    try expectEqual(@as(f32, 0.5), failureWeightOfStartBin(&rates, 0));
+    try expectEqual(@as(f32, 0.2), failureWeightOfStartBin(&rates, 1));
+    try expectEqual(@as(f32, 0), failureWeightOfStartBin(&rates, 2));
+    const even: [3]f32 = .{ 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0 };
+    var probabilities: [3]f32 = undefined;
+    startBinMixture(rule, &even, &even, &rates, &probabilities);
+    const before_failures = [3]f32{ 0.5 / 0.7, 0.2 / 0.7, 0 };
+    var total: f32 = 0;
+    for (probabilities, before_failures) |probability, failure_part| {
+        try expectApproxEqAbs(0.7 * (1.0 / 3.0) + 0.3 * failure_part, probability, 1e-6);
+        total += probability;
+    }
+    try expectApproxEqAbs(@as(f32, 1), total, 1e-6);
+    // The first bin keeps its own failures too: failing at 0.4 and 0, a start in bin 0 has them all.
+    const first_failing: [2]f32 = .{ 0.4, 0 };
+    try expectEqual(@as(f32, 0.4), failureWeightOfStartBin(&first_failing, 0));
+    // Nothing failed yet: SuperMimic's mixture alone, to the bit.
+    const none: [3]f32 = .{ 0, 0, 0 };
+    var without: [3]f32 = undefined;
+    startBinMixture(rule, &even, &even, &none, &without);
+    const off_rule: StartCurriculumRule = .{ .failure_share = 0 };
+    var super_mimic_alone: [3]f32 = undefined;
+    startBinMixture(off_rule, &even, &even, &rates, &super_mimic_alone);
+    try expectEqualSlices(f32, &super_mimic_alone, &without);
+    // The bin an episode ended in: its last frame's, held to the clip's last bin.
+    try expectEqual(@as(u32, 2), binOfFrame(65, 30, 3));
+    try expectEqual(@as(u32, 2), binOfFrame(95, 30, 3));
 }
 
 test "PhaseClock: a phase's time runs until the next is entered, and a wait is counted where the host is" {
@@ -20994,7 +26006,7 @@ test "PushTop: the top follows the clock's line, holds below the brake's bar, ca
         // nothing comes back any more: the top holds - it never falls
         .{ .settled = 10, .came_back = 0, .top_sixths = 6 },
     };
-    var top: PushTop = .startingWith(full_hours);
+    var top: PushTop = .startingWith(full_hours, 0);
     try expectEqual(@as(f32, 0), top.share);
     top.advanceTo(brake, full_hours, 0);
     for (hours, 1..) |hour, hour_number| {
@@ -21007,7 +26019,7 @@ test "PushTop: the top follows the clock's line, holds below the brake's bar, ca
     }
     // WITHOUT A BRAKE the same pushes hold nothing: the top is the line.
     const no_brake: PushBrake = .{ .window_minutes = 60 };
-    var unbraked: PushTop = .startingWith(full_hours);
+    var unbraked: PushTop = .startingWith(full_hours, 0);
     unbraked.advanceTo(no_brake, full_hours, 0);
     for (hours, 1..) |hour, hour_number| {
         var settled: u32 = 0;
@@ -21019,13 +26031,13 @@ test "PushTop: the top follows the clock's line, holds below the brake's bar, ca
         try expectApproxEqAbs(line_share, unbraked.share, 1.0e-6);
     }
     // WITHOUT A LINE the range is fully open from the start, told its hours or not.
-    var open: PushTop = .startingWith(0);
+    var open: PushTop = .startingWith(0, 0);
     try expectEqual(@as(f32, 1), open.share);
     open.advanceTo(brake, 0, 3);
     try expectEqual(@as(f32, 1), open.share);
     // A RESUMED RUN: the top as far open as it was saved - 0.4 at hour 3, behind the line's 0.5. The first hours told
     // start its clock and move nothing; half an hour later it has gained that half hour at twice the line's pace.
-    var resumed: PushTop = .resumedAt(0.4);
+    var resumed: PushTop = .resumedAt(0.4, 0);
     resumed.advanceTo(brake, full_hours, 3.0);
     try expectEqual(@as(f32, 0.4), resumed.share);
     resumed.advanceTo(brake, full_hours, 3.5);
@@ -21033,14 +26045,82 @@ test "PushTop: the top follows the clock's line, holds below the brake's bar, ca
     // A TOP SAVED AHEAD OF THE LINE - a run resumed with a longer line, full at hour 12 - does not retreat: it stays
     // where it was until the line passes it, 0.9 against the line's 0.25 and then its 0.5.
     const longer_full_hours: f32 = 12;
-    var ahead: PushTop = .resumedAt(0.9);
+    var ahead: PushTop = .resumedAt(0.9, 0);
     ahead.advanceTo(brake, longer_full_hours, 3.0);
     ahead.advanceTo(brake, longer_full_hours, 6.0);
     try expectEqual(@as(f32, 0.9), ahead.share);
     // A RUN RESUMED WITHOUT A LINE opens the whole range at the first hours told, wherever its top was saved.
-    var opened: PushTop = .resumedAt(0.4);
+    var opened: PushTop = .resumedAt(0.4, 0);
     opened.advanceTo(brake, 0, 3.0);
     try expectEqual(@as(f32, 1), opened.share);
+}
+
+test "PushTop: pushes that wait for the take-off begin where the failures pass the bar, the line counted from there" {
+    // A take-off bar of 20 s, a line full 2 hours after the beginning, no brake.
+    const take_off_seconds: f32 = 20;
+    const full_hours: f32 = 2;
+    const brake: PushBrake = .{};
+    var top: PushTop = .startingWith(full_hours, take_off_seconds);
+    try expect(!top.hasBegun());
+    try expectEqual(@as(f32, 0), top.share);
+    // NOTHING WATCHED YET shows no time to failure: the pushes wait.
+    top.beginAtTakeOff(take_off_seconds, 0.0, .{});
+    try expect(!top.hasBegun());
+    // A failure every 10 s at hour 0.25: they wait, and the top does not move with the hours.
+    const falling: RecentFailures = .{ .watched_seconds = 4000, .failures = 400 };
+    top.beginAtTakeOff(take_off_seconds, 0.25, falling);
+    top.advanceTo(brake, full_hours, 0.25);
+    try expect(!top.hasBegun());
+    try expectEqual(@as(f32, 0), top.share);
+    try expectEqual(@as(f32, 0), top.lineShareAt(full_hours, 0.25));
+    // A failure every 25 s at hour 0.5: the take-off - the pushes begin there, the top still closed.
+    const standing: RecentFailures = .{ .watched_seconds = 5000, .failures = 200 };
+    top.beginAtTakeOff(take_off_seconds, 0.5, standing);
+    top.advanceTo(brake, full_hours, 0.5);
+    try expect(top.hasBegun());
+    try expectEqual(@as(f32, 0.5), top.began_hours.?);
+    try expectEqual(@as(f32, 0), top.share);
+    // AN HOUR LATER the line stands at half the range - an hour of its two - and the top on it.
+    top.advanceTo(brake, full_hours, 1.5);
+    try expectApproxEqAbs(@as(f32, 0.5), top.lineShareAt(full_hours, 1.5), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5), top.share, 1.0e-6);
+    // ONCE BEGUN THEY GO ON, however often the training fails after.
+    top.beginAtTakeOff(take_off_seconds, 1.75, falling);
+    try expectEqual(@as(f32, 0.5), top.began_hours.?);
+    // NO FAILURE in a window watched long enough passes the bar - the window lasts at least that long - and a window
+    // without a failure watched shorter than the bar does not.
+    var quiet: PushTop = .startingWith(full_hours, take_off_seconds);
+    quiet.beginAtTakeOff(take_off_seconds, 0.1, .{ .watched_seconds = 15, .failures = 0 });
+    try expect(!quiet.hasBegun());
+    quiet.beginAtTakeOff(take_off_seconds, 0.2, .{ .watched_seconds = 30, .failures = 0 });
+    try expect(quiet.hasBegun());
+    // A FIRST ROUND OF A THOUSAND CHARACTERS, each a third of a second old, none failed: 341 s watched, past the bar
+    // summed, but no character has had 20 s to fail in - no take-off. The same thousand at 25 s each, a failure a
+    // character, fail once every 25 s: the take-off.
+    var young: PushTop = .startingWith(full_hours, take_off_seconds);
+    young.beginAtTakeOff(take_off_seconds, 0.0, .{ .watched_seconds = 341, .failures = 0, .characters = 1024 });
+    try expect(!young.hasBegun());
+    young.beginAtTakeOff(take_off_seconds, 0.1, .{ .watched_seconds = 25600, .failures = 1024, .characters = 1024 });
+    try expect(young.hasBegun());
+    // WITHOUT A LINE the whole range opens at the beginning, and not before.
+    var unlined: PushTop = .startingWith(0, take_off_seconds);
+    try expectEqual(@as(f32, 0), unlined.share);
+    unlined.advanceTo(brake, 0, 0.3);
+    try expectEqual(@as(f32, 0), unlined.share);
+    unlined.beginAtTakeOff(take_off_seconds, 0.4, standing);
+    unlined.advanceTo(brake, 0, 0.4);
+    try expectEqual(@as(f32, 1), unlined.share);
+    // A RUN RESUMED STILL WAITING waits on; one resumed after its take-off goes on along the line from it.
+    var waiting: PushTop = .resumedAt(0, null);
+    waiting.advanceTo(brake, full_hours, 3.0);
+    try expect(!waiting.hasBegun());
+    var resumed: PushTop = .resumedAt(0.5, 0.5);
+    resumed.advanceTo(brake, full_hours, 1.5);
+    resumed.advanceTo(brake, full_hours, 2.0);
+    try expectApproxEqAbs(@as(f32, 0.75), resumed.share, 1.0e-6);
+    // PUSHES THAT DO NOT WAIT begin with the run, at hour 0.
+    const at_once: PushTop = .startingWith(full_hours, 0);
+    try expectEqual(@as(f32, 0), at_once.began_hours.?);
 }
 
 test "settleWatchedPush: kept, returned, failed or dropped - and counted down only while the reference is held" {
@@ -21122,10 +26202,759 @@ test "settleWatchedPush: kept, returned, failed or dropped - and counted down on
     try expect(!WatchedPushEnd.failed.cameBack());
 }
 
-test "drawPush: the rate is the same however far the top has opened, the speeds grow, and a fifth are watched" {
+test "drawSkip: at the rate, within the lengths, back at its share - never past the clip's ends, never unjudged" {
+    // Skips of a run: one every two seconds per character at 30 decisions a second, 6 to 18 frames long, half back in
+    // time, two decisions' frames kept before a clip's last, an episode graced for 10 decisions.
+    const rule: SkipRule = .{
+        .has_begun = true,
+        .skips = .{
+            .rate_per_second = 0.5,
+            .frames_min = 6,
+            .frames_max = 18,
+            .backward_share = 0.5,
+            .root_height_most = 0.1,
+            .frames_kept_after = 4,
+        },
+        .decision_seconds = 1.0 / 30.0,
+        .grace_steps = 10,
+    };
+    const seed: u32 = 11;
+    const frame_count: u32 = 600;
+    const decisions: u32 = 3000;
+    const judged_step: u32 = 100;
+    var skips: u32 = 0;
+    var backward: u32 = 0;
+    var world: u32 = 0;
+    while (world < 64) : (world += 1) {
+        var decision: u32 = 0;
+        while (decision < decisions) : (decision += 1) {
+            const frame: u32 = 1 + (decision * 7 + world * 13) % (frame_count - 1);
+            const drawn: DrawnSkip = drawSkip(rule, seed, world, decision, judged_step, frame, frame_count, 0, false);
+            // Never while unjudged: in the grace, in an aftermath, a push watched - nor before the pushes begin.
+            var waiting: SkipRule = rule;
+            waiting.has_begun = false;
+            const unjudged = [_]DrawnSkip{
+                drawSkip(rule, seed, world, decision, 9, frame, frame_count, 0, false),
+                drawSkip(rule, seed, world, decision, judged_step, frame, frame_count, 0, true),
+                drawSkip(rule, seed, world, decision, judged_step, frame, frame_count, 5, false),
+                drawSkip(waiting, seed, world, decision, judged_step, frame, frame_count, 0, false),
+            };
+            for (unjudged) |not_drawn| {
+                try expect(!not_drawn.is_skipped);
+            }
+            if (!drawn.is_skipped) {
+                continue;
+            }
+            skips += 1;
+            backward += @intFromBool(drawn.goes_back);
+            // Its length in range, and inside the clip with its kept frames.
+            const frames_skipped: u32 = if (drawn.goes_back) frame - drawn.to_frame else drawn.to_frame - frame;
+            try expect(frames_skipped >= 6 and frames_skipped <= 18);
+            try expect(drawn.to_frame >= 1 and drawn.to_frame + 4 < frame_count);
+        }
+    }
+    // 192,000 decisions at a chance of 1 in 60: 3,200 skips expected, half of them back - within five standard
+    // deviations (57 skips, 28 back). Near a clip's ends a skip goes the way that fits, which the frames here rarely
+    // ask.
+    const expected_skips: f32 = 64.0 * float(decisions) / 60.0;
+    try expectApproxEqAbs(expected_skips, float(skips), 5.0 * 57.0);
+    try expectApproxEqAbs(0.5 * float(skips), float(backward), 5.0 * 28.0 + 0.02 * float(skips));
+    // AT A CLIP's ENDS a skip goes the way that fits: from frame 3 it can only go forward, from the last frames only
+    // back - and from frame 5 of a clip of 12, too short for any length either way, nowhere.
+    var always: SkipRule = rule;
+    always.skips.rate_per_second = 1000;
+    var decision: u32 = 0;
+    while (decision < 200) : (decision += 1) {
+        const near_start: DrawnSkip = drawSkip(always, seed, 0, decision, judged_step, 3, frame_count, 0, false);
+        try expect(near_start.is_skipped and !near_start.goes_back);
+        const late_frame: u32 = frame_count - 6;
+        const near_end: DrawnSkip = drawSkip(always, seed, 0, decision, judged_step, late_frame, frame_count, 0, false);
+        try expect(near_end.is_skipped and near_end.goes_back);
+        const too_short: DrawnSkip = drawSkip(always, seed, 0, decision, judged_step, 5, 12, 0, false);
+        try expect(!too_short.is_skipped);
+    }
+    // A skip that would lift or lower the root past the bound keeps it not.
+    try expect(skipKeepsTheRoot(rule.skips, 0.8, 0.85));
+    try expect(!skipKeepsTheRoot(rule.skips, 0.8, 0.95));
+}
+
+test "the reference's playhead: its frame and phase from its steps and speed, held at the clip's last frame" {
+    // At a speed of 1 the phase is 0 and the frame the origin plus the steps, at every step of a long episode.
+    const plain: ReferencePlayhead = .{ .origin = 100 };
+    var steps_played: u32 = 0;
+    while (steps_played < 2000) : (steps_played += 1) {
+        const time: ClipTime = plain.ahead(steps_played).clipTime(5000);
+        try expectEqual(100 + steps_played, time.frame);
+        try expectEqual(@as(f32, 0), time.phase);
+    }
+    // The worked example: from frame 100 at 0.8 - a phase of 0.8 after a step, frame 101 at 0.6 after two, frame 104
+    // exactly after five (5 x 0.8 rounds to 4 in f32).
+    const slow: ReferencePlayhead = .{ .origin = 100, .speed = 0.8 };
+    try expectEqual(ClipTime{ .frame = 100, .phase = 0 }, slow.clipTime(5000));
+    const one_step: ClipTime = slow.ahead(1).clipTime(5000);
+    try expectEqual(@as(u32, 100), one_step.frame);
+    try expectApproxEqAbs(@as(f32, 0.8), one_step.phase, 1e-6);
+    try expectEqual(@as(u32, 101), one_step.nextFrame());
+    const two_steps: ClipTime = slow.ahead(2).clipTime(5000);
+    try expectEqual(@as(u32, 101), two_steps.frame);
+    try expectApproxEqAbs(@as(f32, 0.6), two_steps.phase, 1e-6);
+    try expectEqual(ClipTime{ .frame = 104, .phase = 0 }, slow.ahead(5).clipTime(5000));
+    // Past the clip's last frame: held there, no phase, no next frame.
+    const held: ClipTime = slow.ahead(100).clipTime(150);
+    try expectEqual(ClipTime{ .frame = 150, .phase = 0 }, held);
+    try expectEqual(@as(u32, 150), held.nextFrame());
+}
+
+test "the reference between two frames: a joint's path, a body's vectors, the features - a frame's own at no phase" {
+    // A hinge halfway between its two angles; a ball halfway along a right angle about z, 45 degrees; at a phase of 0,
+    // the first frame's coordinates themselves.
+    const hinge_from: JointCoordinates = .ofSingle(0.25);
+    const hinge_to: JointCoordinates = .ofSingle(0.75);
+    try expectEqual(hinge_from, interpolateJointCoordinates(.hinge, hinge_from, hinge_to, 0));
+    try expectApproxEqAbs(@as(f32, 0.5), interpolateJointCoordinates(.hinge, hinge_from, hinge_to, 0.5).single(), 1e-6);
+    const up: Vec = vec(0, 0, 1);
+    const ball_from: JointCoordinates = .ofBall(quat_identity);
+    const ball_to: JointCoordinates = .ofBall(quatFromAxisAngle(up, 0.5 * pi));
+    const ball_half: Quat = interpolateJointCoordinates(.ball, ball_from, ball_to, 0.5).ballOrientation();
+    const eighth_turn: Quat = quatFromAxisAngle(up, 0.25 * pi);
+    inline for (0..4) |k| {
+        try expectApproxEqAbs(eighth_turn[k], ball_half[k], 1e-6);
+    }
+    // A body's vectors: its position on the line, its rotation along the arc, its velocity on the line times the
+    // speed - at a phase of 0 and a speed of 1 the frame's own vectors, to the bit.
+    const position_from: Vec = vec(1, 2, 3);
+    const position_to: Vec = vec(3, 2, 1);
+    const kinds = [_]ReferenceVectorKind{ .position, .rotation, .velocity, .angular, .lowest };
+    const froms = [_]Vec{ position_from, quat_identity, vec(0.3, -0.7, 0.1), vec(1.5, 0, -2), vec(0.04, 0, 0) };
+    const tos = [_]Vec{ position_to, eighth_turn, vec(0.5, 0.2, 0.1), vec(1, 1, 1), vec(0.06, 0, 0) };
+    for (kinds, froms, tos) |kind, from, to| {
+        const at_the_frame: Vec = interpolateReferenceVector(kind, from, to, 0, 1);
+        inline for (0..4) |k| {
+            try expectEqual(from[k], at_the_frame[k]);
+        }
+    }
+    const halfway: Vec = interpolateReferenceVector(.position, position_from, position_to, 0.5, 1.2);
+    try expectApproxEqAbs(@as(f32, 2), halfway[0], 1e-6);
+    const faster: Vec = interpolateReferenceVector(.velocity, vec(1, 0, 0), vec(3, 0, 0), 0.5, 1.2);
+    try expectApproxEqAbs(@as(f32, 2.4), faster[0], 1e-6);
+    const turned: Vec = interpolateReferenceVector(.rotation, quat_identity, eighth_turn, 0.5, 1.2);
+    const sixteenth_turn: Quat = quatFromAxisAngle(up, 0.125 * pi);
+    inline for (0..4) |k| {
+        try expectApproxEqAbs(sixteenth_turn[k], turned[k], 1e-6);
+    }
+    // The features: a velocity's number on the line times the speed, a position's on the line alone.
+    try expectApproxEqAbs(@as(f32, 2.4), interpolateReferenceFeature(.velocity, 1, 3, 0.5, 1.2), 1e-6);
+    try expectApproxEqAbs(@as(f32, 2), interpolateReferenceFeature(.position, 1, 3, 0.5, 1.2), 1e-6);
+    try expectEqual(@as(f32, 0.375), interpolateReferenceFeature(.angular_velocity, 0.375, 3, 0, 1));
+}
+
+test "drawReferenceSpeed: every episode's speed within the range, centred on 1 - exactly 1 at a range of 0" {
+    const range: f32 = 0.2;
+    var lowest: f32 = 2;
+    var highest: f32 = 0;
+    var sum: f64 = 0;
+    const episodes: u32 = 4000;
+    var episode: u32 = 0;
+    while (episode < episodes) : (episode += 1) {
+        const speed: f32 = drawReferenceSpeed(7, episode % 64, episode, range);
+        try expect(speed >= 1 - range and speed <= 1 + range);
+        lowest = @min(lowest, speed);
+        highest = @max(highest, speed);
+        sum += speed;
+        try expectEqual(@as(f32, 1), drawReferenceSpeed(7, episode % 64, episode, 0));
+    }
+    // Uniform over the range: its ends nearly reached, its mean 1 within a few of its standard errors (0.115 /
+    // sqrt(4000) = 0.0018).
+    try expect(lowest < 0.81 and highest > 1.19);
+    try expectApproxEqAbs(@as(f64, 1), sum / float64(episodes), 0.006);
+}
+
+test "the cubic blend's weight: 0 to 1, a half at its middle, its rate 0 at both ends and the weight's slope between" {
+    try expectEqual(@as(f32, 0), blendWeight(0));
+    try expectEqual(@as(f32, 1), blendWeight(1));
+    try expectEqual(@as(f32, 0.5), blendWeight(0.5));
+    try expectEqual(@as(f32, 0), blendWeightRate(0));
+    try expectEqual(@as(f32, 0), blendWeightRate(1));
+    try expectEqual(@as(f32, 1.5), blendWeightRate(0.5));
+    // The rate is the weight's slope - a centred difference over a thousandth of the blend agrees with it - and the
+    // weight rises all the way.
+    var sample: u32 = 1;
+    while (sample < 20) : (sample += 1) {
+        const done: f32 = float(sample) / 20;
+        const h: f32 = 1.0e-3;
+        const slope: f32 = (blendWeight(done + h) - blendWeight(done - h)) / (2 * h);
+        try expectApproxEqAbs(blendWeightRate(done), slope, 1e-3);
+        try expect(blendWeight(done) > blendWeight(done - 0.05));
+    }
+}
+
+/// Whether two rotations are the same to within `tolerance` - either sign of the quaternion.
+fn sameRotation(a: Quat, b: Quat, tolerance: f32) bool {
+    return @abs(dot4(a, b)) > 1 - tolerance;
+}
+
+test "a blend's placement: the arriving root given the standing root's heading and place on the floor" {
+    // A standing root turned 0.7 rad and tilted forward; an arriving root turned the other way and pitched by 1.1 rad.
+    // Placed on the standing root's trajectory frame, the arriving root stands where the standing one does on the
+    // floor, with its heading - and its own height and tilt. A body's pose seen from its root is the same placed or
+    // not, and no placement moves nothing.
+    const up: Vec = vec(0, 0, 1);
+    const standing_tilt: Quat = quatFromAxisAngle(vec(1, 0, 0), 0.2);
+    const standing: Pose = .{ .pos = vec(2, -1, 0.9), .rot = qmul(quatFromAxisAngle(up, 0.7), standing_tilt) };
+    const arriving_tilt: Quat = quatFromAxisAngle(vec(0, 1, 0), 1.1);
+    const arriving: Pose = .{ .pos = vec(-0.5, 3, 0.4), .rot = qmul(quatFromAxisAngle(up, -2.1), arriving_tilt) };
+    const placement: ReferencePlacement = placementOnto(trajectoryOf(standing), arriving);
+    const placed: Pose = placement.placePose(arriving);
+    try expectApproxEqAbs(standing.pos[0], placed.pos[0], 1e-5);
+    try expectApproxEqAbs(standing.pos[1], placed.pos[1], 1e-5);
+    try expectApproxEqAbs(arriving.pos[2], placed.pos[2], 1e-6);
+    try expect(sameRotation(twistAboutVertical(standing.rot), twistAboutVertical(placed.rot), 1e-6));
+    const placed_swing: Quat = qmul(conjugate(twistAboutVertical(placed.rot)), placed.rot);
+    try expect(sameRotation(arriving_tilt, placed_swing, 1e-6));
+    const body: Pose = .{ .pos = vec(0.1, 0.5, 1.3), .rot = quatFromAxisAngle(vec(0.6, 0.8, 0), 0.4) };
+    const seen: Pose = arriving.inverse().compose(body);
+    const seen_placed: Pose = placed.inverse().compose(placement.placePose(body));
+    inline for (0..3) |k| {
+        try expectApproxEqAbs(seen.pos[k], seen_placed.pos[k], 1e-5);
+    }
+    try expect(sameRotation(seen.rot, seen_placed.rot, 1e-6));
+    const none: ReferencePlacement = .{};
+    try expect(none.isNone());
+    try expect(!placement.isNone());
+    const moved: Pose = none.placePose(body);
+    inline for (0..4) |k| {
+        try expectEqual(body.rot[k], moved.rot[k]);
+    }
+    inline for (0..3) |k| {
+        try expectEqual(body.pos[k], moved.pos[k]);
+    }
+}
+
+/// A body's motion carried out of a moving frame for the blend's tests: `inner` given in `outer`'s frame (its pose
+/// there, its velocities as that frame sees them), in the frame `outer` is given in - forward kinematics' step with
+/// its velocities, v_outer + w_outer x (R p) + R v and w_outer + R w.
+fn carriedOutOf(outer: MovingPose, inner: MovingPose) MovingPose {
+    const reach: Vec = rotate(outer.pose.rot, inner.pose.pos);
+    const velocity: Vec = outer.velocity + cross(outer.angular, reach) + rotate(outer.pose.rot, inner.velocity);
+    const angular: Vec = outer.angular + rotate(outer.pose.rot, inner.angular);
+    const carried: MovingPose = .{ .pose = outer.pose.compose(inner.pose), .velocity = velocity, .angular = angular };
+    return carried;
+}
+
+/// A CHAIN FOR THE BLEND's TESTS: a root and three links hanging below it, each on a hinge about y, in two motions,
+/// each body in its motion's root frame as features hold it (`requireBlendMotions`).
+const BlendChain = struct {
+    root: u32 = 1,
+    leaving: [5]MovingPose,
+    arriving: [5]MovingPose,
+
+    const parents = [5]u32{ 0, 0, 1, 2, 3 };
+    const offsets = [5]Vec{ vec_zero, vec_zero, vec(0.1, 0, -0.1), vec(0, 0, -0.4), vec(0, 0, -0.4) };
+    const axis: Vec = vec(0, 1, 0);
+
+    pub fn localMotion(chain: BlendChain, side: BlendSide, body: u32) MovingPose {
+        return switch (side) {
+            .leaving => chain.leaving[body],
+            .arriving => chain.arriving[body],
+        };
+    }
+
+    pub fn parentOf(chain: BlendChain, body: u32) u32 {
+        _ = chain;
+        return parents[body];
+    }
+
+    /// The chain at hinge angles `angles` moving at `rates` (bodies 2 to 4), in its root's frame: `root` the root's own
+    /// motion there (its pose the identity, its velocities the world's in its axes), then forward kinematics down the
+    /// tree, each link turning about its own y at its rate.
+    fn posed(root: MovingPose, angles: [3]f32, rates: [3]f32) [5]MovingPose {
+        var bodies: [5]MovingPose = @splat(.{});
+        bodies[1] = root;
+        for (2..5) |body| {
+            const joint: MovingPose = .{
+                .pose = .{ .pos = offsets[body], .rot = quatFromAxisAngle(axis, angles[body - 2]) },
+                .angular = splat(rates[body - 2]) * axis,
+            };
+            bodies[body] = carriedOutOf(bodies[parents[body]], joint);
+        }
+        return bodies;
+    }
+};
+
+/// The blend test's two motions at time `t` of the blend: each root moving and turning in the world, each link's
+/// angle moved on by its rate - the roots in the world, and the chain in each root's frame.
+const BlendChainAt = struct {
+    leaving_root: MovingPose,
+    arriving_root: MovingPose,
+    chain: BlendChain,
+    leaving_angles: [3]f32,
+    arriving_angles: [3]f32,
+
+    const leaving_start = [3]f32{ 0.2, -0.5, 1.2 };
+    const arriving_start = [3]f32{ 1.4, 0.3, -0.6 };
+    const leaving_rates = [3]f32{ 0.5, -1.0, 2.0 };
+    const arriving_rates = [3]f32{ -0.8, 0.4, 1.5 };
+    const seconds: f32 = 0.3;
+
+    fn rootAt(
+        t: f32,
+        start: Vec,
+        velocity: Vec,
+        heading: f32,
+        turning: f32,
+        tilt: Quat,
+    ) MovingPose {
+        const up: Vec = vec(0, 0, 1);
+        const rotation: Quat = qmul(quatFromAxisAngle(up, heading + turning * t), tilt);
+        const root: MovingPose = .{
+            .pose = .{ .pos = start + splat(t) * velocity, .rot = rotation },
+            .velocity = velocity,
+            .angular = splat(turning) * up,
+        };
+        return root;
+    }
+
+    /// A root's own motion in its frame: its pose the identity, its velocities the world's in its axes.
+    fn ownMotion(root: MovingPose) MovingPose {
+        const to_root: Quat = conjugate(root.pose.rot);
+        const own: MovingPose = .{
+            .velocity = rotate(to_root, root.velocity),
+            .angular = rotate(to_root, root.angular),
+        };
+        return own;
+    }
+
+    fn at(t: f32) BlendChainAt {
+        const leaving_tilt: Quat = quatFromAxisAngle(vec(1, 0, 0), 0.1);
+        const arriving_tilt: Quat = quatFromAxisAngle(vec(0, 1, 0), 0.4);
+        const leaving_root: MovingPose = rootAt(t, vec(0, 0, 0.9), vec(1.0, 0.2, 0), 0.3, 0.5, leaving_tilt);
+        const arriving_start_place: Vec = vec(0.3, -0.1, 0.6);
+        const arriving_velocity: Vec = vec(-0.5, 0.4, 0.1);
+        const arriving_root: MovingPose = rootAt(t, arriving_start_place, arriving_velocity, -1.0, -0.8, arriving_tilt);
+        var leaving_angles: [3]f32 = undefined;
+        var arriving_angles: [3]f32 = undefined;
+        for (0..3) |k| {
+            leaving_angles[k] = leaving_start[k] + leaving_rates[k] * t;
+            arriving_angles[k] = arriving_start[k] + arriving_rates[k] * t;
+        }
+        const chain: BlendChain = .{
+            .leaving = BlendChain.posed(ownMotion(leaving_root), leaving_angles, leaving_rates),
+            .arriving = BlendChain.posed(ownMotion(arriving_root), arriving_angles, arriving_rates),
+        };
+        return .{
+            .leaving_root = leaving_root,
+            .arriving_root = arriving_root,
+            .chain = chain,
+            .leaving_angles = leaving_angles,
+            .arriving_angles = arriving_angles,
+        };
+    }
+
+    /// The blend's trajectory frame at time `t`: from the leaving root's at the blend's start, carried by the two
+    /// motions' blended steps over 2,000 steps, each at its middle's weight (`trajectoryStepped`).
+    fn trajectoryAt(t: f32) Pose {
+        var frame: Pose = trajectoryOf(at(0).leaving_root.pose);
+        const step_count: u32 = 2000;
+        const step_seconds: f32 = t / float(step_count);
+        var step_index: u32 = 0;
+        while (step_index < step_count) : (step_index += 1) {
+            const from: BlendChainAt = at(float(step_index) * step_seconds);
+            const to: BlendChainAt = at(float(step_index + 1) * step_seconds);
+            const middle: f32 = (float(step_index) + 0.5) * step_seconds;
+            const weight: f32 = blendWeight(middle / seconds);
+            const leaving_from: Pose = from.leaving_root.pose;
+            const arriving_from: Pose = from.arriving_root.pose;
+            const leaving_to: Pose = to.leaving_root.pose;
+            const arriving_to: Pose = to.arriving_root.pose;
+            frame = trajectoryStepped(frame, leaving_from, leaving_to, arriving_from, arriving_to, weight);
+        }
+        return frame;
+    }
+
+    /// Body `body` blended in the world at time `t` of the blend, the blend's trajectory frame `frame` then.
+    fn blendedOn(t: f32, frame: Pose, body: u32) MovingPose {
+        const motions: BlendChainAt = at(t);
+        const progress: BlendProgress = .{ .done = t / seconds, .seconds = seconds };
+        const leaving_root: MovingPose = motions.leaving_root;
+        const arriving_root: MovingPose = motions.arriving_root;
+        return blendedBodyMotion(BlendChain, motions.chain, frame, leaving_root, arriving_root, body, progress);
+    }
+
+    /// Body `body` blended in the world at time `t` of the blend.
+    fn blendedAt(t: f32, body: u32) MovingPose {
+        return blendedOn(t, trajectoryAt(t), body);
+    }
+
+    /// The blend's trajectory frame `shift` seconds from `t`, one step from `frame` at `t` by the two motions' steps
+    /// at the weight at the step's middle: from one frame, so a centred difference of two of them carries no rounding
+    /// the two long walks from the start would.
+    fn frameShifted(t: f32, frame: Pose, shift: f32) Pose {
+        const from: BlendChainAt = at(t);
+        const to: BlendChainAt = at(t + shift);
+        const weight: f32 = blendWeight((t + 0.5 * shift) / seconds);
+        const leaving_from: Pose = from.leaving_root.pose;
+        const arriving_from: Pose = from.arriving_root.pose;
+        const leaving_to: Pose = to.leaving_root.pose;
+        const arriving_to: Pose = to.arriving_root.pose;
+        return trajectoryStepped(frame, leaving_from, leaving_to, arriving_from, arriving_to, weight);
+    }
+};
+
+test "a reference's clock: each playhead's origin a row of the tables, its numbers back to the clock, no blend none" {
+    // A playhead in the clip whose tables begin at row 100, placed, blending from the clip whose tables begin at
+    // row 40.
+    const head: ReferencePlayhead = .{ .origin = 5, .steps = 7, .speed = 0.8 };
+    const placement: ReferencePlacement = .{ .turn_z = 0.6, .turn_w = 0.8, .offset_x = 1.5, .offset_y = -2 };
+    const trajectory: ReferencePlacement = .{ .turn_z = -0.28, .turn_w = 0.96, .offset_x = 0.25, .offset_y = 3 };
+    const blend: ReferenceBlend = .{
+        .leaving_clip = 2,
+        .leaving = .{ .origin = 3, .steps = 11, .speed = 1.2 },
+        .steps = 30,
+        .trajectory = trajectory,
+    };
+    const clock: ReferenceClock = .ofRows(head, 100, placement, blend, 40);
+    try expectEqual(@as(u32, 105), clock.head.origin);
+    try expectEqual(@as(u32, 43), clock.blend.leaving.origin);
+    try expectEqual(@as(u32, 0), clock.blend.leaving_clip);
+    const back: ReferenceClock = .ofNumbers(clock.numbers());
+    try expectEqual(clock, back);
+    // Outside a blend, the clock's blend is none, whatever was kept of the last one.
+    var ended: ReferenceBlend = blend;
+    ended.steps = 0;
+    const plain: ReferenceClock = .ofRows(head, 100, placement, ended, 40);
+    try expectEqual(ReferenceBlend{}, plain.blend);
+    // Numbers nothing wrote: a playhead at row 0, placed nowhere, in no blend.
+    const zeros: [ReferenceClock.number_count]f32 = @splat(0);
+    const unwritten: ReferenceClock = .ofNumbers(zeros);
+    try expect(unwritten.placement.isNone());
+    try expect(!unwritten.blend.isBlending());
+}
+
+test "a blend joint by joint: the kinematics of the angles between, each link its length, the pose's own velocities" {
+    // Two motions of the chain, both roots moving and turning and every hinge turning, blended over 0.3 s. At times
+    // through the blend each body's pose is the forward kinematics of the angles taken between the two motions', below
+    // the root - on the blend's trajectory frame, its height and tilt taken between the two roots' - each link its own
+    // length from its parent; its velocities are those of the pose itself (centred differences over a millisecond of
+    // the blend, the frame a step either side of its own); and at the blend's start the leaving motion's pose, at its
+    // end the arriving one's placed on the frame the blend has carried to there. Bodies taken between one by one in the
+    // root's frame cut the lowest link short: at the middle of the first poses, 0.4 x cos(1) = 0.22 m for a link of
+    // 0.4 m.
+    const seconds: f32 = BlendChainAt.seconds;
+    const h: f32 = 1.0e-3;
+    for ([_]f32{ 0.03, 0.1, 0.15, 0.22, 0.27 }) |t| {
+        const motions: BlendChainAt = .at(t);
+        const weight: f32 = blendWeight(t / seconds);
+        const leaving_on_frame: Pose = rootOnTrajectory(motions.leaving_root.pose);
+        const arriving_on_frame: Pose = rootOnTrajectory(motions.arriving_root.pose);
+        const on_frame: Pose = poseBetween(leaving_on_frame, arriving_on_frame, weight);
+        const root: Pose = BlendChainAt.trajectoryAt(t).compose(on_frame);
+        var angles_between: [3]f32 = undefined;
+        for (0..3) |k| {
+            const leaving_angle: f32 = motions.leaving_angles[k];
+            angles_between[k] = leaving_angle + weight * (motions.arriving_angles[k] - leaving_angle);
+        }
+        const posed_between: [5]MovingPose = BlendChain.posed(.{}, angles_between, @splat(0));
+        var body: u32 = 2;
+        while (body < 5) : (body += 1) {
+            const blended: MovingPose = BlendChainAt.blendedAt(t, body);
+            const expected: Pose = root.compose(posed_between[body].pose);
+            inline for (0..3) |k| {
+                try expectApproxEqAbs(expected.pos[k], blended.pose.pos[k], 1e-5);
+            }
+            try expect(sameRotation(expected.rot, blended.pose.rot, 1e-6));
+            const parent: MovingPose = BlendChainAt.blendedAt(t, BlendChain.parents[body]);
+            const link: f32 = length3(blended.pose.pos - parent.pose.pos);
+            try expectApproxEqAbs(length3(BlendChain.offsets[body]), link, 1e-5);
+            const frame: Pose = BlendChainAt.trajectoryAt(t);
+            const before: MovingPose = BlendChainAt.blendedOn(t - h, BlendChainAt.frameShifted(t, frame, -h), body);
+            const after: MovingPose = BlendChainAt.blendedOn(t + h, BlendChainAt.frameShifted(t, frame, h), body);
+            const moved: Vec = (after.pose.pos - before.pose.pos) / splat(2 * h);
+            const turned_in_body: Vec = angularVelBetween(before.pose.rot, after.pose.rot, 1 / (2 * h));
+            const turned: Vec = rotate(before.pose.rot, turned_in_body);
+            inline for (0..3) |k| {
+                try expectApproxEqAbs(moved[k], blended.velocity[k], 2e-3);
+                try expectApproxEqAbs(turned[k], blended.angular[k], 2e-3);
+            }
+        }
+    }
+    // The ends: the leaving motion's own bodies, and the arriving motion's placed on the blend's last frame.
+    const start: BlendChainAt = .at(0);
+    const finish: BlendChainAt = .at(seconds);
+    const arriving_root: Pose = finish.arriving_root.pose;
+    const placed_root: Pose = placementOnto(BlendChainAt.trajectoryAt(seconds), arriving_root).placePose(arriving_root);
+    var body: u32 = 2;
+    while (body < 5) : (body += 1) {
+        const leaving: Pose = start.leaving_root.pose.compose(start.chain.leaving[body].pose);
+        const arriving: Pose = placed_root.compose(finish.chain.arriving[body].pose);
+        const at_start: MovingPose = BlendChainAt.blendedAt(0, body);
+        const at_finish: MovingPose = BlendChainAt.blendedAt(seconds, body);
+        inline for (0..3) |k| {
+            try expectApproxEqAbs(leaving.pos[k], at_start.pose.pos[k], 1e-5);
+            try expectApproxEqAbs(arriving.pos[k], at_finish.pose.pos[k], 1e-5);
+        }
+    }
+    // Bodies taken between one by one: the lowest link's two ends each halfway on its line, the link cut to its chord.
+    const shin_halfway: Vec = vectorOnTheLine(start.chain.leaving[3].pose.pos, start.chain.arriving[3].pose.pos, 0.5);
+    const foot_halfway: Vec = vectorOnTheLine(start.chain.leaving[4].pose.pos, start.chain.arriving[4].pose.pos, 0.5);
+    try expectApproxEqAbs(@as(f32, 0.4 * @cos(1.0)), length3(foot_halfway - shin_halfway), 1e-4);
+}
+
+test "root motion through a blend: a walk into a sidestep moves as their steps blended, with no slide" {
+    // A walk straight on at 1.5 m/s blended into a sidestep at 1.5 m/s, over 0.3 s. The root moves as the two steps
+    // blended - (1 - w) of the walk's and w of the sidestep's, 1.5 m/s along their mix - so it never goes back. Its
+    // two places taken between on the line would add the weight's rate times the gap between the two paths: at the
+    // blend's middle 5 / s x (0.225, 0.225) m, the root pushed back at 0.375 m/s while it is asked to walk on.
+    const seconds: f32 = 0.3;
+    const height: f32 = 0.9;
+    const walk: MovingPose = .{ .pose = .{ .pos = vec(0, 0, height) }, .velocity = vec(1.5, 0, 0) };
+    const sidestep: MovingPose = .{ .pose = .{ .pos = vec(0, 0, height) }, .velocity = vec(0, 1.5, 0) };
+    const still: [5]MovingPose = @splat(.{});
+    const motions: BlendChain = .{ .leaving = still, .arriving = still };
+    var frame: Pose = trajectoryOf(walk.pose);
+    const step_count: u32 = 18;
+    const step_seconds: f32 = seconds / float(step_count);
+    var step_index: u32 = 0;
+    while (step_index < step_count) : (step_index += 1) {
+        const t: f32 = float(step_index) * step_seconds;
+        const progress: BlendProgress = .{ .done = t / seconds, .seconds = seconds };
+        const walked: MovingPose = .{ .pose = poseMovedOn(walk, t), .velocity = walk.velocity };
+        const sidestepped: MovingPose = .{ .pose = poseMovedOn(sidestep, t), .velocity = sidestep.velocity };
+        const root: MovingPose = blendedBodyMotion(BlendChain, motions, frame, walked, sidestepped, 1, progress);
+        const weight: f32 = progress.weightIn(0);
+        try expectApproxEqAbs(1.5 * (1 - weight), root.velocity[0], 1e-3);
+        try expectApproxEqAbs(1.5 * weight, root.velocity[1], 1e-3);
+        try expectApproxEqAbs(@as(f32, 0), root.velocity[2], 1e-4);
+        try expectApproxEqAbs(height, root.pose.pos[2], 1e-6);
+        const middle_weight: f32 = progress.weightIn(step_seconds / 2);
+        const walked_on: Pose = poseMovedOn(walk, t + step_seconds);
+        const sidestepped_on: Pose = poseMovedOn(sidestep, t + step_seconds);
+        frame = trajectoryStepped(frame, walked.pose, walked_on, sidestepped.pose, sidestepped_on, middle_weight);
+    }
+    // The walk's x and the sidestep's y, each the integral of its share: x + y = 1.5 m/s x 0.3 s, both positive.
+    try expect(frame.pos[0] > 0 and frame.pos[1] > 0);
+    try expectApproxEqAbs(@as(f32, 0.45), frame.pos[0] + frame.pos[1], 1e-4);
+    // The places on the line instead, at the middle: the weight's rate times the gap, against the walk.
+    const middle: f32 = 0.5 * seconds;
+    const gap: Vec = poseMovedOn(sidestep, middle).pos - poseMovedOn(walk, middle).pos;
+    const rate: f32 = blendWeightRate(0.5) / seconds;
+    const line_velocity: Vec = splat(0.5) * (walk.velocity + sidestep.velocity) + splat(rate) * gap;
+    try expect(line_velocity[0] < -0.3);
+}
+
+/// The heading of a frame turned about the vertical alone: its angle, in radians.
+fn headingOf(frame: Pose) f32 {
+    return 2 * atan2Rad(frame.rot[2], frame.rot[3]);
+}
+
+test "root motion through a blend: the heading turns by the yaw deltas blended, each step forward in the heading now" {
+    // A walk straight on at 1.5 m/s blended into a walk at 1.5 m/s turning 1 rad/s (a circle of 1.5 m), over 0.3 s at
+    // 60 Hz. Each step of the blend's frame turns its heading by the two yaw steps blended - w x 1/60 rad, the walk's
+    // own 0 - and moves 1.5 m/s x 1/60 s straight ahead in the heading it has at the step's start: the two steps'
+    // displacements, each in its own clip's frame, blended and turned into the blend's. Sideways only the turning
+    // walk's chord: a share of 1.5 x (1/60)^2 / 2 = 0.2 mm. Over the blend the heading turns by the weight's integral,
+    // 0.5 x 0.3 s x 1 rad/s = 0.15 rad.
+    const seconds: f32 = 0.3;
+    const step_count: u32 = 18;
+    const step_seconds: f32 = seconds / float(step_count);
+    const speed: f32 = 1.5;
+    const turning: f32 = 1.0;
+    const radius: f32 = speed / turning;
+    const up: Vec = vec(0, 0, 1);
+    var frame: Pose = .identity;
+    var step_index: u32 = 0;
+    while (step_index < step_count) : (step_index += 1) {
+        const t: f32 = float(step_index) * step_seconds;
+        const t_next: f32 = t + step_seconds;
+        const walk_from: Pose = .{ .pos = vec(speed * t, 0, 0.9) };
+        const walk_to: Pose = .{ .pos = vec(speed * t_next, 0, 0.9) };
+        const turn_from: Pose = .{
+            .pos = vec(radius * @sin(turning * t), radius * (1 - @cos(turning * t)), 0.9),
+            .rot = quatFromAxisAngle(up, turning * t),
+        };
+        const turn_to: Pose = .{
+            .pos = vec(radius * @sin(turning * t_next), radius * (1 - @cos(turning * t_next)), 0.9),
+            .rot = quatFromAxisAngle(up, turning * t_next),
+        };
+        const progress: BlendProgress = .{ .done = t / seconds, .seconds = seconds };
+        const weight: f32 = progress.weightIn(step_seconds / 2);
+        const next: Pose = trajectoryStepped(frame, walk_from, walk_to, turn_from, turn_to, weight);
+        const heading_step: f32 = headingOf(next) - headingOf(frame);
+        try expectApproxEqAbs(weight * turning * step_seconds, heading_step, 1e-6);
+        const moved_in_heading: Vec = rotate(conjugate(frame.rot), next.pos - frame.pos);
+        try expectApproxEqAbs(speed * step_seconds, moved_in_heading[0], 1e-5);
+        try expectApproxEqAbs(@as(f32, 0), moved_in_heading[1], 3e-4);
+        try expectEqual(@as(f32, 0), next.pos[2]);
+        frame = next;
+    }
+    try expectApproxEqAbs(@as(f32, 0.15), headingOf(frame), 1e-4);
+}
+
+test "drawStartClip: every clip with none judged, as before; with four judged, the trained ones alone, all of them" {
+    // With no judged clip, the draw a fleet always made: drawn at the episode, or the world modulo the clips.
+    const none_held: JudgedStarts = .{};
+    for (0..64) |world_index| {
+        const world: u32 = @intCast(world_index);
+        for (0..8) |episode_index| {
+            const episode: u32 = @intCast(episode_index);
+            const drawn: u32 = drawBelow(9, world, episode, .start_clip, 0, 12);
+            try expectEqual(drawn, drawStartClip(.random, 9, world, episode, 0, 12, none_held));
+            try expectEqual(world % 12, drawStartClip(.by_character, 9, world, episode, 0, 12, none_held));
+        }
+    }
+    // With the first four judged: every start on clips 4 to 11, each of the eight reached.
+    var reached: [12]bool = @splat(false);
+    for (0..64) |world_index| {
+        const world: u32 = @intCast(world_index);
+        for (0..8) |episode_index| {
+            const episode: u32 = @intCast(episode_index);
+            const clip: u32 = drawStartClip(.random, 9, world, episode, 4, 12, none_held);
+            try expect(clip >= 4 and clip < 12);
+            reached[clip] = true;
+            try expectEqual(4 + world % 8, drawStartClip(.by_character, 9, world, episode, 4, 12, none_held));
+        }
+    }
+    for (reached, 0..) |was_reached, clip| {
+        try expectEqual(clip >= 4, was_reached);
+    }
+}
+
+test "drawStartClip: a held share of the starts on the judged clips, the rest as before" {
+    // Forty clips, the first four judged (two motions and their mirror images) among them, a quarter of the starts
+    // held for them: each held start on one of the four - by the draw, or by the world modulo the four - and every
+    // other start the draw made with none held. The judged clips' share of the starts: the held quarter plus
+    // their share of the rest, 0.25 + 0.75 x 4/40 = 0.325.
+    const clip_count: u32 = 40;
+    const held: JudgedStarts = .{ .share = 0.25, .clip_end = 4 };
+    const none_held: JudgedStarts = .{};
+    const worlds: u32 = 64;
+    const episodes: u32 = 250;
+    var on_judged: u32 = 0;
+    var held_count: u32 = 0;
+    for (0..worlds) |world_index| {
+        const world: u32 = @intCast(world_index);
+        for (0..episodes) |episode_index| {
+            const episode: u32 = @intCast(episode_index);
+            const clip: u32 = drawStartClip(.random, 9, world, episode, 0, clip_count, held);
+            const by_world: u32 = drawStartClip(.by_character, 9, world, episode, 0, clip_count, held);
+            const is_held: bool = drawsJudgedStart(9, world, episode, held);
+            if (is_held) {
+                try expect(clip < 4);
+                try expectEqual(world % 4, by_world);
+                held_count += 1;
+            } else {
+                try expectEqual(drawStartClip(.random, 9, world, episode, 0, clip_count, none_held), clip);
+                try expectEqual(world % clip_count, by_world);
+            }
+            on_judged += @intFromBool(clip < 4);
+        }
+    }
+    // 16,000 starts: a quarter held (4,000, a deviation of 55), 32.5% on the judged clips (5,200, of 59).
+    const start_count: f32 = float(worlds * episodes);
+    try expectApproxEqAbs(0.25 * start_count, float(held_count), 5.0 * 55.0);
+    try expectApproxEqAbs(0.325 * start_count, float(on_judged), 5.0 * 59.0);
+    // A share with no judged clip holds nothing.
+    try expect(!drawsJudgedStart(9, 0, 0, .{ .share = 1, .clip_end = 0 }));
+}
+
+test "drawBlend: across the clips, a blend arrives among the trained clips alone - the judged ones never" {
+    // Twelve clips, the first four judged alone (a fleet tracking a flow's rollouts): over 64 worlds and 2,000
+    // decisions every blend arrives on clips 4 to 11, each of the eight reached - and with none judged, the draw is
+    // the one a fleet has always made.
+    const blends: BlendSettings = .{
+        .rate_per_second = 1.0 / 3.0,
+        .steps = 18,
+        .root_height_most = 0.3,
+        .frames_kept_after = 30,
+        .across_clips = true,
+    };
+    const every_clip: BlendRule = .{
+        .has_begun = true,
+        .blends = blends,
+        .decision_seconds = 1.0 / 30.0,
+        .grace_steps = 10,
+    };
+    var trained_alone: BlendRule = every_clip;
+    trained_alone.first_trained_clip = 4;
+    var reached: [12]bool = @splat(false);
+    var world: u32 = 0;
+    while (world < 64) : (world += 1) {
+        var decision: u32 = 0;
+        while (decision < 2000) : (decision += 1) {
+            const drawn: DrawnBlend = drawBlend(trained_alone, 5, world, decision, 40, 6, 12, 0, false, false);
+            const drawn_as_before: DrawnBlend = drawBlend(every_clip, 5, world, decision, 40, 6, 12, 0, false, false);
+            try expectEqual(drawn_as_before.is_blended, drawn.is_blended);
+            if (drawn.is_blended) {
+                try expect(drawn.clip >= 4 and drawn.clip < 12);
+                reached[drawn.clip] = true;
+                const before: u32 = drawBelow(5, world, decision, .blend_clip, 0, 12);
+                try expectEqual(before, drawn_as_before.clip);
+            }
+        }
+    }
+    for (reached, 0..) |was_reached, clip| {
+        try expectEqual(clip >= 4, was_reached);
+    }
+}
+
+test "drawBlend: none before the beginning, while judged alone, never during a blend; the rate's chance a decision" {
+    // A blend every three seconds a character at 30 decisions a second - a chance of 1/90 a decision - 0.3 s long,
+    // across four clips. Over 64 worlds and 2,000 decisions, 1,422 blends expected (a standard deviation of 38), each
+    // clip a quarter of them; none before the pushes begin, in a start's grace, in an aftermath, while a push is
+    // watched or while a blend lasts. Each blend's frame from its clip's second to the last that keeps 30 after it.
+    const blends: BlendSettings = .{
+        .rate_per_second = 1.0 / 3.0,
+        .steps = 18,
+        .root_height_most = 0.3,
+        .frames_kept_after = 30,
+        .across_clips = true,
+    };
+    const rule: BlendRule = .{ .has_begun = true, .blends = blends, .decision_seconds = 1.0 / 30.0, .grace_steps = 10 };
+    var not_begun: BlendRule = rule;
+    not_begun.has_begun = false;
+    var count: u32 = 0;
+    var by_clip: [4]u32 = @splat(0);
+    var world: u32 = 0;
+    while (world < 64) : (world += 1) {
+        var decision: u32 = 0;
+        while (decision < 2000) : (decision += 1) {
+            const drawn: DrawnBlend = drawBlend(rule, 5, world, decision, 40, 1, 4, 0, false, false);
+            if (drawn.is_blended) {
+                count += 1;
+                by_clip[drawn.clip] += 1;
+                const placed: DrawnBlend = drawBlendFrame(drawn, 5, world, decision, 200, blends.frames_kept_after);
+                try expect(placed.is_blended and placed.frame >= 1 and placed.frame <= 200 - 31);
+            }
+            try expect(!drawBlend(not_begun, 5, world, decision, 40, 1, 4, 0, false, false).is_blended);
+            try expect(!drawBlend(rule, 5, world, decision, 5, 1, 4, 0, false, false).is_blended);
+            try expect(!drawBlend(rule, 5, world, decision, 40, 1, 4, 0, true, false).is_blended);
+            try expect(!drawBlend(rule, 5, world, decision, 40, 1, 4, 3, false, false).is_blended);
+            try expect(!drawBlend(rule, 5, world, decision, 40, 1, 4, 0, false, true).is_blended);
+        }
+    }
+    try expect(count > 1422 - 160 and count < 1422 + 160);
+    for (by_clip) |clip_count| {
+        try expect(clip_count > 250 and clip_count < 460);
+    }
+    // A clip too short to keep its frames after a blend's: none. A blend in the world's own clip: that clip.
+    const drawn_somewhere: DrawnBlend = .{ .is_blended = true };
+    try expect(!drawBlendFrame(drawn_somewhere, 5, 0, 0, 32, blends.frames_kept_after).is_blended);
+    var own_clip: BlendRule = rule;
+    own_clip.blends.across_clips = false;
+    var decision: u32 = 0;
+    while (decision < 2000) : (decision += 1) {
+        const drawn: DrawnBlend = drawBlend(own_clip, 5, 3, decision, 40, 2, 4, 0, false, false);
+        try expect(!drawn.is_blended or drawn.clip == 2);
+    }
+    try expectEqual(@as(f32, 1), drawBlendSpeed(5, 3, 7, 0));
+    const speed: f32 = drawBlendSpeed(5, 3, 7, 0.2);
+    try expect(speed >= 0.8 and speed <= 1.2);
+}
+
+test "drawPush: none before the beginning, the rate the same however far the top has opened, a fifth watched" {
     // Pushes of a run: one every two seconds per character at 30 decisions a second, 0.5 to 5 m/s, a watch of 60
     // decisions on the top fifth, a start graced for 10 decisions.
     const full_rule: PushRule = .{
+        .has_begun = true,
         .every = 0,
         .rate_per_second = 0.5,
         .speed_min = 0.5,
@@ -21140,6 +26969,9 @@ test "drawPush: the rate is the same however far the top has opened, the speeds 
     closed_rule.top_share = 0;
     var half_rule: PushRule = full_rule;
     half_rule.top_share = 0.5;
+    var waiting_rule: PushRule = full_rule;
+    waiting_rule.has_begun = false;
+    waiting_rule.every = 1;
     const seed: u32 = 7;
     const worlds: u32 = 64;
     const decisions: u32 = 3000;
@@ -21157,9 +26989,12 @@ test "drawPush: the rate is the same however far the top has opened, the speeds 
             try expectEqual(at_full.is_pushed, at_half.is_pushed);
             try expectEqual(at_full.is_pushed, at_closed.is_pushed);
             try expectEqual(at_full.direction_rad, at_closed.direction_rad);
-            // A world with a watched push takes none.
+            // A world with a watched push takes none, and no world is pushed before the pushes begin - on the
+            // schedule or at random.
             const while_watched: DrawnPush = drawPush(full_rule, seed, world, decision, judged_step, 5, false);
             try expect(!while_watched.is_pushed);
+            const before_beginning: DrawnPush = drawPush(waiting_rule, seed, world, decision, judged_step, 0, false);
+            try expect(!before_beginning.is_pushed);
             if (!at_full.is_pushed) {
                 continue;
             }
@@ -21196,4 +27031,169 @@ test "drawPush: the rate is the same however far the top has opened, the speeds 
         const drawn: DrawnPush = drawPush(unwatched_rule, seed, 0, unwatched_decision, judged_step, 0, false);
         try expectEqual(@as(u32, 0), drawn.watch_decisions);
     }
+}
+
+test "drawStartKind: ordinary before the pushes, fallen first, drifted as the drift's own chance says, each its share" {
+    const seed: u32 = drawSeed(11);
+    // A table of 30 lying frames: every entry drawn, and nothing past the table's end.
+    const lying_frame_count: u32 = 30;
+    var drawn_entries: [30]bool = @splat(false);
+    const starts: ReturnLaneStarts = .{
+        .pushes_begun = true,
+        .drift_share = 0.2,
+        .fallen_share = 0.1,
+        .lying_frame_count = lying_frame_count,
+    };
+    var before_the_pushes: ReturnLaneStarts = starts;
+    before_the_pushes.pushes_begun = false;
+    const worlds: u32 = 16;
+    const episodes: u32 = 1000;
+    var drifted: u32 = 0;
+    var fallen: u32 = 0;
+    for (0..worlds) |world_index| {
+        const world: u32 = @intCast(world_index);
+        for (1..episodes + 1) |episode_index| {
+            const episode: u32 = @intCast(episode_index);
+            const kind: StartKind = drawStartKind(seed, world, episode, starts);
+            try expectEqual(StartKind.ordinary, drawStartKind(seed, world, episode, before_the_pushes));
+            // THE KIND IS THE RESTART's OWN DRAWS: fallen where the fallen draw says so; else drifted where the
+            // drift's chance says so - and then its placement is moved.
+            const falls: bool = drawStartFallen(seed, world, episode, starts.fallen_share, lying_frame_count);
+            const drifts: bool = drawStartDrifts(seed, world, episode, starts.drift_share);
+            const expected: StartKind = if (falls) .fallen else if (drifts) .drifted else .ordinary;
+            try expectEqual(expected, kind);
+            const drift_settings: DriftStarts = .{ .share = starts.drift_share };
+            const placement: ReferencePlacement = drawStartDrift(seed, world, episode, drift_settings);
+            const moved: bool = placement.offset_x != 0 or placement.offset_y != 0;
+            try expectEqual(drifts, moved);
+            fallen += @intFromBool(kind == .fallen);
+            drifted += @intFromBool(kind == .drifted);
+            if (kind == .fallen) {
+                const entry: u32 = drawLyingFrame(seed, world, episode, lying_frame_count);
+                try expect(entry < lying_frame_count);
+                drawn_entries[entry] = true;
+            }
+        }
+    }
+    // 16,000 starts: a tenth fallen (1,600, a standard deviation of 38), and a fifth of the rest drifted (2,880, of
+    // 51) - each within five of its deviations.
+    const start_count: f32 = float(worlds * episodes);
+    try expectApproxEqAbs(0.1 * start_count, float(fallen), 5.0 * 38.0);
+    try expectApproxEqAbs(0.9 * 0.2 * start_count, float(drifted), 5.0 * 51.0);
+    // About 53 fallen starts an entry: every one of the 30 drawn.
+    for (drawn_entries) |was_drawn| {
+        try expect(was_drawn);
+    }
+    // No lying frame, no fallen start.
+    try expect(!drawStartFallen(seed, 0, 1, 1.0, 0));
+}
+
+test "lyingFrameStride: every lying frame kept up to the table's most, then the smallest stride under it" {
+    try expectEqual(@as(u32, 1), lyingFrameStride(0));
+    try expectEqual(@as(u32, 1), lyingFrameStride(LyingFrame.table_most));
+    try expectEqual(@as(u32, 2), lyingFrameStride(LyingFrame.table_most + 1));
+    // Kept at its stride, a count's frames fit: ceil(count / stride) at most the table's most.
+    const counts = [_]u32{ 65_537, 131_072, 131_073, 400_000 };
+    for (counts) |count| {
+        const stride: u32 = lyingFrameStride(count);
+        const kept: u32 = (count + stride - 1) / stride;
+        try expect(kept <= LyingFrame.table_most);
+        // The stride before it would not have fitted.
+        const kept_one_less: u32 = (count + stride - 2) / (stride - 1);
+        try expect(kept_one_less > LyingFrame.table_most);
+    }
+}
+
+test "ReturnGap: the floor left to walk, the bearing and the heading left to turn, the height left to rise" {
+    // A root that faces along its own x, upright at the identity.
+    const root_facing: Vec = vec(1, 0, 0);
+    const root_height: f32 = 0.9;
+    const head_height: f32 = 1.5;
+    const home_root: Pose = .{ .pos = vec(0, 0, root_height), .rot = quat_identity };
+    const tolerance: f32 = 1.0e-5;
+
+    // Pushed three metres ahead of a home that faces the same way: home straight behind, the heading right.
+    const pushed_ahead: Pose = .{ .pos = vec(3, 0, root_height), .rot = quat_identity };
+    const gap_ahead: ReturnGap = returnGapOf(pushed_ahead, head_height, home_root, head_height, root_facing);
+    try expectApproxEqAbs(@as(f32, 3), gap_ahead.floor_distance, tolerance);
+    try expectApproxEqAbs(@as(f32, pi), gap_ahead.bearing_error, tolerance);
+    try expectApproxEqAbs(@as(f32, 0), gap_ahead.heading_error, tolerance);
+    try expectEqual(@as(f32, 0), gap_ahead.head_height_gap);
+
+    // Turned round to walk back - a half turn about the vertical: the bearing closed, the heading a half turn off.
+    const half_turn_about_vertical: Quat = .{ 0, 0, 1, 0 };
+    const turned_round: Pose = .{ .pos = vec(3, 0, root_height), .rot = half_turn_about_vertical };
+    const gap_turned: ReturnGap = returnGapOf(turned_round, head_height, home_root, head_height, root_facing);
+    try expectApproxEqAbs(@as(f32, 0), gap_turned.bearing_error, tolerance);
+    try expectApproxEqAbs(@as(f32, pi), gap_turned.heading_error, tolerance);
+
+    // Two metres to home's left, facing as home does: home a quarter turn to its right.
+    const to_the_left: Pose = .{ .pos = vec(0, 2, root_height), .rot = quat_identity };
+    const gap_left: ReturnGap = returnGapOf(to_the_left, head_height, home_root, head_height, root_facing);
+    try expectApproxEqAbs(@as(f32, 2), gap_left.floor_distance, tolerance);
+    try expectApproxEqAbs(@as(f32, 0.5 * pi), gap_left.bearing_error, tolerance);
+
+    // On home's own spot there is no bearing to be off.
+    const on_the_spot: ReturnGap = returnGapOf(home_root, head_height, home_root, head_height, root_facing);
+    try expectEqual(@as(f32, 0), on_the_spot.floor_distance);
+    try expectEqual(@as(f32, 0), on_the_spot.bearing_error);
+    try expectEqual(@as(f32, 0), on_the_spot.heading_error);
+
+    // Lying on its back two metres ahead, the head 1.2 m low: its facing points at the sky, so it has no heading
+    // along the floor and neither angle reads anything; the floor and the height still do.
+    const quarter_turn_backward: Quat = .{ 0, -@sqrt(0.5), 0, @sqrt(0.5) };
+    const on_its_back: Pose = .{ .pos = vec(2, 0, 0.15), .rot = quarter_turn_backward };
+    const gap_lying: ReturnGap = returnGapOf(on_its_back, 0.3, home_root, head_height, root_facing);
+    try expectApproxEqAbs(@as(f32, 2), gap_lying.floor_distance, tolerance);
+    try expectApproxEqAbs(@as(f32, 0), gap_lying.bearing_error, 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 0), gap_lying.heading_error, 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 1.2), gap_lying.head_height_gap, tolerance);
+}
+
+test "ReturnPotential: zero at home, the reward forgone over the way back, turning toward home a gain" {
+    const potential: ReturnPotential = .{};
+    const discount: f32 = 0.983;
+    const decision_seconds: f32 = 1.0 / 30.0;
+    const forgone_for_ever: f32 = potential.reward_per_decision / (1 - discount);
+    const at_home: ReturnGap = .{};
+    try expectEqual(@as(f32, 0), potential.secondsToReturn(at_home));
+    try expectEqual(@as(f32, 0), potential.of(at_home, discount, decision_seconds));
+
+    // On home's spot, a quarter turn off: one second, thirty decisions - 294 x (1 - 0.983^30) = 118.
+    const quarter_turn_off: ReturnGap = .{ .heading_error = 0.5 * pi };
+    try expectApproxEqAbs(@as(f32, 1), potential.secondsToReturn(quarter_turn_off), 1.0e-5);
+    try expectApproxEqAbs(@as(f32, -118.3), potential.of(quarter_turn_off, discount, decision_seconds), 0.2);
+
+    // Three metres ahead of home with its back to it: a half turn (2 s) and three metres (2.5 s). Turned round, the
+    // walk alone. Turning toward home is a gain, though the heading it leaves is a half turn off.
+    const back_to_home: ReturnGap = .{ .floor_distance = 3, .bearing_error = pi, .heading_error = 0 };
+    const facing_home: ReturnGap = .{ .floor_distance = 3, .bearing_error = 0, .heading_error = pi };
+    try expectApproxEqAbs(@as(f32, 4.5), potential.secondsToReturn(back_to_home), 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 2.5), potential.secondsToReturn(facing_home), 1.0e-5);
+    const potential_back_to_home: f32 = potential.of(back_to_home, discount, decision_seconds);
+    const potential_facing_home: f32 = potential.of(facing_home, discount, decision_seconds);
+    try expectApproxEqAbs(@as(f32, -265.1), potential_back_to_home, 0.2);
+    try expectApproxEqAbs(@as(f32, -212.8), potential_facing_home, 0.2);
+
+    // A lookahead's worth of walking back - turned to the bearing and 0.8 m nearer - against standing still.
+    const walked_a_little: ReturnGap = .{ .floor_distance = 2.2, .bearing_error = 0, .heading_error = pi };
+    const potential_walked: f32 = potential.of(walked_a_little, discount, decision_seconds);
+    try expect(potential_walked > potential_back_to_home);
+
+    // On the floor three metres away: the rise, a quarter turn counted, the walk - six seconds. A head 20 cm higher
+    // is nearer home, whatever the heading it will stand up with.
+    const lying: ReturnGap = .{ .floor_distance = 3, .bearing_error = 0, .heading_error = 0, .head_height_gap = 1.2 };
+    try expectApproxEqAbs(@as(f32, 6), potential.secondsToReturn(lying), 1.0e-5);
+    var rising: ReturnGap = lying;
+    rising.head_height_gap = 0.8;
+    rising.bearing_error = pi;
+    try expect(potential.secondsToReturn(rising) < potential.secondsToReturn(lying));
+
+    // Within the near distance the heading is the turn left, the bearing nothing: 0.3 m away, a quarter turn off.
+    const nearly_home: ReturnGap = .{ .floor_distance = 0.3, .bearing_error = pi, .heading_error = 0.5 * pi };
+    try expectApproxEqAbs(@as(f32, 1 + 0.3 / 1.2), potential.secondsToReturn(nearly_home), 1.0e-5);
+
+    // Endlessly far, the reward forgone for ever: the limit a lost reference's cost stands for.
+    const endlessly_far: ReturnGap = .{ .floor_distance = 1.0e4 };
+    try expectApproxEqAbs(-forgone_for_ever, potential.of(endlessly_far, discount, decision_seconds), 1.0e-2);
 }

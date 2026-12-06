@@ -3609,6 +3609,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: zimrnum-fit",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/zimrnum_fit/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build zimrnum-fit"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: zimrnum-train",
         "type": "chrome",
         "request": "launch",
@@ -7575,6 +7586,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build zimrnum-field (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: zimrnum-fit (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/zimrnum_fit.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build zimrnum-fit (windows)"
     },
     {
         "adapter": "CodeLLDB",

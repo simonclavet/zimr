@@ -863,17 +863,17 @@ pub fn Tensor(comptime T: type) type {
         /// Step in ELEMENTS between consecutive positions along each axis.
         strides: [max_rank]isize,
         rank: u8,
-        /// WHERE THIS VIEW STARTS INSIDE `data`
+        /// WHERE THIS VIEW STARTS INSIDE `data`, in elements: the offset of the element at index
+        /// zero along every axis (`flatIndex` starts from it).
         ///
-        /// Every view until now began at element 0, which is why `slice` could not exist: a
-        /// window into the middle of a tensor IS an offset. With this, `slice` and the other
-        /// indexing operations become views rather than copies.
+        /// A window into the middle of a tensor is an offset from the start of its store, so with
+        /// a base `slice` and the other indexing operations are views rather than copies: a slice
+        /// keeps the strides and moves the base.
         ///
-        /// IT ALSO WEAKENS WHAT `data.len` MEANS. `data` is the whole backing store; `base`
-        /// and the strides say which of it this view addresses. Everything that walked
-        /// `data[0..size()]` assuming those coincide had to be corrected - five sites, all of
-        /// them fast paths that skip the index walk, which is exactly where such an assumption
-        /// hides.
+        /// `data` is therefore the whole backing store, not the view: `base` and the strides say
+        /// which of it this view addresses. A fast path that walks memory linearly instead of
+        /// through the strides reads `data[base..][0..size()]`, and only for a contiguous view
+        /// (`isContiguous`).
         base: usize = 0,
 
         /// A dense row-major tensor over `shape`, allocated from `gpa`.
@@ -937,7 +937,8 @@ pub fn Tensor(comptime T: type) type {
             return count;
         }
 
-        /// Whether the strides are dense row-major, so `data[0..size()]` is the tensor in order.
+        /// Whether the strides are dense row-major, so `data[base..][0..size()]` is the tensor in
+        /// order.
         ///
         /// An operation that walks memory linearly must ask this rather than assume it: a view
         /// produced by `transpose` addresses the same storage in a different order, and a linear
@@ -6794,11 +6795,8 @@ pub fn log10(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     }.apply);
 }
 
-/// `out = e^a - 1`, elementwise.
-///
-/// Written as `@exp(x) - 1` rather than a dedicated series. A true `expm1` keeps precision
-/// near zero, where `e^x - 1` cancels; this one does not, and says so rather than implying it.
-/// It exists so that the same expression is written once, on both backends.
+/// `out = e^a - 1`, elementwise (`zm.expm1`): a series near zero, where `e^x - 1` cancels,
+/// and `@exp(x) - 1` beyond - the same expression on both backends.
 pub fn expm1(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     return map(T, out, a, struct {
@@ -6808,7 +6806,7 @@ pub fn expm1(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     }.apply);
 }
 
-/// `out = log(1 + a)`, elementwise. Same caveat as `expm1`: no extra precision near zero.
+/// `out = log(1 + a)`, elementwise (`zm.log1p`, accurate near zero by the same trick as `expm1`).
 pub fn log1p(comptime T: type, out: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     return map(T, out, a, struct {
@@ -7081,7 +7079,7 @@ pub fn leakyRelu(comptime T: type, out: Tensor(T), a: Tensor(T), slope: T) Error
     }
 }
 
-/// `out = a` where positive, `alpha * (e^a - 1)` elsewhere.
+/// `out = a` where positive, `alpha * (e^a - 1)` elsewhere (`zm.elu`, its one definition).
 ///
 /// Continuous at zero for every alpha - both branches give 0 - which is what makes it usable as
 /// an activation at all. Its DERIVATIVE is continuous only at alpha = 1, and that is a property
@@ -7096,8 +7094,7 @@ pub fn elu(comptime T: type, out: Tensor(T), a: Tensor(T), alpha: T) Error!void 
     var walk: Walk = .over(shape);
     while (walk.next()) |at| {
         const x: T = va.data[va.offsetOf(at)];
-        out.data[out.offsetOf(at)] =
-            if (x > 0) x else alpha * (@exp(x) - 1.0);
+        out.data[out.offsetOf(at)] = zm.elu(x, alpha);
     }
 }
 
@@ -11824,17 +11821,17 @@ pub fn Graph(comptime T: type) type {
         /// pass from allocating and filling buffers nobody reads.
         wants_grad: ArrayList(bool),
         nodes: ArrayList(Node),
-        /// *** `backward`'s TEMPORARIES, reset at the start of every pass. Each op's backward
+        /// `backward`'s TEMPORARIES, reset at the start of every pass. Each op's backward
         /// allocates a contribution (a negation, a transpose product, a broadcast sum), adds it
-        /// into the gradient and never reads it again - and these used to come from `gpa`, the
-        /// graph's arena, so a graph REUSED for many passes grew by every pass's temporaries:
-        /// PPO on the humanoid (one graph, minibatch after minibatch) climbed ~60 MiB per
-        /// iteration in the browser until the memory watchdog called it a leak.
+        /// into the gradient and never reads it again. Taken from `gpa`, the graph's arena, they
+        /// would last as long as the graph, and a graph reused for many passes - one graph,
+        /// minibatch after minibatch - would grow by every pass's temporaries; from this arena,
+        /// reset by each pass, it holds one pass's.
         ///
-        /// ** Its parent is `gpa` by default, which is right for a short-lived graph in an
-        /// arena. A LONG-LIVED graph must give it a real allocator (`useScratchAllocator`): a
-        /// reset that keeps its capacity merges its buffers into one fresh allocation, and an
-        /// arena parent can never free the old ones, so it would grow on every merge.
+        /// Its parent is `gpa` by default, which is right for a short-lived graph in an arena. A
+        /// LONG-LIVED graph must give it a real allocator (`useScratchAllocator`): a reset that
+        /// keeps its capacity merges its buffers into one fresh allocation, and an arena parent
+        /// can never free the old ones, so it would grow on every merge.
         scratch: ArenaAllocator,
 
         pub fn init(gpa: Allocator) Self {
@@ -13675,7 +13672,7 @@ pub fn Graph(comptime T: type) type {
                         var walk: Walk = .over(source.shape[0..source.rank]);
                         while (walk.next()) |at| {
                             const x: T = try source.at(at);
-                            const slope: T = if (x > 0) 1 else node.scalar * @exp(x);
+                            const slope: T = zm.eluSlope(x, node.scalar);
                             try scratch.setAt(at, (try g.at(at)) * slope);
                         }
                         try self.accumulate(node.lhs, scratch);

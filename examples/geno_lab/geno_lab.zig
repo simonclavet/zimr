@@ -5,7 +5,8 @@
 //! beside its own executable. A run chosen there is loaded - its parameters, for the task, and its policy file - and
 //! shown: Geno on the floor following the dance, each decision the policy's mean action through DReCon's filter
 //! (`robot_lab.PolicyShow`), with the reference beside him. No learner is loaded to watch a run, so every learner's
-//! run is watched this one way. A click on the learning curves shows the policy checkpoint nearest that minute; while
+//! run is watched this one way. A click on the learning curves shows the policy checkpoint nearest that point's
+//! iteration (the curves' points carry it, `robot_lab.RunCurve.Point`); while
 //! the trainer runs, "reload" puts its newest policy in place of the one shown, and the character goes on - and with
 //! "follow the newest policy" on, the lab does so itself each time the run's status says it has saved since
 //! (`followNewestPolicy`): training watched as it happens.
@@ -73,6 +74,11 @@ const is_browser: bool = z.host.is_browser;
 const log = std.log.scoped(.lab);
 
 const dance_zclip = @embedFile("geno_dance_zclip");
+/// THE KIT AT THE LAB's SIZES, native only (`build.zig`'s `configureGenoLab`, `src/gpu/zn_mlp_sizes_lab.zig`): a run's
+/// kept flow laid on the lab's own device to sample the shown character's get-ups (`LabGetUps`). A page has no run
+/// folders, so it has neither.
+const zn_mlp_lab = if (is_browser) struct {} else @import("zn_mlp_lab");
+const zn_mlp_lab_spirv: []const u8 = if (is_browser) "" else @embedFile("zn_mlp_lab_spv");
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 /// The lab's colours: the background, the character, the reference, the floor.
@@ -227,6 +233,21 @@ fn pathIn(folder: []const u8, name: []const u8, buffer: []u8) ?[]const u8 {
     return bufPrint(buffer, "{s}/{s}", .{ folder, name }) catch null;
 }
 
+/// A RUN's FILE READ WHOLE: `name` in `run_folder` (`lab.RunFile`), at most `most_bytes` - null where the folder has
+/// no such file yet, a run that has not written it. A path too long for the lab's buffer is `error.NameTooLong`.
+/// Memory: the bytes with `gpa`, the caller's.
+fn readRunFile(
+    gpa: Allocator,
+    io: Io,
+    run_folder: []const u8,
+    name: []const u8,
+    most_bytes: usize,
+) !?[]u8 {
+    var path_buffer: [1200]u8 = undefined;
+    const path: []const u8 = pathIn(run_folder, name, &path_buffer) orelse return error.NameTooLong;
+    return native_os.readWhole(gpa, io, path, most_bytes);
+}
+
 /// The run folders in `runs_folder`, by name: its folders, without its files. Free the list with
 /// `native_os.freeFolderEntries`.
 fn listRuns(gpa: Allocator, io: Io, runs_folder: []const u8) ![]native_os.FolderEntry {
@@ -309,10 +330,8 @@ fn freeRunName(
 /// A run's parameters, from the `run.zon` in `run_folder` (`lab.GenoRun`).
 /// Memory: the file's text and the parser's work freed before it returns; the run is plain values.
 fn readRunParameters(gpa: Allocator, io: Io, run_folder: []const u8) !lab.GenoRun {
-    var path_buffer: [1200]u8 = undefined;
     const run_file_name: []const u8 = lab.RunFile.parameters.fileName();
-    const run_path: []const u8 = pathIn(run_folder, run_file_name, &path_buffer) orelse return error.NameTooLong;
-    const source: []u8 = try native_os.readWhole(gpa, io, run_path, lab.RunFile.most_bytes) orelse
+    const source: []u8 = try readRunFile(gpa, io, run_folder, run_file_name, lab.RunFile.most_bytes) orelse
         return error.NoRunFile;
     defer gpa.free(source);
     var arena_state: ArenaAllocator = .init(gpa);
@@ -332,41 +351,39 @@ fn readPolicy(
     run_folder: []const u8,
     policy_name: []const u8,
 ) !lab.GenoPolicy {
-    var path_buffer: [1200]u8 = undefined;
-    const policy_path: []const u8 = pathIn(run_folder, policy_name, &path_buffer) orelse return error.NameTooLong;
-    const policy_bytes: []u8 = try native_os.readWhole(gpa, io, policy_path, lab.RunFile.most_bytes) orelse
+    const policy_bytes: []u8 = try readRunFile(gpa, io, run_folder, policy_name, lab.RunFile.most_bytes) orelse
         return error.NoPolicyFile;
     defer gpa.free(policy_bytes);
     return lab.PolicyFile.decode(gpa, policy_bytes);
 }
 
-/// The policy file in `run_folder` nearest `minute` of training: the checkpoint whose minute is nearest, when the
-/// folder keeps any; else the newest policy. Written into `name_buffer`. Memory: the folder's listing is freed before
-/// it returns.
+/// The policy file in `run_folder` nearest the learner's `iteration`: the checkpoint whose iteration is nearest, when
+/// the folder keeps any; else the newest policy. Written into `name_buffer`. Memory: the folder's listing is freed
+/// before it returns.
 fn policyNearest(
     gpa: Allocator,
     io: Io,
     run_folder: []const u8,
-    minute: u64,
+    iteration: u64,
     name_buffer: *lab.RunFile.NameBuffer,
 ) ![]const u8 {
     const newest_name: []const u8 = lab.RunFile.policy_name;
     const entries: []native_os.FolderEntry = try native_os.listFolder(gpa, io, run_folder);
     defer native_os.freeFolderEntries(gpa, entries);
-    var nearest_minute: ?u64 = null;
+    var nearest_iteration: ?u64 = null;
     var nearest_distance: u64 = 0;
     for (entries) |entry| {
-        const checkpoint_minute: u64 = lab.RunFile.policyCheckpointMinute(entry.name) orelse continue;
-        const is_after: bool = checkpoint_minute > minute;
-        const minute_distance: u64 = if (is_after) checkpoint_minute - minute else minute - checkpoint_minute;
-        const is_nearer: bool = nearest_minute == null or minute_distance < nearest_distance;
+        const checkpoint_iteration: u64 = lab.RunFile.policyCheckpointIteration(entry.name) orelse continue;
+        const is_after: bool = checkpoint_iteration > iteration;
+        const distance: u64 = if (is_after) checkpoint_iteration - iteration else iteration - checkpoint_iteration;
+        const is_nearer: bool = nearest_iteration == null or distance < nearest_distance;
         if (is_nearer) {
-            nearest_distance = minute_distance;
-            nearest_minute = checkpoint_minute;
+            nearest_distance = distance;
+            nearest_iteration = checkpoint_iteration;
         }
     }
-    const chosen_minute: u64 = nearest_minute orelse return newest_name;
-    return lab.RunFile.policyCheckpointName(chosen_minute, name_buffer);
+    const chosen_iteration: u64 = nearest_iteration orelse return newest_name;
+    return lab.RunFile.policyCheckpointName(chosen_iteration, name_buffer);
 }
 
 // ---- The runs watched ----
@@ -451,10 +468,9 @@ fn readRunWatch(
         watch.parameters = readRunParameters(gpa, io, run_folder) catch null;
     }
     const run: lab.GenoRun = watch.parameters orelse return;
-    var path_buffer: [1200]u8 = undefined;
+    const most_bytes: usize = lab.RunFile.most_bytes;
     const log_name: []const u8 = lab.RunFile.log.fileName();
-    const log_path: []const u8 = pathIn(run_folder, log_name, &path_buffer) orelse return;
-    if (try native_os.readWhole(gpa, io, log_path, lab.RunFile.most_bytes)) |log_text| {
+    if (try readRunFile(gpa, io, run_folder, log_name, most_bytes)) |log_text| {
         defer gpa.free(log_text);
         try watch.curve.readMore(gpa, log_text, run.logStepsPerSecond(physics_steps_per_second));
     }
@@ -466,15 +482,12 @@ fn readRunWatch(
         try watch.ys.append(gpa, seconds_drawn);
     }
     const judgements_name: []const u8 = lab.RunFile.judgements.fileName();
-    if (pathIn(run_folder, judgements_name, &path_buffer)) |judgements_path| {
-        if (try native_os.readWhole(gpa, io, judgements_path, lab.RunFile.most_bytes)) |judgements_text| {
-            defer gpa.free(judgements_text);
-            watch.judged = judgedRunOf(judgements_text) orelse watch.judged;
-        }
+    if (try readRunFile(gpa, io, run_folder, judgements_name, most_bytes)) |judgements_text| {
+        defer gpa.free(judgements_text);
+        watch.judged = judgedRunOf(judgements_text) orelse watch.judged;
     }
     const status_name: []const u8 = lab.RunFile.status.fileName();
-    const status_path: []const u8 = pathIn(run_folder, status_name, &path_buffer) orelse return;
-    const status_text: []u8 = try native_os.readWhole(gpa, io, status_path, lab.RunFile.most_bytes) orelse return;
+    const status_text: []u8 = try readRunFile(gpa, io, run_folder, status_name, most_bytes) orelse return;
     defer gpa.free(status_text);
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -515,20 +528,22 @@ const ShownRun = struct {
         return self.name_buffer[0..self.name_length];
     }
 
-    /// The policy file shown: `policy`, or a checkpoint's `policy_m<minute>`.
+    /// The policy file shown: `policy`, or a checkpoint's `policy_i<iteration>`.
     fn policyName(self: *const ShownRun) []const u8 {
         return self.policy_name_buffer[0..self.policy_name_length];
     }
 };
 
 /// Loads the run in `run_folder`: its parameters - for the task the policy is shown on, its decision's length, its
-/// filter's bodies - its policy file `policy_name`, and a show of one character. Memory: as `ShownRun` says; release
-/// with `unloadRun`.
+/// filter's bodies - its policy file `policy_name`, and a show of one character on the dance - and past it, where the
+/// run's get-ups are opened, their slot (`LabGetUps`), a way's alone. Memory: as `ShownRun` says; release with
+/// `unloadRun`.
 fn loadRun(
     gpa: Allocator,
     io: Io,
     imported: *rmj.Imported,
     clip: *const dance.Clip,
+    getup_slot: ?*const dance.Clip,
     run_folder: []const u8,
     policy_name: []const u8,
 ) !ShownRun {
@@ -546,8 +561,12 @@ fn loadRun(
     }
     const arena: Allocator = show_arena.allocator();
     // The task every learner's run is on - Geno's task, DReCon's bodies; the policy brings its own decision interval.
-    const settings: lab.PolicyShowSettings = lab.genoShowSettings();
-    const clips: []*const dance.Clip = try arena.dupe(*const dance.Clip, &.{clip});
+    // The dance its episodes start on; a get-up's slot past it, a way's alone.
+    var settings: lab.PolicyShowSettings = lab.genoShowSettings();
+    const clips: []*const dance.Clip = if (getup_slot) |slot| clips: {
+        settings.trained_clip_end = 1;
+        break :clips try arena.dupe(*const dance.Clip, &.{ clip, slot });
+    } else try arena.dupe(*const dance.Clip, &.{clip});
     const show: lab.PolicyShow = try .start(arena, &imported.model, imported.names, clips, &policy, settings);
     const folder_name: []const u8 = std.fs.path.basename(run_folder);
     var shown: ShownRun = .{
@@ -573,6 +592,361 @@ fn unloadRun(gpa: Allocator, shown: *ShownRun) void {
     gpa.destroy(shown.show_arena);
     shown.policy.deinit(gpa);
 }
+
+// ---- The get-up at runtime ----
+
+/// Every kernel of the kit at the lab's sizes, each named in its SPIR-V module (`zn_mlp_lab_spv`), for `initGpu`.
+fn labKernelEntries() [zn_mlp_lab.kernels.len]z.Compute(zn_mlp_lab).KernelWgsl {
+    var table: [zn_mlp_lab.kernels.len]z.Compute(zn_mlp_lab).KernelWgsl = undefined;
+    inline for (zn_mlp_lab.kernels, 0..) |name, index| {
+        table[index] = .{ .name = name, .wgsl = zn_mlp_lab_spirv };
+    }
+    return table;
+}
+
+/// A RUN's KEPT FLOW READ from `run_folder` (`lab.KeptFlow.decode`): its two files, then the flow's networks from the
+/// run's flow file, laid out as the recipe's `flow` lays them (`lab.LiveFlow.readNetworks`). A folder without the
+/// files is `error.NoKeptFlow`, one without the networks `error.NoFlowFile`; a kept file the parser cannot read is
+/// logged with the parser's description. Memory: the kept with `gpa`, the caller's; the files' bytes freed before the
+/// return.
+fn readKeptFlow(
+    gpa: Allocator,
+    io: Io,
+    run_folder: []const u8,
+    flow: lab.FlowReference,
+) !lab.KeptFlow {
+    const most_bytes: usize = lab.RunFile.most_bytes;
+    const kept_name: []const u8 = lab.RunFile.kept_flow.fileName();
+    const kept_source: []u8 = try readRunFile(gpa, io, run_folder, kept_name, most_bytes) orelse
+        return error.NoKeptFlow;
+    defer gpa.free(kept_source);
+    const bind_name: []const u8 = lab.RunFile.kept_flow_bind.fileName();
+    const bind_source: []u8 = try readRunFile(gpa, io, run_folder, bind_name, most_bytes) orelse
+        return error.NoKeptFlow;
+    defer gpa.free(bind_source);
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const terminated_source: [:0]const u8 = try arena.dupeSentinel(u8, kept_source, 0);
+    var failure: lab.KeptFlow.ParseFailure = .{ .description = "" };
+    var kept: lab.KeptFlow = lab.KeptFlow.decode(gpa, arena, terminated_source, bind_source, &failure) catch |err| {
+        if (err == error.ParseZon) {
+            log.warn("{s}/{s}: {s}", .{ run_folder, kept_name, failure.description });
+        }
+        return err;
+    };
+    errdefer kept.deinit(gpa);
+    const networks_name: []const u8 = lab.RunFile.flow_networks.fileName();
+    const most_network_bytes: usize = lab.RunFile.most_network_bytes;
+    const networks_bytes: []u8 = try readRunFile(gpa, io, run_folder, networks_name, most_network_bytes) orelse
+        return error.NoFlowFile;
+    defer gpa.free(networks_bytes);
+    try lab.LiveFlow(zn_mlp_lab).readNetworks(gpa, &kept, flow, networks_bytes);
+    return kept;
+}
+
+/// THE SHOWN CHARACTER's GET-UPS AT RUNTIME (native): a run's kept flow - what its trainer wrote beside the flow
+/// (`lab.KeptFlow`: `flow_kept.zon`, `flow_bind.bvh`) and the flow's own networks (`flow.znet`) - laid on the lab's
+/// device over the kit at the lab's sizes (`lab.BodyGetUps`), and the SLOT a get-up is written into, past the dance
+/// among the show's clips (`track.slotClipOf`), every show of the run given it. Once the character lies down, his own
+/// lie is written into the slot and begun as his way, so that his reference lies with him while he settles
+/// (`layDown`); once he lies still, the recipe's candidates are sampled from his own pose, baked on Geno and audited,
+/// and the best written into the slot and begun as his way - from its first frame, his own pose, placed on his own
+/// trajectory frame; once it has played - its rise and the hold after it - home, the dance, again: up, he dances;
+/// still down, he lies with his reference again until he is still and another is sampled. Kept while the same run is
+/// shown, policy after policy. Memory: with the `gpa` given to `open`, freed by `close`.
+const LabGetUps = struct {
+    pipe: z.Compute(zn_mlp_lab),
+    kept: lab.KeptFlow,
+    body_getups: lab.BodyGetUps(zn_mlp_lab),
+    slot: dance.Clip,
+    flow: lab.FlowReference,
+    phase: Phase = .watching,
+    counts: Counts = .{},
+    /// What the last get-up came to, for the panel.
+    said: z.Str(160),
+    run_name_buffer: [256]u8,
+    run_name_length: usize,
+
+    /// Where the shown character stands with his get-ups.
+    const Phase = union(enum) {
+        /// Watched, at every frame, for lying down while home: his lie then becomes his reference (`layDown`).
+        watching,
+        /// His reference his own lie, held: once he lies still, a get-up is sampled from it (`give`).
+        lying,
+        /// After a get-up that was not given, until the show's physics steps pass the number held, his reference
+        /// still his lie: then lying again, and sampled again once still.
+        resting: u64,
+        /// Following a given get-up, of the slot's frames the number held its own - the rest its last frame, held.
+        rising: u32,
+    };
+
+    /// The get-ups since the run was shown: sampled, given, never risen, refused by the audit; and of those given,
+    /// the ones whose character was up when it had played, and the ones he lay under still.
+    const Counts = struct {
+        sampled: u32 = 0,
+        given: u32 = 0,
+        not_risen: u32 = 0,
+        refused: u32 = 0,
+        risen: u32 = 0,
+        still_down: u32 = 0,
+    };
+
+    /// The slot's place among the show's clips: past the dance.
+    const slot_clip: usize = 1;
+    /// After a get-up that was not given, the seconds before the same lie is sampled again.
+    const retry_seconds: f32 = 1.0;
+
+    fn runName(getups: *const LabGetUps) []const u8 {
+        return getups.run_name_buffer[0..getups.run_name_length];
+    }
+
+    /// THE RUN's GET-UPS OPENED (`LabGetUps`): its kept flow read from `run_folder` - its two files and the flow's
+    /// networks, laid out as the recipe's `flow` lays them (`lab.LiveFlow.readNetworks`) - the kit's pipe made on the
+    /// lab's device (every kernel of the kit at the lab's sizes, each pipeline made as it is first run), the flow laid
+    /// on it from its start, and the slot made, Geno's reference pose until a get-up is written. A run with no kept
+    /// flow is `error.NoKeptFlow`: `geno_trainer --keep-flow` writes it. Memory: with `gpa`, freed by `close`.
+    fn open(
+        gpa: Allocator,
+        io: Io,
+        device: z.wgpu.DeviceHandle,
+        queue: z.wgpu.QueueHandle,
+        imported: *const rmj.Imported,
+        run_folder: []const u8,
+        flow: lab.FlowReference,
+    ) !*LabGetUps {
+        var kept: lab.KeptFlow = try readKeptFlow(gpa, io, run_folder, flow);
+        errdefer kept.deinit(gpa);
+        const getups: *LabGetUps = try gpa.create(LabGetUps);
+        errdefer gpa.destroy(getups);
+        // The whole struct first - the kept in its place before the sampler takes its address - then the pipe, the
+        // sampler on it and the slot, each made where it lives.
+        const folder_name: []const u8 = std.fs.path.basename(run_folder);
+        const run_name_length: usize = @min(folder_name.len, @as(usize, 256));
+        getups.* = .{
+            .pipe = undefined,
+            .kept = kept,
+            .body_getups = undefined,
+            .slot = undefined,
+            .flow = flow,
+            .said = .print("down: his lie his reference; still: the best of a few get-ups from it", .{}),
+            .run_name_buffer = undefined,
+            .run_name_length = run_name_length,
+        };
+        @memcpy(getups.run_name_buffer[0..run_name_length], folder_name[0..run_name_length]);
+        const entries: [zn_mlp_lab.kernels.len]z.Compute(zn_mlp_lab).KernelWgsl = labKernelEntries();
+        getups.pipe = try .initGpu(gpa, device, queue, &entries);
+        errdefer getups.pipe.deinit();
+        var layout: z.kit_mlp.KitLayout = .{};
+        const body_getups: lab.BodyGetUps(zn_mlp_lab) =
+            try .init(gpa, &getups.pipe, &layout, imported, &getups.kept, flow);
+        getups.body_getups = body_getups;
+        errdefer getups.body_getups.deinit(gpa);
+        const frame_seconds: f32 = getups.kept.pose_statistics.frame_seconds;
+        const slot_frames: usize = getups.body_getups.live_flow.frameCount();
+        getups.slot = try track.slotClipOf(gpa, &imported.model, slot_frames, frame_seconds);
+        return getups;
+    }
+
+    fn close(getups: *LabGetUps, gpa: Allocator) void {
+        getups.slot.deinit();
+        getups.body_getups.deinit(gpa);
+        getups.pipe.deinit();
+        getups.kept.deinit(gpa);
+        gpa.destroy(getups);
+    }
+
+    /// THE GET-UPS FOR A SHOW JUST STARTED: watching again, the slot holding whatever it held - the new show begins
+    /// home.
+    fn beginShow(getups: *LabGetUps) void {
+        getups.phase = .watching;
+    }
+
+    /// Whether the shown character lies STILL, by the recipe's bars (`lab.LiveGetUps.isStill`), as the trainer's live
+    /// get-ups read a body.
+    fn liesStill(getups: *const LabGetUps, fleet: *const track.Fleet) bool {
+        const character: usize = 0;
+        const velocities: []const f32 = fleet.data[character].joint_velocities;
+        return getups.flow.live_getups.isStill(velocities);
+    }
+
+    /// Whether the shown character is on the slot's clip - his lie, or a get-up - as his way.
+    fn isOnSlot(fleet: *const track.Fleet) bool {
+        const character: usize = 0;
+        return fleet.follows_way[character] and fleet.clip_of[character] == slot_clip;
+    }
+
+    /// THE SLOT BEGUN AS HIS WAY, whatever was just written into it - his lie or a get-up: the fleet's roots of the
+    /// slot refreshed for its new frames, then the way begun from the slot's first frame, placed on his own trajectory
+    /// frame, so that its first frame stands where he lies. The caller has checked that a way can begin now
+    /// (`track.Fleet.canBeginWay`).
+    fn beginSlotWay(fleet: *track.Fleet) void {
+        const character: usize = 0;
+        fleet.refreshClipRoots(slot_clip);
+        const way: rbt.Way = .{
+            .clip = slot_clip,
+            .frame = 0,
+            .trajectory = .ofFloorPose(fleet.characterTrajectory(character)),
+        };
+        fleet.beginWay(character, way);
+    }
+
+    /// HIS LIE AS HIS REFERENCE: his coordinates now written into every frame of the slot and begun as his way
+    /// (`beginSlotWay`) - the tracker asked to lie as he lies, which it does still, where the dance standing over him
+    /// would have it struggle on the floor and never lie still. The trainer's bodies lie under the ways' rule's lying
+    /// frames for the same reason. False where no way can begin now - his reference blending.
+    fn layDown(getups: *LabGetUps, fleet: *track.Fleet) bool {
+        const character: usize = 0;
+        if (!fleet.canBeginWay(character)) {
+            return false;
+        }
+        const coordinates: []const f32 = fleet.data[character].joint_positions;
+        const slot: *dance.Clip = &getups.slot;
+        const nq: usize = slot.nq;
+        for (0..slot.frame_count) |frame| {
+            @memcpy(slot.targets[frame * nq ..][0..nq], coordinates);
+        }
+        @memset(slot.residual, 0);
+        @memset(slot.residual_body, 0);
+        beginSlotWay(fleet);
+        return true;
+    }
+
+    /// Whether the shown character is DOWN as the ways' rule reads one: his head under its share of his home's head's
+    /// height, home where its clock stands.
+    fn isDown(fleet: *track.Fleet) bool {
+        const character: usize = 0;
+        fleet.homeReferenceAt(character);
+        const head: usize = fleet.head orelse fleet.root;
+        const home_head_height: f32 = fleet.home_reference.state.positions[head][2];
+        const body: track.WayBody = track.wayBodyOf(fleet, character);
+        const rule: track.WayRule = .{};
+        return body.head_height < rule.down_share * home_head_height;
+    }
+
+    /// ONE FRAME OF THE GET-UPS, after the show's steps: watching, a body down at home laid on its own lie when the
+    /// panel says so (`State.gives_getups`, `layDown`); lying, a still body given a get-up; resting, the time passed;
+    /// rising, home once the get-up has played. A character that left the slot otherwise, in any phase but watching -
+    /// his episode restarted, reset - is watched again first.
+    fn update(
+        getups: *LabGetUps,
+        gpa: Allocator,
+        show: *lab.PolicyShow,
+        timestep: f32,
+        gives_getups: bool,
+    ) void {
+        const fleet: *track.Fleet = show.fleet;
+        const character: usize = 0;
+        const is_watching: bool = getups.phase == .watching;
+        if (!is_watching and !isOnSlot(fleet)) {
+            getups.phase = .watching;
+            return;
+        }
+        switch (getups.phase) {
+            .watching => {
+                const is_home: bool = !fleet.follows_way[character];
+                if (!gives_getups or !is_home or !isDown(fleet)) {
+                    return;
+                }
+                if (getups.layDown(fleet)) {
+                    getups.phase = .lying;
+                    getups.said = .print("down: his reference lies with him until he is still", .{});
+                }
+            },
+            .lying => {
+                if (!gives_getups or !getups.liesStill(fleet)) {
+                    return;
+                }
+                getups.give(gpa, show, timestep);
+            },
+            .resting => |until_step| {
+                if (show.exposure_steps >= until_step) {
+                    getups.phase = .lying;
+                }
+            },
+            .rising => |played_frames| {
+                // Its last frame - or where a show that restarts no episode holds a clip's clock, a frame before the
+                // slot's last (`robot_track.Fleet.clockStepped`), for a get-up as long as the slot.
+                const held_frame: usize = getups.slot.frame_count - 2;
+                const played_frame: usize = @min(@as(usize, played_frames) - 1, held_frame);
+                const frame_now: usize = fleet.clipTimeOf(character).frame;
+                if (frame_now < played_frame) {
+                    return;
+                }
+                // Played: up, home - the dance; down, his new lie his reference until he lies still again.
+                if (isDown(fleet)) {
+                    getups.counts.still_down += 1;
+                    getups.said = .print("the get-up played and he is still down: another once he lies still", .{});
+                    getups.phase = if (getups.layDown(fleet)) .lying else .watching;
+                    return;
+                }
+                fleet.returnHome(character);
+                getups.phase = .watching;
+                getups.counts.risen += 1;
+                getups.said = .print("the get-up played and he is up: home, the dance", .{});
+            },
+        }
+    }
+
+    /// GET-UPS SAMPLED FOR THE SHOWN CHARACTER WHERE HE LIES (`lab.BodyGetUps.sample`, the recipe's candidates): the
+    /// best given, written into the slot and begun as his way (`beginSlotWay`); none given - none rose, or the audit
+    /// refused every one that rose - the lie sampled again a second later.
+    fn give(
+        getups: *LabGetUps,
+        gpa: Allocator,
+        show: *lab.PolicyShow,
+        timestep: f32,
+    ) void {
+        const fleet: *track.Fleet = show.fleet;
+        const character: usize = 0;
+        const retry_steps: u64 = @ceil(retry_seconds / timestep);
+        const rest: Phase = .{ .resting = show.exposure_steps + retry_steps };
+        const candidate_count: u32 = getups.flow.live_getups.candidates;
+        getups.counts.sampled += 1;
+        const coordinates: []const f32 = fleet.data[character].joint_positions;
+        const outcome: lab.BodyGetUps(zn_mlp_lab).Outcome =
+            getups.body_getups.sample(gpa, &getups.pipe, coordinates) catch |err| {
+                getups.said = .print("sampling a get-up failed: {s}", .{@errorName(err)});
+                getups.phase = rest;
+                return;
+            };
+        switch (outcome) {
+            .given => |given| {
+                var made: lab.GetUpClip = given.made;
+                defer made.deinit();
+                if (!fleet.canBeginWay(character)) {
+                    getups.said = .print("a get-up made while his reference blends: another in a second", .{});
+                    getups.phase = rest;
+                    return;
+                }
+                track.writeSlotClip(&getups.slot, &made.clip);
+                beginSlotWay(fleet);
+                getups.phase = .{ .rising = @intCast(made.clip.frame_count) };
+                getups.counts.given += 1;
+                getups.said = .print("the best of {d} get-ups given: its head up at {d:.1} s, asked for {d:.1} s", .{
+                    candidate_count,
+                    given.rise_seconds,
+                    given.asked_seconds,
+                });
+            },
+            .not_risen => |asked_seconds| {
+                getups.counts.not_risen += 1;
+                getups.said = .print("none of {d} get-ups asked to rise in {d:.1} s rose: more in a second", .{
+                    candidate_count,
+                    asked_seconds,
+                });
+                getups.phase = rest;
+            },
+            .refused => |refusal| {
+                getups.counts.refused += 1;
+                getups.said = .print("every get-up that rose refused by the audit on Geno ({t}): more in a second", .{
+                    refusal,
+                });
+                getups.phase = rest;
+            },
+        }
+    }
+};
 
 // ---- Drawing ----
 
@@ -771,6 +1145,9 @@ fn drawFloor(
 
 // ---- The app ----
 
+/// The get-ups' state where there are get-ups (`LabGetUps`): none on a page, which has no run folders.
+const LabGetUpsOnHost = if (is_browser) void else LabGetUps;
+
 const State = struct {
     gpa: Allocator,
     font: z.Font,
@@ -814,6 +1191,15 @@ const State = struct {
     /// Whether the shown run's newest policy takes the shown one's place as soon as its trainer saves it
     /// (`followNewestPolicy`): training watched as it happens.
     follows_newest_policy: bool,
+    /// The frame's device and queue, kept at the start: what the kit the get-ups are sampled on runs on (`LabGetUps`).
+    device: z.wgpu.DeviceHandle,
+    queue: z.wgpu.QueueHandle,
+    /// THE SHOWN RUN's GET-UPS AT RUNTIME (`LabGetUps`, native): opened with the run, kept while it is shown - policy
+    /// after policy - and null for a run without a kept flow, `getups_absent` saying why; always null on a page.
+    getups: ?*LabGetUpsOnHost,
+    getups_absent: z.Str(160),
+    /// Whether a lie down and still is given a get-up (`LabGetUps.update`).
+    gives_getups: bool,
 };
 
 fn runsFolderOf(s: *const State) []const u8 {
@@ -934,6 +1320,41 @@ fn followNewestPolicy(s: *State, io: Io) void {
     reloadShownRun(s, io);
 }
 
+/// THE SHOWN RUN's GET-UPS (`LabGetUps`): those of the run named `name` kept as they are - its flow read once, however
+/// many of its policies are shown - and any other run's closed and this one's opened from `run_folder`: a run whose
+/// reference is a kinematic flow and that keeps it (`lab.RunFile.kept_flow`). A run without them shows its policy all
+/// the same, `State.getups_absent` saying why it has none. Called before the run's show starts, which takes the slot.
+fn openRunGetUps(s: *State, io: Io, name: []const u8, run_folder: []const u8) void {
+    if (s.getups) |getups| {
+        if (eql(u8, getups.runName(), name)) {
+            return;
+        }
+        getups.close(s.gpa);
+        s.getups = null;
+    }
+    const parameters: lab.GenoRun = readRunParameters(s.gpa, io, run_folder) catch |err| {
+        s.getups_absent = .print("no get-ups: the run's parameters: {s}", .{@errorName(err)});
+        return;
+    };
+    const reference: lab.ReferenceMotion = parameters.task.reference;
+    if (reference.source != .kinematic_flow) {
+        s.getups_absent = .print("no get-ups: the run's reference is no kinematic flow", .{});
+        return;
+    }
+    const flow: lab.FlowReference = reference.flow;
+    const opened: anyerror!*LabGetUps = LabGetUps.open(s.gpa, io, s.device, s.queue, &s.imported, run_folder, flow);
+    const getups: *LabGetUps = opened catch |err| {
+        s.getups_absent = switch (err) {
+            error.NoKeptFlow => .print("no get-ups: no kept flow - geno_trainer --keep-flow <its folder>", .{}),
+            error.NoFlowFile => .print("no get-ups: the run has no flow.znet", .{}),
+            else => .print("no get-ups: the kept flow: {s}", .{@errorName(err)}),
+        };
+        return;
+    };
+    s.getups = getups;
+    s.getups_absent = .print("", .{});
+}
+
 /// Shows the run at `index` of the list with the policy file `policy_name`, in place of the one shown.
 fn showRunWith(
     s: *State,
@@ -950,7 +1371,16 @@ fn showRunWith(
     var path_buffer: [1200]u8 = undefined;
     const name: []const u8 = s.runs[index].name;
     const run_folder: []const u8 = pathIn(runsFolderOf(s), name, &path_buffer) orelse return;
-    const shown: ShownRun = loadRun(s.gpa, io, &s.imported, &s.clip, run_folder, policy_name) catch |err| {
+    // The run's get-ups, opened with it or kept from its show before (native), and their slot given to the show.
+    var getup_slot: ?*const dance.Clip = null;
+    if (comptime !is_browser) {
+        openRunGetUps(s, io, name, run_folder);
+        if (s.getups) |getups| {
+            getup_slot = &getups.slot;
+        }
+    }
+    const loaded: anyerror!ShownRun = loadRun(s.gpa, io, &s.imported, &s.clip, getup_slot, run_folder, policy_name);
+    const shown: ShownRun = loaded catch |err| {
         if (err == error.NoPolicyFile) {
             tell(s, .warn, "{s}: no policy file - a run from before them, or one not saved yet", .{name});
         } else {
@@ -960,6 +1390,11 @@ fn showRunWith(
     };
     s.shown = shown;
     s.shown.?.policy_minutes = newestPolicyMinutes(s, index, policy_name);
+    if (comptime !is_browser) {
+        if (s.getups) |getups| {
+            getups.beginShow();
+        }
+    }
     tell(s, .info, "showing {s}: {s}", .{ name, policy_name });
 }
 
@@ -1166,6 +1601,8 @@ fn trainerEndMeaning(exit_code: u32) []const u8 {
         .finished => "finished or stopped, everything saved",
         .refused => "refused the run - its reason is above",
         .failed => "failed - its reason is above",
+        .kernels_differ => "refused the run: this device's kernels differ from their CPU twin - above",
+        .digits_apart => "compared two runs, and their numbers are apart - the first apart is above",
     };
 }
 
@@ -1302,6 +1739,11 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.hold_column = try gpa.alloc(f32, s.imported.model.dof_count);
     s.resets_automatically = true;
     s.follows_newest_policy = true;
+    s.device = f.gpu.device;
+    s.queue = f.gpu.queue;
+    s.getups = null;
+    s.getups_absent = .print("", .{});
+    s.gives_getups = true;
     z.profiler.freeze();
 
     s.runs = &.{};
@@ -1345,6 +1787,12 @@ fn deinit(gpa: Allocator, s: *State) void {
     if (s.shown) |*shown| {
         unloadRun(gpa, shown);
     }
+    // After the show that held its slot.
+    if (comptime !is_browser) {
+        if (s.getups) |getups| {
+            getups.close(gpa);
+        }
+    }
     for (s.watches) |*watch| {
         watch.deinit(gpa);
     }
@@ -1381,8 +1829,9 @@ fn drawRunLine(
     const learner_name: []const u8 = if (watch.parameters) |parameters| @tagName(parameters.learner) else "?";
     const unit_name: []const u8 = if (watch.parameters) |parameters| parameters.learner.unitName() else "line";
     const progress_count: u64 = status.batches;
+    // The training's own failures, by its learner's rule: PPO's losses of the reference, SuperTrack's falls.
     if (status.recent_seconds_to_failure) |seconds| {
-        u.textColored(color, "  {s}, {s}, {s} {d}, loses it every {d:.1} s", .{
+        u.textColored(color, "  {s}, {s}, {s} {d}, fails every {d:.1} s", .{
             learner_name,
             state_name,
             unit_name,
@@ -1390,27 +1839,33 @@ fn drawRunLine(
             seconds,
         });
     } else {
-        u.textColored(color, "  {s}, {s}, {s} {d}, no losses lately", .{
+        u.textColored(color, "  {s}, {s}, {s} {d}, no failures lately", .{
             learner_name,
             state_name,
             unit_name,
             progress_count,
         });
     }
-    // The newest judgement, with its standard error, beside the servo judged on the same starts.
+    // The newest judgement, with its standard error, beside the servo judged on the same starts: its falls, and the
+    // reference lost by the task's own limits beside them (`robot_track.judgeTask`).
     const judged: JudgedRun = watch.judged orelse return;
     const servo_seconds: f32 = judged.servo.meanTimeToFailure();
     const judged_seconds: f32 = judged.newest.meanTimeToFailure();
+    const loss_seconds: f32 = judged.newest.meanTimeToReferenceLoss();
     if (judged.newest.meanTimeToFailureError()) |error_seconds| {
-        u.textColored(color, "  judged {d:.2} +- {d:.2} s, the servo {d:.2} s", .{
+        u.textColored(color, "  judged: falls every {d:.2} +- {d:.2} s (the servo {d:.2} s), loses the reference" ++
+            " every {d:.2} s", .{
             judged_seconds,
             error_seconds,
             servo_seconds,
+            loss_seconds,
         });
     } else {
-        u.textColored(color, "  judged: never lost on its starts (over {d:.1} s), the servo {d:.2} s", .{
+        u.textColored(color, "  judged: never fell on its starts (over {d:.1} s; the servo {d:.2} s), loses the" ++
+            " reference every {d:.2} s", .{
             judged_seconds,
             servo_seconds,
+            loss_seconds,
         });
     }
 }
@@ -1469,8 +1924,8 @@ fn decadesAboveLowest(seconds: f32, plot: CurvePlot) f32 {
 /// A point of the curves: which run's, and which batch - and whether it is the run's last.
 const CurvePick = struct {
     run_index: usize,
-    /// The point's minute of training: the policy checkpoint nearest it is the one shown.
-    training_minutes: f32,
+    /// The point's iteration (`lab.RunCurve.Point.iteration`): the policy checkpoint nearest it is the one shown.
+    iteration: u64,
     is_last: bool,
 };
 
@@ -1498,7 +1953,7 @@ fn nearestCurvePoint(
                 nearest_squared_distance = squared_distance;
                 nearest = .{
                     .run_index = run_index,
-                    .training_minutes = points[point_index].training_minutes,
+                    .iteration = points[point_index].iteration,
                     .is_last = point_index + 1 == points.len,
                 };
             }
@@ -1508,18 +1963,17 @@ fn nearestCurvePoint(
 }
 
 /// Shows what a click on the curves picked: the run of the nearest point, with the policy checkpoint nearest its
-/// minute - or the newest policy, for a run's last point (`policyNearest`).
+/// iteration - or the newest policy, for a run's last point (`policyNearest`).
 fn showPickedPoint(s: *State, io: Io, pick: CurvePick) void {
     var path_buffer: [1200]u8 = undefined;
     const name: []const u8 = s.runs[pick.run_index].name;
     const run_folder: []const u8 = pathIn(runsFolderOf(s), name, &path_buffer) orelse return;
     var policy_name_buffer: lab.RunFile.NameBuffer = undefined;
     const newest_name: []const u8 = lab.RunFile.policy_name;
-    const picked_minute: u64 = @round(@max(pick.training_minutes, 0));
     const policy_name: []const u8 = if (pick.is_last)
         newest_name
     else
-        policyNearest(s.gpa, io, run_folder, picked_minute, &policy_name_buffer) catch newest_name;
+        policyNearest(s.gpa, io, run_folder, pick.iteration, &policy_name_buffer) catch newest_name;
     showRunWith(s, io, pick.run_index, policy_name);
 }
 
@@ -1537,8 +1991,33 @@ fn resetShownCharacter(s: *State) void {
     shown.show.restart(character);
 }
 
-/// The panel: the runs, the shown run's batch, reloading, and the shown character's episodes. What the panel keeps
-/// for itself this frame (`PanelCapture`).
+/// THE SHOWN RUN's GET-UPS IN THE PANEL (native): the switch, what the last get-up came to and the counts - or why
+/// the run has none.
+fn drawGetUpsLines(s: *State, u: ui.Ui) void {
+    const getups: *const LabGetUps = s.getups orelse {
+        if (s.getups_absent.slice().len > 0) {
+            u.text("{s}", .{s.getups_absent.slice()});
+        }
+        return;
+    };
+    _ = u.checkbox("get-ups from the run's flow when he lies down", &s.gives_getups);
+    if (s.gives_getups and s.resets_automatically) {
+        u.text("(no episode restarts at a fall while they are on)", .{});
+    }
+    u.text("{s}", .{getups.said.slice()});
+    const counts: LabGetUps.Counts = getups.counts;
+    u.text("sampled {d}: given {d} (up {d}, still down {d}), never rose {d}, refused {d}", .{
+        counts.sampled,
+        counts.given,
+        counts.risen,
+        counts.still_down,
+        counts.not_risen,
+        counts.refused,
+    });
+}
+
+/// The panel: the runs, the shown run's batch, reloading, the shown character's episodes and - where the shown run
+/// keeps its flow - his get-ups. What the panel keeps for itself this frame (`PanelCapture`).
 fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
     const u: ui.Ui = s.ui_host.begin(f);
     const pointer_captured: bool = u.wantCaptureMouse();
@@ -1608,6 +2087,9 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
             }
             u.sameLine(.{});
             u.text("or space; drag him to pull", .{});
+            if (comptime !is_browser) {
+                drawGetUpsLines(s, u);
+            }
         }
         u.text("{s}", .{s.status.slice()});
     }
@@ -1686,9 +2168,17 @@ fn update(f: *z.Frame, s: *State) void {
     // The character moves at real time whatever the frame rate, and never faster (`stepShowForFrame`) - his episodes
     // restarted as they end, or only when asked (`State.resets_automatically`).
     if (s.shown) |*shown| {
-        shown.show.fleet.options.restarts_episodes = s.resets_automatically;
+        // A fall ends no episode while his get-ups take falls: he lies where he fell, for one to be sampled.
+        const getups_take_falls: bool = s.getups != null and s.gives_getups;
+        shown.show.fleet.options.restarts_episodes = s.resets_automatically and !getups_take_falls;
         const timestep: f32 = model.opt.timestep;
         stepShowForFrame(&shown.show, &shown.policy, &shown.clock, timestep, dt);
+        // His get-ups, after the frame's steps: a lie down and still given one, a played one left for home.
+        if (comptime !is_browser) {
+            if (s.getups) |getups| {
+                getups.update(s.gpa, &shown.show, timestep, s.gives_getups);
+            }
+        }
     }
 
     z.clearViewport(f, s.look.background);
@@ -1718,12 +2208,13 @@ fn update(f: *z.Frame, s: *State) void {
     z.drawGrid(gl, 20, 0.5);
     drawFloor(gl, &s.meshes.cube, &s.transform, s.floor, s.look.floor);
     if (s.shown) |*shown| {
-        // The reference, where the character should be; then the character.
+        // The reference, where the character should be - the dance, or the way he follows, placed where the fleet
+        // places it (`robot_track.Fleet.referenceAt`); then the character.
         const fleet: *track.Fleet = shown.show.fleet;
-        const character_frame: usize = fleet.frame[0];
-        const last_frame: usize = s.clip.frame_count - 1;
-        const frame: usize = @min(character_frame, last_frame);
-        @memcpy(s.ghost.joint_positions, s.clip.pose(frame));
+        const character: usize = 0;
+        const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
+        fleet.referenceAt(reference_clip, character);
+        @memcpy(s.ghost.joint_positions, fleet.reference.data.joint_positions);
         s.ghost.stage = .stale;
         rbt.kinematics(model, &s.ghost);
         drawRobot(gl, model, &s.meshes, &s.transform, &s.ghost, s.look.reference);

@@ -17,7 +17,7 @@ const Vec3 = zm.Vec3;
 const c_zero = zm.c_zero;
 const cabs = zm.cabs;
 const clamp01 = zm.clamp01;
-const cmandelbrot_step = zm.cmandelbrot_step;
+const cmandelbrotStep = zm.cmandelbrotStep;
 const cnorm2 = zm.cnorm2;
 const float = zm.float;
 const fract = zm.fract;
@@ -111,7 +111,7 @@ pub fn shaderMain(io_in: Io) Out {
         }
         // Escape radius^2 = 128 (|z| > ~11.3). Large enough that the
         // log-log smooth-iteration term below stays accurate, small enough
-        // that squaring in cmandelbrot_step CANNOT overflow f32 to inf: a
+        // that squaring in cmandelbrotStep CANNOT overflow f32 to inf: a
         // bailout at |z|^2=256 (the old value) let z reach ~16, and on the
         // boundary the NEXT square plus accumulated growth could push cmul
         // to inf -> inf-inf = NaN -> `NaN > 256` is false -> escape never
@@ -122,7 +122,7 @@ pub fn shaderMain(io_in: Io) Out {
             escaped = 1;
             break;
         }
-        z = cmandelbrot_step(z, c_complex);
+        z = cmandelbrotStep(z, c_complex);
         n += 1.0;
     }
 

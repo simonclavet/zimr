@@ -6505,7 +6505,7 @@ test "zn LatentRollout: the encoder learns through the rollout's start only, the
     var graph: Graph(f64) = .init(arena);
     const built: RolloutFixture.Built = try fixture.build(&graph, .trained, arena);
     const loss: Var = built.rollout.consistency;
-    // The dynamics: the right gradient by finite differences, and a connected one (L15). Finite differences are
+    // The dynamics: the right gradient by finite differences, and a connected one. Finite differences are
     // NOT an answer for the encoder - nudging its weights also moves the detached targets (their forward pass copies
     // the new value), which is the very dependence the stop-gradient removes - so the encoder's answers follow.
     for (built.dynamics_bound) |parameter| {

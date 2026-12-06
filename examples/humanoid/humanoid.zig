@@ -863,7 +863,7 @@ fn balanceWeights() mpc.Weights {
     return .{ .state = &holder.s, .control = &holder.c, .terminal = &holder.t };
 }
 
-fn plan_cop(plan: *const mpc.BalancePlan, axis: usize) f32 {
+fn planCentreOfPressure(plan: *const mpc.BalancePlan, axis: usize) f32 {
     return plan.ctrl[mpc.lipm_cop_offset + axis];
 }
 
@@ -943,7 +943,7 @@ fn control(s: *State) void {
         0.02,
         2,
     );
-    s.want_cop = .{ plan_cop(&s.balance_plan, 0), plan_cop(&s.balance_plan, 1) };
+    s.want_cop = .{ planCentreOfPressure(&s.balance_plan, 0), planCentreOfPressure(&s.balance_plan, 1) };
 
     // * THE LOAD IS THE SUM OF ALL FOUR ROWS PER CONTACT. `rows_per_contact` is a pyramid
     // friction basis, not `[normal, tangent, tangent, ...]` - row 0 alone reads exactly a FIFTH of

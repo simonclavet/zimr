@@ -5811,7 +5811,7 @@ pub const DockNode = struct {
     leaf: ?LeafData = null,
 
     /// per-node flags constraining behavior.
-    /// Flat packed struct, no Shared/Local/Local-in-Windows tier
+    /// Flat bitpack struct, no Shared/Local/Local-in-Windows tier
     /// system imgui has - JUSTIFIED simplification. See
     /// `DockNodeFlags` doc.
     flags: DockNodeFlags = .{},
@@ -8831,7 +8831,7 @@ pub const WindowHandle = struct {
 /// system - `pending_persistence`'s key is `[]const u8` but we
 /// allocated `[]u8`, so the free call needs `@constCast`. Kept
 /// in one place so the cast doesn't proliferate.
-fn gpa_free_key_safely(ctx: *UiContext, key: []const u8) void {
+fn freePendingKey(ctx: *UiContext, key: []const u8) void {
     ctx.gpa.free(@constCast(key));
 }
 
@@ -8855,7 +8855,7 @@ pub fn takeFor(ctx: *UiContext, title: []const u8) ?PersistedWindow {
     // the return - but that'd complicate the call site for no
     // real win (callers ignore `name` entirely).
     var result: PersistedWindow = entry.value;
-    gpa_free_key_safely(ctx, entry.key);
+    freePendingKey(ctx, entry.key);
     result.name = ""; // explicitly clobber to prevent UAF reads
     return result;
 }
@@ -9915,7 +9915,7 @@ pub const SplitResult = struct { a: Id, b: Id };
 ///   NoDockingSplitOther (we don't have "split other")
 ///   NoDockingOverOther (we don't have "over other")
 ///   NoDockingOverEmpty (we don't have "over empty")
-pub const DockNodeFlags = packed struct(u16) {
+pub const DockNodeFlags = bitpack struct(u16) {
     /// Prevent the user from splitting this node. The center
     /// (dock-as-tab) zone still works on this node's leaves; the
     /// top/right/bottom/left split zones are hidden + skipped in
@@ -44707,7 +44707,7 @@ test "5.5h: undock via dockBuilderRemoveNode restores pre-dock rect" {
     try expectEqual(@as(?Id, null), w.dock_node_id);
 }
 
-test "5.5f: DockNodeFlags packed struct round-trips through u16" {
+test "5.5f: DockNodeFlags bitpack struct round-trips through u16" {
     const flags: DockNodeFlags = .{
         .no_split = true,
         .no_tab_bar = true,

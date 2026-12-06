@@ -1,0 +1,13 @@
+from,to,switches,switches_a_minute,closest_takes_steps,steps_at_switch
+dance,get-up,4,5.000,0.00,17.83
+dance,walk,0,0.000,1.38,
+dance,run,0,0.000,1.64,
+get-up,dance,0,0.000,0.00,
+get-up,walk,0,0.000,1.18,
+get-up,run,0,0.000,2.08,
+walk,dance,0,0.000,1.38,
+walk,get-up,1,1.250,1.18,10.52
+walk,run,0,0.000,1.61,
+run,dance,0,0.000,1.64,
+run,get-up,0,0.000,2.08,
+run,walk,0,0.000,1.61,

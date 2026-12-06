@@ -1493,6 +1493,14 @@
       "functions": []
     },
     {
+      "name": "zimrnum_flow",
+      "module": "compute",
+      "stars": 2,
+      "title": "zimr - zimrnum flow",
+      "description": "draw a density and watch the noise flow into it: the flow matching field in closed form, kept up with your drawing as you draw",
+      "functions": []
+    },
+    {
       "name": "zimrnum_train",
       "module": "compute",
       "stars": 2,

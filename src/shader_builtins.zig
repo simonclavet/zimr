@@ -59,7 +59,7 @@ const Vec2 = zm.Vec2;
 /// NonReadable/NonWritable decorations, not the image-type access qualifier
 /// (`.read_only`/`.write_only` are OpenCL-only and reject on `spirv32-vulkan`).
 pub fn Texture2D() type {
-    if (comptime !builtin.target.cpu.arch.isSpirV()) {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
         return opaque {};
     }
     return @SpirvType(.{ .image = .{
@@ -75,7 +75,7 @@ pub fn Texture2D() type {
 
 /// The SPIR-V sampler type - a `sampler` binding in WGSL.
 pub fn Sampler() type {
-    if (comptime !builtin.target.cpu.arch.isSpirV()) {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
         return opaque {};
     }
     return @SpirvType(.sampler);
@@ -85,7 +85,7 @@ pub fn Sampler() type {
 /// `OpSampledImage` that pairs a texture with a sampler inside `sampleLod`. It
 /// is never a binding (WGSL forbids that) - it exists for one instruction.
 fn SampledImage2D() type {
-    if (comptime !builtin.target.cpu.arch.isSpirV()) {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
         return opaque {};
     }
     return @SpirvType(.{ .sampled_image = Texture2D() });
@@ -94,7 +94,7 @@ fn SampledImage2D() type {
 /// Pointer to a `Texture2D` binding. UniformConstant storage class
 /// (`addrspace(.constant)`) - where every image/sampler descriptor lives.
 pub fn Texture2DPtr() type {
-    if (comptime !builtin.target.cpu.arch.isSpirV()) {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
         return *const anyopaque;
     }
     return *addrspace(.constant) const Texture2D();
@@ -102,7 +102,7 @@ pub fn Texture2DPtr() type {
 
 /// Pointer to a `Sampler` binding (UniformConstant storage class).
 pub fn SamplerPtr() type {
-    if (comptime !builtin.target.cpu.arch.isSpirV()) {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
         return *const anyopaque;
     }
     return *addrspace(.constant) const Sampler();

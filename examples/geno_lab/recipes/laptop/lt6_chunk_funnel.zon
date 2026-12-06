@@ -1,0 +1,40 @@
+// LT6, THE CHUNK FLOW WITH THE FUNNEL ON, A QUARTER HOUR ON THE LAPTOP (Dec 6; robotgpu_plan.md, K3 and KN1).
+// LT5 (`lt5_chunk_short.zon`) with one line more: the funnel (B594) - a quarter of every batch's windows pushed off the
+// takes at their first frame and eased back onto them, so that both networks learn a way back from frames no take
+// holds. LT5's rollouts drifted with nothing to pull them back - the hips' height falling in 22 of 24, the legs'
+// rotations moving together, the largest number never growing: F13 at a quarter hour's size.
+// WHAT IT SAYS: whether the funnel is the restoring force the chunk chain lacks - the same reading of its raw
+// rollouts as LT5's (the columns that drift, the hips' height by rollout, the largest number chunk by chunk), its
+// curve's lowest hips, and its get-ups, against LT5's at the same updates.
+// The takes in the bench's folder getups\, two folders up from this run's (zig-out\windows\getups).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 0.25,
+                .then = .stop,
+                .rollouts = 24,
+                .rollout_seconds = 20,
+                .curve_minutes = 3,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .funnel = .{ .share = 0.25 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../getups",
+            .takes = .{
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

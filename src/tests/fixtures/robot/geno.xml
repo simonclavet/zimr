@@ -4,7 +4,7 @@
     <geom name="floor" type="plane" size="20 20 0.1"/>
     <body name="Hips" pos="0.000136 0.021367 0.855290" quat="0.7190179 0.6949371 0.0066784 0.0055692">
       <freejoint/>
-      <inertial pos="0.000000 0.044457 0.024092" mass="4.45589" fullinertia="1.416881e-2 4.166509e-2 3.345195e-2 0.000000e0 0.000000e0 4.219764e-4"/>
+      <inertial pos="0.000000 0.044457 0.024092" mass="4.45589" fullinertia="1.416881e-2 4.166509e-2 3.345194e-2 0.000000e0 0.000000e0 4.219764e-4"/>
       <geom name="Hips" type="sphere" pos="0.000000 0.025090 0.020067" size="0.083130" mass="0"/>
       <body name="Spine" pos="0.000000 0.088142 -0.020800" quat="0.9998620 0.0151347 -0.0023620 0.0064243">
         <joint name="Spine" type="ball" range="0 11.21" armature="0.01" damping="0.2"/>
@@ -13,14 +13,14 @@
         <body name="Spine1" pos="0.000000 0.088441 -0.000000" quat="0.9999121 0.0123071 -0.0048690 -0.0007149">
           <joint name="Spine1" type="ball" range="0 18.96" armature="0.01" damping="0.2"/>
           <inertial pos="0.000000 0.059312 0.062439" mass="4.55067" fullinertia="1.594185e-2 2.975274e-2 2.435049e-2 0.000000e0 0.000000e0 2.502705e-4"/>
-          <geom name="Spine1" type="capsule" fromto="-0.034918 0.071457 0.053081 0.034918 0.071457 0.053081" size="0.082490" mass="0"/>
+          <geom name="Spine1" type="capsule" fromto="-0.034918 0.071457 0.053080 0.034918 0.071457 0.053080" size="0.082490" mass="0"/>
           <body name="Spine2" pos="0.000000 0.116823 0.000000" quat="0.9999123 0.0123117 -0.0048472 -0.0006809">
             <joint name="Spine2" type="ball" range="0 18.96" armature="0.01" damping="0.2"/>
             <inertial pos="0.000000 0.064627 0.037981" mass="5.95934" fullinertia="2.652761e-2 5.119871e-2 3.785424e-2 0.000000e0 0.000000e0 1.251421e-3"/>
             <geom name="Spine2" type="capsule" fromto="-0.035268 0.029979 0.055184 0.035268 0.029979 0.055184" size="0.112590" mass="0"/>
             <body name="Spine3" pos="0.000000 0.117467 -0.000000" quat="0.9999002 0.0123961 0.0066540 -0.0013138">
               <joint name="Spine3" type="ball" range="0 18.80" armature="0.01" damping="0.2"/>
-              <inertial pos="0.000000 0.054869 0.005577" mass="6.54204" fullinertia="3.225313e-2 6.693120e-2 4.849690e-2 0.000000e0 0.000000e0 7.612631e-6"/>
+              <inertial pos="0.000000 0.054869 0.005577" mass="6.54204" fullinertia="3.225313e-2 6.693120e-2 4.849689e-2 0.000000e0 0.000000e0 7.612631e-6"/>
               <geom name="Spine3" type="capsule" fromto="-0.043998 0.026367 0.022487 0.043998 0.026367 0.022487" size="0.129550" mass="0"/>
               <body name="Neck" pos="0.000000 0.176583 -0.000001" quat="0.9999711 -0.0009803 -0.0016147 -0.0073652">
                 <joint name="Neck" type="ball" range="0 26.45" armature="0.01" damping="0.2"/>
@@ -38,7 +38,7 @@
               </body>
               <body name="RightShoulder" pos="-0.026254 0.111752 -0.000000" quat="0.7207133 -0.0480071 -0.0200096 0.6912795">
                 <joint name="RightShoulder" type="ball" range="0 51.58" armature="0.01" damping="0.2"/>
-                <inertial pos="0.029062 0.055507 -0.017611" mass="1.41054" fullinertia="7.010372e-3 2.607496e-3 5.595553e-3 5.521726e-4 6.539853e-5 -9.981945e-5"/>
+                <inertial pos="0.029062 0.055507 -0.017611" mass="1.41054" fullinertia="7.010372e-3 2.607496e-3 5.595553e-3 5.521726e-4 6.539853e-5 -9.981944e-5"/>
                 <body name="RightArm" pos="-0.000000 0.106242 0.000000" quat="0.9174249 -0.0166565 -0.0312683 0.3963291">
                   <joint name="RightArm" type="ball" range="0 121.39" armature="0.01" damping="0.2"/>
                   <inertial pos="-0.003360 0.111694 -0.003006" mass="2.08968" fullinertia="1.402672e-2 3.760618e-3 1.395642e-2 -1.246174e-3 1.733713e-4 2.079826e-4"/>
@@ -57,7 +57,7 @@
               </body>
               <body name="LeftShoulder" pos="0.026254 0.111752 -0.000000" quat="0.7285084 -0.0557227 0.0403427 -0.6815739">
                 <joint name="LeftShoulder" type="ball" range="0 51.58" armature="0.01" damping="0.2"/>
-                <inertial pos="-0.029062 0.055507 -0.017611" mass="1.41054" fullinertia="7.010372e-3 2.607496e-3 5.595553e-3 -5.521726e-4 -6.539853e-5 -9.981945e-5"/>
+                <inertial pos="-0.029062 0.055507 -0.017611" mass="1.41054" fullinertia="7.010372e-3 2.607496e-3 5.595553e-3 -5.521726e-4 -6.539853e-5 -9.981944e-5"/>
                 <body name="LeftArm" pos="0.000000 0.106242 0.000000" quat="0.9100260 0.0216595 0.0100473 -0.4138629">
                   <joint name="LeftArm" type="ball" range="0 121.39" armature="0.01" damping="0.2"/>
                   <inertial pos="0.005822 0.111602 -0.002647" mass="2.08968" fullinertia="1.407681e-2 3.709434e-3 1.395751e-2 1.019167e-3 -1.654364e-4 1.795594e-4"/>
@@ -89,7 +89,7 @@
           <body name="RightFoot" pos="0.000000 -0.399008 0.000000" quat="0.9829418 0.1597410 -0.0809280 0.0419338">
             <joint name="RightFoot" type="ball" range="0 71.15" armature="0.01" damping="0.2"/>
             <inertial pos="0.000225 -0.036657 0.037643" mass="1.10870" fullinertia="4.340772e-3 4.153554e-3 1.260279e-3 -1.143291e-5 1.708723e-4 -8.140456e-4"/>
-            <geom name="RightFoot" type="box" pos="-0.000034 -0.041831 0.040172" quat="0.6621741 -0.0884781 -0.7142325 0.2087321" size="0.089970 0.034900 0.036180" mass="0"/>
+            <geom name="RightFoot" type="box" pos="-0.000034 -0.041831 0.040172" quat="0.6621740 -0.0884781 -0.7142325 0.2087321" size="0.089970 0.034900 0.036180" mass="0"/>
             <body name="RightToeBase" pos="0.000000 -0.000000 0.152617" quat="0.9861133 -0.1660610 -0.0015025 0.0013379">
               <joint name="RightToeBase" type="ball" range="0 68.99" armature="0.01" damping="0.2"/>
               <inertial pos="0.000559 -0.007175 0.015025" mass="0.09339" fullinertia="2.601548e-5 5.822965e-5 4.987677e-5 -4.848067e-6 -3.074747e-6 -3.067579e-6"/>
@@ -100,7 +100,7 @@
       </body>
       <body name="LeftUpLeg" pos="0.113028 -0.000000 0.000000" quat="0.9960126 0.0217091 -0.0498111 0.0707549">
         <joint name="LeftUpLeg" type="ball" range="0 153.96" armature="0.01" damping="0.2"/>
-        <inertial pos="-0.015003 -0.158007 0.016779" mass="5.63174" fullinertia="7.246617e-2 1.778697e-2 7.108884e-2 4.927773e-3 3.546269e-4 -8.841917e-3"/>
+        <inertial pos="-0.015003 -0.158007 0.016779" mass="5.63174" fullinertia="7.246616e-2 1.778697e-2 7.108884e-2 4.927773e-3 3.546269e-4 -8.841917e-3"/>
         <geom name="LeftUpLeg" type="capsule" fromto="-0.001794 -0.064397 0.026953 -0.014655 -0.379791 -0.013069" size="0.082460" mass="0"/>
         <body name="LeftLeg" pos="0.000004 -0.382004 0.000039" quat="0.9980025 0.0504194 0.0370947 -0.0085329">
           <joint name="LeftLeg" type="ball" range="0 153.59" armature="0.01" damping="0.2"/>
@@ -109,7 +109,7 @@
           <body name="LeftFoot" pos="-0.000000 -0.399008 0.000000" quat="0.9836823 0.1637325 0.0730477 0.0149902">
             <joint name="LeftFoot" type="ball" range="0 71.15" armature="0.01" damping="0.2"/>
             <inertial pos="-0.000225 -0.036657 0.037643" mass="1.10870" fullinertia="4.340772e-3 4.153554e-3 1.260279e-3 1.143291e-5 -1.708723e-4 -8.140456e-4"/>
-            <geom name="LeftFoot" type="box" pos="0.000034 -0.041831 0.040172" quat="0.6621741 -0.0884781 0.7142325 -0.2087321" size="0.089970 0.034900 0.036180" mass="0"/>
+            <geom name="LeftFoot" type="box" pos="0.000034 -0.041831 0.040172" quat="0.6621740 -0.0884781 0.7142325 -0.2087321" size="0.089970 0.034900 0.036180" mass="0"/>
             <body name="LeftToeBase" pos="-0.000000 -0.000000 0.152617" quat="0.9840154 -0.1779332 0.0052535 -0.0050582">
               <joint name="LeftToeBase" type="ball" range="0 68.99" armature="0.01" damping="0.2"/>
               <inertial pos="-0.000559 -0.007175 0.015025" mass="0.09339" fullinertia="2.601548e-5 5.822965e-5 4.987677e-5 4.848067e-6 3.074747e-6 -3.067579e-6"/>

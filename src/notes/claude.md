@@ -424,6 +424,40 @@ Prior arc (`src/notes/mocap_plan.md`, §11-12): BVH/FBX loading, skinning, and t
                                                      (the shard count must differ from the last run's, or a passed
                                                      run is cached and nothing is timed)
 
+★★★ **THE SANDBOX's LOOP (Dec 3) - a minute a turn, the heavy checks every five turns.** Measured in the cloud
+sandbox (2 cores, 8 GB), where a gate took ~15 minutes and `robot_tests` compiles only with LLVM, in five:
+
+    EVERY TURN, what the change reaches (about a minute):
+    zbuild lint-check                                      2-30 s
+    zbuild geno-trainer-layout -j1                         20 s - the trainer in Debug on Zig's own backend
+    zbuild test-<stem> -Dtest-optimize=Debug -Dtest-llvm=false [-Dtest-filter=...]
+                                                           Zig's own backend: robot_lab 40 s (495 tests, two
+                                                           processes), character_flow 10 s - seconds to compile
+    zbuild test-gpu_learn_tests -Dtest-optimize=Debug -Dtest-llvm=true -Dtest-filter=...
+                                                           the kit's roots need LLVM (Zig's own backend
+                                                           miscompiles them, Nov 17): 30 s and more
+    zig build test-fast -Dfast-root=src/robot_tests.zig -Dtest-llvm=true -Dtest-filter=... --summary all
+                                                           THE ROBOT FAMILY's ROOT IN ONE COMPILE (5 min, 4 GB at
+                                                           its peak, Dec 5): the kit's tests, the trainer's and
+                                                           kit_mlp's in one binary. The filter is the run's
+                                                           argument, not the compile's: every filter after the
+                                                           first runs in a second, so a batch's tests by name are
+                                                           one compile. `--summary all` shows the passes and skips
+    EVERY FIVE TURNS, or when a change can only be seen there:
+    zbuild geno-trainer -Dtrainer-portable=true -j1        3 min - the release trainer, for a dry run
+    the dry run                                            3-5 min; a live recipe under `ulimit -v 7000000`
+    zbuild vk-host-test -Dtest-filter=...                  2 min to build, 20-60 s a check on lavapipe. Silent
+                                                           where it passes: to read each check's line and time,
+                                                           run the binary it built
+                                                           (`.zig-cache/o/<hash>/vk_host_test --filter=...`)
+    NEVER HERE - on Simon's machine:
+    the gate, `zig build test` (src/tests.zig), `test-everything`, and `robot_tests` whole - unfiltered, with its
+    slow tests (Zig's own backend crashes on it; with LLVM it compiles here, as above)
+
+`zbuild test-times -Dfast-root=src/<root>.zig ...` prints a root's tests by time after its run (the test plan's
+section 9): read it before trimming a suite. And between the checks, the code is read before it is run: every
+changed function reviewed once more, end to end, before the turn ends.
+
 ★ **WHILE WORKING ON ROBOTGPU, RUN ITS ROOT ALONE**: `-Dfast-root=src/robotgpu_tests.zig` - its own tests and
 nothing else (it reaches the MJCF importer as the `robot_import` module, so the importer's tests stay in theirs).
 The robot family (`src/robot_tests.zig`) runs only when robot.zig itself changes, as a bitwise gate - with
@@ -441,11 +475,15 @@ tests by default since Oct 31 - one learning test took 167 of its 204 s and is a
   for the whole first. `zbuild` now passes `-j<CPUs>` unless the arguments name a count (`jobCountPlace`). A plain
   `zig build` still has the default: give it `-j<CPUs>` by hand.
 * **Other roots' tests rode along.** A test binary holds the tests of every file its root reaches by path: the robot
-  family ran 131 of codecs' tests (27 s), all of which `test-codecs` runs. build.zig's `tests_run_elsewhere` names
-  such a root and its tests' prefix, and every other fast root's run is given `--skip-prefix` with it.
-* **One suite holds the others.** `test-robot_track_resident_tests` holds every test of robot_lab,
-  robot_latent_kit_tests, robot_latent and the files they reach (634 tests): running `test-robot_lab` and
-  `test-robot_latent_kit_tests` beside it ran 195 s of tests a second time. Run it alone.
+  family ran 131 of codecs' tests (27 s), all of which `test-codecs` runs. Since Dec 6 every test runs in ONE fast
+  binary, its own file's root (the robot union for the union's members): build.zig's `owned_stems` gives every other
+  fast run a `--skip-prefix=<stem>.` for it - `test-times` had found 1,740 of 5,518 test runs repeating another
+  binary's. NOT the engine's binary (`src/tests.zig`): its `refAllDecls` reaches tests the owning roots never include,
+  and leaving out `codecs.` and `spv2wgsl.` there dropped 53 tests that ran nowhere else.
+* **One suite holds the others - until Dec 6.** `test-robot_track_resident_tests` held every test of robot_lab,
+  robot_latent_kit_tests, robot_latent and the files they reach (634 tests), and running `test-robot_lab` and
+  `test-robot_latent_kit_tests` beside it ran 195 s of tests a second time. Now each `test-<stem>` runs its own file's
+  tests alone, so the three side by side run each test once.
 And eight slow learner tests shrunk to what their checks need (fewer decisions, starts or rounds): 51 s to 23 s.
 
 ★★★ **THE ROBOT FAMILY'S BINARY RUNS AS `-Dtest-shards` PROCESSES (Oct 11).** The robot family is one
@@ -521,30 +559,42 @@ steps in this file. Name a new plan here when work on it begins; finished plans 
 
 **ACTIVE**
 
-THE TWO CURRENT PLANS (Simon, Nov 22): the mocap tracking plan, `robotgpu_plan.md` (v4), and the flow-matching
-character plan, `flowmatching_kinematic_character_plan.md` (v1). Both were made FINAL on Nov 22, and NEITHER IS
-STARTED: work on either begins only when Simon says go. Every other plan here, active or paused, resumes only when
-Simon names it.
+THE CURRENT PLAN: `robotgpu_plan.md`, **v7 (Dec 5), WRITTEN ON SIMON's ASK, UNDER WAY** - a shorter plan that says
+what we want to do, in order, checked against the code: the system as built, the architecture reviewed, the batches
+of work, every brainstorm idea placed in its track's bank. `C` resumes it at the first batch of its section 4 not
+marked done; its journal says what the last turn did. v6 is `archive/robotgpu_plan_v6.md`, whole - its journal, the
+nights' readings and the full text of every idea B217 to B659. Every other plan here, active or paused, resumes only
+when Simon names it.
 
-- `robotgpu_plan.md` - **ONE OF THE TWO CURRENT PLANS: the mocap tracking plan (v4, FINAL Nov 22; not started).** The
-  SuperMimic foundation on the GPU simulator: MuJoCo Warp's simulator in zimr, native and web, its CPU twin robot.zig
-  to the bit, and the tracker trained on it; v1-v3 in `archive/`, with the tracking plan it absorbed
-  (`rl_track_plan_v6.md`, Nov 2) and that plan's day-by-day `rl_track_journal.md`. Its goal, scoreboard and gates
-  (section 0), v3 summarised (1), the rules in force (2), where the work stands - the first check of the foundation's
-  world model, data and iteration (4) - and what remains, in order (5): S4 in five turns and the second check, S5-S9,
-  the foundation's runs and ablations against BlinkMimic's curve, then our ideas on top as "+X" runs, T1-T11. Its
-  decisions (10) and journal (11) are in the plan.
+- `robotgpu_plan.md` - **THE CURRENT PLAN (v7, Dec 5).** The flow proposes, the physics chooses, the student keeps.
+  A kinematic flow draws get-ups from a fallen body's own pose; the tracker follows them through slots of the clip
+  tables; what the body did is kept and the flow refit on it; planners help within a budget; a student action flow
+  is taught the tracker's clean decisions as PD targets and runs alone. Five first-class citizens (Simon, Nov 29):
+  the skip model, the action filter, joint stiffness as part of the action, planning, SuperMimic's start bins. Its
+  sections: the goal and the proof's links (1), the system as built (2), the architecture reviewed, findings F1 to
+  F12 (3), the order of the work - batches, N8's table, the ninth night (4), the tracks with their steps and banks
+  - S the student, K the kinematic flow, H the hand-off, W the helper, A the tracker, N the navigator, E the
+  experiments, C the code, J the skip model, parked (5) - decisions and questions (6), the rules of the work (7),
+  where v6's ids went (8), the annex and references (9), the journal (10). v1-v6 are in `archive/`, with the
+  tracking plan they absorbed (`rl_track_plan_v6.md`, Nov 2) and that plan's day-by-day `rl_track_journal.md`.
 
-- `flowmatching_kinematic_character_plan.md` - **ONE OF THE TWO CURRENT PLANS: the flow-matching character (v1, FINAL
-  Nov 22; not started).** The Control Operators paper's flow-matching kinematic character in zimr, built on geno_lab's
-  examples and zimrnum's GPU learning kit, everything on the GPU: navigation first, and in the end its output tracked
-  in physics by the mocap tracking plan's tracker. Its stages start at F0, on Simon's go; its decisions, stages and
-  journal are in the plan.
+- `flowmatching_kinematic_character_plan.md` - **the flow-matching character (v1, FINAL Nov 22): the current plan's
+  ANNEX.** The Control Operators paper's flow-matching kinematic character in zimr, on geno_lab's examples and
+  zimrnum's GPU learning kit, everything on the GPU. v6 merged its goals, decisions and stages in as Track K (K n is
+  its F n) and its hand-off as Track H (H n is its T n), and v7 keeps those names; the file keeps the design -
+  shapes, kernels, files, speed levers, risks - which v7's Track N (the navigator) reads. The order and the decisions
+  are the current plan's, and where the two differ the current plan wins.
 
 - `zimrnum_fit_plan.md` - **written, being verified (S0-S4 written Nov 22; in the launcher).** `examples/zimrnum_fit`:
   draw y = f(x) and an MLP on the GPU learning kit fits it live, with a CPU/GPU toggle - and THE worker tutorial: the
   CPU trains the GPU's own kernels, through their CPU twin, in a jobs.zig job (a Web Worker, or a thread natively), at
   60 fps. What remains is the plan's "WHAT REMAINS" list, under its status line.
+
+- `zimrnum_flow_plan.md` - **FINAL Dec 6, being implemented on Simon's go (S1a since Dec 6).** `examples/zimrnum_flow`:
+  draw a 1-D density and watch N(0, 1) flow into it - particles falling through the velocity field into bins, the
+  optimal transport map in their colours - from an exact closed form, from counting (no network), and from the kit's
+  MLP by flow matching and by Improved Mean Flows (the robot's own mean flow kernels), on the GPU or the CPU. Its
+  journal says which stage is next.
 
 - `linux_port_plan.md` - **being implemented (since Nov 1, Simon: "implement carefully").** `platforms_plan.md`'s
   Phase D in detail: zimr on Linux through X11 (Xlib) and Vulkan, built and checked from Windows, run in WSL first.
@@ -3153,6 +3203,66 @@ accesses; the global form - a bare name inside - matched 3, all `perf_obj_handle
 result and the diagnostics live in the arena (no `parse.free`, no `Diagnostics.deinit`), `Diagnostics` is declared
 `= undefined` (its `errors` field has no default), and `.diagnostics` can no longer be null. Diagnostics print
 through `diagnostics.fmt(path)`, not `{f}` on the value.
+
+### 0.18.0-dev.1272 (Nov 22, from dev.753) — `bitpack`, AND ONE SILENT c2js BREAK
+
+`0.18.0-dev.1272+2ff397f75`. `build.zig.zon`'s `minimum_zig_version` names it: the tree no longer parses on 753.
+
+★★ **Tier 2: `packed` IS NOW `bitpack`.** `zig fmt` migrates `packed struct` / `packed union` to `bitpack struct` /
+`bitpack union` (50 files, the `.zon` recipes reflowed alongside). `std.lang.Type.ContainerLayout.@"packed"` is
+`.@"bitpack"` (zimr compares only `.@"extern"`). `tools/vk_gen.zig` EMITS the keyword - fixed there too, or the next
+`vk.zig` regeneration undoes the migration. The comments say "bitpack struct" now.
+
+★ **Tier 1, four renames:** `Io.Dir.Walker.deinit(io)` takes the `Io`; `process.Child.Term.success()` is the
+declaration `Term.success`, compared as `term.eql(.success)`; `Target.Cpu.Arch.isSpirV` is `isSpirv`; the AST's
+`.array_cat` is `.cat` (zimrlint's child walkers). `**` no longer tokenizes at all - zimrlint's raw-byte `array-mult`
+scan already retired it. The parser now groups operators (`%` does not chain, comparisons do not associate); the tree
+parsed clean under it.
+
+★★★ **Tier 3: `c2js-canary` PASSED, `c2js-diff` did not.** The C backend now declares the address of a const array's
+fn-ptr element as `int32_t (*const *t5)(int32_t)`. c2js's fn-ptr declarator scan counted stars and stopped at the
+`const`, so `t5` was never declared: `fnptr_array` threw `t5 is not defined`. Fixed by stepping over pointer
+qualifiers (`isPointerQualifier`). No shipped host (bridge, worklet, jobs worker) contains the form yet - grep a new
+bump's C for `\(\*(const|volatile|restrict)`.
+
+★★ **"failed command:" IS NOT A FAILURE ANY MORE.** The build runner (now `lib/compiler/Maker/`) prints any step that
+wrote to stderr under a `+- run ... stderr` heading followed by `failed command: <argv>` - on a step that PASSED.
+vk-host-test's checks print their gaps, so every run of it shows the label. A failure has an `error:` line and a
+non-zero exit from `zig build`; zbuild's exit code follows `zig build`'s. Read those, never the label.
+
+★ **The smoke runner names a trap's cause now.** A trap used to show only a wasm stack. `runner.mjs` keeps everything
+the wasm writes (`js_log` and WASI `fd_write`) and, on a trap, prints its tail - the `assertf` message with file:line -
+and every import it had no shim for (each answered 0, an `.invalid` handle). That is how zimrnum_fit's missing shim for
+`js_device_create_compute_pipeline_async` showed itself in one run.
+
+★ Unchanged: `zig.h`'s surface is the same 847 `zig_*` names; the 1980 storage-block WGSL shape (read by hand in
+`fluid_sort`); graphics bindings spread over groups 0-2; `wgpu_bringup` 202 init / ~28.0 per frame, as on every
+toolchain since 2125. Measured on 2 CPUs: build runner 74 s, hello-world 56 s (3.38 MB), launcher 135 s (20.0 MB,
+zero `/*?`), `check` 1124 steps under 4 minutes, `tripwires` 538/538. `fluid_gpu` (the old call-profile reference) is
+now `sph_fluid_2d` / `fluid_sort`: init 4178 / ~4.2 and 4333 / ~3.9 per frame.
+
+## ★★★ A BARRIER MUST NOT SIT DEEP IN `if`s ONCE TRANSLATED - BRANCHES IN UNROLLED CODE PUT IT THERE
+
+spv2wgsl nests everything after a branch inside an `if` on a block variable. A branch inside an `inline for` is copied
+once per iteration, so a kernel whose unrolled slab load called `inputAffine` (an early return) came out with its
+barriers TEN `if`s deep. The WGSL is valid - Tint accepts the conditions as uniform, naga's translation of it ran right
+on lavapipe - but Simon's phone (Chrome, its GPU's driver) computed `dense_fwd_tiled` wrongly: 1.7 off at layer 1,
+while the plain `dense_fwd` was right. Every kernel known good on that phone has its barriers one or two `if`s deep.
+
+THE RULE: anything before a barrier in a compute kernel - above all inside an `inline for` - is free of branches. Use
+the masked idioms the kernels already use: an index times `ok` (a disabled read collapses to 0), `@intFromBool` (it
+lowers to a select), a value times `maskFloat`, or bits chosen by a mask (`zn_mlp.inputAffineMasked`) when the result
+must be exact. After changing such a kernel, measure the translation: the depth of each `workgroupBarrier` in the
+kernel's `compute.wgsl` (count the `if` blocks open at that line). The device check in zimrnum_fit
+(`DeviceCheck`, `ForwardProbe`) is how the phone told us; use it, or a page like it, before trusting a new kernel there.
+
+★★ **NO GATE TYPE-CHECKS THE WGSL.** spv2wgsl translated `OpNot` (a u32's `~`) as `!` until Nov 22; the corpus,
+the smoke run and every build passed it, and Chrome refused the module. The smoke runner's GPU is a stand-in that
+never compiles WGSL. Before sending a page whose kernels or shaders changed, validate the translation: build naga
+(`cargo install naga-cli --version 30.0.2 --root <dir> --locked`, about 3 minutes from crates.io; a sandbox oracle,
+not part of zimr) and run it over every `.wgsl` the build produced. To check the WGSL computes right, not only that
+it parses: `naga <kernel>.wgsl <kernel>.spv`, put that SPIR-V in the kernel's table entry in place of its own, and
+run vk-host-test's checks on lavapipe.
 
 ## ★★★ A SELF-REFERENTIAL `State` MUST BE BUILT IN THE GLOBAL, NEVER COPIED INTO IT
 

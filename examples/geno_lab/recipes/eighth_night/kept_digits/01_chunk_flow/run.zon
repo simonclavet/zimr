@@ -1,0 +1,30 @@
+// The eighth night's run 1 for a sandbox dry run: the database's takes cut to 300 frames.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 6,
+                .then = .stop,
+                .rollouts = 24,
+                .rollout_seconds = 20,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+            },
+        },
+        .getup_database = .{
+            .folder = "../../getups",
+            .takes = .{
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 300 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 300 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 300 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 300 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 300 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

@@ -1,0 +1,95 @@
+// THE SEARCH ON THE TRUE PHYSICS (robotgpu_plan.md, P0), POINT 2 OF ITS CURVE: MORE CANDIDATES, REPLANNED MORE OFTEN.
+// Every character a planner acting from its plans alone (`planning.alone`): MPPI through the simulator itself, about
+// the servo - each replan's candidates copied from the planner's own state and run ahead in the device's physics,
+// scored by SuperMimic's reward at the policy's discount, a lost reference costing 300 - and the plan their weighted
+// mean, followed whole. No network acts and nothing the planners use learns, so what the characters do is what the
+// search reaches at its budget: here 64 candidates, one round, 3 knots over 8 decisions, a replan every 2 - point 1
+// with four times its candidates, replanned twice as often.
+// The world model learns from the planners' records and lookaheads, the policy from their labels - the planners'
+// student, judged at the run's end - in a first phase that lasts the run.
+// THE CURVE's FOUR POINTS share this recipe but for their budget (P, C, R, H, I: planners, candidates, rounds,
+// horizon, replan interval): 1 (32, 16, 1, 8, 4), 2 (32, 64, 1, 8, 2), 3 (32, 64, 3, 16, 2), 4 (8, 256, 3, 16, 2).
+// WHAT IT SAYS: the characters' failures a second and their tracking (log.csv's `failures`, `steps_watched`,
+// `character_reward`, `character_body_error`) at the budget; the curve's shape says what is short - the search, the
+// horizon, or the objective.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .return_distance_weight = 0,
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 1,
+            .return_steps = 0,
+            .candidate_batch_share = 0.25,
+            // Thirty-two characters, every one a planner: 2,048 candidate worlds beside them.
+            .characters = 32,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // The foundation's world model and its batches (V9's), learning from the planners' data alone.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // The foundation's objective and action (V9): SuperMimic's reward without its critic; the action filter
+            // at 0.25 and the stiffnesses' at 0.5 - the planners' plans pass through it as the policy's choices do,
+            // in the characters and in their candidates alike - the imagined actions at the collection's noise.
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            .seed = 1,
+            // THE PLANNERS, ALONE: whole actions about the servo, every plan followed at every decision. The
+            // candidates' noise at one and a half of the characters' exploration spread a knot (0.09 rad), the
+            // newest 4 lookaheads of every candidate kept for the world model's batches.
+            .teacher = .{
+                .planners = 32,
+                .lookaheads_kept = 4,
+                .planning = .{
+                    .alone = true,
+                    .candidates_per_planner = 64,
+                    .replan_interval = 2,
+                    .rounds = 1,
+                    .round_spread_share = 0.5,
+                    .shape = .{ .knot_count = 3, .horizon = 8 },
+                    .drawing = .{ .offset_noise_spreads = 1.5 },
+                    .loss_cost = 300,
+                },
+            },
+            // A first phase that lasts the run: the policy learns from the planners' labels alone, the world model
+            // from their records and lookaheads, and the gate - measured - never opens.
+            .phases = .{ .enabled = true, .phase_one_iterations = 1000000, .gate = .{ .passes_needed = 0 } },
+        },
+    },
+    .controls = .{
+        // Twenty minutes of training: the search's cost, not the iteration, bounds a point of the curve.
+        .stop_after_hours = 0.33,
+        // Judged at its end alone - the planners' student - its interval past any iteration the run reaches; no
+        // pushes: the probe is the foundation's question, not the search's.
+        .judge = .{ .at_iterations = .{}, .every_iterations = 1000000 },
+        .probe = .{ .speeds = .{}, .return_seconds = 0 },
+        .checkpoint_every_iterations = 0,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

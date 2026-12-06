@@ -108,6 +108,15 @@ const pairs = [_]Pair{
             // The quaternion helpers robot.zig re-exports (`rotateQuatByAngularVel`, `twoAxis`, `fromTwoAxis`).
             "src/zimrmath.zig",
             "tools/geno_trainer.zig",
+            // What a run left alone for hours asks of the computer (`optOutOfPowerThrottling`, the console's mode).
+            "src/native_os.zig",
+            // The kinematic flow: the pose and its statistics, the flow on the kit.
+            "src/character_flow.zig",
+            "src/character_flow_kit.zig",
+            // The device's ways (`beginWorldWay`), which the ways' section folds.
+            "src/robotgpu.zig",
+            // The ways in a replan on the device (`PlannerWays`, `WayStand`, the replan's steps).
+            "src/robotgpu_host.zig",
         },
     },
 };

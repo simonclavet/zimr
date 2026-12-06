@@ -1917,7 +1917,7 @@ fn childNodes(
         .less_or_equal,
         .greater_or_equal,
         .merge_error_sets,
-        .array_cat,
+        .cat,
         .add_wrap,
         .sub_wrap,
         .mul_wrap,
@@ -2219,7 +2219,7 @@ fn allChildren(ast: *const Ast, node: Index, buffer: *ChildBuffer) ChildIterator
         .mul_sat,
         .add,
         .sub,
-        .array_cat,
+        .cat,
         .add_wrap,
         .sub_wrap,
         .add_sat,
@@ -5038,7 +5038,7 @@ fn walkContainerChildren(
     const ast: *const Ast = ctx.ast;
     var member_buffer: [2]Index = undefined;
     const declaration: Ast.full.ContainerDecl = ast.fullContainerDecl(&member_buffer, container) orelse return;
-    // `enum(u8)`'s tag type, `union(E)`'s enum, a packed struct's backing integer: an expression like any other.
+    // `enum(u8)`'s tag type, `union(E)`'s enum, a bitpack struct's backing integer: an expression like any other.
     if (declaration.ast.arg.unwrap()) |argument| {
         try walkNode(ctx, argument, .expression, fn_depth);
     }
@@ -7456,7 +7456,7 @@ fn enclosingBlockOpener(ast: *const Ast, token: u32) []const u8 {
                                 .keyword_return => "the members of a container in a `return`",
                                 .equal => "the members of a container after '='",
                                 .l_paren, .comma => "the members of a container passed as an argument",
-                                .keyword_packed, .keyword_extern => "the members of a packed/extern container",
+                                .keyword_bitpack, .keyword_extern => "the members of a bitpack/extern container",
                                 else => "the members of a container (other)",
                             };
                         },

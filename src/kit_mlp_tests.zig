@@ -57,6 +57,7 @@ const Reference = struct {
                 to[o] = switch (layer.kind) {
                     .dense_tanh => zm.tanh(acc),
                     .dense_relu => @max(acc, 0.0),
+                    .dense_elu => zm.elu(acc, 1.0),
                     .plain, .normed_mish, .normed_silu, .normed_simnorm => acc,
                 };
             }
@@ -65,6 +66,59 @@ const Reference = struct {
         @memcpy(out, from);
     }
 };
+
+test "kit_mlp: a skip network widened by inserted inputs computes what it did, whatever they hold" {
+    // A skip network of 5 inputs, three hidden layers of 8 and 4 outputs, its parameters drawn; widened by 2 inputs
+    // inserted before its last (`KitSkipNetwork.widenInputs`). On the host, the wide network given the narrow one's
+    // input with anything in the inserted columns writes exactly the narrow one's output: their weights are zero, and
+    // every product of theirs adds zero to a sum. The widened count is the wide shape's; the inserted rows of every
+    // layer's weights are zero, every other number the narrow network's.
+    const gpa: Allocator = testing_allocator;
+    const SkipNetwork = kit_mlp.KitSkipNetwork;
+    const narrow_shape: SkipNetwork.Shape = .{ .input_width = 5, .hidden_width = 8, .depth = 3, .output_width = 4 };
+    var wide_shape: SkipNetwork.Shape = narrow_shape;
+    wide_shape.input_width += 2;
+    var narrow_layout: kit_mlp.KitLayout = .{};
+    const narrow: SkipNetwork = .reserve(&narrow_layout, narrow_shape, 1);
+    var wide_layout: kit_mlp.KitLayout = .{};
+    const wide: SkipNetwork = .reserve(&wide_layout, wide_shape, 1);
+    try expectEqual(SkipNetwork.parameterCountOf(narrow_shape), narrow.parameter_count);
+    // The first layer, the two later ones and the output each read 2 inputs more: 2 x (8 + 8 + 8 + 4).
+    try expectEqual(narrow.parameter_count + 2 * (8 + 8 + 8 + 4), wide.parameter_count);
+    const narrow_params: []f32 = try gpa.alloc(f32, narrow.parameter_count);
+    defer gpa.free(narrow_params);
+    var generator: Random.DefaultPrng = .init(23);
+    const random: Random = generator.random();
+    for (narrow_params) |*number| {
+        number.* = random.floatNorm(f32) * 0.5;
+    }
+    const wide_params: []f32 = try gpa.alloc(f32, wide.parameter_count);
+    defer gpa.free(wide_params);
+    SkipNetwork.widenInputs(narrow_shape, 4, 2, narrow_params, wide_params);
+    var narrow_scratch: SkipNetwork.HostScratch = try .init(gpa, narrow_shape);
+    defer narrow_scratch.deinit(gpa);
+    var wide_scratch: SkipNetwork.HostScratch = try .init(gpa, wide_shape);
+    defer wide_scratch.deinit(gpa);
+    const narrow_input = [5]f32{ 0.3, -1.2, 0.8, 2.0, 0.25 };
+    var narrow_output: [4]f32 = undefined;
+    narrow.forwardHost(narrow_params, &narrow_input, narrow_scratch, &narrow_output);
+    // The inserted inputs hold anything: the output is the narrow network's, to the bit.
+    const inserted_values = [3][2]f32{ .{ 0, 0 }, .{ 1, 1 }, .{ -7.5, 3.25 } };
+    for (inserted_values) |inserted| {
+        const wide_input = [7]f32{ 0.3, -1.2, 0.8, 2.0, inserted[0], inserted[1], 0.25 };
+        var wide_output: [4]f32 = undefined;
+        wide.forwardHost(wide_params, &wide_input, wide_scratch, &wide_output);
+        try expectEqualSlices(f32, &narrow_output, &wide_output);
+    }
+    // The first layer's inserted rows - inputs 4 and 5, 8 weights each - are zero; its fourth input's row is the
+    // narrow network's fourth, its last the narrow network's last.
+    const first_inserted: []const f32 = wide_params[4 * 8 ..][0 .. 2 * 8];
+    for (first_inserted) |weight| {
+        try expectEqual(@as(f32, 0), weight);
+    }
+    try expectEqualSlices(f32, narrow_params[3 * 8 ..][0..8], wide_params[3 * 8 ..][0..8]);
+    try expectEqualSlices(f32, narrow_params[4 * 8 ..][0..8], wide_params[6 * 8 ..][0..8]);
+}
 
 test "kit_mlp: the kit's forward pass is the one on paper" {
     const gpa: Allocator = testing_allocator;
@@ -94,6 +148,156 @@ test "kit_mlp: the kit's forward pass is the one on paper" {
         }
     }
     try expect(worst < 1.0e-6);
+}
+
+test "kit_mlp: a dense ELU network - its outputs and its gradients as zimrnum's graph computes them" {
+    // XMimic's critic's form in small - 5 inputs, two ELU layers of 8 and 7, one linear output - started as PyTorch
+    // starts a linear layer (zimrnum's `fan_in_uniform`, written in by `writeDenseParams`), on 6 rows of inputs
+    // spread over [-3, 3], so that the hidden layers' sums fall on both sides of ELU's bend. The kit's forward, the
+    // squared error's gradient (`mse_bwd`) and its backward against zimrnum's graph of the same layers: the outputs,
+    // every weight's and bias's gradient, and the inputs' gradient, within f32's rounding. Then a FIT over the same
+    // rows (`fitApplication`): its regions those of an application less the inputs' gradient, and its backward the
+    // same parameters' gradients, bit for bit, every one written.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const rows: u32 = 6;
+    const inputs: u32 = 5;
+    const hidden = [2]u32{ 8, 7 };
+    const widths = [4]usize{ inputs, hidden[0], hidden[1], 1 };
+    // The start, as zimrnum draws it.
+    const rng: zn.Rng = .init(29);
+    var dense_layers: [3]zn.Dense(f32) = undefined;
+    for (&dense_layers, 0..) |*dense, index| {
+        const layer_rng: zn.Rng = rng.split(@intCast(index));
+        dense.* = try zn.Dense(f32).init(arena, layer_rng, widths[index], widths[index + 1], .fan_in_uniform);
+    }
+    // The data: inputs over [-3, 3], targets over [-1, 1].
+    var data_rng: Random.DefaultPrng = .init(31);
+    const random: Random = data_rng.random();
+    const input_values: zn.Tensor(f32) = try .alloc(arena, &.{ rows, inputs });
+    for (input_values.data) |*value| {
+        value.* = 6 * random.float(f32) - 3;
+    }
+    const target_values: zn.Tensor(f32) = try .alloc(arena, &.{ rows, 1 });
+    for (target_values.data) |*value| {
+        value.* = 2 * random.float(f32) - 1;
+    }
+    // THE KIT: the network, its inputs, its application, its targets and the outputs' gradient.
+    const Network: type = kit_mlp.KitNetwork(zn_mlp);
+    var layout: kit_mlp.KitLayout = .{};
+    const network: Network = try .initDense(arena, &layout, inputs, &hidden, 1, .elu);
+    const inputs_at: u32 = layout.reserveActs(rows * inputs);
+    const application_dacts_start: u32 = layout.dacts_floats;
+    const application: Network.Application = try network.application(arena, &layout, rows);
+    const fitting_dacts_start: u32 = layout.dacts_floats;
+    const fitting: Network.Application = try network.fitApplication(arena, &layout, rows);
+    const fitting_dacts_end: u32 = layout.dacts_floats;
+    const targets_at: u32 = layout.reserveActs(rows);
+    const outputs_gradient_at: u32 = layout.reserveDacts(rows);
+    const params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(params, 0);
+    network.writeDenseParams(&dense_layers, params);
+    const acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(acts, 0);
+    @memcpy(acts[inputs_at..][0 .. rows * inputs], input_values.data);
+    @memcpy(acts[targets_at..][0..rows], target_values.data);
+    var host: Host = .initCpu();
+    host.element_count = layout.largestBuffer();
+    host.upload(.params, params);
+    host.upload(.acts, acts);
+    application.forward(&host, inputs_at, 0);
+    host.params = .{
+        .rows = rows,
+        .out_dim = 1,
+        .y_off = application.outputsOffset(),
+        .t_off = targets_at,
+        .dy_off = outputs_gradient_at,
+        .loss_weight = 1,
+    };
+    host.run("mse_bwd", rows);
+    application.backward(&host, rows, inputs_at, 0, outputs_gradient_at, .overwrite);
+    // ZIMRNUM's GRAPH: the same layers through `elu` at alpha 1, the same mean squared error.
+    var graph: zn.Graph(f32) = .init(arena);
+    const input: zn.Var = try graph.parameter(input_values);
+    var attached: [3]zn.Dense(f32).Attached = undefined;
+    var layer_input: zn.Var = input;
+    for (&dense_layers, &attached, 0..) |dense, *layer_attached, index| {
+        layer_attached.* = try dense.attach(&graph, layer_input);
+        const is_last: bool = index == dense_layers.len - 1;
+        layer_input = if (is_last) layer_attached.out else try graph.elu(layer_attached.out, 1);
+    }
+    const loss: zn.Var = try graph.mseLoss(layer_input, try graph.constant(target_values));
+    try graph.backward(loss);
+    // THE COMPARISON, in units of each number's own size above 1.
+    var checks: report.Checks = .{};
+    const kit_acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const outputs: []const f32 = kit_acts[application.outputsOffset()..][0..rows];
+    for (outputs, graph.valueOf(layer_input).data, 0..) |kit_value, graph_value, row| {
+        const gap: f32 = gapInUnits(kit_value, graph_value, 1);
+        checks.holds(gap < 1e-6, "row {d}'s output {d}, the graph's {d}\n", .{ row, kit_value, graph_value });
+    }
+    const kit_grads: []const f32 = host.readLatest(.grads) orelse return error.NoReadback;
+    for (network.layers, attached, 0..) |layer, layer_attached, index| {
+        const weights_gradient: zn.Tensor(f32) = try graph.gradOf(layer_attached.weight);
+        const bias_gradient: zn.Tensor(f32) = try graph.gradOf(layer_attached.bias);
+        const weight_count: usize = weights_gradient.data.len;
+        const kit_weights: []const f32 = kit_grads[layer.weights_offset..][0..weight_count];
+        const kit_biases: []const f32 = kit_grads[layer.weights_offset + weight_count ..][0..bias_gradient.data.len];
+        var worst: f32 = 0;
+        for (kit_weights, weights_gradient.data) |kit_value, graph_value| {
+            worst = @max(worst, gapInUnits(kit_value, graph_value, 1));
+        }
+        for (kit_biases, bias_gradient.data) |kit_value, graph_value| {
+            worst = @max(worst, gapInUnits(kit_value, graph_value, 1));
+        }
+        checks.holds(worst < 1e-6, "layer {d}'s parameters' gradient: {e} off\n", .{ index, worst });
+    }
+    const kit_gradients: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
+    const inputs_gradient: []const f32 = kit_gradients[application.inputsGradientOffset()..][0 .. rows * inputs];
+    const graph_inputs_gradient: zn.Tensor(f32) = try graph.gradOf(input);
+    var worst_input: f32 = 0;
+    for (inputs_gradient, graph_inputs_gradient.data) |kit_value, graph_value| {
+        worst_input = @max(worst_input, gapInUnits(kit_value, graph_value, 1));
+    }
+    checks.holds(worst_input < 1e-6, "the inputs' gradient: {e} off\n", .{worst_input});
+    // Both of ELU's branches were taken: some hidden sums below zero, some above.
+    const first_hidden: []const f32 = kit_acts[application.layer_regions[0].outputs..][0 .. rows * hidden[0]];
+    var below: usize = 0;
+    for (first_hidden) |value| {
+        if (value < 0) {
+            below += 1;
+        }
+    }
+    checks.holds(below > 0 and below < first_hidden.len, "{d} of {d} first-layer outputs below zero\n", .{
+        below,
+        first_hidden.len,
+    });
+    // THE FIT: no region for the inputs' gradient, and every parameter's gradient as the full backward's - each
+    // written over a marker.
+    const application_dacts: u32 = fitting_dacts_start - application_dacts_start;
+    const fitting_dacts: u32 = fitting_dacts_end - fitting_dacts_start;
+    try expectEqual(application_dacts - rows * inputs, fitting_dacts);
+    const application_grads: []const f32 = try arena.dupe(f32, kit_grads[0..layout.params_floats]);
+    const markers: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(markers, nan(f32));
+    host.upload(.grads, markers);
+    fitting.forward(&host, inputs_at, 0);
+    host.params = .{
+        .rows = rows,
+        .out_dim = 1,
+        .y_off = fitting.outputsOffset(),
+        .t_off = targets_at,
+        .dy_off = outputs_gradient_at,
+        .loss_weight = 1,
+    };
+    host.run("mse_bwd", rows);
+    fitting.backward(&host, rows, inputs_at, 0, outputs_gradient_at, .overwrite);
+    const fitted_grads: []const f32 = host.readLatest(.grads) orelse return error.NoReadback;
+    checks.holds(eql(f32, fitted_grads[0..layout.params_floats], application_grads), "the fit's gradients are not " ++
+        "the full backward's\n", .{});
+    try checks.finish();
 }
 
 fn referenceLoss(
@@ -550,4 +754,63 @@ test "kit: the latent model's two joins match plain Zig, and touch nothing else"
     for (16..16 + rows * stride) |i| {
         try expectEqual(dacts[i], grads[i]);
     }
+}
+
+test "kit_mlp: networks as a file - a block comes back by its name and shape, and no other way" {
+    const NetworkFile = kit_mlp.NetworkFile;
+    const first_numbers = [5]f32{ 1.5, -2.25, 0, 3.0e-7, -4.0e12 };
+    const second_numbers = [3]f32{ 9, 8, 7 };
+    const first_shape = [3]u32{ 2, 2, 1 };
+    const second_shape = [1]u32{3};
+    const blocks = [2]NetworkFile.Block{
+        .{ .name = "policy", .shape = &first_shape, .numbers = &first_numbers },
+        .{ .name = "means", .shape = &second_shape, .numbers = &second_numbers },
+    };
+    const bytes: []u8 = try NetworkFile.encode(testing_allocator, &blocks);
+    defer testing_allocator.free(bytes);
+
+    // Each block read back whole, whatever its place in the file - to the bit.
+    var read_first: [5]f32 = undefined;
+    var read_second: [3]f32 = undefined;
+    try NetworkFile.readBlock(bytes, "means", &second_shape, &read_second);
+    try NetworkFile.readBlock(bytes, "policy", &first_shape, &read_first);
+    try expectEqualSlices(f32, &first_numbers, &read_first);
+    try expectEqualSlices(f32, &second_numbers, &read_second);
+    try expect(try NetworkFile.hasBlock(bytes, "policy"));
+    try expect(!try NetworkFile.hasBlock(bytes, "critic"));
+
+    // Refused by kind: a name the file lacks; another shape; another count of numbers - and then nothing is written.
+    var untouched = [5]f32{ 11, 12, 13, 14, 15 };
+    const other_shape = [3]u32{ 2, 2, 2 };
+    try expectError(error.BlockMissing, NetworkFile.readBlock(bytes, "critic", &first_shape, &untouched));
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(bytes, "policy", &other_shape, &untouched));
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(bytes, "policy", &first_shape, untouched[0..4]));
+    try expectEqualSlices(f32, &.{ 11, 12, 13, 14, 15 }, &untouched);
+
+    // A SHAPE GROWS AT ITS END: a count the stored shape does not hold reads as zero. The block written with three
+    // counts is read by a shape of five whose last two are zero - a reader with two later features off - and refused
+    // by one that has either on; a stored shape with more counts than are asked for is another shape.
+    const grown_shape = [5]u32{ 2, 2, 1, 0, 0 };
+    var read_grown: [5]f32 = undefined;
+    try NetworkFile.readBlock(bytes, "policy", &grown_shape, &read_grown);
+    try expectEqualSlices(f32, &first_numbers, &read_grown);
+    try expectEqual(@as(usize, 5), try NetworkFile.blockNumberCount(bytes, "policy", &grown_shape));
+    const feature_on = [5]u32{ 2, 2, 1, 0, 3 };
+    const first_feature_on = [4]u32{ 2, 2, 1, 1 };
+    const shorter_shape = [2]u32{ 2, 2 };
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(bytes, "policy", &feature_on, &untouched));
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(bytes, "policy", &first_feature_on, &untouched));
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(bytes, "policy", &shorter_shape, &untouched));
+    try expectEqualSlices(f32, &.{ 11, 12, 13, 14, 15 }, &untouched);
+
+    // Not this file: bytes cut short, bytes with something after the last block, another magic.
+    const cut_short: []const u8 = bytes[0 .. bytes.len - 4];
+    try expectError(error.NotANetworkFile, NetworkFile.readBlock(cut_short, "policy", &first_shape, &read_first));
+    const longer: []u8 = try testing_allocator.alloc(u8, bytes.len + 1);
+    defer testing_allocator.free(longer);
+    @memcpy(longer[0..bytes.len], bytes);
+    longer[bytes.len] = 0;
+    try expectError(error.NotANetworkFile, NetworkFile.readBlock(longer, "policy", &first_shape, &read_first));
+    longer[0] = 'X';
+    try expectError(error.NotANetworkFile, NetworkFile.hasBlock(longer[0..bytes.len], "policy"));
 }

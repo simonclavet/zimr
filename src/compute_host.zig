@@ -149,7 +149,16 @@ pub fn komputeKernel(comptime M: type, comptime name: []const u8) JobKernelFn(M)
     }.run;
 }
 
-/// One job kernel per name in `M.kernels`, as a table `jobs.Registry` can take.
+/// A module's NATIVE kernels (`M.native_kernels`, where it names any): kernels a device module of their own holds -
+/// the kit's tensor-core products, which use what only a native Vulkan device has - which a pipe runs by name as it
+/// runs the module's own, its CPU twin and its workers as ordinary Zig, a GPU pipe once its `initGpu` is given them
+/// beside the others. A module that names none has none.
+fn nativeKernelNames(comptime M: type) []const [:0]const u8 {
+    return if (@hasDecl(M, "native_kernels")) &M.native_kernels else &.{};
+}
+
+/// One job kernel per name in `M.kernels` and among its native kernels (`nativeKernelNames`), as a table
+/// `jobs.Registry` can take.
 ///
 /// NOTE - this is an ARRAY, and that limits composition. A page carries ONE kernel wasm, so
 /// the launcher's would have to be built from the CONCATENATED tables of every example on it:
@@ -165,9 +174,15 @@ pub fn komputeKernel(comptime M: type, comptime name: []const u8) JobKernelFn(M)
 ///
 /// The name-keyed exports still make the merge the RIGHT design (a merged wasm exports a
 /// superset of the names; nobody renumbers anything). Only the Zig to express it is missing.
-pub fn komputeTable(comptime M: type) [M.kernels.len]struct { []const u8, JobKernelFn(M) } {
-    var table: [M.kernels.len]struct { []const u8, JobKernelFn(M) } = undefined;
+pub fn komputeTable(
+    comptime M: type,
+) [M.kernels.len + nativeKernelNames(M).len]struct { []const u8, JobKernelFn(M) } {
+    const native_names: []const [:0]const u8 = nativeKernelNames(M);
+    var table: [M.kernels.len + native_names.len]struct { []const u8, JobKernelFn(M) } = undefined;
     for (M.kernels, 0..) |kernel_name, i| {
+        table[i] = .{ kernel_name, komputeKernel(M, kernel_name) };
+    }
+    for (native_names, M.kernels.len..) |kernel_name, i| {
         table[i] = .{ kernel_name, komputeKernel(M, kernel_name) };
     }
     return table;
@@ -707,6 +722,11 @@ pub fn Compute(comptime M: type) type {
         /// Whether the module names its kernels (`M.kernels`, the list its device module is compiled with). A module
         /// that does not - an example whose build lists its entries itself - runs without counts.
         const counts_dispatches: bool = @hasDecl(M, "kernels");
+        /// The module's native kernels (`nativeKernelNames`): a GPU pipe not given them by `initGpu` never runs them.
+        const native_kernel_names: []const [:0]const u8 = nativeKernelNames(M);
+        /// Whether a kernel of the module may have a stand-in (`standIn`): only where the module names its kernels,
+        /// native ones among them.
+        const has_stand_ins: bool = counts_dispatches and native_kernel_names.len > 0;
         /// Whether this build of the module has its CPU TWIN (`M.cpu_twin`; a module that does not say has one): its
         /// buffers as static arrays in the program, its kernels as host functions - what the `.cpu` and `.worker`
         /// backends run on. A GPU program whose buffers are large leaves it out: the arrays are part of the program's
@@ -721,9 +741,12 @@ pub fn Compute(comptime M: type) type {
         /// meaning.
         phase: u32 = 0,
         /// How many times each of the module's kernels has been dispatched on this pipe, by its place in
-        /// `M.kernels` (`dispatchKernel`): what a test reads to know which kernels a run really sent to its device -
-        /// a check on a CPU twin alone proves nothing about a GPU.
-        dispatch_counts: [if (counts_dispatches) M.kernels.len else 0]u32 = @splat(0),
+        /// `M.kernels` and then among its native kernels (`kernelIndex`): what a test reads to know which kernels a
+        /// run really sent to its device - a check on a CPU twin alone proves nothing about a GPU.
+        dispatch_counts: [if (counts_dispatches) M.kernels.len + native_kernel_names.len else 0]u32 = @splat(0),
+        /// STAND-INS (`standIn`): for each of the module's own kernels, the native kernel this pipe runs in its place -
+        /// by its place among every kernel (`kernelIndex`) - or none.
+        stand_ins: [if (has_stand_ins) M.kernels.len else 0]?u16 = @splat(null),
         /// Element count for slicing variable-length fields on READBACK (e.g.
         /// `num_particles`). Set once after init. This is no longer the dispatch
         /// width - that's the explicit `n` in `run(name, n)`. readLatest clamps to
@@ -750,6 +773,14 @@ pub fn Compute(comptime M: type) type {
             have_read: bool = false,
         };
 
+        /// The kernels whose pipelines wait for their first dispatch (`PipelinesMade.at_first_dispatch`): each one's
+        /// bind group layout and pipeline layout, made with the pipe, and its source - parallel to the pipe's kernels.
+        const WaitingPipelines = struct {
+            bind_group_layouts: []wgpu.BindGroupLayoutHandle,
+            pipeline_layouts: []wgpu.PipelineLayoutHandle,
+            sources: [][]const u8,
+        };
+
         const Gpu = struct {
             gpa: Allocator,
             dev: wgpu.DeviceHandle,
@@ -771,6 +802,9 @@ pub fn Compute(comptime M: type) type {
             /// when the pipe is made so, cleared by `pipelineProgress` once every pipeline is ready. No kernel is
             /// dispatched while it is set.
             pipelines_pending: bool = false,
+            /// A pipe whose pipelines are made at their first dispatch (`PipelinesMade.at_first_dispatch`): each
+            /// kernel's layouts and source until its pipeline is made.
+            waiting: ?WaitingPipelines = null,
             kernel_names: [][]const u8,
             /// One bind group PER KERNEL, parallel to `pipelines`. Each binds
             /// only the fields its kernel uses (+ the uniform), so a kernel that
@@ -866,6 +900,29 @@ pub fn Compute(comptime M: type) type {
             /// THE MACHINE's SHARE this pipe keeps to (`shareMachine`): each submission of dispatches waited for and
             /// followed by the device's rest. Null for a pipe that runs flat out.
             machine_share: ?*MachineShare = null,
+
+            /// KERNEL `kernel`'s PIPELINE, made now if it waits for its first dispatch (`WaitingPipelines`): its
+            /// module made from its source, the pipeline made in the call with the layout kept for it, then the
+            /// module and the layouts released - as a pipe made `in_the_call` does for every kernel in its `init`.
+            fn pipelineOf(gp: *Gpu, kernel: usize) wgpu.ComputePipelineHandle {
+                const made: wgpu.ComputePipelineHandle = gp.pipelines[kernel];
+                if (made != .invalid) {
+                    return made;
+                }
+                const kept: WaitingPipelines = gp.waiting orelse return made;
+                const name: []const u8 = gp.kernel_names[kernel];
+                const module: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(gp.dev, kept.sources[kernel], name);
+                assertf(module != .invalid, @src(), "kernel '{s}': WGSL module failed to compile", .{name});
+                const pipeline_layout: wgpu.PipelineLayoutHandle = kept.pipeline_layouts[kernel];
+                const pipeline: wgpu.ComputePipelineHandle =
+                    wgpu.createComputePipeline(gp.dev, pipeline_layout, module, name, name);
+                assertf(pipeline != .invalid, @src(), "kernel '{s}': compute pipeline failed to build", .{name});
+                gp.pipelines[kernel] = pipeline;
+                wgpu.destroyBindGroupLayout(kept.bind_group_layouts[kernel]);
+                wgpu.destroyPipelineLayout(pipeline_layout);
+                wgpu.destroyShaderModule(module);
+                return pipeline;
+            }
         };
 
         fn ElemOf(comptime field: Field) type {
@@ -948,6 +1005,18 @@ pub fn Compute(comptime M: type) type {
                     if (pl != .invalid) {
                         wgpu.destroyComputePipeline(pl);
                     }
+                }
+                // The layouts of the kernels never dispatched, their pipelines never made.
+                if (gp.waiting) |kept| {
+                    for (gp.pipelines, kept.bind_group_layouts, kept.pipeline_layouts) |pl, bgl, pipeline_layout| {
+                        if (pl == .invalid) {
+                            wgpu.destroyPipelineLayout(pipeline_layout);
+                            wgpu.destroyBindGroupLayout(bgl);
+                        }
+                    }
+                    gp.gpa.free(kept.bind_group_layouts);
+                    gp.gpa.free(kept.pipeline_layouts);
+                    gp.gpa.free(kept.sources);
                 }
                 for (gp.bind_groups) |bg| {
                     if (bg != .invalid) {
@@ -1074,7 +1143,12 @@ pub fn Compute(comptime M: type) type {
         /// way, though it then compiles them one after another and the page draws nothing until the last.
         /// `in_the_background`: a browser compiles them off the page's thread, several at once where it can, and the
         /// page goes on drawing; no kernel may be dispatched until `pipelineProgress` says every pipeline is ready.
-        pub const PipelinesMade = enum { in_the_call, in_the_background };
+        /// `at_first_dispatch`: each is compiled the first time its kernel is dispatched, and a kernel never
+        /// dispatched is never compiled - what a native host's pipe does when asked `in_the_call`
+        /// (`initGpuMaking`). A native module of many large kernels, compiled whole, holds memory for every one: on
+        /// lavapipe some 15 MB a pipeline, so the robot simulator's 66 and the kit's 163 cost gigabytes a pipe while
+        /// a run dispatches only some of them.
+        pub const PipelinesMade = enum { in_the_call, in_the_background, at_first_dispatch };
 
         /// `initGpu`, ITS PIPELINES MADE IN THE BACKGROUND (`PipelinesMade.in_the_background`): the pipe is returned
         /// at once, and may dispatch once `pipelineProgress` is complete - a page asks once a frame, and shows that
@@ -1090,7 +1164,7 @@ pub fn Compute(comptime M: type) type {
         }
 
         /// THE GPU PIPE's MAKING, behind `initGpu`, `initGpuBorrowing` and `initGpuInBackground`: the fields' buffers
-        /// - the pipe's own, or the `borrowed` ones - then every kernel's bind group and its pipeline, made as
+        /// (the pipe's own, or the `borrowed` ones), then every kernel's bind group and its pipeline, made as
         /// `pipelines_made` says.
         fn initGpuMaking(
             gpa: Allocator,
@@ -1216,6 +1290,16 @@ pub fn Compute(comptime M: type) type {
             // with no limit-raising, and a kernel that WOULD exceed the budget
             // trips a named assert here instead of a silent pipeline failure.
             const pipelines: []wgpu.ComputePipelineHandle = try gpa.alloc(wgpu.ComputePipelineHandle, kernels.len);
+            // A native module's pipelines are made at their first dispatch, its layouts and sources kept until then.
+            const made: PipelinesMade = if (pipelines_made == .in_the_call and kernels_are_spirv)
+                .at_first_dispatch
+            else
+                pipelines_made;
+            const waiting: ?WaitingPipelines = if (made == .at_first_dispatch) .{
+                .bind_group_layouts = try gpa.alloc(wgpu.BindGroupLayoutHandle, kernels.len),
+                .pipeline_layouts = try gpa.alloc(wgpu.PipelineLayoutHandle, kernels.len),
+                .sources = try gpa.alloc([]const u8, kernels.len),
+            } else null;
             const kernel_names: [][]const u8 = try gpa.alloc([]const u8, kernels.len);
             const bind_groups: []wgpu.BindGroupHandle = try gpa.alloc(wgpu.BindGroupHandle, kernels.len);
             const kernel_used: [][field_count]bool = try gpa.alloc([field_count]bool, kernels.len);
@@ -1325,9 +1409,25 @@ pub fn Compute(comptime M: type) type {
                 defer gpa.free(bgl_blob);
                 const bgl: wgpu.BindGroupLayoutHandle = wgpu.createBindGroupLayout(dev, bgl_blob, k.name);
                 const pipeline_layout: wgpu.PipelineLayoutHandle = wgpu.createPipelineLayout(dev, &.{bgl}, k.name);
+                const bg_blob: []const u8 = try gpu.encodeBindGroupEntries(gpa, bg_entries[0..n]);
+                defer gpa.free(bg_blob);
+                const bg: wgpu.BindGroupHandle = wgpu.createBindGroup(dev, bgl, bg_blob, k.name);
+                kernel_names[i] = k.name;
+                bind_groups[i] = bg;
+                kernel_used[i] = used;
+                kernel_last_n[i] = 0;
+                if (waiting) |kept| {
+                    // Made at the kernel's first dispatch (`Gpu.pipelineOf`): its layouts and its source kept until
+                    // then - the source is the module's, embedded in the program, and outlives the pipe.
+                    pipelines[i] = .invalid;
+                    kept.bind_group_layouts[i] = bgl;
+                    kept.pipeline_layouts[i] = pipeline_layout;
+                    kept.sources[i] = k.wgsl;
+                    continue;
+                }
                 const module: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(dev, k.wgsl, k.name);
                 assertf(module != .invalid, @src(), "kernel '{s}': WGSL module failed to compile", .{k.name});
-                const pipeline: wgpu.ComputePipelineHandle = switch (pipelines_made) {
+                const pipeline: wgpu.ComputePipelineHandle = switch (made) {
                     .in_the_call => wgpu.createComputePipeline(dev, pipeline_layout, module, k.name, k.name),
                     .in_the_background => wgpu.createComputePipelineInBackground(
                         dev,
@@ -1336,19 +1436,13 @@ pub fn Compute(comptime M: type) type {
                         k.name,
                         k.name,
                     ),
+                    .at_first_dispatch => unreachable,
                 };
                 // A failed pipeline is stored as `.invalid` and would otherwise
                 // only blow up later as a frozen device with no message; catch it
                 // here, named, during development (stripped in ship builds).
                 assertf(pipeline != .invalid, @src(), "kernel '{s}': compute pipeline failed to build", .{k.name});
-                const bg_blob: []const u8 = try gpu.encodeBindGroupEntries(gpa, bg_entries[0..n]);
-                defer gpa.free(bg_blob);
-                const bg: wgpu.BindGroupHandle = wgpu.createBindGroup(dev, bgl, bg_blob, k.name);
                 pipelines[i] = pipeline;
-                kernel_names[i] = k.name;
-                bind_groups[i] = bg;
-                kernel_used[i] = used;
-                kernel_last_n[i] = 0;
                 // Build-only: the pipeline + bind group are built, so their source
                 // layout + module are no longer needed - release them per kernel.
                 wgpu.destroyBindGroupLayout(bgl);
@@ -1368,7 +1462,8 @@ pub fn Compute(comptime M: type) type {
                     .staging = staging,
                     .staging_size = staging_size,
                     .pipelines = pipelines,
-                    .pipelines_pending = pipelines_made == .in_the_background,
+                    .pipelines_pending = made == .in_the_background,
+                    .waiting = waiting,
                     .kernel_names = kernel_names,
                     .bind_groups = bind_groups,
                     .bindings = bindings,
@@ -2299,10 +2394,9 @@ pub fn Compute(comptime M: type) type {
             gp.timing = null;
         }
 
-        /// `run` and `runPushed`'s body: `pushes` (compile-time, so a module that never pushes never reaches the
-        /// native call) says whether `push_bytes` go into the pass before the dispatch.
-        /// A kernel's place in the module's list (`M.kernels`). A kernel the list does not name cannot be run: the list
-        /// is what a device's module is compiled with, so such a kernel would run on the CPU and on no GPU.
+        /// A kernel's place among the module's kernels (`M.kernels`), then its native ones (`native_kernel_names`). A
+        /// kernel neither list names cannot be run: the lists are what a device's modules are compiled with, so such a
+        /// kernel would run on the CPU and on no GPU.
         fn kernelIndex(comptime name: []const u8) usize {
             @setEvalBranchQuota(100_000);
             for (M.kernels, 0..) |kernel, index| {
@@ -2310,7 +2404,12 @@ pub fn Compute(comptime M: type) type {
                     return index;
                 }
             }
-            @compileError("run('" ++ name ++ "'): the module's kernel list does not name it - no device module has it");
+            for (native_kernel_names, 0..) |kernel, native_index| {
+                if (eql(u8, kernel, name)) {
+                    return M.kernels.len + native_index;
+                }
+            }
+            @compileError("run('" ++ name ++ "'): the module's kernel lists do not name it - no device module has it");
         }
 
         /// The most invocations a dispatch of this module may have: its `config.dispatch_max` where it sets one, else
@@ -2320,6 +2419,89 @@ pub fn Compute(comptime M: type) type {
             return if (sets_dispatch_max) M.config.dispatch_max else M.config.max;
         }
 
+        /// RUN NATIVE KERNEL `stand_in` WHEREVER KERNEL `kernel` IS RUN on this pipe, from now on: every `run` of
+        /// `kernel` dispatches `stand_in` instead, with the same uniform and the same invocations. The stand-in is the
+        /// same computation in a form only some devices run - the kit's tensor-core products in place of its
+        /// register-blocked ones, where the device offers tensor cores and a run's start check passed them - so a
+        /// program chooses once, after its checks, and the code that runs `kernel` stays the same on every device.
+        /// The dispatch counts count the stand-in. `kernel` is one of the module's own kernels, `stand_in` one of its
+        /// native kernels (`nativeKernelNames`), both taking an invocation's index alone; on a GPU, the stand-in must
+        /// be in the table `initGpu` was given.
+        pub fn standIn(
+            self: *Self,
+            comptime kernel: []const u8,
+            comptime stand_in: []const u8,
+        ) void {
+            const kernel_index: usize = comptime kernelIndex(kernel);
+            const stand_in_index: usize = comptime kernelIndex(stand_in);
+            comptime {
+                if (kernel_index >= M.kernels.len) {
+                    @compileError("standIn: '" ++ kernel ++ "' is a native kernel: only the module's own kernels " ++
+                        "have stand-ins");
+                }
+                if (stand_in_index < M.kernels.len) {
+                    @compileError("standIn: '" ++ stand_in ++ "' is not one of the module's native kernels");
+                }
+                const takes_index_alone: bool = @TypeOf(@field(M, kernel)) == fn (u32) void and
+                    @TypeOf(@field(M, stand_in)) == fn (u32) void;
+                if (!takes_index_alone) {
+                    @compileError("standIn: both kernels must take an invocation's index alone");
+                }
+            }
+            self.stand_ins[kernel_index] = @intCast(stand_in_index);
+        }
+
+        /// The native kernel standing in for kernel `name` on this pipe (`standIn`), by its place among every kernel -
+        /// none for a kernel nothing stands in for, for a native kernel itself, and in a module that names no kernels.
+        fn standInFor(self: *const Self, comptime name: []const u8) ?u16 {
+            if (comptime !has_stand_ins) {
+                return null;
+            }
+            const kernel_index: usize = comptime kernelIndex(name);
+            if (comptime kernel_index >= M.kernels.len) {
+                return null;
+            }
+            return self.stand_ins[kernel_index];
+        }
+
+        /// How many times this pipe has dispatched kernel `name` (`dispatch_counts`): a stand-in's dispatches are its
+        /// own, not the kernel's it stands in for (`standIn`).
+        pub fn dispatchesOf(self: *const Self, comptime name: []const u8) u32 {
+            const kernel_index: usize = comptime kernelIndex(name);
+            return self.dispatch_counts[kernel_index];
+        }
+
+        /// The name of the native kernel at `index` among every kernel, in `kernelIndex`'s order: a stand-in's, which
+        /// a GPU pipe finds its pipeline by.
+        fn nativeKernelName(index: usize) []const u8 {
+            // Only a module that may have stand-ins reaches here (`has_stand_ins`): any other has no native table.
+            if (comptime !has_stand_ins) {
+                unreachable;
+            }
+            return native_kernel_names[index - M.kernels.len];
+        }
+
+        /// The native kernel at `index` among every kernel, as a function of an invocation's index: what the CPU twin
+        /// runs a stand-in through (`standIn` checks each stand-in's form).
+        fn nativeKernelFunction(index: usize) *const fn (u32) void {
+            // Only a module that may have stand-ins reaches here (`has_stand_ins`): any other has no native table.
+            if (comptime !has_stand_ins) {
+                unreachable;
+            }
+            const NativeTable: type = [native_kernel_names.len]*const fn (u32) void;
+            const functions: NativeTable = comptime table: {
+                var native_functions: NativeTable = undefined;
+                for (native_kernel_names, 0..) |native_name, native_index| {
+                    native_functions[native_index] = &@field(M, native_name);
+                }
+                break :table native_functions;
+            };
+            return functions[index - M.kernels.len];
+        }
+
+        /// `run` and `runPushed`'s body: `pushes` (compile-time, so a module that never pushes never reaches the
+        /// native call) says whether `push_bytes` go into the pass before the dispatch. A kernel with a stand-in
+        /// (`standIn`) dispatches the stand-in.
         fn dispatchKernel(
             self: *Self,
             comptime name: []const u8,
@@ -2327,9 +2509,11 @@ pub fn Compute(comptime M: type) type {
             comptime pushes: bool,
             push_bytes: []const u8,
         ) void {
+            const stand_in: ?u16 = self.standInFor(name);
             if (comptime counts_dispatches) {
                 const kernel_index: usize = comptime kernelIndex(name);
-                self.dispatch_counts[kernel_index] +|= 1;
+                const counted_index: usize = stand_in orelse kernel_index;
+                self.dispatch_counts[counted_index] +|= 1;
             }
             assertf(n > 0, @src(), "run('" ++ name ++ "'): n must be > 0", .{});
             const capacity: u32 = comptime dispatchCapacity();
@@ -2345,6 +2529,14 @@ pub fn Compute(comptime M: type) type {
                     // `M.g.P` is set either way: the LEAN form reads it through `g.uniform()`,
                     // and the stock form's `Ctx` carries a copy.
                     M.g.P = self.params;
+                    if (stand_in) |native_index| {
+                        const native_kernel: *const fn (u32) void = nativeKernelFunction(native_index);
+                        var native_id: u32 = 0;
+                        while (native_id < n) : (native_id += 1) {
+                            native_kernel(native_id);
+                        }
+                        return;
+                    }
                     var id: u32 = 0;
                     while (id < n) : (id += 1) {
                         // ** A LEAN KERNEL TAKES THE RAW INDEX, a stock one takes a `Ctx`. The
@@ -2385,6 +2577,8 @@ pub fn Compute(comptime M: type) type {
                     // `initWorker`, which is a compile error without it - or without the
                     // module's CPU twin, which the worker runs.
                     if (comptime has_cpu_twin and @hasDecl(M, "kernels")) {
+                        // A worker's job runs a kernel its registry names at compile time: no stand-in reaches it.
+                        assertf(stand_in == null, @src(), "run('" ++ name ++ "'): no stand-in runs on a worker", .{});
                         const wk: *Worker = &(self.worker orelse {
                             assertUnreachable(@src(), "run('" ++ name ++ "'): .worker needs initWorker(gpa)", .{});
                             return;
@@ -2419,9 +2613,11 @@ pub fn Compute(comptime M: type) type {
                     // Find this kernel's slot so we get BOTH its pipeline and its
                     // own bind group - each kernel binds a different subset of the
                     // buffers now, so the two always travel together.
+                    // The kernel dispatched: the one named, or its stand-in.
+                    const run_name: []const u8 = if (stand_in) |native_index| nativeKernelName(native_index) else name;
                     const ki: usize = blk: {
                         for (gp.kernel_names, 0..) |kn, idx| {
-                            if (eql(u8, kn, name)) {
+                            if (eql(u8, kn, run_name)) {
                                 break :blk idx;
                             }
                         }
@@ -2429,7 +2625,7 @@ pub fn Compute(comptime M: type) type {
                         // here means a name typo or a kernel missing from initGpu's
                         // list. assertf gives a localized message in dev and lowers
                         // to the `unreachable` optimization hint once stripped.
-                        assertUnreachable(@src(), "run: kernel '" ++ name ++ "' is not registered with this pipe", .{});
+                        assertUnreachable(@src(), "run: kernel '{s}' is not registered with this pipe", .{run_name});
                         unreachable;
                     };
                     // A pipe made in the background dispatches nothing until its pipelines are ready.
@@ -2437,7 +2633,7 @@ pub fn Compute(comptime M: type) type {
                     const dispatched_early: []const u8 = "run: kernel '" ++ name ++
                         "' dispatched before the pipe's pipelines were ready (pipelineProgress)";
                     assertf(pipelines_are_ready, @src(), dispatched_early, .{});
-                    const pipeline: wgpu.ComputePipelineHandle = gp.pipelines[ki];
+                    const pipeline: wgpu.ComputePipelineHandle = gp.pipelineOf(ki);
                     const bind_group: wgpu.BindGroupHandle = gp.bind_groups[ki];
                     gp.kernel_last_n[ki] = n; // for describe()
                     if (gp.rec_enc != .invalid) {

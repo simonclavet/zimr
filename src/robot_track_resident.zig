@@ -1,21 +1,44 @@
-//! robot_track_resident - SuperTrack's training loop with everything but the simulation on the GPU.
+//! robot_track_resident.zig - SUPERTRACK's LEARNER (`Resident`): the loop that acts, records and trains, round after
+//! round, its networks on the device in a kit (robot_latent_kit) and its data beside them.
 //!
-//! One round is the paper's iteration, split by what each processor is good at:
+//! A round is the paper's iteration. Its characters ACT - on a simulator on the device (robotgpu_host's
+//! `Sim.actTrainerOnDevice`, the nights' way), or on the CPU's fleet (`act`) - each decision's record appended to the
+//! ring on the device, a step at a time. Then the learner TRAINS: the world model on windows the device gathers from
+//! the ring and the reference's tables, the policy through the world model's rollouts from starts of its own, each
+//! update with a slot of starts of its own, since every upload of a submission lands before any of its work runs.
+//! The host keeps a MIRROR of the policy's weights, refreshed at every readback a frame or so late, for what acts on
+//! the host: the CPU's fleet and the judge.
 //!
-//!   * **The CPU simulates and acts.** For every character, every step: its features, the policy's
-//!     action from a MIRROR of the GPU's weights, and the step. Acting stays here because reading
-//!     anything back from a GPU is asynchronous - the answer arrives a frame or so later - while the
-//!     simulator needs its action now. The mirror is refreshed whenever the weights are read back;
-//!     being a frame behind costs nothing, since weights move slowly.
-//!   * **The CPU records** each step into the ring - one small upload for every character at once.
-//!   * **The GPU learns.** The world model trains through its own rollouts, and the policy through the
-//!     world model, on windows the GPU gathers itself from the ring and the reference tables. Each
-//!     update takes its own window-start slot, because in a frame every upload lands before any of
-//!     the frame's work runs.
+//! -- THE FILE --
 //!
-//! The pieces below it are checked against the CPU reference elsewhere: the gather and both training
-//! steps follow `robot_latent`'s and `robot_track_st`'s own code to a few parts in a million. What
-//! this file adds is the loop that puts them together, and the mirror that lets the simulation act.
+//! What it holds, in order - each name in capitals is a section's banner, to search for:
+//!
+//!     which characters a planner takes      PlanningFlags                      PLANNING FOR CHARACTERS IN DANGER
+//!     the world model's gate, the phases    Gate, Phases, labelUpdateShare     THE WORLD MODEL's GATE AND THE
+//!                                                                              TRAINING's PHASES
+//!     every option of a learner             PlanningSettings, RateBoost,       THE LEARNER's OPTIONS
+//!                                           WorldModelForm, Options
+//!     the options a state file keeps        SavedOptions, StateHeader          THE STATE FILE's OPTIONS AND HEADER
+//!     the policy acting on the host         supertrackFeaturesInto,            THE POLICY ON THE HOST
+//!                                           HostPolicy, StudentGaps
+//!     the teachers' examples                FlowExamples, CandidateRecording   THE TEACHERS' EXAMPLES AND THE
+//!                                                                              CANDIDATES' RECORDING
+//!     the learner itself                    Resident                           THE LEARNER
+//!       made, placed and freed              init, seedWeights, deinit            MADE, PLACED, SEEDED AND FREED
+//!       acting on the CPU's fleet           syncMirror, act                      THE HOST's MIRRORS, AND ACTING ...
+//!       the parts around the kit            buildExtras, buildFlowActor          THE PARTS AROUND THE KIT
+//!       training                            trainWorld, trainPolicy, train       TRAINING
+//!       drawing windows and starts          drawWindows, drawPolicyStarts,       DRAWING WINDOWS AND STARTS ...
+//!                                           drawStudentStarts
+//!       acting through a device             acceptDeviceActing, DeviceActing     ACTING THROUGH A SIMULATOR ...
+//!       what the judge reads                Judging, policyParts                 WHAT THE JUDGE AND THE POLICY ...
+//!       the readbacks                       refreshMailbox, waitForReadback      THE READBACKS
+//!       its files                           exportState, importState,            THE STATE FILE AND THE TRACKER
+//!                                           exportTracker                        FILE
+//!
+//! Every piece of a round is checked apart: the kit's kernels against their CPU twin (robot_latent_kit's
+//! `checkKernelsAgainstTwin`), the device's simulator against robot.zig's physics (robotgpu's `CpuTwin`), the learner's
+//! own parts in robot_track_resident_tests and robot_latent_kit_tests.
 
 const std = @import("std");
 const zeroes = std.mem.zeroes;
@@ -35,6 +58,8 @@ const zn = @import("zn");
 const kit_mlp = @import("kit_mlp.zig");
 const compute_host = @import("compute_host.zig");
 
+const NetworkFile = kit_mlp.NetworkFile;
+const EnumSet = std.EnumSet;
 const bytesToValue = std.mem.bytesToValue;
 const Allocator = std.mem.Allocator;
 const Random = std.Random;
@@ -42,6 +67,7 @@ const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const eql = std.mem.eql;
 const readInt = std.mem.readInt;
+const Wyhash = std.hash.Wyhash;
 const float = zm.float;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -239,14 +265,20 @@ pub const PlanningFlags = struct {
     }
 };
 
-/// THE WORLD MODEL's GATE (`Phases.gate`) - what opens phase 2 before its bound. The world model is measured on
-/// lookaheads none of its updates has drawn (`Resident.measureWorldModel`), at the first round that can, then every
-/// `measure_every_minutes` of training, in phase 1 and after it, so that the log shows its error and its answer to an
-/// action through the whole run. Each measurement is judged against the bars (`gatePasses`), and `passes_needed`
-/// measurements passing in a row open phase 2 (`Resident.judgeGate`). A fixed-width struct, saved with the phases.
+// ============================================================================================================
+// THE WORLD MODEL's GATE AND THE TRAINING's PHASES
+// ============================================================================================================
+
+/// THE WORLD MODEL's GATE (`Phases.gate`) - its answer to an action, measured; and what opens phase 2 before its bound.
+/// The world model is measured on lookaheads none of its updates has drawn (`Resident.measureWorldModel`), in every
+/// run that records them, at the first round that can, then every `measure_every_iterations` rounds of training, so
+/// that the log shows its error and its answer to an action through the whole run - a run whose world model never
+/// draws a lookahead (`candidate_batch_share` 0) measures it all the same. Each measurement is judged against the bars
+/// (`gatePasses`), and `passes_needed` measurements passing in a row open phase 2 (`Resident.judgeGate`). A
+/// fixed-width struct, saved with the phases.
 pub const Gate = extern struct {
-    /// The training minutes from one measurement to the next; 0 measures at every round.
-    measure_every_minutes: f32 = 0.5,
+    /// The rounds of training from one measurement to the next; 0 measures at every round.
+    measure_every_iterations: u32 = 10,
     /// The world model's error, rolled open loop over the windows, at most this share of the error of a model that
     /// predicts no change.
     state_error_ratio_bar: f32 = 0.25,
@@ -356,9 +388,13 @@ pub const LabelTarget = enum(u8) {
 ///                                      (`Resident.trainPolicyOnLabels`); the world model learns - most of its batches
 ///                                      the candidates' lookaheads - and gives the policy nothing
 ///     phase 2   once the world model   the policy's updates through the world model ramped in: their share rising
-///               passes its gate, or    from none to `1 - label_share_after_ramp` over `ramp_minutes`, the labels'
-///               at `phase_one_minutes`  falling to `label_share_after_ramp`; the candidates' batches back at the
-///                                      run's `candidate_batch_share`
+///               passes its gate, or    from none to `1 - label_share_after_ramp` over `ramp_iterations`, the
+///               at                     labels' falling to `label_share_after_ramp`; the candidates' batches back
+///               `phase_one_iterations` at the run's `candidate_batch_share`
+///
+/// THE PHASES COUNT ROUNDS OF TRAINING - iterations, the warm-up's left out (`Resident.training_rounds`) - not minutes:
+/// phase 2 begins at the same iteration on any machine and at any share of one, so that two runs' phases line up row
+/// by row, as their judgements do.
 ///
 /// Early in training the world model's answer to an action is poor, and its gradient would move the policy in
 /// directions no physics backs, against a teacher right from the first minute; so the policy learns from the teacher
@@ -373,10 +409,10 @@ pub const Phases = extern struct {
     phase_two_labels: LabelTarget = .recorded_actions,
     /// The byte after them, written as zero: the settings are saved byte for byte (`hasNoPadding`).
     padding_after_labels: u8 = 0,
-    /// Phase 1's bound: past it phase 2 begins whatever the world model's gate says.
-    phase_one_minutes: f32 = 10,
-    /// The minutes over which phase 2's rollouts take their share from the labels.
-    ramp_minutes: f32 = 3,
+    /// Phase 1's bound, in rounds of training: past it phase 2 begins whatever the world model's gate says.
+    phase_one_iterations: u32 = 200,
+    /// The rounds of training over which phase 2's rollouts take their share from the labels.
+    ramp_iterations: u32 = 60,
     /// The share of the policy's updates still on the labels once the ramp is over: what remains of the teacher.
     label_share_after_ramp: f32 = 0.1,
     /// The candidates' share of the world model's batches in phase 1 - most of them: their lookaheads are the many
@@ -388,19 +424,24 @@ pub const Phases = extern struct {
 };
 
 /// THE SHARE OF THE POLICY's UPDATES THAT ARE LABEL UPDATES at a moment of the training (`Phases`): every one in
-/// phase 1 (`hours_into_phase_two` null); from phase 2's start, falling in a straight line to `label_share_after_ramp`
-/// over `ramp_minutes` - the rollouts through the world model taking the rest - and held there. A ramp of no minutes
-/// falls at once.
+/// phase 1 (`iterations_into_phase_two` null); from phase 2's start, falling in a straight line to
+/// `label_share_after_ramp` over `ramp_iterations` rounds of training - the rollouts through the world model taking the
+/// rest - and held there. A ramp of no rounds falls at once.
 ///
-/// Worked, with a ramp of 3 minutes down to 0.1: at phase 2's start 1; a minute in 1 - 0.9 x 1/3 = 0.7; three minutes
-/// in and every minute after, 0.1.
-pub fn labelUpdateShare(phases: Phases, hours_into_phase_two: ?f32) f32 {
-    const into_phase_two: f32 = hours_into_phase_two orelse return 1.0;
-    const ramp_hours: f32 = phases.ramp_minutes / 60.0;
-    const ramp_done: f32 = if (ramp_hours > 0) @min(1.0, into_phase_two / ramp_hours) else 1.0;
+/// Worked, with a ramp of 60 rounds down to 0.1: at phase 2's start 1; 20 rounds in 1 - 0.9 x 20/60 = 0.7; 60 rounds
+/// in and every round after, 0.1.
+pub fn labelUpdateShare(phases: Phases, iterations_into_phase_two: ?u64) f32 {
+    const into_phase_two: u64 = iterations_into_phase_two orelse return 1.0;
+    const ramp_iterations: u64 = phases.ramp_iterations;
+    const ramp_share: f32 = if (ramp_iterations > 0) float(into_phase_two) / float(ramp_iterations) else 1.0;
+    const ramp_done: f32 = @min(1.0, ramp_share);
     const share_given_up: f32 = 1.0 - phases.label_share_after_ramp;
     return 1.0 - share_given_up * ramp_done;
 }
+
+// ============================================================================================================
+// THE LEARNER's OPTIONS
+// ============================================================================================================
 
 /// How SuperTrack's learner plans for characters in danger (`PlanningFlags`, `robot_latent_kit.TrackingPlanner`):
 /// whether it does, which characters and when (the flags' settings), and the search for each - its candidates, the
@@ -542,6 +583,46 @@ pub const WorldModelForm = enum(u32) {
     normed_silu,
 };
 
+/// WHAT THE WORLD MODEL's OUTPUT IS (`Options.world_output`): an enum of a fixed integer, saved as every option is.
+/// Three ways to write the same next state, which differ in what the network must say and in what a rollout does
+/// with the network's errors:
+///
+///     change                    z' = z + mean + spread x output - the change over a decision, in units of each
+///                               feature's typical change (`WorldStatistics`). The foundation's. A rolled state is
+///                               the first state plus every change since: an error made once stays.
+///     projected_state           z' = z + (P - z) / K - the output P is where the state is HEADING, K decisions on
+///                               (`Options.projection_steps`), in the units the model reads its state in; a step is
+///                               the lerp a K-th of the way there. Each step keeps (1 - 1/K) of the state before,
+///                               so what a state holds of an old error fades at every step.
+///     projected_at_own_pace     the same, each feature with a K of its own: the decisions its typical change takes
+///                               to cover its spread (`zn_mlp.lat_anchor_statistics`) - each projection as far on
+///                               as its feature's own motion reaches.
+///
+/// EACH KIND's OWN PACE, measured on the minute's clips (the medians by kind of K = spread / change's spread, a
+/// decision a thirtieth of a second; robot_geno's test "each kind of feature's own pace on the minute"):
+///
+///     angular velocity 1.7     velocity 2.5     rotation's axis 5.9     position 9.1     up 21     height 25
+///
+/// A K of 3 is the velocities' own; of 6, the rotations'.
+///
+/// THE OFFSET FORM IS THE FIRST. Written as an offset - the output P - z, the next state z + (P - z) / K - a
+/// projection is K times the change, and with the change in units of its own spread the K cancels: that model is
+/// `change`, number for number (`robot_latent_kit.LatentKit.stepScale`). What is different is a projection the
+/// network must say WHOLE: then the state itself is part of what it predicts, and a share of every state is the
+/// network's own word rather than the sum of its past words.
+///
+/// WHAT IT COSTS. An error e in P is an error e / K in the next state; but the network must now say the state as
+/// well as its change, and for a feature that moves slowly the state is many times its change. At a K of 3 for all,
+/// an error of the same size in the network's output is 3 times as much of a position's typical change as it is with
+/// the output the change, and 8 times as much of a height's - and a little less of a velocity's; at each feature's
+/// own pace the two parts of every projection are of one size, and the output's error weighs as it does for a
+/// change. The normed form only, with one head.
+pub const WorldOutput = enum(u32) {
+    change,
+    projected_state,
+    projected_at_own_pace,
+};
+
 /// THE WORLD MODEL's RUNNING STATISTICS (`Options.world_statistics`), as XMimic keeps them for its world model
 /// (`zn_mlp.lat_world_moments`), folded every round from every transition collected - each pair of records the books
 /// say is one step of unbroken motion (`track.Replay.Books.continuesAt`) - in raw units, from a count of 0. ITS
@@ -594,6 +675,19 @@ pub const WorldStatistics = extern struct {
     }
 };
 
+/// WHAT THE POLICY's LOSS SCORES ITS IMAGINED ROLLOUTS BY (`Options.policy_objective`).
+pub const PolicyObjective = enum(u32) {
+    /// SuperTrack's: each rolled state's squared distance from its goal in the normaliser's units, a mean over the
+    /// rows and features summed over the window - with the action's price and smoothness beside it (`w_action`,
+    /// `w_smooth`), and the root's drift where the policy reads the root target (`root_cost`).
+    supertrack_distance = 0,
+    /// SuperMimic's: minus the discounted reward of the rolled states (`policy_discount`), each its tracking terms
+    /// and the action rate (the task's `action_rate_weight` on the raw action's squared change) times a decision's
+    /// seconds, a mean over the rows (`robot_latent_kit.LatentKit.ImaginedRoot.RewardLoss`) - its gradient back through
+    /// the bodies posed from each state and through the root imagined beneath them.
+    super_mimic_reward = 1,
+};
+
 pub const Options = struct {
     /// Windows per update, and the world model's window in steps: it is fit on windows this long, rolled forward on
     /// the actions the simulator took, so it learns to correct its own errors. Its windows are drawn at this length,
@@ -618,6 +712,15 @@ pub const Options = struct {
     /// and the critic values a fallen state by its time to return, inside its bins; near it the cost is SuperTrack's.
     /// The policy's pathwise loss keeps SuperTrack's cost. 0: no cap.
     return_cost_cap: f32 = 0,
+    /// THE WAY BACK UNDER THE DISTANCE, for a policy whose loss is SuperMimic's reward
+    /// (`kit_mod.LatentKit.ImaginedRoot.ReturnDistance`): the policy's windows drawn inside returns
+    /// (`return_window_share`) learned under SuperTrack's distance, bounded far from the reference, at this weight
+    /// against the reward - where the reward is flat and its survival near 0, so that its gradient says nothing. 0:
+    /// every window under the reward. `return_distance_scale` is the distance at which the pull stops growing, in the
+    /// normaliser's units over a state's features: about a well-tracked state's distance, so that a fallen character
+    /// pulls no harder than one tracking a little off.
+    return_distance_weight: f32 = 0,
+    return_distance_scale: f32 = 8,
     /// The world model's width, and the policy's.
     hidden: u32 = 64,
     policy_hidden: u32 = 64,
@@ -628,6 +731,12 @@ pub const Options = struct {
     /// reads - its second layer - so a run with a skip head names that form.
     world_form: WorldModelForm = .normed_silu,
     world_hidden_layers: u32 = 3,
+    /// What the world model's output is (`WorldOutput`): the change of the state, the foundation's - or a projected
+    /// state, `projection_steps` decisions on or at each feature's own pace, the next state the lerp toward it. A
+    /// projected state starts, its last layer at zero, as "the state heads to its running mean": until the model has
+    /// learned to say the state itself its rollouts sink toward the mean pose, so a run that asks for one gives the
+    /// model some updates alone first (`world_alone_updates`).
+    world_output: WorldOutput = .change,
     /// THE WORLD MODEL ALONE FIRST: the policy's first rollout update through the world model waits until the world
     /// model has had this many updates; until then a rollout's turn passes (a label update still takes its own). A
     /// world model in the normed form starts predicting "nothing changes", whatever the action, so a policy learning
@@ -662,8 +771,9 @@ pub const Options = struct {
     /// for a step of this many decisions - each head's output then the projection of the state `projection_steps`
     /// decisions on, a step the lerp toward it. 0: SuperTrack's single head, its output the change.
     skip_steps: u32 = 0,
-    /// The decisions on of the heads' projection, K: a step of k decisions takes k / K of its head's output. Read
-    /// only with a skip head.
+    /// The decisions on of a projection, K. With a skip head, the heads': a step of k decisions takes k / K of its
+    /// head's output. With the output a projected state at one K (`WorldOutput.projected_state`), that K: a step is
+    /// a K-th of the way to the output. Read with neither otherwise.
     projection_steps: u32 = 6,
     /// THE SKIP HEAD's SHARE OF THE WORLD MODEL's UPDATES (`Resident.trainWorld`): at this share, spread evenly
     /// (`dueAtShare`), an update's windows are rolled as `window / skip_steps` steps of the skip head - the states the
@@ -692,17 +802,37 @@ pub const Options = struct {
     policy_beta2: f32 = 0.999,
     /// THE RATES' SCHEDULE (`zn.cosineLearningRate`): every network's learning rate - the world model's, the policy's,
     /// the critic's, the flow's - a share of its base by a cosine over this many of its own updates, down to
-    /// `rate_floor_share` of it and kept there; 0: the rates stay as given. SuperMimic decays to 0.03 over 250,000.
+    /// `rate_floor_share` of it and kept there; 0: the rates stay as given. SuperMimic decays to 0.03 over 250,000 of
+    /// each network's updates. Counted in updates, the schedule is the same on every machine and at every share of
+    /// one: a run's rates at an iteration do not depend on how fast it got there.
     rate_decay_updates: u32 = 0,
-    /// THE RATES' SCHEDULE IN TRAINING HOURS (`Resident.training_hours`, told by the program that trains): the same
-    /// cosine, over hours rather than updates. A run's length is planned in hours, while how many updates those hours
-    /// hold depends on the machine and is known only once it has run; over hours, the rates reach their floor at the
-    /// planned end on any machine. Above 0 it is the schedule, `rate_decay_updates` set aside.
-    rate_decay_hours: f32 = 0,
     rate_floor_share: f32 = 0.03,
-    /// Exploration noise, in units of the policy's raw output - in the simulator while collecting, and
-    /// inside every training rollout.
+    /// Exploration noise, in units of the policy's raw output, in the simulator while collecting - the replay's
+    /// actions are the policy's plus this noise. The policy's rollouts through the world model take their own
+    /// (`rollout_sigma`).
     sigma: f32 = 0.1,
+    /// THE IMAGINED ROLLOUTS' NOISE: exploration noise on the policy's actions inside its rollouts through the world
+    /// model, in units of its raw output, apart from the collection's (`sigma`). 0, XMimic's: the imagined actions
+    /// are the policy's own, and the gradient back through the rollout follows the actions it will take. SuperTrack's
+    /// rollouts - and the first two nights' - took the collection's noise.
+    rollout_sigma: f32 = 0,
+    /// THE EXPLORATION NOISE's FILTER, while collecting on the device (`robot.NoiseFilter`, the device's
+    /// `explore_actions`): the share of a new draw in each action's noise at a decision, the rest being the noise of
+    /// the decision before. The action filter (`filter`) smooths the whole action - its noise and its mean alike;
+    /// this smooths the noise alone, so the policy's choice acts at once while it explores as the filter would make it
+    /// explore: at 0.25, a seventh of the white noise's variance, correlated from one decision to the next at 0.75.
+    /// 1 is white noise, SuperTrack's and XMimic's exploration. The replay's actions hold the filtered noise.
+    exploration_filter: f32 = 1,
+    /// EXPLORATION THAT GROWS WITH TROUBLE, while collecting on the device (`rbt.ExplorationTrouble`, the device's
+    /// `explore_actions`): each character's exploration spread times 1 + this gain times its trouble at the decision
+    /// before - g = 1 - exp(-e / `trouble_scale`^2), e its bodies' mean squared distance from the re-anchored
+    /// reference, the reward's own measure (`rbt.troubleShare`). A character tracking well explores at `sigma`; one
+    /// pushed off its reference or falling, at up to 1 + this times it - the recoveries a push needs are tried where
+    /// they are needed. From the pushes' beginning, at the training's take-off: before it nearly every character is
+    /// in trouble. 0: the spread alone, SuperTrack's and XMimic's.
+    exploration_trouble: f32 = 0,
+    /// The trouble's scale, metres (`exploration_trouble`): at 0.1, bodies 10 cm off read 0.63 of full trouble.
+    trouble_scale: f32 = 0.1,
     /// THE ACTION FILTER (DReCon's action smoothing, `track.filterAction`): at every decision the action the fleet is
     /// given is `filter` x the action chosen + (1 - filter) x the action it was given at the character's previous
     /// decision - so no joint's target ever jumps, and the policy must ask for more than it wants to move one quickly.
@@ -720,10 +850,37 @@ pub const Options = struct {
     /// what is applied is half of the control state - a policy blind to it cannot tell where its filtered action
     /// stands. Its block starts at zero, so the policy begins exactly as one that cannot see it.
     sees_applied: bool = true,
-    /// The price on the size of the raw action, beside the policy's tracking loss.
+    /// The price on the size of the raw action, beside the policy's tracking loss. SuperTrack's objective's alone:
+    /// under SuperMimic's reward it is not charged (`policy_objective`).
     w_action: f32 = 0.01,
     /// The smoothness price on the policy's action along a window (CAPS; `robot_latent.LearnerOptions.w_smooth`).
+    /// SuperTrack's objective's alone, as `w_action`.
     w_smooth: f32 = 0.0,
+    /// WHAT THE POLICY's LOSS SCORES ITS ROLLOUTS BY (`PolicyObjective`): SuperTrack's distance from the goals, the
+    /// default, or SuperMimic's reward.
+    policy_objective: PolicyObjective = .supertrack_distance,
+    /// The discount a decision of SuperMimic's reward in the policy's loss (`PolicyObjective.super_mimic_reward`):
+    /// XMimic's 0.99 a step at 50 Hz is 0.99^50 = 0.605 a second, so 0.983 at 30 decisions a second.
+    policy_discount: f32 = 0.983,
+    /// THE CRITIC OF SUPERMIMIC's REWARD (XMimic's), under `policy_objective` `.super_mimic_reward`: every policy
+    /// rollout read as the critic reads it - each state's features, its goal and its view of its tracking
+    /// (`kit_mod.LatentKit.ImaginedRoot.RewardCritic`) - the rollout's two ends gathered with its start, so each start
+    /// is drawn with a decision of its clip more after its horizon (`Resident.policyStartDecisions`). Off by default,
+    /// as the foundation has it: the critic slowed and blurred the reward's learning and set its clipped gradient's
+    /// direction.
+    policy_bootstrap: bool = false,
+    /// THE RETURN PAST THE HORIZON WITHOUT A CRITIC, under SuperMimic's reward with no critic (`policy_bootstrap`
+    /// off): this share of a perfect tracker's return - every step's tracking at its largest for ever, discounted
+    /// (`kit_mod.LatentKit.ImaginedRoot.RewardLoss.horizonValue`: half of it is 147 at the foundation's discount) -
+    /// counted for every rollout as far as it is still up at its horizon (`zn_mlp.lat_survival`).
+    ///
+    /// WHY: without a return past the horizon, a fall costs only the rewards left in the window after it, so a fall
+    /// near the window's end is almost free - and the recipes' windows, 20 decisions at 30 a second, see two thirds
+    /// of a second. SuperMimic prices a fall through its critic's bootstrap, which the foundation turned off; a
+    /// constant keeps the price - a fall anywhere in the window costs the return past the horizon - with nothing
+    /// learned, so nothing noisy. The share's bound is a perfect tracker's whole return, the bound the muscle-driven
+    /// tracker built on BlinkMimic clamps its bootstrap to. 0: none, the foundation's.
+    policy_horizon_share: f32 = 0,
     /// The failure barrier in the policy's loss (`robot_latent_kit.FailureBarrier`): off - weight 0 - by default.
     barrier: kit_mod.FailureBarrier = .{},
     /// Whether SuperTrack's critic trains (`robot_latent_kit.LatentCritic`), and its settings: off by default. It
@@ -748,7 +905,13 @@ pub const Options = struct {
     /// gradient carried back through it (`LatentKit.imagined_root`). The policy's loss charges the root's drift from
     /// the reference's at every rolled state (`LatentKit.ImaginedRoot`), weighed against the bodies' features as
     /// SuperMimic weighs its root (`root_cost`).
-    root_target: bool = false,
+    ///
+    /// ON BY DEFAULT. A character knocked off its reference's path, or a reference moved away from it, is the case
+    /// every return is about, and without the target the policy cannot tell it from one on its reference.
+    /// InstantTrack's policy, trained through a world model as this one is, reads the turn between the two roots for
+    /// the same reason (the root's position it leaves out). Off is kept as the foundation's ablation: SuperTrack's own
+    /// goal.
+    root_target: bool = true,
     /// THE ROOT's COST, with the root target on: its position's and its rotation's shares of the bodies' weight in the
     /// policy's loss (`track.rootCostWeights`, from the feature normaliser) - SuperMimic's half by default. A share of
     /// 0 takes its term out; both at 0 leave the policy reading a target nothing teaches it to act on.
@@ -789,7 +952,9 @@ pub const Options = struct {
     /// policy's weights, d this decay. The judge, the recovery probes and the policy file read the average; the acting,
     /// the planners and every loss read the live weights. An average of the last few hundred updates (1 / (1 - d):
     /// 200 at 0.995) jitters less than any one of them - BlinkMimic reaches its tracking bar in about three quarters
-    /// of the iterations with it. 0: no average, the live weights judged.
+    /// of the iterations with it. Warmed up (`Resident.followPolicyAverage`): over the first updates the decay is
+    /// smaller, so the average does not hold the untrained starting policy while the judge reads it. 0: no average,
+    /// the live weights judged.
     policy_average_decay: f32 = 0,
     /// The training's two phases (`Phases`): off, every policy update is a rollout's through the world model.
     phases: Phases = .{},
@@ -837,7 +1002,11 @@ pub const Options = struct {
 
 /// The first bytes of a SuperTrack state file (`Resident.exportState`). The digit is the layout's version: it changes
 /// whenever the layout below changes, so that a file of an older layout is refused rather than read as this one.
-const state_file_magic: [8]u8 = "ZSTSTA28".*;
+const state_file_magic: [8]u8 = "ZSTSTA33".*;
+
+// ============================================================================================================
+// THE STATE FILE's OPTIONS AND HEADER
+// ============================================================================================================
 
 /// `Options` as a state file holds them: the same fields, with the same names and types, in an `extern struct`, so
 /// that their bytes have one fixed layout on every machine. The check below keeps the two in step: an option added to
@@ -848,10 +1017,16 @@ pub const SavedOptions = extern struct {
     policy_window: u32,
     return_window_share: f32,
     return_cost_cap: f32,
+    return_distance_weight: f32,
+    return_distance_scale: f32,
     hidden: u32,
     policy_hidden: u32,
     world_form: WorldModelForm,
     world_hidden_layers: u32,
+    /// What the world model's output is, and the four bytes after it, which keep every later option where its
+    /// 8-byte alignment has it.
+    world_output: WorldOutput,
+    padding_after_world_output: [4]u8,
     world_alone_updates: u32,
     skip_steps: u32,
     policy_skip_steps: u32,
@@ -866,7 +1041,8 @@ pub const SavedOptions = extern struct {
     policy_element_clip: f32,
     policy_beta2: f32,
     rate_decay_updates: u32,
-    rate_decay_hours: f32,
+    /// A word, which keeps every later field where it is aligned.
+    policy_objective: PolicyObjective,
     rate_floor_share: f32,
     sigma: f32,
     filter: f32,
@@ -904,10 +1080,18 @@ pub const SavedOptions = extern struct {
     phases: Phases,
     warmup_decisions: u32,
     /// The word after the warm-up's, which keeps the options a multiple of the seed's 8-byte alignment.
-    padding_after_warmup: u32,
-    /// Three words, and the one after them that keeps the options a multiple of 8 bytes.
+    policy_discount: f32,
+    rollout_sigma: f32,
+    exploration_filter: f32,
+    exploration_trouble: f32,
+    trouble_scale: f32,
+    /// Three words, then the critic's bool and the three bytes after it, which keep the options a multiple of 8 bytes.
     policy_rate_boost: RateBoost,
-    padding_after_boost: u32,
+    policy_bootstrap: bool,
+    padding_after_bootstrap: [3]u8,
+    /// A word, and the word after it, which keeps the options a multiple of 8 bytes.
+    policy_horizon_share: f32,
+    padding_after_horizon_share: [4]u8,
 };
 
 // Every option is saved, with its own type, and nothing is saved that is not an option.
@@ -991,16 +1175,24 @@ pub const StateHeader = extern struct {
     training_rounds: u64,
     /// The xoshiro256 generator's four words - the whole of its state.
     random_stream_state: [4]u64,
-    /// Whether phase 2 had begun (1) or phase 1 lasts (0) - and the training hours it began at - so a resumed run
-    /// carries on in its phase (`Resident.phase_two_began_hours`).
+    /// Whether phase 2 had begun (1) or phase 1 lasts (0) - and the round of training it began at - so a resumed run
+    /// carries on in its phase (`Resident.phase_two_began_iteration`).
     phase_two_began: u32,
-    phase_two_began_hours: f32,
+    phase_two_began_iteration: u32,
     /// How far the fleet's pushes' top had opened (`robot.PushTop.share`), so a resumed run goes on pushing as hard
-    /// as it did.
+    /// as it did; and whether the pushes had begun (1) or still waited for the training's take-off (0), with the
+    /// training hours they began at (`robot.PushTop.began_hours`), so a resumed top goes on along its line from there.
     push_top_share: f32,
+    pushes_began: u32,
+    pushes_began_hours: f32,
     /// The world model's running statistics' floats (`Resident.world_statistics_count`), saved straight after the
-    /// skip model's - the word that keeps the header free of padding.
+    /// skip model's.
     world_statistics_count: u32,
+    /// The reward's critic's floats - its network, then its inputs' running moments and their affine
+    /// (`Resident.reward_critic_parameter_count`) - saved straight after SuperTrack critic's, 0 without one; and its
+    /// updates, its Adam step count.
+    reward_critic_parameter_count: u32,
+    reward_critic_updates: u32,
 };
 
 /// Whether `T` - an extern struct, and every extern struct inside it, through arrays - has no padding: its fields'
@@ -1091,14 +1283,28 @@ fn optionsProblem(saved_options: SavedOptions, wanted_options: Options) ?[]const
     return null;
 }
 
-/// What `supertrackFeaturesInto` works in: the character's state, the reference's state, a model data the reference
-/// is posed in (so the fleet's own is never disturbed), and one feature vector before it is normalised. Borrowed
-/// pointers and slices, owned by whoever builds the scratch.
+// ============================================================================================================
+// THE POLICY ON THE HOST: features, the policy's and the flows' rows, the student's gaps
+// ============================================================================================================
+
+/// What `supertrackFeaturesInto` works in: the character's state, the scratch the reference is evaluated in (so the
+/// fleet's own is never written - acting may run on several threads at once), and one feature vector before it is
+/// normalised. Borrowed pointers and slices, owned by whoever builds the scratch.
 pub const FeatureScratch = struct {
     simulated: *track.State,
-    reference: *track.State,
-    probe: *rbt.Data,
+    reference: *track.ReferenceScratch,
     raw_features: []f32,
+};
+
+/// HOW SuperTrack's FEATURES ARE MADE for one policy (`supertrackFeaturesInto`): the normaliser every feature goes
+/// through, whether the goal's slots hold the root target, and the physics steps each of the policy's decisions holds
+/// its action for - the goal is the reference where they end. A learner's fleet decides at every one of its steps, so
+/// its own clock gives them (`Fleet.Options.decide_every`); a player stepping physics one step at a time gives the
+/// policy's own decision interval.
+pub const FeatureRule = struct {
+    normalizer: latent.Normalizer,
+    root_target: bool,
+    decision_steps: u32,
 };
 
 /// HOW WIDE SuperTrack's GOAL IS for `feature_count` features (`supertrackFeaturesInto`): the reference's features,
@@ -1107,19 +1313,28 @@ pub fn supertrackGoalWidth(feature_count: usize) usize {
     return feature_count + rbt.root_target_size;
 }
 
-/// SuperTrack's two feature vectors for character `character` of `fleet`, normalised by `normalizer`: the STATE - the
+/// SuperTrack's two feature vectors for character `character` of `fleet`, made by `rule`: the STATE - the
 /// character's simulated bodies in its root's frame (`robot_track.local`) - into `out_state`, and the GOAL - the
-/// reference one frame ahead of the character's frame, each in its own root's frame - into `out_goal`. The goal is
-/// where the servo aims next, so the policy sees both where the character is and where it is meant to be a step from
-/// now. Each feature becomes `(x - mean) / spread`.
+/// reference where this decision's physics steps will have brought it, in its own root's frame - into `out_goal`.
+/// The policy sees where the character is, and where its reference will be when the action it chooses has played out.
+/// Each feature becomes `(x - mean) / spread`.
 ///
 ///     out_goal    [ the reference's features | the root target's slots ]     features + `rbt.root_target_size`
 ///     out_state   [ the character's features ]                                features
 ///
-/// The goal's slots after its features hold THE ROOT TARGET when `root_target` is on - where that reference frame's
-/// root is, seen from the character's root (`poseSeenFrom`): metres and unit axes, read as they are - and zeros when
-/// it is off. Each feature vector is in its own root's frame, so the features alone never show how far the character
-/// has drifted from where the reference is.
+/// THE GOAL A DECISION AHEAD. A decision holds its action for `rule.decision_steps` physics steps, the reference
+/// moving a step at each (`Fleet.step`), and the decision is judged where they end. The goal is the reference there:
+/// the clock a decision on (`Fleet.clockAhead`) - its playhead at its speed, a blend stepped through, past a blend's
+/// end its arriving motion placed - read as the observation reads its reference (`Fleet.referenceFeaturesOfClock`). It
+/// is the clock the next record holds, which is where the learner gathers this decision's goal from (zn_mlp's
+/// `lat_gather`): what the policy acts from is what it learns from. With one physics step a decision it is the
+/// reference a step ahead, where the servo aims.
+///
+/// The goal's slots after its features hold THE ROOT TARGET when `rule.root_target` is on - where the goal's root is,
+/// seen from the character's root (`poseSeenFrom`), the reference placed where its motion is
+/// (`Fleet.referenceOfClock`): metres and unit axes, read as they are - and zeros when it is off. Each feature vector
+/// is in its own root's frame, so the features alone never show how far the character has drifted from where the
+/// reference is.
 ///
 /// One definition for every place a SuperTrack policy acts: the learner while it collects and is judged
 /// (`Resident.featuresOf`), and the lab's player of its policy file (`robot_lab.PolicyDecider`). `scratch` holds the
@@ -1127,8 +1342,7 @@ pub fn supertrackGoalWidth(feature_count: usize) usize {
 pub fn supertrackFeaturesInto(
     fleet: *track.Fleet,
     character: usize,
-    normalizer: latent.Normalizer,
-    root_target: bool,
+    rule: FeatureRule,
     scratch: FeatureScratch,
     out_goal: []f32,
     out_state: []f32,
@@ -1139,26 +1353,28 @@ pub fn supertrackFeaturesInto(
         out_goal.len,
         feature_count,
     });
+    const normalizer: latent.Normalizer = rule.normalizer;
     track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
     track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
     normalizer.toNormal(scratch.raw_features, out_state);
     const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
-    const next_frame: u32 = fleet.frame[character] + 1;
-    fleet.referenceStateInto(clip, next_frame, scratch.probe, scratch.reference);
-    track.local(scratch.reference.*, fleet.root, scratch.raw_features);
+    const goal_clock: rbt.ReferenceClock = fleet.clockAhead(character, rule.decision_steps);
+    fleet.referenceFeaturesOfClock(clip, goal_clock, scratch.raw_features, scratch.reference);
     normalizer.toNormal(scratch.raw_features, out_goal[0..feature_count]);
     const root_target_slots: *[rbt.root_target_size]f32 = out_goal[feature_count..][0..rbt.root_target_size];
-    if (!root_target) {
+    if (!rule.root_target) {
         @memset(root_target_slots, 0);
         return;
     }
+    fleet.referenceOfClock(clip, goal_clock, scratch.reference);
+    const goal_reference: track.State = scratch.reference.state;
     const character_root: rbt.Pose = .{
         .pos = scratch.simulated.positions[fleet.root],
         .rot = scratch.simulated.rotations[fleet.root],
     };
     const reference_root: rbt.Pose = .{
-        .pos = scratch.reference.positions[fleet.root],
-        .rot = scratch.reference.rotations[fleet.root],
+        .pos = goal_reference.positions[fleet.root],
+        .rot = goal_reference.rotations[fleet.root],
     };
     root_target_slots.* = poseSeenFrom(character_root, reference_root);
 }
@@ -1223,8 +1439,12 @@ pub fn HostPolicy(comptime M: type) type {
         /// through the block packed after its layers (zero until trained). Empty: the policy does not read it.
         applied: []const f32 = &.{},
         raw: []f32 = &.{},
-        /// The flow's value - its shapes and offsets, the same for the whole run - when the learner has a flow.
+        /// The flow's value - its shapes and offsets, the same for the whole run - when the learner has a flow that
+        /// acts (`Options.actor` `.flow`): the policy's correction (`correctedRow`).
         flow: ?kit_mod.FlowActor(M) = null,
+        /// The student flow's value, when the learner has one (`FlowSettings.student`): a whole action of its own
+        /// (`studentRow`), never part of the policy's. The two share the scratch below: a learner has one or the other.
+        student: ?kit_mod.FlowActor(M) = null,
         /// The flow's weights as the CPU last saw them - the whole parameter buffer's length, as the flow's layers are
         /// addressed from the buffer's start, only the flow's range filled - and the host sampler's scratch: a
         /// condition, a wide row, two layer outputs, a velocity.
@@ -1336,6 +1556,37 @@ pub fn HostPolicy(comptime M: type) type {
             self.addCorrection(self.flow_coefficients);
         }
 
+        /// THE STUDENT's WHOLE ACTION (`FlowSettings.student`), for one character, from whatever `goal`, `z` and
+        /// `applied` hold and the flow's starting noise `start_noise` (already at its scale), left in `raw`: the
+        /// student's condition laid out as the kit lays it out for FlowDPG - [goal | state], then the action applied
+        /// before where it reads it - and K Euler steps on the host from the flow's mirror (`KitFlow.sampleHost`),
+        /// whose coefficients are the action itself. No policy is under it: the student acts alone.
+        pub fn studentRow(self: *Self, start_noise: []const f32) void {
+            const has_student: bool = self.student != null;
+            assertf(has_student, @src(), "studentRow: this learner has no student flow (`FlowSettings.student`)", .{});
+            const flow_actor: kit_mod.FlowActor(M) = self.student.?;
+            // The condition, in the order the kit lays it out (`FlowActor.Condition`).
+            const condition: kit_mod.FlowActor(M).Condition = flow_actor.condition;
+            const goal_end: usize = condition.goal_width;
+            const state_end: usize = goal_end + condition.state_width;
+            @memcpy(self.flow_condition[0..goal_end], self.goal);
+            @memcpy(self.flow_condition[goal_end..state_end], self.z);
+            const reads_applied: bool = condition.applied_width > 0;
+            if (reads_applied) {
+                @memcpy(self.flow_condition[state_end..], self.applied);
+            }
+            flow_actor.flow.sampleHost(
+                self.flow_mirror,
+                self.flow_condition,
+                start_noise,
+                self.flow_input_scratch,
+                self.flow_layer_scratch,
+                self.flow_velocity_scratch,
+                self.flow_coefficients,
+            );
+            @memcpy(self.raw, self.flow_coefficients);
+        }
+
         /// A correction added to `raw`, decoded as the device decodes it: through the flow's synergies - the host's
         /// copy - when the learner has a flow, and otherwise directly: the planner's own basis is the identity.
         fn addCorrection(self: *Self, correction: []const f32) void {
@@ -1356,6 +1607,81 @@ pub fn HostPolicy(comptime M: type) type {
     };
 }
 
+/// THE STUDENT's GAPS TO ITS POLICY (`Resident.Judging.beginStudentGaps`): while the student flow is judged alone on
+/// a fleet commanded by pose, the label the policy would teach at each judged state (`Judging.teacherLabelAt`, the
+/// pose records' label made on the host) beside the student's whole action, both pose commands asked through the
+/// decision filter - the squares of their differences summed, number by number, and the numbers summed - split by
+/// when in its episode the judged character is:
+///
+///     first second   the student still near where its policy would have kept it: its error at its teacher's states
+///     after          wherever the student's own actions have taken it since: its error at its own
+///
+/// Small in the first second and growing after, the student holds its policy where the policy goes and fails where
+/// its own errors take it - a student that never acted: DAgger's case for the lane. Large from the first decision,
+/// the student judged is not the one the kit trained.
+pub const StudentGaps = struct {
+    first_second_squares: f64 = 0,
+    first_second_numbers: u64 = 0,
+    after_squares: f64 = 0,
+    after_numbers: u64 = 0,
+
+    /// One decision's gap, the student's action `student` against the policy's `policy`, in its episode's first second
+    /// or after it.
+    pub fn add(
+        gaps: *StudentGaps,
+        student: []const f32,
+        policy: []const f32,
+        in_first_second: bool,
+    ) void {
+        var squares: f64 = 0;
+        for (student, policy) |student_number, policy_number| {
+            const student_wide: f64 = student_number;
+            const policy_wide: f64 = policy_number;
+            const gap: f64 = student_wide - policy_wide;
+            squares += gap * gap;
+        }
+        const numbers: u64 = student.len;
+        if (in_first_second) {
+            gaps.first_second_squares += squares;
+            gaps.first_second_numbers += numbers;
+        } else {
+            gaps.after_squares += squares;
+            gaps.after_numbers += numbers;
+        }
+    }
+
+    /// Two measurements' sums together.
+    pub fn plus(gaps: StudentGaps, other: StudentGaps) StudentGaps {
+        const both: StudentGaps = .{
+            .first_second_squares = gaps.first_second_squares + other.first_second_squares,
+            .first_second_numbers = gaps.first_second_numbers + other.first_second_numbers,
+            .after_squares = gaps.after_squares + other.after_squares,
+            .after_numbers = gaps.after_numbers + other.after_numbers,
+        };
+        return both;
+    }
+
+    /// The root mean square gap in an episode's first second, in a pose command's asked units - 0 where nothing was
+    /// summed.
+    pub fn firstSecondRms(gaps: StudentGaps) f32 {
+        return rootMeanSquare(gaps.first_second_squares, gaps.first_second_numbers);
+    }
+
+    /// The root mean square gap after an episode's first second, in a pose command's asked units - 0 where nothing
+    /// was summed.
+    pub fn afterRms(gaps: StudentGaps) f32 {
+        return rootMeanSquare(gaps.after_squares, gaps.after_numbers);
+    }
+
+    fn rootMeanSquare(squares: f64, numbers: u64) f32 {
+        if (numbers == 0) {
+            return 0;
+        }
+        const mean_square: f64 = squares / float64(numbers);
+        return @floatCast(@sqrt(mean_square));
+    }
+};
+
 /// ONE TASK'S SCRATCH FOR ACTING (`Resident.computeAction`): the host policy's rows - its own, while the mirrored
 /// weights are the learner's, read by every task - the states and the probe the features are computed in, and the
 /// flow's starting noise. One per task the characters' actions are split into (`Resident.computeEveryAction`), so tasks
@@ -1366,8 +1692,7 @@ pub fn ActingScratch(comptime M: type) type {
 
         host: HostPolicy(M),
         simulated: track.State,
-        reference: track.State,
-        probe: rbt.Data,
+        reference: track.ReferenceScratch,
         raw_features: []f32,
         flow_start_noise: []f32,
 
@@ -1393,8 +1718,7 @@ pub fn ActingScratch(comptime M: type) type {
             const scratch: Self = .{
                 .host = host,
                 .simulated = try track.State.init(gpa, m.body_count),
-                .reference = try track.State.init(gpa, m.body_count),
-                .probe = try rbt.Data.init(gpa, m),
+                .reference = try track.ReferenceScratch.init(gpa, m),
                 .raw_features = try gpa.alloc(f32, track.localSize(m.body_count)),
                 .flow_start_noise = try gpa.alloc(f32, flow_numbers),
             };
@@ -1416,7 +1740,6 @@ pub fn ActingScratch(comptime M: type) type {
             gpa.free(host.flow_coefficients);
             scratch.simulated.deinit(gpa);
             scratch.reference.deinit(gpa);
-            scratch.probe.deinit();
             gpa.free(scratch.raw_features);
             gpa.free(scratch.flow_start_noise);
         }
@@ -1426,13 +1749,16 @@ pub fn ActingScratch(comptime M: type) type {
             const view: FeatureScratch = .{
                 .simulated = &scratch.simulated,
                 .reference = &scratch.reference,
-                .probe = &scratch.probe,
                 .raw_features = scratch.raw_features,
             };
             return view;
         }
     };
 }
+
+// ============================================================================================================
+// THE TEACHERS' EXAMPLES AND THE CANDIDATES' RECORDING
+// ============================================================================================================
 
 /// EACH PLANNER's BEST QUARTER OF ITS CANDIDATES BY SCORE, marked in `out_favoured`, one flag a candidate: the
 /// candidates are blocks of `candidates_per_planner`, planner after planner, and in each block the `ceil(n / 4)` best
@@ -1620,6 +1946,17 @@ pub const CandidateRecording = struct {
     /// than the ring's blocks where the planners are chosen by trouble (`robot.PlanningOptions.trouble_planners`);
     /// a block past them holds an older lookahead's records, never drawn. `lookaheads_kept` numbers.
     planners_recorded: []u32,
+    /// THE WAY RECORDS (`track.WayRecord`): what each candidate of each kept lookahead was given as a way back, a
+    /// record a candidate, row after row as `favoured`. A candidate whose planner chose no way has the origin `none`;
+    /// so does every candidate of a run whose planners choose none. Empty in a recording made to keep none.
+    ways: []track.WayRecord = &.{},
+
+    /// Lookahead `lookahead`'s way records, a record a candidate: the row of the kept lookaheads it occupies.
+    pub fn waysOf(recording: CandidateRecording, lookahead: u64) []track.WayRecord {
+        const candidate_count: usize = recording.ring.envs;
+        const row: usize = @intCast(lookahead % recording.lookaheads_kept);
+        return recording.ways[row * candidate_count ..][0..candidate_count];
+    }
 
     /// The ring's step of lookahead `lookahead`'s decision `decision` - H for the state after its last.
     pub fn stepOf(recording: CandidateRecording, lookahead: u64, decision: u32) u64 {
@@ -1794,10 +2131,12 @@ pub fn windowStartInRing(
     if (continues_episode and !previous_in_ring) {
         return null;
     }
+    const counted_steps: ?u32 = if (window.counted_steps) |counted| @intCast(counted) else null;
     return .{
         .env = @intCast(window.env),
         .index = window.first,
         .continues_episode = continues_episode,
+        .counted_steps = counted_steps,
     };
 }
 
@@ -1815,6 +2154,15 @@ pub fn dueAtShare(update_number: u64, share: f32) bool {
     return due_by_now > due_before;
 }
 
+// ============================================================================================================
+// THE LEARNER
+// ============================================================================================================
+
+/// SUPERTRACK's LEARNER: its kit - the world model and the policy - and their data on the device
+/// (`robot_latent_kit.ResidentData`), the optional parts around them (a critic, a flow actor or a pose student, a
+/// model planner, the averages), its characters' books, and the policy's copy on the host that the judge and the
+/// CPU's fleet act with. It acts - on the CPU's fleet, or through a simulator on the device - and trains, round
+/// after round, and saves itself whole. The file's header maps its parts.
 pub fn Resident(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -1824,7 +2172,7 @@ pub fn Resident(comptime M: type) type {
         options: Options,
         fleet: *track.Fleet,
         kit: Kit,
-        data: kit_mod.Resident(M),
+        data: kit_mod.ResidentData(M),
         /// The host's clock over a round's phases (`rbt.PhaseClock`), where a trainer accounts for its time: the
         /// learner tells it each phase it enters and each wait for the device (`enterPhase`, `waitForReadback`).
         /// Null: nobody is counting. The trainer's, which outlives the learner's rounds.
@@ -1855,6 +2203,11 @@ pub fn Resident(comptime M: type) type {
         /// their differences.
         planner_exposure: u64,
         planner_failures: u64,
+        /// THE STUDENT's LANE's part of `exposure` and `failures` (`countLaneDecision`): the decisions at risk of the
+        /// characters the student acts for, and the references they lost - the student's own time to failure while it
+        /// acts. Not saved: a round counts their differences.
+        lane_exposure: u64 = 0,
+        lane_failures: u64 = 0,
         /// Updates so far, which also seed the rollouts' noise.
         world_updates: u32,
         policy_updates: u32,
@@ -1869,19 +2222,30 @@ pub fn Resident(comptime M: type) type {
         /// range, both from this one number - so a block placed later is read back and saved without anyone having to
         /// remember to add it.
         params_end: u32,
-        /// The critic's parameters, placed straight after the two networks' (0 without a critic).
+        /// The critic's parameters (its online and target heads): their first float and their count, placed straight
+        /// after the world model's running statistics - a count of 0 without a critic.
+        critic_parameters_at: u32,
         critic_parameter_count: u32,
-        /// The flow actor's parameters, placed straight after the critic's (0 without a flow actor); each character's
-        /// drifting noise [envs][action] and the noise a sample starts from (the host's sampling itself is `host`'s).
+        /// THE REWARD's CRITIC's PARAMETERS (`kit_mod.LatentKit.ImaginedRoot.RewardCritic`): its network's, then its
+        /// inputs' running moments and their affine - their first float and their count, placed straight after
+        /// SuperTrack critic's, a count of 0 without one - and its updates so far, its Adam step count.
+        reward_critic_parameters_at: u32,
+        reward_critic_parameter_count: u32,
+        reward_critic_updates: u32,
+        /// The flow actor's parameters (its synergies and its velocity network): their first float and their count,
+        /// placed straight after the critic's - a count of 0 without a flow actor; each character's drifting noise
+        /// [envs][action] and the noise a sample starts from (the host's sampling itself is `host`'s).
+        flow_parameters_at: u32,
         flow_parameter_count: u32,
         /// The skip model's parameters, after the flow's (`SkipModel`) - 0 without one.
         skip_parameter_count: u32,
-        /// THE WORLD MODEL's RUNNING STATISTICS, after the skip model's parameters (`placeWorldStatistics`,
-        /// `zn_mlp.lat_world_moments`): its input columns' moments from `input_moments_at` - a count for each input,
-        /// then a mean for each, then a variance - then the affine the world model's first layer reads from them
-        /// (`LatentKit.inputs_affine_at`), a shift and a scale for each input, then its change's moments from
-        /// `change_moments_at`, laid out as the inputs', one of each a feature. Saved with the parameters, so a resumed
-        /// world model reads and predicts as it did; `world_statistics_count` floats in all.
+        /// THE WORLD MODEL's RUNNING STATISTICS, after the networks and their averages, before the critic, the flow and
+        /// the skip model (`placeWorldStatistics`, `zn_mlp.lat_world_moments`): its input columns' moments from
+        /// `input_moments_at` - a count for each input, then a mean for each, then a variance - then the affine the
+        /// world model's first layer reads from them (`LatentKit.inputs_affine_at`), a shift and a scale for each
+        /// input, then its change's moments from `change_moments_at`, laid out as the inputs', one of each a feature.
+        /// Saved with the parameters, so a resumed world model reads and predicts as it did; `world_statistics_count`
+        /// floats in all.
         input_moments_at: u32,
         change_moments_at: u32,
         world_statistics_count: u32,
@@ -1904,6 +2268,11 @@ pub fn Resident(comptime M: type) type {
         skip_consistency_updates: u64 = 0,
         flow_noise: []f32,
         flow_start_noise: []f32,
+        /// While the student's gaps to its policy are measured (`Judging.beginStudentGaps`), at each judged decision:
+        /// the label the policy would teach there, kept beside the student's action (`Judging.teacherLabelAt`), and
+        /// the command applied before in a tracker's form, the policy's own input - the lent judging's.
+        student_gap_policy: []f32 = &.{},
+        student_gap_applied: []f32 = &.{},
         /// Planning (`Options.planning`): which characters plan and when, each character's hazard of the step being
         /// taken, who decides after it, and how many decisions have been due - none while planning is off.
         planning_flags: ?PlanningFlags,
@@ -1993,9 +2362,8 @@ pub fn Resident(comptime M: type) type {
         /// skip steps' - and where in acts their record offsets are. Empty without skip steps.
         policy_schedule: []u32 = &.{},
         policy_schedule_at: u32 = 0,
-        /// THE RECORDS A DRAWN WINDOW HOLDS, each network its own (`drawWindowsMixed`): the world model's its own
-        /// window (`Options.window`, 8 - so its windows end anywhere, the last transitions into a fall included), the
-        /// policy's its horizon in decisions (`Options.horizonDecisions`).
+        /// THE RECORDS A DRAWN WINDOW HOLDS, each network its own: the world model's its own window (`Options.window`,
+        /// 8, `drawWindows`), the policy's its horizon in decisions (`Options.horizonDecisions`, `drawPolicyStarts`).
         world_window_records: u32 = 0,
         policy_window_records: u32 = 0,
         /// Each of the fleet's clips' frames, in its order: what the books need to draw a policy's starts inside a
@@ -2008,11 +2376,11 @@ pub fn Resident(comptime M: type) type {
         label_updates: u64 = 0,
         label_batches_refused: u64 = 0,
         /// THE WORLD MODEL MEASURED FOR ITS GATE (`measureWorldModel`, `Gate`): the measurements made, and those due
-        /// that drew none - no fresh lookahead yet - which wait for a round that can; and the training hours of the
-        /// latest made, null before the first.
+        /// that drew none - no fresh lookahead yet - which wait for a round that can; and the round of training of
+        /// the latest made, null before the first.
         gate_measurements: u64 = 0,
         gate_measurements_refused: u64 = 0,
-        gate_measured_hours: ?f32 = null,
+        gate_measured_iteration: ?u64 = null,
         /// THE GATE's JUDGEMENT (`judgeGate`): the submission the latest measurement was recorded in, while its numbers
         /// are awaited from the readback - null when none is, and no other measurement is made meanwhile; the
         /// measurements judged, the latest's reading, and the passes in a row. Not saved: a resumed run counts its
@@ -2035,14 +2403,10 @@ pub fn Resident(comptime M: type) type {
         /// RECORDING A PLANNER's CANDIDATES (`acceptCandidateRecording`), or null: their lookaheads' records in a ring
         /// of their own beside the characters', and each lookahead's favoured.
         candidate_recording: ?CandidateRecording = null,
-        /// The hours this learner's training has run, told each round by the program that trains (the trainer's saved
-        /// clock): what the rates' schedule in hours follows (`Options.rate_decay_hours`), and the phases
-        /// (`Options.phases`). 0 for a learner nobody times.
-        training_hours: f32 = 0,
-        /// THE TRAINING's PHASE (`Phases`): the training hours phase 2 began at - where the world model passed its
+        /// THE TRAINING's PHASE (`Phases`): the round of training phase 2 began at - where the world model passed its
         /// gate, or phase 1's bound passed (`beginPhaseTwo`) - or null while phase 1 lasts, and always without
         /// phases.
-        phase_two_began_hours: ?f32 = null,
+        phase_two_began_iteration: ?u64 = null,
         /// Exploring steps a character took from its plan (`finishActing`) - over the steps watched, the share of the
         /// acting the planner steered.
         planned_steps: u64,
@@ -2054,10 +2418,10 @@ pub fn Resident(comptime M: type) type {
         norm: latent.Normalizer,
         /// THE POLICY AS THE CPU ACTS WITH IT (`HostPolicy`): the mirrored weights and the rows inference works in.
         host: HostPolicy(M),
-        // Scratch for acting.
+        // Scratch for acting: the character's state, the reference's evaluation (its own, never the fleet's), one
+        // feature vector before it is normalised.
         sim: track.State,
-        reference: track.State,
-        probe: rbt.Data,
+        reference: track.ReferenceScratch,
         raw_features: []f32,
         actions: []f32,
         /// ONE ACTING STEP, A ROW PER CHARACTER - what `act`'s three phases hand one another (`prepareActing`,
@@ -2078,6 +2442,13 @@ pub fn Resident(comptime M: type) type {
         /// One scratch per task phase 2 is split into (`computeEveryAction`) - as many as the fleet's physics tasks.
         acting_scratches: []ActingScratch(M) = &.{},
         starts: []kit_mod.Start,
+        /// A pose student's own starts, a row of its batch each, or null where none could be drawn
+        /// (`drawStudentStarts`); empty without a student.
+        student_starts: []?kit_mod.Start = &.{},
+
+        // --------------------------------------------------------------------------------------------------------
+        // MADE, PLACED, SEEDED AND FREED
+        // --------------------------------------------------------------------------------------------------------
 
         /// The policy's optimiser's settings from the learner's options (`Options.policy_gradient_clip` and the two
         /// after it): a bound of 0 is none - the largest float, so the clipping's factor is exactly 1 - and Adam's
@@ -2137,8 +2508,13 @@ pub fn Resident(comptime M: type) type {
                 .critic_arena = ArenaAllocator.init(gpa),
                 .critic_updates = 0,
                 .params_end = 0,
+                .critic_parameters_at = 0,
                 .critic_parameter_count = 0,
+                .reward_critic_parameters_at = 0,
+                .reward_critic_parameter_count = 0,
+                .reward_critic_updates = 0,
                 .host = .{},
+                .flow_parameters_at = 0,
                 .flow_parameter_count = 0,
                 .skip_parameter_count = 0,
                 .input_moments_at = 0,
@@ -2191,7 +2567,6 @@ pub fn Resident(comptime M: type) type {
                 .norm = undefined,
                 .sim = undefined,
                 .reference = undefined,
-                .probe = undefined,
                 .raw_features = undefined,
                 .actions = undefined,
                 .starts = undefined,
@@ -2249,9 +2624,11 @@ pub fn Resident(comptime M: type) type {
                 options.kitHeads(),
             );
             self.kit.world_steps = options.window;
-            self.kit.sigma = options.sigma;
-            self.kit.w_action = options.w_action;
-            self.kit.w_smooth = options.w_smooth;
+            self.kit.sigma = options.rollout_sigma;
+            // The action's price and its smoothness belong to SuperTrack's objective: SuperMimic's reward charges none.
+            const charges_action_prices: bool = options.policy_objective == .supertrack_distance;
+            self.kit.w_action = if (charges_action_prices) options.w_action else 0;
+            self.kit.w_smooth = if (charges_action_prices) options.w_smooth else 0;
             // The action filter as this trainer applies it when acting (`writeAction`), so the rollouts blend the same
             // way: the offsets at `filter`, the limbs' stiffnesses after them at `stiffness_filter`.
             self.kit.filter = options.filter;
@@ -2295,15 +2672,27 @@ pub fn Resident(comptime M: type) type {
             // A slot for each update, and the first for the gate's measurement (`measureWorldModel`).
             const gate_slots: u32 = 1;
             const slots: u32 = gate_slots + options.world_updates + options.policy_updates;
-            // The ring's records hold the policy's whole action, as wide as the kit's.
-            self.data = try kit_mod.Resident(M).initWithActions(
+            // The ring's records hold the policy's whole action, as wide as the kit's; with a pose student, the pose
+            // ring beside it holds a simulator's pose records (`acceptDeviceActing`) for each character's newest
+            // decisions, on a span of its own (`kit_mod.PoseRingShape`).
+            const student_pose_ring: kit_mod.PoseRingShape = .{
+                .joint_numbers = actions - stiffness_count,
+                .stiffness_count = stiffness_count,
+                .decisions = options.flow.pose_ring_decisions,
+            };
+            const no_pose_ring: kit_mod.PoseRingShape = .{};
+            const has_student: bool = options.flow.student;
+            const pose_ring_shape: kit_mod.PoseRingShape = if (has_student) student_pose_ring else no_pose_ring;
+            self.data = try kit_mod.ResidentData(M).initWithActions(
                 gpa,
                 pipe,
                 fleet,
                 self.kit.total,
                 options.rows,
                 slots,
+                self.kit.steps,
                 actions,
+                pose_ring_shape,
             );
             errdefer self.data.deinit();
             // Each clip's frames, which the policy's starts are drawn within (`drawPolicyStarts`).
@@ -2318,7 +2707,9 @@ pub fn Resident(comptime M: type) type {
                 options.warmup_decisions,
                 self.data.ring.capacity,
             });
-            self.data.uploadTables(fleet);
+            // The tables, and the contact term's feet: the task's - their contact heights are in the tables' rows, each
+            // clip's own.
+            const contact_feet: ?[2]usize = try self.data.uploadTables(fleet);
             self.data.uploadNormalizer(norm);
             self.kit.norm_at = self.data.norm_at;
             const tail_without_critic: bool = options.value_tail > 0 and !options.train_critic;
@@ -2328,6 +2719,12 @@ pub fn Resident(comptime M: type) type {
             const imagined_through_skips: bool = options.policy_skip_steps > 0 and options.train_critic and
                 options.critic.imagined_share > 0;
             assertf(!imagined_through_skips, @src(), "the critic's imagined fit reads one decision a step", .{});
+            // The reward charges every step of the policy's rollout as one decision - its discount, its survival, its
+            // action rate - and its critic reads each state's goal a decision on (`zn_mlp.latGatherCriticEnds`): no
+            // step through skips under it (the lab's recipes refuse the pair, `robot_lab.superTrackProblem`).
+            const reward_through_skips: bool = options.policy_skip_steps > 0 and
+                options.policy_objective == .super_mimic_reward;
+            assertf(!reward_through_skips, @src(), "the reward as the policy's loss reads one decision a step", .{});
             // The parameters end where the kit's policy ends - or, with extras, where their layout ends - and the
             // readback ends with them, unless a mailbox follows them.
             // The policy's slow average straight after the policy, when there is one: inside the parameters, so the
@@ -2342,8 +2739,12 @@ pub fn Resident(comptime M: type) type {
             self.params_end = self.world_average_at + self.world_average_count;
             self.readback_end = self.params_end;
             const has_skip_model: bool = options.skip_span > 0;
-            const has_extras: bool = options.train_critic or options.actor == .flow or options.planning.enabled or
-                has_skip_model;
+            // The reward's critic, under the reward as the policy's loss (`policy_bootstrap`).
+            const reward_is_the_loss: bool = options.policy_objective == .super_mimic_reward;
+            const has_reward_critic: bool = reward_is_the_loss and options.policy_bootstrap;
+            const has_flow: bool = options.actor == .flow or options.flow.student;
+            const has_extras: bool = options.train_critic or has_flow or options.planning.enabled or
+                has_skip_model or has_reward_critic;
             // Everything the learner adds after the kit and its data, reserved from ONE layout so that their regions
             // follow one another: the policy's optimiser, then - with extras - the critic, the flow and the planner.
             var layout: kit_mlp.KitLayout = .{
@@ -2384,27 +2785,112 @@ pub fn Resident(comptime M: type) type {
                 const policy_muon: kit_mlp.Muon = .reserve(&layout, policy_second, policy_hidden, muon_settings);
                 self.kit.policy_optimizer.?.addMuon(policy_muon);
             }
-            // The root in imagination, when the policy's goal carries the root target: its two blocks beside the rest,
-            // and what moves it - the root's velocities among the features, and a decision's seconds; its cost's
-            // weights from the normaliser's spreads (`track.rootCostWeights`), and a block where its drift is measured
-            // for the log. Before the extras: a planner imagines the root as the kit it is built beside does.
-            if (options.root_target) {
+            // THE ROOT IN IMAGINATION, in every learner: its two blocks beside the rest, and what moves it - the
+            // root's velocities among the features, and a decision's seconds; a block where its drift is measured for
+            // the log, and SuperMimic's reward's, with the model's bodies, the world's up's columns and the task's
+            // scales - the policy's rollouts and the world model's own scored as the judge scores the characters.
+            // With the root target, the policy reads its target: its cost's weights from the normaliser's spreads
+            // (`track.rootCostWeights`) and the gradient carried back through it. Before the extras: a planner
+            // imagines the root as the kit it is built beside does, where the policy reads it.
+            {
                 const steps: u32 = self.kit.steps;
                 const rows: u32 = self.kit.rows;
                 const bodies: usize = self.fleet.m.body_count;
                 const root_body: usize = self.fleet.root;
-                const cost_weights: track.RootCostWeights =
-                    track.rootCostWeights(norm.spread, bodies, root_body, options.root_cost);
+                const feeds_policy: bool = options.root_target;
+                // Under SuperMimic's reward the root's own two terms are the reward's, so SuperTrack's root cost goes;
+                // and the bodies hang from the root, so the policy's gradient passes through it, target or none.
+                const charges_root_cost: bool = feeds_policy and !reward_is_the_loss;
+                const cost_weights: track.RootCostWeights = if (charges_root_cost)
+                    track.rootCostWeights(norm.spread, bodies, root_body, options.root_cost)
+                else
+                    .{ .position = 0, .rotation = 0 };
+                const is_differentiated: bool = feeds_policy or reward_is_the_loss;
+                const gradient_at: ?u32 = if (is_differentiated)
+                    layout.reserveDacts(rows * M.lat_root_gradient_numbers)
+                else
+                    null;
+                // Under the reward, the survival along the policy's rollout: each state's and past the horizon, and
+                // each state's soft termination's gradient - the reward's critic placed with the extras
+                // (`buildExtras`).
+                const Root = Kit.ImaginedRoot;
+                // The windows inside returns under the bounded distance, where the run asks for them: their rows'
+                // flags, which the policy's starts' gather fills.
+                const learns_returns_by_distance: bool = options.return_distance_weight > 0;
+                // Only from the reward, whose survival makes its windows inside returns silent, and without its critic,
+                // whose bootstrap would reach their last states.
+                if (learns_returns_by_distance) {
+                    const from_the_reward: bool = reward_is_the_loss and !has_reward_critic;
+                    assertf(from_the_reward, @src(), "the way back under the distance: the reward, no critic", .{});
+                    const is_scaled: bool = options.return_distance_scale > 0;
+                    assertf(is_scaled, @src(), "the way back under a distance scaled by {d}", .{
+                        options.return_distance_scale,
+                    });
+                }
+                const return_distance: ?Root.ReturnDistance = if (learns_returns_by_distance) .{
+                    .rows_at = layout.reserveActs(rows),
+                    .weight = options.return_distance_weight,
+                    .scale = options.return_distance_scale,
+                } else null;
+                // The return past the horizon without a critic: only from the reward, whose survival carries it, and
+                // where no critic gives one of its own.
+                const share: f32 = options.policy_horizon_share;
+                if (share > 0) {
+                    const is_summable: bool = options.policy_discount < 1;
+                    const has_its_place: bool = reward_is_the_loss and !has_reward_critic and is_summable;
+                    assertf(has_its_place, @src(), "a return past the horizon at {d}: the reward, no critic, a " ++
+                        "discount below 1", .{share});
+                }
+                const horizon_value: f32 =
+                    Root.RewardLoss.horizonValue(share, self.fleet.options.task.super_mimic, options.policy_discount);
+                const reward_loss: ?Root.RewardLoss = if (reward_is_the_loss) .{
+                    .pose_gradient_at = layout.reserveDacts(Root.rewardPoseGradientFloats(steps, rows)),
+                    .discount = options.policy_discount,
+                    .survival_at = layout.reserveActs(Root.survivalBlockFloats(steps, rows)),
+                    .termination_gradient_at = layout.reserveDacts(Root.terminationGradientFloats(steps, rows)),
+                    .return_distance = return_distance,
+                    .horizon_value = horizon_value,
+                } else null;
+                // InstantTrack's contact term, in the policy's loss alone: for a robot whose task names its feet, the
+                // goals' reference contacts in a block of their own, which the policy's starts' gather fills.
+                const contacts: ?Kit.ImaginedRoot.ImaginedContacts = if (reward_is_the_loss and contact_feet != null) .{
+                    .at = layout.reserveActs(Kit.ImaginedRoot.contactBlockFloats(steps, rows)),
+                    .feet = contact_feet.?,
+                } else null;
+                // SuperMimic's joint limits, in the policy's loss alone: every body the judge's boxes limit, read off
+                // the imagined bodies against the limits table the tables' upload wrote.
+                const has_limits: bool = kit_mod.ResidentData(M).hasLimits(fleet);
+                const limits: ?Kit.ImaginedRoot.JointLimits = if (reward_is_the_loss and has_limits) .{
+                    .at = self.data.limits_at,
+                } else null;
+                const local_layout: rbt.LocalLayout = .of(@intCast(bodies));
+                // SuperMimic's fall in the robot's units: its metres scaled to the fleet's clips, read along the root's
+                // own up axis.
+                const scales: rbt.SuperMimicScales = self.fleet.options.task.super_mimic;
+                const fall: rbt.SoftFall = .of(scales, self.fleet.metres_scale, self.fleet.root_up);
+                const reward: Kit.ImaginedRoot.ImaginedReward = .{
+                    .at = layout.reserveActs(Kit.ImaginedRoot.rewardBlockFloats(steps, rows)),
+                    .bodies = @intCast(bodies),
+                    .root_body = @intCast(root_body),
+                    .up_column = local_layout.up_at,
+                    .scales = scales,
+                    .fall = fall,
+                    .contacts = contacts,
+                    .limits = limits,
+                };
                 self.kit.imagined_root = .{
                     .roots_at = layout.reserveActs(Kit.ImaginedRoot.rootBlockFloats(steps, rows)),
                     .goal_roots_at = layout.reserveActs(Kit.ImaginedRoot.goalRootBlockFloats(steps, rows)),
                     .velocity_column = @intCast(track.localVelocityColumn(bodies, root_body)),
                     .angular_column = @intCast(track.localAngularColumn(bodies, root_body)),
                     .decision_seconds = self.fleet.decisionSeconds(),
-                    .gradient_at = layout.reserveDacts(rows * M.lat_root_gradient_numbers),
+                    .feeds_policy = feeds_policy,
+                    .gradient_at = gradient_at,
                     .position_weight = cost_weights.position,
                     .rotation_weight = cost_weights.rotation,
                     .drift_at = layout.reserveActs(Kit.ImaginedRoot.driftBlockFloats(steps, rows)),
+                    .reward = reward,
+                    .reward_loss = reward_loss,
                 };
             }
             if (has_extras) {
@@ -2473,10 +2959,8 @@ pub fn Resident(comptime M: type) type {
             @memset(self.host.judged, 0.0);
             self.sim = try track.State.init(gpa, m.body_count);
             errdefer self.sim.deinit(gpa);
-            self.reference = try track.State.init(gpa, m.body_count);
+            self.reference = try track.ReferenceScratch.init(gpa, m);
             errdefer self.reference.deinit(gpa);
-            self.probe = try rbt.Data.init(gpa, m);
-            errdefer self.probe.deinit();
             self.raw_features = try gpa.alloc(f32, feature_count);
             errdefer gpa.free(self.raw_features);
             self.host.z = try gpa.alloc(f32, feature_count);
@@ -2493,6 +2977,10 @@ pub fn Resident(comptime M: type) type {
             errdefer gpa.free(self.actions);
             self.starts = try gpa.alloc(kit_mod.Start, options.rows);
             errdefer gpa.free(self.starts);
+            // A pose student's own starts, a row each (`drawStudentStarts`); none without a student.
+            const student_start_rows: usize = if (options.flow.student) options.rows else 0;
+            self.student_starts = try gpa.alloc(?kit_mod.Start, student_start_rows);
+            errdefer gpa.free(self.student_starts);
             // The readback has to reach the policy's weights, or the mirror can never be refreshed and
             // the simulation would act on the seeded weights for ever. Widen it, never narrow it: the
             // caller may want more of the buffers than this.
@@ -2500,13 +2988,19 @@ pub fn Resident(comptime M: type) type {
             // be left without them: the readback reaches `params_end`.
             pipe.element_count = @max(pipe.element_count, self.readback_end);
             try self.seedWeights();
+            // The log's numbers zero (`kit_mod.DeviceStats`: a part the learner does not have stays 0) - whatever a job
+            // before it on the same pipe left in their place.
+            const stats_zeros: []f32 = try gpa.alloc(f32, kit_mod.DeviceStats.reserved_floats);
+            defer gpa.free(stats_zeros);
+            @memset(stats_zeros, 0);
+            pipe.uploadAt(.params, self.stats_at, stats_zeros);
             self.syncMirror();
             // One step's acting, per character (`act`'s phases) - every row it copies, and the flow's width, known now.
             const acting_feature_count: usize = self.host.z.len;
             const acting_goal_width: usize = self.host.goal.len;
             const acting_action_count: usize = self.host.raw.len;
             const acting_characters: usize = fleet.options.envs;
-            const flow_numbers: usize = if (self.kit.flow_actor != null) self.flow_start_noise.len else 0;
+            const flow_numbers: usize = if (self.flowActs()) self.flow_start_noise.len else 0;
             self.acting_noise_width = flow_numbers + acting_action_count;
             self.acting_z = try gpa.alloc(f32, acting_characters * acting_feature_count);
             self.acting_goal = try gpa.alloc(f32, acting_characters * acting_goal_width);
@@ -2602,6 +3096,18 @@ pub fn Resident(comptime M: type) type {
             self.kit.increments_at = layout.reserveActs(2 * feature_count);
             self.kit.loss_weights_at = layout.reserveActs(feature_count);
             self.kit.feature_kinds_at = layout.reserveActs(feature_count);
+            // THE OUTPUT A PROJECTED STATE (`WorldOutput`): its statistics' three blocks, which every fold writes
+            // after the change's (`runWorldMoments`). The loss, its weights and the log stay in the change's units.
+            const options: Options = self.options;
+            if (options.world_output != .change) {
+                if (options.world_form != .normed_silu) {
+                    return error.ProjectedStateNeedsNormedForm;
+                }
+                if (options.skip_steps > 0) {
+                    return error.ProjectedStateWithSkipHead;
+                }
+                self.kit.anchor_at = layout.reserveActs(3 * feature_count);
+            }
             const floors_at: u32 = layout.reserveActs(feature_count);
             const ring: kit_mod.RecordRing = self.data.ring;
             const flag_count: u32 = ring.capacity * ring.envs;
@@ -2707,6 +3213,23 @@ pub fn Resident(comptime M: type) type {
             };
             const threads: u32 = self.kit.inputs + self.data.features;
             self.kit.pipe.run("lat_world_moments", threads);
+            // THE PROJECTED STATE's STATISTICS, from the affine and the change's statistics the fold has just written
+            // (`zn_mlp.lat_anchor_statistics`): one share for every feature - a K-th - or each feature's own pace.
+            const anchor_at: u32 = self.kit.anchor_at orelse return;
+            const projection_steps: f32 = float(self.options.projection_steps);
+            const one_share: f32 = 1.0 / projection_steps;
+            const no_share: f32 = 0;
+            const share: f32 = if (self.options.world_output == .projected_state) one_share else no_share;
+            self.kit.pipe.params = .{
+                .y_off = self.kit.inputs_affine_at.?,
+                .z_off = self.kit.increments_at.?,
+                .l_off = anchor_at,
+                .lat_features = self.data.features,
+                .lat_references = self.data.references,
+                .lat_actions = self.data.actions,
+                .lat_step_scale = share,
+            };
+            self.kit.pipe.run("lat_anchor_statistics", self.data.features);
         }
 
         /// THE WORLD MODEL's STATISTICS WRITTEN FROM THE MOMENTS AS THEY STAND - the inputs' affine and the kit's
@@ -2877,6 +3400,8 @@ pub fn Resident(comptime M: type) type {
             gpa.free(self.host.flow_layer_scratch);
             gpa.free(self.host.flow_velocity_scratch);
             gpa.free(self.flow_start_noise);
+            gpa.free(self.student_gap_policy);
+            gpa.free(self.student_gap_applied);
             gpa.free(self.host.flow_coefficients);
             gpa.free(self.host.synergies);
             gpa.free(self.acting_z);
@@ -2919,6 +3444,7 @@ pub fn Resident(comptime M: type) type {
             if (self.candidate_recording) |recording| {
                 self.gpa.free(recording.favoured);
                 self.gpa.free(recording.planners_recorded);
+                self.gpa.free(recording.ways);
             }
             if (self.device_acting) |acting| {
                 acting.books.deinit(self.gpa);
@@ -2937,6 +3463,7 @@ pub fn Resident(comptime M: type) type {
             gpa.free(self.exposure_by_clip);
             gpa.free(self.failures_by_clip);
             self.freeLateParts();
+            gpa.free(self.student_starts);
             gpa.free(self.starts);
             gpa.free(self.actions);
             gpa.free(self.host.hidden2);
@@ -2945,7 +3472,6 @@ pub fn Resident(comptime M: type) type {
             gpa.free(self.host.goal);
             gpa.free(self.host.z);
             gpa.free(self.raw_features);
-            self.probe.deinit();
             self.reference.deinit(gpa);
             self.sim.deinit(gpa);
             gpa.free(self.host.mirror);
@@ -2956,9 +3482,10 @@ pub fn Resident(comptime M: type) type {
             gpa.destroy(self);
         }
 
-        /// The policy's weights as the CPU sees them from here on. On a GPU the readback is a frame or
-        /// so old, which is why acting can use it at all: waiting for a fresh one would stall the
-        /// simulation every step.
+        // --------------------------------------------------------------------------------------------------------
+        // THE HOST's MIRRORS, AND ACTING ON THE CPU's FLEET
+        // --------------------------------------------------------------------------------------------------------
+
         /// The judged weights (`HostPolicy.judged`) from a readback `params` whose live policy weights `weights` were
         /// just taken: the slow average's range when the learner keeps one, else `weights`.
         fn syncJudged(self: *Self, params: []const f32, weights: []const f32) void {
@@ -2977,6 +3504,10 @@ pub fn Resident(comptime M: type) type {
             @memcpy(self.host.judged, average);
         }
 
+        /// THE MIRROR (`HostPolicy.mirror`): the policy's weights as the CPU sees them from here on, from the newest
+        /// readback - with the judged weights (`syncJudged`) and an acting flow's (`HostPolicy.flow_mirror`), each
+        /// range taken all finite or not at all. On a GPU the readback is a frame or so old, which is why acting can
+        /// use it at all: waiting for a fresh one would stall the simulation every step.
         pub fn syncMirror(self: *Self) void {
             // No readback yet (nothing has come back from the device), or one too narrow to reach the
             // policy's weights: keep the mirror as it is rather than copy half a policy. `init` widens
@@ -2996,7 +3527,8 @@ pub fn Resident(comptime M: type) type {
             @memcpy(self.host.mirror, weights);
             // The judged weights: the slow average where there is one - all finite, or none - else the live ones.
             self.syncJudged(params, weights);
-            // The flow's weights, when it acts: its range of the buffer into its mirror, all finite or none.
+            // The flow's weights - an acting flow's, or a student's for its own judgement: its range of the buffer
+            // into its mirror, all finite or none.
             if (self.kit.flow_actor) |flow_actor| {
                 const flow_start: u32 = flow_actor.flow.network.paramsStart();
                 const flow_end: u32 = flow_actor.flow.network.paramsEnd();
@@ -3057,7 +3589,7 @@ pub fn Resident(comptime M: type) type {
                 return;
             }
             const numbers: []f32 = self.acting_noise[env * self.acting_noise_width ..][0..self.acting_noise_width];
-            const flow_count: usize = if (self.kit.flow_actor != null) self.flow_start_noise.len else 0;
+            const flow_count: usize = if (self.flowActs()) self.flow_start_noise.len else 0;
             for (numbers[0..flow_count]) |*fresh| {
                 fresh.* = random.floatNorm(f32);
             }
@@ -3067,7 +3599,8 @@ pub fn Resident(comptime M: type) type {
             }
             // The exploration's numbers by counter - the world, the decision about to be stepped (the fleet's step
             // advances its number first, so this decision's pushes share the count), the action - exactly the draws of
-            // `rbt.explorationNoise`, so a simulator on the device explores with the very same numbers.
+            // `rbt.explorationNoise` white, so a simulator on the device explores with the very same numbers. The
+            // CPU fleet's noise is white: the noise filter (`exploration_filter`) is the device's.
             const decision: u32 = self.fleet.decision_number + 1;
             const world: u32 = @intCast(env);
             for (numbers[flow_count..][0..self.host.raw.len], 0..) |*exploration, action_index| {
@@ -3086,9 +3619,8 @@ pub fn Resident(comptime M: type) type {
             scratch: *ActingScratch(M),
         ) void {
             const host: *HostPolicy(M) = &scratch.host;
-            const root_target: bool = self.options.root_target;
             const feature_scratch: FeatureScratch = scratch.featureScratch();
-            supertrackFeaturesInto(self.fleet, env, self.norm, root_target, feature_scratch, host.goal, host.z);
+            supertrackFeaturesInto(self.fleet, env, self.featureRule(self.fleet), feature_scratch, host.goal, host.z);
             // The action applied before this decision - the character's slot, holding what it was given last - which
             // the policy reads through its block.
             const action_width: usize = host.raw.len;
@@ -3195,7 +3727,7 @@ pub fn Resident(comptime M: type) type {
             const host: *HostPolicy(M) = &scratch.host;
             const start_noise: []f32 = scratch.flow_start_noise;
             var flow_count: usize = 0;
-            if (self.kit.flow_actor != null) {
+            if (self.flowActs()) {
                 flow_count = start_noise.len;
                 const character_noise: []f32 = self.flow_noise[env * flow_count ..][0..flow_count];
                 if (noise_scale == 0.0) {
@@ -3235,7 +3767,7 @@ pub fn Resident(comptime M: type) type {
         }
 
         /// GIVES ONE CHARACTER ITS CHOSEN ACTION, as training does (`writeAction`) and as the judge does
-        /// (`actOnJudgedFleet`), so a judged policy acts exactly as it trained. Never a non-finite action into the
+        /// (`Judging.act`), so a judged policy acts exactly as it trained. Never a non-finite action into the
         /// physics: each such component asks for nothing (`chosen` is its decision's scratch, read by nothing after,
         /// so it is made safe in place). Then the action filter into the character's slot, which holds the action
         /// given at its previous decision: the joints' offsets at `filter`, the limbs' stiffnesses after them at
@@ -3327,6 +3859,11 @@ pub fn Resident(comptime M: type) type {
         /// then the fleet steps; a character whose episode ended forgets what was its episode's
         /// (`forgetEndedEpisodes`); the flags decide who plans next; and the step is counted and recorded.
         pub fn act(self: *Self, steps: u32, noise_scale: f32) void {
+            // A pose student learns from a simulator's pose records and its lane acts through it, on the device
+            // (`acceptDeviceActing`), never on the CPU's fleet: refused by name rather than run without them.
+            const has_student: bool = self.options.flow.student;
+            const refusal: []const u8 = "a pose student learns from a simulator's records alone (`acceptDeviceActing`)";
+            assertf(!has_student, @src(), "{s}", .{refusal});
             defer self.enterPhase(.other);
             self.enterPhase(.acting);
             const random: Random = self.rng.random();
@@ -3416,10 +3953,16 @@ pub fn Resident(comptime M: type) type {
             }
         }
 
+        // --------------------------------------------------------------------------------------------------------
+        // THE PARTS AROUND THE KIT: the critic, the planner, the flow, the teachers' examples
+        // --------------------------------------------------------------------------------------------------------
+
         /// The critic over the kit's gathered windows (`Options.train_critic`), placed after everything the kit and its
         /// data use - acts after the data's end, parameters after both networks', gradients after the kit's - its
         /// starting weights uploaded and its optimiser's moments zeroed; and its value tail in the kit, when the
-        /// policy's loss carries one (`Options.value_tail`). Its descriptors live in `critic_arena`.
+        /// policy's loss carries one (`Options.value_tail`). Then the reward's critic (`Options.policy_bootstrap`), the
+        /// flow, the skip model and the planner, each where the options ask for it. Their descriptors live in
+        /// `critic_arena`.
         fn buildExtras(self: *Self, options: Options, layout: *kit_mlp.KitLayout) !void {
             const kit: Kit = self.kit;
             // The critic reads the goals the policy reads, so the windows must carry them.
@@ -3458,11 +4001,37 @@ pub fn Resident(comptime M: type) type {
                 }
                 self.critic = critic;
             }
+            self.critic_parameters_at = extras_params_start;
             self.critic_parameter_count = layout.params_floats - extras_params_start;
             const critic_params_end: u32 = layout.params_floats;
-            // The flow actor, its parameters straight after the critic's.
+            // The reward's critic straight after SuperTrack's, its network's parameters then its normaliser's
+            // (`kit_mod.LatentKit.ImaginedRoot.RewardCritic`): read along the policy's rollouts, for a model of the
+            // fleet's bodies.
+            const reward_is_the_loss: bool = options.policy_objective == .super_mimic_reward;
+            const has_reward_critic: bool = reward_is_the_loss and options.policy_bootstrap;
+            if (has_reward_critic) {
+                const model_bodies: u32 = @intCast(self.fleet.m.body_count);
+                const critic_shape: Kit.ImaginedRoot.RewardCritic.Shape = .{};
+                const critic_fit: Kit.ImaginedRoot.RewardCritic.Fit = .{};
+                const reward_critic: Kit.ImaginedRoot.RewardCritic = try .init(
+                    critic_arena,
+                    layout,
+                    kit.steps,
+                    kit.rows,
+                    kit.features,
+                    model_bodies,
+                    critic_shape,
+                    critic_fit,
+                );
+                self.kit.imagined_root.?.reward_loss.?.critic = reward_critic;
+            }
+            self.reward_critic_parameters_at = critic_params_end;
+            self.reward_critic_parameter_count = layout.params_floats - critic_params_end;
+            const reward_critic_params_end: u32 = layout.params_floats;
+            // The flow actor - or the student flow beside the Gaussian policy - its parameters straight after the
+            // critics'.
             var flow_velocity: ?zn.Mlp(f32) = null;
-            if (options.actor == .flow) {
+            if (options.actor == .flow or options.flow.student) {
                 flow_velocity = try self.buildFlowActor(critic_arena, layout, options);
                 // Teacher 3's advantages need the critic: reserved when there is one.
                 const learning: *kit_mod.FlowActor(M).Learning = &self.kit.flow_actor.?.learning.?;
@@ -3472,7 +4041,8 @@ pub fn Resident(comptime M: type) type {
                     }
                 }
             }
-            self.flow_parameter_count = layout.params_floats - critic_params_end;
+            self.flow_parameters_at = reward_critic_params_end;
+            self.flow_parameter_count = layout.params_floats - reward_critic_params_end;
             // The skip model after the flow - inside the saved parameters, the flow's count taken before it.
             if (options.skip_span > 0) {
                 // Its encoding is the dense world model's second hidden layer (`SkipModel`).
@@ -3506,6 +4076,13 @@ pub fn Resident(comptime M: type) type {
             if (self.critic) |critic| {
                 critic.writeParams(params);
             }
+            // The reward's critic from a stream of its own, as the skip head's (below): drawn from the learner's, its
+            // start would move every draw after it. zimrnum's generator takes a seed of 32 bits.
+            if (self.kit.rewardCritic()) |reward_critic| {
+                const reward_critic_seed: u32 = @truncate(options.seed ^ 0xC217_1C02);
+                const reward_critic_stream: zn.Rng = .init(reward_critic_seed);
+                try reward_critic.writeStartingParams(critic_arena, reward_critic_stream, params);
+            }
             // The skip head's starting weights from a stream of their own (`SkipModel.writeStartingParams`): drawn from
             // the learner's, they would move every draw after them, and a learner with a head would act and learn
             // otherwise than one without - not only by what the head adds.
@@ -3538,6 +4115,11 @@ pub fn Resident(comptime M: type) type {
             @memset(zero_moments, 0);
             kit.pipe.uploadAt(.adam_m, extras_params_start, zero_moments);
             kit.pipe.uploadAt(.adam_v, extras_params_start, zero_moments);
+            // The reward critic's first layer reads its inputs through the affine its starting moments give.
+            if (self.kit.rewardCritic()) |reward_critic| {
+                const no_rows: u32 = 0;
+                self.kit.foldCriticMoments(reward_critic, no_rows);
+            }
             // No policy update yet: everything that leans on the critic starts at no trust.
             self.applyCriticTrust();
         }
@@ -3555,7 +4137,8 @@ pub fn Resident(comptime M: type) type {
         ) !void {
             const gpa: Allocator = self.gpa;
             const planning: PlanningSettings = options.planning;
-            const flow_actor: ?kit_mod.FlowActor(M) = self.kit.flow_actor;
+            // The flow's plans are an acting flow's: a student's corrections are no plans around the policy.
+            const flow_actor: ?kit_mod.FlowActor(M) = if (self.flowActs()) self.kit.flow_actor else null;
             const flow_plans: u32 = if (flow_actor != null) planning.flow_plans else 0;
             const slot_count: u32 = planning.flags.budget;
             const scorer_options: kit_mod.TrackingScorer(M).Options = .{
@@ -3596,7 +4179,7 @@ pub fn Resident(comptime M: type) type {
             self.mailbox_copy = try gpa.alloc(f32, planner.mailboxFloats());
             @memset(self.mailbox_copy, 0);
             // Teacher 2's examples, when the flow acts and so can learn them.
-            if (self.kit.flow_actor != null) {
+            if (self.flowActs()) {
                 const condition_width: usize = self.kit.lead + self.kit.features;
                 const example_width: usize = condition_width + self.kit.actions;
                 self.distillation_examples = try gpa.alloc(f32, planning.distill_examples * example_width);
@@ -3886,16 +4469,15 @@ pub fn Resident(comptime M: type) type {
         };
 
         /// Where network `network`'s weights lie in [0, `params_end`) - null for a network this learner does not
-        /// have. The order is `buildExtras`'s: the world model from 0, the policy at the kit's `p_at`, its average and
-        /// the world model's after it, then the critic's heads (and their targets) and the flow's network.
+        /// have. The world model from 0 and the policy at the kit's `p_at`; then, past the averages and the world
+        /// model's running statistics, the critic's heads (and their targets) and the flow, where `buildExtras` placed
+        /// them. The statistics are no network's: their counts grow with every transition taken.
         pub fn networkParameters(self: *const Self, network: Network) ?ParameterRange {
-            const extras_first: u32 = self.world_average_at + self.world_average_count;
-            const flow_first: u32 = extras_first + self.critic_parameter_count;
             const range: ParameterRange = switch (network) {
                 .world_model => .{ .first = 0, .count = self.kit.p_at },
                 .policy => .{ .first = self.kit.p_at, .count = self.kit.policy_count },
-                .critic => .{ .first = extras_first, .count = self.critic_parameter_count },
-                .flow => .{ .first = flow_first, .count = self.flow_parameter_count },
+                .critic => .{ .first = self.critic_parameters_at, .count = self.critic_parameter_count },
+                .flow => .{ .first = self.flow_parameters_at, .count = self.flow_parameter_count },
             };
             if (range.count == 0) {
                 return null;
@@ -4087,9 +4669,10 @@ pub fn Resident(comptime M: type) type {
             self.decisions_made += 1;
         }
 
-        /// The flow actor (`Options.actor` `.flow`): its velocity network drawn as zimrrl's `FlowPolicy` draws it
-        /// (its last layer at zero, so it starts exactly as a zero Gaussian policy exploring at sigma), placed in
-        /// `layout`, set on the kit; its mirror, each character's noise (started at standard normals) and the host
+        /// The flow actor (`Options.actor` `.flow`) - or the student flow beside the Gaussian policy
+        /// (`FlowSettings.student`): its velocity network drawn as zimrrl's `FlowPolicy` draws it (its last layer at
+        /// zero, so it starts exactly as a zero Gaussian policy exploring at sigma), placed in `layout`, set on the
+        /// kit; its mirror, an acting flow's noise for each character (started at standard normals) and the host
         /// sampler's scratch allocated with the learner's allocator. Returns the velocity network, whose numbers the
         /// caller writes and uploads.
         fn buildFlowActor(
@@ -4108,8 +4691,21 @@ pub fn Resident(comptime M: type) type {
             assertf(has_hidden_width, @src(), "flow.hidden_width must be above 0 with hidden layers", .{});
             const correlation_time_valid: bool = settings.noise_correlation_seconds >= 0;
             assertf(correlation_time_valid, @src(), "flow.noise_correlation_seconds must not be negative", .{});
-            const condition_width: u32 = self.kit.lead + self.kit.features;
+            // A student never acts, learns by FlowDPG alone and takes no step of its own (`robot_lab` refuses each
+            // by name).
+            const student_settings_valid: bool = !settings.student or
+                (options.actor != .flow and settings.flow_dpg and settings.fpo_rows == 0);
+            assertf(student_settings_valid, @src(), "flow.student: not the actor, flow_dpg on, fpo_rows 0", .{});
             const action_width: u32 = self.kit.actions;
+            // The flow's condition (`FlowActor.Condition`): [goal | state] - and for a student, which learns the
+            // policy's whole action, what the policy reads beside them: the action applied before the decision.
+            const student_reads_applied: bool = settings.student and options.sees_applied;
+            const condition: kit_mod.FlowActor(M).Condition = .{
+                .goal_width = self.kit.lead,
+                .state_width = self.kit.features,
+                .applied_width = if (student_reads_applied) action_width else 0,
+            };
+            const condition_width: u32 = condition.width();
             const hidden: []usize = try arena.alloc(usize, settings.hidden_layers);
             @memset(hidden, settings.hidden_width);
             const flow_rng: zn.Rng = .init(settings.seed);
@@ -4127,12 +4723,16 @@ pub fn Resident(comptime M: type) type {
             const synergy_count: u32 = action_width;
             const flow_policy: zrl.FlowPolicy(f32) =
                 try .init(arena, flow_rng, condition_width, synergy_count, hidden, flow_options);
+            // Teacher 2's batch: the planners' answers - the CPU's search when the learner plans, the device's
+            // physics planners when it has phases (their plans around the policy, from phase 2). None for a
+            // student, which learns from the policy's imagined rollouts alone.
+            const learns_from_plans: bool = !settings.student and (options.planning.enabled or options.phases.enabled);
+            const distillation_rows: u32 = if (learns_from_plans) options.planning.distill_rows else 0;
             const flow_actor: kit_mod.FlowActor(M) = try .init(
                 arena,
                 layout,
                 flow_policy.velocity,
-                condition_width,
-                self.kit.features,
+                condition,
                 action_width,
                 synergy_count,
                 flow_noise_scale,
@@ -4147,10 +4747,9 @@ pub fn Resident(comptime M: type) type {
                     .anchor = settings.anchor,
                     .learning_rate = settings.learning_rate,
                     .gradient_clip = settings.gradient_clip,
+                    .student = settings.student,
                 },
-                // Teacher 2's batch: the planners' answers - the CPU's search when the learner plans, the device's
-                // physics planners when it has phases (their plans around the policy, from phase 2).
-                if (options.planning.enabled or options.phases.enabled) options.planning.distill_rows else 0,
+                distillation_rows,
                 options.planning.distill_weight,
                 // Teacher 3: the flow's own steps in recovery, their draws, its weight and clip.
                 .{
@@ -4161,14 +4760,28 @@ pub fn Resident(comptime M: type) type {
                 },
             );
             self.kit.flow_actor = flow_actor;
-            // The host's inference samples through the same flow's shapes.
-            self.host.flow = flow_actor;
+            // The host's inference samples through the same flow's shapes: an acting flow's as the policy's
+            // correction, a student's as a whole action of its own.
+            if (settings.student) {
+                // A student's batch is gathered at starts of its own, into rows of its own: a wide row and its goal
+                // a start, as one step of the policy's starts' gather writes them.
+                const examples: *kit_mod.FlowActor(M).PoseExamples = &self.kit.flow_actor.?.pose_examples.?;
+                examples.reserveStartRows(layout, self.kit.rows, self.kit.width, self.kit.features);
+                self.host.student = flow_actor;
+                self.student_gap_policy = try gpa.alloc(f32, action_width);
+                self.student_gap_applied = try gpa.alloc(f32, action_width);
+            } else {
+                self.host.flow = flow_actor;
+            }
             const flow_end: u32 = flow_actor.flow.network.paramsEnd();
             const character_count: usize = self.fleet.options.envs;
             self.host.flow_mirror = try gpa.alloc(f32, flow_end);
             @memset(self.host.flow_mirror, 0);
-            // Each character's drifting noise, in the flow's coefficients; the sampler's scratch, likewise.
-            self.flow_noise = try gpa.alloc(f32, character_count * synergy_count);
+            // Each character's drifting noise, in the flow's coefficients, when the flow acts - drawn from the
+            // learner's own stream, so a student, which never acts, draws none: the run's numbers stay the run's
+            // without it. The sampler's scratch, likewise.
+            const noise_characters: usize = if (self.flowActs()) character_count else 0;
+            self.flow_noise = try gpa.alloc(f32, noise_characters * synergy_count);
             const random: Random = self.rng.random();
             for (self.flow_noise) |*noise_value| {
                 noise_value.* = random.floatNorm(f32);
@@ -4196,36 +4809,34 @@ pub fn Resident(comptime M: type) type {
             return flow_policy.velocity;
         }
 
+        // --------------------------------------------------------------------------------------------------------
+        // TRAINING: the world model, the policy, the phases, a round
+        // --------------------------------------------------------------------------------------------------------
+
         /// The share of a network's base learning rate at its `updates`-th update, by the rates' schedule: the cosine
-        /// schedule's rate for a base of 1 (`zn.cosineLearningRate`), over the training hours when the schedule is in
-        /// hours (`Options.rate_decay_hours`, counted in tenths of a minute), else over the network's updates
+        /// schedule's rate for a base of 1 (`zn.cosineLearningRate`) over the network's updates
         /// (`Options.rate_decay_updates`); 1 with no schedule.
         fn rateShare(self: *const Self, updates: u32) f32 {
             const options: Options = self.options;
-            if (options.rate_decay_hours > 0) {
-                const tenths_of_a_minute_per_hour: f32 = 600;
-                const elapsed: usize = @floor(self.training_hours * tenths_of_a_minute_per_hour);
-                const total: usize = @floor(options.rate_decay_hours * tenths_of_a_minute_per_hour);
-                return zn.cosineLearningRate(f32, elapsed, total, 1, options.rate_floor_share);
-            }
             if (options.rate_decay_updates == 0) {
                 return 1;
             }
             return zn.cosineLearningRate(f32, updates, options.rate_decay_updates, 1, options.rate_floor_share);
         }
 
-        /// WHETHER THE WORLD MODEL IS MEASURED FOR ITS GATE THIS ROUND (`Gate`): with phases and a candidates'
-        /// recording, at the first round that can, then once `Gate.measure_every_minutes` of training have passed since
+        /// WHETHER THE WORLD MODEL IS MEASURED FOR ITS GATE THIS ROUND (`Gate`): in every run that records its
+        /// candidates' lookaheads - with phases or without, the world model's answer to an action logged as it learns -
+        /// at the first round that can, then once `Gate.measure_every_iterations` rounds of training have passed since
         /// the latest measurement made - and never while the latest's numbers are still awaited from the readback, so
         /// each measurement is judged on its own numbers. A measurement refused stays due.
         fn gateMeasurementDue(self: *const Self) bool {
-            const measured: bool = self.options.phases.enabled and self.candidate_recording != null;
+            const measured: bool = self.candidate_recording != null;
             if (!measured or self.gate_awaited_submission != null) {
                 return false;
             }
-            const measured_hours: f32 = self.gate_measured_hours orelse return true;
-            const interval_hours: f32 = self.options.phases.gate.measure_every_minutes / 60.0;
-            return self.training_hours - measured_hours >= interval_hours;
+            const measured_iteration: u64 = self.gate_measured_iteration orelse return true;
+            const interval: u64 = self.options.phases.gate.measure_every_iterations;
+            return self.training_rounds - measured_iteration >= interval;
         }
 
         /// THE WORLD MODEL MEASURED FOR ITS GATE (`Gate`), in `slot`: pairs of windows from the fresh lookaheads - the
@@ -4251,7 +4862,7 @@ pub fn Resident(comptime M: type) type {
             self.kit.forwardRecorded();
             self.kit.recordWorldModelGate();
             self.gate_measurements += 1;
-            self.gate_measured_hours = self.training_hours;
+            self.gate_measured_iteration = self.training_rounds;
         }
 
         /// The lookaheads the world model's updates may draw from this round on: every one complete now. Those
@@ -4290,9 +4901,10 @@ pub fn Resident(comptime M: type) type {
         /// One world-model update on freshly drawn windows, in its own start slot. Its batch is of one kind: at the
         /// candidates' share of the updates (`candidateBatchShare`, spread by `dueAtShare`) a planner's candidates'
         /// lookaheads, the winners favoured (`drawCandidateWindows`), while their ring holds one to draw; otherwise
-        /// the characters' own, from anywhere in a segment, a fall's aftermath included - how a body falls is what
-        /// the model must know to be trusted there. The critic learns from the characters' batches alone: its values
-        /// are the policy's, and the candidates' actions are plans, many of them drawn to lose.
+        /// the characters' own, from any transition, drawn across cuts (`drawWindows`) - a fall's last transition,
+        /// into the fallen state, learned as often as any: how a body falls is what the model must know to be trusted
+        /// there. The critic learns from the characters' batches alone: its values are the policy's, and the
+        /// candidates' actions are plans, many of them drawn to lose.
         pub fn trainWorld(self: *Self, slot: u32) void {
             const update_number: u64 = @as(u64, self.world_updates) + 1;
             const records_candidates: bool = self.candidate_recording != null;
@@ -4302,16 +4914,26 @@ pub fn Resident(comptime M: type) type {
             if (candidates_due and !of_candidates) {
                 self.candidate_batches_refused += 1;
             }
-            if (!of_candidates and !self.drawWindows(slot, .anywhere)) {
+            // The skip head's batches read a window's records on its own schedule, each of its steps several records,
+            // every one taken as real: their windows are drawn inside one segment. The one-step model's are drawn
+            // across cuts where nothing else reads them whole (`windowsCrossCuts`).
+            const of_skip_head: bool = self.skipBatchDue(update_number);
+            const crosses_cuts: bool = !of_skip_head and self.windowsCrossCuts();
+            if (!of_candidates and !self.drawWorldWindows(slot, crosses_cuts)) {
                 self.windows_refused += 1;
                 return;
             }
+            // A batch of the characters' windows drawn across cuts: the world model's loss counts each window's steps
+            // up to its count (`kit_mod.LatentKit.world_counted_at`). The planners' lookaheads are whole windows.
+            const counts_steps: bool = crosses_cuts and !of_candidates;
+            self.kit.world_counted_at = if (counts_steps) self.data.countedAt(slot) else null;
+            defer self.kit.world_counted_at = null;
             self.world_updates += 1;
             const world_rate: f32 = self.options.world_rate * self.rateShare(self.world_updates);
             defer self.followWorldAverage();
             // The round's gradient tally restarts at its first update only (`train`), whichever kind of update it is.
             defer self.kit.gradient_tally_restarts = false;
-            if (self.skipBatchDue()) {
+            if (of_skip_head) {
                 self.skip_head_updates += 1;
                 const consistency_due: bool = self.world_average_count > 0 and
                     dueAtShare(self.skip_head_updates, self.options.skip_consistency_share);
@@ -4325,8 +4947,12 @@ pub fn Resident(comptime M: type) type {
                 }
                 return;
             }
+            // The batch's source, for its loss's tally: restarted at the source's first one-step update of the round.
+            const source: kit_mod.WorldBatchSource = if (of_candidates) .lookaheads else .characters;
+            self.kit.world_batch_source = source;
             self.data.gather(&self.kit, slot);
             self.kit.trainStep(world_rate, self.world_updates);
+            self.kit.loss_tallies_restart[@backingInt(source)] = false;
             if (of_candidates) {
                 self.candidate_world_updates += 1;
                 return;
@@ -4341,13 +4967,13 @@ pub fn Resident(comptime M: type) type {
             }
         }
 
-        /// Whether the world model's next update - the `world_updates`-th, already counted - is the skip head's: at its
-        /// share of the updates (`Options.skip_batch_share`), spread evenly, when the learner has a skip head.
-        fn skipBatchDue(self: *const Self) bool {
+        /// Whether the world model's update `update_number` (counted from 1) is the skip head's: at its share of the
+        /// updates (`Options.skip_batch_share`), spread evenly, when the learner has a skip head.
+        fn skipBatchDue(self: *const Self, update_number: u64) bool {
             if (self.skip_schedule.len == 0) {
                 return false;
             }
-            return dueAtShare(self.world_updates, self.options.skip_batch_share);
+            return dueAtShare(update_number, self.options.skip_batch_share);
         }
 
         /// THE SKIP HEAD's UPDATE, on the windows staged in `slot`: gathered on the skip head's schedule
@@ -4533,17 +5159,26 @@ pub fn Resident(comptime M: type) type {
         /// THE POLICY's SLOW AVERAGE FOLLOWS (`Options.policy_average_decay`): after a policy update, every averaged
         /// weight moved (1 - d) of the way to the live one - avg <- d avg + (1 - d) w - on the device, by the kernel
         /// the critic's target heads follow by (`polyak`). Nothing without an average.
+        ///
+        /// THE DECAY WARMED UP (`zm.polyakWarmDecay`): d at the policy's n-th update is the smaller of the recipe's
+        /// decay and (1 + n) / (10 + n), n the updates so far, this one counted - saved with the learner, so a resumed
+        /// run goes on where it was. A run's judge reads the average from its first rounds on - the tracker's recipes
+        /// judge first after two policy updates: at a constant 0.995 the average would still hold 99% of the untrained
+        /// starting policy there, and 37% after 200 updates. Warmed up it holds 4.5% of it after the second update,
+        /// and spans about the last ninth of the updates until that span reaches the recipe's, 200 updates, at the
+        /// 1790th; from there on the decay is the recipe's.
         fn followPolicyAverage(self: *Self) void {
             const count: u32 = self.policy_average_count;
             if (count == 0) {
                 return;
             }
+            const decay: f32 = zm.polyakWarmDecay(f32, self.options.policy_average_decay, self.policy_updates);
             const pipe: *compute_host.Compute(M) = self.kit.pipe;
             pipe.params = .{
                 .count = count,
                 .w_off = self.policy_average_at,
                 .v_off = self.kit.p_at,
-                .tau = 1.0 - self.options.policy_average_decay,
+                .tau = 1.0 - decay,
             };
             pipe.run("polyak", count);
         }
@@ -4573,6 +5208,13 @@ pub fn Resident(comptime M: type) type {
             } else {
                 self.data.gather(&self.kit, slot);
             }
+            // A pose student's batch, at starts of its own: drawn from its own stream and gathered into its own
+            // rows, after the policy's gather - whose clocks' room it borrows - and before the update that learns
+            // both.
+            if (self.options.flow.student) {
+                self.drawStudentStarts(slot);
+                self.data.gatherStudentStarts(self.kit, slot);
+            }
             defer self.kit.skips = &.{};
             // The rollout's noise comes from this update's seed, hashed per step, row and action.
             self.kit.seed = self.policy_updates;
@@ -4586,6 +5228,20 @@ pub fn Resident(comptime M: type) type {
             self.retargetFlowBatch();
             self.kit.policyTrainStep(self.policyRate(policy_share), self.policy_updates);
             self.followPolicyAverage();
+            // The reward's critic fitted to the same rollout, after the policy as XMimic orders them: at the world
+            // model's rate as it stands - XMimic's critic and world model share one - its optimiser's steps counted
+            // from 1 on their own, each fit's orders drawn from a stream of its own split by the update.
+            if (self.kit.rewardCritic() != null) {
+                const orders_seed: u32 = @truncate(self.options.seed ^ 0x0D2E_C217);
+                const orders_stream: zn.Rng = .init(orders_seed);
+                const world_share: f32 = self.rateShare(self.world_updates);
+                const fit_settings: Kit.CriticFitSettings = .{
+                    .learning_rate = self.options.world_rate * world_share,
+                    .first_update = self.reward_critic_updates + 1,
+                    .rng = orders_stream.split(self.policy_updates),
+                };
+                self.reward_critic_updates += self.kit.trainRewardCritic(fit_settings);
+            }
             // The critic fitted to this update's imagined rollout, still in the kit's blocks (`imagined_share`): where
             // the policy reads it, under the policy it judges. Its steps count with the real ones' - one optimiser.
             if (self.critic) |*critic| {
@@ -4601,24 +5257,24 @@ pub fn Resident(comptime M: type) type {
         /// WHETHER THE TRAINING IS IN PHASE 1 (`Phases`): the teacher alone, until phase 2 begins. Never without
         /// phases.
         pub fn inPhaseOne(self: *const Self) bool {
-            return self.options.phases.enabled and self.phase_two_began_hours == null;
+            return self.options.phases.enabled and self.phase_two_began_iteration == null;
         }
 
-        /// PHASE 2 BEGINS, now - at the training hours the program has told (`training_hours`): where the world model
-        /// has passed its gate (`judgeGate`), or where phase 1's bound has passed (`advancePhase`). Once, from phase 1.
+        /// PHASE 2 BEGINS, now - at the rounds of training so far (`training_rounds`): where the world model has
+        /// passed its gate (`judgeGate`), or where phase 1's bound has passed (`advancePhase`). Once, from phase 1.
         pub fn beginPhaseTwo(self: *Self) void {
             assertf(self.inPhaseOne(), @src(), "phase 2 begins from phase 1, and once", .{});
-            self.phase_two_began_hours = self.training_hours;
+            self.phase_two_began_iteration = self.training_rounds;
         }
 
-        /// PHASE 1's BOUND (`Phases.phase_one_minutes`), at the start of each round's training: past it phase 2
-        /// begins, whatever the world model's gate says.
+        /// PHASE 1's BOUND (`Phases.phase_one_iterations`), at the start of each round's training: once that many
+        /// rounds have trained, phase 2 begins, whatever the world model's gate says.
         fn advancePhase(self: *Self) void {
             if (!self.inPhaseOne()) {
                 return;
             }
-            const bound_hours: f32 = self.options.phases.phase_one_minutes / 60.0;
-            if (self.training_hours >= bound_hours) {
+            const bound: u64 = self.options.phases.phase_one_iterations;
+            if (self.training_rounds >= bound) {
                 self.beginPhaseTwo();
             }
         }
@@ -4635,11 +5291,11 @@ pub fn Resident(comptime M: type) type {
             if (!self.options.phases.enabled) {
                 return 0;
             }
-            const hours_into_phase_two: ?f32 = if (self.phase_two_began_hours) |began_hours|
-                self.training_hours - began_hours
+            const iterations_into_phase_two: ?u64 = if (self.phase_two_began_iteration) |began_iteration|
+                self.training_rounds - began_iteration
             else
                 null;
-            return labelUpdateShare(self.options.phases, hours_into_phase_two);
+            return labelUpdateShare(self.options.phases, iterations_into_phase_two);
         }
 
         /// The candidates' share of the world model's batches now: phase 1's - most of them - or the run's.
@@ -4835,7 +5491,7 @@ pub fn Resident(comptime M: type) type {
         /// the round's records, and that is all.
         pub fn train(self: *Self) void {
             const warming_up: bool = self.warmingUp();
-            // The training's phase, at the hours the program has told: phase 1's bound may have passed.
+            // The training's phase, at the rounds trained so far: phase 1's bound may have passed.
             self.advancePhase();
             // Teacher 2's batch, uploaded before the recording opens: an upload made while one is open lands before
             // the whole recording, and this one is meant for all of it.
@@ -4855,20 +5511,28 @@ pub fn Resident(comptime M: type) type {
             const measured_this_round: bool = self.gate_measurements > gate_measurements_before;
             self.noteLookaheadsDrawable();
             self.foldWorldStatistics();
-            // The world model's gradient tally counts this round's updates (`DeviceStats.world_updates_in_round`).
+            // The world model's gradient tally counts this round's updates (`DeviceStats.world_updates_in_round`), and
+            // its loss's tallies, a source each, this round's batches of their source
+            // (`DeviceStats.world_updates_on_characters`).
             self.kit.gradient_tally_restarts = true;
+            self.kit.loss_tallies_restart = @splat(true);
             const world_updates_this_round: u32 = if (warming_up) 0 else self.options.world_updates;
             const policy_updates_this_round: u32 = if (warming_up) 0 else self.options.policy_updates;
+            // The log keeps each kind's last update of the round: its own kernels run on that one alone
+            // (`Kit.runs_log_kernels`), the statistics of the updates before it being overwritten unread.
             var slot: u32 = gate_slot + 1;
-            for (0..world_updates_this_round) |_| {
+            for (0..world_updates_this_round) |update_index| {
+                self.kit.runs_log_kernels = update_index + 1 == world_updates_this_round;
                 self.trainWorld(slot);
                 slot += 1;
             }
             self.enterPhase(.policy);
-            for (0..policy_updates_this_round) |_| {
+            for (0..policy_updates_this_round) |update_index| {
+                self.kit.runs_log_kernels = update_index + 1 == policy_updates_this_round;
                 self.trainPolicyByKind(slot);
                 slot += 1;
             }
+            self.kit.runs_log_kernels = true;
             // A round of training done - the iteration the policy's rate boost counts (`policyRateMultiplier`).
             if (!warming_up) {
                 self.training_rounds += 1;
@@ -4906,35 +5570,97 @@ pub fn Resident(comptime M: type) type {
             return self.decisionsHeld() < self.options.warmup_decisions;
         }
 
+        // --------------------------------------------------------------------------------------------------------
+        // DRAWING WINDOWS AND STARTS, AND COUNTING DECISIONS
+        // --------------------------------------------------------------------------------------------------------
+
         /// The decisions of each character the ring holds: from its oldest held to its newest, at most its capacity.
         pub fn decisionsHeld(self: *const Self) u64 {
             const held: kit_mod.RecordRing.HeldSteps = self.data.ring.held() orelse return 0;
             return held.last - held.first + 1;
         }
 
-        /// THE WORLD MODEL's WINDOWS (`trainWorld`): windows the CPU replay draws - it knows where episodes begin and
-        /// end - as long as the world model's own window (`world_window_records`), staged into `slot`, each starting
-        /// where `window_start` allows (`track.WindowStart`). The world model's are drawn `.anywhere`, so a window of 8
-        /// can end on the transition into a loss, where the policy's horizon would have stopped it a horizon before.
-        /// False when the replay cannot supply them yet. Public because a caller may want a batch of windows staged
-        /// without an update following it, and because the tests compare both learners on the SAME windows.
-        pub fn drawWindows(self: *Self, slot: u32, window_start: track.WindowStart) bool {
-            return self.drawWindowsMixed(slot, window_start, 0, self.world_window_records);
+        /// THE WORLD MODEL's WINDOWS (`trainWorld`): windows the CPU replay's books draw - they know where episodes
+        /// begin and end - as long as the world model's own window (`world_window_records`), staged into `slot`, drawn
+        /// across cuts where nothing reads them as whole (`windowsCrossCuts`; `drawWorldWindows`). False when the
+        /// replay cannot supply them yet. Public because a caller may want a batch of windows staged without an
+        /// update following it, and because the tests compare both learners on the SAME windows.
+        pub fn drawWindows(self: *Self, slot: u32) bool {
+            return self.drawWorldWindows(slot, self.windowsCrossCuts());
+        }
+
+        /// The world model's windows staged into `slot`: ACROSS CUTS, XMimic's way (`crosses_cuts`): a window from any
+        /// transition, its steps in its first record's segment counted (`track.Replay.Books.sampleWindowAcrossCuts`,
+        /// `kit_mod.Start.counted_steps`) and the loss counting those and none after (`kit_mod.LatentKit.cutWindows`),
+        /// so an episode's last transitions are learned as often as any; or whole, inside one segment
+        /// (`sampleWindowStarting` `.anywhere`), for a reader that takes every step as a real one
+        /// (`windowsCrossCuts`, the skip head's batches in `trainWorld`).
+        fn drawWorldWindows(self: *Self, slot: u32, crosses_cuts: bool) bool {
+            const random: Random = self.rng.random();
+            const books: track.Replay.Books = self.windowBooks();
+            const window_length: u32 = self.world_window_records;
+            // Only what the RING holds. The books know where episodes begin and end, so they draw the
+            // windows - but they may also hold steps from before the learner existed, or more of them
+            // than the ring has room for, and a window the ring never received would be assembled out
+            // of whatever those slots happen to contain. So: draw, and keep only what the ring carries.
+            const range: kit_mod.RecordRing.HeldSteps = self.data.ring.held() orelse return false;
+            for (self.starts) |*start| {
+                var tries: u32 = 0;
+                start.* = while (tries < 64) : (tries += 1) {
+                    const offered: ?track.Replay.Window = if (crosses_cuts)
+                        books.sampleWindowAcrossCuts(random, window_length)
+                    else
+                        books.sampleWindowStarting(random, window_length, .anywhere);
+                    const drawn: track.Replay.Window = offered orelse return false;
+                    if (windowStartInRing(books, range, drawn, window_length)) |in_ring| {
+                        break in_ring;
+                    }
+                } else {
+                    // The ring is still far behind the replay - the first rounds, or just after a
+                    // warm-up. Train nothing this round rather than train on slots we cannot vouch for.
+                    return false;
+                };
+            }
+            self.data.stageStarts(self.starts, slot, window_length);
+            return true;
+        }
+
+        /// WHETHER THE WORLD MODEL's ONE-STEP WINDOWS ARE DRAWN ACROSS CUTS (`drawWindows`): unless a critic learns
+        /// from them too (`Options.train_critic`), reading every step of a window as a real one - its windows then
+        /// lie inside one segment. The skip model cuts its jumps as the world model cuts its steps
+        /// (`kit_mod.SkipModel.Windows.counted_at`); the skip head's batches are drawn inside one segment
+        /// (`trainWorld`).
+        pub fn windowsCrossCuts(self: *const Self) bool {
+            return self.critic == null;
+        }
+
+        /// The decisions of its clip a policy's start needs after it: the horizon's (`policy_window_records`), and with
+        /// the reward's critic one more - the reference a decision past the horizon is the last state's goal
+        /// (`zn_mlp.latGatherCriticEnds`). XMimic holds a goal past its clip at the clip's last frame instead; the
+        /// tables hold no clip's end, and the extra decision costs each clip only its last decision of starts.
+        pub fn policyStartDecisions(self: *const Self) u32 {
+            const critic_decisions: u32 = @intFromBool(self.kit.rewardCritic() != null);
+            return self.policy_window_records + critic_decisions;
         }
 
         /// THE POLICY's STARTS (`trainPolicy`), staged into `slot`: single records, each the first state of a rollout
-        /// imagined for the policy's horizon, its references read from the clip's tables (`kit_mod.Resident.
-        /// stagePolicyStarts`). Drawn uniformly over the characters and the records their rings hold
-        /// (`track.Replay.Books.sampleStart`) wherever a horizon of their clip follows - the clip's frames of
-        /// `policy_window_records` decisions - before a loss, and with returns a share inside them
-        /// (`returnWindowShare`); so a record a decision before a fall is a start, where a window had to end a horizon
-        /// before it. Each start as the ring holds it (`windowStartInRing` at no length: the record, and the one before
-        /// where the start continues its episode). False when the books or the ring cannot give them yet.
+        /// imagined for the policy's horizon, its references read from the clip's tables
+        /// (`kit_mod.ResidentData.stagePolicyStarts`). Drawn uniformly over the characters and the records their rings
+        /// hold (`track.Replay.Books.sampleStart`) wherever their clip follows with the frames of
+        /// `policyStartDecisions` - the horizon's decisions, and with the reward's critic one more, read at the fastest
+        /// speed the fleet's references play at (`rbt.framesReadAhead`) - before a loss, and with returns a share
+        /// inside them (`returnWindowShare`); so a record a decision before a fall is a start, where a window had to
+        /// end a horizon before it. Each start as the ring holds it (`windowStartInRing` at no length: the record, and
+        /// the one before where the start continues its episode). False when the books or the ring cannot give them
+        /// yet.
         pub fn drawPolicyStarts(self: *Self, slot: u32) bool {
             const random: Random = self.rng.random();
             const books: track.Replay.Books = self.windowBooks();
             const range: kit_mod.RecordRing.HeldSteps = self.data.ring.held() orelse return false;
-            const frames_needed: u32 = self.policy_window_records * self.data.decision_frames;
+            // The frames the horizon reads past a start's own, at the fastest speed its reference may play at.
+            const horizon_steps: u32 = self.policyStartDecisions() * self.data.decision_frames;
+            const speed_range: f32 = self.fleet.options.reference_speed_range;
+            const frames_needed: u32 = rbt.framesReadAhead(horizon_steps, speed_range);
             const return_share: f32 = self.returnWindowShare();
             const only_the_record: u32 = 0;
             for (self.starts) |*start| {
@@ -4952,7 +5678,10 @@ pub fn Resident(comptime M: type) type {
                         books.sampleStart(random, frames_needed, .before_loss) orelse
                         return false;
                     if (windowStartInRing(books, range, drawn, only_the_record)) |in_ring| {
-                        break in_ring;
+                        // Flagged for the policy's loss, where it learns the way back under the distance.
+                        var kept: kit_mod.Start = in_ring;
+                        kept.inside_return = offered != null;
+                        break kept;
                     }
                 } else {
                     return false;
@@ -4960,6 +5689,76 @@ pub fn Resident(comptime M: type) type {
             }
             self.data.stagePolicyStarts(self.starts, slot, self.policy_window_records);
             return true;
+        }
+
+        /// A POSE STUDENT's OWN STARTS (`trainPolicy`), staged into `slot`: a record a row of its batch, drawn
+        /// uniformly over the characters and each one's newest records - those the pose ring holds with the record
+        /// before them (`track.Replay.Books.sampleStartAmong`) - wherever a decision of its clip follows, its goal
+        /// being the reference a decision ahead; before a loss, and with returns a share inside them, as the policy's
+        /// starts are. A record that opens its episode has no command before it in the ring, and another is drawn. A
+        /// row no record is found for is staged as none and weighs nothing: the first rounds, before the pose ring
+        /// holds two decisions.
+        ///
+        /// FROM A STREAM OF ITS OWN, seeded by the flow's seed and the update's number. The training's stream is not
+        /// drawn from, so a learner with a student draws its windows and its policy's starts exactly as the same
+        /// learner without one - and a resumed run draws on from its update's number.
+        fn drawStudentStarts(self: *Self, slot: u32) void {
+            const books: track.Replay.Books = self.windowBooks();
+            const pose_ring: kit_mod.RecordRing = self.data.pose_ring.?;
+            const pose_held: ?kit_mod.RecordRing.HeldSteps = pose_ring.held();
+            const flow_seed: u64 = self.options.flow.seed;
+            const stream_seed: u64 = (flow_seed << 32) +% self.policy_updates;
+            var stream: Random.DefaultPrng = .init(stream_seed);
+            const random: Random = stream.random();
+            // The frames a decision reads past a start's own, at the fastest speed its reference may play at.
+            const decision_steps: u32 = self.data.decision_frames;
+            const speed_range: f32 = self.fleet.options.reference_speed_range;
+            const frames_needed: u32 = rbt.framesReadAhead(decision_steps, speed_range);
+            const return_share: f32 = self.returnWindowShare();
+            // Each character's newest records but the oldest the pose ring holds: every one has the record before it.
+            const records_with_before: usize = pose_ring.capacity - 1;
+            for (self.student_starts) |*start| {
+                start.* = drawStudentStart(books, pose_held, random, frames_needed, return_share, records_with_before);
+            }
+            self.data.stageStudentStarts(self.student_starts, slot);
+        }
+
+        /// One row's start of a pose student's batch (`drawStudentStarts`), or null after eight draws that gave none:
+        /// a record of the books' newest `records_with_before` a character, held by the pose ring (`pose_held`) with
+        /// the record before it, that continues its episode.
+        fn drawStudentStart(
+            books: track.Replay.Books,
+            pose_held: ?kit_mod.RecordRing.HeldSteps,
+            random: Random,
+            frames_needed: u32,
+            return_share: f32,
+            records_with_before: usize,
+        ) ?kit_mod.Start {
+            const held: kit_mod.RecordRing.HeldSteps = pose_held orelse return null;
+            var tries: u32 = 0;
+            while (tries < 8) : (tries += 1) {
+                const inside_return: bool = return_share > 0 and random.float(f32) < return_share;
+                const kind: track.WindowStart = if (inside_return) .after_loss else .before_loss;
+                const drawn: track.Replay.Window =
+                    books.sampleStartAmong(random, frames_needed, kind, records_with_before) orelse continue;
+                const pair_held: bool = drawn.first > held.first and drawn.first <= held.last;
+                if (!pair_held) {
+                    continue;
+                }
+                const applied_before: ?track.AppliedBefore = books.appliedBeforeAt(drawn.env, drawn.first);
+                const continues_episode: bool = applied_before != null and applied_before.? == .previous_record;
+                if (!continues_episode) {
+                    continue;
+                }
+                const start: kit_mod.Start = .{
+                    .env = @intCast(drawn.env),
+                    .index = drawn.first,
+                    .continues_episode = true,
+                    .inside_return = inside_return,
+                };
+                return start;
+            }
+            return null;
         }
 
         /// The share of the policy's windows drawn inside returns: `Options.return_window_share` when the fleet has
@@ -5034,6 +5833,10 @@ pub fn Resident(comptime M: type) type {
             return books;
         }
 
+        // --------------------------------------------------------------------------------------------------------
+        // ACTING THROUGH A SIMULATOR ON THE DEVICE, AND RECORDING ITS CANDIDATES
+        // --------------------------------------------------------------------------------------------------------
+
         /// What acting through a simulator on the device needs of the learner: the kit's rows for every world's
         /// policy inputs and actions (`Kit.PolicyRows`), and the books of its records (`track.KeptBooks`).
         pub const DeviceActing = struct {
@@ -5046,10 +5849,11 @@ pub fn Resident(comptime M: type) type {
             /// The kit's rows for the policy to choose for the candidates in a lookahead around it
             /// (`robot.PlanForm.offsets_around_policy`), one a candidate (`acceptCandidateActing`); none until then.
             candidate_rows: ?Kit.PolicyRows = null,
-            /// With a flow actor (`Options.actor` `.flow`): its correction over the characters' rows, each with its
-            /// own drifting noise (`Kit.FlowRows`). The noise lives on the device and is not saved: a resumed run's
-            /// starts from zero, as a new run's does.
-            flow: ?Kit.FlowRows = null,
+            /// With a flow that acts: a flow actor's correction over the characters' rows (`Options.actor` `.flow`,
+            /// `Kit.FlowRows`), or the student flow's whole action over its lane's (`FlowSettings.lane_share`,
+            /// `Kit.StudentLane`) - each row with its own drifting noise. The noise lives on the device and is not
+            /// saved: a resumed run's starts from zero, as a new run's does.
+            flow: ?Kit.FlowActingPart = null,
             /// With a flow that learns from plans: the planners' examples around the policy (`acceptCandidateActing`).
             flow_examples: ?FlowExamples = null,
             /// With the model planner (`Options.planning`): its states' table in the kit - [state][3], each state's
@@ -5081,11 +5885,19 @@ pub fn Resident(comptime M: type) type {
             var layout_with_rows: kit_mlp.KitLayout = self.buffers_used;
             const policy_rows: Kit.PolicyRows =
                 self.kit.reservePolicyRows(&layout_with_rows, worlds, input_stride, action_stride);
-            // A flow actor corrects the characters' actions with its own drifting noise, row by row.
-            var flow_rows: ?Kit.FlowRows = null;
-            if (self.kit.flow_actor != null) {
-                const descriptors: Allocator = self.critic_arena.allocator();
-                flow_rows = try self.kit.reserveFlowRows(descriptors, &layout_with_rows, policy_rows);
+            // A flow actor corrects the characters' actions with its own drifting noise, row by row; a student flow
+            // acts alone for the characters of its lane, the first of them, and for no other.
+            var flow_part: ?Kit.FlowActingPart = null;
+            const descriptors: Allocator = self.critic_arena.allocator();
+            const lane_count: u32 = self.studentLaneCount();
+            if (self.flowActs()) {
+                const flow_rows: Kit.FlowRows =
+                    try self.kit.reserveFlowRows(descriptors, &layout_with_rows, policy_rows);
+                flow_part = .{ .corrects = flow_rows };
+            } else if (lane_count > 0) {
+                const lane: Kit.StudentLane =
+                    try self.kit.reserveStudentLane(descriptors, &layout_with_rows, policy_rows, lane_count);
+                flow_part = .{ .student_lane = lane };
             }
             // The model planner's states' table, when it plans on the device.
             var model_table_at: u32 = 0;
@@ -5105,7 +5917,7 @@ pub fn Resident(comptime M: type) type {
                 .rows = policy_rows,
                 .books = books,
                 .first_world = first_world,
-                .flow = flow_rows,
+                .flow = flow_part,
                 .model_table_at = model_table_at,
                 .model_table = model_table,
             };
@@ -5320,7 +6132,11 @@ pub fn Resident(comptime M: type) type {
             @memset(favoured, false);
             // Every block, until a lookahead says how many it ran.
             const planners_recorded: []u32 = try self.gpa.alloc(u32, lookaheads_kept);
+            errdefer self.gpa.free(planners_recorded);
             @memset(planners_recorded, candidate_count / candidates_per_planner);
+            // No way at all, until a replan with ways records one.
+            const ways: []track.WayRecord = try self.gpa.alloc(track.WayRecord, lookaheads_kept * candidate_count);
+            @memset(ways, .{});
             self.buffers_used = layout_with_ring;
             self.candidate_recording = .{
                 .ring = ring,
@@ -5329,6 +6145,7 @@ pub fn Resident(comptime M: type) type {
                 .lookaheads_kept = lookaheads_kept,
                 .favoured = favoured,
                 .planners_recorded = planners_recorded,
+                .ways = ways,
             };
         }
 
@@ -5366,51 +6183,9 @@ pub fn Resident(comptime M: type) type {
             return true;
         }
 
-        /// WINDOWS OF `window_length` RECORDS staged into `slot` - each drawn inside a return
-        /// (`track.WindowStart.after_loss`) with probability `return_share`, falling back to `window_start` while the
-        /// replay holds none, and otherwise where `window_start` allows - and checked against the ring at that length.
-        /// A share of 0 draws nothing more from the random stream: the windows of a learner without returns are the
-        /// ones it always drew: the world model's (`drawWindows`); the policy draws starts (`drawPolicyStarts`).
-        fn drawWindowsMixed(
-            self: *Self,
-            slot: u32,
-            window_start: track.WindowStart,
-            return_share: f32,
-            window_length: u32,
-        ) bool {
-            const random: Random = self.rng.random();
-            const books: track.Replay.Books = self.windowBooks();
-            // Only what the RING holds. The books know where episodes begin and end, so they draw the
-            // windows - but they may also hold steps from before the learner existed, or more of them
-            // than the ring has room for, and a window the ring never received would be assembled out
-            // of whatever those slots happen to contain. So: draw, and keep only what the ring carries.
-            const range: kit_mod.RecordRing.HeldSteps = self.data.ring.held() orelse return false;
-            for (self.starts) |*start| {
-                const tries_inside_return: bool = return_share > 0 and random.float(f32) < return_share;
-                // The window inside a return, offered once: if the ring does not hold it, ordinary draws follow.
-                var inside_return: ?track.Replay.Window = if (tries_inside_return)
-                    books.sampleWindowStarting(random, window_length, .after_loss)
-                else
-                    null;
-                var tries: u32 = 0;
-                start.* = while (tries < 64) : (tries += 1) {
-                    const offered: ?track.Replay.Window = inside_return;
-                    inside_return = null;
-                    const drawn: track.Replay.Window = offered orelse
-                        books.sampleWindowStarting(random, window_length, window_start) orelse
-                        return false;
-                    if (windowStartInRing(books, range, drawn, window_length)) |in_ring| {
-                        break in_ring;
-                    }
-                } else {
-                    // The ring is still far behind the replay - the first rounds, or just after a
-                    // warm-up. Train nothing this round rather than train on slots we cannot vouch for.
-                    return false;
-                };
-            }
-            self.data.stageStarts(self.starts, slot, window_length);
-            return true;
-        }
+        // --------------------------------------------------------------------------------------------------------
+        // WHAT THE JUDGE AND THE POLICY FILE READ: features, the lane, the policy's parts, the judging
+        // --------------------------------------------------------------------------------------------------------
 
         /// A character's features and its goal - where the reference is going, the frame the servo aims
         /// at - both normalised, as the policy reads them. Left in `z` and `goal`.
@@ -5418,17 +6193,66 @@ pub fn Resident(comptime M: type) type {
             self.featuresOf(self.fleet, env);
         }
 
-        /// The same for a character of ANY fleet on this model - the judge's (`judgeActor`), not only the
-        /// learner's own. Everything read comes from `fleet`; only the scratch is the learner's.
+        /// The same for a character of ANY fleet on this model, not only the learner's own (the judge reads its own
+        /// way: `Judging`). Everything read comes from `fleet`; only the scratch is the learner's.
         pub fn featuresOf(self: *Self, fleet: *track.Fleet, env: usize) void {
             const scratch: FeatureScratch = .{
                 .simulated = &self.sim,
                 .reference = &self.reference,
-                .probe = &self.probe,
                 .raw_features = self.raw_features,
             };
-            const root_target: bool = self.options.root_target;
-            supertrackFeaturesInto(fleet, env, self.norm, root_target, scratch, self.host.goal, self.host.z);
+            supertrackFeaturesInto(fleet, env, self.featureRule(fleet), scratch, self.host.goal, self.host.z);
+        }
+
+        /// How this learner's policy reads the characters of `fleet` (`FeatureRule`): its normaliser, its root target,
+        /// and the fleet's own decisions - a fleet a learner or its judge acts on decides at every step it takes.
+        fn featureRule(self: *const Self, fleet: *const track.Fleet) FeatureRule {
+            const rule: FeatureRule = .{
+                .normalizer = self.norm,
+                .root_target = self.options.root_target,
+                .decision_steps = fleet.options.decide_every,
+            };
+            return rule;
+        }
+
+        /// WHETHER A FLOW ACTS (`Options.actor` `.flow`): its correction in the characters' actions, its noise among
+        /// the random numbers each character's action uses, its part of the policy file. A student flow
+        /// (`FlowSettings.student`) learns beside the Gaussian policy and does none of these.
+        pub fn flowActs(self: *const Self) bool {
+            return self.options.actor == .flow;
+        }
+
+        /// THE STUDENT's LANE (`FlowSettings.lane_share`): how many characters - the first of the fleet's - the student
+        /// flow acts for alone on the device; 0 without a student, or with no share. At least one character for any
+        /// share above zero (`FlowSettings.laneCharacters`, the one rule of its size).
+        pub fn studentLaneCount(self: *const Self) u32 {
+            const characters: u32 = @intCast(self.fleet.options.envs);
+            return self.options.flow.laneCharacters(characters);
+        }
+
+        /// Whether character `character` is in the student's lane (`studentLaneCount`).
+        pub fn inStudentLane(self: *const Self, character: usize) bool {
+            return character < self.studentLaneCount();
+        }
+
+        /// ONE DECISION OF A CHARACTER IN THE STUDENT's LANE, in the lane's own counts (`lane_exposure`,
+        /// `lane_failures`), beside its count among everyone's (`countDecision`): at risk outside an aftermath, a
+        /// failure where it lost the reference - the student's time to failure while it acts, where it is taught.
+        /// Judged decisions are never the lane's: not counted.
+        pub fn countLaneDecision(
+            self: *Self,
+            lost: bool,
+            in_aftermath: bool,
+            judged: bool,
+        ) void {
+            if (judged) {
+                return;
+            }
+            const at_risk: u64 = if (in_aftermath) 0 else 1;
+            self.lane_exposure += at_risk;
+            if (lost) {
+                self.lane_failures += 1;
+            }
         }
 
         /// What this learner's policy file is made of (`PolicyParts`, `robot_lab.policyOfSuperTrack`): the judged
@@ -5452,7 +6276,8 @@ pub fn Resident(comptime M: type) type {
         }
 
         /// The flow as the policy file keeps it (`FlowPolicyParts`): its weights as the CPU last saw them - what the
-        /// judge's own actor samples from (`HostPolicy.correctedRowOf`). Null without a flow.
+        /// judge's own actor samples from (`HostPolicy.correctedRowOf`). Null without a flow that acts: a student flow
+        /// is no part of the policy the file holds.
         fn flowPolicyParts(self: *const Self) ?FlowPolicyParts {
             const flow_actor: kit_mod.FlowActor(M) = self.host.flow orelse return null;
             const parts: FlowPolicyParts = .{
@@ -5465,48 +6290,304 @@ pub fn Resident(comptime M: type) type {
             return parts;
         }
 
-        /// The JUDGE's actor: the policy's MEAN action - no exploration - for every character of the
-        /// judge's fleet, from the mirror (the weights as of the last readback). Call `syncMirror` first to judge the
-        /// latest policy. The learner is only borrowed for its scratch: judging does not touch its fleet, its ring or
-        /// its random stream, so a judged run trains exactly as an unjudged one would.
-        pub fn judgeActor(self: *Self) track.Actor {
-            return .{ .context = self, .act = actOnJudgedFleet };
+        /// Who acts for a judged character (`Judging.actor`): the policy - with an acting flow's typical correction
+        /// where the learner has one - or the student flow alone.
+        pub const JudgedActor = enum { policy, student };
+
+        /// THE JUDGE's ACTOR STATE: everything a judged character's action is computed from - the policy's rows and
+        /// weights (`HostPolicy`), the normaliser, the options its actions are given by, the states and the probe its
+        /// features are computed in, the flow's starting noise - and the student's gaps to its policy while they are
+        /// measured (`beginStudentGaps`). Two ways to have one:
+        ///
+        ///     LENT (`lendJudging`)      its slices the learner's own: it acts with the weights the learner holds
+        ///                               now, shares the learner's scratch - one judgement at a time, on the
+        ///                               learner's thread - and outlives nothing of the learner's
+        ///     COPIED (`copyJudging`)    every slice its own: the weights and the normaliser copied as they are at
+        ///                               the copy, its own scratch - so it judges on another thread while the learner
+        ///                               trains on
+        ///
+        /// Both act through the same code on the same numbers, so a copy judges as the lent one would have at the
+        /// moment it was made, to the bit. Judging touches neither the learner's fleet, its ring nor its random
+        /// stream: a judged run trains exactly as an unjudged one would.
+        pub const Judging = struct {
+            host: HostPolicy(M),
+            norm: latent.Normalizer,
+            options: Options,
+            sim: track.State,
+            reference: track.ReferenceScratch,
+            raw_features: []f32,
+            flow_start_noise: []f32,
+            /// THE STUDENT's GAPS TO ITS POLICY while it is judged (`beginStudentGaps`, `endStudentGaps`): whether
+            /// they are being summed, the sums, and at each judged decision the label the policy would teach there,
+            /// kept beside the student's action, with the policy's input it was made from (`teacherLabelAt`).
+            measures_student_gaps: bool = false,
+            student_gaps: StudentGaps = .{},
+            student_gap_policy: []f32,
+            student_gap_applied: []f32,
+
+            /// THE JUDGE's ACTOR for `judged`: for every character of the judge's fleet, the policy's MEAN action - no
+            /// exploration - from the judged weights (the slow average where the learner keeps one), or the student
+            /// flow ALONE, its whole action from zero noise (`HostPolicy.studentRow`). Lent, call the learner's
+            /// `syncMirror` first to judge the latest weights; a copy judges the weights it was made with.
+            pub fn actor(judging: *Judging, judged: JudgedActor) track.Actor {
+                switch (judged) {
+                    .policy => return .{ .context = judging, .act = actPolicy },
+                    .student => {
+                        const has_student: bool = judging.host.student != null;
+                        assertf(has_student, @src(), "the student's judge: this learner has no student flow", .{});
+                        return .{ .context = judging, .act = actStudent };
+                    },
+                }
+            }
+
+            /// The student's gaps to its policy (`StudentGaps`), summed over the student's judged decisions from here
+            /// - a measurement afresh.
+            pub fn beginStudentGaps(judging: *Judging) void {
+                const has_student: bool = judging.host.student != null;
+                assertf(has_student, @src(), "beginStudentGaps: this learner has no student flow", .{});
+                judging.student_gaps = .{};
+                judging.measures_student_gaps = true;
+            }
+
+            /// The student's gaps since `beginStudentGaps`, the measurement stopped.
+            pub fn endStudentGaps(judging: *Judging) StudentGaps {
+                judging.measures_student_gaps = false;
+                return judging.student_gaps;
+            }
+
+            /// HOW MANY EULER STEPS THE JUDGED STUDENT's ACTION IS SAMPLED IN (`KitFlow.sampleHost`): its flow's own
+            /// (`FlowSettings.euler_steps`) until set otherwise (`setStudentEulerSteps`).
+            pub fn studentEulerSteps(judging: *const Judging) u32 {
+                const has_student: bool = judging.host.student != null;
+                assertf(has_student, @src(), "studentEulerSteps: this learner has no student flow", .{});
+                return judging.host.student.?.flow.options.euler_steps;
+            }
+
+            /// THE JUDGED STUDENT SAMPLED IN `steps` EULER STEPS from here (`studentEulerSteps`): this judging's
+            /// copy of the student's sampler, not the learner's - the same weights, a coarser or a finer path to its
+            /// action. A flow taught clean labels learns nearly straight paths, and one step along a straight path is
+            /// exact: judged in one step and in its own, alike, it needs no more than one.
+            pub fn setStudentEulerSteps(judging: *Judging, steps: u32) void {
+                const has_student: bool = judging.host.student != null;
+                assertf(has_student, @src(), "setStudentEulerSteps: this learner has no student flow", .{});
+                assertf(steps >= 1, @src(), "setStudentEulerSteps: {d} steps, at least one", .{steps});
+                judging.host.student.?.flow.options.euler_steps = steps;
+            }
+
+            /// THE JUDGED POLICY's FINGERPRINT (`fingerprint`): a number for each part of what the judge's actor acts
+            /// from - the judged weights (`HostPolicy.judged`), the features' normaliser (its means and spreads), and
+            /// the acting flow's weights where the learner has a flow that acts - so that a difference shows which
+            /// part moved.
+            pub const Fingerprint = struct {
+                weights: u64,
+                normaliser: u64,
+                flow: u64,
+            };
+
+            /// THE JUDGED POLICY's FINGERPRINT: the same policy gives the same numbers, in one run or in two, so where
+            /// a probe's line moves between two runs of code meant to change nothing, the fingerprint says whether what
+            /// was judged moved, and which part of it, or the probe did.
+            pub fn fingerprint(judging: *const Judging) Fingerprint {
+                var normaliser_hasher: Wyhash = .init(0);
+                normaliser_hasher.update(sliceAsBytes(judging.norm.mean));
+                normaliser_hasher.update(sliceAsBytes(judging.norm.spread));
+                const print: Fingerprint = .{
+                    .weights = Wyhash.hash(0, sliceAsBytes(judging.host.judged)),
+                    .normaliser = normaliser_hasher.final(),
+                    .flow = Wyhash.hash(0, sliceAsBytes(judging.host.flow_mirror)),
+                };
+                return print;
+            }
+
+            fn actPolicy(context: *anyopaque, fleet: *track.Fleet, actions: []f32) void {
+                const judging: *Judging = @ptrCast(@alignCast(context));
+                judging.act(fleet, actions, .policy);
+            }
+
+            fn actStudent(context: *anyopaque, fleet: *track.Fleet, actions: []f32) void {
+                const judging: *Judging = @ptrCast(@alignCast(context));
+                judging.act(fleet, actions, .student);
+            }
+
+            /// Character `env`'s normalised state and goal into the rows (`supertrackFeaturesInto`), read as the
+            /// learner reads them (`Resident.featureRule`): its normaliser, its root target, the fleet's decisions.
+            fn featuresOf(judging: *Judging, fleet: *track.Fleet, env: usize) void {
+                const scratch: FeatureScratch = .{
+                    .simulated = &judging.sim,
+                    .reference = &judging.reference,
+                    .raw_features = judging.raw_features,
+                };
+                const rule: FeatureRule = .{
+                    .normalizer = judging.norm,
+                    .root_target = judging.options.root_target,
+                    .decision_steps = fleet.options.decide_every,
+                };
+                supertrackFeaturesInto(fleet, env, rule, scratch, judging.host.goal, judging.host.z);
+            }
+
+            /// THE LABEL THE POLICY WOULD TEACH AT A STUDENT's STATE, into `student_gap_policy`: what the student would
+            /// be taught to ask at character `env` of a fleet commanded by pose, had the policy decided there - the
+            /// pose records' label (`zn_mlp.lat_gather_pose_student`), made on the host, in the student's own units.
+            /// The command applied before, in `slot`, re-expressed as a tracker's offsets on the reference where it
+            /// aimed (`track.Fleet.trackerOffsetsOfCommands`), as the policy reads every action; the policy's raw
+            /// action at the character's features (already laid out) from them, with its live weights - the ones the
+            /// student is taught from; given through the decision filter as training gives it; its aim on the
+            /// decision's last physics step read as a pose command (`track.Fleet.poseCommandsOfTrackerAim`); and the
+            /// filter undone toward that command from the command before (`rbt.askedActionNumber`). The limbs'
+            /// stiffnesses need no re-expression: the filter undone toward the policy's filtered stiffness is its raw
+            /// one. Leaves the host's applied action pointing at the tracker's form; the caller points it back.
+            fn teacherLabelAt(
+                judging: *Judging,
+                fleet: *track.Fleet,
+                env: usize,
+                slot: []const f32,
+            ) void {
+                const host: *HostPolicy(M) = &judging.host;
+                const offset_count: usize = track.actionSize(fleet.m);
+                const tracker_applied: []f32 = judging.student_gap_applied;
+                const label: []f32 = judging.student_gap_policy;
+                const commands_before: []const f32 = slot[0..offset_count];
+                fleet.trackerOffsetsOfCommands(env, commands_before, tracker_applied[0..offset_count]);
+                @memcpy(tracker_applied[offset_count..], slot[offset_count..]);
+                host.applied = tracker_applied;
+                host.policyRowOf(host.mirror);
+                _ = giveAction(judging.options, offset_count, host.raw, tracker_applied);
+                const aimed_commands: []f32 = label[0..offset_count];
+                fleet.poseCommandsOfTrackerAim(env, tracker_applied[0..offset_count], aimed_commands);
+                const offsets_share: f32 = judging.options.filter;
+                for (aimed_commands, commands_before) |*number, before| {
+                    number.* = rbt.askedActionNumber(offsets_share, number.*, before);
+                }
+                @memcpy(label[offset_count..], host.raw[offset_count..]);
+            }
+
+            /// Every character of the judged fleet given `judged`'s action for this decision, as training gives one:
+            /// its features, the action applied before it from its slot, the action, then the filter into the slot.
+            /// The student is judged on a fleet commanded by pose alone: its action is a pose command.
+            fn act(
+                judging: *Judging,
+                fleet: *track.Fleet,
+                actions: []f32,
+                judged: JudgedActor,
+            ) void {
+                const host: *HostPolicy(M) = &judging.host;
+                const per_character: usize = host.raw.len;
+                // The judged fleet's action is the learner's own: its limbs' stiffnesses after the offsets where the
+                // learner's policy gives them.
+                const same_action: bool = fleet.action_width == per_character;
+                assertf(same_action, @src(), "a judged fleet of actions {d} wide, the learner's are {d}", .{
+                    fleet.action_width,
+                    per_character,
+                });
+                const offset_count: usize = track.actionSize(fleet.m);
+                const student_on_pose: bool = judged == .policy or fleet.options.command == .pose;
+                assertf(student_on_pose, @src(), "the student judged on a fleet commanded by offsets", .{});
+                // An episode's first second, in its decisions: where a student's gap to its policy is its copy's.
+                const decisions_in_a_second: u32 = @round(1 / fleet.decisionSeconds());
+                const flow_acts: bool = judging.options.actor == .flow;
+                for (0..fleet.options.envs) |env| {
+                    judging.featuresOf(fleet, env);
+                    // The judged character's slot holds the action it was given last - when its judgement began, the
+                    // action its start applied (`track.Fleet.appliedActionsInto`): the action applied before this
+                    // decision, which the policy reads.
+                    const slot: []f32 = actions[env * per_character ..][0..per_character];
+                    host.applied = slot;
+                    // Judged: the policy, with an acting flow's typical correction - from zero noise, nothing drawn -
+                    // or the student alone, from zero noise too. The policy's judged weights: the slow average where
+                    // the learner keeps one.
+                    switch (judged) {
+                        .policy => if (flow_acts) {
+                            @memset(judging.flow_start_noise, 0);
+                            host.correctedRowOf(host.judged, judging.flow_start_noise);
+                        } else {
+                            host.policyRowOf(host.judged);
+                        },
+                        .student => {
+                            // With its gaps measured, first the label the policy would teach here, from the same
+                            // features; the student then reads the command before as it is.
+                            if (judging.measures_student_gaps) {
+                                judging.teacherLabelAt(fleet, env, slot);
+                                host.applied = slot;
+                            }
+                            @memset(judging.flow_start_noise, 0);
+                            host.studentRow(judging.flow_start_noise);
+                            if (judging.measures_student_gaps) {
+                                const in_first_second: bool = fleet.steps[env] < decisions_in_a_second;
+                                judging.student_gaps.add(host.raw, judging.student_gap_policy, in_first_second);
+                            }
+                        },
+                    }
+                    // Given as training gives it: never non-finite, then through the action filter into the slot. The
+                    // judge counts no non-finite actions of its own; training's count is the one watched.
+                    _ = giveAction(judging.options, offset_count, host.raw, slot);
+                }
+            }
+        };
+
+        /// THE JUDGE's ACTOR STATE LENT (`Judging`): the learner's own weights, rows, normaliser and scratch, read
+        /// where they are. Call `syncMirror` first to judge the latest policy. One at a time: two lent judgings share
+        /// the learner's scratch.
+        pub fn lendJudging(self: *Self) Judging {
+            const lent: Judging = .{
+                .host = self.host,
+                .norm = self.norm,
+                .options = self.options,
+                .sim = self.sim,
+                .reference = self.reference,
+                .raw_features = self.raw_features,
+                .flow_start_noise = self.flow_start_noise,
+                .student_gap_policy = self.student_gap_policy,
+                .student_gap_applied = self.student_gap_applied,
+            };
+            return lent;
         }
 
-        fn actOnJudgedFleet(
-            context: *anyopaque,
-            fleet: *track.Fleet,
-            actions: []f32,
-        ) void {
-            const self: *Self = @ptrCast(@alignCast(context));
-            const per_character: usize = self.host.raw.len;
-            // The judged fleet's action is the learner's own: its limbs' stiffnesses after the offsets where the
-            // learner's policy gives them.
-            const same_action: bool = fleet.action_width == per_character;
-            assertf(same_action, @src(), "a judged fleet of actions {d} wide, the learner's are {d}", .{
-                fleet.action_width,
-                per_character,
-            });
-            const offset_count: usize = track.actionSize(fleet.m);
-            for (0..fleet.options.envs) |env| {
-                self.featuresOf(fleet, env);
-                // The judged character's slot holds the action it was given last (at rest when its judgement began):
-                // the action applied before this decision, which the policy reads.
-                const slot: []f32 = actions[env * per_character ..][0..per_character];
-                self.host.applied = slot;
-                // Judged: the policy, with a flow's typical correction - from zero noise, nothing drawn.
-                // The judged weights: the slow average where the learner keeps one.
-                if (self.kit.flow_actor != null) {
-                    @memset(self.flow_start_noise, 0);
-                    self.host.correctedRowOf(self.host.judged, self.flow_start_noise);
-                } else {
-                    self.host.policyRowOf(self.host.judged);
-                }
-                // Given as training gives it: never non-finite, then through the action filter into the slot. The
-                // judge counts no non-finite actions of its own; training's count is the one watched.
-                _ = giveAction(self.options, offset_count, self.host.raw, slot);
-            }
+        /// THE JUDGE's ACTOR STATE COPIED (`Judging`): the judged and the live weights, the flow's and the synergies,
+        /// and the normaliser as they are now - call `syncMirror` first for the latest - and scratch of its own, for
+        /// model `m`, so the copy judges on another thread while the learner trains on. Memory: every slice in `arena`,
+        /// the caller's, freed with it - the copy lives as long as the judgement it serves.
+        pub fn copyJudging(
+            self: *const Self,
+            arena: Allocator,
+            m: *const rbt.Model,
+        ) !Judging {
+            const lent_host: HostPolicy(M) = self.host;
+            var host: HostPolicy(M) = lent_host;
+            host.mirror = try arena.dupe(f32, lent_host.mirror);
+            host.judged = try arena.dupe(f32, lent_host.judged);
+            host.flow_mirror = try arena.dupe(f32, lent_host.flow_mirror);
+            host.synergies = try arena.dupe(f32, lent_host.synergies);
+            host.hidden1 = try arena.alloc(f32, lent_host.hidden1.len);
+            host.hidden2 = try arena.alloc(f32, lent_host.hidden2.len);
+            host.z = try arena.alloc(f32, lent_host.z.len);
+            host.goal = try arena.alloc(f32, lent_host.goal.len);
+            host.raw = try arena.alloc(f32, lent_host.raw.len);
+            host.applied = &.{};
+            host.flow_condition = try arena.alloc(f32, lent_host.flow_condition.len);
+            host.flow_input_scratch = try arena.alloc(f32, lent_host.flow_input_scratch.len);
+            host.flow_layer_scratch = try arena.alloc(f32, lent_host.flow_layer_scratch.len);
+            host.flow_velocity_scratch = try arena.alloc(f32, lent_host.flow_velocity_scratch.len);
+            host.flow_coefficients = try arena.alloc(f32, lent_host.flow_coefficients.len);
+            const copied: Judging = .{
+                .host = host,
+                .norm = .{
+                    .mean = try arena.dupe(f32, self.norm.mean),
+                    .spread = try arena.dupe(f32, self.norm.spread),
+                },
+                .options = self.options,
+                .sim = try track.State.init(arena, m.body_count),
+                .reference = try track.ReferenceScratch.init(arena, m),
+                .raw_features = try arena.alloc(f32, self.raw_features.len),
+                .flow_start_noise = try arena.alloc(f32, self.flow_start_noise.len),
+                .student_gap_policy = try arena.alloc(f32, self.student_gap_policy.len),
+                .student_gap_applied = try arena.alloc(f32, self.student_gap_applied.len),
+            };
+            return copied;
         }
+
+        // --------------------------------------------------------------------------------------------------------
+        // THE READBACKS: the mailbox, the device's numbers, the hazard, a readback waited for
+        // --------------------------------------------------------------------------------------------------------
 
         /// The host's copy of the mailbox from the newest readback of the parameter buffer, when the readback reaches
         /// it. On a GPU the readback is a few frames old, so the copy may lag the newest decision by those frames;
@@ -5610,6 +6691,10 @@ pub fn Resident(comptime M: type) type {
 
         // ===== The state file: stop a run, and carry it on later exactly =====
 
+        // --------------------------------------------------------------------------------------------------------
+        // THE STATE FILE AND THE TRACKER FILE
+        // --------------------------------------------------------------------------------------------------------
+
         /// The parameters a state file holds, with Adam's two moments for each - everything in [0, `params_end`).
         /// The header names its parts (the world model's, the policy's, the critic's, the flow's, the skip model's) to
         /// check a file's
@@ -5617,8 +6702,8 @@ pub fn Resident(comptime M: type) type {
         /// is caught at once rather than saved without its name.
         fn parameterCount(self: *const Self) usize {
             const named_parts: usize = self.kit.param_count + self.kit.policy_count + self.policy_average_count +
-                self.world_average_count + self.critic_parameter_count + self.flow_parameter_count +
-                self.skip_parameter_count + self.world_statistics_count;
+                self.world_average_count + self.critic_parameter_count + self.reward_critic_parameter_count +
+                self.flow_parameter_count + self.skip_parameter_count + self.world_statistics_count;
             const parts_cover_the_range: bool = named_parts == self.params_end;
             assertf(parts_cover_the_range, @src(), "the named parameter blocks ({d}) do not cover [0, {d})", .{
                 named_parts,
@@ -5664,10 +6749,14 @@ pub fn Resident(comptime M: type) type {
                 .acting_steps = self.acting_steps,
                 .training_rounds = self.training_rounds,
                 .random_stream_state = self.rng.s,
-                .phase_two_began = @intFromBool(self.phase_two_began_hours != null),
-                .phase_two_began_hours = self.phase_two_began_hours orelse 0,
+                .phase_two_began = @intFromBool(self.phase_two_began_iteration != null),
+                .phase_two_began_iteration = @intCast(self.phase_two_began_iteration orelse 0),
                 .push_top_share = self.fleet.push_top.share,
+                .pushes_began = @intFromBool(self.fleet.push_top.hasBegun()),
+                .pushes_began_hours = self.fleet.push_top.began_hours orelse 0,
                 .world_statistics_count = self.world_statistics_count,
+                .reward_critic_parameter_count = self.reward_critic_parameter_count,
+                .reward_critic_updates = self.reward_critic_updates,
             };
         }
 
@@ -5680,17 +6769,11 @@ pub fn Resident(comptime M: type) type {
             return generation.mirrored >= generation.submitted;
         }
 
-        /// Waits until the readback holds something and is current (`isReadbackCurrent`), by polling it: each poll
-        /// starts a copy when none is in flight and takes one that has landed. For a program without frames - the
-        /// trainer, natively; never in a page, whose readbacks land only between its frames.  Both conditions, because
-        /// a readback can be current and empty: after `importState` forgets the copy in flight
-        /// (`Compute.discardReadback`), a round that dispatched nothing - the first after a resume, while the replay
-        /// refills - leaves no newer dispatch to wait for, yet nothing to read until a fresh copy lands. WHAT IS NOT
-        /// FINITE, if anything - a run's watchdog: the newest readback's weights (everything below `params_end`: the
-        /// world model's from 0, the policy's from `LatentKit.p_at`, then the critic's and the flow's), then the
-        /// device's numbers (`DeviceStats`), the first not finite named - or null when all are finite. On the device a
-        /// weight that has stopped being finite never comes back, and every update after spreads it: a run should stop
-        /// before anything saves it, its last saved state intact.
+        /// WHAT IS NOT FINITE, if anything - a run's watchdog: the newest readback's weights (everything below
+        /// `params_end`: the world model's from 0, the policy's from `LatentKit.p_at`, then the critic's and the
+        /// flow's), then the device's numbers (`DeviceStats`), the first not finite named - or null when all are
+        /// finite. On the device a weight that has stopped being finite never comes back, and every update after
+        /// spreads it: a run should stop before anything saves it, its last saved state intact.
         pub fn nonfiniteCause(self: *const Self) ?[]const u8 {
             const params: []const f32 = self.kit.pipe.readLatest(.params) orelse return null;
             const policy_end: u32 = self.kit.p_at + self.kit.policy_count;
@@ -5709,6 +6792,11 @@ pub fn Resident(comptime M: type) type {
                 if (in_statistics) {
                     return "the world model's running statistics";
                 }
+                const reward_critic_end: u32 = self.reward_critic_parameters_at + self.reward_critic_parameter_count;
+                const in_reward_critic: bool = index >= self.reward_critic_parameters_at and index < reward_critic_end;
+                if (in_reward_critic) {
+                    return "the reward critic's weights or its normaliser";
+                }
                 return "the critic's or the flow's weights";
             }
             inline for (@typeInfo(kit_mod.DeviceStats).@"struct".field_names) |stat_name| {
@@ -5720,9 +6808,15 @@ pub fn Resident(comptime M: type) type {
             return null;
         }
 
-        /// Waits until the newest readback has landed: the parameters and the device's numbers of the last
-        /// submission, for a program without frames - before a save, a judgement, or acting from plans. The wait is
-        /// counted in the round's phase the host is in, where a trainer keeps a clock (`phase_clock`).
+        /// Waits until the newest readback has landed (the parameters and the device's numbers of the last
+        /// submission), before a save, a judgement, or acting from plans, by polling it: each poll starts a copy when
+        /// none is in flight and takes one that has landed. For a program without frames - the trainer, natively;
+        /// never in a page, whose readbacks land only between its frames. Two conditions, the readback holding
+        /// something and being current (`isReadbackCurrent`), because a readback can be current and empty: after
+        /// `importState` forgets the copy in flight (`Compute.discardReadback`), a round that dispatched nothing - the
+        /// first after a resume, while the replay refills - leaves no newer dispatch to wait for, yet nothing to read
+        /// until a fresh copy lands. The wait is counted in the round's phase the host is in, where a trainer keeps a
+        /// clock (`phase_clock`).
         pub fn waitForReadback(self: *Self) void {
             const wait_began_ms: f64 = wgpu.nowMs();
             while (true) {
@@ -5805,6 +6899,7 @@ pub fn Resident(comptime M: type) type {
             const same_network_sizes: bool = saved.world_parameter_count == own.world_parameter_count and
                 saved.policy_parameter_count == own.policy_parameter_count and
                 saved.critic_parameter_count == own.critic_parameter_count and
+                saved.reward_critic_parameter_count == own.reward_critic_parameter_count and
                 saved.flow_parameter_count == own.flow_parameter_count and
                 saved.skip_parameter_count == own.skip_parameter_count and
                 saved.policy_average_count == own.policy_average_count and
@@ -5822,10 +6917,18 @@ pub fn Resident(comptime M: type) type {
             if (state_bytes.len != self.stateByteCount()) {
                 return "the file's length";
             }
-            // The pushes' top is a share of their range: a NaN fails both comparisons.
+            // The pushes' top is a share of their range: a NaN fails both comparisons. Their beginning is a training
+            // time, or nothing yet.
             const is_top_a_share: bool = saved.push_top_share >= 0 and saved.push_top_share <= 1;
             if (!is_top_a_share) {
                 return "numbers.push_top_share: from 0 to 1";
+            }
+            if (saved.pushes_began > 1) {
+                return "numbers.pushes_began: 0 or 1";
+            }
+            const is_beginning_a_time: bool = saved.pushes_began_hours >= 0 and isFinite(saved.pushes_began_hours);
+            if (!is_beginning_a_time) {
+                return "numbers.pushes_began_hours: 0 or more";
             }
             // The numbers themselves, section by section: a NaN weight or moment would poison every update that reads
             // it, and a spread of zero divides a feature by zero. Adam's second moments are averages of squares, so
@@ -5923,6 +7026,7 @@ pub fn Resident(comptime M: type) type {
             self.world_updates = saved.world_updates;
             self.policy_updates = saved.policy_updates;
             self.critic_updates = saved.critic_updates;
+            self.reward_critic_updates = saved.reward_critic_updates;
             self.exposure = saved.exposure;
             self.failures = saved.failures;
             self.judged_exposure = saved.judged_exposure;
@@ -5932,11 +7036,328 @@ pub fn Resident(comptime M: type) type {
             self.acting_steps = saved.acting_steps;
             self.training_rounds = saved.training_rounds;
             self.rng.s = saved.random_stream_state;
-            self.phase_two_began_hours = if (saved.phase_two_began != 0) saved.phase_two_began_hours else null;
-            // The pushes' top as far open as it was, its clock starting again at the hours the program tells first.
-            self.fleet.push_top = .resumedAt(saved.push_top_share);
+            self.phase_two_began_iteration = if (saved.phase_two_began != 0) saved.phase_two_began_iteration else null;
+            // The pushes' top as far open as it was and begun when it was - or still waiting for the take-off - its
+            // clock starting again at the hours the program tells first.
+            const pushes_began_hours: ?f32 = if (saved.pushes_began != 0) saved.pushes_began_hours else null;
+            self.fleet.push_top = .resumedAt(saved.push_top_share, pushes_began_hours);
             // The trust in the critic the restored updates have earned, before anything is planned or trained.
             self.applyCriticTrust();
+        }
+
+        // ===== The tracker as a file of networks: what another run starts from =====
+        //
+        // A state file (`exportState`) carries one run on: it is refused by any learner whose options differ in
+        // anything, a step size included. A TRACKER's FILE carries what a run LEARNED to another run: its networks
+        // alone, each a named block of numbers with the shape it was laid out for (`kit_mlp.NetworkFile`), and
+        // nothing of how it was trained - no optimiser's moments, no counters, no random stream. A learner takes
+        // from it the blocks it has a place for, where the shapes agree; whatever else it has starts as it was made.
+        // So a run that adds a network - a student flow, a skip model - or trains otherwise starts from the tracker
+        // another run already paid for.
+
+        /// A PART OF A TRACKER's FILE (`exportTracker`, `importTracker`): one block, named by its tag. The first nine
+        /// are ranges of the parameters - the two networks, their slow averages where the learner keeps them, the
+        /// world model's running statistics, then what `buildExtras` adds - and the last two the feature normaliser.
+        pub const TrackerPart = enum {
+            world_model,
+            policy,
+            policy_average,
+            world_average,
+            world_statistics,
+            critic,
+            reward_critic,
+            flow,
+            skip_model,
+            normaliser_mean,
+            normaliser_spread,
+
+            /// Whether a file without this part is no tracker's: the two networks, the statistics the world model
+            /// reads its inputs through, and the normaliser the features are read through. Any other part a learner
+            /// has and the file lacks starts as the learner made it - untrained - or, a slow average, at the file's
+            /// live weights.
+            pub fn isRequired(part: TrackerPart) bool {
+                return switch (part) {
+                    .world_model, .policy, .world_statistics, .normaliser_mean, .normaliser_spread => true,
+                    .policy_average, .world_average, .critic, .reward_critic, .flow, .skip_model => false,
+                };
+            }
+        };
+
+        const tracker_part_count: usize = @typeInfo(TrackerPart).@"enum".field_names.len;
+
+        /// Every part, in the order a file holds them: the enum's own.
+        const tracker_parts: [tracker_part_count]TrackerPart = parts: {
+            var parts: [tracker_part_count]TrackerPart = undefined;
+            for (&parts, 0..) |*part, index| {
+                part.* = @fromBackingInt(@intCast(index));
+            }
+            break :parts parts;
+        };
+
+        /// The parts a file gave a learner (`importTracker`).
+        pub const TrackerParts = EnumSet(TrackerPart);
+
+        /// WHAT A PART IS LAID OUT FOR, as its block keeps it beside its numbers: the first `count` of `numbers`.
+        /// A block of another shape - or of another count of numbers - is another learner's, and is refused.
+        pub const TrackerShape = struct {
+            numbers: [10]u32 = @splat(0),
+            count: usize = 0,
+
+            /// The shape of the `count` numbers `leading`.
+            fn of(comptime count: usize, leading: [count]u32) TrackerShape {
+                var shape: TrackerShape = .{ .count = count };
+                @memcpy(shape.numbers[0..count], &leading);
+                return shape;
+            }
+
+            pub fn slice(shape: *const TrackerShape) []const u32 {
+                return shape.numbers[0..shape.count];
+            }
+        };
+
+        /// A part's shape for this learner: the features, the servo's targets and the actions every network is built
+        /// on, then what sizes that part and what its numbers mean:
+        ///
+        ///     the world model   its hidden width, its hidden layers, its form, the decisions its skip head reaches
+        ///                       (0 without one), what its output is (`WorldOutput`) and, for a projected state at
+        ///                       one K, that K - its average and its statistics are laid out for the same. Weights
+        ///                       trained to say a change are no weights for saying a projected state.
+        ///     the skip model    the world model's hidden width, whose second layer it reads, and its span
+        ///     the policy        its hidden width - its average's too
+        ///     the extras        the critics and the flow: their own sizes are told by their count of numbers
+        ///     the normaliser    one number for each feature it reads
+        pub fn trackerShapeOf(self: *const Self, part: TrackerPart) TrackerShape {
+            const feature_count: u32 = self.kit.features;
+            const reference_count: u32 = self.kit.references;
+            const action_count: u32 = self.data.actions;
+            const options: Options = self.options;
+            const hidden_width: u32 = options.hidden;
+            const world_form: u32 = @backingInt(options.world_form);
+            const world_layers: u32 = options.world_hidden_layers;
+            const world_output: u32 = @backingInt(options.world_output);
+            const one_projection: bool = options.world_output == .projected_state;
+            const output_projection_steps: u32 = if (one_projection) options.projection_steps else 0;
+            const normalised_features: u32 = @intCast(self.norm.mean.len);
+            return switch (part) {
+                .world_model, .world_average, .world_statistics => .of(9, .{
+                    feature_count,
+                    reference_count,
+                    action_count,
+                    hidden_width,
+                    world_layers,
+                    world_form,
+                    options.skip_steps,
+                    world_output,
+                    output_projection_steps,
+                }),
+                .skip_model => .of(5, .{
+                    feature_count,
+                    reference_count,
+                    action_count,
+                    hidden_width,
+                    options.skip_span,
+                }),
+                .policy, .policy_average => .of(4, .{
+                    feature_count,
+                    reference_count,
+                    action_count,
+                    options.policy_hidden,
+                }),
+                .critic, .reward_critic, .flow => .of(3, .{ feature_count, reference_count, action_count }),
+                .normaliser_mean, .normaliser_spread => .of(1, .{normalised_features}),
+            };
+        }
+
+        /// Where a part lies in the parameters: its first number and how many - none for a part this learner does
+        /// not have, and none for the normaliser's two, which are no parameters. The skip model's follow the flow's
+        /// (`buildExtras`).
+        fn trackerRangeOf(self: *const Self, part: TrackerPart) ParameterRange {
+            const skip_model_at: u32 = self.flow_parameters_at + self.flow_parameter_count;
+            return switch (part) {
+                .world_model => .{ .first = 0, .count = self.kit.param_count },
+                .policy => .{ .first = self.kit.p_at, .count = self.kit.policy_count },
+                .policy_average => .{ .first = self.policy_average_at, .count = self.policy_average_count },
+                .world_average => .{ .first = self.world_average_at, .count = self.world_average_count },
+                .world_statistics => .{ .first = self.input_moments_at, .count = self.world_statistics_count },
+                .critic => .{ .first = self.critic_parameters_at, .count = self.critic_parameter_count },
+                .reward_critic => .{
+                    .first = self.reward_critic_parameters_at,
+                    .count = self.reward_critic_parameter_count,
+                },
+                .flow => .{ .first = self.flow_parameters_at, .count = self.flow_parameter_count },
+                .skip_model => .{ .first = skip_model_at, .count = self.skip_parameter_count },
+                .normaliser_mean, .normaliser_spread => .{ .first = 0, .count = 0 },
+            };
+        }
+
+        /// THE TRACKER AS A FILE's WORTH OF BYTES (`kit_mlp.NetworkFile`): every part this learner has
+        /// (`TrackerPart`), each a block named by its tag with the shape it is laid out for (`trackerShapeOf`) - what
+        /// `importTracker` gives another learner.
+        ///
+        /// The parameters come from the latest readback, so call `waitForReadback` first in a program that has no
+        /// frames. Memory: the bytes are allocated with `gpa` and become the caller's to free.
+        pub fn exportTracker(self: *Self, gpa: Allocator) ![]u8 {
+            const parameters: []const f32 = self.kit.pipe.readLatest(.params) orelse return error.NoReadback;
+            if (parameters.len < self.params_end) {
+                return error.NoReadback;
+            }
+            var shapes: [tracker_parts.len]TrackerShape = undefined;
+            var blocks: [tracker_parts.len]NetworkFile.Block = undefined;
+            var block_count: usize = 0;
+            for (tracker_parts) |part| {
+                const range: ParameterRange = self.trackerRangeOf(part);
+                const numbers: []const f32 = switch (part) {
+                    .normaliser_mean => self.norm.mean,
+                    .normaliser_spread => self.norm.spread,
+                    .world_model,
+                    .policy,
+                    .policy_average,
+                    .world_average,
+                    .world_statistics,
+                    .critic,
+                    .reward_critic,
+                    .flow,
+                    .skip_model,
+                    => parameters[range.first..][0..range.count],
+                };
+                // A part this learner does not have is no block of its file.
+                if (numbers.len == 0) {
+                    continue;
+                }
+                shapes[block_count] = self.trackerShapeOf(part);
+                blocks[block_count] = .{
+                    .name = @tagName(part),
+                    .shape = shapes[block_count].slice(),
+                    .numbers = numbers,
+                };
+                block_count += 1;
+            }
+            return NetworkFile.encode(gpa, blocks[0..block_count]);
+        }
+
+        /// START FROM ANOTHER RUN's TRACKER (`exportTracker`'s bytes, from this device or another): every part this
+        /// learner has a place for is taken from the file where the file holds it, shaped as this learner's
+        /// (`kit_mlp.NetworkFile.readBlock`); returns the parts taken. What follows from the file holding networks
+        /// alone:
+        ///
+        ///     the optimiser   Adam's moments stay as the learner made them, zeros: the first updates take their
+        ///                     steps as a new run's do
+        ///     the counters    the updates, the exposure and the random stream stay the learner's own: its
+        ///                     schedules begin at their beginning, and the trust in a critic the file gave is
+        ///                     earned again by the updates this run takes
+        ///     the averages    a slow average the learner keeps and the file lacks begins at the file's LIVE
+        ///                     weights - never at this learner's starting ones, which the averaging would need
+        ///                     thousands of updates to forget
+        ///     the mirrors     the host's policy, the weights it is judged by and a flow's take the file's at
+        ///                     once, so acting does not wait for a readback to catch up with the upload
+        ///
+        /// Everything is read and checked - every number finite, the spreads above zero - before anything is
+        /// written: a refused file (`kit_mlp.NetworkFile.ReadError`, a required part missing among them;
+        /// `error.TrackerNumbersUnusable`) leaves the learner as it was. Memory: `gpa` holds the file's numbers while
+        /// they are placed, freed before this returns.
+        pub fn importTracker(
+            self: *Self,
+            gpa: Allocator,
+            file_bytes: []const u8,
+        ) !TrackerParts {
+            // The file's parameters where this learner keeps them, and its normaliser.
+            const file_parameters: []f32 = try gpa.alloc(f32, self.params_end);
+            defer gpa.free(file_parameters);
+            @memset(file_parameters, 0);
+            const feature_count: usize = self.norm.mean.len;
+            const file_means: []f32 = try gpa.alloc(f32, feature_count);
+            defer gpa.free(file_means);
+            const file_spreads: []f32 = try gpa.alloc(f32, feature_count);
+            defer gpa.free(file_spreads);
+            var parts_taken: TrackerParts = .empty;
+            for (tracker_parts) |part| {
+                const range: ParameterRange = self.trackerRangeOf(part);
+                const destination: []f32 = switch (part) {
+                    .normaliser_mean => file_means,
+                    .normaliser_spread => file_spreads,
+                    .world_model,
+                    .policy,
+                    .policy_average,
+                    .world_average,
+                    .world_statistics,
+                    .critic,
+                    .reward_critic,
+                    .flow,
+                    .skip_model,
+                    => file_parameters[range.first..][0..range.count],
+                };
+                // A part this learner has no place for is left in the file.
+                if (destination.len == 0) {
+                    continue;
+                }
+                const name: []const u8 = @tagName(part);
+                const is_in_the_file: bool = try NetworkFile.hasBlock(file_bytes, name);
+                if (!is_in_the_file) {
+                    if (part.isRequired()) {
+                        return error.BlockMissing;
+                    }
+                    continue;
+                }
+                const shape: TrackerShape = self.trackerShapeOf(part);
+                try NetworkFile.readBlock(file_bytes, name, shape.slice(), destination);
+                const must_be_positive: bool = part == .normaliser_spread;
+                if (!numbersAreUsable(sliceAsBytes(destination), must_be_positive)) {
+                    return error.TrackerNumbersUnusable;
+                }
+                parts_taken.insert(part);
+            }
+            // A slow average the file lacks begins at the file's live weights.
+            var parts_written: TrackerParts = parts_taken;
+            const policy_range: ParameterRange = self.trackerRangeOf(.policy);
+            const file_policy: []const f32 = file_parameters[policy_range.first..][0..policy_range.count];
+            const keeps_policy_average: bool = self.policy_average_count > 0;
+            const policy_average_begins: bool = keeps_policy_average and !parts_taken.contains(.policy_average);
+            if (policy_average_begins) {
+                @memcpy(file_parameters[self.policy_average_at..][0..self.policy_average_count], file_policy);
+                parts_written.insert(.policy_average);
+            }
+            const world_average_begins: bool = self.world_average_count > 0 and !parts_taken.contains(.world_average);
+            if (world_average_begins) {
+                const file_world_model: []const f32 = file_parameters[0..self.world_average_count];
+                @memcpy(file_parameters[self.world_average_at..][0..self.world_average_count], file_world_model);
+                parts_written.insert(.world_average);
+            }
+            // Nothing was refused: the parts into their ranges of the device's parameters.
+            for (tracker_parts) |part| {
+                const range: ParameterRange = self.trackerRangeOf(part);
+                const is_written: bool = parts_written.contains(part) and range.count > 0;
+                if (!is_written) {
+                    continue;
+                }
+                self.kit.pipe.uploadAt(.params, range.first, file_parameters[range.first..][0..range.count]);
+            }
+            // A readback copy encoded before these uploads would bring back the replaced weights: forgotten, as a
+            // resumed state's is (`importState`).
+            self.kit.pipe.discardReadback();
+            @memcpy(self.norm.mean, file_means);
+            @memcpy(self.norm.spread, file_spreads);
+            self.data.uploadNormalizer(self.norm);
+            // The inputs' affine and the kit's change statistics from the file's moments.
+            self.writeWorldStatistics();
+            // The mirrors take the file's weights at once: the policy's, and the weights it is judged by - its slow
+            // average where the learner keeps one.
+            @memcpy(self.host.mirror, file_policy);
+            const judged_weights: []const f32 = if (self.policy_average_count > 0)
+                file_parameters[self.policy_average_at..][0..self.policy_average_count]
+            else
+                file_policy;
+            @memcpy(self.host.judged, judged_weights);
+            // A flow the file gave: its network's range of its mirror, and its synergies.
+            if (parts_taken.contains(.flow)) {
+                if (self.kit.flow_actor) |flow_actor| {
+                    const flow_start: u32 = flow_actor.flow.network.paramsStart();
+                    const flow_end: u32 = flow_actor.flow.network.paramsEnd();
+                    @memcpy(self.host.flow_mirror[flow_start..flow_end], file_parameters[flow_start..flow_end]);
+                    const synergies_at: u32 = flow_actor.correction.synergies_at;
+                    @memcpy(self.host.synergies, file_parameters[synergies_at..][0..self.host.synergies.len]);
+                }
+            }
+            return parts_taken;
         }
     };
 }

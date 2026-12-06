@@ -1,0 +1,81 @@
+// THE PROJECTION's BENCH, RUN 1: THE CONTROL - THE WORLD MODEL SAYS THE CHANGE. TWO AND A HALF HOURS.
+// The sixth night's tracker on the minute's own clips and their mirror images (the fifth run's control without its
+// student, robotgpu_plan.md's V13 and V20), with no flow before it, and with the world model alone for its first 300
+// updates - thirty rounds - which the two projected runs need and this one is given too, so that the three differ in
+// one thing: WHAT THE WORLD MODEL's OUTPUT IS. Here, the foundation's: the change of the state over a decision, in
+// units of each feature's typical change (`world_output = .change`).
+// The three are judged the same way - at iterations 1,000 and 2,000 and at the end; pushed at 1 to 4 m/s; the
+// returns' probe - and read on the same lines of their logs.
+// THE BARS, written before the bench ran. A projected run BEATS this one when, at the last judgement, it falls no
+// more often on the four clips pooled AND one of these holds: its seconds between falls are a quarter longer; it
+// comes back from a fifth more of the recovery probe's pushes; the world model's loss at its window's last step, in
+// the clips' units (log.csv), is a fifth lower from iteration 1,000 on. It LOSES when its seconds between falls are a
+// quarter shorter. Between the two the forms are not told apart by one run each, and the change stays.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its day, written out: the defaults are now the foundation's.
+            .fallen_starts = .{},
+            .candidate_batch_share = 0.25,
+            .phases = .{},
+            .teacher = .{},
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            .blends = .{ .rate_per_second = 0.333, .seconds = 0.3, .across_clips = true },
+            .aftermath_steps = 60,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            .root_target = true,
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            // THE ONE THING THE THREE RUNS DIFFER IN: the world model's output.
+            .world_output = .change,
+            // The world model alone for thirty rounds, in all three runs.
+            .world_alone_updates = 300,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        .stop_after_hours = 2.5,
+        .judge = .{ .at_iterations = .{ 1000, 2000 }, .every_iterations = 0 },
+        .probe = .{ .speeds = .{ 1, 2, 3, 4 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 1000,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

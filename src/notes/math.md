@@ -85,7 +85,7 @@ Quaternions: `quat`, `quatFromEuler`, `quatToMat`, `quatMul`,
 
 Complex: `complex(re, im)`, constants `c_zero`/`c_one`/`c_i`,
 ops `cmul`, `cdiv`, `cconj`, `cnorm2`, `cabs`, `carg`, `cexp`,
-`clog`, `cpow`, iteration helpers `cmandelbrot_step`.
+`clog`, `cpow`, iteration helpers `cmandelbrotStep`.
 
 Trig: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`.
 On host these dispatch to Zig builtins (`@sin`, `@cos`, …).

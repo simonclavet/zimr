@@ -1,8 +1,8 @@
-// Packed struct wider than 32 bits (60-bit backing -> u64). Field packing now rides
+// Bitpack struct wider than 32 bits (60-bit backing -> u64). Field packing now rides
 // the 64-bit BigInt path (__ldu64/__st64 + BigInt bit-ops), so reads/writes are exact
 // even for the field above bit 40. Self-checking: returns 0 only if every field
 // round-trips and writes stay independent. Pre-64-bit-BigInt this emitted a marker.
-const P = packed struct { a: u20, b: u20, c: u20 };
+const P = bitpack struct { a: u20, b: u20, c: u20 };
 export fn run_test() i32 {
     var p: P = .{ .a = 1, .b = 2, .c = 3 };
     if (p.a != 1) return 1;

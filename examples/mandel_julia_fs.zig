@@ -14,7 +14,7 @@ const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
 const cabs = zm.cabs;
 const clamp01 = zm.clamp01;
-const cmandelbrot_step = zm.cmandelbrot_step;
+const cmandelbrotStep = zm.cmandelbrotStep;
 const cnorm2 = zm.cnorm2;
 const float = zm.float;
 const fract = zm.fract;
@@ -78,11 +78,11 @@ pub fn shaderMain(io_in: Io) Out {
         }
         if (cnorm2(z) > 128.0) {
             // Radius^2 128 not 256: avoids f32 overflow -> NaN -> white in
-            // cmandelbrot_step on the no-spirv-opt WGSL path (N6 lesson).
+            // cmandelbrotStep on the no-spirv-opt WGSL path (N6 lesson).
             escaped = 1;
             break;
         }
-        z = cmandelbrot_step(z, c);
+        z = cmandelbrotStep(z, c);
         n += 1.0;
     }
 

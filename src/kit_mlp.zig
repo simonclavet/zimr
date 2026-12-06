@@ -90,6 +90,9 @@ const pi = zm.pi;
 const sinRad = zm.sinRad;
 const Random = std.Random;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const eql = std.mem.eql;
+const readInt = std.mem.readInt;
+const writeInt = std.mem.writeInt;
 
 // ============================================================================================================
 // WHERE NUMBERS LIVE
@@ -115,6 +118,23 @@ pub const RowColumns = struct {
         return rows;
     }
 };
+
+/// EVERY BUFFER BUT THE REPLAY's CLEARED, on `pipe`, in a recording of its own: the activations, their gradients and
+/// the five buffers a parameter lives in (`zero_parameter_buffers`) zero from their first number to their last - the
+/// pipe as a fresh device hands it over. A trainer clears its pipe between two jobs that lay their regions over the
+/// same buffers - its flow phase, then its learner: whatever the second reserves and never writes, a statistic of a
+/// part it lacks or a moment no optimiser steps, then reads zero, as it would in a process of its own. The replay's
+/// ring is the learner's alone, and is left as it is.
+pub fn clearBuffers(comptime M: type, pipe: *compute_host.Compute(M)) void {
+    pipe.beginRecording();
+    pipe.params = .{ .rows = M.acts_len, .y_off = 0 };
+    pipe.run("zero_rows", M.acts_len);
+    pipe.params = .{ .rows = M.dacts_len, .y_off = 0 };
+    pipe.run("zero_gradient_rows", M.dacts_len);
+    pipe.params = .{ .count = M.config.max, .w_off = 0 };
+    pipe.run("zero_parameter_buffers", M.config.max);
+    pipe.submitRecording();
+}
 
 /// `column_count` columns of `row_count` rows copied from `source` to `destination`, on the kit. The kernel follows
 /// the source's buffer (`copy_columns` from activations, `copy_columns_from_gradients` from gradients), so a copy says
@@ -301,16 +321,18 @@ pub const KitLayout = struct {
 // ONE LAYER
 // ============================================================================================================
 
-/// The activation of a plain network's hidden layers (`KitNetwork.initDense`, `Spec.act`).
-pub const DenseActivation = enum { relu, tanh };
+/// The activation of a plain network's hidden layers (`KitNetwork.initDense`, `Spec.act`): ELU at alpha 1 is XMimic's
+/// critic's (`zm.elu`).
+pub const DenseActivation = enum { relu, tanh, elu };
 
 /// What a layer is on the kit (this file's head).
 pub const KitLayerKind = enum {
-    /// A plain dense layer with a tanh or relu fused into its linear part (`dense_fwd`'s own activation): a
-    /// `KitMlp`'s hidden layers. Its backward scales the arriving gradient by the activation's slope, read from the
-    /// stored output (`act_bwd`), in place.
+    /// A plain dense layer with a tanh, a relu or an ELU fused into its linear part (`dense_fwd`'s own activation): a
+    /// `KitMlp`'s hidden layers, and a critic's in XMimic's form (ELU, no norm). Its backward scales the arriving
+    /// gradient by the activation's slope, read from the stored output (`act_bwd`), in place.
     dense_tanh,
     dense_relu,
+    dense_elu,
     /// A `NormedDense` ending in Mish: every hidden layer of every EfficientTDMPC network.
     normed_mish,
     /// A `NormedDense` ending in SiLU: every hidden layer of a world model in the normed form (`robot_latent_kit`'s
@@ -328,16 +350,17 @@ pub const KitLayerKind = enum {
     pub fn isNormed(kind: KitLayerKind) bool {
         return switch (kind) {
             .normed_mish, .normed_silu, .normed_simnorm => true,
-            .dense_tanh, .dense_relu, .plain => false,
+            .dense_tanh, .dense_relu, .dense_elu, .plain => false,
         };
     }
 
     /// The kit's code for the activation `dense_fwd` fuses into a layer of this kind - linear for every kind whose
     /// activation, if any, is a kernel of its own.
-    fn fusedActivation(kind: KitLayerKind, comptime M: type) u32 {
+    pub fn fusedActivation(kind: KitLayerKind, comptime M: type) u32 {
         return switch (kind) {
             .dense_tanh => @backingInt(M.Act.tanh),
             .dense_relu => @backingInt(M.Act.relu),
+            .dense_elu => @backingInt(M.Act.elu),
             .normed_mish, .normed_silu, .normed_simnorm, .plain => @backingInt(M.Act.linear),
         };
     }
@@ -379,6 +402,18 @@ pub const KitLayer = struct {
     }
 };
 
+/// A LINEAR LAYER's FIRST PARAMETERS AS PYTORCH DRAWS THEM (`nn.Linear`'s `reset_parameters`): its weights and bias
+/// (`parameters`, in whatever order they are laid) each uniform in [-1/sqrt(`fan_in`), 1/sqrt(`fan_in`)] - the
+/// weights' Kaiming draw at a = sqrt(5) comes to that bound, and the bias's is it by definition. The Control Operators
+/// networks' start (`KitSkipNetwork.writeInitialParams`, `KitNetwork.writePytorchParams`).
+pub fn drawPytorchLinear(random: Random, parameters: []f32, fan_in: u32) void {
+    const bound: f32 = 1 / @sqrt(float(fan_in));
+    for (parameters) |*parameter| {
+        const unit: f32 = random.float(f32);
+        parameter.* = (2 * unit - 1) * bound;
+    }
+}
+
 /// Where one APPLICATION keeps one layer's values (this file's head), each [rows, width] row-major. The forward
 /// writes them going down; the backward walks back up, each step reading what its forward step left:
 ///
@@ -415,12 +450,33 @@ pub const LayerRegions = struct {
     inputs_gradient: u32,
 };
 
-/// What an application is for: a forward and its backward (a network that learns from it), or a forward alone (a
-/// network read to act, to plan or to make targets) - which reserves no gradient regions, a third of a layer's
-/// floats or more, and refuses a backward.
+/// What one layer's backward computes, so which gradient regions it reserves: nothing (a forward alone); the
+/// gradients its parameters take and the one at its inputs, which the layer below it - or whatever made the network's
+/// inputs - reads in turn; or its parameters' alone, when nothing reads the one at its inputs (a fit's first layer).
+pub const LayerBackward = enum {
+    none,
+    parameters_and_inputs,
+    parameters_only,
+};
+
+/// What an application is for: a forward and its backward (a network that learns from it, and whatever made its
+/// inputs from the gradient at them); a forward alone (a network read to act, to plan or to make targets) - which
+/// reserves no gradient regions, a third of a layer's floats or more, and refuses a backward; or a FIT, a forward and
+/// its backward into the parameters alone (a critic regressed toward its targets): nothing wants the gradient at the
+/// network's inputs, so the first layer's - a whole input row wide each - is neither reserved nor computed.
 pub const ApplicationUse = enum {
     forward_and_backward,
     forward_only,
+    fit,
+
+    /// What layer `layer_index`'s backward computes under this use.
+    pub fn layerBackward(use: ApplicationUse, layer_index: usize) LayerBackward {
+        return switch (use) {
+            .forward_and_backward => .parameters_and_inputs,
+            .forward_only => .none,
+            .fit => if (layer_index == 0) .parameters_only else .parameters_and_inputs,
+        };
+    }
 };
 
 /// Whether an application drops out (`KitLayer.dropout`): the world model's value heads do while they train; the same
@@ -517,6 +573,7 @@ pub fn KitNetwork(comptime M: type) type {
                 const kind: KitLayerKind = if (is_last) .plain else switch (hidden_activation) {
                     .tanh => .dense_tanh,
                     .relu => .dense_relu,
+                    .elu => .dense_elu,
                 };
                 layer.* = .{
                     .kind = kind,
@@ -579,6 +636,25 @@ pub fn KitNetwork(comptime M: type) type {
             return layer;
         }
 
+        /// THE FIRST PARAMETERS OF A NETWORK OF PLAIN AND DENSE LAYERS as PyTorch draws an `nn.Linear`'s
+        /// (`drawPytorchLinear`): every layer's weights and bias uniform in +-1/sqrt(its input width), into
+        /// `host_params` at the layers' own offsets - the Control Operators autoencoder's start
+        /// (`character_flow_kit.PoseAutoencoder`). A normed layer's gain and norm bias have no PyTorch draw to follow
+        /// here, and are refused.
+        pub fn writePytorchParams(
+            network: Self,
+            random: Random,
+            host_params: []f32,
+        ) void {
+            for (network.layers) |layer| {
+                const is_normed: bool = layer.kind.isNormed();
+                assertf(!is_normed, @src(), "writePytorchParams: a {s} layer", .{@tagName(layer.kind)});
+                const linear_floats: u32 = layer.input_width * layer.output_width + layer.output_width;
+                const linear_parameters: []f32 = host_params[layer.weights_offset..][0..linear_floats];
+                drawPytorchLinear(random, linear_parameters, layer.input_width);
+            }
+        }
+
         /// Where the network's parameters begin in params - its first layer's W.
         pub fn paramsStart(network: Self) u32 {
             return network.layers[0].weights_offset;
@@ -617,7 +693,7 @@ pub fn KitNetwork(comptime M: type) type {
         ///
         ///     linear      p_o = b_o + sum over i of x_i W_io          (the bias first, then the inputs in order:
         ///                                                              `dense_fwd`'s order)
-        ///     dense_tanh  tanh(p);   dense_relu  max(0, p)
+        ///     dense_tanh  tanh(p);   dense_relu  max(0, p);   dense_elu  elu(p) at alpha 1 (`zm.elu`)
         ///     normed_*    the layer norm of p (zimrmath's row statistics, as `norm_fwd`), times the gain, plus the
         ///                 norm bias; then Mish, SiLU, or SimNorm's softmax over each group
         ///     plain       p itself
@@ -658,6 +734,8 @@ pub fn KitNetwork(comptime M: type) type {
             const out_width: usize = layer.output_width;
             const weights: []const f32 = params[layer.weights_offset..][0 .. in_width * out_width];
             const biases: []const f32 = params[layer.weights_offset + in_width * out_width ..][0..out_width];
+            // ELU's alpha, the kernels' (`zn_mlp.activate`): PyTorch's default, XMimic's critic's.
+            const elu_alpha: f32 = 1.0;
             for (layer_output, 0..) |*value, output_index| {
                 var accumulated: f32 = biases[output_index];
                 for (layer_input[0..in_width], 0..) |input_value, input_index| {
@@ -666,6 +744,7 @@ pub fn KitNetwork(comptime M: type) type {
                 value.* = switch (layer.kind) {
                     .dense_tanh => zm.tanh(accumulated),
                     .dense_relu => @max(accumulated, 0),
+                    .dense_elu => zm.elu(accumulated, elu_alpha),
                     .normed_mish, .normed_silu, .normed_simnorm, .plain => accumulated,
                 };
             }
@@ -735,6 +814,35 @@ pub fn KitNetwork(comptime M: type) type {
             }
         }
 
+        /// The numbers of `dense_layers` - zimrnum `Dense` layers, one a layer of this network - copied into the host's
+        /// copy of params at this network's offsets, each layer's weight then its bias, as the kit reads them: how a
+        /// plain network starts from a zimrnum start (`zn.InitScheme`), as a critic in XMimic's form starts from
+        /// PyTorch's (`fan_in_uniform`). Every layer of this network must be plain, and each `Dense` its layer's shape.
+        pub fn writeDenseParams(
+            network: Self,
+            dense_layers: []const zn.Dense(f32),
+            params: []f32,
+        ) void {
+            const same_depth: bool = dense_layers.len == network.layers.len;
+            assertf(same_depth, @src(), "{d} dense layers for a network of {d}", .{
+                dense_layers.len,
+                network.layers.len,
+            });
+            for (dense_layers, network.layers) |dense, layer| {
+                const fits_layer: bool = !layer.kind.isNormed() and dense.weight.shape[0] == layer.input_width and
+                    dense.weight.shape[1] == layer.output_width;
+                assertf(fits_layer, @src(), "a dense layer of {d} -> {d} for a {s} layer of {d} -> {d}", .{
+                    dense.weight.shape[0],
+                    dense.weight.shape[1],
+                    @tagName(layer.kind),
+                    layer.input_width,
+                    layer.output_width,
+                });
+                const tensors = [2]zn.Tensor(f32){ dense.weight, dense.bias };
+                writeTensors(params, layer.weights_offset, &tensors);
+            }
+        }
+
         /// Tensors written one after another from `region_start`.
         fn writeTensors(
             params: []f32,
@@ -756,7 +864,7 @@ pub fn KitNetwork(comptime M: type) type {
             layout: *KitLayout,
             row_count: u32,
         ) !Application {
-            return network.applicationDropping(arena, layout, row_count, .off);
+            return network.applicationFor(arena, layout, row_count, .forward_and_backward, .off);
         }
 
         /// A new application over `row_count` rows for a forward alone (`ApplicationUse.forward_only`): no gradient
@@ -767,17 +875,19 @@ pub fn KitNetwork(comptime M: type) type {
             layout: *KitLayout,
             row_count: u32,
         ) !Application {
-            const all_regions: []LayerRegions = try arena.alloc(LayerRegions, network.layers.len);
-            for (network.layers, all_regions) |layer, *regions| {
-                regions.* = reserveLayerRegions(layout, layer, row_count, .forward_only);
-            }
-            const new_application: Application = .{
-                .network = network,
-                .row_count = row_count,
-                .layer_regions = all_regions,
-                .use = .forward_only,
-            };
-            return new_application;
+            return network.applicationFor(arena, layout, row_count, .forward_only, .off);
+        }
+
+        /// A new application over `row_count` rows for a fit (`ApplicationUse.fit`): its backward reaches every
+        /// parameter and stops there - no gradient at the inputs - without dropout. Memory: the region list in
+        /// `arena`.
+        pub fn fitApplication(
+            network: Self,
+            arena: Allocator,
+            layout: *KitLayout,
+            row_count: u32,
+        ) !Application {
+            return network.applicationFor(arena, layout, row_count, .fit, .off);
         }
 
         /// A new application over `row_count` rows that drops out as `dropout` says - with a mask region for every
@@ -790,9 +900,24 @@ pub fn KitNetwork(comptime M: type) type {
             row_count: u32,
             dropout: Dropout,
         ) !Application {
+            return network.applicationFor(arena, layout, row_count, .forward_and_backward, dropout);
+        }
+
+        /// A new application over `row_count` rows for `use`, dropping out as `dropout` says: each layer's regions in
+        /// turn - its backward's as the use asks (`ApplicationUse.layerBackward`), then its dropout mask where it
+        /// drops out. Memory: the region list in `arena`.
+        fn applicationFor(
+            network: Self,
+            arena: Allocator,
+            layout: *KitLayout,
+            row_count: u32,
+            use: ApplicationUse,
+            dropout: Dropout,
+        ) !Application {
             const all_regions: []LayerRegions = try arena.alloc(LayerRegions, network.layers.len);
-            for (network.layers, all_regions) |layer, *regions| {
-                regions.* = reserveLayerRegions(layout, layer, row_count, .forward_and_backward);
+            for (network.layers, all_regions, 0..) |layer, *regions, layer_index| {
+                const layer_backward: LayerBackward = use.layerBackward(layer_index);
+                regions.* = reserveLayerRegions(layout, layer, row_count, layer_backward);
                 const drops_here: bool = dropout == .on and layer.dropout > 0;
                 if (drops_here) {
                     regions.dropout_mask = layout.reserveActs(row_count * layer.output_width);
@@ -803,25 +928,29 @@ pub fn KitNetwork(comptime M: type) type {
                 .row_count = row_count,
                 .layer_regions = all_regions,
                 .dropout = dropout,
+                .use = use,
             };
             return new_application;
         }
 
         /// One layer's regions for `row_count` rows. A plain layer reserves only its linear outputs - which are its
-        /// outputs - and the gradients its dense backward needs; a forward-only application no gradients at all.
+        /// outputs - and the gradients its backward computes (`layer_backward`): none for a forward alone, no
+        /// gradient at its inputs when its parameters' alone are wanted.
         pub fn reserveLayerRegions(
             layout: *KitLayout,
             layer: KitLayer,
             row_count: u32,
-            use: ApplicationUse,
+            layer_backward: LayerBackward,
         ) LayerRegions {
             const output_floats: u32 = row_count * layer.output_width;
             const input_floats: u32 = row_count * layer.input_width;
             const is_normed: bool = layer.kind.isNormed();
             const normed_output_floats: u32 = if (is_normed) output_floats else 0;
             const normed_row_floats: u32 = if (is_normed) row_count else 0;
-            const has_backward: bool = use == .forward_and_backward;
+            const has_backward: bool = layer_backward != .none;
             const gradient_scale: u32 = if (has_backward) 1 else 0;
+            const has_inputs_gradient: bool = layer_backward == .parameters_and_inputs;
+            const inputs_gradient_scale: u32 = if (has_inputs_gradient) 1 else 0;
             var regions: LayerRegions = .{
                 .linear_outputs = layout.reserveActs(output_floats),
                 .normalised_rows = layout.reserveActs(normed_output_floats),
@@ -830,7 +959,7 @@ pub fn KitNetwork(comptime M: type) type {
                 .outputs = 0,
                 .scaled_values_gradient = layout.reserveDacts(gradient_scale * normed_output_floats),
                 .linear_outputs_gradient = layout.reserveDacts(gradient_scale * output_floats),
-                .inputs_gradient = layout.reserveDacts(gradient_scale * input_floats),
+                .inputs_gradient = layout.reserveDacts(inputs_gradient_scale * input_floats),
             };
             regions.outputs = if (is_normed) layout.reserveActs(output_floats) else regions.linear_outputs;
             return regions;
@@ -1036,7 +1165,7 @@ pub fn KitNetwork(comptime M: type) type {
                     .normed_mish => pipe.run("mish_fwd", value_count),
                     .normed_silu => pipe.run("silu_fwd", value_count),
                     .normed_simnorm => pipe.run("simnorm_fwd", group_count),
-                    .dense_tanh, .dense_relu, .plain => {},
+                    .dense_tanh, .dense_relu, .dense_elu, .plain => {},
                 }
             }
 
@@ -1058,7 +1187,7 @@ pub fn KitNetwork(comptime M: type) type {
                 outputs_gradient_offset: u32,
                 parameter_gradients: ParameterGradients,
             ) void {
-                const has_backward: bool = app.use == .forward_and_backward;
+                const has_backward: bool = app.use != .forward_only;
                 const no_backward_message: []const u8 = "a backward through a forward-only application";
                 assertf(has_backward, @src(), no_backward_message, .{});
                 // The gradient arriving at the layer being worked on: the network's output gradient at first, then
@@ -1090,7 +1219,7 @@ pub fn KitNetwork(comptime M: type) type {
                             arriving_gradient_offset,
                             parameter_gradients,
                         ),
-                        .dense_tanh, .dense_relu => fusedActivationBackward(
+                        .dense_tanh, .dense_relu, .dense_elu => fusedActivationBackward(
                             pipe,
                             layer,
                             regions,
@@ -1109,6 +1238,9 @@ pub fn KitNetwork(comptime M: type) type {
                         };
                         pipe.run("mask_gradients", value_count);
                     }
+                    // A fit wants no gradient at the network's inputs: its first layer's is not computed.
+                    const layer_backward: LayerBackward = app.use.layerBackward(layer_index);
+                    const wants_inputs_gradient: bool = layer_backward == .parameters_and_inputs;
                     linearBackward(
                         pipe,
                         layer,
@@ -1119,6 +1251,7 @@ pub fn KitNetwork(comptime M: type) type {
                         layer_inputs_affine,
                         linear_outputs_gradient_offset,
                         parameter_gradients,
+                        wants_inputs_gradient,
                     );
                     arriving_gradient_offset = regions.inputs_gradient;
                 }
@@ -1148,7 +1281,8 @@ pub fn KitNetwork(comptime M: type) type {
 
             /// A layer's linear part, backward: the gradients of W and b (`dense_bwd_w`, one thread per parameter,
             /// each summing over the rows) unless the network is held fixed (`ParameterGradients.none`), and the
-            /// gradient at the layer's inputs (`dense_bwd_x`, one thread per input value, packed).
+            /// gradient at the layer's inputs (`dense_bwd_x`, one thread per input value, packed) unless nothing wants
+            /// it (`wants_inputs_gradient`: a fit's first layer).
             fn linearBackward(
                 pipe: *Pipe,
                 layer: KitLayer,
@@ -1159,6 +1293,7 @@ pub fn KitNetwork(comptime M: type) type {
                 layer_inputs_affine: u32,
                 linear_outputs_gradient_offset: u32,
                 parameter_gradients: ParameterGradients,
+                wants_inputs_gradient: bool,
             ) void {
                 if (parameter_gradients != .none) {
                     pipe.params = .{
@@ -1175,6 +1310,9 @@ pub fn KitNetwork(comptime M: type) type {
                     // The weights' rows and the bias's as one more, in register blocks (`dense_bwd_w_tiled`).
                     const weight_invocations: u32 = M.denseTiledInvocations(layer.input_width + 1, layer.output_width);
                     pipe.run("dense_bwd_w_tiled", weight_invocations);
+                }
+                if (!wants_inputs_gradient) {
+                    return;
                 }
                 pipe.params = .{
                     .rows = backward_row_count,
@@ -1216,7 +1354,7 @@ pub fn KitNetwork(comptime M: type) type {
                     .normed_mish => pipe.run("mish_bwd", value_count),
                     .normed_silu => pipe.run("silu_bwd", value_count),
                     .normed_simnorm => pipe.run("simnorm_bwd", group_count),
-                    .dense_tanh, .dense_relu, .plain => {},
+                    .dense_tanh, .dense_relu, .dense_elu, .plain => {},
                 }
                 // The gain's and the norm bias's gradients first: they read ds, which `norm_bwd` is allowed to
                 // overwrite in place.
@@ -1903,7 +2041,7 @@ pub const Muon = struct {
             .count = count,
             .w_off = muon.matrix_start,
             .x_off = iterate_at,
-            .muon_decay = learning_rate * settings.weight_decay,
+            .decoupled_decay = learning_rate * settings.weight_decay,
             .muon_step = adjusted_rate,
         };
         pipe.run("muon_apply", count);
@@ -2063,6 +2201,1060 @@ pub const ClippedAdam = struct {
         adamStretch(M, pipe, adam_params, stretch_start, params_end - stretch_start);
         for (muons) |muon| {
             muon.step(M, pipe, settings.learning_rate, clip_factor_offset);
+        }
+    }
+};
+
+/// ADAMW WITH AMSGRAD ON THE KIT - PyTorch's `torch.optim.AdamW(parameters, lr, amsgrad=True)` at its other defaults,
+/// the Control Operators reference's optimiser for both its networks (train.py:720-723 and 906-909). One kernel over a
+/// range of parameters (`adamw_amsgrad`, whose comment has the step), the gradients unclipped as the reference leaves
+/// them:
+///
+///     the decay     each weight first shrunk by rate x weight_decay, 0.01 the default - DECOUPLED from the gradient,
+///                   so Adam's normalisation never rescales it (Loshchilov and Hutter's AdamW); every parameter takes
+///                   it, biases and norm gains too, as the reference passes them all in one group
+///     the moments   Adam's two running means, in adam_m and adam_v as every kit optimiser keeps them
+///     AMSGrad       the step divided by the LARGEST second moment so far (Reddi, Kale and Kumar), kept in acts: one
+///                   float a parameter, zero before the first step as PyTorch's `max_exp_avg_sq` starts
+///
+/// The rate is the caller's at each update: the reference's schedule is linear from the full rate toward zero.
+pub const KitAdamW = struct {
+    /// The step's settings: PyTorch's AdamW defaults but the rate, which the caller schedules.
+    pub const Settings = struct {
+        learning_rate: f32 = 1e-3,
+        weight_decay: f32 = 0.01,
+        beta1: f32 = 0.9,
+        beta2: f32 = 0.999,
+        epsilon: f32 = 1e-8,
+    };
+
+    params_start: u32,
+    params_count: u32,
+    /// In acts: AMSGrad's largest second moment of each parameter, `params_count` floats - zeroed by whoever uploads
+    /// the start (`zeroLargestMoments` gives the floats to write).
+    largest_second_moments_at: u32,
+
+    /// The optimiser of the `params_count` parameters from `params_start`, its AMSGrad region reserved in `layout`.
+    pub fn reserve(layout: *KitLayout, params_start: u32, params_count: u32) KitAdamW {
+        const adam: KitAdamW = .{
+            .params_start = params_start,
+            .params_count = params_count,
+            .largest_second_moments_at = layout.reserveActs(params_count),
+        };
+        return adam;
+    }
+
+    /// The largest second moments zeroed, in the host's copy of acts (`host_acts`, the layout's size): the start
+    /// PyTorch's AMSGrad takes. The moments in adam_m and adam_v are zeroed with their buffers.
+    pub fn zeroLargestMoments(adam: KitAdamW, host_acts: []f32) void {
+        @memset(host_acts[adam.largest_second_moments_at..][0..adam.params_count], 0);
+    }
+
+    /// The step (this type's head), the `update_count`-th from 1, at `settings` - its rate the schedule's at this
+    /// update.
+    pub fn step(
+        adam: KitAdamW,
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        settings: Settings,
+        update_count: u32,
+    ) void {
+        const corrections: zn.AdamCorrections(f32) = zn.adamCorrectionMultipliers(
+            f32,
+            settings.beta1,
+            settings.beta2,
+            update_count,
+        );
+        const decay_factor: f32 = settings.learning_rate * settings.weight_decay;
+        pipe.params = .{
+            .count = adam.params_count,
+            .w_off = adam.params_start,
+            .z_off = adam.largest_second_moments_at,
+            .rate = settings.learning_rate,
+            .decoupled_decay = decay_factor,
+            .beta1 = settings.beta1,
+            .beta2 = settings.beta2,
+            .epsilon = settings.epsilon,
+            .correction1 = corrections.first,
+            .correction2 = corrections.second,
+        };
+        pipe.run("adamw_amsgrad", adam.params_count);
+    }
+};
+
+/// THE SKIP NETWORK ON THE KIT - the Control Operators flow network, `SkipCatMLP` (networks.py:56-89), each of whose
+/// hidden layers reads the network's input again beside the hidden row before it:
+///
+///     h_1 = GELU(W_1 x + b_1)
+///     h_k = GELU(W_k [LN_k(h_(k-1)) | x] + b_k)        k = 2 .. depth
+///     out = W_out [h_depth | x] + b_out
+///
+/// GELU the exact form (`zm.geluExact`, PyTorch's `nn.GELU()`); LN_k a layer norm with its own gains and biases, its
+/// epsilon PyTorch's 1e-5; [a | b] two rows side by side. With the input beside every layer, a deep network's last
+/// layers see it as directly as its first: nothing has to carry it through ten layers, and no layer can lose it. The
+/// paper's Table 1 measured the alternative - without these skips the flow's rollouts are "much more noisy and
+/// unstable".
+///
+/// ON THE KIT, from its kernels: a layer's joined row [LN(h) | x] is built in a region of its own - the norm's output
+/// copied in, then the input (`copyColumns`) - which the layer's product reads (`dense_fwd_tiled`) and its weights'
+/// gradient reads again (`dense_bwd_w_tiled`). The GELU outputs and the norms' outputs are scratch, rewritten layer
+/// after layer: the backward reads neither (GELU's from its input, a norm's from its normalised rows and inverse
+/// spreads). Backward, only the hidden part of each joined row's gradient is computed: the network's input takes none,
+/// as nothing before it learns - `dense_bwd_x_tiled` over the first `hidden_width` rows of the layer's weights, which
+/// multiply the hidden part (a layer's weights are input-major: row i, input i).
+///
+/// ALONG A DIRECTION (`tangent`): how the outputs move when the input moves along a given direction - the network's
+/// derivative along it, computed forward, layer by layer, from the values the forward kept, into regions of its own
+/// (`reserveTangent`), each layer's kernel the derivative of the forward's (the blocked forward along a direction,
+/// `gelu_tangent`, `norm_tangent`). On the host, in f64, `tangentHost`.
+///
+/// THE PARAMETERS, from `params_start`, layer after layer: the first layer's weights (`input_width` x `hidden_width`)
+/// and bias; each later hidden layer's norm - its gains, then its biases, `hidden_width` each - then its weights
+/// ((`hidden_width` + `input_width`) x `hidden_width`) and bias; the output layer's weights ((`hidden_width` +
+/// `input_width`) x `output_width`) and bias. Their gradients are laid out alike in grads. Initialised as PyTorch
+/// initialises them (`writeInitialParams`).
+pub const KitSkipNetwork = struct {
+    /// The network's shape: the reference's `SkipCatMLP(inp, out, hidden, depth)`, with its norms' epsilon.
+    pub const Shape = struct {
+        input_width: u32,
+        hidden_width: u32,
+        /// The hidden layers, the first included - the reference's `depth` (10 for its flow).
+        depth: u32,
+        output_width: u32,
+        norm_epsilon: f32 = 1.0e-5,
+    };
+
+    shape: Shape,
+    /// The most rows a pass takes: every region below holds this many.
+    max_rows: u32,
+    params_start: u32,
+    parameter_count: u32,
+    /// In acts: `depth` joined rows' regions, `max_rows` x (`hidden_width` + `input_width`) each - region k - 1 the
+    /// input of hidden layer k + 1, the last the output layer's.
+    joined_at: u32,
+    /// In acts: each hidden layer's linear outputs, before its GELU - `depth` regions of `max_rows` x `hidden_width`.
+    linear_at: u32,
+    /// In acts: each later hidden layer's norm - its normalised rows (`depth - 1` regions of `max_rows` x
+    /// `hidden_width`) and inverse spreads (`depth - 1` of `max_rows`).
+    normalised_at: u32,
+    inverse_spreads_at: u32,
+    /// In acts, scratch: a hidden layer's GELU outputs, a norm's scaled values - one region each, `max_rows` x
+    /// `hidden_width`, rewritten layer after layer.
+    hidden_scratch_at: u32,
+    scaled_scratch_at: u32,
+    /// In acts: the network's outputs, `max_rows` x `output_width`.
+    outputs_at: u32,
+    /// In dacts: the gradient at the outputs - written by the caller's loss, read by `backward`.
+    outputs_gradient_at: u32,
+    /// In dacts, scratch of the backward: the gradients at a hidden row, at a layer's linear outputs, at a norm's
+    /// scaled values - `max_rows` x `hidden_width` each.
+    hidden_gradient_at: u32,
+    linear_gradient_at: u32,
+    scaled_gradient_at: u32,
+
+    /// The parameters of a network of `shape`: its first layer's, every later layer's, its output layer's.
+    pub fn parameterCountOf(shape: Shape) u32 {
+        const later_layers: u32 = shape.depth - 1;
+        return firstLayerSize(shape) + later_layers * laterLayerSize(shape) + outputLayerSize(shape);
+    }
+
+    /// THE SAME NETWORK OVER A WIDER INPUT: `old_params` - a network of `old_shape`'s parameters, laid out as `reserve`
+    /// lays them, from its first - written into `out_params` for the network of the same shape whose input has
+    /// `inserted_count` more columns, inserted before old input column `inserted_at`, their weights zero. Every layer
+    /// reads the input - the first alone, each later one and the output beside the hidden row, [LN(h) | x] - so every
+    /// layer's weights gain the inserted rows; the norms' gains and biases and the biases are copied as they are.
+    ///
+    ///     a layer's weights, input-major:   rows of the hidden row's columns (later layers and the output), then
+    ///                                       the input's: x[0 .. at), the inserted (zero), x[at ..)
+    ///
+    /// With the inserted inputs' weights at zero, the network computes exactly what the old one computed, whatever the
+    /// inserted inputs hold: each of their products adds zero to a sum. What fine-tuning then teaches it to read starts
+    /// from the old network itself.
+    pub fn widenInputs(
+        old_shape: Shape,
+        inserted_at: u32,
+        inserted_count: u32,
+        old_params: []const f32,
+        out_params: []f32,
+    ) void {
+        var new_shape: Shape = old_shape;
+        new_shape.input_width += inserted_count;
+        assertf(inserted_at <= old_shape.input_width, @src(), "inserted before column {d} of {d}", .{
+            inserted_at,
+            old_shape.input_width,
+        });
+        assertf(old_params.len == parameterCountOf(old_shape), @src(), "{d} parameters for a network of {d}", .{
+            old_params.len,
+            parameterCountOf(old_shape),
+        });
+        assertf(out_params.len == parameterCountOf(new_shape), @src(), "{d} parameters for a network of {d}", .{
+            out_params.len,
+            parameterCountOf(new_shape),
+        });
+        const hidden: u32 = old_shape.hidden_width;
+        const widening: InputWidening = .{
+            .input_width = old_shape.input_width,
+            .inserted_at = inserted_at,
+            .inserted_count = inserted_count,
+        };
+        var cursor: WideningCursor = .{ .old = old_params, .new = out_params };
+        // The first layer: its weights over the input alone, then its biases.
+        cursor.widenRows(widening, 0, hidden);
+        cursor.copy(hidden);
+        // Each later layer: its norm's gains and biases, its weights over [LN(h) | x], its biases.
+        var layer: u32 = 1;
+        while (layer < old_shape.depth) : (layer += 1) {
+            cursor.copy(2 * hidden);
+            cursor.widenRows(widening, hidden, hidden);
+            cursor.copy(hidden);
+        }
+        // The output layer: its weights over [h | x], then its biases.
+        const output_width: u32 = old_shape.output_width;
+        cursor.widenRows(widening, hidden, output_width);
+        cursor.copy(output_width);
+        assertf(cursor.old_at == old_params.len and cursor.new_at == out_params.len, @src(), "read {d} of {d}, " ++
+            "wrote {d} of {d}", .{ cursor.old_at, old_params.len, cursor.new_at, out_params.len });
+    }
+
+    /// Where `widenInputs` inserts: the old input's width, and the columns inserted before old column `inserted_at`.
+    const InputWidening = struct {
+        input_width: u32,
+        inserted_at: u32,
+        inserted_count: u32,
+    };
+
+    /// `widenInputs`' place in the old parameters and in the new, each moved on by what is copied or written.
+    const WideningCursor = struct {
+        old: []const f32,
+        new: []f32,
+        old_at: usize = 0,
+        new_at: usize = 0,
+
+        /// `count` numbers copied as they are.
+        fn copy(cursor: *WideningCursor, count: usize) void {
+            @memcpy(cursor.new[cursor.new_at..][0..count], cursor.old[cursor.old_at..][0..count]);
+            cursor.old_at += count;
+            cursor.new_at += count;
+        }
+
+        /// One layer's weights, input-major, `row_width` a row: `hidden_rows` rows of the hidden row's columns copied,
+        /// then the input's rows - those before the insertion copied, the inserted written zero, the rest copied.
+        fn widenRows(
+            cursor: *WideningCursor,
+            widening: InputWidening,
+            hidden_rows: u32,
+            row_width: u32,
+        ) void {
+            cursor.copy(@as(usize, hidden_rows) * row_width);
+            cursor.copy(@as(usize, widening.inserted_at) * row_width);
+            const inserted_floats: usize = @as(usize, widening.inserted_count) * row_width;
+            @memset(cursor.new[cursor.new_at..][0..inserted_floats], 0);
+            cursor.new_at += inserted_floats;
+            const rows_after: u32 = widening.input_width - widening.inserted_at;
+            cursor.copy(@as(usize, rows_after) * row_width);
+        }
+    };
+
+    /// The network of `shape` for passes of up to `max_rows` rows, its parameters and regions reserved in `layout`.
+    pub fn reserve(layout: *KitLayout, shape: Shape, max_rows: u32) KitSkipNetwork {
+        assertf(shape.depth >= 1, @src(), "a skip network has a hidden layer at least, not {d}", .{shape.depth});
+        const hidden: u32 = shape.hidden_width;
+        const joined_width: u32 = hidden + shape.input_width;
+        const later_layers: u32 = shape.depth - 1;
+        const parameter_count: u32 = parameterCountOf(shape);
+        const network: KitSkipNetwork = .{
+            .shape = shape,
+            .max_rows = max_rows,
+            .params_start = layout.reserveParams(parameter_count),
+            .parameter_count = parameter_count,
+            .joined_at = layout.reserveActs(shape.depth * max_rows * joined_width),
+            .linear_at = layout.reserveActs(shape.depth * max_rows * hidden),
+            .normalised_at = layout.reserveActs(later_layers * max_rows * hidden),
+            .inverse_spreads_at = layout.reserveActs(later_layers * max_rows),
+            .hidden_scratch_at = layout.reserveActs(max_rows * hidden),
+            .scaled_scratch_at = layout.reserveActs(max_rows * hidden),
+            .outputs_at = layout.reserveActs(max_rows * shape.output_width),
+            .outputs_gradient_at = layout.reserveDacts(max_rows * shape.output_width),
+            .hidden_gradient_at = layout.reserveDacts(max_rows * hidden),
+            .linear_gradient_at = layout.reserveDacts(max_rows * hidden),
+            .scaled_gradient_at = layout.reserveDacts(max_rows * hidden),
+        };
+        return network;
+    }
+
+    /// The first layer's parameters: its weights, then its bias.
+    fn firstLayerSize(shape: Shape) u32 {
+        return shape.input_width * shape.hidden_width + shape.hidden_width;
+    }
+
+    /// A later hidden layer's parameters: its norm's gains and biases, its weights over the joined row, its bias.
+    fn laterLayerSize(shape: Shape) u32 {
+        const hidden: u32 = shape.hidden_width;
+        const joined_width: u32 = hidden + shape.input_width;
+        return 2 * hidden + joined_width * hidden + hidden;
+    }
+
+    /// The output layer's parameters: its weights over the joined row, then its bias.
+    fn outputLayerSize(shape: Shape) u32 {
+        const joined_width: u32 = shape.hidden_width + shape.input_width;
+        return joined_width * shape.output_width + shape.output_width;
+    }
+
+    /// Where hidden layer `layer` (from 0) starts in params: the first layer's weights, or a later layer's norm gains.
+    pub fn layerAt(network: KitSkipNetwork, layer: u32) u32 {
+        if (layer == 0) {
+            return network.params_start;
+        }
+        const first_size: u32 = firstLayerSize(network.shape);
+        return network.params_start + first_size + (layer - 1) * laterLayerSize(network.shape);
+    }
+
+    /// Where a later hidden layer's weights start: after its norm's gains and biases.
+    fn laterWeightsAt(network: KitSkipNetwork, layer: u32) u32 {
+        return network.layerAt(layer) + 2 * network.shape.hidden_width;
+    }
+
+    /// Where the output layer starts in params: its weights.
+    pub fn outputLayerAt(network: KitSkipNetwork) u32 {
+        return network.layerAt(network.shape.depth);
+    }
+
+    /// The joined row region `index`: the input of hidden layer `index` + 1, or for the last the output layer's.
+    fn joinedRegion(network: KitSkipNetwork, index: u32) u32 {
+        const joined_width: u32 = network.shape.hidden_width + network.shape.input_width;
+        return network.joined_at + index * network.max_rows * joined_width;
+    }
+
+    fn linearRegion(network: KitSkipNetwork, layer: u32) u32 {
+        return network.linear_at + layer * network.max_rows * network.shape.hidden_width;
+    }
+
+    /// A later hidden layer's normalised rows (`layer` from 1).
+    fn normalisedRegion(network: KitSkipNetwork, layer: u32) u32 {
+        return network.normalised_at + (layer - 1) * network.max_rows * network.shape.hidden_width;
+    }
+
+    /// A later hidden layer's inverse spreads (`layer` from 1).
+    fn inverseSpreadsRegion(network: KitSkipNetwork, layer: u32) u32 {
+        return network.inverse_spreads_at + (layer - 1) * network.max_rows;
+    }
+
+    /// A LINEAR LAYER of the network as its passes see it: `in_dim` inputs a row from acts `inputs_at`, the rows
+    /// `inputs_row_stride` apart; its weights at params `weights_at` (input-major, the bias after); `out_dim` outputs
+    /// a row into acts `outputs_at`, packed - a hidden layer's before its GELU.
+    const LinearLayer = struct {
+        in_dim: u32,
+        out_dim: u32,
+        inputs_at: u32,
+        inputs_row_stride: u32,
+        weights_at: u32,
+        outputs_at: u32,
+    };
+
+    /// The first hidden layer: from the network's input itself.
+    fn firstLayer(network: KitSkipNetwork, input: RowColumns) LinearLayer {
+        const first: LinearLayer = .{
+            .in_dim = network.shape.input_width,
+            .out_dim = network.shape.hidden_width,
+            .inputs_at = input.offset + input.first_column,
+            .inputs_row_stride = input.row_stride,
+            .weights_at = network.layerAt(0),
+            .outputs_at = network.linearRegion(0),
+        };
+        return first;
+    }
+
+    /// Later hidden layer `layer` (from 1): from its joined row, [LN(h) | x].
+    fn laterLayer(network: KitSkipNetwork, layer: u32) LinearLayer {
+        const joined_width: u32 = network.shape.hidden_width + network.shape.input_width;
+        const later: LinearLayer = .{
+            .in_dim = joined_width,
+            .out_dim = network.shape.hidden_width,
+            .inputs_at = network.joinedRegion(layer - 1),
+            .inputs_row_stride = joined_width,
+            .weights_at = network.laterWeightsAt(layer),
+            .outputs_at = network.linearRegion(layer),
+        };
+        return later;
+    }
+
+    /// The output layer: from the last joined row, [h | x], into the network's outputs.
+    fn outputLayer(network: KitSkipNetwork) LinearLayer {
+        const joined_width: u32 = network.shape.hidden_width + network.shape.input_width;
+        const output: LinearLayer = .{
+            .in_dim = joined_width,
+            .out_dim = network.shape.output_width,
+            .inputs_at = network.joinedRegion(network.shape.depth - 1),
+            .inputs_row_stride = joined_width,
+            .weights_at = network.outputLayerAt(),
+            .outputs_at = network.outputs_at,
+        };
+        return output;
+    }
+
+    /// THE FORWARD PASS of `rows` rows of `input` (in acts, `input_width` columns from its first, rows its stride
+    /// apart) into `outputs_at`: the first layer, each later layer from its joined row, the output layer from its.
+    pub fn forward(
+        network: KitSkipNetwork,
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        input: RowColumns,
+    ) void {
+        assertf(rows <= network.max_rows, @src(), "{d} rows for a network of {d}", .{ rows, network.max_rows });
+        const shape: Shape = network.shape;
+        const hidden: u32 = shape.hidden_width;
+        const first: LinearLayer = network.firstLayer(input);
+        linearForward(M, pipe, rows, first);
+        geluForward(M, pipe, rows, hidden, first.outputs_at, network.hidden_scratch_at);
+        var layer: u32 = 1;
+        while (layer < shape.depth) : (layer += 1) {
+            // The norm of the hidden row before, then the joined row [LN(h) | x].
+            pipe.params = .{
+                .rows = rows,
+                .out_dim = hidden,
+                .x_off = network.hidden_scratch_at,
+                .w_off = network.layerAt(layer),
+                .z_off = network.normalisedRegion(layer),
+                .y_off = network.scaled_scratch_at,
+                .l_off = network.inverseSpreadsRegion(layer),
+                .norm_epsilon = shape.norm_epsilon,
+            };
+            pipe.run("norm_fwd", rows);
+            const later: LinearLayer = network.laterLayer(layer);
+            network.joinRows(M, pipe, rows, network.scaled_scratch_at, input, later.inputs_at);
+            linearForward(M, pipe, rows, later);
+            geluForward(M, pipe, rows, hidden, later.outputs_at, network.hidden_scratch_at);
+        }
+        // The output layer, from [h | x].
+        const output: LinearLayer = network.outputLayer();
+        network.joinRows(M, pipe, rows, network.hidden_scratch_at, input, output.inputs_at);
+        linearForward(M, pipe, rows, output);
+    }
+
+    /// A joined row's region filled: the hidden rows at `hidden_rows_at` (packed) as its first columns, `input` after.
+    fn joinRows(
+        network: KitSkipNetwork,
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        hidden_rows_at: u32,
+        input: RowColumns,
+        joined_at: u32,
+    ) void {
+        const hidden: u32 = network.shape.hidden_width;
+        const joined_width: u32 = hidden + network.shape.input_width;
+        const hidden_rows: RowColumns = .packedRows(hidden_rows_at, hidden);
+        const hidden_part: RowColumns = .packedRows(joined_at, joined_width);
+        copyColumns(M, pipe, rows, hidden, hidden_rows, hidden_part);
+        const input_part: RowColumns = .{ .offset = joined_at, .row_stride = joined_width, .first_column = hidden };
+        copyColumns(M, pipe, rows, network.shape.input_width, input, input_part);
+    }
+
+    /// One linear layer, no activation: y = b + x W over `rows` rows (`dense_fwd_tiled`).
+    fn linearForward(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        layer: LinearLayer,
+    ) void {
+        pipe.params = .{
+            .rows = rows,
+            .in_dim = layer.in_dim,
+            .out_dim = layer.out_dim,
+            .act = @backingInt(M.Act.linear),
+            .x_off = layer.inputs_at,
+            .y_off = layer.outputs_at,
+            .w_off = layer.weights_at,
+            .stride = layer.inputs_row_stride,
+        };
+        const invocations: u32 = M.denseTiledInvocations(rows, layer.out_dim);
+        pipe.run("dense_fwd_tiled", invocations);
+    }
+
+    /// The exact GELU over `rows` x `width` values (`gelu_fwd`).
+    fn geluForward(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        width: u32,
+        inputs_at: u32,
+        outputs_at: u32,
+    ) void {
+        pipe.params = .{ .rows = rows, .out_dim = width, .x_off = inputs_at, .y_off = outputs_at };
+        pipe.run("gelu_fwd", rows * width);
+    }
+
+    /// THE BACKWARD PASS from the gradient at the outputs (`outputs_gradient_at`, the caller's loss's) of the forward
+    /// pass of the same `rows` and `input`: every parameter's gradient, written or added as `parameter_gradients`
+    /// says. The input takes none.
+    pub fn backward(
+        network: KitSkipNetwork,
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        input: RowColumns,
+        parameter_gradients: ParameterGradients,
+    ) void {
+        const shape: Shape = network.shape;
+        const hidden: u32 = shape.hidden_width;
+        const accumulate: u32 = parameter_gradients.accumulateFlag();
+        // The output layer: its weights' gradient over its joined row, the gradient at h_depth.
+        const output: LinearLayer = network.outputLayer();
+        weightsBackward(M, pipe, rows, output, network.outputs_gradient_at, accumulate);
+        hiddenBackward(M, pipe, rows, output, hidden, network.outputs_gradient_at, network.hidden_gradient_at);
+        // Each later hidden layer, last first: its GELU, its weights, the gradient at its norm's output, its norm.
+        var layer: u32 = shape.depth - 1;
+        while (layer >= 1) : (layer -= 1) {
+            const later: LinearLayer = network.laterLayer(layer);
+            const linear_gradient_at: u32 = network.linear_gradient_at;
+            geluBackward(M, pipe, rows, hidden, later.outputs_at, network.hidden_gradient_at, linear_gradient_at);
+            weightsBackward(M, pipe, rows, later, linear_gradient_at, accumulate);
+            hiddenBackward(M, pipe, rows, later, hidden, linear_gradient_at, network.scaled_gradient_at);
+            // The norm's gains' and biases' gradients first, as the kit's normed layers take them.
+            pipe.params = .{
+                .rows = rows,
+                .out_dim = hidden,
+                .dy_off = network.scaled_gradient_at,
+                .z_off = network.normalisedRegion(layer),
+                .w_off = network.layerAt(layer),
+                .accumulate = accumulate,
+            };
+            pipe.run("norm_params_bwd", 2 * hidden);
+            pipe.params = .{
+                .rows = rows,
+                .out_dim = hidden,
+                .dy_off = network.scaled_gradient_at,
+                .w_off = network.layerAt(layer),
+                .z_off = network.normalisedRegion(layer),
+                .l_off = network.inverseSpreadsRegion(layer),
+                .dx_off = network.hidden_gradient_at,
+            };
+            pipe.run("norm_bwd", rows);
+        }
+        // The first layer: its GELU, then its weights' gradient over the input itself.
+        const first: LinearLayer = network.firstLayer(input);
+        geluBackward(M, pipe, rows, hidden, first.outputs_at, network.hidden_gradient_at, network.linear_gradient_at);
+        weightsBackward(M, pipe, rows, first, network.linear_gradient_at, accumulate);
+    }
+
+    /// A linear layer's weights' and bias's gradients from the gradient at its outputs (`outputs_gradient_at`, packed)
+    /// and its inputs (`dense_bwd_w_tiled`, the bias as one more row).
+    fn weightsBackward(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        layer: LinearLayer,
+        outputs_gradient_at: u32,
+        accumulate: u32,
+    ) void {
+        pipe.params = .{
+            .rows = rows,
+            .in_dim = layer.in_dim,
+            .out_dim = layer.out_dim,
+            .x_off = layer.inputs_at,
+            .dy_off = outputs_gradient_at,
+            .w_off = layer.weights_at,
+            .stride = layer.inputs_row_stride,
+            .accumulate = accumulate,
+        };
+        const invocations: u32 = M.denseTiledInvocations(layer.in_dim + 1, layer.out_dim);
+        pipe.run("dense_bwd_w_tiled", invocations);
+    }
+
+    /// The gradient at the hidden part of a layer's input - its first `hidden` inputs, whose weights are the layer's
+    /// first `hidden` rows - from the gradient at its outputs, packed, `rows` x `hidden` (`dense_bwd_x_tiled`).
+    fn hiddenBackward(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        layer: LinearLayer,
+        hidden: u32,
+        outputs_gradient_at: u32,
+        hidden_gradient_at: u32,
+    ) void {
+        pipe.params = .{
+            .rows = rows,
+            .in_dim = hidden,
+            .out_dim = layer.out_dim,
+            .dy_off = outputs_gradient_at,
+            .w_off = layer.weights_at,
+            .dx_off = hidden_gradient_at,
+        };
+        const invocations: u32 = M.denseTiledInvocations(rows, hidden);
+        pipe.run("dense_bwd_x_tiled", invocations);
+    }
+
+    /// The exact GELU's backward over `rows` x `width` values (`gelu_bwd`): from its inputs and the arriving gradient.
+    fn geluBackward(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        width: u32,
+        inputs_at: u32,
+        arriving_gradient_at: u32,
+        leaving_gradient_at: u32,
+    ) void {
+        pipe.params = .{
+            .rows = rows,
+            .out_dim = width,
+            .x_off = inputs_at,
+            .dy_off = arriving_gradient_at,
+            .dx_off = leaving_gradient_at,
+        };
+        pipe.run("gelu_bwd", rows * width);
+    }
+
+    /// THE TANGENT PASS's REGIONS (`tangent`), reserved only for a network whose derivative along a direction is asked
+    /// for (`reserveTangent`), each holding `max_rows` rows: a joined row's tangent, [n' | x'] (`hidden_width` +
+    /// `input_width` a row); a hidden row's tangent (`hidden_width`), rewritten in place layer after layer - a layer's
+    /// sums' tangent, then GELU's, then the next norm's; and the outputs' tangent (`output_width`).
+    pub const TangentRegions = struct {
+        joined_at: u32,
+        hidden_at: u32,
+        outputs_at: u32,
+    };
+
+    /// The tangent pass's regions (`TangentRegions`) reserved in `layout`, for passes of up to `max_rows` rows.
+    pub fn reserveTangent(network: KitSkipNetwork, layout: *KitLayout) TangentRegions {
+        const hidden: u32 = network.shape.hidden_width;
+        const joined_width: u32 = hidden + network.shape.input_width;
+        const rows: u32 = network.max_rows;
+        const regions: TangentRegions = .{
+            .joined_at = layout.reserveActs(rows * joined_width),
+            .hidden_at = layout.reserveActs(rows * hidden),
+            .outputs_at = layout.reserveActs(rows * network.shape.output_width),
+        };
+        return regions;
+    }
+
+    /// THE TANGENT PASS - the network's derivative along a direction: how its outputs move when its input moves along
+    /// `input_tangent`, out' = d/de f(x + e x') at e = 0, for `rows` rows (in acts, `input_width` columns from its
+    /// first, rows its stride apart), into `regions.outputs_at`. Forward-mode differentiation: the layers in the
+    /// forward's order, each layer's tangent from the tangent of what it reads and the values the forward kept -
+    ///
+    ///     a_1' = W_1 x'                          the first layer's sums move by the weights times the input's move:
+    ///                                            no bias, which no direction moves (`linearTangent`)
+    ///     h_k' = GELU'(a_k) a_k'                 GELU's slope at the forward's sums (`gelu_tangent`)
+    ///     n_k' = gain_k LN'(h_(k-1)) h_(k-1)'    the norm's Jacobian at the forward's normalised row and inverse
+    ///                                            spread (`norm_tangent`): each value of a row moves with every other
+    ///     a_k' = W_k [n_k' | x']                 k = 2 .. depth: the joined row's tangent, the input's beside the
+    ///                                            norm's
+    ///     out' = W_out [h_depth' | x']
+    ///
+    /// - which is the chain rule taken from the input forward, one direction at a time, where the backward takes it
+    /// from the outputs back, one output's weighting at a time: the cost of a forward pass for a whole directional
+    /// derivative of every output, with no Jacobian ever formed.
+    ///
+    /// It reads the FORWARD's kept values - each layer's sums, each norm's normalised rows and inverse spreads - so it
+    /// runs after `forward` of the same `rows` and input, before another pass of the network rewrites them; and it
+    /// writes its own regions alone, so a `backward` after it reads the forward's values as they were. The tangent is
+    /// data: nothing is differentiated through it, and it makes no parameter's gradient.
+    pub fn tangent(
+        network: KitSkipNetwork,
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        input_tangent: RowColumns,
+        regions: TangentRegions,
+    ) void {
+        assertf(rows <= network.max_rows, @src(), "{d} rows for a network of {d}", .{ rows, network.max_rows });
+        const in_activations: bool = input_tangent.buffer == .activations;
+        assertf(in_activations, @src(), "tangent: the input's tangent is read from the activations", .{});
+        const shape: Shape = network.shape;
+        const hidden: u32 = shape.hidden_width;
+        const joined_width: u32 = hidden + shape.input_width;
+        // The first layer reads the input's tangent itself.
+        var first: LinearLayer = network.firstLayer(input_tangent);
+        first.outputs_at = regions.hidden_at;
+        linearTangent(M, pipe, rows, first);
+        geluTangent(M, pipe, rows, hidden, network.linearRegion(0), regions.hidden_at);
+        var layer: u32 = 1;
+        while (layer < shape.depth) : (layer += 1) {
+            // The norm's tangent in place, then the joined row's tangent [n' | x'].
+            pipe.params = .{
+                .rows = rows,
+                .out_dim = hidden,
+                .x_off = regions.hidden_at,
+                .z_off = network.normalisedRegion(layer),
+                .l_off = network.inverseSpreadsRegion(layer),
+                .w_off = network.layerAt(layer),
+                .y_off = regions.hidden_at,
+            };
+            pipe.run("norm_tangent", rows);
+            network.joinRows(M, pipe, rows, regions.hidden_at, input_tangent, regions.joined_at);
+            var later: LinearLayer = network.laterLayer(layer);
+            later.inputs_at = regions.joined_at;
+            later.inputs_row_stride = joined_width;
+            later.outputs_at = regions.hidden_at;
+            linearTangent(M, pipe, rows, later);
+            geluTangent(M, pipe, rows, hidden, network.linearRegion(layer), regions.hidden_at);
+        }
+        // The output layer, from [h' | x'].
+        network.joinRows(M, pipe, rows, regions.hidden_at, input_tangent, regions.joined_at);
+        var output: LinearLayer = network.outputLayer();
+        output.inputs_at = regions.joined_at;
+        output.inputs_row_stride = joined_width;
+        output.outputs_at = regions.outputs_at;
+        linearTangent(M, pipe, rows, output);
+    }
+
+    /// One linear layer along a direction: y' = x' W over `rows` rows, no bias - the blocked forward taken along a
+    /// direction (`dense_fwd_tiled` with `dense_along_direction`), `layer`'s inputs and outputs the tangent's own
+    /// regions, its weights the layer's.
+    fn linearTangent(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        layer: LinearLayer,
+    ) void {
+        pipe.params = .{
+            .rows = rows,
+            .in_dim = layer.in_dim,
+            .out_dim = layer.out_dim,
+            .act = @backingInt(M.Act.linear),
+            .x_off = layer.inputs_at,
+            .y_off = layer.outputs_at,
+            .w_off = layer.weights_at,
+            .stride = layer.inputs_row_stride,
+            .dense_along_direction = 1,
+        };
+        const invocations: u32 = M.denseTiledInvocations(rows, layer.out_dim);
+        pipe.run("dense_fwd_tiled", invocations);
+    }
+
+    /// The exact GELU along a direction over `rows` x `width` values (`gelu_tangent`): the tangents at `tangents_at`
+    /// multiplied in place by GELU's slope at the forward's sums, `sums_at`.
+    fn geluTangent(
+        comptime M: type,
+        pipe: *compute_host.Compute(M),
+        rows: u32,
+        width: u32,
+        sums_at: u32,
+        tangents_at: u32,
+    ) void {
+        pipe.params = .{ .rows = rows, .out_dim = width, .x_off = sums_at, .z_off = tangents_at, .y_off = tangents_at };
+        pipe.run("gelu_tangent", rows * width);
+    }
+
+    /// THE FIRST PARAMETERS, into `host_params` (the layout's params) at the network's place - as PyTorch initialises
+    /// `nn.Linear` and `nn.LayerNorm`: every weight and bias of a linear layer uniform in [-1/sqrt(fan in),
+    /// 1/sqrt(fan in)] (`kaiming_uniform_` with a = sqrt 5, whose bound comes to exactly that), each norm's gains 1 and
+    /// biases 0. Drawn from `random` layer after layer, weights then bias.
+    pub fn writeInitialParams(
+        network: KitSkipNetwork,
+        random: Random,
+        host_params: []f32,
+    ) void {
+        const shape: Shape = network.shape;
+        const hidden: u32 = shape.hidden_width;
+        const joined_width: u32 = hidden + shape.input_width;
+        const first_parameters: []f32 = host_params[network.layerAt(0)..][0..firstLayerSize(shape)];
+        drawPytorchLinear(random, first_parameters, shape.input_width);
+        var layer: u32 = 1;
+        while (layer < shape.depth) : (layer += 1) {
+            const norm_at: u32 = network.layerAt(layer);
+            @memset(host_params[norm_at..][0..hidden], 1);
+            @memset(host_params[norm_at + hidden ..][0..hidden], 0);
+            const linear_size: u32 = joined_width * hidden + hidden;
+            const later_parameters: []f32 = host_params[network.laterWeightsAt(layer)..][0..linear_size];
+            drawPytorchLinear(random, later_parameters, joined_width);
+        }
+        const output_parameters: []f32 = host_params[network.outputLayerAt()..][0..outputLayerSize(shape)];
+        drawPytorchLinear(random, output_parameters, joined_width);
+    }
+
+    /// The host's scratch for one row's forward pass (`forwardHost`): a joined row, a layer's linear outputs, a
+    /// hidden row. Memory: with `gpa`, freed by `deinit`.
+    pub const HostScratch = struct {
+        joined: []f64,
+        linear: []f64,
+        hidden: []f64,
+
+        pub fn init(gpa: Allocator, shape: Shape) !HostScratch {
+            const joined_width: u32 = shape.hidden_width + shape.input_width;
+            const joined: []f64 = try gpa.alloc(f64, joined_width);
+            errdefer gpa.free(joined);
+            const linear: []f64 = try gpa.alloc(f64, @max(shape.hidden_width, shape.output_width));
+            errdefer gpa.free(linear);
+            const hidden: []f64 = try gpa.alloc(f64, shape.hidden_width);
+            const scratch: HostScratch = .{ .joined = joined, .linear = linear, .hidden = hidden };
+            return scratch;
+        }
+
+        pub fn deinit(scratch: *HostScratch, gpa: Allocator) void {
+            gpa.free(scratch.hidden);
+            gpa.free(scratch.linear);
+            gpa.free(scratch.joined);
+            scratch.* = undefined;
+        }
+    };
+
+    /// THE FORWARD PASS ON THE HOST, one row: `input` (`input_width` numbers) through the network whose parameters are
+    /// `host_params` (the layout's params) into `out_output` (`output_width`) - the kit's pass, in f64 sums.
+    pub fn forwardHost(
+        network: KitSkipNetwork,
+        host_params: []const f32,
+        input: []const f32,
+        scratch: HostScratch,
+        out_output: []f32,
+    ) void {
+        const shape: Shape = network.shape;
+        const hidden: u32 = shape.hidden_width;
+        const input_width: u32 = shape.input_width;
+        const joined_width: u32 = hidden + input_width;
+        // The first layer reads the input alone.
+        for (input, 0..) |value, column| {
+            scratch.joined[column] = value;
+        }
+        linearHost(host_params, network.layerAt(0), scratch.joined[0..input_width], hidden, scratch.linear[0..hidden]);
+        for (scratch.hidden, scratch.linear[0..hidden]) |*value, linear| {
+            value.* = zm.geluExact(linear);
+        }
+        var layer: u32 = 1;
+        while (layer < shape.depth) : (layer += 1) {
+            const norm_at: u32 = network.layerAt(layer);
+            normHost(host_params, norm_at, scratch.hidden, shape.norm_epsilon, scratch.joined[0..hidden]);
+            for (input, hidden..) |value, column| {
+                scratch.joined[column] = value;
+            }
+            linearHost(host_params, network.laterWeightsAt(layer), scratch.joined, hidden, scratch.linear[0..hidden]);
+            for (scratch.hidden, scratch.linear[0..hidden]) |*value, linear| {
+                value.* = zm.geluExact(linear);
+            }
+        }
+        // The output layer, from [h | x].
+        @memcpy(scratch.joined[0..hidden], scratch.hidden);
+        for (input, hidden..) |value, column| {
+            scratch.joined[column] = value;
+        }
+        const outputs: []f64 = scratch.linear[0..shape.output_width];
+        linearHost(host_params, network.outputLayerAt(), scratch.joined[0..joined_width], shape.output_width, outputs);
+        for (out_output, outputs) |*output, value| {
+            output.* = @floatCast(value);
+        }
+    }
+
+    /// y = b + x W on the host, W input-major at `weights_at` in `host_params` and b after it.
+    fn linearHost(
+        host_params: []const f32,
+        weights_at: u32,
+        inputs: []const f64,
+        out_dim: u32,
+        out_y: []f64,
+    ) void {
+        const in_dim: usize = inputs.len;
+        const bias_at: usize = weights_at + in_dim * out_dim;
+        for (out_y, 0..) |*y, output| {
+            var sum: f64 = host_params[bias_at + output];
+            for (inputs, 0..) |input, input_index| {
+                const weight: f64 = host_params[weights_at + input_index * out_dim + output];
+                sum += input * weight;
+            }
+            y.* = sum;
+        }
+    }
+
+    /// A layer norm on the host: `values` centred, over the root of their mean square plus `epsilon`
+    /// (`normaliseHost`), times the gains and plus the biases at `norm_at` (gains, then biases) - into `out_scaled`.
+    fn normHost(
+        host_params: []const f32,
+        norm_at: u32,
+        values: []const f64,
+        epsilon: f32,
+        out_scaled: []f64,
+    ) void {
+        const width: usize = values.len;
+        _ = normaliseHost(values, epsilon, out_scaled);
+        for (out_scaled, 0..) |*scaled, column| {
+            const gain: f64 = host_params[norm_at + column];
+            const norm_bias: f64 = host_params[norm_at + width + column];
+            scaled.* = scaled.* * gain + norm_bias;
+        }
+    }
+
+    /// A row normalised on the host: `values` centred, over the root of their mean square plus `epsilon`, into
+    /// `out_normalised`; the row's inverse spread, 1 / sqrt(variance + epsilon), returned.
+    fn normaliseHost(values: []const f64, epsilon: f32, out_normalised: []f64) f64 {
+        const width_value: f64 = float(values.len);
+        var total: f64 = 0;
+        for (values) |value| {
+            total += value;
+        }
+        const mean: f64 = total / width_value;
+        var squared_deviations: f64 = 0;
+        for (values) |value| {
+            squared_deviations += (value - mean) * (value - mean);
+        }
+        const variance: f64 = squared_deviations / width_value;
+        const inverse_spread: f64 = 1 / @sqrt(variance + epsilon);
+        for (out_normalised, values) |*normalised, value| {
+            normalised.* = (value - mean) * inverse_spread;
+        }
+        return inverse_spread;
+    }
+
+    /// The host's scratch for one row's tangent pass (`tangentHost`): a joined row, a layer's sums, a hidden row and
+    /// a normalised row, the first three each with its tangent. Memory: with `gpa`, freed by `deinit`.
+    pub const TangentHostScratch = struct {
+        joined: []f64,
+        joined_tangent: []f64,
+        sums: []f64,
+        sums_tangent: []f64,
+        hidden: []f64,
+        hidden_tangent: []f64,
+        normalised: []f64,
+
+        pub fn init(gpa: Allocator, shape: Shape) !TangentHostScratch {
+            const joined_width: u32 = shape.hidden_width + shape.input_width;
+            const sums_width: u32 = @max(shape.hidden_width, shape.output_width);
+            const joined: []f64 = try gpa.alloc(f64, joined_width);
+            errdefer gpa.free(joined);
+            const joined_tangent: []f64 = try gpa.alloc(f64, joined_width);
+            errdefer gpa.free(joined_tangent);
+            const sums: []f64 = try gpa.alloc(f64, sums_width);
+            errdefer gpa.free(sums);
+            const sums_tangent: []f64 = try gpa.alloc(f64, sums_width);
+            errdefer gpa.free(sums_tangent);
+            const hidden: []f64 = try gpa.alloc(f64, shape.hidden_width);
+            errdefer gpa.free(hidden);
+            const hidden_tangent: []f64 = try gpa.alloc(f64, shape.hidden_width);
+            errdefer gpa.free(hidden_tangent);
+            const normalised: []f64 = try gpa.alloc(f64, shape.hidden_width);
+            const scratch: TangentHostScratch = .{
+                .joined = joined,
+                .joined_tangent = joined_tangent,
+                .sums = sums,
+                .sums_tangent = sums_tangent,
+                .hidden = hidden,
+                .hidden_tangent = hidden_tangent,
+                .normalised = normalised,
+            };
+            return scratch;
+        }
+
+        pub fn deinit(scratch: *TangentHostScratch, gpa: Allocator) void {
+            gpa.free(scratch.normalised);
+            gpa.free(scratch.hidden_tangent);
+            gpa.free(scratch.hidden);
+            gpa.free(scratch.sums_tangent);
+            gpa.free(scratch.sums);
+            gpa.free(scratch.joined_tangent);
+            gpa.free(scratch.joined);
+            scratch.* = undefined;
+        }
+    };
+
+    /// THE TANGENT PASS ON THE HOST, one row, in f64 throughout: `input` and its tangent `input_tangent` (`input_width`
+    /// each) through the network whose parameters are `host_params` (the layout's params), into the outputs
+    /// `out_output` and their tangent `out_tangent` (`output_width` each) - the forward's arithmetic (`forwardHost`'s)
+    /// with every value carried beside its derivative along the input's direction, each layer's derivative as
+    /// `tangent` computes it on the kit. The input is f64 so that two nearby inputs' outputs - whose difference is
+    /// the derivative's plainest measure - lose nothing to rounding before the network sees them.
+    pub fn tangentHost(
+        network: KitSkipNetwork,
+        host_params: []const f32,
+        input: []const f64,
+        input_tangent: []const f64,
+        scratch: TangentHostScratch,
+        out_output: []f64,
+        out_tangent: []f64,
+    ) void {
+        const shape: Shape = network.shape;
+        const hidden: u32 = shape.hidden_width;
+        const input_width: u32 = shape.input_width;
+        const joined_width: u32 = hidden + input_width;
+        // The first layer reads the input alone.
+        @memcpy(scratch.joined[0..input_width], input);
+        @memcpy(scratch.joined_tangent[0..input_width], input_tangent);
+        const first_inputs: []const f64 = scratch.joined[0..input_width];
+        const first_tangents: []const f64 = scratch.joined_tangent[0..input_width];
+        linearHost(host_params, network.layerAt(0), first_inputs, hidden, scratch.sums[0..hidden]);
+        linearTangentHost(host_params, network.layerAt(0), first_tangents, hidden, scratch.sums_tangent[0..hidden]);
+        const first_sums: []const f64 = scratch.sums[0..hidden];
+        const first_sums_tangent: []const f64 = scratch.sums_tangent[0..hidden];
+        geluTangentHost(first_sums, first_sums_tangent, scratch.hidden, scratch.hidden_tangent);
+        var layer: u32 = 1;
+        while (layer < shape.depth) : (layer += 1) {
+            const norm_at: u32 = network.layerAt(layer);
+            normTangentHost(host_params, norm_at, shape.norm_epsilon, scratch);
+            @memcpy(scratch.joined[hidden..joined_width], input);
+            @memcpy(scratch.joined_tangent[hidden..joined_width], input_tangent);
+            const weights_at: u32 = network.laterWeightsAt(layer);
+            linearHost(host_params, weights_at, scratch.joined, hidden, scratch.sums[0..hidden]);
+            linearTangentHost(host_params, weights_at, scratch.joined_tangent, hidden, scratch.sums_tangent[0..hidden]);
+            const sums: []const f64 = scratch.sums[0..hidden];
+            const sums_tangent: []const f64 = scratch.sums_tangent[0..hidden];
+            geluTangentHost(sums, sums_tangent, scratch.hidden, scratch.hidden_tangent);
+        }
+        // The output layer, from [h | x] and [h' | x'].
+        @memcpy(scratch.joined[0..hidden], scratch.hidden);
+        @memcpy(scratch.joined_tangent[0..hidden], scratch.hidden_tangent);
+        @memcpy(scratch.joined[hidden..joined_width], input);
+        @memcpy(scratch.joined_tangent[hidden..joined_width], input_tangent);
+        const output_width: u32 = shape.output_width;
+        linearHost(host_params, network.outputLayerAt(), scratch.joined, output_width, out_output);
+        linearTangentHost(host_params, network.outputLayerAt(), scratch.joined_tangent, output_width, out_tangent);
+    }
+
+    /// y' = x' W on the host, W input-major at `weights_at` in `host_params`: `linearHost` along a direction, no bias.
+    fn linearTangentHost(
+        host_params: []const f32,
+        weights_at: u32,
+        input_tangents: []const f64,
+        out_dim: u32,
+        out_tangent: []f64,
+    ) void {
+        for (out_tangent, 0..) |*output_tangent, output| {
+            var sum: f64 = 0;
+            for (input_tangents, 0..) |input_tangent, input_index| {
+                const weight: f64 = host_params[weights_at + input_index * out_dim + output];
+                sum += input_tangent * weight;
+            }
+            output_tangent.* = sum;
+        }
+    }
+
+    /// GELU on the host with its tangent: each of `sums` through the exact GELU into `out_hidden`, each of
+    /// `sums_tangent` times GELU's slope at its sum into `out_hidden_tangent`.
+    fn geluTangentHost(
+        sums: []const f64,
+        sums_tangent: []const f64,
+        out_hidden: []f64,
+        out_hidden_tangent: []f64,
+    ) void {
+        for (out_hidden, out_hidden_tangent, sums, sums_tangent) |*value, *value_tangent, sum, sum_tangent| {
+            value.* = zm.geluExact(sum);
+            value_tangent.* = sum_tangent * zm.geluExactSlope(sum);
+        }
+    }
+
+    /// A later layer's norm on the host with its tangent: the hidden row and its tangent (`scratch.hidden`,
+    /// `scratch.hidden_tangent`) through the layer norm at `norm_at` - the scaled row into the joined row's first
+    /// `hidden_width` columns, its tangent into the joined tangent's, the norm's Jacobian applied to the hidden row's
+    /// tangent as the kit's `norm_tangent` applies it (`zm.layerNormGradientCouplings`, `zm.layerNormInputGradient`).
+    fn normTangentHost(
+        host_params: []const f32,
+        norm_at: u32,
+        epsilon: f32,
+        scratch: TangentHostScratch,
+    ) void {
+        const width: usize = scratch.hidden.len;
+        const inverse_spread: f64 = normaliseHost(scratch.hidden, epsilon, scratch.normalised);
+        const Row = zn.SliceRow(f64);
+        const tangents: Row = .{ .values = scratch.hidden_tangent };
+        const normalised_row: Row = .{ .values = scratch.normalised };
+        const couplings: zm.LayerNormGradientCouplings(f64) =
+            zm.layerNormGradientCouplings(f64, Row, Row, tangents, normalised_row, width);
+        for (0..width) |column| {
+            const gain: f64 = host_params[norm_at + column];
+            const norm_bias: f64 = host_params[norm_at + width + column];
+            const normalised: f64 = scratch.normalised[column];
+            const hidden_tangent: f64 = scratch.hidden_tangent[column];
+            const normalised_tangent: f64 =
+                zm.layerNormInputGradient(f64, hidden_tangent, normalised, couplings, inverse_spread);
+            scratch.joined[column] = normalised * gain + norm_bias;
+            scratch.joined_tangent[column] = gain * normalised_tangent;
         }
     }
 };
@@ -2460,7 +3652,8 @@ pub fn KitFlow(comptime M: type) type {
         /// THE FLOW MATCHING GRADIENT: `weight` x the mean |v - (a - x_0)|^2 over the training rows, into the
         /// network's weights' gradients - written over them, or added to what another teacher left there
         /// (`parameter_gradients`). The rows' conditions must be in the wide rows, and their actions, noise and
-        /// times in place.
+        /// times in place. With `row_weights_at`, each row's gradient is scaled by its weight there, a number a row
+        /// (`zn_mlp.scale_gradient_rows`): a row of weight 0 is no example.
         ///
         /// It is how a flow DISTILLS a set of actions - a planner's answers, say: its minimum is the field whose flow
         /// carries the noise onto the actions' distribution, so actions that differ for the same condition - a step to
@@ -2471,6 +3664,7 @@ pub fn KitFlow(comptime M: type) type {
             pipe: *Pipe,
             trainer: Trainer,
             weight: f32,
+            row_weights_at: ?u32,
             parameter_gradients: ParameterGradients,
         ) void {
             flow.trainingForward(pipe, trainer);
@@ -2483,6 +3677,15 @@ pub fn KitFlow(comptime M: type) type {
                 .loss_weight = weight,
             };
             pipe.run("mse_bwd", trainer.rows * flow.action_width);
+            if (row_weights_at) |weights_at| {
+                pipe.params = .{
+                    .rows = trainer.rows,
+                    .count = flow.action_width,
+                    .x_off = weights_at,
+                    .dy_off = trainer.velocity_gradient_at,
+                };
+                pipe.run("scale_gradient_rows", trainer.rows * flow.action_width);
+            }
             flow.trainingBackward(pipe, trainer, parameter_gradients);
         }
 
@@ -2609,3 +3812,244 @@ pub fn KitFlow(comptime M: type) type {
         }
     };
 }
+
+// ============================================================================================================
+// NETWORKS AS A FILE
+// ============================================================================================================
+
+/// NETWORKS AS A FILE: named BLOCKS of numbers - a network's parameters, a normaliser's means - each kept with its
+/// SHAPE, the few counts its numbers were laid out for (a network's inputs, widths, depth and outputs; a table's
+/// width). What a run learned then outlives the run: another run asks the file for a block by its name and by its own
+/// shape, and takes the numbers only where both agree. A block that is missing, of another shape or of another count
+/// of numbers is refused by its kind (`ReadError`) - numbers are never poured into a network laid out otherwise - and
+/// no older layout of the file is read. A SHAPE GROWS AT ITS END: a count the file's block does not hold reads as
+/// zero, so a block written before a feature had a count is read by the readers that have the feature off
+/// (`isShapeAskedFor`).
+///
+///     the file    "ZNETS001" | the blocks' count | block after block
+///     a block     its name's length, its name | its shape's count, its shape | its numbers' count, its numbers
+///
+/// Every count and every shape number is a u32, every number an f32, little-endian. A block's numbers are whatever its
+/// writer lays out under its name - a kit network's parameters in the kit's own order (`KitNetwork.paramsStart` to
+/// `paramsEnd`), say. The file knows names, shapes and counts, and nothing of networks.
+pub const NetworkFile = struct {
+    pub const magic: *const [8]u8 = "ZNETS001";
+
+    /// One block as a writer hands it over: its name, its shape and its numbers - slices of the caller's.
+    pub const Block = struct {
+        name: []const u8,
+        shape: []const u32,
+        numbers: []const f32,
+    };
+
+    pub const ReadError = error{
+        /// The bytes are not a network file of this layout, whole.
+        NotANetworkFile,
+        /// The file has no block of the name asked for.
+        BlockMissing,
+        /// The file's block of that name was laid out for another shape, or holds another count of numbers.
+        BlockShapeDiffers,
+    };
+
+    /// A file's bytes read from their start, a count or a run of bytes at a time: null past the end.
+    const Reader = struct {
+        bytes: []const u8,
+        at: usize = 0,
+
+        fn takeCount(reader: *Reader) ?u32 {
+            const run: []const u8 = reader.takeRun(@sizeOf(u32)) orelse return null;
+            return readInt(u32, run[0..4], .little);
+        }
+
+        fn takeRun(reader: *Reader, byte_count: usize) ?[]const u8 {
+            const bytes_left: usize = reader.bytes.len - reader.at;
+            if (byte_count > bytes_left) {
+                return null;
+            }
+            const run: []const u8 = reader.bytes[reader.at..][0..byte_count];
+            reader.at += byte_count;
+            return run;
+        }
+    };
+
+    /// One block as it lies in a file's bytes: its name, and its shape's and its numbers' bytes - four a number, at
+    /// whatever address the file's bytes put them.
+    const StoredBlock = struct {
+        name: []const u8,
+        shape_bytes: []const u8,
+        number_bytes: []const u8,
+    };
+
+    /// THE BLOCKS OF A FILE's BYTES, one after another: `open` reads the head, `next` each block - null after the
+    /// last, which must end the bytes.
+    const StoredBlocks = struct {
+        reader: Reader,
+        blocks_left: u32,
+
+        fn open(bytes: []const u8) ReadError!StoredBlocks {
+            var reader: Reader = .{ .bytes = bytes };
+            const head: []const u8 = reader.takeRun(magic.len) orelse return error.NotANetworkFile;
+            if (!eql(u8, head, magic)) {
+                return error.NotANetworkFile;
+            }
+            const block_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
+            const blocks: StoredBlocks = .{ .reader = reader, .blocks_left = block_count };
+            return blocks;
+        }
+
+        fn next(blocks: *StoredBlocks) ReadError!?StoredBlock {
+            const reader: *Reader = &blocks.reader;
+            if (blocks.blocks_left == 0) {
+                // Nothing may follow the last block: a longer file is another file.
+                const ends_the_bytes: bool = reader.at == reader.bytes.len;
+                return if (ends_the_bytes) null else error.NotANetworkFile;
+            }
+            blocks.blocks_left -= 1;
+            const number_bytes: usize = @sizeOf(u32);
+            const name_length: u32 = reader.takeCount() orelse return error.NotANetworkFile;
+            const name: []const u8 = reader.takeRun(name_length) orelse return error.NotANetworkFile;
+            const shape_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
+            const shape_bytes: []const u8 =
+                reader.takeRun(@as(usize, shape_count) * number_bytes) orelse return error.NotANetworkFile;
+            const number_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
+            const numbers: []const u8 =
+                reader.takeRun(@as(usize, number_count) * number_bytes) orelse return error.NotANetworkFile;
+            const stored: StoredBlock = .{ .name = name, .shape_bytes = shape_bytes, .number_bytes = numbers };
+            return stored;
+        }
+
+        /// The block of that name, or null where the file has none; the file read whole either way, so that a file
+        /// cut short is told apart from a file without the block.
+        fn find(bytes: []const u8, name: []const u8) ReadError!?StoredBlock {
+            var blocks: StoredBlocks = try .open(bytes);
+            var found: ?StoredBlock = null;
+            while (try blocks.next()) |stored| {
+                if (found == null and eql(u8, stored.name, name)) {
+                    found = stored;
+                }
+            }
+            return found;
+        }
+    };
+
+    /// The bytes of a file holding `blocks`, in their order. Memory: with `gpa`, the caller's.
+    pub fn encode(gpa: Allocator, blocks: []const Block) ![]u8 {
+        const count_bytes: usize = @sizeOf(u32);
+        var byte_count: usize = magic.len + count_bytes;
+        for (blocks) |block| {
+            byte_count += count_bytes + block.name.len;
+            byte_count += count_bytes + count_bytes * block.shape.len;
+            byte_count += count_bytes + count_bytes * block.numbers.len;
+        }
+        const bytes: []u8 = try gpa.alloc(u8, byte_count);
+        @memcpy(bytes[0..magic.len], magic);
+        var at: usize = magic.len;
+        at = writeCount(bytes, at, blocks.len);
+        for (blocks) |block| {
+            at = writeCount(bytes, at, block.name.len);
+            @memcpy(bytes[at..][0..block.name.len], block.name);
+            at += block.name.len;
+            at = writeCount(bytes, at, block.shape.len);
+            for (block.shape) |shape_number| {
+                at = writeCount(bytes, at, shape_number);
+            }
+            at = writeCount(bytes, at, block.numbers.len);
+            for (block.numbers) |number| {
+                const number_bits: u32 = @bitCast(number);
+                at = writeCount(bytes, at, number_bits);
+            }
+        }
+        assertf(at == bytes.len, @src(), "a network file of {d} bytes, {d} written", .{ bytes.len, at });
+        return bytes;
+    }
+
+    /// One u32 written at `at`, little-endian; where the next thing goes.
+    fn writeCount(bytes: []u8, at: usize, value: usize) usize {
+        const narrow: u32 = @intCast(value);
+        writeInt(u32, bytes[at..][0..4], narrow, .little);
+        return at + @sizeOf(u32);
+    }
+
+    /// Whether the file holds a block of that name, whatever its shape - for a part a writer may have had none of (a
+    /// learner with no slow average writes no block for one).
+    pub fn hasBlock(bytes: []const u8, name: []const u8) ReadError!bool {
+        const found: ?StoredBlock = try StoredBlocks.find(bytes, name);
+        return found != null;
+    }
+
+    /// WHETHER A STORED SHAPE IS THE SHAPE ASKED FOR: the same counts, number for number - and A COUNT THE STORED
+    /// SHAPE DOES NOT HOLD READS AS ZERO. A shape grows at its end: a writer that gains a feature appends the
+    /// feature's count, zero where it is off (a flow's shortcut levels, whether its path is scaled). A block written
+    /// before the feature existed then is the block of a reader that has it off, and is read; a reader that has it on
+    /// asks for a count above zero, and is refused as for any other shape.
+    ///
+    ///     stored  16 69 2 1024 10 0        asked  16 69 2 1024 10 0 0    the same: the count not held reads 0
+    ///     stored  16 69 2 1024 10 0        asked  16 69 2 1024 10 0 3    another shape
+    ///
+    /// A stored shape with more counts than are asked for is another shape: its writer knew what this reader does not.
+    fn isShapeAskedFor(stored_shape_bytes: []const u8, shape: []const u32) bool {
+        const number_bytes: usize = @sizeOf(u32);
+        const stored_count: usize = stored_shape_bytes.len / number_bytes;
+        if (stored_count > shape.len) {
+            return false;
+        }
+        for (shape, 0..) |shape_number, index| {
+            const is_held: bool = index < stored_count;
+            const stored_number: u32 = if (is_held)
+                readInt(u32, stored_shape_bytes[index * number_bytes ..][0..4], .little)
+            else
+                0;
+            if (stored_number != shape_number) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Block `name` as it lies in the file, where the file holds a block of that name whose shape is `shape`
+    /// (`isShapeAskedFor`); the error otherwise - none of the name, or another shape.
+    fn storedOfShape(
+        bytes: []const u8,
+        name: []const u8,
+        shape: []const u32,
+    ) ReadError!StoredBlock {
+        const maybe_stored: ?StoredBlock = try StoredBlocks.find(bytes, name);
+        const stored: StoredBlock = maybe_stored orelse return error.BlockMissing;
+        if (!isShapeAskedFor(stored.shape_bytes, shape)) {
+            return error.BlockShapeDiffers;
+        }
+        return stored;
+    }
+
+    /// HOW MANY NUMBERS BLOCK `name` HOLDS, where the file holds a block of that name whose shape is `shape`, number
+    /// for number - for a block whose length is its data's own, a recording's as long as what it recorded, read
+    /// before its numbers (`readBlock`). Otherwise the error says which failed (`ReadError`).
+    pub fn blockNumberCount(
+        bytes: []const u8,
+        name: []const u8,
+        shape: []const u32,
+    ) ReadError!usize {
+        const stored: StoredBlock = try storedOfShape(bytes, name, shape);
+        return stored.number_bytes.len / @sizeOf(u32);
+    }
+
+    /// BLOCK `name`'s NUMBERS, copied into `out_numbers` - where the file holds a block of that name whose shape is
+    /// `shape`, number for number, and whose numbers are as many as `out_numbers`. Otherwise nothing is written, and
+    /// the error says which of the three failed (`ReadError`).
+    pub fn readBlock(
+        bytes: []const u8,
+        name: []const u8,
+        shape: []const u32,
+        out_numbers: []f32,
+    ) ReadError!void {
+        const stored: StoredBlock = try storedOfShape(bytes, name, shape);
+        const number_bytes: usize = @sizeOf(u32);
+        if (stored.number_bytes.len != out_numbers.len * number_bytes) {
+            return error.BlockShapeDiffers;
+        }
+        for (out_numbers, 0..) |*number, index| {
+            const number_bits: u32 = readInt(u32, stored.number_bytes[index * number_bytes ..][0..4], .little);
+            number.* = @bitCast(number_bits);
+        }
+    }
+};

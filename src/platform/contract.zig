@@ -38,7 +38,7 @@ pub const KeyboardKey = types.KeyboardKey;
 // ---- Events ----
 
 /// The modifier keys held, and the two lock keys' states, when an input event happened.
-pub const Modifiers = packed struct(u8) {
+pub const Modifiers = bitpack struct(u8) {
     shift: bool = false,
     control: bool = false,
     alt: bool = false,

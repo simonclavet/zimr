@@ -1,0 +1,76 @@
+// THE THIRD NIGHT's PROFILE: THE FOUNDATION's ROUNDS, EVERY DISPATCH TIMED (K5).
+// Run 1's recipe for 30 rounds of training, each kernel's time on the device summed (`kernel_times.csv`). run_night.bat
+// starts it after the night and its report, so that nothing of it can delay the night. The report's time by kernel
+// reads it: where a round's time goes, the device's physics - 0.97 s of the second night's 3.15 - among it.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true, .speed_range = 0.2 } },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .return_distance_weight = 0,
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 1,
+            .return_steps = 0,
+            .candidate_batch_share = 0.25,
+            .phases = .{},
+            .teacher = .{},
+            // The hand run's characters, decisions and episodes; XMimic's replay of 20 s (C2).
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // The halved batches (C1): 1,024 windows of 8 for the world model, 1,024 starts of 20 decisions
+            // (0.67 s) for the policy. The world model 3 x 1,024 wide; the policy the hand run's 680.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            // XMimic's iteration halved: 10 decisions of every character, then 10 updates of the world model and 2 of
+            // the policy - each policy update followed by its critic's fit on the same rollout.
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            // XMimic's rates over the square root of 2 for the halved batches: the world model's 4e-4 - the reward's
+            // critic fits at the world model's rate, as XMimic's does - the policy's 4e-4 with its boost of 4
+            // (`pi_mult`) for 1,400 rounds, ramped to 1 over 300. The policy's optimiser otherwise the hand run's.
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            // B7: the cosine over 500,000 of each network's updates, down to 3%: at iteration 1,000 every rate is
+            // still above 99% of its base, as SuperMimic's are at its 1,000th.
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // SuperMimic's reward as the loss, at gamma 0.983 a decision (C2's), its critic's value past the horizon
+            // (`policy_bootstrap`).
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = true,
+            // XMimic's action: the decision applied at once, no filter; its imagined actions without noise.
+            .filter = 1,
+            .stiffness_filter = 1,
+            .rollout_sigma = 0,
+            // Judged as its slow average, as the hand run was.
+            .policy_average_decay = 0.995,
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        // 30 rounds of training after the warm-up, about two minutes, never judged: every round is the training's own.
+        .stop_after_training_rounds = 30,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 0 },
+        // Every dispatch timed, each kernel's sums written to kernel_times.csv with every save and at the end.
+        .kernel_times = true,
+        .checkpoint_every_iterations = 0,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

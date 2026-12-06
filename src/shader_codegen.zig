@@ -201,9 +201,36 @@ pub const ShaderPipeline = struct {
     /// tools always use that; they're genuinely external).
     spv2wgsl_exe: ?*std.Build.Step.Compile = null,
     /// The SPIR-V optimizer (`-Dspirv-opt`, on by default; tools/spirvopt.zig): when set, every compute kernel's
-    /// SPIR-V is optimized before Vulkan and WGSL take it - for Vulkan by its -O pipeline, for the web by
+    /// SPIR-V is optimized before Vulkan and WGSL take it - for Vulkan by `spirvopt_vulkan_passes`, for the web by
     /// `spirvopt_web_passes`.
     spirvopt_exe: ?*std.Build.Step.Compile = null,
+    /// THE VULKAN MODULE's PASSES: every function rewritten to SSA form while it is still small, then the -O pipeline,
+    /// then the ids compacted. Ids are never given back while the pipeline works, and -O alone inlines first and
+    /// rewrites to SSA after: in a kernel that inlines hundreds of helpers, a load's search for the store that
+    /// reaches it crosses thousands of join blocks, and SSARewrite makes a Phi candidate at each one, an id each, and
+    /// drops nearly all of them. That one pass took 3.4 million of the kit's 4,054,949 ids, for 93,000 Phis kept, and
+    /// 28.1 million of robotgpu's, for 226,000 - past this bound. Rewritten before inlining, the helpers' locals
+    /// arrive as SSA values (robotgpu: 444 variables left after inlining instead of 32,311): robotgpu's module goes
+    /// through in 51 s under 0x3FFFFF, the least SPIR-V lets a consumer accept (section 2.17), and the kit's in 23 s
+    /// instead of 33, with the same blocks and 397 fewer Phis. The raised bound (`--max-id-bound`) is margin; the ids
+    /// kept are numbered again from 1 at the end (`--compact-ids`), so the module written has an id bound of its live
+    /// ids alone. A robotgpu kernel takes the web's passes all the same (`addComputeOutputWithModules`).
+    spirvopt_vulkan_passes: []const []const u8 = &.{
+        "--max-id-bound=16777215",
+        "--wrap-opkill",
+        "--eliminate-dead-branches",
+        "--merge-return",
+        "--eliminate-local-single-block",
+        "--eliminate-local-single-store",
+        "--scalar-replacement=0",
+        "--convert-local-access-chains",
+        "--eliminate-local-single-block",
+        "--eliminate-local-single-store",
+        "--ssa-rewrite",
+        "--eliminate-dead-code-aggressive",
+        "-O",
+        "--compact-ids",
+    },
     /// THE WEB's PASSES: the -O pipeline, in its order, without merge-return and without inlining. Inlined, a helper's
     /// early return becomes a break out of an inlined region, after which WGSL's uniformity analysis takes everything
     /// - a `workgroupBarrier` included - as non-uniform, where a call that returns is uniform again; kept as functions,
@@ -895,10 +922,18 @@ pub const ShaderPipeline = struct {
         const b: *Build = self.b;
         // Stage 1: Zig -> SPIR-V.
         const raw_spv: LazyPath = self.compileKernelSpirv(source, modules);
-        // Stage 1b, with `-Dspirv-opt`: the SPIR-V optimized - for Vulkan by the -O pipeline, for the web by the
-        // web's passes (`spirvopt_web_passes`).
+        // Stage 1b, with `-Dspirv-opt`: the SPIR-V optimized - for Vulkan by each function's SSA rewrite, then the -O
+        // pipeline, then its ids compacted (`spirvopt_vulkan_passes`), for the web by the web's passes
+        // (`spirvopt_web_passes`). A robotgpu kernel keeps its functions on Vulkan too, with the web's passes:
+        // robotgpu_lab's module comes out at 0.84 MB in 3 s that way, against 3.56 MB in 51 s with every helper
+        // inlined (Dec 6). Inlined by -O alone, it ran past the id bound in -O's ssa-rewrite, as the reference
+        // spirv-opt does.
+        const vulkan_passes: []const []const u8 = if (modules.robotgpu_sizes != null)
+            self.spirvopt_web_passes
+        else
+            self.spirvopt_vulkan_passes;
         const spv: LazyPath = if (self.spirvopt_exe) |optimizer|
-            optimizeSpirv(b, optimizer, raw_spv, &.{"-O"}, "compute.opt.spv")
+            optimizeSpirv(b, optimizer, raw_spv, vulkan_passes, "compute.opt.spv")
         else
             raw_spv;
         const web_spv: LazyPath = if (self.spirvopt_exe) |optimizer|

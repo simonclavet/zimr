@@ -101,7 +101,7 @@
 //!
 //! ---- 5. Runtime layers (what the re-exports below are) ----------------
 //!     wgpu.zig            - ~37 `js_*` externs (the raw WebGPU FFI) +
-//!                           packed-struct descriptors (BufferUsage, etc.).
+//!                           bitpack-struct descriptors (BufferUsage, etc.).
 //!     src/bridge.zig- the JS bridge implementing every `js_*`.
 //!     GpuFrame            - per-frame lifecycle (surface, depth, queue).
 //!     render_pass         - setVertexBuffer/setIndexBuffer/drawIndexed +
@@ -494,6 +494,11 @@ pub const robot_sites_and_activations_arm = @import("tests/fixtures/robot/sites_
 /// The networks and the resident data on the GPU: blocks, the feature ring, the reference tables.
 pub const robot_latent_kit = @import("robot_latent_kit.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
+/// The flow-matching character's motion, read and prepared as the reference prepares it, its pose vector, its frame
+/// decoded and its motion written as a capture.
+pub const character_flow = @import("character_flow.zig");
+/// The flow-matching character's network on the GPU kit: trained on the kit, sampled on the host.
+pub const character_flow_kit = @import("character_flow_kit.zig");
 /// SuperTrack's loop with the data and both networks resident on the GPU - what the training page runs.
 pub const robot_track_resident = @import("robot_track_resident.zig");
 /// SuperTrack (a supervised world model + a policy through it) and its kit driver.

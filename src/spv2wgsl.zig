@@ -127,10 +127,10 @@
 //
 // The conversion runs in four passes over the same []const u32:
 //
-//   pass1_walk            -> build inst_off (word index of each instruction)
-//   pass2_decorations     -> name / decoration / entry-point sidebands
-//   pass3_types_globals   -> resolve type spellings, emit struct/global decls
-//   pass4_functions       -> emit function bodies (the heavy lifting)
+//   pass1Walk           -> build inst_off (word index of each instruction)
+//   pass2Decorations    -> name / decoration / entry-point sidebands
+//   pass3TypesGlobals   -> resolve type spellings, emit struct/global decls
+//   pass4Functions      -> emit function bodies (the heavy lifting)
 //
 // All state lives in one State struct allocated from the caller-supplied
 // arena allocator. Nothing leaks: when the arena is destroyed, all our
@@ -1488,7 +1488,7 @@ fn renderConstant(
 // Pass 1: build instruction offset table
 // =============================================================================
 
-fn pass1_walk(s: *State) !void {
+fn pass1Walk(s: *State) !void {
     // First 5 words are the module header: magic, version, generator, bound,
     // schema. Instructions start at word 5.
     var i: u32 = 5;
@@ -1556,7 +1556,7 @@ fn applyMemberDecoration(s: *State, ops: []const u32) !void {
 /// stay equal to - `src/tests.zig` holds the two to it.
 pub const uniform_workgroup_prefix: []const u8 = "zimr_uniform_";
 
-fn pass2_decorations(s: *State) !void {
+fn pass2Decorations(s: *State) !void {
     for (s.inst_off.items) |off| {
         const w0: u32 = s.spirv[off];
         const op: types.Op = @fromBackingInt(@intCast(types.opcodeOf(w0)));
@@ -2264,7 +2264,7 @@ fn emitModuleVariable(s: *State, ops: []const u32) !void {
     }
 }
 
-fn pass3_types_globals(s: *State) !void {
+fn pass3TypesGlobals(s: *State) !void {
     for (s.inst_off.items) |off| {
         const w0: u32 = s.spirv[off];
         const op: types.Op = @fromBackingInt(@intCast(types.opcodeOf(w0)));
@@ -2640,7 +2640,7 @@ fn checkBarrierUniformity(s: *State) !void {
 /// rerouting.  The instruction's pointer operand is the element's address; its
 /// root OpVariable is the binding to taint.
 /// Mark every UNIFORM workgroup array - a workgroup variable named with `uniform_workgroup_prefix` - so `emitLoad`
-/// writes each read of it as `workgroupUniformLoad(&...)`. Names are known from `pass1_walk` on.
+/// writes each read of it as `workgroupUniformLoad(&...)`. Names are known from `pass1Walk` on.
 /// A TRIVIAL PHI's constant: the id of the constant every incoming edge of the phi with operands `phi_operands`
 /// ([result-type, result-id, value, parent, value, parent, ...]) brings, or null when the edges bring different values
 /// or a value that is not a constant.
@@ -3969,7 +3969,7 @@ pub const block_table = struct {
         @memcpy(sliceAsBytes(words_aligned), bytes);
 
         // Scan instructions starting at word 5 (after the 5-word module
-        // header).  This mirrors pass1_walk in src/spv2wgsl.zig.
+        // header).  This mirrors pass1Walk in src/spv2wgsl.zig.
         var inst_off: ArrayList(u32) = .empty;
         {
             var i: u32 = 5;
@@ -6510,7 +6510,7 @@ pub const ir_emit = struct {
     // Walks an `ir.FnBody` and writes the function BODY (the statements
     // between the `{` and `}` of the WGSL function) into `out`.  The
     // hoisted `var phi{id}: T;` declarations are NOT emitted here - the
-    // `pass4_functions` prepass already declares every phi var at
+    // `pass4Functions` prepass already declares every phi var at
     // function entry.  This emitter only renders:
     //   - each block's straight-line body, via the caller-supplied
     //     `emitBlockBody` callback (the existing id-table text emitter,
@@ -6587,7 +6587,7 @@ pub const ir_emit = struct {
     // unchanged, but they now also correctly handle infinite loops (a loop
     // whose body cannot `break` has no `next`).
     // =====================================================================
-    const Behaviors = packed struct {
+    const Behaviors = bitpack struct {
         next: bool = false,
         ret: bool = false,
         brk: bool = false,
@@ -8544,7 +8544,10 @@ fn emitOnePerOpcode(
         => try emitBinOp(s, out, ops, ">="),
 
         .FNegate, .SNegate => try emitUnaryOp(s, out, ops, "-"),
-        .LogicalNot, .Not => try emitUnaryOp(s, out, ops, "!"),
+        // `OpLogicalNot` is on booleans, WGSL's `!`; `OpNot` is the bitwise complement, on integers only, WGSL's `~` -
+        // `!` on a u32 is a type error a browser's WGSL compiler rejects.
+        .LogicalNot => try emitUnaryOp(s, out, ops, "!"),
+        .Not => try emitUnaryOp(s, out, ops, "~"),
 
         .Dot => try emitBuiltinCall(s, out, ops, "dot", 2),
         .Select => try emitSelect(s, out, ops),
@@ -8563,6 +8566,23 @@ fn emitOnePerOpcode(
 
         else => try emitUnhandledPlaceholder(s, out, @backingInt(op), off, ops),
     }
+}
+
+test "OpNot is WGSL's bitwise `~`, OpLogicalNot its boolean `!` - `!` on an integer does not compile in a browser" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    // A module header whose id bound covers the ids set by hand below; no instruction is read.
+    const header: [5]u32 = .{ 0x07230203, 0x00010000, 0, 32, 0 };
+    var s: State = try .init(arena, &header);
+    setId(&s, 1, .{ .kind = .type_scalar, .wgsl_name = "u32" });
+    setId(&s, 2, .{ .kind = .value, .type_id = 1, .wgsl_name = "mask" });
+    setId(&s, 3, .{ .kind = .type_scalar, .wgsl_name = "bool" });
+    setId(&s, 4, .{ .kind = .value, .type_id = 3, .wgsl_name = "flag" });
+    var out: ArrayList(u8) = .empty;
+    try emitOnePerOpcode(&s, &out, .Not, &.{ 1, 10, 2 }, 0);
+    try emitOnePerOpcode(&s, &out, .LogicalNot, &.{ 3, 11, 4 }, 0);
+    try expectEqualStrings("  let _10: u32 = ~(mask);\n  let _11: bool = !(flag);\n", out.items);
 }
 
 /// Emit one block's body - the instructions between OpLabel and the
@@ -9171,7 +9191,7 @@ fn emitOneFunction(
         try emitEntrySignature(s);
     } else {
         const ret_info: *const IdInfo = lookupType(s, ret_type);
-        // Name was already set by the pre-pass in pass4_functions.
+        // Name was already set by the pre-pass in pass4Functions.
         // Read it back instead of re-registering (avoids the
         // "id redefined" warning).
         const fname: []const u8 = s.ids[result].wgsl_name;
@@ -9316,7 +9336,7 @@ fn emitOneFunction(
     try bstr(&s.body_buf, s.arena, "}\n\n");
 }
 
-fn pass4_functions(s: *State) !void {
+fn pass4Functions(s: *State) !void {
     // Pre-pass: register every function's name (and its parameters'
     // names) BEFORE emitting any body.  SPIR-V function calls can
     // forward-reference functions defined later in the module; without
@@ -11671,16 +11691,16 @@ pub fn convertSpirvToWgslEntry(
     var state = try State.init(arena, folded_spirv);
     state.wanted_entry = entry;
 
-    try pass1_walk(&state);
-    try pass2_decorations(&state);
+    try pass1Walk(&state);
+    try pass2Decorations(&state);
     // Decorations and names are known from here on - fail a graphics shader with an
     // undecorated interface variable before anything gets auto-numbered.
     try checkGraphicsInterfaceDecorated(&state);
     try markAtomicBindings(&state);
     markUniformWorkgroupVariables(&state);
     try checkBarrierUniformity(&state);
-    try pass3_types_globals(&state);
-    try pass4_functions(&state);
+    try pass3TypesGlobals(&state);
+    try pass4Functions(&state);
 
     var final: ArrayList(u8) = .empty;
     try final.appendSlice(arena, state.header_buf.items);

@@ -100,10 +100,11 @@ const wgpu_handle = [_][]const u8{
     "js_device_create_sampler",            "js_device_create_bind_group_layout",
     "js_device_create_bind_group",         "js_device_create_pipeline_layout",
     "js_device_create_shader_module_wgsl", "js_device_create_render_pipeline",
-    "js_device_create_compute_pipeline",   "js_device_create_command_encoder",
-    "js_command_encoder_finish",           "js_buffer_read_start",
-    "js_buffer_read_poll",                 "js_encoder_begin_render_pass",
-    "js_encoder_begin_render_pass_mrt",    "js_encoder_begin_compute_pass",
+    "js_device_create_compute_pipeline",   "js_device_create_compute_pipeline_async",
+    "js_device_create_command_encoder",    "js_command_encoder_finish",
+    "js_buffer_read_start",                "js_buffer_read_poll",
+    "js_encoder_begin_render_pass",        "js_encoder_begin_render_pass_mrt",
+    "js_encoder_begin_compute_pass",
 };
 // void verbs:
 const wgpu_void = [_][]const u8{
@@ -126,7 +127,8 @@ const wgpu_void = [_][]const u8{
 };
 // specials handled by runner (packed size / advancing clock):
 const wgpu_special = [_][]const u8{
-    "js_surface_get_size", "js_surface_get_css_size", "js_now_ms",
+    "js_surface_get_size",       "js_surface_get_css_size",          "js_now_ms",
+    "js_compute_pipeline_state", "js_compute_pipeline_milliseconds",
 };
 
 const dom_names = [_][]const u8{
@@ -395,6 +397,9 @@ const ResType = struct {
     name: []const u8,
     create: []const u8,
     destroy: []const u8,
+    /// A second verb that makes the same resource, if there is one: a compute pipeline the browser makes in the
+    /// background (`wgpu.createComputePipelineInBackground`) is destroyed as one made in the call is.
+    create_in_background: ?[]const u8 = null,
 };
 
 const res_types = [_]ResType{
@@ -420,6 +425,7 @@ const res_types = [_]ResType{
         .name = "compute_pipeline",
         .create = "js_device_create_compute_pipeline",
         .destroy = "js_compute_pipeline_destroy",
+        .create_in_background = "js_device_create_compute_pipeline_async",
     },
     .{ .name = "sampler", .create = "js_device_create_sampler", .destroy = "js_sampler_destroy" },
     .{
@@ -449,7 +455,8 @@ fn printLiveHandles(prefix: []const u8) [res_types.len]i32 {
         const nm: []const u8 = bareName(entry);
         var k: usize = 0;
         while (k < res_types.len) : (k += 1) {
-            if (eql(u8, nm, res_types[k].create)) {
+            const made_in_background: bool = if (res_types[k].create_in_background) |verb| eql(u8, nm, verb) else false;
+            if (eql(u8, nm, res_types[k].create) or made_in_background) {
                 live[k] += 1;
                 break;
             }

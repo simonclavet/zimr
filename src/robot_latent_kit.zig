@@ -1,29 +1,43 @@
-//! robot_latent_kit - the latent world model on the kit: the GPU, or its CPU twin.
+//! robot_latent_kit.zig - SUPERTRACK's LEARNER ON THE KIT: the world model, the policy, the critic, a flow actor and
+//! the planners laid out for the kit's kernels (zn_mlp), on the GPU or its CPU twin - and the data they learn from,
+//! resident on the device beside them. robot_latent is the CPU reference the kit was checked against, zimrnum's
+//! autodiff, clear and slow; robot_track_resident's `Resident` is the learner that holds a kit and drives it.
 //!
-//! `robot_latent` is the CPU reference: zimrnum's autodiff, clear and slow. This is the same model
-//! laid out for the kit's kernels, so it can run - and, next, train - where the phone has compute
-//! to spare. The plan's T9a design, in code:
+//! -- THE FILE --
 //!
-//!   * **One wide row per step.** Block `X_k` holds `rows` rows of `[z | reference | action]`,
-//!     `width` floats apart. The dense layers read their input with a stride, so the first layer
-//!     sees the three as one input and the concatenation is only this layout.
-//!   * **The first layer, stacked.** The CPU model's first layer is three weight blocks summed
-//!     (`W_z`, `W_r`, `W_a`); stacked in that order they ARE one layer over the wide row - and the
-//!     kit adds its inputs in the same order the CPU model does, bias first.
-//!   * **Steps joined by `lat_advance`**, which writes z + change into the next block's z columns
-//!     and into a contiguous copy `Z_{k+1}` for the loss kernels.
+//! What it holds, in order - each name in capitals is a section's banner, to search for:
 //!
-//! It holds the whole training step - `forward`, `backward` (weight gradients accumulated across the
-//! rollout's steps; the loss SUMMED over steps), `adamStep` (epsilon scaled so the sum takes the CPU
-//! model's exact step) and `trainStep`, all three - each checked against the CPU reference: the
-//! rollout bitwise, every gradient to rounding, Adam to half an ulp.
+//!     what a rolled step costs          FailureBarrier, RootStepCost,     THE ROLLOUT's COSTS
+//!                                       TrackingCost
+//!     the critic's settings             CriticOptions                     THE CRITIC's SETTINGS
+//!     the numbers the log reads         DeviceStats, recordDeviceStat     THE DEVICE's NUMBERS FOR THE LOG
+//!     the critic, a cost-to-go          LatentCritic                      THE CRITIC
+//!     a flow that corrects the policy   FlowSettings, FlowActor,          THE FLOW ACTOR
+//!       or learns beside it             GivenCorrections
+//!     the world model's other heads     SkipModel, WorldHeads,            THE WORLD MODEL's HEADS AND FORMS
+//!       and its normed form             WorldForm, NormedWorld
+//!     the kit itself: rollouts,         LatentKit, Start                  THE KIT
+//!       passes and updates
+//!     plans scored through the model    TrackingScorer, TrackingPlanner   PLANNING THROUGH THE MODEL
+//!     the data the updates read:        RecordRing, PoseRingShape,        THE LEARNER's DATA ON THE DEVICE
+//!       tables, rings, gathers          ResidentData
+//!     every kernel against its twin     KernelCheck, checkKitKernels      THE KIT's KERNELS AGAINST THEIR CPU TWIN
 //!
-//! What it does NOT have yet is its data. Today the caller stages every window's inputs and targets
-//! from the host - fine for tests, wrong for a phone: on one wasm core, computing features for every
-//! record of every sampled window, every training step, is the most expensive thing training would
-//! do, on the wrong processor. The plan's T9b replaces it: the replay of features lives on the GPU,
-//! appended once per simulation step; the reference's goals are a table uploaded once per clip; and a
-//! gather kernel builds each window on the GPU, normalising as it goes.
+//! -- THE KIT's ROWS --
+//!
+//! A rollout is a chain of BLOCKS, one a step: block X_k holds `rows` WIDE ROWS, `width` floats apart, each the step's
+//! goal, state, reference and action side by side. The dense layers read their input with a stride, so a layer sees
+//! a row's parts as one input and the concatenation is only this layout; the CPU model's first layer is several
+//! weight blocks summed, and stacked in the same order they are one layer over the wide row. `lat_advance` joins the
+//! steps, writing state + change into the next block. A training step is the forward pass, the backward pass - the
+//! weights' gradients accumulated over the rollout's steps, its loss summed over them - and the optimiser's step,
+//! each checked against the CPU reference (`checkKernelsAgainstTwin`, which a trainer runs at its start).
+//!
+//! -- THE DATA --
+//!
+//! The updates read nothing the host stages a window at a time: the reference's tables, the ring of every character's
+//! records and the pose ring live on the device (`ResidentData`), appended once a step, and the gathers build every
+//! window and every start's rows there, normalising as they read.
 
 const std = @import("std");
 const zn = @import("zn");
@@ -32,6 +46,7 @@ const latent = @import("robot_latent.zig");
 
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
+const dance = @import("robot_dance.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const bmpc_kit = @import("robot_bmpc_kit.zig");
 
@@ -40,12 +55,15 @@ const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
 const zm = @import("zm");
 const float = zm.float;
+const clamp = zm.clamp;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const Random = std.Random;
 const zrl = @import("zrl");
 const Tensor = zn.Tensor(f32);
 const vec = zm.vec;
+const Vec = zm.Vec;
+const Quat = zm.Quat;
 const normalizeQuat = zm.normalizeQuat;
 const inf = zm.inf;
 const isFinite = zm.isFinite;
@@ -56,6 +74,10 @@ const wgpu = @import("wgpu.zig");
 fn floatsIn(comptime M: type, comptime field: []const u8) u32 {
     return @typeInfo(@FieldType(M.Buffers, field)).array.len;
 }
+
+// ============================================================================================================
+// THE ROLLOUT's COSTS
+// ============================================================================================================
 
 /// SuperTrack's failure barrier (`zn_mlp.lat_barrier_bwd`): a smooth hinge, in the policy's loss at every rolled
 /// step, on two of the task's failure measures read from the rolled features - the head's height error and the tilt
@@ -139,7 +161,7 @@ pub fn runTrackingCost(
 }
 
 // ============================================================================================================
-// THE CRITIC
+// THE CRITIC's SETTINGS
 // ============================================================================================================
 
 /// SuperTrack's critic's settings (`LatentCritic`): its shape, its discount, and how each update steps -
@@ -177,6 +199,10 @@ pub const CriticOptions = extern struct {
     /// toward the behaviour that recorded it: 0.5 is a trace that halves each decision.
     real_lambda: f32 = 0,
 };
+
+// ============================================================================================================
+// THE DEVICE's NUMBERS FOR THE LOG
+// ============================================================================================================
 
 /// A FEATURE's KIND AS THE WORLD MODEL's LOSS IS LOGGED BY IT (`zn_mlp.stat_world_loss_in_units`, `DeviceStats`'s
 /// `world_loss_positions` to `world_loss_up`): robot.zig's kinds in their order, 0 to 5. The switch names every kind,
@@ -225,6 +251,19 @@ pub const DeviceStats = extern struct {
     world_gradient_clipped_share: f32 = 0,
     world_gradient_norm_mean: f32 = 0,
     world_gradient_norm_most: f32 = 0,
+    /// THE WORLD MODEL's LOSS OVER THE ROUND BY ITS BATCHES' SOURCE (`zn_mlp.stat_loss_tally`, after each one-step
+    /// update; `LatentKit.WorldBatchSource`): for the characters' own windows, then for the planners' lookaheads, the
+    /// round's updates of that source and the means of their losses - in the clips' units (`world_model_loss`'s) and in
+    /// the loss's own (`world_loss`'s). The latest update's loss is whichever source the round's last update drew, so a
+    /// log of it alternates between the two where both are drawn; these are each source's own. A source without an
+    /// update in the round keeps the last round's numbers that had one. Three side by side each, as the kernel writes
+    /// them.
+    world_updates_on_characters: f32 = 0,
+    world_model_loss_on_characters: f32 = 0,
+    world_loss_on_characters: f32 = 0,
+    world_updates_on_lookaheads: f32 = 0,
+    world_model_loss_on_lookaheads: f32 = 0,
+    world_loss_on_lookaheads: f32 = 0,
     /// The policy: its tracking term on the latest update - the mean squared difference between the states its
     /// rollout reaches through the world model and the reference's goals, per number.
     policy_tracking_loss: f32 = 0,
@@ -258,8 +297,8 @@ pub const DeviceStats = extern struct {
     /// the mean squared difference between the states its steps reach and the recorded ones, per number - beside the
     /// one-step loss (`world_model_loss`), which a skip head's batches leave as the last one-step batch set it.
     skip_head_loss: f32 = 0,
-    /// THE SKIP HEAD's CONSISTENCY, on its latest consistency update (`Resident.trainSkipConsistency`), each a mean
-    /// squared difference per number over a skip from a recorded state under the recorded actions' mean, held: the
+    /// THE SKIP HEAD's CONSISTENCY, on its latest consistency update (the learner's `trainSkipConsistency`), each a
+    /// mean squared difference per number over a skip from a recorded state under the recorded actions' mean, held: the
     /// skip head's prediction against the averaged one-step head chained over the skip (its loss); the skip head's
     /// against the state recorded at the skip's end; and the chain's against that state. The last two side by side say
     /// whether one jump beats the one-step head chained - and how much holding the mean action costs both.
@@ -284,6 +323,56 @@ pub const DeviceStats = extern struct {
     policy_root_drift_deviation: f32 = 0,
     policy_root_turn: f32 = 0,
     policy_root_turn_deviation: f32 = 0,
+    /// THE REWARD IN IMAGINATION in the policy's rollout (`LatentKit.recordSuperMimicReward`): SuperMimic's tracking
+    /// reward of every rolled state against its goal, the bodies posed from the imagined root - its total's mean and
+    /// standard deviation over the window's decisions and rows. Each of its six terms lies in [0, 1], and the total at
+    /// SuperMimic's weights reaches 5 on the reference: the four body terms at 1, the root's two at half - the scale
+    /// the judge scores the characters' own steps on.
+    policy_super_mimic_reward: f32 = 0,
+    policy_super_mimic_reward_deviation: f32 = 0,
+    /// The contact term beside it, where the reward charges one (`ImaginedRoot.ImaginedContacts`): InstantTrack's term
+    /// of every rolled state, from 0 to 2 - 2 with both feet down where the reference's are and not sliding - its mean
+    /// and standard deviation.
+    policy_super_mimic_contact: f32 = 0,
+    policy_super_mimic_contact_deviation: f32 = 0,
+    /// The joints' excess past their boxes beside it, where the reward charges the joint limits
+    /// (`ImaginedRoot.JointLimits`): every rolled state's, in radians summed over the limited balls - 0 for a pose the
+    /// captures take - its mean and standard deviation. The reward charges it at SuperMimic's -2.
+    policy_super_mimic_joint_limit: f32 = 0,
+    policy_super_mimic_joint_limit_deviation: f32 = 0,
+    /// THE SURVIVAL PAST THE HORIZON, where the policy's loss is SuperMimic's reward (`LatentKit.rewardSurvival`): each
+    /// row's product of 1 - d over its rolled states, d each state's soft termination - 1 for a rollout whose character
+    /// never comes near a fall, 0 for one sure to have fallen - its mean and standard deviation over the rows.
+    policy_survival: f32 = 0,
+    policy_survival_deviation: f32 = 0,
+    /// THE REWARD's CRITIC on the latest policy update (`LatentKit.criticValues`): its values over every state of the
+    /// rollout - the discounted reward still to come it estimates from each, each state's reward counted as the
+    /// policy's loss counts it - their mean and standard deviation over the states and rows.
+    reward_critic_value: f32 = 0,
+    reward_critic_value_deviation: f32 = 0,
+    /// ITS RETURNS on the same update (`LatentKit.trainRewardCritic`): the lambda-returns it is fitted to, their mean
+    /// and standard deviation over the transitions - beside the values, how far the critic's estimates are from what
+    /// the rollout earned; its mean squared error against them before the fit, on states it has not yet been fitted
+    /// to; and the last minibatch's loss before the fit's last step.
+    reward_critic_target: f32 = 0,
+    reward_critic_target_deviation: f32 = 0,
+    reward_critic_error: f32 = 0,
+    reward_critic_loss: f32 = 0,
+    /// ITS BOOTSTRAP in the policy's loss (`LatentKit.criticBootstrap`): its value of each rollout's last state,
+    /// V(s_H), as it stood before the update - mean and standard deviation over the rows.
+    reward_critic_bootstrap: f32 = 0,
+    reward_critic_bootstrap_deviation: f32 = 0,
+    /// THE WORLD MODEL IN THE REWARD's UNITS on its latest one-step batch (`LatentKit.recordWorldModelInReward`): its
+    /// rollout over the window's recorded actions, every predicted state scored by SuperMimic's reward against the
+    /// recorded one - 5 a perfect prediction - and the tilt's error along it, from the predicted `up` feature and from
+    /// the root integrated through the rollout, each the distance between that up and the recorded one (about the
+    /// angle in radians for a small one): their means and deviations over the window's steps and rows.
+    world_super_mimic_reward: f32 = 0,
+    world_super_mimic_reward_deviation: f32 = 0,
+    world_tilt_error_up: f32 = 0,
+    world_tilt_error_up_deviation: f32 = 0,
+    world_tilt_error_root: f32 = 0,
+    world_tilt_error_root_deviation: f32 = 0,
     /// The planner on its latest decision (`plan_gain_stats`): the chosen plans' score less the best of the actor's own
     /// proposals (the flow's plans), averaged over the deciding states, and the share of choices the search drew - what
     /// says whether the search finds anything the actor does not already propose.
@@ -322,6 +411,13 @@ pub const DeviceStats = extern struct {
     /// the round's updates have moved the flow from where its examples were taken (`fpo_ratio_stats`).
     fpo_ratio_mean: f32 = 0,
     fpo_clipped_share: f32 = 0,
+    /// The student (`FlowSettings.student`), at its latest update: the flow matching loss on its examples - the mean
+    /// squared difference between the velocity the student gives and the path's toward its labels, per number
+    /// (`stat_mean_square_difference`). Every row counts here, the lane's too, though its weight keeps the lane's
+    /// rows out of the gradient. A label is the command applied before plus the decision's change divided by the
+    /// action filter's share - four times the change at the offsets' share of 0.25 - so an error in a decision's
+    /// change reads here sixteen times its square in pose command units.
+    student_loss: f32 = 0,
 
     /// The block's size, in floats.
     pub const floats: u32 = @sizeOf(DeviceStats) / @sizeOf(f32);
@@ -341,7 +437,7 @@ pub const DeviceStats = extern struct {
 
     // The numbers one statistic writes lie side by side, in its order: a response's cosine and length ratio
     // (`zn_mlp.stat_pair_response`), the world model's loss in its own units (`stat_world_loss_in_units`), its
-    // gradient's tally (`stat_gradient_tally`).
+    // gradient's tally (`stat_gradient_tally`), its loss's tallies by source (`stat_loss_tally`).
     comptime {
         const side_by_side = [_][]const []const u8{
             &.{ "gate_first_response_cosine", "gate_first_response_ratio" },
@@ -362,6 +458,8 @@ pub const DeviceStats = extern struct {
                 "world_gradient_norm_mean",
                 "world_gradient_norm_most",
             },
+            &.{ "world_updates_on_characters", "world_model_loss_on_characters", "world_loss_on_characters" },
+            &.{ "world_updates_on_lookaheads", "world_model_loss_on_lookaheads", "world_loss_on_lookaheads" },
         };
         for (side_by_side) |run| {
             for (run[0 .. run.len - 1], run[1..]) |earlier, later| {
@@ -422,6 +520,10 @@ pub fn isGoalWidth(lead: u32, features: u32) bool {
     const root_target_size: u32 = @intCast(rbt.root_target_size);
     return lead == features or lead == features + root_target_size;
 }
+
+// ============================================================================================================
+// THE CRITIC
+// ============================================================================================================
 
 /// SUPERTRACK'S CRITIC - the tracking cost a character can expect from a state onward, discounted:
 ///
@@ -1087,6 +1189,10 @@ pub fn LatentCritic(comptime M: type) type {
     };
 }
 
+// ============================================================================================================
+// THE FLOW ACTOR
+// ============================================================================================================
+
 /// Which policy acts in SuperTrack's rollout and in its fleet: the Gaussian policy SuperTrack is built with, or a flow
 /// policy (`FlowActor`). A tag of fixed width, so a learner's state file can hold it.
 pub const PolicyActor = enum(u32) {
@@ -1155,17 +1261,56 @@ pub const FlowSettings = extern struct {
     flow_dpg: bool = true,
     /// The policy the flow corrects, and the plans around the policy offset (`FlowBase`).
     base: FlowBase = .live_policy,
-    /// The byte after them, written as zero: a learner's state file saves these settings byte for byte.
-    padding_after_base: u8 = 0,
+    /// THE FLOW AS A POSE STUDENT (`FlowActor.RolloutPart.studies`): a flow that learns beside the Gaussian policy and
+    /// acts nowhere in the rollout. It learns whole actions in a POSE COMMAND's form (robot.zig's `PoseCommandRange`):
+    /// at the policy's real starts, from the device's pose records (`FlowActor.PoseExamples`), by flow matching alone.
+    /// It learns at the policy's rollout updates only - none at a label update. It writes nothing the training reads,
+    /// so a run with a student trains exactly as the same run without it but for its lane, and the student is judged
+    /// on its own (the learner's `Judging.actor`). A learner acting on the CPU has no pose records: refused there.
+    student: bool = false,
+    /// THE STUDENT's LANE: the share of the characters the student flow acts for, alone, from the first round - its
+    /// whole action given in the policy's place, its noise drifting as a correcting flow's does - so that it is
+    /// taught at the states its own actions reach (`LatentKit.StudentLane`). On the device's characters alone; 0, no
+    /// lane: the student only watches. How many characters a share is, `laneCharacters`.
+    lane_share: f32 = 0,
+    /// THE POSE RING's SPAN (`PoseRingShape.decisions`): how many of each character's newest decisions a pose
+    /// student's records are kept for, and its starts drawn among. 150 is five seconds at thirty decisions a second:
+    /// a quarter of a ring of 600, and labels from a teacher at most that many decisions old. At most the ring's.
+    pose_ring_decisions: u32 = 150,
     dpg_share: f32 = 1.0,
     seed: u32 = 1,
+
+    /// THE LANE's CHARACTERS in a fleet of `characters` (`lane_share`): the share of them, rounded - one at least for
+    /// any share above zero, every one at most; none without a student or without a share. The lane is the fleet's
+    /// first characters, as many as this (the learner's `studentLaneCount`), and a teacher's planners are other
+    /// characters (robot_lab's `superTrackProblem`), so the one rule is asked by the learner and by the recipe's check
+    /// alike.
+    ///
+    ///     1,024 characters at a share of 0.0625    64 in the lane
+    ///     64 characters at 0.0625                  4
+    ///     8 characters at 0.0625                   1: half a character rounds to one, and one is the least
+    pub fn laneCharacters(flow: FlowSettings, characters: u32) u32 {
+        const has_lane: bool = flow.student and flow.lane_share > 0;
+        if (!has_lane) {
+            return 0;
+        }
+        const share_of_them: f32 = flow.lane_share * float(characters);
+        const counted: u32 = @round(share_of_them);
+        return clamp(counted, 1, characters);
+    }
 };
 
 /// SuperTrack's FLOW ACTOR: a flow policy (`kit_mlp.KitFlow`) that CORRECTS SuperTrack's policy. The policy acts
 /// exactly as it would without it; the flow adds a correction drawn from its own noise, and different noises give
 /// different corrections - so where the policy has one answer for a situation, the flow can hold several, a step left
-/// and a step right, and keep them apart. Its condition is the policy's own [goal | state]. Its regions sit after
-/// everything the latent kit uses, in the caller's layout, as the critic's do.
+/// and a step right, and keep them apart. Its condition is the policy's own [goal | state] (`Condition`). Its regions
+/// sit after everything the latent kit uses, in the caller's layout, as the critic's do.
+///
+/// THE SAME FLOW AS A STUDENT (`FlowSettings.student`) corrects nothing: it learns the WHOLE action, in a pose
+/// command's form, beside the training (`RolloutPart.studies`), and acts only in its own lane of characters
+/// (`FlowSettings.lane_share`, `LatentKit.StudentLane`). Its condition adds what the policy reads beside the goal and
+/// the state - the action applied before the decision, as a pose command - and it learns by flow matching alone, from
+/// the device's pose records at the policy's real starts (`PoseExamples`).
 ///
 /// ---- ONE STEP OF THE ROLLOUT (`LatentKit.policyStep`) ----
 ///
@@ -1221,9 +1366,9 @@ pub fn FlowActor(comptime M: type) type {
             share_teachers: bool = false,
             /// TEACHER 1 AT ALL: FlowDPG learns from the rollout - the world model's gradient at every sample's
             /// action - and the rollout carries the flow's correction for it. Off, the rollout is the policy's own
-            /// (`correctsRollout`), and the flow learns from its other teachers alone. Around a policy that climbs
-            /// the same gradient, FlowDPG duplicates it: a sample beside the policy is pulled back toward it, so the
-            /// flow's other ways - the plans' - are worn away rather than kept.
+            /// (`RolloutPart.absent`), and the flow learns from its other teachers alone. Around a policy that
+            /// climbs the same gradient, FlowDPG duplicates it: a sample beside the policy is pulled back toward it,
+            /// so the flow's other ways - the plans' - are worn away rather than kept.
             flow_dpg: bool = true,
             dpg_share: f32 = 1.0,
             step_share: f32 = 0.1,
@@ -1234,6 +1379,21 @@ pub fn FlowActor(comptime M: type) type {
             beta1: f32 = 0.9,
             beta2: f32 = 0.999,
             epsilon: f32 = 1e-8,
+            /// THE FLOW AS A POSE STUDENT (`FlowSettings.student`, `RolloutPart.studies`): the rollout is the policy's
+            /// own, no correction in it, and the student learns at its REAL STARTS alone - the states the physics
+            /// produced, its own lane's among them where it acts - from the records' pose commands
+            /// (`PoseExamples`, `zn_mlp.lat_gather_pose_student`): its condition the goal, the state and the
+            /// command and stiffnesses applied before the decision, its label what it must ask for the decision
+            /// filter to give the decision's own. Taught by flow matching alone (`LatentKit.studentTrainingGradient`):
+            /// the world model's gradient is in a tracker's offsets, not in its commands. The policy acts as it would
+            /// without it.
+            student: bool = false,
+
+            /// How many of a rollout's `steps` the flow learns at (`FlowActor.taughtSteps`): a student, the first
+            /// alone; every other flow, all.
+            pub fn taughtSteps(teacher: Teacher, steps: u32) u32 {
+                return if (teacher.student) 1 else steps;
+            }
         };
 
         /// How the flow learns: from its rollout (TEACHER 1, FlowDPG: the trainer over every (step, row) of it, the
@@ -1466,8 +1626,89 @@ pub fn FlowActor(comptime M: type) type {
             noise_scale: f32,
         };
 
-        /// The flow - from [goal | state] to `synergy_count` coefficients - and what its coefficients mean.
+        /// A POSE STUDENT's EXAMPLES AT ITS OWN STARTS, gathered each update from the ring and the pose ring
+        /// (`ResidentData.gatherStudentStarts`, `zn_mlp.lat_gather_pose_student`), a row a start:
+        ///
+        ///     applied_at    the condition's last part: the command and the stiffnesses applied before the decision
+        ///     labels_at     the label: what the student must ask for the decision filter to give, from that
+        ///                   command, the teacher's decision without its exploration's noise - both an action wide
+        ///     weights_at    each row's weight: 0 where no record could be drawn for the row, else 1 - a start in the
+        ///                   student's own lane among them, its label its teacher's decision at the state the
+        ///                   student reached (robotgpu's `studentActsIn`)
+        ///     rows_at       each start's [goal | state], the first columns of a wide row as the policy's starts'
+        ///                   gather lays one out (`zn_mlp.lat_gather_policy_starts` over one step), and `goals_at`,
+        ///                   the block that gather writes its goals to beside the rows - reserved by
+        ///                   `reserveStartRows`, once the kit's wide row is known
+        ///
+        /// THE STARTS ARE THE STUDENT's OWN, not the policy's: records the pose ring still holds - the teacher's
+        /// newest decisions - drawn by the host from a stream of its own (the learner's `drawStudentStarts`), so a
+        /// learner with a student draws the policy's starts exactly as one without.
+        pub const PoseExamples = struct {
+            applied_at: u32,
+            labels_at: u32,
+            weights_at: u32,
+            rows_at: u32 = 0,
+            goals_at: u32 = 0,
+
+            pub fn reserve(
+                layout: *kit_mlp.KitLayout,
+                rows: u32,
+                action_width: u32,
+            ) PoseExamples {
+                const examples: PoseExamples = .{
+                    .applied_at = layout.reserveActs(rows * action_width),
+                    .labels_at = layout.reserveActs(rows * action_width),
+                    .weights_at = layout.reserveActs(rows),
+                };
+                return examples;
+            }
+
+            /// Room for the starts' own gather: `rows` wide rows of `wide_row_width` and their goals, `feature_count`
+            /// a row - what one step of the policy's starts' gather writes.
+            pub fn reserveStartRows(
+                examples: *PoseExamples,
+                layout: *kit_mlp.KitLayout,
+                rows: u32,
+                wide_row_width: u32,
+                feature_count: u32,
+            ) void {
+                examples.rows_at = layout.reserveActs(rows * wide_row_width);
+                examples.goals_at = layout.reserveActs(rows * feature_count);
+            }
+        };
+
+        /// WHAT THE FLOW's CONDITION HOLDS, in this order: the goal, the state - the policy's own [goal | state] -
+        /// and, for a student, the action applied before the decision, which the policy reads too
+        /// (`FlowSettings.student`). With the action filter, the action the policy chooses depends on that one as
+        /// much as on the state: a student blind to it could not hold the policy.
+        pub const Condition = struct {
+            goal_width: u32,
+            state_width: u32,
+            applied_width: u32 = 0,
+
+            pub fn width(condition: Condition) u32 {
+                return condition.goal_width + condition.state_width + condition.applied_width;
+            }
+        };
+
+        /// WHAT THE FLOW DOES AT EACH STEP OF ITS KIT's ROLLOUT (`rolloutPart`, `LatentKit.policyStep`).
+        pub const RolloutPart = enum {
+            /// Its correction is added to the policy's raw action (`LatentKit.flowCorrection`): a flow that only
+            /// acts - a planner's flow plans are its corrections, rolled - or a learning flow with FlowDPG on, which
+            /// learns from the corrections it made.
+            corrects,
+            /// Nothing in the rollout, which is the policy's own: a pose student (`Teacher.student`), which learns at
+            /// the rollout's real starts from its pose examples (`PoseExamples`).
+            studies,
+            /// Nothing: a learning flow with FlowDPG off learns from its other teachers alone, and the rollout is the
+            /// policy's own - a correction it did not learn from would only bend the policy's gradient, the policy
+            /// learning to make up for the flow's offset.
+            absent,
+        };
+
+        /// The flow - from its condition to `synergy_count` coefficients - and what its coefficients mean.
         flow: Flow,
+        condition: Condition,
         correction: Correction,
         /// The sampler over the rollout's rows, and each step's coefficients, [step][row][synergy].
         sampler: Flow.Sampler,
@@ -1475,18 +1716,18 @@ pub fn FlowActor(comptime M: type) type {
         /// How it learns - present for a learner's flow actor, absent for one that only acts over the same flow (the
         /// tracking planner's flow plans: `actingOnly`).
         learning: ?Learning,
+        /// A pose student's examples (`PoseExamples`), or none.
+        pose_examples: ?PoseExamples = null,
 
-        /// A flow actor correcting a policy of `action_width` actions in `synergy_count` synergies, for a rollout of
-        /// `steps` steps over `rows` rows: its velocity network `velocity_mlp` (from [goal | state], `condition_width`
-        /// numbers, the last `features` of them the state, to the coefficients), its noise of `noise_scale`, its
-        /// regions in `layout` (which must start past everything the latent kit uses) - the synergies' among the
-        /// parameters. Memory: `arena`.
+        /// A flow actor over a policy of `action_width` actions in `synergy_count` synergies, for a rollout of
+        /// `steps` steps over `rows` rows: its velocity network `velocity_mlp` (from its `condition` to the
+        /// coefficients), its noise of `noise_scale`, its regions in `layout` (which must start past everything the
+        /// latent kit uses) - the synergies' among the parameters. Memory: `arena`.
         pub fn init(
             arena: Allocator,
             layout: *kit_mlp.KitLayout,
             velocity_mlp: zn.Mlp(f32),
-            condition_width: u32,
-            features: u32,
+            condition: Condition,
             action_width: u32,
             synergy_count: u32,
             noise_scale: f32,
@@ -1498,6 +1739,7 @@ pub fn FlowActor(comptime M: type) type {
             distillation_weight: f32,
             fpo_settings: FpoSettings,
         ) !Self {
+            const condition_width: u32 = condition.width();
             const flow: Flow = try .init(arena, layout, velocity_mlp, condition_width, synergy_count, flow_options);
             const correction: Correction = .{
                 .synergies_at = layout.reserveParams(synergy_count * action_width),
@@ -1507,15 +1749,30 @@ pub fn FlowActor(comptime M: type) type {
             };
             const sampler: Flow.Sampler = try flow.initSampler(arena, layout, rows);
             const coefficients_at: u32 = layout.reserveActs(steps * rows * synergy_count);
-            const trainer: Flow.Trainer = try flow.initTrainer(arena, layout, steps * rows);
+            // The training rows: FlowDPG's at every step, or a student's at its real starts alone.
+            const taught_steps: u32 = teacher.taughtSteps(steps);
+            const trainer: Flow.Trainer = try flow.initTrainer(arena, layout, taught_steps * rows);
+            // A pose student's examples, gathered at the starts: whole actions, so no synergies.
+            var pose_examples: ?PoseExamples = null;
+            if (teacher.student) {
+                const whole_actions: bool = synergy_count == action_width and condition.applied_width == action_width;
+                assertf(whole_actions, @src(), "a pose student: {d} coefficients, {d} applied, actions of {d}", .{
+                    synergy_count,
+                    condition.applied_width,
+                    action_width,
+                });
+                pose_examples = .reserve(layout, rows, action_width);
+            }
             // Teacher 2's batch, when the learner plans (0 rows: no distillation).
             var distillation: ?Distillation = null;
             // Teacher 3's batch, when the learner gathers real steps for it (0 rows: no FPO).
             var fpo: ?Fpo = null;
             if (fpo_settings.rows > 0) {
                 // FPO reads its examples' goals and states apart: the condition must be a goal, then the state.
-                const goal_width: u32 = condition_width -| features;
-                const condition_is_goal_and_state: bool = isGoalWidth(goal_width, features);
+                const goal_width: u32 = condition.goal_width;
+                const features: u32 = condition.state_width;
+                const condition_is_goal_and_state: bool =
+                    isGoalWidth(goal_width, features) and condition.applied_width == 0;
                 assertf(condition_is_goal_and_state, @src(), "FPO: a condition of {d} for states of {d}", .{
                     condition_width,
                     features,
@@ -1526,6 +1783,9 @@ pub fn FlowActor(comptime M: type) type {
                 try fpo.?.reserveUpdate(arena, layout, flow, fpo_settings.draws);
             }
             if (distillation_rows > 0) {
+                // The plans' examples are taken where the policy acts, on [goal | state]: no student learns them.
+                const condition_is_goal_and_state: bool = condition.applied_width == 0;
+                assertf(condition_is_goal_and_state, @src(), "teacher 2: a condition of [goal | state] alone", .{});
                 distillation = .{
                     .trainer = try flow.initTrainer(arena, layout, distillation_rows),
                     .conditions_at = layout.reserveActs(distillation_rows * condition_width),
@@ -1544,10 +1804,12 @@ pub fn FlowActor(comptime M: type) type {
             };
             const actor: Self = .{
                 .flow = flow,
+                .condition = condition,
                 .correction = correction,
                 .sampler = sampler,
                 .coefficients_at = coefficients_at,
                 .learning = learning,
+                .pose_examples = pose_examples,
             };
             return actor;
         }
@@ -1567,6 +1829,7 @@ pub fn FlowActor(comptime M: type) type {
             const coefficients_at: u32 = layout.reserveActs(steps * rows * acting_like.correction.synergy_count);
             const actor: Self = .{
                 .flow = flow,
+                .condition = acting_like.condition,
                 .correction = acting_like.correction,
                 .sampler = sampler,
                 .coefficients_at = coefficients_at,
@@ -1582,19 +1845,37 @@ pub fn FlowActor(comptime M: type) type {
             return actor.learning.?;
         }
 
-        /// Whether the flow learns from the policy's rollout (`Teacher.flow_dpg`): a flow that learns, with FlowDPG on.
-        pub fn learnsFromRollout(actor: Self) bool {
-            const learning: Learning = actor.learning orelse return false;
-            return learning.teacher.flow_dpg;
+        /// How many of a rollout's `steps` the flow learns at, from the first: a student, its real starts alone; every
+        /// other flow, all.
+        pub fn taughtSteps(actor: Self, steps: u32) u32 {
+            const learning: Learning = actor.learning orelse return steps;
+            return learning.teacher.taughtSteps(steps);
         }
 
-        /// Whether the flow's correction is in a rollout of a kit that holds it: always for a flow that only acts - a
-        /// planner's flow plans are its corrections, rolled - and for a learning flow only when it learns from the
-        /// rollout. Otherwise the rollout is the policy's own: a correction it does not learn from would only bend
-        /// the policy's gradient, the policy learning to make up for the flow's offset.
-        pub fn correctsRollout(actor: Self) bool {
-            const learning: Learning = actor.learning orelse return true;
-            return learning.teacher.flow_dpg;
+        /// What the flow does at each step of a rollout of a kit that holds it (`RolloutPart`): a flow that only acts
+        /// corrects; a student studies; a learning flow corrects when FlowDPG teaches it from the rollout, and is
+        /// absent from it otherwise.
+        pub fn rolloutPart(actor: Self) RolloutPart {
+            const learning: Learning = actor.learning orelse return .corrects;
+            if (learning.teacher.student) {
+                return .studies;
+            }
+            if (!learning.teacher.flow_dpg) {
+                return .absent;
+            }
+            return .corrects;
+        }
+
+        /// Whether the flow learns from the world model's gradient in the policy's rollout (FlowDPG): a learning flow
+        /// that corrects. A student learns from its pose examples instead (`PoseExamples`).
+        pub fn learnsFromRollout(actor: Self) bool {
+            return actor.rolloutPart() == .corrects and actor.learning != null;
+        }
+
+        /// Whether the policy's backward writes the flow's gradient (`LatentKit.policyBackward`): FlowDPG's for a
+        /// learning flow that corrects, the pose examples' for a student - before the other teachers add theirs.
+        pub fn rolloutTeaches(actor: Self) bool {
+            return actor.learning != null and actor.rolloutPart() != .absent;
         }
 
         /// The flow's optimiser step on the gradients its training left (`update_count`-th, from 1): the global norm
@@ -1623,6 +1904,10 @@ pub const GivenCorrections = struct {
     synergies_at: u32,
     synergy_count: u32,
 };
+
+// ============================================================================================================
+// THE WORLD MODEL's HEADS AND FORMS
+// ============================================================================================================
 
 /// THE SKIP MODEL - a HEAD of the world model that predicts a whole SPAN of steps at once. The world model's second
 /// hidden layer h2 is its own encoding of a step's state, reference and action; the head reads that encoding at the
@@ -1695,6 +1980,12 @@ pub fn SkipModel(comptime M: type) type {
             recorded_states_at: u32,
             world_prediction_at: u32,
             recorded_at_span: u32,
+            /// The windows' counted steps, one number a row, for a batch drawn across cuts
+            /// (`LatentKit.world_counted_at`): a jump whose last step is past its row's count is cut, its prediction
+            /// given its target, as the world model's steps are (`zn_mlp.lat_world_cut`, a block a jump). Its loss and
+            /// the gate's pair then read a cut jump as 0 - the same rows in both, the world model's step at the span
+            /// being cut exactly when the first jump is - and its gradient is 0. Null: every jump counts.
+            counted_at: ?u32 = null,
         };
 
         /// A skip head of `span` steps on a world model of `shape`, its regions reserved in `layout`: one hidden layer
@@ -1742,8 +2033,9 @@ pub fn SkipModel(comptime M: type) type {
             return skip_model;
         }
 
-        /// Its starting weights into `params`, as the world model's (`Resident.seedWeights`): Xavier's 1/sqrt(fan-in)
-        /// for the tanh layers, a hundredth of it for the output - so it begins predicting "nothing changes" - and
+        /// Its starting weights into `params`, as the world model's (the learner's `seedWeights`): Xavier's
+        /// 1/sqrt(fan-in) for the tanh layers, a hundredth of it for the output - so it begins predicting "nothing
+        /// changes" - and
         /// every bias zero.
         pub fn writeStartingParams(skip_model: Self, random: Random, params: []f32) void {
             const layers: []const kit_mlp.KitLayer = skip_model.network.layers;
@@ -1797,6 +2089,20 @@ pub fn SkipModel(comptime M: type) type {
             pipe.run("lat_skip_targets", row_count * skip_model.features);
             skip_model.application.forward(pipe, skip_model.inputs_at, 0);
             const outputs_at: u32 = skip_model.application.outputsOffset();
+            // Windows drawn across cuts: a jump that ends past its window's count predicts its target, so that it adds
+            // nothing to the loss, its gradient or the log - the world model's steps' cut, a block a jump.
+            if (windows.counted_at) |counted_at| {
+                pipe.params = .{
+                    .rows = skip_model.rows,
+                    .count = skip_model.features,
+                    .lat_steps = skip_model.jumps,
+                    .col = skip_model.span,
+                    .x_off = outputs_at,
+                    .t_off = skip_model.targets_at,
+                    .mask_off = counted_at,
+                };
+                pipe.run("lat_world_cut", row_count * skip_model.features);
+            }
             // For the log: the loss over every jump, and the gate's pair from the window's recorded start - the first
             // jump against the world model rolled the same steps.
             const jump_floats: u32 = skip_model.rows * skip_model.features;
@@ -1861,6 +2167,18 @@ pub const WorldHeads = struct {
 /// one-step head's windows (`world_model_loss`), the skip head's on its schedule (`skip_head_loss`), and the skip head
 /// against the one-step head chained (`skip_consistency_loss`).
 pub const WorldBatchKind = enum { one_step, skip, skip_consistency };
+
+/// WHERE A WORLD-MODEL BATCH's WINDOWS CAME FROM (`LatentKit.world_batch_source`): the characters' own records, or a
+/// planner's candidates' lookaheads - many actions from one state. Each source's loss is tallied over a round on its
+/// own (`DeviceStats.world_updates_on_characters`, `LatentKit.recordLossTally`): the two differ by orders of magnitude
+/// where the lookaheads leave the characters' states - 70 times, for lookaheads drawn at five times the exploration.
+pub const WorldBatchSource = enum(u32) {
+    characters = 0,
+    lookaheads = 1,
+
+    /// How many sources there are: the length of a list kept a source each.
+    pub const count: usize = @typeInfo(WorldBatchSource).@"enum".field_names.len;
+};
 
 /// THE WORLD MODEL's FORM (`LatentKit.initInForm`): the network that predicts a step's change from the wide row's
 /// state, reference and action.
@@ -1958,7 +2276,7 @@ pub fn NormedWorld(comptime M: type) type {
             const layers: []const kit_mlp.KitLayer = world.layers[0..world.layer_count];
             const regions: []kit_mlp.LayerRegions = world.first_step_regions[0..world.layer_count];
             for (layers, regions) |layer, *layer_regions| {
-                layer_regions.* = Network.reserveLayerRegions(layout, layer, rows, .forward_and_backward);
+                layer_regions.* = Network.reserveLayerRegions(layout, layer, rows, .parameters_and_inputs);
             }
             world.step_floats = layout.acts_floats - step_start;
             const later_steps_floats: u32 = (steps - 1) * world.step_floats;
@@ -2075,6 +2393,13 @@ pub fn NormedWorld(comptime M: type) type {
     };
 }
 
+// ============================================================================================================
+// THE KIT: the world model and the policy, their rollouts and their updates
+// ============================================================================================================
+
+/// THE LATENT KIT: SuperTrack's world model and policy laid out for the kit's kernels, on the GPU or its CPU twin -
+/// their weights, their rollouts' blocks, their forward and backward passes and their updates, and every part a
+/// learner may add to them (the critic's bootstrap, a flow actor, the imagined root). The file's header maps it.
 pub fn LatentKit(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -2138,6 +2463,15 @@ pub fn LatentKit(comptime M: type) type {
         w4: u32 = 0,
         /// The kind of the world model's batch in hand (`WorldBatchKind`): which statistic its loss is logged under.
         batch_kind: WorldBatchKind = .one_step,
+        /// Where the world model's batch in hand came from (`WorldBatchSource`): which of the round's tallies its
+        /// one-step loss is folded into (`recordLossTally`). A learner sets it before each update.
+        world_batch_source: WorldBatchSource = .characters,
+        /// WHERE EACH WINDOW's COUNTED STEPS SIT, for a batch drawn across cuts (`track.Replay.Books.
+        /// sampleWindowAcrossCuts`): one number a row, its window's transitions in its first record's segment
+        /// (`ResidentData.countedAt`). The world model's loss, its gradient and its log count each row's steps up to
+        /// its count and none after (`cutWindows`). Null: every step of every row counts. A learner sets it before an
+        /// update of such a batch.
+        world_counted_at: ?u32 = null,
         /// THE ROLLOUT's SCHEDULE: each step's skip, in decisions - 1 or the skip head's `skip_steps`; the steps past
         /// its end, and every step of an empty schedule, of 1. Host memory, the caller's: a learner sets it before a
         /// rollout through skips, and the kit reads it as it issues each step (`skipAt`). A gather on a schedule needs
@@ -2149,6 +2483,23 @@ pub fn LatentKit(comptime M: type) type {
         /// x output), so a feature that moves little in a step is predicted as finely as one that moves much. Null:
         /// the network's output is the change itself.
         increments_at: ?u32 = null,
+        /// acts: THE OUTPUT AS A PROJECTED STATE, when the learner asks for it - three blocks of `features`, written
+        /// from the learner's running statistics (`zn_mlp.lat_anchor_statistics`). The network then says where the
+        /// state is HEADING - a state P, in the units its first layer reads its state in - and a step goes a share
+        /// of the way there:
+        ///
+        ///     z'  =  z + share (P - z)  =  keep x z + share x P            keep = 1 - share
+        ///
+        /// the three blocks share x P's mean, share x P's spread and keep, a number a feature each. One share for
+        /// every feature - 1 / K, the projection K decisions on - or each feature's own pace, as the learner asks.
+        ///
+        /// WHAT IT CHANGES. With the output the change, a rolled state is the first state plus every change since: an
+        /// error made once stays in the state for the rest of the rollout. With a projected state each step keeps
+        /// `keep` of the state before, so what the state holds of an error fades by that factor at every step, and
+        /// a rollout cannot leave the range of the projections the network gives. The price is exactness: the
+        /// network must say the state itself as well as its change, and an error e in P is an error share x e in
+        /// the next state. Null: the output is the change (`increments_at`).
+        anchor_at: ?u32 = null,
         /// acts: each feature's weight in the world model's loss, `features` of them - 1 / its change's spread
         /// squared (floored, `zn_mlp.lat_world_moments`), so each feature's error counts in units of how much that
         /// feature changes in a step. Null: every feature weighs 1.
@@ -2161,6 +2512,17 @@ pub fn LatentKit(comptime M: type) type {
         /// (`DeviceStats.world_updates_in_round`, `stepWorld`): true for each update its own tally; a learner counting
         /// by rounds sets it before a round's first update and clears it after.
         gradient_tally_restarts: bool = true,
+        /// WHETHER EACH SOURCE's LOSS TALLY STARTS AFRESH at its next one-step update (`recordLossTally`), a source
+        /// each (`WorldBatchSource`): true for each update its own tally; a learner counting by rounds sets both before
+        /// a round's first update and clears a source's after its first one-step update.
+        loss_tallies_restart: [WorldBatchSource.count]bool = @splat(true),
+        /// WHETHER THE NEXT UPDATE RUNS THE LOG's OWN KERNELS - the ones whose numbers only the log reads, each a
+        /// rollout's worth of work and its statistics: after a world model's update, the model in the reward's units
+        /// (`recordWorldModelInReward`: the root through the window, the reward, the tilt); after a policy's, the
+        /// root's drift and the reward in imagination (`recordRootDrift`, `recordSuperMimicReward`). The log keeps
+        /// each kind's last update of a round, whose statistics overwrite the updates' before it: a learner counting by
+        /// rounds sets it for those alone. True: every update its own.
+        runs_log_kernels: bool = true,
         /// params: THE WORLD MODEL's INPUTS' NORMALISER, when the learner keeps one - each of its `inputs` columns'
         /// shift, then each one's scale, read by its first layer as (input - shift) x scale (zn_mlp's `inputAffine`).
         /// The wide rows keep the inputs in their own units - the state already normalised, the servo's encoded
@@ -2220,13 +2582,13 @@ pub fn LatentKit(comptime M: type) type {
         value_tail: ?LatentCritic(M).Tail = null,
         /// Where the learner's stats block starts in the parameter buffer (`DeviceStats`), or null without one.
         stats_at: ?u32 = null,
-        /// THE ROOT IN IMAGINATION (`ImaginedRoot`), when the policy's goal carries the root target
-        /// (`rbt.root_target_size`): where the window's root is at each decision, and the reference's root at each
-        /// decision's goal. The gather writes the first root, every goal's root, and the first row's root target
-        /// (`zn_mlp.lat_gather`); the acting rollout moves the root decision by decision, by the velocities the world
-        /// model predicts, and writes each later row's target (`imaginedRootStep`); the policy's backward carries the
-        /// targets' gradient back through the root into the states (`imaginedRootBackward`). Null: the goal's slots
-        /// stay zero.
+        /// THE ROOT IN IMAGINATION (`ImaginedRoot`): where the window's root is at each decision, and the reference's
+        /// root at each decision's goal - for the policy's root target (`rbt.root_target_size`), and for the reward,
+        /// whose bodies hang from it. The gather writes the first root, every goal's root, and with the target the
+        /// first row's (`zn_mlp.lat_gather`); the acting rollout moves the root decision by decision, by the velocities
+        /// the world model predicts, and writes each later row's target where the policy reads one
+        /// (`imaginedRootStep`); the policy's backward carries the targets' gradient, the root's cost's and the
+        /// reward's back through the root into the states (`imaginedRootBackward`). Null: the goal's slots stay zero.
         imagined_root: ?ImaginedRoot = null,
         /// The POLICY's optimiser, when its gradient is clipped (`kit_mlp.ClippedAdam`): its global length bounded,
         /// then each number - back-propagation through a long rollout can produce a rare huge gradient, and one such
@@ -2322,9 +2684,11 @@ pub fn LatentKit(comptime M: type) type {
             "norm_at",
             "stats_at",
             "increments_at",
+            "anchor_at",
             "loss_weights_at",
             "feature_kinds_at",
             "inputs_affine_at",
+            "world_counted_at",
         };
 
         comptime {
@@ -2394,18 +2758,389 @@ pub fn LatentKit(comptime M: type) type {
         /// reference's root is the state's own frame's rather than the goal's. Off at weights of zero.
         ///
         /// With `drift_at`, a block of 2 x steps x rows floats where the drift is measured for the log
-        /// (`recordRootDrift`).
+        /// (`recordRootDrift`); with `reward`, the reward in imagination's (`recordSuperMimicReward`).
+        ///
+        /// A ROOT IMAGINED FOR THE REWARD ALONE (`feeds_policy` false): SuperMimic's reward poses an imagined state's
+        /// bodies in the world from its root, so the reward needs the root imagined whether or not the policy reads a
+        /// root target. Then the root is moved through the rollout as ever, but the root target's slots stay zeros -
+        /// as the characters' are where they act without one - no gradient is carried back through it, and a
+        /// planner imagines none (`forPlans`).
         pub const ImaginedRoot = struct {
             roots_at: u32,
             goal_roots_at: u32,
             velocity_column: u32,
             angular_column: u32,
             decision_seconds: f32,
-            /// Null for a kit whose rollouts are never differentiated: a planner's (`forPlans`).
+            /// Whether the policy reads the root target from it (robot_track_resident's `Options.root_target`).
+            feeds_policy: bool,
+            /// Null for a kit whose rollouts are never differentiated through the root: a planner's (`forPlans`), and
+            /// a root imagined for the reward alone.
             gradient_at: ?u32,
             position_weight: f32 = 0,
             rotation_weight: f32 = 0,
             drift_at: ?u32 = null,
+            reward: ?ImaginedReward = null,
+            /// The reward as the policy's loss (`RewardLoss`); null where the loss is SuperTrack's distance.
+            reward_loss: ?RewardLoss = null,
+
+            /// THE REWARD IN IMAGINATION's PLACE (`recordSuperMimicReward`, `recordWorldModelInReward`): its block of
+            /// `zn_mlp.lat_reward_numbers` x steps x rows floats, the model's bodies and its root body, the first of
+            /// the world's up's columns among the features (`rbt.LocalLayout.up_at`), the task's scales - so that
+            /// the reward the log shows is the judge's own - and SuperMimic's fall in the robot's units, for each
+            /// state's soft termination (`rbt.SoftFall`).
+            pub const ImaginedReward = struct {
+                at: u32,
+                bodies: u32,
+                root_body: u32,
+                up_column: u32,
+                scales: rbt.SuperMimicScales,
+                fall: rbt.SoftFall,
+                /// The contact term, where the reward charges one; null, none.
+                contacts: ?ImaginedContacts = null,
+                /// The joint limits, where the reward charges them; null, none.
+                limits: ?JointLimits = null,
+            };
+
+            /// THE CONTACT TERM IN THE REWARD (`zn_mlp.withSuperMimicContacts`, `rbt.superMimicContactOver`): where
+            /// the goals' reference feet are in acts - at every decision's goal each foot's 0 or 1, then each foot's
+            /// contact height in the goal's clip, [state - 1][row][`M.lat_table_contacts`], beside the goals' other
+            /// numbers - and the feet's bodies, the left's then the right's. The policy's rollouts alone charge it: the
+            /// world model's own, scored against the records, does not.
+            pub const ImaginedContacts = struct {
+                at: u32,
+                feet: [2]usize,
+            };
+
+            /// THE JOINT LIMITS IN THE REWARD (`zn_mlp.withSuperMimicLimits`, `rbt.superMimicBodiesLimitExcess`):
+            /// where the limits table is in acts - a row of `zn_mlp.lat_limit_numbers` a body, each limited body's
+            /// parent, rest rotation and ball's box (`ResidentData.uploadTables`). The policy's rollouts alone charge
+            /// it, at the scales' `joint_limit_weight`.
+            pub const JointLimits = struct {
+                at: u32,
+            };
+
+            /// SUPERMIMIC's REWARD AS THE POLICY's LOSS (`policyBackward`, `rewardGrad`): the loss is minus the
+            /// rollout's discounted reward, each state's counted as far as the character lived to reach it,
+            ///
+            ///     L = - (1 / rows) sum over rows of  sum_k c_k discount^(k - 1) r_k dt,     k = 1 .. steps
+            ///
+            /// r_k the reward of rolled state k - its tracking terms against its goal (`ImaginedReward`'s bodies, root
+            /// body and scales), the contact term and the joint limits where the reward charges them, and the action
+            /// rate of the action that led to it (`actionRateAt`) - c_k its survival, the product of 1 - d over the
+            /// states before it, d each one's soft termination (`ImaginedReward.fall`), and dt a decision's seconds:
+            /// SuperMimic's equation (1) before its critic, the return past the horizon not bootstrapped. Each state's
+            /// gradient with respect to its root's pose goes to `pose_gradient_at`, [state - 1][row]
+            /// [`zn_mlp.lat_root_gradient_numbers`], for the root's chain to carry (`imaginedRootBackward`).
+            ///
+            /// THE SURVIVAL is walked along the rollout before the gradient (`rewardSurvival`): each state's survival,
+            /// then each row's survival past the horizon, at `survival_at` in acts, [state - 1][row] then [row]
+            /// (`survivalBlockFloats`) - each state's reward gradient and each action rate's pull weighed by it - and
+            /// each state's soft termination's gradient in the loss's units at `termination_gradient_at` in dacts,
+            /// [state - 1][row] (`terminationGradientFloats`), which reaches the state's root.
+            pub const RewardLoss = struct {
+                pose_gradient_at: u32,
+                /// The discount a decision.
+                discount: f32,
+                survival_at: u32,
+                termination_gradient_at: u32,
+                /// The reward's critic (`RewardCritic`); null without one.
+                critic: ?RewardCritic = null,
+                /// The rows inside a return learned under the distance (`ReturnDistance`); null: every row under the
+                /// reward.
+                return_distance: ?ReturnDistance = null,
+                /// Without a critic, THE RETURN PAST THE HORIZON as one number for every row, in the survival walk's
+                /// units - each decision's reward counted as it is (`zn_mlp.lat_survival`'s `lat_horizon_value`):
+                /// 0, none. `horizonValue` makes it from a share of a perfect tracker's.
+                horizon_value: f32 = 0,
+
+                /// THE RETURN PAST THE HORIZON OF A SHARE OF A PERFECT TRACKER (`horizon_value`): every step's tracking
+                /// at its largest (`rbt.SuperMimicScales.maxStepTracking`, 5 at BeyondMimic's weights) for ever,
+                /// discounted at `discount` a decision - r_max / (1 - discount) - times `share`. At the foundation's
+                /// discount of 0.983 a perfect tracker's is 5 / 0.017 = 294, the return of about 59 decisions, two
+                /// seconds; half of it, 147. A discount of 1 has no such sum: 0.
+                pub fn horizonValue(
+                    share: f32,
+                    scales: rbt.SuperMimicScales,
+                    discount: f32,
+                ) f32 {
+                    const is_summable: bool = discount < 1;
+                    if (!is_summable) {
+                        return 0;
+                    }
+                    const perfect_step: f32 = scales.maxStepTracking();
+                    const perfect_return: f32 = perfect_step / (1.0 - discount);
+                    return share * perfect_return;
+                }
+            };
+
+            /// THE WAY BACK UNDER THE DISTANCE: the rows of the policy's batch inside a return - a character that lost
+            /// its reference and is on its way back to it - learned under SuperTrack's distance from the goal, bounded
+            /// far from it (`zn_mlp.latBoundedDistanceBackward`), in place of the reward (`RewardLoss`). There the
+            /// reward has no gradient to give: each of its tracking terms is the exponential of minus its error and
+            /// is flat far from the reference, and the survival that weighs every state is near 0 once its soft
+            /// termination has passed. The distance's pull points back from anywhere, and bounded, it pulls a fallen
+            /// character no harder than a stumbling one. `rows_at` in acts holds each row's flag, [row] - 1 inside a
+            /// return - gathered with the policy's starts (`ResidentData.gather`); `weight` scales the distance's pull
+            /// against the reward's, and `scale` is the distance at which it stops growing, in the normaliser's units
+            /// over the state's features.
+            pub const ReturnDistance = struct {
+                rows_at: u32,
+                weight: f32,
+                scale: f32,
+            };
+
+            /// THE CRITIC OF SUPERMIMIC's REWARD (XMimic's): a network estimating the discounted reward still to come
+            /// from a state, read along every policy rollout.
+            ///
+            /// ITS INPUTS: for each of the rollout's states, the start and the `steps` imagined ones, [its features |
+            /// its goal | its view of its tracking] (`zn_mlp.lat_critic_inputs`, `rbt.superMimicCriticErrors`) at
+            /// `inputs_at` in acts, [state][row][`width`], written after each rollout's forward
+            /// (`recordCriticInputs`). The rollout's own blocks lack its two ends, which the policy's starts' gather
+            /// writes with it (`zn_mlp.latGatherCriticEnds`): the reference at the start's own frame - its features
+            /// [row][features] at `start_reference_at`, its root [row][pose] at `start_root_at` - and the reference a
+            /// decision past the horizon, the last state's goal, its features [row][features] at `last_goal_at`.
+            ///
+            /// ITS NETWORK (XMimic's `critic_init`): `width` -> 256 -> 128 -> 1, ELU between the layers, started as
+            /// PyTorch starts a linear layer (`zn.InitScheme.fan_in_uniform`, `writeStartingParams`), its last layer
+            /// not zeroed - its parameters one range of params, [`network_params_start`, `network_params_end`).
+            ///
+            /// ITS RUNNING NORMALISER (XMimic's `rn_update`, `rn_apply`): each input column's moments at `moments_at`
+            /// in params, [count | mean | variance] `width` each, from a count of 0, a mean of 0 and a variance of 1,
+            /// given every state of each rollout (`zn_mlp.lat_critic_moments`) until they hold the shape's
+            /// `moments_limit`; and the affine its first layer reads its inputs through at `affine_at`, [shift | scale]
+            /// `width` each - (x - mean) / sqrt(var + eps^2) (`zn_mlp.inputAffine`) - written from the moments.
+            ///
+            /// ITS VALUES: the network over every state of the rollout, V(s_0) .. V(s_steps), at `valuesAt` in acts,
+            /// [state][row], after the normaliser has been given the rollout (`criticValues`).
+            ///
+            /// ITS FIT (XMimic's critic phase, `LatentKit.trainRewardCritic`), after each policy update, on the
+            /// rollout's `transitions` - its states s_0 .. s_(steps - 1), each with the step that leaves it, steps x
+            /// rows of them: each step's reward as the policy's loss counted it at `rewards_at` and each state's
+            /// lambda-return at `targets_at`, both [step][row] in acts, walked back with the running advantage at
+            /// `running_at` [row]; then `Fit.epochs` passes, each in a fresh order - the table at `orders_at`,
+            /// [epoch][transition] in acts, from the host's draw (`order`, its copy for the upload in `table`) - cut
+            /// into `Fit.minibatches` minibatches, each gathered into `fit_inputs_at` and `fit_targets_at` and
+            /// fitted (`fitting`, the error's gradient at its outputs at `fit_outputs_gradient_at` in dacts) by the
+            /// critic's own optimiser over its network's parameters (`optimizer`).
+            ///
+            /// ITS BOOTSTRAP (XMimic's `v_boot`), inside the policy's loss: the network over each row's last state, its
+            /// normaliser and weights as they stand before the update (`bootstrap`, over `rows` rows from
+            /// `bootstrapInputsAt`), its value the return past the horizon the survival's walk starts from
+            /// (`zn_mlp.lat_survival`); the loss's gradient with respect to it at `bootstrap_gradient_at` in dacts
+            /// [row], taken back through the network, its weights held, to the input's gradient
+            /// (`bootstrap.inputsGradientOffset`) and from there into the state (`LatentKit.bootstrapGrad`).
+            pub const RewardCritic = struct {
+                start_reference_at: u32,
+                start_root_at: u32,
+                last_goal_at: u32,
+                inputs_at: u32,
+                /// Numbers in each state's input (`zn_mlp.latCriticWidth`).
+                width: u32,
+                /// The rollout's states, `steps` + 1, and its rows.
+                states: u32,
+                rows: u32,
+                shape: Shape,
+                network: kit_mlp.KitNetwork(M),
+                network_params_start: u32,
+                network_params_end: u32,
+                moments_at: u32,
+                affine_at: u32,
+                /// The network over every state's input, forward only: (`steps` + 1) x rows rows, the inputs read
+                /// through the affine.
+                values: kit_mlp.KitNetwork(M).Application,
+                fit: Fit,
+                /// The states fitted: steps x rows.
+                transitions: u32,
+                rewards_at: u32,
+                targets_at: u32,
+                running_at: u32,
+                orders_at: u32,
+                fit_inputs_at: u32,
+                fit_targets_at: u32,
+                fit_outputs_gradient_at: u32,
+                /// The network over one minibatch's inputs, to its parameters' gradients alone (`ApplicationUse.fit`):
+                /// `minibatchRows` rows, the inputs read through the affine.
+                fitting: kit_mlp.KitNetwork(M).Application,
+                optimizer: kit_mlp.ClippedAdam,
+                /// The host's draw of each epoch's order (`zimrrl.MinibatchOrder`: a permutation of the transitions,
+                /// named by its generator and its epoch), and the table of every epoch's, as floats, uploaded at once.
+                order: zrl.MinibatchOrder,
+                table: []f32,
+                /// The network over each row's last state, forward and back to its input (`ApplicationUse`'s
+                /// `forward_and_backward`, its parameters held when it is taken back): `rows` rows, the inputs read
+                /// through the affine.
+                bootstrap: kit_mlp.KitNetwork(M).Application,
+                bootstrap_gradient_at: u32,
+
+                /// XMimic's critic: its hidden widths, its inputs' epsilon (`rn_apply`'s 1e-2) and the count past which
+                /// its normaliser stays as it is (`rn_update`'s 2e8).
+                pub const Shape = struct {
+                    hidden: [2]u32 = .{ 256, 128 },
+                    inputs_epsilon: f32 = 1.0e-2,
+                    moments_limit: f32 = 2.0e8,
+                };
+
+                /// XMimic's critic's fit (`critic_update`): its returns' lambda a decision - XMimic's 0.95 a 50 Hz
+                /// step, the same horizon in seconds at 30 decisions a second - and its passes: `epochs` over the
+                /// transitions, each cut into `minibatches`, each minibatch a step of Adam (`beta1`, `beta2`,
+                /// `epsilon`) on its mean squared error, the gradient's length bounded at `gradient_clip`.
+                pub const Fit = struct {
+                    lambda: f32 = 0.918,
+                    epochs: u32 = 5,
+                    minibatches: u32 = 4,
+                    gradient_clip: f32 = 1.0,
+                    beta1: f32 = 0.9,
+                    beta2: f32 = 0.999,
+                    epsilon: f32 = 1.0e-8,
+                };
+
+                /// The critic for a rollout of `steps` decisions over `rows` rows, a model of `bodies` bodies and its
+                /// `features` features, fitted as `fit` says: its regions in acts and dacts, its network's parameters
+                /// then its normaliser's in params, its network's applications - over every state, and over a
+                /// minibatch - and its optimiser. Memory: the layers' and the applications' lists, the order and its
+                /// table in `arena`, which owns them.
+                pub fn init(
+                    arena: Allocator,
+                    layout: *kit_mlp.KitLayout,
+                    steps: u32,
+                    rows: u32,
+                    features: u32,
+                    bodies: u32,
+                    shape: Shape,
+                    fit: Fit,
+                ) !RewardCritic {
+                    const width: u32 = M.latCriticWidth(features, bodies);
+                    const states: u32 = steps + 1;
+                    const start_reference_at: u32 = layout.reserveActs(rows * features);
+                    const start_root_at: u32 = layout.reserveActs(rows * M.lat_root_pose_numbers);
+                    const last_goal_at: u32 = layout.reserveActs(rows * features);
+                    const inputs_at: u32 = layout.reserveActs(states * rows * width);
+                    // The network's parameters as one range - what its optimiser steps - then its normaliser's, which
+                    // the folds write and no gradient reaches.
+                    const network_params_start: u32 = layout.params_floats;
+                    const value_width: u32 = 1;
+                    const network: kit_mlp.KitNetwork(M) =
+                        try .initDense(arena, layout, width, &shape.hidden, value_width, .elu);
+                    const network_params_end: u32 = layout.params_floats;
+                    const moments_at: u32 = layout.reserveParams(3 * width);
+                    const affine_at: u32 = layout.reserveParams(2 * width);
+                    var values: kit_mlp.KitNetwork(M).Application =
+                        try network.forwardOnlyApplication(arena, layout, states * rows);
+                    values.inputs_affine = affine_at;
+                    // The fit: the transitions' rewards, returns and running advantage, every epoch's order, then a
+                    // minibatch's inputs, targets and application - a quarter of the transitions, the last one
+                    // shorter when they do not divide.
+                    const transitions: u32 = steps * rows;
+                    const minibatch_rows: u32 = (transitions + fit.minibatches - 1) / fit.minibatches;
+                    const rewards_at: u32 = layout.reserveActs(transitions);
+                    const targets_at: u32 = layout.reserveActs(transitions);
+                    const running_at: u32 = layout.reserveActs(rows);
+                    const orders_at: u32 = layout.reserveActs(fit.epochs * transitions);
+                    const fit_inputs_at: u32 = layout.reserveActs(minibatch_rows * width);
+                    const fit_targets_at: u32 = layout.reserveActs(minibatch_rows);
+                    var fitting: kit_mlp.KitNetwork(M).Application =
+                        try network.fitApplication(arena, layout, minibatch_rows);
+                    fitting.inputs_affine = affine_at;
+                    const fit_outputs_gradient_at: u32 = layout.reserveDacts(minibatch_rows);
+                    const network_params_count: u32 = network_params_end - network_params_start;
+                    const optimizer: kit_mlp.ClippedAdam = .reserve(layout, network_params_start, network_params_count);
+                    const order: zrl.MinibatchOrder = try .init(arena, transitions, minibatch_rows);
+                    const table: []f32 = try arena.alloc(f32, fit.epochs * transitions);
+                    // The bootstrap: the network over a row's last state, its gradient taken back to the input.
+                    var bootstrap: kit_mlp.KitNetwork(M).Application = try network.application(arena, layout, rows);
+                    bootstrap.inputs_affine = affine_at;
+                    const bootstrap_gradient_at: u32 = layout.reserveDacts(rows);
+                    return .{
+                        .start_reference_at = start_reference_at,
+                        .start_root_at = start_root_at,
+                        .last_goal_at = last_goal_at,
+                        .inputs_at = inputs_at,
+                        .width = width,
+                        .states = states,
+                        .rows = rows,
+                        .shape = shape,
+                        .network = network,
+                        .network_params_start = network_params_start,
+                        .network_params_end = network_params_end,
+                        .moments_at = moments_at,
+                        .affine_at = affine_at,
+                        .values = values,
+                        .fit = fit,
+                        .transitions = transitions,
+                        .rewards_at = rewards_at,
+                        .targets_at = targets_at,
+                        .running_at = running_at,
+                        .orders_at = orders_at,
+                        .fit_inputs_at = fit_inputs_at,
+                        .fit_targets_at = fit_targets_at,
+                        .fit_outputs_gradient_at = fit_outputs_gradient_at,
+                        .fitting = fitting,
+                        .optimizer = optimizer,
+                        .order = order,
+                        .table = table,
+                        .bootstrap = bootstrap,
+                        .bootstrap_gradient_at = bootstrap_gradient_at,
+                    };
+                }
+
+                /// The critic's starting numbers into `params`, the host's copy of the parameter buffer: its network
+                /// drawn from `rng` as PyTorch starts a linear layer - weights and biases uniform within
+                /// 1 / sqrt(fan-in), each layer from its own split of `rng` - and its normaliser's moments at XMimic's
+                /// start (`rn_init`): no count, a mean of 0 and a variance of 1 for every column. The affine between
+                /// them a fold of no rows writes (`LatentKit.foldCriticMoments`). Memory: the drawn layers in `arena`.
+                pub fn writeStartingParams(
+                    critic: RewardCritic,
+                    arena: Allocator,
+                    rng: zn.Rng,
+                    params: []f32,
+                ) !void {
+                    const layer_count: usize = critic.network.layers.len;
+                    const dense_layers: []zn.Dense(f32) = try arena.alloc(zn.Dense(f32), layer_count);
+                    for (dense_layers, critic.network.layers, 0..) |*dense_layer, layer, layer_index| {
+                        const layer_rng: zn.Rng = rng.split(@intCast(layer_index));
+                        dense_layer.* = try zn.Dense(f32).init(
+                            arena,
+                            layer_rng,
+                            layer.input_width,
+                            layer.output_width,
+                            .fan_in_uniform,
+                        );
+                    }
+                    critic.network.writeDenseParams(dense_layers, params);
+                    const width: usize = critic.width;
+                    const moments: []f32 = params[critic.moments_at..][0 .. 3 * width];
+                    @memset(moments[0 .. 2 * width], 0);
+                    @memset(moments[2 * width ..], 1);
+                }
+
+                /// Where its values are after `LatentKit.criticValues`: [state][row] in acts.
+                pub fn valuesAt(critic: RewardCritic) u32 {
+                    return critic.values.outputsOffset();
+                }
+
+                /// Where the inputs of the rollout's last state are, [row][`width`] in acts: the bootstrap's.
+                pub fn bootstrapInputsAt(critic: RewardCritic) u32 {
+                    const last_state: u32 = critic.states - 1;
+                    return critic.inputs_at + last_state * critic.rows * critic.width;
+                }
+
+                /// The most transitions a minibatch holds.
+                pub fn minibatchRows(critic: RewardCritic) u32 {
+                    return critic.fitting.row_count;
+                }
+
+                /// The minibatches an epoch cuts (`zimrrl.MinibatchOrder.strides`), of `minibatchRows` but the last,
+                /// shorter when they do not divide: `Fit.minibatches` - fewer only for a handful of transitions, where
+                /// rounding a minibatch up leaves nothing for the last.
+                pub fn epochMinibatches(critic: RewardCritic) u32 {
+                    return @intCast(critic.order.strides());
+                }
+
+                /// The optimiser's steps one fit takes: a step a minibatch, every epoch.
+                pub fn fitUpdates(critic: RewardCritic) u32 {
+                    return critic.fit.epochs * critic.epochMinibatches();
+                }
+            };
 
             /// The floats the roots' block takes, for a kit's `steps` and `rows`: the root at each of the rollout's
             /// steps + 1 states.
@@ -2423,9 +3158,59 @@ pub fn LatentKit(comptime M: type) type {
                 return 2 * steps * rows;
             }
 
+            /// The floats the reward's block takes for the log (`ImaginedReward.at`): its numbers per state rolled.
+            pub fn rewardBlockFloats(steps: u32, rows: u32) u32 {
+                return M.lat_reward_numbers * steps * rows;
+            }
+
+            /// The floats the goals' reference feet take (`ImaginedContacts.at`): two contacts and two heights per
+            /// state rolled.
+            pub fn contactBlockFloats(steps: u32, rows: u32) u32 {
+                return M.lat_table_contacts * steps * rows;
+            }
+
+            /// The floats the reward's pose gradients take (`RewardLoss.pose_gradient_at`): a root's gradient per state
+            /// rolled.
+            pub fn rewardPoseGradientFloats(steps: u32, rows: u32) u32 {
+                return steps * rows * M.lat_root_gradient_numbers;
+            }
+
+            /// The floats the survival takes (`RewardLoss.survival_at`): a survival per state rolled, then one per row
+            /// past the horizon.
+            pub fn survivalBlockFloats(steps: u32, rows: u32) u32 {
+                return (steps + 1) * rows;
+            }
+
+            /// The floats the terminations' gradients take (`RewardLoss.termination_gradient_at`): one per state
+            /// rolled.
+            pub fn terminationGradientFloats(steps: u32, rows: u32) u32 {
+                return steps * rows;
+            }
+
+            /// Where the goals' reference contacts are (`ImaginedContacts.at`), or 0 where the reward charges no
+            /// contact term: the gathers' `lat_contacts_off`.
+            pub fn contactsOffset(root: ImaginedRoot) u32 {
+                const reward: ImaginedReward = root.reward orelse return 0;
+                const contacts: ImaginedContacts = reward.contacts orelse return 0;
+                return contacts.at;
+            }
+
+            /// The rows inside a return learned under the distance (`ReturnDistance`), where the reward is the loss
+            /// and has them.
+            pub fn returnDistance(root: ImaginedRoot) ?ReturnDistance {
+                const reward_loss: RewardLoss = root.reward_loss orelse return null;
+                return reward_loss.return_distance;
+            }
+
             /// Whether the policy's loss charges the root's drift.
             pub fn hasCost(root: ImaginedRoot) bool {
                 return root.position_weight != 0 or root.rotation_weight != 0;
+            }
+
+            /// Whether the policy's gradient passes through the root: from the root target it reads, from the root's
+            /// cost, or from the reward of the bodies hung from it.
+            pub fn backpropagates(root: ImaginedRoot) bool {
+                return root.feeds_policy or root.hasCost() or root.reward_loss != null;
             }
 
             /// Where the root's gradient is carried in a kit that differentiates its rollouts (the training kit's).
@@ -2437,18 +3222,25 @@ pub fn LatentKit(comptime M: type) type {
 
             /// THE ROOT IMAGINED IN A PLANNER's KIT, as `root` imagines it in the training kit's rollouts - the same
             /// columns, step and cost's weights - with blocks of its own for that kit's `steps` and `rows`, reserved in
-            /// `layout`: a planner's rollouts are scored, never differentiated, and no drift is measured there.
+            /// `layout`: a planner's rollouts are scored, never differentiated, and no drift or reward is measured
+            /// there. None where the policy reads no root target: a root imagined for the reward alone is the
+            /// training kit's.
             pub fn forPlans(
                 root: ImaginedRoot,
                 layout: *kit_mlp.KitLayout,
                 steps: u32,
                 rows: u32,
-            ) ImaginedRoot {
+            ) ?ImaginedRoot {
+                if (!root.feeds_policy) {
+                    return null;
+                }
                 var plans_root: ImaginedRoot = root;
                 plans_root.roots_at = layout.reserveActs(rootBlockFloats(steps, rows));
                 plans_root.goal_roots_at = layout.reserveActs(goalRootBlockFloats(steps, rows));
                 plans_root.gradient_at = null;
                 plans_root.drift_at = null;
+                plans_root.reward = null;
+                plans_root.reward_loss = null;
                 return plans_root;
             }
 
@@ -2729,7 +3521,8 @@ pub fn LatentKit(comptime M: type) type {
         /// Walking back from the last step: a step's change has exactly the next state's gradient
         /// (z' = z + change), so layer 3 reads dZ_{k+1} directly. Through the three layers, weight
         /// gradients ACCUMULATED across steps; then a state's own gradient is its loss term, plus
-        /// the next state's (the residual path, `add_block`), plus what came back through the
+        /// the next state's (the residual path, `carryStateGradient` - each feature's kept share of
+        /// it, where the output is a projected state), plus what came back through the
         /// network into its block's z columns (`lat_take`).
         pub fn backward(self: Self) void {
             self.zeroHeadGradients();
@@ -2755,12 +3548,7 @@ pub fn LatentKit(comptime M: type) type {
                 // State k's gradient: its own loss term, the residual path, and the network path.
                 self.mse(k);
                 self.weighLoss(k);
-                self.pipe.params = .{
-                    .count = self.rows * self.features,
-                    .dy_off = self.blockDZ(k),
-                    .dx_off = self.blockDZ(k + 1),
-                };
-                self.pipe.run("add_block", self.rows * self.features);
+                self.carryStateGradient(k);
                 self.pipe.params = .{
                     .rows = self.rows,
                     .count = self.features,
@@ -2780,6 +3568,7 @@ pub fn LatentKit(comptime M: type) type {
             // The step that led to state k is step k - 1; a step that takes a share of its head's projection scales its
             // change's gradient by that share.
             const step_scale: f32 = self.stepScale(k - 1);
+            const output_statistics_at: ?u32 = self.outputStatisticsAt();
             if (step_scale != 1.0) {
                 self.pipe.params = .{
                     .rows = self.rows,
@@ -2787,22 +3576,61 @@ pub fn LatentKit(comptime M: type) type {
                     .x_off = self.blockDZ(k),
                     .y_off = self.dchange_at,
                     .lat_step_scale = step_scale,
-                    .lat_increments_on = if (self.increments_at != null) 1 else 0,
-                    .lat_increments_at = self.increments_at orelse 0,
+                    .lat_increments_on = if (output_statistics_at != null) 1 else 0,
+                    .lat_increments_at = output_statistics_at orelse 0,
                 };
                 self.pipe.run("lat_step_gradient", self.rows * self.features);
                 return self.dchange_at;
             }
-            const increments_at: u32 = self.increments_at orelse return self.blockDZ(k);
+            // The output's spreads are the second block of its statistics - the change's, or the projected state's,
+            // where each is the feature's share of its projection's spread: z' = keep x z + mean + spread x output
+            // either way, so d output = spread x dz'.
+            const statistics_at: u32 = output_statistics_at orelse return self.blockDZ(k);
             self.pipe.params = .{
                 .rows = self.rows,
                 .count = self.features,
                 .x_off = self.blockDZ(k),
                 .y_off = self.dchange_at,
-                .u_off = increments_at + self.features,
+                .u_off = statistics_at + self.features,
             };
             self.pipe.run("lat_scale_columns", self.rows * self.features);
             return self.dchange_at;
+        }
+
+        /// Where the statistics the network's output is read by are, in acts (`lat_advance`): the projected state's
+        /// where the output is one (`anchor_at`), else the change's (`increments_at`) - or null, the output the
+        /// change itself.
+        fn outputStatisticsAt(self: Self) ?u32 {
+            if (self.anchor_at) |anchor_at| {
+                return anchor_at;
+            }
+            return self.increments_at;
+        }
+
+        /// THE RESIDUAL PATH, BACKWARD: state k's gradient gains what state k + 1's sends straight back to it. With
+        /// the output the change, z' = z + change, that is all of it (`add_block`). With the output a projected
+        /// state, z' = keep x z + ..., it is each feature's kept share of it (`anchor_at`'s third block) - scaled
+        /// into the change's gradient's block, which the world model's backward of this step has read and no longer
+        /// needs.
+        fn carryStateGradient(self: Self, k: u32) void {
+            var carried_at: u32 = self.blockDZ(k + 1);
+            if (self.anchor_at) |anchor_at| {
+                self.pipe.params = .{
+                    .rows = self.rows,
+                    .count = self.features,
+                    .x_off = carried_at,
+                    .y_off = self.dchange_at,
+                    .u_off = anchor_at + 2 * self.features,
+                };
+                self.pipe.run("lat_scale_columns", self.rows * self.features);
+                carried_at = self.dchange_at;
+            }
+            self.pipe.params = .{
+                .count = self.rows * self.features,
+                .dy_off = self.blockDZ(k),
+                .dx_off = carried_at,
+            };
+            self.pipe.run("add_block", self.rows * self.features);
         }
 
         /// State k's loss term weighed feature by feature (`loss_weights_at`), in place, when the learner weighs them.
@@ -2884,6 +3712,7 @@ pub fn LatentKit(comptime M: type) type {
         /// and Adam on the policy's weights - epsilon carrying the steps, as for the world model.
         pub fn policyTrainStep(self: Self, rate: f32, t: u32) void {
             self.forward();
+            self.recordCriticInputs();
             self.policyBackward();
             // For the log: how hard the rollout presses against the failure rule - measured in raw units, so only
             // where the kit holds the feature normaliser (a learner's does) - and what the critic says lies beyond
@@ -2911,14 +3740,18 @@ pub fn LatentKit(comptime M: type) type {
                 });
             }
             // For the log: how far the rollout's states are from the goals, through the world model - and with the root
-            // imagined, how far the root drifted from the reference's.
+            // imagined, on the update the log keeps, how far the root drifted from the reference's and the reward in
+            // imagination (`runs_log_kernels`).
             self.recordStat("policy_tracking_loss", "stat_mean_square_difference", .{
                 .rows = self.steps * self.rows * self.features,
                 .x_off = self.z_at,
                 .t_off = self.g_at,
             });
             if (self.imagined_root) |root| {
-                self.recordRootDrift(root);
+                if (self.runs_log_kernels) {
+                    self.recordRootDrift(root);
+                    self.recordSuperMimicReward(root);
+                }
             }
             // The policy's Adam, as always - epsilon carrying the steps: the gradient is a sum over the horizon; and a
             // flow actor's: teacher 1's gradient when it learns from the rollout (`policyBackward` wrote it), the
@@ -2927,7 +3760,7 @@ pub fn LatentKit(comptime M: type) type {
             const horizon: f32 = @floatFromInt(self.steps);
             self.stepPolicy(rate, t, horizon);
             if (self.flow_actor) |flow_actor| {
-                const dpg_wrote: bool = flow_actor.learnsFromRollout();
+                const dpg_wrote: bool = flow_actor.rolloutTeaches();
                 const distillation_wrote: bool = self.distillFlow(flow_actor, dpg_wrote);
                 const fpo_wrote: bool = self.fpoFlow(flow_actor, dpg_wrote or distillation_wrote);
                 const gradient_written: bool = dpg_wrote or distillation_wrote or fpo_wrote;
@@ -3083,11 +3916,37 @@ pub fn LatentKit(comptime M: type) type {
             self.pipe.run("mse_value", 1);
         }
 
+        /// THE WINDOWS CUT WHERE THEY LEAVE THEIR FIRST RECORD's SEGMENT (`world_counted_at`), after the rollout over
+        /// their recorded actions (`forwardRecorded`): each prediction past its row's count made equal to its target
+        /// (`zn_mlp.lat_world_cut`). Its error is then exactly 0 - its share of the loss, of the loss's gradient
+        /// (`mse_bwd`) and of every logged error - and so is the gradient that reaches back through it, while the
+        /// counted steps' predictions, each from those before it, are as the rollout made them. XMimic's mask: its
+        /// loss sums the counted steps' errors over the batch's windows (`wm_loss`'s `(e * mask).sum() / B`), the
+        /// cut ones at 0. Nothing for a batch with no counts.
+        pub fn cutWindows(self: Self) void {
+            const counted_at: u32 = self.world_counted_at orelse return;
+            const value_count: u32 = self.world_steps * self.rows * self.features;
+            const steps_per_block: u32 = 1;
+            self.pipe.params = .{
+                .rows = self.rows,
+                .count = self.features,
+                .lat_steps = self.world_steps,
+                .col = steps_per_block,
+                .x_off = self.z_at,
+                .t_off = self.t_at,
+                .mask_off = counted_at,
+            };
+            self.pipe.run("lat_world_cut", value_count);
+        }
+
         /// One training step of the latent model on the kit, inputs and targets staged: the
         /// rollout forward, backward through it, and Adam - `t` counting from 1.
         pub fn trainStep(self: Self, rate: f32, t: u32) void {
             // The RECORDED actions: see `forwardRecorded`.
             self.forwardRecorded();
+            // Windows drawn across cuts: each step past a row's count given its recorded state, so that no loss,
+            // gradient or log of the window reads it.
+            self.cutWindows();
             self.recordWorldModelLoss();
             self.backward();
             self.stepWorld(rate, t);
@@ -3104,6 +3963,7 @@ pub fn LatentKit(comptime M: type) type {
                     .recorded_states_at = self.blockT(1),
                     .world_prediction_at = self.blockZ(skip_model.span),
                     .recorded_at_span = self.blockT(skip_model.span),
+                    .counted_at = self.world_counted_at,
                 }, rate, t);
             }
         }
@@ -3199,18 +4059,125 @@ pub fn LatentKit(comptime M: type) type {
                 .one_step => {
                     self.recordStat("world_model_loss", "stat_mean_square_difference", inputs);
                     self.recordWorldLossInUnits();
+                    self.recordLossTally();
+                    if (self.runs_log_kernels) {
+                        self.recordWorldModelInReward();
+                    }
                 },
                 .skip => self.recordStat("skip_head_loss", "stat_mean_square_difference", inputs),
                 .skip_consistency => self.recordStat("skip_consistency_loss", "stat_mean_square_difference", inputs),
             }
         }
 
+        /// THE UPDATE's LOSS INTO ITS SOURCE's TALLY FOR THE ROUND (`DeviceStats.world_updates_on_characters`,
+        /// `zn_mlp.stat_loss_tally`): the one-step loss just recorded, in the clips' units (`world_model_loss`) and in
+        /// its own (`world_loss`), folded into the running means of the batch's source (`world_batch_source`) -
+        /// restarted at that source's first update of the round (`loss_tallies_restart`). Nothing without the log's
+        /// block.
+        fn recordLossTally(self: Self) void {
+            const block_at: u32 = self.stats_at orelse return;
+            const source_index: usize = @backingInt(self.world_batch_source);
+            const tally_continues: u32 = if (self.loss_tallies_restart[source_index]) 0 else 1;
+            const inputs: M.Params = .{
+                .x_off = block_at + DeviceStats.slot("world_model_loss"),
+                .y_off = block_at + DeviceStats.slot("world_loss"),
+                .accumulate = tally_continues,
+            };
+            switch (self.world_batch_source) {
+                .characters => self.recordStat("world_updates_on_characters", "stat_loss_tally", inputs),
+                .lookaheads => self.recordStat("world_updates_on_lookaheads", "stat_loss_tally", inputs),
+            }
+        }
+
+        /// THE WORLD MODEL IN THE REWARD's UNITS for the log (`DeviceStats.world_super_mimic_reward`,
+        /// `world_tilt_error_up`, `world_tilt_error_root`), after its rollout over a window's recorded actions
+        /// (`forwardRecorded`): the root moved through that rollout from the window's first recorded root by the
+        /// velocities the world model predicted (`imaginedRootStep`, no target written); then
+        ///
+        ///     its reward        SuperMimic's reward of every predicted state against the recorded one - the bodies of
+        ///                       each hung from its own root, the integrated one and the recorded one (the gather put
+        ///                       a window of records' roots in the second block) - at the judge's scales: how well
+        ///                       the model predicts in the measure the characters are judged by, where its loss
+        ///                       weighs every feature by the normaliser's spreads
+        ///     its tilt, twice   the world's up as each predicted state's root sees it, from the predicted `up`
+        ///                       feature and from the integrated root's rotation, each against the recorded `up`
+        ///                       (`zn_mlp.lat_world_tilt`) - which of the two predicts the character's lean better
+        ///
+        /// each its mean and deviation over the window's steps and rows. The reward's and the drift's blocks are the
+        /// policy's rollout's, borrowed: a world model's window is no longer than the policy's horizon, and the
+        /// policy's statistics are recorded before its next window is. Nothing without the reward in imagination.
+        fn recordWorldModelInReward(self: Self) void {
+            const root: ImaginedRoot = self.imagined_root orelse return;
+            const reward: ImaginedRoot.ImaginedReward = root.reward orelse return;
+            const tilt_at: u32 = root.drift_at orelse return;
+            const fits: bool = self.world_steps <= self.steps;
+            assertf(fits, @src(), "a world model's window of {d} steps, a policy's horizon of {d}", .{
+                self.world_steps,
+                self.steps,
+            });
+            // The root through the rollout over recorded actions, from the window's first recorded root.
+            const writes_target: bool = false;
+            for (1..self.world_steps + 1) |step| {
+                const k: u32 = @intCast(step);
+                self.imaginedRootStep(root, k, writes_target);
+            }
+            const count: u32 = self.world_steps * self.rows;
+            const window_inputs: M.Params = .{
+                .rows = self.rows,
+                .lat_steps = self.world_steps,
+                .lat_features = self.features,
+                .norm_off = self.normaliserOffset(),
+                .x_off = self.z_at,
+                .t_off = self.t_at,
+                .y_off = reward.at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+            };
+            self.pipe.params =
+                M.withSuperMimicReward(window_inputs, reward.bodies, reward.root_body, reward.scales, reward.fall);
+            self.pipe.run("lat_super_mimic_reward", count);
+            const total_block: u32 = @backingInt(M.LatRewardNumber.total);
+            self.recordWindowStat("world_super_mimic_reward", reward.at + total_block * count);
+            var tilt_inputs: M.Params = window_inputs;
+            tilt_inputs.y_off = tilt_at;
+            tilt_inputs.lat_up_column = reward.up_column;
+            self.pipe.params = tilt_inputs;
+            self.pipe.run("lat_world_tilt", count);
+            self.recordWindowStat("world_tilt_error_up", tilt_at);
+            self.recordWindowStat("world_tilt_error_root", tilt_at + count);
+        }
+
+        /// A NUMBER A STEP OF EVERY WINDOW, [step][row] at acts `numbers_at`, into the log as its mean and deviation
+        /// (`field`): over every one (`stat_mean_and_deviation`), or, for a batch drawn across cuts
+        /// (`world_counted_at`), over the steps each row's count reaches (`stat_counted_mean_and_deviation`) - a cut
+        /// step's number read off a state given its record is no measure of the model.
+        fn recordWindowStat(
+            self: Self,
+            comptime field: []const u8,
+            numbers_at: u32,
+        ) void {
+            const count: u32 = self.world_steps * self.rows;
+            const counted_at: u32 = self.world_counted_at orelse {
+                self.recordStat(field, "stat_mean_and_deviation", .{ .rows = count, .x_off = numbers_at });
+                return;
+            };
+            self.recordStat(field, "stat_counted_mean_and_deviation", .{
+                .rows = self.rows,
+                .lat_steps = self.world_steps,
+                .x_off = numbers_at,
+                .mask_off = counted_at,
+            });
+        }
+
         /// THE WORLD MODEL's LOSS IN ITS OWN UNITS for the log (`DeviceStats.world_loss` to `world_loss_up`): the
         /// rollout's predictions against the recorded states, each feature's error weighed by its loss weight, as the
         /// window's mean step, its last step and by kind of feature. Nothing without loss weights or the kinds' table.
+        /// A batch drawn across cuts (`world_counted_at`) counts its cut steps at 0 in the means over every step, as
+        /// XMimic's `wm` does, and its last step's mean over the rows whose count reaches it, as its `wm8` does.
         fn recordWorldLossInUnits(self: Self) void {
             const loss_weights_at: u32 = self.loss_weights_at orelse return;
             const feature_kinds_at: u32 = self.feature_kinds_at orelse return;
+            const row_mask: M.RowMask = if (self.world_counted_at != null) .counting_column else .every_row;
             self.recordStat("world_loss", "stat_world_loss_in_units", .{
                 .rows = self.rows,
                 .count = self.features,
@@ -3219,6 +4186,8 @@ pub fn LatentKit(comptime M: type) type {
                 .t_off = self.t_at,
                 .u_off = loss_weights_at,
                 .z_off = feature_kinds_at,
+                .row_mask = @backingInt(row_mask),
+                .mask_off = self.world_counted_at orelse 0,
             });
         }
 
@@ -3285,12 +4254,28 @@ pub fn LatentKit(comptime M: type) type {
             self.pipe.params = .{ .rows = self.rows * self.actions, .y_off = self.applied_gradient_at };
             self.pipe.run("zero_gradient_rows", self.rows * self.actions);
             // The root's gradient, carried from each decision to the one before: none past the last.
-            if (self.imagined_root) |root| {
+            const backward_root: ?ImaginedRoot = if (self.imagined_root) |root|
+                if (root.backpropagates()) root else null
+            else
+                null;
+            if (backward_root) |root| {
                 const carried_floats: u32 = self.rows * M.lat_root_gradient_numbers;
                 self.pipe.params = .{ .rows = carried_floats, .y_off = root.carriedGradientAt() };
                 self.pipe.run("zero_gradient_rows", carried_floats);
             }
-            self.trackingGrad(step);
+            // SUPERMIMIC's REWARD AS THE LOSS (`ImaginedRoot.RewardLoss`): every rolled state's gradient at once,
+            // before the walk back - its features' into the states' gradients, its root pose's for the root's chain to
+            // read state by state - in place of SuperTrack's distance, which is then charged nowhere.
+            const reward_loss: ?ImaginedRoot.RewardLoss = if (backward_root) |root| root.reward_loss else null;
+            if (reward_loss) |reward_as_loss| {
+                self.rewardSurvival(backward_root.?, reward_as_loss);
+                self.rewardGrad(backward_root.?, reward_as_loss);
+                if (reward_as_loss.critic) |critic| {
+                    self.bootstrapGrad(backward_root.?, reward_as_loss, critic);
+                }
+            } else {
+                self.trackingGrad(step);
+            }
             self.barrierGrad(step);
             // The window's last state also carries the cost after the window: the critic's value tail.
             if (self.value_tail) |value_tail| {
@@ -3301,7 +4286,7 @@ pub fn LatentKit(comptime M: type) type {
                 value_tail.addGradient(self.pipe, goals_at, states_at, self.blockDZ(step), decode_values);
             }
             // And the root's cost there, back through the step that moved the root: no policy step reads its target.
-            if (self.imagined_root) |root| {
+            if (backward_root) |root| {
                 const read_by_policy: bool = false;
                 self.imaginedRootBackward(root, step, read_by_policy);
             }
@@ -3326,6 +4311,8 @@ pub fn LatentKit(comptime M: type) type {
                 const has_next_step: bool = k + 1 < self.steps;
                 const previous_raw: u32 = if (has_previous_step) raw - step_actions else raw;
                 const next_raw: u32 = if (has_next_step) raw + step_actions else raw;
+                // SuperMimic's action rate, where the loss is the reward.
+                const rate: ActionRate = if (backward_root) |root| self.actionRateAt(root, k) else .{};
                 self.pipe.params = .{
                     .rows = self.rows,
                     .count = self.actions,
@@ -3343,12 +4330,18 @@ pub fn LatentKit(comptime M: type) type {
                     .lat_stiffness_count = self.stiffness_count,
                     .lat_carry = self.filter_carry_at,
                     .lat_applied_gradient = self.applied_gradient_at,
+                    .lat_rate_previous = rate.previous,
+                    .lat_rate_next = rate.next,
+                    .lat_rate_start_off = rate.start_at,
+                    .lat_rate_survival_off = rate.survival_at,
+                    .lat_distance_rows_off = rate.distance_rows_at,
                 };
                 self.pipe.run("lat_act_bwd", self.rows * self.actions);
                 // A flow actor keeps the raw action's gradient projected onto its synergies, as its training row's
                 // cost gradient; the policy then takes the gradient as it always does.
                 if (self.flow_actor) |flow_actor| {
-                    if (flow_actor.learnsFromRollout()) {
+                    const taught_here: bool = k < flow_actor.taughtSteps(self.steps);
+                    if (flow_actor.learnsFromRollout() and taught_here) {
                         self.keepFlowCostGradient(flow_actor, k);
                     }
                 }
@@ -3369,28 +4362,30 @@ pub fn LatentKit(comptime M: type) type {
                     self.inputGrads(self.actions, hp, self.dph1_at, applied_block, self.applied_gradient_at);
                 }
                 self.inputGrads(policy_inputs, hp, self.dph1_at, self.p_at, self.dp_at);
-                // State k's gradient, from all four places - and the barrier, when there is one.
-                self.trackingGrad(k);
+                // State k's gradient, from all four places - and the barrier, when there is one. Under the reward, its
+                // share is in the state's gradient already, so nothing writes it afresh.
+                if (reward_loss == null) {
+                    self.trackingGrad(k);
+                }
                 self.barrierGrad(k);
-                self.pipe.params = .{
-                    .count = self.rows * self.features,
-                    .dy_off = self.blockDZ(k),
-                    .dx_off = self.blockDZ(k + 1),
-                };
-                self.pipe.run("add_block", self.rows * self.features);
+                self.carryStateGradient(k);
                 self.take(self.dx_at, self.inputs, k);
                 self.take(self.dp_at + self.lead, policy_inputs, k);
-                // And the root's: decision k's root target and the root's cost at state k, with every later state's,
-                // back through the root.
-                if (self.imagined_root) |root| {
-                    const read_by_policy: bool = true;
-                    self.imaginedRootBackward(root, k, read_by_policy);
+                // And the root's: decision k's root target - where the policy reads one - and the root's cost at
+                // state k, with every later state's, back through the root.
+                if (backward_root) |root| {
+                    self.imaginedRootBackward(root, k, root.feeds_policy);
                 }
             }
-            // The flow learns from every (step, row) of the rollout at once, its cost gradients now all kept.
+            // The flow learns from every (step, row) of the rollout at once, its cost gradients now all kept - or, a
+            // student, from its pose examples at the rollout's starts.
             if (self.flow_actor) |flow_actor| {
-                if (flow_actor.learnsFromRollout()) {
-                    self.flowTrainingGradient(flow_actor);
+                if (flow_actor.learning != null) {
+                    switch (flow_actor.rolloutPart()) {
+                        .corrects => self.flowTrainingGradient(flow_actor),
+                        .studies => self.studentTrainingGradient(flow_actor),
+                        .absent => {},
+                    }
                 }
             }
         }
@@ -3686,7 +4681,7 @@ pub fn LatentKit(comptime M: type) type {
             // no teacher wrote before it; added to teacher 1's otherwise.
             const overwrites: bool = learning.shares != null or !earlier_wrote;
             const writes: kit_mlp.ParameterGradients = if (overwrites) .overwrite else .add;
-            flow.flowMatchingGradient(self.pipe, trainer, distillation.weight, writes);
+            flow.flowMatchingGradient(self.pipe, trainer, distillation.weight, null, writes);
             if (learning.shares) |shares| {
                 shares.absorb(M, self.pipe, distillation.weight, !earlier_wrote);
                 self.recordStat("flow_distill_weight_gradient", "stat_copy", .{ .x_off = shares.factor_offset });
@@ -3718,26 +4713,39 @@ pub fn LatentKit(comptime M: type) type {
             self.pipe.run("synergy_project_gradient", self.rows * synergy_count);
         }
 
-        /// The flow's training rows laid out from the rollout - one per (step, row): the step's [goal | state] as its
-        /// condition, the action the flow took, the noise it took it from (the step's base noise again), a drawn
-        /// flow time - and FlowDPG's gradient over them, into the flow's weights' gradients.
+        /// The flow's training rows laid out from the rollout - one per (taught step, row): its condition
+        /// (`FlowActor.Condition`: the step's [goal | state], and for a student the action applied before the step),
+        /// the action the flow took (a student's: the policy's), the noise it took it from (the step's base noise
+        /// again; for a student, which sampled nothing, a fresh draw on the same stream), a drawn flow time - and
+        /// FlowDPG's gradient over them, into the flow's weights' gradients. The taught steps are the rollout's first
+        /// ones (`FlowActor.taughtSteps`): all of them, or a student's real starts alone, step 0.
         fn flowTrainingGradient(self: Self, flow_actor: FlowActor(M)) void {
             const flow: kit_mlp.KitFlow(M) = flow_actor.flow;
             const learning: FlowActor(M).Learning = flow_actor.learningPart();
             const trainer: kit_mlp.KitFlow(M).Trainer = learning.trainer;
             const correction: FlowActor(M).Correction = flow_actor.correction;
             const synergy_count: u32 = correction.synergy_count;
-            const condition_width: u32 = self.lead + self.features;
+            const goal_and_state_width: u32 = self.lead + self.features;
             const flow_width: u32 = flow.wideRowWidth();
-            for (0..self.steps) |step_index| {
+            const condition_parts_match: bool = flow_actor.condition.goal_width == self.lead and
+                flow_actor.condition.state_width == self.features;
+            assertf(condition_parts_match, @src(), "a flow conditioned on a goal of {d} and a state of {d}", .{
+                flow_actor.condition.goal_width,
+                flow_actor.condition.state_width,
+            });
+            // A correcting flow reads the policy's own [goal | state]; a student, its pose examples
+            // (`studentTrainingGradient`).
+            assertf(flow_actor.condition.applied_width == 0, @src(), "FlowDPG: a correcting flow's condition", .{});
+            const taught_steps: u32 = flow_actor.taughtSteps(self.steps);
+            for (0..taught_steps) |step_index| {
                 const k: u32 = @intCast(step_index);
-                // The condition, from the step's wide row.
+                // The goal and the state, from the step's wide row.
                 const step_condition: kit_mlp.RowColumns = .{ .offset = self.blockX(k), .row_stride = self.width };
                 const training_condition: kit_mlp.RowColumns = .{
                     .offset = trainer.wide_rows_at + k * self.rows * flow_width,
                     .row_stride = flow_width,
                 };
-                kit_mlp.copyColumns(M, self.pipe, self.rows, condition_width, step_condition, training_condition);
+                kit_mlp.copyColumns(M, self.pipe, self.rows, goal_and_state_width, step_condition, training_condition);
                 // The noise the step's coefficients came from: the flow's own, drawn again from the same seed.
                 self.pipe.params = .{
                     .rows = self.rows,
@@ -3750,8 +4758,8 @@ pub fn LatentKit(comptime M: type) type {
                 };
                 self.pipe.run("hashed_noise", self.rows * synergy_count);
             }
-            // The coefficients the flow chose, every step's at once - they lie packed, step after step.
-            const training_rows: u32 = self.steps * self.rows;
+            // The coefficients the flow chose, every taught step's at once - they lie packed, step after step.
+            const training_rows: u32 = taught_steps * self.rows;
             const chosen: kit_mlp.RowColumns = .packedRows(flow_actor.coefficients_at, synergy_count);
             const training_coefficients: kit_mlp.RowColumns = .packedRows(trainer.actions_at, synergy_count);
             kit_mlp.copyColumns(M, self.pipe, training_rows, synergy_count, chosen, training_coefficients);
@@ -3780,6 +4788,66 @@ pub fn LatentKit(comptime M: type) type {
             });
         }
 
+        /// THE POSE STUDENT's GRADIENT, at its own starts (`FlowActor.PoseExamples`, gathered before the update by
+        /// `ResidentData.gatherStudentStarts`): each start's condition its goal and its state - the first columns of
+        /// its own wide row - then the command and stiffnesses applied before its decision; its action the label - what
+        /// the student must ask for the decision filter to give the teacher's decision without its noise; a noise and
+        /// a flow time of its own. Flow matching alone (`kit_mlp.KitFlow.flowMatchingGradient`), each row weighed by
+        /// its example's weight - none in the student's own lane, none where no record was drawn - into the flow's
+        /// weights' gradients, the first of the round's teachers to write them.
+        fn studentTrainingGradient(self: Self, flow_actor: FlowActor(M)) void {
+            const flow: kit_mlp.KitFlow(M) = flow_actor.flow;
+            const learning: FlowActor(M).Learning = flow_actor.learningPart();
+            const trainer: kit_mlp.KitFlow(M).Trainer = learning.trainer;
+            const examples: FlowActor(M).PoseExamples = flow_actor.pose_examples.?;
+            const has_start_rows: bool = examples.rows_at != 0;
+            assertf(has_start_rows, @src(), "a pose student's starts have no rows (`reserveStartRows`)", .{});
+            const action_width: u32 = flow.action_width;
+            const goal_and_state_width: u32 = self.lead + self.features;
+            const flow_width: u32 = flow.wideRowWidth();
+            // The goal and the state at the student's starts, then the command and stiffnesses applied before.
+            const start_condition: kit_mlp.RowColumns = .{ .offset = examples.rows_at, .row_stride = self.width };
+            const training_condition: kit_mlp.RowColumns = .{
+                .offset = trainer.wide_rows_at,
+                .row_stride = flow_width,
+            };
+            kit_mlp.copyColumns(M, self.pipe, self.rows, goal_and_state_width, start_condition, training_condition);
+            const applied_before: kit_mlp.RowColumns = .packedRows(examples.applied_at, action_width);
+            var training_applied: kit_mlp.RowColumns = training_condition;
+            training_applied.first_column = goal_and_state_width;
+            kit_mlp.copyColumns(M, self.pipe, self.rows, action_width, applied_before, training_applied);
+            // The labels as the actions the flow learns, from a noise and a time of their own.
+            const labels: kit_mlp.RowColumns = .packedRows(examples.labels_at, action_width);
+            const training_actions: kit_mlp.RowColumns = .packedRows(trainer.actions_at, action_width);
+            kit_mlp.copyColumns(M, self.pipe, self.rows, action_width, labels, training_actions);
+            self.pipe.params = .{
+                .rows = self.rows,
+                .count = action_width,
+                .y_off = trainer.noise_at,
+                .stride = action_width,
+                .col = 0,
+                .lat_sigma = flow_actor.correction.noise_scale,
+                .lat_seed = self.flowNoiseSeed(0),
+            };
+            self.pipe.run("hashed_noise", self.rows * action_width);
+            self.pipe.params = .{
+                .rows = self.rows,
+                .y_off = trainer.times_at,
+                .lat_seed = M.latStepSeed(self.seed, self.steps),
+            };
+            self.pipe.run("hashed_uniforms", self.rows);
+            flow.flowMatchingGradient(self.pipe, trainer, 1.0, examples.weights_at, .overwrite);
+            if (learning.shares) |shares| {
+                shares.absorb(M, self.pipe, learning.teacher.dpg_share, true);
+            }
+            // For the log: how far the student's velocity is from its paths toward the labels.
+            self.recordStat("student_loss", "stat_mean_square_difference", .{
+                .rows = trainer.rows * action_width,
+                .x_off = trainer.application.outputsOffset(),
+                .t_off = trainer.path_velocities_at,
+            });
+        }
+
         /// dZ_k = 2 (Z_k - G_k) / (rows x features): step k's TRACKING term - distance from the goal.
         fn trackingGrad(self: Self, k: u32) void {
             self.pipe.params = .{
@@ -3791,6 +4859,228 @@ pub fn LatentKit(comptime M: type) type {
                 .loss_weight = self.stepDecisions(k),
             };
             self.pipe.run("mse_bwd", self.rows * self.features);
+        }
+
+        /// SUPERMIMIC's REWARD AND SURVIVAL ALONG THE POLICY's ROLLOUT, before its gradient
+        /// (`zn_mlp.lat_super_mimic_reward`, `zn_mlp.lat_survival`, `ImaginedRoot.RewardLoss`): every rolled state's
+        /// reward numbers into the reward's block - its tracking terms, the contact term and the joint limits where
+        /// they are charged, the action rate of the raw action that led to it, the first decision's against the action
+        /// given before the window, and its soft termination - then a thread a row walks its rollout: each state's
+        /// survival, the survival past the horizon, and each termination's gradient in the loss's units, the first
+        /// state's reward weighing minus a decision's seconds over the rows. The gradient reads them next
+        /// (`rewardGrad`, `actionRateAt`), and the log afterwards (`recordSuperMimicReward`). Where the reward has its
+        /// critic, the walk starts from the critic's value past the horizon (`criticBootstrap`) and writes the value's
+        /// own gradient, which `bootstrapGrad` takes into the last state.
+        fn rewardSurvival(
+            self: Self,
+            root: ImaginedRoot,
+            reward_loss: ImaginedRoot.RewardLoss,
+        ) void {
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            assertf(self.start_actions_at != 0, @src(), "the starting actions at 0 read as none", .{});
+            const reward_count: u32 = self.steps * self.rows;
+            const reward_inputs: M.Params = .{
+                .rows = self.rows,
+                .count = self.actions,
+                .lat_steps = self.steps,
+                .lat_features = self.features,
+                .norm_off = self.normaliserOffset(),
+                .x_off = self.z_at,
+                .t_off = self.g_at,
+                .y_off = reward.at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+                .lat_scale = self.action_scale,
+                .lat_rate_raw_off = self.raw_at,
+                .lat_rate_start_off = self.start_actions_at,
+            };
+            self.pipe.params = rewardParams(reward_inputs, reward);
+            self.pipe.run("lat_super_mimic_reward", reward_count);
+            // The return past the horizon, where the reward has its critic: its value of each row's last state.
+            const bootstrap: ?ImaginedRoot.RewardCritic = reward_loss.critic;
+            if (bootstrap) |critic| {
+                self.criticBootstrap(critic);
+            }
+            const first_state_weight: f32 = -root.decision_seconds / float(self.rows);
+            const survival_inputs: M.Params = .{
+                .rows = self.rows,
+                .lat_steps = self.steps,
+                .x_off = reward.at,
+                .lat_survival_off = reward_loss.survival_at,
+                .lat_termination_gradient_off = reward_loss.termination_gradient_at,
+                .loss_weight = first_state_weight,
+                .gamma = reward_loss.discount,
+                .lat_root_seconds = root.decision_seconds,
+                .lat_bootstrap_off = if (bootstrap) |critic| critic.bootstrap.outputsOffset() else 0,
+                .lat_bootstrap_gradient_off = if (bootstrap) |critic| critic.bootstrap_gradient_at else 0,
+                // Without a critic, the return past the horizon every row shares (`RewardLoss.horizon_value`).
+                .lat_horizon_value = if (bootstrap == null) reward_loss.horizon_value else 0,
+            };
+            self.pipe.params = rewardParams(survival_inputs, reward);
+            self.pipe.run("lat_survival", self.rows);
+        }
+
+        /// THE REWARD CRITIC's BOOTSTRAP, FORWARD (XMimic's `v_boot`): the critic over each row's last state, as it
+        /// stands before the update - the normaliser not yet given this rollout, the weights not yet fitted to it -
+        /// its value V(s_H) the return past the horizon the survival's walk starts from (`rewardSurvival`); its mean
+        /// and deviation for the log (`DeviceStats.reward_critic_bootstrap`).
+        fn criticBootstrap(self: Self, critic: ImaginedRoot.RewardCritic) void {
+            const packed_rows: u32 = 0;
+            critic.bootstrap.forward(self.pipe, critic.bootstrapInputsAt(), packed_rows);
+            self.recordStat("reward_critic_bootstrap", "stat_mean_and_deviation", .{
+                .rows = critic.rows,
+                .x_off = critic.bootstrap.outputsOffset(),
+            });
+        }
+
+        /// THE BOOTSTRAP's GRADIENT (XMimic's gamma^H alive V(s_H) in the policy's objective), after the reward's
+        /// (`rewardGrad`): the critic taken back from the value's gradient the survival's walk wrote (`lat_survival`)
+        /// to its input at the last state, its weights held (`kit_mlp.ParameterGradients.none`), then into the state
+        /// and its root (`zn_mlp.lat_critic_bootstrap_bwd`) - the state's features' gradient added to the reward's at
+        /// state H, the root's pose's added to the reward's pose gradient there, which the root's chain reads next
+        /// (`imaginedRootBackward`).
+        fn bootstrapGrad(
+            self: Self,
+            root: ImaginedRoot,
+            reward_loss: ImaginedRoot.RewardLoss,
+            critic: ImaginedRoot.RewardCritic,
+        ) void {
+            const packed_rows: u32 = 0;
+            const inputs_at: u32 = critic.bootstrapInputsAt();
+            const value_gradient_at: u32 = critic.bootstrap_gradient_at;
+            critic.bootstrap.backward(self.pipe, critic.rows, inputs_at, packed_rows, value_gradient_at, .none);
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            const last_state_pairs: u32 = (self.steps - 1) * self.rows;
+            self.pipe.params = .{
+                .rows = self.rows,
+                .lat_steps = self.steps,
+                .lat_features = self.features,
+                .lat_bodies = reward.bodies,
+                .lat_reward_root = reward.root_body,
+                .norm_off = self.normaliserOffset(),
+                .z_off = self.blockZ(1),
+                .goals_off = self.g_at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+                .lat_critic_input_gradient_off = critic.bootstrap.inputsGradientOffset(),
+                .dx_off = self.blockDZ(self.steps),
+                .dy_off = reward_loss.pose_gradient_at + last_state_pairs * M.lat_root_gradient_numbers,
+            };
+            self.pipe.run("lat_critic_bootstrap_bwd", self.rows);
+        }
+
+        /// SUPERMIMIC's REWARD AS THE POLICY's LOSS, EVERY ROLLED STATE's GRADIENT
+        /// (`zn_mlp.lat_super_mimic_reward_bwd`, `ImaginedRoot.RewardLoss`): the loss is minus the discounted reward
+        /// times a decision's seconds, a mean over the rows, each state's counted at its survival - so the first
+        /// state's reward weighs minus dt over the rows, each later one `discount` times the one before, each times
+        /// its survival as `rewardSurvival` walked it; and each state's soft termination takes the gradient that walk
+        /// gave it. Its features' gradient lands in the states' gradients, emptied first: under this loss nothing else
+        /// writes them afresh, and every later part adds to them. Its root pose's goes to the loss's own block, which
+        /// the root's chain reads state by state (`imaginedRootBackward`); the action rate's is taken decision by
+        /// decision in the walk back (`actionRateAt`). SuperTrack critic's tail costs SuperTrack's distance - the
+        /// reward's own critic bootstraps it (`bootstrapGrad`) - and the reward charges one decision a step, so the
+        /// rollout must be without the tail and without skips.
+        fn rewardGrad(
+            self: Self,
+            root: ImaginedRoot,
+            reward_loss: ImaginedRoot.RewardLoss,
+        ) void {
+            assertf(self.value_tail == null, @src(), "the reward as the loss, with a critic's tail of distances", .{});
+            assertf(self.rollsSingleDecisions(), @src(), "the reward as the loss, on a schedule of skips", .{});
+            const has_reward: bool = root.reward != null;
+            assertf(has_reward, @src(), "the reward as the loss needs the reward's bodies and scales", .{});
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            const state_gradient_floats: u32 = self.steps * self.rows * self.features;
+            self.pipe.params = .{ .rows = state_gradient_floats, .y_off = self.blockDZ(1) };
+            self.pipe.run("zero_gradient_rows", state_gradient_floats);
+            const first_state_weight: f32 = -root.decision_seconds / float(self.rows);
+            const reward_inputs: M.Params = .{
+                .rows = self.rows,
+                .lat_steps = self.steps,
+                .lat_features = self.features,
+                .norm_off = self.normaliserOffset(),
+                .x_off = self.z_at,
+                .t_off = self.g_at,
+                .dx_off = self.blockDZ(1),
+                .dy_off = reward_loss.pose_gradient_at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+                .loss_weight = first_state_weight,
+                .gamma = reward_loss.discount,
+                .lat_survival_off = reward_loss.survival_at,
+                .lat_termination_gradient_off = reward_loss.termination_gradient_at,
+            };
+            self.pipe.params = rewardParams(reward_inputs, reward);
+            // The rows inside a return, under the bounded distance in their place (`ImaginedRoot.ReturnDistance`).
+            if (reward_loss.return_distance) |return_distance| {
+                const has_critic: bool = reward_loss.critic != null;
+                assertf(!has_critic, @src(), "the way back under the distance, with the reward's critic", .{});
+                self.pipe.params.lat_distance_rows_off = return_distance.rows_at;
+                self.pipe.params.lat_distance_weight = return_distance.weight;
+                self.pipe.params.lat_distance_scale = return_distance.scale;
+            }
+            self.pipe.run("lat_super_mimic_reward_bwd", self.steps * self.rows);
+        }
+
+        /// SUPERMIMIC's ACTION RATE AT ONE DECISION, as `zn_mlp.lat_act_bwd` takes it: the pull of the raw action
+        /// toward the one before and toward the one after, where the action given before the window is when the
+        /// decision is the window's first, and where the survival of the state the decision leads to is - the
+        /// survival's block from that state's rows, each pull weighed by the survival of the state its pair is charged
+        /// in - and the rows inside a return, whose pulls no survival weighs. Zeros, none.
+        const ActionRate = struct {
+            previous: f32 = 0,
+            next: f32 = 0,
+            start_at: u32 = 0,
+            survival_at: u32 = 0,
+            /// The rows inside a return, whose pairs no survival weighs (`ImaginedRoot.ReturnDistance`); 0, none.
+            distance_rows_at: u32 = 0,
+        };
+
+        /// SUPERMIMIC's ACTION RATE IN THE POLICY's LOSS, AT DECISION k, where the loss is the reward
+        /// (`ImaginedRoot.RewardLoss`). The reward of state k + 1 holds the rate's term, w |a_k - a_(k-1)|^2 over the
+        /// raw action's numbers - w the task's `action_rate_weight`, -0.1 - so, discounted as that state's reward, the
+        /// loss charges -w dt gamma^k |a_k - a_(k-1)|^2 over the rows for each decision k, and decision k's raw action
+        /// takes
+        ///
+        ///     -2 w dt / rows x ( c_(k+1) gamma^k (a_k - a_(k-1))  +  c_(k+2) gamma^(k+1) (a_k - a_(k+1)) )
+        ///
+        /// the second pair only before the window's last decision, each pair at the survival c of the state it is
+        /// charged in, row by row (`RewardLoss.survival_at`, read by the kernel). The first decision's action before
+        /// is the one given before the window (`start_actions_at`). None where the loss is SuperTrack's distance.
+        fn actionRateAt(self: Self, root: ImaginedRoot, k: u32) ActionRate {
+            const reward_as_loss: ImaginedRoot.RewardLoss = root.reward_loss orelse return .{};
+            const scales: rbt.SuperMimicScales = root.reward.?.scales;
+            var discount: f32 = 1;
+            for (0..k) |_| {
+                discount *= reward_as_loss.discount;
+            }
+            const pair_weight: f32 = -2.0 * scales.action_rate_weight * root.decision_seconds / float(self.rows);
+            const has_next: bool = k + 1 < self.steps;
+            const is_first: bool = k == 0;
+            assertf(!is_first or self.start_actions_at != 0, @src(), "the starting actions at 0 read as none", .{});
+            // Decision k leads to state k + 1, whose survival is the block's [k][row].
+            const next_state_survival_at: u32 = reward_as_loss.survival_at + k * self.rows;
+            // The rows inside a return, learned under the distance: their pairs charged whole.
+            const distance_rows_at: u32 = if (reward_as_loss.return_distance) |distance| distance.rows_at else 0;
+            const rate: ActionRate = .{
+                .previous = pair_weight * discount,
+                .next = if (has_next) pair_weight * discount * reward_as_loss.discount else 0,
+                .start_at = if (is_first) self.start_actions_at else 0,
+                .survival_at = next_state_survival_at,
+                .distance_rows_at = distance_rows_at,
+            };
+            return rate;
+        }
+
+        /// Whether every step of the rollout is a single decision: no schedule of skips, or one of 1s alone.
+        fn rollsSingleDecisions(self: Self) bool {
+            for (0..self.steps) |step| {
+                const k: u32 = @intCast(step);
+                if (self.skipAt(k) != 1) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// THE DECISIONS THE STEP REACHING STATE k SPANS - 1, or the skip head's for a step of it (`skips`): the weight
@@ -4148,11 +5438,12 @@ pub fn LatentKit(comptime M: type) type {
 
         /// THE POLICY ACTING FOR A SIMULATOR ON THE SAME DEVICE: every world's row of goal and state, written by the
         /// simulator one block world after world (`robotgpu.policy_inputs`), copied into the acting rows in one copy;
-        /// the action each world was given at its previous decision (`given_at`, the simulator's actions) copied in
-        /// as the action applied before this one, which the policy's block reads; the policy's layers (`actOnRows`);
-        /// and its raw actions copied into the simulator's choices (`chosen_at`), again one block - the exploration
-        /// and the action filter then make them the decision's actions (`robotgpu.give_program`). Every block's rows
-        /// are laid out with the strides the acting rows were reserved with (`reservePolicyRows`).
+        /// the action each world was given at its previous decision, as a tracker's offsets whatever commands the
+        /// world (`given_at`, the simulator's `policy_actions_before`), copied in as the action applied before this
+        /// one, which the policy's block reads; the policy's layers (`actOnRows`); and its raw actions copied into the
+        /// simulator's choices (`chosen_at`), again one block - the exploration and the action filter then make them
+        /// the decision's actions (`robotgpu.give_program`). Every block's rows are laid out with the strides the
+        /// acting rows were reserved with (`reservePolicyRows`).
         ///
         /// FOUR SUBMISSIONS: the two copies in, the layers' dispatches as ONE recording, and the copy out. Each
         /// copy is a submission of its own, and the device runs a queue's submissions in their order, so the layers
@@ -4205,9 +5496,45 @@ pub fn LatentKit(comptime M: type) type {
             scale: f32,
         };
 
-        /// A decision's flow correction to act with: the rows it corrects, and the decision's noise.
+        /// THE STUDENT's LANE (`FlowSettings.lane_share`): the first `lane_rows` of the policy's acting rows - the
+        /// characters the student flow acts for alone - a sampler over them (`FlowActor.actingOnly`, one step), each
+        /// lane row's drifting noise, and every acting row's correction, rows `raw_stride` apart as the simulator's
+        /// action rows are: on the lane's rows the student's whole action less the policy's choice - the choice plus
+        /// the correction the giving adds is the student's own action - and zero on every other row. Reserved after
+        /// the kit's own regions (`reserveStudentLane`).
+        ///
+        /// THE ACTION BEFORE, IN THE STUDENT's OWN FORM (`applied_at`): each lane row's action given at the decision
+        /// before as a POSE COMMAND - the simulator's `actions` of the lane's worlds, copied in at each decision
+        /// (`Sim.correctWithFlow`), rows `raw_stride` apart. The student's condition reads it, as its training rows
+        /// hold the command before; the policy's rows beside it (`PolicyRows.applied_at`) hold the same action as a
+        /// tracker's offsets, which is what the policy reads.
+        pub const StudentLane = struct {
+            actor: FlowActor(M),
+            lane_rows: u32,
+            noise_at: u32,
+            applied_at: u32,
+            corrections_at: u32,
+        };
+
+        /// WHAT ACTS THROUGH A FLOW on the policy's acting rows: a correcting flow, over every row
+        /// (`correctOnRows`), or the student flow alone, over its lane's (`studentLaneOnRows`). Either way, one
+        /// correction a row, rows the simulator's apart.
+        pub const FlowActingPart = union(enum) {
+            corrects: FlowRows,
+            student_lane: StudentLane,
+
+            /// Where its corrections lie: every acting row's, rows `raw_stride` apart.
+            pub fn correctionsAt(part: FlowActingPart) u32 {
+                return switch (part) {
+                    .corrects => |rows| rows.corrections_at,
+                    .student_lane => |lane| lane.corrections_at,
+                };
+            }
+        };
+
+        /// A decision's flow to act with: what acts through it, and the decision's noise.
         pub const FlowActing = struct {
-            rows: FlowRows,
+            part: FlowActingPart,
             noise: FlowNoise,
         };
 
@@ -4307,6 +5634,140 @@ pub fn LatentKit(comptime M: type) type {
             self.pipe.run("synergy_decode_strided", rows * self.actions);
         }
 
+        /// Room for the student's lane over the first `lane_rows` rows of `acting` (`StudentLane`), its sampler's
+        /// regions reserved in `layout`, its noise zero. The kit's flow actor must be a student - the flow that learns
+        /// whole actions. Memory: `arena`, for the sampler's descriptors.
+        pub fn reserveStudentLane(
+            self: Self,
+            arena: Allocator,
+            layout: *kit_mlp.KitLayout,
+            acting: PolicyRows,
+            lane_rows: u32,
+        ) !StudentLane {
+            const has_flow_actor: bool = self.flow_actor != null;
+            assertf(has_flow_actor, @src(), "a kit without a flow actor has no student to act with", .{});
+            const flow_actor: FlowActor(M) = self.flow_actor.?;
+            const is_student: bool = flow_actor.rolloutPart() == .studies;
+            assertf(is_student, @src(), "a lane acts with a student flow's whole actions, not a correcting flow", .{});
+            const lane_fits: bool = lane_rows > 0 and lane_rows <= acting.rows;
+            assertf(lane_fits, @src(), "a lane of {d} rows among {d}", .{ lane_rows, acting.rows });
+            const one_step: u32 = 1;
+            const actor: FlowActor(M) = try .actingOnly(arena, layout, flow_actor, lane_rows, one_step);
+            const synergy_count: u32 = actor.correction.synergy_count;
+            const lane: StudentLane = .{
+                .actor = actor,
+                .lane_rows = lane_rows,
+                .noise_at = layout.reserveActs(lane_rows * synergy_count),
+                .applied_at = layout.reserveActs(lane_rows * acting.raw_stride),
+                .corrections_at = layout.reserveActs(acting.rows * acting.raw_stride),
+            };
+            return lane;
+        }
+
+        /// THE STUDENT's WHOLE ACTION ON ITS LANE (`StudentLane`), after the policy has acted on every acting row
+        /// (`actOnRows`), into `lane.corrections_at` - the policy's raw actions untouched:
+        ///
+        ///     the condition    each lane row's [goal | state] from the acting rows, then the action applied before
+        ///                      its decision as a pose command (`StudentLane.applied_at`): the student's
+        ///                      [goal | state | applied], as its training rows lay it out
+        ///     the noise        fresh standard normals folded into each lane row's drifting noise, at the acting's
+        ///                      scale times the flow's own - as a correcting flow's (`correctOnRows`), so that a
+        ///                      character keeps to one way for about the noise's correlation time
+        ///     the sample       K Euler steps to the student's whole action (`KitFlow.sample`)
+        ///     the correction   on each lane row, that action less the policy's raw action
+        ///                      (`lat_student_lane_correction`); zero on every other row and in every row's padding
+        ///
+        /// The giving adds the correction to the policy's choice (`robotgpu.add_flow_corrections`): a lane's
+        /// character is given the student's action, every other the policy's.
+        pub fn studentLaneOnRows(
+            self: Self,
+            acting: PolicyRows,
+            lane: StudentLane,
+            noise: FlowNoise,
+        ) void {
+            const actor: FlowActor(M) = lane.actor;
+            const flow: kit_mlp.KitFlow(M) = actor.flow;
+            const sampler: kit_mlp.KitFlow(M).Sampler = actor.sampler;
+            const lane_rows: u32 = lane.lane_rows;
+            const goal_and_state_width: u32 = self.lead + self.features;
+            const flow_width: u32 = flow.wideRowWidth();
+            const synergy_count: u32 = actor.correction.synergy_count;
+            const whole_actions: bool = synergy_count == self.actions;
+            assertf(whole_actions, @src(), "a student acts with whole actions: {d} coefficients for {d} actions", .{
+                synergy_count,
+                self.actions,
+            });
+            const acting_condition: kit_mlp.RowColumns = .{
+                .offset = acting.inputs_at,
+                .row_stride = acting.input_stride,
+            };
+            // The action before as the student reads it - a pose command, the lane's own rows - where the policy's rows
+            // (`acting.applied_at`) hold a tracker's offsets.
+            const lane_applied: kit_mlp.RowColumns = .{
+                .offset = lane.applied_at,
+                .row_stride = acting.raw_stride,
+            };
+            for (sampler.blocks_at) |block_at| {
+                const block_condition: kit_mlp.RowColumns = .{ .offset = block_at, .row_stride = flow_width };
+                kit_mlp.copyColumns(M, self.pipe, lane_rows, goal_and_state_width, acting_condition, block_condition);
+                var block_applied: kit_mlp.RowColumns = block_condition;
+                block_applied.first_column = goal_and_state_width;
+                kit_mlp.copyColumns(M, self.pipe, lane_rows, self.actions, lane_applied, block_applied);
+            }
+            // The starting point: zero without noise (a draw at no spread), else the drifting noise one decision on.
+            const draws_noise: bool = noise.scale != 0;
+            const fresh_spread: f32 = if (draws_noise) 1.0 else 0.0;
+            self.pipe.params = .{
+                .rows = lane_rows,
+                .count = synergy_count,
+                .y_off = sampler.blocks_at[0],
+                .stride = flow_width,
+                .col = flow.pointColumn(),
+                .lat_sigma = fresh_spread,
+                .lat_seed = noise.seed,
+            };
+            self.pipe.run("hashed_noise", lane_rows * synergy_count);
+            if (draws_noise) {
+                self.pipe.params = .{
+                    .rows = lane_rows,
+                    .count = synergy_count,
+                    .x_off = lane.noise_at,
+                    .y_off = sampler.blocks_at[0],
+                    .stride = flow_width,
+                    .col = flow.pointColumn(),
+                    .flow_noise_correlation = noise.correlation,
+                    .flow_noise_scale = noise.scale * actor.correction.noise_scale,
+                };
+                self.pipe.run("ou_noise_step", lane_rows * synergy_count);
+            }
+            flow.sample(self.pipe, sampler, .packedRows(actor.coefficients_at, synergy_count));
+            const correction_numbers: u32 = acting.rows * acting.raw_stride;
+            self.pipe.params = .{ .rows = correction_numbers, .y_off = lane.corrections_at };
+            self.pipe.run("zero_rows", correction_numbers);
+            self.pipe.params = .{
+                .rows = lane_rows,
+                .count = self.actions,
+                .x_off = actor.coefficients_at,
+                .z_off = acting.raw_at,
+                .y_off = lane.corrections_at,
+                .stride = acting.raw_stride,
+            };
+            self.pipe.run("lat_student_lane_correction", lane_rows * self.actions);
+        }
+
+        /// The flow acting on the policy's acting rows (`FlowActingPart`): a correcting flow's correction of every row
+        /// (`correctOnRows`), or the student's whole action on its lane's (`studentLaneOnRows`).
+        pub fn actFlowOnRows(
+            self: Self,
+            acting: PolicyRows,
+            flow_acting: FlowActing,
+        ) void {
+            switch (flow_acting.part) {
+                .corrects => |flow_rows| self.correctOnRows(acting, flow_rows, flow_acting.noise),
+                .student_lane => |lane| self.studentLaneOnRows(acting, lane, flow_acting.noise),
+            }
+        }
+
         /// Where the action applied before decision `k` sits - the one the action filter blends into and the policy
         /// reads: decision `k - 1`'s action columns, or before the window its starting actions.
         fn appliedBeforeAt(self: Self, k: u32) u32 {
@@ -4330,13 +5791,13 @@ pub fn LatentKit(comptime M: type) type {
 
         /// Where decision k's policy blocks sit in the activations: its two hidden layers and its raw action, a block
         /// per decision each.
-        const PolicyBlocks = struct {
+        pub const PolicyBlocks = struct {
             hidden1: u32,
             hidden2: u32,
             raw: u32,
         };
 
-        fn policyBlocks(self: Self, k: u32) PolicyBlocks {
+        pub fn policyBlocks(self: Self, k: u32) PolicyBlocks {
             const hidden_block: u32 = self.rows * self.policy_hidden;
             const raw_block: u32 = self.rows * self.actions;
             return .{
@@ -4391,12 +5852,17 @@ pub fn LatentKit(comptime M: type) type {
             self.policyLayers(k);
             const raw: u32 = self.policyBlocks(k).raw;
             // A correction - a flow's, or one given - added to the policy's raw action before the exploration and the
-            // write.
-            const flow_corrects: bool = if (self.flow_actor) |flow_actor| flow_actor.correctsRollout() else false;
-            if (flow_corrects) {
-                self.flowCorrection(self.flow_actor.?, k, raw);
-            } else if (self.given_corrections) |given| {
-                self.givenCorrection(given, k, raw);
+            // write. A student flow adds none: it learns from its pose examples, not from the rollout.
+            const flow_part: FlowActor(M).RolloutPart = if (self.flow_actor) |flow_actor|
+                flow_actor.rolloutPart()
+            else
+                .absent;
+            switch (flow_part) {
+                .corrects => self.flowCorrection(self.flow_actor.?, k, raw),
+                .studies => {},
+                .absent => if (self.given_corrections) |given| {
+                    self.givenCorrection(given, k, raw);
+                },
             }
             // And the action into the row: `lat_act` scales the raw output (and adds this step's noise)
             // straight into the action columns the world model's layers will read next - the two
@@ -4537,9 +6003,16 @@ pub fn LatentKit(comptime M: type) type {
 
         /// THE ROOT AT STATE k IN IMAGINATION (k >= 1, `zn_mlp.lat_root_step`): moved from state k - 1's by the root
         /// velocities the world model predicted for state k - wide row k's state columns - over the step's span of
-        /// decisions (`skipAt`); and below the last state, the root target the policy reads there, into the row's
-        /// slots after its goal's features. At the last state, k = `steps`, the root alone: for its cost and the log.
-        fn imaginedRootStep(self: Self, root: ImaginedRoot, k: u32) void {
+        /// decisions (`skipAt`); and with `writes_target` - where the policy reads one, below the last state - the
+        /// root target there, into the row's slots after its goal's features. At the last state, k = `steps`, the
+        /// root alone: for its cost and the log. The world model's rollouts over recorded actions move it too, for
+        /// the log (`recordWorldModelInReward`).
+        fn imaginedRootStep(
+            self: Self,
+            root: ImaginedRoot,
+            k: u32,
+            writes_target: bool,
+        ) void {
             const span_seconds: f32 = float(self.skipAt(k - 1)) * root.decision_seconds;
             const row_at: u32 = self.blockX(k);
             self.pipe.params = .{
@@ -4550,7 +6023,7 @@ pub fn LatentKit(comptime M: type) type {
                 .y_off = row_at + self.features,
                 .stride = self.width,
                 .norm_off = self.normaliserOffset(),
-                .lat_root_target = 1,
+                .lat_root_target = @intFromBool(writes_target),
                 .lat_roots_off = root.roots_at,
                 .lat_goal_roots_off = root.goal_roots_at,
                 .lat_root_decision = k,
@@ -4564,8 +6037,9 @@ pub fn LatentKit(comptime M: type) type {
         /// THE ROOT AT STATE k, BACKWARD (k >= 1, `zn_mlp.lat_root_bwd`), once state k's gradient has its other parts
         /// and, where a policy step read decision k's root target (`read_by_policy`: every state but the last), the
         /// policy's input gradient is in its slot (`dp_at`): the gradient that target sends the root, the root's cost
-        /// at state k (`ImaginedRoot`), and the one carried from the states after, through the step that moved the
-        /// root - into state k's root velocities, and on to the root before.
+        /// at state k (`ImaginedRoot`), the reward's where the loss is the reward (`ImaginedRoot.RewardLoss`, written
+        /// for every state before the walk back), and the one carried from the states after, through the step that
+        /// moved the root - into state k's root velocities, and on to the root before.
         fn imaginedRootBackward(
             self: Self,
             root: ImaginedRoot,
@@ -4585,7 +6059,7 @@ pub fn LatentKit(comptime M: type) type {
                 .norm_off = self.normaliserOffset(),
                 .dx_off = self.dp_at,
                 .dy_off = self.blockDZ(k),
-                .lat_root_target = 1,
+                .lat_root_target = @intFromBool(root.feeds_policy),
                 .lat_roots_off = root.roots_at,
                 .lat_goal_roots_off = root.goal_roots_at,
                 .lat_root_decision = k,
@@ -4597,6 +6071,7 @@ pub fn LatentKit(comptime M: type) type {
                 .lat_root_rotation_weight = root.rotation_weight,
                 .lat_root_cost_scale = cost_scale,
                 .lat_root_read_by_policy = @intFromBool(read_by_policy),
+                .lat_reward_pose_gradient_off = if (root.reward_loss) |reward_loss| reward_loss.pose_gradient_at else 0,
             };
             self.pipe.run("lat_root_bwd", self.rows);
         }
@@ -4626,6 +6101,343 @@ pub fn LatentKit(comptime M: type) type {
             });
         }
 
+        /// The reward's critic (`ImaginedRoot.RewardCritic`), its regions: null without the root in imagination,
+        /// without the reward as the policy's loss, or without the critic (robot_track_resident's
+        /// `Options.policy_bootstrap`).
+        pub fn rewardCritic(self: Self) ?ImaginedRoot.RewardCritic {
+            const root: ImaginedRoot = self.imagined_root orelse return null;
+            const reward_loss: ImaginedRoot.RewardLoss = root.reward_loss orelse return null;
+            return reward_loss.critic;
+        }
+
+        /// THE REWARD's CRITIC's INPUTS ALONG THE ROLLOUT JUST ROLLED (`ImaginedRoot.RewardCritic`,
+        /// `zn_mlp.lat_critic_inputs`): every state's - the start, from its wide row, and the imagined ones from their
+        /// blocks - features, goal and view of its tracking, read as the reward reads them, after the forward has
+        /// imagined every root. Nothing without the reward's critic.
+        pub fn recordCriticInputs(self: Self) void {
+            const critic: ImaginedRoot.RewardCritic = self.rewardCritic() orelse return;
+            // A critic of the reward comes with the reward's block: its bodies and its root are the critic's.
+            const root: ImaginedRoot = self.imagined_root.?;
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            const norm_at: u32 = self.normaliserOffset();
+            self.pipe.params = .{
+                .rows = self.rows,
+                .lat_steps = self.steps,
+                .lat_features = self.features,
+                .lat_bodies = reward.bodies,
+                .lat_reward_root = reward.root_body,
+                .norm_off = norm_at,
+                .x_off = self.blockX(0) + self.lead,
+                .stride = self.width,
+                .z_off = self.blockZ(1),
+                .goals_off = self.g_at,
+                .y_off = critic.inputs_at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+                .lat_critic_start_reference_off = critic.start_reference_at,
+                .lat_critic_start_root_off = critic.start_root_at,
+                .lat_critic_last_goal_off = critic.last_goal_at,
+            };
+            const threads: u32 = (self.steps + 1) * self.rows;
+            self.pipe.run("lat_critic_inputs", threads);
+        }
+
+        /// THE REWARD's CRITIC's NORMALISER GIVEN `row_count` OF ITS INPUT ROWS (`zn_mlp.lat_critic_moments`): each
+        /// column's running moments pooled with the rows' from `RewardCritic.inputs_at`, then the affine its first
+        /// layer reads written from the moments as they stand. A fold of no rows writes the affine alone, as at a
+        /// start.
+        pub fn foldCriticMoments(
+            self: Self,
+            critic: ImaginedRoot.RewardCritic,
+            row_count: u32,
+        ) void {
+            self.pipe.params = .{
+                .rows = row_count,
+                .in_dim = critic.width,
+                .x_off = critic.inputs_at,
+                .y_off = critic.moments_at,
+                .z_off = critic.affine_at,
+                .lat_norm_epsilon = critic.shape.inputs_epsilon,
+                .lat_moments_limit = critic.shape.moments_limit,
+            };
+            self.pipe.run("lat_critic_moments", critic.width);
+        }
+
+        /// THE REWARD's CRITIC's VALUES OF THE ROLLOUT JUST ROLLED, in XMimic's order (`policy_update`'s critic
+        /// phase): its normaliser given every state's input first, then the network over them all, the inputs read
+        /// through the new affine - V(s_0) .. V(s_steps) at `RewardCritic.valuesAt`, [state][row] - and their mean and
+        /// deviation for the log (`DeviceStats.reward_critic_value`).
+        fn criticValues(self: Self, critic: ImaginedRoot.RewardCritic) void {
+            const state_rows: u32 = critic.states * critic.rows;
+            self.foldCriticMoments(critic, state_rows);
+            const packed_rows: u32 = 0;
+            critic.values.forward(self.pipe, critic.inputs_at, packed_rows);
+            self.recordStat("reward_critic_value", "stat_mean_and_deviation", .{
+                .rows = state_rows,
+                .x_off = critic.valuesAt(),
+            });
+        }
+
+        /// One fit of the reward's critic (`trainRewardCritic`): its learning rate, the optimiser's count of the fit's
+        /// first step - from 1, Adam's corrections read it - and the generator of the fit's orders, a new one each fit.
+        pub const CriticFitSettings = struct {
+            learning_rate: f32,
+            first_update: u32,
+            rng: zn.Rng,
+        };
+
+        /// THE REWARD's CRITIC FITTED TO THE ROLLOUT JUST ROLLED, after the policy's update on it - XMimic's critic
+        /// phase, in its order (`ImaginedRoot.RewardCritic`):
+        ///
+        ///     values    its normaliser given every state's input, then V(s_0) .. V(s_H) through it    (`criticValues`)
+        ///     rewards   r_k, each step's reward as the policy's loss counted it, times a decision's seconds
+        ///                                                                                     (`lat_critic_rewards`)
+        ///     returns   walked back from the horizon, G_H = V(s_H) and
+        ///               G_k = r_k + gamma (1 - d_(k+1)) ((1 - lambda) V(s_(k+1)) + lambda G_(k+1)),
+        ///               d_(k+1) the soft termination of the state step k reached          (`criticReturns`)
+        ///     fit       `Fit.epochs` passes over the H x rows transitions, s_0 .. s_(H-1) with their returns, each
+        ///               pass in a fresh order cut into `Fit.minibatches`: each minibatch's squared error, its
+        ///               gradient to the parameters, one step of the critic's optimiser    (`fitRewardCritic`)
+        ///
+        /// The returns cut at a soft done where a value V(s) does not: V estimates the reward still to come from s
+        /// alive, and a state likely fallen earns little of it. For the log: the returns' mean and deviation, the
+        /// critic's error against them before the fit - on states it has never seen - and the last minibatch's loss.
+        /// Returns the optimiser's steps taken: none without the reward's critic.
+        pub fn trainRewardCritic(self: Self, settings: CriticFitSettings) u32 {
+            const critic: ImaginedRoot.RewardCritic = self.rewardCritic() orelse return 0;
+            // A critic of the reward comes with the reward's loss and its block: its rewards and dones are theirs.
+            const root: ImaginedRoot = self.imagined_root.?;
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            const discount: f32 = root.reward_loss.?.discount;
+            self.criticValues(critic);
+            const reward_inputs: M.Params = .{
+                .rows = self.rows,
+                .lat_steps = self.steps,
+                .x_off = reward.at,
+                .y_off = critic.rewards_at,
+                .lat_root_seconds = root.decision_seconds,
+            };
+            self.pipe.params = rewardParams(reward_inputs, reward);
+            self.pipe.run("lat_critic_rewards", critic.transitions);
+            self.criticReturns(critic, reward, discount);
+            self.recordStat("reward_critic_target", "stat_mean_and_deviation", .{
+                .rows = critic.transitions,
+                .x_off = critic.targets_at,
+            });
+            // The values of s_0 .. s_(H-1) lie first in the values' block, in the returns' order.
+            self.recordStat("reward_critic_error", "stat_mean_square_difference", .{
+                .rows = critic.transitions,
+                .x_off = critic.valuesAt(),
+                .t_off = critic.targets_at,
+            });
+            return self.fitRewardCritic(critic, settings);
+        }
+
+        /// THE REWARD's CRITIC's RETURNS (`trainRewardCritic`): the running advantage zeroed, then each step's
+        /// lambda-return from the last step to the first (`zn_mlp.value_lambda_combine`) - its reward, the values of
+        /// the state it leaves and the state it reaches, and the reached state's soft termination from the reward's
+        /// own block as its done - at `discount` and the fit's lambda, into `RewardCritic.targets_at`.
+        fn criticReturns(
+            self: Self,
+            critic: ImaginedRoot.RewardCritic,
+            reward: ImaginedRoot.ImaginedReward,
+            discount: f32,
+        ) void {
+            const rows: u32 = critic.rows;
+            self.pipe.params = .{ .rows = rows, .y_off = critic.running_at };
+            self.pipe.run("zero_rows", rows);
+            const values_at: u32 = critic.valuesAt();
+            const termination_block: u32 = @backingInt(M.LatRewardNumber.termination);
+            const terminations_at: u32 = reward.at + termination_block * critic.transitions;
+            const value_heads: u32 = 1;
+            var step: u32 = self.steps;
+            while (step > 0) {
+                step -= 1;
+                const step_start: u32 = step * rows;
+                self.pipe.params = .{
+                    .rows = rows,
+                    .x_off = critic.rewards_at + step_start,
+                    .v_off = values_at + step_start + rows,
+                    .u_off = values_at + step_start,
+                    .t_off = critic.running_at,
+                    .y_off = critic.targets_at + step_start,
+                    .value_dones_off = terminations_at + step_start,
+                    .gamma = discount,
+                    .target_lambda = critic.fit.lambda,
+                    .target_value_heads = value_heads,
+                };
+                self.pipe.run("value_lambda_combine", rows);
+            }
+        }
+
+        /// THE REWARD's CRITIC's PASSES (`trainRewardCritic`): every epoch's order drawn on the host - a fresh
+        /// permutation of the transitions each, from the fit's generator and the epoch (`zimrrl.MinibatchOrder`) -
+        /// and uploaded as one table; then each epoch's minibatches in turn, each
+        ///
+        ///     gathered     its transitions' inputs and returns, in the table's order          (`gather_rows`)
+        ///     forward      the critic over them, its inputs through the normaliser as it now stands
+        ///     gradient     of the mean squared error against the returns                       (`mse_bwd`)
+        ///     backward     to the parameters alone (`kit_mlp.ApplicationUse.fit`)
+        ///     step         Adam, the gradient's length bounded first (`kit_mlp.ClippedAdam`)
+        ///
+        /// The last minibatch's loss, before its step, goes to the log. Returns the steps taken.
+        fn fitRewardCritic(
+            self: Self,
+            critic: ImaginedRoot.RewardCritic,
+            settings: CriticFitSettings,
+        ) u32 {
+            const transitions: u32 = critic.transitions;
+            const epochs: u32 = critic.fit.epochs;
+            // A copy of the order: its indices are the critic's own, written in place.
+            var order: zrl.MinibatchOrder = critic.order;
+            var drawn_epoch: u32 = 0;
+            while (drawn_epoch < epochs) : (drawn_epoch += 1) {
+                order.reshuffle(settings.rng, drawn_epoch);
+                const epoch_table: []f32 = critic.table[drawn_epoch * transitions ..][0..transitions];
+                for (order.order, epoch_table) |transition, *slot| {
+                    slot.* = @floatFromInt(transition);
+                }
+            }
+            self.pipe.uploadAt(.acts, critic.orders_at, critic.table);
+            const optimizer_settings: kit_mlp.ClippedAdam.Settings = .{
+                .learning_rate = settings.learning_rate,
+                .gradient_clip = critic.fit.gradient_clip,
+                .beta1 = critic.fit.beta1,
+                .beta2 = critic.fit.beta2,
+                .epsilon = critic.fit.epsilon,
+            };
+            const minibatch_rows: u32 = critic.minibatchRows();
+            const minibatches: u32 = critic.epochMinibatches();
+            const predictions_at: u32 = critic.fitting.outputsOffset();
+            const packed_rows: u32 = 0;
+            const value_width: u32 = 1;
+            var update_count: u32 = settings.first_update;
+            var epoch: u32 = 0;
+            while (epoch < epochs) : (epoch += 1) {
+                var minibatch: u32 = 0;
+                while (minibatch < minibatches) : (minibatch += 1) {
+                    const first_row: u32 = minibatch * minibatch_rows;
+                    const batch_rows: u32 = @min(minibatch_rows, transitions - first_row);
+                    const table_at: u32 = critic.orders_at + epoch * transitions + first_row;
+                    self.gatherRows(critic.inputs_at, critic.width, table_at, batch_rows, critic.fit_inputs_at);
+                    self.gatherRows(critic.targets_at, value_width, table_at, batch_rows, critic.fit_targets_at);
+                    critic.fitting.forwardRows(self.pipe, batch_rows, critic.fit_inputs_at, packed_rows);
+                    const is_last: bool = epoch + 1 == epochs and minibatch + 1 == minibatches;
+                    if (is_last) {
+                        self.recordStat("reward_critic_loss", "stat_mean_square_difference", .{
+                            .rows = batch_rows,
+                            .x_off = predictions_at,
+                            .t_off = critic.fit_targets_at,
+                        });
+                    }
+                    self.pipe.params = .{
+                        .rows = batch_rows,
+                        .out_dim = value_width,
+                        .y_off = predictions_at,
+                        .t_off = critic.fit_targets_at,
+                        .dy_off = critic.fit_outputs_gradient_at,
+                        .loss_weight = 1,
+                    };
+                    self.pipe.run("mse_bwd", batch_rows);
+                    const inputs_at: u32 = critic.fit_inputs_at;
+                    const gradient_at: u32 = critic.fit_outputs_gradient_at;
+                    critic.fitting.backward(self.pipe, batch_rows, inputs_at, packed_rows, gradient_at, .overwrite);
+                    critic.optimizer.step(M, self.pipe, optimizer_settings, update_count);
+                    update_count += 1;
+                }
+            }
+            return update_count - settings.first_update;
+        }
+
+        /// `row_count` rows of `width` numbers from acts `source_at` into acts `destination_at`, packed, in the order
+        /// the table of row indices at acts `table_at` names them (`zn_mlp.gather_rows`).
+        fn gatherRows(
+            self: Self,
+            source_at: u32,
+            width: u32,
+            table_at: u32,
+            row_count: u32,
+            destination_at: u32,
+        ) void {
+            self.pipe.params = .{
+                .rows = row_count,
+                .in_dim = width,
+                .x_off = source_at,
+                .t_off = table_at,
+                .y_off = destination_at,
+            };
+            self.pipe.run("gather_rows", row_count * width);
+        }
+
+        /// THE REWARD IN IMAGINATION FOR THE LOG (`zn_mlp.lat_super_mimic_reward`,
+        /// `DeviceStats.policy_super_mimic_reward`): after a rollout with the policy acting, SuperMimic's reward of
+        /// every rolled state against its goal - both posed as bodies in the world, the state's hung from the root
+        /// imagined there, the goal's from the reference's root at its frame - in the reward's block, its six terms
+        /// and their total; then the total's mean and deviation over the window's decisions and rows into the
+        /// device's statistics. The reward the judge scores the characters by, here on the states the world model
+        /// imagines for the policy: where the two part, the policy is learning through a model that tells it
+        /// otherwise. Where the policy's loss is the reward, its backward filled the block, and walked the survival
+        /// whose mean past the horizon goes to the log beside it (`rewardSurvival`, `DeviceStats.policy_survival`);
+        /// elsewhere the block is filled here. Nothing without a block for it (`ImaginedRoot.reward`).
+        fn recordSuperMimicReward(self: Self, root: ImaginedRoot) void {
+            const reward: ImaginedRoot.ImaginedReward = root.reward orelse return;
+            const reward_count: u32 = self.steps * self.rows;
+            if (root.reward_loss) |reward_loss| {
+                self.recordStat("policy_survival", "stat_mean_and_deviation", .{
+                    .rows = self.rows,
+                    .x_off = reward_loss.survival_at + reward_count,
+                });
+            } else {
+                const reward_inputs: M.Params = .{
+                    .rows = self.rows,
+                    .lat_steps = self.steps,
+                    .lat_features = self.features,
+                    .norm_off = self.normaliserOffset(),
+                    .x_off = self.z_at,
+                    .t_off = self.g_at,
+                    .y_off = reward.at,
+                    .lat_roots_off = root.roots_at,
+                    .lat_goal_roots_off = root.goal_roots_at,
+                };
+                self.pipe.params = rewardParams(reward_inputs, reward);
+                self.pipe.run("lat_super_mimic_reward", reward_count);
+            }
+            const total_block: u32 = @backingInt(M.LatRewardNumber.total);
+            self.recordStat("policy_super_mimic_reward", "stat_mean_and_deviation", .{
+                .rows = reward_count,
+                .x_off = reward.at + total_block * reward_count,
+            });
+            if (reward.contacts != null) {
+                const contact_block: u32 = @backingInt(M.LatRewardNumber.contact);
+                self.recordStat("policy_super_mimic_contact", "stat_mean_and_deviation", .{
+                    .rows = reward_count,
+                    .x_off = reward.at + contact_block * reward_count,
+                });
+            }
+            if (reward.limits != null) {
+                const limit_block: u32 = @backingInt(M.LatRewardNumber.joint_limit);
+                self.recordStat("policy_super_mimic_joint_limit", "stat_mean_and_deviation", .{
+                    .rows = reward_count,
+                    .x_off = reward.at + limit_block * reward_count,
+                });
+            }
+        }
+
+        /// The reward's kernels' parameters for the policy's rollouts: `inputs` with the reward's bodies and scales,
+        /// its contact term where it charges one, and its joint limits where it charges them.
+        fn rewardParams(inputs: M.Params, reward: ImaginedRoot.ImaginedReward) M.Params {
+            const bodies: u32 = reward.bodies;
+            var with_terms: M.Params =
+                M.withSuperMimicReward(inputs, bodies, reward.root_body, reward.scales, reward.fall);
+            if (reward.contacts) |contacts| {
+                with_terms = M.withSuperMimicContacts(with_terms, contacts.at, contacts.feet);
+            }
+            if (reward.limits) |limits| {
+                with_terms = M.withSuperMimicLimits(with_terms, limits.at);
+            }
+            return with_terms;
+        }
+
         fn rollout(self: Self, acting: bool) void {
             // The policy's horizon when it acts; the world model's own window on the recorded actions.
             const rollout_steps: u32 = if (acting) self.steps else self.world_steps;
@@ -4636,11 +6448,15 @@ pub fn LatentKit(comptime M: type) type {
                 if (acting) {
                     const moves_root: bool = k > 0 and self.imagined_root != null;
                     if (moves_root) {
-                        self.imaginedRootStep(self.imagined_root.?, k);
+                        const root: ImaginedRoot = self.imagined_root.?;
+                        self.imaginedRootStep(root, k, root.feeds_policy);
                     }
                     self.policyStep(k);
                 }
                 const change: u32 = self.worldForward(k);
+                // The output read by its statistics: the change's, or the projected state's, whose third block is
+                // the share of itself the state keeps (`anchor_at`).
+                const output_statistics_at: ?u32 = self.outputStatisticsAt();
                 self.pipe.params = .{
                     .rows = self.rows,
                     .count = self.features,
@@ -4649,16 +6465,18 @@ pub fn LatentKit(comptime M: type) type {
                     .t_off = change,
                     .y_off = self.blockX(k + 1) + self.lead,
                     .z_off = self.blockZ(k + 1),
-                    .lat_increments_on = if (self.increments_at != null) 1 else 0,
-                    .lat_increments_at = self.increments_at orelse 0,
+                    .lat_increments_on = if (output_statistics_at != null) 1 else 0,
+                    .lat_increments_at = output_statistics_at orelse 0,
                     .lat_step_scale = self.stepScale(k),
+                    .lat_anchor_on = if (self.anchor_at != null) 1 else 0,
                 };
                 self.pipe.run("lat_advance", self.rows * self.features);
             }
             // The root at the last state, which no policy step reads: what its cost and the log measure there.
             if (acting) {
                 if (self.imagined_root) |root| {
-                    self.imaginedRootStep(root, rollout_steps);
+                    const writes_target: bool = false;
+                    self.imaginedRootStep(root, rollout_steps, writes_target);
                 }
             }
         }
@@ -4712,7 +6530,7 @@ pub fn LatentKit(comptime M: type) type {
         }
 
         /// THE SAME KIT READING THE POLICY's WEIGHTS FROM `weights_at` - a copy of them elsewhere in the parameters,
-        /// laid out as the kit's own (the learner's slow average of the policy, `Resident.policy_average_at`). For
+        /// laid out as the kit's own (the learner's slow average of the policy, its `policy_average_at`). For
         /// the policy's forward passes alone - acting on rows (`actOnRows`), a planner's rollouts: its updates and
         /// gradients belong to the live weights, and a copy that read the average would train the average.
         pub fn withPolicyWeightsAt(self: Self, weights_at: u32) Self {
@@ -4723,7 +6541,7 @@ pub fn LatentKit(comptime M: type) type {
 
         /// THE SAME KIT READING THE WORLD MODEL's WEIGHTS FROM `weights_at` - a copy of them elsewhere in the
         /// parameters, laid out as the kit's own (the learner's slow average of the world model,
-        /// `Resident.world_average_at`): its blocks and everything else the kit's, so a rollout of it overwrites the
+        /// its `world_average_at`): its blocks and everything else the kit's, so a rollout of it overwrites the
         /// kit's activations. The dense form only.
         pub fn withWorldWeightsAt(self: Self, weights_at: u32) Self {
             assertf(self.normed_world == null, @src(), "a copy of the world model's weights: the dense form only", .{});
@@ -4938,7 +6756,17 @@ pub const Start = struct {
     /// straight through it, so a window starting just after a push continues its episode
     /// (`track.Replay.Books.appliedBeforeAt`).
     continues_episode: bool = false,
+    /// The window's transitions a world model's loss counts, where it runs past its first record's segment
+    /// (`track.Replay.Window.counted_steps`): its first `counted_steps`, none after. Null: every one.
+    counted_steps: ?u32 = null,
+    /// Whether a policy's start lies INSIDE A RETURN - after its character lost the reference, on the way back - which
+    /// a policy's loss may learn under the distance (`LatentKit.ImaginedRoot.ReturnDistance`).
+    inside_return: bool = false,
 };
+
+// ============================================================================================================
+// PLANNING THROUGH THE MODEL
+// ============================================================================================================
 
 /// THE TRACKING PLANNER'S SCORER: how good a plan is - H actions from a state - by SuperTrack's own objective. A plan
 /// is rolled through SuperTrack's world model, each step charged as the policy's loss charges a rolled step (c, the
@@ -5071,8 +6899,10 @@ pub fn TrackingScorer(comptime M: type) type {
             kit.barrier_head_column = training_kit.barrier_head_column;
             kit.barrier_up_column = training_kit.barrier_up_column;
             kit.norm_at = training_kit.norm_at;
-            // Its change predicted in the training kit's units, as the training kit's own rollouts predict it.
+            // Its change predicted in the training kit's units, as the training kit's own rollouts predict it - or its
+            // projected state read by the training kit's statistics.
             kit.increments_at = training_kit.increments_at;
+            kit.anchor_at = training_kit.anchor_at;
             // The root imagined as the training kit imagines it, in blocks of its own: the policy reads its target, and
             // each step's cost charges its drift as the policy's loss does.
             if (training_kit.imagined_root) |training_root| {
@@ -5407,6 +7237,7 @@ pub fn TrackingPlanner(comptime M: type) type {
                         try FlowActor(M).actingOnly(arena, layout, learner_flow_actor, plan_rows, plan_steps);
                     plans_kit.sigma = 0;
                     plans_kit.increments_at = training_kit.increments_at;
+                    plans_kit.anchor_at = training_kit.anchor_at;
                     // The root imagined as the scorer's candidates imagine it: the policy reads its target - the root
                     // moved by velocities out of the training kit's normaliser.
                     plans_kit.norm_at = training_kit.norm_at;
@@ -5420,7 +7251,7 @@ pub fn TrackingPlanner(comptime M: type) type {
                     flow_plans = .{ .kit = plans_kit, .plans_per_state = plans_per_state };
                 }
             }
-            const has_root: bool = training_kit.imagined_root != null;
+            const has_root: bool = scorer.kit.imagined_root != null;
             const state_input_floats: u32 = scorer_options.states * stateInputFloats(training_kit.features, has_root);
             const planner: Self = .{
                 .scorer = scorer,
@@ -5738,37 +7569,10 @@ pub fn TrackingPlanner(comptime M: type) type {
     };
 }
 
-/// The training data, RESIDENT in the kit's activation buffer: the reference TABLES, uploaded once per
-/// clip, and the replay of FEATURES, appended once per simulation step. What the CPU would otherwise
-/// recompute for every record of every window, every training step - forward kinematics, the feature
-/// map, the reference's too - is computed once, when a state is new, and never again.
-///
-///   * **A table row per clip frame:** the reference's RAW features at that frame (the policy's goal)
-///     and its encoded targets (the world model's reference input). Raw, not normalised: the gather
-///     normalises as it reads, so the normaliser can change without rewriting anything.
-/// WHY EVERYTHING SHARES ONE BUFFER: a compute stage is guaranteed only eight storage buffers on
-/// WebGPU, and the networks already spend most of them. So the tables and the ring live inside the
-/// activations buffer, at offsets past the kit's blocks, rather than in buffers of their own. That is
-/// a WEB limit, not a physical one - a native backend allows far more, and this packing could relax
-/// there. Nothing above this line depends on the packing: regions are found through named offsets.
-///
-///   * **A record per character per step:** its raw features, the action it took, and the table row
-///     of the frame it was at - `features + actions + 1` floats, padded to a multiple of four
-///     (`latRecordWidth`: a simulator's block for them is that long). The ring has the fleet's replay's
-///     capacity, so it holds exactly the records the CPU replay can still sample windows from; the
-///     CPU keeps sampling (it knows where episodes break), and only the chosen starts go up.
-///   * **Step-major:** all characters' records for one step sit side by side. Every character
-///     appends at every step, in lockstep, so a step is ONE upload - not one per character.
-///
-/// The whole activation buffer, then, from the start:
-///
-///     [ rollout blocks (LatentKit) | tables | ring | normaliser | window starts | ... free ]
-///       0                          ^ table_at      ^ ring_at     ^ norm_at        ^ starts_at
-///
-/// Nothing here is checked by the GPU - it would happily read a ring slot nobody wrote, or gather a
-/// window over a step that was never appended - so the host keeps the books: which replay indices
-/// the ring has actually received (`first_appended` .. `appended`), checked on every append (no gaps)
-/// and on every gather (every window inside what the ring still holds).
+// ============================================================================================================
+// THE LEARNER's DATA ON THE DEVICE
+// ============================================================================================================
+
 /// A RING OF RECORDS ON THE DEVICE, in a kit's replay buffer (`zn_mlp.Buffers.ring`, a buffer of its own beside the
 /// activations), from float `at` on: `capacity` steps of `envs` records each, each record `record` floats
 /// (`M.latRecordWidth`). STEP-MAJOR - a step's records side by side - so a step goes in as ONE copy or upload:
@@ -5778,7 +7582,7 @@ pub fn TrackingPlanner(comptime M: type) type {
 ///
 /// It keeps its own count of the replay indices it has received (`first_appended` .. `appended`): checked on every
 /// append - no gaps - and read by every draw (`held`), since nothing on the GPU knows which slots were written. A
-/// learner's characters have one (`Resident.ring`); a trainer's planners' candidates may have another.
+/// learner's characters have one (`ResidentData.ring`); a trainer's planners' candidates may have another.
 pub const RecordRing = struct {
     at: u32,
     envs: u32,
@@ -5861,11 +7665,28 @@ pub const RecordRing = struct {
     }
 };
 
-/// WHAT A SLOT's WINDOWS WERE STAGED AS (`Resident.stageStartsFrom`), which the slot's gather reads: the ring the
+/// THE POSE RING's SHAPE (`ResidentData.initWithActions`): what a pose student's records hold and how many of them are
+/// kept - or none, the default, for a learner without one.
+///
+///     joint_numbers      the joints' numbers of a pose command, and of each of a record's two aims
+///     stiffness_count    the limbs' stiffnesses a record holds as asked (`robot.PoseRecordLayout`)
+///     decisions          the span: each world's newest records kept, as many as this - at most the ring's own
+///
+/// A SPAN OF ITS OWN, shorter than the ring's. A pose record is two aims wide where the ring's record is a state: at
+/// the ring's span the pose ring would be the larger of the two. And a student's labels are its teacher's decisions,
+/// which age as the teacher learns: the newest are the ones worth teaching. The student draws its own starts among
+/// them (`ResidentData.stageStudentStarts`).
+pub const PoseRingShape = struct {
+    joint_numbers: u32 = 0,
+    stiffness_count: u32 = 0,
+    decisions: u32 = 0,
+};
+
+/// WHAT A SLOT's WINDOWS WERE STAGED AS (`ResidentData.stageStartsFrom`), which the slot's gather reads: the ring the
 /// windows are read from, and their steps - every window checked to lie in what that ring holds for exactly these
 /// steps. So a slot is gathered as it was staged.
-/// A GATHER's SCHEDULE (`Resident.gatherOnSchedule`): its steps, the records they span - the last offset - and where in
-/// acts the `steps + 1` offsets are, floats holding integers from 0.
+/// A GATHER's SCHEDULE (`ResidentData.gatherOnSchedule`): its steps, the records they span - the last offset - and
+/// where in acts the `steps + 1` offsets are, floats holding integers from 0.
 pub const GatherSchedule = struct {
     steps: u32,
     records: u32,
@@ -5884,7 +7705,59 @@ pub const StagedWindows = struct {
     kind: StagedKind = .windows,
 };
 
-pub fn Resident(comptime M: type) type {
+/// ONE CLIP's REFERENCE FEET INTO ITS TABLE ROWS (`rbt.referenceFootContacts`, BlinkMimic's rule): each foot's - the
+/// left's, then the right's - from its heights and its speeds across the floor at the clip's frames, `heights` and
+/// `speeds`: in each of `clip_rows`' rows, `row` floats wide, from `contacts_at`, its contact - a 1 where it is down
+/// and a 0 where it is not - then, two numbers on, its contact height in the clip: its floor plus the rule's margin,
+/// the height its contacts were read against, which an imagined foot of the clip is read against too
+/// (`rbt.ContactFeet`). `sorted` and `contacts` are scratch, a number a frame.
+fn writeClipContacts(
+    clip_rows: []f32,
+    row: u32,
+    contacts_at: u32,
+    heights: [2][]const f32,
+    speeds: [2][]const f32,
+    rule: rbt.ReferenceContactRule,
+    sorted: []f32,
+    contacts: []f32,
+) void {
+    for (heights, speeds, 0..) |foot_heights, foot_speeds, foot| {
+        const floor_height: f32 = rbt.referenceFootContacts(foot_heights, foot_speeds, rule, sorted, contacts);
+        const contact_height: f32 = floor_height + rule.margin;
+        for (contacts, 0..) |contact, frame| {
+            const feet_at: usize = frame * row + contacts_at;
+            clip_rows[feet_at + foot] = contact;
+            clip_rows[feet_at + 2 + foot] = contact_height;
+        }
+    }
+}
+
+/// THE LEARNER's DATA ON THE DEVICE, beside its kit on one pipe: what the kit's updates read, and the gathers that lay
+/// it out for them. robot_track_resident's `Resident` - the learner - holds one, and fills it as its characters act.
+///
+///     the reference tables     every clip's frames, a row a frame: the reference's features, its bodies for the
+///                              judgement, its feet's contacts (`uploadTables`, `uploadClipTable` for a slot the
+///                              host rewrites in place), and the joints' limits and the bodies' parents
+///     the ring                 every character's newest records, its state, action, clock and root's pose
+///                              (`RecordRing`), filled a step at a time (`uploadStep`, or by a copy on the device)
+///     the pose ring            beside it, for a pose student: each decision's aims as pose commands, on a span of its
+///                              own (`PoseRingShape`)
+///     the staging              a slot of starts an update: the world model's windows and the policy's starts
+///                              (`stageStartsFrom`, `stagePolicyStarts`), a pose student's own (`stageStudentStarts`),
+///                              and the counts and flags each start carries
+///     the gathers              the staged starts read out of the ring and the tables into the kit's rows - clocks,
+///                              reference bodies, wide rows, goals, root targets - each on its schedule (`gather`,
+///                              `gatherOnSchedule`, `gatherStudentStarts`)
+///
+/// WHY IT LIVES ON THE DEVICE: what the host would otherwise compute for every record of every window, every update -
+/// forward kinematics, the feature map, the reference's too - is computed once, when a state is new. The tables hold
+/// the reference's RAW features, and the gathers normalise as they read, so the normaliser can change without
+/// rewriting anything. The tables, the normaliser and the staging lie in the kit's activations past its own blocks;
+/// the ring and the pose ring in its replay buffer (`zn_mlp.Buffers.ring`). The device checks nothing: the host keeps
+/// the books of what each ring has received (`RecordRing.held`), and every gather is staged inside them.
+///
+/// Nothing here learns: the kit's networks do, from the rows the gathers leave.
+pub fn ResidentData(comptime M: type) type {
     return struct {
         const Self = @This();
 
@@ -5906,11 +7779,43 @@ pub fn Resident(comptime M: type) type {
         /// after the tables: the normaliser (means, then spreads); then the window starts - `slots` regions of `rows`
         /// windows (two floats each), one per update of a frame; then the end.
         ring: RecordRing,
+        /// The pose ring after it, where a pose student learns (`initWithActions`' `pose`, `PoseRingShape`), or none:
+        /// a pose record (`robot.PoseRecordLayout`) for each of the ring's newest records, on a span of its own.
+        pose_ring: ?RecordRing,
         ring_end: u32,
         norm_at: u32,
         starts_at: u32,
+        /// A pose student's own starts, staged a slot an update as the windows' are (`stageStudentStarts`): `rows`
+        /// starts of two floats - a world and its record's slot in the ring - then `rows` pairs of slots in the pose
+        /// ring, the record's and the record before's. Zero-sized without a pose ring.
+        student_starts_at: u32,
+        student_pose_slots_at: u32,
         /// The starts' flags, `rows` per slot (`Start.continues_episode`): 1 or 0.
         continues_at: u32,
+        /// The windows' counted steps, `rows` per slot (`Start.counted_steps`, every step where it is null): what the
+        /// world model's loss counts of each window (`LatentKit.world_counted_at`).
+        counted_at: u32,
+        /// The policy's starts inside a return, `rows` per slot (`Start.inside_return`): 1 or 0 - the rows a policy's
+        /// loss may learn under the distance (`LatentKit.ImaginedRoot.ReturnDistance`), gathered with the starts.
+        returns_at: u32,
+        /// The bodies' ball limits, a row of `M.lat_limit_numbers` a body (`M.latLimitRow`) - each limited body's
+        /// parent, rest rotation and box, the judge's (`track.Fleet.rotation_boxes`) - for the reward's joint limits
+        /// (`LatentKit.ImaginedRoot.JointLimits`). After the starts' flags.
+        limits_at: u32,
+        /// The most steps a gather reads - its kit's (`gather`): what the reference's clocks and kept bodies are sized
+        /// for.
+        steps: u32,
+        /// The model's bodies, the world among them; its root body; and a physics step's seconds - what the
+        /// reference's blends are walked and stepped by (`M.lat_reference_bodies`, `M.lat_start_clocks`).
+        body_count: u32,
+        root_body: u32,
+        step_seconds: f32,
+        /// The bodies' parents, a float a body (`M.LatTableMotions.parentOf`), after the limits; then each gathered
+        /// (row, step)'s clock (`M.lat_window_clocks`, `M.lat_start_clocks`), `rows x (steps + 2)` of them; then each
+        /// blending one's bodies (`M.lat_reference_bodies`); then the end.
+        parents_at: u32,
+        clocks_at: u32,
+        kept_bodies_at: u32,
         rows: u32,
         /// How many updates of one frame can have their starts staged at once.
         slots: u32,
@@ -5930,7 +7835,11 @@ pub fn Resident(comptime M: type) type {
         /// `actions` is how many numbers a record's action has: the joints' offsets alone for a CPU
         /// fleet's learner (`init`), or a device's whole action - offsets, then every limb's stiffness,
         /// which a simulator keeps whether the task uses them or not (robotgpu's `action_count`) - for a
-        /// ring a simulator's records are copied into (`appendFromSimulator`).
+        /// ring a simulator's records are copied into (`appendFromSimulator`). `steps` is the most steps a
+        /// gather reads: the kit's. With `pose.joint_numbers` above 0, a POSE RING follows the ring in its buffer
+        /// (`pose_ring`, `PoseRingShape`): a pose record for each of the ring's newest `pose.decisions` records -
+        /// two at least, a record and the one before it - which a simulator made with pose records fills beside it,
+        /// where a pose student learns.
         pub fn initWithActions(
             gpa: Allocator,
             pipe: *compute_host.Compute(M),
@@ -5938,7 +7847,9 @@ pub fn Resident(comptime M: type) type {
             start: u32,
             rows: u32,
             slots: u32,
+            steps: u32,
             actions: u32,
+            pose: PoseRingShape,
         ) !Self {
             const m: *const rbt.Model = fleet.m;
             const features: u32 = @intCast(track.localSize(m.body_count));
@@ -5963,12 +7874,44 @@ pub fn Resident(comptime M: type) type {
                 .capacity = capacity,
                 .record = record,
             };
-            const ring_end: u32 = ring.at + ring.floats();
+            const has_pose_ring: bool = pose.joint_numbers > 0;
+            const pose_span: u32 = @min(pose.decisions, capacity);
+            const span_holds_a_pair: bool = !has_pose_ring or pose_span >= 2;
+            assertf(span_holds_a_pair, @src(), "a pose ring of {d} decisions: a record and the one before it, two", .{
+                pose_span,
+            });
+            const pose_ring: ?RecordRing = if (has_pose_ring) .{
+                .at = ring.at + ring.floats(),
+                .envs = envs,
+                .capacity = pose_span,
+                .record = M.latPoseRecordWidth(pose.joint_numbers, pose.stiffness_count),
+            } else null;
+            const ring_end: u32 = if (pose_ring) |poses| poses.at + poses.floats() else ring.at + ring.floats();
             const norm_at: u32 = start + table_rows * row;
             const starts_at: u32 = norm_at + 2 * features;
-            // Each start's flag beside the starts: whether its window continues its episode.
+            // Each start's flag beside the starts: whether its window continues its episode; then each window's
+            // counted steps; then whether each start lies inside a return; then a pose student's own starts and their
+            // slots in the pose ring, where there is one; then the bodies' limits.
             const continues_at: u32 = starts_at + slots * 2 * rows;
-            const end: u32 = continues_at + slots * rows;
+            const counted_at: u32 = continues_at + slots * rows;
+            const returns_at: u32 = counted_at + slots * rows;
+            const student_slot_floats: u32 = if (has_pose_ring) 2 * rows else 0;
+            const student_starts_at: u32 = returns_at + slots * rows;
+            const student_pose_slots_at: u32 = student_starts_at + slots * student_slot_floats;
+            const limits_at: u32 = student_pose_slots_at + slots * student_slot_floats;
+            const limit_floats: u32 = m.body_count * M.lat_limit_numbers;
+            // The parents, then each gathered (row, step)'s clock - a gather's steps, its first state's and one past
+            // its last - then each one's kept bodies.
+            const body_count: u32 = @intCast(m.body_count);
+            const parents_at: u32 = limits_at + limit_floats;
+            const clock_slots: u32 = rows * (steps + 2);
+            const clocks_at: u32 = parents_at + body_count;
+            const kept_bodies_at: u32 = clocks_at + clock_slots * M.lat_record_clock_numbers;
+            const end: u32 = kept_bodies_at + clock_slots * body_count * M.lat_kept_body_numbers;
+            // The host's scratch holds the largest of what it stages: the tables, the limits, a step's records, a slot
+            // (each start's two numbers, its two flags and its counted steps). The parents are fewer than the limits.
+            const slot_floats: usize = 5 * rows;
+            const staging_floats: usize = @max(@max(table_rows * row, limit_floats), @max(envs * record, slot_floats));
             // The tables after the kit's own activations; the ring in its own buffer.
             if (end > floatsIn(M, "acts")) {
                 return error.KitActivationsTooSmall;
@@ -5995,17 +7938,30 @@ pub fn Resident(comptime M: type) type {
                 .table_at = start,
                 .clip_rows = clip_rows,
                 .ring = ring,
+                .pose_ring = pose_ring,
                 .ring_end = ring_end,
                 .norm_at = norm_at,
                 .starts_at = starts_at,
+                .student_starts_at = student_starts_at,
+                .student_pose_slots_at = student_pose_slots_at,
                 .continues_at = continues_at,
+                .counted_at = counted_at,
+                .returns_at = returns_at,
+                .limits_at = limits_at,
+                .steps = steps,
+                .body_count = body_count,
+                .root_body = @intCast(fleet.root),
+                .step_seconds = m.opt.timestep,
+                .parents_at = parents_at,
+                .clocks_at = clocks_at,
+                .kept_bodies_at = kept_bodies_at,
                 .rows = rows,
                 .slots = slots,
                 .staged = staged,
                 .end = end,
                 .state = state,
                 .data = data,
-                .staging = try gpa.alloc(f32, @max(table_rows * row, @max(envs * record, 3 * rows))),
+                .staging = try gpa.alloc(f32, staging_floats),
             };
         }
 
@@ -6018,9 +7974,11 @@ pub fn Resident(comptime M: type) type {
             start: u32,
             rows: u32,
             slots: u32,
+            steps: u32,
         ) !Self {
             const offsets_alone: u32 = @intCast(track.actionSize(fleet.m));
-            return initWithActions(gpa, pipe, fleet, start, rows, slots, offsets_alone);
+            const no_pose_ring: PoseRingShape = .{};
+            return initWithActions(gpa, pipe, fleet, start, rows, slots, steps, offsets_alone, no_pose_ring);
         }
 
         pub fn deinit(self: *Self) void {
@@ -6037,29 +7995,168 @@ pub fn Resident(comptime M: type) type {
         }
 
         /// Every clip's table, computed and uploaded once: per frame, the reference's raw features, its encoded
-        /// targets and its root's world pose (`Pose.numbers`) - the same reference state the device's judgement
-        /// and policy inputs read (`track.Fleet.clipReferenceBodies`).
-        pub fn uploadTables(self: *Self, fleet: *track.Fleet) void {
-            const m: *const rbt.Model = fleet.m;
+        /// targets, its root's world pose (`Pose.numbers`) and motion - the same reference state the device's
+        /// judgement and policy inputs read (`track.Fleet.clipReferenceBodies`) - and its two feet's contacts by
+        /// BlinkMimic's rule
+        /// (`writeClipContacts`), zeros for a fleet whose task names no feet (`track.Fleet.contact_feet`). Then the
+        /// bodies' ball limits (`uploadLimits`).
+        ///
+        /// Returns the contact term's feet's bodies, the left's then the right's: the fleet's; their contact heights
+        /// are in the rows, each clip's own (`writeClipContacts`). Null for a fleet with no feet. The contacts' scratch
+        /// is `self.gpa`'s, freed before it returns.
+        pub fn uploadTables(self: *Self, fleet: *track.Fleet) !?[2]usize {
+            // The contacts' scratch, six numbers a frame of the longest clip (`writeClipTable`).
+            var longest_clip: usize = 0;
+            for (fleet.clips) |clip| {
+                longest_clip = @max(longest_clip, clip.frame_count);
+            }
+            const scratch: []f32 = try self.gpa.alloc(f32, 6 * longest_clip);
+            defer self.gpa.free(scratch);
             var at: usize = 0;
             for (fleet.clips) |clip| {
-                const root_len: usize = clip.nq - m.coordinate_count;
-                for (0..clip.frame_count) |frame| {
-                    const out: []f32 = self.staging[at..][0..self.row];
-                    fleet.referenceStateInto(clip, @intCast(frame), &self.data, &self.state);
-                    track.local(self.state, fleet.root, out[0..self.features]);
-                    track.encodeTargets(m, clip.pose(frame)[root_len..], out[self.features..][0..self.references]);
-                    const root_pose: rbt.Pose = .{
-                        .pos = self.state.positions[fleet.root],
-                        .rot = self.state.rotations[fleet.root],
-                    };
-                    const pose_at: u32 = M.latTableRootPose(self.features, self.references);
-                    const pose_numbers: [M.lat_root_pose_numbers]f32 = root_pose.numbers();
-                    @memcpy(out[pose_at..][0..M.lat_root_pose_numbers], &pose_numbers);
-                    at += self.row;
-                }
+                const clip_numbers: usize = clip.frame_count * self.row;
+                self.writeClipTable(fleet, clip, self.staging[at..][0..clip_numbers], scratch);
+                at += clip_numbers;
             }
             self.pipe.uploadAt(.acts, self.table_at, self.staging[0..at]);
+            self.uploadLimits(fleet);
+            return fleet.contact_feet;
+        }
+
+        /// CLIP `clip_index`'s TABLE WRITTEN AGAIN - a SLOT, whose frames the host rewrites in place while the run
+        /// goes on (`robotgpu_host.Sim.writeClipFrames` writes the simulator's tables of it): its rows made as
+        /// `uploadTables` makes every clip's (`writeClipTable`) and uploaded over its own rows (`rowAt`), its place
+        /// and its frame count unchanged. A record already in the ring whose clock is on the clip reads the new rows
+        /// from then on: what the clip held when the record was made is gone, so a slot is rewritten only once the
+        /// ring holds none of its records. The contacts' scratch is `self.gpa`'s, freed before it returns.
+        pub fn uploadClipTable(
+            self: *Self,
+            fleet: *track.Fleet,
+            clip_index: usize,
+        ) !void {
+            const clip: *const dance.Clip = fleet.clips[clip_index];
+            const made_frames: usize = fleet.madeFrameCount(clip_index);
+            assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, its rows {d}", .{
+                clip_index,
+                clip.frame_count,
+                made_frames,
+            });
+            const scratch: []f32 = try self.gpa.alloc(f32, 6 * clip.frame_count);
+            defer self.gpa.free(scratch);
+            const clip_numbers: usize = clip.frame_count * self.row;
+            const rows: []f32 = self.staging[0..clip_numbers];
+            self.writeClipTable(fleet, clip, rows, scratch);
+            self.pipe.uploadAt(.acts, self.rowAt(clip_index, 0), rows);
+        }
+
+        /// ONE CLIP's TABLE into `out_rows`, a row of `self.row` numbers a frame: the reference's raw features, its
+        /// encoded targets, its root's world pose (`Pose.numbers`) and motion, and its two feet's contacts by
+        /// BlinkMimic's rule (`writeClipContacts`, over the clip's whole frames: each frame's verdict reads the
+        /// frames around it), zeros for a fleet whose task names no feet. `scratch` holds six numbers a frame.
+        fn writeClipTable(
+            self: *Self,
+            fleet: *track.Fleet,
+            clip: *const dance.Clip,
+            out_rows: []f32,
+            scratch: []f32,
+        ) void {
+            const m: *const rbt.Model = fleet.m;
+            const pose_at: u32 = M.latTableRootPose(self.features, self.references);
+            const motion_at: u32 = M.latTableRootMotion(self.features, self.references);
+            const contacts_at: u32 = M.latTableContacts(self.features, self.references);
+            const rule: rbt.ReferenceContactRule = fleet.options.task.reference_contacts;
+            // The contacts' scratch: each foot's heights, each foot's speeds across the floor, then what the rule
+            // sorts and what it writes.
+            const frames: usize = clip.frame_count;
+            const heights: [2][]f32 = .{ scratch[0..frames], scratch[frames..][0..frames] };
+            const speeds: [2][]f32 = .{ scratch[2 * frames ..][0..frames], scratch[3 * frames ..][0..frames] };
+            const sorted: []f32 = scratch[4 * frames ..][0..frames];
+            const contacts: []f32 = scratch[5 * frames ..][0..frames];
+            const root_len: usize = clip.nq - m.coordinate_count;
+            for (0..frames) |frame| {
+                const out: []f32 = out_rows[frame * self.row ..][0..self.row];
+                fleet.referenceStateInto(clip, @intCast(frame), &self.data, &self.state);
+                track.local(self.state, fleet.root, out[0..self.features]);
+                track.encodeTargets(m, clip.pose(frame)[root_len..], out[self.features..][0..self.references]);
+                const root_pose: rbt.Pose = .{
+                    .pos = self.state.positions[fleet.root],
+                    .rot = self.state.rotations[fleet.root],
+                };
+                const pose_numbers: [M.lat_root_pose_numbers]f32 = root_pose.numbers();
+                @memcpy(out[pose_at..][0..M.lat_root_pose_numbers], &pose_numbers);
+                // The root's motion in the world: what a blend's walk moves each motion's root by.
+                const root_velocity: Vec = self.state.velocities[fleet.root];
+                const root_angular: Vec = self.state.angular[fleet.root];
+                const motion_numbers: [M.lat_root_motion_numbers]f32 = .{
+                    root_velocity[0],
+                    root_velocity[1],
+                    root_velocity[2],
+                    root_angular[0],
+                    root_angular[1],
+                    root_angular[2],
+                };
+                @memcpy(out[motion_at..][0..M.lat_root_motion_numbers], &motion_numbers);
+                // Zeros until the clip's feet are read below; each foot's height and speed across the floor here.
+                @memset(out[contacts_at..][0..M.lat_table_contacts], 0);
+                const feet: [2]usize = fleet.contact_feet orelse .{ 0, 0 };
+                for (feet, heights, speeds) |foot, foot_heights, foot_speeds| {
+                    const position: Vec = self.state.positions[foot];
+                    const velocity: Vec = self.state.velocities[foot];
+                    foot_heights[frame] = position[2];
+                    foot_speeds[frame] = @sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+                }
+            }
+            if (fleet.contact_feet == null) {
+                return;
+            }
+            const clip_heights: [2][]const f32 = .{ heights[0], heights[1] };
+            const clip_speeds: [2][]const f32 = .{ speeds[0], speeds[1] };
+            writeClipContacts(out_rows, self.row, contacts_at, clip_heights, clip_speeds, rule, sorted, contacts);
+        }
+
+        /// THE BODIES' BALL LIMITS, uploaded once at `limits_at`: a row a body (`M.latLimitRow`) for each body the
+        /// joint-limit term on bodies limits (`rbt.ModelBallLimits`: hung by one ball with the judge's box,
+        /// `track.Fleet.rotation_boxes`), a row of zeros for every other. Whether the reward charges them is the
+        /// learner's to say (`LatentKit.ImaginedRoot.JointLimits`).
+        pub fn uploadLimits(self: *Self, fleet: *const track.Fleet) void {
+            const m: *const rbt.Model = fleet.m;
+            const limits: rbt.ModelBallLimits = .{ .m = m, .boxes = fleet.rotation_boxes };
+            const limit_floats: usize = m.body_count * M.lat_limit_numbers;
+            const table: []f32 = self.staging[0..limit_floats];
+            @memset(table, 0);
+            for (0..m.body_count) |body| {
+                if (limits.boxed(body)) {
+                    const parent: u32 = @intCast(limits.parent(body));
+                    const rest: Quat = limits.rest(body);
+                    const row_numbers: [M.lat_limit_numbers]f32 = M.latLimitRow(parent, rest, limits.box(body));
+                    @memcpy(table[body * M.lat_limit_numbers ..][0..M.lat_limit_numbers], &row_numbers);
+                }
+            }
+            self.pipe.uploadAt(.acts, self.limits_at, table);
+            self.uploadParents(fleet);
+        }
+
+        /// The bodies' parents (`parents_at`), a float a body, the world's its own: the tree a blend is walked up
+        /// (`M.LatTableMotions.parentOf`).
+        fn uploadParents(self: *Self, fleet: *const track.Fleet) void {
+            const m: *const rbt.Model = fleet.m;
+            const parents: []f32 = self.staging[0..m.body_count];
+            for (parents, m.body_parent) |*parent_number, parent| {
+                parent_number.* = float(parent);
+            }
+            self.pipe.uploadAt(.acts, self.parents_at, parents);
+        }
+
+        /// Whether any of the fleet's bodies is limited by a ball's box (`uploadLimits`): whether the reward has joint
+        /// limits to charge.
+        pub fn hasLimits(fleet: *const track.Fleet) bool {
+            const limits: rbt.ModelBallLimits = .{ .m = fleet.m, .boxes = fleet.rotation_boxes };
+            for (0..fleet.m.body_count) |body| {
+                if (limits.boxed(body)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// The normaliser the gather applies, from a CPU `Normalizer`'s means and spreads.
@@ -6159,12 +8256,24 @@ pub fn Resident(comptime M: type) type {
                 assertf(start_known, @src(), "stageStartsFrom: window at {d} continues its episode; the ring holds " ++
                     "{d}..{d}, not the record before it", .{ start.index, oldest, latest });
                 self.staging[2 * starts.len + i] = if (start.continues_episode) 1.0 else 0.0;
+                // What a world model's loss counts of the window: its steps in its first record's segment, or all.
+                const counted_steps: u32 = start.counted_steps orelse steps;
+                assertf(counted_steps <= steps, @src(), "stageStartsFrom: {d} steps counted of {d}", .{
+                    counted_steps,
+                    steps,
+                });
+                self.staging[3 * starts.len + i] = float(counted_steps);
+                self.staging[4 * starts.len + i] = if (start.inside_return) 1.0 else 0.0;
             }
             // Staging is shared with the appends and the tables. Safe: an upload copies its data when
             // it is made (WebGPU's writeBuffer), so the buffer is free again the moment it returns.
             self.pipe.uploadAt(.acts, self.startsAt(slot), self.staging[0 .. 2 * starts.len]);
             const flags: []const f32 = self.staging[2 * starts.len ..][0..starts.len];
             self.pipe.uploadAt(.acts, self.continuesAt(slot), flags);
+            const counted: []const f32 = self.staging[3 * starts.len ..][0..starts.len];
+            self.pipe.uploadAt(.acts, self.countedAt(slot), counted);
+            const inside_returns: []const f32 = self.staging[4 * starts.len ..][0..starts.len];
+            self.pipe.uploadAt(.acts, self.returnsAt(slot), inside_returns);
             self.staged[slot] = .{ .ring = ring, .steps = steps, .kind = kind };
         }
 
@@ -6186,6 +8295,18 @@ pub fn Resident(comptime M: type) type {
         /// Where slot `slot`'s flags sit: `rows` of them, one per start.
         fn continuesAt(self: Self, slot: u32) u32 {
             return self.continues_at + slot * self.rows;
+        }
+
+        /// Where slot `slot`'s windows' counted steps sit: `rows` of them, one per window (`Start.counted_steps`) -
+        /// what the world model's loss reads of a batch drawn across cuts (`LatentKit.world_counted_at`).
+        pub fn countedAt(self: Self, slot: u32) u32 {
+            return self.counted_at + slot * self.rows;
+        }
+
+        /// Where slot `slot`'s starts' flags inside a return sit: `rows` of them, one per start
+        /// (`Start.inside_return`).
+        fn returnsAt(self: Self, slot: u32) u32 {
+            return self.returns_at + slot * self.rows;
         }
 
         /// A batch of windows into `kit`'s blocks - its first wide row and its targets filled, its rows'
@@ -6254,10 +8375,20 @@ pub fn Resident(comptime M: type) type {
             // One decision a step: as many steps as the kit has blocks for, of the records staged - which may be more,
             // for a policy whose schedule of skips spans more decisions than it has steps.
             const steps: u32 = if (schedule) |on_schedule| on_schedule.steps else @min(staged.steps, kit.steps);
-            // The root in imagination writes the root target's slots: the goal must have them.
+            // The root in imagination fills its blocks; one the policy reads also writes the root target's slots, so
+            // the goal must have them.
             const imagined_root: ?LatentKit(M).ImaginedRoot = kit.imagined_root;
+            const feeds_policy: bool = if (imagined_root) |root| root.feeds_policy else false;
             const has_slots: bool = kit.lead == self.features + @as(u32, rbt.root_target_size);
-            assertf(imagined_root == null or has_slots, @src(), "gather: a root imagined, a goal of {d} columns", .{
+            assertf(!feeds_policy or has_slots, @src(), "gather: a root target, a goal of {d} columns", .{
+                kit.lead,
+            });
+            // The goals' reference contacts, where the reward charges its contact term: written by the threads of the
+            // goal's two columns after the root pose's (`latGatherReferenceContact`), so the goal must have them.
+            const contacts_at: u32 = if (imagined_root) |root| root.contactsOffset() else 0;
+            const contact_columns: u32 = M.lat_root_pose_numbers + M.lat_table_contacts;
+            const goal_holds_contacts: bool = contacts_at == 0 or kit.lead >= contact_columns;
+            assertf(goal_holds_contacts, @src(), "gather: the reference's contacts, a goal of {d} columns", .{
                 kit.lead,
             });
             self.pipe.params = .{
@@ -6278,16 +8409,59 @@ pub fn Resident(comptime M: type) type {
                 .goals_off = kit.g_at,
                 .lat_schedule_on = if (schedule != null) 1 else 0,
                 .lat_schedule_at = if (schedule) |on_schedule| on_schedule.at else 0,
-                .lat_root_target = @intFromBool(imagined_root != null),
+                .lat_root_target = @intFromBool(feeds_policy),
+                .lat_root_blocks = @intFromBool(imagined_root != null),
                 .lat_roots_off = if (imagined_root) |root| root.roots_at else 0,
                 .lat_goal_roots_off = if (imagined_root) |root| root.goal_roots_at else 0,
                 .lat_decision_frames = self.decision_frames,
+                .lat_contacts_off = contacts_at,
+                .lat_clocks_off = self.clocks_at,
+                .lat_kept_bodies_off = self.kept_bodies_at,
+                .lat_parents_off = self.parents_at,
+                .lat_root_body = self.root_body,
+                .lat_step_seconds = self.step_seconds,
             };
-            // Windows from their records; a policy's starts from one record each, the rest from the clip's tables.
+            const clocks_fit: bool = kit.rows * (steps + 2) <= self.rows * (self.steps + 2);
+            assertf(clocks_fit, @src(), "gather: the clocks of {d} rows of {d} steps, room for {d} of {d}", .{
+                kit.rows,
+                steps,
+                self.rows,
+                self.steps,
+            });
+            // A policy's starts, under the reward's critic: its rollout's two ends with them, by the goal columns'
+            // threads of its first and last steps (`zn_mlp.latGatherCriticEnds`) - a column a feature, and a column a
+            // number of the start's root pose - so the goal must be that wide.
+            const critic: ?LatentKit(M).ImaginedRoot.RewardCritic = kit.rewardCritic();
+            const gathers_critic_ends: bool = staged.kind == .policy_starts and critic != null;
+            if (gathers_critic_ends) {
+                const critic_regions: LatentKit(M).ImaginedRoot.RewardCritic = critic.?;
+                const end_columns: u32 = @max(self.features, M.lat_root_pose_numbers);
+                const lead_holds_ends: bool = kit.lead >= end_columns;
+                assertf(lead_holds_ends, @src(), "gather: the critic's ends, a goal of {d} columns, not {d}", .{
+                    end_columns,
+                    kit.lead,
+                });
+                self.pipe.params.lat_critic_start_reference_off = critic_regions.start_reference_at;
+                self.pipe.params.lat_critic_start_root_off = critic_regions.start_root_at;
+                self.pipe.params.lat_critic_last_goal_off = critic_regions.last_goal_at;
+            }
+            // Windows from their records; a policy's starts from one record each, the rest from the clip's tables. Each
+            // gathered step's clock first - a window's its record's, a start's carried on from its record's - then a
+            // blending step's bodies, walked once each (`M.lat_reference_bodies`), then the gather that reads them.
+            const clock_threads: u32 = kit.rows * (steps + 2);
+            const body_threads: u32 = clock_threads * self.body_count;
             const threads: u32 = kit.rows * (steps + 1) * kit.width;
             switch (staged.kind) {
-                .windows => self.pipe.run("lat_gather", threads),
-                .policy_starts => self.pipe.run("lat_gather_policy_starts", threads),
+                .windows => {
+                    self.pipe.run("lat_window_clocks", clock_threads);
+                    self.pipe.run("lat_reference_bodies", body_threads);
+                    self.pipe.run("lat_gather", threads);
+                },
+                .policy_starts => {
+                    self.pipe.run("lat_start_clocks", clock_threads);
+                    self.pipe.run("lat_reference_bodies", body_threads);
+                    self.pipe.run("lat_gather_policy_starts", threads);
+                },
             }
             // And each window's starting action - the one given before it, or rest when it opens its episode.
             self.pipe.params = .{
@@ -6302,6 +8476,176 @@ pub fn Resident(comptime M: type) type {
                 .y_off = kit.start_actions_at,
             };
             self.pipe.run("lat_gather_start_actions", kit.rows * self.actions);
+            // A policy's starts inside a return flagged for its loss, where it learns them under the distance
+            // (`LatentKit.ImaginedRoot.ReturnDistance`): the slot's flags, a column of one number a row.
+            const return_distance: ?LatentKit(M).ImaginedRoot.ReturnDistance = if (imagined_root) |root|
+                root.returnDistance()
+            else
+                null;
+            const gathers_return_rows: bool = staged.kind == .policy_starts and return_distance != null;
+            if (gathers_return_rows) {
+                self.pipe.params = .{
+                    .rows = kit.rows,
+                    .count = 1,
+                    .stride = 1,
+                    .col = 0,
+                    .x_off = self.returnsAt(slot),
+                    .y_off = return_distance.?.rows_at,
+                    .destination_stride = 1,
+                    .destination_column = 0,
+                };
+                self.pipe.run("copy_columns", kit.rows);
+            }
+        }
+
+        /// Where slot `slot`'s pose student's starts sit: `rows` of them, a world and its record's slot in the ring.
+        fn studentStartsAt(self: Self, slot: u32) u32 {
+            return self.student_starts_at + slot * 2 * self.rows;
+        }
+
+        /// Where slot `slot`'s pose student's slots in the pose ring sit: `rows` pairs, the record's and the record
+        /// before's.
+        fn studentPoseSlotsAt(self: Self, slot: u32) u32 {
+            return self.student_pose_slots_at + slot * 2 * self.rows;
+        }
+
+        /// A POSE STUDENT's OWN STARTS STAGED for slot `slot` (`gatherStudentStarts`): `rows` of them, each a record
+        /// of the characters' ring that continues its episode - or null, where the learner could draw none for the
+        /// row. A record must lie in what the pose ring holds, WITH THE RECORD BEFORE IT: the command applied before
+        /// its decision is that record's aim. Staged a row: its world and its slot in the ring; then its slot in the
+        /// pose ring and the record before's.
+        ///
+        ///     a row with a record    world, ring slot | pose slot, pose slot before
+        ///     a row with none        world 0, the ring's newest slot | -1, -1    read for a goal and a state the
+        ///                                                                        student's loss weighs at nothing
+        ///
+        /// A slot an update, as the windows' starts are staged (`stageStartsFrom`).
+        pub fn stageStudentStarts(
+            self: *Self,
+            starts: []const ?Start,
+            slot: u32,
+        ) void {
+            assertf(slot < self.slots, @src(), "stageStudentStarts: slot {d} of {d}", .{ slot, self.slots });
+            assertf(starts.len == self.rows, @src(), "stageStudentStarts: {d} starts, a slot holds {d}", .{
+                starts.len,
+                self.rows,
+            });
+            const has_pose_ring: bool = self.pose_ring != null;
+            assertf(has_pose_ring, @src(), "a pose student's starts: this learner keeps no pose ring", .{});
+            const pose_ring: RecordRing = self.pose_ring.?;
+            const ring: RecordRing = self.ring;
+            const pose_held: RecordRing.HeldSteps = pose_ring.held() orelse .{ .first = 0, .last = 0 };
+            const ring_held: RecordRing.HeldSteps = ring.held() orelse .{ .first = 0, .last = 0 };
+            const newest_slot: u32 = @intCast(ring_held.last % ring.capacity);
+            const pose_slots: []f32 = self.staging[2 * starts.len ..][0 .. 2 * starts.len];
+            for (starts, 0..) |maybe_start, row| {
+                const start: Start = maybe_start orelse {
+                    self.staging[2 * row] = 0;
+                    self.staging[2 * row + 1] = float(newest_slot);
+                    pose_slots[2 * row] = -1;
+                    pose_slots[2 * row + 1] = -1;
+                    continue;
+                };
+                // The record and the one before it, both in the pose ring - and so in the ring, which holds more.
+                const pair_held: bool = start.index > pose_held.first and start.index <= pose_held.last;
+                assertf(pair_held, @src(), "a student's start at {d}: the pose ring holds {d}..{d}, a record and " ++
+                    "the one before it", .{ start.index, pose_held.first, pose_held.last });
+                const in_ring: bool = start.index > ring_held.first and start.index <= ring_held.last;
+                assertf(in_ring, @src(), "a student's start at {d}: the ring holds {d}..{d}", .{
+                    start.index,
+                    ring_held.first,
+                    ring_held.last,
+                });
+                const world_in_ring: bool = start.env < ring.envs;
+                assertf(world_in_ring, @src(), "a student's start: world {d} of {d}", .{ start.env, ring.envs });
+                assertf(start.continues_episode, @src(), "a student's start at {d} opens its episode", .{start.index});
+                const index_before: u64 = start.index - 1;
+                self.staging[2 * row] = float(start.env);
+                self.staging[2 * row + 1] = float(@as(u32, @intCast(start.index % ring.capacity)));
+                pose_slots[2 * row] = float(@as(u32, @intCast(start.index % pose_ring.capacity)));
+                pose_slots[2 * row + 1] = float(@as(u32, @intCast(index_before % pose_ring.capacity)));
+            }
+            self.pipe.uploadAt(.acts, self.studentStartsAt(slot), self.staging[0 .. 2 * starts.len]);
+            self.pipe.uploadAt(.acts, self.studentPoseSlotsAt(slot), pose_slots);
+        }
+
+        /// A POSE STUDENT's BATCH GATHERED from the starts staged in `slot` (`stageStudentStarts`), into the rows of
+        /// its own (`FlowActor.PoseExamples`) - after the policy's gather of the same update, whose clocks' room it
+        /// borrows, and before the update:
+        ///
+        ///     its goal and state    each start's [goal | state] as the policy would read it there - the goal the
+        ///                           reference a decision ahead, the root target's slots where the policy reads
+        ///                           them - by the policy's starts' own kernels over ONE step (`lat_start_clocks`,
+        ///                           `lat_reference_bodies`, `lat_gather_policy_starts`), into `rows_at`
+        ///     its examples          the command and stiffnesses applied before, the labels and the rows' weights
+        ///                           (`lat_gather_pose_student`), from the pose ring and the ring
+        ///
+        /// Nothing the policy's update reads is written: the rows, the goals and the examples are the student's.
+        pub fn gatherStudentStarts(self: *Self, kit: LatentKit(M), slot: u32) void {
+            assertf(slot < self.slots, @src(), "gatherStudentStarts: slot {d} of {d}", .{ slot, self.slots });
+            const has_student: bool = kit.flow_actor != null and kit.flow_actor.?.pose_examples != null;
+            assertf(has_student, @src(), "gatherStudentStarts: the kit has no pose student", .{});
+            const examples: FlowActor(M).PoseExamples = kit.flow_actor.?.pose_examples.?;
+            const has_start_rows: bool = examples.rows_at != 0;
+            assertf(has_start_rows, @src(), "gatherStudentStarts: no rows for the starts (`reserveStartRows`)", .{});
+            const pose_ring: RecordRing = self.pose_ring.?;
+            const ring: RecordRing = self.ring;
+            // One step: the start's state, and its goal a decision ahead - the first wide row of a rollout.
+            const one_step: u32 = 1;
+            const clocks_fit: bool = kit.rows * (one_step + 2) <= self.rows * (self.steps + 2);
+            assertf(clocks_fit, @src(), "gatherStudentStarts: the clocks of {d} rows, room for {d} of {d} steps", .{
+                kit.rows,
+                self.rows,
+                self.steps,
+            });
+            // The root target's slots filled where the policy reads them, as its own first row's are.
+            const feeds_policy: bool = if (kit.imagined_root) |root| root.feeds_policy else false;
+            self.pipe.params = .{
+                .rows = kit.rows,
+                .lat_features = self.features,
+                .lat_references = self.references,
+                .lat_actions = self.actions,
+                .lat_steps = one_step,
+                .lat_envs = ring.envs,
+                .lat_capacity = ring.capacity,
+                .ring_off = ring.at,
+                .table_off = self.table_at,
+                .norm_off = self.norm_at,
+                .starts_off = self.studentStartsAt(slot),
+                .blocks_off = examples.rows_at,
+                .lat_lead = kit.lead,
+                .goals_off = examples.goals_at,
+                .lat_root_target = @intFromBool(feeds_policy),
+                .lat_decision_frames = self.decision_frames,
+                .lat_clocks_off = self.clocks_at,
+                .lat_kept_bodies_off = self.kept_bodies_at,
+                .lat_parents_off = self.parents_at,
+                .lat_root_body = self.root_body,
+                .lat_step_seconds = self.step_seconds,
+            };
+            const clock_threads: u32 = kit.rows * (one_step + 2);
+            const body_threads: u32 = clock_threads * self.body_count;
+            const gather_threads: u32 = kit.rows * (one_step + 1) * kit.width;
+            self.pipe.run("lat_start_clocks", clock_threads);
+            self.pipe.run("lat_reference_bodies", body_threads);
+            self.pipe.run("lat_gather_policy_starts", gather_threads);
+            self.pipe.params = .{
+                .rows = kit.rows,
+                .lat_features = self.features,
+                .lat_actions = self.actions,
+                .lat_stiffness_count = kit.stiffness_count,
+                .lat_filter = kit.filter,
+                .lat_envs = ring.envs,
+                .lat_capacity = ring.capacity,
+                .ring_off = ring.at,
+                .u_off = pose_ring.at,
+                .starts_off = self.studentStartsAt(slot),
+                .t_off = self.studentPoseSlotsAt(slot),
+                .y_off = examples.applied_at,
+                .z_off = examples.labels_at,
+                .v_off = examples.weights_at,
+            };
+            self.pipe.run("lat_gather_pose_student", kit.rows * self.actions);
         }
 
         /// The step the fleet just took, into the ring - one upload for every character. Call it
@@ -6319,9 +8663,10 @@ pub fn Resident(comptime M: type) type {
 
         /// A step's records - [character][record], every character of `fleet` - built from its replay at `index`:
         /// each character's state that step started from, in its root's frame (`track.local`); the action it took;
-        /// the row its reference frame has in the tables (`clip_rows`, each clip's first row); and its root's world
-        /// pose (`Pose.numbers`), as a simulator's kernel writes it (robotgpu's `record_rows`). Nothing of the
-        /// device: `data` and `state` are scratch, so an actor builds its characters' records wherever it runs.
+        /// its reference's clock (`rbt.ReferenceClock`: the playhead, the placement and the blend, each playhead's
+        /// origin a row of the tables - `clip_rows`, each clip's first row); and its root's world pose
+        /// (`Pose.numbers`), as a simulator's kernel writes it (robotgpu's `record_rows`). Nothing of the device:
+        /// `data` and `state` are scratch, so an actor builds its characters' records wherever it runs.
         pub fn buildStepRecords(
             fleet: *track.Fleet,
             index: u64,
@@ -6346,10 +8691,18 @@ pub fn Resident(comptime M: type) type {
                 fleet.stateAt(env, index, data, state);
                 track.local(state.*, fleet.root, out[0..features]);
                 @memcpy(out[M.latRecordAction(features)..][0..actions], fleet.replay.actionAt(env, index));
+                // The reference's clock: its playhead, its placement, its blend, each playhead's origin a row among
+                // every clip's tables - the learner reads the reference from it (zn_mlp's `latReferenceOf`).
                 const clip: usize = fleet.replay.clipAt(env, index);
-                const last_frame: usize = fleet.clips[clip].frame_count - 1;
-                const frame: usize = @min(@as(usize, fleet.replay.frameAt(env, index)), last_frame);
-                out[M.latRecordTableRow(features, actions)] = float(clip_rows[clip] + @as(u32, @intCast(frame)));
+                const head: rbt.ReferencePlayhead = fleet.replay.playheadAt(env, index);
+                const placement: rbt.ReferencePlacement = fleet.replay.placementAt(env, index);
+                const blend: rbt.ReferenceBlend = fleet.replay.blendAt(env, index);
+                const head_first_row: u32 = clip_rows[clip];
+                const leaving_first_row: u32 = clip_rows[blend.leaving_clip];
+                const clock: rbt.ReferenceClock = .ofRows(head, head_first_row, placement, blend, leaving_first_row);
+                const clock_at: u32 = M.latRecordClock(features, actions);
+                const clock_numbers: [M.lat_record_clock_numbers]f32 = clock.numbers();
+                @memcpy(out[clock_at..][0..M.lat_record_clock_numbers], &clock_numbers);
                 const root_pose: rbt.Pose = .{
                     .pos = state.positions[fleet.root],
                     .rot = state.rotations[fleet.root],
@@ -6377,6 +8730,13 @@ pub fn Resident(comptime M: type) type {
 // THE KIT's KERNELS AGAINST THEIR CPU TWIN
 // ============================================================================================================
 
+/// HOW MANY SEQUENCES THE KIT's CHECK RUNS (`KernelCheck.sequences`, whose length this is - a sequence added without it
+/// is a compile error there) and the blocked products' check beside it (one): what a report holds
+/// (`KernelCheckReport.most_sequences`), so the trainer's check at its start (`checkKernelsAgainstTwin`) always has a
+/// place for every sequence it runs.
+pub const kit_check_sequences: usize = 22;
+pub const blocked_product_sequences: usize = 1;
+
 /// How a kernel check judges and waits (`checkKitKernels`, `checkBlockedProducts`).
 pub const KernelCheckOptions = struct {
     /// The largest relative gap from the CPU twin a value may have: float rounding, a few in a hundred thousand. The
@@ -6384,6 +8744,12 @@ pub const KernelCheckOptions = struct {
     /// forms where the twin's are the host's, and its compiler may fuse a multiply into an add - so the bar is a
     /// relative 1e-5, not equality.
     gap_limit: f32 = 1.0e-5,
+    /// THE TENSOR-CORE PRODUCTS' BAR (`checkTensorProducts`): their operands are the same bfloat16 on the device and
+    /// the twin, so only the sums' order differs - the tensor cores add in their own, the twin in the inner index's -
+    /// which moves a sum of 75 products of the check's numbers by up to about 3e-5 of its size where the cores add in
+    /// f32, rounding to the nearest or toward zero. A relative 1e-4 passes that, and refuses a wrong place (a gap of
+    /// the values' own size) or cores that add in less than f32's precision.
+    tensor_gap_limit: f32 = 1.0e-4,
     /// How long a device's readback may take before the check gives it up, in milliseconds.
     readback_ms: f64 = 10_000,
 };
@@ -6392,8 +8758,8 @@ pub const KernelCheckOptions = struct {
 /// for each one past the bar its worst value. The sequences run one after another on the same buffers, so the first
 /// one past the bar is the one that went wrong; the later ones may only carry its error on.
 pub const KernelCheckReport = struct {
-    /// More than the kit's sequences and the blocked products together.
-    pub const most_sequences: usize = 16;
+    /// As many as the kit's sequences and the blocked products' together.
+    pub const most_sequences: usize = kit_check_sequences + blocked_product_sequences;
 
     /// One sequence's result: its name, its largest gap over every value it leaves, and - past the bar - the worst
     /// value of its worst field.
@@ -6471,9 +8837,10 @@ pub fn KernelCheckStep(comptime M: type) type {
 /// two-hot head's logits, targets, losses and values; dacts the gradients at the output, at the scaled values, at the
 /// pre-activations, at the input, and at the two-hot head's logits - as `gpu_learn_tests.zig`'s known answers place
 /// them. After them, each in regions of its own: the flow policy's kernels, the tracking planner's, the labels', the
-/// world model's gate's, the root in imagination's, the running statistics', and the log's (the world model's loss in
-/// its own units, its gradient's tally). The second check, the blocked products over several blocks,
-/// is `BlockedProductCheck`, on the same buffers.
+/// world model's gate's, the root in imagination's, the running statistics', the log's (the world model's loss in its
+/// own units, its gradient's tally), the reward's and its critic's, the windows' cut's, and the normed layer's along a
+/// direction (its tangents). The second check, the blocked products over several blocks, is `BlockedProductCheck`, on
+/// the same buffers.
 pub fn KernelCheck(comptime M: type) type {
     return struct {
         pub const Step = KernelCheckStep(M);
@@ -6518,11 +8885,15 @@ pub fn KernelCheck(comptime M: type) type {
         const inputs_affine: u32 = input_moments + 3 * moment_inputs;
         const change_moments: u32 = inputs_affine + 2 * moment_inputs;
         /// The log's statistics' numbers (`log_steps`): the world model's loss in its own units (eight), the gate's
-        /// no-change error weighed, and the gradient's tally (four).
+        /// no-change error weighed, the gradient's tally (four), and a loss tally (three).
         const log_world_loss: u32 = change_moments + 3 * moment_features;
         const log_no_change: u32 = log_world_loss + M.stat_most_sums;
         const log_tally: u32 = log_no_change + 1;
-        pub const params_end: u32 = log_tally + 4;
+        const log_loss_tally: u32 = log_tally + 4;
+        /// The windows' cut's numbers (`cut_steps`): the world model's loss in its own units over the counted steps
+        /// (eight), then the counted mean and deviation (two).
+        const cut_world_loss: u32 = log_loss_tally + 3;
+        pub const cut_counted_statistics: u32 = cut_world_loss + M.stat_most_sums;
         const input: u32 = 0;
         const linear: u32 = rows * inputs;
         const normalised: u32 = linear + block;
@@ -6573,8 +8944,9 @@ pub fn KernelCheck(comptime M: type) type {
         const gather_rows_per_state: u32 = 2;
         const gather_width: u32 = 2 * gather_features + gather_references + gather_actions;
         const gather_table_rows: u32 = 6;
-        // A table row as the kernel strides it (`M.latTableWidth`): features, servo targets, then the reference root's
-        // pose - a narrower layout lets the later rows read past the table, into what the kernel itself is writing.
+        // A table row as the kernel strides it (`M.latTableWidth`): features, servo targets, the reference root's pose,
+        // then its feet's contacts - a narrower layout lets the later rows read past the table, into what the kernel
+        // itself is writing.
         const gather_table_width: u32 = M.latTableWidth(gather_features, gather_references);
         const gather_table: u32 = elite_weights + plan_states * elite_count;
         const gather_normaliser: u32 = gather_table + gather_table_rows * gather_table_width;
@@ -6595,16 +8967,16 @@ pub fn KernelCheck(comptime M: type) type {
         // The world model's gate on 4 rows - two pairs of candidates - of 3 state numbers over a window of 2 steps: the
         // windows' first wide rows, 5 wide with the state from column 1; the model's predictions and the recorded
         // states, each a packed block a step.
-        const gate_rows: u32 = 4;
-        const gate_features: u32 = 3;
-        const gate_window_steps: u32 = 2;
+        pub const gate_rows: u32 = 4;
+        pub const gate_features: u32 = 3;
+        pub const gate_window_steps: u32 = 2;
         const gate_width: u32 = 5;
         const gate_state_column: u32 = 1;
-        const gate_block_numbers: u32 = gate_rows * gate_features;
+        pub const gate_block_numbers: u32 = gate_rows * gate_features;
         const gate_last_block: u32 = (gate_window_steps - 1) * gate_block_numbers;
         const gate_first_rows: u32 = label_given + label_rows * label_actions;
-        const gate_predictions: u32 = gate_first_rows + gate_rows * gate_width;
-        const gate_targets: u32 = gate_predictions + gate_window_steps * gate_block_numbers;
+        pub const gate_predictions: u32 = gate_first_rows + gate_rows * gate_width;
+        pub const gate_targets: u32 = gate_predictions + gate_window_steps * gate_block_numbers;
         // The root in imagination's two kernels on 3 rows, for decision 1: features 8 long, the root's velocity from
         // column 1, its angular velocity from column 4; a wide row a row, [goal 8 | the root target's slots | state 8];
         // the normaliser; the roots of decisions 0 and 1 and their goal roots; and the numbers the gradients are seeded
@@ -6637,13 +9009,22 @@ pub fn KernelCheck(comptime M: type) type {
         const moment_flags: u32 = moment_floors + moment_features;
         const moment_increments: u32 = moment_flags + moment_steps * moment_envs;
         const moment_weights: u32 = moment_increments + 2 * moment_features;
+        // The projected state's statistics the fold's later steps write from the affine and the change's statistics
+        // (`lat_anchor_statistics`): at each feature's own pace, then at one share for all - three blocks of the
+        // features each - and the two blocks a step toward the projection writes (`lat_advance`), the next state
+        // strided and contiguous.
+        const moment_anchor_own_pace: u32 = moment_weights + moment_features;
+        const moment_anchor_one_share: u32 = moment_anchor_own_pace + 3 * moment_features;
+        const moment_advanced_strided: u32 = moment_anchor_one_share + 3 * moment_features;
+        const moment_advanced: u32 = moment_advanced_strided + moment_features;
         // The log's statistics on the gate's predictions and recorded states: a loss weight and a kind for each of the
         // gate's features, then a gradient's length and its clip's factor.
-        const log_weights: u32 = moment_weights + moment_features;
+        const log_weights: u32 = moment_advanced + moment_features;
         const log_kinds: u32 = log_weights + gate_features;
         const log_gradient: u32 = log_kinds + gate_features;
         // A policy's starts on the running statistics' ring and table (`policy_starts_steps`): 2 rows of 2 steps, wide
-        // rows [goal 3 | state 3 | servo targets 2 | action 2]; the starts, the wide blocks, the goal block.
+        // rows [goal 3 | state 3 | servo targets 2 | action 2]; the starts, the wide blocks, the goal block, and each
+        // step's clock (`M.lat_start_clocks`), the steps' and one past them.
         const policy_starts_rows: u32 = 2;
         const policy_starts_count: u32 = 2;
         const policy_starts_width: u32 = 2 * moment_features + moment_references + moment_actions;
@@ -6651,7 +9032,93 @@ pub fn KernelCheck(comptime M: type) type {
         const policy_starts_blocks: u32 = policy_starts_at + 2 * policy_starts_rows;
         const policy_starts_goals: u32 =
             policy_starts_blocks + (policy_starts_count + 1) * policy_starts_rows * policy_starts_width;
-        pub const acts_end: u32 = policy_starts_goals + policy_starts_count * policy_starts_rows * moment_features;
+        const policy_starts_goal_floats: u32 = policy_starts_count * policy_starts_rows * moment_features;
+        const policy_starts_clocks: u32 = policy_starts_goals + policy_starts_goal_floats;
+        const policy_starts_clock_steps: u32 = policy_starts_count + 2;
+        const policy_starts_clock_floats: u32 =
+            policy_starts_rows * policy_starts_clock_steps * M.lat_record_clock_numbers;
+        // THE REWARD IN IMAGINATION (`reward_steps`) on 2 rows of 2 rolled states, for a model of 4 bodies - the world
+        // and three, the first of them the root - whose local features are robot.zig's (`rbt.LocalLayout`): the
+        // normaliser, the imagined states and their goals [state][row][feature], the roots of decisions 0 to 2 and the
+        // goal roots of decisions 0 and 1 [decision][row][pose], and the reward's numbers.
+        const reward_rows: u32 = 2;
+        const reward_states: u32 = 2;
+        pub const reward_bodies: u32 = 4;
+        const reward_root: u32 = 1;
+        pub const reward_features: u32 = @intCast(rbt.localSize(reward_bodies));
+        pub const reward_pairs: u32 = reward_rows * reward_states;
+        const reward_normaliser: u32 = policy_starts_clocks + policy_starts_clock_floats;
+        const reward_imagined: u32 = reward_normaliser + 2 * reward_features;
+        const reward_goals: u32 = reward_imagined + reward_pairs * reward_features;
+        const reward_roots: u32 = reward_goals + reward_pairs * reward_features;
+        const reward_goal_roots: u32 = reward_roots + (reward_states + 1) * reward_rows * M.lat_root_pose_numbers;
+        pub const reward_numbers: u32 = reward_goal_roots + reward_pairs * M.lat_root_pose_numbers;
+        // The tilt's two sources on the same states (`reward_backward_steps`), the goals standing for the records.
+        const reward_up_column: u32 = rbt.LocalLayout.of(reward_bodies).up_at;
+        pub const reward_tilts: u32 = reward_numbers + M.lat_reward_numbers * reward_pairs;
+        // The contact term on the same states: the reference's feet [state - 1][row][4] - two contacts, then two
+        // heights - the two bodies after the root its feet, at heights in the middle of the bodies', the two feet's
+        // 4 cm apart, and a sigmoid 30 cm wide - the term's slope well above rounding at every foot, where a real
+        // foot's is that only within millimetres of the floor.
+        pub const reward_contacts: u32 = reward_tilts + 2 * reward_pairs;
+        const reward_feet = [2]usize{ 2, 3 };
+        const reward_scales: rbt.SuperMimicScales = .{ .contact_width = 0.3 };
+        // The joint limits on the same states: a row a body (`M.latLimitRow`), the two bodies after the root each
+        // hung by a ball - the first from the root, the second from the first - at a rest rotation of its own, its box
+        // narrow across two of its axes, so that every pair's balls are past them.
+        pub const reward_limits: u32 = reward_contacts + M.lat_table_contacts * reward_pairs;
+        // The action rate and the survival on the same states: the policy's raw actions, 3 numbers a row,
+        // [decision][row][number], and the actions given before the window, [row][number], at an action scale of 0.5;
+        // the survival's block, each state's [state - 1][row] then the survival past the horizon [row]; and a fall
+        // whose limits and widths sit within the states' gaps - the height's 1 cm past and 2 cm wide, the tilt's 0.002
+        // past and 0.02 wide - so that both sigmoids have a slope well above rounding at every pair, where Geno's are
+        // near 0 for a character tracking this well.
+        const reward_actions: u32 = 3;
+        const reward_action_scale: f32 = 0.5;
+        pub const reward_raw: u32 = reward_limits + reward_bodies * M.lat_limit_numbers;
+        pub const reward_given_before: u32 = reward_raw + reward_states * reward_rows * reward_actions;
+        pub const reward_survival: u32 = reward_given_before + reward_rows * reward_actions;
+        // The critic's inputs on the same states (`zn_mlp.lat_critic_inputs`), [state][row][width] for the states 0 to
+        // 2: the first imagined state standing for the start, the goals of decision 1 - and their roots - for the
+        // reference at the start's frame, and the goals of decision 2 for the reference past the horizon.
+        const reward_critic_width: u32 = M.latCriticWidth(reward_features, reward_bodies);
+        pub const reward_critic_inputs: u32 = reward_survival + (reward_states + 1) * reward_rows;
+        // THE WINDOWS' CUT (`cut_steps`): the gate's 4 windows of 2 steps drawn across cuts, counted to 2, 1, 0 and 2
+        // steps; their predictions copied twice, one copy cut by steps and the other by jumps of the window's 2 steps;
+        // and a number a step and row, [step][row], for the counted mean.
+        pub const cut_counts: u32 = reward_critic_inputs + (reward_states + 1) * reward_rows * reward_critic_width;
+        pub const cut_step_predictions: u32 = cut_counts + gate_rows;
+        pub const cut_jump_predictions: u32 = cut_step_predictions + gate_window_steps * gate_block_numbers;
+        pub const cut_numbers: u32 = cut_jump_predictions + gate_window_steps * gate_block_numbers;
+        // THE REWARD CRITIC's RETURNS on the reward's states (`returns_steps`): each step's reward [step][row], each
+        // state's value [state][row], the running advantage [row] and the returns [step][row]; then three rows named
+        // by a table - exact integers, in an order of their own - gathered from the critic's inputs and from the
+        // returns.
+        pub const returns_rewards: u32 = cut_numbers + gate_window_steps * gate_rows;
+        const returns_values: u32 = returns_rewards + reward_pairs;
+        const returns_running: u32 = returns_values + (reward_states + 1) * reward_rows;
+        pub const returns_targets: u32 = returns_running + reward_rows;
+        const returns_table: u32 = returns_targets + reward_pairs;
+        const returns_gathered_rows: u32 = 3;
+        pub const returns_gathered: u32 = returns_table + returns_gathered_rows;
+        const returns_gathered_targets: u32 = returns_gathered + returns_gathered_rows * reward_critic_width;
+        // THE NORMED LAYER ALONG A DIRECTION (`tangent_steps`): its sums' tangents, then its scaled values'.
+        const tangent_sums: u32 = returns_gathered_targets + returns_gathered_rows;
+        const tangent_scaled: u32 = tangent_sums + block;
+        pub const acts_end: u32 = tangent_scaled + block;
+        // The reward critic's running normaliser on the reward's states (`reward_steps`), in the parameters after the
+        // cut's numbers: each input column's moments, [count | mean | variance] - already holding a count, so that the
+        // pooled update's every term counts - then the affine the fold writes, [shift | scale].
+        pub const critic_moments: u32 = cut_counted_statistics + 2;
+        const critic_affine: u32 = critic_moments + 3 * reward_critic_width;
+        pub const params_end: u32 = critic_affine + 2 * reward_critic_width;
+        const reward_fall: rbt.SoftFall = .{
+            .height = 0.01,
+            .height_width = 0.02,
+            .tilt = 0.002,
+            .tilt_width = 0.02,
+            .root_up = vec(0, 0, 1),
+        };
         const output_gradient: u32 = 0;
         const scaled_gradient: u32 = block;
         const linear_gradient: u32 = 2 * block;
@@ -6662,7 +9129,16 @@ pub fn KernelCheck(comptime M: type) type {
         const root_slot_gradient: u32 = label_gradient + label_rows * label_actions;
         const root_state_gradient: u32 = root_slot_gradient + root_rows * root_width;
         const root_carried: u32 = root_state_gradient + root_rows * root_features;
-        pub const dacts_end: u32 = root_carried + root_rows * root_carried_numbers;
+        // The reward's gradient: its states' features', [state - 1][row][feature], then each pair's root pose's.
+        pub const reward_state_gradient: u32 = root_carried + root_rows * root_carried_numbers;
+        pub const reward_pose_gradient: u32 = reward_state_gradient + reward_pairs * reward_features;
+        // And the survival's: each state's soft termination's gradient, [state - 1][row].
+        pub const reward_termination_gradient: u32 = reward_pose_gradient + reward_pairs * M.lat_root_gradient_numbers;
+        // The reward critic's bootstrap (`bootstrap_steps`): the value's gradient [row], and the gradient of the
+        // critic's input at the last state [row][width].
+        pub const bootstrap_value_gradient: u32 = reward_termination_gradient + reward_pairs;
+        const bootstrap_input_gradient: u32 = bootstrap_value_gradient + reward_rows;
+        pub const dacts_end: u32 = bootstrap_input_gradient + reward_rows * reward_critic_width;
 
         /// A normed layer forward and backward, its activation's kernels named: Mish's, SiLU's or SimNorm's.
         fn normedLayerSteps(
@@ -6802,65 +9278,79 @@ pub fn KernelCheck(comptime M: type) type {
             return .{ .kernel = kernel, .params = params, .threads = two_hot_rows };
         }
 
-        /// The sequences, run in this order on each pipe: the Mish layer, the SiLU layer, then the SimNorm layer (whose
-        /// dispatches overwrite the one before's values - each comparison is of what its sequence leaves), then the
-        /// two-hot head.
+        /// The sequences, run in this order on each pipe: the Mish layer, the SiLU layer, the ELU layer, then the
+        /// SimNorm layer (whose dispatches overwrite the one before's values - each comparison is of what its sequence
+        /// leaves), then the two-hot head.
         const simnorm_groups: u32 = rows * (outputs / group);
         /// The dense layer in tiles (`M.dense_fwd_tiled` and its two gradients): forward through tanh, the weights'
         /// gradient written then added to, the input's gradient - the tiles' masked edges (3 rows, 6 inputs, 16
-        /// outputs: partial tiles everywhere) and a sum over two tiles (the input's gradient, over 16 outputs).
-        const tiled_layer_steps = [4]Step{
-            .{
-                .kernel = "dense_fwd_tiled",
-                .params = .{
-                    .rows = rows,
-                    .in_dim = inputs,
-                    .out_dim = outputs,
-                    .act = @backingInt(M.Act.tanh),
-                    .x_off = input,
-                    .y_off = linear,
-                    .w_off = 0,
+        /// outputs: partial tiles everywhere) and a sum over two tiles (the input's gradient, over 16 outputs). With
+        /// `in_affine_off` not 0, each input is read through the affine whose shifts and scales start there
+        /// (`M.inputAffine`): the forward and the weights' gradient read the shifted and scaled inputs, the input's
+        /// gradient takes the scale back.
+        fn tiledLayerSteps(comptime in_affine_off: u32) [4]Step {
+            const steps = [4]Step{
+                .{
+                    .kernel = "dense_fwd_tiled",
+                    .params = .{
+                        .rows = rows,
+                        .in_dim = inputs,
+                        .out_dim = outputs,
+                        .act = @backingInt(M.Act.tanh),
+                        .x_off = input,
+                        .y_off = linear,
+                        .w_off = 0,
+                        .in_affine_off = in_affine_off,
+                    },
+                    .threads = M.denseTiledInvocations(rows, outputs),
                 },
-                .threads = M.denseTiledInvocations(rows, outputs),
-            },
-            .{
-                .kernel = "dense_bwd_w_tiled",
-                .params = .{
-                    .rows = rows,
-                    .in_dim = inputs,
-                    .out_dim = outputs,
-                    .x_off = input,
-                    .dy_off = linear_gradient,
-                    .w_off = 0,
+                .{
+                    .kernel = "dense_bwd_w_tiled",
+                    .params = .{
+                        .rows = rows,
+                        .in_dim = inputs,
+                        .out_dim = outputs,
+                        .x_off = input,
+                        .dy_off = linear_gradient,
+                        .w_off = 0,
+                        .in_affine_off = in_affine_off,
+                    },
+                    .threads = M.denseTiledInvocations(inputs + 1, outputs),
                 },
-                .threads = M.denseTiledInvocations(inputs + 1, outputs),
-            },
-            .{
-                .kernel = "dense_bwd_w_tiled",
-                .params = .{
-                    .rows = rows,
-                    .in_dim = inputs,
-                    .out_dim = outputs,
-                    .x_off = input,
-                    .dy_off = linear_gradient,
-                    .w_off = 0,
-                    .accumulate = 1,
+                .{
+                    .kernel = "dense_bwd_w_tiled",
+                    .params = .{
+                        .rows = rows,
+                        .in_dim = inputs,
+                        .out_dim = outputs,
+                        .x_off = input,
+                        .dy_off = linear_gradient,
+                        .w_off = 0,
+                        .accumulate = 1,
+                        .in_affine_off = in_affine_off,
+                    },
+                    .threads = M.denseTiledInvocations(inputs + 1, outputs),
                 },
-                .threads = M.denseTiledInvocations(inputs + 1, outputs),
-            },
-            .{
-                .kernel = "dense_bwd_x_tiled",
-                .params = .{
-                    .rows = rows,
-                    .in_dim = inputs,
-                    .out_dim = outputs,
-                    .dy_off = linear_gradient,
-                    .w_off = 0,
-                    .dx_off = input_gradient,
+                .{
+                    .kernel = "dense_bwd_x_tiled",
+                    .params = .{
+                        .rows = rows,
+                        .in_dim = inputs,
+                        .out_dim = outputs,
+                        .dy_off = linear_gradient,
+                        .w_off = 0,
+                        .dx_off = input_gradient,
+                        .in_affine_off = in_affine_off,
+                    },
+                    .threads = M.denseTiledInvocations(rows, inputs),
                 },
-                .threads = M.denseTiledInvocations(rows, inputs),
-            },
-        };
+            };
+            return steps;
+        }
+        const tiled_layer_steps: [4]Step = tiledLayerSteps(0);
+        /// The same layer through an input affine: the layer norm's gains (`fillData`) read as its six shifts (0.5 to
+        /// 1.0) and its six scales (1.1 to 1.6), scales away from 1 so the affine changes every sum.
+        const tiled_affine_steps: [4]Step = tiledLayerSteps(gains);
         /// Muon's kernels (`kit_mlp.Muon`) on a 3 x 3 matrix - the first nine weights, the first nine inputs as its
         /// iterate - into the pre-activations' region: the momentum, the product with B transposed (G = X X^T) and the
         /// polynomial's (U = c G G + b G), the length's partial sums in chunks of 4 and its inverse, the scale, the
@@ -6928,7 +9418,7 @@ pub fn KernelCheck(comptime M: type) type {
                     .count = muon_count,
                     .w_off = 0,
                     .x_off = linear + 16,
-                    .muon_decay = 2e-5,
+                    .decoupled_decay = 2e-5,
                     .muon_step = 0.01,
                 },
                 .threads = muon_count,
@@ -6936,6 +9426,73 @@ pub fn KernelCheck(comptime M: type) type {
         };
         const mish_layer_steps: [9]Step = normedLayerSteps("mish_fwd", "mish_bwd", block);
         const silu_layer_steps: [9]Step = normedLayerSteps("silu_fwd", "silu_bwd", block);
+        /// A dense layer through ELU, its activation fused into its linear part as a critic in XMimic's form has it
+        /// (`kit_mlp.KitLayerKind.dense_elu`), by the kernels its application runs: the forward in tiles, the squared
+        /// error's gradient, the activation's slope read from the output in place (`act_bwd`), the weights' gradient
+        /// and the inputs'. The layer's sums from `fillData`'s numbers fall on both sides of ELU's bend, inside and
+        /// past `zm.expm1`'s series: both branches, on the device's portable exponential.
+        const elu_layer_steps = [5]Step{
+            .{
+                .kernel = "dense_fwd_tiled",
+                .params = .{
+                    .rows = rows,
+                    .in_dim = inputs,
+                    .out_dim = outputs,
+                    .act = @backingInt(M.Act.elu),
+                    .x_off = input,
+                    .y_off = output,
+                    .w_off = 0,
+                },
+                .threads = M.denseTiledInvocations(rows, outputs),
+            },
+            .{
+                .kernel = "mse_bwd",
+                .params = .{
+                    .rows = rows,
+                    .out_dim = outputs,
+                    .y_off = output,
+                    .t_off = targets,
+                    .dy_off = output_gradient,
+                    .loss_weight = 1,
+                },
+                .threads = block,
+            },
+            .{
+                .kernel = "act_bwd",
+                .params = .{
+                    .rows = rows,
+                    .out_dim = outputs,
+                    .act = @backingInt(M.Act.elu),
+                    .y_off = output,
+                    .dy_off = output_gradient,
+                },
+                .threads = block,
+            },
+            .{
+                .kernel = "dense_bwd_w_tiled",
+                .params = .{
+                    .rows = rows,
+                    .in_dim = inputs,
+                    .out_dim = outputs,
+                    .x_off = input,
+                    .dy_off = output_gradient,
+                    .w_off = 0,
+                },
+                .threads = M.denseTiledInvocations(inputs + 1, outputs),
+            },
+            .{
+                .kernel = "dense_bwd_x_tiled",
+                .params = .{
+                    .rows = rows,
+                    .in_dim = inputs,
+                    .out_dim = outputs,
+                    .dy_off = output_gradient,
+                    .w_off = 0,
+                    .dx_off = input_gradient,
+                },
+                .threads = M.denseTiledInvocations(rows, inputs),
+            },
+        };
         const simnorm_layer_steps: [9]Step = normedLayerSteps("simnorm_fwd", "simnorm_bwd", simnorm_groups);
         const two_hot_steps = [3]Step{
             twoHotStep("twohot_fwd", losses, 0),
@@ -7201,7 +9758,8 @@ pub fn KernelCheck(comptime M: type) type {
 
         /// The log's statistics (`LatentKit.recordWorldModelLoss`, `recordWorldModelGate`, `stepWorld`): the world
         /// model's loss in its own units over the gate's windows, its eight numbers; the no-change error weighed by the
-        /// same weights; and the gradient's tally, restarted and then folded once more.
+        /// same weights; the gradient's tally, restarted and then folded once more; and a loss tally the same way, its
+        /// two losses the no-change error and the window's mean step just written.
         const log_steps = statisticSteps("stat_world_loss_in_units", .{
             .rows = gate_rows,
             .count = gate_features,
@@ -7221,7 +9779,7 @@ pub fn KernelCheck(comptime M: type) type {
             .u_off = log_weights,
             .stat_weights_on = 1,
             .stat_off = log_no_change,
-        }) ++ [2]Step{
+        }) ++ [4]Step{
             .{
                 .kernel = "stat_gradient_tally",
                 .params = .{ .x_off = log_gradient, .stat_off = log_tally, .accumulate = 0 },
@@ -7232,32 +9790,422 @@ pub fn KernelCheck(comptime M: type) type {
                 .params = .{ .x_off = log_gradient, .stat_off = log_tally, .accumulate = 1 },
                 .threads = 1,
             },
+            .{
+                .kernel = "stat_loss_tally",
+                .params = .{
+                    .x_off = log_no_change,
+                    .y_off = log_world_loss,
+                    .stat_off = log_loss_tally,
+                    .accumulate = 0,
+                },
+                .threads = 1,
+            },
+            .{
+                .kernel = "stat_loss_tally",
+                .params = .{
+                    .x_off = log_no_change,
+                    .y_off = log_world_loss,
+                    .stat_off = log_loss_tally,
+                    .accumulate = 1,
+                },
+                .threads = 1,
+            },
         };
 
-        /// A POLICY's STARTS GATHERED (`lat_gather_policy_starts`): each start's state from its record in the ring, its
-        /// two steps' goals and servo targets from the table rows after its record's, normalised by the clips'
-        /// normaliser.
-        const policy_starts_steps = [1]Step{
+        /// The windows' cut (`LatentKit.cutWindows`, `SkipModel.train`, `LatentKit.recordWorldLossInUnits`,
+        /// `LatentKit.recordWindowStat`): the gate's predictions cut at the rows' counts by steps and by jumps of the
+        /// window's two steps, the world model's loss in its own units over the counted steps (`M.RowMask`'s
+        /// `counting_column`), and the mean and deviation of a number a step and row over the same steps.
+        const cut_steps = [2]Step{
+            .{
+                .kernel = "lat_world_cut",
+                .params = .{
+                    .rows = gate_rows,
+                    .count = gate_features,
+                    .lat_steps = gate_window_steps,
+                    .col = 1,
+                    .x_off = cut_step_predictions,
+                    .t_off = gate_targets,
+                    .mask_off = cut_counts,
+                },
+                .threads = gate_window_steps * gate_block_numbers,
+            },
+            .{
+                .kernel = "lat_world_cut",
+                .params = .{
+                    .rows = gate_rows,
+                    .count = gate_features,
+                    .lat_steps = 1,
+                    .col = gate_window_steps,
+                    .x_off = cut_jump_predictions,
+                    .t_off = gate_targets,
+                    .mask_off = cut_counts,
+                },
+                .threads = gate_block_numbers,
+            },
+        } ++ statisticSteps("stat_world_loss_in_units", .{
+            .rows = gate_rows,
+            .count = gate_features,
+            .lat_steps = gate_window_steps,
+            .x_off = cut_step_predictions,
+            .t_off = gate_targets,
+            .u_off = log_weights,
+            .z_off = log_kinds,
+            .row_mask = @backingInt(M.RowMask.counting_column),
+            .mask_off = cut_counts,
+            .stat_off = cut_world_loss,
+        }) ++ [1]Step{
+            .{
+                .kernel = "stat_counted_mean_and_deviation",
+                .params = .{
+                    .rows = gate_rows,
+                    .lat_steps = gate_window_steps,
+                    .x_off = cut_numbers,
+                    .mask_off = cut_counts,
+                    .stat_off = cut_counted_statistics,
+                },
+                .threads = 1,
+            },
+        };
+
+        /// The policy's starts' parameters as both their kernels take them (`policy_starts_steps`).
+        const policy_starts_params: M.Params = .{
+            .rows = policy_starts_rows,
+            .lat_features = moment_features,
+            .lat_references = moment_references,
+            .lat_actions = moment_actions,
+            .lat_steps = policy_starts_count,
+            .lat_envs = moment_envs,
+            .lat_capacity = moment_capacity,
+            .ring_off = moment_ring,
+            .table_off = moment_table,
+            .norm_off = moment_normaliser,
+            .starts_off = policy_starts_at,
+            .blocks_off = policy_starts_blocks,
+            .goals_off = policy_starts_goals,
+            .lat_lead = moment_features,
+            .lat_decision_frames = 1,
+            .lat_clocks_off = policy_starts_clocks,
+        };
+
+        /// A POLICY's STARTS GATHERED (`lat_gather_policy_starts`): each start's clock carried to each of its steps
+        /// (`lat_start_clocks`), then its state from its record in the ring, its two steps' goals and servo targets
+        /// from the table rows of those clocks, normalised by the clips' normaliser.
+        const policy_starts_steps = [2]Step{
+            .{
+                .kernel = "lat_start_clocks",
+                .params = policy_starts_params,
+                .threads = policy_starts_rows * (policy_starts_count + 2),
+            },
             .{
                 .kernel = "lat_gather_policy_starts",
-                .params = .{
-                    .rows = policy_starts_rows,
-                    .lat_features = moment_features,
-                    .lat_references = moment_references,
-                    .lat_actions = moment_actions,
-                    .lat_steps = policy_starts_count,
-                    .lat_envs = moment_envs,
-                    .lat_capacity = moment_capacity,
-                    .ring_off = moment_ring,
-                    .table_off = moment_table,
-                    .norm_off = moment_normaliser,
-                    .starts_off = policy_starts_at,
-                    .blocks_off = policy_starts_blocks,
-                    .goals_off = policy_starts_goals,
-                    .lat_lead = moment_features,
-                    .lat_decision_frames = 1,
-                },
+                .params = policy_starts_params,
                 .threads = policy_starts_rows * (policy_starts_count + 1) * policy_starts_width,
+            },
+        };
+
+        /// The reward's parameters as both its kernels take them on the check's states (`reward_steps`,
+        /// `reward_backward_steps`): `places` with the model's bodies, the scales and the fall, the contact term's
+        /// feet, and the limits table.
+        fn rewardTermsParams(places: M.Params) M.Params {
+            const with_reward: M.Params =
+                M.withSuperMimicReward(places, reward_bodies, reward_root, reward_scales, reward_fall);
+            const with_contacts: M.Params = M.withSuperMimicContacts(with_reward, reward_contacts, reward_feet);
+            return M.withSuperMimicLimits(with_contacts, reward_limits);
+        }
+
+        /// THE REWARD IN IMAGINATION AND THE SURVIVAL (`lat_super_mimic_reward`, `lat_survival`): every pair of an
+        /// imagined state and its goal posed as bodies in the world from its features and its root, and SuperMimic's
+        /// six terms, their total, the contact term, the joints' excess, the action rate and the soft termination
+        /// written for each - at SuperMimic's own scales but the contact's width, and a fall of the check's own; then
+        /// each row's survival walked along its two states, at a discount of 0.9 a decision and a loss's weight of
+        /// -0.5; then the reward critic's inputs on the same states (`lat_critic_inputs`), the start and the two ends
+        /// read from the states' and goals' own blocks, and its running normaliser given them (`lat_critic_moments`).
+        const reward_steps = [4]Step{
+            .{
+                .kernel = "lat_super_mimic_reward",
+                .params = rewardTermsParams(.{
+                    .rows = reward_rows,
+                    .count = reward_actions,
+                    .lat_steps = reward_states,
+                    .lat_features = reward_features,
+                    .norm_off = reward_normaliser,
+                    .x_off = reward_imagined,
+                    .t_off = reward_goals,
+                    .y_off = reward_numbers,
+                    .lat_roots_off = reward_roots,
+                    .lat_goal_roots_off = reward_goal_roots,
+                    .lat_scale = reward_action_scale,
+                    .lat_rate_raw_off = reward_raw,
+                    .lat_rate_start_off = reward_given_before,
+                }),
+                .threads = reward_pairs,
+            },
+            .{
+                .kernel = "lat_survival",
+                .params = M.withSuperMimicReward(.{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .x_off = reward_numbers,
+                    .lat_survival_off = reward_survival,
+                    .lat_termination_gradient_off = reward_termination_gradient,
+                    .loss_weight = -0.5,
+                    .gamma = 0.9,
+                    // No critic: the return past the horizon every row shares, so the device's walk takes it too.
+                    .lat_horizon_value = 3.5,
+                }, reward_bodies, reward_root, reward_scales, reward_fall),
+                .threads = reward_rows,
+            },
+            .{
+                .kernel = "lat_critic_inputs",
+                .params = M.withSuperMimicReward(.{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .lat_features = reward_features,
+                    .norm_off = reward_normaliser,
+                    .x_off = reward_imagined,
+                    .stride = reward_features,
+                    .z_off = reward_imagined,
+                    .goals_off = reward_goals,
+                    .y_off = reward_critic_inputs,
+                    .lat_roots_off = reward_roots,
+                    .lat_goal_roots_off = reward_goal_roots,
+                    .lat_critic_start_reference_off = reward_goals,
+                    .lat_critic_start_root_off = reward_goal_roots,
+                    .lat_critic_last_goal_off = reward_goals + reward_rows * reward_features,
+                }, reward_bodies, reward_root, reward_scales, reward_fall),
+                .threads = (reward_states + 1) * reward_rows,
+            },
+            .{
+                .kernel = "lat_critic_moments",
+                .params = .{
+                    .rows = (reward_states + 1) * reward_rows,
+                    .in_dim = reward_critic_width,
+                    .x_off = reward_critic_inputs,
+                    .y_off = critic_moments,
+                    .z_off = critic_affine,
+                    .lat_norm_epsilon = 1.0e-2,
+                    .lat_moments_limit = 2.0e8,
+                },
+                .threads = reward_critic_width,
+            },
+        };
+
+        /// THE REWARD CRITIC's RETURNS on the reward's states (`lat_critic_rewards`, `value_lambda_combine`,
+        /// `gather_rows`): each step's reward as the policy's loss counts it, at the reward's weights, times a
+        /// decision's seconds; the running advantage zeroed, then the two steps' lambda-returns from the last, at a
+        /// discount of 0.9 and a lambda of 0.8, each reached state's soft termination - from the reward's block - its
+        /// done; then three rows in the table's order gathered from the critic's inputs, and three from the returns.
+        const returns_steps = [6]Step{
+            .{
+                .kernel = "lat_critic_rewards",
+                .params = rewardTermsParams(.{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .x_off = reward_numbers,
+                    .y_off = returns_rewards,
+                    .lat_root_seconds = 1.0 / 30.0,
+                }),
+                .threads = reward_pairs,
+            },
+            .{
+                .kernel = "zero_rows",
+                .params = .{ .rows = reward_rows, .y_off = returns_running },
+                .threads = reward_rows,
+            },
+            returnsStep(1),
+            returnsStep(0),
+            .{
+                .kernel = "gather_rows",
+                .params = .{
+                    .rows = returns_gathered_rows,
+                    .in_dim = reward_critic_width,
+                    .x_off = reward_critic_inputs,
+                    .t_off = returns_table,
+                    .y_off = returns_gathered,
+                },
+                .threads = returns_gathered_rows * reward_critic_width,
+            },
+            .{
+                .kernel = "gather_rows",
+                .params = .{
+                    .rows = returns_gathered_rows,
+                    .in_dim = 1,
+                    .x_off = returns_targets,
+                    .t_off = returns_table,
+                    .y_off = returns_gathered_targets,
+                },
+                .threads = returns_gathered_rows,
+            },
+        };
+
+        /// The lambda-return of the reward's step `step` (`returns_steps`): its reward, the values of the state it
+        /// leaves and the state it reaches, and the reached state's soft termination as its done.
+        fn returnsStep(comptime step: u32) Step {
+            const step_start: u32 = step * reward_rows;
+            const termination_block: u32 = @backingInt(M.LatRewardNumber.termination);
+            return .{
+                .kernel = "value_lambda_combine",
+                .params = .{
+                    .rows = reward_rows,
+                    .x_off = returns_rewards + step_start,
+                    .v_off = returns_values + step_start + reward_rows,
+                    .u_off = returns_values + step_start,
+                    .t_off = returns_running,
+                    .y_off = returns_targets + step_start,
+                    .value_dones_off = reward_numbers + termination_block * reward_pairs + step_start,
+                    .gamma = 0.9,
+                    .target_lambda = 0.8,
+                },
+                .threads = reward_rows,
+            };
+        }
+
+        /// THE REWARD CRITIC's BOOTSTRAP on the reward's states (`lat_survival`, `lat_critic_bootstrap_bwd`): the
+        /// gradient of the critic's input at the last state seeded from the inputs themselves - each the difference of
+        /// two neighbours; the survival walked again from a value past the horizon - the last state's values from the
+        /// returns' block - at a discount of 0.9, a loss's weight of -0.5 and a decision of 1/30 s, writing the
+        /// value's gradient; then the input's gradient taken into the last state's features and its root's pose, added
+        /// to the reward's gradients there.
+        const bootstrap_steps = [3]Step{
+            .{
+                .kernel = "mse_bwd",
+                .params = .{
+                    .rows = reward_rows,
+                    .out_dim = reward_critic_width,
+                    .y_off = reward_critic_inputs + reward_states * reward_rows * reward_critic_width,
+                    .t_off = reward_critic_inputs + reward_states * reward_rows * reward_critic_width + 1,
+                    .dy_off = bootstrap_input_gradient,
+                    .loss_weight = float(reward_rows * reward_critic_width) / 2,
+                },
+                .threads = reward_rows * reward_critic_width,
+            },
+            .{
+                .kernel = "lat_survival",
+                .params = M.withSuperMimicReward(.{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .x_off = reward_numbers,
+                    .lat_survival_off = reward_survival,
+                    .lat_termination_gradient_off = reward_termination_gradient,
+                    .loss_weight = -0.5,
+                    .gamma = 0.9,
+                    .lat_root_seconds = 1.0 / 30.0,
+                    .lat_bootstrap_off = returns_values + reward_states * reward_rows,
+                    .lat_bootstrap_gradient_off = bootstrap_value_gradient,
+                }, reward_bodies, reward_root, reward_scales, reward_fall),
+                .threads = reward_rows,
+            },
+            .{
+                .kernel = "lat_critic_bootstrap_bwd",
+                .params = M.withSuperMimicReward(.{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .lat_features = reward_features,
+                    .norm_off = reward_normaliser,
+                    .z_off = reward_imagined,
+                    .goals_off = reward_goals,
+                    .lat_roots_off = reward_roots,
+                    .lat_goal_roots_off = reward_goal_roots,
+                    .lat_critic_input_gradient_off = bootstrap_input_gradient,
+                    .dx_off = reward_state_gradient + (reward_states - 1) * reward_rows * reward_features,
+                    .dy_off = reward_pose_gradient + (reward_states - 1) * reward_rows * M.lat_root_gradient_numbers,
+                }, reward_bodies, reward_root, reward_scales, reward_fall),
+                .threads = reward_rows,
+            },
+        };
+
+        /// THE NORMED LAYER ALONG A DIRECTION, on the layer's data (`dense_fwd_tiled` with `dense_along_direction`,
+        /// `gelu_tangent`, `norm_tangent`): the input read as a direction through the layer's weights into sums'
+        /// tangents of their own; those through GELU's slope at the layer's sums, in place; then through the norm's
+        /// Jacobian at the normalised rows and inverse spreads the normed layers' sequences left, times the gains - the
+        /// kernels of a skip network's tangent pass (`kit_mlp.KitSkipNetwork.tangent`).
+        const tangent_steps = [3]Step{
+            .{
+                .kernel = "dense_fwd_tiled",
+                .params = .{
+                    .rows = rows,
+                    .in_dim = inputs,
+                    .out_dim = outputs,
+                    .act = @backingInt(M.Act.linear),
+                    .x_off = input,
+                    .y_off = tangent_sums,
+                    .w_off = 0,
+                    .dense_along_direction = 1,
+                },
+                .threads = M.denseTiledInvocations(rows, outputs),
+            },
+            .{
+                .kernel = "gelu_tangent",
+                .params = .{
+                    .rows = rows,
+                    .out_dim = outputs,
+                    .x_off = linear,
+                    .z_off = tangent_sums,
+                    .y_off = tangent_sums,
+                },
+                .threads = block,
+            },
+            .{
+                .kernel = "norm_tangent",
+                .params = .{
+                    .rows = rows,
+                    .out_dim = outputs,
+                    .x_off = tangent_sums,
+                    .z_off = normalised,
+                    .l_off = inverse_spreads,
+                    .w_off = gains,
+                    .y_off = tangent_scaled,
+                },
+                .threads = rows,
+            },
+        };
+
+        /// THE REWARD's GRADIENT AND THE TILT IN IMAGINATION, on the reward's data (`lat_super_mimic_reward_bwd`,
+        /// `lat_world_tilt`): the states' gradient emptied, then every pair's gradient - its features' and its root
+        /// pose's - at a discount of 0.9 a decision, so the second state's is discounted, each pair's weighed by the
+        /// survival the forward sequence walked and its termination's gradient onto its root; then the tilt's two
+        /// sources, the goals standing for the recorded states.
+        const reward_backward_steps = [3]Step{
+            .{
+                .kernel = "zero_gradient_rows",
+                .params = .{ .rows = reward_pairs * reward_features, .y_off = reward_state_gradient },
+                .threads = reward_pairs * reward_features,
+            },
+            .{
+                .kernel = "lat_super_mimic_reward_bwd",
+                .params = rewardTermsParams(.{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .lat_features = reward_features,
+                    .norm_off = reward_normaliser,
+                    .x_off = reward_imagined,
+                    .t_off = reward_goals,
+                    .dx_off = reward_state_gradient,
+                    .dy_off = reward_pose_gradient,
+                    .lat_roots_off = reward_roots,
+                    .lat_goal_roots_off = reward_goal_roots,
+                    .loss_weight = 1,
+                    .gamma = 0.9,
+                    .lat_survival_off = reward_survival,
+                    .lat_termination_gradient_off = reward_termination_gradient,
+                }),
+                .threads = reward_pairs,
+            },
+            .{
+                .kernel = "lat_world_tilt",
+                .params = .{
+                    .rows = reward_rows,
+                    .lat_steps = reward_states,
+                    .lat_features = reward_features,
+                    .norm_off = reward_normaliser,
+                    .x_off = reward_imagined,
+                    .t_off = reward_goals,
+                    .y_off = reward_tilts,
+                    .lat_roots_off = reward_roots,
+                    .lat_up_column = reward_up_column,
+                },
+                .threads = reward_pairs,
             },
         };
 
@@ -7348,11 +10296,135 @@ pub fn KernelCheck(comptime M: type) type {
             }
         }
 
+        /// The reward's data (`reward_steps`), by formulas: a character TRACKING WELL, its goals near it. The imagined
+        /// states' features in the world's units - positions within half a metre of the root, rotations two
+        /// well-separated axes near the identity's, the velocities of a moving body, the heights of a standing one -
+        /// and each goal the same plus a few centimetres, a few hundredths of an axis, a little speed; each imagined
+        /// root near upright and turned about the vertical, its goal's root a few centimetres and degrees from it. Both
+        /// taken into a normaliser's units. Near the goal the terms are far from zero and the headings and angles the
+        /// reward takes are well conditioned, so the device's portable atan2 and asin - within 4e-6 rad of the twin's -
+        /// move no term by more than its rounding; far from it, the CPU test checks the same function on real states.
+        fn fillRewardData(acts: []f32) void {
+            const layout: rbt.LocalLayout = .of(reward_bodies);
+            for (0..reward_features) |feature| {
+                acts[reward_normaliser + feature] = 0.05 * @sin(0.9 * float(feature) + 0.1);
+                acts[reward_normaliser + reward_features + feature] = 0.4 + 0.02 * float(feature % 11);
+            }
+            for (0..reward_pairs) |pair| {
+                const seed: f32 = float(pair);
+                var imagined: [reward_features]f32 = undefined;
+                var goal: [reward_features]f32 = undefined;
+                for (&imagined, &goal, 0..) |*imagined_value, *goal_value, feature| {
+                    const phase: f32 = float(feature) + 3.0 * seed;
+                    const nudge: f32 = @cos(2.3 * phase + 0.4);
+                    const kind: rbt.LocalFeatureKind = layout.kindOf(@intCast(feature));
+                    imagined_value.* = switch (kind) {
+                        .position => 0.4 * @sin(1.3 * phase),
+                        .rotation_axis => 0.15 * @cos(0.7 * phase),
+                        .velocity => 0.8 * @sin(0.5 * phase + 0.3),
+                        .angular_velocity => 1.5 * @cos(0.4 * phase),
+                        .height => 0.6 + 0.3 * @sin(0.8 * phase),
+                        .up => 0.1 * @sin(phase),
+                    };
+                    const nudge_size: f32 = switch (kind) {
+                        .position, .height => 0.03,
+                        .rotation_axis, .up => 0.04,
+                        .velocity => 0.1,
+                        .angular_velocity => 0.3,
+                    };
+                    goal_value.* = imagined_value.* + nudge_size * nudge;
+                }
+                // Each body's two axes near (1, 0, 0) and (0, 1, 0): small numbers added to the identity's.
+                for (0..reward_bodies - 1) |character_body| {
+                    const axes_at: usize = layout.rotations_at + 6 * character_body;
+                    imagined[axes_at] += 1;
+                    imagined[axes_at + 4] += 1;
+                    goal[axes_at] += 1;
+                    goal[axes_at + 4] += 1;
+                }
+                const pair_at: u32 = @as(u32, @intCast(pair)) * reward_features;
+                const sides = [2]struct { raw: []const f32, at: u32 }{
+                    .{ .raw = &imagined, .at = reward_imagined + pair_at },
+                    .{ .raw = &goal, .at = reward_goals + pair_at },
+                };
+                for (sides) |side| {
+                    for (side.raw, 0..) |value, feature| {
+                        const mean: f32 = acts[reward_normaliser + feature];
+                        const spread: f32 = acts[reward_normaliser + reward_features + feature];
+                        acts[side.at + feature] = (value - mean) / spread;
+                    }
+                }
+            }
+            // The reference's feet: each pair's feet down and up by turns, the left's height 0.58 m, the right's 0.62.
+            for (0..reward_pairs) |pair| {
+                const feet_at: u32 = reward_contacts + M.lat_table_contacts * @as(u32, @intCast(pair));
+                for (0..2) |foot| {
+                    acts[feet_at + foot] = float((2 * pair + foot) % 2);
+                    acts[feet_at + 2 + foot] = 0.58 + 0.04 * float(foot);
+                }
+            }
+            // The raw actions of both decisions and the actions given before the window, by formulas.
+            for (0..reward_states * reward_rows * reward_actions) |index| {
+                acts[reward_raw + index] = 0.7 * @sin(0.9 * float(index) + 0.3);
+            }
+            for (0..reward_rows * reward_actions) |index| {
+                acts[reward_given_before + index] = 0.3 * @cos(1.1 * float(index) + 0.5);
+            }
+            // The joint limits: the world and the root not limited (their rows zeros), each body after them hung by a
+            // ball from the body before it.
+            for (2..reward_bodies) |body| {
+                const tilt: f32 = 0.1 * float(body) - 0.15;
+                const rest: Quat = zm.quatFromAxisAngle(vec(1, 0.5, 0), tilt);
+                const box: rbt.RotationBox = .{
+                    .center = zm.quatFromAxisAngle(vec(0, 0, 1), 0.05),
+                    .low = vec(-0.02, -0.4, -0.03),
+                    .high = vec(0.03, 0.4, 0.02),
+                };
+                const parent: u32 = @intCast(body - 1);
+                const row_numbers: [M.lat_limit_numbers]f32 = M.latLimitRow(parent, rest, box);
+                @memcpy(acts[reward_limits + body * M.lat_limit_numbers ..][0..M.lat_limit_numbers], &row_numbers);
+            }
+            // The roots: decision k's imagined root of row r, and near it the goal root its state is judged against,
+            // goal roots[k - 1] (`latStateReferenceRoot`). Decision 0's imagined roots are the window's first, which
+            // the reward never reads.
+            const pose_numbers: u32 = M.lat_root_pose_numbers;
+            const block_floats: u32 = reward_rows * pose_numbers;
+            for (0..reward_states + 1) |decision| {
+                for (0..reward_rows) |row| {
+                    const at: f32 = float(decision * reward_rows + row);
+                    const half_turn: f32 = 0.4 * at - 0.6;
+                    const root: rbt.Pose = .{
+                        .pos = vec(0.2 * at, 0.1 - 0.15 * at, 0.8 + 0.05 * at),
+                        .rot = normalizeQuat(.{ 0.04 * at, -0.05, @sin(half_turn), @cos(half_turn) }),
+                    };
+                    const in_block: u32 = @as(u32, @intCast(row)) * pose_numbers;
+                    const root_at: u32 = reward_roots + @as(u32, @intCast(decision)) * block_floats + in_block;
+                    const root_numbers: [M.lat_root_pose_numbers]f32 = root.numbers();
+                    @memcpy(acts[root_at..][0..pose_numbers], &root_numbers);
+                    if (decision == 0) {
+                        continue;
+                    }
+                    const goal_half_turn: f32 = half_turn + 0.03 * @sin(at);
+                    const goal_root: rbt.Pose = .{
+                        .pos = root.pos + vec(0.04 * @cos(at), -0.03, 0.02 * @sin(at)),
+                        .rot = normalizeQuat(.{ 0.04 * at + 0.02, -0.04, @sin(goal_half_turn), @cos(goal_half_turn) }),
+                    };
+                    const goal_root_at: u32 =
+                        reward_goal_roots + @as(u32, @intCast(decision - 1)) * block_floats + in_block;
+                    const goal_root_numbers: [M.lat_root_pose_numbers]f32 = goal_root.numbers();
+                    @memcpy(acts[goal_root_at..][0..pose_numbers], &goal_root_numbers);
+                }
+            }
+        }
+
         /// The world model's running statistics in one fold (`lat_world_moments`): the input columns' moments and the
         /// affine from them - the state's composed with the clips' normaliser, the servo targets read from the table
         /// row of each transition's second record - and the change's moments with the kit's statistics, over the
-        /// flagged transitions: the ring wrapped, one record unflagged, one floor above its feature's spread.
-        const moments_steps = [1]Step{
+        /// flagged transitions: the ring wrapped, one record unflagged, one floor above its feature's spread. Then THE
+        /// PROJECTED STATE's STATISTICS from what the fold wrote (`lat_anchor_statistics`) - at each feature's own
+        /// pace, and at a third for every feature - and a step toward the projection at each feature's own pace
+        /// (`lat_advance`): one row, its state the clips' means and its output the floors, numbers already there.
+        const moments_steps = [4]Step{
             .{
                 .kernel = "lat_world_moments",
                 .params = .{
@@ -7379,11 +10451,55 @@ pub fn KernelCheck(comptime M: type) type {
                 },
                 .threads = moment_inputs + moment_features,
             },
+            .{
+                .kernel = "lat_anchor_statistics",
+                .params = .{
+                    .y_off = inputs_affine,
+                    .z_off = moment_increments,
+                    .l_off = moment_anchor_own_pace,
+                    .lat_features = moment_features,
+                    .lat_references = moment_references,
+                    .lat_actions = moment_actions,
+                    .lat_step_scale = 0,
+                },
+                .threads = moment_features,
+            },
+            .{
+                .kernel = "lat_anchor_statistics",
+                .params = .{
+                    .y_off = inputs_affine,
+                    .z_off = moment_increments,
+                    .l_off = moment_anchor_one_share,
+                    .lat_features = moment_features,
+                    .lat_references = moment_references,
+                    .lat_actions = moment_actions,
+                    .lat_step_scale = 1.0 / 3.0,
+                },
+                .threads = moment_features,
+            },
+            .{
+                .kernel = "lat_advance",
+                .params = .{
+                    .rows = 1,
+                    .count = moment_features,
+                    .stride = moment_features,
+                    .x_off = moment_normaliser,
+                    .t_off = moment_floors,
+                    .y_off = moment_advanced_strided,
+                    .z_off = moment_advanced,
+                    .lat_increments_on = 1,
+                    .lat_increments_at = moment_anchor_own_pace,
+                    .lat_step_scale = 1.0,
+                    .lat_anchor_on = 1,
+                },
+                .threads = moment_features,
+            },
         };
 
         /// The running statistics' numbers (`moments_steps`): the ring's records - features and actions by formulas,
         /// each record's table row an exact integer - the table, the moments' counts, means and variances as earlier
-        /// folds would leave them, a normaliser, floors, and flags with one record of the four unflagged.
+        /// folds would leave them (the world model's, and the reward critic's for `reward_steps`), a normaliser,
+        /// floors, and flags with one record of the four unflagged.
         fn fillMomentData(parameters: []f32, acts: []f32, ring: []f32) void {
             for (0..moment_capacity * moment_envs) |record| {
                 const record_at: usize = moment_ring + record * moment_record_width;
@@ -7396,16 +10512,20 @@ pub fn KernelCheck(comptime M: type) type {
                     const index: f32 = float(record * moment_actions + number);
                     ring[actions_at + number] = 0.6 * @cos(1.3 * index + 0.2);
                 }
-                const table_row_at: usize = record_at + M.latRecordTableRow(moment_features, moment_actions);
-                ring[table_row_at] = float((record * 3 + 1) % moment_table_rows);
+                // The record's playhead: its row as the origin, no steps, the clips' own speed.
+                const playhead_at: usize = record_at + M.latRecordClock(moment_features, moment_actions);
+                ring[playhead_at] = float((record * 3 + 1) % moment_table_rows);
+                ring[playhead_at + 1] = 0;
+                ring[playhead_at + 2] = 1;
             }
             for (0..moment_table_rows * moment_table_width) |index| {
                 acts[moment_table + index] = 0.5 * @sin(0.41 * float(index) + 0.6);
             }
             const MomentsBlock = struct { at: u32, count: u32 };
-            const blocks = [2]MomentsBlock{
+            const blocks = [3]MomentsBlock{
                 .{ .at = input_moments, .count = moment_inputs },
                 .{ .at = change_moments, .count = moment_features },
+                .{ .at = critic_moments, .count = reward_critic_width },
             };
             for (blocks) |moments_block| {
                 for (0..moments_block.count) |number| {
@@ -7433,6 +10553,7 @@ pub fn KernelCheck(comptime M: type) type {
             @memset(acts, 0);
             @memset(ring, 0);
             fillRootData(acts);
+            fillRewardData(acts);
             fillMomentData(parameters, acts, ring);
             for (parameters[0..gains], 0..) |*value, index| {
                 value.* = 0.4 * @sin(0.7 * float(index) + 0.3);
@@ -7523,14 +10644,34 @@ pub fn KernelCheck(comptime M: type) type {
             // 0 (`fillMomentData`), so their two steps' rows stay inside the table's four.
             const policy_start_values = [2 * policy_starts_rows]f32{ 0, 0, 1, 0 };
             @memcpy(acts[policy_starts_at..][0 .. 2 * policy_starts_rows], &policy_start_values);
+            // The cut's: the rows' counts - one row whole, one cut after its first step, one with none counted - and
+            // the gate's predictions twice, and a number a step and row by a formula.
+            const cut_count_values = [gate_rows]f32{ 2, 1, 0, 2 };
+            @memcpy(acts[cut_counts..][0..gate_rows], &cut_count_values);
+            const gate_prediction_count: u32 = gate_window_steps * gate_block_numbers;
+            const gate_prediction_values: []const f32 = acts[gate_predictions..][0..gate_prediction_count];
+            @memcpy(acts[cut_step_predictions..][0..gate_prediction_count], gate_prediction_values);
+            @memcpy(acts[cut_jump_predictions..][0..gate_prediction_count], gate_prediction_values);
+            for (0..gate_window_steps * gate_rows) |index| {
+                acts[cut_numbers + index] = 0.9 * @sin(0.7 * float(index) + 0.3);
+            }
+            // The critic's returns': each state's value by a formula, and the gather's table - rows 3, 0 and 2, inside
+            // both the critic's six input rows and the four returns.
+            for (0..(reward_states + 1) * reward_rows) |index| {
+                acts[returns_values + index] = 1.5 + 0.4 * @sin(0.9 * float(index) + 0.1);
+            }
+            const returns_table_values = [returns_gathered_rows]f32{ 3, 0, 2 };
+            @memcpy(acts[returns_table..][0..returns_gathered_rows], &returns_table_values);
         }
 
         /// The sequences in the order they run, each named for the report.
-        pub const sequences = [14]Sequence{
+        pub const sequences = [kit_check_sequences]Sequence{
             .{ .name = "tiled layer", .steps = &tiled_layer_steps },
+            .{ .name = "tiled layer through an input affine", .steps = &tiled_affine_steps },
             .{ .name = "Muon", .steps = &muon_steps },
             .{ .name = "Mish layer", .steps = &mish_layer_steps },
             .{ .name = "SiLU layer", .steps = &silu_layer_steps },
+            .{ .name = "ELU layer", .steps = &elu_layer_steps },
             .{ .name = "SimNorm layer", .steps = &simnorm_layer_steps },
             .{ .name = "two-hot head", .steps = &two_hot_steps },
             .{ .name = "flow", .steps = &flow_steps },
@@ -7541,6 +10682,12 @@ pub fn KernelCheck(comptime M: type) type {
             .{ .name = "running statistics", .steps = &moments_steps },
             .{ .name = "the log's statistics", .steps = &log_steps },
             .{ .name = "the policy's starts", .steps = &policy_starts_steps },
+            .{ .name = "the reward in imagination", .steps = &reward_steps },
+            .{ .name = "the reward's gradient and the tilt in imagination", .steps = &reward_backward_steps },
+            .{ .name = "the reward critic's returns", .steps = &returns_steps },
+            .{ .name = "the reward critic's bootstrap", .steps = &bootstrap_steps },
+            .{ .name = "the windows' cut", .steps = &cut_steps },
+            .{ .name = "a normed layer along a direction", .steps = &tangent_steps },
         };
 
         /// Every step of `steps` on `pipe`, in order: a kernel is named to its pipe by a comptime string.
@@ -7555,11 +10702,15 @@ pub fn KernelCheck(comptime M: type) type {
 
 /// THE BLOCKED PRODUCTS CHECK, OVER SEVERAL BLOCKS (`blockedProduct` in `gpu/zn_mlp.zig`): a dense layer of 70 rows, 75
 /// inputs and 130 outputs - two blocks of rows, two of inputs, three of outputs, every block at an edge partial, and
-/// each sum over steps of 8 with a partial last - its inputs strided 77 apart and read through an input affine, its
+/// each sum over steps of 16 with a partial last - its inputs strided 77 apart and read through an input affine, its
 /// outputs written 131 apart; its weights' gradient written, then added to; its inputs' gradient. Then Muon's product
-/// at the same sizes, B read straight and transposed, with alpha and beta. In acts the layer's inputs and outputs, then
-/// Muon's A, B, D and its two outputs; in dacts the gradient at the outputs, then at the inputs; in params the weights
-/// and their bias, then the affine (shifts, then scales).
+/// at the same sizes, B read straight and transposed, with alpha and beta; last, the layer along a direction - its
+/// inputs read again as the direction, through the affine's scales - into outputs of its own, 131 apart. Between them
+/// the products fill their slabs both ways (`zn_mlp.OperandLay`): along the inner index the forward's inputs and both
+/// operands of the inputs' gradient, along the block the weights' gradient's two, and Muon's B each way by the
+/// dispatch's choice. In acts the layer's inputs and outputs, then Muon's A, B, D and its two outputs, then the
+/// tangent's outputs; in dacts the gradient at the outputs, then at the inputs; in params the weights and their bias,
+/// then the affine (shifts, then scales).
 pub fn BlockedProductCheck(comptime M: type) type {
     return struct {
         const Step = KernelCheckStep(M);
@@ -7576,7 +10727,8 @@ pub fn BlockedProductCheck(comptime M: type) type {
         const muon_added: u32 = muon_right + inputs * outputs;
         const muon_straight: u32 = muon_added + rows * outputs;
         const muon_transposed: u32 = muon_straight + rows * outputs;
-        pub const acts_end: u32 = muon_transposed + rows * outputs;
+        const tangent_output: u32 = muon_transposed + rows * outputs;
+        pub const acts_end: u32 = tangent_output + rows * output_stride;
         const output_gradient: u32 = 0;
         const input_gradient: u32 = output_gradient + rows * outputs;
         pub const dacts_end: u32 = input_gradient + rows * inputs;
@@ -7602,14 +10754,21 @@ pub fn BlockedProductCheck(comptime M: type) type {
             .muon_beta = -0.5,
         };
 
-        /// The layer's dispatches and Muon's, each from the shared params with its own places.
-        fn steps() [6]Step {
+        /// The layer's dispatches, Muon's, and the layer's along a direction, each from the shared params with its own
+        /// places.
+        fn steps() [7]Step {
             var forward: M.Params = layer_params;
             forward.act = @backingInt(M.Act.tanh);
             forward.x_off = input;
             forward.stride = input_stride;
             forward.y_off = output;
             forward.y_stride = output_stride;
+            var along_direction: M.Params = layer_params;
+            along_direction.x_off = input;
+            along_direction.stride = input_stride;
+            along_direction.y_off = tangent_output;
+            along_direction.y_stride = output_stride;
+            along_direction.dense_along_direction = 1;
             var weights_gradient: M.Params = layer_params;
             weights_gradient.x_off = input;
             weights_gradient.stride = input_stride;
@@ -7634,11 +10793,26 @@ pub fn BlockedProductCheck(comptime M: type) type {
                 .{ .kernel = "dense_bwd_x_tiled", .params = inputs_gradient, .threads = input_blocks },
                 .{ .kernel = "muon_matmul_tiled", .params = straight, .threads = output_blocks },
                 .{ .kernel = "muon_matmul_tiled", .params = transposed, .threads = output_blocks },
+                .{ .kernel = "dense_fwd_tiled", .params = along_direction, .threads = output_blocks },
             };
         }
 
         /// The dispatches, made at compile time: a kernel is named to its pipe by a comptime string.
-        pub const blocked_steps: [6]Step = steps();
+        pub const blocked_steps: [7]Step = steps();
+
+        /// THE SAME LAYER ON TENSOR CORES (`zn_mlp`'s tensor-core products): the forward, the weights' gradient written
+        /// and then added to, the inputs' gradient - the blocked steps' own uniforms and invocations, Muon's left out.
+        fn tensorSteps() [4]Step {
+            const blocked: [7]Step = steps();
+            return .{
+                .{ .kernel = "dense_fwd_tensor", .params = blocked[0].params, .threads = blocked[0].threads },
+                .{ .kernel = "dense_bwd_w_tensor", .params = blocked[1].params, .threads = blocked[1].threads },
+                .{ .kernel = "dense_bwd_w_tensor", .params = blocked[2].params, .threads = blocked[2].threads },
+                .{ .kernel = "dense_bwd_x_tensor", .params = blocked[3].params, .threads = blocked[3].threads },
+            };
+        }
+
+        pub const tensor_steps: [4]Step = tensorSteps();
 
         /// Every number the products read, by formulas - the affine's shifts near zero and its scales from a half
         /// to two.
@@ -7882,6 +11056,59 @@ pub fn checkBlockedProducts(
             return;
         };
     report.add(sequence);
+}
+
+/// THE TENSOR-CORE PRODUCTS ON A DEVICE AGAINST THEIR CPU TWIN (`BlockedProductCheck.tensor_steps`): the blocked
+/// products' layer, from the same data, through the tensor-core kernels on both pipes, every value compared within
+/// `options.tensor_gap_limit` - one sequence, or null when a readback never came. Separate from the kit's check: a
+/// device whose tensor-core products fail it trains on its register blocks, where a device whose kit fails is refused.
+/// Only for a device that offers tensor cores: elsewhere the native module would be refused at the first dispatch. The
+/// check writes from the start of each buffer: clear the pipes after it (`clearKernelCheckData`).
+pub fn checkTensorProducts(
+    comptime Device: type,
+    comptime Twin: type,
+    gpa: Allocator,
+    device_pipe: *compute_host.Compute(Device),
+    twin_pipe: *compute_host.Compute(Twin),
+    options: KernelCheckOptions,
+) !?KernelCheckReport.Sequence {
+    @setEvalBranchQuota(20_000);
+    const Blocked: type = BlockedProductCheck(Device);
+    const TwinBlocked: type = BlockedProductCheck(Twin);
+    const parameters: []f32 = try gpa.alloc(f32, Blocked.params_end);
+    defer gpa.free(parameters);
+    const acts: []f32 = try gpa.alloc(f32, Blocked.acts_end);
+    defer gpa.free(acts);
+    const gradients: []f32 = try gpa.alloc(f32, Blocked.dacts_end);
+    defer gpa.free(gradients);
+    Blocked.fillData(parameters, acts, gradients);
+    // Each pipe's readback length and uniform given back as they were: the check leaves no setting of its own.
+    const device_count_before: u32 = device_pipe.element_count;
+    defer device_pipe.element_count = device_count_before;
+    const twin_count_before: u32 = twin_pipe.element_count;
+    defer twin_pipe.element_count = twin_count_before;
+    const device_params_before: Device.Params = device_pipe.params;
+    defer device_pipe.params = device_params_before;
+    const twin_params_before: Twin.Params = twin_pipe.params;
+    defer twin_pipe.params = twin_params_before;
+    device_pipe.element_count = Blocked.acts_end;
+    twin_pipe.element_count = Blocked.acts_end;
+    device_pipe.upload(.params, parameters);
+    device_pipe.upload(.acts, acts);
+    device_pipe.upload(.dacts, gradients);
+    twin_pipe.upload(.params, parameters);
+    twin_pipe.upload(.acts, acts);
+    twin_pipe.upload(.dacts, gradients);
+    KernelCheck(Device).runSteps(device_pipe, &Blocked.tensor_steps);
+    KernelCheck(Twin).runSteps(twin_pipe, &TwinBlocked.tensor_steps);
+    const fields = [3]ComparedField{
+        .{ .name = "acts", .end = Blocked.acts_end },
+        .{ .name = "dacts", .end = Blocked.dacts_end },
+        .{ .name = "grads", .end = Blocked.params_end },
+    };
+    var tensor_options: KernelCheckOptions = options;
+    tensor_options.gap_limit = options.tensor_gap_limit;
+    return compareKernelCheck(Device, Twin, device_pipe, twin_pipe, "tensor-core products", &fields, tensor_options);
 }
 
 /// EVERY CHECK OF THE KIT's KERNELS, one after the other into one report: the kit's sequences, then the blocked

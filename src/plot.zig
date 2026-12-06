@@ -242,7 +242,7 @@ pub const TagSpec = struct {
     size: f32 = 12,
 };
 
-pub const AxisFlags = packed struct(u8) {
+pub const AxisFlags = bitpack struct(u8) {
     no_grid: bool = false,
     no_tick_labels: bool = false,
     invert: bool = false,
@@ -1190,11 +1190,13 @@ pub const Plot = struct {
             (if (self.y2.label != null) 60 else 48)
         else
             10;
+        // A frame smaller than its gutters gets an empty area, never a negative one: the area is the
+        // series' clip rect, and a negative clip rect asserts.
         self.area = .{
             .x = frame.x + left_gutter,
             .y = frame.y + top_gutter,
-            .w = frame.w - left_gutter - right_pad,
-            .h = frame.h - top_gutter - bottom_gutter,
+            .w = @max(0.0, frame.w - left_gutter - right_pad),
+            .h = @max(0.0, frame.h - top_gutter - bottom_gutter),
         };
         self.x.px_min = self.area.x;
         self.x.px_max = self.area.right();

@@ -7,6 +7,9 @@
 //!     saved values        a program's small persistent state, one file each under the user's application data
 //!     files by path       read, write whole, test, delete, make folders, list them; the program's own folder
 //!     child programs      start another program, know when and how it ended, stop it
+//!     a long run          the computer kept awake, the program out of power throttling, the console's QuickEdit
+//!                         off: what a run left alone for hours needs (`keepComputerAwake`)
+//!     the date and time   now, as a person reads it - local on Windows, UTC elsewhere (`dateAndTimeNow`)
 //!
 //! Each service has a Windows version, through `win32.zig`, and a Linux version, through the C library - which a
 //! Linux program using Vulkan links anyway, since the Vulkan loader itself is a C library that `dlopen` loads. The
@@ -175,6 +178,109 @@ pub fn lowerProgramPriority() bool {
         return linux.errno(answer) == .SUCCESS;
     }
     return setpriority(of_process, this_process, niceness) == 0;
+}
+
+// ---- A program left alone for hours ----
+//
+// A training run is started and left: overnight, its screen locked or dark, nobody at the computer. Three of
+// Windows' ways of serving a person at the computer would then stop it or slow it, and each is turned off for this
+// program alone:
+//
+//     sleep              after a stretch with no input, the computer sleeps, and every program with it
+//     power throttling   a process whose session is locked or whose window is hidden runs on slow cores
+//     QuickEdit          a click in a console window pauses every program writing to it, until the selection ends
+//
+// A locked session and a dark screen stop no computation: the GPU works on behind them. Linux has none of the three:
+// its sleep is the desktop's choice, outside the program; its scheduler does not slow a process for its window; and
+// its terminals never pause a program for a selection.
+
+/// KEEPS THE COMPUTER AWAKE until `letComputerSleep`, its screen still free to turn off and its session to lock.
+/// Windows: `SetThreadExecutionState` with `ES_SYSTEM_REQUIRED`, and `ES_CONTINUOUS` so that the request lasts
+/// rather than restarting the idle timer once - without `ES_DISPLAY_REQUIRED`, which would keep the screen lit. The
+/// request is the calling thread's, and ends with it. Elsewhere nothing. Whether a request was made.
+pub fn keepComputerAwake() bool {
+    if (comptime is_windows) {
+        const awake: u32 = win32.ES_CONTINUOUS | win32.ES_SYSTEM_REQUIRED;
+        // The state before the call; 0 when the call failed.
+        const previous_state: u32 = win32.SetThreadExecutionState(awake);
+        return previous_state != 0;
+    }
+    return false;
+}
+
+/// Ends `keepComputerAwake`'s request: the computer sleeps again as its settings say.
+pub fn letComputerSleep() void {
+    if (comptime is_windows) {
+        _ = win32.SetThreadExecutionState(win32.ES_CONTINUOUS);
+    }
+}
+
+/// TAKES THIS PROGRAM OUT OF WINDOWS' POWER THROTTLING (`win32.PROCESS_POWER_THROTTLING_STATE`): its execution speed
+/// and its timer requests are never throttled, so that a run behind a locked screen keeps the speed it has with the
+/// user at the computer. Asked for both first; for the speed alone where the system refuses the timer's flag, as
+/// Windows 10 did before its 2021 versions. Elsewhere nothing. Whether it was taken out.
+pub fn optOutOfPowerThrottling() bool {
+    if (comptime is_windows) {
+        const process: win32.HANDLE = win32.GetCurrentProcess();
+        const speed: win32.DWORD = win32.PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        const timers: win32.DWORD = win32.PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+        // Each behaviour named in the control mask and left out of the state mask: never throttled.
+        var state: win32.PROCESS_POWER_THROTTLING_STATE = .{
+            .Version = win32.PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            .ControlMask = speed | timers,
+            .StateMask = 0,
+        };
+        const state_size: win32.DWORD = @sizeOf(win32.PROCESS_POWER_THROTTLING_STATE);
+        const throttling: win32.PROCESS_INFORMATION_CLASS = win32.ProcessPowerThrottling;
+        const both_set: bool = win32.SetProcessInformation(process, throttling, &state, state_size) != 0;
+        if (both_set) {
+            return true;
+        }
+        state.ControlMask = speed;
+        return win32.SetProcessInformation(process, throttling, &state, state_size) != 0;
+    }
+    return false;
+}
+
+/// A console's input mode as it was before `turnOffConsoleQuickEdit` changed it, for `restoreConsoleMode`.
+pub const ConsoleMode = struct {
+    input_mode: u32,
+};
+
+/// TURNS OFF THE QUICKEDIT MODE of the console this program runs in: with it on - Windows' classic console's default
+/// - a press of the mouse in the window starts a text selection, and while a selection is open the console writes no
+/// output, so every program writing to it waits at its next line until the selection ends (Enter, Escape, a right
+/// click). A run left overnight would stop at a stray click. The console input's mode (`SetConsoleMode`), the
+/// QuickEdit bit cleared and `ENABLE_EXTENDED_FLAGS` set, without which the bit is not read. The console's mode is
+/// the window's, shared by every program in it, so the mode it had is returned, for `restoreConsoleMode`. Null where
+/// the standard input is not a console (a pipe, a file), and on every other system.
+pub fn turnOffConsoleQuickEdit() ?ConsoleMode {
+    if (comptime is_windows) {
+        const input: win32.HANDLE = win32.GetStdHandle(win32.STD_INPUT_HANDLE) orelse return null;
+        var input_mode: win32.DWORD = 0;
+        // Fails for a handle that is not a console's, the invalid one included.
+        const is_console: bool = win32.GetConsoleMode(input, &input_mode) != 0;
+        if (!is_console) {
+            return null;
+        }
+        const with_extended_flags: win32.DWORD = input_mode | win32.ENABLE_EXTENDED_FLAGS;
+        const without_quick_edit: win32.DWORD = with_extended_flags & ~win32.ENABLE_QUICK_EDIT_MODE;
+        const is_set: bool = win32.SetConsoleMode(input, without_quick_edit) != 0;
+        if (!is_set) {
+            return null;
+        }
+        const before: ConsoleMode = .{ .input_mode = input_mode };
+        return before;
+    }
+    return null;
+}
+
+/// Gives the console back the mode `turnOffConsoleQuickEdit` found, as the program ends.
+pub fn restoreConsoleMode(before: ConsoleMode) void {
+    if (comptime is_windows) {
+        const input: win32.HANDLE = win32.GetStdHandle(win32.STD_INPUT_HANDLE) orelse return;
+        _ = win32.SetConsoleMode(input, before.input_mode);
+    }
 }
 
 // ---- The services' Io ----
@@ -393,6 +499,35 @@ pub fn writeWhole(
     try current_folder.rename(new_path, current_folder, path, io);
 }
 
+/// A FILE WRITTEN BY APPENDING, for what a program says over hours: opened at its end - made when missing, never
+/// cut short - and each write placed after the last, at the length the file had plus what was written since. A file
+/// opened again later is appended to after what it holds, so that the writes of one start of a program follow those
+/// of the start before. The file is shared while open: another program can read it, as a person reads a log.
+pub const AppendingFile = struct {
+    file: Io.File,
+    /// Where the next write goes: the file's length.
+    length: u64,
+
+    pub fn open(io: Io, path: []const u8) !AppendingFile {
+        requireFilesByPath();
+        const file: Io.File = try Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
+        errdefer file.close(io);
+        const length: u64 = try file.length(io);
+        const appending: AppendingFile = .{ .file = file, .length = length };
+        return appending;
+    }
+
+    /// Writes `bytes` after everything written before.
+    pub fn append(appending: *AppendingFile, io: Io, bytes: []const u8) !void {
+        try appending.file.writePositionalAll(io, bytes, appending.length);
+        appending.length += bytes.len;
+    }
+
+    pub fn close(appending: AppendingFile, io: Io) void {
+        appending.file.close(io);
+    }
+};
+
 /// Whether anything exists at `path`.
 pub fn fileExists(io: Io, path: []const u8) bool {
     requireFilesByPath();
@@ -413,6 +548,12 @@ pub fn deleteFileIfPresent(io: Io, path: []const u8) !void {
 pub fn makeFolder(io: Io, path: []const u8) !void {
     requireFilesByPath();
     try Io.Dir.cwd().createDirPath(io, path);
+}
+
+/// Deletes the folder at `path` with everything in it; nothing when there is none.
+pub fn deleteFolder(io: Io, path: []const u8) !void {
+    requireFilesByPath();
+    try Io.Dir.cwd().deleteTree(io, path);
 }
 
 /// One entry of a folder (`listFolder`): its name, owned by the list, and what it is.
@@ -471,6 +612,78 @@ pub fn wallClockSeconds(io: Io) i64 {
     const nanoseconds_per_second: i96 = 1_000_000_000;
     const seconds: i96 = @divFloor(now.nanoseconds, nanoseconds_per_second);
     return @intCast(seconds);
+}
+
+/// A MOMENT AS A PERSON READS IT: the date and the time of day to the second, and whether they are the computer's
+/// local time or UTC - for a log that a person compares with what the computer did when (a locked screen, an update,
+/// another program).
+pub const DateAndTime = struct {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    is_local: bool,
+
+    /// The UTC moment `unix_seconds` after 1970-01-01 00:00:00 UTC, by the proleptic Gregorian calendar
+    /// (`std.time.epoch`). A moment before 1970 is read as 1970's first.
+    pub fn ofUnixSeconds(unix_seconds: i64) DateAndTime {
+        const seconds_since_epoch: u64 = @intCast(@max(unix_seconds, 0));
+        const epoch_seconds: std.time.epoch.EpochSeconds = .{ .secs = seconds_since_epoch };
+        const year_and_day: std.time.epoch.YearAndDay = epoch_seconds.getEpochDay().calculateYearDay();
+        const month_and_day: std.time.epoch.MonthAndDay = year_and_day.calculateMonthDay();
+        const day_seconds: std.time.epoch.DaySeconds = epoch_seconds.getDaySeconds();
+        const moment: DateAndTime = .{
+            .year = year_and_day.year,
+            .month = month_and_day.month.numeric(),
+            .day = @as(u8, month_and_day.day_index) + 1,
+            .hour = day_seconds.getHoursIntoDay(),
+            .minute = day_seconds.getMinutesIntoHour(),
+            .second = day_seconds.getSecondsIntoMinute(),
+            .is_local = false,
+        };
+        return moment;
+    }
+
+    /// The longest `text`: "2026-11-23 18:04:11 local", with room for a year of five digits, as a u16 can hold.
+    pub const most_text_bytes: usize = 26;
+
+    /// The moment as "2026-11-23 18:04:11 local" or "... UTC", written into `buffer`.
+    pub fn text(moment: DateAndTime, buffer: *[most_text_bytes]u8) []const u8 {
+        const zone: []const u8 = if (moment.is_local) "local" else "UTC";
+        const written: []const u8 = bufPrint(buffer, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} {s}", .{
+            moment.year,
+            moment.month,
+            moment.day,
+            moment.hour,
+            moment.minute,
+            moment.second,
+            zone,
+        }) catch unreachable; // lint:off catch-suppression: the buffer holds the longest, a year of five digits
+        return written;
+    }
+};
+
+/// THE DATE AND TIME NOW: on Windows the computer's local time (`GetLocalTime`), its time zone and summer time its
+/// own; elsewhere UTC, from the real-time clock (`wallClockSeconds`) - a Unix computer's time zone is in its zone
+/// files, which zimr does not read, so its moments are named UTC rather than guessed.
+pub fn dateAndTimeNow(io: Io) DateAndTime {
+    if (comptime is_windows) {
+        var local: win32.SYSTEMTIME = undefined;
+        win32.GetLocalTime(&local);
+        const moment: DateAndTime = .{
+            .year = local.wYear,
+            .month = @intCast(local.wMonth),
+            .day = @intCast(local.wDay),
+            .hour = @intCast(local.wHour),
+            .minute = @intCast(local.wMinute),
+            .second = @intCast(local.wSecond),
+            .is_local = true,
+        };
+        return moment;
+    }
+    return DateAndTime.ofUnixSeconds(wallClockSeconds(io));
 }
 
 /// The folder this program's executable is in, written into `buffer`; null when the system will not say.
@@ -609,6 +822,8 @@ pub const ChildProgram = struct {
 
 const testing = std.testing;
 const expect = testing.expect;
+const expectEqual = testing.expectEqual;
+const expectEqualStrings = testing.expectEqualStrings;
 
 /// Whether this build can reach the environment and the Vulkan loader: through the C library on POSIX systems,
 /// through the system's own calls on Windows. The host's tests also build without the C library; there these two
@@ -624,6 +839,54 @@ test "native_os: an unset variable is null; the clock never runs backwards" {
     const first: f64 = monotonicMilliseconds();
     const second: f64 = monotonicMilliseconds();
     try expect(second >= first);
+}
+
+test "native_os: a moment read as a person reads it - its UTC date and time, a leap day's too, and its text" {
+    // Unix seconds whose UTC dates a calendar gives: the epoch, a leap day, a year's last second, and a time of day.
+    const Known = struct { unix_seconds: i64, year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8 };
+    const known = [_]Known{
+        .{ .unix_seconds = 0, .year = 1970, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 },
+        .{ .unix_seconds = 1_709_208_000, .year = 2024, .month = 2, .day = 29, .hour = 12, .minute = 0, .second = 0 },
+        .{ .unix_seconds = 946_684_799, .year = 1999, .month = 12, .day = 31, .hour = 23, .minute = 59, .second = 59 },
+        .{ .unix_seconds = 1_795_455_485, .year = 2026, .month = 11, .day = 23, .hour = 17, .minute = 38, .second = 5 },
+    };
+    for (known) |expected| {
+        const moment: DateAndTime = .ofUnixSeconds(expected.unix_seconds);
+        try expectEqual(expected.year, moment.year);
+        try expectEqual(expected.month, moment.month);
+        try expectEqual(expected.day, moment.day);
+        try expectEqual(expected.hour, moment.hour);
+        try expectEqual(expected.minute, moment.minute);
+        try expectEqual(expected.second, moment.second);
+        try expect(!moment.is_local);
+    }
+    var buffer: [DateAndTime.most_text_bytes]u8 = undefined;
+    const afternoon: DateAndTime = .ofUnixSeconds(1_795_455_485);
+    try expectEqualStrings("2026-11-23 17:38:05 UTC", afternoon.text(&buffer));
+    var local_afternoon: DateAndTime = afternoon;
+    local_afternoon.is_local = true;
+    try expectEqualStrings("2026-11-23 17:38:05 local", local_afternoon.text(&buffer));
+    // The longest text fits: a year of five digits.
+    const far: DateAndTime = .{
+        .year = 65535,
+        .month = 12,
+        .day = 31,
+        .hour = 23,
+        .minute = 59,
+        .second = 59,
+        .is_local = true,
+    };
+    try expectEqual(DateAndTime.most_text_bytes, far.text(&buffer).len);
+}
+
+test "native_os: a long run's settings - on Windows each asked of the system; elsewhere none, and none to restore" {
+    if (comptime is_windows) {
+        return error.SkipZigTest;
+    }
+    try expect(!keepComputerAwake());
+    letComputerSleep();
+    try expect(!optOutOfPowerThrottling());
+    try expect(turnOffConsoleQuickEdit() == null);
 }
 
 test "native_os: the Vulkan loader opens with its entry point, or is reported missing" {
@@ -696,6 +959,30 @@ test "native_os: a file written whole reads back, is listed in its folder, and i
     try expect(!fileExists(io, path));
     const missing: []FolderEntry = try listFolder(gpa, io, folder ++ "/no such folder");
     try testing.expectEqual(@as(usize, 0), missing.len);
+}
+
+test "native_os: a file appended to over two openings holds both writes in order; a new one is made" {
+    const io: Io = servicesIo();
+    const gpa: Allocator = testing.allocator;
+    const folder: []const u8 = ".zig-cache/tmp/native_os_appending_test";
+    // lint:off catch-suppression: a folder from an earlier run, or none
+    Io.Dir.cwd().deleteTree(io, folder) catch {};
+    // lint:off catch-suppression: the test's own folder, removed as far as it can be
+    defer Io.Dir.cwd().deleteTree(io, folder) catch {};
+    try makeFolder(io, folder);
+    const path: []const u8 = folder ++ "/console.txt";
+    var first: AppendingFile = try .open(io, path);
+    try expectEqual(@as(u64, 0), first.length);
+    try first.append(io, "the first start\n");
+    try first.append(io, "its second line\n");
+    first.close(io);
+    var second: AppendingFile = try .open(io, path);
+    try expectEqual(@as(u64, 32), second.length);
+    try second.append(io, "the second start\n");
+    second.close(io);
+    const read_back: []u8 = (try readWhole(gpa, io, path, 1024)).?;
+    defer gpa.free(read_back);
+    try expectEqualStrings("the first start\nits second line\nthe second start\n", read_back);
 }
 
 /// Waits for `program` to end, at most five seconds, looking every millisecond.

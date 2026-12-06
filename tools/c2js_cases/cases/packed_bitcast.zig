@@ -1,11 +1,11 @@
-// @bitCast of/to a <=32-bit packed struct, plus whole-value copy. A packed struct
+// @bitCast of/to a <=32-bit bitpack struct, plus whole-value copy. A bitpack struct
 // lowers to a single integer typedef (`typedef uintN_t bitpack__...;`) kept in a
 // heap slot. Whole-value ops (`n = @bitCast(p)`, `p = @bitCast(n)`, `p2 = p`) were
 // silently broken: a whole-value READ gave the slot offset while a STORE wrote a
 // stray JS scalar - the two never met. Field-level access always worked; this
 // guards both. Self-checks (returns 0 on success).
-const Pair = packed struct { lo: u16, hi: u16 }; // 32 bits: lo@0..15, hi@16..31
-const Bytes = packed struct { a: u8, b: u8, c: u8, d: u8 };
+const Pair = bitpack struct { lo: u16, hi: u16 }; // 32 bits: lo@0..15, hi@16..31
+const Bytes = bitpack struct { a: u8, b: u8, c: u8, d: u8 };
 
 export fn run_test() i32 {
     // struct -> int
@@ -23,7 +23,7 @@ export fn run_test() i32 {
     if (bs.c != 0x34) return 4;
     if (bs.d != 0x12) return 5;
 
-    // whole-struct copy of a packed struct, then field read
+    // whole-struct copy of a bitpack struct, then field read
     const p2: Pair = p;
     if (p2.lo != 0x1234 or p2.hi != 0x5678) return 6;
 

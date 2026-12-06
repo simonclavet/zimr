@@ -7555,6 +7555,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build zimrnum-fit",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimrnum-fit",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release zimrnum-fit",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimrnum-fit",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build zimrnum-train",
         "command": "zig",
         "args": [
@@ -11226,6 +11249,17 @@
         "args": [
             "build",
             "zimrnum-field",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build zimrnum-fit (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimrnum-fit",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

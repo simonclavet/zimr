@@ -1,0 +1,37 @@
+// THE EIGHTH NIGHT, RUN 4: THE FRAME LATENT's FLOW, ALONE - FIVE AND A HALF HOURS.
+// Run 1 in the frame latent, the reference's space: a pose autoencoder writes each frame as a latent, and the flow
+// draws chunks of six frames, three projected - everything since the seventh night's packing: the path scaled, the
+// falls carried into rises, the random speeds, the rise goal. The same takes, rollouts, probes and display as run 1.
+// Last in the queue: the night's comparison of the two flows, and run 2 needs only run 1's.
+// WHAT IT SAYS: against run 1, the frame latent and the chunk code on the same data - the falls' start gap (the
+// seventh night's falls began 28 to 120 cm from their bodies), the get-ups from a fall's own lie, the audit's numbers,
+// slip, jitter and the curve.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 5.5,
+                .then = .stop,
+                .rollouts = 24,
+                .rollout_seconds = 20,
+                .noise = .{ .lock_release = 0.2 },
+            },
+        },
+        // The takes in the package's folder getups\, two folders up from this run's.
+        .getup_database = .{
+            .folder = "../../getups",
+            .takes = .{
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

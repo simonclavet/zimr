@@ -58,7 +58,8 @@ const PageState = struct {
 // lint:off module-var: THE one page singleton for this app
 var page: PageState = .{};
 
-export fn zimr_page_main() void {
+/// The page's setup, which the bridge calls once, as `zimr_page_main` (the exports at the end of the file).
+fn pageMain() callconv(.c) void {
     const page_css: []const u8 =
         "body{background:#14100c;color:#ece2cf;font:17px/1.6 system-ui;margin:0;padding:20px;max-width:760px}" ++
         "h1{font-size:30px;margin:8px 0 4px}a{color:#e8b04b}" ++
@@ -116,7 +117,9 @@ fn wave(t: f32, phase: f32) f32 {
     return 0.5 + 0.5 * sign * s;
 }
 
-export fn zimr_frame(t_ms: f64) void {
+/// One animation frame at `t_ms` milliseconds, which the bridge calls as `zimr_frame`: the clicks taken, both canvases
+/// cleared to their colours.
+fn frame(t_ms: f64) callconv(.c) void {
     var ev: EvRec = undefined;
     while (dom.poll_event(&ev) != 0) {
         if (ev.code == 1) {
@@ -129,4 +132,10 @@ export fn zimr_frame(t_ms: f64) void {
     wgpu.clear(v1, wave(shifted_t, 0.0), wave(shifted_t, 2.1), wave(shifted_t, 4.2));
     const v2: u32 = wgpu.current_view(page.bottom_canvas);
     wgpu.clear(v2, wave(-t, 4.2), wave(-t, 2.1), wave(-t, 0.0));
+}
+
+// The bridge calls the page by these two symbols: `zimr_page_main` once, then `zimr_frame` every animation frame.
+comptime {
+    @export(&pageMain, .{ .name = "zimr_page_main" });
+    @export(&frame, .{ .name = "zimr_frame" });
 }

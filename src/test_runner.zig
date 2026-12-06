@@ -19,7 +19,11 @@
 //! left out as a filter leaves out what it does not choose. A test binary holds the tests of every file its root
 //! reaches by path, so a file that is a test root of its own also has its tests compiled into every binary that
 //! imports it: the robot family reaches `codecs.zig` by path and ran 131 of its tests - 27 s - that `test-codecs`
-//! runs anyway (build.zig, `tests_run_elsewhere`).
+//! runs anyway. build.zig gives every fast run one for each file whose tests another root runs (`owned_stems`).
+//!
+//! And a fifth: `--timing-out=PATH`, EVERY TEST's TIME WRITTEN, not printed - the shard's tests and how long each
+//! took, into the file named, whether they passed or not: what `zig build test-times` gathers from every fast root's
+//! runs into one table (`tools/test_times.zig`). A run that passes still prints nothing.
 //!
 //! * Everything else is std's runner as of the pinned 0.17 (`lib/compiler/test_runner.zig`): the same
 //! server protocol, a fresh `testing.allocator` and `testing.io` for every test, the same leak and
@@ -33,6 +37,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const SafeAllocator = std.heap.SafeAllocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const eql = std.mem.eql;
 const startsWith = std.mem.startsWith;
 const indexOf = std.mem.indexOf;
@@ -128,12 +133,15 @@ const Shard = struct {
 // lint:off module-var: a test reaches its runner through `@import("root")` alone, which carries no context.
 pub var tests_are_filtered: bool = false;
 
-/// At most this many `--skip-prefix=` arguments.
-const max_skip_prefixes: usize = 4;
+/// At most this many `--skip-prefix=` arguments: a fast run gets one for every file whose tests another root runs,
+/// some forty-five on Dec 6 (build.zig, `owned_stems`).
+const max_skip_prefixes: usize = 128;
 
 const Options = struct {
     listen: bool = false,
     timing: bool = false,
+    /// `--timing-out=PATH`: the file every test's time is written into at the end (`writeTimes`); none when empty.
+    timing_out: []const u8 = "",
     shard: Shard = .{},
     /// `--filter=TEXT` (`Shard.select`).
     filter: []const u8 = "",
@@ -262,6 +270,31 @@ fn printTiming(shard: Shard) void {
     }
 }
 
+/// `--timing-out=PATH`: every test of the shard and the nanoseconds it took, written into `path` - a first line
+/// `<shard> <shards> <tests>`, then a line a test, `<nanoseconds>` and a tab before its name, in the shard's order.
+/// What `zig build test-times` gathers (`tools/test_times.zig`). Written at the end whether the tests passed or not,
+/// and nothing printed.
+fn writeTimes(shard: Shard, path: []const u8) void {
+    const gpa: Allocator = std.heap.page_allocator;
+    var text: ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    const count: u32 = shard.len();
+    text.print(gpa, "{d} {d} {d}\n", .{ shard.index, shard.count, count }) catch |err| {
+        panic("unable to write the test times: {t}", .{err});
+    };
+    for (0..count) |local| {
+        const index: u32 = shard.global(@intCast(local));
+        const name: []const u8 = builtin.test_functions[index].name;
+        text.print(gpa, "{d}\t{s}\n", .{ test_ns[index], name }) catch |err| {
+            panic("unable to write the test times: {t}", .{err});
+        };
+    }
+    const cwd: Io.Dir = .cwd();
+    cwd.writeFile(runner_io, .{ .sub_path = path, .data = text.items }) catch |err| {
+        panic("unable to write the test times to {s}: {t}", .{ path, err });
+    };
+}
+
 fn serveMetadata(server: *Server, shard: Shard) !void {
     const gpa: Allocator = std.heap.page_allocator;
     var string_bytes: ArrayList(u8) = .empty;
@@ -308,6 +341,9 @@ fn mainServer(init: std.process.Init.Minimal, options: Options) !void {
             .exit => {
                 if (options.timing) {
                     printTiming(options.shard);
+                }
+                if (options.timing_out.len > 0) {
+                    writeTimes(options.shard, options.timing_out);
                 }
                 return;
             },
@@ -381,6 +417,9 @@ fn mainTerminal(init: std.process.Init.Minimal, options: Options) void {
     if (options.timing) {
         printTiming(options.shard);
     }
+    if (options.timing_out.len > 0) {
+        writeTimes(options.shard, options.timing_out);
+    }
     if (leaked != 0 or log_errors != 0 or failed != 0) {
         // lint:off process-exit: the entry point's own status.
         std.process.exit(1);
@@ -388,9 +427,12 @@ fn mainTerminal(init: std.process.Init.Minimal, options: Options) void {
 }
 
 pub fn main(init: std.process.Init.Minimal) void {
-    var fba_buffer: [8192]u8 = undefined;
-    var fba: std.heap.FixedBufferAllocator = .init(&fba_buffer);
-    const args: []const [:0]const u8 = init.args.toSlice(fba.allocator()) catch |err| {
+    // An arena on the page allocator, not a fixed buffer: a fast run's command line holds a `--skip-prefix=` for every
+    // file whose tests another root runs - some fifty (build.zig, `owned_stems`) - and reading it on Windows copies it
+    // more than once (`std.process.Args.toSlice`); 8 KiB ran out on Dec 6, every fast run panicking with OutOfMemory.
+    var args_arena: ArenaAllocator = .init(std.heap.page_allocator);
+    defer args_arena.deinit();
+    const args: []const [:0]const u8 = init.args.toSlice(args_arena.allocator()) catch |err| {
         panic("unable to parse command line args: {t}", .{err});
     };
 
@@ -408,6 +450,8 @@ pub fn main(init: std.process.Init.Minimal) void {
             options.shard = Shard.parse(arg["--shard=".len..]);
         } else if (eql(u8, arg, "--timing")) {
             options.timing = true;
+        } else if (startsWith(u8, arg, "--timing-out=")) {
+            options.timing_out = arg["--timing-out=".len..];
         } else if (startsWith(u8, arg, "--filter=")) {
             options.filter = arg["--filter=".len..];
         } else if (startsWith(u8, arg, "--skip-prefix=")) {

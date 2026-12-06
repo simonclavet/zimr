@@ -27,7 +27,7 @@
 //! lower-case, as Zig functions do (`vkCmdBeginRendering` is the table field `cmdBeginRendering`), and each command's
 //! function-pointer type is `Pfn` and its name (`PfnCmdBeginRendering`, the headers' `PFN_vkCmdBeginRendering`). Fields
 //! and enumeration values are snake_case (`sType` is `s_type`, `VK_FORMAT_R8G8B8A8_UNORM` is `Format.r8g8b8a8_unorm`).
-//! Each flags type is a packed structure with a `bool` per bit, named as the bit without its prefix and `BIT`
+//! Each flags type is a bitpack structure with a `bool` per bit, named as the bit without its prefix and `BIT`
 //! (`VK_IMAGE_USAGE_TRANSFER_DST_BIT` is `ImageUsageFlags.transfer_dst`); every other constant is its C name
 //! lower-cased without `VK_` (`VK_MAX_MEMORY_TYPES` is `max_memory_types`). Each structure's `s_type` defaults to
 //! its own value and its pointers to null, so a create-info names only what it sets.
@@ -191,6 +191,12 @@ pub const khr_swapchain_extension_name: [*:0]const u8 = "VK_KHR_swapchain";
 pub const khr_maintenance5_extension_name: [*:0]const u8 = "VK_KHR_maintenance5";
 /// Float atomics on storage and shared memory - queried by the host and recorded, never enabled (robotgpu's D7).
 pub const ext_shader_atomic_float_extension_name: [*:0]const u8 = "VK_EXT_shader_atomic_float";
+/// Matrices a subgroup multiplies together, on tensor cores where a GPU has them - queried by the host, and enabled
+/// where the GPU offers them with bfloat16 factors (`wgpu_vulkan`'s tensor-core products).
+pub const khr_cooperative_matrix_extension_name: [*:0]const u8 = "VK_KHR_cooperative_matrix";
+/// bfloat16 in shaders - the 16-bit float with f32's exponent - and as a cooperative matrix's numbers: enabled with
+/// the cooperative matrices.
+pub const khr_shader_bfloat16_extension_name: [*:0]const u8 = "VK_KHR_shader_bfloat16";
 pub const ext_debug_utils_extension_name: [*:0]const u8 = "VK_EXT_debug_utils";
 
 // ---- Enumerations: the values zimr uses, non-exhaustive so a driver's other values stay representable ----
@@ -477,6 +483,7 @@ pub const StructureType = enum(i32) {
     command_buffer_submit_info = 1000314006,
     command_pool_create_info = 39,
     compute_pipeline_create_info = 29,
+    cooperative_matrix_properties_khr = 1000506001,
     copy_descriptor_set = 36,
     debug_utils_label_ext = 1000128002,
     debug_utils_messenger_callback_data_ext = 1000128003,
@@ -495,10 +502,12 @@ pub const StructureType = enum(i32) {
     instance_create_info = 1,
     memory_allocate_info = 5,
     memory_barrier_2 = 1000314000,
+    physical_device_cooperative_matrix_features_khr = 1000506000,
     physical_device_features_2 = 1000059000,
     physical_device_maintenance_5_features = 1000470000,
     physical_device_properties_2 = 1000059001,
     physical_device_shader_atomic_float_features_ext = 1000260000,
+    physical_device_shader_bfloat16_features_khr = 1000141000,
     physical_device_vulkan_1_1_properties = 50,
     physical_device_vulkan_1_2_features = 51,
     physical_device_vulkan_1_3_features = 53,
@@ -542,9 +551,26 @@ pub const QueryType = enum(i32) {
     _,
 };
 
-// ---- Flags: one packed structure per flags type, a field per bit ----
+/// The kind of a cooperative matrix's numbers (VkComponentTypeKHR): the three zimr reads.
+pub const ComponentType = enum(i32) {
+    float16 = 0,
+    float32 = 1,
+    bfloat16 = 1000141000,
+    _,
+};
 
-pub const AccessFlags2 = packed struct(Flags64) {
+/// Which invocations hold one cooperative matrix together (VkScopeKHR).
+pub const Scope = enum(i32) {
+    device = 1,
+    workgroup = 2,
+    subgroup = 3,
+    queue_family = 5,
+    _,
+};
+
+// ---- Flags: one bitpack structure per flags type, a field per bit ----
+
+pub const AccessFlags2 = bitpack struct(Flags64) {
     indirect_command_read: bool = false,
     index_read: bool = false,
     vertex_attribute_read: bool = false,
@@ -611,7 +637,7 @@ pub const AccessFlags2 = packed struct(Flags64) {
     _reserved_bit_63: bool = false,
 };
 
-pub const BufferCreateFlags = packed struct(Flags) {
+pub const BufferCreateFlags = bitpack struct(Flags) {
     sparse_binding: bool = false,
     sparse_residency: bool = false,
     sparse_aliased: bool = false,
@@ -646,7 +672,7 @@ pub const BufferCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const BufferUsageFlags = packed struct(Flags) {
+pub const BufferUsageFlags = bitpack struct(Flags) {
     transfer_src: bool = false,
     transfer_dst: bool = false,
     uniform_texel_buffer: bool = false,
@@ -681,7 +707,7 @@ pub const BufferUsageFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ColorComponentFlags = packed struct(Flags) {
+pub const ColorComponentFlags = bitpack struct(Flags) {
     r: bool = false,
     g: bool = false,
     b: bool = false,
@@ -716,7 +742,7 @@ pub const ColorComponentFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const CommandBufferResetFlags = packed struct(Flags) {
+pub const CommandBufferResetFlags = bitpack struct(Flags) {
     release_resources: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -751,7 +777,7 @@ pub const CommandBufferResetFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const CommandBufferUsageFlags = packed struct(Flags) {
+pub const CommandBufferUsageFlags = bitpack struct(Flags) {
     one_time_submit: bool = false,
     render_pass_continue: bool = false,
     simultaneous_use: bool = false,
@@ -786,7 +812,7 @@ pub const CommandBufferUsageFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const CommandPoolCreateFlags = packed struct(Flags) {
+pub const CommandPoolCreateFlags = bitpack struct(Flags) {
     transient: bool = false,
     reset_command_buffer: bool = false,
     protected: bool = false,
@@ -821,7 +847,7 @@ pub const CommandPoolCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const CompositeAlphaFlagsKHR = packed struct(Flags) {
+pub const CompositeAlphaFlagsKHR = bitpack struct(Flags) {
     @"opaque": bool = false,
     pre_multiplied: bool = false,
     post_multiplied: bool = false,
@@ -856,7 +882,7 @@ pub const CompositeAlphaFlagsKHR = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const CullModeFlags = packed struct(Flags) {
+pub const CullModeFlags = bitpack struct(Flags) {
     front: bool = false,
     back: bool = false,
     _reserved_bit_2: bool = false,
@@ -891,7 +917,7 @@ pub const CullModeFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const DebugUtilsMessageSeverityFlagsEXT = packed struct(Flags) {
+pub const DebugUtilsMessageSeverityFlagsEXT = bitpack struct(Flags) {
     verbose: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -926,7 +952,7 @@ pub const DebugUtilsMessageSeverityFlagsEXT = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const DebugUtilsMessageTypeFlagsEXT = packed struct(Flags) {
+pub const DebugUtilsMessageTypeFlagsEXT = bitpack struct(Flags) {
     general: bool = false,
     validation: bool = false,
     performance: bool = false,
@@ -961,7 +987,7 @@ pub const DebugUtilsMessageTypeFlagsEXT = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const DependencyFlags = packed struct(Flags) {
+pub const DependencyFlags = bitpack struct(Flags) {
     by_region: bool = false,
     view_local: bool = false,
     device_group: bool = false,
@@ -996,7 +1022,7 @@ pub const DependencyFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const DescriptorPoolCreateFlags = packed struct(Flags) {
+pub const DescriptorPoolCreateFlags = bitpack struct(Flags) {
     free_descriptor_set: bool = false,
     update_after_bind: bool = false,
     host_only_ext: bool = false,
@@ -1031,7 +1057,7 @@ pub const DescriptorPoolCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const DescriptorSetLayoutCreateFlags = packed struct(Flags) {
+pub const DescriptorSetLayoutCreateFlags = bitpack struct(Flags) {
     push_descriptor: bool = false,
     update_after_bind_pool: bool = false,
     host_only_pool_ext: bool = false,
@@ -1066,7 +1092,7 @@ pub const DescriptorSetLayoutCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const DeviceQueueCreateFlags = packed struct(Flags) {
+pub const DeviceQueueCreateFlags = bitpack struct(Flags) {
     protected: bool = false,
     _reserved_bit_1: bool = false,
     internally_synchronized_khr: bool = false,
@@ -1101,7 +1127,7 @@ pub const DeviceQueueCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ImageAspectFlags = packed struct(Flags) {
+pub const ImageAspectFlags = bitpack struct(Flags) {
     color: bool = false,
     depth: bool = false,
     stencil: bool = false,
@@ -1136,7 +1162,7 @@ pub const ImageAspectFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ImageCreateFlags = packed struct(Flags) {
+pub const ImageCreateFlags = bitpack struct(Flags) {
     sparse_binding: bool = false,
     sparse_residency: bool = false,
     sparse_aliased: bool = false,
@@ -1171,7 +1197,7 @@ pub const ImageCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ImageUsageFlags = packed struct(Flags) {
+pub const ImageUsageFlags = bitpack struct(Flags) {
     transfer_src: bool = false,
     transfer_dst: bool = false,
     sampled: bool = false,
@@ -1206,7 +1232,7 @@ pub const ImageUsageFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ImageViewCreateFlags = packed struct(Flags) {
+pub const ImageViewCreateFlags = bitpack struct(Flags) {
     fragment_density_map_dynamic_ext: bool = false,
     fragment_density_map_deferred_ext: bool = false,
     descriptor_buffer_capture_replay_ext: bool = false,
@@ -1241,7 +1267,7 @@ pub const ImageViewCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const InstanceCreateFlags = packed struct(Flags) {
+pub const InstanceCreateFlags = bitpack struct(Flags) {
     enumerate_portability_khr: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -1276,7 +1302,7 @@ pub const InstanceCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const MemoryHeapFlags = packed struct(Flags) {
+pub const MemoryHeapFlags = bitpack struct(Flags) {
     device_local: bool = false,
     multi_instance: bool = false,
     _reserved_bit_2: bool = false,
@@ -1311,7 +1337,7 @@ pub const MemoryHeapFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const MemoryMapFlags = packed struct(Flags) {
+pub const MemoryMapFlags = bitpack struct(Flags) {
     placed_ext: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -1346,7 +1372,7 @@ pub const MemoryMapFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const MemoryPropertyFlags = packed struct(Flags) {
+pub const MemoryPropertyFlags = bitpack struct(Flags) {
     device_local: bool = false,
     host_visible: bool = false,
     host_coherent: bool = false,
@@ -1381,7 +1407,7 @@ pub const MemoryPropertyFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineColorBlendStateCreateFlags = packed struct(Flags) {
+pub const PipelineColorBlendStateCreateFlags = bitpack struct(Flags) {
     rasterization_order_attachment_access_ext: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -1416,7 +1442,7 @@ pub const PipelineColorBlendStateCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineCreateFlags = packed struct(Flags) {
+pub const PipelineCreateFlags = bitpack struct(Flags) {
     disable_optimization: bool = false,
     allow_derivatives: bool = false,
     derivative: bool = false,
@@ -1451,7 +1477,7 @@ pub const PipelineCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineDepthStencilStateCreateFlags = packed struct(Flags) {
+pub const PipelineDepthStencilStateCreateFlags = bitpack struct(Flags) {
     rasterization_order_attachment_depth_access_ext: bool = false,
     rasterization_order_attachment_stencil_access_ext: bool = false,
     _reserved_bit_2: bool = false,
@@ -1486,7 +1512,7 @@ pub const PipelineDepthStencilStateCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineLayoutCreateFlags = packed struct(Flags) {
+pub const PipelineLayoutCreateFlags = bitpack struct(Flags) {
     _reserved_bit_0: bool = false,
     independent_sets_ext: bool = false,
     no_task_shader_khr: bool = false,
@@ -1521,7 +1547,7 @@ pub const PipelineLayoutCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineShaderStageCreateFlags = packed struct(Flags) {
+pub const PipelineShaderStageCreateFlags = bitpack struct(Flags) {
     allow_varying_subgroup_size: bool = false,
     require_full_subgroups: bool = false,
     _reserved_bit_2: bool = false,
@@ -1556,7 +1582,7 @@ pub const PipelineShaderStageCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineStageFlags = packed struct(Flags) {
+pub const PipelineStageFlags = bitpack struct(Flags) {
     top_of_pipe: bool = false,
     draw_indirect: bool = false,
     vertex_input: bool = false,
@@ -1591,7 +1617,7 @@ pub const PipelineStageFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const PipelineStageFlags2 = packed struct(Flags64) {
+pub const PipelineStageFlags2 = bitpack struct(Flags64) {
     top_of_pipe: bool = false,
     draw_indirect: bool = false,
     vertex_input: bool = false,
@@ -1658,7 +1684,7 @@ pub const PipelineStageFlags2 = packed struct(Flags64) {
     _reserved_bit_63: bool = false,
 };
 
-pub const QueryPipelineStatisticFlags = packed struct(Flags) {
+pub const QueryPipelineStatisticFlags = bitpack struct(Flags) {
     input_assembly_vertices: bool = false,
     input_assembly_primitives: bool = false,
     vertex_shader_invocations: bool = false,
@@ -1693,7 +1719,7 @@ pub const QueryPipelineStatisticFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const QueryPoolCreateFlags = packed struct(Flags) {
+pub const QueryPoolCreateFlags = bitpack struct(Flags) {
     reset_khr: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -1728,7 +1754,7 @@ pub const QueryPoolCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const QueryResultFlags = packed struct(Flags) {
+pub const QueryResultFlags = bitpack struct(Flags) {
     @"64": bool = false,
     wait: bool = false,
     with_availability: bool = false,
@@ -1763,7 +1789,7 @@ pub const QueryResultFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const QueueFlags = packed struct(Flags) {
+pub const QueueFlags = bitpack struct(Flags) {
     graphics: bool = false,
     compute: bool = false,
     transfer: bool = false,
@@ -1798,7 +1824,7 @@ pub const QueueFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const RenderingFlags = packed struct(Flags) {
+pub const RenderingFlags = bitpack struct(Flags) {
     contents_secondary_command_buffers: bool = false,
     suspending: bool = false,
     resuming: bool = false,
@@ -1833,7 +1859,7 @@ pub const RenderingFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ResolveModeFlags = packed struct(Flags) {
+pub const ResolveModeFlags = bitpack struct(Flags) {
     sample_zero: bool = false,
     average: bool = false,
     min: bool = false,
@@ -1868,7 +1894,7 @@ pub const ResolveModeFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SampleCountFlags = packed struct(Flags) {
+pub const SampleCountFlags = bitpack struct(Flags) {
     @"1": bool = false,
     @"2": bool = false,
     @"4": bool = false,
@@ -1903,7 +1929,7 @@ pub const SampleCountFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SamplerCreateFlags = packed struct(Flags) {
+pub const SamplerCreateFlags = bitpack struct(Flags) {
     subsampled_ext: bool = false,
     subsampled_coarse_reconstruction_ext: bool = false,
     non_seamless_cube_map_ext: bool = false,
@@ -1938,7 +1964,7 @@ pub const SamplerCreateFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SemaphoreWaitFlags = packed struct(Flags) {
+pub const SemaphoreWaitFlags = bitpack struct(Flags) {
     any: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -1973,7 +1999,7 @@ pub const SemaphoreWaitFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const ShaderStageFlags = packed struct(Flags) {
+pub const ShaderStageFlags = bitpack struct(Flags) {
     vertex: bool = false,
     tessellation_control: bool = false,
     tessellation_evaluation: bool = false,
@@ -2008,7 +2034,7 @@ pub const ShaderStageFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SubgroupFeatureFlags = packed struct(Flags) {
+pub const SubgroupFeatureFlags = bitpack struct(Flags) {
     basic: bool = false,
     vote: bool = false,
     arithmetic: bool = false,
@@ -2043,7 +2069,7 @@ pub const SubgroupFeatureFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SubmitFlags = packed struct(Flags) {
+pub const SubmitFlags = bitpack struct(Flags) {
     protected: bool = false,
     _reserved_bit_1: bool = false,
     _reserved_bit_2: bool = false,
@@ -2078,7 +2104,7 @@ pub const SubmitFlags = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SurfaceTransformFlagsKHR = packed struct(Flags) {
+pub const SurfaceTransformFlagsKHR = bitpack struct(Flags) {
     identity: bool = false,
     rotate_90: bool = false,
     rotate_180: bool = false,
@@ -2113,7 +2139,7 @@ pub const SurfaceTransformFlagsKHR = packed struct(Flags) {
     _reserved_bit_31: bool = false,
 };
 
-pub const SwapchainCreateFlagsKHR = packed struct(Flags) {
+pub const SwapchainCreateFlagsKHR = bitpack struct(Flags) {
     split_instance_bind_regions: bool = false,
     protected: bool = false,
     mutable_format: bool = false,
@@ -2512,6 +2538,25 @@ pub const PhysicalDeviceMaintenance5Features = extern struct {
     maintenance_5: Bool32 = 0,
 };
 
+/// Whether shaders may use cooperative matrices (VK_KHR_cooperative_matrix), and whether robust buffer access reaches
+/// their loads and stores.
+pub const PhysicalDeviceCooperativeMatrixFeaturesKHR = extern struct {
+    s_type: StructureType = .physical_device_cooperative_matrix_features_khr,
+    p_next: ?*anyopaque = null,
+    cooperative_matrix: Bool32 = 0,
+    cooperative_matrix_robust_buffer_access: Bool32 = 0,
+};
+
+/// Whether shaders may declare bfloat16 (VK_KHR_shader_bfloat16), take dot products of it, and make cooperative
+/// matrices of it.
+pub const PhysicalDeviceShaderBfloat16FeaturesKHR = extern struct {
+    s_type: StructureType = .physical_device_shader_bfloat16_features_khr,
+    p_next: ?*anyopaque = null,
+    shader_b_float_16_type: Bool32 = 0,
+    shader_b_float_16_dot_product: Bool32 = 0,
+    shader_b_float_16_cooperative_matrix: Bool32 = 0,
+};
+
 pub const PhysicalDeviceProperties2 = extern struct {
     s_type: StructureType = .physical_device_properties_2,
     p_next: ?*anyopaque = null,
@@ -2536,6 +2581,23 @@ pub const PhysicalDeviceVulkan11Properties = extern struct {
     protected_no_fault: Bool32 = 0,
     max_per_set_descriptors: u32 = 0,
     max_memory_allocation_size: DeviceSize = 0,
+};
+
+/// ONE PRODUCT A DEVICE's SUBGROUPS CAN MAKE OF COOPERATIVE MATRICES (VK_KHR_cooperative_matrix): A of M x K and B of
+/// K x N summed into C and the result of M x N, each matrix's numbers of the kinds named, held by the invocations of
+/// `scope` together.
+pub const CooperativeMatrixPropertiesKHR = extern struct {
+    s_type: StructureType = .cooperative_matrix_properties_khr,
+    p_next: ?*anyopaque = null,
+    m_size: u32 = 0,
+    n_size: u32 = 0,
+    k_size: u32 = 0,
+    a_type: ComponentType = .float32,
+    b_type: ComponentType = .float32,
+    c_type: ComponentType = .float32,
+    result_type: ComponentType = .float32,
+    saturating_accumulation: Bool32 = 0,
+    scope: Scope = .subgroup,
 };
 
 pub const PhysicalDeviceShaderAtomicFloatFeaturesEXT = extern struct {
@@ -3339,6 +3401,12 @@ pub const PfnEnumerateDeviceExtensionProperties = *const fn (
     p_properties: ?[*]ExtensionProperties,
 ) callconv(call_conv) Result;
 
+pub const PfnGetPhysicalDeviceCooperativeMatrixPropertiesKHR = *const fn (
+    physical_device: PhysicalDevice,
+    p_property_count: *u32,
+    p_properties: ?[*]CooperativeMatrixPropertiesKHR,
+) callconv(call_conv) Result;
+
 pub const PfnCreateDevice = *const fn (
     physical_device: PhysicalDevice,
     p_create_info: *const DeviceCreateInfo,
@@ -3936,6 +4004,8 @@ pub const InstanceDispatch = struct {
     createDevice: PfnCreateDevice,
     getDeviceProcAddr: PfnGetDeviceProcAddr,
     getPhysicalDeviceMemoryProperties: PfnGetPhysicalDeviceMemoryProperties,
+    /// Found whether or not a device offers its extension: called only for one that does (`hasDeviceExtension`).
+    getPhysicalDeviceCooperativeMatrixPropertiesKHR: ?PfnGetPhysicalDeviceCooperativeMatrixPropertiesKHR,
     createDebugUtilsMessengerEXT: ?PfnCreateDebugUtilsMessengerEXT,
     destroyDebugUtilsMessengerEXT: ?PfnDestroyDebugUtilsMessengerEXT,
 };

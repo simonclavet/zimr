@@ -24,6 +24,14 @@
 //!      declared - `GroupNonUniformArithmetic` for a sum, `GroupNonUniformShuffle` for a shuffle - and the compiler's
 //!      assembler declares none. `legalize` declares each one the module's instructions need
 //!      (`findSubgroupCapabilities`). Native only: the web's WGSL has no subgroups, and these kernels never go there.
+//!      So too a subgroup BUILT-IN - `SubgroupId` (`kompute.subgroupId`) and its kin - which needs `GroupNonUniform`.
+//!   6. A COOPERATIVE MATRIX - a tensor core's operand (kompute's cooperative matrices) - has a type the compiler
+//!      cannot declare, so a kernel names a PLACEHOLDER: an f32 array whose length says the matrix's use, rows and
+//!      columns (`MatrixPlaceholders`). `legalize` rewrites each one, in place and under its own id, into
+//!      `OpTypeCooperativeMatrixKHR` - its factors' numbers in the 16-bit type the device offers (`MatrixHalves`), its
+//!      sums' in f32, at subgroup scope - declares the constants and the half type that names, the capabilities and
+//!      the extensions, and drops any decoration on the placeholder. A module with placeholders is refused for a
+//!      device that offers no cooperative matrices. Native only, as the subgroups.
 //!
 //! And three refusals, each by name: `Capability Linkage`, which marks a module that is not a complete program (some
 //! compiler versions emit it on every module); a vertex shader that writes a storage buffer; and a struct holding a
@@ -61,6 +69,7 @@ const builtin = @import("builtin");
 const eql = std.mem.eql;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectError = std.testing.expectError;
 const indexOf = std.mem.indexOf;
@@ -93,6 +102,9 @@ pub const Error = error{
     /// A struct holds a runtime-sized array without `Block`: Vulkan allows a runtime array only as the last member of
     /// a `Block` struct, and rejects any other struct holding one, used or not.
     RuntimeArrayOutsideBlock,
+    /// The module holds cooperative-matrix placeholders (`MatrixPlaceholders`) and the device it is legalized for
+    /// offers no cooperative matrices (`LegalizeOptions.matrix_halves` is `.none`): its kernels cannot run there.
+    CooperativeMatrixUnoffered,
     /// `reflect` was asked for an entry point the module does not have.
     NoSuchEntryPoint,
     OutOfMemory,
@@ -119,6 +131,7 @@ pub const Op = enum(u16) {
     EntryPoint = 15,
     ExecutionMode = 16,
     Capability = 17,
+    TypeVoid = 19,
     TypeInt = 21,
     TypeFloat = 22,
     TypeVector = 23,
@@ -129,6 +142,7 @@ pub const Op = enum(u16) {
     TypeRuntimeArray = 29,
     TypeStruct = 30,
     TypePointer = 32,
+    Constant = 43,
     Function = 54,
     FunctionParameter = 55,
     FunctionCall = 57,
@@ -155,6 +169,11 @@ pub const Op = enum(u16) {
     ModuleProcessed = 330,
     ExecutionModeId = 331,
     DecorateId = 332,
+    TypeCooperativeMatrixKHR = 4456,
+    CooperativeMatrixLoadKHR = 4457,
+    CooperativeMatrixStoreKHR = 4458,
+    CooperativeMatrixMulAddKHR = 4459,
+    CooperativeMatrixLengthKHR = 4460,
     DecorateString = 5632,
     MemberDecorateString = 5633,
     _,
@@ -163,6 +182,7 @@ pub const Op = enum(u16) {
 pub const Capability = enum(u32) {
     Shader = 1,
     Linkage = 5,
+    Float16 = 9,
     GroupNonUniform = 61,
     GroupNonUniformVote = 62,
     GroupNonUniformArithmetic = 63,
@@ -171,16 +191,23 @@ pub const Capability = enum(u32) {
     GroupNonUniformShuffleRelative = 66,
     GroupNonUniformClustered = 67,
     GroupNonUniformQuad = 68,
+    BFloat16TypeKHR = 5116,
+    BFloat16CooperativeMatrixKHR = 5118,
+    CooperativeMatrixKHR = 6022,
     _,
 
-    /// Whether a native module may declare this capability: `Shader`, and the subgroup family kompute's subgroup
-    /// operations need (`findSubgroupCapabilities`).
+    /// Whether a native module may declare this capability: `Shader`, the subgroup family kompute's subgroup operations
+    /// need (`findSubgroupCapabilities`), and what its cooperative matrices need (`legalize`'s sixth adjustment).
     pub fn isAllowed(capability: Capability) bool {
         const value: u32 = @backingInt(capability);
         const first_subgroup_value: u32 = @backingInt(Capability.GroupNonUniform);
         const last_subgroup_value: u32 = @backingInt(Capability.GroupNonUniformQuad);
         const is_subgroup_capability: bool = value >= first_subgroup_value and value <= last_subgroup_value;
-        return capability == .Shader or is_subgroup_capability;
+        const is_matrix_capability: bool = switch (capability) {
+            .CooperativeMatrixKHR, .Float16, .BFloat16TypeKHR, .BFloat16CooperativeMatrixKHR => true,
+            else => false,
+        };
+        return capability == .Shader or is_subgroup_capability or is_matrix_capability;
     }
 };
 
@@ -236,9 +263,22 @@ pub const BuiltIn = enum(u32) {
     LocalInvocationId = 27,
     GlobalInvocationId = 28,
     LocalInvocationIndex = 29,
+    SubgroupSize = 36,
+    NumSubgroups = 38,
+    SubgroupId = 40,
+    SubgroupLocalInvocationId = 41,
     VertexIndex = 42,
     InstanceIndex = 43,
     _,
+
+    /// Whether the built-in is one of a subgroup's - its size, the workgroup's count of them, its index, an
+    /// invocation's index in it - which need the `GroupNonUniform` capability.
+    fn isSubgroupBuiltIn(built_in: BuiltIn) bool {
+        return switch (built_in) {
+            .SubgroupSize, .NumSubgroups, .SubgroupId, .SubgroupLocalInvocationId => true,
+            else => false,
+        };
+    }
 };
 
 /// The functions kompute's kernels call in place of SPIR-V atomics and barriers. `spv2wgsl` replaces each call with
@@ -372,6 +412,60 @@ fn findSubgroupCapabilities(words: []const u32, needed: *SubgroupCapabilitySet) 
         }
     }
 }
+
+/// THE 16-BIT FLOATS A DEVICE's COOPERATIVE MATRICES TAKE as their factors' numbers (VK_KHR_cooperative_matrix's
+/// shapes; bfloat16 with VK_KHR_shader_bfloat16): the type `legalize` gives the factors of a module's placeholders -
+/// none, IEEE's half, or bfloat16. A kernel writes its factors' bits in one of them (kompute's cooperative matrices:
+/// bfloat16), so a device is given its kernels only where it offers that one.
+pub const MatrixHalves = enum { none, float16, bfloat16 };
+
+/// What `legalize` needs to know of the device a module is legalized for.
+pub const LegalizeOptions = struct {
+    /// The factors' type of the device's cooperative matrices; `.none` refuses a module that holds any placeholder.
+    matrix_halves: MatrixHalves = .none,
+};
+
+/// THE COOPERATIVE-MATRIX PLACEHOLDERS (kompute's cooperative matrices): f32 array types whose length says the matrix
+/// they stand for, in a range no kernel's own arrays come near -
+///
+///     length = 0xC0_0000 + use x 0x1_0000 + rows x 0x100 + columns        (use: left 0, right 1, sums 2)
+///
+/// - this file's copy of `kompute.matrixPlaceholderLength`'s encoding, which the two keep equal (each file's test reads
+/// the same three lengths).
+const MatrixPlaceholders = struct {
+    const length_base: u32 = 0xC0_0000;
+    const use_place: u32 = 0x1_0000;
+    const rows_place: u32 = 0x100;
+    /// SPIR-V's `CooperativeMatrixUse`: the left factor ("A"), the right ("B"), the sums ("accumulator").
+    const use_count: u32 = 3;
+    const sums_use: u32 = 2;
+    /// SPIR-V's `Subgroup` scope: a subgroup holds each matrix.
+    const subgroup_scope: u32 = 3;
+    /// `OpTypeFloat`'s encoding operand for bfloat16 (SPV_KHR_bfloat16's `BFloat16KHR`).
+    const bfloat16_encoding: u32 = 0;
+    const cooperative_matrix_extension: []const u8 = "SPV_KHR_cooperative_matrix";
+    const bfloat16_extension: []const u8 = "SPV_KHR_bfloat16";
+
+    /// A placeholder's matrix: its use, rows and columns.
+    const Matrix = struct { use: u32, rows: u32, columns: u32 };
+
+    /// The matrix an array of `length` f32 stands for, or null for an ordinary array.
+    fn decode(length: u32) ?Matrix {
+        if (length < length_base) {
+            return null;
+        }
+        const offset: u32 = length - length_base;
+        const use: u32 = offset / use_place;
+        const within_use: u32 = offset % use_place;
+        const rows: u32 = within_use / rows_place;
+        const columns: u32 = within_use % rows_place;
+        const is_matrix: bool = use < use_count and rows > 0 and columns > 0;
+        if (!is_matrix) {
+            return null;
+        }
+        return .{ .use = use, .rows = rows, .columns = columns };
+    }
+};
 
 /// A literal string inside an instruction: its text (without the terminating zero) and the words it occupies.
 const LiteralString = struct { text: []const u8, word_count: usize };
@@ -547,7 +641,7 @@ pub const Module = struct {
             .MemberDecorate => {
                 const is_offset: bool = operands.len >= 3 and operands[2] == @backingInt(Decoration.Offset);
                 if (is_offset) {
-                    const entry: AutoHashMapUnmanaged(u32, u32).Entry = try self.member_offsets.getOrPutValue(
+                    const entry: AutoHashMapUnmanaged(u32, u32).GetOrPutResult = try self.member_offsets.getOrPutValue(
                         gpa,
                         operands[0],
                         0,
@@ -597,7 +691,7 @@ pub const Module = struct {
     ) Error!void {
         const target: u32 = operands[0];
         const no_decorations: Decorations = .{};
-        const entry: AutoHashMapUnmanaged(u32, Decorations).Entry = try self.decorations.getOrPutValue(
+        const entry: AutoHashMapUnmanaged(u32, Decorations).GetOrPutResult = try self.decorations.getOrPutValue(
             gpa,
             target,
             no_decorations,
@@ -1188,13 +1282,241 @@ pub fn check(gpa: Allocator, words: []const u32) Error![]Violation {
 
 // ---- Legalizing ----
 
+/// WHAT THE SIXTH ADJUSTMENT WRITES (`planMatrixRewrite`): the words declaring the half type and the matrices'
+/// constants, placed just before the first placeholder; each placeholder's `OpTypeCooperativeMatrixKHR`, under the
+/// placeholder's own id; and the module's id bound once the new ids are taken. Empty for a module with no placeholder.
+const MatrixRewrite = struct {
+    const replacement_word_count: u32 = 7;
+
+    prelude: ArrayList(u32) = .empty,
+    replacements: AutoHashMapUnmanaged(u32, [replacement_word_count]u32) = .empty,
+    first_placeholder_start: usize = 0,
+    bound: u32,
+
+    fn hasPlaceholders(rewrite: *const MatrixRewrite) bool {
+        return rewrite.replacements.count() > 0;
+    }
+
+    fn deinit(rewrite: *MatrixRewrite, gpa: Allocator) void {
+        rewrite.prelude.deinit(gpa);
+        rewrite.replacements.deinit(gpa);
+    }
+};
+
+/// The constants a matrix rewrite declares, one per value, each with a new id - in the order first asked for.
+const MatrixConstants = struct {
+    values: ArrayList(u32) = .empty,
+    ids: ArrayList(u32) = .empty,
+
+    /// The id of the constant `value`, declared now if no earlier call asked for it.
+    fn idOf(
+        constants: *MatrixConstants,
+        gpa: Allocator,
+        value: u32,
+        next_id: *u32,
+    ) Error!u32 {
+        for (constants.values.items, constants.ids.items) |known_value, known_id| {
+            if (known_value == value) {
+                return known_id;
+            }
+        }
+        const id: u32 = next_id.*;
+        next_id.* += 1;
+        try constants.values.append(gpa, value);
+        try constants.ids.append(gpa, id);
+        return id;
+    }
+
+    fn deinit(constants: *MatrixConstants, gpa: Allocator) void {
+        constants.values.deinit(gpa);
+        constants.ids.deinit(gpa);
+    }
+};
+
+/// The types and constants a module's placeholders are made of, as it declares them, and the placeholders themselves
+/// (`findMatrixPlaceholders`).
+const MatrixIngredients = struct {
+    uint32_type: ?u32 = null,
+    float32_type: ?u32 = null,
+    /// A plain IEEE half, if the module declares one: a module may not declare the same type twice.
+    float16_type: ?u32 = null,
+    placeholders: AutoHashMapUnmanaged(u32, MatrixPlaceholders.Matrix) = .empty,
+    first_placeholder_start: usize = 0,
+
+    fn deinit(ingredients: *MatrixIngredients, gpa: Allocator) void {
+        ingredients.placeholders.deinit(gpa);
+    }
+};
+
+/// Every placeholder of `words` - an array of the f32 type whose length is a 32-bit unsigned constant that
+/// `MatrixPlaceholders.decode` reads - and the types they are made of; none in a module that holds no
+/// cooperative-matrix instruction, whose arrays are what they say they are, whatever their lengths.
+fn findMatrixPlaceholders(gpa: Allocator, words: []const u32) Error!MatrixIngredients {
+    var ingredients: MatrixIngredients = .{};
+    errdefer ingredients.deinit(gpa);
+    var uint32_constants: AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer uint32_constants.deinit(gpa);
+    var holds_matrix_instructions: bool = false;
+    var reader: InstructionReader = try .init(words);
+    while (try reader.next()) |instruction| {
+        const operands: []const u32 = instruction.operands;
+        switch (instruction.op) {
+            .CooperativeMatrixLoadKHR,
+            .CooperativeMatrixStoreKHR,
+            .CooperativeMatrixMulAddKHR,
+            .CooperativeMatrixLengthKHR,
+            => holds_matrix_instructions = true,
+            .TypeInt => {
+                const is_uint32: bool = operands.len == 3 and operands[1] == 32 and operands[2] == 0;
+                if (is_uint32) {
+                    ingredients.uint32_type = operands[0];
+                }
+            },
+            .TypeFloat => {
+                // A float with an encoding operand is not IEEE's: only the plain 32 and 16 are these.
+                const is_plain: bool = operands.len == 2;
+                if (is_plain and operands[1] == 32) {
+                    ingredients.float32_type = operands[0];
+                }
+                if (is_plain and operands[1] == 16) {
+                    ingredients.float16_type = operands[0];
+                }
+            },
+            .Constant => {
+                const uint32_type: u32 = ingredients.uint32_type orelse continue;
+                if (operands.len == 3 and operands[0] == uint32_type) {
+                    try uint32_constants.put(gpa, operands[1], operands[2]);
+                }
+            },
+            .TypeArray => {
+                const float32_type: u32 = ingredients.float32_type orelse continue;
+                if (operands.len != 3 or operands[1] != float32_type) {
+                    continue;
+                }
+                const length: u32 = uint32_constants.get(operands[2]) orelse continue;
+                const matrix: MatrixPlaceholders.Matrix = MatrixPlaceholders.decode(length) orelse continue;
+                if (ingredients.placeholders.count() == 0) {
+                    ingredients.first_placeholder_start = instruction.start;
+                }
+                try ingredients.placeholders.put(gpa, operands[0], matrix);
+            },
+            else => {},
+        }
+    }
+    if (!holds_matrix_instructions) {
+        ingredients.placeholders.clearRetainingCapacity();
+    }
+    return ingredients;
+}
+
+/// THE SIXTH ADJUSTMENT, PLANNED: what replaces each placeholder of `words` (`findMatrixPlaceholders`) - its factors'
+/// numbers in `halves`, the module's own IEEE half where it declares one, else a new type; its sums' in f32; its scope,
+/// rows, columns and use as new constants. Refused when the module holds a placeholder and `halves` is `.none`.
+fn planMatrixRewrite(
+    gpa: Allocator,
+    words: []const u32,
+    halves: MatrixHalves,
+) Error!MatrixRewrite {
+    var rewrite: MatrixRewrite = .{ .bound = words[3] };
+    errdefer rewrite.deinit(gpa);
+    var ingredients: MatrixIngredients = try findMatrixPlaceholders(gpa, words);
+    defer ingredients.deinit(gpa);
+    if (ingredients.placeholders.count() == 0) {
+        return rewrite;
+    }
+    if (halves == .none) {
+        return Error.CooperativeMatrixUnoffered;
+    }
+    rewrite.first_placeholder_start = ingredients.first_placeholder_start;
+    const uint32_type: u32 = ingredients.uint32_type.?;
+    const float32_type: u32 = ingredients.float32_type.?;
+    var next_id: u32 = rewrite.bound;
+    // The factors' type: the module's own IEEE half where it has one; else a new one, bfloat16's with its encoding.
+    const reuses_half: bool = halves == .float16 and ingredients.float16_type != null;
+    const half_type: u32 = if (reuses_half) ingredients.float16_type.? else next_id;
+    if (!reuses_half) {
+        next_id += 1;
+        const half_width: u32 = 16;
+        switch (halves) {
+            .float16 => {
+                const declaration = [3]u32{ instructionHead(.TypeFloat, 3), half_type, half_width };
+                try rewrite.prelude.appendSlice(gpa, &declaration);
+            },
+            .bfloat16 => {
+                const encoding: u32 = MatrixPlaceholders.bfloat16_encoding;
+                const declaration = [4]u32{ instructionHead(.TypeFloat, 4), half_type, half_width, encoding };
+                try rewrite.prelude.appendSlice(gpa, &declaration);
+            },
+            .none => unreachable,
+        }
+    }
+    // Each placeholder's matrix type, its constants declared as it asks for them.
+    var constants: MatrixConstants = .{};
+    defer constants.deinit(gpa);
+    var placeholder_iterator: AutoHashMapUnmanaged(u32, MatrixPlaceholders.Matrix).Iterator =
+        ingredients.placeholders.iterator();
+    while (placeholder_iterator.next()) |entry| {
+        const matrix: MatrixPlaceholders.Matrix = entry.value_ptr.*;
+        const is_sums: bool = matrix.use == MatrixPlaceholders.sums_use;
+        const component_type: u32 = if (is_sums) float32_type else half_type;
+        const scope_id: u32 = try constants.idOf(gpa, MatrixPlaceholders.subgroup_scope, &next_id);
+        const rows_id: u32 = try constants.idOf(gpa, matrix.rows, &next_id);
+        const columns_id: u32 = try constants.idOf(gpa, matrix.columns, &next_id);
+        const use_id: u32 = try constants.idOf(gpa, matrix.use, &next_id);
+        const replacement: [MatrixRewrite.replacement_word_count]u32 = .{
+            instructionHead(.TypeCooperativeMatrixKHR, MatrixRewrite.replacement_word_count),
+            entry.key_ptr.*,
+            component_type,
+            scope_id,
+            rows_id,
+            columns_id,
+            use_id,
+        };
+        try rewrite.replacements.put(gpa, entry.key_ptr.*, replacement);
+    }
+    for (constants.values.items, constants.ids.items) |value, id| {
+        const declaration = [4]u32{ instructionHead(.Constant, 4), uint32_type, id, value };
+        try rewrite.prelude.appendSlice(gpa, &declaration);
+    }
+    rewrite.bound = next_id;
+    return rewrite;
+}
+
+/// Whether a variable of `module` is decorated as a subgroup built-in (`BuiltIn.isSubgroupBuiltIn`).
+fn usesSubgroupBuiltIn(module: Module) bool {
+    var decoration_iterator: AutoHashMapUnmanaged(u32, Decorations).Iterator = module.decorations.iterator();
+    while (decoration_iterator.next()) |entry| {
+        const built_in: BuiltIn = entry.value_ptr.builtin orelse continue;
+        if (built_in.isSubgroupBuiltIn()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// `OpExtension` naming `name`, its string packed as SPIR-V packs one: its bytes, a zero, zeros to the word's end.
+fn appendExtension(gpa: Allocator, out: *ArrayList(u32), name: []const u8) Error!void {
+    const string_word_count: usize = (name.len + 1 + 3) / 4;
+    const word_count: u32 = @intCast(1 + string_word_count);
+    try out.append(gpa, instructionHead(.Extension, word_count));
+    const string_start: usize = out.items.len;
+    try out.appendNTimes(gpa, 0, string_word_count);
+    const string_bytes: []u8 = sliceAsBytes(out.items[string_start..]);
+    @memcpy(string_bytes[0..name.len], name);
+}
+
 /// A copy of `words` that Vulkan accepts: `DepthReplacing` declared where `FragDepth` is written, vertex-stage
 /// storage buffers decorated `NonWritable`, pointer-type `ArrayStride`s dropped when nothing uses them, the Zig
-/// source language declared `Unknown` - and `Linkage`, or a struct holding a runtime array without `Block`, refused.
-/// The copy is owned (free it with `gpa.free`) and 4-byte aligned, as `vkCreateShaderModule` requires (an
-/// `@embedFile` is only byte aligned).
+/// source language declared `Unknown`, the subgroup capabilities declared, the cooperative-matrix placeholders made the
+/// matrices of the device `options` describes - and `Linkage`, a struct holding a runtime array without `Block`, or a
+/// placeholder for a device without cooperative matrices, refused. The copy is owned (free it with `gpa.free`) and
+/// 4-byte aligned, as `vkCreateShaderModule` requires (an `@embedFile` is only byte aligned).
 /// Legalizing a legal module returns an identical copy.
-pub fn legalize(gpa: Allocator, words: []const u32) Error![]u32 {
+pub fn legalize(
+    gpa: Allocator,
+    words: []const u32,
+    options: LegalizeOptions,
+) Error![]u32 {
     var module: Module = try .parse(gpa, words);
     defer module.deinit(gpa);
     if (module.hasCapability(.Linkage)) {
@@ -1268,35 +1590,86 @@ pub fn legalize(gpa: Allocator, words: []const u32) Error![]u32 {
         return Error.RuntimeArrayOutsideBlock;
     }
 
-    // 4. The capabilities to declare: those the module's subgroup instructions need that it does not declare.
+    // 4. The capabilities to declare: those the module's subgroup instructions and built-ins need that it does not
+    // declare; and for its cooperative matrices (6, planned here), theirs and their half type's, with the extensions
+    // that bring them.
     var subgroup_needs: SubgroupCapabilitySet = .{};
     try findSubgroupCapabilities(words, &subgroup_needs);
+    if (usesSubgroupBuiltIn(module)) {
+        subgroup_needs.add(.GroupNonUniform);
+    }
+    var matrix_rewrite: MatrixRewrite = try planMatrixRewrite(gpa, words, options.matrix_halves);
+    defer matrix_rewrite.deinit(gpa);
+    var needed_capabilities: ArrayList(Capability) = .empty;
+    defer needed_capabilities.deinit(gpa);
+    for (subgroup_needs.present, 0..) |is_needed, offset| {
+        if (is_needed) {
+            try needed_capabilities.append(gpa, SubgroupCapabilitySet.capabilityAt(offset));
+        }
+    }
+    var new_extensions: ArrayList(u32) = .empty;
+    defer new_extensions.deinit(gpa);
+    if (matrix_rewrite.hasPlaceholders()) {
+        try needed_capabilities.append(gpa, .CooperativeMatrixKHR);
+        try appendExtension(gpa, &new_extensions, MatrixPlaceholders.cooperative_matrix_extension);
+        switch (options.matrix_halves) {
+            .float16 => try needed_capabilities.append(gpa, .Float16),
+            .bfloat16 => {
+                try needed_capabilities.appendSlice(gpa, &.{ .BFloat16TypeKHR, .BFloat16CooperativeMatrixKHR });
+                try appendExtension(gpa, &new_extensions, MatrixPlaceholders.bfloat16_extension);
+            },
+            .none => unreachable,
+        }
+    }
     var new_capabilities: ArrayList(u32) = .empty;
     defer new_capabilities.deinit(gpa);
-    for (subgroup_needs.present, 0..) |is_needed, offset| {
-        const capability: Capability = SubgroupCapabilitySet.capabilityAt(offset);
-        const is_missing: bool = is_needed and !module.hasCapability(capability);
-        if (is_missing) {
+    for (needed_capabilities.items) |capability| {
+        if (!module.hasCapability(capability)) {
             const declaration = [2]u32{ instructionHead(.Capability, 2), @backingInt(capability) };
             try new_capabilities.appendSlice(gpa, &declaration);
         }
     }
     // 5. The copy: every instruction in order, the new ones at their sections' ends - the capabilities first of all,
-    // straight after the header, the capability section being the module's first - the dropped ones skipped.
+    // straight after the header, the capability section being the module's first; the extensions after the last
+    // capability; the matrices' half type and constants just before the first placeholder - the dropped ones skipped,
+    // the placeholders and the decorations on them among them, each placeholder replaced by its matrix type.
     var legal: ArrayList(u32) = .empty;
     errdefer legal.deinit(gpa);
     const added_word_count: usize = new_capabilities.items.len + new_execution_modes.items.len +
-        new_decorations.items.len;
+        new_decorations.items.len + new_extensions.items.len + matrix_rewrite.prelude.items.len +
+        MatrixRewrite.replacement_word_count * matrix_rewrite.replacements.count();
     try legal.ensureTotalCapacity(gpa, words.len + added_word_count);
     try legal.appendSlice(gpa, words[0..header_word_count]);
+    legal.items[3] = matrix_rewrite.bound;
     try legal.appendSlice(gpa, new_capabilities.items);
+    var wrote_extensions: bool = false;
     var reader: InstructionReader = try .init(words);
     while (try reader.next()) |instruction| {
+        if (!wrote_extensions and instruction.op != .Capability) {
+            try legal.appendSlice(gpa, new_extensions.items);
+            wrote_extensions = true;
+        }
         if (instruction.start == module.execution_modes_end) {
             try legal.appendSlice(gpa, new_execution_modes.items);
         }
         if (instruction.start == module.annotations_end) {
             try legal.appendSlice(gpa, new_decorations.items);
+        }
+        const has_placeholders: bool = matrix_rewrite.hasPlaceholders();
+        if (has_placeholders and instruction.start == matrix_rewrite.first_placeholder_start) {
+            try legal.appendSlice(gpa, matrix_rewrite.prelude.items);
+        }
+        const targets_placeholder: bool = instruction.op == .Decorate and instruction.operands.len >= 1 and
+            matrix_rewrite.replacements.contains(instruction.operands[0]);
+        if (targets_placeholder) {
+            continue;
+        }
+        const is_array_type: bool = instruction.op == .TypeArray and instruction.operands.len >= 1;
+        if (is_array_type) {
+            if (matrix_rewrite.replacements.get(instruction.operands[0])) |replacement| {
+                try legal.appendSlice(gpa, &replacement);
+                continue;
+            }
         }
         if (!dropped_starts.contains(instruction.start)) {
             const copy_start: usize = legal.items.len;
@@ -1309,7 +1682,11 @@ pub fn legalize(gpa: Allocator, words: []const u32) Error![]u32 {
             }
         }
     }
-    // A module that ends with its execution modes or annotations (no types, no functions) gets them at the end.
+    // A module that ends with its capabilities, execution modes or annotations (no types, no functions) gets what
+    // follows them at the end.
+    if (!wrote_extensions) {
+        try legal.appendSlice(gpa, new_extensions.items);
+    }
     if (module.execution_modes_end == words.len) {
         try legal.appendSlice(gpa, new_execution_modes.items);
     }
@@ -1441,14 +1818,14 @@ test "spv_vulkan: the compiler's depth-writing fragment shader gains DepthReplac
     defer gpa.free(raw_violations);
     try expectEqual(@as(usize, 1), countViolations(raw_violations, .depth_written_without_depth_replacing));
     // Legalized: the mode is there, the module is otherwise the same plus one 3-word instruction.
-    const legal: []u32 = try legalize(gpa, &depth_fs_words);
+    const legal: []u32 = try legalize(gpa, &depth_fs_words, .{});
     defer gpa.free(legal);
     try expectEqual(depth_fs_words.len + 3, legal.len);
     const legal_violations: []Violation = try check(gpa, legal);
     defer gpa.free(legal_violations);
     try expectEqual(@as(usize, 0), legal_violations.len);
     // Legalizing a legal module changes nothing.
-    const again: []u32 = try legalize(gpa, legal);
+    const again: []u32 = try legalize(gpa, legal, .{});
     defer gpa.free(again);
     try expect(eql(u32, legal, again));
 }
@@ -1458,7 +1835,7 @@ test "spv_vulkan: the compiler's storage-reading vertex shader: const storage ar
     // This vertex shader's storage pointer is const, so the compiler decorated it NonWritable already; the only
     // change is dropping the unused pointer-type ArrayStride - `OpDecorate %ptr ArrayStride 64`, four words (the
     // head, the target, the decoration, the stride).
-    const legal: []u32 = try legalize(gpa, &storage_vs_words);
+    const legal: []u32 = try legalize(gpa, &storage_vs_words, .{});
     defer gpa.free(legal);
     try expectEqual(storage_vs_words.len - 4, legal.len);
     const violations: []Violation = try check(gpa, legal);
@@ -1528,7 +1905,7 @@ test "spv_vulkan: a vertex shader's read-only storage gains NonWritable; a writt
     const raw_violations: []Violation = try check(gpa, read_only);
     defer gpa.free(raw_violations);
     try expectEqual(@as(usize, 1), countViolations(raw_violations, .vertex_storage_without_non_writable));
-    const legal: []u32 = try legalize(gpa, read_only);
+    const legal: []u32 = try legalize(gpa, read_only, .{});
     defer gpa.free(legal);
     try expectEqual(read_only.len + 3, legal.len);
     const reflection: Reflection = try reflect(gpa, legal, "main");
@@ -1541,7 +1918,7 @@ test "spv_vulkan: a vertex shader's read-only storage gains NonWritable; a writt
     }
     const written: []u32 = try assembleVertexStorage(gpa, .write);
     defer gpa.free(written);
-    try expectError(Error.VertexStageStorageWrite, legalize(gpa, written));
+    try expectError(Error.VertexStageStorageWrite, legalize(gpa, written, .{}));
 }
 
 test "spv_vulkan: Linkage is refused; a missing binding, location or offset is reported" {
@@ -1568,7 +1945,7 @@ test "spv_vulkan: Linkage is refused; a missing binding, location or offset is r
     try expectEqual(@as(usize, 1), countViolations(violations, .resource_without_binding));
     try expectEqual(@as(usize, 1), countViolations(violations, .stage_variable_without_location));
     try expectEqual(@as(usize, 1), countViolations(violations, .block_member_without_offset));
-    try expectError(Error.LinkageCapability, legalize(gpa, assembler.words.items));
+    try expectError(Error.LinkageCapability, legalize(gpa, assembler.words.items, .{}));
 }
 
 test "spv_vulkan: storage pointers into functions, kompute helpers and merge-less branches are reported" {
@@ -1662,9 +2039,9 @@ test "spv_vulkan: a push-constant block reaches its furthest member; none is 0, 
 test "spv_vulkan: words that are not SPIR-V, or end mid-instruction, are refused" {
     const gpa: Allocator = testing_allocator;
     const not_spirv = [_]u32{ 0x12345678, 0, 0, 0, 0 };
-    try expectError(Error.NotSpirv, legalize(gpa, &not_spirv));
+    try expectError(Error.NotSpirv, legalize(gpa, &not_spirv, .{}));
     const truncated = [_]u32{ magic_number, 0x00010500, 0, 10, 0, instructionHead(.Capability, 4), 1 };
-    try expectError(Error.Truncated, legalize(gpa, &truncated));
+    try expectError(Error.Truncated, legalize(gpa, &truncated, .{}));
 }
 
 test "spv_vulkan: a storage buffer passed into a function is neither decorated nor refused" {
@@ -1675,7 +2052,7 @@ test "spv_vulkan: a storage buffer passed into a function is neither decorated n
     const raw_violations: []Violation = try check(gpa, escaping);
     defer gpa.free(raw_violations);
     try expectEqual(@as(usize, 0), countViolations(raw_violations, .vertex_storage_without_non_writable));
-    const legal: []u32 = try legalize(gpa, escaping);
+    const legal: []u32 = try legalize(gpa, escaping, .{});
     defer gpa.free(legal);
     try expectEqual(escaping.len, legal.len);
     const reflection: Reflection = try reflect(gpa, legal, "main");
@@ -1693,7 +2070,7 @@ test "spv_vulkan: the Zig source language is declared Unknown, in place" {
     const raw_violations: []Violation = try check(gpa, &depth_fs_words);
     defer gpa.free(raw_violations);
     try expectEqual(@as(usize, 1), countViolations(raw_violations, .zig_source_language));
-    const legal: []u32 = try legalize(gpa, &depth_fs_words);
+    const legal: []u32 = try legalize(gpa, &depth_fs_words, .{});
     defer gpa.free(legal);
     const legal_violations: []Violation = try check(gpa, legal);
     defer gpa.free(legal_violations);
@@ -1738,5 +2115,220 @@ test "spv_vulkan: a struct holding a runtime array without Block is reported and
     const violations: []Violation = try check(gpa, module_words);
     defer gpa.free(violations);
     try expectEqual(@as(usize, 1), countViolations(violations, .runtime_array_outside_block));
-    try expectError(Error.RuntimeArrayOutsideBlock, legalize(gpa, module_words));
+    try expectError(Error.RuntimeArrayOutsideBlock, legalize(gpa, module_words, .{}));
+}
+
+/// The ids of the module `assembleMatrixPlaceholders` writes.
+const PlaceholderModule = struct {
+    const bound: u32 = 30;
+    const uint32_type: u32 = 2;
+    const float32_type: u32 = 3;
+    const left: u32 = 11;
+    const sums: u32 = 13;
+    const plain: u32 = 15;
+    const float16_type: u32 = 4;
+    const void_type: u32 = 20;
+    const function_type: u32 = 21;
+};
+
+/// What `assembleMatrixPlaceholders` writes beside its arrays: a function that asks a matrix's length - a
+/// cooperative-matrix instruction, without which no array is a placeholder - or none.
+const PlaceholderUse = enum { length_asked, none };
+
+/// A module of three f32 arrays: the placeholders of a 16 x 16 left factor and of 16 x 8 sums - the sums' decorated
+/// with an `ArrayStride` - and an ordinary array of 64; with an IEEE half type of its own when `declares_half`, and a
+/// function asking the left factor's length as `use` says.
+fn assembleMatrixPlaceholders(
+    gpa: Allocator,
+    declares_half: bool,
+    use: PlaceholderUse,
+) Error![]u32 {
+    const ids = PlaceholderModule;
+    var assembler: Assembler = try .init(gpa, ids.bound);
+    errdefer assembler.deinit(gpa);
+    try assembler.add(gpa, .Capability, &.{@backingInt(Capability.Shader)});
+    try assembler.add(gpa, .MemoryModel, &.{ 0, 1 });
+    try assembler.add(gpa, .Decorate, &.{ ids.sums, @backingInt(Decoration.ArrayStride), 4 });
+    try assembler.add(gpa, .TypeInt, &.{ ids.uint32_type, 32, 0 });
+    try assembler.add(gpa, .TypeFloat, &.{ ids.float32_type, 32 });
+    if (declares_half) {
+        try assembler.add(gpa, .TypeFloat, &.{ ids.float16_type, 16 });
+    }
+    // The lengths: kompute's encoding - 0xC0_0000 + use x 0x1_0000 + rows x 0x100 + columns.
+    try assembler.add(gpa, .Constant, &.{ ids.uint32_type, 10, 0xC0_1010 });
+    try assembler.add(gpa, .TypeArray, &.{ ids.left, ids.float32_type, 10 });
+    try assembler.add(gpa, .Constant, &.{ ids.uint32_type, 12, 0xC2_1008 });
+    try assembler.add(gpa, .TypeArray, &.{ ids.sums, ids.float32_type, 12 });
+    try assembler.add(gpa, .Constant, &.{ ids.uint32_type, 14, 64 });
+    try assembler.add(gpa, .TypeArray, &.{ ids.plain, ids.float32_type, 14 });
+    if (use == .length_asked) {
+        const function_type_op: Op = @fromBackingInt(33);
+        const label_op: Op = @fromBackingInt(248);
+        const return_op: Op = @fromBackingInt(253);
+        const function_end_op: Op = @fromBackingInt(56);
+        try assembler.add(gpa, .TypeVoid, &.{ids.void_type});
+        try assembler.add(gpa, function_type_op, &.{ ids.function_type, ids.void_type });
+        try assembler.add(gpa, .Function, &.{ ids.void_type, 22, 0, ids.function_type });
+        try assembler.add(gpa, label_op, &.{23});
+        try assembler.add(gpa, .CooperativeMatrixLengthKHR, &.{ ids.uint32_type, 24, ids.left });
+        try assembler.add(gpa, return_op, &.{});
+        try assembler.add(gpa, function_end_op, &.{});
+    }
+    return assembler.words.toOwnedSlice(gpa);
+}
+
+/// The instruction of `words` that declares `id` - a type's result id is its first operand, a constant's its second -
+/// or null.
+fn declarationOf(words: []const u32, id: u32) Error!?Instruction {
+    var reader: InstructionReader = try .init(words);
+    while (try reader.next()) |instruction| {
+        const operands: []const u32 = instruction.operands;
+        const declares_type: bool = instruction.op != .Constant and operands.len >= 1 and operands[0] == id;
+        const declares_constant: bool = instruction.op == .Constant and operands.len >= 2 and operands[1] == id;
+        const is_declaration: bool = instruction.op != .Decorate and (declares_type or declares_constant);
+        if (is_declaration) {
+            return instruction;
+        }
+    }
+    return null;
+}
+
+/// The value of the 32-bit constant `id` of `words`.
+fn constantValueOf(words: []const u32, id: u32) !u32 {
+    const declaration: Instruction = (try declarationOf(words, id)).?;
+    try expect(declaration.op == .Constant);
+    return declaration.operands[2];
+}
+
+/// How many times `words` declares `capability`.
+fn countCapability(words: []const u32, capability: Capability) Error!usize {
+    var count: usize = 0;
+    var reader: InstructionReader = try .init(words);
+    while (try reader.next()) |instruction| {
+        if (instruction.op == .Capability and instruction.operands[0] == @backingInt(capability)) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+/// The extensions `words` declares, in order, and whether every one comes after every capability.
+fn expectExtensions(words: []const u32, expected: []const []const u8) !void {
+    var found: usize = 0;
+    var past_capabilities: bool = false;
+    var reader: InstructionReader = try .init(words);
+    while (try reader.next()) |instruction| {
+        if (instruction.op != .Capability) {
+            past_capabilities = true;
+        } else {
+            try expect(!past_capabilities);
+        }
+        if (instruction.op != .Extension) {
+            continue;
+        }
+        try expect(found < expected.len);
+        try expectEqualStrings(expected[found], literalString(instruction.operands).text);
+        found += 1;
+    }
+    try expectEqual(expected.len, found);
+}
+
+test "spv_vulkan: cooperative-matrix placeholders become the device's matrices, bfloat16 or IEEE halves" {
+    const gpa: Allocator = testing_allocator;
+    const ids = PlaceholderModule;
+    const module_words: []u32 = try assembleMatrixPlaceholders(gpa, false, .length_asked);
+    defer gpa.free(module_words);
+    // For bfloat16: the left factor's numbers a new 16-bit float of bfloat16's encoding, the sums' the f32; each
+    // matrix's scope, rows, columns and use new constants; the capabilities and both extensions declared; the
+    // decoration on the sums' placeholder gone; the ordinary array kept as it was.
+    const bfloat16_words: []u32 = try legalize(gpa, module_words, .{ .matrix_halves = .bfloat16 });
+    defer gpa.free(bfloat16_words);
+    const left: Instruction = (try declarationOf(bfloat16_words, ids.left)).?;
+    try expectEqual(Op.TypeCooperativeMatrixKHR, left.op);
+    const half: Instruction = (try declarationOf(bfloat16_words, left.operands[1])).?;
+    try expectEqual(Op.TypeFloat, half.op);
+    try expectEqualSlices(u32, &.{ 16, 0 }, half.operands[1..]);
+    try expect(half.start < left.start);
+    try expectEqual(@as(u32, 3), try constantValueOf(bfloat16_words, left.operands[2]));
+    try expectEqual(@as(u32, 16), try constantValueOf(bfloat16_words, left.operands[3]));
+    try expectEqual(@as(u32, 16), try constantValueOf(bfloat16_words, left.operands[4]));
+    try expectEqual(@as(u32, 0), try constantValueOf(bfloat16_words, left.operands[5]));
+    const sums: Instruction = (try declarationOf(bfloat16_words, ids.sums)).?;
+    try expectEqual(Op.TypeCooperativeMatrixKHR, sums.op);
+    try expectEqual(ids.float32_type, sums.operands[1]);
+    try expectEqual(@as(u32, 16), try constantValueOf(bfloat16_words, sums.operands[3]));
+    try expectEqual(@as(u32, 8), try constantValueOf(bfloat16_words, sums.operands[4]));
+    try expectEqual(@as(u32, 2), try constantValueOf(bfloat16_words, sums.operands[5]));
+    const plain: Instruction = (try declarationOf(bfloat16_words, ids.plain)).?;
+    try expectEqual(Op.TypeArray, plain.op);
+    var bfloat16_module: Module = try .parse(gpa, bfloat16_words);
+    defer bfloat16_module.deinit(gpa);
+    try expect(bfloat16_module.decorationsOf(ids.sums).array_stride_start == null);
+    try expectEqual(@as(usize, 1), try countCapability(bfloat16_words, .CooperativeMatrixKHR));
+    try expectEqual(@as(usize, 1), try countCapability(bfloat16_words, .BFloat16TypeKHR));
+    try expectEqual(@as(usize, 1), try countCapability(bfloat16_words, .BFloat16CooperativeMatrixKHR));
+    try expectExtensions(bfloat16_words, &.{ "SPV_KHR_cooperative_matrix", "SPV_KHR_bfloat16" });
+    // The new ids are past every old one, and the bound past them: the half type and five constants (3, 16, 0, 8, 2).
+    try expectEqual(ids.bound + 6, bfloat16_words[3]);
+    // For IEEE halves: a plain 16-bit float, `Float16`, and the cooperative-matrix extension alone.
+    const float16_words: []u32 = try legalize(gpa, module_words, .{ .matrix_halves = .float16 });
+    defer gpa.free(float16_words);
+    const float16_left: Instruction = (try declarationOf(float16_words, ids.left)).?;
+    const float16_half: Instruction = (try declarationOf(float16_words, float16_left.operands[1])).?;
+    try expectEqualSlices(u32, &.{16}, float16_half.operands[1..]);
+    try expectEqual(@as(usize, 1), try countCapability(float16_words, .Float16));
+    try expectEqual(@as(usize, 0), try countCapability(float16_words, .BFloat16TypeKHR));
+    try expectExtensions(float16_words, &.{"SPV_KHR_cooperative_matrix"});
+    // A module with its own IEEE half: that type is the factors', not a second declaration of it.
+    const with_half_words: []u32 = try assembleMatrixPlaceholders(gpa, true, .length_asked);
+    defer gpa.free(with_half_words);
+    const reused_words: []u32 = try legalize(gpa, with_half_words, .{ .matrix_halves = .float16 });
+    defer gpa.free(reused_words);
+    const reused_left: Instruction = (try declarationOf(reused_words, ids.left)).?;
+    try expectEqual(ids.float16_type, reused_left.operands[1]);
+    try expectEqual(ids.bound + 5, reused_words[3]);
+    // For a device without cooperative matrices: refused, by name.
+    try expectError(Error.CooperativeMatrixUnoffered, legalize(gpa, module_words, .{}));
+    // A module with no cooperative-matrix instruction has no placeholders, whatever its arrays' lengths: kept whole.
+    const unused_words: []u32 = try assembleMatrixPlaceholders(gpa, false, .none);
+    defer gpa.free(unused_words);
+    const unused_legal: []u32 = try legalize(gpa, unused_words, .{});
+    defer gpa.free(unused_legal);
+    try expectEqualSlices(u32, unused_words, unused_legal);
+}
+
+test "spv_vulkan: a subgroup built-in declares GroupNonUniform; a module without placeholders keeps its words" {
+    const gpa: Allocator = testing_allocator;
+    var assembler: Assembler = try .init(gpa, 10);
+    defer assembler.deinit(gpa);
+    try assembler.add(gpa, .Capability, &.{@backingInt(Capability.Shader)});
+    try assembler.add(gpa, .MemoryModel, &.{ 0, 1 });
+    try assembler.add(gpa, .Decorate, &.{ 5, @backingInt(Decoration.BuiltIn), @backingInt(BuiltIn.SubgroupId) });
+    try assembler.add(gpa, .TypeInt, &.{ 2, 32, 0 });
+    try assembler.add(gpa, .TypePointer, &.{ 3, @backingInt(StorageClass.Input), 2 });
+    try assembler.add(gpa, .Variable, &.{ 3, 5, @backingInt(StorageClass.Input) });
+    const legal: []u32 = try legalize(gpa, assembler.words.items, .{ .matrix_halves = .bfloat16 });
+    defer gpa.free(legal);
+    try expectEqual(@as(usize, 1), try countCapability(legal, .GroupNonUniform));
+    try expectExtensions(legal, &.{});
+    // The compiler's fragment shader, legalized for a device with cooperative matrices: as for one without.
+    const without_matrices: []u32 = try legalize(gpa, &depth_fs_words, .{});
+    defer gpa.free(without_matrices);
+    const with_matrices: []u32 = try legalize(gpa, &depth_fs_words, .{ .matrix_halves = .bfloat16 });
+    defer gpa.free(with_matrices);
+    try expectEqualSlices(u32, without_matrices, with_matrices);
+}
+
+test "spv_vulkan: the placeholders' encoding is kompute's - the same lengths decode to the same matrices" {
+    // `kompute.matrixPlaceholderLength`'s test encodes these three; this file's copy must read them back.
+    const left: MatrixPlaceholders.Matrix = MatrixPlaceholders.decode(0xC0_1010).?;
+    try expectEqual(MatrixPlaceholders.Matrix{ .use = 0, .rows = 16, .columns = 16 }, left);
+    const right: MatrixPlaceholders.Matrix = MatrixPlaceholders.decode(0xC1_1010).?;
+    try expectEqual(MatrixPlaceholders.Matrix{ .use = 1, .rows = 16, .columns = 16 }, right);
+    const sums: MatrixPlaceholders.Matrix = MatrixPlaceholders.decode(0xC2_1008).?;
+    try expectEqual(MatrixPlaceholders.Matrix{ .use = 2, .rows = 16, .columns = 8 }, sums);
+    // Ordinary lengths, and a fourth use, are no matrix.
+    try expect(MatrixPlaceholders.decode(64) == null);
+    try expect(MatrixPlaceholders.decode(0xC3_1010) == null);
+    try expect(MatrixPlaceholders.decode(0xC0_0010) == null);
 }

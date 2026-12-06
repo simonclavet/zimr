@@ -279,7 +279,7 @@ fn transpile(
     const c_build: RunResult = try run(d, &.{
         d.args.zig, "build-obj", case_path, "-ofmt=c", "-OReleaseSmall", "-target", "wasm32-freestanding", emit_c,
     });
-    if (!c_build.term.success()) {
+    if (!c_build.term.eql(.success)) {
         try say(d, "  FAIL  {s: <22} the C build failed:\n", .{label});
         try sayFirstLines(d, c_build.stderr, 8);
         d.verdict = .failed;
@@ -303,7 +303,7 @@ fn transpile(
     });
     const c2js_term: Child.Term = try c2js.wait(d.io);
     // c2js refuses C it does not model, saying what, rather than guessing at it.
-    if (!c2js_term.success()) {
+    if (!c2js_term.eql(.success)) {
         const refusal: []u8 = try cwd.readFileAlloc(d.io, refusal_path, d.arena, file_limit);
         try say(d, "  FAIL  {s: <22} c2js refused the C:\n", .{label});
         try sayFirstLines(d, refusal, 8);
@@ -334,14 +334,14 @@ fn checkCase(d: *Diff) !void {
     try cwd.writeFile(d.io, .{ .sub_path = native_source_path, .data = native_source });
     const emit_native: []u8 = try allocPrint(d.arena, "-femit-bin={s}", .{native_exe_path});
     const native_build: RunResult = try run(d, &.{ d.args.zig, "build-exe", native_source_path, emit_native });
-    if (!native_build.term.success()) {
+    if (!native_build.term.eql(.success)) {
         try say(d, "  FAIL  {s: <22} the native build failed:\n", .{name});
         try sayFirstLines(d, native_build.stderr, 8);
         d.verdict = .failed;
         return;
     }
     const native_run: RunResult = try run(d, &.{native_exe_path});
-    if (!native_run.term.success()) {
+    if (!native_run.term.eql(.success)) {
         try say(d, "  FAIL  {s: <22} the native program failed:\n", .{name});
         try sayFirstLines(d, native_run.stderr, 8);
         d.verdict = .failed;
@@ -421,7 +421,7 @@ fn checkPreludeFallbacks(d: *Diff) !void {
     };
     const tester_path: []u8 = try casesPath(d, "prelude_fallbacks_test.js");
     const result: RunResult = try run(d, &.{ d.args.@"--node", tester_path, js_path });
-    if (!result.term.success()) {
+    if (!result.term.eql(.success)) {
         try say(d, "  FAIL  prelude fallbacks differ from the built-ins:\n", .{});
         const everything_printed: []u8 = try concat(d.arena, u8, &.{ result.stdout, result.stderr });
         try sayFirstLines(d, everything_printed, 12);

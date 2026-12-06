@@ -1743,7 +1743,8 @@ fn normalisedByHand(normalizer: zrl.ObsNormalizer, feature: usize, x: f32) f32 {
 }
 
 test "robot_gym: SAC normalises each sampled batch with the statistics of the moment - never the stored rows" {
-    // Plan I5 T2's known answers. Rows with DISTINCT actions (the action is the row's number), so every sampled row
+    // The batch normaliser's known answers. Rows with DISTINCT actions (the action is the row's number), so every
+    // sampled row
     // can be traced back to its stored original.
     const gpa: Allocator = testing_allocator;
     const n_obs: usize = 3;

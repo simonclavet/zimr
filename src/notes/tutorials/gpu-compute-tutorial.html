@@ -125,23 +125,69 @@ times a frame; on the GPU the particles are handled together.</p>
 invocation knows its own index. Invocations are not scheduled one by one: the hardware groups them at two levels, and
 those two groupings decide what a kernel may share and how it must be written.</p>
 
-<pre class="sketch"><code>   a DISPATCH: n invocations, asked for at once by the host
-   +-----------------------------------------------------------------------------+
-   | workgroup 0                  | workgroup 1                  | workgroup 2 ...
-   | +---------+---------+-----+  | +---------+---------+-----+  |
-   | |subgroup0|subgroup1| ... |  | |subgroup0|subgroup1| ... |  |
-   | | 8 to 64 | lanes   |     |  | |         |         |     |  |
-   | +---------+---------+-----+  | +---------+---------+-----+  |
-   |  64 invocations, one shared  |  ...                         |
-   |  memory, one barrier         |                              |
-   +-----------------------------------------------------------------------------+
-
-   SUBGROUP    the invocations one SIMD unit runs in lockstep - 32 on NVIDIA, 32 or 64 on AMD, the CPU
-               vector width on a software driver (8 on lavapipe). They execute the same instruction together.
-   WORKGROUP   a fixed number of invocations (64 in kompute unless a file says otherwise) placed on one
-               compute unit together: they share a small, fast memory and can wait for one another (a barrier).
-   DISPATCH    as many workgroups as the work needs; they run in any order, on any compute unit, and
-               cannot wait for one another.</code></pre>
+<figure>
+<svg viewBox="0 0 680 350" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="A dispatch of 150 invocations with workgroups of 64. The GPU launches whole workgroups: three, 192 invocations, numbered id = workgroup times 64 plus the lane. Each workgroup holds two subgroups of 32 lanes and one workgroup memory. Workgroup 0 runs ids 0 to 63, workgroup 1 ids 64 to 127, workgroup 2 ids 128 to 191, of which 150 to 191 lie past the data and return at the guard. A subgroup's lanes run each instruction together; a workgroup's lanes share its memory and can wait for one another at a barrier; the workgroups of a dispatch run in any order and cannot wait for one another.">
+  <text x="340" y="20" text-anchor="middle" fill="currentColor" font-weight="bold">a dispatch: run(kernel, 150), workgroups of 64</text>
+  <g fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="20" y="36" width="200" height="150" rx="5"/>
+    <rect x="240" y="36" width="200" height="150" rx="5"/>
+    <rect x="460" y="36" width="200" height="150" rx="5"/>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle" font-weight="bold">
+    <text x="120" y="54">workgroup 0</text>
+    <text x="340" y="54">workgroup 1</text>
+    <text x="560" y="54">workgroup 2</text>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <rect x="30" y="64" width="85" height="56" rx="3"/>
+    <rect x="125" y="64" width="85" height="56" rx="3"/>
+    <rect x="250" y="64" width="85" height="56" rx="3"/>
+    <rect x="345" y="64" width="85" height="56" rx="3"/>
+    <rect x="470" y="64" width="85" height="56" rx="3"/>
+    <rect x="565" y="64" width="85" height="56" rx="3"/>
+  </g>
+  <rect x="528" y="64" width="27" height="56" fill="currentColor" fill-opacity="0.14"/>
+  <rect x="565" y="64" width="85" height="56" rx="3" fill="currentColor" fill-opacity="0.14"/>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="72" y="80">subgroup</text><text x="167" y="80">subgroup</text>
+    <text x="292" y="80">subgroup</text><text x="387" y="80">subgroup</text>
+    <text x="512" y="80">subgroup</text><text x="607" y="80">subgroup</text>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle" font-family="monospace">
+    <text x="72" y="100">0 .. 31</text><text x="167" y="100">32 .. 63</text>
+    <text x="292" y="100">64 .. 95</text><text x="387" y="100">96 .. 127</text>
+    <text x="512" y="100">128 .. 159</text><text x="607" y="100">160 .. 191</text>
+  </g>
+  <g fill="currentColor" font-size="9" text-anchor="middle">
+    <text x="72" y="114">32 lanes</text><text x="167" y="114">32 lanes</text>
+    <text x="292" y="114">32 lanes</text><text x="387" y="114">32 lanes</text>
+    <text x="512" y="114">22 live, 10 past</text><text x="607" y="114">past the end</text>
+  </g>
+  <g fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-dasharray="3 2">
+    <rect x="30" y="132" width="180" height="42" rx="3"/>
+    <rect x="250" y="132" width="180" height="42" rx="3"/>
+    <rect x="470" y="132" width="180" height="42" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="120" y="150">workgroup memory</text><text x="120" y="166">and its barrier</text>
+    <text x="340" y="150">workgroup memory</text><text x="340" y="166">and its barrier</text>
+    <text x="560" y="150">workgroup memory</text><text x="560" y="166">and its barrier</text>
+  </g>
+  <path d="M528 196 v6 h122 v-6" fill="none" style="stroke:var(--tok-type, currentColor)" stroke-width="1.5"/>
+  <text x="588" y="216" text-anchor="middle" font-size="11" style="fill:var(--tok-type, currentColor)">ids 150 to 191: the guard returns</text>
+  <text x="20" y="214" fill="currentColor" font-size="12"><tspan font-family="monospace">id = workgroup &#215; 64 + lane</tspan>: 3 workgroups, 192 invocations for 150 elements</text>
+  <g fill="currentColor" font-size="12">
+    <text x="20" y="250"><tspan font-weight="bold">a subgroup</tspan> runs each instruction on all its lanes together: a branch that splits it runs both sides</text>
+    <text x="20" y="274"><tspan font-weight="bold">a workgroup</tspan> runs on one compute unit: its lanes share its memory and can wait for each other</text>
+    <text x="20" y="298"><tspan font-weight="bold">a dispatch</tspan> runs its workgroups in any order, on any unit: they cannot wait for each other -</text>
+    <text x="20" y="318">the only order between them is the dispatch's end</text>
+    <text x="20" y="342" font-size="11">Subgroups hold 32 lanes on NVIDIA, 32 or 64 on AMD, the vector width on a software driver (8 on lavapipe).</text>
+  </g>
+</svg>
+<figcaption>A dispatch of 150 invocations. The GPU launches whole workgroups - 64 invocations each in kompute, unless a
+file says otherwise - each holding subgroups of lanes that run in lockstep and one workgroup memory; the last workgroup
+runs past the data, and its extra invocations return at their guard (<a href="#guards">4.1</a>).</figcaption>
+</figure>
 
 <p>Three rules follow, and most of this course is about living with them. Invocations of one workgroup can cooperate,
 through shared memory and barriers. Invocations of different workgroups cannot, within one dispatch: the only order
@@ -167,15 +213,94 @@ a time step. Storage buffers hold the data itself, and every read of them is a t
 a kernel is designed around. A read is cheapest when neighbouring invocations read neighbouring addresses, so the
 hardware can serve a whole subgroup in one transaction (section <a href="#coalesced">Coalesced memory</a>).</p>
 
+<figure>
+<svg viewBox="0 0 680 330" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="The four kinds of memory a kernel sees. Each invocation has its own private memory, its registers, for its local variables. Each workgroup, on one compute unit, shares a workgroup memory of 32 to 64 KB, declared with k.shared, gone when the workgroup ends. Every invocation of the dispatch reads the uniform buffer, Params, a few hundred bytes read alike by all, and reads and writes the storage buffers, one for each field of Buffers, up to gigabytes in the GPU's main memory, where every read is a trip.">
+  <defs><marker id="arrow-memory-reach" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <g fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="20" y="20" width="300" height="150" rx="5"/>
+    <rect x="360" y="20" width="300" height="150" rx="5"/>
+    <rect x="20" y="210" width="640" height="110" rx="5"/>
+  </g>
+  <g fill="currentColor" font-size="12" font-weight="bold">
+    <text x="30" y="38">a workgroup, on one compute unit</text>
+    <text x="370" y="38">another workgroup, on another</text>
+  </g>
+  <g fill="currentColor" fill-opacity="0.08" style="stroke:var(--tok-type, currentColor)">
+    <rect x="34" y="48" width="272" height="38" rx="3"/>
+    <rect x="374" y="48" width="272" height="38" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="170" y="64">workgroup memory: <tspan font-family="monospace">k.shared</tspan></text>
+    <text x="170" y="79" font-size="10">32 to 64 KB, shared by these lanes alone</text>
+    <text x="510" y="64">workgroup memory: <tspan font-family="monospace">k.shared</tspan></text>
+    <text x="510" y="79" font-size="10">32 to 64 KB, shared by these lanes alone</text>
+  </g>
+  <g fill="none" stroke="currentColor">
+    <rect x="34" y="110" width="60" height="46" rx="3"/>
+    <rect x="104" y="110" width="60" height="46" rx="3"/>
+    <rect x="174" y="110" width="60" height="46" rx="3"/>
+    <rect x="374" y="110" width="60" height="46" rx="3"/>
+    <rect x="444" y="110" width="60" height="46" rx="3"/>
+    <rect x="514" y="110" width="60" height="46" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="64" y="125">invocation</text><text x="134" y="125">invocation</text><text x="204" y="125">invocation</text>
+    <text x="404" y="125">invocation</text><text x="474" y="125">invocation</text><text x="544" y="125">invocation</text>
+  </g>
+  <g fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-opacity="0.6">
+    <rect x="40" y="132" width="48" height="16" rx="2"/><rect x="110" y="132" width="48" height="16" rx="2"/>
+    <rect x="180" y="132" width="48" height="16" rx="2"/><rect x="380" y="132" width="48" height="16" rx="2"/>
+    <rect x="450" y="132" width="48" height="16" rx="2"/><rect x="520" y="132" width="48" height="16" rx="2"/>
+  </g>
+  <g fill="currentColor" font-size="9" text-anchor="middle">
+    <text x="64" y="144">private</text><text x="134" y="144">private</text><text x="204" y="144">private</text>
+    <text x="404" y="144">private</text><text x="474" y="144">private</text><text x="544" y="144">private</text>
+  </g>
+  <g fill="currentColor" font-size="16" text-anchor="middle"><text x="270" y="138">...</text><text x="610" y="138">...</text></g>
+  <g stroke="currentColor" fill="none" marker-end="url(#arrow-memory-reach)" marker-start="url(#arrow-memory-reach)">
+    <path d="M64 108 V90"/><path d="M134 108 V90"/><path d="M204 108 V90"/>
+    <path d="M404 108 V90"/><path d="M474 108 V90"/><path d="M544 108 V90"/>
+  </g>
+  <g fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="34" y="238" width="90" height="36" rx="3"/>
+    <rect x="134" y="238" width="90" height="36" rx="3"/>
+    <rect x="234" y="238" width="90" height="36" rx="3"/>
+    <rect x="334" y="238" width="90" height="36" rx="3"/>
+    <rect x="500" y="238" width="146" height="36" rx="3" style="stroke:var(--tok-type, currentColor)"/>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle" font-family="monospace">
+    <text x="79" y="260">pos</text><text x="179" y="260">vel</text><text x="279" y="260">density</text>
+    <text x="379" y="260">grid_counts</text>
+    <text x="573" y="254">Params</text>
+  </g>
+  <text x="462" y="262" fill="currentColor" font-size="16" text-anchor="middle">...</text>
+  <text x="573" y="268" fill="currentColor" font-size="10" text-anchor="middle">uniform: read alike by all</text>
+  <text x="34" y="295" fill="currentColor" font-size="11">the GPU's main memory - storage: one buffer for each field of <tspan font-family="monospace">Buffers</tspan>, read and</text>
+  <text x="34" y="310" fill="currentColor" font-size="11">written by every invocation of the dispatch, up to gigabytes, every read a trip to main memory</text>
+  <g stroke="currentColor" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow-memory-reach)" marker-start="url(#arrow-memory-reach)">
+    <path d="M64 158 V234"/>
+    <path d="M474 158 L400 234"/>
+  </g>
+  <g stroke="currentColor" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow-memory-reach)">
+    <path d="M573 236 L548 160"/>
+  </g>
+  <text x="72" y="200" fill="currentColor" font-size="10">read and write</text>
+  <text x="566" y="200" fill="currentColor" font-size="10">read</text>
+</svg>
+<figcaption>Who sees which memory, with the fluid's buffers as the example. Every invocation reaches the storage
+buffers and the uniform directly; workgroup memory only joins the lanes of one workgroup, and private memory belongs to
+one invocation alone.</figcaption>
+</figure>
+
 <h2 id="builds">2. The CPU and GPU builds</h2>
 
 <p>zimr's kernels are written in Zig, with a small library called <em>kompute</em>, and each kernel is compiled
 twice from the same source: for the GPU, as a compute shader, and for the CPU, as an ordinary function called in a
 loop. A constant known at compile time tells the source which of the two builds it is in:</p>
 
-<pre data-src="src/kompute.zig" data-decl="pub const is_gpu: bool = builtin.target.cpu.arch.isSpirV();"><code class="zig">/// True when compiling for SPIR-V (the GPU dispatch). False for the native CPU
+<pre data-src="src/kompute.zig" data-decl="pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();"><code class="zig">/// True when compiling for SPIR-V (the GPU dispatch). False for the native CPU
 /// loop. Kernel files comptime-branch on it via the generated helpers below.
-pub const is_gpu: bool = builtin.target.cpu.arch.isSpirV();</code></pre>
+pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();</code></pre>
 
 <p>A test of <code>is_gpu</code> costs nothing when the program runs: the compiler keeps one branch and removes the
 other, so the two builds contain different code made from one text. The CPU build is the reference. It can be run,
@@ -954,6 +1079,91 @@ fluid samples once every 30 frames rather than reading every frame - the fluid's
 cells, for its diagnostics. A read returns exactly the field's own elements, however large its buffer; reading
 further would return the next field's data.</p>
 
+<figure>
+<svg viewBox="0 0 680 400" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="A pipe's life on the GPU. Made once: the build compiles each kernel file from Zig to SPIR-V, and for the browser to WGSL; at run time initGpu makes a buffer for each field of Buffers and a uniform for Params, then for each kernel a bind group and a compute pipeline. Then every frame the host records a batch, between beginBatch with its params and endBatch, each run only recording its dispatch, and submits it once; the GPU runs the batch after the host has moved on. readLatest never waits: in frame 1 it finds nothing yet and asks for a copy, which the GPU makes after the batch into a staging buffer; in frame 2 the copy is still in flight; in frame 3 it returns frame 1's bytes.">
+  <defs><marker id="arrow-pipe-life" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <text x="20" y="18" fill="currentColor" font-weight="bold">made once</text>
+  <g fill="none" stroke="currentColor">
+    <rect x="20" y="28" width="96" height="40" rx="3" stroke-dasharray="4 3"/>
+    <rect x="136" y="28" width="76" height="40" rx="3" stroke-dasharray="4 3"/>
+    <rect x="232" y="28" width="96" height="40" rx="3" stroke-dasharray="4 3"/>
+    <rect x="360" y="28" width="140" height="40" rx="3"/>
+    <rect x="520" y="28" width="140" height="40" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="68" y="44">the kernel file</text><text x="68" y="59" font-size="10">Zig</text>
+    <text x="174" y="44">SPIR-V</text><text x="174" y="59" font-size="10">native</text>
+    <text x="280" y="44">WGSL</text><text x="280" y="59" font-size="10">the browser</text>
+    <text x="430" y="44">a buffer each field,</text><text x="430" y="59">a uniform for Params</text>
+    <text x="590" y="44">each kernel: a bind</text><text x="590" y="59">group and a pipeline</text>
+  </g>
+  <g stroke="currentColor" fill="none" marker-end="url(#arrow-pipe-life)">
+    <path d="M116 48 H132"/><path d="M212 48 H228"/><path d="M328 48 H356"/><path d="M500 48 H516"/>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="174" y="84">the build</text>
+    <text x="510" y="84"><tspan font-family="monospace">initGpu</tspan>, at the program's start</text>
+  </g>
+  <path d="M20 88 v4 h308 v-4" fill="none" stroke="currentColor" stroke-opacity="0.6"/>
+  <path d="M360 88 v4 h300 v-4" fill="none" stroke="currentColor" stroke-opacity="0.6"/>
+  <text x="20" y="122" fill="currentColor" font-weight="bold">every frame</text>
+  <g stroke="currentColor" stroke-opacity="0.45" stroke-dasharray="3 3">
+    <path d="M100 128 V292"/><path d="M290 128 V292"/><path d="M480 128 V292"/>
+  </g>
+  <g fill="currentColor" font-size="11" font-weight="bold" text-anchor="middle">
+    <text x="195" y="138">frame 1</text><text x="385" y="138">frame 2</text><text x="575" y="138">frame 3</text>
+  </g>
+  <g fill="currentColor" font-size="11">
+    <text x="20" y="181">host, CPU</text>
+    <text x="20" y="253">GPU</text>
+  </g>
+  <g fill="currentColor" fill-opacity="0.12" stroke="currentColor">
+    <rect x="106" y="164" width="84" height="26" rx="3"/>
+    <rect x="296" y="164" width="84" height="26" rx="3"/>
+    <rect x="486" y="164" width="84" height="26" rx="3"/>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="148" y="181">record a batch</text><text x="338" y="181">record a batch</text><text x="528" y="181">record a batch</text>
+  </g>
+  <g stroke="currentColor" fill="none" marker-end="url(#arrow-pipe-life)">
+    <path d="M190 190 L208 232"/><path d="M380 190 L398 232"/><path d="M570 190 L588 232"/>
+  </g>
+  <text x="176" y="216" fill="currentColor" font-size="9" text-anchor="end">submit</text>
+  <g fill="none" stroke="currentColor">
+    <rect x="210" y="236" width="72" height="26" rx="3"/>
+    <rect x="400" y="236" width="72" height="26" rx="3"/>
+    <rect x="590" y="236" width="72" height="26" rx="3"/>
+  </g>
+  <rect x="284" y="236" width="42" height="26" rx="3" fill="currentColor" fill-opacity="0.18" style="stroke:var(--tok-type, currentColor)"/>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="246" y="253">batch 1</text><text x="436" y="253">batch 2</text><text x="626" y="253">batch 3</text>
+    <text x="305" y="253">copy</text>
+  </g>
+  <g style="fill:var(--tok-type, currentColor)">
+    <circle cx="224" cy="177" r="5"/><circle cx="414" cy="177" r="5"/><circle cx="604" cy="177" r="5"/>
+  </g>
+  <g fill="currentColor" font-size="10" text-anchor="middle">
+    <text x="232" y="151">readLatest: nothing</text>
+    <text x="232" y="162">yet - a copy asked</text>
+    <text x="422" y="151">nothing yet: the</text>
+    <text x="422" y="162">copy is in flight</text>
+    <text x="612" y="157">frame 1's bytes</text>
+  </g>
+  <path d="M224 184 V222 H305 V232" fill="none" stroke="currentColor" stroke-dasharray="3 2" marker-end="url(#arrow-pipe-life)"/>
+  <path d="M326 249 H340 V212 H604 V186" fill="none" style="stroke:var(--tok-type, currentColor)" stroke-width="1.5" marker-end="url(#arrow-pipe-life)"/>
+  <text x="470" y="282" text-anchor="middle" font-size="10" style="fill:var(--tok-type, currentColor)">the copy lands in a staging buffer, mapped for the host: a frame or two later</text>
+  <g fill="currentColor" font-size="11">
+    <text x="20" y="316">A batch: between <tspan font-family="monospace">beginBatch(params)</tspan> and <tspan font-family="monospace">endBatch</tspan> each <tspan font-family="monospace">run</tspan> only records its dispatch,</text>
+    <text x="20" y="332">and the frame's dispatches go to the GPU in one submission; the GPU runs them after the host has moved on.</text>
+    <text x="20" y="356"><tspan font-family="monospace">readLatest</tspan> never waits: it returns the newest bytes that have arrived, or nothing, and asks for the</text>
+    <text x="20" y="372">next copy when none is in flight. The copy runs after every dispatch submitted before it, so the bytes</text>
+    <text x="20" y="388">are the fields as that frame's batch left them.</text>
+  </g>
+</svg>
+<figcaption>A GPU pipe's life: its buffers, bind groups and pipelines made once, then each frame one batch recorded and
+submitted, and a reading that never waits - the copy asked in frame 1 is read in frame 3.</figcaption>
+</figure>
+
 <details class="src-fold" data-src="src/compute_host.zig" data-decl="pub fn readLatest(self: *Self, comptime field: Field) ?[]const ElemOf(field) {"><summary><code>readLatest</code></summary><pre><code class="zig">pub fn readLatest(self: *Self, comptime field: Field) ?[]const ElemOf(field) {
     // Variable-count fields (pos/vel/...) are sized to capacity and slice to
     // the live `element_count`; fixed fields (grid_counts, cell_start) must
@@ -1314,13 +1524,41 @@ pub fn requestRange(
 <h3 id="capabilities">7.8 Device capabilities</h3>
 
 <p>What a kernel may count on differs by device: how much workgroup memory, how wide a subgroup, which subgroup
-operations. The Vulkan host reads them when it chooses the GPU and reports them in one line at start-up; a program
-reads them through <code>wgpu.computeCapabilities()</code> (on the web, and without a GPU, it reports none):</p>
+operations. The Vulkan host reads them when it chooses the GPU and reports them at start-up; a program reads them
+through <code>wgpu.computeCapabilities()</code> (on the web, and without a GPU, it reports none). Among them are the
+HALF-PRECISION PRODUCTS a device's subgroups can make together (<code>VK_KHR_cooperative_matrix</code>): a product of
+an M x K and a K x N matrix of 16-bit floats, summed in 32-bit floats - the work a GPU's tensor cores do, at many times
+the rate of its shader cores. The host lists their shapes, M x N x K, in a line of their own, or says the device offers
+none, and asks the driver for them only when the device names the extension: the loader hands out the command
+whatever the device, and a driver without the extension has nothing behind it.</p>
 
 <details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="pub const ComputeCapabilities = struct {"><summary><code>ComputeCapabilities</code></summary><pre><code class="zig">/// A device's compute capabilities as the host records them (`Gpu.compute`).
 /// Its defaults describe a device with none - no shared memory, no subgroups: what `wgpu.computeCapabilities`
 /// reports off the native host.
 pub const ComputeCapabilities = struct {
+    /// The most half-precision product shapes recorded (`half_product_shapes`): the devices that offer any offer one
+    /// to four.
+    pub const most_half_product_shapes: usize = 8;
+
+    /// One shape of a half-precision product: A of `m` x `k`, B of `k` x `n`, their numbers `halves`.
+    pub const HalfProductShape = struct {
+        halves: spv_vulkan.MatrixHalves = .none,
+        m: u32 = 0,
+        n: u32 = 0,
+        k: u32 = 0,
+    };
+
+    /// Why a device's kernels may not use its tensor cores (`matrix_halves` `.none`), or that they may (`.offered`):
+    /// the kit's tensor-core products need cooperative matrices with bfloat16 factors and f32 sums at 16 x 16 x 16, a
+    /// subgroup's, and subgroups of 32.
+    pub const TensorProducts = enum {
+        offered,
+        no_cooperative_matrices,
+        no_bfloat16_matrices,
+        no_bfloat16_tile,
+        subgroups_not_32,
+    };
+
     max_shared_memory_bytes: u32 = 0,
     max_push_constant_bytes: u32 = 0,
     max_workgroup_count: [3]u32 = @splat(0),
@@ -1342,6 +1580,21 @@ pub const ComputeCapabilities = struct {
     /// together must fit.
     max_storage_binding_bytes: u64 = 0,
     device_local_bytes: u64 = 0,
+    /// THE HALF-PRECISION PRODUCTS a subgroup can make together (VK_KHR_cooperative_matrix): the shapes M x N x K of a
+    /// product of A, M x K, and B, K x N, in 16-bit floats - IEEE halves or bfloat16 - summed in 32-bit floats into C
+    /// and the result, M x N: what a GPU with tensor cores makes on them, many times the rate of its shader cores.
+    /// Recorded, and said at bring-up. The first `half_product_shape_count` are the device's; none on a device without
+    /// the extension.
+    half_product_shapes: [most_half_product_shapes]HalfProductShape = @splat(.{}),
+    half_product_shape_count: u32 = 0,
+    /// THE TENSOR CORES' FACTORS, as the host enables them for kernels: bfloat16 where the device offers the kit's
+    /// tensor-core products (`tensor_products`), the extensions and features enabled with the device; `.none`
+    /// elsewhere. The 16-bit type a kernel's cooperative-matrix placeholders are legalized into
+    /// (`spv_vulkan.legalize`) - on a device without them, the native module that holds such kernels is refused, by
+    /// name, should anything dispatch one.
+    matrix_halves: spv_vulkan.MatrixHalves = .none,
+    /// Whether the kit's tensor-core products may run here, or why not.
+    tensor_products: TensorProducts = .no_cooperative_matrices,
 
     /// Whether compute shaders may use every subgroup operation in `operations`.
     pub fn hasSubgroupOperations(capabilities: ComputeCapabilities, operations: vk.SubgroupFeatureFlags) bool {

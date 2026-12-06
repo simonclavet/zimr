@@ -1,0 +1,94 @@
+// THE SIXTH NIGHT, RUN 1: THE FLOW's MOTION - SUPERMIMIC TRACKS A KINEMATIC FLOW's ROLLOUTS, FIVE HOURS.
+// The kinematic flow (robotgpu_plan.md, section 8, KU): the Control Operators character with no control, trained for
+// two hours on the minute's four takes and their mirror images, every next frame drawn from the frame before alone;
+// then eight rollouts of 60 s from frames of the takes - fresh noise each frame, four Euler steps, the clip to the
+// data's range, the 0.75 smoothing - copied onto Geno as the baked clips are. SuperMimic then trains three hours on
+// those rollouts ALONE - the fifth run's control without its student - and is judged on the minute's own four clips,
+// motion capture it never trained on: at iterations 1,000 and 2,500 and at its end (B337).
+// WHAT IT SAYS: against run 2, whether SuperMimic learns from generated motion what it learns from motion capture,
+// and tracks the motion capture it never saw as well. Before the tracker, its rollouts are audited on Geno beside the
+// minute's clips (flow_clips.csv): below run 2 with the rollouts' fit or feet far from the clips', the cause is the
+// reference, not the tracker.
+.{
+    .task = .{
+        .motion = .one_minute,
+        // The rollouts already hold the takes' mirror images: the flow learned both.
+        .variants = .{ .mirrored = false, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{ .hours = 2, .then = .track_rollouts, .rollouts = 8, .rollout_seconds = 60 },
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // What this run left to the defaults of its night, written out: the defaults are now the foundation's.
+            .fallen_starts = .{},
+            .candidate_batch_share = 0.25,
+            .phases = .{},
+            .teacher = .{},
+            // The hand run's characters, decisions and episodes; XMimic's replay of 20 s (C2).
+            .characters = 1024,
+            .physics = .device,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            .replay_steps = 600,
+            .warmup_decisions = 256,
+            // THE PUSHES FROM THE FIRST ROUND (V13), as the fifth run's control.
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            // THE REFERENCE's BLENDS (R2, V13): a blend every 3 s a character into a moment of any of the trained
+            // clips - the rollouts alone - over 0.3 s.
+            .blends = .{ .rate_per_second = 0.333, .seconds = 0.3, .across_clips = true },
+            // RETURNS, as the fifth run's control: 2 s lived on, 0.5 s held, a quarter of the starts inside returns.
+            .aftermath_steps = 60,
+            .return_steps = 15,
+            .return_window_share = 0.25,
+            .return_distance_weight = 0.05,
+            // THE ROOT TARGET (V20).
+            .root_target = true,
+            // The halved batches (C1), the world model 3 x 1,024 wide, the policy 680.
+            .rows = 1024,
+            .window = 8,
+            .policy_window = 20,
+            .hidden = 1024,
+            .policy_hidden = 680,
+            .collect = 10,
+            .world_updates = 10,
+            .policy_updates = 2,
+            .world_rate = 2.8284271e-4,
+            .policy_rate = 2.8284271e-4,
+            .policy_rate_boost = .{ .multiplier = 4, .held_rounds = 1400, .ramp_rounds = 300 },
+            .policy_beta2 = 0.95,
+            .policy_gradient_clip = 1,
+            .policy_element_clip = 0.1,
+            .policy_muon = true,
+            .rate_decay_updates = 500000,
+            .rate_floor_share = 0.03,
+            // V9: SuperMimic's reward as the loss, the action filter, the imagined actions at 0.1.
+            .policy_objective = .super_mimic_reward,
+            .policy_bootstrap = false,
+            .filter = 0.25,
+            .stiffness_filter = 0.5,
+            .rollout_sigma = 0.1,
+            .policy_average_decay = 0.995,
+            .seed = 1,
+        },
+    },
+    .controls = .{
+        // Three hours of the tracker's training, after the flow's two.
+        .stop_after_hours = 3,
+        // Judged at iterations 1,000 and 2,500 and at the run's end (B337).
+        .judge = .{ .at_iterations = .{ 1000, 2500 }, .every_iterations = 0 },
+        // THE RECOVERY PROBE at every judgement (V15), as the fifth run's.
+        .probe = .{ .speeds = .{ 1, 2, 3, 4 }, .return_seconds = 5, .return_hold_seconds = 0.5 },
+        .checkpoint_every_iterations = 1000,
+        .save_minutes = 2,
+        .kept_state_checkpoints = 0,
+    },
+}

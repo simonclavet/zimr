@@ -4,7 +4,7 @@
 //! mechanism; this is its companion.
 //!
 //! Same iteration kernel as `mandel_inline_fs.zig` (`z' = z^2 + c`
-//! via `zm.cmandelbrot_step`).  The only difference is the
+//! via `zm.cmandelbrotStep`).  The only difference is the
 //! per-pixel initial state: julia uses pixel as `z_0` and the UBO
 //! `julia_c` as the constant; mandelbrot uses 0 as `z_0` and pixel
 //! as the constant.
@@ -16,7 +16,7 @@ const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
 const cabs = zm.cabs;
 const clamp01 = zm.clamp01;
-const cmandelbrot_step = zm.cmandelbrot_step;
+const cmandelbrotStep = zm.cmandelbrotStep;
 const cnorm2 = zm.cnorm2;
 const float = zm.float;
 const fract = zm.fract;
@@ -73,7 +73,7 @@ pub fn shaderMain(io_in: Io) Out {
             break;
         }
         if (cnorm2(z) > 128.0) {
-            // Escape radius^2 128 (not 256): squaring in cmandelbrot_step can
+            // Escape radius^2 128 (not 256): squaring in cmandelbrotStep can
             // overflow f32 to inf at the larger radius -> inf-inf = NaN ->
             // `NaN > R` is false -> escape never fires -> white. (N6 mandelbrot
             // lesson; 128 keeps every cmul intermediate finite on the
@@ -81,7 +81,7 @@ pub fn shaderMain(io_in: Io) Out {
             escaped = 1;
             break;
         }
-        z = cmandelbrot_step(z, julia_c);
+        z = cmandelbrotStep(z, julia_c);
         n += 1.0;
     }
 

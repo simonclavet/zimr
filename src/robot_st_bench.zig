@@ -1,9 +1,9 @@
-//! robot_st_bench - SuperTrack's learning curve on Geno, deterministic, on the CPU (plan B1).
+//! robot_st_bench - SuperTrack's learning curve on Geno, deterministic, on the CPU.
 //!
 //! Every recipe decision still open - the offset scale and noise, the losses, the optimiser, the world model's
 //! form - is a question about a LEARNING CURVE, and two curves are only comparable on a fixed rig: the same clip,
 //! the same characters, the same judge, the same seed. This is that rig. It trains the CPU learner on the 10-second
-//! dance with `robot_lab.supertrack_recipe` in SuperTrack's rhythm - collect a few steps, one world-model update,
+//! dance with its own recipe (`cpu_recipe`) in SuperTrack's rhythm - collect a few steps, one world-model update,
 //! one policy update - and every so often stops to LOOK: the judge in the real simulator (its 20 fixed starts, 0.5 s
 //! apart, the task's own rule) and the world model's diagnosis where the policy actually goes (trust and
 //! exploitation, `Learner.diagnose`). One CSV row per look, written the moment it is measured, so a killed run keeps
@@ -46,7 +46,6 @@ const dance = @import("robot_dance.zig");
 const track = @import("robot_track.zig");
 const latent = @import("robot_latent.zig");
 const geno = @import("robot_geno.zig");
-const lab = @import("robot_lab.zig");
 
 const Allocator = std.mem.Allocator;
 const allocPrint = std.fmt.allocPrint;
@@ -89,15 +88,55 @@ comptime {
 /// The judge's starts are this many frames apart: every 0.5 s at 60 Hz, 20 of them on the 10-second dance.
 const judge_spacing: usize = 30;
 
-/// The recipe at the CPU's sizes (plan B1: hidden 64-128, batch 32-64) - every decision the plan made, with widths
-/// a one-core sandbox can iterate on. The window stays SuperTrack's 16 (the recipe's own).
-const cpu_recipe: lab.SuperTrackRecipe = blk: {
-    var recipe: lab.SuperTrackRecipe = lab.supertrack_recipe;
-    recipe.learner.hidden = 64;
-    recipe.learner.batch = 32;
-    recipe.learner.world.hidden = 64;
-    recipe.learner.world.batch = 32;
-    break :blk recipe;
+/// THE BENCH's RECIPE: every setting the CPU learner trains with that is not the task (`robot_geno.tracking_task`) -
+/// one value, handed over whole and never rebuilt field by field at a call site, where settings drift apart. An A/B
+/// copies it and changes one field.
+///
+/// Why a struct and not a bare `LearnerOptions`: the action scale belongs to the FLEET (it turns a unit of action into
+/// a joint offset before the learner ever sees it), so no learner option can hold it - and a fleet built from the
+/// learner's half alone would take the fleet's default 0.2 rad and train a quietly different policy.
+const BenchRecipe = struct {
+    /// Radians of joint offset per unit of action - the fleet's `action_scale`.
+    action_scale: f32,
+    /// The shortest episode training allows, in physics steps: the task's rule is not applied before it
+    /// (`robot_track.Termination.grace_steps`). SuperTrack's 48 frames (0.8 s at 60 Hz), and never less than the
+    /// policy's window, so every episode - however bad the policy - still yields a window to train on. A learner's aid
+    /// only: the judge never has it.
+    training_grace_steps: u32,
+    /// Everything the learner is told.
+    learner: latent.LearnerOptions,
+
+    /// The task the recipe TRAINS on: Geno's own, changed only by the training grace - long enough for SuperTrack's
+    /// minimum episode and for one of this recipe's windows, whichever is longer.
+    fn trainingTask(recipe: BenchRecipe) track.Task {
+        var task: track.Task = geno.tracking_task;
+        const window: u32 = @intCast(recipe.learner.window);
+        task.termination.grace_steps = @max(recipe.training_grace_steps, window);
+        return task;
+    }
+};
+
+/// The recipe at the CPU's sizes - every decision of the CPU learner's recipe, with widths a one-core sandbox can
+/// iterate on:
+///   * 0.6 rad a unit of action (`robot_geno.supertrack_action_scale`), and exploration noise of 0.1 of a unit;
+///   * a decision every 2 physics steps: 30 Hz over Geno's 60 Hz physics - DReCon's clock;
+///   * the action filter at 0.2, inside training too - DReCon's filter - and the policy seeing what it applies: with a
+///     filter, the filter's state is half of the control state;
+///   * the world model's normaliser from the reference clips, fixed before the first step - SuperTrack's way;
+///   * a training grace of 48 steps, a window when that is longer;
+///   * both networks 64 wide on batches of 32. The window stays SuperTrack's 16 (`LearnerOptions`' own).
+const cpu_recipe: BenchRecipe = .{
+    .action_scale = geno.supertrack_action_scale,
+    .training_grace_steps = 48,
+    .learner = .{
+        .sigma = 0.1,
+        .decide_every = 2,
+        .filter = 0.2,
+        .sees_applied = true,
+        .hidden = 64,
+        .batch = 32,
+        .world = .{ .normalize_from_clips = true, .hidden = 64, .batch = 32 },
+    },
 };
 
 /// A recipe switch on the command line (`--sees-applied=off`): a plain `bool` option can only be SET, and these
@@ -261,8 +300,8 @@ fn compareRuns(arena: Allocator, io: Io, pair: []const u8) !bool {
 
 /// The recipe a run trains with: `cpu_recipe` with every field the command line carries set from it - so the recipe
 /// is exactly what `--help` says, and every seed follows `--seed`.
-fn recipeFrom(args: BenchArgs) lab.SuperTrackRecipe {
-    var recipe: lab.SuperTrackRecipe = cpu_recipe;
+fn recipeFrom(args: BenchArgs) BenchRecipe {
+    var recipe: BenchRecipe = cpu_recipe;
     recipe.action_scale = args.@"--action-scale";
     const learner: *latent.LearnerOptions = &recipe.learner;
     learner.sigma = args.@"--sigma";
@@ -285,7 +324,7 @@ fn recipeFrom(args: BenchArgs) lab.SuperTrackRecipe {
 
 /// Why a run is refused before anything is built, or null: the learner's own rule (`LearnerOptions.problem`), then
 /// the bench's. A stripped assert would only log, and the bad setting would RUN.
-fn refusal(args: BenchArgs, recipe: lab.SuperTrackRecipe) ?[]const u8 {
+fn refusal(args: BenchArgs, recipe: BenchRecipe) ?[]const u8 {
     const run_sane: bool = args.@"--every" > 0 and args.@"--envs" > 0 and args.@"--collect" > 0 and
         args.@"--minutes" > 0.0;
     if (!run_sane) {
@@ -344,7 +383,7 @@ fn run(
     arena: Allocator,
     io: Io,
     args: BenchArgs,
-    recipe: lab.SuperTrackRecipe,
+    recipe: BenchRecipe,
 ) !void {
     const task: *geno.GenoTask = (try geno.GenoTask.init(gpa, io, .dance_5_15)) orelse {
         try say(io, "st_bench: the Geno model or the dance capture is missing - run from the repository root\n");
@@ -504,7 +543,7 @@ pub fn main(init: std.process.Init) !u8 {
         const agree: bool = try compareRuns(arena, io, pair);
         return if (agree) exit_ok else exit_disagree;
     }
-    const recipe: lab.SuperTrackRecipe = recipeFrom(args);
+    const recipe: BenchRecipe = recipeFrom(args);
     if (refusal(args, recipe)) |why| {
         try say(io, try allocPrint(arena, "st_bench: refused: {s}\n", .{why}));
         return exit_refused;

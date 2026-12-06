@@ -3964,7 +3964,7 @@ test "INVARIANT: world_rot_robot == world_rot_src * R_twist, the reference's own
     try expect(worst_deg >= 0.0);
 }
 
-fn m_body_offset(m: *const rbt.Model, body: usize) rbt.Vec {
+fn bodyRestPosition(m: *const rbt.Model, body: usize) rbt.Vec {
     return m.body_rest_position[body];
 }
 
@@ -4420,8 +4420,8 @@ test "ARM FOCUS: five frames, torso and right arm, per-joint and per-frame" {
         // * The reach the capture asks for, against what the robot's bones can span - a hand
         // error is only meaningful next to whether the arm was long enough to get there.
         const wanted_reach: f32 = vecLen(human_hand);
-        const robot_reach: f32 = vecLen(m_body_offset(&imported.model, fore_b)) +
-            vecLen(m_body_offset(&imported.model, hand_b));
+        const robot_reach: f32 = vecLen(bodyRestPosition(&imported.model, fore_b)) +
+            vecLen(bodyRestPosition(&imported.model, hand_b));
 
         std.log.debug(
             "  frame {d: >4}: elbow {d:.3}  hand {d:.3}   (reach wanted {d:.3}, robot max {d:.3})",
@@ -4434,8 +4434,8 @@ test "ARM FOCUS: five frames, torso and right arm, per-joint and per-frame" {
         // elbow's hinge angle. **Print the solved angle, the value written, and the joint's
         // range**, rather than guessing which of the three is wrong.
         {
-            const upper_len: f32 = vecLen(m_body_offset(&imported.model, fore_b));
-            const lower_len: f32 = vecLen(m_body_offset(&imported.model, hand_b));
+            const upper_len: f32 = vecLen(bodyRestPosition(&imported.model, fore_b));
+            const lower_len: f32 = vecLen(bodyRestPosition(&imported.model, hand_b));
             const solution: rbt.TwoBoneSolution = rbt.solveTwoBoneLimb(
                 data.body_positions[arm_b],
                 data.body_positions[arm_b] + (positions_robot[hand_h] - positions_robot[arm_h]),

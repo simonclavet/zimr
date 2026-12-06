@@ -44,6 +44,8 @@ const exp10 = zm.exp10;
 const log10 = zm.log10;
 const lerp = zm.lerp;
 const nan = zm.nan;
+const inf = zm.inf;
+const isFinite = zm.isFinite;
 const float = zm.float;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
@@ -63,9 +65,11 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const Machine = enum(i32) { cpu = 0, gpu = 1 };
 
 /// THE GPU's KERNELS: the plain dense network's, its loss and both optimisers - this page's entries in build.zig, each
-/// translated for the device: WGSL in a browser, the kernel file's SPIR-V natively.
+/// translated for the device: WGSL in a browser, the kernel file's SPIR-V natively. `dense_fwd`, the forward with no
+/// blocks, is the device check's alone: its forward probe sets it beside the blocked one (`ForwardProbe`).
 const gpu_kernel_names = [_][:0]const u8{
     "dense_fwd_tiled",
+    "dense_fwd",
     "act_bwd",
     "dense_bwd_w_tiled",
     "dense_bwd_x_tiled",
@@ -131,6 +135,158 @@ const quick_frame_ms: f32 = 12.5;
 const longest_batch_seconds: f32 = 4.0 / 60.0;
 /// THE SPEED LOG's file: beside the program natively (`writeSpeedLog`), the browser's download otherwise.
 const speed_log_name: []const u8 = "zimrnum_fit_log.csv";
+
+/// THE STAGES OF A TRAINING STEP, as the device check tells them apart (`DeviceCheck`): each is read from the numbers
+/// one stage alone has made, after a single step from fresh weights.
+///
+///     forward    the network's output at every sample - the curve: the layers' forward pass, the weights not yet moved
+///     loss       the mean squared error of that output: the forward pass, then the loss kernel's sum over the samples
+///     backward   SGD's velocity, which after one step from rest is the gradient itself: the backward pass
+///     update     the weights after the step: the optimiser's kernel, moving each weight by its velocity
+const CheckStage = enum { forward, loss, backward, update };
+const CheckGaps = std.EnumArray(CheckStage, f32);
+
+/// THE TWO KERNELS A DENSE LAYER's FORWARD CAN RUN ON (`ForwardProbe`).
+///
+///     blocked    `dense_fwd_tiled`, the one the training runs: a workgroup of 64 lanes makes a 64 x 64 block of the
+///                layer's sums, each lane 8 x 8 of them; the block's inputs and weights are copied into workgroup
+///                memory eight inner indices at a time, the lanes waiting at a barrier before reading them and again
+///                before the next copy overwrites them.
+///     plain      `dense_fwd`: one thread a sum, reading its inputs and weights from the buffers themselves - no
+///                workgroup memory, no barrier.
+///
+/// The two make the same sums in the same order, so on a correct device they agree with each other and with the twin
+/// to rounding.
+const ForwardKernel = enum { blocked, plain };
+
+/// THE FORWARD, LAYER BY LAYER, ON BOTH KERNELS - the device check's last part. The check's runs say which stage of a
+/// step a GPU gets wrong; when it is the forward, this says in which layer, and whether the blocked kernel's way of
+/// working is the cause. The network is made fresh from the seed; its forward runs through every layer on the GPU
+/// twice - by the blocked kernel, then by the plain one - and once on the twin, on the frame's own thread (one
+/// forward of the batch is a few milliseconds there). Then each layer's outputs are compared with the twin's.
+///
+/// Read together: a layer whose blocked gap is large and whose plain gap is rounding has a GPU that computes the
+/// sums right and the blocked kernel wrong - its workgroup memory, its barriers, or its 64 sums held by each lane.
+/// Both large: the sums themselves, or the activation after them. The first layer has one input, so its sums take a
+/// single step of the blocked kernel's loop; a first layer already wrong is not a matter of steps following each other.
+const ForwardProbe = struct {
+    /// All of acts before the targets - the batch's inputs and every layer's regions - from each run, owned for the
+    /// probe's length (`startForwardProbe` to `releaseForwardProbe`).
+    blocked_acts: []f32 = &.{},
+    plain_acts: []f32 = &.{},
+    twin_acts: []f32 = &.{},
+    blocked_request: ?Pipe.RangeRequest(.acts) = null,
+    plain_request: ?Pipe.RangeRequest(.acts) = null,
+    /// Where each layer's outputs start in acts, and how many numbers they are.
+    layer_starts: [most_layers]u32 = @splat(0),
+    layer_sizes: [most_layers]u32 = @splat(0),
+    layer_count: usize = 0,
+    /// Each layer's largest gap from the twin (`largestGap`), on each kernel, once the probe has finished.
+    blocked_gaps: [most_layers]f32 = @splat(0),
+    plain_gaps: [most_layers]f32 = @splat(0),
+    has_finished: bool = false,
+
+    const most_layers: usize = kernels.most_hidden_layers + 1;
+};
+
+/// THE DEVICE CHECK - the panel's "check the GPU": this device's GPU against the CPU twin, the kernels' own reference.
+///
+/// The same network - the panel's shape and activation, made fresh from the page's seed - is trained on both machines
+/// from the same weights and the same drawing: on the GPU as a batch is, one recording of `steps` steps; on the twin as
+/// the CPU's training is, a job. Every number the two runs end with is then compared, stage by stage (`CheckStage`).
+/// Each stage's GAP is its numbers' largest |gpu - twin| / max(1, |twin|): rounding's size for a number near one or
+/// below, a relative difference above.
+///
+/// Two runs, because they answer two questions. ONE STEP separates the stages: the curve is the forward pass alone, the
+/// velocity the backward pass alone, the weights the update alone, so a stage the GPU computes wrongly is named by the
+/// first gap past the bar. MANY STEPS in one recording then check what one step cannot: each dispatch reading its own
+/// parameters from the recording's table across steps, and each step reading the writes of the step before.
+///
+/// Both runs learn by SGD whatever the panel says. Adam divides each gradient by its own size, so on its first steps a
+/// gradient that should be about zero - a sum over the 512 samples whose terms nearly cancel - moves its weight by a
+/// large part of the rate, in the direction its rounding happens to give. Two correct machines then disagree by that
+/// much after one step. SGD moves a weight in proportion to its gradient, so rounding stays the size of rounding: on
+/// a correct device the gaps are about 1e-7 to 1e-5, while a stage that computes something else is off by a tenth or
+/// more.
+///
+/// Last, the forward layer by layer, on the blocked kernel and on the plain one (`ForwardProbe`): where the runs say
+/// what goes wrong, this narrows down where and why.
+///
+/// The check needs the GPU's buffers, which hold the GPU's network, and the job slot, so the training waits while it
+/// runs and, if it was on the GPU, starts afresh after it.
+const DeviceCheck = struct {
+    /// The steps of each run: one, which separates the stages, then a recording of many, as a batch is.
+    run_steps: [run_count]u32 = .{ 1, 64 },
+    /// SGD's rate and momentum in both runs: the page's starting rate, and the usual momentum.
+    rate: f32 = 5.0e-3,
+    momentum: f32 = 0.9,
+    /// A stage whose gap is past this disagrees: far above rounding, far below a stage that computes something else.
+    agreement_bar: f32 = 1.0e-3,
+    phase: Phase = .idle,
+    /// The run under way, as an index into `run_steps`, and how many runs have finished, each one's gaps by stage.
+    run_index: usize = 0,
+    runs_finished: usize = 0,
+    gaps: [run_count]CheckGaps = @splat(CheckGaps.initFill(0)),
+    /// Each machine's numbers from the run under way, in a job's order - the weights, the first moments (SGD's
+    /// velocity), the second moments, the curve - then the loss. Owned once, sized for the largest network the kit
+    /// holds (`initState`).
+    gpu_numbers: []f32,
+    twin_numbers: []f32,
+    /// The run's network's parameters: where each region of the numbers starts.
+    parameter_count: u32 = 0,
+    /// The GPU's readbacks still on their way, the twin's job, and whether the job's numbers have been taken.
+    state_request: ?Network.StateRequest = null,
+    curve_request: ?Pipe.RangeRequest(.acts) = null,
+    loss_request: ?Pipe.RangeRequest(.loss) = null,
+    job: jobs.Job = .{},
+    twin_has_landed: bool = false,
+    /// The forward, layer by layer, on both kernels: the check's last part.
+    probe: ForwardProbe = .{},
+    /// Why the last check stopped short, kept to be drawn.
+    failure_name: [48]u8 = @splat(0),
+    failure_length: usize = 0,
+
+    const run_count: usize = 2;
+    /// `due`: asked for, waiting for the training's work in flight to land. `running`: a run is on both machines.
+    /// `probing`: the forward probe's readbacks are on their way.
+    const Phase = enum { idle, due, running, probing };
+};
+
+/// Gives up the forward probe's readbacks still on their way and frees its numbers. Its gaps stay, to be drawn.
+fn releaseForwardProbe(gpa: Allocator, probe: *ForwardProbe) void {
+    if (probe.blocked_request) |*request| {
+        request.discard();
+        probe.blocked_request = null;
+    }
+    if (probe.plain_request) |*request| {
+        request.discard();
+        probe.plain_request = null;
+    }
+    gpa.free(probe.blocked_acts);
+    gpa.free(probe.plain_acts);
+    gpa.free(probe.twin_acts);
+    probe.blocked_acts = &.{};
+    probe.plain_acts = &.{};
+    probe.twin_acts = &.{};
+}
+
+/// Gives up whatever the check still has on its way: the GPU's readbacks, the twin's job and the forward probe's.
+fn discardCheckRun(gpa: Allocator, check: *DeviceCheck) void {
+    releaseForwardProbe(gpa, &check.probe);
+    if (check.state_request) |*request| {
+        request.discard();
+        check.state_request = null;
+    }
+    if (check.curve_request) |*request| {
+        request.discard();
+        check.curve_request = null;
+    }
+    if (check.loss_request) |*request| {
+        request.discard();
+        check.loss_request = null;
+    }
+    check.job.deinit();
+}
 
 const State = struct {
     gpa: Allocator,
@@ -232,6 +388,8 @@ const State = struct {
     /// a browser. How long it was when last offered to that button.
     speed_log: ArrayList(u8),
     speed_log_offered_length: usize,
+    /// The GPU measured against the twin, on the panel's request (`DeviceCheck`).
+    device_check: DeviceCheck,
 };
 
 /// The speed log's head: where it was made - a browser or native, the build's mode, whether jobs had workers at the
@@ -305,6 +463,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const training_state: []f32 = try gpa.alloc(f32, kernels.most_state_floats);
     const payload_buffer: []u8 = try gpa.alloc(u8, kernels.registry.max_input);
     const result_buffer: []u8 = try gpa.alloc(u8, kernels.registry.max_output);
+    // The device check's numbers: a training state, a curve and a loss, for each machine.
+    const check_number_count: usize = kernels.most_state_floats + sketch.sample_count + 1;
+    const check_gpu_numbers: []f32 = try gpa.alloc(f32, check_number_count);
+    const check_twin_numbers: []f32 = try gpa.alloc(f32, check_number_count);
     var sample_inputs: [sketch.sample_count]f32 = undefined;
     var sample_xs: [sketch.sample_count]f64 = undefined;
     for (&sample_inputs, &sample_xs, 0..) |*sample_input, *sample_x, sample_index| {
@@ -388,6 +550,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .sample_inputs = sample_inputs,
         .speed_log = speed_log,
         .speed_log_offered_length = 0,
+        .device_check = .{ .gpu_numbers = check_gpu_numbers, .twin_numbers = check_twin_numbers },
     };
 }
 
@@ -404,6 +567,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     if (s.state_request) |*request| {
         request.discard();
     }
+    discardCheckRun(gpa, &s.device_check);
     if (s.gpu_network) |network| {
         network.deinit();
     }
@@ -415,6 +579,8 @@ fn deinit(gpa: Allocator, s: *State) void {
     gpa.free(s.training_state);
     gpa.free(s.payload_buffer);
     gpa.free(s.result_buffer);
+    gpa.free(s.device_check.gpu_numbers);
+    gpa.free(s.device_check.twin_numbers);
     s.ui_host.deinit();
     z.unloadFont(gpa, s.font);
 }
@@ -556,13 +722,15 @@ fn runJobHere(s: *State, header: kernels.TrainHeader, payload: []const u8) void 
     takeResult(s, result_writer.buffered(), secondsSinceSubmit(s));
 }
 
-/// Submits the next job - unless one is in flight, one has failed, the training is paused or the machines are being
-/// switched - with the training's state, unless it starts fresh, and the drawing AS IT IS NOW: a change to the drawing
-/// reaches the training within a job. The panel's changes are made here, to the state the last job sent back.
+/// Submits the next job - unless one is in flight, one has failed, the training is paused, the machines are being
+/// switched or the device check has the machines - with the training's state, unless it starts fresh, and the drawing
+/// AS IT IS NOW: a change to the drawing reaches the training within a job. The panel's changes are made here, to the
+/// state the last job sent back.
 fn submitJob(s: *State) void {
     const has_failed: bool = s.failure_length > 0;
     const switch_is_pending: bool = s.wanted_machine != s.machine;
-    if (s.job.inFlight() or has_failed or s.paused or switch_is_pending) {
+    const check_holds_the_machines: bool = s.device_check.phase != .idle;
+    if (s.job.inFlight() or has_failed or s.paused or switch_is_pending or check_holds_the_machines) {
         return;
     }
     const starts_fresh: bool = s.parameter_count == 0 or s.fresh_start_due;
@@ -606,15 +774,16 @@ fn gpuProgress(s: *State) ?Pipe.PipelineProgress {
     return null;
 }
 
-/// THE GPU's NETWORK, made afresh from the seed for the panel's settings - the one before, if any, released. The very
-/// network a job builds (`kernels.networkSpec`), on the device's buffers instead of the twin's.
-fn makeGpuNetwork(s: *State) !*Network {
+/// THE GPU's NETWORK, made afresh from the seed for `settings` - the panel's, or the device check's - the one before,
+/// if any, released. The very network a job builds (`kernels.networkSpec`), on the device's buffers instead of the
+/// twin's.
+fn makeGpuNetwork(s: *State, settings: Settings) !*Network {
     if (s.gpu_network) |old_network| {
         old_network.deinit();
         s.gpu_network = null;
     }
     var hidden_widths: [kernels.most_hidden_layers]u32 = undefined;
-    const spec: kit_mlp.Spec = kernels.networkSpec(trainHeader(s.settings, 1, true, 0), &hidden_widths);
+    const spec: kit_mlp.Spec = kernels.networkSpec(trainHeader(settings, 1, true, 0), &hidden_widths);
     const network: *Network = try Network.init(s.gpa, &s.gpu_pipe.?, spec);
     s.gpu_network = network;
     return network;
@@ -629,7 +798,7 @@ fn applySettingsOnTheGpu(s: *State) !*Network {
     if (starts_fresh) {
         s.moments_reset_due = false;
         s.steps_since_reset = 0;
-        return makeGpuNetwork(s);
+        return makeGpuNetwork(s, s.settings);
     }
     const network: *Network = s.gpu_network.?;
     if (s.moments_reset_due) {
@@ -677,13 +846,14 @@ fn steerStepsPerBatch(s: *State) void {
     }
 }
 
-/// THE NEXT BATCH ON THE GPU - unless one is in flight, one has failed, the training is paused or the machines are
-/// being switched: the drawing as it is now, `steps_per_batch` steps recorded as one submission, then the curve and the
-/// loss asked back. The frame never waits for them (`collectBatch`).
+/// THE NEXT BATCH ON THE GPU - unless one is in flight, one has failed, the training is paused, the machines are being
+/// switched or the device check has the machines: the drawing as it is now, `steps_per_batch` steps recorded as one
+/// submission, then the curve and the loss asked back. The frame never waits for them (`collectBatch`).
 fn submitBatch(s: *State) void {
     const has_failed: bool = s.failure_length > 0;
     const switch_is_pending: bool = s.wanted_machine != s.machine;
-    if (s.batch_in_flight or has_failed or s.paused or switch_is_pending) {
+    const check_holds_the_machines: bool = s.device_check.phase != .idle;
+    if (s.batch_in_flight or has_failed or s.paused or switch_is_pending or check_holds_the_machines) {
         return;
     }
     const network: *Network = applySettingsOnTheGpu(s) catch |err| {
@@ -747,7 +917,7 @@ fn takeTheGpu(s: *State) void {
         return;
     }
     const carries_the_state: bool = s.parameter_count > 0 and !s.fresh_start_due;
-    const network: *Network = makeGpuNetwork(s) catch |err| {
+    const network: *Network = makeGpuNetwork(s, s.settings) catch |err| {
         recordFailure(s, @errorName(err));
         return;
     };
@@ -801,8 +971,14 @@ fn takeTheCpu(s: *State) void {
 }
 
 /// THE TOGGLE: the machine the panel asks for takes the training over, once the work in flight has landed. Nothing is
-/// submitted while a switch is under way (`submitJob`, `submitBatch`), so no step is lost on either side.
+/// submitted while a switch is under way (`submitJob`, `submitBatch`), so no step is lost on either side. A running
+/// device check holds the GPU's buffers, so a switch waits for it; a check only asked for waits for the switch instead
+/// (`advanceDeviceCheck`) - each waiting for the other would be neither ever happening.
 fn switchMachines(s: *State) void {
+    const check_has_the_gpu: bool = s.device_check.phase == .running or s.device_check.phase == .probing;
+    if (check_has_the_gpu) {
+        return;
+    }
     const switch_is_pending: bool = s.wanted_machine != s.machine;
     if (!switch_is_pending) {
         // A toggle turned back before the GPU's state landed gives the request up: the GPU trains on, and a later
@@ -816,6 +992,354 @@ fn switchMachines(s: *State) void {
     switch (s.wanted_machine) {
         .gpu => takeTheGpu(s),
         .cpu => takeTheCpu(s),
+    }
+}
+
+/// The device check's training: the panel's network - its shape, its activation and its seed - learning by SGD at the
+/// check's rate and momentum (`DeviceCheck` says why SGD).
+fn checkSettings(s: *const State) Settings {
+    var settings: Settings = s.settings;
+    settings.optimizer = .sgd;
+    settings.rate = s.device_check.rate;
+    settings.momentum = s.device_check.momentum;
+    return settings;
+}
+
+/// Whether the training's machines are free for the device check: no job and no batch in flight, no hand-over under
+/// way and none waiting.
+fn trainingIsAtRest(s: *const State) bool {
+    const switch_is_pending: bool = s.wanted_machine != s.machine;
+    const work_in_flight: bool = s.job.inFlight() or s.batch_in_flight or s.state_request != null;
+    return !work_in_flight and !switch_is_pending;
+}
+
+/// THE LARGEST GAP between two machines' numbers for one stage: each number's |gpu - twin| / max(1, |twin|) - for a
+/// number near one or below, the difference itself, the size rounding gives; above, the difference relative to the
+/// number. A number that is not finite on either side is a gap of infinity: a stage that made one is wrong.
+fn largestGap(gpu_values: []const f32, twin_values: []const f32) f32 {
+    var largest: f32 = 0;
+    for (gpu_values, twin_values) |gpu_value, twin_value| {
+        const both_finite: bool = isFinite(gpu_value) and isFinite(twin_value);
+        if (!both_finite) {
+            return inf(f32);
+        }
+        const scale: f32 = @max(1.0, @abs(twin_value));
+        const gap: f32 = @abs(gpu_value - twin_value) / scale;
+        largest = @max(largest, gap);
+    }
+    return largest;
+}
+
+/// The check is over - every run compared, or one failed. The GPU's buffers hold the check's network now, so a training
+/// on the GPU starts afresh; one on the CPU never left the page's state and goes on as it was.
+fn finishCheck(s: *State) void {
+    s.device_check.phase = .idle;
+    if (s.machine == .gpu) {
+        s.fresh_start_due = true;
+    }
+}
+
+/// The check stopped short, by `failure_name`: what is on its way is given up, and the training goes on - afresh if it
+/// was on the GPU, whose network the check had replaced.
+fn failCheck(s: *State, failure_name: []const u8) void {
+    const check: *DeviceCheck = &s.device_check;
+    discardCheckRun(s.gpa, check);
+    check.failure_length = keepName(&check.failure_name, failure_name);
+    finishCheck(s);
+}
+
+/// ONE RUN OF THE CHECK, on both machines at once: on the GPU the network made fresh for the check's settings, trained
+/// `run_steps[run_index]` steps as one recording, then its state, its curve and its loss asked back; on the twin the
+/// same network - same seed, same drawing - as a job of as many steps, its numbers sent back as every job's are.
+fn startCheckRun(s: *State) void {
+    const check: *DeviceCheck = &s.device_check;
+    const steps: u32 = check.run_steps[check.run_index];
+    const settings: Settings = checkSettings(s);
+    const network: *Network = makeGpuNetwork(s, settings) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    network.setBatch(&s.sample_inputs, &s.drawing.targets);
+    network.trainSteps(steps);
+    check.parameter_count = network.param_count;
+    check.state_request = network.requestState(s.gpa) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    check.curve_request = network.requestOutputs(s.gpa) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    check.loss_request = network.pipe.requestRange(s.gpa, .loss, 0, 1) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    // The twin's job, staged in the page's payload buffer: free, since the training waits while the check runs. A
+    // fresh start's payload is the targets alone - the drawing exactly as the GPU's batch was just given it.
+    const target_bytes: usize = sketch.sample_count * @sizeOf(f32);
+    @memcpy(s.payload_buffer[0..target_bytes], sliceAsBytes(&s.drawing.targets));
+    const header: kernels.TrainHeader = trainHeader(settings, steps, true, 0);
+    const payload: []const u8 = s.payload_buffer[0..target_bytes];
+    check.twin_has_landed = false;
+    check.job = kernels.registry.submit(s.gpa, kernels.trainSteps, header, payload) catch |err| submit_failed: {
+        failCheck(s, @errorName(err));
+        break :submit_failed .{};
+    };
+}
+
+/// The twin's landed job into the check's numbers: its state and its curve as the job orders them, then the loss from
+/// the job's head. False when the result is not the run's network's.
+fn takeTwinNumbers(check: *DeviceCheck, bytes: []const u8) bool {
+    const head_bytes: usize = @sizeOf(kernels.TrainResultHead);
+    if (bytes.len < head_bytes) {
+        return false;
+    }
+    var head: kernels.TrainResultHead = undefined;
+    @memcpy(asBytes(&head), bytes[0..head_bytes]);
+    const float_count: usize = kernels.resultFloatCount(check.parameter_count);
+    const result_is_the_runs: bool = head.parameter_count == check.parameter_count and
+        bytes.len == head_bytes + float_count * @sizeOf(f32);
+    if (!result_is_the_runs) {
+        return false;
+    }
+    @memcpy(sliceAsBytes(check.twin_numbers[0..float_count]), bytes[head_bytes..]);
+    check.twin_numbers[float_count] = head.loss;
+    return true;
+}
+
+/// Each stage's gap for the run whose numbers have both landed (`CheckStage` says which numbers each stage made).
+fn compareCheckRun(check: *const DeviceCheck) CheckGaps {
+    const parameter_count: usize = check.parameter_count;
+    const curve_start: usize = 3 * parameter_count;
+    const loss_index: usize = curve_start + sketch.sample_count;
+    const gpu: []const f32 = check.gpu_numbers;
+    const twin: []const f32 = check.twin_numbers;
+    const gpu_weights: []const f32 = gpu[0..parameter_count];
+    const twin_weights: []const f32 = twin[0..parameter_count];
+    const gpu_velocity: []const f32 = gpu[parameter_count..][0..parameter_count];
+    const twin_velocity: []const f32 = twin[parameter_count..][0..parameter_count];
+    const gpu_curve: []const f32 = gpu[curve_start..loss_index];
+    const twin_curve: []const f32 = twin[curve_start..loss_index];
+    const gpu_loss: []const f32 = gpu[loss_index..][0..1];
+    const twin_loss: []const f32 = twin[loss_index..][0..1];
+    var gaps: CheckGaps = .initFill(0);
+    gaps.set(.forward, largestGap(gpu_curve, twin_curve));
+    gaps.set(.loss, largestGap(gpu_loss, twin_loss));
+    gaps.set(.backward, largestGap(gpu_velocity, twin_velocity));
+    gaps.set(.update, largestGap(gpu_weights, twin_weights));
+    return gaps;
+}
+
+/// THE NETWORK's FORWARD OVER THE BATCH with every layer on `kernel` (`ForwardKernel`), recorded as one submission:
+/// the kit's own forward (`Application.forwardRows`) for a network of dense layers - each layer's sums through its
+/// fused activation into its outputs, the next layer reading them - with the kernel chosen.
+fn recordForward(network: *Network, kernel: ForwardKernel) void {
+    const pipe: *Pipe = network.pipe;
+    const application: kit_mlp.KitNetwork(zn_mlp).Application = network.application;
+    const row_count: u32 = application.row_count;
+    pipe.beginRecording();
+    var layer_inputs_offset: u32 = network.inputs_offset;
+    for (application.network.layers, application.layer_regions) |layer, regions| {
+        pipe.params = .{
+            .rows = row_count,
+            .in_dim = layer.input_width,
+            .out_dim = layer.output_width,
+            .act = layer.kind.fusedActivation(zn_mlp),
+            .x_off = layer_inputs_offset,
+            .y_off = regions.linear_outputs,
+            .w_off = layer.weights_offset,
+        };
+        switch (kernel) {
+            .blocked => pipe.run("dense_fwd_tiled", zn_mlp.denseTiledInvocations(row_count, layer.output_width)),
+            .plain => pipe.run("dense_fwd", row_count * layer.output_width),
+        }
+        layer_inputs_offset = regions.outputs;
+    }
+    pipe.submitRecording();
+}
+
+/// THE TWIN's FORWARD of the check's network, on this thread: the network made from the seed on the twin's buffers,
+/// the batch placed, its forward run - the twin of the blocked kernel makes each sum straight from the buffers, in the
+/// plain kernel's order - and acts before the targets copied into `twin_acts`. A CPU pipe's readback is a copy made at
+/// the request, so it is collected at once.
+fn twinForward(s: *State, settings: Settings, twin_acts: []f32) !void {
+    var twin: Pipe = .initCpu();
+    defer twin.deinit();
+    var hidden_widths: [kernels.most_hidden_layers]u32 = undefined;
+    const spec: kit_mlp.Spec = kernels.networkSpec(trainHeader(settings, 1, true, 0), &hidden_widths);
+    const network: *Network = try Network.init(s.gpa, &twin, spec);
+    defer network.deinit();
+    network.setBatch(&s.sample_inputs, &s.drawing.targets);
+    recordForward(network, .blocked);
+    const acts_count: u32 = @intCast(twin_acts.len);
+    var request: Pipe.RangeRequest(.acts) = try twin.requestRange(s.gpa, .acts, 0, acts_count);
+    const has_landed: bool = request.collect(twin_acts);
+    if (!has_landed) {
+        request.discard();
+        return error.TwinReadbackNotAtOnce;
+    }
+}
+
+/// THE FORWARD PROBE STARTED (`ForwardProbe`): the network made fresh on the GPU, where each layer's outputs are noted,
+/// its forward recorded on the blocked kernel and then on the plain one - each followed by a readback of acts, which
+/// copies acts as the dispatches before it left them - and the twin's forward made at once.
+fn startForwardProbe(s: *State) void {
+    const check: *DeviceCheck = &s.device_check;
+    const probe: *ForwardProbe = &check.probe;
+    const settings: Settings = checkSettings(s);
+    const network: *Network = makeGpuNetwork(s, settings) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    network.setBatch(&s.sample_inputs, &s.drawing.targets);
+    const application: kit_mlp.KitNetwork(zn_mlp).Application = network.application;
+    const layer_count: usize = @min(application.network.layers.len, ForwardProbe.most_layers);
+    probe.layer_count = layer_count;
+    const layers: []const kit_mlp.KitLayer = application.network.layers[0..layer_count];
+    const regions_of_layers: []const kit_mlp.LayerRegions = application.layer_regions[0..layer_count];
+    for (layers, regions_of_layers, 0..) |layer, regions, layer_index| {
+        probe.layer_starts[layer_index] = regions.linear_outputs;
+        probe.layer_sizes[layer_index] = application.row_count * layer.output_width;
+    }
+    // Everything in acts before the targets: the batch's inputs, then every layer's regions.
+    const acts_count: u32 = network.targets_offset;
+    probe.blocked_acts = s.gpa.alloc(f32, acts_count) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    probe.plain_acts = s.gpa.alloc(f32, acts_count) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    probe.twin_acts = s.gpa.alloc(f32, acts_count) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    recordForward(network, .blocked);
+    probe.blocked_request = network.pipe.requestRange(s.gpa, .acts, 0, acts_count) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    recordForward(network, .plain);
+    probe.plain_request = network.pipe.requestRange(s.gpa, .acts, 0, acts_count) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    twinForward(s, settings, probe.twin_acts) catch |err| {
+        failCheck(s, @errorName(err));
+        return;
+    };
+    check.phase = .probing;
+}
+
+/// Lands the forward probe's readbacks as they arrive; with both in, each layer's gap on each kernel, then the check
+/// ends.
+fn collectForwardProbe(s: *State) void {
+    const probe: *ForwardProbe = &s.device_check.probe;
+    if (probe.blocked_request) |*request| {
+        if (request.collect(probe.blocked_acts)) {
+            probe.blocked_request = null;
+        }
+    }
+    if (probe.plain_request) |*request| {
+        if (request.collect(probe.plain_acts)) {
+            probe.plain_request = null;
+        }
+    }
+    const both_have_landed: bool = probe.blocked_request == null and probe.plain_request == null;
+    if (!both_have_landed) {
+        return;
+    }
+    for (0..probe.layer_count) |layer_index| {
+        const start: usize = probe.layer_starts[layer_index];
+        const size: usize = probe.layer_sizes[layer_index];
+        const twin_outputs: []const f32 = probe.twin_acts[start..][0..size];
+        const blocked_outputs: []const f32 = probe.blocked_acts[start..][0..size];
+        const plain_outputs: []const f32 = probe.plain_acts[start..][0..size];
+        probe.blocked_gaps[layer_index] = largestGap(blocked_outputs, twin_outputs);
+        probe.plain_gaps[layer_index] = largestGap(plain_outputs, twin_outputs);
+    }
+    probe.has_finished = true;
+    releaseForwardProbe(s.gpa, probe);
+    finishCheck(s);
+}
+
+/// Lands what the run under way has sent back - each GPU readback as it arrives, the twin's job once it has run - and,
+/// with both machines' numbers in, compares them and starts the next run, or after the last the forward probe.
+fn collectCheckRun(s: *State) void {
+    const check: *DeviceCheck = &s.device_check;
+    const parameter_count: usize = check.parameter_count;
+    const curve_start: usize = 3 * parameter_count;
+    const loss_index: usize = curve_start + sketch.sample_count;
+    if (check.state_request) |*request| {
+        var state: kit_mlp.TrainingState = .{
+            .weights = check.gpu_numbers[0..parameter_count],
+            .first_moments = check.gpu_numbers[parameter_count..][0..parameter_count],
+            .second_moments = check.gpu_numbers[2 * parameter_count ..][0..parameter_count],
+            .step_count = 0,
+        };
+        if (request.collect(&state)) {
+            check.state_request = null;
+        }
+    }
+    if (check.curve_request) |*request| {
+        if (request.collect(check.gpu_numbers[curve_start..loss_index])) {
+            check.curve_request = null;
+        }
+    }
+    if (check.loss_request) |*request| {
+        if (request.collect(check.gpu_numbers[loss_index..][0..1])) {
+            check.loss_request = null;
+        }
+    }
+    if (!check.twin_has_landed) {
+        // The page's result buffer is free: the training waits while the check runs.
+        const landed_bytes: ?[]const u8 = check.job.pollInto(s.result_buffer) catch |err| {
+            const job_name: []const u8 = check.job.errorName();
+            failCheck(s, if (job_name.len > 0) job_name else @errorName(err));
+            return;
+        };
+        if (landed_bytes) |bytes| {
+            const taken: bool = takeTwinNumbers(check, bytes);
+            check.job.deinit();
+            if (!taken) {
+                failCheck(s, "TwinResultDoesNotFit");
+                return;
+            }
+            check.twin_has_landed = true;
+        }
+    }
+    const gpu_has_landed: bool = check.state_request == null and check.curve_request == null and
+        check.loss_request == null;
+    if (!gpu_has_landed or !check.twin_has_landed) {
+        return;
+    }
+    check.gaps[check.run_index] = compareCheckRun(check);
+    check.run_index += 1;
+    check.runs_finished = check.run_index;
+    const has_another_run: bool = check.run_index < DeviceCheck.run_count;
+    if (has_another_run) {
+        startCheckRun(s);
+        return;
+    }
+    startForwardProbe(s);
+}
+
+/// THE DEVICE CHECK's TURN in the frame: an asked-for check starts once the training is at rest; a running one, or
+/// its forward probe, lands what has come back.
+fn advanceDeviceCheck(s: *State) void {
+    switch (s.device_check.phase) {
+        .idle => {},
+        .due => {
+            if (!trainingIsAtRest(s)) {
+                return;
+            }
+            s.device_check.phase = .running;
+            s.device_check.run_index = 0;
+            startCheckRun(s);
+        },
+        .running => collectCheckRun(s),
+        .probing => collectForwardProbe(s),
     }
 }
 
@@ -973,7 +1497,8 @@ fn drawPlot(u: ui.Ui, s: *State, layout: Layout) void {
         const available: Vec2 = u.getContentRegionAvail();
         const loss_height: f32 = @max(smallest_loss_chart_height, available[1] * loss_chart_share);
         const spacing: f32 = u.style().item_spacing[1];
-        const drawing_size: Vec2 = .{ available[0], available[1] - loss_height - spacing };
+        // A short window leaves the drawing no height rather than a negative one.
+        const drawing_size: Vec2 = .{ available[0], @max(0.0, available[1] - loss_height - spacing) };
         plot_ui.show(u, &s.plot_state, drawing_size, shown_series, .{
             .interactive = false,
             .x_label = "x - drag across to draw",
@@ -1049,6 +1574,71 @@ fn drawMachine(u: ui.Ui, s: *State) void {
     u.sameLine(.{});
     if (u.button("Reset", .{})) {
         s.fresh_start_due = true;
+    }
+}
+
+/// THE DEVICE CHECK's SECTION (`DeviceCheck`): its button, once the GPU's kernels are made and no check is under way;
+/// then each finished run's verdict and its gap at every stage of a step.
+fn drawDeviceCheck(u: ui.Ui, s: *State) void {
+    u.separatorText("GPU check");
+    const check: *DeviceCheck = &s.device_check;
+    const progress: ?Pipe.PipelineProgress = gpuProgress(s);
+    const gpu_is_ready: bool = if (progress) |made| made.isComplete() else false;
+    const can_start: bool = gpu_is_ready and check.phase == .idle;
+    u.beginDisabled(!can_start);
+    if (u.button("check the GPU", .{})) {
+        check.phase = .due;
+        check.runs_finished = 0;
+        check.failure_length = 0;
+        check.probe.has_finished = false;
+    }
+    u.endDisabled();
+    switch (check.phase) {
+        .idle => {
+            const has_results: bool = check.runs_finished > 0 or check.failure_length > 0;
+            if (!has_results) {
+                const what_it_does: []const u8 = "trains this network fresh, by SGD, on the GPU and on the CPU, " ++
+                    "then compares every stage of a step; the training restarts after it if it was on the GPU";
+                u.textWrapped("{s}", .{what_it_does});
+            }
+        },
+        .due => u.textColored(z.colors.slate_400, "waiting for the training's work to land", .{}),
+        .running => {
+            const steps: u32 = check.run_steps[check.run_index];
+            u.textColored(z.colors.slate_400, "run {d} of {d}: {d} step(s)", .{
+                check.run_index + 1,
+                DeviceCheck.run_count,
+                steps,
+            });
+        },
+        .probing => u.textColored(z.colors.slate_400, "the forward, layer by layer", .{}),
+    }
+    for (check.gaps[0..check.runs_finished], check.run_steps[0..check.runs_finished]) |gaps, steps| {
+        var worst_gap: f32 = 0;
+        for (gaps.values) |gap| {
+            worst_gap = @max(worst_gap, gap);
+        }
+        const agrees: bool = worst_gap <= check.agreement_bar;
+        const verdict_tint: Color = if (agrees) z.colors.emerald_400 else z.colors.red_400;
+        const verdict: []const u8 = if (agrees) "agrees with the CPU" else "DISAGREES with the CPU";
+        u.textColored(verdict_tint, "{d} step(s): the GPU {s}", .{ steps, verdict });
+        u.text("  forward {e:.1}  loss {e:.1}", .{ gaps.get(.forward), gaps.get(.loss) });
+        u.text("  backward {e:.1}  update {e:.1}", .{ gaps.get(.backward), gaps.get(.update) });
+    }
+    const probe: *const ForwardProbe = &check.probe;
+    if (probe.has_finished) {
+        u.text("forward by layer, blocked / plain:", .{});
+        for (0..probe.layer_count) |layer_index| {
+            const blocked_gap: f32 = probe.blocked_gaps[layer_index];
+            const plain_gap: f32 = probe.plain_gaps[layer_index];
+            const layer_agrees: bool = @max(blocked_gap, plain_gap) <= check.agreement_bar;
+            const layer_tint: Color = if (layer_agrees) z.colors.emerald_400 else z.colors.red_400;
+            u.textColored(layer_tint, "  layer {d}: {e:.1} / {e:.1}", .{ layer_index + 1, blocked_gap, plain_gap });
+        }
+    }
+    const has_failed: bool = check.failure_length > 0;
+    if (has_failed) {
+        u.textColored(z.colors.red_400, "the check stopped: {s}", .{check.failure_name[0..check.failure_length]});
     }
 }
 
@@ -1146,6 +1736,7 @@ fn drawPanel(u: ui.Ui, s: *State, layout: Layout, time: f32) void {
     const window: ui.WindowHandle = u.window(panel_title, .{ .flags = panel_flags }) orelse return;
     defer window.close();
     drawMachine(u, s);
+    drawDeviceCheck(u, s);
     drawAlgorithm(u, s);
     drawNetwork(u, s);
     u.separatorText("Drawing");
@@ -1169,9 +1760,11 @@ fn update(f: *z.Frame, s: *State) void {
     s.average_frame_ms = lerp(s.average_frame_ms, frame_gap_ms, frame_average_rate);
     s.batch_worst_frame_ms = @max(s.batch_worst_frame_ms, frame_gap_ms);
     s.window_worst_frame_ms = @max(s.window_worst_frame_ms, frame_gap_ms);
-    // Land what has come back, hand the training over if the toggle asks, then give the machine its next work.
+    // Land what has come back, run the device check if one is asked for, hand the training over if the toggle asks,
+    // then give the machine its next work.
     collectJob(s);
     collectBatch(s);
+    advanceDeviceCheck(s);
     switchMachines(s);
     switch (s.machine) {
         .cpu => submitJob(s),

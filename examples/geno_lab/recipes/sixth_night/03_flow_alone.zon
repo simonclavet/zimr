@@ -1,0 +1,17 @@
+// THE SIXTH NIGHT, RUN 3: THE FLOW ALONE - FIVE HOURS OF THE KINEMATIC FLOW, NO TRACKER.
+// The flow of run 1 trained for five hours instead of two - the same takes, settings and seed, the rate's schedule
+// over the steps five hours hold - its logs (autoencoder_log.csv, flow_log.csv), its eight rollouts and their measures
+// (flow_measures.csv) written as run 1's are.
+// WHAT IT SAYS: against run 1's flow, what the hours after two buy - the loss, the rollouts' foot slip and jitter,
+// and the rollouts to look at. Its curve (flow_curve.csv), every half hour on the same rollouts: the slip, the
+// switches between the clips and the novelty - whether the later hours buy cleaner motion, more branching, or a
+// closer copy of the takes (the novelty falling toward its floor in latent_fit.csv).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{ .hours = 5, .then = .stop, .rollouts = 8, .rollout_seconds = 60 },
+        },
+    },
+}

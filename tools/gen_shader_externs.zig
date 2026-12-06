@@ -259,7 +259,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
         \\
         \\const std = @import("std");
         \\const _builtin = @import("builtin");
-        \\const _is_spirv = _builtin.target.cpu.arch.isSpirV();
+        \\const _is_spirv = _builtin.target.cpu.arch.isSpirv();
         \\
         \\// ---- _Spirv namespace: all SPIR-V-only declarations.
         \\// On native targets, this whole struct body is comptime-dead;
@@ -624,7 +624,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
     //   - Reads externs into a local Io.
     //   - Calls `body(io)` and gets the returned Out.
     //   - Writes Out's fields back to the extern outputs.
-    // On CPU targets (when `builtin.target.cpu.arch.isSpirV()` is
+    // On CPU targets (when `builtin.target.cpu.arch.isSpirv()` is
     // false), installSpirvEntry is a no-op - the caller just runs
     // `main(io)` directly per pixel.
 
@@ -827,7 +827,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
         const info = @typeInfo(IfaceMod.Samplers).@"struct";
         inline for (info.field_names) |field_name| {
             try writer.print(
-                "        _{s}: if (_builtin.target.cpu.arch.isSpirV()) void else TextureRef,\n",
+                "        _{s}: if (_builtin.target.cpu.arch.isSpirv()) void else TextureRef,\n",
                 .{field_name},
             );
         }
@@ -840,7 +840,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
         inline for (info.field_names, info.field_types) |field_name, field_type| {
             const Elem: type = @field(field_type, "element");
             try writer.print(
-                "        _{s}: if (_builtin.target.cpu.arch.isSpirV()) void else []const {s},\n",
+                "        _{s}: if (_builtin.target.cpu.arch.isSpirv()) void else []const {s},\n",
                 .{ field_name, zigTypeForType(Elem) },
             );
         }
@@ -877,7 +877,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
             // spv2wgsl turns that into `textureSample(texture0, texture0_sampler, uv)`.
             try writer.print(
                 "        pub fn {s}(self: @This(), uv: @Vector(2, f32)) @Vector(4, f32) {{\n" ++
-                    "            if (comptime _builtin.target.cpu.arch.isSpirV()) {{\n" ++
+                    "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
                     "                return zm_mod.sampleLod(_Spirv._tex_{s}, _Spirv._smp_{s}, uv);\n" ++
                     "            }}\n" ++
                     "            return sampleTextureRgba8(self._{s}, uv);\n" ++
@@ -888,7 +888,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
             // CPU path ignores `lod` and samples the base level.
             try writer.print(
                 "        pub fn {s}Level(self: @This(), uv: @Vector(2, f32), lod: f32) @Vector(4, f32) {{\n" ++
-                    "            if (comptime _builtin.target.cpu.arch.isSpirV()) {{\n" ++
+                    "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
                     "                return zm_mod.sampleLevel(_Spirv._tex_{s}, _Spirv._smp_{s}, uv, lod);\n" ++
                     "            }}\n" ++
                     "            return sampleTextureRgba8(self._{s}, uv);\n" ++
@@ -910,7 +910,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
             const elem_name = zigTypeForType(Elem);
             try writer.print(
                 "        pub fn {s}(self: @This(), i: u32) {s} {{\n" ++
-                    "            if (comptime _builtin.target.cpu.arch.isSpirV()) {{\n" ++
+                    "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
                     "                return zm_ssboLoad({s}, _Spirv.{s}, i);\n" ++
                     "            }}\n" ++
                     "            return self._{s}[i];\n" ++
@@ -933,7 +933,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
             };
             try writer.print(
                 "        pub fn {s}(self: @This()) u32 {{\n" ++
-                    "            if (comptime _builtin.target.cpu.arch.isSpirV()) {{\n" ++
+                    "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
                     "                return std.spirv.{s};\n" ++
                     "            }}\n" ++
                     "            _ = self;\n" ++
@@ -996,7 +996,7 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
         \\// `body` is anytype so the io module doesn't need to name the
         \\// concrete Io / Out types — those live in the shader source.
         \\pub fn installSpirvEntry(comptime body: anytype) void {
-        \\    if (!_builtin.target.cpu.arch.isSpirV()) return;
+        \\    if (!_builtin.target.cpu.arch.isSpirv()) return;
         \\    const _FnInfo = @typeInfo(@TypeOf(body)).@"fn";
         \\    const _IoT = _FnInfo.param_types[0].?;
         \\    const _OutT = _FnInfo.return_type.?;

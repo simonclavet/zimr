@@ -109,24 +109,6 @@ pub const RetargetOptions = struct {
     ground: bool = true,
 };
 
-/// THE POSE A FRACTION OF THE WAY from `from` to `to`, each joint along its own kind of path: a place along the
-/// straight line, a hinge's or a slide's coordinate between its two, a quaternion along the shortest arc between its
-/// two - a slerp. Written with the engine's own pose calculus: the velocity that carries `from` to `to` in one second
-/// (`rbt.differentiatePos`), applied for `fraction` of a second (`rbt.integratePos`) - for a quaternion a turn about
-/// one fixed axis at a steady rate, which is what a slerp is. `between` is scratch, `m.dof_count` numbers.
-pub fn interpolatePose(
-    m: *const rbt.Model,
-    from: []const f32,
-    to: []const f32,
-    fraction: f32,
-    between: []f32,
-    out: []f32,
-) void {
-    rbt.differentiatePos(m, between, from, to, 1.0);
-    @memcpy(out, from);
-    rbt.integratePos(m, out, between, fraction);
-}
-
 /// A retargeted clip: one complete robot pose (`qpos`) per frame, plus a note of how well the IK
 /// managed on each frame.
 ///
@@ -269,7 +251,7 @@ pub const Clip = struct {
     /// the same frame rate - `speed` 1.2 is the motion 20% faster in 1/1.2 of the frames, 0.8 the motion 20% slower
     /// in 1/0.8 of them. One factor over the whole clip: every pose moves at it, a flight's included.
     ///
-    /// A copy frame between two of this clip's is the pose between them (`interpolatePose`): a place along the
+    /// A copy frame between two of this clip's is the pose between them (`rbt.interpolatePose`): a place along the
     /// straight line, a hinge's angle between its two, a quaternion along the shortest arc. A copy frame that lands on
     /// one of this clip's frames - to within a ten-thousandth of a frame, the rounding of f x `speed` - is that frame,
     /// exactly. Its residual is the larger of its two frames'. The caller owns the copy, and grounds it: a pose between
@@ -296,8 +278,6 @@ pub const Clip = struct {
         errdefer gpa.free(residual);
         const residual_body: []u32 = try gpa.alloc(u32, count);
         errdefer gpa.free(residual_body);
-        const between: []f32 = try gpa.alloc(f32, m.dof_count);
-        defer gpa.free(between);
         for (0..count) |frame| {
             const source_time: f64 = float64(frame) * step;
             // The frame at or before the source time - the one it lands on, if it lands within `landing` of one.
@@ -313,7 +293,7 @@ pub const Clip = struct {
                 continue;
             }
             const fraction: f32 = @floatCast(past_first);
-            interpolatePose(m, self.pose(first), self.pose(first + 1), fraction, between, out);
+            rbt.interpolatePose(m, self.pose(first), self.pose(first + 1), fraction, out);
             const later_is_larger: bool = self.residual[first + 1] > self.residual[first];
             const larger: usize = if (later_is_larger) first + 1 else first;
             residual[frame] = self.residual[larger];
@@ -1653,7 +1633,7 @@ test "robot_dance: following the retargeted dance LOCALLY - fixed base, both eng
     // rotation, in-range, continuity-weighted ones measured above. B1: reach dance frame 0 from
     // rest in one second. B2: follow all ten seconds. Reduced: `Tracker` - implicit computed
     // torque with the reference's own velocity and acceleration as feed-forward, hinges and
-    // balls alike (B0). Maximal: its motors re-targeted every step, where the converter can
+    // balls alike. Maximal: its motors re-targeted every step, where the converter can
     // build the model. One metric for both: the worst body's rotation error, in degrees.
     const options = @import("build_options");
     const slow: bool = comptime @hasDecl(options, "slow_tests") and options.slow_tests;

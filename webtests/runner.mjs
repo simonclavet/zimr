@@ -57,6 +57,9 @@ const FIXED_RETURNS = {
   js_audio_play_buffer_at: 1, js_audio_play_buffer_with_offset: 1,
   js_audio_decode_ogg_bytes: 1, js_audio_is_decode_ready: 1,
   js_audio_take_decoded_buffer: 1,
+  // A compute pipeline made in the background (`wgpu.createComputePipelineInBackground`) is ready at once, as a
+  // browser's is once its compile has finished: `wgpu.PipelineState.ready`, in no milliseconds.
+  js_compute_pipeline_state: 1, js_compute_pipeline_milliseconds: 0,
 };
 
 function makeShim(log, names, voidNames, unhandled, state) {
@@ -400,6 +403,8 @@ function makeShim(log, names, voidNames, unhandled, state) {
         const len = args[args.length - 1] | 0;
         const ptr = args[args.length - 2] | 0;
         const msg = readLabel(ptr, len);
+        // Kept with the rest of the wasm's own output, printed if a later call traps (`sutCall`).
+        state.wasiText = (state.wasiText || "") + msg + "\n";
         if (msg.indexOf("assert failed") !== -1) emit("!ASSERT " + msg);
         // `--leak-trace` report lines (the SUT's LeakWatch.reportSinceMark, `who` =
         // "leak-trace") go into the call log where the smoke logic reads them.
@@ -561,7 +566,7 @@ const host = {
     }
     const id = nextSutId++;
     state.mem = instance.exports.memory || null;
-    suts.set(id, { instance, log, voidNames, unhandled });
+    suts.set(id, { instance, log, voidNames, unhandled, state });
     return id;
   },
   sutExports(id) {
@@ -576,7 +581,24 @@ const host = {
     if (typeof fn !== "function") {
       throw new Error("export not callable: " + name);
     }
-    const r = fn(...args);
+    // A trap (`unreachable`: a debug-mode panic or assert) unwinds out of the wasm with only a stack, which names
+    // the function but not which of its asserts fired. The message itself went to WASI fd_write first, where
+    // `fdWrite` kept it: print its tail beside the stack, so the gate says WHAT failed.
+    let r;
+    try {
+      r = fn(...args);
+    } catch (err) {
+      const text = (s.state && s.state.wasiText) || "";
+      if (text.length > 0) {
+        process.stderr.write("[runner] the wasm's own output before the trap:\n" + text.slice(-2000) + "\n");
+      }
+      // An import this runner has no shim for answers 0 - an `.invalid` handle - which is often what the assert
+      // above is about.
+      if (s.unhandled.size > 0) {
+        process.stderr.write("[runner] imports with no shim, each answered 0: " + [...s.unhandled].join(", ") + "\n");
+      }
+      throw err;
+    }
     return typeof r === "number" ? r : 0;
   },
   // The SUT's current linear-memory size in bytes. Wasm memory never shrinks, so

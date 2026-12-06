@@ -1616,7 +1616,7 @@ const EdgeRef = struct { tri: u32, far: u32, edge: u8 };
 /// internal seam (inactive); anything sharper that bulges outward is an active edge.
 const mesh_active_edge_cos: f32 = 0.999; // ~2.6 degrees
 
-fn other_edge_bit(edge: u8) u8 {
+fn edgeBit(edge: u8) u8 {
     return switch (edge) {
         0 => 0b001,
         1 => 0b010,
@@ -1786,7 +1786,7 @@ pub fn buildMeshWithMaterials(
                 const convex: bool = dot3(n_other, out_vertices[v_far] - edge_point) < 0.0;
                 if (convex and cos_angle < mesh_active_edge_cos) {
                     out_triangles[ti].active_edges |= bit;
-                    out_triangles[other.tri].active_edges |= other_edge_bit(other.edge);
+                    out_triangles[other.tri].active_edges |= edgeBit(other.edge);
                 }
                 _ = edge_map.remove(key);
             } else {
@@ -1798,7 +1798,7 @@ pub fn buildMeshWithMaterials(
     var it: AutoHashMapUnmanaged(EdgeKey, EdgeRef).Iterator = edge_map.iterator();
     while (it.next()) |entry| {
         const ref: EdgeRef = entry.value_ptr.*;
-        out_triangles[ref.tri].active_edges |= other_edge_bit(ref.edge);
+        out_triangles[ref.tri].active_edges |= edgeBit(ref.edge);
     }
 
     const out_tri_order: []u32 = try gpa.alloc(u32, triangles_in.len);
@@ -2420,7 +2420,7 @@ pub fn buildHeightField(
 /// solver still computes effective masses with the full inverse inertia, so contacts
 /// pushing along a locked axis are slightly less accurate than Jolt's masked solver -
 /// fine for the usual uses (2D-plane bodies, no-tip-over capsules).
-pub const AllowedDofs = packed struct {
+pub const AllowedDofs = bitpack struct {
     translation_x: bool = true,
     translation_y: bool = true,
     translation_z: bool = true,
@@ -11936,7 +11936,7 @@ fn fixMeshNormal(
         best_dist = d2;
         best_edge = 2;
     }
-    const bit: u8 = other_edge_bit(best_edge);
+    const bit: u8 = edgeBit(best_edge);
     if ((active_edges & bit) != 0) {
         return tri_to_other;
     } // real feature: keep

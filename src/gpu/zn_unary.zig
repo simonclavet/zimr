@@ -70,6 +70,10 @@ comptime {
         // conversion has a known result type, which `@floatFromInt` alone does not get through
         // a `*` or `/` peer - the compiler rejects that outright.
         "float",
+        // `elu(x, alpha)` branches on the DATA alone - `x` itself above zero, else `alpha * expm1(x)`, and
+        // `expm1` is audited above - the same on both backends; its vector path is `perLane2`, chosen at
+        // comptime by the argument's type. Read before adding.
+         "elu",
     };
     // zimrmath's row statistics, which the row kernels share with zimrnum's host functions and the
     // GPU learning kit: read before adding. They are built of `@max`, `@exp`, `@log` and `@sqrt` and
@@ -787,12 +791,14 @@ pub fn leaky_relu(id: u32) void {
     bout[id] = if (x > 0) x else params.alpha * x;
 }
 
+/// `out = x` above zero, `alpha (e^x - 1)` at and below it (`zm.elu`, the one definition zimrnum's `elu` and the
+/// learning kit's ELU layers compute too).
 pub fn elu(id: u32) void {
     if (id >= params.count) {
         return;
     }
     const x: f32 = bx[id];
-    bout[id] = if (x > 0) x else params.alpha * (@exp(x) - 1.0);
+    bout[id] = zm.elu(x, params.alpha);
 }
 
 /// `out[0] = smallest element`. Seeded from element 0, like `max_all`.

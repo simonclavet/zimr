@@ -1,4 +1,39 @@
-//! robot_track - what a tracker sees, and how a predicted state moves forward.
+//! robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted state moves forward, the servo, how
+//! well a character tracks, the replay, the fleet of characters that fills it, the judge, and the probes that push a
+//! controller off its reference and watch it come back.
+//!
+//! -- THE FILE --
+//!
+//! What it holds, in order - each name in capitals is a section's banner, to search for:
+//!
+//!     the state, local and integrated      State, local, integrate             THE STATE A TRACKER SEES
+//!     the action and the PD servo          actionWidth, CommandForm, Gains,    THE SERVO
+//!                                          pdTorques
+//!     the tracking error and quality       TrackingError, QualityStep,         HOW WELL A CHARACTER TRACKS
+//!                                          QualitySums
+//!     an episode's start and end           StartNoise, perturbStart, End,      AN EPISODE's START AND END
+//!                                          resetToFrame
+//!     the records and their books          Replay, LabelBooks, KeptBooks       THE REPLAY AND ITS BOOKS
+//!     the task a fleet runs                Task, Pushes, ResetCurriculum,      THE TASK AND ITS SETTINGS
+//!                                          LaneCounts
+//!     the characters, stepping together    Fleet                               THE FLEET
+//!     a world model's rows, its drift      encodeWorldInput, measureDrift      A WORLD MODEL's ROWS AND ITS DRIFT
+//!     a controller judged on fixed starts  Actor, Judgement, Judging, judge    THE JUDGE
+//!     a push while tracking                RecoveryProbe, probeRecovery        THE RECOVERY PROBE
+//!     the ways back, the returns' lines    WayRule, ReturnRule, ReturnLine,    THE RETURNS' BOOKS
+//!                                          ReturnProbe
+//!     the menu of ways and its rule        WayMenu, ruledWay, followRuledWay   THE WAYS BACK FROM THE CLIPS
+//!     a way read from a noise              WayCode, codedWays                  A WAY CHOSEN BY A NOISE
+//!     a planner's ways, a way's promise    WayReplans, wayPromise, wayRatesOf  A PLANNER's WAYS AND A WAY's PROMISE
+//!     a controller followed back           probeReturns                        THE RETURNS' PROBE RUN
+//!     the judge's starts, a lifted clip    evenStarts, liftAboveFloor,         THE JUDGE's STARTS AND A CLIP ON THE
+//!                                          liftPerFrame                        FLOOR
+//!
+//! The fleet steps robot.zig's physics on the CPU, a character at a time; the device's simulator (robotgpu) steps the
+//! same physics and the same task for every world at once. The nights train on the device; the judge and the probes
+//! run here, on fixed starts, the same way for every learner.
+//!
+//! -- THE STATE A TRACKER SEES --
 //!
 //! A tracking controller compares two characters: the SIMULATED one, and the KINEMATIC one the
 //! reference clip describes. Both are the same eighteen rigid bodies, and both are described here
@@ -57,12 +92,14 @@ const float64 = zm.float64;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const pi = zm.pi;
+const atan2Rad = zm.atan2Rad;
 const qmul = zm.qmul;
 const conjugate = zm.conjugate;
 const rotate = zm.rotate;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const qidentity = zm.qidentity;
 const cross = zm.cross;
+const erfc = zm.erfc;
 const dot3 = zm.dot3;
 const length3 = zm.length3;
 const normalize3 = zm.normalize3;
@@ -82,6 +119,11 @@ const sortSlice = std.mem.sort;
 const eql = std.mem.eql;
 const ArrayList = std.ArrayList;
 const expectEqualSlices = std.testing.expectEqualSlices;
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE STATE A TRACKER SEES: every body's pose and velocity in world space (`State`), the same state in the root's own
+// frame for a network (`local`), and predicted accelerations turned into the next state (`integrate`).
+// ------------------------------------------------------------------------------------------------------------------
 
 /// Every body's world pose and velocity: the whole state a tracker cares about.
 ///
@@ -144,7 +186,7 @@ pub const State = struct {
 };
 
 /// A body's index by name. The empty name never matches (it is the world's, and every anonymous body's). One
-/// search for every per-robot name a task carries (`contact_exempt`, `head_body`).
+/// search for every per-robot name a task carries (`contact_exempt`, `head_body`, `contact_feet`).
 fn bodyIndexByName(body_names: []const []const u8, wanted: []const u8) ?usize {
     for (body_names, 0..) |name, b| {
         if (name.len > 0 and eql(u8, name, wanted)) {
@@ -187,6 +229,20 @@ pub fn headBody(head_body: []const u8, body_names: []const []const u8) !?usize {
     return bodyIndexByName(body_names, head_body) orelse error.UnknownHeadBody;
 }
 
+/// The contact term's feet (`Task.contact_feet`) as body indices, the left's then the right's, or null when the task
+/// names none. One name without the other, or a name that is not a body, is an ERROR - the term would otherwise
+/// silently read the wrong foot, or none.
+pub fn contactFeet(names: [2][]const u8, body_names: []const []const u8) !?[2]usize {
+    const names_none: bool = names[0].len == 0 and names[1].len == 0;
+    if (names_none) {
+        return null;
+    }
+    const left: usize = bodyIndexByName(body_names, names[0]) orelse return error.UnknownContactFoot;
+    const right: usize = bodyIndexByName(body_names, names[1]) orelse return error.UnknownContactFoot;
+    const feet: [2]usize = .{ left, right };
+    return feet;
+}
+
 /// Take the exempt bodies out of contact judgement: their lowest point reads as "no shape", which never touches.
 /// Applied to the CHARACTER's state only - the reference's heights stay, for the bodies that are judged.
 pub fn exemptFromContact(state: *State, exempt: []const bool) void {
@@ -216,6 +272,32 @@ pub fn stateOf(m: *const rbt.Model, d: *const rbt.Data, out: *State) void {
         out.angular[b] = d.body_velocities[b].ang;
     }
     rbt.bodyLowestPoints(m, d, out.lowest);
+}
+
+/// THE REFERENCE's STATE BETWEEN TWO FRAMES, at its speed: every body's five vectors a phase of the way from `from`'s
+/// to `to`'s (`rbt.interpolateReferenceVector`) - the device's rule for its tables' rows (robotgpu's `DeviceBodies`),
+/// so that the two judge against one reference - into `out`, which may be `from` itself. At a phase of 0 and a speed
+/// of 1, `from`'s vectors.
+pub fn interpolateState(
+    from: State,
+    to: State,
+    phase: f32,
+    speed: f32,
+    out: *State,
+) void {
+    for (0..out.bodies()) |body| {
+        const positions = [2]Vec{ from.positions[body], to.positions[body] };
+        const rotations = [2]Quat{ from.rotations[body], to.rotations[body] };
+        const velocities = [2]Vec{ from.velocities[body], to.velocities[body] };
+        const angular = [2]Vec{ from.angular[body], to.angular[body] };
+        // A lowest point as the tables hold it: the first of a vector's four numbers.
+        const lowest = [2]Vec{ .{ from.lowest[body], 0, 0, 0 }, .{ to.lowest[body], 0, 0, 0 } };
+        out.positions[body] = rbt.interpolateReferenceVector(.position, positions[0], positions[1], phase, speed);
+        out.rotations[body] = rbt.interpolateReferenceVector(.rotation, rotations[0], rotations[1], phase, speed);
+        out.velocities[body] = rbt.interpolateReferenceVector(.velocity, velocities[0], velocities[1], phase, speed);
+        out.angular[body] = rbt.interpolateReferenceVector(.angular, angular[0], angular[1], phase, speed);
+        out.lowest[body] = rbt.interpolateReferenceVector(.lowest, lowest[0], lowest[1], phase, speed)[0];
+    }
 }
 
 /// How many numbers `local` writes (`rbt.localSize`, in robot.zig so the device's observation shares it).
@@ -350,6 +432,11 @@ fn writeVecAt(out: []f32, at: usize, v: Vec) void {
     out[at + 2] = v[2];
 }
 
+/// The three numbers at `at` in `numbers` as a vector: `writeVecAt` read back.
+fn readVecAt(numbers: []const f32, at: usize) Vec {
+    return vec(numbers[at], numbers[at + 1], numbers[at + 2]);
+}
+
 /// A rotation as two axes (`zm.twoAxis`, where the device's observation and the kit's kernels share it).
 pub const twoAxis = zm.twoAxis;
 
@@ -457,6 +544,11 @@ pub fn accelerationsBetween(
 /// The character's root body (`rbt.rootBody`, in robot.zig so the device's observation shares it).
 pub const rootBody = rbt.rootBody;
 
+// ------------------------------------------------------------------------------------------------------------------
+// THE SERVO: the action's width, the form a policy's action takes (`CommandForm`), the gains, and the PD torques that
+// pull each joint toward its target.
+// ------------------------------------------------------------------------------------------------------------------
+
 /// The degrees of freedom the free root owns, which nothing actuates (0 if the model has no free
 /// joint - a welded-root copy of the same robot).
 pub fn rootDofs(m: *const rbt.Model) usize {
@@ -485,6 +577,21 @@ pub const applyAction = rbt.applyAction;
 /// Every hinge put back inside its range (`rbt.clampHinges`, in robot.zig so the device's kernel shares it).
 pub const clampHinges = rbt.clampHinges;
 
+/// HOW A FLEET's ACTION COMMANDS ITS SERVO (`Fleet.Options.command`), the joints' numbers read one of two ways:
+///
+///     tracker     an OFFSET on the reference a physics step ahead (`applyAction`), each ball's target then clamped
+///                 into its box and each hinge's into its range, the numbers filtered at the physics rate
+///                 (`Options.action_filter`) - SuperTrack's form, the policy's
+///     pose        a POSE COMMAND: each joint's numbers a place in its range, with no reference under them
+///                 (`rbt.PoseCommandRange`, `rbt.poseCommandTargets`), reached along a straight ramp through each
+///                 decision that arrives at the command on its last physics step (`rbt.poseRampShare`) - the
+///                 student's form, judged on a fleet of its own
+///
+/// A device commands the same worlds by pose (`rbt.TrackingSettings.pose_command_worlds`): a fleet commanded by pose
+/// describes every one of its worlds so (`Fleet.trackingSettings`). The limbs' stiffnesses read the same in both
+/// forms, filtered at their own share (`Options.stiffness_filter`).
+pub const CommandForm = enum { tracker, pose };
+
 /// What a joint servo is set to: a spring frequency and a damping ratio - the same two knobs the
 /// dance's `Tracker` uses, rather than a gain per joint.
 pub const Gains = struct {
@@ -509,11 +616,11 @@ pub const Gains = struct {
     /// learner fades it to zero on a schedule (residual force control's idea, with the curriculum
     /// that retires it), and a policy is only ever judged at zero.
     assist: f32 = 0.0,
-    /// VELOCITY FEEDFORWARD (plan F3): damp each joint toward the reference's velocity over the step
+    /// VELOCITY FEEDFORWARD: damp each joint toward the reference's velocity over the step
     /// (`referenceVelocity`) instead of toward zero - a servo following MOTION should not brake it
     /// (`pdTorquesToward`). Off: the zero-velocity spring. SuperTrack's paper used the reference's joint
     /// velocities as targets in PhysX and zero in Havok and Bullet, with "final performance reasonably
-    /// similar" (sec. 5.1.3) - and F3 measured +1% survival here - so off is the paper-consistent choice.
+    /// similar" (sec. 5.1.3) - and on Geno it adds 1% to the servo's survival - so off is the paper-consistent choice.
     velocity_feedforward: bool = false,
 
     /// The servo's law these gains give (`rbt.ServoLaw`) - the spring and its bound, which robot.zig's servo and the
@@ -646,6 +753,11 @@ pub fn pdTorques(
     pdTorquesToward(m, d, target, null, gains, null, dt, accel_scratch, scratch, dense, full, out);
 }
 
+// ------------------------------------------------------------------------------------------------------------------
+// HOW WELL A CHARACTER TRACKS: the tracking error and the rewards (robot.zig's, the device's same definitions),
+// SuperMimic's tracking, and the quality a judge reports (`QualityStep`, `QualitySums`).
+// ------------------------------------------------------------------------------------------------------------------
+
 /// THE TRACKER's JUDGEMENT, in robot.zig so the device judges with the same definition: the tracking error, the
 /// rewards, SuperMimic's terms and the termination rule (robot.zig's section "THE TRACKER's JUDGEMENT"), each body
 /// read through `rbt.BodySlices` - a `State`'s slices.
@@ -662,7 +774,7 @@ pub const terminated = rbt.terminated;
 const angleBetween = rbt.angleBetween;
 
 /// A `State` as the judgement reads bodies.
-fn bodiesOf(state: State) rbt.BodySlices {
+pub fn bodiesOf(state: State) rbt.BodySlices {
     const slices: rbt.BodySlices = .{
         .positions = state.positions,
         .rotations = state.rotations,
@@ -674,14 +786,15 @@ fn bodiesOf(state: State) rbt.BodySlices {
 }
 
 /// The tracking error of `sim` against `reference` (`rbt.trackingErrorOver`), with the head's height where `head`
-/// names it.
+/// names it, and SuperMimic's tilt read along the root's up axis `root_up` (`rbt.rootUpAxis`, a fleet's `root_up`).
 pub fn trackingErrorWithHead(
     sim: State,
     reference: State,
     root: usize,
     head: ?usize,
+    root_up: Vec,
 ) TrackingError {
-    return rbt.trackingErrorOver(rbt.BodySlices, bodiesOf(sim), bodiesOf(reference), root, head);
+    return rbt.trackingErrorOver(rbt.BodySlices, bodiesOf(sim), bodiesOf(reference), root, head, root_up);
 }
 
 /// SuperMimic's tracking reward of `sim` against `reference` (`rbt.superMimicTrackingOver`).
@@ -874,22 +987,20 @@ pub const QualitySums = struct {
 };
 
 /// Measure one against the other. Both states are whole-body states in world space (`stateOf`);
-/// `root` is the character's root body.
+/// `root` is the character's root body, its up axis taken as its own z - a judge of a robot whose root is up along
+/// another axis, Geno's, asks `trackingErrorWithHead` with the fleet's `root_up`.
 pub fn trackingError(sim: State, reference: State, root: usize) TrackingError {
-    return trackingErrorWithHead(sim, reference, root, null);
+    const root_up_z: Vec = vec(0, 0, 1);
+    return trackingErrorWithHead(sim, reference, root, null, root_up_z);
 }
 
-/// Put the simulation exactly on the clip at `frame` - the pose, and the velocity the clip has
-/// there.
-///
-/// This is reference-state initialisation: episodes start at a random frame rather than always at
-/// the beginning, so a learner sees the middle of a run and the middle of a fall as often as it
-/// sees a standing start, instead of having to survive everything before them first. The velocity
-/// is the backward difference into `frame`, which is the velocity the discrete trajectory actually
-/// has there (the same argument as the servo's) - so frame 0 starts at frame 1 instead, there being
-/// nothing before it to difference against.
-/// PERTURBED STARTS (D5.5 - DReCon randomised its starts): how far an episode's first state is pushed
-/// off the reference. Zero is the reference itself.
+// ------------------------------------------------------------------------------------------------------------------
+// AN EPISODE's START AND END: the start pushed off its reference (`StartNoise`, `perturbStart`), how an episode ends
+// (`End`), and a character put on its clip at a frame (`resetToFrame`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// PERTURBED STARTS (DReCon randomised its starts): how far an episode's first state is pushed off the reference.
+/// Zero is the reference itself.
 pub const StartNoise = struct {
     /// Radians: every non-root joint turned by a random rotation vector, this spread per axis.
     pose: f32 = 0.0,
@@ -957,6 +1068,15 @@ pub fn perturbStart(
 /// that is over, and an episode cut, since the steps after the loss are in the data.
 pub const End = enum { lost, cap, clip_end, aftermath };
 
+/// Put the simulation exactly on the clip at `frame` - the pose, and the velocity the clip has
+/// there.
+///
+/// This is reference-state initialisation: episodes start at a random frame rather than always at
+/// the beginning, so a learner sees the middle of a run and the middle of a fall as often as it
+/// sees a standing start, instead of having to survive everything before them first. The velocity
+/// is the backward difference into `frame`, which is the velocity the discrete trajectory actually
+/// has there (the same argument as the servo's) - so frame 0 starts at frame 1 instead, there being
+/// nothing before it to difference against.
 pub fn resetToFrame(
     m: *const rbt.Model,
     d: *rbt.Data,
@@ -978,6 +1098,11 @@ pub fn resetToFrame(
     rbt.forward(m, d);
 }
 
+// ------------------------------------------------------------------------------------------------------------------
+// THE REPLAY AND ITS BOOKS: every character's records in a ring (`Replay`), the windows drawn from it, the planners'
+// labels (`LabelBooks`), and the books kept for records stored on a device (`KeptBooks`).
+// ------------------------------------------------------------------------------------------------------------------
+
 /// Where a window drawn from a `Replay` may start (`Replay.sampleWindowStarting`).
 pub const WindowStart = enum {
     /// Anywhere in a segment - the world model's windows: it learns from every step, falls included.
@@ -994,6 +1119,16 @@ pub const WindowStart = enum {
 /// WHAT WAS APPLIED JUST BEFORE A RECORD (`Replay.Books.appliedBeforeAt`): rest - every episode opens from it - or the
 /// action recorded one step earlier.
 pub const AppliedBefore = enum { rest, previous_record };
+
+/// WHERE A RECORD's REFERENCE STOOD (`Replay.appendStep`): its clip, its frame and its playhead, and its motion's
+/// placement and its blend - none, at a clip's own place and outside a blend.
+pub const RecordedReference = struct {
+    clip: u16,
+    frame: u32,
+    playhead: rbt.ReferencePlayhead,
+    placement: rbt.ReferencePlacement = .{},
+    blend: rbt.ReferenceBlend = .{},
+};
 
 /// Experience, kept per environment in a ring: what the simulator was, what was done to it, and
 /// which stretch of unbroken motion it belongs to.
@@ -1024,6 +1159,14 @@ pub const Replay = struct {
     /// rebuilt against whatever clip the environment happens to be on now.
     frames: []u32,
     clips: []u16,
+    /// Each record's reference PLAYHEAD (`rbt.ReferencePlayhead`) - where its reference stood and the speed it played
+    /// at, which a learner's record carries (`robot_latent_kit`'s `buildStepRecords`) and reads its reference between
+    /// two rows from.
+    playheads: []rbt.ReferencePlayhead,
+    /// Each record's reference PLACEMENT and BLEND (`rbt.ReferencePlacement`, `rbt.ReferenceBlend`): where its motion's
+    /// clip was placed in the world, and the motion it was leaving, if it was blending.
+    placements: []rbt.ReferencePlacement,
+    blends: []rbt.ReferenceBlend,
     segments: []u32,
     /// How far into its EPISODE each record's step was - 0 on an episode's first step - or null for a record that
     /// is not a step of a rollout at all (a teacher's label, a probe's state: `append`). The segment cannot stand in
@@ -1063,6 +1206,12 @@ pub const Replay = struct {
         errdefer gpa.free(frames);
         const clips: []u16 = try gpa.alloc(u16, slots);
         errdefer gpa.free(clips);
+        const playheads: []rbt.ReferencePlayhead = try gpa.alloc(rbt.ReferencePlayhead, slots);
+        errdefer gpa.free(playheads);
+        const placements: []rbt.ReferencePlacement = try gpa.alloc(rbt.ReferencePlacement, slots);
+        errdefer gpa.free(placements);
+        const blends: []rbt.ReferenceBlend = try gpa.alloc(rbt.ReferenceBlend, slots);
+        errdefer gpa.free(blends);
         const segments: []u32 = try gpa.alloc(u32, slots);
         errdefer gpa.free(segments);
         const episode_steps: []?u32 = try gpa.alloc(?u32, slots);
@@ -1084,6 +1233,9 @@ pub const Replay = struct {
             .actions = actions,
             .frames = frames,
             .clips = clips,
+            .playheads = playheads,
+            .placements = placements,
+            .blends = blends,
             .segments = segments,
             .episode_steps = episode_steps,
             .after_loss = after_loss,
@@ -1097,6 +1249,9 @@ pub const Replay = struct {
         self.gpa.free(self.actions);
         self.gpa.free(self.frames);
         self.gpa.free(self.clips);
+        self.gpa.free(self.playheads);
+        self.gpa.free(self.placements);
+        self.gpa.free(self.blends);
         self.gpa.free(self.segments);
         self.gpa.free(self.episode_steps);
         self.gpa.free(self.after_loss);
@@ -1238,6 +1393,74 @@ pub const Replay = struct {
             return null;
         }
 
+        /// A WINDOW ACROSS A CUT, XMimic's (`sample_windows`): `steps` transitions from any record the books hold,
+        /// wherever its segment ends, each transition counted while it stays in the first record's segment - no reset
+        /// and no push before it - or null. A world model's loss counts each window's first `counted_steps` and none
+        /// after (`Window.counted_steps`), so every transition of an episode, its last ones included, is learned in
+        /// as many windows as any other, at every open-loop depth; drawn inside one segment
+        /// (`sampleWindowStarting`), an episode's last transition is in one window only, at the window's last step.
+        ///
+        ///     records     r    r+1   r+2   r+3   r+4   ...         segment s to r+2, a reset, then s'
+        ///     transition    0     1     2     3     ...
+        ///     counted       yes   yes   no    no                   2 of a window's steps
+        ///
+        /// A fall's last transition, into the fallen state, is in its segment - the character lives a decision on
+        /// after its fall, the fallen state its episode's last record (`lab.SuperTrackLearner.aftermath_steps`) - so
+        /// the window counts it. A record that ends its segment begins no transition of it, and no window. REJECTION
+        /// SAMPLING as `sampleWindowStarting`: a character uniformly, then a first record uniformly among those its
+        /// ring holds with the window's records after it, kept when its first transition counts - every transition of
+        /// the books an equally likely first one; null after 64 rejected draws.
+        pub fn sampleWindowAcrossCuts(
+            view: Books,
+            random: Random,
+            steps: usize,
+        ) ?Window {
+            assertf(steps > 0, @src(), "a window of no transitions is not a window", .{});
+            const records_per_window: usize = steps + 1;
+            const most_draws: usize = 64;
+            for (0..most_draws) |_| {
+                const env: usize = random.uintLessThan(usize, view.envs);
+                const records_written: u64 = view.written[env];
+                if (records_written < records_per_window) {
+                    continue;
+                }
+                const ring_capacity: u64 = @intCast(view.capacity);
+                const oldest_held: u64 = records_written -| ring_capacity;
+                const newest_start: u64 = records_written - records_per_window;
+                if (newest_start < oldest_held) {
+                    continue;
+                }
+                const start_choices: u64 = newest_start - oldest_held + 1;
+                const first_record: u64 = oldest_held + random.uintLessThan(u64, start_choices);
+                const counted_steps: usize = view.stepsInSegment(env, first_record, steps);
+                if (counted_steps == 0) {
+                    continue;
+                }
+                const window: Window = .{
+                    .env = env,
+                    .first = first_record,
+                    .steps = steps,
+                    .counted_steps = counted_steps,
+                };
+                return window;
+            }
+            return null;
+        }
+
+        /// How many of the `steps` transitions from environment `env`'s record `first` stay in that record's
+        /// segment: the first transition whose record after it begins another segment ends the count. A segment id
+        /// only ever increases, so once a record is past the first's segment every later one is too.
+        pub fn stepsInSegment(view: Books, env: usize, first: u64, steps: usize) usize {
+            const first_segment: u32 = view.segmentAt(env, first);
+            for (0..steps) |step| {
+                const record_after: u64 = first + step + 1;
+                if (view.segmentAt(env, record_after) != first_segment) {
+                    return step;
+                }
+            }
+            return steps;
+        }
+
         /// THE FRAMES OF ITS CLIP AFTER environment `env`'s record `index` - its clip's last frame less its own - or
         /// null where the books hold no frames or clips (`frames`, `clip_frames`).
         pub fn framesLeftAt(view: Books, env: usize, index: u64) ?u32 {
@@ -1265,6 +1488,20 @@ pub const Replay = struct {
             frames_needed: u32,
             start: WindowStart,
         ) ?Window {
+            return view.sampleStartAmong(random, frames_needed, start, view.capacity);
+        }
+
+        /// A START AMONG EACH CHARACTER's NEWEST RECORDS: `sampleStart`, a character's choice held to the newest
+        /// `newest_records` its ring holds - every record of the ring at its capacity or more. For what is kept on
+        /// a shorter span than the ring's: a pose student's records, the teacher's latest decisions
+        /// (robot_latent_kit's `PoseRingShape`).
+        pub fn sampleStartAmong(
+            view: Books,
+            random: Random,
+            frames_needed: u32,
+            start: WindowStart,
+            newest_records: usize,
+        ) ?Window {
             const knows_frames: bool = view.clip_frames.len > 0;
             assertf(knows_frames, @src(), "a start is drawn from books that know their records' frames", .{});
             const most_draws: usize = 64;
@@ -1274,8 +1511,8 @@ pub const Replay = struct {
                 if (records_written == 0) {
                     continue;
                 }
-                const ring_capacity: u64 = @intCast(view.capacity);
-                const oldest_held: u64 = records_written -| ring_capacity;
+                const span: u64 = @intCast(@min(view.capacity, newest_records));
+                const oldest_held: u64 = records_written -| span;
                 const record_choices: u64 = records_written - oldest_held;
                 const record: u64 = oldest_held + random.uintLessThan(u64, record_choices);
                 const frames_left: u32 = view.framesLeftAt(env, record) orelse continue;
@@ -1311,9 +1548,9 @@ pub const Replay = struct {
     }
 
     /// Append one frame of experience for `env` that is NOT a step of a rollout - a teacher's label, a probe's
-    /// state: the state, the action taken from it, the reference frame it was tracking, and its segment. What was
-    /// being applied before it is unknown, and `episodeStepAt` says so (null). A fleet's own steps go through
-    /// `appendStep`, which knows.
+    /// state: the state, the action taken from it, the reference frame it was tracking - at the clip's own speed -
+    /// and its segment. What was being applied before it is unknown, and `episodeStepAt` says so (null). A fleet's
+    /// own steps go through `appendStep`, which knows.
     pub fn append(
         self: *Replay,
         env: usize,
@@ -1324,20 +1561,21 @@ pub const Replay = struct {
         clip: u16,
         segment: u32,
     ) void {
-        self.appendStep(env, pose, velocity, action, frame, clip, segment, null, false);
+        const reference: RecordedReference = .{ .clip = clip, .frame = frame, .playhead = .{ .origin = frame } };
+        self.appendStep(env, pose, velocity, action, reference, segment, null, false);
     }
 
     /// Append one STEP of a rollout for `env`, `episode_step` steps into its episode (0 on its first step): the
-    /// state it was in, the action applied from it, the reference frame it was tracking, its segment, and whether
-    /// the step came after its episode lost the reference (`after_loss`).
+    /// state it was in, the action applied from it, the reference frame it was tracking and the playhead it stood at
+    /// (`rbt.ReferencePlayhead`), its segment, and whether the step came after its episode lost the reference
+    /// (`after_loss`).
     pub fn appendStep(
         self: *Replay,
         env: usize,
         pose: []const f32,
         velocity: []const f32,
         action: []const f32,
-        frame: u32,
-        clip: u16,
+        reference: RecordedReference,
         segment: u32,
         episode_step: ?u32,
         after_loss: bool,
@@ -1352,8 +1590,11 @@ pub const Replay = struct {
         @memcpy(self.poses[at * self.nq ..][0..self.nq], pose);
         @memcpy(self.velocities[at * self.nv ..][0..self.nv], velocity);
         @memcpy(self.actions[at * self.action_width ..][0..self.action_width], action);
-        self.frames[at] = frame;
-        self.clips[at] = clip;
+        self.frames[at] = reference.frame;
+        self.playheads[at] = reference.playhead;
+        self.clips[at] = reference.clip;
+        self.placements[at] = reference.placement;
+        self.blends[at] = reference.blend;
         self.segments[at] = segment;
         self.episode_steps[at] = episode_step;
         self.after_loss[at] = after_loss;
@@ -1381,6 +1622,21 @@ pub const Replay = struct {
         return self.clips[self.slot(env, index)];
     }
 
+    /// The playhead the record's reference stood at (`appendStep`).
+    pub fn playheadAt(self: Replay, env: usize, index: u64) rbt.ReferencePlayhead {
+        return self.playheads[self.slot(env, index)];
+    }
+
+    /// The placement of the record's reference's motion (`appendStep`).
+    pub fn placementAt(self: Replay, env: usize, index: u64) rbt.ReferencePlacement {
+        return self.placements[self.slot(env, index)];
+    }
+
+    /// The blend the record's reference was in, if any (`appendStep`).
+    pub fn blendAt(self: Replay, env: usize, index: u64) rbt.ReferenceBlend {
+        return self.blends[self.slot(env, index)];
+    }
+
     pub fn segmentAt(self: Replay, env: usize, index: u64) u32 {
         return self.books().segmentAt(env, index);
     }
@@ -1397,7 +1653,8 @@ pub const Replay = struct {
     }
 
     /// A stretch of unbroken motion from one environment: `steps` transitions, which is `steps + 1`
-    /// records, all in one segment.
+    /// records, all in one segment - or, drawn across a cut (`Books.sampleWindowAcrossCuts`), its first
+    /// `counted_steps` transitions in its first record's segment and the rest past it.
     ///
     /// Counted in TRANSITIONS on purpose. A world model rolled out for eight steps needs nine
     /// states to compare against, and "an eight-frame window" is the kind of phrase that quietly
@@ -1406,6 +1663,9 @@ pub const Replay = struct {
         env: usize,
         first: u64,
         steps: usize,
+        /// The transitions in the first record's segment, where the window runs past it: what a world model's loss
+        /// counts of it. Null: all `steps` are - a window inside one segment.
+        counted_steps: ?usize = null,
 
         /// The records the window spans: one more than its transitions.
         pub fn frames(self: Window) usize {
@@ -1848,6 +2108,11 @@ pub const KeptBooks = struct {
     }
 };
 
+// ------------------------------------------------------------------------------------------------------------------
+// THE TASK AND ITS SETTINGS: what a policy sees, when an episode ends (`Task`), the pushes, the reference's skips and
+// blends, the curriculum of starts, and the counts a fleet keeps by lane and by a rise's origin.
+// ------------------------------------------------------------------------------------------------------------------
+
 /// How many numbers a policy sees: the simulated character and the reference it is chasing, both in
 /// the root's frame (section  `local`).
 pub fn observationSize(m: *const rbt.Model) usize {
@@ -1865,12 +2130,20 @@ pub const ContactSource = enum { robot_floor, physics_engine };
 /// The TASK a fleet trains and judges: everything that decides what the character is asked to do and when it
 /// has failed - its servo, the floor, how every episode starts, the reward and the failure rule. One value, so a
 /// robot's task is defined ONCE (`robot_geno.tracking_task` for Geno) and handed whole to every fleet and trainer
-/// that trains or judges it: spelled out field by field at each call site, it drifted (plan T1).
+/// that trains or judges it: spelled out field by field at each call site, it would drift apart.
 ///
 /// NOT part of it: the action scale (each learner has its own - DReCon's student and SuperTrack differ), the
 /// sizes, the episode cap and the seed. Those are how a run is set up, not what the character is asked to do.
 ///
 /// The defaults are the OLD robot's, whose tests pin its exact behaviour.
+/// WHAT ENDS A FLEET's EPISODES (`Task.termination_rule`, `taskTermination`): the task's own limits, as
+/// `Task.termination` writes them - for Geno, losing the reference - or SuperMimic's fall alone, the two quantities its
+/// training ends an episode on, in the robot's metres, which the fleet measures from its clips (`Fleet.metres_scale`).
+pub const TerminationRule = enum {
+    task_limits,
+    super_mimic_fall,
+};
+
 pub const Task = struct {
     gains: Gains = .{},
     /// The floor's friction - a contact's combined with its shape's by the contact source's own rule (`contacts`):
@@ -1890,6 +2163,10 @@ pub const Task = struct {
     /// SuperMimic's reward, scored beside this task's own for the judge's measure (`Fleet.super_mimic_rewards`).
     super_mimic: SuperMimicScales = .{},
     termination: Termination = .{},
+    /// What ends the episodes of a fleet given this task (`TerminationRule`): `termination`'s limits as written, or
+    /// SuperMimic's fall in the fleet's metres (`taskTermination`), which the fleet puts in `termination`'s place
+    /// once it has measured them.
+    termination_rule: TerminationRule = .task_limits,
     /// Bodies whose floor contact is never UNEXPECTED (`TrackingError.unexpected_contact`): the ones the robot
     /// stands on. A foot is down through every stance while the reference lifts it into each swing, and a
     /// character a few frames behind still has it down - that is lag, not a fall. Named per ROBOT, never per
@@ -1898,7 +2175,42 @@ pub const Task = struct {
     /// The body that is the robot's HEAD, for `TrackingError.head_height` (SuperTrack's failure rule).
     /// Named per robot, resolved like `contact_exempt`. Empty: no head term.
     head_body: []const u8 = "",
+    /// THE WAY THE ROBOT FACES AT REST, in the world: its model's pose with every coordinate at zero, a free root's
+    /// rotation the identity. Per robot, like `head_body`: what a character's heading is read along
+    /// (`Fleet.root_facing`, `rootHeadingRad`) - ahead of it, behind it, to its left and right, as the recovery
+    /// probe pushes (`PushDirection`). The old robot's x; Geno faces -y.
+    rest_facing: Vec = vec(1, 0, 0),
+    /// THE TWO FEET of the contact term SuperMimic's reward charges in imagination (`rbt.superMimicContactOver`):
+    /// each foot's own body, whose origin rides at its ankle - the left's, then the right's. Named per robot, resolved
+    /// like `head_body`. Empty names: the robot has no contact term.
+    contact_feet: [2][]const u8 = .{ "", "" },
+    /// WHEN A REFERENCE FOOT IS DOWN (`rbt.ReferenceContactRule`, BlinkMimic's rule): how far above its clip's floor,
+    /// and how fast across it, one of `contact_feet` may be and still count as down - in metres, per robot.
+    reference_contacts: rbt.ReferenceContactRule = .{},
 };
+
+/// SUPERMIMIC's FALL as limits, in a robot whose metres are `metres_scale` of the G1's (`rbt.superMimicTermination`),
+/// the task's grace after a reset kept: the training's rule, which a fleet watches whatever rule ends its episodes
+/// (`Fleet.fallen`).
+pub fn fallTermination(task: Task, metres_scale: f32) Termination {
+    var fall: Termination = rbt.superMimicTermination(task.super_mimic, metres_scale);
+    fall.grace_steps = task.termination.grace_steps;
+    return fall;
+}
+
+/// THE LIMITS A FLEET's EPISODES END AT under `task`'s rule (`TerminationRule`): the task's own limits as written; or
+/// SuperMimic's fall in a robot whose metres are `metres_scale` of the G1's - the root's height off the reference
+/// root's past `SuperMimicScales.fall_height` scaled to the robot, or its lean from upright off the reference's past
+/// `fall_tilt`, every other limit off (`rbt.superMimicTermination`). The task's grace after a reset is kept either way.
+///
+/// Worked, for Geno (metres 1.049): an episode ends when his hips are 0.262 m higher or lower than the reference's,
+/// or lean 0.8 further from upright, measured as the vertical part of their up axis - whatever his joints do.
+pub fn taskTermination(task: Task, metres_scale: f32) Termination {
+    switch (task.termination_rule) {
+        .task_limits => return task.termination,
+        .super_mimic_fall => return fallTermination(task, metres_scale),
+    }
+}
 
 /// `seconds` in steps of `step_seconds`, rounded to the nearest.
 fn stepsIn(seconds: f32, step_seconds: f32) u32 {
@@ -1918,26 +2230,36 @@ fn stepsIn(seconds: f32, step_seconds: f32) u32 {
 /// Each push's speed is drawn uniformly between `speed_min` and the range's TOP: a small push is taken in stride, a
 /// large one needs a step, a larger one is a fall - a range teaches all three.
 ///
-/// THE RAMP (`rbt.PushTop`), in training hours (told by the program that trains - `Fleet.tellTrainingHours` - so it
-/// holds whatever the machine's speed and across a resume). The RATE is full from the first minute: early pushes are
-/// small, not rare, so the characters are carried off their reference from the start. The TOP opens along a straight
-/// line from `speed_min` at the start to `speed_max` at `full_hours`, and holds wherever the characters stop coming
-/// back from the pushes near it (`brake`, `rbt.PushBrake`). A run of eight hours, its line full at the sixth -
-/// three quarters of the run, while the learning rates are still well above their floor:
+/// THE BEGINNING (`rbt.PushTop.beginAtTakeOff`): the pushes begin with the run, or - given `take_off_seconds` - at
+/// the training's take-off, once its characters fail no more often than once every that many seconds over the
+/// recent rounds the program that trains counts (`Fleet.tellTraining`). Before it no push of any kind is given.
+///
+/// THE RAMP (`rbt.PushTop`), in training hours (told by the program that trains, so it holds whatever the machine's
+/// speed and across a resume). The RATE is full from the beginning: early pushes are small, not rare, so the
+/// characters are carried off their reference from the first pushed minute. The TOP opens along a straight line from
+/// `speed_min` at the beginning to `speed_max` `full_hours` later, and holds wherever the characters stop coming back
+/// from the pushes near it (`brake`, `rbt.PushBrake`). A run of eight hours, its pushes begun with it, its line full
+/// at the sixth - three quarters of the run, while the learning rates are still well above their floor:
 ///
 ///     hours          0        1        2        3        4        5        6      7, 8
 ///     rate (1/s)     0.5      0.5      0.5      0.5      0.5      0.5      0.5    0.5
 ///     speeds (m/s)   0.5   0.5-1.25  0.5-2.0  0.5-2.75 0.5-3.5  0.5-4.25  0.5-5  0.5-5     (full 0.5 to 5)
+///
+/// Begun at the take-off instead - at 20 minutes, say - the same table holds with every hour counted from there.
 pub const Pushes = struct {
     /// Steps between scheduled pushes; 0 schedules none.
     every: u32 = 0,
-    /// Pushes per second at random moments, from the first minute on; 0 gives none.
+    /// Pushes per second at random moments, from the beginning on; 0 gives none.
     rate_per_second: f32 = 0,
     /// The range each push's speed is drawn from when fully open, in m/s.
     speed_min: f32 = 0.6,
     speed_max: f32 = 0.6,
-    /// The training hours at which the top's line reaches `speed_max`. 0: the full range from the start.
+    /// The training hours, from the pushes' beginning, at which the top's line reaches `speed_max`. 0: the full range
+    /// from the beginning.
     full_hours: f32 = 0,
+    /// THE TAKE-OFF the pushes wait for: they begin once the training's characters, over its recent rounds, fail no
+    /// more often than once every this many seconds (`rbt.PushTop.beginAtTakeOff`). 0: they begin with the run.
+    take_off_seconds: f32 = 0,
     /// The brake on the top (`rbt.PushBrake`): off unless it is given a bar.
     brake: rbt.PushBrake = .{},
     /// STARTS IN TROUBLE: the share of new episodes that begin with a push at the top of the range - as far as the
@@ -1958,16 +2280,55 @@ pub const Pushes = struct {
     }
 };
 
+/// THE REFERENCE's SKIPS: at random moments a character's reference jumps forward or back in its clip by a fraction of
+/// a second (`rbt.drawSkip`) - a switch of pose made at once, which the character must close on its own. Its state is
+/// untouched, so no stretch of motion is cut. They come as the pushes' random moments do - a Poisson process of
+/// `rate_per_second` - and begin with the pushes, at the training's take-off (`Pushes.take_off_seconds`); a world being
+/// pushed, or watched after a push, in its start's grace or in an aftermath, takes none. A skip that would lift or
+/// lower the reference's root by more than half the termination's root height (`Termination.root_height`) is not given:
+/// the rule would take the skip itself for a fall.
+pub const ReferenceSkips = struct {
+    /// Skips a second at random moments; 0 gives none.
+    rate_per_second: f32 = 0,
+    /// A skip's length, in seconds of its clip, uniform between the two.
+    seconds_min: f32 = 0.1,
+    seconds_max: f32 = 0.4,
+    /// The share of the skips that go back in time.
+    backward_share: f32 = 0.5,
+};
+
+/// THE REFERENCE's BLENDS: at random moments - a Poisson process of `rate_per_second`, made a decision at a time as the
+/// pushes' and the skips' (`rbt.drawBlend`) - a character's reference blends from the motion it plays into another
+/// moment of a clip over `seconds` by the cubic (`rbt.blendWeight`), joint by joint (`rbt.blendedBodyMotion`): carried
+/// along the floor by the two motions' steps blended (`rbt.trajectoryStepped`), root motion as a game engine plays a
+/// blend, and the arriving motion placed where the blend ends (`rbt.placementOnto`). The arriving moment is uniform
+/// over the frames of the character's own clip - or with `across_clips` of any of the run's clips - that leave the
+/// blend and two decisions after it, played at a speed of its own (`rbt.drawBlendSpeed`). The blends begin with the
+/// pushes, at the training's take-off; a character pushed, watched after a push, in its start's grace, in an aftermath
+/// or in a blend of its own takes none - nor one whose root the blend would lift or lower by more than half the
+/// termination's root height, nor one whose motion runs out before the blend ends. A character blending takes no skip.
+pub const ReferenceBlends = struct {
+    /// Blends a second at random moments; 0 gives none.
+    rate_per_second: f32 = 0,
+    /// A blend's length.
+    seconds: f32 = 0.3,
+    /// Whether the arriving moment is drawn among every clip of the run, or in the character's own.
+    across_clips: bool = false,
+};
+
 /// THE RESET CURRICULUM - SUPERMIMIC's (their `manager_terms.py`): every clip cut into bins of `bin_seconds`, each with
 /// a RETURN ESTIMATE G, the discounted return of the episodes started in it. A finished episode moves its start bin's G
 /// towards its return (`rbt.updateStartBinReturn`; an episode cut short rather than failed adds the tail it would have
 /// earned). A start draws its clip's bin from SuperMimic's mixture (`rbt.startBinProbabilities`): part uniform, part a
 /// softmax towards the bins of LOW return - the hard ones - and part that softmax's long-run average; then a frame
 /// uniform within the bin. Low return, not failure alone: a section the character survives but tracks badly is hard
-/// too. `bin_seconds` 0 turns the curriculum off (starts uniform over the clip).
+/// too. Over that mixture, BlinkMimic's starts before recent failures: a share of the starts drawn a bin before where
+/// episodes end by failure now (`rbt.StartCurriculumRule`'s failures, each bin's rate kept by the fleet's step).
+/// `bin_seconds` 0 turns the curriculum off (starts uniform over the clip).
 pub const ResetCurriculum = struct {
     bin_seconds: f32 = 0,
-    /// SuperMimic's shares, sharpness and memories (`rbt.StartCurriculumRule`).
+    /// SuperMimic's shares, sharpness and memories, and BlinkMimic's failures' share and memories
+    /// (`rbt.StartCurriculumRule`).
     rule: rbt.StartCurriculumRule = .{},
     /// The discount of the episode returns the bins keep.
     discount: f32 = 0.99,
@@ -2019,7 +2380,118 @@ fn curriculumBinStarts(
 /// own data, collision world and bridge, allocating only from its character's own arena (`Fleet.character_arenas`);
 /// and works in this - so characters stepped at once on different threads share nothing, and each comes out the
 /// number it would have alone.
+/// WHERE THE SERVO AIMS FROM (`Fleet.driveOnce`): the reference's playhead in its clip, and its blend - the motion it
+/// leaves, in `leaving_clip` - while one lasts.
+pub const ReferenceAim = struct {
+    head: rbt.ReferencePlayhead,
+    blend: rbt.ReferenceBlend = .{},
+    leaving_clip: ?*const dance.Clip = null,
+};
+
+/// A BLEND's TWO MOTIONS AS A FLEET READS THEM (`rbt.blendedBodyMotion`'s `Motions`): each motion's features where
+/// its playhead stands (`local`'s layout, between two frames as the device reads its tables'), the model's parents.
+pub const FeatureMotions = struct {
+    root: u32,
+    parents: []const u32,
+    layout: rbt.LocalLayout,
+    leaving: []const f32,
+    arriving: []const f32,
+
+    /// The body in its motion's root frame, as its features hold it (`rbt.featureMotion`).
+    pub fn localMotion(
+        motions: FeatureMotions,
+        side: rbt.BlendSide,
+        body: u32,
+    ) rbt.MovingPose {
+        const features: []const f32 = switch (side) {
+            .leaving => motions.leaving,
+            .arriving => motions.arriving,
+        };
+        const index: u32 = body - 1;
+        const layout: rbt.LocalLayout = motions.layout;
+        const position: Vec = readVecAt(features, 3 * index);
+        const axes: [6]f32 = features[layout.rotations_at + 6 * index ..][0..6].*;
+        const velocity: Vec = readVecAt(features, layout.velocities_at + 3 * index);
+        const angular: Vec = readVecAt(features, layout.angular_at + 3 * index);
+        return rbt.featureMotion(position, axes, velocity, angular);
+    }
+
+    /// The body's parent in the tree.
+    pub fn parentOf(motions: FeatureMotions, body: u32) u32 {
+        return motions.parents[body];
+    }
+};
+
+/// THE SCRATCH A REFERENCE IS EVALUATED IN (`Fleet.referenceOfClock`, `Fleet.referenceFeaturesOfClock`): the
+/// reference's state and its coordinates (in `data`); for a reference between two frames, the next frame's state and
+/// features; and for a blend, its two motions - each one's state, features and coordinates where its playhead stands,
+/// the leaving motion's first. The evaluation writes all of it and keeps nothing between calls.
+///
+/// The fleet keeps one for its own readers (`Fleet.reference`: its observation, its judgement, its step). A caller that
+/// evaluates a reference at another clock than the fleet's - the policy's goal a decision ahead - or on another thread
+/// keeps its own, so that two evaluations never write the same numbers.
+pub const ReferenceScratch = struct {
+    data: rbt.Data,
+    state: State,
+    next_state: State,
+    next_features: []f32,
+    motion_states: [2]State,
+    motion_features: [2][]f32,
+    motion_coordinates: [2][]f32,
+
+    /// Scratch for model `m`. Memory: `gpa`, freed by `deinit`.
+    pub fn init(gpa: Allocator, m: *const rbt.Model) !ReferenceScratch {
+        const feature_count: usize = localSize(m.body_count);
+        var data: rbt.Data = try .init(gpa, m);
+        errdefer data.deinit();
+        var state: State = try .init(gpa, m.body_count);
+        errdefer state.deinit(gpa);
+        var next_state: State = try .init(gpa, m.body_count);
+        errdefer next_state.deinit(gpa);
+        const next_features: []f32 = try gpa.alloc(f32, feature_count);
+        errdefer gpa.free(next_features);
+        var leaving_state: State = try .init(gpa, m.body_count);
+        errdefer leaving_state.deinit(gpa);
+        var arriving_state: State = try .init(gpa, m.body_count);
+        errdefer arriving_state.deinit(gpa);
+        const leaving_features: []f32 = try gpa.alloc(f32, feature_count);
+        errdefer gpa.free(leaving_features);
+        const arriving_features: []f32 = try gpa.alloc(f32, feature_count);
+        errdefer gpa.free(arriving_features);
+        const leaving_coordinates: []f32 = try gpa.alloc(f32, m.coordinate_count);
+        errdefer gpa.free(leaving_coordinates);
+        const arriving_coordinates: []f32 = try gpa.alloc(f32, m.coordinate_count);
+        const scratch: ReferenceScratch = .{
+            .data = data,
+            .state = state,
+            .next_state = next_state,
+            .next_features = next_features,
+            .motion_states = .{ leaving_state, arriving_state },
+            .motion_features = .{ leaving_features, arriving_features },
+            .motion_coordinates = .{ leaving_coordinates, arriving_coordinates },
+        };
+        return scratch;
+    }
+
+    /// Everything `init` allocated, back to `gpa`.
+    pub fn deinit(scratch: *ReferenceScratch, gpa: Allocator) void {
+        scratch.data.deinit();
+        scratch.state.deinit(gpa);
+        scratch.next_state.deinit(gpa);
+        gpa.free(scratch.next_features);
+        for (&scratch.motion_states, scratch.motion_features, scratch.motion_coordinates) |*motion, features, pose| {
+            motion.deinit(gpa);
+            gpa.free(features);
+            gpa.free(pose);
+        }
+    }
+};
+
 pub const DriveScratch = struct {
+    /// The reference's coordinates the servo aims at (`Fleet.driveOnce`), between two frames - and, in a blend, the
+    /// arriving motion's beside the leaving one's, before the two are blended.
+    reference_pose: []f32,
+    arriving_pose: []f32,
     targets: []f32,
     target_velocity: []f32,
     accel: []f32,
@@ -2033,6 +2505,8 @@ pub const DriveScratch = struct {
     /// Scratch for model `m`. Memory: `owned`, the fleet's.
     pub fn init(owned: Allocator, m: *const rbt.Model) !DriveScratch {
         const drive: DriveScratch = .{
+            .reference_pose = try owned.alloc(f32, m.coordinate_count),
+            .arriving_pose = try owned.alloc(f32, m.coordinate_count),
             .targets = try owned.alloc(f32, m.coordinate_count),
             .target_velocity = try owned.alloc(f32, m.dof_count),
             .accel = try owned.alloc(f32, m.dof_count),
@@ -2063,6 +2537,86 @@ pub fn secondsPerDecision(timestep: f32, decide_every: u32) f32 {
     const physics_steps: f32 = float(decide_every);
     return timestep * physics_steps;
 }
+
+/// WHICH WAY A PROBE's PUSH OR DRIFT GOES, against the character's heading (`rootHeadingRad`): four directions a
+/// quarter turn apart, counterclockwise seen from above - so the probes' starts are read apart by the side a character
+/// was pushed from, or its reference moved to, and every start gives four, not one.
+pub const PushDirection = enum(u8) {
+    ahead,
+    left,
+    behind,
+    right,
+
+    /// How many directions there are: a probe's characters per start, and its bands per speed.
+    pub const count: usize = @typeInfo(PushDirection).@"enum".field_names.len;
+
+    /// The direction's turn from the heading, in radians counterclockwise seen from above: a quarter turn each.
+    pub fn turnRad(direction: PushDirection) f32 {
+        const quarter_turns: f32 = float(@backingInt(direction));
+        return quarter_turns * 0.5 * pi;
+    }
+};
+
+/// A root's HEADING: the way it faces seen from above - `root_facing`, its facing in its own frame
+/// (`Fleet.root_facing`), turned into the world by its `rotation` - as an angle about the vertical from the world's x,
+/// counterclockwise. A root facing straight up or down has no heading, and reads one from what is left of its facing's
+/// horizontal part; the probes read it only from characters standing with their reference.
+pub fn rootHeadingRad(rotation: Quat, root_facing: Vec) f32 {
+    const facing: Vec = rotate(rotation, root_facing);
+    return atan2Rad(facing[1], facing[0]);
+}
+
+/// THE RETURN LANE's COUNTS OF ONE GROUP OF ITS RETURNS (`rbt.ReturnGroup`; `Fleet.ruled_lane`, `Fleet.student_lane`,
+/// `Fleet.plannedLane`): the episodes begun drifted and fallen, and the returns made in them.
+pub const LaneCounts = struct {
+    drifted_starts: u64 = 0,
+    fallen_starts: u64 = 0,
+    drifted_returns: u64 = 0,
+    fallen_returns: u64 = 0,
+
+    /// These counts less `other`'s, count by count: a round's, from the run's totals after it and before it; a
+    /// group's, from everyone's less the other groups'.
+    pub fn less(counts: LaneCounts, other: LaneCounts) LaneCounts {
+        const difference: LaneCounts = .{
+            .drifted_starts = counts.drifted_starts - other.drifted_starts,
+            .fallen_starts = counts.fallen_starts - other.fallen_starts,
+            .drifted_returns = counts.drifted_returns - other.drifted_returns,
+            .fallen_returns = counts.fallen_returns - other.fallen_returns,
+        };
+        return difference;
+    }
+};
+
+/// WHERE A RISE's CLIP CAME FROM, as a rise begun is counted (`Fleet.noteRiseOf`): motion capture - the motion's
+/// get-up or the get-up database's takes; one of a kinematic flow's get-ups baked as ways before the tracker
+/// (`WayMenu.flow_rises`); a live get-up, sampled from where the character itself lay and written into a slot; or a
+/// body's own rise an earlier run kept, made a way (`WayMenu.kept_rises`).
+pub const RiseOrigin = enum(u8) {
+    mocap,
+    flow,
+    live,
+    kept,
+
+    /// How many origins there are: the length of a count kept by origin.
+    pub const count: usize = @typeInfo(RiseOrigin).@"enum".field_names.len;
+};
+
+/// THE RISES BY THEIR ORIGIN (`RiseOrigin`), counted over a run (`Fleet.rises`): each rise begun; replaced by
+/// another before its character came back (a planner's choice, the rule's, or a live get-up given over the rule's
+/// rise); RETURNED - its character came back to the reference after it, in the same episode; and ended with its
+/// episode, never returned. The rises still under way are the begun less the three. What each kind of rise brings
+/// back: returned over begun less replaced.
+pub const RiseCounts = struct {
+    begun: [RiseOrigin.count]u64 = @splat(0),
+    replaced: [RiseOrigin.count]u64 = @splat(0),
+    returned: [RiseOrigin.count]u64 = @splat(0),
+    ended: [RiseOrigin.count]u64 = @splat(0),
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE FLEET: characters tracking clips on the CPU, stepping together and filling a `Replay` - the twin of the
+// device's simulator, and what the judge and the probes run.
+// ------------------------------------------------------------------------------------------------------------------
 
 /// A fleet of characters tracking clips, stepping together and filling a `Replay`.
 ///
@@ -2097,6 +2651,10 @@ pub const Fleet = struct {
         /// stiffness s, which sets its servo's spring to the law's frequency times 3^(s/4), filtered with the offsets.
         /// Off, the action is the offsets alone and every spring is at the law's frequency.
         limb_stiffness: bool = false,
+        /// How the action's joints' numbers command the servo (`CommandForm`): an offset on the reference, or a pose
+        /// command reached along each decision's ramp. A fleet commanded by pose begins each episode with its start
+        /// pose's command applied (`startEpisodeAt`).
+        command: CommandForm = .tracker,
         /// How far each ball's rotation box reaches past its captures, per rotation-vector component, in radians
         /// (`rbt.rotationBoxes`): the clamp's and the soft limit's margin.
         rotation_box_margin: f32 = 0.1745,
@@ -2107,6 +2665,21 @@ pub const Fleet = struct {
         measures_quality: bool = false,
         /// Which clip each new episode is on (`ClipAssignment`).
         clip_assignment: ClipAssignment = .random,
+        /// The first clip an episode may start on: the clips before it are JUDGED ALONE - held for whatever judges
+        /// the fleet's clips by index, never started on, never a fallen start's (`findLyingFrames`). A fleet that
+        /// trains on a kinematic flow's rollouts keeps the motion capture it is judged on first (geno_trainer's
+        /// `RunClips`); 0, every clip is trained on.
+        first_trained_clip: usize = 0,
+        /// The end of the TRAINED clips (`trainedClipEnd`): the clips from it on are A WAY's ALONE - a kinematic
+        /// flow's get-ups, which the ways' rule rises by (`WayClips.flow_rises`) - never started on, never blended
+        /// to, never a fallen start's. Null, the trained clips run to the last.
+        trained_clip_end: ?usize = null,
+        /// THE STARTS HELD FOR THE JUDGED CLIPS (`rbt.JudgedStarts`): this share of the starts on the clips before
+        /// `judged_clip_end` - the motion the judge reads and its mirror images - however many clips are trained
+        /// besides; the rest drawn over every trained clip as before. Only where the judged clips are trained on
+        /// (`first_trained_clip` 0). A share of 0, none.
+        judged_start_share: f32 = 0,
+        judged_clip_end: usize = 0,
         /// THE PHYSICS' TASKS: how many parts the characters are split into for their physics steps, each part on a
         /// thread of `Fleet.physics_io` when the fleet is given one - 1 is one loop on the calling thread, as on the
         /// web. Only the integration runs apart: recording, measuring, ending, restarting and pushing - every random
@@ -2118,10 +2691,28 @@ pub const Fleet = struct {
         /// The model's body names, indexed like its bodies (`robot_mjcf.Imported.names`) - needed only to resolve
         /// `task.contact_exempt`, which names bodies; a task that exempts nothing needs none.
         body_names: []const []const u8 = &.{},
-        /// Every reset pushed off the reference (`perturbStart`) - D5.5's perturbed starts. None by default.
+        /// Every reset pushed off the reference (`perturbStart`) - DReCon's perturbed starts. None by default.
         start_noise: StartNoise = .{},
         /// Pushes from outside (`Pushes`): none by default.
         pushes: Pushes = .{},
+        /// The reference's skips (`ReferenceSkips`): none by default.
+        skips: ReferenceSkips = .{},
+        /// The reference's blends (`ReferenceBlends`): none by default. Not with the servo's feedforward, which is the
+        /// captured clip's velocity.
+        blends: ReferenceBlends = .{},
+        /// The drifted starts (`rbt.DriftStarts`, the return lane's): none by default. A drifted episode's reference
+        /// is moved along the floor at its start (`rbt.drawStartDrift`), once the pushes have begun.
+        drift_starts: rbt.DriftStarts = .{},
+        /// The fallen starts (`rbt.FallenStarts`, the return lane's other half): none by default. A fallen episode's
+        /// character begins on one of the lying frames (`Fleet.lying_frames`), its reference the episode's drawn
+        /// moment placed on it (`placeReferenceOnCharacter`), once the pushes have begun; it is neither drifted nor
+        /// pushed at its start.
+        fallen_starts: rbt.FallenStarts = .{},
+        /// THE REFERENCE's SPEED: each episode's drawn uniform in [1 - this, 1 + this] (`rbt.drawReferenceSpeed`), the
+        /// reference played at it (`rbt.ReferencePlayhead`) - every tempo between the two from the clips as captured.
+        /// 0: every episode at the clips' own speed. Not with the servo's feedforward, which is the captured clip's
+        /// velocity (`Gains.velocity_feedforward`).
+        reference_speed_range: f32 = 0,
         /// Episodes end here even when tracking is fine, so no environment sits in one stretch of
         /// clip forever.
         max_steps: u32 = 600,
@@ -2179,6 +2770,22 @@ pub const Fleet = struct {
     clips: []const *const dance.Clip,
     /// The character's root body, from the model rather than from an assumption about index 1.
     root: usize,
+    /// The root's up axis in its own frame (`rbt.rootUpAxis`), which SuperMimic's tilt is read along.
+    root_up: Vec,
+    /// THE ROBOT's METRES AGAINST SUPERMIMIC's (`rbt.metresScale`): its root's median height over every frame of the
+    /// fleet's clips, over the G1's standing root - what SuperMimic's falls, in the G1's metres, are scaled by.
+    metres_scale: f32,
+    /// THE TASK's OWN LIMITS, as the task wrote them (`Task.termination`): the episodes' rule where the task keeps them
+    /// (`TerminationRule.task_limits`), and otherwise watched beside the rule that took their place
+    /// (`outside_own_limits`) - so that a judge whose episodes end at a fall still sees where the reference was lost.
+    own_limits: Termination,
+    /// SUPERMIMIC's FALL in the fleet's metres (`fallTermination`): the rule its episodes end at where the task asks
+    /// for it, and otherwise watched beside the task's own limits (`fallen`) - so that a probe on the task's limits
+    /// still sees which of the characters that lost the reference fell, and which drifted and stayed up.
+    fall_limits: Termination,
+    /// THE ROOT's FACING in its own frame (`rbt.rootAxisAtRest` of `Task.rest_facing`), as `root_up` is its up: the way
+    /// the character faces, once turned into the world by the root's rotation (`rootHeadingRad`).
+    root_facing: Vec,
     options: Options,
     data: []rbt.Data,
     /// A collision world and a bridge PER ENVIRONMENT. In this engine the articulated-body
@@ -2199,6 +2806,12 @@ pub const Fleet = struct {
     /// Each bin's share of the hard draws (`rbt.startBinSoftmax`), refreshed once per decision with any start, after
     /// every finished episode is folded (`refreshStartBins`) - what every start of that decision reads.
     bin_softmax: []f32,
+    /// THE STARTS BEFORE RECENT FAILURES (`rbt.StartCurriculumRule`'s failures): each bin's failure rate, and - through
+    /// a decision - how many episodes ended in each bin and how many of them by failure, folded into the rates once
+    /// every ending of the decision is counted (`foldStartBinFailures`).
+    bin_failure_rates: []f32,
+    bin_failed_counts: []f32,
+    bin_ended_counts: []f32,
     /// Each character whose episode ended this decision, restarted once all of them are folded (`step`).
     ended_this_decision: []bool,
     /// EACH CHARACTER's EPISODE, for the curriculum: the bin it started in, its discounted return so far, the
@@ -2210,12 +2823,39 @@ pub const Fleet = struct {
     episode_reward_sums: []f32,
     episode_decisions: []u32,
     bin_history_weights: []f32,
+    /// EACH CHARACTER's REFERENCE PLAYHEAD (`rbt.ReferencePlayhead`): where its reference stands in its clip and the
+    /// speed it plays at - and, kept from it at every change (`placePlayhead`), the clip time it reads: `frame`, and
+    /// `phase`, the share of the way to the next frame. At the clips' own speed the phase is always 0.
+    playheads: []rbt.ReferencePlayhead,
     frame: []u32,
+    phase: []f32,
+    /// EACH CHARACTER's REFERENCE PLACEMENT (`rbt.ReferencePlacement`) - where its motion's clip is placed in the
+    /// world: none from an episode's start, the trajectory frame a blend ended on after one (`rbt.placementOnto`) - and
+    /// its BLEND (`rbt.ReferenceBlend`), the motion it is leaving while one lasts.
+    placements: []rbt.ReferencePlacement,
+    blends: []rbt.ReferenceBlend,
+    /// HOME AND THE WAY. A character that lost its reference may be given A WAY back - another motion placed on it,
+    /// for its tracker to follow home (`beginWay`): a get-up where it lies, a walk toward where its reference went.
+    /// From then on its reference IS the way: what the servo aims at, what the policy reads as its goal, what the
+    /// reward judges and what its records hold. HOME is the reference it had: it goes on playing at its own time,
+    /// and it is what the character has to come back to - its clip (`home_clips`) and its clock (`home_clocks`), kept
+    /// and stepped beside the way while `follows_way` is set. The episode's rule - is the reference held again? - and
+    /// the gap the return's potential is made of are read against home (`homeReferenceAt`, `return_gaps`). A
+    /// character that follows no way is at home on its reference: its home is its reference's own clip and clock
+    /// (`homeClipOf`, `homeClockOf`).
+    follows_way: []bool,
+    home_clips: []usize,
+    home_clocks: []rbt.ReferenceClock,
+    /// EACH CHARACTER's GAP FROM HOME at its last decision's end (`rbt.ReturnGap`, `rbt.returnGapOf`): the floor left
+    /// to walk, the bearing and the heading left to turn, the head height left to rise.
+    return_gaps: []rbt.ReturnGap,
+    /// Ways begun since the fleet was made (`beginWay`), for a log.
+    ways_begun: u64 = 0,
     segment: []u32,
     steps: []u32,
     next_segment: u32,
-    /// The hours this fleet's training has run, told each round by the program that trains (`tellTrainingHours`:
-    /// the trainer's clock, saved with its run). 0 for a fleet nobody trains with.
+    /// The hours this fleet's training has run, told each round by the program that trains (`tellTraining`: the
+    /// trainer's clock, saved with its run). 0 for a fleet nobody trains with.
     training_hours: f32 = 0,
     /// THE PUSHES' TOP (`rbt.PushTop`): how far the range of push speeds has opened - along the training clock,
     /// held by the brake. Fully open for a fleet whose pushes have no line (`Pushes.full_hours` 0).
@@ -2224,6 +2864,40 @@ pub const Fleet = struct {
     /// perturbations it met from.
     pushes_given: u64,
     push_speed_sum: f64,
+    /// The reference's skips given, and their lengths' sum in frames.
+    skips_given: u64 = 0,
+    skip_frames_sum: u64 = 0,
+    /// The reference's blends begun.
+    blends_given: u64 = 0,
+    /// The episodes begun drifted (`Options.drift_starts`).
+    drifted_starts: u64 = 0,
+    /// The episodes begun fallen (`Options.fallen_starts`), and the table of lying frames they begin on - every lying
+    /// frame of every trained clip, in clip order (`findLyingFrames`, in the fleet's arena; none without fallen
+    /// starts). A device's tables hold the same entries in the same order (robotgpu's `ClipPoses.lying_frames`).
+    fallen_starts: u64 = 0,
+    lying_frames: []const rbt.LyingFrame = &.{},
+    /// THE RETURN LANE's COUNTS: each character's episode's kind of start (`rbt.StartKind`) - its restart's, or a
+    /// device's as its host makes the draw again (`robotgpu_host.countTrainerDecisions`) - and the returns of the
+    /// drifted and the fallen episodes, among `returns`.
+    start_kinds: []rbt.StartKind,
+    drifted_returns: u64 = 0,
+    fallen_returns: u64 = 0,
+    /// THE COUNTS BY GROUP (`rbt.ReturnGroup`): each character's episode's group - drawn as its kind is, or the
+    /// student's, as a device's host names a lane's character - and the starts and returns of the episodes drawn
+    /// ruled and of the student's, each among the totals above. The planned half's are the totals less the two
+    /// (`plannedLane`). Where no planners choose ways the halves are alike; where no student acts, its counts stay
+    /// zero.
+    start_groups: []rbt.ReturnGroup,
+    ruled_lane: LaneCounts = .{},
+    student_lane: LaneCounts = .{},
+    /// THE CHARACTERS A POSE STUDENT ACTS IN, the fleet's first, on a device with a lane (`setStudentCharacters`):
+    /// their episodes are the student's group, whatever half would be drawn for them. None by default.
+    student_characters: usize = 0,
+    /// THE RISES BY THEIR ORIGIN (`RiseOrigin`), on a device whose host gives ways (`noteRiseOf`): each character's
+    /// rise under way - the latest begun since its episode began or its last return, or none - and the run's counts
+    /// of them (`RiseCounts`): what returns each kind of rise brings back.
+    rise_origins: []?RiseOrigin,
+    rises: RiseCounts = .{},
     /// The watched pushes ended so far - kept, returned or failed - and those of them the characters came back from
     /// (`rbt.PushBrake`): the fleet's own, or a device's as its host reports them (`noteWatchedPush`).
     watched_pushes_settled: u64 = 0,
@@ -2231,13 +2905,23 @@ pub const Fleet = struct {
     rng: Random.DefaultPrng,
     replay: Replay,
     /// Per-environment scratch, allocated once.
-    reference_data: rbt.Data,
     sim_state: State,
-    reference_state: State,
+    /// THE FLEET's REFERENCE SCRATCH (`ReferenceScratch`): `reference.state` the reference of the character last read
+    /// (`referenceAt`), its coordinates in `reference.data` - what the step's judgement and quality read.
+    reference: ReferenceScratch,
+    /// HOME's REFERENCE SCRATCH: `home_reference.state` the home of the character last read (`homeReferenceAt`) - what
+    /// the step judges a character that follows a way against.
+    home_reference: ReferenceScratch,
+    /// Each clip's root pose at every frame, the clips one after another from `clip_root_starts` - the roots a blend's
+    /// trajectory frame steps by (`clipRootAt`).
+    clip_roots: []rbt.Pose,
+    clip_root_starts: []usize,
     /// Per body: exempt from `unexpected_contact` (`Task.contact_exempt`, resolved at init).
     contact_exempt: []bool,
     /// The head's body index (`Task.head_body`, resolved at init), or null: no head term.
     head: ?usize,
+    /// The contact term's two feet (`Task.contact_feet`, resolved at init), or null: the robot names none.
+    contact_feet: ?[2]usize,
     /// Scratch for a start's perturbation (`startAt`), on the calling thread.
     scratch: []f32,
     /// One physics scratch per task (`Options.physics_threads`, `DriveScratch`), and each character's flag of a
@@ -2289,6 +2973,14 @@ pub const Fleet = struct {
     /// out of clip while still with the reference is success, and counting it as an ending shortens
     /// every episode to whatever was left of the clip when it started.
     failures: []bool,
+    /// Whether each character's latest decision was outside the task's own limits (`own_limits`,
+    /// `rbt.outsideLimits`): the reference lost by them, whether or not the rule ends the episode there. Written at
+    /// every decision before a restart, as `failures` is.
+    outside_own_limits: []bool,
+    /// Whether each character's latest decision was past SuperMimic's fall (`fall_limits`), asked as
+    /// `outside_own_limits` is - in an aftermath too: a character that lost the reference may stay up through all of
+    /// it, or go down.
+    fallen: []bool,
     /// WHY each ending happened (valid where `dones` is set), and the state it ended IN - captured before
     /// the restart replaces it. A learner needs both: an episode that was LOST has no future, but one CUT
     /// SHORT - by the step cap, or a clip running out - does, and its value is the critic's value of the
@@ -2349,6 +3041,17 @@ pub const Fleet = struct {
             );
             assertf(clip.frame_count > 2, @src(), "a clip of {d} frames is too short to start in", .{clip.frame_count});
         }
+        // Starts held for the judged clips only where they are trained on, and they are clips of the fleet's.
+        const holds_judged_starts: bool = options.judged_start_share > 0;
+        const judged_are_trained: bool = options.first_trained_clip == 0 and options.judged_clip_end > 0 and
+            options.judged_clip_end <= clips.len and options.judged_start_share <= 1;
+        const judged_message: []const u8 = "a share {d} of the starts held for the clips before {d}, the first " ++
+            "trained clip {d}";
+        assertf(!holds_judged_starts or judged_are_trained, @src(), judged_message, .{
+            options.judged_start_share,
+            options.judged_clip_end,
+            options.first_trained_clip,
+        });
         const action_width: usize = actionWidth(m, options.limb_stiffness);
         const fleet: *Fleet = try gpa.create(Fleet);
         errdefer gpa.destroy(fleet);
@@ -2360,6 +3063,11 @@ pub const Fleet = struct {
             .m = undefined,
             .clips = undefined,
             .root = undefined,
+            .root_up = undefined,
+            .metres_scale = undefined,
+            .own_limits = undefined,
+            .fall_limits = undefined,
+            .root_facing = undefined,
             .options = undefined,
             .data = undefined,
             .worlds = undefined,
@@ -2369,6 +3077,9 @@ pub const Fleet = struct {
             .bin_returns = &.{},
             .bin_probabilities = &.{},
             .bin_softmax = &.{},
+            .bin_failure_rates = &.{},
+            .bin_failed_counts = &.{},
+            .bin_ended_counts = &.{},
             .ended_this_decision = &.{},
             .start_bins = &.{},
             .episode_discounted_returns = &.{},
@@ -2376,7 +3087,15 @@ pub const Fleet = struct {
             .episode_reward_sums = &.{},
             .episode_decisions = &.{},
             .bin_history_weights = &.{},
+            .playheads = undefined,
+            .placements = undefined,
+            .blends = undefined,
+            .follows_way = undefined,
+            .home_clips = undefined,
+            .home_clocks = undefined,
+            .return_gaps = undefined,
             .frame = undefined,
+            .phase = undefined,
             .segment = undefined,
             .steps = undefined,
             .next_segment = undefined,
@@ -2384,11 +3103,14 @@ pub const Fleet = struct {
             .push_speed_sum = undefined,
             .rng = undefined,
             .replay = undefined,
-            .reference_data = undefined,
             .sim_state = undefined,
-            .reference_state = undefined,
+            .reference = undefined,
+            .home_reference = undefined,
+            .clip_roots = undefined,
+            .clip_root_starts = undefined,
             .contact_exempt = undefined,
             .head = undefined,
+            .contact_feet = undefined,
             .drive_scratches = undefined,
             .drive_failed = undefined,
             .pulls = undefined,
@@ -2404,9 +3126,14 @@ pub const Fleet = struct {
             .rotation_boxes = undefined,
             .draw_seed = undefined,
             .episode_numbers = undefined,
+            .start_kinds = undefined,
+            .start_groups = undefined,
+            .rise_origins = undefined,
             .decision_number = 0,
             .dones = undefined,
             .failures = undefined,
+            .outside_own_limits = undefined,
+            .fallen = undefined,
             .ends = undefined,
             .terminal = undefined,
             .terminal_frame = undefined,
@@ -2428,6 +3155,11 @@ pub const Fleet = struct {
             .m = m,
             .clips = try owned.dupe(*const dance.Clip, clips),
             .root = rootBody(m),
+            .root_up = rbt.rootUpAxis(m.body_rest_rotation[rootBody(m)]),
+            .metres_scale = 1,
+            .own_limits = options.task.termination,
+            .fall_limits = fallTermination(options.task, 1),
+            .root_facing = rbt.rootAxisAtRest(m.body_rest_rotation[rootBody(m)], options.task.rest_facing),
             .options = options,
             .data = try owned.alloc(rbt.Data, options.envs),
             .worlds = try owned.alloc(zimrphysics.World, options.envs),
@@ -2437,13 +3169,24 @@ pub const Fleet = struct {
             .bin_returns = &.{},
             .bin_probabilities = &.{},
             .bin_softmax = &.{},
+            .bin_failure_rates = &.{},
+            .bin_failed_counts = &.{},
+            .bin_ended_counts = &.{},
             .start_bins = &.{},
             .episode_discounted_returns = &.{},
             .episode_discount_powers = &.{},
             .episode_reward_sums = &.{},
             .episode_decisions = &.{},
             .bin_history_weights = &.{},
+            .playheads = try owned.alloc(rbt.ReferencePlayhead, options.envs),
             .frame = try owned.alloc(u32, options.envs),
+            .phase = try owned.alloc(f32, options.envs),
+            .placements = try owned.alloc(rbt.ReferencePlacement, options.envs),
+            .blends = try owned.alloc(rbt.ReferenceBlend, options.envs),
+            .follows_way = try owned.alloc(bool, options.envs),
+            .home_clips = try owned.alloc(usize, options.envs),
+            .home_clocks = try owned.alloc(rbt.ReferenceClock, options.envs),
+            .return_gaps = try owned.alloc(rbt.ReturnGap, options.envs),
             .segment = try owned.alloc(u32, options.envs),
             .steps = try owned.alloc(u32, options.envs),
             .rewards = try owned.alloc(f32, options.envs),
@@ -2458,9 +3201,14 @@ pub const Fleet = struct {
             .ended_this_decision = try owned.alloc(bool, options.envs),
             .draw_seed = rbt.drawSeed(options.seed),
             .episode_numbers = try owned.alloc(u32, options.envs),
+            .start_kinds = try owned.alloc(rbt.StartKind, options.envs),
+            .start_groups = try owned.alloc(rbt.ReturnGroup, options.envs),
+            .rise_origins = try owned.alloc(?RiseOrigin, options.envs),
             .decision_number = 0,
             .dones = try owned.alloc(bool, options.envs),
             .failures = try owned.alloc(bool, options.envs),
+            .outside_own_limits = try owned.alloc(bool, options.envs),
+            .fallen = try owned.alloc(bool, options.envs),
             .ends = try owned.alloc(End, options.envs),
             .terminal = try owned.alloc(State, options.envs),
             .terminal_frame = try owned.alloc(u32, options.envs),
@@ -2472,14 +3220,16 @@ pub const Fleet = struct {
             .returned = try owned.alloc(bool, options.envs),
             .watched_push_left = try owned.alloc(u32, options.envs),
             .next_segment = 0,
-            .push_top = .startingWith(options.pushes.full_hours),
+            .push_top = .startingWith(options.pushes.full_hours, options.pushes.take_off_seconds),
             .pushes_given = 0,
             .push_speed_sum = 0,
             .rng = Random.DefaultPrng.init(options.seed),
             .replay = try Replay.init(owned, m, options.envs, options.capacity, action_width),
-            .reference_data = try rbt.Data.init(owned, m),
             .sim_state = try State.init(owned, m.body_count),
-            .reference_state = try State.init(owned, m.body_count),
+            .reference = try ReferenceScratch.init(owned, m),
+            .home_reference = try ReferenceScratch.init(owned, m),
+            .clip_roots = &.{},
+            .clip_root_starts = try owned.alloc(usize, clips.len),
             .contact_exempt = try contactExemptMask(
                 owned,
                 m.body_count,
@@ -2487,14 +3237,35 @@ pub const Fleet = struct {
                 options.body_names,
             ),
             .head = try headBody(options.task.head_body, options.body_names),
+            .contact_feet = try contactFeet(options.task.contact_feet, options.body_names),
             .scratch = try owned.alloc(f32, m.dof_count),
             .drive_scratches = try owned.alloc(DriveScratch, @max(options.physics_threads, 1)),
             .drive_failed = try owned.alloc(bool, options.envs),
             .pulls = try owned.alloc(?rbt.Pull, options.envs),
         };
         @memset(fleet.pulls, null);
+        @memset(fleet.rise_origins, null);
         @memset(fleet.episode_numbers, 0);
+        @memset(fleet.playheads, .{});
+        @memset(fleet.frame, 0);
+        @memset(fleet.phase, 0);
+        @memset(fleet.placements, .{});
+        @memset(fleet.blends, .{});
+        @memset(fleet.follows_way, false);
+        @memset(fleet.home_clips, 0);
+        @memset(fleet.home_clocks, .{});
+        @memset(fleet.return_gaps, .{});
+        // The servo's feedforward is the captured clip's velocity, at its own speed and alone.
+        const speeds_vary: bool = options.reference_speed_range > 0;
+        const blends_on: bool = options.blends.rate_per_second > 0;
+        const feedforward: bool = options.task.gains.velocity_feedforward;
+        assertf(!((speeds_vary or blends_on) and feedforward), @src(), "a reference at another speed or blended " ++
+            "with the servo's feedforward, the captured clip's velocity", .{});
         @memset(fleet.ended_this_decision, false);
+        // No decision taken yet: none lost, none outside the task's own limits, none fallen.
+        @memset(fleet.failures, false);
+        @memset(fleet.outside_own_limits, false);
+        @memset(fleet.fallen, false);
         // Each ball's rotation box over every frame of every clip (`rbt.rotationBoxes`).
         var frame_total: usize = 0;
         for (clips) |box_clip| {
@@ -2512,6 +3283,24 @@ pub const Fleet = struct {
             }
         }
         rbt.rotationBoxes(m, captured, frame_total, options.rotation_box_margin, fleet.rotation_boxes);
+        // The robot's metres against SuperMimic's, from its root's height over the same frames - a free root's third
+        // coordinate. A root fixed to the world has no height of its own to fall from: its metres are SuperMimic's.
+        const has_free_root: bool = m.joint_count > 0 and m.joint_type[0] == .free;
+        if (has_free_root) {
+            const root_height_at: usize = m.joint_first_coordinate[0] + 2;
+            const root_heights: []f32 = try gpa.alloc(f32, 2 * frame_total);
+            defer gpa.free(root_heights);
+            for (root_heights[0..frame_total], 0..) |*height, frame| {
+                height.* = captured[frame * m.coordinate_count + root_height_at];
+            }
+            const scales: SuperMimicScales = options.task.super_mimic;
+            fleet.metres_scale = rbt.metresScale(root_heights[0..frame_total], scales, root_heights[frame_total..]);
+        }
+        // THE LIMITS ITS EPISODES END AT, its metres now known (`taskTermination`): what the CPU's steps, the device's
+        // judgement (`trackingSettings`) and the planners' trouble all read from here on - and SuperMimic's fall in
+        // the same metres, watched beside them.
+        fleet.options.task.termination = taskTermination(options.task, fleet.metres_scale);
+        fleet.fall_limits = fallTermination(options.task, fleet.metres_scale);
         // Every physics task's scratch, and no collision world failed yet.
         for (fleet.drive_scratches) |*drive| {
             drive.* = try DriveScratch.init(owned, m);
@@ -2523,6 +3312,13 @@ pub const Fleet = struct {
         @memset(fleet.bin_returns, 0);
         fleet.bin_probabilities = try owned.alloc(f32, bin_count);
         fleet.bin_softmax = try owned.alloc(f32, bin_count);
+        // No failures yet, and no ending counted.
+        fleet.bin_failure_rates = try owned.alloc(f32, bin_count);
+        @memset(fleet.bin_failure_rates, 0);
+        fleet.bin_failed_counts = try owned.alloc(f32, bin_count);
+        @memset(fleet.bin_failed_counts, 0);
+        fleet.bin_ended_counts = try owned.alloc(f32, bin_count);
+        @memset(fleet.bin_ended_counts, 0);
 
         fleet.start_bins = try owned.alloc(usize, options.envs);
         @memset(fleet.start_bins, 0);
@@ -2572,10 +3368,142 @@ pub const Fleet = struct {
             }
             fleet.refreshStartBins();
         }
+        // Each clip's root pose at every frame, for the blends' steps along the floor and a fallen start's placement
+        // (`clipRootAt`) - before the first starts, which may be fallen.
+        var root_count: usize = 0;
+        for (clips, fleet.clip_root_starts) |root_clip, *root_start| {
+            root_start.* = root_count;
+            root_count += root_clip.frame_count;
+        }
+        fleet.clip_roots = try owned.alloc(rbt.Pose, root_count);
+        for (0..clips.len) |clip_index| {
+            fleet.refreshClipRoots(clip_index);
+        }
+        // The lying frames a fallen start draws from, where the fleet has fallen starts.
+        if (options.fallen_starts.share > 0) {
+            fleet.lying_frames = try fleet.findLyingFrames(owned, options.fallen_starts.lying_share);
+        }
         for (0..options.envs) |env| {
             fleet.restart(env);
         }
         return fleet;
+    }
+
+    /// The frames clip `clip_index` had at the fleet's making - the room its roots were given here, and its rows in
+    /// the simulator's tables and the learner's: a slot's frames are rewritten within it, never past it.
+    pub fn madeFrameCount(self: *const Fleet, clip_index: usize) usize {
+        const start: usize = self.clip_root_starts[clip_index];
+        const is_last: bool = clip_index + 1 == self.clip_root_starts.len;
+        const end: usize = if (is_last) self.clip_roots.len else self.clip_root_starts[clip_index + 1];
+        return end - start;
+    }
+
+    /// CLIP `clip_index`'s ROOT POSE AT EVERY FRAME (`clip_roots`), read from its frames as the fleet places its
+    /// reference (`referenceStateInto`) - at the fleet's making, and again whenever the clip's frames are rewritten in
+    /// place: a SLOT, a clip the host writes generated motion into while the run goes on
+    /// (`robotgpu_host.Sim.writeClipFrames`), keeps its place and its frame count (`madeFrameCount`), and only its
+    /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
+    /// before anything plays it.
+    pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
+        const clip: *const dance.Clip = self.clips[clip_index];
+        const made_frames: usize = self.madeFrameCount(clip_index);
+        assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, made with {d}", .{
+            clip_index,
+            clip.frame_count,
+            made_frames,
+        });
+        const roots: []rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
+        const reference: *ReferenceScratch = &self.reference;
+        for (roots, 0..) |*root_pose, frame| {
+            self.referenceStateInto(clip, @intCast(frame), &reference.data, &reference.state);
+            root_pose.* = .{
+                .pos = reference.state.positions[self.root],
+                .rot = reference.state.rotations[self.root],
+            };
+        }
+    }
+
+    /// Where the TRAINED clips end (`Options.trained_clip_end`): the clips from it on are a way's alone.
+    pub fn trainedClipEnd(self: *const Fleet) usize {
+        const end: usize = self.options.trained_clip_end orelse self.clips.len;
+        return @min(end, self.clips.len);
+    }
+
+    /// THE STARTS HELD FOR THE JUDGED CLIPS (`Options.judged_start_share`), as the start's draw takes them
+    /// (`rbt.drawStartClip`).
+    pub fn judgedStarts(self: *const Fleet) rbt.JudgedStarts {
+        const judged: rbt.JudgedStarts = .{
+            .share = self.options.judged_start_share,
+            .clip_end = @intCast(self.options.judged_clip_end),
+        };
+        return judged;
+    }
+
+    /// Whether frame `frame` of the clip whose roots are `roots` LIES: its root at most `lying_height` above the floor.
+    fn isLyingFrame(roots: []const rbt.Pose, frame: usize, lying_height: f32) bool {
+        return roots[frame].pos[2] <= lying_height;
+    }
+
+    /// The height under which a frame of the clip whose roots are `roots` lies: `lying_share` of its highest root.
+    fn lyingHeightOf(roots: []const rbt.Pose, lying_share: f32) f32 {
+        var highest_root: f32 = 0;
+        for (roots) |root| {
+            highest_root = @max(highest_root, root.pos[2]);
+        }
+        return lying_share * highest_root;
+    }
+
+    /// THE LYING FRAMES of this fleet's clips (`rbt.LyingFrame`): every frame of every trained clip whose root stands
+    /// at most `lying_share` of that clip's highest root - a get-up's time on the floor, on the back, on the side or
+    /// face down, as the clips lie - among the frames a start may take (from frame 1, a decision before the clip's
+    /// last), in clip order then frame order. Kept a frame in every few, evenly, where they are more than a table
+    /// holds (`rbt.lyingFrameStride`). Allocated from `arena`, the caller's to free with it; none where no clip lies.
+    pub fn findLyingFrames(
+        self: *const Fleet,
+        arena: Allocator,
+        lying_share: f32,
+    ) ![]rbt.LyingFrame {
+        // Among the trained clips alone: a fallen start is never on a clip the fleet is judged on alone, nor on a
+        // way's.
+        const first_trained: usize = self.options.first_trained_clip;
+        const trained_end: usize = self.trainedClipEnd();
+        const trained_clips: []const *const dance.Clip = self.clips[first_trained..trained_end];
+        const trained_root_starts: []const usize = self.clip_root_starts[first_trained..trained_end];
+        // FIRST THE COUNT, for the table's stride.
+        var lying_count: u32 = 0;
+        for (trained_clips, trained_root_starts) |clip, root_start| {
+            const roots: []const rbt.Pose = self.clip_roots[root_start..][0..clip.frame_count];
+            const lying_height: f32 = lyingHeightOf(roots, lying_share);
+            const last_start: usize = self.lastStartFrame(clip);
+            for (1..last_start + 1) |frame| {
+                lying_count += @intFromBool(isLyingFrame(roots, frame, lying_height));
+            }
+        }
+        const stride: u32 = rbt.lyingFrameStride(lying_count);
+        const kept_count: u32 = (lying_count + stride - 1) / stride;
+        const table: []rbt.LyingFrame = try arena.alloc(rbt.LyingFrame, kept_count);
+        // THEN THE TABLE: the lying frames whose place among all of them is a multiple of the stride.
+        var lying_place: u32 = 0;
+        var kept: usize = 0;
+        for (trained_clips, trained_root_starts, first_trained..) |clip, root_start, clip_index| {
+            const roots: []const rbt.Pose = self.clip_roots[root_start..][0..clip.frame_count];
+            const lying_height: f32 = lyingHeightOf(roots, lying_share);
+            const last_start: usize = self.lastStartFrame(clip);
+            for (1..last_start + 1) |frame| {
+                if (!isLyingFrame(roots, frame, lying_height)) {
+                    continue;
+                }
+                const is_kept: bool = lying_place % stride == 0;
+                lying_place += 1;
+                if (!is_kept) {
+                    continue;
+                }
+                table[kept] = .{ .clip = @intCast(clip_index), .frame = @intCast(frame) };
+                kept += 1;
+            }
+        }
+        assertf(kept == table.len, @src(), "findLyingFrames: {d} kept of a table of {d}", .{ kept, table.len });
+        return table;
     }
 
     pub fn deinit(self: *Fleet) void {
@@ -2591,7 +3519,9 @@ pub const Fleet = struct {
         for (self.character_arenas) |*character_arena| {
             character_arena.deinit();
         }
-        self.reference_data.deinit();
+        // The reference's scratch holds an `rbt.Data` too; its slices go back to the arena with it.
+        self.reference.deinit(self.arena.allocator());
+        self.home_reference.deinit(self.arena.allocator());
         const gpa: Allocator = self.gpa;
         self.arena.deinit();
         gpa.destroy(self);
@@ -2603,12 +3533,35 @@ pub const Fleet = struct {
         self.beginEpisode(env);
         const episode: u32 = self.episode_numbers[env];
         const world: u32 = @intCast(env);
-        const clip_count: u32 = @intCast(self.clips.len);
-        const clip_index: usize = switch (self.options.clip_assignment) {
-            .random => rbt.drawBelow(self.draw_seed, world, episode, .start_clip, 0, clip_count),
-            .by_character => env % self.clips.len,
+        // On the trained clips alone: those from `first_trained_clip` up to their end, as the device draws them.
+        const assignment: rbt.ClipAssignment = switch (self.options.clip_assignment) {
+            .random => .random,
+            .by_character => .by_character,
         };
+        const first_trained: u32 = @intCast(self.options.first_trained_clip);
+        const trained_end: u32 = @intCast(self.trainedClipEnd());
+        const seed: u32 = self.draw_seed;
+        const judged: rbt.JudgedStarts = self.judgedStarts();
+        const clip_index: usize =
+            rbt.drawStartClip(assignment, seed, world, episode, first_trained, trained_end, judged);
         const frame: usize = self.drawStartFrame(env, clip_index);
+        // The return lane's kind of start (`rbt.drawStartKind`), once the pushes have begun: kept for the counts of
+        // its returns.
+        const kind: rbt.StartKind = rbt.drawStartKind(self.draw_seed, world, episode, self.returnLaneStarts());
+        self.start_kinds[env] = kind;
+        const drawn_half: rbt.ReturnGroup = rbt.drawReturnGroup(self.draw_seed, world, episode);
+        self.start_groups[env] = self.groupOfNewEpisode(env, drawn_half);
+        // A FALLEN START: the character as a lying frame lies, the episode's drawn moment its reference, placed on it
+        // - and nothing more, neither pushed nor drifted.
+        if (kind == .fallen) {
+            const lying_count: u32 = @intCast(self.lying_frames.len);
+            const lying_entry: u32 = rbt.drawLyingFrame(self.draw_seed, world, episode, lying_count);
+            const lying: rbt.LyingFrame = self.lying_frames[lying_entry];
+            self.startEpisodeAt(env, lying.clip, lying.frame);
+            self.placeReferenceOnCharacter(env, clip_index, frame);
+            self.countStart(env, .fallen);
+            return;
+        }
         self.startEpisodeAt(env, clip_index, frame);
         // A start in trouble (`Pushes.start_share`): drawn only when the fleet asks for them, so a fleet without any
         // consumes its random stream as it always has.
@@ -2626,6 +3579,149 @@ pub const Fleet = struct {
                 self.push_speed_sum += top_speed;
             }
         }
+        // A DRIFTED START (`rbt.drawStartDrift`): the reference moved along the floor, the character on its own pose
+        // where it was.
+        if (kind == .drifted) {
+            const drifts: rbt.DriftStarts = self.options.drift_starts;
+            self.placements[env] = rbt.drawStartDrift(self.draw_seed, world, episode, drifts);
+            self.countStart(env, .drifted);
+        }
+    }
+
+    /// THE GROUP OF A NEW EPISODE of character `env` (`rbt.ReturnGroup`): the student's for one of the characters a
+    /// pose student acts in (`student_characters`), else `drawn_half`, the half drawn for the episode.
+    fn groupOfNewEpisode(
+        self: *const Fleet,
+        env: usize,
+        drawn_half: rbt.ReturnGroup,
+    ) rbt.ReturnGroup {
+        const is_the_students: bool = env < self.student_characters;
+        return if (is_the_students) .student else drawn_half;
+    }
+
+    /// THE FLEET TOLD ITS STUDENT's CHARACTERS: its first `count` are acted in by a pose student on a device - a
+    /// trainer's lane (`rbt.PoseCommandWorlds`). Their episodes under way, and every one begun from now on, are the
+    /// student's group (`rbt.ReturnGroup.student`): a lane's character follows no plan and is not acted by the
+    /// tracker, so its starts and returns are counted apart (`student_lane`) and the two halves of the returns
+    /// compare the tracker's alone. Told once, before the device's first decision.
+    pub fn setStudentCharacters(self: *Fleet, count: usize) void {
+        assertf(count <= self.options.envs, @src(), "setStudentCharacters: {d} of {d} characters", .{
+            count,
+            self.options.envs,
+        });
+        self.student_characters = count;
+        @memset(self.start_groups[0..count], .student);
+    }
+
+    /// THE COUNTS A GROUP's STARTS AND RETURNS ARE KEPT IN beside everyone's (`rbt.ReturnGroup`): the ruled half's
+    /// (`ruled_lane`), the student's (`student_lane`) - or none for the planned half, whose counts are everyone's less
+    /// the two (`plannedLane`).
+    fn countsOfGroup(self: *Fleet, group: rbt.ReturnGroup) ?*LaneCounts {
+        return switch (group) {
+            .planned => null,
+            .ruled => &self.ruled_lane,
+            .student => &self.student_lane,
+        };
+    }
+
+    /// A START in the return lane's counts, by its kind - and in its group's own, where character `env`'s episode was
+    /// drawn ruled or is the student's (`start_groups`, `countsOfGroup`).
+    fn countStart(self: *Fleet, env: usize, kind: rbt.StartKind) void {
+        const group_counts: ?*LaneCounts = self.countsOfGroup(self.start_groups[env]);
+        switch (kind) {
+            .ordinary => {},
+            .drifted => {
+                self.drifted_starts += 1;
+                if (group_counts) |counts| {
+                    counts.drifted_starts += 1;
+                }
+            },
+            .fallen => {
+                self.fallen_starts += 1;
+                if (group_counts) |counts| {
+                    counts.fallen_starts += 1;
+                }
+            },
+        }
+    }
+
+    /// The return lane's settings at a restart (`rbt.ReturnLaneStarts`): whether the pushes have begun, the shares of
+    /// drifted and fallen starts, and the entries of the table of lying frames the fleet found.
+    pub fn returnLaneStarts(self: *const Fleet) rbt.ReturnLaneStarts {
+        const starts: rbt.ReturnLaneStarts = .{
+            .pushes_begun = self.pushesHaveBegun(),
+            .drift_share = self.options.drift_starts.share,
+            .fallen_share = self.options.fallen_starts.share,
+            .lying_frame_count = @intCast(self.lying_frames.len),
+        };
+        return starts;
+    }
+
+    /// A RISE BEGUN for character `env`, its clip of `origin` (`RiseOrigin`), as a device's host gives it: counted
+    /// begun, and the character's rise under way from now - the one before it, if the character was still on one,
+    /// counted replaced.
+    pub fn noteRiseOf(self: *Fleet, env: usize, origin: RiseOrigin) void {
+        if (self.rise_origins[env]) |replaced_origin| {
+            self.rises.replaced[@backingInt(replaced_origin)] += 1;
+        }
+        self.rise_origins[env] = origin;
+        self.rises.begun[@backingInt(origin)] += 1;
+    }
+
+    /// A RETURN in the return lane's counts, by the kind of start of character `env`'s episode it was made in - and in
+    /// its group's own, where that episode was drawn ruled or is the student's (`countsOfGroup`); and in the rises'
+    /// counts, as the return of the rise the character was on (`noteRiseOf`), which then is over.
+    pub fn noteReturnOf(self: *Fleet, env: usize) void {
+        if (self.rise_origins[env]) |risen_origin| {
+            self.rises.returned[@backingInt(risen_origin)] += 1;
+            self.rise_origins[env] = null;
+        }
+        const group_counts: ?*LaneCounts = self.countsOfGroup(self.start_groups[env]);
+        switch (self.start_kinds[env]) {
+            .ordinary => {},
+            .drifted => {
+                self.drifted_returns += 1;
+                if (group_counts) |counts| {
+                    counts.drifted_returns += 1;
+                }
+            },
+            .fallen => {
+                self.fallen_returns += 1;
+                if (group_counts) |counts| {
+                    counts.fallen_returns += 1;
+                }
+            },
+        }
+    }
+
+    /// THE PLANNED HALF's COUNTS (`rbt.ReturnGroup`): everyone's by kind, less the ruled half's and the student's.
+    pub fn plannedLane(self: *const Fleet) LaneCounts {
+        const everyone: LaneCounts = .{
+            .drifted_starts = self.drifted_starts,
+            .fallen_starts = self.fallen_starts,
+            .drifted_returns = self.drifted_returns,
+            .fallen_returns = self.fallen_returns,
+        };
+        return everyone.less(self.ruled_lane).less(self.student_lane);
+    }
+
+    /// A DEVICE's NEW EPISODE in the return lane's counts, as its host draws the kind and the half again
+    /// (`rbt.drawStartKind`, `rbt.drawReturnGroup`): character `env`'s kind and group kept for its returns - the
+    /// group the half drawn, or the student's for one of its characters (`groupOfNewEpisode`) - its start counted as
+    /// the fleet's own restart counts it. A rise the character was still on ended with the episode before.
+    pub fn noteDeviceStart(
+        self: *Fleet,
+        env: usize,
+        kind: rbt.StartKind,
+        drawn_half: rbt.ReturnGroup,
+    ) void {
+        if (self.rise_origins[env]) |ended_origin| {
+            self.rises.ended[@backingInt(ended_origin)] += 1;
+            self.rise_origins[env] = null;
+        }
+        self.start_kinds[env] = kind;
+        self.start_groups[env] = self.groupOfNewEpisode(env, drawn_half);
+        self.countStart(env, kind);
     }
 
     /// How long one of this fleet's steps lasts: one DECISION, `Options.decide_every` physics steps of the model's
@@ -2657,6 +3753,40 @@ pub const Fleet = struct {
         rbt.foldEndedEpisode(curriculum.rule, curriculum.discount, self.bin_returns, ended);
     }
 
+    /// AN ENDED EPISODE COUNTED IN THE BIN IT ENDED IN (`rbt.StartCurriculumRule`'s failures): its home's clip's bin at
+    /// home's last frame (`rbt.binOfFrame`) - one more ending there, and one more failure if it ended by one. Home is
+    /// the reference the episode was judged against (`homeClipOf`): a way's own clip has no bin in this. The counts
+    /// are folded into the bins' failure rates once every ending of the decision is counted (`foldStartBinFailures`).
+    fn countEndingInBin(self: *Fleet, env: usize, ended_by_failure: bool) void {
+        const clip_index: usize = self.homeClipOf(env);
+        const clip: *const dance.Clip = self.clips[clip_index];
+        const bins_first: usize = self.bins_start[clip_index];
+        const bin_count: u32 = @intCast(self.bins_start[clip_index + 1] - bins_first);
+        const bin_frames: u32 = @intCast(binFrames(clip, self.options.curriculum));
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const home_frame: u32 = self.homeClockOf(env).head.clipTime(last_frame).frame;
+        const bin_in_clip: u32 = rbt.binOfFrame(home_frame, bin_frames, bin_count);
+        const bin: usize = bins_first + bin_in_clip;
+        self.bin_ended_counts[bin] += 1;
+        if (ended_by_failure) {
+            self.bin_failed_counts[bin] += 1;
+        }
+    }
+
+    /// THE DECISION's ENDINGS INTO THE BINS' FAILURE RATES (`rbt.startBinFailureAfter`), once all are counted: every
+    /// bin's rate kept at `failure_keep`, then moved toward the share of the episodes that ended in it by failure,
+    /// and the counts cleared for the next decision. Called for a decision in which some episode ended
+    /// (`restartEnded`), before the starts it makes are drawn.
+    fn foldStartBinFailures(self: *Fleet) void {
+        const rule: rbt.StartCurriculumRule = self.options.curriculum.rule;
+        for (self.bin_failure_rates, self.bin_failed_counts, self.bin_ended_counts) |*rate, *failed, *ended| {
+            const kept_rate: f32 = rate.* * rule.failure_keep;
+            rate.* = rbt.startBinFailureAfter(rule, kept_rate, failed.*, ended.*);
+            failed.* = 0;
+            ended.* = 0;
+        }
+    }
+
     /// The frame a new episode on clip `clip_index` starts at: uniform over the clip without a curriculum - one draw
     /// from the fleet's stream, as always - and with one, from its mixture (`ResetCurriculum`): uniform, toward the
     /// bins failing most now, or by the bins' long-run weights. Never the clip's first or last frame: a start needs a
@@ -2676,8 +3806,9 @@ pub const Fleet = struct {
         // within the bin by another - the character's own draws for this episode (`rbt.drawWord`).
         const softmax: []const f32 = self.bin_softmax[bins_first..bins_end];
         const long_run: []const f32 = self.bin_history_weights[bins_first..bins_end];
+        const failure_rates: []const f32 = self.bin_failure_rates[bins_first..bins_end];
         const probabilities: []f32 = self.bin_probabilities[bins_first..bins_end];
-        rbt.startBinMixture(curriculum.rule, softmax, long_run, probabilities);
+        rbt.startBinMixture(curriculum.rule, softmax, long_run, failure_rates, probabilities);
         const world: u32 = @intCast(env);
         const episode: u32 = self.episode_numbers[env];
         const bin_draw: f32 = rbt.drawUniform(self.draw_seed, world, episode, .start_frame, 1);
@@ -2706,7 +3837,7 @@ pub const Fleet = struct {
         const action_size: usize = self.action_width;
         const action: []const f32 = actions[env * action_size ..][0..action_size];
         const previous_action: []f32 = self.previous_actions[env * action_size ..][0..action_size];
-        const tracking: SuperMimicTracking = superMimicTracking(sim, self.reference_state, self.root, scales);
+        const tracking: SuperMimicTracking = superMimicTracking(sim, self.reference.state, self.root, scales);
         const action_rate: f32 = superMimicActionRate(action, previous_action);
         const joint_positions: []const f32 = self.data[env].joint_positions;
         const boxes: []const ?rbt.RotationBox = self.rotation_boxes;
@@ -2731,6 +3862,77 @@ pub const Fleet = struct {
         self.startEpisodeAt(env, clip_index, frame);
     }
 
+    /// A FALLEN START FOR CHARACTER `env`: the character as `lying_clip` lies at `lying_frame` (`startAt`, with the
+    /// start's rest and noise as any start's), and its reference `reference_frame` of `reference_clip`, placed on it.
+    /// The placement puts the reference's trajectory frame (`rbt.trajectoryOf`: its root's point on the floor and its
+    /// turn about the vertical) on the character's (`rbt.placementOnto`), so the reference stands where the character
+    /// lies, its root over the character's root, facing the character's heading.
+    ///
+    /// The heading of a body on the floor is its root's turn about the vertical (`rbt.twistAboutVertical`): what is
+    /// left of its rotation after the tilt that laid it down. A body that fell back from standing keeps the turn it
+    /// stood with - facing its feet, the way a body getting up from its back ends up facing - where the direction its
+    /// root faces, now pointing at the sky, has none (`rootHeadingRad`).
+    pub fn startFallen(
+        self: *Fleet,
+        env: usize,
+        lying_clip: usize,
+        lying_frame: usize,
+        reference_clip: usize,
+        reference_frame: usize,
+    ) void {
+        self.startAt(env, lying_clip, lying_frame);
+        self.placeReferenceOnCharacter(env, reference_clip, reference_frame);
+    }
+
+    /// CHARACTER `env`'s REFERENCE MADE `reference_frame` OF `reference_clip`, PLACED ON IT - a fallen start's second
+    /// half (`startFallen`, `restart`): the playhead moved to the frame at its own speed, and the reference's
+    /// trajectory frame put on the character's (`rbt.placementOnto`), its root over the character's root, its heading
+    /// the character's. The device's `start_fallen` does the same.
+    pub fn placeReferenceOnCharacter(
+        self: *Fleet,
+        env: usize,
+        reference_clip: usize,
+        reference_frame: usize,
+    ) void {
+        const data: *const rbt.Data = &self.data[env];
+        const character_root: rbt.Pose = .{
+            .pos = data.body_positions[self.root],
+            .rot = data.body_orientations[self.root],
+        };
+        const speed: f32 = self.playheads[env].speed;
+        self.clip_of[env] = reference_clip;
+        self.placePlayhead(env, .{ .origin = @intCast(reference_frame), .speed = speed });
+        const reference_root: rbt.Pose = self.clipRootAt(reference_clip, self.playheads[env]);
+        self.placements[env] = rbt.placementOnto(rbt.trajectoryOf(character_root), reference_root);
+        // The curriculum books the episode under the moment it is judged against, not the lying frame it began on:
+        // the lying clip's bins keep the failures of their own starts only.
+        if (self.bins_start.len > 0) {
+            self.start_bins[env] = self.startBinOf(reference_clip, reference_frame);
+        }
+    }
+
+    /// A DRIFTED START FOR CHARACTER `env`: the character on its reference at `frame` of `clip_index` (`startAt`),
+    /// then the reference moved `distance` metres along the floor, toward `direction` turned from the character's
+    /// heading (`rootHeadingRad`, `PushDirection.turnRad`) - the same pose and the same motion, somewhere else. The
+    /// reference's features are seen from its own root, so they are the same wherever it is placed; only the root
+    /// target shows the character where it went.
+    pub fn startDrifted(
+        self: *Fleet,
+        env: usize,
+        clip_index: usize,
+        frame: usize,
+        distance: f32,
+        direction: PushDirection,
+    ) void {
+        self.startAt(env, clip_index, frame);
+        const root_rotation: Quat = self.data[env].body_orientations[self.root];
+        const heading_rad: f32 = rootHeadingRad(root_rotation, self.root_facing);
+        const toward_rad: f32 = heading_rad + direction.turnRad();
+        const offset_x: f32 = distance * @cos(toward_rad);
+        const offset_y: f32 = distance * @sin(toward_rad);
+        self.placements[env] = .{ .offset_x = offset_x, .offset_y = offset_y };
+    }
+
     /// The character's next episode number: the counter of every draw its start makes (`rbt.drawWord`) - its clip, its
     /// frame, its start noise, a start in trouble. Advanced once per start, before any of them is drawn.
     fn beginEpisode(self: *Fleet, env: usize) void {
@@ -2738,8 +3940,9 @@ pub const Fleet = struct {
     }
 
     /// EVERY CHARACTER WHOSE EPISODE ENDED THIS DECISION, restarted together - after every finished episode is folded
-    /// into its start bin, with the curriculum refreshed once for the round (`refreshStartBins`), as SuperMimic's
-    /// sampler draws every start of a step in one call. No character's start depends on another's place in the step's
+    /// into its start bin and counted where it ended, with the bins' failure rates folded (`foldStartBinFailures`) and
+    /// the curriculum refreshed once for the round (`refreshStartBins`), as SuperMimic's sampler draws every start of
+    /// a step in one call. No character's start depends on another's place in the step's
     /// loop, and the device, resetting its worlds in parallel, can match it.
     fn restartEnded(self: *Fleet) void {
         const any_ended: bool = for (self.ended_this_decision) |ended| {
@@ -2751,6 +3954,7 @@ pub const Fleet = struct {
             return;
         }
         if (self.bins_start.len > 0) {
+            self.foldStartBinFailures();
             self.refreshStartBins();
         }
         for (self.ended_this_decision, 0..) |*ended, env| {
@@ -2780,10 +3984,10 @@ pub const Fleet = struct {
     }
 
     /// EVERY CLIP's MIXTURE AS RUNNING SUMS, into `out_sums`, one per bin of every clip: within each clip the bins'
-    /// probabilities as they stand now (`rbt.startBinMixture` of the clip's softmax and long-run weights), summed in
-    /// order - the first bin's probability, the first two's, up to 1 at the clip's last - restarting at each clip. A
-    /// start's bin is the first whose sum passes its draw (`drawStartFrame`); a device draws against these sums
-    /// (robotgpu's `begin_reset`), and is given them with the bins before its first decision.
+    /// probabilities as they stand now (`rbt.startBinMixture` of the clip's softmax, long-run weights and failure
+    /// rates), summed in order - the first bin's probability, the first two's, up to 1 at the clip's last -
+    /// restarting at each clip. A start's bin is the first whose sum passes its draw (`drawStartFrame`); a device
+    /// draws against these sums (robotgpu's `begin_reset`), and is given them with the bins before its first decision.
     pub fn startBinRunningSums(self: *const Fleet, out_sums: []f32) void {
         // A fleet without a curriculum has no bins, and no sums.
         if (self.bins_start.len == 0) {
@@ -2795,14 +3999,23 @@ pub const Fleet = struct {
             const bins_end: usize = self.bins_start[clip_index + 1];
             const softmax: []const f32 = self.bin_softmax[bins_first..bins_end];
             const long_run: []const f32 = self.bin_history_weights[bins_first..bins_end];
+            const failure_rates: []const f32 = self.bin_failure_rates[bins_first..bins_end];
             const clip_sums: []f32 = out_sums[bins_first..bins_end];
-            rbt.startBinMixture(rule, softmax, long_run, clip_sums);
+            rbt.startBinMixture(rule, softmax, long_run, failure_rates, clip_sums);
             var running_sum: f32 = 0;
             for (clip_sums) |*probability_then_sum| {
                 running_sum += probability_then_sum.*;
                 probability_then_sum.* = running_sum;
             }
         }
+    }
+
+    /// The curriculum's bin of a start at `frame` of clip `clip_index`: the clip's bin the frame falls in.
+    fn startBinOf(self: *const Fleet, clip_index: usize, frame: usize) usize {
+        const bin_in_clip: usize = frame / binFrames(self.clips[clip_index], self.options.curriculum);
+        const bins_first: usize = self.bins_start[clip_index];
+        const bins_end: usize = self.bins_start[clip_index + 1];
+        return @min(bins_first + bin_in_clip, bins_end - 1);
     }
 
     /// A new episode for `env` EXACTLY at `frame` of clip `clip_index`: the character put on the reference there
@@ -2812,10 +4025,7 @@ pub const Fleet = struct {
     fn startEpisodeAt(self: *Fleet, env: usize, clip_index: usize, frame: usize) void {
         // The curriculum's view of the new episode: the bin it starts in, nothing earned yet.
         if (self.bins_start.len > 0) {
-            const bin_in_clip: usize = frame / binFrames(self.clips[clip_index], self.options.curriculum);
-            const bins_first: usize = self.bins_start[clip_index];
-            const bins_end: usize = self.bins_start[clip_index + 1];
-            self.start_bins[env] = @min(bins_first + bin_in_clip, bins_end - 1);
+            self.start_bins[env] = self.startBinOf(clip_index, frame);
             self.episode_discounted_returns[env] = 0;
             self.episode_discount_powers[env] = 1;
             self.episode_reward_sums[env] = 0;
@@ -2839,7 +4049,14 @@ pub const Fleet = struct {
         const source: NoiseSource = .{ .drawn = .{ .seed = self.draw_seed, .world = world, .episode = episode } };
         const clearance: f32 = self.options.task.rest_clearance;
         perturbStart(self.m, &self.data[env], self.options.start_noise, source, clearance, self.scratch);
-        self.frame[env] = @intCast(frame);
+        // The episode's reference at its own speed, from the start's frame (`rbt.drawReferenceSpeed`).
+        const speed_range: f32 = self.options.reference_speed_range;
+        const speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
+        self.placements[env] = .{};
+        self.blends[env] = .{};
+        // A fresh episode follows no way: its reference is its home.
+        self.follows_way[env] = false;
+        self.placePlayhead(env, .{ .origin = @intCast(frame), .speed = speed });
         self.steps[env] = 0;
         // No aftermath in a fresh episode. `in_aftermath` is left alone: it describes the step just taken, and the step
         // that ends an aftermath is one of its steps, even though the episode it ended is replaced here.
@@ -2847,10 +4064,23 @@ pub const Fleet = struct {
         self.return_streaks[env] = 0;
         // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
         self.watched_push_left[env] = 0;
+        // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
+        // commanded by pose begins where its character stands: the joints' numbers applied, and the action before
+        // (the action rate's), become the pose command of the start pose (`rbt.poseCommandsOf`), its servo holding the
+        // body where the start placed it - a pose command of zero is the middle of every joint's range, a pose no start
+        // is in. The device's `start_pose_commands` begins a world so. The limbs' stiffnesses start at zero either way.
         const action_size: usize = self.action_width;
-        @memset(self.previous_actions[env * action_size ..][0..action_size], 0);
-        // The filter starts at rest: the servo aims at the reference until the policy has spoken.
-        @memset(self.applied_actions[env * action_size ..][0..action_size], 0);
+        const previous: []f32 = self.previous_actions[env * action_size ..][0..action_size];
+        const applied: []f32 = self.applied_actions[env * action_size ..][0..action_size];
+        @memset(previous, 0);
+        @memset(applied, 0);
+        if (self.options.command == .pose) {
+            const joint_numbers: usize = actionSize(self.m);
+            const start_pose: []const f32 = self.data[env].joint_positions;
+            const reach: f32 = self.options.action_scale;
+            rbt.poseCommandsOf(self.m, self.rotation_boxes, reach, start_pose, applied[0..joint_numbers]);
+            @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
+        }
         self.effort_sums[env] = .{};
         self.segment[env] = self.next_segment;
         self.next_segment += 1;
@@ -2870,15 +4100,14 @@ pub const Fleet = struct {
             rbt.forward(self.m, &self.data[env]);
             stateOf(self.m, &self.data[env], &self.sim_state);
             local(self.sim_state, self.root, out[env * size ..][0..half]);
-            self.referenceStateAt(clip, self.frame[env]);
-            local(self.reference_state, self.root, out[env * size + half ..][0..half]);
+            self.referenceFeaturesAt(clip, env, out[env * size + half ..][0..half]);
         }
     }
 
     /// The reference's whole-body state at `frame`, into a caller's `State` with a caller's
     /// scratch `Data` - so a planner can ask about frames ahead without disturbing the fleet's own.
     pub fn referenceStateInto(
-        self: *Fleet,
+        self: *const Fleet,
         clip: *const dance.Clip,
         frame: u32,
         d: *rbt.Data,
@@ -2953,22 +4182,253 @@ pub const Fleet = struct {
         }
     }
 
-    /// The reference's whole-body state at `frame`, into `reference_state`.
-    fn referenceStateAt(self: *Fleet, clip: *const dance.Clip, frame: u32) void {
-        const at: usize = @min(@as(usize, frame), clip.frame_count - 1);
+    /// ONE MOTION's REFERENCE - `clip` at the playhead `head` - into `state`, as the clip holds it, and its coordinates
+    /// into `coordinates`: at a frame at the clips' own speed, the frame's state (`referenceStateInto`); between two
+    /// frames, or at another speed, the two frames' states each body's vectors a phase of the way from the one to the
+    /// other (`interpolateState`) - the device's rule for its tables' rows, so the fleet and the device judge against
+    /// one reference - and the coordinates between the two frames' (`rbt.interpolatePose`). With `scratch`'s data and
+    /// its next state.
+    fn motionStateInto(
+        self: *const Fleet,
+        clip: *const dance.Clip,
+        head: rbt.ReferencePlayhead,
+        state: *State,
+        coordinates: []f32,
+        scratch: *ReferenceScratch,
+    ) void {
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const time: rbt.ClipTime = head.clipTime(last_frame);
         const root_len: usize = clip.nq - self.m.coordinate_count;
-        @memcpy(self.reference_data.joint_positions, clip.pose(at)[root_len..]);
-        const previous: usize = if (at == 0) 0 else at - 1;
-        rbt.differentiatePos(
-            self.m,
-            self.reference_data.joint_velocities,
-            clip.pose(previous)[root_len..],
-            clip.pose(at)[root_len..],
-            clip.frame_time,
-        );
-        self.reference_data.stage = .stale;
-        rbt.forward(self.m, &self.reference_data);
-        stateOf(self.m, &self.reference_data, &self.reference_state);
+        const from: []const f32 = clip.pose(time.frame)[root_len..];
+        self.referenceStateInto(clip, time.frame, &scratch.data, state);
+        const at_a_frame: bool = time.phase == 0 and head.speed == 1;
+        if (at_a_frame) {
+            @memcpy(coordinates, from);
+            return;
+        }
+        const next_frame: u32 = time.nextFrame();
+        self.referenceStateInto(clip, next_frame, &scratch.data, &scratch.next_state);
+        interpolateState(state.*, scratch.next_state, time.phase, head.speed, state);
+        const to: []const f32 = clip.pose(next_frame)[root_len..];
+        rbt.interpolatePose(self.m, from, to, time.phase, coordinates);
+    }
+
+    /// ONE MOTION's FEATURES - `clip` at the playhead `head` - `local`'s layout into `out`: at a frame at the clips'
+    /// own speed, the frame's own; otherwise the two frames' features, number by number a phase of the way from the one
+    /// to the other and the velocities' times the speed (`rbt.interpolateReferenceFeature`) - as the device
+    /// interpolates its tables' feature rows (robotgpu's `observe_reference`). A placement changes none of them. With
+    /// `scratch`'s data, state, next state and next features: its state is left the frame's, not the reference's.
+    fn motionFeaturesInto(
+        self: *const Fleet,
+        clip: *const dance.Clip,
+        head: rbt.ReferencePlayhead,
+        out: []f32,
+        scratch: *ReferenceScratch,
+    ) void {
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const time: rbt.ClipTime = head.clipTime(last_frame);
+        self.referenceStateInto(clip, time.frame, &scratch.data, &scratch.state);
+        local(scratch.state, self.root, out);
+        const at_a_frame: bool = time.phase == 0 and head.speed == 1;
+        if (at_a_frame) {
+            return;
+        }
+        self.referenceStateInto(clip, time.nextFrame(), &scratch.data, &scratch.next_state);
+        local(scratch.next_state, self.root, scratch.next_features);
+        const layout: rbt.LocalLayout = .of(@intCast(self.m.body_count));
+        for (out, scratch.next_features, 0..) |*number, next_number, feature| {
+            const kind: rbt.LocalFeatureKind = layout.kindOf(@intCast(feature));
+            number.* = rbt.interpolateReferenceFeature(kind, number.*, next_number, time.phase, head.speed);
+        }
+    }
+
+    /// A free root's coordinates placed in the world (`rbt.ReferencePlacement`): its position and its orientation. A
+    /// model whose root is fixed has none to place.
+    fn placeRootCoordinates(
+        self: *const Fleet,
+        placement: rbt.ReferencePlacement,
+        coordinates: []f32,
+    ) void {
+        const has_free_root: bool = self.m.joint_count > 0 and self.m.joint_type[0] == .free;
+        if (!has_free_root or placement.isNone()) {
+            return;
+        }
+        const root: rbt.JointCoordinates = rbt.readJointCoordinates(self.m, 0, coordinates);
+        const position: Vec = placement.placePoint(root.freePosition());
+        const orientation: Quat = placement.placeRotation(root.freeOrientation());
+        rbt.writeJointCoordinates(self.m, 0, .ofFree(position, orientation), coordinates);
+    }
+
+    /// THE REFERENCE PLACED in the world (`rbt.ReferencePlacement`): every body's position, rotation, velocity and
+    /// angular velocity in `scratch.state`, and the free root's coordinates in `scratch.data` - nothing else is seen
+    /// from the world. No placement moves nothing.
+    fn placeReference(
+        self: *const Fleet,
+        placement: rbt.ReferencePlacement,
+        scratch: *ReferenceScratch,
+    ) void {
+        if (placement.isNone()) {
+            return;
+        }
+        const state: State = scratch.state;
+        for (1..state.bodies()) |body| {
+            state.positions[body] = placement.placePoint(state.positions[body]);
+            state.rotations[body] = placement.placeRotation(state.rotations[body]);
+            state.velocities[body] = placement.placeDirection(state.velocities[body]);
+            state.angular[body] = placement.placeDirection(state.angular[body]);
+        }
+        self.placeRootCoordinates(placement, scratch.data.joint_positions);
+        scratch.data.stage = .stale;
+    }
+
+    /// THE BLENDED REFERENCE, into `scratch.state` and `scratch.data`'s coordinates: the blend's two motions where
+    /// their playheads stand - the one it leaves (`blend`) and the one it arrives at, `clip` at `head` - each body
+    /// joint by joint from the two motions' features, the root on the blend's trajectory frame
+    /// (`rbt.blendedBodyMotion`), each body's lowest point from the two motions' depths (`rbt.blendedLowestPoint`), and
+    /// the coordinates joint by joint (`rbt.interpolatePose`) at the blend's weight, the free root's the blended root.
+    fn blendedReferenceInto(
+        self: *const Fleet,
+        clip: *const dance.Clip,
+        head: rbt.ReferencePlayhead,
+        blend: rbt.ReferenceBlend,
+        progress: rbt.BlendProgress,
+        scratch: *ReferenceScratch,
+    ) void {
+        const leaving_clip: *const dance.Clip = self.clips[blend.leaving_clip];
+        const leaving_state: *State = &scratch.motion_states[0];
+        const arriving_state: *State = &scratch.motion_states[1];
+        self.motionStateInto(leaving_clip, blend.leaving, leaving_state, scratch.motion_coordinates[0], scratch);
+        self.motionStateInto(clip, head, arriving_state, scratch.motion_coordinates[1], scratch);
+        self.motionFeaturesInto(leaving_clip, blend.leaving, scratch.motion_features[0], scratch);
+        self.motionFeaturesInto(clip, head, scratch.motion_features[1], scratch);
+        const root: u32 = @intCast(self.root);
+        const motions: FeatureMotions = .{
+            .root = root,
+            .parents = self.m.body_parent,
+            .layout = .of(@intCast(self.m.body_count)),
+            .leaving = scratch.motion_features[0],
+            .arriving = scratch.motion_features[1],
+        };
+        var roots: [2]rbt.MovingPose = undefined;
+        for (&roots, scratch.motion_states) |*motion_root, motion_state| {
+            motion_root.* = .{
+                .pose = .{ .pos = motion_state.positions[root], .rot = motion_state.rotations[root] },
+                .velocity = motion_state.velocities[root],
+                .angular = motion_state.angular[root],
+            };
+        }
+        const trajectory: rbt.Pose = blend.trajectory.floorPose();
+        const weight: f32 = progress.weightIn(0);
+        const state: State = scratch.state;
+        state.positions[0] = arriving_state.positions[0];
+        state.rotations[0] = arriving_state.rotations[0];
+        state.velocities[0] = arriving_state.velocities[0];
+        state.angular[0] = arriving_state.angular[0];
+        state.lowest[0] = arriving_state.lowest[0];
+        for (1..state.bodies()) |body_index| {
+            const body: u32 = @intCast(body_index);
+            const blended: rbt.MovingPose =
+                rbt.blendedBodyMotion(FeatureMotions, motions, trajectory, roots[0], roots[1], body, progress);
+            state.positions[body] = blended.pose.pos;
+            state.rotations[body] = blended.pose.rot;
+            state.velocities[body] = blended.velocity;
+            state.angular[body] = blended.angular;
+            state.lowest[body] = rbt.blendedLowestPoint(
+                blended.pose.pos[2],
+                leaving_state.lowest[body],
+                leaving_state.positions[body][2],
+                arriving_state.lowest[body],
+                arriving_state.positions[body][2],
+                weight,
+            );
+        }
+        const coordinates: []f32 = scratch.data.joint_positions;
+        rbt.interpolatePose(self.m, scratch.motion_coordinates[0], scratch.motion_coordinates[1], weight, coordinates);
+        const has_free_root: bool = self.m.joint_count > 0 and self.m.joint_type[0] == .free;
+        if (has_free_root) {
+            const blended_root: rbt.JointCoordinates = .ofFree(state.positions[root], state.rotations[root]);
+            rbt.writeJointCoordinates(self.m, 0, blended_root, coordinates);
+        }
+        scratch.data.stage = .stale;
+    }
+
+    /// THE REFERENCE AT THE CLOCK `clock` - `clip` the motion it plays, or arrives at through a blend - into
+    /// `scratch.state`, and its coordinates into `scratch.data` (`motionStateInto`), placed where its motion is
+    /// (`placeReference`); or, through a blend, the blended reference (`blendedReferenceInto`) - where the blend
+    /// begins, the motion it leaves. Reads the fleet and writes only `scratch`: callers with scratches of their own may
+    /// evaluate references at once, at any clocks.
+    pub fn referenceOfClock(
+        self: *const Fleet,
+        clip: *const dance.Clip,
+        clock: rbt.ReferenceClock,
+        scratch: *ReferenceScratch,
+    ) void {
+        const head: rbt.ReferencePlayhead = clock.head;
+        const blend: rbt.ReferenceBlend = clock.blend;
+        var motion_clip: *const dance.Clip = clip;
+        var motion_head: rbt.ReferencePlayhead = head;
+        if (blend.isBlending()) {
+            const progress: rbt.BlendProgress = blend.progressAt(head.steps, self.m.opt.timestep);
+            if (progress.done > 0) {
+                self.blendedReferenceInto(clip, head, blend, progress, scratch);
+                return;
+            }
+            motion_clip = self.clips[blend.leaving_clip];
+            motion_head = blend.leaving;
+        }
+        const coordinates: []f32 = scratch.motion_coordinates[1];
+        self.motionStateInto(motion_clip, motion_head, &scratch.state, coordinates, scratch);
+        const last_frame: u32 = @intCast(motion_clip.frame_count - 1);
+        const at_a_frame: bool = motion_head.clipTime(last_frame).phase == 0 and motion_head.speed == 1;
+        if (!at_a_frame) {
+            // Its coordinates alone are current: nothing derived from them is.
+            @memcpy(scratch.data.joint_positions, coordinates);
+            scratch.data.stage = .stale;
+        }
+        self.placeReference(clock.placement, scratch);
+    }
+
+    /// THE REFERENCE OF CHARACTER `env` WHERE ITS PLAYHEAD STANDS (`referenceOfClock` at its clock), into the fleet's
+    /// own scratch: `reference.state`, and its coordinates in `reference.data`.
+    pub fn referenceAt(self: *Fleet, clip: *const dance.Clip, env: usize) void {
+        self.referenceOfClock(clip, self.clockOf(env), &self.reference);
+    }
+
+    /// THE REFERENCE's FEATURES AT THE CLOCK `clock`, `local`'s layout into `out` (`motionFeaturesInto`) - or,
+    /// through a blend, the blended reference's (`blendedReferenceInto`), each body seen from the blended root as
+    /// `local` sees any state's; where the blend begins, the motion it leaves. `clip` is the motion it plays or arrives
+    /// at; only `scratch` is written, and its state is left the reference's only through a blend.
+    pub fn referenceFeaturesOfClock(
+        self: *const Fleet,
+        clip: *const dance.Clip,
+        clock: rbt.ReferenceClock,
+        out: []f32,
+        scratch: *ReferenceScratch,
+    ) void {
+        const head: rbt.ReferencePlayhead = clock.head;
+        const blend: rbt.ReferenceBlend = clock.blend;
+        if (!blend.isBlending()) {
+            self.motionFeaturesInto(clip, head, out, scratch);
+            return;
+        }
+        const progress: rbt.BlendProgress = blend.progressAt(head.steps, self.m.opt.timestep);
+        if (progress.done == 0) {
+            self.motionFeaturesInto(self.clips[blend.leaving_clip], blend.leaving, out, scratch);
+            return;
+        }
+        self.blendedReferenceInto(clip, head, blend, progress, scratch);
+        local(scratch.state, self.root, out);
+    }
+
+    /// The reference's features of character `env` where its playhead stands (`referenceFeaturesOfClock` at its
+    /// clock), in the fleet's own scratch.
+    fn referenceFeaturesAt(
+        self: *Fleet,
+        clip: *const dance.Clip,
+        env: usize,
+        out: []f32,
+    ) void {
+        self.referenceFeaturesOfClock(clip, self.clockOf(env), out, &self.reference);
     }
 
     /// The whole-body state of a recorded frame, rebuilt by forward kinematics. `d` is scratch.
@@ -3014,6 +4474,68 @@ pub const Fleet = struct {
         clampHinges(self.m, out);
     }
 
+    /// A motion's pose `steps` physics steps ahead of the playhead `head` in `clip`, between the two frames around
+    /// that time (`rbt.interpolatePose`), held at the clip's last - into `out`. A step ahead is where its servo aims
+    /// during the step.
+    fn aimedPose(
+        m: *const rbt.Model,
+        clip: *const dance.Clip,
+        head: rbt.ReferencePlayhead,
+        steps: u32,
+        out: []f32,
+    ) void {
+        const root_len: usize = clip.nq - m.coordinate_count;
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const aimed: rbt.ClipTime = head.ahead(steps).clipTime(last_frame);
+        const aimed_from: []const f32 = clip.pose(aimed.frame)[root_len..];
+        const aimed_to: []const f32 = clip.pose(aimed.nextFrame())[root_len..];
+        rbt.interpolatePose(m, aimed_from, aimed_to, aimed.phase, out);
+    }
+
+    /// THE REFERENCE `steps` PHYSICS STEPS AHEAD of `aim`'s playhead in `clip`, into `drive.reference_pose`: its
+    /// motion's pose that far ahead (`aimedPose`); through a blend, the leaving motion's pose as far ahead and the two
+    /// joint by joint at the blend's weight there, the arriving motion's kept meanwhile in `drive.arriving_pose`.
+    /// One step ahead is where the servo aims during a step (`driveOnce`); a decision's length ahead, where the
+    /// decision's last physics step aims - the reference a decision is re-expressed against between a tracker's form
+    /// and a pose command's (`trackerOffsetsOfCommands`, `poseCommandsOfTrackerAim`), as robotgpu's
+    /// `referenceCoordinatesAhead` reads a world's.
+    fn referencePoseAhead(
+        m: *const rbt.Model,
+        clip: *const dance.Clip,
+        aim: ReferenceAim,
+        steps: u32,
+        drive: *DriveScratch,
+    ) void {
+        const head: rbt.ReferencePlayhead = aim.head;
+        aimedPose(m, clip, head, steps, drive.reference_pose);
+        if (!aim.blend.isBlending()) {
+            return;
+        }
+        const progress: rbt.BlendProgress = aim.blend.progressAt(head.steps + steps, m.opt.timestep);
+        const weight: f32 = progress.weightIn(0);
+        if (weight >= 1) {
+            return;
+        }
+        @memcpy(drive.arriving_pose, drive.reference_pose);
+        aimedPose(m, aim.leaving_clip.?, aim.blend.leaving, steps, drive.reference_pose);
+        rbt.interpolatePose(m, drive.reference_pose, drive.arriving_pose, weight, drive.reference_pose);
+    }
+
+    /// A TRACKER's TARGETS, into `drive.targets`: the offsets `applied` (a number per actuated dof) displacing
+    /// `reference_pose` (`applyAction`), each boxed ball's target then held in its box (`rbt.clampBalls`) and each
+    /// limited hinge's in its limits (`clampHinges`) - the servo never aims where no capture went.
+    fn trackerTargets(
+        self: *const Fleet,
+        reference_pose: []const f32,
+        applied: []const f32,
+        drive: *DriveScratch,
+    ) void {
+        const scale: f32 = self.options.action_scale;
+        applyAction(self.m, reference_pose, applied, scale, drive.scratch, drive.targets);
+        rbt.clampBalls(self.m, self.rotation_boxes, drive.targets);
+        clampHinges(self.m, drive.targets);
+    }
+
     /// Drive one character one frame: the action filtered into `applied` (the character's filter state,
     /// `Options.action_filter`), turned into servo targets on the reference, the servo run, the step taken, and the
     /// data left forward-current.
@@ -3026,40 +4548,56 @@ pub const Fleet = struct {
         world: *zimrphysics.World,
         bridge: *robot_physics.Bridge,
         clip: *const dance.Clip,
-        frame: u32,
+        aim: ReferenceAim,
         action: []const f32,
         applied: []f32,
+        decision_steps_taken: u32,
         effort: *rbt.EffortSums,
         drive: *DriveScratch,
         pull: ?rbt.Pull,
     ) !void {
-        const root_len: usize = clip.nq - self.m.coordinate_count;
         // The servo aims where the reference is GOING: during the step from frame i to i+1 it drives
         // toward pose i+1, as SuperTrack's PD targets do (exp(a/2 o) x k_{i+1}). Aiming at pose i left
         // every step a frame (17 ms) behind the motion it was meant to follow - and the tracking error
-        // measured after the step is against pose i+1, so aim and score now agree. Clamped at the end.
-        const at: usize = @min(@as(usize, frame) + 1, clip.frame_count - 1);
-        // The action filtered in its two parts, each at its own share: the joints' offsets (onto the reference) at
-        // `action_filter`, each limb's stiffness (into its spring) at `stiffness_filter` (`actionWidth`).
+        // measured after the step is against pose i+1, so aim and score now agree. At the playhead's
+        // speed, the pose a physics step ahead of it, between the two frames around that time
+        // (`rbt.interpolatePose`); clamped at the end. Through a blend, each motion's pose a step ahead, and the two
+        // joint by joint at the blend's weight a step ahead (`referencePoseAhead`).
+        const head: rbt.ReferencePlayhead = aim.head;
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        referencePoseAhead(self.m, clip, aim, 1, drive);
+        // The action filtered in its two parts, each at its own share (`actionWidth`): the joints' numbers - a
+        // tracker's offsets at `action_filter`; a pose command along its decision's ramp, the share of the way left
+        // that this step takes, `decision_steps_taken` of the decision's physics steps behind it
+        // (`rbt.poseRampShare`) - and each limb's stiffness (into its spring) at `stiffness_filter`.
         const joint_numbers: usize = actionSize(self.m);
-        const asked_offsets: []const f32 = action[0..joint_numbers];
+        const asked_joints: []const f32 = action[0..joint_numbers];
         const asked_stiffnesses: []const f32 = action[joint_numbers..];
-        const filtered_offsets: []f32 = applied[0..joint_numbers];
+        const filtered_joints: []f32 = applied[0..joint_numbers];
         const filtered_stiffnesses: []f32 = applied[joint_numbers..];
-        filterAction(self.options.action_filter, asked_offsets, filtered_offsets);
+        const commands_pose: bool = self.options.command == .pose;
+        const decision_steps: u32 = self.options.decide_every;
+        const joints_share: f32 = if (commands_pose)
+            rbt.poseRampShare(decision_steps_taken, decision_steps)
+        else
+            self.options.action_filter;
+        filterAction(joints_share, asked_joints, filtered_joints);
         filterAction(self.options.stiffness_filter, asked_stiffnesses, filtered_stiffnesses);
-        const applied_offsets: []const f32 = filtered_offsets;
-        const reference_pose: []const f32 = clip.pose(at)[root_len..];
+        const applied_joints: []const f32 = filtered_joints;
+        const reference_pose: []const f32 = drive.reference_pose;
         const scale: f32 = self.options.action_scale;
-        applyAction(self.m, reference_pose, applied_offsets, scale, drive.scratch, drive.targets);
-        // The balls' targets clamped into their boxes: the servo never aims where no capture went.
-        rbt.clampBalls(self.m, self.rotation_boxes, drive.targets);
+        if (commands_pose) {
+            // Each joint's command placed in its range, nothing under it - a box's or a limit's held at its ends, so
+            // no clamp follows. The free root's target is the reference's, which no servo drives.
+            rbt.poseCommandTargets(self.m, self.rotation_boxes, scale, applied_joints, reference_pose, drive.targets);
+        } else {
+            self.trackerTargets(reference_pose, applied_joints, drive);
+        }
         const stiffness_of_limbs: rbt.LimbStiffness = .{
             .limb_of_dof = self.m.dof_limb,
             .stiffness = applied[joint_numbers..],
         };
         const limbs: ?rbt.LimbStiffness = if (self.options.limb_stiffness) stiffness_of_limbs else null;
-        clampHinges(self.m, drive.targets);
         // Only when something made the data stale - a restart, a shove, a reset. Every step ENDS
         // with the stages the next one reads, and nothing writes to the data between that and
         // here, so recomputing them would produce the same numbers from the same inputs:
@@ -3088,6 +4626,7 @@ pub const Fleet = struct {
         // (It once asked for `at - 1`: at the end that was the last MOVING step's velocity, telling a joint that
         // should come to rest to keep going - and a one-frame clip underflowed.)
         const moving: ?[]const f32 = if (gains.velocity_feedforward) blk: {
+            const frame: u32 = head.clipTime(last_frame).frame;
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
             break :blk drive.target_velocity;
         } else null;
@@ -3131,29 +4670,42 @@ pub const Fleet = struct {
         rbt.comVel(self.m, d);
     }
 
-    /// Every character's physics step (`driveOnce`): split into `drive_scratches.len` tasks of consecutive characters
-    /// run on `physics_io`'s threads and waited for, or - without threads, or with one task - in one loop here. A
-    /// character's collision world failing is flagged (`drive_failed`) for the step to report.
-    fn driveEveryCharacter(self: *Fleet, actions: []const f32) void {
+    /// Every character's physics step (`driveOnce`), `decision_steps_taken` of the decision's physics steps behind it:
+    /// split into `drive_scratches.len` tasks of consecutive characters run on `physics_io`'s threads and waited for,
+    /// or - without threads, or with one task - in one loop here. A character's collision world failing is flagged
+    /// (`drive_failed`) for the step to report.
+    fn driveEveryCharacter(
+        self: *Fleet,
+        actions: []const f32,
+        decision_steps_taken: u32,
+    ) void {
         const envs: usize = self.options.envs;
         const task_count: usize = self.drive_scratches.len;
         const io: Io = self.physics_io orelse {
-            driveCharacters(self, 0, envs, actions, 0);
+            driveCharacters(self, 0, envs, actions, decision_steps_taken, 0);
             return;
         };
         if (task_count <= 1) {
-            driveCharacters(self, 0, envs, actions, 0);
+            driveCharacters(self, 0, envs, actions, decision_steps_taken, 0);
             return;
         }
         var group: Io.Group = .init;
         for (0..task_count) |task| {
             const first: usize = task * envs / task_count;
             const end: usize = (task + 1) * envs / task_count;
-            group.async(io, driveCharacters, .{ self, first, end, actions, task });
+            group.async(io, driveCharacters, .{ self, first, end, actions, decision_steps_taken, task });
         }
         group.await(io) catch |err| {
             assertUnreachable(@src(), "the physics' tasks were canceled: {s}", .{@errorName(err)});
         };
+    }
+
+    /// Where character `env`'s servo aims from (`ReferenceAim`): its playhead, its blend and the clip it leaves.
+    fn aimOf(self: *const Fleet, env: usize) ReferenceAim {
+        const blend: rbt.ReferenceBlend = self.blends[env];
+        const leaving_clip: *const dance.Clip = self.clips[blend.leaving_clip];
+        const aim: ReferenceAim = .{ .head = self.playheads[env], .blend = blend, .leaving_clip = leaving_clip };
+        return aim;
     }
 
     /// Characters [`first`, `end`)'s physics steps, in `task`'s scratch - one of `driveEveryCharacter`'s tasks.
@@ -3162,6 +4714,7 @@ pub const Fleet = struct {
         first: usize,
         end: usize,
         actions: []const f32,
+        decision_steps_taken: u32,
         task: usize,
     ) void {
         const size: usize = self.action_width;
@@ -3169,7 +4722,7 @@ pub const Fleet = struct {
         for (first..end) |env| {
             const clip: *const dance.Clip = self.clips[self.clip_of[env]];
             const action: []const f32 = actions[env * size ..][0..size];
-            const at: u32 = self.frame[env];
+            const aim: ReferenceAim = self.aimOf(env);
             const applied: []f32 = self.applied_actions[env * size ..][0..size];
             self.drive_failed[env] = false;
             const character: *rbt.Data = &self.data[env];
@@ -3177,10 +4730,65 @@ pub const Fleet = struct {
             const bridge: *robot_physics.Bridge = &self.bridges[env];
             const effort: *rbt.EffortSums = &self.effort_sums[env];
             const pull: ?rbt.Pull = self.pulls[env];
-            self.driveOnce(character, world, bridge, clip, at, action, applied, effort, drive, pull) catch {
+            self.driveOnce(
+                character,
+                world,
+                bridge,
+                clip,
+                aim,
+                action,
+                applied,
+                decision_steps_taken,
+                effort,
+                drive,
+                pull,
+            ) catch {
                 self.drive_failed[env] = true;
             };
         }
+    }
+
+    /// CHARACTER `env`'s POSE COMMAND `commands` IN A TRACKER's FORM (`rbt.trackerOffsetsOfPoseCommands`), at a
+    /// decision's start: the offsets on its reference at its playhead - where the decision before aimed on its last
+    /// physics step, a step ahead of the playhead then - that aim where `commands` aim, into `out`, a number per
+    /// actuated dof. How a policy, which reads every action as a tracker's, reads the command given before to a
+    /// character commanded by pose; robotgpu's `recordCommandAsTracker` re-expresses a record's decision so. Uses the
+    /// first task's drive scratch: never while the physics steps.
+    pub fn trackerOffsetsOfCommands(
+        self: *Fleet,
+        env: usize,
+        commands: []const f32,
+        out: []f32,
+    ) void {
+        const drive: *DriveScratch = &self.drive_scratches[0];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        referencePoseAhead(self.m, clip, self.aimOf(env), 0, drive);
+        const scale: f32 = self.options.action_scale;
+        rbt.trackerOffsetsOfPoseCommands(self.m, self.rotation_boxes, scale, drive.reference_pose, commands, out);
+    }
+
+    /// CHARACTER `env`'s TRACKER AIM AS A POSE COMMAND, at a decision's start: where the offsets `applied` (a number
+    /// per actuated dof) aim on the decision's last physics step - its reference a decision's length ahead of the
+    /// playhead, displaced by them and held in boxes and limits (`trackerTargets`) - read as a pose command
+    /// (`rbt.poseCommandsOf`), into `out`. robotgpu's `aim_pose_commands` reads a tracker world's decision so, its
+    /// physics-rate filter at 1 - the one share at which the offsets given are the offsets applied on that step, so
+    /// a fleet with a lower one is refused. Uses the first task's drive scratch: never while the physics steps.
+    pub fn poseCommandsOfTrackerAim(
+        self: *Fleet,
+        env: usize,
+        applied: []const f32,
+        out: []f32,
+    ) void {
+        const applies_what_is_given: bool = self.options.action_filter == 1;
+        assertf(applies_what_is_given, @src(), "a tracker's aim from given offsets, the physics-rate filter at {d}", .{
+            self.options.action_filter,
+        });
+        const drive: *DriveScratch = &self.drive_scratches[0];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        referencePoseAhead(self.m, clip, self.aimOf(env), self.options.decide_every, drive);
+        self.trackerTargets(drive.reference_pose, applied, drive);
+        const scale: f32 = self.options.action_scale;
+        rbt.poseCommandsOf(self.m, self.rotation_boxes, scale, drive.targets, out);
     }
 
     /// A ground to stand on: a large static box with its top face at z = 0, as the dance rungs use.
@@ -3220,11 +4828,12 @@ pub const Fleet = struct {
     /// noise, its pushes and its curriculum - everything a simulator on a device needs to run this fleet's task
     /// (robotgpu's `CpuTwin.setTracking`, the host's `Sim.setTracking`). A device mirrors a fleet in two calls, this
     /// one and its setter, and the trainer and every check build the value here: one definition.
-    /// `decision_filter` is the trainer's filter at each decision; a fleet has none of its own at that rate, so EVERY
-    /// CALL STATES IT (`.{}` for none) - a setter writes every setting it is given, and shares left unsaid would
-    /// switch a trainer's filter off. Built again whenever an option changes (a push schedule, an aftermath's
-    /// length). The rotation boxes are the fleet's own slice: the value is used while the fleet lives.
-    pub fn trackingSettings(self: *const Fleet, decision_filter: rbt.DecisionFilterShares) rbt.TrackingSettings {
+    /// `trainer_acting` is the trainer's acting at each decision - its filters and its exploration's growth with
+    /// trouble; a fleet has none of its own at that rate, so EVERY CALL STATES IT (`.{}` for none) - a setter writes
+    /// every setting it is given, and settings left unsaid would switch a trainer's filter off. Built again whenever
+    /// an option changes (a push schedule, an aftermath's length). The rotation boxes are the fleet's own slice: the
+    /// value is used while the fleet lives.
+    pub fn trackingSettings(self: *const Fleet, trainer_acting: rbt.TrainerActing) rbt.TrackingSettings {
         const task: Task = self.options.task;
         // What a device's simulator does not have: contacts other than the robot's own against the floor, a servo
         // damped toward the reference's velocity, the assist. A fleet with any of them is refused, not half-mirrored.
@@ -3239,6 +4848,22 @@ pub const Fleet = struct {
                 living_on += 1;
             }
         }
+        // THE WORLDS COMMANDED BY POSE: every one of a fleet commanded by pose (`CommandForm.pose`), else the trainer's
+        // student's lane where it names one. A lane within a fleet commanded by pose would be every world already:
+        // refused, as a caller's mistake.
+        const commands_pose: bool = self.options.command == .pose;
+        const has_lane: bool = trainer_acting.pose_lane.count > 0;
+        assertf(!(commands_pose and has_lane), @src(), "trackingSettings: a lane in a fleet commanded by pose", .{});
+        // A LANE's RECORDS ARE READ AS A TRACKER's: each is the lane's decision as the offsets that aim, on the
+        // decision's last physics step, where its command aims (robotgpu's `recordCommandAsTracker`), and the policy
+        // reads the lane's action before the same way (`tracker_actions`). A tracker given those offsets aims there
+        // on that step only where its applied action is its given one - the physics-rate filter at 1. Below 1 its
+        // applied action lags, and the lane's records would describe decisions no tracker took: refused.
+        const lane_reads_as_a_tracker: bool = !has_lane or self.options.action_filter == 1;
+        assertf(lane_reads_as_a_tracker, @src(), "trackingSettings: a student's lane with the physics-rate filter " ++
+            "at {d} - its records are a tracker's only at 1", .{self.options.action_filter});
+        const every_world: rbt.PoseCommandWorlds = .{ .first = 0, .count = @intCast(self.options.envs) };
+        const pose_worlds: rbt.PoseCommandWorlds = if (commands_pose) every_world else trainer_acting.pose_lane;
         const curriculum: ResetCurriculum = self.options.curriculum;
         const settings: rbt.TrackingSettings = .{
             .floor = .{ .friction = task.floor_friction },
@@ -3247,10 +4872,13 @@ pub const Fleet = struct {
             .action_scale = self.options.action_scale,
             .action_filter = self.options.action_filter,
             .stiffness_filter = self.options.stiffness_filter,
-            .decision_filter = decision_filter.offsets,
-            .decision_stiffness_filter = decision_filter.stiffness,
+            .decision_filter = trainer_acting.offsets,
+            .decision_stiffness_filter = trainer_acting.stiffness,
+            .decision_noise_filter = trainer_acting.noise,
+            .decision_trouble = trainer_acting.trouble,
             .limb_stiffness = if (self.options.limb_stiffness) .enabled else .disabled,
             .head = self.head,
+            .root_facing = self.root_facing,
             .episode = .{
                 .grace_steps = task.termination.grace_steps,
                 .aftermath_steps = self.options.aftermath_steps,
@@ -3269,6 +4897,9 @@ pub const Fleet = struct {
                 .random => .random,
                 .by_character => .by_character,
             },
+            .first_trained_clip = @intCast(self.options.first_trained_clip),
+            .trained_clip_end = @intCast(self.trainedClipEnd()),
+            .judged_starts = self.judgedStarts(),
             .rest_on_floor = if (task.rest_on_floor) .enabled else .disabled,
             .rest_clearance = task.rest_clearance,
             .start_noise_pose = self.options.start_noise.pose,
@@ -3280,22 +4911,56 @@ pub const Fleet = struct {
             .push_start_share = self.options.pushes.start_share,
             .push_watched_share = self.options.pushes.watchedShare(),
             .push_watch_decisions = self.options.pushes.watchDecisions(self.decisionSeconds()),
+            .drift_starts = self.options.drift_starts,
+            .fallen_share = self.options.fallen_starts.share,
             .decision_seconds = self.decisionSeconds(),
+            .skips = self.skipSettings(),
+            .blends = self.blendSettings(),
+            .reference_speed_range = self.options.reference_speed_range,
             .curriculum = if (curriculum.bin_seconds > 0) .enabled else .disabled,
             .curriculum_discount = curriculum.discount,
             .curriculum_rule = curriculum.rule,
             .curriculum_return_scale = curriculum.returnScale(),
             .rotation_boxes = self.rotation_boxes,
+            .pose_command_worlds = pose_worlds,
         };
         return settings;
     }
 
-    /// THE TRAINING HOURS TOLD (`training_hours`), and the pushes' top advanced to them (`rbt.PushTop.advanceTo`):
-    /// along the clock's line, where the last window's watched pushes allow it.
-    pub fn tellTrainingHours(self: *Fleet, hours: f32) void {
+    /// THE ACTIONS A CALLER GIVES ITS CHARACTERS, BEGUN WHERE THEIR EPISODES BEGIN: `actions`, a row per character,
+    /// made the actions the fleet applies now (`applied_actions`) - after its characters' starts, each start's own:
+    /// zero for a tracker, its servo on the reference; its start pose's command for a fleet commanded by pose
+    /// (`CommandForm.pose`), its servo holding the body where the start placed it. A caller that keeps its actions
+    /// through a filter at each decision begins the filter from them, as a device begins its worlds'
+    /// (`start_pose_commands`).
+    pub fn appliedActionsInto(self: *const Fleet, actions: []f32) void {
+        const row_count_matches: bool = actions.len == self.options.envs * self.action_width;
+        assertf(row_count_matches, @src(), "appliedActionsInto: {d} numbers, want {d} characters of {d}", .{
+            actions.len,
+            self.options.envs,
+            self.action_width,
+        });
+        @memcpy(actions, self.applied_actions[0..actions.len]);
+    }
+
+    /// THE TRAINING TOLD - its hours (`training_hours`) and its recent failures, as the program that trains counts
+    /// them: the pushes begin where the failures have passed the take-off's bar (`rbt.PushTop.beginAtTakeOff`), and
+    /// their top advances to the hours (`rbt.PushTop.advanceTo`) - along the clock's line, where the last window's
+    /// watched pushes allow it.
+    pub fn tellTraining(
+        self: *Fleet,
+        hours: f32,
+        recent_failures: rbt.RecentFailures,
+    ) void {
         self.training_hours = hours;
         const pushes: Pushes = self.options.pushes;
+        self.push_top.beginAtTakeOff(pushes.take_off_seconds, hours, recent_failures);
         self.push_top.advanceTo(pushes.brake, pushes.full_hours, hours);
+    }
+
+    /// Whether the pushes have begun (`rbt.PushTop.began_hours`).
+    pub fn pushesHaveBegun(self: *const Fleet) bool {
+        return self.push_top.hasBegun();
     }
 
     /// How far the range of push speeds has opened, from 0 to 1 (`rbt.PushTop`).
@@ -3303,17 +4968,24 @@ pub const Fleet = struct {
         return self.push_top.share;
     }
 
-    /// The top of the range open now, in m/s: the speed the hardest push drawn can have, and a start in trouble's.
+    /// The top of the range open now, in m/s: the speed the hardest push drawn can have, and a start in trouble's - 0
+    /// while the pushes wait for their take-off.
     pub fn pushTopSpeed(self: *const Fleet) f32 {
+        if (!self.pushesHaveBegun()) {
+            return 0;
+        }
         const pushes: Pushes = self.options.pushes;
         return rbt.pushSpeed(pushes.speed_min, pushes.speed_max, self.push_top.share, 1.0);
     }
 
     /// The top's speed where the clock's line stands at the hours told - what the top would be had no window held
-    /// it.
+    /// it; 0 while the pushes wait for their take-off.
     pub fn pushLineSpeed(self: *const Fleet) f32 {
+        if (!self.pushesHaveBegun()) {
+            return 0;
+        }
         const pushes: Pushes = self.options.pushes;
-        const line_share: f32 = rbt.PushTop.lineShare(pushes.full_hours, self.training_hours);
+        const line_share: f32 = self.push_top.lineShareAt(pushes.full_hours, self.training_hours);
         return rbt.pushSpeed(pushes.speed_min, pushes.speed_max, line_share, 1.0);
     }
 
@@ -3328,12 +5000,55 @@ pub const Fleet = struct {
         self.push_top.noteSettled(came_back);
     }
 
+    /// THE REFERENCE's SKIPS IN THE CLOCK's FRAMES (`rbt.SkipSettings`): the lengths' seconds as frames of the clip -
+    /// a frame a physics step - one at least; the root's bound half the termination's root height; and two decisions'
+    /// frames kept before a clip's last, so that a skip forward leaves its episode a decision to go on.
+    pub fn skipSettings(self: *const Fleet) rbt.SkipSettings {
+        const skips: ReferenceSkips = self.options.skips;
+        const frame_seconds: f32 = self.m.opt.timestep;
+        const frames_min: u32 = @max(stepsIn(skips.seconds_min, frame_seconds), 1);
+        const frames_max: u32 = @max(stepsIn(skips.seconds_max, frame_seconds), frames_min);
+        const settings: rbt.SkipSettings = .{
+            .rate_per_second = skips.rate_per_second,
+            .frames_min = frames_min,
+            .frames_max = frames_max,
+            .backward_share = skips.backward_share,
+            .root_height_most = 0.5 * self.options.task.termination.root_height,
+            .frames_kept_after = 2 * self.options.decide_every,
+        };
+        return settings;
+    }
+
+    /// The reference's root height at `frame` of `clip`: its free root's - the model's first joint, as the device's
+    /// servo reads it - or 0 for a model whose root is fixed, whose height no skip can move.
+    fn clipRootHeight(self: *const Fleet, clip: *const dance.Clip, frame: u32) f32 {
+        const has_free_root: bool = self.m.joint_count > 0 and self.m.joint_type[0] == .free;
+        if (!has_free_root) {
+            return 0;
+        }
+        const root_len: usize = clip.nq - self.m.coordinate_count;
+        const height_at: usize = root_len + self.m.joint_first_coordinate[0] + 2;
+        return clip.pose(frame)[height_at];
+    }
+
+    /// The skips as a decision draws them (`rbt.drawSkip`): the settings, begun with the pushes.
+    pub fn skipRule(self: *const Fleet) rbt.SkipRule {
+        const rule: rbt.SkipRule = .{
+            .has_begun = self.pushesHaveBegun(),
+            .skips = self.skipSettings(),
+            .decision_seconds = self.decisionSeconds(),
+            .grace_steps = self.options.task.termination.grace_steps,
+        };
+        return rule;
+    }
+
     /// The pushes as a decision draws them (`rbt.drawPush`): the settings, the top as far as it has opened, and the
     /// brake's watch in decisions.
     pub fn pushRule(self: *const Fleet) rbt.PushRule {
         const pushes: Pushes = self.options.pushes;
         const decision_seconds: f32 = self.decisionSeconds();
         const rule: rbt.PushRule = .{
+            .has_begun = self.pushesHaveBegun(),
             .every = pushes.every,
             .rate_per_second = pushes.rate_per_second,
             .speed_min = pushes.speed_min,
@@ -3374,25 +5089,349 @@ pub const Fleet = struct {
         self.next_segment += 1;
     }
 
-    /// Character `env`'s reference a frame on - except, where episodes do not restart (`Options.restarts_episodes`),
-    /// at its clip's last frame with a goal after it: there the reference holds still and the character goes on
-    /// tracking its last pose, until someone restarts it.
-    fn advanceReferenceFrame(self: *Fleet, env: usize) void {
-        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
-        const last_held_frame: usize = clip.frame_count - 2;
-        const holds: bool = !self.options.restarts_episodes and self.frame[env] >= last_held_frame;
-        if (holds) {
-            return;
+    /// Character `env`'s reference a physics step on (`clockStepped`). The fleet's step calls it after each physics
+    /// step; a check may move a reference alone.
+    pub fn advanceReferenceFrame(self: *Fleet, env: usize) void {
+        const stepped: rbt.ReferenceClock = self.clockStepped(self.clip_of[env], self.clockOf(env));
+        self.placePlayhead(env, stepped.head);
+        self.placements[env] = stepped.placement;
+        self.blends[env] = stepped.blend;
+        // Home plays on at its own time beside a way (`beginWay`).
+        if (self.follows_way[env]) {
+            self.home_clocks[env] = self.clockStepped(self.home_clips[env], self.home_clocks[env]);
         }
-        self.frame[env] += 1;
     }
 
-    /// One PHYSICS STEP for every character, in tasks when the fleet has threads (`Options.physics_threads`) - each
+    /// CHARACTER `env`'s REFERENCE CLOCK (`rbt.ReferenceClock`): its playhead, its placement and its blend - everything
+    /// that says where its reference stands.
+    pub fn clockOf(self: *const Fleet, env: usize) rbt.ReferenceClock {
+        const clock: rbt.ReferenceClock = .{
+            .head = self.playheads[env],
+            .placement = self.placements[env],
+            .blend = self.blends[env],
+        };
+        return clock;
+    }
+
+    /// THE CLIP CHARACTER `env`'s HOME PLAYS, or arrives at through a blend: the one it left for a way (`beginWay`),
+    /// and its reference's own while it follows none.
+    pub fn homeClipOf(self: *const Fleet, env: usize) usize {
+        return if (self.follows_way[env]) self.home_clips[env] else self.clip_of[env];
+    }
+
+    /// CHARACTER `env`'s HOME CLOCK (`rbt.ReferenceClock`): where the reference it has to come back to stands - kept
+    /// and stepped beside a way, and its reference's own clock while it follows none.
+    pub fn homeClockOf(self: *const Fleet, env: usize) rbt.ReferenceClock {
+        return if (self.follows_way[env]) self.home_clocks[env] else self.clockOf(env);
+    }
+
+    /// CHARACTER `env`'s HOME WHERE ITS CLOCK STANDS (`referenceOfClock` at `homeClockOf`), into home's own scratch:
+    /// `home_reference.state`. The fleet's `reference` scratch is left as it is.
+    pub fn homeReferenceAt(self: *Fleet, env: usize) void {
+        const home_clip: *const dance.Clip = self.clips[self.homeClipOf(env)];
+        self.referenceOfClock(home_clip, self.homeClockOf(env), &self.home_reference);
+    }
+
+    /// CHARACTER `env`'s OWN TRAJECTORY FRAME (`rbt.trajectoryOf` of its root): the point of the floor under its root,
+    /// turned to its heading - where a way that is placed on the character itself is put (`rbt.Way.trajectory`).
+    pub fn characterTrajectory(self: *const Fleet, env: usize) rbt.Pose {
+        const data: *const rbt.Data = &self.data[env];
+        const character_root: rbt.Pose = .{
+            .pos = data.body_positions[self.root],
+            .rot = data.body_orientations[self.root],
+        };
+        return rbt.trajectoryOf(character_root);
+    }
+
+    /// WHETHER CHARACTER `env` CAN BE GIVEN A WAY NOW (`beginWay`): only outside a blend. A blend lasts a fraction of a
+    /// second, and a home that never blends is a clock and a placement alone - on the fleet and on a device alike.
+    pub fn canBeginWay(self: *const Fleet, env: usize) bool {
+        return !self.blends[env].isBlending();
+    }
+
+    /// A WAY BEGUN FOR CHARACTER `env` (`rbt.Way`), which must be outside a blend (`canBeginWay`): its reference CUT to
+    /// the way's frame of the way's clip, played at the way's speed and placed with its trajectory frame on the way's.
+    /// If the character followed no way, the reference it leaves becomes its HOME: its clip and its clock - a
+    /// playhead and a placement, never a blend - kept and stepped from here on (`advanceReferenceFrame`), judged
+    /// against (`step`) and gone back to (`returnHome`). A character already on a way keeps the home it has: a second
+    /// way replaces the first. The character's own state is untouched. A device does the same (robotgpu's
+    /// `begin_ways`).
+    pub fn beginWay(self: *Fleet, env: usize, way: rbt.Way) void {
+        assertf(self.canBeginWay(env), @src(), "beginWay: character {d} is in a blend", .{env});
+        if (!self.follows_way[env]) {
+            self.home_clips[env] = self.clip_of[env];
+            self.home_clocks[env] = self.clockOf(env);
+            self.follows_way[env] = true;
+        }
+        const way_clip: usize = way.clip;
+        self.clip_of[env] = way_clip;
+        self.blends[env] = .{};
+        self.placePlayhead(env, .{ .origin = way.frame, .speed = way.speed });
+        const way_root_in_its_clip: rbt.Pose = self.clipRootAt(way_clip, self.playheads[env]);
+        const way_trajectory: rbt.Pose = way.trajectory.floorPose();
+        self.placements[env] = rbt.placementOnto(way_trajectory, way_root_in_its_clip);
+        self.ways_begun += 1;
+    }
+
+    /// CHARACTER `env`'s REFERENCE CUT BACK TO ITS HOME, where home has got to while the way was followed: home's
+    /// clip, its playhead, its placement and its blend become the reference's again, and the character follows no
+    /// way. Nothing for a character that follows none. The character's own state is untouched: whether it is back is
+    /// the judgement's to say, from the next decision's error.
+    pub fn returnHome(self: *Fleet, env: usize) void {
+        if (!self.follows_way[env]) {
+            return;
+        }
+        const home_clock: rbt.ReferenceClock = self.home_clocks[env];
+        self.clip_of[env] = self.home_clips[env];
+        self.placePlayhead(env, home_clock.head);
+        self.placements[env] = home_clock.placement;
+        self.blends[env] = home_clock.blend;
+        self.follows_way[env] = false;
+    }
+
+    /// THE GAP BETWEEN A CHARACTER's STATE `character` AND ITS HOME's STATE `home` (`rbt.returnGapOf`): the two roots,
+    /// the two heads' heights - the roots' own for a robot judged without a head - read along the root's facing.
+    pub fn gapFromHome(self: *const Fleet, character: State, home: State) rbt.ReturnGap {
+        const head_or_root: usize = self.head orelse self.root;
+        const root: usize = self.root;
+        const character_root: rbt.Pose = .{ .pos = character.positions[root], .rot = character.rotations[root] };
+        const home_root: rbt.Pose = .{ .pos = home.positions[root], .rot = home.rotations[root] };
+        const character_head_height: f32 = character.positions[head_or_root][2];
+        const home_head_height: f32 = home.positions[head_or_root][2];
+        return rbt.returnGapOf(
+            character_root,
+            character_head_height,
+            home_root,
+            home_head_height,
+            self.root_facing,
+        );
+    }
+
+    /// THE CLOCK `clock` A PHYSICS STEP ON, clip `clip_index` the motion it plays or arrives at - the one definition
+    /// of a reference's step (`advanceReferenceFrame`, `clockAhead`). Its playhead a step on at its speed; through a
+    /// blend, the clock's step (`rbt.ReferenceClock.blendStepped`) on the two motions' roots as the clips hold them -
+    /// its trajectory frame stepped, both motions a step on, and the blend done, the arriving motion placed on the
+    /// frame it has carried to. Except where episodes do not restart (`Options.restarts_episodes`), at the clip's last
+    /// frame with a goal after it: there the clock holds still, and the character goes on tracking its last pose until
+    /// someone restarts it.
+    fn clockStepped(
+        self: *const Fleet,
+        clip_index: usize,
+        clock: rbt.ReferenceClock,
+    ) rbt.ReferenceClock {
+        const clip: *const dance.Clip = self.clips[clip_index];
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const last_held_frame: u32 = last_frame - 1;
+        const frame: u32 = clock.head.clipTime(last_frame).frame;
+        const holds: bool = !self.options.restarts_episodes and frame >= last_held_frame;
+        if (holds) {
+            return clock;
+        }
+        if (!clock.blend.isBlending()) {
+            var stepped: rbt.ReferenceClock = clock;
+            stepped.head = clock.head.ahead(1);
+            return stepped;
+        }
+        const roots: rbt.BlendStepRoots = self.blendStepRoots(clip_index, clock);
+        return clock.blendStepped(roots, self.m.opt.timestep);
+    }
+
+    /// CHARACTER `env`'s REFERENCE CLOCK `steps` PHYSICS STEPS ON (`clockStepped`, step after step): where its
+    /// reference will stand after them, a blend stepped and past its end its arriving motion placed - nothing of the
+    /// fleet moved. A decision's steps on is where the decision's physics will have brought the reference: the
+    /// policy's goal (robot_track_resident's `supertrackFeaturesInto`), and the clock of the record the decision's end
+    /// writes, from which the learner reads that goal back. A blend or a skip a later decision draws, it cannot see.
+    pub fn clockAhead(self: *const Fleet, env: usize, steps: u32) rbt.ReferenceClock {
+        return self.clockCarried(self.clip_of[env], self.clockOf(env), steps);
+    }
+
+    /// The clock `clock` - clip `clip_index` the motion it plays or arrives at - carried `steps` physics steps on
+    /// (`clockStepped`, step after step): any clock a record holds, carried as the fleet would carry it with nothing
+    /// drawn between.
+    pub fn clockCarried(
+        self: *const Fleet,
+        clip_index: usize,
+        clock: rbt.ReferenceClock,
+        steps: u32,
+    ) rbt.ReferenceClock {
+        var carried: rbt.ReferenceClock = clock;
+        for (0..steps) |_| {
+            carried = self.clockStepped(clip_index, carried);
+        }
+        return carried;
+    }
+
+    /// The roots a blend's physics step reads (`rbt.BlendStepRoots`): the leaving motion's and the arriving clip
+    /// `arriving_clip`'s, each at its playhead and a step on (`clipRootAt`).
+    fn blendStepRoots(
+        self: *const Fleet,
+        arriving_clip: usize,
+        clock: rbt.ReferenceClock,
+    ) rbt.BlendStepRoots {
+        const leaving_clip: usize = clock.blend.leaving_clip;
+        const roots: rbt.BlendStepRoots = .{
+            .leaving_from = self.clipRootAt(leaving_clip, clock.blend.leaving),
+            .leaving_to = self.clipRootAt(leaving_clip, clock.blend.leaving.ahead(1)),
+            .arriving_from = self.clipRootAt(arriving_clip, clock.head),
+            .arriving_to = self.clipRootAt(arriving_clip, clock.head.ahead(1)),
+        };
+        return roots;
+    }
+
+    /// The root's pose of clip `clip_index` at the playhead `head` - held at the clip's last frame - as the clip holds
+    /// it: between the two frames around its time, its position on the line and its rotation along the arc
+    /// (`rbt.poseBetween`, the rule of the reference between two frames).
+    fn clipRootAt(
+        self: *const Fleet,
+        clip_index: usize,
+        head: rbt.ReferencePlayhead,
+    ) rbt.Pose {
+        const clip: *const dance.Clip = self.clips[clip_index];
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const time: rbt.ClipTime = head.clipTime(last_frame);
+        const roots: []const rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
+        return rbt.poseBetween(roots[time.frame], roots[time.nextFrame()], time.phase);
+    }
+
+    /// The blends as a decision draws them (`rbt.drawBlend`), in physics steps and frames: a blend's steps; the most
+    /// its root may rise or fall, as a skip's; and the frames its arriving moment must leave after it - the blend's at
+    /// the fastest speed, and two decisions.
+    pub fn blendSettings(self: *const Fleet) rbt.BlendSettings {
+        const blends: ReferenceBlends = self.options.blends;
+        const step_seconds: f32 = self.m.opt.timestep;
+        const steps: u32 = @max(stepsIn(blends.seconds, step_seconds), 1);
+        const blend_frames: u32 = rbt.framesReadAhead(steps, self.options.reference_speed_range);
+        const settings: rbt.BlendSettings = .{
+            .rate_per_second = blends.rate_per_second,
+            .steps = steps,
+            .root_height_most = 0.5 * self.options.task.termination.root_height,
+            .frames_kept_after = blend_frames + 2 * self.options.decide_every,
+            .across_clips = blends.across_clips,
+        };
+        return settings;
+    }
+
+    /// The blends as a decision draws them: their settings, begun with the pushes (`rbt.BlendRule`).
+    pub fn blendRule(self: *const Fleet) rbt.BlendRule {
+        const rule: rbt.BlendRule = .{
+            .has_begun = self.pushesHaveBegun(),
+            .blends = self.blendSettings(),
+            .decision_seconds = self.decisionSeconds(),
+            .grace_steps = self.options.task.termination.grace_steps,
+            .first_trained_clip = @intCast(self.options.first_trained_clip),
+        };
+        return rule;
+    }
+
+    /// CHARACTER `env`'s REFERENCE BLENDED INTO `frame` of clip `clip_index`, played at `speed`, over `steps` physics
+    /// steps: the motion it plays now becomes the one it leaves, its trajectory frame the blend's first (its root's,
+    /// where it is placed: `rbt.trajectoryOf`), and the arriving motion its clip and playhead.
+    pub fn startBlend(
+        self: *Fleet,
+        env: usize,
+        clip_index: usize,
+        frame: u32,
+        speed: f32,
+        steps: u32,
+    ) void {
+        const leaving_clip: usize = self.clip_of[env];
+        const leaving: rbt.ReferencePlayhead = self.playheads[env];
+        const placed_root: rbt.Pose = self.placements[env].placePose(self.clipRootAt(leaving_clip, leaving));
+        self.blends[env] = .{
+            .leaving_clip = @intCast(leaving_clip),
+            .leaving = leaving,
+            .steps = steps,
+            .trajectory = .ofFloorPose(rbt.trajectoryOf(placed_root)),
+        };
+        self.clip_of[env] = clip_index;
+        self.placePlayhead(env, .{ .origin = frame, .speed = speed });
+        self.blends_given += 1;
+    }
+
+    /// A BLEND FOR CHARACTER `env` AT DECISION `decision`, if one is drawn (`rbt.drawBlend`) and kept: its frame in its
+    /// clip (`rbt.drawBlendFrame`), its root within reach (`rbt.blendKeepsTheRoot`), the motion it leaves lasting the
+    /// blend, its speed its own (`rbt.drawBlendSpeed`).
+    fn tryBlend(
+        self: *Fleet,
+        env: usize,
+        decision: u32,
+        rule: rbt.BlendRule,
+        in_aftermath: bool,
+    ) void {
+        // A character on a way draws no blend: its reference is the way, and its home never blends. The draws are
+        // keyed by the world and the decision, so a draw not made shifts no other.
+        if (self.follows_way[env]) {
+            return;
+        }
+        const world: u32 = @intCast(env);
+        const clip_now: usize = self.clip_of[env];
+        const drawn: rbt.DrawnBlend = rbt.drawBlend(
+            rule,
+            self.draw_seed,
+            world,
+            decision,
+            self.steps[env],
+            @intCast(clip_now),
+            @intCast(self.trainedClipEnd()),
+            self.watched_push_left[env],
+            in_aftermath,
+            self.blends[env].isBlending(),
+        );
+        if (!drawn.is_blended) {
+            return;
+        }
+        const arriving_frames: u32 = @intCast(self.clips[drawn.clip].frame_count);
+        const kept_after: u32 = rule.blends.frames_kept_after;
+        const placed: rbt.DrawnBlend =
+            rbt.drawBlendFrame(drawn, self.draw_seed, world, decision, arriving_frames, kept_after);
+        if (!placed.is_blended) {
+            return;
+        }
+        const frame: u32 = placed.frame;
+        const head: rbt.ReferencePlayhead = self.playheads[env];
+        const leaving_last: u32 = @intCast(self.clips[clip_now].frame_count - 1);
+        if (head.reachesPast(rule.blends.steps, leaving_last)) {
+            return;
+        }
+        const root_now: rbt.Pose = self.clipRootAt(clip_now, head);
+        const root_then: rbt.Pose = self.clipRootAt(drawn.clip, .{ .origin = frame });
+        if (!rbt.blendKeepsTheRoot(rule.blends, root_now.pos[2], root_then.pos[2])) {
+            return;
+        }
+        const speed: f32 = rbt.drawBlendSpeed(self.draw_seed, world, decision, self.options.reference_speed_range);
+        self.startBlend(env, drawn.clip, frame, speed, rule.blends.steps);
+    }
+
+    /// CHARACTER `env`'s PLAYHEAD SET, and the clip time it reads with it (`frame`, `phase`) - the one way a
+    /// character's reference moves: a start, a physics step, a skip, or a check placing it.
+    pub fn placePlayhead(self: *Fleet, env: usize, head: rbt.ReferencePlayhead) void {
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        const last_frame: u32 = @intCast(clip.frame_count - 1);
+        const time: rbt.ClipTime = head.clipTime(last_frame);
+        self.playheads[env] = head;
+        self.frame[env] = time.frame;
+        self.phase[env] = time.phase;
+    }
+
+    /// Character `env`'s reference placed at `frame` of its clip, at the speed it plays at, its steps begun again - a
+    /// caller putting a character on its reference by hand, as a viewer or a check does.
+    pub fn placeReferenceAt(self: *Fleet, env: usize, frame: u32) void {
+        const speed: f32 = self.playheads[env].speed;
+        self.placePlayhead(env, .{ .origin = frame, .speed = speed });
+    }
+
+    /// Where character `env`'s reference stands in its clip (`placePlayhead`'s frame and phase).
+    pub fn clipTimeOf(self: *const Fleet, env: usize) rbt.ClipTime {
+        return .{ .frame = self.frame[env], .phase = self.phase[env] };
+    }
+
+    /// One PHYSICS STEP for every character, `decision_steps_taken` of the decision's physics steps behind it (a pose
+    /// command's ramp reads them: `driveOnce`), in tasks when the fleet has threads (`Options.physics_threads`) - each
     /// task touches only its character's own data, world and bridge, and its own scratch - and checked LOUDLY: a
     /// collision world that quietly stops working leaves a character quietly falling through the floor, which is
     /// exactly the failure this coupling was added for.
-    fn physicsStep(self: *Fleet, actions: []const f32) void {
-        self.driveEveryCharacter(actions);
+    fn physicsStep(self: *Fleet, actions: []const f32, decision_steps_taken: u32) void {
+        self.driveEveryCharacter(actions, decision_steps_taken);
         for (self.drive_failed[0..self.options.envs], 0..) |failed, env| {
             if (failed) {
                 assertUnreachable(@src(), "the collision world failed mid-step: character {d}", .{env});
@@ -3408,8 +5447,11 @@ pub const Fleet = struct {
         // This decision's number: the counter of its pushes' draws (`rbt.drawWord`).
         self.decision_number +%= 1;
         const decision: u32 = self.decision_number;
-        // The pushes as this decision draws them: the top where the training clock and the brake have brought it.
+        // The pushes as this decision draws them: the top where the training clock and the brake have brought it; the
+        // reference's skips beside them.
         const push_rule: rbt.PushRule = self.pushRule();
+        const skip_rule: rbt.SkipRule = self.skipRule();
+        const blend_rule: rbt.BlendRule = self.blendRule();
         assertf(actions.len == self.options.envs * size, @src(), "actions are {d} long, want {d}", .{
             actions.len,
             self.options.envs * size,
@@ -3431,26 +5473,32 @@ pub const Fleet = struct {
                 d.joint_positions,
                 d.joint_velocities,
                 action,
-                at,
-                @intCast(self.clip_of[env]),
+                .{
+                    .clip = @intCast(self.clip_of[env]),
+                    .frame = at,
+                    .playhead = self.playheads[env],
+                    .placement = self.placements[env],
+                    .blend = self.blends[env],
+                },
                 self.segment[env],
                 self.steps[env],
                 self.aftermath_steps_left[env] > 0,
             );
         }
-        // THE CLOCK (`Options.decide_every`): the decision's targets held for each of its physics steps, every
+        // THE CLOCK (`Options.decide_every`): the decision's action given for each of its physics steps, every
         // character's reference advancing a frame after each but the last, so the servo follows the moving reference
         // within the decision; the last physics step is the one measured below, its frame counted with the decision's.
-        // With a clock of 1 the loop never runs.
+        // Each step is told how many of the decision's came before it, where a pose command's ramp stands. With a clock
+        // of 1 the loop never runs.
         const physics_steps: u32 = self.options.decide_every;
         var physics_step: u32 = 1;
         while (physics_step < physics_steps) : (physics_step += 1) {
-            self.physicsStep(actions);
+            self.physicsStep(actions, physics_step - 1);
             for (0..self.options.envs) |env| {
                 self.advanceReferenceFrame(env);
             }
         }
-        self.physicsStep(actions);
+        self.physicsStep(actions, physics_steps - 1);
         for (0..self.options.envs) |env| {
             const clip: *const dance.Clip = self.clips[self.clip_of[env]];
             const d: *rbt.Data = &self.data[env];
@@ -3458,24 +5506,37 @@ pub const Fleet = struct {
             self.steps[env] += 1;
             self.steps_total += 1;
             stateOf(self.m, d, &self.sim_state);
-            self.referenceStateAt(clip, self.frame[env]);
+            self.referenceAt(clip, env);
             // The quality before the feet are exempted from contact: their lowest points are what it reads.
             self.quality[env] = .{};
             if (self.options.measures_quality) {
                 const quality_rule: QualityRule = .{};
                 var quality: QualityStep =
-                    measureQuality(self.sim_state, self.reference_state, self.root, self.contact_exempt, quality_rule);
-                quality.joint_error = jointError(self.m, d.joint_positions, self.reference_data.joint_positions);
+                    measureQuality(self.sim_state, self.reference.state, self.root, self.contact_exempt, quality_rule);
+                quality.joint_error = jointError(self.m, d.joint_positions, self.reference.data.joint_positions);
                 self.quality[env] = quality;
             }
             exemptFromContact(&self.sim_state, self.contact_exempt);
             const sim: State = self.sim_state;
-            const err: TrackingError = trackingErrorWithHead(sim, self.reference_state, self.root, self.head);
+            const reference: State = self.reference.state;
+            const err: TrackingError = trackingErrorWithHead(sim, reference, self.root, self.head, self.root_up);
             const earned: f32 = reward(err, self.options.task.weights);
             self.rewards[env] = earned;
             self.super_mimic_rewards[env] = self.superMimicReward(env, actions, sim);
             self.dones[env] = false;
             reward_total += earned;
+            // HOME. The rewards above are the reference's - on a way, how well the way is followed. The episode's
+            // rule below - is the reference lost, is it held again, has the character fallen - and the gap the
+            // return's potential is made of are read against home: the reference itself for a character that follows
+            // no way, the reference it left for one that does.
+            var home: State = reference;
+            var err_from_home: TrackingError = err;
+            if (self.follows_way[env]) {
+                self.homeReferenceAt(env);
+                home = self.home_reference.state;
+                err_from_home = trackingErrorWithHead(sim, home, self.root, self.head, self.root_up);
+            }
+            self.return_gaps[env] = self.gapFromHome(sim, home);
 
             // The episode judged by robot.zig's one rule (`rbt.judgeEpisode`), the device's too: grace, failure,
             // aftermath, return, end - the fleet's counters carried in and out of it.
@@ -3492,10 +5553,26 @@ pub const Fleet = struct {
                 .max_steps = self.options.max_steps,
                 .keeps_aftermath = self.keepsAftermath(env),
             };
-            // Over when another decision would run past the clip's last frame.
-            const clip_over: bool = self.frame[env] + physics_steps >= clip.frame_count;
+            // Over when another decision would run home past its clip's last frame
+            // (`rbt.ReferencePlayhead.reachesPast`): a way's own clip running out ends nothing.
+            const home_clip: *const dance.Clip = self.clips[self.homeClipOf(env)];
+            const home_last_frame: u32 = @intCast(home_clip.frame_count - 1);
+            const home_playhead: rbt.ReferencePlayhead = self.homeClockOf(env).head;
+            const clip_over: bool = home_playhead.reachesPast(physics_steps, home_last_frame);
             const limits: Termination = self.options.task.termination;
-            const verdict: rbt.EpisodeVerdict = rbt.judgeEpisode(&counters, rules, err, limits, clip_over);
+            const verdict: rbt.EpisodeVerdict = rbt.judgeEpisode(&counters, rules, err_from_home, limits, clip_over);
+            // THE TASK's OWN LIMITS, WATCHED BESIDE THE RULE (`own_limits`): whether this decision is outside them,
+            // asked as the rule is asked - past the grace, a broken character always (`rbt.outsideLimits`). Where the
+            // rule is the task's own limits the two agree outside an aftermath; where it is SuperMimic's fall, this is
+            // the reference lost however long the character stays up.
+            const steps_now: u32 = self.steps[env];
+            const outside: bool = rbt.outsideLimits(err_from_home, self.own_limits, steps_now, rules.grace_steps);
+            self.outside_own_limits[env] = outside;
+            // SUPERMIMIC's FALL, WATCHED BESIDE THE RULE (`fall_limits`), asked the same way: where the rule is the
+            // fall the two agree outside an aftermath; where it is the task's own limits, this tells a character that
+            // lost the reference and went down from one that drifted and stayed up.
+            const past_fall: bool = rbt.outsideLimits(err_from_home, self.fall_limits, steps_now, rules.grace_steps);
+            self.fallen[env] = past_fall;
             self.aftermath_steps_left[env] = counters.aftermath_steps_left;
             self.return_streaks[env] = counters.return_streak;
             self.steps_since_loss[env] = counters.steps_since_loss;
@@ -3504,6 +5581,7 @@ pub const Fleet = struct {
             if (verdict.returned) {
                 self.returns += 1;
                 self.return_steps_sum += verdict.return_length;
+                self.noteReturnOf(env);
             }
             // A watched push, after the judgement (`rbt.settleWatchedPush`): one that ends counted is the brake's.
             const watched_end: rbt.WatchedPushEnd = rbt.settleWatchedPush(&self.watched_push_left[env], verdict);
@@ -3547,12 +5625,15 @@ pub const Fleet = struct {
                 else
                     .clip_end;
                 self.terminal[env].copyFrom(self.sim_state);
-                self.terminal_frame[env] = self.frame[env];
-                self.terminal_clip[env] = self.clip_of[env];
-                // The finished episode into its start bin: a failure, unless it was cut short at the cap.
+                // Where it ended is where its home stood: the moment the episode was judged against.
+                self.terminal_frame[env] = home_playhead.clipTime(home_last_frame).frame;
+                self.terminal_clip[env] = self.homeClipOf(env);
+                // The finished episode into its start bin: a failure, unless it was cut short at the cap - and counted
+                // in the bin it ended in, for the starts before recent failures.
                 if (self.bins_start.len > 0) {
                     const ended_by_failure: bool = rbt.episodeEndedByFailure(capped, ends_at_loss, was_in_aftermath);
                     self.foldEpisodeIntoStartBin(env, ended_by_failure);
+                    self.countEndingInBin(env, ended_by_failure);
                 }
                 self.ended_this_decision[env] = true;
                 continue;
@@ -3581,7 +5662,41 @@ pub const Fleet = struct {
                 self.pushes_given += 1;
                 self.push_speed_sum += drawn.speed;
                 self.watched_push_left[env] = drawn.watch_decisions;
+                continue;
             }
+            // A character blending takes no skip, nor another blend.
+            if (self.blends[env].isBlending()) {
+                continue;
+            }
+            // A skip of the reference (`ReferenceSkips`), for a character not pushed at this decision - robot.zig's
+            // one rule (`rbt.drawSkip`), the device's too - kept where the root stays within reach; and where none is
+            // given, a blend (`tryBlend`).
+            const frame_now: u32 = self.frame[env];
+            const skip: rbt.DrawnSkip = rbt.drawSkip(
+                skip_rule,
+                self.draw_seed,
+                push_world,
+                decision,
+                self.steps[env],
+                frame_now,
+                @intCast(clip.frame_count),
+                self.watched_push_left[env],
+                still_in_aftermath,
+            );
+            if (!skip.is_skipped) {
+                self.tryBlend(env, decision, blend_rule, still_in_aftermath);
+                continue;
+            }
+            const root_height_now: f32 = self.clipRootHeight(clip, frame_now);
+            const root_height_then: f32 = self.clipRootHeight(clip, skip.to_frame);
+            if (!rbt.skipKeepsTheRoot(skip_rule.skips, root_height_now, root_height_then)) {
+                self.tryBlend(env, decision, blend_rule, still_in_aftermath);
+                continue;
+            }
+            // The playhead begun again at the skip's frame, at its speed: a skip lands on a frame, its phase 0.
+            self.placePlayhead(env, .{ .origin = skip.to_frame, .speed = self.playheads[env].speed });
+            self.skips_given += 1;
+            self.skip_frames_sum += if (skip.goes_back) frame_now - skip.to_frame else skip.to_frame - frame_now;
         }
         // EVERY ENDED EPISODE RESTARTS TOGETHER, once all are folded into their start bins (`restartEnded`).
         self.restartEnded();
@@ -3591,6 +5706,11 @@ pub const Fleet = struct {
 };
 
 // -- The world model: what it is asked, what it answers, and how well. --
+
+// ------------------------------------------------------------------------------------------------------------------
+// A WORLD MODEL's ROWS AND ITS DRIFT: the servo's targets, a state and an acceleration written for a network, and how
+// far a predicted motion drifts from the simulated one (`measureDrift`).
+// ------------------------------------------------------------------------------------------------------------------
 
 /// How the servo's targets are written for a network: two numbers a hinge, six a ball.
 ///
@@ -3935,11 +6055,11 @@ const Rig = struct {
     }
 };
 
-// ==== THE JUDGE ====
-//
-// One way to say how good a controller is, used for every learner: fixed starts spread over a clip, the controller's
-// MEAN action (no exploration), each start run until the task's rule loses the reference or the clip ends - and the
-// servo alone on the same starts, in the same units, beside it.
+// ------------------------------------------------------------------------------------------------------------------
+// THE JUDGE: one way to say how good a controller is, used for every learner - fixed starts spread over a clip, the
+// controller's MEAN action (no exploration), each start run until the task's rule loses the reference or the clip
+// ends, and the servo alone on the same starts, in the same units, beside it.
+// ------------------------------------------------------------------------------------------------------------------
 //
 // Why not the training fleet's own numbers: its starts are random, so two evaluations differ by where the starts
 // happened to land, and a change that "helped" may only have drawn easier stretches. Here the starts are the same
@@ -3954,12 +6074,15 @@ pub const Actor = struct {
     act: *const fn (context: *anyopaque, fleet: *Fleet, actions: []f32) void,
 };
 
-/// What a judgement found. Every start's FIRST episode is counted, to its end.
+/// What a judgement found. Every start's FIRST episode is counted, to its end. THE JUDGE's RULE is SuperMimic's
+/// evaluation's (`judgeTask`): a judged episode ends when the character FALLS. The task's own limits are watched beside
+/// it, and the first decision of each start's episode outside them counted - the reference lost, which a character can
+/// do long before it falls, or without falling at all (`reference_losses`).
 pub const Judgement = struct {
     starts: usize,
-    /// Starts whose episode the task's rule ended - the reference lost.
+    /// Starts whose episode the judge's rule ended: the character fell.
     failures: usize,
-    /// Starts that ran to the clip's end still with the reference.
+    /// Starts that ran to the clip's end without falling - the clip COMPLETED, in SuperMimic's evaluation.
     reached_end: usize,
     /// Steps watched, over every start's episode: the sum, over the starts, of each first episode's length.
     watched_steps: usize,
@@ -3975,18 +6098,38 @@ pub const Judgement = struct {
     /// failed (`meanTimeToFailureError`).
     tracked_steps_squares: f64 = 0.0,
     failed_starts_steps: f64 = 0.0,
-    /// Per start, the share of the clip from its frame to the clip's end that it tracked before losing the reference
-    /// (1 when it reached the end): their sum, and the sum of their squares (`meanTrackedShare`).
+    /// Per start, the share of the clip from its frame to the clip's end that it tracked before it fell (1 when it
+    /// reached the end): their sum, and the sum of their squares (`meanTrackedShare`).
     tracked_share_sum: f64 = 0.0,
     tracked_share_squares: f64 = 0.0,
     /// The tracking quality over every start's first episode (`QualitySums`, BlinkMimic's measures).
     quality: QualitySums = .{},
+    /// THE REFERENCE WATCHED BESIDE THE FALL: the starts whose episode had a decision outside the task's own limits
+    /// (`Fleet.outside_own_limits`) - the reference lost by them, counted once a start - and the decisions watched with
+    /// the reference kept: over every start, its episode's decisions up to and including the one it lost the
+    /// reference at, or all of them where it never did (`meanTimeToReferenceLoss`).
+    reference_losses: usize = 0,
+    reference_kept_steps: usize = 0,
 
     /// Mean time to failure (seconds): the time watched per failure - the number that says how long a character
-    /// keeps the reference. With no failure at all it is the whole time watched: a lower bound.
+    /// stays up. With no failure at all it is the whole time watched: a lower bound.
     pub fn meanTimeToFailure(self: Judgement) f32 {
         const seconds: f32 = float(self.watched_steps) * self.frame_time;
         return seconds / float(@max(self.failures, 1));
+    }
+
+    /// MEAN TIME TO LOSING THE REFERENCE (seconds), by the task's own limits: the time watched with the reference
+    /// kept, per loss of it - the time to failure's ratio, over the decisions before each start lost the reference
+    /// rather than before it fell. A start whose episode ended at a fall it never lost the reference before adds its
+    /// whole episode and no loss. With no loss at all it is the whole time kept: a lower bound.
+    ///
+    /// Worked: three starts of 90 decisions at 30 a second, the first losing the reference at its 30th decision and
+    /// falling at its 60th, the second losing it at its 45th and running to the clip's end, the third never losing
+    /// it: kept 30 + 45 + 90 = 165 decisions, two losses - 2.75 s; its time to failure 240 decisions over one fall,
+    /// 8 s.
+    pub fn meanTimeToReferenceLoss(self: Judgement) f32 {
+        const seconds: f32 = float(self.reference_kept_steps) * self.frame_time;
+        return seconds / float(@max(self.reference_losses, 1));
     }
 
     /// The STANDARD ERROR of the mean time to failure (seconds): how far the number would move between two
@@ -4013,6 +6156,47 @@ pub const Judgement = struct {
         const mean_failure: f64 = failure_count / start_count;
         const error_in_steps: f64 = @sqrt(residual_variance) / (@sqrt(start_count) * mean_failure);
         return @floatCast(error_in_steps * self.frame_time);
+    }
+
+    /// THE FAILURE RATE, failures a second watched: the mean time to failure read the other way up. A controller that
+    /// almost never fails has a time to failure that is a ratio over a handful of failures - one more or one fewer
+    /// moves it by half - while its rate sits near zero and moves by little; two controllers are compared by their
+    /// rates (robot_lab's `AgainstControl`). 0 where nothing was watched.
+    pub fn failureRate(self: Judgement) f32 {
+        const seconds: f32 = float(self.watched_steps) * self.frame_time;
+        if (seconds <= 0) {
+            return 0;
+        }
+        return float(self.failures) / seconds;
+    }
+
+    /// The STANDARD ERROR of the failure rate (failures a second). The rate is a ratio of two sums over the starts -
+    /// failures over steps watched, L = sum(f) / sum(t) - and its error is the delta method's, as the time to
+    /// failure's is (`meanTimeToFailureError`), with the residuals f - L t:
+    ///
+    ///     se(L) = sqrt( sum((f - L t)^2) / (n - 1) ) / (sqrt(n) t-bar)
+    ///
+    /// the sum expanding to sum(f) - 2 L sum(t f) + L^2 sum(t^2) (f^2 is f). Over a few failures the residuals trust
+    /// a handful of events too much - with none they give no error at all - so the error is at least what a count of
+    /// failures has, sqrt(max(sum(f), 1)) over the time watched: the error of a rate of events arriving at random,
+    /// and a judgement without a failure reads a rate of 0, give or take one failure in its time. Null with fewer than
+    /// two starts, or nothing watched.
+    pub fn failureRateError(self: Judgement) ?f32 {
+        const steps_sum: f64 = float64(self.watched_steps);
+        if (self.starts < 2 or steps_sum <= 0) {
+            return null;
+        }
+        const start_count: f64 = float64(self.starts);
+        const failure_count: f64 = float64(self.failures);
+        const rate_in_steps: f64 = failure_count / steps_sum;
+        const squared_residual_sum: f64 = failure_count - 2.0 * rate_in_steps * self.failed_starts_steps +
+            rate_in_steps * rate_in_steps * self.tracked_steps_squares;
+        const residual_variance: f64 = @max(squared_residual_sum, 0.0) / (start_count - 1.0);
+        const mean_steps: f64 = steps_sum / start_count;
+        const residuals_error: f64 = @sqrt(residual_variance) / (@sqrt(start_count) * mean_steps);
+        const count_error: f64 = @sqrt(@max(failure_count, 1.0)) / steps_sum;
+        const error_in_steps: f64 = @max(residuals_error, count_error);
+        return @floatCast(error_in_steps / self.frame_time);
     }
 
     /// The mean share of the clip a start tracked, from its frame to the clip's end, before it lost the reference:
@@ -4056,9 +6240,10 @@ pub const Judgement = struct {
 };
 
 /// The judge's fleet options: the caller's task, action scale and body names; one environment per start, no
-/// perturbation, no shoves, no grace (the task's rule from the first step - a training window's grace is a learner's
-/// aid, not part of the rule), no step cap before the clip's end. One definition, so every judged fleet - `Judging`'s
-/// and a learner's diagnostics' - is the same fleet.
+/// perturbation, no shoves, no skips or blends of the reference, the clips at their own speed, no grace (the task's
+/// rule from the first step - a training window's grace is a learner's aid, not part of the rule), no step cap before
+/// the clip's end. One definition, so every judged fleet - `Judging`'s, the recovery probe's and a learner's
+/// diagnostics' - is the same fleet.
 pub fn judgeOptions(
     options: Fleet.Options,
     envs: usize,
@@ -4069,17 +6254,35 @@ pub fn judgeOptions(
     judged.capacity = 16;
     judged.start_noise = .{};
     judged.pushes = .{};
+    judged.skips = .{};
+    judged.blends = .{};
+    judged.reference_speed_range = 0;
     judged.max_steps = @intCast(clip.frame_count);
     judged.task.termination.grace_steps = 0;
     judged.measures_quality = true;
     return judged;
 }
 
+/// THE JUDGE's TASK: `task` with SuperMimic's evaluation's rule - a judged episode ends when the character FALLS
+/// (`TerminationRule.super_mimic_fall`, in the robot's metres), whatever rule the task trains with. Its own limits are
+/// kept: the judged fleet watches them beside the fall (`Fleet.outside_own_limits`), and the judgement counts the first
+/// decision of each start's episode outside them (`Judgement.reference_losses`).
+///
+/// WHY THE FALL. SuperMimic's success - every clip completed, the clips' mean normalised return 0.82 or more - is
+/// measured on episodes that end only at a fall: a character that drifts from its reference keeps earning its small
+/// rewards until it falls or the clip ends. Ended at the task's own limits instead, the same character would stop
+/// earning at its first drift, and its normalised return would not be the one the bar was set on.
+pub fn judgeTask(task: Task) Task {
+    var judged: Task = task;
+    judged.termination_rule = .super_mimic_fall;
+    return judged;
+}
+
 /// A judgement IN PROGRESS - so a page can spread one over frames (`advance` with a step budget each frame) instead of
 /// stalling for the second or more a whole judgement takes on a phone. `judge` is the same thing run to the end.
 ///
-/// Its fleet is `judgeOptions`'s; `options` supplies the task, the action scale and the body names, as the controller
-/// was trained with.
+/// Its fleet is `judgeOptions`'s with the judge's task (`judgeTask`: its episodes end at a fall); `options` supplies
+/// the task, the action scale and the body names, as the controller was trained with.
 pub const Judging = struct {
     gpa: Allocator,
     fleet: *Fleet,
@@ -4088,6 +6291,9 @@ pub const Judging = struct {
     /// Per start: the steps its first episode has lasted so far, and the steps from its frame to the clip's end.
     first_episode_steps: []usize,
     available_steps: []usize,
+    /// Per start: whether its first episode has kept the reference so far, by the task's own limits
+    /// (`Judgement.reference_losses`).
+    keeps_reference: []bool,
     remaining: usize,
     result: Judgement,
 
@@ -4098,22 +6304,28 @@ pub const Judging = struct {
         options: Fleet.Options,
         starts: []const usize,
     ) !Judging {
-        const fleet: *Fleet = try Fleet.init(gpa, m, &.{clip}, judgeOptions(options, starts.len, clip));
+        var judged_options: Fleet.Options = judgeOptions(options, starts.len, clip);
+        judged_options.task = judgeTask(judged_options.task);
+        const fleet: *Fleet = try Fleet.init(gpa, m, &.{clip}, judged_options);
         errdefer fleet.deinit();
         for (starts, 0..) |frame, env| {
             fleet.startAt(env, 0, frame);
         }
-        // An action of the fleet's own width per start: the joints' offsets, and the limbs' stiffnesses where the
-        // judged fleet's action carries them (`Fleet.Options.limb_stiffness`).
+        // An action of the fleet's own width per start: the joints' numbers, and the limbs' stiffnesses where the
+        // judged fleet's action carries them (`Fleet.Options.limb_stiffness`) - each begun as its start applies it
+        // (`Fleet.appliedActionsInto`): a tracker's zero, a pose command's start pose.
         const actions: []f32 = try gpa.alloc(f32, starts.len * fleet.action_width);
         errdefer gpa.free(actions);
-        @memset(actions, 0.0);
+        fleet.appliedActionsInto(actions);
         const finished: []bool = try gpa.alloc(bool, starts.len);
         errdefer gpa.free(finished);
         @memset(finished, false);
         const first_episode_steps: []usize = try gpa.alloc(usize, starts.len);
         errdefer gpa.free(first_episode_steps);
         @memset(first_episode_steps, 0);
+        const keeps_reference: []bool = try gpa.alloc(bool, starts.len);
+        errdefer gpa.free(keeps_reference);
+        @memset(keeps_reference, true);
         // An episode reaches the clip's end at its last frame: from frame f, the frames after it.
         const available_steps: []usize = try gpa.alloc(usize, starts.len);
         // In decisions: the frames after the start, a decision's frames at a time.
@@ -4130,6 +6342,7 @@ pub const Judging = struct {
             .finished = finished,
             .first_episode_steps = first_episode_steps,
             .available_steps = available_steps,
+            .keeps_reference = keeps_reference,
             .remaining = starts.len,
             .result = .{
                 .starts = starts.len,
@@ -4144,6 +6357,7 @@ pub const Judging = struct {
     }
 
     pub fn deinit(self: *Judging) void {
+        self.gpa.free(self.keeps_reference);
         self.gpa.free(self.available_steps);
         self.gpa.free(self.first_episode_steps);
         self.gpa.free(self.finished);
@@ -4171,6 +6385,16 @@ pub const Judging = struct {
                 self.result.reward_sum += self.fleet.rewards[env];
                 self.result.super_mimic_return_sum += self.fleet.super_mimic_rewards[env];
                 self.result.quality.add(self.fleet.quality[env]);
+                // The reference watched beside the fall: a decision taken with it still kept counts, the one it is
+                // lost at among them - a fall's own decision too, which the fleet judges before it restarts the
+                // episode.
+                if (self.keeps_reference[env]) {
+                    self.result.reference_kept_steps += 1;
+                    if (self.fleet.outside_own_limits[env]) {
+                        self.keeps_reference[env] = false;
+                        self.result.reference_losses += 1;
+                    }
+                }
                 if (!self.fleet.dones[env]) {
                     continue;
                 }
@@ -4178,7 +6402,7 @@ pub const Judging = struct {
                 self.remaining -= 1;
                 self.recordStart(env);
                 switch (self.fleet.ends[env]) {
-                    // Lost at once, or lost and lived on: either way the start's first episode lost the reference.
+                    // Fallen at once, or fallen and lived on: either way the start's first episode failed.
                     .lost, .aftermath => self.result.failures += 1,
                     .clip_end => self.result.reached_end += 1,
                     .cap => {},
@@ -4222,6 +6446,11 @@ pub fn judge(
     return judging.result;
 }
 
+// ------------------------------------------------------------------------------------------------------------------
+// THE RECOVERY PROBE: a controller pushed while it tracks, and how it comes back (`probeRecovery`) - the band it
+// returns into, how fast it gets half way, its action's rate and its root's jerk on the way.
+// ------------------------------------------------------------------------------------------------------------------
+
 /// A recovery probe's durations in its fleet's steps (`RecoveryProbe.stepsAt`).
 pub const ProbeSteps = struct {
     settle: u32,
@@ -4231,61 +6460,34 @@ pub const ProbeSteps = struct {
     return_hold: u32,
 };
 
-/// How the recovery probe pushes and watches (`probeRecovery`).
-pub const RecoveryProbe = struct {
-    /// The push speeds probed, one band each, in m/s: a nudge, a push that needs a step, harder ones.
-    speeds: []const f32 = &.{ 0.5, 1.0, 1.5, 2.0 },
-    /// How long the character tracks before the push - the reward's level over it is what recovery is measured
-    /// against - and how long it is watched after it, in seconds. Every duration of the probe is in seconds and counted
-    /// in its fleet's steps, decisions, by `stepsAt`.
-    settle_seconds: f32 = 1.0,
-    watch_seconds: f32 = 3.0,
-    /// Tracking RECOVERED: the reward's running mean over `average_seconds` back to this share of its level before the
-    /// push.
-    recovered_share: f32 = 0.9,
-    average_seconds: f32 = 0.25,
-    /// The push directions' seed: the same seed pushes every learner the same way.
-    seed: u64 = 1,
-    /// Pushes only where the reference STANDS: at a start's push, the reference's head at least this share of its
-    /// highest anywhere in the clip (`probeRecovery`).
-    standing_share: f32 = 0.8,
-    /// RETURNS: how long a pushed character that lost the reference is followed for a return to it, in seconds - the
-    /// probe's fleet then keeps an aftermath that long with returns after `return_hold_seconds` holding the reference
-    /// again (`Fleet.Options.return_steps`), the watch extended to cover it. 0: no returns - a loss ends its start's
-    /// probe, as it always has.
-    return_seconds: f32 = 0,
-    return_hold_seconds: f32 = 8.0 / 60.0,
-
-    /// The probe's durations counted in steps of `step_seconds` - its fleet's decisions (`secondsPerDecision`) - each
-    /// rounded to the nearest, the running mean at least one step long.
-    pub fn stepsAt(probe: RecoveryProbe, step_seconds: f32) ProbeSteps {
-        const average: u32 = stepsIn(probe.average_seconds, step_seconds);
-        return .{
-            .settle = stepsIn(probe.settle_seconds, step_seconds),
-            .watch = stepsIn(probe.watch_seconds, step_seconds),
-            .average = @max(average, 1),
-            .return_limit = stepsIn(probe.return_seconds, step_seconds),
-            .return_hold = stepsIn(probe.return_hold_seconds, step_seconds),
-        };
-    }
-};
-
-/// One band of the recovery probe: how its pushes ended.
+/// One band of the recovery probe - one push speed, one direction: how its pushes ended, by two rules side by side.
+/// THE TASK's OWN LIMITS say whether the reference was KEPT or LOST - for Geno a metre from its root, a quarter turn
+/// off, the head 25 cm low - and, a loss followed, whether the character returned to it; SUPERMIMIC's FALL, the
+/// training's rule, says whether it FELL. Every count adds up: pushes = kept + lost, and with returns probed lost =
+/// returned + not returned + unresolved (`unresolved`).
 pub const RecoveryBand = struct {
     speed: f32,
+    /// The pushes' direction against each character's heading. A band pooled across directions (`pool`) keeps the
+    /// one it began with, and stands for all of them.
+    direction: PushDirection = .ahead,
     /// Starts pushed - the ones still tracking when the push came.
     pushes: usize = 0,
-    /// Pushes after which the task's failure rule did not fire within the watch.
-    survived: usize = 0,
+    /// KEPT: pushes after which the task's own limits never fired through the watch - counted at the watch's end,
+    /// whatever the start's clip does after it.
+    kept: usize = 0,
     /// Of those, the pushes after which tracking came back within the watch, and the steps each took, summed.
     recovered: usize = 0,
     /// How long one of the probe's steps lasts - a decision of its fleet's - which its step sums become seconds by.
     step_seconds: f32 = 0,
     recovery_steps_sum: usize = 0,
-    /// Pushes after which the reference was lost within the watch - `pushes - survived` - and, with returns probed
+    /// FELL: pushes after which SuperMimic's fall fired within the watch (`Fleet.fallen`), kept or lost. A character
+    /// that drifts a metre from its reference has lost it and may never fall: the policies of the fourth night stayed
+    /// up from pushes of 4 and 5 m/s that their probe counted as lost.
+    fell: usize = 0,
+    /// Pushes after which the reference was lost within the watch - `pushes - kept` - and, with returns probed
     /// (`RecoveryProbe.return_seconds`), how each loss ended: RETURNED within the limit (with the steps each took from
-    /// its loss, summed), NOT RETURNED when the limit ran out first; the rest are unresolved - the clip ended before
-    /// either, which says nothing about returning.
+    /// its loss, summed), NOT RETURNED when the limit ran out first or the body broke; the rest are unresolved - the
+    /// clip ended before either, which says nothing about returning.
     lost: usize = 0,
     returned: usize = 0,
     return_steps_sum: usize = 0,
@@ -4298,9 +6500,20 @@ pub const RecoveryBand = struct {
     return_action_rate_sum: f32 = 0,
     return_jerk_sum: f32 = 0,
 
-    /// The share of pushes survived.
-    pub fn survivalRate(band: RecoveryBand) f32 {
-        return float(band.survived) / float(@max(band.pushes, 1));
+    /// The share of pushes after which the reference was kept.
+    pub fn keptShare(band: RecoveryBand) f32 {
+        return float(band.kept) / float(@max(band.pushes, 1));
+    }
+
+    /// The share of pushes the character STAYED UP through - SuperMimic's fall never fired in the watch.
+    pub fn stayedUpShare(band: RecoveryBand) f32 {
+        const stayed_up: usize = band.pushes - band.fell;
+        return float(stayed_up) / float(@max(band.pushes, 1));
+    }
+
+    /// The losses neither returned from nor not: their clip ended before the return or its limit.
+    pub fn unresolved(band: RecoveryBand) usize {
+        return band.lost - band.returned - band.not_returned;
     }
 
     /// The share of pushes after which tracking came back.
@@ -4334,6 +6547,143 @@ pub const RecoveryBand = struct {
     /// The root's mean jerk during the returns, in m/s^3.
     pub fn meanReturnJerk(band: RecoveryBand) f32 {
         return band.return_jerk_sum / float(@max(band.return_fluid_steps, 1));
+    }
+
+    /// The pushes the character CAME BACK from: the reference never lost within the watch (`kept`), or lost and then
+    /// returned to (`returned`).
+    pub fn cameBack(band: RecoveryBand) usize {
+        return band.kept + band.returned;
+    }
+
+    /// The share of the pushes made that the character came back from (`cameBack`).
+    pub fn cameBackShare(band: RecoveryBand) f32 {
+        return float(band.cameBack()) / float(@max(band.pushes, 1));
+    }
+
+    /// ANOTHER BAND OF THE SAME SPEED POOLED INTO THIS ONE - another clip's, or another direction's: every count and
+    /// sum added, so that each mean and share above is the pooled pushes' own, weighted by how many each band made. The
+    /// decision's length is the other band's: one fleet's decisions are all of one length.
+    pub fn pool(band: *RecoveryBand, other: RecoveryBand) void {
+        band.pushes += other.pushes;
+        band.kept += other.kept;
+        band.recovered += other.recovered;
+        band.recovery_steps_sum += other.recovery_steps_sum;
+        band.fell += other.fell;
+        band.lost += other.lost;
+        band.returned += other.returned;
+        band.return_steps_sum += other.return_steps_sum;
+        band.not_returned += other.not_returned;
+        band.return_fluid_steps += other.return_fluid_steps;
+        band.return_action_rate_sum += other.return_action_rate_sum;
+        band.return_jerk_sum += other.return_jerk_sum;
+        band.step_seconds = other.step_seconds;
+    }
+
+    /// `bands` POOLED INTO ONE (`pool`), at least one: a speed's four directions, say, read as one band of the first's
+    /// speed.
+    pub fn pooled(bands: []const RecoveryBand) RecoveryBand {
+        assertf(bands.len > 0, @src(), "no band to pool", .{});
+        var all: RecoveryBand = .{ .speed = bands[0].speed, .direction = bands[0].direction };
+        for (bands) |band| {
+            all.pool(band);
+        }
+        return all;
+    }
+};
+
+/// How the recovery probe pushes and watches (`probeRecovery`).
+pub const RecoveryProbe = struct {
+    /// The push speeds probed, four bands each - one a direction - in m/s: a nudge, a push that needs a step, harder
+    /// ones.
+    speeds: []const f32 = &.{ 0.5, 1.0, 1.5, 2.0 },
+    /// How long the character tracks before the push - the reward's level over it is what recovery is measured
+    /// against - and how long it is watched after it, in seconds. Every duration of the probe is in seconds and counted
+    /// in its fleet's steps, decisions, by `stepsAt`.
+    settle_seconds: f32 = 1.0,
+    watch_seconds: f32 = 3.0,
+    /// Tracking RECOVERED: the reward's running mean over `average_seconds` back to this share of its level before the
+    /// push.
+    recovered_share: f32 = 0.9,
+    average_seconds: f32 = 0.25,
+    /// Pushes only where the reference STANDS: at a start's push, the reference's head at least this share of its
+    /// highest anywhere in the clip (`probeRecovery`).
+    standing_share: f32 = 0.8,
+    /// RETURNS: how long a pushed character that lost the reference is followed for a return to it, in seconds - the
+    /// probe's fleet then keeps an aftermath that long with returns after `return_hold_seconds` holding the reference
+    /// again (`Fleet.Options.return_steps`), the watch extended to cover it. 0: no returns - a loss ends its start's
+    /// probe, as it always has.
+    return_seconds: f32 = 0,
+    return_hold_seconds: f32 = 8.0 / 60.0,
+
+    /// The probe's BANDS: one per speed and direction, the speeds' in the order given, each speed's four directions in
+    /// `PushDirection`'s order - band `speed_index * PushDirection.count + direction` (`speedBands`).
+    pub fn bandCount(probe: RecoveryProbe) usize {
+        return probe.speeds.len * PushDirection.count;
+    }
+
+    /// The CHARACTERS a probe's fleet holds for `start_count` starts: one per start and direction, side by side - what
+    /// an actor that keeps a row per character is made for.
+    pub fn charactersFor(start_count: usize) usize {
+        return start_count * PushDirection.count;
+    }
+
+    /// The bands of the speed at `speed_index`: its four directions'.
+    pub fn speedBands(bands: []RecoveryBand, speed_index: usize) []RecoveryBand {
+        return bands[speed_index * PushDirection.count ..][0..PushDirection.count];
+    }
+
+    /// The probe's durations counted in steps of `step_seconds` - its fleet's decisions (`secondsPerDecision`) - each
+    /// rounded to the nearest, the running mean at least one step long.
+    pub fn stepsAt(probe: RecoveryProbe, step_seconds: f32) ProbeSteps {
+        const average: u32 = stepsIn(probe.average_seconds, step_seconds);
+        return .{
+            .settle = stepsIn(probe.settle_seconds, step_seconds),
+            .watch = stepsIn(probe.watch_seconds, step_seconds),
+            .average = @max(average, 1),
+            .return_limit = stepsIn(probe.return_seconds, step_seconds),
+            .return_hold = stepsIn(probe.return_hold_seconds, step_seconds),
+        };
+    }
+};
+
+/// THE HALF-WAY SPEED of a probe: the push speed a policy comes back from half the time - kept or returned
+/// (`RecoveryBand.cameBackShare`) - read between the probe's bands. Below the first band whose share falls under a
+/// half, and at or above the one before it, the speed is interpolated on the straight line between the two bands'
+/// shares; a policy that comes back from half or more of even the fastest band's pushes is past the probe (`above`),
+/// one that comes back from fewer than half of the slowest band's is below it (`below`). One number per probe, so
+/// that a run's robustness reads as a rise over its iterations and two runs compare at a glance:
+///
+///     band (m/s)           1      2      3      4      5
+///     came back          0.97   0.81   0.62   0.38   0.10
+///     half-way speed     3 + (0.62 - 0.5) / (0.62 - 0.38) = 3.5 m/s
+pub const HalfWaySpeed = union(enum) {
+    /// Fewer than half came back from the slowest band, of this speed.
+    below: f32,
+    /// The speed where the share came back falls through a half.
+    at: f32,
+    /// Half or more came back from the fastest band, of this speed.
+    above: f32,
+
+    /// The half-way speed of `bands`, ordered by speed from the slowest, at least one: their own pooled counts.
+    pub fn of(bands: []const RecoveryBand) HalfWaySpeed {
+        assertf(bands.len > 0, @src(), "a half-way speed of no band", .{});
+        const half: f32 = 0.5;
+        for (bands, 0..) |band, index| {
+            const share: f32 = band.cameBackShare();
+            if (share >= half) {
+                continue;
+            }
+            if (index == 0) {
+                return .{ .below = band.speed };
+            }
+            // The band before held at a half or more: the line from its share to this one's crosses a half between.
+            const band_before: RecoveryBand = bands[index - 1];
+            const share_before: f32 = band_before.cameBackShare();
+            const fall_to_half: f32 = (share_before - half) / (share_before - share);
+            const speed: f32 = band_before.speed + fall_to_half * (band.speed - band_before.speed);
+            return .{ .at = speed };
+        }
+        return .{ .above = bands[bands.len - 1].speed };
     }
 };
 
@@ -4410,23 +6760,35 @@ pub const ReturnMotion = struct {
     }
 };
 
-/// One band of `probeRecovery`: every start tracked, pushed once at the band's speed, watched, and counted.
+/// WHERE ONE OF A PROBE's CHARACTERS STANDS in its protocol (`probeSpeed`): tracking before its push; pushed and
+/// watched; lost in the watch and followed for a return; or done - counted, or never pushed.
+const ProbeStage = enum { settling, watching, following_loss, done };
+
+/// One push speed of `probeRecovery`: every start tracked, then pushed once in each of the four directions against its
+/// heading (`PushDirection`) - four characters a start, side by side in one fleet - watched, and counted into the
+/// speed's four bands, `speed_bands`, in `PushDirection`'s order.
 ///
-/// THE PROTOCOL, per start, in physics steps:
+/// THE PROTOCOL, per character, in decisions:
 ///
-///     0 ............ settle_steps ............ settle_steps + watch_steps
-///     tracking, its reward summed     | push |  watching: lost? its reward's running mean back to the level?
+///     0 .......... settle .......... settle + watch .................. + return limit
+///     tracking, its reward summed | push | the watch: kept or lost?    a loss followed: returned, or not
 ///
-/// A start lost DURING the settle was never pushed, so it says nothing about recovery and leaves the count. A start
-/// lost during the watch did not survive. A start whose running mean came back to `recovered_share` of its level
-/// before the push RECOVERED - unless it was lost later in the watch, which makes it neither: coming back for a moment
-/// is not recovering.
+/// A character lost DURING the settle was never pushed, so it says nothing about recovery and leaves the count. Through
+/// the watch two rules are asked of each pushed character at every decision, side by side: THE TASK's OWN LIMITS
+/// (the fleet's rule, losing the reference) and SUPERMIMIC's FALL (the training's rule, `Fleet.fallen`). A character
+/// the limits never caught is KEPT, counted at the watch's end whatever its clip does after; if its reward's running
+/// mean also came back to `recovered_share` of its level before the push, it RECOVERED, in the time that took. A
+/// character LOST in the watch is followed - with returns probed - until it RETURNS (the reference held again for
+/// `return_hold_seconds`), its deadline passes or its body breaks (NOT RETURNED), or its clip ends first, which says
+/// nothing about returning (unresolved). FELL counts the pushed characters the fall caught within the watch, kept or
+/// lost: a character can drift from its reference and stay up all the while. With every character counted the probe
+/// stops - a speed whose pushes are all kept takes the settle and the watch, no longer.
 ///
-/// THE RUNNING MEAN. The last `average_steps` rewards of each start sit in a small ring of its own, written at the
+/// THE RUNNING MEAN. The last `average_steps` rewards of each character sit in a small ring of its own, written at the
 /// watch step's index modulo the ring's length; once the watch is that many steps old the ring is full, and its mean
 /// is the reward averaged over the last `average_steps` steps. Averaging matters: one good step in the middle of a
 /// stumble is not tracking come back.
-fn probeBand(
+fn probeSpeed(
     gpa: Allocator,
     m: *rbt.Model,
     clip: *const dance.Clip,
@@ -4434,79 +6796,102 @@ fn probeBand(
     starts: []const usize,
     actor: ?Actor,
     probe: RecoveryProbe,
-    band_index: usize,
-    band: *RecoveryBand,
+    speed_bands: []RecoveryBand,
 ) !void {
+    const direction_count: usize = PushDirection.count;
+    assertf(speed_bands.len == direction_count, @src(), "{d} bands for {d} directions", .{
+        speed_bands.len,
+        direction_count,
+    });
+    const push_speed: f32 = speed_bands[0].speed;
     const start_count: usize = starts.len;
+    // Four characters a start, each direction's together: character `d * starts + s` is start s pushed in direction d.
+    const character_count: usize = RecoveryProbe.charactersFor(start_count);
     // With returns probed, an aftermath of the return limit, every character keeping it, returns after the hold.
-    var probe_options: Fleet.Options = judgeOptions(options, start_count, clip);
-    // The probe's durations in its fleet's steps, decisions at the fleet's clock; the band's seconds count in them.
+    var probe_options: Fleet.Options = judgeOptions(options, character_count, clip);
+    // The probe's durations in its fleet's steps, decisions at the fleet's clock; the bands' seconds count in them.
     const decision_seconds: f32 = secondsPerDecision(clip.frame_time, probe_options.decide_every);
     const probe_steps: ProbeSteps = probe.stepsAt(decision_seconds);
-    band.step_seconds = decision_seconds;
     const return_limit_steps: u32 = probe_steps.return_limit;
-    if (return_limit_steps > 0) {
+    const follows_returns: bool = return_limit_steps > 0;
+    if (follows_returns) {
         probe_options.aftermath_steps = return_limit_steps;
         probe_options.aftermath_share = 1;
         probe_options.return_steps = probe_steps.return_hold;
     }
+    for (speed_bands) |*band| {
+        band.step_seconds = decision_seconds;
+    }
+    // The clip's last frame, and a decision's frames: where an episode's clip runs out.
+    const last_frame: usize = clip.frame_count - 1;
+    const decision_frames: usize = probe_options.decide_every;
     const probe_fleet: *Fleet = try Fleet.init(gpa, m, &.{clip}, probe_options);
     defer probe_fleet.deinit();
-    for (starts, 0..) |start_frame, env| {
-        probe_fleet.startAt(env, 0, start_frame);
+    for (0..character_count) |character| {
+        const start_frame: usize = starts[character % start_count];
+        probe_fleet.startAt(character, 0, start_frame);
     }
-    // With no actor every action stays zero: the servo alone, tracking the reference by PD. Each action is of the
-    // probed fleet's own width - the limbs' stiffnesses after the offsets where its action carries them.
-    const actions: []f32 = try gpa.alloc(f32, start_count * probe_fleet.action_width);
+    // Each action begun as its start applies it (`Fleet.appliedActionsInto`), of the probed fleet's own width - the
+    // limbs' stiffnesses after the joints' numbers where its action carries them. With no actor the actions stay
+    // so: a tracker's servo alone, tracking the reference by PD.
+    const action_width: usize = probe_fleet.action_width;
+    const actions: []f32 = try gpa.alloc(f32, character_count * action_width);
     defer gpa.free(actions);
-    @memset(actions, 0.0);
-    // Per start: whether it still counts, its reward summed over the settle, the ring of its latest rewards, and
-    // whether - and after how many watch steps - its tracking came back.
-    const still_counted: []bool = try gpa.alloc(bool, start_count);
-    defer gpa.free(still_counted);
-    @memset(still_counted, true);
-    const settle_reward_sums: []f32 = try gpa.alloc(f32, start_count);
+    probe_fleet.appliedActionsInto(actions);
+    // Per character: its stage, its reward summed over the settle, the ring of its latest rewards, whether - and after
+    // how many watch steps - its tracking came back, whether the fall has caught it, and its decisions since a loss.
+    const stages: []ProbeStage = try gpa.alloc(ProbeStage, character_count);
+    defer gpa.free(stages);
+    @memset(stages, .settling);
+    const settle_reward_sums: []f32 = try gpa.alloc(f32, character_count);
     defer gpa.free(settle_reward_sums);
     @memset(settle_reward_sums, 0);
     const ring_length: usize = probe_steps.average;
-    const recent_reward_rings: []f32 = try gpa.alloc(f32, start_count * ring_length);
+    const recent_reward_rings: []f32 = try gpa.alloc(f32, character_count * ring_length);
     defer gpa.free(recent_reward_rings);
     @memset(recent_reward_rings, 0);
-    const tracking_came_back: []bool = try gpa.alloc(bool, start_count);
+    const tracking_came_back: []bool = try gpa.alloc(bool, character_count);
     defer gpa.free(tracking_came_back);
     @memset(tracking_came_back, false);
-    const steps_until_back: []usize = try gpa.alloc(usize, start_count);
+    const steps_until_back: []usize = try gpa.alloc(usize, character_count);
     defer gpa.free(steps_until_back);
     @memset(steps_until_back, 0);
-    // Whether each start lost the reference within the watch - and, with returns probed, it is followed until it
-    // returns or its aftermath runs out.
-    const was_lost: []bool = try gpa.alloc(bool, start_count);
-    defer gpa.free(was_lost);
-    @memset(was_lost, false);
-    // THE RETURN's FLUIDITY, measured while a start is lost and kept until it returns (`RecoveryBand`): the actions
-    // given the decision before, each start's root velocity at the last two decisions, and its sums so far.
+    const has_fallen: []bool = try gpa.alloc(bool, character_count);
+    defer gpa.free(has_fallen);
+    @memset(has_fallen, false);
+    const decisions_since_loss: []u32 = try gpa.alloc(u32, character_count);
+    defer gpa.free(decisions_since_loss);
+    @memset(decisions_since_loss, 0);
+    // THE RETURN's FLUIDITY, measured while a character is lost and kept until it returns (`RecoveryBand`): the actions
+    // given the decision before, each character's root velocity at the last two decisions, and its sums so far.
     const previous_actions: []f32 = try gpa.alloc(f32, actions.len);
     defer gpa.free(previous_actions);
-    const motions: []ReturnMotion = try gpa.alloc(ReturnMotion, start_count);
+    const motions: []ReturnMotion = try gpa.alloc(ReturnMotion, character_count);
     defer gpa.free(motions);
     @memset(motions, .{});
-    const action_width: usize = probe_fleet.action_width;
-    // The push directions: one generator per band, from the probe's seed, so every controller probed with the same
-    // seed is pushed in the same directions.
-    var direction_generator: Random.DefaultPrng = .init(probe.seed +% band_index);
-    const direction_random: Random = direction_generator.random();
+    // The characters not yet done; at none the probe has nothing left to see.
+    var characters_followed: usize = character_count;
     // The watch, and after it - with returns probed - long enough for a loss at its last step to run its course.
     const total_probe_steps: usize = probe_steps.settle + probe_steps.watch + return_limit_steps;
     for (0..total_probe_steps) |probe_step| {
-        // The push, at the end of the settle, for every start still tracking.
+        if (characters_followed == 0) {
+            break;
+        }
+        // The push, at the end of the settle, for every character still tracking: its direction turned from where it
+        // faces now.
         if (probe_step == probe_steps.settle) {
-            for (still_counted, 0..) |is_counted, env| {
-                if (!is_counted) {
+            for (stages, 0..) |*stage, character| {
+                if (stage.* != .settling) {
                     continue;
                 }
-                const push_direction_rad: f32 = 2.0 * pi * direction_random.float(f32);
-                probe_fleet.push(env, band.speed, push_direction_rad);
-                band.pushes += 1;
+                const direction_index: usize = character / start_count;
+                const direction: PushDirection = @fromBackingInt(@intCast(direction_index));
+                const root_rotation: Quat = probe_fleet.data[character].body_orientations[probe_fleet.root];
+                const heading_rad: f32 = rootHeadingRad(root_rotation, probe_fleet.root_facing);
+                const push_direction_rad: f32 = heading_rad + direction.turnRad();
+                probe_fleet.push(character, push_speed, push_direction_rad);
+                speed_bands[direction_index].pushes += 1;
+                stage.* = .watching;
             }
         }
         @memcpy(previous_actions, actions);
@@ -4514,89 +6899,119 @@ fn probeBand(
             controller.act(controller.context, probe_fleet, actions);
         }
         _ = probe_fleet.step(actions);
-        const is_watching: bool = probe_step >= probe_steps.settle;
-        for (still_counted, 0..) |*is_counted, env| {
-            if (!is_counted.*) {
+        for (stages, 0..) |*stage, character| {
+            if (stage.* == .done) {
                 continue;
             }
-            const step_reward: f32 = probe_fleet.rewards[env];
-            const lost_the_reference: bool = probe_fleet.failures[env];
-            // The attempt over: the loss itself without returns, the aftermath run out with them.
-            const episode_ended: bool = probe_fleet.dones[env];
-            if (!is_watching) {
-                // Lost before the push: nothing to recover, so the start leaves the count.
+            const step_reward: f32 = probe_fleet.rewards[character];
+            const lost_the_reference: bool = probe_fleet.failures[character];
+            // The attempt over: the loss itself without returns, the aftermath run out with them, a broken body.
+            const episode_ended: bool = probe_fleet.dones[character];
+            if (stage.* == .settling) {
+                // Lost before the push: nothing to recover, so the character leaves the count.
                 if (lost_the_reference or episode_ended) {
-                    is_counted.* = false;
+                    stage.* = .done;
+                    characters_followed -= 1;
+                    continue;
                 }
-                settle_reward_sums[env] += step_reward;
+                settle_reward_sums[character] += step_reward;
                 continue;
             }
+            const band: *RecoveryBand = &speed_bands[character / start_count];
             const steps_since_push: usize = probe_step - probe_steps.settle + 1;
             const is_within_watch: bool = steps_since_push <= probe_steps.watch;
-            if (lost_the_reference and is_within_watch and !was_lost[env]) {
-                was_lost[env] = true;
+            // THE FALL, the training's rule, asked beside the task's limits through the watch - once a character.
+            if (is_within_watch and probe_fleet.fallen[character] and !has_fallen[character]) {
+                has_fallen[character] = true;
+                band.fell += 1;
+            }
+            // THE LOSS, by the task's limits: followed from here, with returns probed - over, without.
+            if (stage.* == .watching and lost_the_reference) {
                 band.lost += 1;
+                decisions_since_loss[character] = 0;
+                stage.* = if (follows_returns) .following_loss else .done;
+            } else if (stage.* == .following_loss) {
+                decisions_since_loss[character] += 1;
             }
             // How it moves: measured while lost, once two decisions since the push stand behind this one.
-            const root_velocity: []const f32 = probe_fleet.data[env].joint_velocities[0..3];
+            const is_lost: bool = stage.* == .following_loss;
+            const root_velocity: []const f32 = probe_fleet.data[character].joint_velocities[0..3];
             const velocity: Vec = vec(root_velocity[0], root_velocity[1], root_velocity[2]);
-            const action_now: []const f32 = actions[env * action_width ..][0..action_width];
-            const action_before: []const f32 = previous_actions[env * action_width ..][0..action_width];
-            const is_measured: bool = ReturnMotion.isMeasured(was_lost[env], steps_since_push);
-            motions[env].note(velocity, action_before, action_now, decision_seconds, is_measured);
-            // Back with the reference after its loss: the return, its time and how it moved, and the start is done.
-            if (probe_fleet.returned[env] and was_lost[env]) {
-                band.returned += 1;
-                band.return_steps_sum += probe_fleet.steps_since_loss[env];
-                band.return_fluid_steps += motions[env].measured_steps;
-                band.return_action_rate_sum += motions[env].action_rate_sum;
-                band.return_jerk_sum += motions[env].jerk_sum;
-                is_counted.* = false;
-                continue;
-            }
-            if (episode_ended or was_lost[env]) {
-                if (episode_ended) {
-                    is_counted.* = false;
-                    // A loss whose aftermath ran out: not returned. Its clip ending first leaves it unresolved.
-                    const limit_ran_out: bool = probe_fleet.ends[env] == .aftermath;
-                    if (was_lost[env] and limit_ran_out) {
+            const action_now: []const f32 = actions[character * action_width ..][0..action_width];
+            const action_before: []const f32 = previous_actions[character * action_width ..][0..action_width];
+            const is_measured: bool = ReturnMotion.isMeasured(is_lost, steps_since_push);
+            motions[character].note(velocity, action_before, action_now, decision_seconds, is_measured);
+            switch (stage.*) {
+                .settling => unreachable,
+                // Lost without returns probed: nothing more to follow.
+                .done => {
+                    characters_followed -= 1;
+                    continue;
+                },
+                .following_loss => {
+                    // Back with the reference after its loss: the return, its time and how it moved.
+                    if (probe_fleet.returned[character]) {
+                        band.returned += 1;
+                        band.return_steps_sum += decisions_since_loss[character];
+                        band.return_fluid_steps += motions[character].measured_steps;
+                        band.return_action_rate_sum += motions[character].action_rate_sum;
+                        band.return_jerk_sum += motions[character].jerk_sum;
+                        stage.* = .done;
+                        characters_followed -= 1;
+                        continue;
+                    }
+                    if (!episode_ended) {
+                        continue;
+                    }
+                    // Over without a return: its deadline passed, or its body broke - not returned; its clip ran out
+                    // before its deadline - unresolved, which says nothing about returning. The clip ran out where the
+                    // episode's last frame left no room for another decision (`rbt.ReferencePlayhead.reachesPast`, at
+                    // the reference's own speed).
+                    const deadline_passed: bool = decisions_since_loss[character] >= return_limit_steps;
+                    const ended_frame: usize = probe_fleet.terminal_frame[character];
+                    const clip_ran_out: bool = ended_frame + decision_frames > last_frame;
+                    if (deadline_passed or !clip_ran_out) {
                         band.not_returned += 1;
                     }
-                }
-                continue;
+                    stage.* = .done;
+                    characters_followed -= 1;
+                    continue;
+                },
+                .watching => {},
             }
-            // Past the watch, a start never lost has nothing more to show.
-            if (!is_within_watch) {
-                continue;
-            }
-            const reward_ring: []f32 = recent_reward_rings[env * ring_length ..][0..ring_length];
+            // Watched and not lost: the clip has room for the whole watch (`probeRecovery`), so nothing else ends it.
+            assertf(!episode_ended, @src(), "a probe's character {d} ended unlost {d} decisions into its watch", .{
+                character,
+                steps_since_push,
+            });
+            const reward_ring: []f32 = recent_reward_rings[character * ring_length ..][0..ring_length];
             reward_ring[steps_since_push % ring_length] = step_reward;
             const ring_is_full: bool = steps_since_push >= ring_length;
-            if (ring_is_full and !tracking_came_back[env]) {
+            if (ring_is_full and !tracking_came_back[character]) {
                 var recent_reward_sum: f32 = 0;
                 for (reward_ring) |recent_reward| {
                     recent_reward_sum += recent_reward;
                 }
                 const running_mean_reward: f32 = recent_reward_sum / float(ring_length);
-                const reward_level_before_push: f32 = settle_reward_sums[env] / float(probe_steps.settle);
+                const reward_level_before_push: f32 = settle_reward_sums[character] / float(probe_steps.settle);
                 const recovered_level: f32 = probe.recovered_share * reward_level_before_push;
                 if (running_mean_reward >= recovered_level) {
-                    tracking_came_back[env] = true;
-                    steps_until_back[env] = steps_since_push;
+                    tracking_came_back[character] = true;
+                    steps_until_back[character] = steps_since_push;
                 }
             }
-        }
-    }
-    // Survived: pushed, and not lost within the watch. Recovered: and came back; a start that came back and was lost
-    // later in the watch is neither.
-    for (still_counted, tracking_came_back, steps_until_back, was_lost) |is_counted, came_back, steps_taken, lost| {
-        if (!is_counted or lost) {
-            continue;
-        }
-        band.survived += 1;
-        if (came_back) {
-            band.recovered += 1;
-            band.recovery_steps_sum += steps_taken;
+            // KEPT through the whole watch: counted here, at its end - and recovered if its tracking came back in it.
+            const watch_ends: bool = steps_since_push == probe_steps.watch;
+            if (!watch_ends) {
+                continue;
+            }
+            band.kept += 1;
+            if (tracking_came_back[character]) {
+                band.recovered += 1;
+                band.recovery_steps_sum += steps_until_back[character];
+            }
+            stage.* = .done;
+            characters_followed -= 1;
         }
     }
 }
@@ -4625,14 +7040,16 @@ pub fn referenceHeadHeights(
     return heights;
 }
 
-/// THE RECOVERY PROBE: how well a controller comes back from being pushed, band by band of push speed. For each band,
-/// every start of `starts` tracks for `settle_steps` - its reward's level over them recorded - is pushed once
-/// (`Fleet.push`, the band's speed, a direction drawn from the probe's seed), then watched for `watch_steps`: SURVIVED
-/// when the failure rule does not fire in the watch, RECOVERED when the reward's running mean also comes back to
-/// `recovered_share` of its level before the push, with the time it took. A start that loses the reference before its
-/// push is not counted - there was nothing to recover. Starts too near the clip's end for a whole settle and watch are
-/// skipped. `options` is the task's fleet, judged as `judge` judges it (no pushes but the probe's, no grace); one
-/// `RecoveryBand` per speed into `bands`.
+/// THE RECOVERY PROBE: how well a controller comes back from being pushed, band by band of push speed and direction.
+/// For each speed, every start of `starts` tracks for the settle - its reward's level over it recorded - is pushed once
+/// in each of the four directions against its heading (`PushDirection`, `Fleet.push`), four characters a start, then
+/// watched (`probeSpeed`): KEPT where the task's own limits never fire in the watch, RECOVERED where the reward's
+/// running mean also comes back to `recovered_share` of its level before the push, LOST otherwise - and FELL where
+/// SuperMimic's fall fires in it, kept or lost; with returns probed, each loss followed to its return or past its
+/// limit. A start that loses the reference before its push is not counted - there was nothing to recover. Starts too
+/// near the clip's end for a whole settle and watch are skipped. `options` is the task's fleet, judged as `judge`
+/// judges it (no pushes but the probe's, no grace); the bands into `bands`, `probe.bandCount()` of them, each speed's
+/// four directions in a row (`RecoveryProbe.speedBands`).
 pub fn probeRecovery(
     gpa: Allocator,
     m: *rbt.Model,
@@ -4643,7 +7060,11 @@ pub fn probeRecovery(
     probe: RecoveryProbe,
     bands: []RecoveryBand,
 ) !void {
-    assertf(bands.len == probe.speeds.len, @src(), "{d} bands for {d} speeds", .{ bands.len, probe.speeds.len });
+    assertf(bands.len == probe.bandCount(), @src(), "{d} bands for {d} speeds and {d} directions", .{
+        bands.len,
+        probe.speeds.len,
+        PushDirection.count,
+    });
     // The probe in its fleet's steps, decisions, and those in the reference's frames: a decision is `decide_every`.
     const decision_frames: usize = options.decide_every;
     const decision_seconds: f32 = secondsPerDecision(clip.frame_time, options.decide_every);
@@ -4654,7 +7075,7 @@ pub fn probeRecovery(
     //
     // And pushes only where the reference STANDS. The probe asks whether a character comes back when pushed - a
     // question about balance. A push landing while the reference lies on the floor would count a body already down
-    // as having "survived", though it had no balance to keep. So a start is kept only when, at its push, the
+    // as having kept its reference, though it had no balance to keep. So a start is kept only when, at its push, the
     // reference's head is at least `standing_share` of its highest anywhere in the clip - a share of the clip's own
     // height, so the same rule holds for any clip and any robot. With no head named by the task, every start with
     // room is kept.
@@ -4678,15 +7099,2711 @@ pub fn probeRecovery(
             try starts_with_room.append(gpa, start_frame);
         }
     }
-    // Every band from the same starts, each with its own fleet and its own push directions.
-    for (probe.speeds, bands, 0..) |push_speed, *band, band_index| {
-        band.* = .{ .speed = push_speed };
+    // Every speed from the same starts, each with its own fleet of four characters a start, one band a direction.
+    for (probe.speeds, 0..) |push_speed, speed_index| {
+        const speed_bands: []RecoveryBand = RecoveryProbe.speedBands(bands, speed_index);
+        for (speed_bands, 0..) |*band, direction_index| {
+            band.* = .{ .speed = push_speed, .direction = @fromBackingInt(@intCast(direction_index)) };
+        }
         if (starts_with_room.items.len == 0) {
             continue;
         }
-        try probeBand(gpa, m, clip, options, starts_with_room.items, actor, probe, band_index, band);
+        try probeSpeed(gpa, m, clip, options, starts_with_room.items, actor, probe, speed_bands);
     }
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE RETURNS' BOOKS: which clips are the ways back, the rules that choose among them, and what the returns' probe
+// reads and writes - its lines, its summaries, its live rises (`ReturnProbe`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// WHICH OF A FLEET's CLIPS ARE THE WAYS BACK (`Fleet.wayMenu`): the get-up, the walk and the run, each with its mirror
+/// image where the fleet has one - indices into the fleet's clips, null where it has none. And three lists of rises:
+/// a kinematic flow's GET-UPS, each rolled out from a simulated fall - clips past the fleet's trained ones
+/// (`Options.trained_clip_end`), which the rule may rise by (`WayRule.rise_from`); a get-up database's takes; the kept
+/// rises.
+pub const WayClips = struct {
+    get_up: ?usize = null,
+    get_up_mirrored: ?usize = null,
+    walk: ?usize = null,
+    walk_mirrored: ?usize = null,
+    run: ?usize = null,
+    run_mirrored: ?usize = null,
+    flow_rises: []const usize = &.{},
+    /// A get-up database's takes among the clips, tracked beside the motion's own: motion capture the rule rises by
+    /// as it rises by the motion's get-up (`bestRise`).
+    database_rises: []const usize = &.{},
+    /// Bodies' own rises an earlier run kept, among the clips as ways alone: motion a body really made, which the rule
+    /// rises by beside the motion capture (`bestRise`) and counts apart (`RiseOrigin.kept`).
+    kept_rises: []const usize = &.{},
+};
+
+/// WHAT KIND OF WAY BACK: rising from the floor, walking or running toward home, or home itself.
+pub const WayKind = enum(u8) { rise, walk, run, home };
+
+/// WHAT THE RULE RISES BY (`WayRule.rise_from`): the motion's get-up and its mirror image (`mocap`), a kinematic flow's
+/// get-ups (`flow` - the motion's where the flow's offer no lying frame), or the lying frame nearest the body among
+/// both (`both`). A planner's coded ways rise by the motion's get-up whatever this is: a code reads a side, and the
+/// flow's get-ups are no pair of mirror images.
+pub const RiseSource = enum { mocap, flow, both };
+
+/// THE PLAINEST RULE FOR CHOOSING A WAY BACK (`Fleet.ruledWay`), by where the character is against its home:
+///
+///     DOWN   its head under `down_share` of home's head's height       RISE: the get-up from its lying frame nearest
+///                                                                       the body's lie, placed on the body
+///     FAR    further than `home_distance` from home along the floor,  WALK toward home - the RUN beyond
+///            or turned further than `home_turn` from home's heading   `run_distance` - from the frame whose feet
+///                                                                       match the body's, placed on the body and
+///                                                                       turned so that its next `travel_seconds`
+///                                                                       carry it toward home
+///     NEAR   neither                                                  HOME: the reference cut back to home
+///
+/// It is asked every `choice_seconds`. A rise, once begun, plays on until the head is up. A walk or a run is placed on
+/// the body again at every choice from the frame it has got to, turned toward home again: a target always a step
+/// ahead, steered by where it is put rather than by what the clip does.
+pub const WayRule = struct {
+    down_share: f32 = 0.5,
+    home_distance: f32 = 1.0,
+    home_turn: f32 = 0.5 * pi,
+    run_distance: f32 = 3.0,
+    choice_seconds: f32 = 0.5,
+    travel_seconds: f32 = 1.0,
+    /// A walk's or a run's frame can begin a way only where its next `travel_seconds` carry the root this far: a frame
+    /// that stands still has no direction to turn toward home.
+    least_travel_metres: f32 = 0.5,
+    /// A frame's match: the feet's squared distances (metres squared), plus the root's tilt from upright squared
+    /// (radians squared) times this, plus the root's height's difference squared.
+    tilt_weight: f32 = 0.1,
+    /// What a rise is taken from (`RiseSource`).
+    rise_from: RiseSource = .mocap,
+};
+
+/// THE KINDS OF START A RETURNS' PROBE MAKES (`probeReturns`): three ways to begin apart from the reference, and the
+/// start that does not.
+///
+///     on_reference   the character on its reference, untouched - every other kind's twin
+///     fallen         the character lying as a get-up lies, its reference standing over it (`Fleet.startFallen`)
+///     drifted        the reference's own pose, the reference moved along the floor (`Fleet.startDrifted`)
+///     blended        a second of tracking, then the reference blended into another clip's moment
+pub const ReturnKind = enum(u8) {
+    on_reference,
+    fallen,
+    drifted,
+    blended,
+};
+
+/// WHAT COUNTS AS BACK in a returns' probe (`ReturnProbe.ruleAt`), in its fleet's decisions: how long a measure must
+/// hold; the head's share of the reference's head's height for GOT UP; the bodies' distance for POSE BACK, and the
+/// root's for PLACE BACK, in metres.
+pub const ReturnRule = struct {
+    hold_steps: u32,
+    got_up_share: f32,
+    pose_metres: f32,
+    place_metres: f32,
+};
+
+/// ONE DECISION OF A FOLLOWED START, as the returns' probe reads it (`ReturnFollow.note`).
+pub const ReturnReading = struct {
+    /// SuperMimic's fall, as the fleet watches it (`Fleet.fallen`).
+    fallen: bool = false,
+    /// The head's height above the floor, the character's and its reference's, in metres.
+    head_height: f32 = 0,
+    reference_head_height: f32 = 0,
+    /// The bodies SEEN FROM THE ROOT: the mean over the bodies of the distance between each body's position in its
+    /// root's frame and its reference's in the reference root's (`TrackingError.pose_position`), in metres - the
+    /// body's shape, wherever it stands and however it is tilted.
+    pose_distance: f32 = 0,
+    /// The root's distance from the reference's (`TrackingError.root_position`), in metres.
+    root_distance: f32 = 0,
+    /// THE TWIN's DRIFT, in metres: how far the same start left untouched has drifted from its own reference along the
+    /// floor - its root's distance from the reference's root, their heights left out - at the same decision while the
+    /// twin stays up, and as it was at its last decision up once SuperMimic's fall has caught it: the drift of a
+    /// controller tracking, never the distance of one lying on the floor. 0 for the twin itself.
+    twin_drift: f32 = 0,
+    /// The root's point on the floor, its height 0.
+    root_floor: Vec = @splat(0),
+    /// The bodies' jerk at the decision, the character's and its reference's (`bodiesJerk`): read once the follow has
+    /// two decisions behind this one, for the three velocities a jerk takes.
+    has_jerk: bool = false,
+    jerk: f32 = 0,
+    reference_jerk: f32 = 0,
+};
+
+/// ONE START OF A RETURNS' PROBE, MEASURED (`probeReturns`): what kind of start it was, and how it came back - one line
+/// of a run's `returns.csv`.
+///
+/// A measure is BACK once it has held for the rule's hold (`ReturnRule.hold_steps`) - one good decision in the middle
+/// of a stumble is not a return. Its time is the decision its hold was complete at, counted from the follow's first
+/// (1), and 0 if it never was: a start that holds a measure from its first decision is back at exactly the hold.
+pub const ReturnLine = struct {
+    kind: ReturnKind = .on_reference,
+    /// The judged clip's frame the start's reference begins at.
+    start_frame: u32 = 0,
+    /// DRIFTED: how far the reference was moved, in metres, and to which side of the character's heading.
+    drift_metres: f32 = 0,
+    direction: PushDirection = .ahead,
+    /// FALLEN: the lying clip's frame the character begins as.
+    lying_frame: u32 = 0,
+    /// BLENDED: the clip and the frame the blend arrives at.
+    arriving_clip: u32 = 0,
+    arriving_frame: u32 = 0,
+    /// The decisions followed, and a decision's seconds.
+    followed_steps: u32 = 0,
+    step_seconds: f32 = 0,
+    /// STAYED UP: SuperMimic's fall never caught the character in the follow - never so for a fallen start, which
+    /// begins on the floor.
+    stayed_up: bool = true,
+    /// BACK: up, in its pose and in its place at the same decisions - the return itself, the three below at once.
+    back_steps: u32 = 0,
+    /// GOT UP: the head at the rule's share of the reference's head's height or above.
+    got_up_steps: u32 = 0,
+    /// POSE BACK: the bodies seen from the root within the rule's distance of the reference's.
+    pose_back_steps: u32 = 0,
+    /// PLACE BACK: the root within the rule's distance of the reference's, beyond the twin's drift at the decision.
+    place_back_steps: u32 = 0,
+    /// The root's PATH along the floor from the follow's first decision until its place was back - or until the
+    /// follow's end - and the STRAIGHT LINE between the path's two ends, in metres: their ratio is how directly it
+    /// went.
+    path_metres: f32 = 0,
+    straight_metres: f32 = 0,
+    /// The bodies' jerk summed over the follow's decisions that read one, the character's and its reference's at the
+    /// same decisions (`bodiesJerk`).
+    jerk_steps: u32 = 0,
+    jerk_sum: f32 = 0,
+    reference_jerk_sum: f32 = 0,
+    /// THE LIVE PROBE's GET-UPS (`ReturnProbe.live_rises`): how many were asked for the start's own lie, and how many
+    /// given - 0 in every other probe.
+    live_asked: u32 = 0,
+    live_given: u32 = 0,
+
+    pub fn isBack(line: ReturnLine) bool {
+        return line.back_steps > 0;
+    }
+
+    pub fn gotUp(line: ReturnLine) bool {
+        return line.got_up_steps > 0;
+    }
+
+    pub fn poseBack(line: ReturnLine) bool {
+        return line.pose_back_steps > 0;
+    }
+
+    pub fn placeBack(line: ReturnLine) bool {
+        return line.place_back_steps > 0;
+    }
+
+    /// THE EXCESS JERK: the bodies' jerk over the reference's own at the same decisions - 1 for a character that moves
+    /// as its reference moves, more for one that yanks its way back. 0 where the reference read no jerk to compare.
+    pub fn excessJerk(line: ReturnLine) f32 {
+        if (line.reference_jerk_sum <= 0) {
+            return 0;
+        }
+        return line.jerk_sum / line.reference_jerk_sum;
+    }
+};
+
+/// THE RETURNS OF ONE KIND, POOLED (`of`): how many starts there were, and how many stayed up, came back, got up, and
+/// came back to their pose and to their place - with the decisions each took summed where it did - the paths and
+/// straight lines of the starts whose place came back, and every start's jerk and its reference's. Pooled as sums, so
+/// a summary of many clips is the sum of theirs and its ratios are of sums: the path over the straight line, the jerk
+/// over the reference's.
+pub const ReturnSummary = struct {
+    starts: usize = 0,
+    stayed_up: usize = 0,
+    back: usize = 0,
+    got_up: usize = 0,
+    pose_back: usize = 0,
+    place_back: usize = 0,
+    back_steps_sum: u64 = 0,
+    got_up_steps_sum: u64 = 0,
+    pose_back_steps_sum: u64 = 0,
+    place_back_steps_sum: u64 = 0,
+    step_seconds: f32 = 0,
+    path_metres_sum: f32 = 0,
+    straight_metres_sum: f32 = 0,
+    jerk_sum: f32 = 0,
+    reference_jerk_sum: f32 = 0,
+    /// The live probe's get-ups asked and given, summed (`ReturnLine.live_asked`).
+    live_asked: u64 = 0,
+    live_given: u64 = 0,
+
+    /// The lines of `kind` among `lines`, pooled.
+    pub fn of(lines: []const ReturnLine, kind: ReturnKind) ReturnSummary {
+        var summary: ReturnSummary = .{};
+        for (lines) |line| {
+            if (line.kind != kind) {
+                continue;
+            }
+            summary.starts += 1;
+            summary.live_asked += line.live_asked;
+            summary.live_given += line.live_given;
+            summary.step_seconds = line.step_seconds;
+            summary.stayed_up += @intFromBool(line.stayed_up);
+            summary.back += @intFromBool(line.isBack());
+            summary.back_steps_sum += line.back_steps;
+            summary.got_up += @intFromBool(line.gotUp());
+            summary.pose_back += @intFromBool(line.poseBack());
+            summary.place_back += @intFromBool(line.placeBack());
+            summary.got_up_steps_sum += line.got_up_steps;
+            summary.pose_back_steps_sum += line.pose_back_steps;
+            summary.place_back_steps_sum += line.place_back_steps;
+            summary.jerk_sum += line.jerk_sum;
+            summary.reference_jerk_sum += line.reference_jerk_sum;
+            if (line.placeBack()) {
+                summary.path_metres_sum += line.path_metres;
+                summary.straight_metres_sum += line.straight_metres;
+            }
+        }
+        return summary;
+    }
+
+    /// `count` of the starts, as a share of them; 0 with none.
+    pub fn share(summary: ReturnSummary, count: usize) f32 {
+        if (summary.starts == 0) {
+            return 0;
+        }
+        return float(count) / float(summary.starts);
+    }
+
+    /// The mean seconds over `count` starts of `steps_sum` decisions; 0 with none.
+    pub fn meanSeconds(summary: ReturnSummary, steps_sum: u64, count: usize) f32 {
+        if (count == 0) {
+            return 0;
+        }
+        const mean_steps: f32 = float(steps_sum) / float(count);
+        return mean_steps * summary.step_seconds;
+    }
+
+    /// The paths of the starts whose place came back over their straight lines: 1 for a walk straight back.
+    pub fn pathRatio(summary: ReturnSummary) f32 {
+        if (summary.straight_metres_sum <= 0) {
+            return 0;
+        }
+        return summary.path_metres_sum / summary.straight_metres_sum;
+    }
+
+    /// The bodies' jerk over the reference's (`ReturnLine.excessJerk`), pooled.
+    pub fn excessJerk(summary: ReturnSummary) f32 {
+        if (summary.reference_jerk_sum <= 0) {
+            return 0;
+        }
+        return summary.jerk_sum / summary.reference_jerk_sum;
+    }
+};
+
+/// A MEASURE's HOLD at one decision (`ReturnFollow.note`): its streak of decisions grown while it holds, broken where
+/// it does not; the first time the streak reaches `hold_steps`, the measure is back, at `decision` (`back_steps`). A
+/// measure back stays back.
+fn holdMeasure(
+    streak: *u32,
+    holds: bool,
+    hold_steps: u32,
+    decision: u32,
+    back_steps: *u32,
+) void {
+    if (back_steps.* > 0) {
+        return;
+    }
+    if (!holds) {
+        streak.* = 0;
+        return;
+    }
+    streak.* += 1;
+    if (streak.* >= hold_steps) {
+        back_steps.* = decision;
+    }
+}
+
+/// ONE START FOLLOWED by a returns' probe: its line so far (`ReturnLine`), each measure's streak of decisions held, and
+/// the root's first and latest points on the floor.
+pub const ReturnFollow = struct {
+    line: ReturnLine,
+    back_streak: u32 = 0,
+    got_up_streak: u32 = 0,
+    pose_streak: u32 = 0,
+    place_streak: u32 = 0,
+    root_first: Vec = @splat(0),
+    root_last: Vec = @splat(0),
+
+    /// One decision of the follow, as read (`reading`), measured by `rule`: the fall, the path, the three measures
+    /// each held (`holdMeasure`) and the three at once, the jerk.
+    pub fn note(follow: *ReturnFollow, reading: ReturnReading, rule: ReturnRule) void {
+        const line: *ReturnLine = &follow.line;
+        line.followed_steps += 1;
+        const decision: u32 = line.followed_steps;
+        if (reading.fallen) {
+            line.stayed_up = false;
+        }
+        // The path: from the first decision's point, a segment each decision until the place is back.
+        if (decision == 1) {
+            follow.root_first = reading.root_floor;
+            follow.root_last = reading.root_floor;
+        }
+        if (!line.placeBack()) {
+            line.path_metres += length3(reading.root_floor - follow.root_last);
+            line.straight_metres = length3(reading.root_floor - follow.root_first);
+        }
+        follow.root_last = reading.root_floor;
+        // The three measures, each held.
+        const up_height: f32 = rule.got_up_share * reading.reference_head_height;
+        const is_up: bool = reading.head_height >= up_height;
+        holdMeasure(&follow.got_up_streak, is_up, rule.hold_steps, decision, &line.got_up_steps);
+        const is_posed: bool = reading.pose_distance <= rule.pose_metres;
+        holdMeasure(&follow.pose_streak, is_posed, rule.hold_steps, decision, &line.pose_back_steps);
+        const place_reach: f32 = rule.place_metres + reading.twin_drift;
+        const is_placed: bool = reading.root_distance <= place_reach;
+        holdMeasure(&follow.place_streak, is_placed, rule.hold_steps, decision, &line.place_back_steps);
+        const is_back: bool = is_up and is_posed and is_placed;
+        holdMeasure(&follow.back_streak, is_back, rule.hold_steps, decision, &line.back_steps);
+        // The jerk, where it can be read.
+        if (reading.has_jerk) {
+            line.jerk_steps += 1;
+            line.jerk_sum += reading.jerk;
+            line.reference_jerk_sum += reading.reference_jerk;
+        }
+    }
+};
+
+/// THE BODIES' JERK at one decision, in m/s^3: each body's (`rootJerk` - the second difference of its last three
+/// velocities, over the decision's seconds squared) summed over the bodies, the whole body's yank at once.
+pub fn bodiesJerk(
+    velocities_before_last: []const Vec,
+    velocities_last: []const Vec,
+    velocities_now: []const Vec,
+    decision_seconds: f32,
+) f32 {
+    const body_count: usize = velocities_now.len;
+    const same_bodies: bool = velocities_before_last.len == body_count and velocities_last.len == body_count;
+    assertf(same_bodies, @src(), "velocities of {d}, {d} and {d} bodies", .{
+        velocities_before_last.len,
+        velocities_last.len,
+        body_count,
+    });
+    var jerk_sum: f32 = 0;
+    for (velocities_before_last, velocities_last, velocities_now) |before_last, last, now| {
+        jerk_sum += rootJerk(before_last, last, now, decision_seconds);
+    }
+    return jerk_sum;
+}
+
+/// ONE VARIANT OF A RETURNS' PROBE's START (`ReturnProbe.variantAt`): its kind, and a drifted one's distance and side.
+pub const ReturnVariant = struct {
+    kind: ReturnKind,
+    drift_metres: f32 = 0,
+    direction: PushDirection = .ahead,
+};
+
+/// A returns' probe's durations in its fleet's decisions (`ReturnProbe.stepsAt`).
+pub const ReturnSteps = struct {
+    follow: u32,
+    blend_settle: u32,
+    blend_follow: u32,
+
+    /// Every decision the probe steps: the longer of the follow and a blended start's settle and follow.
+    pub fn total(steps: ReturnSteps) u32 {
+        const blended_steps: u32 = steps.blend_settle + steps.blend_follow;
+        return @max(steps.follow, blended_steps);
+    }
+
+    /// The decision a kind's follow begins after: a blended start's at its blend, every other at its start.
+    pub fn beginOf(steps: ReturnSteps, kind: ReturnKind) u32 {
+        return if (kind == .blended) steps.blend_settle else 0;
+    }
+
+    /// How many decisions a kind is followed for.
+    pub fn lengthOf(steps: ReturnSteps, kind: ReturnKind) u32 {
+        return if (kind == .blended) steps.blend_follow else steps.follow;
+    }
+};
+
+/// A SLOT FOR GET-UPS MADE WHILE A FLEET RUNS: a clip of `frame_count` frames `frame_seconds` apart, kept past every
+/// clip the fleet trains on (`Fleet.Options.trained_clip_end`) - a way's alone - every frame `model`'s reference pose
+/// until a get-up is written into it (`writeSlotClip`). It is rewritten in place: a fleet holding it sees each get-up
+/// once its roots are refreshed (`Fleet.refreshClipRoots`). The trainer's live get-ups, the returns' live probe
+/// (`ReturnProbe.live_rises`) and the lab's shown character each keep theirs. Memory: with `gpa`, freed by the clip's
+/// `deinit`.
+pub fn slotClipOf(
+    gpa: Allocator,
+    model: *const rbt.Model,
+    frame_count: usize,
+    frame_seconds: f32,
+) !dance.Clip {
+    const pose: []const f32 = model.reference_joint_positions;
+    const nq: usize = pose.len;
+    const targets: []f32 = try gpa.alloc(f32, frame_count * nq);
+    errdefer gpa.free(targets);
+    for (0..frame_count) |frame| {
+        @memcpy(targets[frame * nq ..][0..nq], pose);
+    }
+    const residual: []f32 = try gpa.alloc(f32, frame_count);
+    errdefer gpa.free(residual);
+    @memset(residual, 0);
+    const residual_body: []u32 = try gpa.alloc(u32, frame_count);
+    @memset(residual_body, 0);
+    const slot: dance.Clip = .{
+        .gpa = gpa,
+        .frame_count = frame_count,
+        .frame_time = frame_seconds,
+        .nq = nq,
+        .targets = targets,
+        .residual = residual,
+        .residual_body = residual_body,
+    };
+    return slot;
+}
+
+/// A GET-UP WRITTEN INTO A SLOT (`slotClipOf`): `getup`'s frames from the slot's first, a get-up shorter than the
+/// slot held at its last frame to the slot's end - the body standing, once risen and held, until it goes home. The
+/// two agree on their poses' numbers and their frames' time.
+pub fn writeSlotClip(slot: *dance.Clip, getup: *const dance.Clip) void {
+    const nq: usize = slot.nq;
+    const fits: bool = getup.nq == nq and getup.frame_count > 0 and @abs(getup.frame_time - slot.frame_time) < 1.0e-6;
+    assertf(fits, @src(), "a get-up of {d} frames of {d} numbers {d} s apart into a slot of {d} {d} s apart", .{
+        getup.frame_count,
+        getup.nq,
+        getup.frame_time,
+        nq,
+        slot.frame_time,
+    });
+    for (0..slot.frame_count) |frame| {
+        const source_frame: usize = @min(frame, getup.frame_count - 1);
+        @memcpy(slot.targets[frame * nq ..][0..nq], getup.pose(source_frame));
+        slot.residual[frame] = getup.residual[source_frame];
+        slot.residual_body[frame] = getup.residual_body[source_frame];
+    }
+}
+
+/// WHAT ASKING FOR A LIVE GET-UP CAME TO (`LiveRiseAsk`): one given, written into the slot; none whose head rose; or
+/// every one that rose refused by the audit.
+pub const LiveRiseOutcome = enum(u8) { given, not_risen, refused };
+
+/// ONE BODY ASKED A GET-UP OF (`LiveRises.give`): its joint coordinates as its physics has them, the slot its get-up is
+/// written into (`writeSlotClip`), and - written by the source - what came of it and, given, the get-up's own frames:
+/// from its first to the last before the slot holds it.
+pub const LiveRiseAsk = struct {
+    coordinates: []const f32,
+    slot: *dance.Clip,
+    outcome: LiveRiseOutcome = .not_risen,
+    frames: u32 = 0,
+};
+
+/// A SOURCE OF GET-UPS MADE FOR A BODY's OWN LIE (`ReturnProbe.live_rises`): bodies on the floor, each given a get-up
+/// that begins at its own pose, written into its slot - a clip of `slot_frames` frames `frame_seconds` apart, which the
+/// probe makes (`slotClipOf`) - or told why none (`LiveRiseAsk`). What makes them is the caller's: the trainer's kept
+/// flow, sampled on its pipe. An interface as `Actor` is: a context and the function given it.
+pub const LiveRises = struct {
+    context: *anyopaque,
+    slot_frames: u32,
+    frame_seconds: f32,
+    give: *const fn (
+        context: *anyopaque,
+        gpa: Allocator,
+        asks: []LiveRiseAsk,
+    ) anyerror!void,
+};
+
+/// THE RETURNS' PROBE (`probeReturns`): how a controller comes back to its reference from apart - fallen, drifted, its
+/// reference blended away - every start followed for a few seconds and measured as it goes (`ReturnFollow`), beside
+/// its twin left on the reference. Every duration is in seconds, counted in its fleet's decisions (`stepsAt`).
+pub const ReturnProbe = struct {
+    /// How long a start is followed - a blended one from its blend, every other from its start.
+    follow_seconds: f32 = 6.0,
+    blend_follow_seconds: f32 = 3.0,
+    /// A blended start tracks this long before its blend, and the blend lasts `blend_seconds`.
+    blend_settle_seconds: f32 = 1.0,
+    blend_seconds: f32 = 0.3,
+    /// The drifted starts' distances, in metres: each in the four directions of `PushDirection`.
+    drift_metres: []const f32 = &.{ 1.0, 2.0, 3.0 },
+    /// How long a measure must hold to be back.
+    hold_seconds: f32 = 0.5,
+    /// GOT UP's share of the reference's head's height; POSE BACK's and PLACE BACK's distances, in metres.
+    got_up_share: f32 = 0.8,
+    pose_metres: f32 = 0.10,
+    place_metres: f32 = 0.5,
+    /// Starts only where the reference STANDS - its head at least this share of its highest in the judged clip, as
+    /// the recovery probe's pushes - and the lying clip's LYING frames: its head at most this share of its highest.
+    standing_share: f32 = 0.8,
+    lying_share: f32 = 0.3,
+    /// How many arriving moments a blended start draws before it falls back to its own motion (`drawReturnBlend`).
+    blend_draws: u32 = 32,
+    /// THE WAYS' PROBE: with `ways` given - indices into the probe's clips - every fallen and drifted start follows the
+    /// plainest rule's ways back (`WayRule`, `ruledWay`): it rises while down, walks or runs toward home while far,
+    /// and goes home when near, the rule asked every `way_rule.choice_seconds`. Everything is measured against home
+    /// (`Fleet.homeReferenceAt`): how often the tracker comes back when a way back is shown to it - the ceiling of
+    /// what plans that choose among the same ways can find. Null: the plain probe.
+    ways: ?WayClips = null,
+    way_rule: WayRule = .{},
+    /// THE LIVE PROBE: with `ways` and `live_rises` both given, every fallen start rises by get-ups made for its own
+    /// lie (`LiveRises`) and never by the rule's: at its first decision - lying as the lying clip lies, its lie - a
+    /// get-up is asked for its pose, and, given, written into a slot of the start's own among the probe's clips and
+    /// begun as its way, placed on its own trajectory frame. One not given is asked for again `live_retry_seconds`
+    /// later from wherever the body lies; one played to its end under a body still down, at once. The walks, the runs
+    /// and home are the rule's, as in the ways' probe. Only the fallen starts and their twins are followed: a get-up is
+    /// what a body on the floor is asked. Null: the rule's rises.
+    live_rises: ?LiveRises = null,
+    live_retry_seconds: f32 = 1.0,
+
+    /// HOW MANY VARIANTS A START HAS: its twin on the reference; a fallen one where the probe has lying frames; a
+    /// drifted one for each distance and direction; and a blended one - in that order (`variantAt`). The live probe's,
+    /// the twin and the fallen alone.
+    pub fn variantCount(probe: ReturnProbe, has_lying: bool) usize {
+        const fallen_count: usize = @intFromBool(has_lying);
+        if (probe.live_rises != null) {
+            return 1 + fallen_count;
+        }
+        const drifted_count: usize = probe.drift_metres.len * PushDirection.count;
+        return 1 + fallen_count + drifted_count + 1;
+    }
+
+    /// The variant at `index` of `variantCount`'s order, the drifted ones distance by distance, each distance's four
+    /// directions in `PushDirection`'s order.
+    pub fn variantAt(probe: ReturnProbe, has_lying: bool, index: usize) ReturnVariant {
+        assertf(index < probe.variantCount(has_lying), @src(), "variant {d} of {d}", .{
+            index,
+            probe.variantCount(has_lying),
+        });
+        if (index == 0) {
+            return .{ .kind = .on_reference };
+        }
+        const fallen_count: usize = @intFromBool(has_lying);
+        if (index <= fallen_count) {
+            return .{ .kind = .fallen };
+        }
+        const drifted_index: usize = index - 1 - fallen_count;
+        const drifted_count: usize = probe.drift_metres.len * PushDirection.count;
+        if (drifted_index >= drifted_count) {
+            return .{ .kind = .blended };
+        }
+        const distance_index: usize = drifted_index / PushDirection.count;
+        const direction_index: usize = drifted_index % PushDirection.count;
+        const variant: ReturnVariant = .{
+            .kind = .drifted,
+            .drift_metres = probe.drift_metres[distance_index],
+            .direction = @fromBackingInt(@intCast(direction_index)),
+        };
+        return variant;
+    }
+
+    /// The most characters a probe's fleet holds for `start_count` starts: every variant of every start - fewer where
+    /// starts are dropped for room, or the lying clip has no lying frames. What an actor that keeps a row per
+    /// character is made for.
+    pub fn charactersFor(probe: ReturnProbe, start_count: usize, has_lying: bool) usize {
+        return start_count * probe.variantCount(has_lying);
+    }
+
+    /// The probe's durations in decisions of `step_seconds` (`stepsIn`), each rounded to the nearest.
+    pub fn stepsAt(probe: ReturnProbe, step_seconds: f32) ReturnSteps {
+        return .{
+            .follow = stepsIn(probe.follow_seconds, step_seconds),
+            .blend_settle = stepsIn(probe.blend_settle_seconds, step_seconds),
+            .blend_follow = stepsIn(probe.blend_follow_seconds, step_seconds),
+        };
+    }
+
+    /// What counts as back, its hold in decisions of `step_seconds` - at least one.
+    pub fn ruleAt(probe: ReturnProbe, step_seconds: f32) ReturnRule {
+        const hold_steps: u32 = @max(stepsIn(probe.hold_seconds, step_seconds), 1);
+        return .{
+            .hold_steps = hold_steps,
+            .got_up_share = probe.got_up_share,
+            .pose_metres = probe.pose_metres,
+            .place_metres = probe.place_metres,
+        };
+    }
+};
+
+/// THE MOMENT A BLENDED START's REFERENCE ARRIVES AT (`probeReturns`), drawn by the probe's own numbers - the
+/// character the world, the attempt the counter (`rbt.drawBelow`): a clip among the fleet's but the judged one (the
+/// judged one where it is alone), and a frame that leaves the rest of the follow after it, `follow_frames_left` and a
+/// decision. A draw is kept where it keeps the reference's root within the blend's reach (`rbt.blendKeepsTheRoot`),
+/// as a training's blend is. None kept in `blend_draws` attempts, the reference blends into its own motion where it
+/// stands - a blend that changes nothing, written down as such.
+fn drawReturnBlend(
+    fleet: *const Fleet,
+    character: usize,
+    judged_clip: usize,
+    follow_frames_left: usize,
+    blend_draws: u32,
+) rbt.DrawnBlend {
+    // The clips a blend may arrive in: every one before the ways' alone (`Fleet.trainedClipEnd`).
+    const clip_count: usize = fleet.trainedClipEnd();
+    const has_others: bool = clip_count > 1;
+    const clip_choices: u32 = @intCast(if (has_others) clip_count - 1 else 1);
+    const settings: rbt.BlendSettings = fleet.blendSettings();
+    const head: rbt.ReferencePlayhead = fleet.playheads[character];
+    const root_now: rbt.Pose = fleet.clipRootAt(judged_clip, head);
+    const world: u32 = @intCast(character);
+    const frames_needed: usize = follow_frames_left + fleet.options.decide_every + 1;
+    for (0..blend_draws) |attempt| {
+        const counter: u32 = @intCast(attempt);
+        const drawn_index: usize = rbt.drawBelow(fleet.draw_seed, world, counter, .blend_clip, 0, clip_choices);
+        // The judged clip left out of the draw: the indices from it on shifted past it.
+        const skips_judged: bool = has_others and drawn_index >= judged_clip;
+        const clip_index: usize = if (skips_judged) drawn_index + 1 else drawn_index;
+        const clip: *const dance.Clip = fleet.clips[clip_index];
+        if (clip.frame_count <= frames_needed + 1) {
+            continue;
+        }
+        // Frames from 1 to the clip's count less what the follow needs after it.
+        const frame_choices: u32 = @intCast(clip.frame_count - frames_needed - 1);
+        const frame: u32 = 1 + rbt.drawBelow(fleet.draw_seed, world, counter, .blend_frame, 0, frame_choices);
+        const root_then: rbt.Pose = fleet.clipRootAt(clip_index, .{ .origin = frame });
+        if (rbt.blendKeepsTheRoot(settings, root_now.pos[2], root_then.pos[2])) {
+            return .{ .is_blended = true, .clip = @intCast(clip_index), .frame = frame };
+        }
+    }
+    const judged: *const dance.Clip = fleet.clips[judged_clip];
+    const last_frame: u32 = @intCast(judged.frame_count - 1);
+    const time: rbt.ClipTime = head.clipTime(last_frame);
+    return .{ .is_blended = true, .clip = @intCast(judged_clip), .frame = time.frame };
+}
+
+/// The frames of `clip` its pose LIES at - the head at most `lying_share` of its highest anywhere in the clip
+/// (`referenceHeadHeights`) - that a start can begin at, a decision of `decision_frames` left after them. Memory:
+/// `gpa`, the caller's to free.
+fn lyingFrames(
+    gpa: Allocator,
+    m: *rbt.Model,
+    clip: *const dance.Clip,
+    options: Fleet.Options,
+    lying_share: f32,
+) ![]usize {
+    const head_heights: []f32 = try referenceHeadHeights(gpa, m, clip, options) orelse &.{};
+    defer gpa.free(head_heights);
+    var highest_head: f32 = 0;
+    for (head_heights) |height| {
+        highest_head = @max(highest_head, height);
+    }
+    const lying_height: f32 = lying_share * highest_head;
+    const decision_frames: usize = options.decide_every;
+    var frames: ArrayList(usize) = .empty;
+    errdefer frames.deinit(gpa);
+    for (head_heights, 0..) |height, frame| {
+        const is_startable: bool = frame >= 1 and frame + decision_frames < clip.frame_count;
+        if (is_startable and height <= lying_height) {
+            try frames.append(gpa, frame);
+        }
+    }
+    return frames.toOwnedSlice(gpa);
+}
+
+/// The first of `clips` with frames its pose lies at (`lyingFrames`, the head at most `lying_share` of its highest): a
+/// run's get-up, where it has one - the clip the returns' probe's fallen starts lie as. Null where none lies. Memory:
+/// `gpa`, for the search alone.
+pub fn firstLyingClip(
+    gpa: Allocator,
+    m: *rbt.Model,
+    clips: []const *const dance.Clip,
+    options: Fleet.Options,
+    lying_share: f32,
+) !?usize {
+    for (clips, 0..) |clip, clip_index| {
+        const frames: []usize = try lyingFrames(gpa, m, clip, options, lying_share);
+        defer gpa.free(frames);
+        if (frames.len > 0) {
+            return clip_index;
+        }
+    }
+    return null;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE WAYS BACK FROM THE CLIPS: a menu of the tracker's own motions - the get-up, the walk, the run, each with its
+// mirror image - and the plainest rule that chooses among them (`Fleet.ruledWay`). A way is begun with
+// `Fleet.beginWay`: a moment of a clip, placed on the floor.
+// ------------------------------------------------------------------------------------------------------------------
+
+/// ONE FRAME OF A WAY's CLIP, as a way's first frame is matched to a body: the frame; the clip's root on its own
+/// trajectory frame (`rbt.rootOnTrajectory`: its height and its tilt, whatever its heading); the two feet seen from
+/// that trajectory frame; and the trajectory frame's travel over the rule's `travel_seconds`, seen from it too.
+pub const WayFrame = struct {
+    frame: u32,
+    root_on_trajectory: rbt.Pose,
+    feet: [2]Vec,
+    travel: Vec,
+};
+
+/// A WAY's CLIP AND THE FRAMES IT CAN BEGIN AT (`Fleet.wayMenu`).
+pub const WayClipFrames = struct {
+    clip: usize,
+    frames: []WayFrame,
+};
+
+/// THE MENU OF WAYS BACK (`Fleet.wayMenu`): for each kind, its clip and its mirror image's, each with the frames a way
+/// can begin at - a rise's the get-up's lying frames, a walk's and a run's every frame that travels far enough - and
+/// the rule that chooses among them. Beside them, three lists of rises, each clip with its lying frames: a kinematic
+/// flow's get-ups (`WayClips.flow_rises`), what the rule rises by when it rises from the flow (`bestRise`); a get-up
+/// database's takes (`WayClips.database_rises`), motion capture risen by as the motion's get-up is; and the kept rises
+/// (`WayClips.kept_rises`), bodies' own rises risen by beside them. Freed with `deinit`.
+pub const WayMenu = struct {
+    rises: [2]?WayClipFrames = .{ null, null },
+    walks: [2]?WayClipFrames = .{ null, null },
+    runs: [2]?WayClipFrames = .{ null, null },
+    flow_rises: []?WayClipFrames = &.{},
+    database_rises: []?WayClipFrames = &.{},
+    kept_rises: []?WayClipFrames = &.{},
+    rule: WayRule = .{},
+
+    /// The menu's clips of `kind`: a clip and its mirror image, either absent. Home has none.
+    pub fn clipsOf(menu: *const WayMenu, kind: WayKind) []const ?WayClipFrames {
+        return switch (kind) {
+            .rise => &menu.rises,
+            .walk => &menu.walks,
+            .run => &menu.runs,
+            .home => &.{},
+        };
+    }
+
+    /// Whether the menu has some clip of `kind`.
+    pub fn hasKind(menu: *const WayMenu, kind: WayKind) bool {
+        for (menu.clipsOf(kind)) |maybe_clip| {
+            if (maybe_clip != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// WHICH SIDE OF `kind` CLIP `clip` IS - 0 the menu's first, 1 its mirror image (`WayCode.side`) - null where it
+    /// is neither of the kind's clips.
+    pub fn sideOf(menu: *const WayMenu, kind: WayKind, clip: usize) ?usize {
+        for (menu.clipsOf(kind), 0..) |maybe_clip, side| {
+            const clip_frames: WayClipFrames = maybe_clip orelse continue;
+            if (clip_frames.clip == clip) {
+                return side;
+            }
+        }
+        return null;
+    }
+
+    /// Frees every clip's frames and the lists of the flow's get-ups, the database's takes and the kept rises (`gpa`,
+    /// as `Fleet.wayMenu` allocated them).
+    pub fn deinit(menu: *WayMenu, gpa: Allocator) void {
+        const kinds = [3]WayKind{ .rise, .walk, .run };
+        for (kinds) |kind| {
+            for (menu.clipsOf(kind)) |maybe_clip| {
+                if (maybe_clip) |clip_frames| {
+                    gpa.free(clip_frames.frames);
+                }
+            }
+        }
+        const lists = [3][]?WayClipFrames{ menu.flow_rises, menu.database_rises, menu.kept_rises };
+        for (lists) |list| {
+            for (list) |maybe_clip| {
+                if (maybe_clip) |clip_frames| {
+                    gpa.free(clip_frames.frames);
+                }
+            }
+            if (list.len > 0) {
+                gpa.free(list);
+            }
+        }
+        menu.* = undefined;
+    }
+};
+
+/// WHAT IS ASKED OF A CHARACTER's REFERENCE NOW - by the rule (`ruledWay`) or by a noise's code (`codedWays`): nothing
+/// new; a way begun, of a kind; or home.
+pub const RuledWay = union(enum) {
+    keep,
+    begin: struct { kind: WayKind, way: rbt.Way },
+    home,
+};
+
+/// Whether `way` is a rise by one of `list`'s clips - the menu's flow get-ups, or its kept rises.
+fn isRiseAmong(list: []const ?WayClipFrames, way: RuledWay) bool {
+    const rise_clip: usize = switch (way) {
+        .begin => |begun| if (begun.kind == .rise) begun.way.clip else return false,
+        else => return false,
+    };
+    for (list) |maybe_clip| {
+        const clip_frames: WayClipFrames = maybe_clip orelse continue;
+        if (clip_frames.clip == rise_clip) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether `way` is a rise by one of `menu`'s flow get-ups (`WayMenu.flow_rises`) - what the rule's choices are
+/// counted by.
+pub fn isFlowRise(menu: *const WayMenu, way: RuledWay) bool {
+    return isRiseAmong(menu.flow_rises, way);
+}
+
+/// Whether `way` is a rise by one of `menu`'s kept rises (`WayMenu.kept_rises`): a rise of `RiseOrigin.kept`.
+pub fn isKeptRise(menu: *const WayMenu, way: RuledWay) bool {
+    return isRiseAmong(menu.kept_rises, way);
+}
+
+/// A body's tilt and its two feet, as a way's frame is matched to it (`Fleet.bodyForMatching`): its root on its own
+/// trajectory frame, and the feet seen from that frame - the clip's frames are read the same way (`WayFrame`).
+const MatchedBody = struct {
+    root_on_trajectory: rbt.Pose,
+    feet: [2]Vec,
+};
+
+/// HOW FAR A FRAME IS FROM A BODY (`WayRule.tilt_weight`): the feet's squared distances, the roots' tilts' angle
+/// squared times the weight, the roots' heights' difference squared. With no feet to read, the tilt and the height.
+fn wayFrameCost(rule: WayRule, body: MatchedBody, frame: WayFrame, has_feet: bool) f32 {
+    const tilt_angle: f32 = angleBetween(body.root_on_trajectory.rot, frame.root_on_trajectory.rot);
+    const height_difference: f32 = body.root_on_trajectory.pos[2] - frame.root_on_trajectory.pos[2];
+    var cost: f32 = rule.tilt_weight * tilt_angle * tilt_angle + height_difference * height_difference;
+    if (has_feet) {
+        for (body.feet, frame.feet) |body_foot, frame_foot| {
+            const foot_gap: Vec = body_foot - frame_foot;
+            cost += dot3(foot_gap, foot_gap);
+        }
+    }
+    return cost;
+}
+
+/// A FRAME CHOSEN TO BEGIN A WAY AT: its clip, the frame, and how far it is from the body (`wayFrameCost`).
+const ChosenFrame = struct {
+    clip: usize,
+    frame: WayFrame,
+    cost: f32,
+};
+
+/// THE BEST FRAME TO BEGIN A WAY OF ONE KIND AT, among a clip and its mirror image (`clips`) - or among several clips,
+/// for the lists of rises: the lowest `wayFrameCost`, the first found on a tie; null where no clip is there.
+fn bestWayFrame(
+    rule: WayRule,
+    clips: []const ?WayClipFrames,
+    body: MatchedBody,
+    has_feet: bool,
+) ?ChosenFrame {
+    var best: ?ChosenFrame = null;
+    var best_cost: f32 = 0;
+    for (clips) |maybe_clip| {
+        const clip_frames: WayClipFrames = maybe_clip orelse continue;
+        for (clip_frames.frames) |frame| {
+            const cost: f32 = wayFrameCost(rule, body, frame, has_feet);
+            const is_better: bool = best == null or cost < best_cost;
+            if (is_better) {
+                best = .{ .clip = clip_frames.clip, .frame = frame, .cost = cost };
+                best_cost = cost;
+            }
+        }
+    }
+    return best;
+}
+
+/// The nearer of two chosen frames - either absent - the first kept on a tie.
+fn nearerFrame(first: ?ChosenFrame, second: ?ChosenFrame) ?ChosenFrame {
+    const first_chosen: ChosenFrame = first orelse return second;
+    const second_chosen: ChosenFrame = second orelse return first_chosen;
+    return if (second_chosen.cost < first_chosen.cost) second_chosen else first_chosen;
+}
+
+/// THE RULE's RISE for a body matched as `body`: the lying frame nearest it (`wayFrameCost`) among the clips the rule
+/// rises from (`WayRule.rise_from`) - the motion capture's (the motion's get-up and its mirror image, the get-up
+/// database's takes where the run tracks them, and the kept rises beside them: motion a body really made), the flow's
+/// get-ups, or both, the nearer of the two; the motion capture's where the flow's offer no lying frame. A tie keeps
+/// the motion's get-up, then the database's, then a kept rise. Null where none is there.
+fn bestRise(menu: *const WayMenu, body: MatchedBody) ?ChosenFrame {
+    const rule: WayRule = menu.rule;
+    const asks_flow: bool = rule.rise_from != .mocap;
+    const flow_rise: ?ChosenFrame = if (asks_flow) bestWayFrame(rule, menu.flow_rises, body, false) else null;
+    const asks_motion: bool = rule.rise_from != .flow or flow_rise == null;
+    if (!asks_motion) {
+        return flow_rise;
+    }
+    const own_rise: ?ChosenFrame = bestWayFrame(rule, &menu.rises, body, false);
+    const database_rise: ?ChosenFrame = bestWayFrame(rule, menu.database_rises, body, false);
+    const kept_rise: ?ChosenFrame = bestWayFrame(rule, menu.kept_rises, body, false);
+    const captured_rise: ?ChosenFrame = nearerFrame(own_rise, database_rise);
+    const motion_rise: ?ChosenFrame = nearerFrame(captured_rise, kept_rise);
+    return nearerFrame(motion_rise, flow_rise);
+}
+
+/// THE FRAME OF THE FLOOR A WALK OR A RUN IS PLACED ON (`rbt.Way.trajectory`) so that its next seconds carry it toward
+/// home: at the body's point on the floor, turned about the vertical so that the frame's travel - `travel`, seen from
+/// its own trajectory frame - points along `toward_home`. If the frame's travel points at angle a in its trajectory
+/// frame and home lies at angle b in the world, the frame placed at heading b - a carries the way along b.
+fn wayTrajectoryTowardHome(
+    body_floor_point: Vec,
+    travel: Vec,
+    toward_home: Vec,
+) rbt.ReferencePlacement {
+    const travel_angle: f32 = atan2Rad(travel[1], travel[0]);
+    const home_angle: f32 = atan2Rad(toward_home[1], toward_home[0]);
+    const heading: f32 = home_angle - travel_angle;
+    const placed: rbt.Pose = .{ .pos = body_floor_point, .rot = quatFromAxisAngle(vec(0, 0, 1), heading) };
+    return .ofFloorPose(placed);
+}
+
+/// A point seen from a frame of the floor: `point` less the frame's position, turned back by its rotation.
+fn seenFrom(frame: rbt.Pose, point: Vec) Vec {
+    return rotate(conjugate(frame.rot), point - frame.pos);
+}
+
+/// HOW FAR A CLIP's TRAJECTORY FRAME TRAVELS from `frame` over `travel_frames`, seen from its trajectory frame at
+/// `frame` (`rbt.trajectoryOf` of the clip's root, `Fleet.clipRootAt`): which way, and how far, the clip goes next.
+fn wayTravelOf(
+    fleet: *const Fleet,
+    clip_index: usize,
+    frame: usize,
+    travel_frames: usize,
+) Vec {
+    const later_frame: usize = frame + travel_frames;
+    const root_now: rbt.Pose = fleet.clipRootAt(clip_index, .{ .origin = @intCast(frame), .speed = 1 });
+    const root_later: rbt.Pose = fleet.clipRootAt(clip_index, .{ .origin = @intCast(later_frame), .speed = 1 });
+    const trajectory_now: rbt.Pose = rbt.trajectoryOf(root_now);
+    const trajectory_later: rbt.Pose = rbt.trajectoryOf(root_later);
+    return seenFrom(trajectory_now, trajectory_later.pos);
+}
+
+/// A root and two feet as a way's frame is matched to them (`MatchedBody`): the root on its own trajectory frame, and
+/// the feet - the fleet's contact feet, zeros for a robot with none - seen from that frame.
+fn matchedBodyOf(
+    fleet: *const Fleet,
+    root_pose: rbt.Pose,
+    positions: []const Vec,
+) MatchedBody {
+    const trajectory: rbt.Pose = rbt.trajectoryOf(root_pose);
+    var body: MatchedBody = .{ .root_on_trajectory = rbt.rootOnTrajectory(root_pose), .feet = .{ splat(0), splat(0) } };
+    if (fleet.contact_feet) |feet| {
+        for (&body.feet, feet) |*seen_foot, foot| {
+            seen_foot.* = seenFrom(trajectory, positions[foot]);
+        }
+    }
+    return body;
+}
+
+/// ONE FRAME OF A WAY's CLIP READ (`WayFrame`): the clip's own pose at `frame`, unplaced (the fleet's
+/// `referenceOfClock` into `scratch`), its root and feet as a match reads them, and its travel over `travel_frames`.
+fn wayFrameOf(
+    fleet: *const Fleet,
+    scratch: *ReferenceScratch,
+    clip_index: usize,
+    frame: usize,
+    travel_frames: usize,
+) WayFrame {
+    const clip: *const dance.Clip = fleet.clips[clip_index];
+    const clock: rbt.ReferenceClock = .{ .head = .{ .origin = @intCast(frame), .speed = 1 } };
+    fleet.referenceOfClock(clip, clock, scratch);
+    const root: usize = fleet.root;
+    const root_pose: rbt.Pose = .{ .pos = scratch.state.positions[root], .rot = scratch.state.rotations[root] };
+    const body: MatchedBody = matchedBodyOf(fleet, root_pose, scratch.state.positions);
+    const read: WayFrame = .{
+        .frame = @intCast(frame),
+        .root_on_trajectory = body.root_on_trajectory,
+        .feet = body.feet,
+        .travel = wayTravelOf(fleet, clip_index, frame, travel_frames),
+    };
+    return read;
+}
+
+/// The frames of one way's clip a way can begin at (`WayClipFrames`): of `candidates` - every frame, where null - those
+/// that leave the rule's travel after them and, where `requires_travel`, travel at least `least_travel_metres` over
+/// it. Memory: the frames from `gpa`, the caller's.
+fn wayClipFramesOf(
+    gpa: Allocator,
+    fleet: *const Fleet,
+    scratch: *ReferenceScratch,
+    rule: WayRule,
+    clip_index: usize,
+    candidates: ?[]const usize,
+    requires_travel: bool,
+) !WayClipFrames {
+    const clip: *const dance.Clip = fleet.clips[clip_index];
+    const travel_frames: usize = @round(rule.travel_seconds / clip.frame_time);
+    const frame_count: usize = if (candidates) |listed| listed.len else clip.frame_count;
+    var frames: ArrayList(WayFrame) = .empty;
+    errdefer frames.deinit(gpa);
+    for (0..frame_count) |index| {
+        const frame: usize = if (candidates) |listed| listed[index] else index;
+        const leaves_the_travel: bool = frame + travel_frames < clip.frame_count;
+        if (!leaves_the_travel) {
+            continue;
+        }
+        const read: WayFrame = wayFrameOf(fleet, scratch, clip_index, frame, travel_frames);
+        const travels_enough: bool = length3(read.travel) >= rule.least_travel_metres;
+        if (requires_travel and !travels_enough) {
+            continue;
+        }
+        try frames.append(gpa, read);
+    }
+    const clip_frames: WayClipFrames = .{ .clip = clip_index, .frames = try frames.toOwnedSlice(gpa) };
+    return clip_frames;
+}
+
+/// THE RISES OF A LIST OF CLIPS (`WayMenu.flow_rises`, `database_rises`, `kept_rises`): each clip with its lying frames
+/// (`lyingFrames`) - an empty list where there are none. Memory: the list and its frames with `gpa`, freed by
+/// `WayMenu.deinit` - those made so far freed here where one fails.
+fn riseClipFramesOf(
+    gpa: Allocator,
+    fleet: *const Fleet,
+    scratch: *ReferenceScratch,
+    rule: WayRule,
+    clip_indices: []const usize,
+    lying_share: f32,
+) ![]?WayClipFrames {
+    if (clip_indices.len == 0) {
+        return &.{};
+    }
+    const rises: []?WayClipFrames = try gpa.alloc(?WayClipFrames, clip_indices.len);
+    @memset(rises, null);
+    errdefer {
+        for (rises) |maybe_clip| {
+            if (maybe_clip) |clip_frames| {
+                gpa.free(clip_frames.frames);
+            }
+        }
+        gpa.free(rises);
+    }
+    for (clip_indices, rises) |clip_index, *slot| {
+        const lying: []usize = try lyingFrames(gpa, fleet.m, fleet.clips[clip_index], fleet.options, lying_share);
+        defer gpa.free(lying);
+        slot.* = try wayClipFramesOf(gpa, fleet, scratch, rule, clip_index, lying, false);
+    }
+    return rises;
+}
+
+/// THE MENU OF WAYS BACK among `fleet`'s clips named by `clips` (`WayMenu`), chosen by `rule`: the get-up's and its
+/// mirror's LYING frames - the head at most `lying_share` of its highest (`lyingFrames`) - and every frame of the walks
+/// and the runs that travels far enough. Memory: the frames from `gpa`, the menu's own (`WayMenu.deinit`); scratch
+/// freed before the return.
+pub fn wayMenu(
+    gpa: Allocator,
+    fleet: *Fleet,
+    clips: WayClips,
+    rule: WayRule,
+    lying_share: f32,
+) !WayMenu {
+    var menu: WayMenu = .{ .rule = rule };
+    errdefer menu.deinit(gpa);
+    var scratch: ReferenceScratch = try .init(gpa, fleet.m);
+    defer scratch.deinit(gpa);
+    const rise_clips = [2]?usize{ clips.get_up, clips.get_up_mirrored };
+    for (rise_clips, &menu.rises) |maybe_clip, *slot| {
+        const clip_index: usize = maybe_clip orelse continue;
+        const lying: []usize = try lyingFrames(gpa, fleet.m, fleet.clips[clip_index], fleet.options, lying_share);
+        defer gpa.free(lying);
+        slot.* = try wayClipFramesOf(gpa, fleet, &scratch, rule, clip_index, lying, false);
+    }
+    const walk_clips = [2]?usize{ clips.walk, clips.walk_mirrored };
+    for (walk_clips, &menu.walks) |maybe_clip, *slot| {
+        const clip_index: usize = maybe_clip orelse continue;
+        slot.* = try wayClipFramesOf(gpa, fleet, &scratch, rule, clip_index, null, true);
+    }
+    const run_clips = [2]?usize{ clips.run, clips.run_mirrored };
+    for (run_clips, &menu.runs) |maybe_clip, *slot| {
+        const clip_index: usize = maybe_clip orelse continue;
+        slot.* = try wayClipFramesOf(gpa, fleet, &scratch, rule, clip_index, null, true);
+    }
+    // The flow's get-ups, each with its lying frames as the motion's get-up has them: a fall's own lie first, then the
+    // frames the rollout lies on before it rises. Then the database's takes and the kept rises, each with every frame
+    // it lies on.
+    menu.flow_rises = try riseClipFramesOf(gpa, fleet, &scratch, rule, clips.flow_rises, lying_share);
+    menu.database_rises = try riseClipFramesOf(gpa, fleet, &scratch, rule, clips.database_rises, lying_share);
+    menu.kept_rises = try riseClipFramesOf(gpa, fleet, &scratch, rule, clips.kept_rises, lying_share);
+    return menu;
+}
+
+/// WHERE A CHARACTER IS AGAINST ITS HOME, as a way back is chosen for it - by the rule (`ruledWay`) or by a noise's
+/// code (`codedWays`): its gap from home; its body as a way's frame is matched to it; whether it is DOWN, its head
+/// under the rule's share of home's head's height, or NEAR, within the rule's distance of home and turned within the
+/// rule's turn of home's heading; the direction from its root to home's along the floor; and the point of the floor
+/// under its root.
+const WaySituation = struct {
+    gap: rbt.ReturnGap,
+    body: MatchedBody,
+    is_down: bool,
+    is_near: bool,
+    toward_home: Vec,
+    body_floor_point: Vec,
+};
+
+/// A BODY AS A WAY IS CHOSEN FOR IT: its root, its head's height above the floor - its root's, for a robot judged
+/// without a head - and its two contact feet in the world, zeros for a robot with none. A character's of the fleet,
+/// as its physics has it (`wayBodyOf`), or a world's read back from a device: the choice of a way reads nothing else
+/// of a body, so both go through the same code (`codedWaysFor`, `wayPromiseFor`).
+pub const WayBody = struct {
+    root: rbt.Pose,
+    head_height: f32,
+    feet: [2]Vec = .{ splat(0), splat(0) },
+};
+
+/// Character `env`'s body where its physics has it (`WayBody`).
+pub fn wayBodyOf(fleet: *const Fleet, env: usize) WayBody {
+    const data: *const rbt.Data = &fleet.data[env];
+    const root: usize = fleet.root;
+    const head: usize = fleet.head orelse root;
+    var body: WayBody = .{
+        .root = .{ .pos = data.body_positions[root], .rot = data.body_orientations[root] },
+        .head_height = data.body_positions[head][2],
+    };
+    if (fleet.contact_feet) |feet| {
+        for (&body.feet, feet) |*foot_place, foot| {
+            foot_place.* = data.body_positions[foot];
+        }
+    }
+    return body;
+}
+
+/// THE GAP BETWEEN A BODY, WHERE IT IS, AND A HOME's STATE `home` (`rbt.returnGapOf`): the body's root and head as
+/// given, home's as a reference's state holds them - the heads' heights the roots' own for a robot judged without a
+/// head.
+pub fn bodyGapFrom(fleet: *const Fleet, body: WayBody, home: State) rbt.ReturnGap {
+    const root: usize = fleet.root;
+    const head: usize = fleet.head orelse root;
+    const home_root: rbt.Pose = .{ .pos = home.positions[root], .rot = home.rotations[root] };
+    const home_head_height: f32 = home.positions[head][2];
+    return rbt.returnGapOf(body.root, body.head_height, home_root, home_head_height, fleet.root_facing);
+}
+
+/// A body's situation (`WaySituation`) against a home's state `home` under `rule`.
+fn waySituationFor(
+    fleet: *const Fleet,
+    body: WayBody,
+    home: State,
+    rule: WayRule,
+) WaySituation {
+    const root: usize = fleet.root;
+    const head: usize = fleet.head orelse root;
+    const home_root_place: Vec = home.positions[root];
+    const home_head_height: f32 = home.positions[head][2];
+    const gap: rbt.ReturnGap = bodyGapFrom(fleet, body, home);
+    const toward_home_in_space: Vec = home_root_place - body.root.pos;
+    // The body as a frame is matched to it: its root on its own trajectory frame, its feet seen from that frame.
+    const trajectory: rbt.Pose = rbt.trajectoryOf(body.root);
+    var matched: MatchedBody = .{
+        .root_on_trajectory = rbt.rootOnTrajectory(body.root),
+        .feet = .{ splat(0), splat(0) },
+    };
+    if (fleet.contact_feet != null) {
+        for (&matched.feet, body.feet) |*seen_foot, foot_place| {
+            seen_foot.* = seenFrom(trajectory, foot_place);
+        }
+    }
+    const situation: WaySituation = .{
+        .gap = gap,
+        .body = matched,
+        .is_down = body.head_height < rule.down_share * home_head_height,
+        .is_near = gap.floor_distance < rule.home_distance and gap.heading_error < rule.home_turn,
+        .toward_home = vec(toward_home_in_space[0], toward_home_in_space[1], 0),
+        .body_floor_point = vec(body.root.pos[0], body.root.pos[1], 0),
+    };
+    return situation;
+}
+
+/// THE RULE's VERDICT for a body in `situation`, on a way of kind `current` - null at home - before any clip is read:
+/// `WayRule`'s table, row by row. DOWN, a rise - nothing new while it already rises; NEAR, home - nothing new at home;
+/// FAR, travel toward home: a walk, or a run beyond the run's distance where the menu has one.
+const RuleVerdict = union(enum) {
+    keep,
+    rise,
+    home,
+    travel: WayKind,
+};
+
+fn ruleVerdictOf(
+    situation: WaySituation,
+    menu: *const WayMenu,
+    current: ?WayKind,
+) RuleVerdict {
+    if (situation.is_down) {
+        return if (current == .rise) .keep else .rise;
+    }
+    if (situation.is_near) {
+        return if (current == null) .keep else .home;
+    }
+    const runs_now: bool = situation.gap.floor_distance > menu.rule.run_distance and menu.hasKind(.run);
+    const kind: WayKind = if (runs_now) .run else .walk;
+    return .{ .travel = kind };
+}
+
+/// THE RULE's RISE AS A WAY: the lying frame nearest the body among the clips the rule rises from (`bestRise`), begun
+/// on the body's own trajectory frame (`body_trajectory`) - the clip's lie laid where the body lies, facing as it
+/// faces. Nothing new where no clip has a lying frame.
+fn ruledRise(
+    menu: *const WayMenu,
+    situation: WaySituation,
+    body_trajectory: rbt.Pose,
+) RuledWay {
+    const chosen: ChosenFrame = bestRise(menu, situation.body) orelse return .keep;
+    const rise: rbt.Way = .{
+        .clip = @intCast(chosen.clip),
+        .frame = chosen.frame.frame,
+        .trajectory = .ofFloorPose(body_trajectory),
+    };
+    return .{ .begin = .{ .kind = .rise, .way = rise } };
+}
+
+/// THE RULE's WALK OR RUN of `kind` AS A WAY: the frame of the kind's clips whose feet match the body's
+/// (`bestWayFrame`), placed on the body's point of the floor and turned so that its next seconds carry it toward home
+/// (`wayTrajectoryTowardHome`). Nothing new where the menu has no frame of the kind.
+fn ruledTravel(
+    fleet: *const Fleet,
+    menu: *const WayMenu,
+    situation: WaySituation,
+    kind: WayKind,
+) RuledWay {
+    const has_feet: bool = fleet.contact_feet != null;
+    const kind_clips: []const ?WayClipFrames = menu.clipsOf(kind);
+    const chosen: ChosenFrame = bestWayFrame(menu.rule, kind_clips, situation.body, has_feet) orelse return .keep;
+    const placed: rbt.ReferencePlacement =
+        wayTrajectoryTowardHome(situation.body_floor_point, chosen.frame.travel, situation.toward_home);
+    const way: rbt.Way = .{ .clip = @intCast(chosen.clip), .frame = chosen.frame.frame, .trajectory = placed };
+    return .{ .begin = .{ .kind = kind, .way = way } };
+}
+
+/// THE WALK OR RUN CHARACTER `env` FOLLOWS, CARRIED ON: its clip from the frame it has got to, placed on the body again
+/// and turned toward home again (`wayTrajectoryTowardHome`) - a target always a step ahead. Null where the clip lacks
+/// the rule's travel after that frame, or travels less than `least_travel_metres` over it: the way is chosen anew.
+fn carriedOnWay(
+    fleet: *const Fleet,
+    env: usize,
+    rule: WayRule,
+    situation: WaySituation,
+) ?rbt.Way {
+    const clip_index: usize = fleet.clip_of[env];
+    const clip: *const dance.Clip = fleet.clips[clip_index];
+    const frame_now: usize = fleet.clipTimeOf(env).frame;
+    const travel_frames: usize = @round(rule.travel_seconds / clip.frame_time);
+    const has_room: bool = frame_now + travel_frames < clip.frame_count;
+    if (!has_room) {
+        return null;
+    }
+    const travel: Vec = wayTravelOf(fleet, clip_index, frame_now, travel_frames);
+    if (length3(travel) < rule.least_travel_metres) {
+        return null;
+    }
+    const carried_on: rbt.Way = .{
+        .clip = @intCast(clip_index),
+        .frame = @intCast(frame_now),
+        .trajectory = wayTrajectoryTowardHome(situation.body_floor_point, travel, situation.toward_home),
+    };
+    return carried_on;
+}
+
+/// WHAT THE PLAINEST RULE ASKS OF CHARACTER `env`'s REFERENCE NOW (`WayRule`), from its menu of ways and the kind of
+/// way it follows - `current`, null at home. Home is read where it stands (`Fleet.homeReferenceAt`), and the body
+/// where it is. Down, it rises (`ruledRise`); near, it goes home; far, it walks or runs toward home - the way it
+/// already follows carried on from the frame it has got to (`carriedOnWay`), or else the frame whose feet match the
+/// body's (`ruledTravel`). A kind the menu lacks leaves the reference as it is.
+pub fn ruledWay(
+    fleet: *Fleet,
+    env: usize,
+    menu: *const WayMenu,
+    current: ?WayKind,
+) RuledWay {
+    fleet.homeReferenceAt(env);
+    const body: WayBody = wayBodyOf(fleet, env);
+    const situation: WaySituation = waySituationFor(fleet, body, fleet.home_reference.state, menu.rule);
+    switch (ruleVerdictOf(situation, menu, current)) {
+        .keep => return .keep,
+        .home => return .home,
+        .rise => return ruledRise(menu, situation, rbt.trajectoryOf(body.root)),
+        .travel => |kind| {
+            if (current == kind) {
+                if (carriedOnWay(fleet, env, menu.rule, situation)) |carried_on| {
+                    return .{ .begin = .{ .kind = kind, .way = carried_on } };
+                }
+            }
+            return ruledTravel(fleet, menu, situation, kind);
+        },
+    }
+}
+
+/// WHAT THE PLAINEST RULE ASKS OF A BODY's REFERENCE (`ruledWay`'s rule), for a body where it is (`WayBody`) and its
+/// home's state, the kind of way it follows `current` - null at home. As the fleet's own rule, but for a way of the
+/// kind it already follows: kept as it plays - nothing re-placed, where the fleet's own carries a walk on from the
+/// frame it has got to (`carriedOnWay`). The fleet is read for its clips and its task alone: the body may be a world's
+/// read back from a device (`robotgpu_host.PlannerWays`).
+pub fn ruledWayFor(
+    fleet: *const Fleet,
+    body: WayBody,
+    home: State,
+    menu: *const WayMenu,
+    current: ?WayKind,
+) RuledWay {
+    const situation: WaySituation = waySituationFor(fleet, body, home, menu.rule);
+    return switch (ruleVerdictOf(situation, menu, current)) {
+        .keep => .keep,
+        .home => .home,
+        .rise => ruledRise(menu, situation, rbt.trajectoryOf(body.root)),
+        .travel => |kind| if (current == kind) .keep else ruledTravel(fleet, menu, situation, kind),
+    };
+}
+
+/// WHAT THE RULE ASKED, CARRIED OUT for character `env` (`ruledWay`): a way begun - where it can be begun, outside a
+/// blend (`Fleet.canBeginWay`) - or home again; `kind` follows it, the kind of way the character is on, null at home.
+pub fn followRuledWay(fleet: *Fleet, env: usize, ruled: RuledWay, kind: *?WayKind) void {
+    switch (ruled) {
+        .keep => {},
+        .begin => |chosen| {
+            if (!fleet.canBeginWay(env)) {
+                return;
+            }
+            fleet.beginWay(env, chosen.way);
+            kind.* = chosen.kind;
+        },
+        .home => {
+            fleet.returnHome(env);
+            kind.* = null;
+        },
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// A WAY CHOSEN BY A NOISE. A planner draws noises, and each noise is a way: four numbers read from it (`WayCode`)
+// choose the way's side, its kind, its first frame and its speed, among the same menu the rule chooses from. The
+// choice is made on the host, from a body's state as it is read back (`codedWays`); a world is then told a clip, a
+// frame, a speed and a placement (`rbt.Way`), as it is told the rule's ways.
+// ------------------------------------------------------------------------------------------------------------------
+
+/// THE WAY's CODE: the four numbers of an action's noise that choose a way back - the noise's parts along four fixed
+/// directions (`WayCodeDirections`), each a standard normal when the noise is drawn as the exploration's is. In
+/// order: the SIDE, a way's clip or its mirror image, by its sign; the KIND, among those the character is offered
+/// where it stands (`CodedWays`); the FRAME the way begins at, among the few nearest the body; the SPEED it plays at.
+///
+/// A NORMAL IS READ AS A SHARE. Phi(x), the chance that a standard normal falls below x, is uniform over (0, 1) for
+/// an x drawn as one. A choice among n takes the n-th of (0, 1) the share falls in, so each is as likely as the
+/// others; a speed takes the share of the way from the slowest to the fastest:
+///
+///     x          -1.5     -0.5     0        0.5      1.5
+///     Phi(x)     0.067    0.309    0.5      0.691    0.933
+///     one of 3   first    first    second   third    third
+///
+/// THE CODE IS HELD WHILE ITS WAY IS KEPT (`WayCodeDirections.hold`). The exploration's noise drifts from decision to
+/// decision, and a way chosen once would soon be followed under a noise that reads as another way - a left turn
+/// recorded, and taught, under a noise that says right. So the four numbers stay as they were when the way was
+/// chosen, and everything of the noise at right angles to their directions drifts on.
+pub const WayCode = struct {
+    side: f32 = 0,
+    kind: f32 = 0,
+    frame: f32 = 0,
+    speed: f32 = 0,
+
+    /// How many numbers a code is.
+    pub const number_count: usize = 4;
+
+    /// Phi(`normal`): the share of a standard normal's draws that fall below it.
+    pub fn shareOf(normal: f32) f32 {
+        const inverse_sqrt2: f32 = 0.7071067811865476;
+        return 0.5 * erfc(-normal * inverse_sqrt2);
+    }
+
+    /// THE NUMBER WHOSE SHARE IS `share` (`shareOf` turned around: the standard normal's quantile), for a share inside
+    /// (0, 1). Phi rises everywhere, so the number is found by halving an interval that holds it: thirty-two halvings
+    /// of [-8, 8] leave an interval narrower than any reading of a code can tell apart. How a code is made to read a
+    /// chosen share - a side, a kind, the nearest frame (`wayCodeOfAsked`, `drawWideCodes`).
+    pub fn normalOfShare(share: f32) f32 {
+        assertf(share > 0 and share < 1, @src(), "the number of the share {d}", .{share});
+        var low: f32 = -8;
+        var high: f32 = 8;
+        for (0..32) |_| {
+            const middle: f32 = 0.5 * (low + high);
+            if (shareOf(middle) < share) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        return 0.5 * (low + high);
+    }
+
+    /// One of `count` choices, each as likely as the others for a `normal` drawn as a standard normal.
+    pub fn choiceOf(normal: f32, count: usize) usize {
+        const part: usize = @floor(shareOf(normal) * float(count));
+        return @min(part, count - 1);
+    }
+
+    /// The code as its four numbers, in the directions' order.
+    pub fn numbers(code: WayCode) [number_count]f32 {
+        return .{ code.side, code.kind, code.frame, code.speed };
+    }
+
+    /// The code of four numbers in the directions' order.
+    pub fn ofNumbers(code_numbers: [number_count]f32) WayCode {
+        return .{
+            .side = code_numbers[0],
+            .kind = code_numbers[1],
+            .frame = code_numbers[2],
+            .speed = code_numbers[3],
+        };
+    }
+};
+
+/// THE FOUR DIRECTIONS OF THE ACTION's NOISE A WAY's CODE IS READ ALONG (`WayCode`): four vectors of the action's
+/// width, each of length 1 and at right angles to the other three. A noise whose numbers are independent standard
+/// normals has, along such directions, four independent standard normals: the code of a drawn noise is drawn as the
+/// code's readings expect.
+///
+/// THE SIDE's DIRECTION CHANGES SIGN UNDER THE BODY's MIRROR; THE OTHER THREE DO NOT (`rbt.ActionMirror`). With M the
+/// action's mirror - its own inverse and its own transpose - a drawn vector v gives v - M v, which M turns into its
+/// opposite, and v + M v, which M leaves alone; the two kinds are at right angles whatever v was. So the mirror image
+/// of a noise reads the opposite side and the same kind, frame and speed: a body's mirror image, given the mirrored
+/// noise, takes the mirrored way.
+///
+/// THE DIRECTIONS LIE IN THE JOINTS' OFFSETS ALONE - each is zero along the limbs' stiffnesses, where the action
+/// carries them. A noise need not be drawn along the stiffnesses at all - a planner's candidates leave them the
+/// policy's (`rbt.PlanDrawing.stiffness_noise_spreads`, none by default) - and a direction with a part there would
+/// read less than a standard normal from such a noise: the shares would crowd toward a half, and the choices toward
+/// the middle of their menus. The mirror never mixes offsets with stiffnesses, so the two kinds of direction stay
+/// what they are.
+///
+/// The directions are FIXED - drawn once from `seed`, the same for every run of a body. Everything taught under a
+/// noise's code - a student that keeps the ways, a model that jumps over them - reads the code along these very
+/// directions.
+pub const WayCodeDirections = struct {
+    /// The action's width.
+    width: usize,
+    /// `WayCode.number_count` rows of `width` numbers: the side's, the kind's, the frame's, the speed's.
+    rows: []f32,
+
+    /// The directions for the action `mirror` mirrors, drawn from `seed`. Refused (`error.ActionTooPlainForACode`)
+    /// where the action has no part that changes sign under the mirror, or fewer parts that keep theirs than the code
+    /// needs - a body with no left and right - or where the two kinds are not at right angles: a mirror that is not
+    /// its own transpose. Memory: the rows from `gpa`, the directions' own (`deinit`); scratch freed before the
+    /// return.
+    pub fn init(
+        gpa: Allocator,
+        mirror: rbt.ActionMirror,
+        seed: u64,
+    ) !WayCodeDirections {
+        const width: usize = mirror.width;
+        const rows: []f32 = try gpa.alloc(f32, WayCode.number_count * width);
+        errdefer gpa.free(rows);
+        const drawn: []f32 = try gpa.alloc(f32, width);
+        defer gpa.free(drawn);
+        const image: []f32 = try gpa.alloc(f32, width);
+        defer gpa.free(image);
+        var generator: Random.DefaultPrng = .init(seed);
+        const random: Random = generator.random();
+        // Drawn in the joints' offsets, zero along the limbs' stiffnesses: the mirror keeps each kind to itself, so
+        // every row built below is zero there too.
+        const offset_count: usize = mirror.offset_count;
+        @memset(drawn, 0);
+        for (0..WayCode.number_count) |index| {
+            const row: []f32 = rows[index * width ..][0..width];
+            for (drawn[0..offset_count]) |*number| {
+                number.* = random.floatNorm(f32);
+            }
+            mirror.apply(drawn, image);
+            // The side's direction is the part the mirror turns into its opposite; the others the part it keeps.
+            const is_the_sides: bool = index == 0;
+            const image_sign: f32 = if (is_the_sides) -1 else 1;
+            for (row, drawn, image) |*row_number, drawn_number, image_number| {
+                row_number.* = drawn_number + image_sign * image_number;
+            }
+            // At right angles to the kept parts before it, then of length 1. The side's row is left out: a part the
+            // mirror turns over is at right angles to every part it keeps already.
+            for (0..index) |earlier_index| {
+                if (earlier_index == 0) {
+                    continue;
+                }
+                const earlier: []const f32 = rows[earlier_index * width ..][0..width];
+                const along_earlier: f32 = dotOf(row, earlier);
+                for (row, earlier) |*row_number, earlier_number| {
+                    row_number.* -= along_earlier * earlier_number;
+                }
+            }
+            const row_length: f32 = @sqrt(dotOf(row, row));
+            const least_length: f32 = 1.0e-4;
+            if (row_length < least_length) {
+                return error.ActionTooPlainForACode;
+            }
+            for (row) |*row_number| {
+                row_number.* /= row_length;
+            }
+        }
+        // The side's row at right angles to the others: what a mirror that is its own transpose gives by itself. A
+        // map that is not - a body whose two sides' joints are laid out unalike - gives the code no side to read.
+        const side_row: []const f32 = rows[0..width];
+        const most_overlap: f32 = 1.0e-3;
+        for (1..WayCode.number_count) |index| {
+            const kept_row: []const f32 = rows[index * width ..][0..width];
+            if (@abs(dotOf(side_row, kept_row)) > most_overlap) {
+                return error.ActionTooPlainForACode;
+            }
+        }
+        return .{ .width = width, .rows = rows };
+    }
+
+    pub fn deinit(directions: *WayCodeDirections, gpa: Allocator) void {
+        gpa.free(directions.rows);
+        directions.* = undefined;
+    }
+
+    /// Direction `index`'s numbers: 0 the side's, then the kind's, the frame's, the speed's.
+    pub fn rowOf(directions: WayCodeDirections, index: usize) []const f32 {
+        return directions.rows[index * directions.width ..][0..directions.width];
+    }
+
+    /// THE CODE OF A NOISE: its part along each direction.
+    pub fn read(directions: WayCodeDirections, noise: []const f32) WayCode {
+        var code_numbers: [WayCode.number_count]f32 = undefined;
+        for (&code_numbers, 0..) |*code_number, index| {
+            code_number.* = dotOf(noise, directions.rowOf(index));
+        }
+        return .ofNumbers(code_numbers);
+    }
+
+    /// A NOISE MADE TO READ AS `code`, changed along the four directions alone: each direction's part of it replaced
+    /// by the code's number, everything at right angles to the four left as it was. How a kept way's code is held
+    /// while its exploration drifts - after every drift of the noise - and how a noise is given a way chosen for it.
+    pub fn hold(
+        directions: WayCodeDirections,
+        code: WayCode,
+        noise: []f32,
+    ) void {
+        const code_numbers: [WayCode.number_count]f32 = code.numbers();
+        for (code_numbers, 0..) |code_number, index| {
+            const row: []const f32 = directions.rowOf(index);
+            const part_now: f32 = dotOf(noise, row);
+            const change: f32 = code_number - part_now;
+            for (noise, row) |*noise_number, row_number| {
+                noise_number.* += change * row_number;
+            }
+        }
+    }
+
+    /// The sum of the products of two rows' numbers, one by one.
+    fn dotOf(first: []const f32, second: []const f32) f32 {
+        var sum: f32 = 0;
+        for (first, second) |first_number, second_number| {
+            sum += first_number * second_number;
+        }
+        return sum;
+    }
+};
+
+/// HOW A CODE IS READ AS A WAY (`codedWays`), beside the rule its menu was built under (`WayMenu.rule`).
+///
+/// WHAT A CHARACTER IS OFFERED depends on where it is, as the rule's choice does. DOWN, a rise - its side and its
+/// lying frame are the code's. NEAR, home. On its feet and not yet near, the code's second number chooses among:
+///
+///     a WALK   always
+///     a RUN    beyond `run_beyond_metres` from home
+///     HOME     within `home_within_metres` of it, turned within the rule's turn of its heading
+///
+/// The rule goes home at its own distance and runs beyond its own; between those and these, candidates differ, and
+/// the plans' scores choose the moment to go home and the moment to run.
+pub const CodedWays = struct {
+    /// The code's third number chooses among this many frames nearest the body (`wayFrameCost`) - `most_nearest` at
+    /// most - no two of them within `frame_spacing_seconds` of one another: neighbouring frames are one moment.
+    nearest_frames: usize = 8,
+    frame_spacing_seconds: f32 = 0.25,
+    /// The speeds a way may play at: the range a reference's clock is drawn in.
+    slowest_speed: f32 = 0.8,
+    fastest_speed: f32 = 1.2,
+    run_beyond_metres: f32 = 1.5,
+    home_within_metres: f32 = 2.0,
+    /// What the code's four directions are drawn from (`WayCodeDirections.init`): one seed for every run of a body,
+    /// since whatever is taught under a code reads it along the same directions.
+    directions_seed: u64 = 0x5741_5953,
+
+    /// The most frames a code can choose among.
+    pub const most_nearest: usize = 16;
+
+    /// The speed `code` plays its way at: its fourth number's share of the way from the slowest to the fastest.
+    pub fn speedOf(coded: CodedWays, code: WayCode) f32 {
+        const share: f32 = WayCode.shareOf(code.speed);
+        return coded.slowest_speed + share * (coded.fastest_speed - coded.slowest_speed);
+    }
+};
+
+/// THE FEW FRAMES OF ONE CLIP NEAREST A BODY (`nearestWayFrames`), the nearest first.
+const NearestWayFrames = struct {
+    clip: usize,
+    frames: [CodedWays.most_nearest]WayFrame = undefined,
+    count: usize = 0,
+
+    /// Whether `frame` is within `spacing_frames` of a frame already taken.
+    fn isNearTaken(
+        nearest: *const NearestWayFrames,
+        frame: u32,
+        spacing_frames: u32,
+    ) bool {
+        for (nearest.frames[0..nearest.count]) |taken| {
+            const apart: u32 = if (frame > taken.frame) frame - taken.frame else taken.frame - frame;
+            if (apart < spacing_frames) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+/// The frames of `clip_frames` nearest `body`, `wanted` of them or as many as the clip has apart: the frame of the
+/// lowest `wayFrameCost`; then the lowest among the frames at least `spacing_frames` from it; then the lowest among
+/// those that far from both; and so on. Each is a moment of its own, and the first is the rule's own choice.
+fn nearestWayFrames(
+    rule: WayRule,
+    clip_frames: WayClipFrames,
+    body: MatchedBody,
+    has_feet: bool,
+    wanted: usize,
+    spacing_frames: u32,
+) NearestWayFrames {
+    var nearest: NearestWayFrames = .{ .clip = clip_frames.clip };
+    const wanted_count: usize = @min(wanted, CodedWays.most_nearest);
+    while (nearest.count < wanted_count) {
+        var best: ?WayFrame = null;
+        var best_cost: f32 = 0;
+        for (clip_frames.frames) |frame| {
+            if (nearest.isNearTaken(frame.frame, spacing_frames)) {
+                continue;
+            }
+            const cost: f32 = wayFrameCost(rule, body, frame, has_feet);
+            const is_better: bool = best == null or cost < best_cost;
+            if (is_better) {
+                best = frame;
+                best_cost = cost;
+            }
+        }
+        const taken: WayFrame = best orelse break;
+        nearest.frames[nearest.count] = taken;
+        nearest.count += 1;
+    }
+    return nearest;
+}
+
+/// THE KINDS A CODE's SECOND NUMBER CHOOSES AMONG for a body that is not yet home (`CodedWays`' table), in the order
+/// the number reads them: a share of (0, 1) below 1/n the first, and so on.
+const OfferedWayKinds = struct {
+    kinds: [3]WayKind = undefined,
+    count: usize = 0,
+
+    fn offer(offered: *OfferedWayKinds, kind: WayKind) void {
+        offered.kinds[offered.count] = kind;
+        offered.count += 1;
+    }
+
+    /// Where `kind` stands among the kinds offered - null where it is not one of them.
+    fn indexOf(offered: *const OfferedWayKinds, kind: WayKind) ?usize {
+        return indexOfScalar(WayKind, offered.kinds[0..offered.count], kind);
+    }
+};
+
+/// The kinds offered to a body in `situation` (`OfferedWayKinds`): down, a rise; on its feet, a walk, a run beyond the
+/// run's distance, home within home's distance once turned home. Kinds the menu lacks are not offered.
+fn offeredWayKinds(
+    situation: WaySituation,
+    menu: *const WayMenu,
+    coded: CodedWays,
+) OfferedWayKinds {
+    var offered: OfferedWayKinds = .{};
+    if (situation.is_down) {
+        if (menu.hasKind(.rise)) {
+            offered.offer(.rise);
+        }
+        return offered;
+    }
+    const distance: f32 = situation.gap.floor_distance;
+    const is_turned_home: bool = situation.gap.heading_error < menu.rule.home_turn;
+    if (menu.hasKind(.walk)) {
+        offered.offer(.walk);
+    }
+    if (menu.hasKind(.run) and distance > coded.run_beyond_metres) {
+        offered.offer(.run);
+    }
+    if (distance < coded.home_within_metres and is_turned_home) {
+        offered.offer(.home);
+    }
+    return offered;
+}
+
+/// THE WAYS A BODY's CODES CHOOSE: for a body where it is (`WayBody`) and its home where it stands (`home`, a
+/// reference's state), what each of `codes` asks of the body's reference (`out_ways`, as long as `codes`) - a way
+/// begun, home, or nothing where the menu has no kind to offer. One body and many codes, as a planner's candidates
+/// are: the body is read once, and each clip's nearest frames are found once, when a code first chooses that clip.
+/// The fleet is read for its clips and its task alone: the body may be a character's of it (`codedWays`) or a
+/// world's read back from a device.
+///
+/// A code is read as `WayCode` and `CodedWays` say. A rise is placed on the body where it lies; a walk or a run on
+/// the body's point of the floor, turned so that its next second carries it toward home (`wayTrajectoryTowardHome`).
+/// A side the menu lacks is the other side's.
+pub fn codedWaysFor(
+    fleet: *const Fleet,
+    body: WayBody,
+    home: State,
+    menu: *const WayMenu,
+    coded: CodedWays,
+    codes: []const WayCode,
+    out_ways: []RuledWay,
+) void {
+    assertf(codes.len == out_ways.len, @src(), "{d} codes, {d} ways", .{ codes.len, out_ways.len });
+    const rule: WayRule = menu.rule;
+    const situation: WaySituation = waySituationFor(fleet, body, home, rule);
+    const is_home_now: bool = !situation.is_down and situation.is_near;
+    if (is_home_now) {
+        @memset(out_ways, RuledWay.home);
+        return;
+    }
+    const offered: OfferedWayKinds = offeredWayKinds(situation, menu, coded);
+    if (offered.count == 0) {
+        @memset(out_ways, RuledWay.keep);
+        return;
+    }
+    // Each offered kind's two clips' nearest frames, found when a code first chooses the clip.
+    var nearest_found: [3][2]?NearestWayFrames = @splat(@splat(null));
+    const has_feet: bool = fleet.contact_feet != null;
+    for (codes, out_ways) |code, *out_way| {
+        const offered_index: usize = WayCode.choiceOf(code.kind, offered.count);
+        const kind: WayKind = offered.kinds[offered_index];
+        if (kind == .home) {
+            out_way.* = .home;
+            continue;
+        }
+        const clips: []const ?WayClipFrames = menu.clipsOf(kind);
+        const asked_side: usize = if (code.side < 0) 0 else 1;
+        const side: usize = if (clips[asked_side] != null) asked_side else 1 - asked_side;
+        // An offered kind has a clip on one side at least (`WayMenu.hasKind`).
+        const clip_frames: WayClipFrames = clips[side].?;
+        if (nearest_found[offered_index][side] == null) {
+            const clip: *const dance.Clip = fleet.clips[clip_frames.clip];
+            const spacing_frames: u32 = @round(coded.frame_spacing_seconds / clip.frame_time);
+            // A rise is matched by its lie alone, as the rule's is: a lying body's feet say little.
+            const reads_feet: bool = has_feet and kind != .rise;
+            nearest_found[offered_index][side] =
+                nearestWayFrames(rule, clip_frames, situation.body, reads_feet, coded.nearest_frames, spacing_frames);
+        }
+        const nearest: *const NearestWayFrames = &nearest_found[offered_index][side].?;
+        if (nearest.count == 0) {
+            out_way.* = .keep;
+            continue;
+        }
+        const first_frame: WayFrame = nearest.frames[WayCode.choiceOf(code.frame, nearest.count)];
+        // A rise on the body's own trajectory frame: the point of the floor under its root, turned to its heading.
+        const trajectory: rbt.ReferencePlacement = if (kind == .rise)
+            .ofFloorPose(rbt.trajectoryOf(body.root))
+        else
+            wayTrajectoryTowardHome(situation.body_floor_point, first_frame.travel, situation.toward_home);
+        const way: rbt.Way = .{
+            .clip = @intCast(nearest.clip),
+            .frame = first_frame.frame,
+            .speed = coded.speedOf(code),
+            .trajectory = trajectory,
+        };
+        out_way.* = .{ .begin = .{ .kind = kind, .way = way } };
+    }
+}
+
+/// THE WAYS CHARACTER `env`'s CODES CHOOSE (`codedWaysFor`): its body where its physics has it, its home where
+/// home's clock stands (`Fleet.homeReferenceAt`, into the fleet's home scratch).
+pub fn codedWays(
+    fleet: *Fleet,
+    env: usize,
+    menu: *const WayMenu,
+    coded: CodedWays,
+    codes: []const WayCode,
+    out_ways: []RuledWay,
+) void {
+    fleet.homeReferenceAt(env);
+    codedWaysFor(fleet, wayBodyOf(fleet, env), fleet.home_reference.state, menu, coded, codes, out_ways);
+}
+
+/// The way one code chooses for character `env` (`codedWays` of the one code).
+pub fn codedWay(
+    fleet: *Fleet,
+    env: usize,
+    menu: *const WayMenu,
+    coded: CodedWays,
+    code: WayCode,
+) RuledWay {
+    var ways: [1]RuledWay = undefined;
+    codedWays(fleet, env, menu, coded, &.{code}, &ways);
+    return ways[0];
+}
+
+/// THE CODE THAT READS AS A WAY ASKED - `codedWaysFor`'s reading turned around: for a body where it is and its home,
+/// the four numbers whose reading asks what `asked` asks, each at the middle of the share that reads its part.
+///
+///     side    the side of the clip the way plays (`WayMenu.sideOf`): the middle of its half - shares 1/4 and 3/4,
+///             the numbers -0.67 and 0.67
+///     kind    the middle of the kind's share among the kinds offered here: a walk among a walk and home, 1/4
+///     frame   the middle of the first share of the few frames: the nearest, as the rule's own frame is
+///     speed   the way's own speed, as its share of the range from the slowest to the fastest: 1, the middle
+///
+/// For the rule's way (`ruledWayFor`), what the code reads is the rule's way itself: its kind is among those offered,
+/// its frame the nearest on its side. A plan that follows the rule's way holds this code in its knots, so the plan's
+/// noise reads the way it follows (`WayCodeDirections.hold`); a way's record says what the way was in a code's terms
+/// (`WayRecord`). A reference kept, or a kind not offered here, reads as the zero code.
+pub fn wayCodeOfAsked(
+    fleet: *const Fleet,
+    body: WayBody,
+    home: State,
+    menu: *const WayMenu,
+    coded: CodedWays,
+    asked: RuledWay,
+) WayCode {
+    const kind: WayKind = switch (asked) {
+        .keep => return .{},
+        .home => .home,
+        .begin => |begun| begun.kind,
+    };
+    const situation: WaySituation = waySituationFor(fleet, body, home, menu.rule);
+    const offered: OfferedWayKinds = offeredWayKinds(situation, menu, coded);
+    const kind_index: usize = offered.indexOf(kind) orelse return .{};
+    const kind_share: f32 = (float(kind_index) + 0.5) / float(offered.count);
+    var code: WayCode = .{ .kind = WayCode.normalOfShare(kind_share) };
+    if (asked == .home) {
+        return code;
+    }
+    const way: rbt.Way = asked.begin.way;
+    const side: usize = menu.sideOf(kind, way.clip) orelse 0;
+    const side_share: f32 = if (side == 0) 0.25 else 0.75;
+    code.side = WayCode.normalOfShare(side_share);
+    const nearest_share: f32 = 0.5 / float(coded.nearest_frames);
+    code.frame = WayCode.normalOfShare(nearest_share);
+    const speed_range: f32 = coded.fastest_speed - coded.slowest_speed;
+    const speed_share: f32 = (way.speed - coded.slowest_speed) / speed_range;
+    const least_share: f32 = 1.0e-3;
+    code.speed = WayCode.normalOfShare(clamp(speed_share, least_share, 1 - least_share));
+    return code;
+}
+
+/// A WIDE DRAW OF CODES, as a return's planner draws its candidates' when it first chooses a way (`WayReplans`): the
+/// codes in pairs, the two of a pair on the two sides - one in each half of the side's share - and alike in all
+/// else, the mirror image of one another; the pairs' kinds spread evenly, the k-th pair's share of the kind drawn
+/// inside the k-th of as many equal parts of (0, 1) as there are pairs. With a few more pairs than kinds, every kind
+/// offered and both sides get candidates before any is drawn twice; the frame and the speed are drawn as a noise's
+/// are. Six codes over a walk, a run and home - three pairs, each kind's share a third:
+///
+///     pair          1               2               3
+///     kind share    in (0, 1/3)     in (1/3, 2/3)   in (2/3, 1)     a walk, a run, home
+///     sides         first, mirror   first, mirror   first, mirror
+pub fn drawWideCodes(random: Random, out_codes: []WayCode) void {
+    const pair_count: usize = (out_codes.len + 1) / 2;
+    for (out_codes, 0..) |*code, index| {
+        const pair: usize = index / 2;
+        const is_mirror: bool = index % 2 == 1;
+        if (is_mirror) {
+            // The pair's first, on the other side.
+            const side_share: f32 = 0.5 + 0.5 * random.float(f32);
+            code.* = out_codes[index - 1];
+            code.side = WayCode.normalOfShare(@min(side_share, 1 - 1.0e-6));
+            continue;
+        }
+        const side_share: f32 = 0.5 * random.float(f32);
+        const kind_share: f32 = (float(pair) + random.float(f32)) / float(pair_count);
+        code.* = .{
+            .side = WayCode.normalOfShare(@max(side_share, 1.0e-6)),
+            .kind = WayCode.normalOfShare(clamp(kind_share, 1.0e-6, 1 - 1.0e-6)),
+            .frame = random.floatNorm(f32),
+            .speed = random.floatNorm(f32),
+        };
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// A PLANNER's WAYS AND A WAY's PROMISE: how a return's planner replans its way back and what it records, the gap a
+// way promises from its clock (`wayPromise`), and the ways' rates read from their clips (`wayRatesOf`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// HOW A RETURN's PLANNER REPLANS ITS WAY BACK (`robotgpu_host.PlannerWays`), replan after replan:
+///
+///     its first choice    WIDE: the rule's way first (`ruledWayFor`, with the code that reads it), the drawn
+///                         candidates' codes spread over the kinds and both sides (`drawWideCodes`)
+///     once committed      the way under way first, its code held; the rule's way next where the rule would leave
+///                         it; then `varied_share` of the drawn candidates VARY it - its side and kind held, its frame
+///                         and speed drawn anew - and the rest are drawn wide again
+///     the choice          the best candidate, but a candidate that keeps the way under way - its kind and side - is
+///                         chosen as if it scored `switch_margin_decisions` decisions of the best reward more: a way
+///                         is a commitment, and a left and a right are not swapped at every replan for a score's noise
+///     a stuck return      a return whose potential has not risen by `stuck_rise_decisions` decisions of the best
+///                         reward in `stuck_seconds` gives its planner up to the others; one still rising keeps it
+///                         past its first moments
+pub const WayReplans = struct {
+    varied_share: f32 = 0.5,
+    switch_margin_decisions: f32 = 2,
+    stuck_seconds: f32 = 2,
+    stuck_rise_decisions: f32 = 3,
+};
+
+/// WHERE A CANDIDATE's WAY CAME FROM at a return's replan (`WayReplans`, `WayRecord`).
+pub const WayOrigin = enum(u8) {
+    /// Its planner chose no way at this replan: it was not coming back.
+    none,
+    /// The rule's way (`ruledWayFor`), with the code that reads it (`wayCodeOfAsked`).
+    ruled,
+    /// The way under way, kept, its code held.
+    kept,
+    /// The way under way's side and kind, its frame and speed drawn anew.
+    varied,
+    /// A code drawn anew (`drawWideCodes`).
+    drawn,
+    /// The reference as it plays and no code held: the baseline - the policy itself - and the seed.
+    as_is,
+
+    /// How many origins there are.
+    pub const count: usize = @typeInfo(WayOrigin).@"enum".field_names.len;
+};
+
+/// THE WAY A CANDIDATE's LOOKAHEAD WAS GIVEN, a record a candidate of a replan (`robotgpu_host.PlannerWays.records`),
+/// kept beside the lookahead's own records in the candidates' ring (`robot_track_resident.CandidateRecording.waysOf`):
+/// what a model of ways learns from beside the states and commands the ring's records hold - where the way came from,
+/// what it asked of the reference and the code that asks it; the planner's gap from home at the lookahead's start, the
+/// gap the way's clock promised at its end (`wayPromiseFor`), and the gap the candidate's body ended at, and whether it
+/// lost its reference on the way - the promise against what was lived; the score the lookahead earned, and whether its
+/// planner lived it. A candidate's rank among its replan's is read from its row's scores.
+pub const WayRecord = struct {
+    origin: WayOrigin = .none,
+    asked: RuledWay = .keep,
+    code: WayCode = .{},
+    start_gap: rbt.ReturnGap = .{},
+    promise: rbt.ReturnGap = .{},
+    end_gap: rbt.ReturnGap = .{},
+    lost: bool = false,
+    score: f32 = 0,
+    lived: bool = false,
+};
+
+/// A REFERENCE's CLOCK WITH THE CLIP IT PLAYS: home's, or the way's a body is on (`wayPromiseFor`) - a character's
+/// of the fleet, or a world's read back from a device.
+pub const ClipClock = struct {
+    clip: usize,
+    clock: rbt.ReferenceClock,
+};
+
+/// A WAY's PROMISE, READ FROM ITS CLOCK: the gap from home (`rbt.ReturnGap`) that `asked` leaves a body with `steps`
+/// physics steps from now, if the body follows what it is asked to. Nothing is simulated: where a reference stands
+/// at any time to come is its clock carried there (`Fleet.clockCarried`), so a thousand ways cost a thousand clocks,
+/// and the potential of each promise (`rbt.ReturnPotential.of`) ranks them before any world lives one. The clock
+/// says where the reference goes; whether the body follows it is for the way lived, or a model of it, to say.
+///
+///     a way begun, or kept    the way's reference is on the body - a way begins placed on it - so the body goes
+///                             where the way goes: the way's reference then, against home then. A way begun reads
+///                             the clock `Fleet.beginWay` would set; a way kept, `way_under_way`'s
+///     home, or a reference    the reference is home itself, wherever the body is, and a reference that stands
+///     kept off any way        elsewhere carries a body nowhere: the body where it is now, against home then
+///
+/// Home (`home`, its clip and its clock now) is carried as far in each case: a home that walks on leaves a body that
+/// waits further behind. The fleet is read for its clips alone and is not moved; `way_scratch` and `home_scratch` are
+/// written.
+pub fn wayPromiseFor(
+    fleet: *const Fleet,
+    way_scratch: *ReferenceScratch,
+    home_scratch: *ReferenceScratch,
+    body: WayBody,
+    home: ClipClock,
+    way_under_way: ?ClipClock,
+    asked: RuledWay,
+    steps: u32,
+) rbt.ReturnGap {
+    const home_then: rbt.ReferenceClock = fleet.clockCarried(home.clip, home.clock, steps);
+    fleet.referenceOfClock(fleet.clips[home.clip], home_then, home_scratch);
+    const home_state: State = home_scratch.state;
+    // The reference the body would follow - or none that is on the body: then the body stays where it is.
+    const followed: ClipClock = switch (asked) {
+        .home => return bodyGapFrom(fleet, body, home_state),
+        .keep => way_under_way orelse return bodyGapFrom(fleet, body, home_state),
+        .begin => |begun| begun_way: {
+            const way: rbt.Way = begun.way;
+            const head: rbt.ReferencePlayhead = .{ .origin = way.frame, .speed = way.speed };
+            const way_root_in_its_clip: rbt.Pose = fleet.clipRootAt(way.clip, head);
+            const way_clock: rbt.ReferenceClock = .{
+                .head = head,
+                .placement = rbt.placementOnto(way.trajectory.floorPose(), way_root_in_its_clip),
+            };
+            break :begun_way .{ .clip = way.clip, .clock = way_clock };
+        },
+    };
+    const followed_then: rbt.ReferenceClock = fleet.clockCarried(followed.clip, followed.clock, steps);
+    fleet.referenceOfClock(fleet.clips[followed.clip], followed_then, way_scratch);
+    return fleet.gapFromHome(way_scratch.state, home_state);
+}
+
+/// THE PROMISE OF WHAT IS ASKED OF CHARACTER `env` (`wayPromiseFor`): its body where its physics has it, its home's
+/// clock and - where it follows a way - its way's as the fleet holds them. Writes `scratch` and the fleet's home
+/// scratch; the fleet itself is not moved.
+pub fn wayPromise(
+    fleet: *Fleet,
+    scratch: *ReferenceScratch,
+    env: usize,
+    asked: RuledWay,
+    steps: u32,
+) rbt.ReturnGap {
+    const home: ClipClock = .{ .clip = fleet.homeClipOf(env), .clock = fleet.homeClockOf(env) };
+    const way_under_way: ?ClipClock = if (fleet.follows_way[env])
+        .{ .clip = fleet.clip_of[env], .clock = fleet.clockOf(env) }
+    else
+        null;
+    const body: WayBody = wayBodyOf(fleet, env);
+    return wayPromiseFor(fleet, scratch, &fleet.home_reference, body, home, way_under_way, asked, steps);
+}
+
+/// THE WAY BACK's RATES, READ FROM THE CLIPS THE WAYS ARE MADE OF (`wayRatesOf`): how long the get-up takes from lying
+/// to standing, and how fast the walk goes - the two numbers of the return's potential that are a motion's own
+/// (`rbt.ReturnPotential.rise_seconds`, `walk_speed`). Null where the menu has no such clip.
+pub const WayRates = struct {
+    rise_seconds: ?f32 = null,
+    walk_speed: ?f32 = null,
+
+    /// `potential` with the rates the clips gave in place of its own; a rate no clip gave stays as it was.
+    pub fn appliedTo(rates: WayRates, potential: rbt.ReturnPotential) rbt.ReturnPotential {
+        var applied: rbt.ReturnPotential = potential;
+        applied.rise_seconds = rates.rise_seconds orelse potential.rise_seconds;
+        applied.walk_speed = rates.walk_speed orelse potential.walk_speed;
+        return applied;
+    }
+};
+
+/// The shares of a get-up's highest head that count as lying and as standing when its rise is timed (`wayRatesOf`):
+/// the returns' probe's own (`ReturnProbe.lying_share`, `standing_share`).
+pub const RiseShares = struct {
+    lying_share: f32 = 0.3,
+    standing_share: f32 = 0.8,
+};
+
+/// THE RATES OF `menu`'s WAYS (`WayRates`), from the clips themselves:
+///
+///     the rise   in the get-up `clips` names (its first, the mirror image's being the same): from each stretch of
+///                lying frames - the head at most `lying_share` of its highest - the time from its last frame to the
+///                first frame after it where the head is at `standing_share` of its highest; the mean over the
+///                clip's rises
+///     the walk   over every frame a walk can begin at, on either side, how far its next `travel_seconds` carry the
+///                root along the floor, a second - the menu's own measure (`WayFrame.travel`)
+///
+/// Memory: the head's heights with `gpa`, freed before the return.
+pub fn wayRatesOf(
+    gpa: Allocator,
+    fleet: *const Fleet,
+    clips: WayClips,
+    menu: *const WayMenu,
+    shares: RiseShares,
+) !WayRates {
+    var rates: WayRates = .{};
+    if (clips.get_up) |get_up| {
+        const clip: *const dance.Clip = fleet.clips[get_up];
+        const head_heights: []f32 = try referenceHeadHeights(gpa, fleet.m, clip, fleet.options) orelse &.{};
+        defer gpa.free(head_heights);
+        var highest_head: f32 = 0;
+        for (head_heights) |height| {
+            highest_head = @max(highest_head, height);
+        }
+        const lying_height: f32 = shares.lying_share * highest_head;
+        const standing_height: f32 = shares.standing_share * highest_head;
+        var last_lying_frame: ?usize = null;
+        var rise_frames: usize = 0;
+        var rise_count: usize = 0;
+        for (head_heights, 0..) |height, frame| {
+            if (height <= lying_height) {
+                last_lying_frame = frame;
+                continue;
+            }
+            const lay_at: usize = last_lying_frame orelse continue;
+            if (height >= standing_height) {
+                rise_frames += frame - lay_at;
+                rise_count += 1;
+                last_lying_frame = null;
+            }
+        }
+        if (rise_count > 0) {
+            rates.rise_seconds = clip.frame_time * float(rise_frames) / float(rise_count);
+        }
+    }
+    var travel_metres: f32 = 0;
+    var travel_frames: usize = 0;
+    for (menu.walks) |maybe_walk| {
+        const walk: WayClipFrames = maybe_walk orelse continue;
+        for (walk.frames) |frame| {
+            travel_metres += length3(frame.travel);
+        }
+        travel_frames += walk.frames.len;
+    }
+    if (travel_frames > 0) {
+        rates.walk_speed = travel_metres / (float(travel_frames) * menu.rule.travel_seconds);
+    }
+    return rates;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE RETURNS' PROBE RUN: a controller started apart from its reference - pushed, displaced or fallen - and followed
+// back, its starts, its ways and its readers (`probeReturns`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// THE LIVE PROBE's BOOKS (`ReturnProbe.live_rises`): the source of get-ups; a slot for each start, past the probe's
+/// own clips among its fleet's, a fallen start's index ahead (`slotClipIndex`); and per character the decision from
+/// which it may be asked a get-up and the frames of the one it was given; the asks of one choice and who made them.
+/// Memory: with the `gpa` given to `init`, freed by `deinit`.
+const LiveProbeBooks = struct {
+    /// Where the get-ups come from.
+    rises: LiveRises,
+    /// A slot a fallen start: start `s`'s at `first_slot_clip + s` among the fleet's clips.
+    slots: []dance.Clip,
+    first_slot_clip: usize,
+    start_count: usize,
+    /// The decisions a body given no get-up waits before it is asked again.
+    retry_steps: u32,
+    /// Per character: the decision from which it may be asked, and the frames of the get-up it was given - 0 for
+    /// none yet.
+    ask_from: []u32,
+    given_frames: []u32,
+    /// One choice's asks, and the character each was made for.
+    asks: []LiveRiseAsk,
+    askers: []usize,
+
+    /// The books for `start_count` starts and `character_count` characters, the slots made `rises`' shape, the first
+    /// at `first_slot_clip` among the fleet's clips: every character free to be asked from its first decision.
+    fn init(
+        gpa: Allocator,
+        m: *const rbt.Model,
+        rises: LiveRises,
+        start_count: usize,
+        character_count: usize,
+        first_slot_clip: usize,
+        retry_steps: u32,
+    ) !LiveProbeBooks {
+        const slots: []dance.Clip = try gpa.alloc(dance.Clip, start_count);
+        var slots_made: usize = 0;
+        errdefer {
+            for (slots[0..slots_made]) |*slot| {
+                slot.deinit();
+            }
+            gpa.free(slots);
+        }
+        for (slots) |*slot| {
+            slot.* = try slotClipOf(gpa, m, rises.slot_frames, rises.frame_seconds);
+            slots_made += 1;
+        }
+        const ask_from: []u32 = try gpa.alloc(u32, character_count);
+        errdefer gpa.free(ask_from);
+        @memset(ask_from, 0);
+        const given_frames: []u32 = try gpa.alloc(u32, character_count);
+        errdefer gpa.free(given_frames);
+        @memset(given_frames, 0);
+        const asks: []LiveRiseAsk = try gpa.alloc(LiveRiseAsk, start_count);
+        errdefer gpa.free(asks);
+        const askers: []usize = try gpa.alloc(usize, start_count);
+        const books: LiveProbeBooks = .{
+            .rises = rises,
+            .slots = slots,
+            .first_slot_clip = first_slot_clip,
+            .start_count = start_count,
+            .retry_steps = retry_steps,
+            .ask_from = ask_from,
+            .given_frames = given_frames,
+            .asks = asks,
+            .askers = askers,
+        };
+        return books;
+    }
+
+    fn deinit(books: *LiveProbeBooks, gpa: Allocator) void {
+        gpa.free(books.askers);
+        gpa.free(books.asks);
+        gpa.free(books.given_frames);
+        gpa.free(books.ask_from);
+        for (books.slots) |*slot| {
+            slot.deinit();
+        }
+        gpa.free(books.slots);
+        books.* = undefined;
+    }
+
+    /// The fleet's clip that is character `character`'s slot: its start's.
+    fn slotClipIndex(books: *const LiveProbeBooks, character: usize) usize {
+        return books.first_slot_clip + character % books.start_count;
+    }
+
+    /// Whether character `character`, on its slot's get-up, has played it: its own last frame reached - or, for a
+    /// get-up as long as the slot, the frame before the slot's last, where a fleet that restarts no episode holds a
+    /// clip's clock (`Fleet.clockStepped`).
+    fn hasPlayedItsGetUp(
+        books: *const LiveProbeBooks,
+        fleet: *const Fleet,
+        character: usize,
+    ) bool {
+        const slot_clip: usize = books.slotClipIndex(character);
+        const is_on_slot: bool = fleet.follows_way[character] and fleet.clip_of[character] == slot_clip;
+        if (!is_on_slot) {
+            return false;
+        }
+        const slot_frames: usize = books.slots[character % books.start_count].frame_count;
+        const held_frame: usize = slot_frames - 2;
+        const played_frame: usize = @min(@as(usize, books.given_frames[character]) -| 1, held_frame);
+        return fleet.clipTimeOf(character).frame >= played_frame;
+    }
+
+    /// ONE CHOICE OF THE LIVE PROBE at decision `step`, for every fallen character of `follows` (`way_kinds` the kind
+    /// of way each follows): the rule asked as the ways' probe asks it (`ruledWay`), its rise alone replaced. A body
+    /// down and on no way is asked a get-up once its time has come (`ask_from`); one on its get-up, played under a
+    /// body still down, goes home and is asked again at once; every other answer of the rule - keep, walk, run, home
+    /// - is followed (`followRuledWay`). The asks of the choice go to the source together; each given get-up's slot
+    /// is refreshed in the fleet (`Fleet.refreshClipRoots`) and begun as its character's rise from its first frame,
+    /// placed on the body's own trajectory frame - its first frame is the body's own pose; one not given waits
+    /// `retry_steps`. Every ask and every gift is counted on its start's line.
+    fn choose(
+        books: *LiveProbeBooks,
+        gpa: Allocator,
+        fleet: *Fleet,
+        menu: *const WayMenu,
+        follows: []ReturnFollow,
+        way_kinds: []?WayKind,
+        step: u32,
+    ) !void {
+        var ask_count: usize = 0;
+        for (follows, way_kinds, 0..) |follow, *way_kind, character| {
+            if (follow.line.kind != .fallen) {
+                continue;
+            }
+            const ruled: RuledWay = ruledWay(fleet, character, menu, way_kind.*);
+            const is_rising_down: bool = ruled == .keep and way_kind.* == .rise;
+            if (is_rising_down and books.hasPlayedItsGetUp(fleet, character)) {
+                fleet.returnHome(character);
+                way_kind.* = null;
+                books.ask_from[character] = step;
+            }
+            const asks_for_a_rise: bool = switch (ruled) {
+                .begin => |begun| begun.kind == .rise,
+                .keep, .home => false,
+            };
+            const is_down_without_way: bool = asks_for_a_rise or (is_rising_down and way_kind.* == null);
+            if (!is_down_without_way) {
+                followRuledWay(fleet, character, ruled, way_kind);
+                continue;
+            }
+            // Down with no get-up of its own - fallen off a walk, say: home, the reference standing over it, until one
+            // is given.
+            if (way_kind.* != null) {
+                fleet.returnHome(character);
+                way_kind.* = null;
+            }
+            if (step < books.ask_from[character]) {
+                continue;
+            }
+            const slot: *dance.Clip = &books.slots[character % books.start_count];
+            books.asks[ask_count] = .{ .coordinates = fleet.data[character].joint_positions, .slot = slot };
+            books.askers[ask_count] = character;
+            ask_count += 1;
+        }
+        if (ask_count == 0) {
+            return;
+        }
+        const asks: []LiveRiseAsk = books.asks[0..ask_count];
+        try books.rises.give(books.rises.context, gpa, asks);
+        for (asks, books.askers[0..ask_count]) |ask, character| {
+            const line: *ReturnLine = &follows[character].line;
+            line.live_asked += 1;
+            const is_given: bool = ask.outcome == .given and fleet.canBeginWay(character);
+            if (!is_given) {
+                books.ask_from[character] = step + books.retry_steps;
+                continue;
+            }
+            const slot_clip: usize = books.slotClipIndex(character);
+            fleet.refreshClipRoots(slot_clip);
+            const rise: rbt.Way = .{
+                .clip = @intCast(slot_clip),
+                .frame = 0,
+                .trajectory = .ofFloorPose(fleet.characterTrajectory(character)),
+            };
+            fleet.beginWay(character, rise);
+            way_kinds[character] = .rise;
+            books.given_frames[character] = ask.frames;
+            line.live_given += 1;
+        }
+    }
+};
+
+/// THE STARTS A RETURNS' PROBE KEEPS (`probeReturns`): of `starts`, frames of `judged`, those after its first frame
+/// whose clip has room for `frames_needed` more, and where the reference STANDS - its head at least `standing_share` of
+/// its highest anywhere in the clip (`head_heights`, the task's head's): coming back to a reference that lies is not
+/// the question. Memory: the kept starts from `gpa`, the caller's.
+fn standingReturnStarts(
+    gpa: Allocator,
+    judged: *const dance.Clip,
+    head_heights: []const f32,
+    starts: []const usize,
+    frames_needed: usize,
+    standing_share: f32,
+) ![]usize {
+    var highest_head: f32 = 0;
+    for (head_heights) |height| {
+        highest_head = @max(highest_head, height);
+    }
+    var kept_starts: ArrayList(usize) = .empty;
+    errdefer kept_starts.deinit(gpa);
+    for (starts) |start_frame| {
+        const last_frame_needed: usize = start_frame + frames_needed;
+        if (start_frame < 1 or last_frame_needed >= judged.frame_count) {
+            continue;
+        }
+        const is_standing: bool = head_heights[start_frame] >= standing_share * highest_head;
+        if (is_standing) {
+            try kept_starts.append(gpa, start_frame);
+        }
+    }
+    return kept_starts.toOwnedSlice(gpa);
+}
+
+/// EVERY CHARACTER OF A RETURNS' PROBE BEGUN (`probeReturns`), and its line: character `variant * starts + start` as
+/// its variant's kind of start (`ReturnProbe.variantAt`) at its start's frame of the judged clip - on the reference,
+/// or on it until its blend (`startProbeBlends`); lying as the lying clip lies at one of its lying frames, spread over
+/// the starts in order, the reference standing over it (`Fleet.startFallen`); or with the reference moved along the
+/// floor (`Fleet.startDrifted`).
+fn beginReturnStarts(
+    fleet: *Fleet,
+    probe: ReturnProbe,
+    judged_clip: usize,
+    kept_starts: []const usize,
+    lying_clip: usize,
+    lying_frames: []const usize,
+    decision_seconds: f32,
+    follows: []ReturnFollow,
+) void {
+    const start_count: usize = kept_starts.len;
+    const has_lying: bool = lying_frames.len > 0;
+    for (follows, 0..) |*follow, character| {
+        const variant: ReturnVariant = probe.variantAt(has_lying, character / start_count);
+        const start_index: usize = character % start_count;
+        const start_frame: usize = kept_starts[start_index];
+        var line: ReturnLine = .{
+            .kind = variant.kind,
+            .start_frame = @intCast(start_frame),
+            .step_seconds = decision_seconds,
+        };
+        switch (variant.kind) {
+            .on_reference, .blended => fleet.startAt(character, judged_clip, start_frame),
+            .fallen => {
+                const lying_frame: usize = lying_frames[start_index * lying_frames.len / start_count];
+                fleet.startFallen(character, lying_clip, lying_frame, judged_clip, start_frame);
+                line.lying_frame = @intCast(lying_frame);
+            },
+            .drifted => {
+                fleet.startDrifted(character, judged_clip, start_frame, variant.drift_metres, variant.direction);
+                line.drift_metres = variant.drift_metres;
+                line.direction = variant.direction;
+            },
+        }
+        follow.* = .{ .line = line };
+    }
+}
+
+/// THE WAYS AT ONE OF A RETURNS' PROBE's CHOICES (`probeReturns`, with ways): in the live probe, every fallen start's
+/// rise asked of its source (`LiveProbeBooks.choose`); otherwise every fallen and drifted character asks the rule
+/// (`ruledWay`) and follows what it asks. The twins and the blended starts follow no way.
+fn chooseProbeWays(
+    gpa: Allocator,
+    fleet: *Fleet,
+    menu: *const WayMenu,
+    live_books: ?*LiveProbeBooks,
+    follows: []ReturnFollow,
+    way_kinds: []?WayKind,
+    step: u32,
+) !void {
+    if (live_books) |books| {
+        try books.choose(gpa, fleet, menu, follows, way_kinds, step);
+        return;
+    }
+    for (follows, way_kinds, 0..) |follow, *way_kind, character| {
+        const follows_ways: bool = follow.line.kind == .fallen or follow.line.kind == .drifted;
+        if (!follows_ways) {
+            continue;
+        }
+        const ruled: RuledWay = ruledWay(fleet, character, menu, way_kind.*);
+        followRuledWay(fleet, character, ruled, way_kind);
+    }
+}
+
+/// A RETURNS' PROBE's BLENDS, as its blended starts' settle ends (`probeReturns`): each blended character's reference
+/// blended over the fleet's blend into a moment of another clip (`drawReturnBlend`, `blend_draws` attempts, leaving
+/// `blend_follow_frames` after it), at the speed it plays at; its line told where it arrives.
+fn startProbeBlends(
+    fleet: *Fleet,
+    follows: []ReturnFollow,
+    judged_clip: usize,
+    blend_follow_frames: usize,
+    blend_draws: u32,
+) void {
+    const blend_steps: u32 = fleet.blendSettings().steps;
+    for (follows, 0..) |*follow, character| {
+        if (follow.line.kind != .blended) {
+            continue;
+        }
+        const drawn: rbt.DrawnBlend = drawReturnBlend(fleet, character, judged_clip, blend_follow_frames, blend_draws);
+        const speed: f32 = fleet.playheads[character].speed;
+        fleet.startBlend(character, drawn.clip, drawn.frame, speed, blend_steps);
+        follow.line.arriving_clip = drawn.clip;
+        follow.line.arriving_frame = drawn.frame;
+    }
+}
+
+/// THE READINGS OF A RETURNS' PROBE, decision by decision (`probeReturns`): every character read against its HOME -
+/// the reference itself for a character on no way, the reference it left for one that follows a way - and noted on
+/// its line (`ReturnFollow.note`) while its kind is followed (`ReturnSteps.beginOf`, `lengthOf`). The twins - the
+/// first `start_count` characters - are read first, so each start's drift is known before its other variants are
+/// measured against it.
+///
+/// Its scratch: one character's state; each start's twin's drift along the floor and whether the fall has caught the
+/// twin - the drift is kept as it was then: a controller's drift while it tracks, never a body on the floor's
+/// distance; and each character's last two velocities of every body but the world, its own two then its reference's
+/// two - a jerk takes three. Memory: with the `gpa` given to `init`, freed by `deinit`.
+const ReturnReader = struct {
+    sim_state: State,
+    twin_drifts: []f32,
+    twin_has_fallen: []bool,
+    velocity_rings: []Vec,
+    moving_bodies: usize,
+    start_count: usize,
+
+    fn init(
+        gpa: Allocator,
+        m: *const rbt.Model,
+        character_count: usize,
+        start_count: usize,
+    ) !ReturnReader {
+        var sim_state: State = try .init(gpa, m.body_count);
+        errdefer sim_state.deinit(gpa);
+        const twin_drifts: []f32 = try gpa.alloc(f32, start_count);
+        errdefer gpa.free(twin_drifts);
+        @memset(twin_drifts, 0);
+        const twin_has_fallen: []bool = try gpa.alloc(bool, start_count);
+        errdefer gpa.free(twin_has_fallen);
+        @memset(twin_has_fallen, false);
+        const moving_bodies: usize = m.body_count - 1;
+        const velocity_rings: []Vec = try gpa.alloc(Vec, character_count * 4 * moving_bodies);
+        @memset(velocity_rings, @splat(0));
+        const reader: ReturnReader = .{
+            .sim_state = sim_state,
+            .twin_drifts = twin_drifts,
+            .twin_has_fallen = twin_has_fallen,
+            .velocity_rings = velocity_rings,
+            .moving_bodies = moving_bodies,
+            .start_count = start_count,
+        };
+        return reader;
+    }
+
+    fn deinit(reader: *ReturnReader, gpa: Allocator) void {
+        reader.sim_state.deinit(gpa);
+        gpa.free(reader.twin_drifts);
+        gpa.free(reader.twin_has_fallen);
+        gpa.free(reader.velocity_rings);
+        reader.* = undefined;
+    }
+
+    /// CHARACTER `character` READ after the probe's decision `decision` (from 1): its state against home's, its twin's
+    /// drift kept where it is a twin, its line noted while its kind is followed, its velocity ring moved on.
+    fn read(
+        reader: *ReturnReader,
+        fleet: *Fleet,
+        follow: *ReturnFollow,
+        character: usize,
+        decision: u32,
+        steps: ReturnSteps,
+        rule: ReturnRule,
+        decision_seconds: f32,
+    ) void {
+        const kind: ReturnKind = follow.line.kind;
+        const start_index: usize = character % reader.start_count;
+        const head: usize = fleet.head orelse 0;
+        stateOf(fleet.m, &fleet.data[character], &reader.sim_state);
+        fleet.homeReferenceAt(character);
+        const reference: State = fleet.home_reference.state;
+        const sim_state: State = reader.sim_state;
+        const err: TrackingError = trackingErrorWithHead(sim_state, reference, fleet.root, fleet.head, fleet.root_up);
+        const root_position: Vec = sim_state.positions[fleet.root];
+        const root_floor: Vec = vec(root_position[0], root_position[1], 0);
+        // The twin's drift along the floor while it stays up; kept as it was once the fall has caught it.
+        const is_twin: bool = kind == .on_reference;
+        if (is_twin and !reader.twin_has_fallen[start_index]) {
+            if (fleet.fallen[character]) {
+                reader.twin_has_fallen[start_index] = true;
+            } else {
+                const reference_root: Vec = reference.positions[fleet.root];
+                const reference_floor: Vec = vec(reference_root[0], reference_root[1], 0);
+                reader.twin_drifts[start_index] = length3(root_floor - reference_floor);
+            }
+        }
+        const moving_bodies: usize = reader.moving_bodies;
+        const ring_length: usize = 4 * moving_bodies;
+        const ring: []Vec = reader.velocity_rings[character * ring_length ..][0..ring_length];
+        const sim_before_last: []Vec = ring[0..moving_bodies];
+        const sim_last: []Vec = ring[moving_bodies..][0..moving_bodies];
+        const reference_before_last: []Vec = ring[2 * moving_bodies ..][0..moving_bodies];
+        const reference_last: []Vec = ring[3 * moving_bodies ..][0..moving_bodies];
+        const sim_now: []const Vec = sim_state.velocities[1..];
+        const reference_now: []const Vec = reference.velocities[1..];
+        const begin: u32 = steps.beginOf(kind);
+        const is_followed: bool = decision > begin and decision <= begin + steps.lengthOf(kind);
+        if (is_followed) {
+            // The jerk once three of the follow's velocities stand: this decision's and the two before.
+            const decisions_read: u32 = decision - begin;
+            const has_jerk: bool = decisions_read >= 3;
+            const jerk: f32 = if (has_jerk) bodiesJerk(sim_before_last, sim_last, sim_now, decision_seconds) else 0;
+            const reference_jerk: f32 = if (has_jerk)
+                bodiesJerk(reference_before_last, reference_last, reference_now, decision_seconds)
+            else
+                0;
+            const twin_drift: f32 = if (is_twin) 0 else reader.twin_drifts[start_index];
+            const reading: ReturnReading = .{
+                .fallen = fleet.fallen[character],
+                .head_height = sim_state.positions[head][2],
+                .reference_head_height = reference.positions[head][2],
+                .pose_distance = err.pose_position,
+                .root_distance = err.root_position,
+                .twin_drift = twin_drift,
+                .root_floor = root_floor,
+                .has_jerk = has_jerk,
+                .jerk = jerk,
+                .reference_jerk = reference_jerk,
+            };
+            follow.note(reading, rule);
+        }
+        // The ring moved on: this decision's velocities the last, the last the one before.
+        @memcpy(sim_before_last, sim_last);
+        @memcpy(sim_last, sim_now);
+        @memcpy(reference_before_last, reference_last);
+        @memcpy(reference_last, reference_now);
+    }
+};
+
+/// THE RETURNS' PROBE: how a controller (`actor`, or the servo alone with none) comes back to its reference from apart.
+/// Every start of `starts` - frames of the judged clip, `clips[judged_clip]` - begins as each of the probe's variants
+/// (`ReturnProbe.variantAt`), side by side in one fleet of every clip of `clips`, variant by variant: character
+/// `variant * starts + start`.
+///
+///     ON THE REFERENCE   the start untouched: the twin every other variant of it is measured beside
+///     FALLEN             the character as `clips[lying_clip]` lies, the reference standing over it
+///     DRIFTED            the reference moved 1, 2 and 3 m ahead, left, behind and right of the character's heading
+///     BLENDED            tracked a second, then the reference blended over 0.3 s into another clip's moment
+///
+/// Each variant is followed and read at every decision (`ReturnFollow.note`): whether it STAYED UP (SuperMimic's fall
+/// never fired), and when it GOT UP (the head back to 0.8 of the reference's), its POSE came BACK (the bodies seen
+/// from the root within 10 cm) and its PLACE came BACK (the root within half a metre of the reference's, beyond the
+/// twin's own drift at the same decision: a controller that drifts while it tracks is not asked to come back closer
+/// than it tracks), each held half a second, and when it was BACK - the three at once, held; the root's path against
+/// the straight line; and the bodies' jerk against the reference's (`ReturnLine`). The twin's drift is along the floor
+/// and only while the twin stays up (`ReturnReading.twin_drift`): a twin that falls would otherwise lend every variant
+/// of its start the distance of a body on the floor. The fleet's episodes never restart
+/// (`Fleet.Options.restarts_episodes`): a character lost or fallen is followed on, which is the point.
+///
+/// A start is kept where its clip has room for the whole follow and a decision more, and where the reference stands
+/// at it (`ReturnProbe.standing_share`): coming back to a reference that lies is not the question. The fallen variant
+/// exists where `lying_clip` has lying frames, spread over the starts in order. `options` is the task's fleet, judged
+/// as `judge` judges it; the lines are appended to `lines` (`gpa`), the characters' order.
+///
+/// THE LIVE PROBE (`ReturnProbe.live_rises`, with ways): the twins and the fallen starts alone, each fallen start's
+/// rises made for its own lie by the source given - a slot of its own among the fleet's clips, past `clips`
+/// (`LiveProbeBooks`) - and its other ways the rule's: what a flow's get-ups bring back, read beside the rule's
+/// motion capture on the same starts.
+pub fn probeReturns(
+    gpa: Allocator,
+    m: *rbt.Model,
+    clips: []const *const dance.Clip,
+    judged_clip: usize,
+    lying_clip: ?usize,
+    options: Fleet.Options,
+    starts: []const usize,
+    actor: ?Actor,
+    probe: ReturnProbe,
+    lines: *ArrayList(ReturnLine),
+) !void {
+    const judged: *const dance.Clip = clips[judged_clip];
+    const decision_frames: usize = options.decide_every;
+    const decision_seconds: f32 = secondsPerDecision(judged.frame_time, options.decide_every);
+    const steps: ReturnSteps = probe.stepsAt(decision_seconds);
+    const rule: ReturnRule = probe.ruleAt(decision_seconds);
+    const total_steps: u32 = steps.total();
+    const total_frames: usize = total_steps * decision_frames;
+    // The starts with room for the whole follow and a decision more, and a standing reference.
+    const head_heights: []f32 = try referenceHeadHeights(gpa, m, judged, options) orelse &.{};
+    defer gpa.free(head_heights);
+    assertf(head_heights.len > 0, @src(), "the returns' probe reads the task's head", .{});
+    const frames_needed: usize = total_frames + decision_frames;
+    const kept_starts: []usize =
+        try standingReturnStarts(gpa, judged, head_heights, starts, frames_needed, probe.standing_share);
+    defer gpa.free(kept_starts);
+    const start_count: usize = kept_starts.len;
+    if (start_count == 0) {
+        return;
+    }
+    // The lying frames, where the probe has a lying clip.
+    const lying_index: usize = lying_clip orelse 0;
+    const lying_frames: []usize = if (lying_clip != null)
+        try lyingFrames(gpa, m, clips[lying_index], options, probe.lying_share)
+    else
+        &.{};
+    defer gpa.free(lying_frames);
+    const has_lying: bool = lying_frames.len > 0;
+    // The fleet: every variant of every start, its episodes never restarted, its blends the probe's length - and, for
+    // the live probe, every start's slot past the probe's clips, which none of its characters starts on.
+    const variant_count: usize = probe.variantCount(has_lying);
+    const character_count: usize = start_count * variant_count;
+    var probe_options: Fleet.Options = judgeOptions(options, character_count, judged);
+    probe_options.restarts_episodes = false;
+    probe_options.blends.seconds = probe.blend_seconds;
+    const asks_live: bool = probe.live_rises != null and probe.ways != null;
+    var live_books: ?LiveProbeBooks = null;
+    defer if (live_books) |*books| books.deinit(gpa);
+    var fleet_clips: []const *const dance.Clip = clips;
+    var fleet_clips_made: ?[]*const dance.Clip = null;
+    defer if (fleet_clips_made) |made| gpa.free(made);
+    if (asks_live) {
+        const retry_steps: u32 = @max(stepsIn(probe.live_retry_seconds, decision_seconds), 1);
+        const rises: LiveRises = probe.live_rises.?;
+        live_books = try LiveProbeBooks.init(gpa, m, rises, start_count, character_count, clips.len, retry_steps);
+        const with_slots: []*const dance.Clip = try gpa.alloc(*const dance.Clip, clips.len + start_count);
+        fleet_clips_made = with_slots;
+        @memcpy(with_slots[0..clips.len], clips);
+        for (with_slots[clips.len..], live_books.?.slots) |*slot_pointer, *slot| {
+            slot_pointer.* = slot;
+        }
+        fleet_clips = with_slots;
+        probe_options.trained_clip_end = clips.len;
+    }
+    const fleet: *Fleet = try Fleet.init(gpa, m, fleet_clips, probe_options);
+    defer fleet.deinit();
+    const follows: []ReturnFollow = try gpa.alloc(ReturnFollow, character_count);
+    defer gpa.free(follows);
+    beginReturnStarts(fleet, probe, judged_clip, kept_starts, lying_index, lying_frames, decision_seconds, follows);
+    // Each action begun as its start applies it (`Fleet.appliedActionsInto`). With no actor the actions stay so: a
+    // tracker's servo alone, tracking the reference by PD.
+    const actions: []f32 = try gpa.alloc(f32, character_count * fleet.action_width);
+    defer gpa.free(actions);
+    fleet.appliedActionsInto(actions);
+    var reader: ReturnReader = try .init(gpa, m, character_count, start_count);
+    defer reader.deinit(gpa);
+    const blend_follow_frames: usize = steps.blend_follow * decision_frames;
+    // THE WAYS, for the ways' probe: the menu from the probe's clips, the kind of way each character follows (null at
+    // home), and how often they are chosen.
+    var way_menu: ?WayMenu = if (probe.ways) |way_clips|
+        try wayMenu(gpa, fleet, way_clips, probe.way_rule, probe.lying_share)
+    else
+        null;
+    defer if (way_menu) |*menu| menu.deinit(gpa);
+    const way_kinds: []?WayKind = try gpa.alloc(?WayKind, character_count);
+    defer gpa.free(way_kinds);
+    @memset(way_kinds, null);
+    const way_choice_steps: u32 = @max(stepsIn(probe.way_rule.choice_seconds, decision_seconds), 1);
+    const books: ?*LiveProbeBooks = if (live_books) |*made_books| made_books else null;
+    // Decision by decision: the ways at a choice, the blends at the blended starts' settle's end, the actor and the
+    // physics, then every character read.
+    for (0..total_steps) |step_index| {
+        const step: u32 = @intCast(step_index);
+        const is_way_choice: bool = step % way_choice_steps == 0;
+        if (way_menu) |*menu| {
+            if (is_way_choice) {
+                try chooseProbeWays(gpa, fleet, menu, books, follows, way_kinds, step);
+            }
+        }
+        if (step == steps.blend_settle) {
+            startProbeBlends(fleet, follows, judged_clip, blend_follow_frames, probe.blend_draws);
+        }
+        if (actor) |controller| {
+            controller.act(controller.context, fleet, actions);
+        }
+        _ = fleet.step(actions);
+        const decision: u32 = step + 1;
+        for (follows, 0..) |*follow, character| {
+            reader.read(fleet, follow, character, decision, steps, rule, decision_seconds);
+        }
+    }
+    for (follows) |follow| {
+        try lines.append(gpa, follow.line);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE JUDGE's STARTS AND A CLIP ON THE FLOOR: starts spread evenly over a clip (`evenStarts`), and a clip raised
+// clear of the floor, whole or a frame at a time (`liftAboveFloor`, `liftPerFrame`).
+// ------------------------------------------------------------------------------------------------------------------
 
 /// Starts every `every` frames across `clip`, from its first startable frame, while a step remains after them -
 /// the judge's usual starts (every 0.5 s: `every` = 30 at 60 Hz).
@@ -4733,6 +9850,35 @@ fn loadClip(gpa: Allocator, io: Io, path: []const u8, seconds: f32) !dance.Clip 
     );
     defer raw.deinit();
     return raw.smoothed(floating.model(), 5.0);
+}
+
+/// Raise a whole clip until no part of the robot is below the floor, and say by how much.
+///
+/// The clip's own grounding puts the feet on the floor in the TYPICAL frame, which leaves the
+/// deepest frames underneath it - a pose a simulation cannot reproduce, because the floor pushes
+/// back. `d` is scratch.
+pub fn liftAboveFloor(m: *const rbt.Model, clip: *dance.Clip, d: *rbt.Data) f32 {
+    assertf(
+        clip.nq == m.coordinate_count and m.joint_count > 0 and m.joint_type[0] == .free,
+        @src(),
+        "lifting moves the root's height, so the clip must be this model's and the model must have a free root",
+        .{},
+    );
+    var deepest: f32 = 0.0;
+    for (0..clip.frame_count) |f| {
+        @memcpy(d.joint_positions, clip.pose(f));
+        d.stage = .stale;
+        rbt.kinematics(m, d);
+        deepest = @min(deepest, dance.lowestBodyPoint(m, d));
+    }
+    if (deepest >= 0.0) {
+        return 0.0;
+    }
+    const lift: f32 = -deepest;
+    for (0..clip.frame_count) |f| {
+        clip.targets[f * clip.nq + 2] += lift;
+    }
+    return lift;
 }
 
 /// Raise each FRAME by what that frame needs to clear the floor, smoothed in time.
@@ -4906,7 +10052,7 @@ test "robot_track: a planner's labels are kept once its stretch of plan ends wel
     }
 }
 
-test "robot_track: a judgement's standard errors are the per-start formulas, worked from its sums" {
+test "robot_track: a judgement's standard errors are the per-start formulas, worked from its sums - its rate's too" {
     // Four starts: their first episodes lasted 100, 50, 200 and 30 steps, the third reaching the clip's end and the
     // others losing the reference, with 200, 100, 200 and 300 steps of the clip before them. The judgement keeps only
     // sums; its errors must be the formulas worked from the starts themselves - the delta method's residuals t - R f
@@ -4939,6 +10085,19 @@ test "robot_track: a judgement's standard errors are the per-start formulas, wor
     const expected_steps_error: f64 = @sqrt(residual_squares / 3.0) / (@sqrt(4.0) * 0.75);
     const expected_error: f32 = @floatCast(expected_steps_error / 60.0);
     try expectApproxEqRel(expected_error, judgement.meanTimeToFailureError().?, 1.0e-5);
+    // The failure rate, L = 3 / 380 failures a step, 60 steps a second; its error the larger of the delta method's,
+    // from the residuals f - L t, and the count's, sqrt(3) / 380.
+    const rate: f64 = 3.0 / 380.0;
+    var rate_residual_squares: f64 = 0;
+    for (episode_steps, failed) |steps, failure| {
+        const residual: f64 = failure - rate * steps;
+        rate_residual_squares += residual * residual;
+    }
+    const residuals_rate_error: f64 = @sqrt(rate_residual_squares / 3.0) / (@sqrt(4.0) * 95.0);
+    const count_rate_error: f64 = @sqrt(3.0) / 380.0;
+    const expected_rate_error: f32 = @floatCast(@max(residuals_rate_error, count_rate_error) * 60.0);
+    try expectApproxEqRel(@as(f32, @floatCast(rate * 60.0)), judgement.failureRate(), 1.0e-5);
+    try expectApproxEqRel(expected_rate_error, judgement.failureRateError().?, 1.0e-5);
     // The mean share and its error from the shares 0.5, 0.5, 1 and 0.1.
     const shares = [4]f64{ 0.5, 0.5, 1.0, 0.1 };
     var share_deviation_squares: f64 = 0;
@@ -4951,14 +10110,96 @@ test "robot_track: a judgement's standard errors are the per-start formulas, wor
     // No failure: the mean time to failure is a lower bound, without an error; one start: no spread to measure.
     var never_failed: Judgement = judgement;
     never_failed.failures = 0;
+    never_failed.failed_starts_steps = 0;
     try expectEqual(@as(?f32, null), never_failed.meanTimeToFailureError());
+    // Its rate is 0, give or take one failure in the 380 steps watched.
+    try expectEqual(@as(f32, 0), never_failed.failureRate());
+    try expectApproxEqRel(@as(f32, 60.0 / 380.0), never_failed.failureRateError().?, 1.0e-5);
     var one_start: Judgement = judgement;
     one_start.starts = 1;
     try expectEqual(@as(?f32, null), one_start.meanTrackedShareError());
 }
 
+test "robot_track: a window across a cut - its steps counted to its first record's segment's end, by hand" {
+    // One character's books of 21 records, written by hand: segment 0 from record 0 to 9 - an episode ending at its
+    // fallen state, record 9 - segment 1 from 10 to 14, a push after 14, and segment 2 from 15. A window of 8
+    // transitions counts its steps while each one's record after it is in its first record's segment
+    // (`Books.stepsInSegment`):
+    //
+    //     first record    0    2    4    9    10   12
+    //     counted         8    7    5    0    4    2
+    //
+    // A window from the fallen state counts nothing, so none is drawn from it; every window drawn across cuts
+    // (`sampleWindowAcrossCuts`) counts what `stepsInSegment` counts, from a record whose whole window the books
+    // hold; and the episode's last transition, 8 to 9, is counted in the eight windows from records 1 to 8, each at a
+    // step of its own - where a window inside one segment counts it in one, the window from record 1.
+    const capacity: usize = 32;
+    var segments: [capacity]u32 = @splat(0);
+    for (10..15) |record| {
+        segments[record] = 1;
+    }
+    for (15..21) |record| {
+        segments[record] = 2;
+    }
+    const episode_steps: [capacity]?u32 = @splat(null);
+    const after_loss: [capacity]bool = @splat(false);
+    const written = [_]u64{21};
+    const books: Replay.Books = .{
+        .envs = 1,
+        .capacity = capacity,
+        .segments = &segments,
+        .episode_steps = &episode_steps,
+        .after_loss = &after_loss,
+        .written = &written,
+    };
+    const steps: usize = 8;
+    const Expected = struct { first: u64, counted: usize };
+    const expected = [_]Expected{
+        .{ .first = 0, .counted = 8 },
+        .{ .first = 2, .counted = 7 },
+        .{ .first = 4, .counted = 5 },
+        .{ .first = 9, .counted = 0 },
+        .{ .first = 10, .counted = 4 },
+        .{ .first = 12, .counted = 2 },
+    };
+    for (expected) |case| {
+        try expectEqual(case.counted, books.stepsInSegment(0, case.first, steps));
+    }
+    // Drawn: each window's count its first record's, never 0, the window inside the books; every first record that
+    // begins a counted transition drawn in time.
+    var generator: Random.DefaultPrng = .init(5);
+    const random: Random = generator.random();
+    var drawn_firsts: [capacity]bool = @splat(false);
+    for (0..2000) |_| {
+        const window: Replay.Window = books.sampleWindowAcrossCuts(random, steps) orelse return error.NoWindow;
+        const counted: usize = window.counted_steps orelse return error.NoCount;
+        try expect(counted > 0);
+        try expectEqual(books.stepsInSegment(0, window.first, steps), counted);
+        try expect(window.first + steps < written[0]);
+        drawn_firsts[@intCast(window.first)] = true;
+    }
+    for (0..13) |first| {
+        const begins_a_counted_transition: bool = books.stepsInSegment(0, first, steps) > 0;
+        try expectEqual(begins_a_counted_transition, drawn_firsts[first]);
+    }
+    // The episode's last transition, record 8 to 9: counted by every window whose first record is 1 to 8, at its
+    // step 8 - first.
+    var windows_counting_it: usize = 0;
+    for (0..13) |first| {
+        const starts_by_it: bool = first <= 8 and first + steps > 8;
+        if (!starts_by_it) {
+            continue;
+        }
+        const step_of_it: usize = 8 - first;
+        if (books.stepsInSegment(0, first, steps) > step_of_it) {
+            windows_counting_it += 1;
+        }
+    }
+    try expectEqual(@as(usize, 8), windows_counting_it);
+}
+
 test "robot_track: the judge - the same starts every time, identical twice, every start counted once" {
-    // Plan F1's known answers, on the rig and the walk. Evenly spaced starts land where they should; two judgements
+    // The judge's known answers, on the rig and the walk. Evenly spaced starts land where they should; two judgements
     // of the same controller are IDENTICAL (nothing in the judge is random); every start's first episode is counted
     // exactly once, ended by the rule or by the clip (the judge caps nothing before the clip's end); and the servo
     // alone (no actor) is exactly an actor that asks for no offsets.
@@ -5433,7 +10674,7 @@ test "robot_track: the reward is 1 on the reference and falls from there" {
 }
 
 test "robot_track: worst_body - one limb far off, which the mean cannot see, ends the episode at the limit" {
-    // The known answer for plan T2, on synthetic states so every number is exact. Six bodies (0 the world, 1 the
+    // The worst body's known answer, on synthetic states so every number is exact. Six bodies (0 the world, 1 the
     // root, 2..5 limbs), every rotation the identity; the simulation is the reference with ONE body moved 0.8 m
     // along x. In the root's frame that body is 0.8 m off and the rest exact, so the mean is 0.8 / 5 = 0.16 -
     // comfortably inside the default pose limit (0.35) - while the worst body is 0.8. Height and tilt unchanged.
@@ -5473,7 +10714,7 @@ test "robot_track: worst_body - one limb far off, which the mean cannot see, end
 }
 
 test "robot_track: unexpected contact - a knee down while the reference stands, and nothing else" {
-    // The known answer for plan T3, on synthetic states so every number is exact. Five bodies: 0 the world, 1 the
+    // Unexpected contact's known answer, on synthetic states so every number is exact. Five bodies: 0 the world, 1 the
     // root (hips), 2 a thigh, 3 a hand, 4 a foot. Standing, the reference holds the thigh's lowest point (its knee
     // end) at 0.45 m, the hand at 0.75 m, the foot on the floor. Frames and rotations match exactly, so every
     // other term is zero and only the floor heights differ between the cases.
@@ -5529,7 +10770,7 @@ test "robot_track: unexpected contact - a knee down while the reference stands, 
 }
 
 test "robot_track: head height - SuperTrack's rule, on the head alone" {
-    // Plan F3b's known answers, on synthetic states: the head's height gap is exact and flips the verdict at the
+    // The head rule's known answers, on synthetic states: the head's height gap is exact and flips the verdict at the
     // limit; any OTHER body's height leaves it at zero; without a head (`trackingError`) there is no head term.
     const gpa: Allocator = testing_allocator;
     const bodies: usize = 5;
@@ -5547,7 +10788,8 @@ test "robot_track: head height - SuperTrack's rule, on the head alone" {
     const root: usize = 1;
     const head: usize = 4;
     sim.positions[head][2] = 1.25; // 25 cm up: exact in binary
-    const err: TrackingError = trackingErrorWithHead(sim, reference, root, head);
+    const root_up_z: Vec = vec(0, 0, 1);
+    const err: TrackingError = trackingErrorWithHead(sim, reference, root, head, root_up_z);
     try expect(err.head_height == 0.25);
     try expect(terminated(err, .{ .head_height = 0.24 }));
     try expect(!terminated(err, .{ .head_height = 0.26 }));
@@ -5555,7 +10797,7 @@ test "robot_track: head height - SuperTrack's rule, on the head alone" {
 
     sim.positions[head][2] = 1.0;
     sim.positions[2][2] = 0.5; // another body falls; the head does not
-    try expect(trackingErrorWithHead(sim, reference, root, head).head_height == 0.0);
+    try expect(trackingErrorWithHead(sim, reference, root, head, root_up_z).head_height == 0.0);
 
     const names = [_][]const u8{ "", "Hips", "Spine", "Neck", "Head" };
     try expect((try headBody("Head", &names)).? == 4);
@@ -5646,36 +10888,7 @@ test "robot_track: reference-state initialisation lands on the clip" {
     }
 }
 
-/// Raise a whole clip until no part of the robot is below the floor, and say by how much.
-///
-/// The clip's own grounding puts the feet on the floor in the TYPICAL frame, which leaves the
-/// deepest frames underneath it - a pose a simulation cannot reproduce, because the floor pushes
-/// back. `d` is scratch.
-pub fn liftAboveFloor(m: *const rbt.Model, clip: *dance.Clip, d: *rbt.Data) f32 {
-    assertf(
-        clip.nq == m.coordinate_count and m.joint_count > 0 and m.joint_type[0] == .free,
-        @src(),
-        "lifting moves the root's height, so the clip must be this model's and the model must have a free root",
-        .{},
-    );
-    var deepest: f32 = 0.0;
-    for (0..clip.frame_count) |f| {
-        @memcpy(d.joint_positions, clip.pose(f));
-        d.stage = .stale;
-        rbt.kinematics(m, d);
-        deepest = @min(deepest, dance.lowestBodyPoint(m, d));
-    }
-    if (deepest >= 0.0) {
-        return 0.0;
-    }
-    const lift: f32 = -deepest;
-    for (0..clip.frame_count) |f| {
-        clip.targets[f * clip.nq + 2] += lift;
-    }
-    return lift;
-}
-
-test "robot_track: D8 - the reference through the floor, left alone or lifted clear" {
+test "robot_track: the reference through the floor, left alone or lifted clear" {
     // THE FLOOR DECISION. Grounding shifts a clip by the median lowest FOOT point, which is a fair
     // rule for walking and a poor one for a clip that lies down: the walk ends up 2 cm through the
     // floor at its deepest, the get-up 10. A tracker cannot reproduce a pose that is inside the
@@ -5783,7 +10996,7 @@ test "robot_track: D8 - the reference through the floor, left alone or lifted cl
                 }
                 mean_error += total / float(@max(frames, 1));
             }
-            report.print("\n  D8 {s}, {s}: reference deepest {d:.3} m, typical frame {d:.3} m; " ++
+            report.print("\n  the floor {s}, {s}: reference deepest {d:.3} m, typical frame {d:.3} m; " ++
                 "sim reaches {d:.3} m; pose error {d:.4} m (lift {d:.3} m)\n", .{
                 std.fs.path.basename(path),
                 names[option],
@@ -6380,11 +11593,12 @@ test "robot_track: a push changes the whole body's velocity by its speed, in its
     try expect(fleet.segment[0] != segment_before);
 }
 
-test "robot_track: the recovery probe - a nudge survived more often than a hard push; every loss accounted for" {
+test "robot_track: the recovery probe - a nudge kept more often than a hard push; every loss accounted for" {
     // The probe on the servo with no policy (every action zero: PD toward the reference), on a walk: a push of 0 m/s
-    // and one of 1.5 m/s. Harder pushes cannot be survived more often - the probe's one sanity check - and the
-    // table is logged. Every pushed start is survived or lost, and without returns nothing returns. Then the same
-    // probe with returns followed for two seconds: every loss returned, not returned or unresolved - and none twice.
+    // and one of 1.5 m/s, each in four directions. Harder pushes cannot keep the reference more often - the probe's
+    // one sanity check, on each speed's directions pooled - and the table prints under `-Dtest-report`. Every pushed
+    // start is kept or lost, and without returns nothing returns. Then the same probe with returns followed for two
+    // seconds: every loss returned, not returned or unresolved - and none twice.
     const options = @import("build_options");
     const slow: bool = comptime @hasDecl(options, "slow_tests") and options.slow_tests;
     if (!slow) {
@@ -6406,36 +11620,41 @@ test "robot_track: the recovery probe - a nudge survived more often than a hard 
     const starts: []usize = try evenStarts(gpa, &walk, 60);
     defer gpa.free(starts);
     const probe: RecoveryProbe = .{ .speeds = &.{ 0.0, 1.5 } };
-    var bands: [2]RecoveryBand = undefined;
+    var bands: [2 * PushDirection.count]RecoveryBand = undefined;
     try probeRecovery(gpa, m, &walk, .{ .envs = 1, .capacity = 16 }, starts, null, probe, &bands);
     for (bands) |band| {
-        std.log.warn("recovery probe, the servo alone: {d:.1} m/s - {d} pushes, survived {d:.2}, recovered {d:.2}, " ++
-            "in {d:.2} s", .{
+        report.print("  recovery probe, the servo alone: {d:.1} m/s {t} - {d} pushes, kept {d:.2}, " ++
+            "recovered {d:.2}, in {d:.2} s\n", .{
             band.speed,
+            band.direction,
             band.pushes,
-            band.survivalRate(),
+            band.keptShare(),
             band.recoveryRate(),
             band.meanRecoverySeconds(),
         });
     }
-    try expect(bands[0].pushes > 0);
-    try expect(bands[0].survivalRate() >= bands[1].survivalRate());
+    const nudged: RecoveryBand = .pooled(RecoveryProbe.speedBands(&bands, 0));
+    const pushed: RecoveryBand = .pooled(RecoveryProbe.speedBands(&bands, 1));
+    try expect(nudged.pushes > 0);
+    try expect(nudged.keptShare() >= pushed.keptShare());
     for (bands) |band| {
-        try expectEqual(band.pushes, band.survived + band.lost);
+        try expectEqual(band.pushes, band.kept + band.lost);
         try expectEqual(@as(usize, 0), band.returned + band.not_returned);
     }
     const probe_with_returns: RecoveryProbe = .{ .speeds = &.{ 0.0, 1.5 }, .return_seconds = 2 };
-    var return_bands: [2]RecoveryBand = undefined;
+    var return_bands: [2 * PushDirection.count]RecoveryBand = undefined;
     try probeRecovery(gpa, m, &walk, .{ .envs = 1, .capacity = 16 }, starts, null, probe_with_returns, &return_bands);
     for (return_bands) |band| {
-        std.log.warn("return probe, the servo alone: {d:.1} m/s - {d} pushes, lost {d}, returned {d}, not {d}", .{
+        report.print("  return probe, the servo alone: {d:.1} m/s {t} - {d} pushes, lost {d}, " ++
+            "returned {d}, not {d}\n", .{
             band.speed,
+            band.direction,
             band.pushes,
             band.lost,
             band.returned,
             band.not_returned,
         });
-        try expectEqual(band.pushes, band.survived + band.lost);
+        try expectEqual(band.pushes, band.kept + band.lost);
         try expect(band.returned + band.not_returned <= band.lost);
     }
 }
@@ -6781,6 +12000,28 @@ test "SuperMimic's joint limits: only past the soft range - a hinge and a slide;
     try expect(@abs(round_trip[0] - 0.7) < 1.0e-5 and @abs(round_trip[1] + 0.2) < 1.0e-5);
 }
 
+test "the half-way speed: between the bands where the share come back falls through a half, or past either end" {
+    // Bands of 32 pushes at 1 to 5 m/s, each come back from kept + returned times: 31, 26, 20, 12 and 3 - shares of
+    // 0.97, 0.81, 0.62, 0.38 and 0.09. A half lies between 3 and 4 m/s: 3 + (0.625 - 0.5) / (0.625 - 0.375) = 3.5.
+    const kept = [5]usize{ 30, 20, 10, 4, 0 };
+    const returned = [5]usize{ 1, 6, 10, 8, 3 };
+    var bands: [5]RecoveryBand = undefined;
+    for (&bands, kept, returned, 1..) |*band, band_kept, band_returned, speed| {
+        band.* = .{ .speed = float(speed), .pushes = 32, .kept = band_kept, .returned = band_returned };
+    }
+    try expectEqual(@as(usize, 20), bands[2].cameBack());
+    try expectEqual(HalfWaySpeed{ .at = 3.5 }, HalfWaySpeed.of(&bands));
+    // Fewer than half come back from the slowest band: below it. Half or more from the fastest: past it.
+    try expectEqual(HalfWaySpeed{ .below = 4 }, HalfWaySpeed.of(bands[3..]));
+    try expectEqual(HalfWaySpeed{ .above = 3 }, HalfWaySpeed.of(bands[0..3]));
+    // Pooled, two clips' bands are one band of their summed pushes: 20 of 32 and 12 of 32 come back - 32 of 64.
+    var pooled: RecoveryBand = .{ .speed = 3 };
+    pooled.pool(bands[2]);
+    pooled.pool(bands[3]);
+    try expectEqual(@as(usize, 64), pooled.pushes);
+    try expectEqual(@as(f32, 32.0 / 64.0), pooled.cameBackShare());
+}
+
 test "the recovery probe's durations: the same seconds at either clock" {
     // At 60 decisions a second the probe counts what it always counted; at 30, half - the same seconds.
     const probe: RecoveryProbe = .{ .return_seconds = 2.0 };
@@ -6805,4 +12046,149 @@ test "the recovery probe's durations: the same seconds at either clock" {
         .return_hold = 4,
     };
     try expectEqual(expected_at_thirty, at_thirty);
+}
+
+test "the returns' probe's variants: the twin, the fallen, each distance's four directions, the blended" {
+    const probe: ReturnProbe = .{};
+    try expectEqual(@as(usize, 15), probe.variantCount(true));
+    try expectEqual(@as(usize, 14), probe.variantCount(false));
+    const twin: ReturnVariant = .{ .kind = .on_reference };
+    const fallen: ReturnVariant = .{ .kind = .fallen };
+    const metre_ahead: ReturnVariant = .{ .kind = .drifted, .drift_metres = 1, .direction = .ahead };
+    const metre_right: ReturnVariant = .{ .kind = .drifted, .drift_metres = 1, .direction = .right };
+    const three_metres_right: ReturnVariant = .{ .kind = .drifted, .drift_metres = 3, .direction = .right };
+    const blended: ReturnVariant = .{ .kind = .blended };
+    try expectEqual(twin, probe.variantAt(true, 0));
+    try expectEqual(fallen, probe.variantAt(true, 1));
+    try expectEqual(metre_ahead, probe.variantAt(true, 2));
+    try expectEqual(metre_right, probe.variantAt(true, 5));
+    try expectEqual(three_metres_right, probe.variantAt(true, 13));
+    try expectEqual(blended, probe.variantAt(true, 14));
+    // Without lying frames, no fallen variant: the drifted ones begin at 1.
+    try expectEqual(metre_ahead, probe.variantAt(false, 1));
+    try expectEqual(blended, probe.variantAt(false, 13));
+    // At 30 decisions a second: six seconds followed, a blended start's second of settle and three after its blend.
+    const steps: ReturnSteps = probe.stepsAt(secondsPerDecision(1.0 / 60.0, 2));
+    const expected_steps: ReturnSteps = .{ .follow = 180, .blend_settle = 30, .blend_follow = 90 };
+    try expectEqual(expected_steps, steps);
+    try expectEqual(@as(u32, 180), steps.total());
+    try expectEqual(@as(u32, 30), steps.beginOf(.blended));
+    try expectEqual(@as(u32, 90), steps.lengthOf(.blended));
+    try expectEqual(@as(u32, 0), steps.beginOf(.drifted));
+    try expectEqual(@as(u32, 180), steps.lengthOf(.fallen));
+}
+
+test "the returns' measures: on the reference back at the hold, held 2 m away never in place, a walk back timed" {
+    // At 30 decisions a second, the half second's hold is 15 decisions.
+    const probe: ReturnProbe = .{};
+    const rule: ReturnRule = probe.ruleAt(secondsPerDecision(1.0 / 60.0, 2));
+    try expectEqual(@as(u32, 15), rule.hold_steps);
+    // ON ITS REFERENCE from the first decision, standing still: every measure back at exactly the hold.
+    const standing: ReturnReading = .{ .head_height = 1.6, .reference_head_height = 1.6 };
+    var on_reference: ReturnFollow = .{ .line = .{} };
+    for (0..30) |_| {
+        on_reference.note(standing, rule);
+    }
+    const on_line: ReturnLine = on_reference.line;
+    try expect(on_line.stayed_up);
+    try expectEqual(@as(u32, 30), on_line.followed_steps);
+    try expectEqual(@as(u32, 15), on_line.got_up_steps);
+    try expectEqual(@as(u32, 15), on_line.pose_back_steps);
+    try expectEqual(@as(u32, 15), on_line.place_back_steps);
+    try expectEqual(@as(u32, 15), on_line.back_steps);
+    // HELD STILL 2 m FROM ITS REFERENCE, beside a twin that drifts a metre: up and in its pose at the hold, never in
+    // its place - 2 m is past half a metre beyond the twin's metre - so never back; its path nothing.
+    var away: ReturnReading = standing;
+    away.root_distance = 2.0;
+    away.twin_drift = 1.0;
+    away.root_floor = vec(2, 0, 0);
+    var held_away: ReturnFollow = .{ .line = .{} };
+    for (0..180) |_| {
+        held_away.note(away, rule);
+    }
+    const away_line: ReturnLine = held_away.line;
+    try expectEqual(@as(u32, 15), away_line.got_up_steps);
+    try expectEqual(@as(u32, 15), away_line.pose_back_steps);
+    try expect(!away_line.placeBack());
+    try expect(!away_line.isBack());
+    try expectEqual(@as(f32, 0), away_line.path_metres);
+    // WALKING BACK from 2 m along a line, an eighth of a metre a decision, stopping a quarter metre short: within
+    // half a metre from the 12th decision (2 - 12/8), back when that has held 15 - at the 26th. The path runs from the
+    // first decision's point to where it stopped, straight: 1.875 - 0.25 = 1.625 m both.
+    var walking: ReturnFollow = .{ .line = .{} };
+    for (1..61) |decision| {
+        const walked: f32 = 0.125 * float(decision);
+        const distance: f32 = @max(2.0 - walked, 0.25);
+        var reading: ReturnReading = standing;
+        reading.root_distance = distance;
+        reading.root_floor = vec(distance, 0, 0);
+        walking.note(reading, rule);
+    }
+    const walk_line: ReturnLine = walking.line;
+    try expectEqual(@as(u32, 26), walk_line.place_back_steps);
+    try expectEqual(@as(u32, 26), walk_line.back_steps);
+    try expectEqual(@as(f32, 1.625), walk_line.path_metres);
+    try expectEqual(@as(f32, 1.625), walk_line.straight_metres);
+    // A FALL BREAKS A HOLD: up for 10 decisions, down at the 11th - SuperMimic's fall with it - then up again: got up
+    // when 15 more have held, at the 26th, and not stayed up.
+    var stumbling: ReturnFollow = .{ .line = .{} };
+    for (1..41) |decision| {
+        var reading: ReturnReading = standing;
+        if (decision == 11) {
+            reading.head_height = 0.4;
+            reading.fallen = true;
+        }
+        stumbling.note(reading, rule);
+    }
+    try expectEqual(@as(u32, 26), stumbling.line.got_up_steps);
+    try expectEqual(@as(u32, 15), stumbling.line.pose_back_steps);
+    try expectEqual(@as(u32, 26), stumbling.line.back_steps);
+    try expect(!stumbling.line.stayed_up);
+}
+
+test "the bodies' jerk: a character moving as its reference scores an excess jerk of 1, twice its yank 2" {
+    // Three bodies each accelerating steadily faster - velocity c k^2 along x at decision k - so the second difference
+    // of three velocities is 2 c, and the jerk 2 c over the decision's seconds squared, at every decision.
+    const decision_seconds: f32 = secondsPerDecision(1.0 / 60.0, 2);
+    const yanks = [3]f32{ 0.001, 0.002, 0.003 };
+    var velocities: [12][3]Vec = undefined;
+    var doubled: [12][3]Vec = undefined;
+    for (&velocities, &doubled, 0..) |*now, *now_doubled, decision| {
+        const squared: f32 = float(decision * decision);
+        for (now, now_doubled, yanks) |*velocity, *velocity_doubled, yank| {
+            velocity.* = vec(yank * squared, 0, 0);
+            velocity_doubled.* = vec(2 * yank * squared, 0, 0);
+        }
+    }
+    const one_decision: f32 = bodiesJerk(&velocities[0], &velocities[1], &velocities[2], decision_seconds);
+    const expected_jerk: f32 = 2 * (0.001 + 0.002 + 0.003) / (decision_seconds * decision_seconds);
+    try expectApproxEqRel(expected_jerk, one_decision, 1e-3);
+    const probe: ReturnProbe = .{};
+    const rule: ReturnRule = probe.ruleAt(decision_seconds);
+    var as_reference: ReturnFollow = .{ .line = .{} };
+    var yanking: ReturnFollow = .{ .line = .{} };
+    for (2..12) |decision| {
+        const reference_jerk: f32 =
+            bodiesJerk(&velocities[decision - 2], &velocities[decision - 1], &velocities[decision], decision_seconds);
+        const doubled_jerk: f32 =
+            bodiesJerk(&doubled[decision - 2], &doubled[decision - 1], &doubled[decision], decision_seconds);
+        const read_as_reference: ReturnReading = .{
+            .has_jerk = true,
+            .jerk = reference_jerk,
+            .reference_jerk = reference_jerk,
+        };
+        const read_yanking: ReturnReading = .{
+            .has_jerk = true,
+            .jerk = doubled_jerk,
+            .reference_jerk = reference_jerk,
+        };
+        as_reference.note(read_as_reference, rule);
+        yanking.note(read_yanking, rule);
+    }
+    try expectEqual(@as(u32, 10), as_reference.line.jerk_steps);
+    try expectEqual(@as(f32, 1), as_reference.line.excessJerk());
+    try expectApproxEqRel(@as(f32, 2), yanking.line.excessJerk(), 1e-4);
+    // No reference jerk to compare: 0.
+    const still: ReturnLine = .{};
+    try expectEqual(@as(f32, 0), still.excessJerk());
 }

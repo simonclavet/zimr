@@ -344,7 +344,7 @@ fn makeGpu(
     const world_count: u32 = 1;
     const device: wgpu.DeviceHandle = f.gpu.device;
     const queue: wgpu.QueueHandle = f.gpu.queue;
-    var gpu: Sim = Sim.initGpuTracking(gpa, device, queue, &kernels, model, world_count, clips) catch |err| {
+    var gpu: Sim = Sim.initGpuTracking(gpa, device, queue, &kernels, model, world_count, clips, .{}) catch |err| {
         refusal.* = @errorName(err);
         return null;
     };

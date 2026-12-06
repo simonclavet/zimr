@@ -3610,6 +3610,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: zimrnum-fit",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/zimrnum_fit/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build zimrnum-fit",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: zimrnum-train",
             "type": "chrome",
             "request": "launch",
@@ -7249,6 +7260,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build zimrnum-field (windows)"
+        },
+        {
+            "name": "Debug: zimrnum-fit (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/zimrnum_fit.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build zimrnum-fit (windows)"
         },
         {
             "name": "Debug: zimrnum-train (windows)",

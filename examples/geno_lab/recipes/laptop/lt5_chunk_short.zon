@@ -1,0 +1,38 @@
+// LT5, THE CHUNK FLOW IN A QUARTER HOUR, ON THE LAPTOP (Dec 6; robotgpu_plan.md, section 4, "N8's FIXES").
+// The eighth night's run 1 (`eighth_night/01_chunk_flow.zon`) cut to 15 minutes and nothing else changed: the chunk
+// code's flow on the same takes, falls and speeds, its 24 rollouts of the night's 20 s, its probes - with a curve
+// point every 3 minutes instead of 30, so a quarter hour shows the rollouts as they train.
+// WHAT IT SAYS: whether N8's two faults show on the laptop in a quarter hour - the rollouts' divergence in
+// `flow_curve.csv` (F13: the lowest hips far below the floor, at every point) and the assert that ended the night,
+// decoding them (F14). The red half of E8's and K3's proofs: the same recipe again after each.
+// The takes in the bench's folder getups\, two folders up from this run's (zig-out\windows\getups).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 0.25,
+                .then = .stop,
+                .rollouts = 24,
+                .rollout_seconds = 20,
+                .curve_minutes = 3,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+            },
+        },
+        .getup_database = .{
+            .folder = "../../getups",
+            .takes = .{
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

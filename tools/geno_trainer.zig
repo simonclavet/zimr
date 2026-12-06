@@ -1,10 +1,59 @@
-//! geno_trainer - Geno trained to track the dance, headless, in a run folder: the training that runs for hours.
+//! geno_trainer.zig - Geno trained to track motion, headless, in a run folder: the training that runs for hours, and
+//! the queue that runs a night of them.
+//!
+//! -- THE FILE --
+//!
+//! What it holds, in order - each name in quotes is a section's banner, to search for:
+//!
+//!     a run's folder, its files and log           pathIn, readRunParameters        "The run folder"
+//!     failures counted, the run's clock, saving   RecentBatches, ClockReading,     "Counting failures", "The run"
+//!                                                 saveStatus, saveAll
+//!     the recovery and the returns' probes        probeAndRecord,                  "The probes"
+//!                                                 probeReturnsAndRecord
+//!     a PPO run                                   judgeNewestPolicy, train         "PPO's path"
+//!     characters simulated on the device          DeviceCharacters,                "The characters on the device"
+//!                                                 initTeacherPlanning
+//!     the command line, a folder of runs          TrainerArgs, writeRunsReport,    "The command line, the runs'
+//!       reported, two runs compared               compareRuns                      report and two runs compared"
+//!     Geno, the kernels' check, the learner       GenoBody, checkKernelsAtStart,   "A run's start"
+//!       chosen                                    runTraining
+//!     the clips a run's tracker follows           FlowClips, LiveSlots, RunClips   "The run's clips"
+//!     a kinematic flow's phase, before the        minute_take_captures,            "The kinematic flow's phase"
+//!       tracker: its files                        writeFlowFile
+//!       its takes                                 FlowTakes, makeDatabaseClips     "The flow's takes"
+//!       its logs and measures                     FlowLogFile, measureChunkFit     "The flow's logs and measures"
+//!       its networks                              FrameLatentNetworks,             "The flow's networks"
+//!                                                 ChunkCodeNetworks, FlowNetworks
+//!       its training                              trainFlowUpdates                 "Training the flow"
+//!       its views and audit                       writeFlowViews, auditFlowClips   "The flow's views and its clips'
+//!                                                                                  audit"
+//!       the falls and the chosen takes            FallMaker, ChosenSet             "The takes' get-ups, the falls ..."
+//!       its views again                           runFlowViews                     "The flow's views written again"
+//!       the phase                                 runFlowPhase                     "The flow's phase, run"
+//!       the flow kept beside a tracker            keptFlowOf, layLiveFlow          "The flow kept beside a tracker"
+//!       the live get-ups                          PoseRing, LiveGetUpLoop          "The live get-ups"
+//!       a run that is the flow alone              runFlowAlone                     "A run that is the flow alone"
+//!     a SuperTrack run: a round's books           RecentRounds, RoundTotals        "SuperTrack's path"
+//!       its judgements' books                     JudgedLists, SuperTrackProgress  "SuperTrack's judgements' books"
+//!       saving it                                 saveSuperTrack                   "Saving a SuperTrack run"
+//!       its judgements, on their thread           judgeSuperTrackSnapshot,         "SuperTrack's judgements, on a
+//!                                                 judgeSuperTrackStudent           thread of their own"
+//!       resuming it, its tripwires                resumeSuperTrack, judgeTripwires "Resuming a SuperTrack run ..."
+//!       a round reported                          superTrackRoundLine              "A SuperTrack round, reported"
+//!       its rounds                                trainSuperTrack                  "SuperTrack's rounds"
+//!       the run                                   putCharactersOnDevice,           "A SuperTrack run"
+//!                                                 runSuperTrack
+//!     a night's runs, one after another           runQueue, trainQueuedRun         "The night's queue"
+//!     the program                                 makeDryRunFolder, main           "The program"
+//!
+//! -- A RUN's FOLDER --
 //!
 //! A run is a folder. The trainer reads the run's parameters from its `run.zon` (`robot_lab.GenoRun`: the task, the
 //! learner with its recipe, the run's own controls), trains as
 //! fast as the GPU and the CPU allow - no window, no frames - and writes what it learns into the same folder, so that
 //! another program can watch the run while it goes. It trains PPO (DReCon's controller) and SuperTrack, each on a
-//! path of its own; a run that chose EfficientTDMPC is refused by name until it joins. A PPO run's folder:
+//! path of its own; a run that chose EfficientTDMPC is refused by name. Every file a run may write is named by
+//! `robot_lab.RunFile`. A PPO run's folder:
 //!
 //!     run.zon          the parameters; written with the defaults when the folder has none
 //!     weights          the newest weights (`ppo_track.Trainer.exportWeights`), rewritten whole every few minutes
@@ -21,12 +70,21 @@
 //!     supertrack_state       the whole learner (`Resident.exportState`): networks, Adam's moments, counters, random
 //!                            stream - rewritten whole every few minutes
 //!     supertrack_state_m<N>  a checkpoint of it after N minutes, the newest four of this start kept
+//!     tracker.znet           the tracker as a file of networks (`Resident.exportTracker`, `kit_mlp.NetworkFile`):
+//!                            named blocks, each with its shape, no optimiser and no counters - what another run
+//!                            starts from, written with the state
+//!     flow.znet              a kinematic flow's two networks, the same way (`writeFlowFile`): written once the
+//!                            flow's phase has trained them, what another run's flow starts from
+//!                            (`robot_lab.FlowReference.start_from`)
 //!     policy, policy_m<N>    the newest policy and its checkpoints - a flow run's with its flow correcting it
 //!     log.csv                one line per round, a column for every number the learner keeps
 //!                            (`robot_lab.SuperTrackLog`)
 //!     judge.csv              every judgement, a line per clip, the servo's first (`robot_lab.JudgeLog`)
-//!     recovery.csv           every judgement's probe, a line per clip and push speed: survived, lost, returned
-//!                            (`robot_lab.RecoveryLog`)
+//!     recovery.csv           every judgement's probe, a line per clip, push speed and direction: kept, fell, lost,
+//!                            returned (`robot_lab.RecoveryLog`)
+//!     returns.csv            every judgement's returns' probe, a line per start - fallen, drifted, blended, or its
+//!                            twin left on the reference: stayed up, back, got up, pose back, place back, its path and
+//!                            jerk (`robot_lab.ReturnLog`)
 //!     status.zon             also says what stopped being finite in a run the watchdog stopped, the tripwire that
 //!                            stopped a run learning nothing (`lab.Tripwire`), and the clip whose policy collapsed,
 //!                            when one has
@@ -37,15 +95,24 @@
 //! motion) are refused, and the folder is left untouched. The run ends when its `stop` file appears, or after the
 //! hours or batches `run.zon` allows; then the last weights, the log and the status are written, and the program
 //! exits 0. It exits 1 when it refuses the run - an unreadable `run.zon`, a value out of its range
-//! (`robot_lab.GenoRun.problem`), weights that do not fit - and 2 when the run fails: the GPU or the robot cannot be
-//! set up, a file cannot be written, something stopped being finite (the watchdog; the status names it, and the
-//! state saved before it is kept), or a tripwire fired after the first rounds - a run that learns nothing (the status
-//! names it, and the state is saved as it stood).
+//! (`robot_lab.GenoRun.problem`), weights that do not fit, a learner its kernel buffers cannot hold - and 2 when the
+//! run fails: the GPU or the robot cannot be set up, a file cannot be written, something stopped being finite (the
+//! watchdog; the status names it, and the state saved before it is kept), or a tripwire fired after the first rounds -
+//! a run that learns nothing (the status names it, and the state is saved as it stood). It exits 4 when the device's
+//! kernels differ from their CPU twin at the run's start: nothing is trained, and the same run started with
+//! `--skip-kernel-check` trains.
 //!
 //! A run's folder belongs outside the repository: what a run writes is large and is not source. The recipes kept in
 //! the repository are `examples/geno_lab/recipes/<name>.zon`, each copied into a new folder as its `run.zon`:
 //!
 //!     geno_trainer --run=../geno_runs/first_run
+//!
+//! A night's runs are trained by the queue: one program for all of them, which trains every run folder of a folder in
+//! turn, each by a trainer of its own, starts again a run that failed for the machine's sake, keeps what each trainer
+//! said in its run's `console.txt`, and at its deadline asks the running trainer to stop (the section "The night's
+//! queue"):
+//!
+//!     geno_trainer --queue=../geno_runs/night --hours=12
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -54,18 +121,26 @@ const Io = std.Io;
 const bufPrint = std.fmt.bufPrint;
 const ArrayList = std.ArrayList;
 const sortSlice = std.mem.sort;
+const ascending = std.sort.asc;
 const lessThan = std.mem.lessThan;
 const parseFloat = std.fmt.parseFloat;
 const parseInt = std.fmt.parseInt;
 const splitScalar = std.mem.splitScalar;
 const basename = std.fs.path.basename;
+const dirname = std.fs.path.dirname;
 const copyForwards = std.mem.copyForwards;
+const concat = std.mem.concat;
+const allocPrint = std.fmt.allocPrint;
+const lastIndexOfScalar = std.mem.lastIndexOfScalar;
+const indexOfScalar = std.mem.indexOfScalar;
 const z = @import("zimr");
 const zm = @import("zm");
 const maxInt = zm.maxInt;
 const assertf = zm.assertf;
+const assertUnreachable = zm.assertUnreachable;
 const float = zm.float;
 const float64 = zm.float64;
+const pi = zm.pi;
 const cli = @import("cli");
 const zn_mlp = @import("zn_mlp");
 /// The kernels at the pages' sizes, for their CPU twin alone: the other side of the check at a run's start
@@ -95,11 +170,16 @@ const latent = z.robot_latent;
 const latent_kit = z.robot_latent_kit;
 const SuperTrackLearner = resident.Resident(zn_mlp);
 const eql = std.mem.eql;
+const startsWith = std.mem.startsWith;
 const clamp = zm.clamp;
+const inf = zm.inf;
 const Random = std.Random;
 
 /// The network kernels' SPIR-V: one module holding every entry of `zn_mlp`.
 const zn_mlp_spirv: []const u8 = @embedFile("zn_mlp_spv");
+/// The network kernels' NATIVE module: `zn_mlp`'s native kernels, the dense products on tensor cores - loaded only
+/// when one of them is first dispatched, which only a device offering cooperative matrices sees.
+const zn_mlp_native_spirv: []const u8 = @embedFile("zn_mlp_native_spv");
 /// The simulator's kernels' SPIR-V: one module holding every entry of `robotgpu`, for a run whose characters are
 /// simulated on the device (`lab.TrainingPhysics.device`).
 const robotgpu_spirv: []const u8 = @embedFile("robotgpu_spv");
@@ -140,6 +220,18 @@ fn pathIn(
     return std.fs.path.join(arena, &.{ folder, name });
 }
 
+/// A PATH A RECIPE NAMES FROM ITS RUN's FOLDER ("../../getups", "../01_everything/flow.znet"), or a whole path as it
+/// is: joined to `folder` and resolved on paper (`std.fs.path.resolveAlloc`) - every "." and every ".." that has a
+/// folder to climb out of taken out, no file system asked - so the path a file is opened by never climbs, and opens
+/// the same on every system. Memory: the path in `arena`.
+fn resolvedPathIn(
+    arena: Allocator,
+    folder: []const u8,
+    named: []const u8,
+) Allocator.Error![]const u8 {
+    return std.fs.path.resolveAlloc(arena, &.{ folder, named });
+}
+
 /// The path of the run file `file` in the run folder, in `arena`.
 fn runFilePath(
     arena: Allocator,
@@ -149,19 +241,23 @@ fn runFilePath(
     return pathIn(arena, folder, file.fileName());
 }
 
-/// Prints one line of the run's progress.
+/// Prints one line of the run's progress: through a buffer of a usual line's size, written out whenever it fills, so
+/// that a longer line - a refusal quoting the run file's fields - is printed whole, in pieces.
 fn say(io: Io, comptime format: []const u8, arguments: anytype) void {
     var line_buffer: [512]u8 = undefined;
-    const line: []const u8 = bufPrint(&line_buffer, format ++ "\n", arguments) catch return;
-    Io.File.stdout().writeStreamingAll(io, line) catch return;
+    var stdout_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &line_buffer);
+    const writer: *Io.Writer = &stdout_writer.interface;
+    writer.print(format ++ "\n", arguments) catch return;
+    writer.flush() catch return;
 }
 
 /// The run's parameters from the folder's `run.zon` (`lab.GenoRun`) - written
 /// there with every default when the folder has none, so that every run folder states what it trains, its learner
 /// included. Null, after saying why, when the file cannot be read
 /// as a run. Memory: two allocators, as the ZON parser takes them (`lab.GenoRun.parse`) - `gpa` the parser's working
-/// memory, freed before it returns; `arena` everything else, the caller's scratch: the file's text, its path, a
-/// default run's text, a refusal's description. The run returned is plain values, pointing into neither.
+/// memory, freed before it returns; `arena` everything else: the file's text, its path, a default run's text, a
+/// refusal's description, and the run's own slices (the judge's rows, the probe's speeds). The run returned points
+/// into `arena`, which must last as long as the run is read - the whole training, for the trainer's run.
 fn readRunParameters(
     gpa: Allocator,
     arena: Allocator,
@@ -275,14 +371,16 @@ const RunProgress = struct {
     /// (`policyPlaysAsTrained`).
     has_checked_policy_this_start: bool = false,
     saved_at_minutes: f32 = 0,
-    checkpointed_at_minutes: f32 = 0,
+    /// The batch of the newest checkpoint, so that none is kept twice at one; 0 before any.
+    checkpointed_at_iteration: u64 = 0,
     /// The run's judgements as `judge.csv` holds them (`lab.JudgeLog`): the servo's line, then one per judgement of
     /// the newest policy - grown with the program's `gpa`, and freed with the log.
     judgements: ArrayList(u8) = .empty,
     /// The run's recovery probes as `recovery.csv` holds them (`lab.RecoveryLog`): the servo's lines, then one set
     /// per judgement.
     recoveries: ArrayList(u8) = .empty,
-    judged_at_minutes: f32 = 0,
+    /// The batch of the newest judgement, so that none is made twice at one; 0 before any - no batch 0 is judged.
+    judged_at_iteration: u64 = 0,
     /// Wall-clock milliseconds of the last progress line printed (`reportProgress`).
     reported_at_ms: f64 = 0,
 };
@@ -424,9 +522,9 @@ fn saveAll(
     progress.saved_at_minutes = trainingMinutes(progress);
 }
 
-/// The weights kept as a checkpoint under the batch that trained them, `weights_b<N>`, and the policy under the
-/// minute of training, `policy_m<N>`. Memory: the weights' bytes, the policy and the paths in `arena`, the caller's
-/// scratch.
+/// The weights kept as a checkpoint under the batch that trained them, `weights_b<N>`, and the policy under the same
+/// batch - a PPO run's iteration - `policy_i<N>`. Memory: the weights' bytes, the policy and the paths in `arena`, the
+/// caller's scratch.
 fn saveCheckpoint(
     arena: Allocator,
     io: Io,
@@ -440,12 +538,10 @@ fn saveCheckpoint(
     const name: []const u8 = RunFile.checkpointName(trainer.iterations, &name_buffer);
     const checkpoint_path: []const u8 = try pathIn(arena, folder, name);
     try writeWhole(arena, io, checkpoint_path, weights_bytes);
-    const minutes: f32 = trainingMinutes(progress);
-    const whole_minutes: u64 = @floor(minutes);
     var policy_name_buffer: RunFile.NameBuffer = undefined;
-    const policy_name: []const u8 = RunFile.policyCheckpointName(whole_minutes, &policy_name_buffer);
+    const policy_name: []const u8 = RunFile.policyCheckpointName(trainer.iterations, &policy_name_buffer);
     try savePolicy(arena, io, folder, trainer, policy_name);
-    progress.checkpointed_at_minutes = minutes;
+    progress.checkpointed_at_iteration = trainer.iterations;
 }
 
 /// Whether the run must end now, and how: its folder's `stop` file, or its limits.
@@ -490,12 +586,19 @@ fn lastLoggedMinutes(log_text: []const u8) f32 {
     return parseFloat(f32, minutes_text) catch 0;
 }
 
+// ---- The probes ----
+//
+// What every learner's judgement runs beside its judge: the recovery probe (pushes while tracking) and the returns'
+// probe (starts apart from the reference, followed back), each written a line a clip into its own file.
+
 /// What a recovery probe (or a judgement) puts through its pushes: the servo alone, a policy file's policy, or a
 /// learner's own judging actor - a flow run's (`judgesWithLearnerActor`).
 const ProbedController = union(enum) {
     servo,
     policy: *const lab.GenoPolicy,
     learner_actor: LearnerActor,
+    /// The student flow alone (`Resident.studentJudgeActor`), on the learner's own fleet as `learner_actor` is.
+    student: LearnerActor,
 
     /// A learner acting itself, and the fleet it is judged on: the judge's task at the learner's own action scale,
     /// clock and action - its limbs' stiffnesses where its run has them (`learnerJudgeFleet`).
@@ -523,9 +626,10 @@ fn learnerJudgeFleet(
     };
 }
 
-/// The recovery probe of `policy` - or of the servo alone - on the judge's starts (`lab.probePolicy`, every band of the
-/// probe's push speeds), its lines added to `recoveries` (the header first, when it is empty) and `recovery.csv`
-/// rewritten whole, and each band's survival said. Read beside the judge: the judge says how long the policy keeps the
+/// The recovery probe of `policy` - or of the servo alone - on the judge's starts (`lab.probePolicy`, every speed of
+/// the probe in its four directions), its lines added to `recoveries` (the header first, when it is empty) and the run
+/// file `recoveries_file` - `recovery.csv`, or the student's `student_recovery.csv` - rewritten whole, and each speed
+/// said, its directions pooled and then apart. Read beside the judge: the judge says how long the policy keeps the
 /// reference undisturbed, the probe how it comes back when pushed. Memory: the actor in `arena`; the probe's fleets
 /// with `gpa`, freed before it returns; the lines grow in `recoveries` with `gpa`, as its owner's.
 fn probeAndRecord(
@@ -541,16 +645,17 @@ fn probeAndRecord(
     judge_settings: lab.PolicyJudgeSettings,
     probe: track.RecoveryProbe,
     recoveries: *ArrayList(u8),
+    recoveries_file: RunFile,
     batches: u64,
     minutes: f32,
 ) !void {
-    const bands: []track.RecoveryBand = try arena.alloc(track.RecoveryBand, probe.speeds.len);
+    const bands: []track.RecoveryBand = try arena.alloc(track.RecoveryBand, probe.bandCount());
     switch (probed) {
         .servo => try lab.probePolicy(gpa, arena, model, body_names, clip, null, judge_settings, probe, bands),
         .policy => |policy| {
             try lab.probePolicy(gpa, arena, model, body_names, clip, policy, judge_settings, probe, bands);
         },
-        .learner_actor => |learner_actor| {
+        .learner_actor, .student => |learner_actor| {
             // The learner's own fleet under the judge's task, acted on by the learner itself.
             try track.probeRecovery(
                 gpa,
@@ -568,23 +673,34 @@ fn probeAndRecord(
         try recoveries.appendSlice(gpa, lab.RecoveryLog.header);
     }
     try lab.RecoveryLog.appendLines(gpa, recoveries, batches, minutes, clip_label, bands);
-    const recoveries_path: []const u8 = try runFilePath(arena, folder, .recoveries);
+    const recoveries_path: []const u8 = try runFilePath(arena, folder, recoveries_file);
     try writeWhole(arena, io, recoveries_path, recoveries.items);
     const probed_controller: []const u8 = switch (probed) {
         .servo => "the servo",
         .policy => "the policy",
         .learner_actor => "the learner's actor",
+        .student => "the student flow",
     };
-    for (bands) |band| {
-        const probe_format: []const u8 = "recovery probe, {s}: pushed {d:.1} m/s, {d} pushes" ++
-            " - survived {d:.2}, tracking back {d:.2} in {d:.2} s";
+    for (0..probe.speeds.len) |speed_index| {
+        // The speed's four directions pooled, then each direction's share come back from.
+        const speed_bands: []track.RecoveryBand = track.RecoveryProbe.speedBands(bands, speed_index);
+        const band: track.RecoveryBand = .pooled(speed_bands);
+        const probe_format: []const u8 = "recovery probe, {s}: pushed {d:.1} m/s, {d} pushes - kept {d:.2}," ++
+            " stayed up {d:.2}, tracking back {d:.2} in {d:.2} s; came back {d:.2} (ahead {d:.2}, left {d:.2}," ++
+            " behind {d:.2}, right {d:.2})";
         say(io, probe_format, .{
             probed_controller,
             band.speed,
             band.pushes,
-            band.survivalRate(),
+            band.keptShare(),
+            band.stayedUpShare(),
             band.recoveryRate(),
             band.meanRecoverySeconds(),
+            band.cameBackShare(),
+            speed_bands[@backingInt(track.PushDirection.ahead)].cameBackShare(),
+            speed_bands[@backingInt(track.PushDirection.left)].cameBackShare(),
+            speed_bands[@backingInt(track.PushDirection.behind)].cameBackShare(),
+            speed_bands[@backingInt(track.PushDirection.right)].cameBackShare(),
         });
         if (band.returned == 0) {
             continue;
@@ -602,6 +718,265 @@ fn probeAndRecord(
         });
     }
 }
+
+/// THE WAYS' CLIPS AMONG A RUN's (`track.WayClips`): the get-up, the walk and the run, found by their labels
+/// (`lab.GenoMotion.clipLabels`) among the judged clips, each with its mirror image where the run holds the mirror
+/// images after the judged clips - `mirrored_count` of them, every judged clip's (`RunClips`: a judged clip's image at
+/// its index plus the judged count). The count is the run's own, never read off the number of clips: a flow's
+/// rollouts after the judged clips are no mirror images. Null where the run has neither a get-up nor a walk: a ways'
+/// probe would have no way to show.
+fn wayClipsOf(judged_labels: []const []const u8, mirrored_count: usize) ?track.WayClips {
+    const judged_count: usize = judged_labels.len;
+    const has_mirror_images: bool = mirrored_count == judged_count;
+    var way_clips: track.WayClips = .{};
+    for (judged_labels, 0..) |label, index| {
+        const image: ?usize = if (has_mirror_images) judged_count + index else null;
+        if (eql(u8, label, "get-up")) {
+            way_clips.get_up = index;
+            way_clips.get_up_mirrored = image;
+        } else if (eql(u8, label, "walk")) {
+            way_clips.walk = index;
+            way_clips.walk_mirrored = image;
+        } else if (eql(u8, label, "run")) {
+            way_clips.run = index;
+            way_clips.run_mirrored = image;
+        }
+    }
+    const has_a_way: bool = way_clips.get_up != null or way_clips.walk != null;
+    return if (has_a_way) way_clips else null;
+}
+
+/// THE RETURN's POTENTIAL AT THE CLIPS' OWN RATES: `potential`, a recipe's, with the seconds of its rise and the
+/// speed of its walk read from the run's own ways (`track.wayRatesOf` over `fleet`'s clips `way_clips` names) - the
+/// two of its numbers that are a motion's own - and said beside the recipe's. A rate no clip gives stays the
+/// recipe's; so does a rise too short for the potential to fall as a head rises (`rbt.ReturnPotential.
+/// secondsToReturn`: the rise must outlast a quarter turn), which is said too. Memory: the ways' menu with `gpa`,
+/// freed before the return.
+fn potentialAtTheClipsRates(
+    gpa: Allocator,
+    io: Io,
+    fleet: *track.Fleet,
+    way_clips: track.WayClips,
+    potential: rbt.ReturnPotential,
+) !rbt.ReturnPotential {
+    const rule: track.WayRule = .{};
+    const probe_shares: track.ReturnProbe = .{};
+    const rise_shares: track.RiseShares = .{
+        .lying_share = probe_shares.lying_share,
+        .standing_share = probe_shares.standing_share,
+    };
+    var menu: track.WayMenu = try track.wayMenu(gpa, fleet, way_clips, rule, rise_shares.lying_share);
+    defer menu.deinit(gpa);
+    var rates: track.WayRates = try track.wayRatesOf(gpa, fleet, way_clips, &menu, rise_shares);
+    const quarter_turn_seconds: f32 = 0.5 * pi / potential.turn_rate;
+    if (rates.rise_seconds) |clip_rise_seconds| {
+        if (clip_rise_seconds <= quarter_turn_seconds) {
+            say(io, "geno_trainer: the get-up rises in {d:.2} s, no longer than a quarter turn's {d:.2} s - the " ++
+                "potential keeps the recipe's rise", .{ clip_rise_seconds, quarter_turn_seconds });
+            rates.rise_seconds = null;
+        }
+    }
+    const at_the_clips: rbt.ReturnPotential = rates.appliedTo(potential);
+    say(io, "geno_trainer: the return's potential at the clips' rates - a rise of {d:.2} s (the recipe's {d:.2}), " ++
+        "a walk of {d:.2} m/s (the recipe's {d:.2})", .{
+        at_the_clips.rise_seconds,
+        potential.rise_seconds,
+        at_the_clips.walk_speed,
+        potential.walk_speed,
+    });
+    return at_the_clips;
+}
+
+/// THE WAYS' CODE OF A RUN's BODY (`track.WayCodeDirections`): the four directions of the action's noise a way's code
+/// is read along - its side, its kind, its frame, its speed - built on the body's own mirror of an action
+/// (`rbt.ActionMirror` of `model`, with a stiffness per limb after the joints' numbers where the run's action
+/// carries them) and drawn from the code's own seed (`track.CodedWays.directions_seed`): the same directions for
+/// every run of the body, so that whatever is taught under a code in one run reads it alike in another. The errors
+/// a body gives are its own - no mirror image of itself (`error.BodyHasNoMirrorImage`), a joint whose mirrored axis
+/// its partner cannot turn about (`error.JointAxisNotMirrored`), an action with no side to read
+/// (`error.ActionTooPlainForACode`) - and the caller's to say. Memory: the directions' rows from `gpa`, the caller's
+/// to free (`deinit`); the mirror is freed before the return.
+fn wayCodeDirectionsOf(
+    gpa: Allocator,
+    model: *const rbt.Model,
+    limb_stiffness: bool,
+) !track.WayCodeDirections {
+    const mirror_settings: rbt.ActionMirror.Settings = .{
+        .rest_facing = geno.tracking_task.rest_facing,
+        .limb_stiffness = limb_stiffness,
+    };
+    var mirror: rbt.ActionMirror = try .init(gpa, model, mirror_settings);
+    defer mirror.deinit(gpa);
+    const coded: track.CodedWays = .{};
+    const directions: track.WayCodeDirections = try .init(gpa, mirror, coded.directions_seed);
+    return directions;
+}
+
+/// The returns' probe of `probed` - or of the servo alone - on `clips[judged_clip]` (`lab.probePolicyReturns`,
+/// `track.probeReturns`): every clip of `clips` in the probe's fleet, the fallen starts lying as `clips[lying_clip]`
+/// lies, from the starts of `judge_settings`. Its lines are added to `returns` (the header first, when it is empty),
+/// `returns.csv` rewritten whole, and each kind said, its starts pooled (`track.ReturnSummary`). Read beside the judge
+/// and the recovery probe: they say how long a policy keeps its reference and how it comes back from a push, the
+/// returns how it comes back from apart. Memory: the actor in `arena`; the probe's fleet and its lines with `gpa`,
+/// freed before it returns; the text grows in `returns` with `gpa`, as its owner's.
+fn probeReturnsAndRecord(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    folder: []const u8,
+    model: *rbt.Model,
+    body_names: []const []const u8,
+    clips: []const *const dance.Clip,
+    judged_clip: usize,
+    lying_clip: ?usize,
+    clip_label: []const u8,
+    probed: ProbedController,
+    judge_settings: lab.PolicyJudgeSettings,
+    probe: track.ReturnProbe,
+    returns: *ArrayList(u8),
+    batches: u64,
+    minutes: f32,
+) !void {
+    var lines: ArrayList(track.ReturnLine) = .empty;
+    defer lines.deinit(gpa);
+    const settings: lab.PolicyJudgeSettings = judge_settings;
+    switch (probed) {
+        .servo, .policy => {
+            // The servo alone, or the policy's file as the lab plays it.
+            const policy: ?*const lab.GenoPolicy = if (probed == .policy) probed.policy else null;
+            try lab.probePolicyReturns(
+                gpa,
+                arena,
+                model,
+                body_names,
+                clips,
+                judged_clip,
+                lying_clip,
+                policy,
+                settings,
+                probe,
+                &lines,
+            );
+        },
+        .learner_actor, .student => |learner_actor| {
+            // The learner's own fleet under the judge's task, acted on by the learner itself.
+            try track.probeReturns(
+                gpa,
+                model,
+                clips,
+                judged_clip,
+                lying_clip,
+                learner_actor.fleet_options,
+                settings.starts,
+                learner_actor.actor,
+                probe,
+                &lines,
+            );
+        },
+    }
+    if (returns.items.len == 0) {
+        try returns.appendSlice(gpa, lab.ReturnLog.header);
+    }
+    try lab.ReturnLog.appendLines(gpa, returns, batches, minutes, clip_label, lines.items);
+    const returns_path: []const u8 = try runFilePath(arena, folder, .returns);
+    try writeWhole(arena, io, returns_path, returns.items);
+    const probed_controller: []const u8 = switch (probed) {
+        .servo => "the servo",
+        .policy => "the policy",
+        .learner_actor => "the learner's actor",
+        .student => "the student flow",
+    };
+    const kinds = [_]track.ReturnKind{ .fallen, .drifted, .blended, .on_reference };
+    for (kinds) |kind| {
+        const summary: track.ReturnSummary = .of(lines.items, kind);
+        if (summary.starts == 0) {
+            continue;
+        }
+        const returns_format: []const u8 = "returns' probe, {s}, {s}: {t} - {d} starts, back {d:.2} in {d:.2} s;" ++
+            " stayed up {d:.2}, got up {d:.2} in {d:.2} s, pose back {d:.2}, place back {d:.2} in {d:.2} s; the" ++
+            " path {d:.2} of the straight line, the jerk {d:.2} of the reference's";
+        say(io, returns_format, .{
+            probed_controller,
+            clip_label,
+            kind,
+            summary.starts,
+            summary.share(summary.back),
+            summary.meanSeconds(summary.back_steps_sum, summary.back),
+            summary.share(summary.stayed_up),
+            summary.share(summary.got_up),
+            summary.meanSeconds(summary.got_up_steps_sum, summary.got_up),
+            summary.share(summary.pose_back),
+            summary.share(summary.place_back),
+            summary.meanSeconds(summary.place_back_steps_sum, summary.place_back),
+            summary.pathRatio(),
+            summary.excessJerk(),
+        });
+    }
+    // The live probe's get-ups (`track.ReturnProbe.live_rises`): how many its fallen starts asked for, and were given.
+    if (probe.live_rises != null) {
+        const fallen: track.ReturnSummary = .of(lines.items, .fallen);
+        say(io, "returns' probe, {s}, {s}: {d} live get-ups given of {d} asked, for {d} fallen starts", .{
+            probed_controller,
+            clip_label,
+            fallen.live_given,
+            fallen.live_asked,
+            fallen.starts,
+        });
+    }
+}
+
+/// ONE CLIP's RETURNS' PROBES IN A JUDGEMENT (`judgeSuperTrackSnapshot`): what each of them shares - the run's folder,
+/// the model and its bodies, every clip of the run in the probe's fleet, the judged clip and the lying one, the starts
+/// - and where their lines go (`returns`, the run's `returns.csv`). The probes differ in their label, what is probed,
+/// the probe itself - plain, on ways, on live get-ups - and the round they are recorded at (`record`).
+const ClipReturnsProbes = struct {
+    folder: []const u8,
+    model: *rbt.Model,
+    body_names: []const []const u8,
+    clips: []const *const dance.Clip,
+    judged_clip: usize,
+    lying_clip: ?usize,
+    settings: lab.PolicyJudgeSettings,
+    returns: *ArrayList(u8),
+
+    /// `probed` under `probe`, its lines labelled `label` and recorded at `rounds` and `minutes`
+    /// (`probeReturnsAndRecord`).
+    fn record(
+        probes: ClipReturnsProbes,
+        gpa: Allocator,
+        arena: Allocator,
+        io: Io,
+        label: []const u8,
+        probed: ProbedController,
+        probe: track.ReturnProbe,
+        rounds: u64,
+        minutes: f32,
+    ) !void {
+        try probeReturnsAndRecord(
+            gpa,
+            arena,
+            io,
+            probes.folder,
+            probes.model,
+            probes.body_names,
+            probes.clips,
+            probes.judged_clip,
+            probes.lying_clip,
+            label,
+            probed,
+            probes.settings,
+            probe,
+            probes.returns,
+            rounds,
+            minutes,
+        );
+    }
+};
+
+// ---- PPO's path ----
+//
+// A PPO run (DReCon's controller, `ppo_track.Trainer`): its judgement, its resume from the folder's weights, the servo
+// measured before any training, and the loop of batches.
 
 /// The newest policy judged (`lab.judgePolicy`: fixed starts a second apart across the run's clip, the mean action,
 /// nothing random), its line added to the run's judgements and `judge.csv` rewritten whole - and, before the first,
@@ -635,12 +1010,12 @@ fn judgeNewestPolicy(
     if (progress.judgements.items.len == 0) {
         try progress.judgements.appendSlice(gpa, lab.JudgeLog.header);
         const servo: track.Judgement = try lab.judgePolicy(gpa, arena, trainer.m, body_names, clip, null, settings);
-        try lab.JudgeLog.appendLine(gpa, &progress.judgements, 0, 0, progress.clip_label, servo);
+        try lab.JudgeLog.appendLine(gpa, &progress.judgements, 0, 0, 0, progress.clip_label, servo);
         // SUPERMIMIC'S EVALUATION: the whole clip from its first frame a start is defined at, one start - recorded as
         // the clip's "/whole" line, from which its normalised return and whether it reached the end are read.
         const servo_whole: track.Judgement =
             try lab.judgePolicy(gpa, arena, trainer.m, body_names, clip, null, whole_settings);
-        try lab.JudgeLog.appendLine(gpa, &progress.judgements, 0, 0, whole_label, servo_whole);
+        try lab.JudgeLog.appendLine(gpa, &progress.judgements, 0, 0, 0, whole_label, servo_whole);
         try probeAndRecord(
             gpa,
             arena,
@@ -654,6 +1029,7 @@ fn judgeNewestPolicy(
             settings,
             (lab.GenoControls{}).probe,
             &progress.recoveries,
+            .recoveries,
             0,
             0,
         );
@@ -661,11 +1037,12 @@ fn judgeNewestPolicy(
     const policy: lab.GenoPolicy = try trainerPolicy(arena, trainer);
     const judgement: track.Judgement = try lab.judgePolicy(gpa, arena, trainer.m, body_names, clip, &policy, settings);
     const minutes: f32 = trainingMinutes(progress);
-    try lab.JudgeLog.appendLine(gpa, &progress.judgements, trainer.iterations, minutes, progress.clip_label, judgement);
+    // A PPO run's iteration is its batch: the same number in both columns.
+    const batches: u64 = trainer.iterations;
+    try lab.JudgeLog.appendLine(gpa, &progress.judgements, batches, batches, minutes, progress.clip_label, judgement);
     const whole: track.Judgement =
         try lab.judgePolicy(gpa, arena, trainer.m, body_names, clip, &policy, whole_settings);
-    try lab.JudgeLog.appendLine(gpa, &progress.judgements, trainer.iterations, minutes, whole_label, whole);
-    const batches: u64 = trainer.iterations;
+    try lab.JudgeLog.appendLine(gpa, &progress.judgements, batches, batches, minutes, whole_label, whole);
     const recoveries: *ArrayList(u8) = &progress.recoveries;
     try probeAndRecord(
         gpa,
@@ -680,31 +1057,38 @@ fn judgeNewestPolicy(
         settings,
         (lab.GenoControls{}).probe,
         recoveries,
+        .recoveries,
         batches,
         minutes,
     );
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     try writeWhole(arena, io, judgements_path, progress.judgements.items);
-    progress.judged_at_minutes = minutes;
+    progress.judged_at_iteration = trainer.iterations;
+    // The judge's falls, and the reference lost by the task's own limits beside them (`track.judgeTask`).
     const error_seconds: f32 = judgement.meanTimeToFailureError() orelse 0;
-    say(io, "judged at batch {d}: loses the reference every {d:.2} s (standard error {d:.2} s), {d} of {d} starts\n", .{
+    say(io, "judged at batch {d}: falls every {d:.2} s (standard error {d:.2} s), {d} of {d} starts; loses the" ++
+        " reference every {d:.2} s, {d} of {d}\n", .{
         trainer.iterations,
         judgement.meanTimeToFailure(),
         error_seconds,
         judgement.failures,
         judgement.starts,
+        judgement.meanTimeToReferenceLoss(),
+        judgement.reference_losses,
+        judgement.starts,
     });
 }
 
-/// The minutes of training at the judgements' last line (`lab.JudgeLog`); zero when there is none.
-fn lastJudgedMinutes(judgements_text: []const u8) f32 {
-    var last_minutes: f32 = 0;
+/// The iteration of the newest judgement in `judgements_text` (`judge.csv`'s `iteration` column: a PPO run's batch, a
+/// SuperTrack run's round of training); 0 for a run judged never, or only its servo's line.
+fn lastJudgedIteration(judgements_text: []const u8) u64 {
+    var last_iteration: u64 = 0;
     var lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, judgements_text, '\n');
     while (lines.next()) |line| {
         const judged: lab.JudgeLog.Line = lab.JudgeLog.parseLine(line) orelse continue;
-        last_minutes = judged.training_minutes;
+        last_iteration = judged.iteration;
     }
-    return last_minutes;
+    return last_iteration;
 }
 
 /// Carries the run on from the folder's weights and log, when it has them. False, after saying why, when the weights
@@ -731,7 +1115,7 @@ fn resumeFromFolder(
     if (try readWhole(arena, io, judgements_path, RunFile.most_bytes)) |saved_judgements| {
         progress.judgements.clearRetainingCapacity();
         try progress.judgements.appendSlice(gpa, saved_judgements);
-        progress.judged_at_minutes = lastJudgedMinutes(saved_judgements);
+        progress.judged_at_iteration = lastJudgedIteration(saved_judgements);
     }
     if (try readWhole(arena, io, log_path, RunFile.most_bytes)) |saved_log| {
         progress.log.clearRetainingCapacity();
@@ -822,8 +1206,8 @@ fn train(
 ) !RunState {
     const decisions_per_collect: u32 = 64;
     const save_minutes: f32 = parameters.save_minutes;
-    const checkpoint_minutes: f32 = parameters.checkpoint_minutes;
-    const judge_minutes: f32 = parameters.judge_minutes;
+    const checkpoint_every: u64 = parameters.checkpoint_every_iterations;
+    const judge: lab.JudgeSchedule = parameters.judge;
     while (true) {
         // Paths and texts of one batch's files are made in the arena, emptied every batch.
         _ = arena_state.reset(.retain_capacity);
@@ -852,19 +1236,25 @@ fn train(
             }
             progress.has_checked_policy_this_start = true;
         }
-        const minutes_since_checkpoint: f32 = minutes - progress.checkpointed_at_minutes;
-        const is_checkpoint_due: bool = checkpoint_minutes > 0 and minutes_since_checkpoint >= checkpoint_minutes;
+        // The checkpoints and the judgements by batch, each once at its batch (`lab.JudgeSchedule`).
+        const batch: u64 = trainer.iterations;
+        const is_checkpoint_due: bool =
+            lab.keepsPolicyAt(checkpoint_every, batch) and progress.checkpointed_at_iteration != batch;
         if (is_checkpoint_due) {
             try saveCheckpoint(arena, io, folder, trainer, progress);
         }
-        const minutes_since_judgement: f32 = minutes - progress.judged_at_minutes;
-        const is_judgement_due: bool = judge_minutes > 0 and minutes_since_judgement >= judge_minutes;
+        const is_judgement_due: bool = judge.judgesAt(batch) and progress.judged_at_iteration != batch;
         if (is_judgement_due) {
             try judgeNewestPolicy(gpa, arena, io, folder, trainer, progress);
         }
         reportProgress(io, report_interval_ms, folder, trainer, progress, stats);
     }
 }
+
+// ---- The characters on the device ----
+//
+// A run whose characters are simulated on the device (`lab.TrainingPhysics.device`): the simulator's kernels, the
+// teacher's planners on its first worlds, and the characters themselves (`DeviceCharacters`).
 
 /// The simulator's entry points, each in the one SPIR-V module (`robotgpu_spirv`), as `kernelEntries` lists the
 /// networks'.
@@ -877,8 +1267,8 @@ fn simulatorKernelEntries() [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl 
 }
 
 /// THE TEACHER's PLANNERS FOR A RUN (`lab.Teacher`), on a simulator whose first worlds are their candidates: the
-/// first `teacher.planners` characters plan, each with a block of `candidates_per_planner` candidates, planner after
-/// planner. Three things are done at once, before the run's first decision:
+/// first `teacher.planners` characters after the student's lane plan, each with a block of `candidates_per_planner`
+/// candidates, planner after planner. Three things are done at once, before the run's first decision:
 ///
 ///     the candidates    made copies of their planners (`Sim.copyWorlds`). A candidate is no episode of its own - no
 ///                       reset, no push, no bin of the curriculum (`robotgpu.isCandidate`) - and it is one from its
@@ -887,13 +1277,15 @@ fn simulatorKernelEntries() [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl 
 ///                       replan warm-starts from
 ///     the learner       made to record every replan's lookahead, the newest `teacher.lookaheads_kept` of them
 ///                       (`Resident.acceptCandidateRecording`): the world model's batches of candidates, and its gate;
-///                       and given rows to choose for the candidates in, for the lookaheads around the policy of the
-///                       training's second phase (`Resident.acceptCandidateActing`)
+///                       and given rows to choose for the candidates in, for the lookaheads around the policy - every
+///                       lookahead outside the training's first phase (`Resident.acceptCandidateActing`)
 ///
-/// THE PLANNERS ARE THE FIRST CHARACTERS - from phase 2 they may be chosen by trouble instead, in the blocks these
-/// ones' candidates hold (`Sim.choosePlannersByTrouble`): with several clips each world keeps the clip of its index
-/// (`robotgpu.ClipAssignment.by_character`), so planners side by side are on clips one after another, and the teacher
-/// plans on every clip once it has as many planners as there are clips.
+/// THE PLANNERS ARE THE FIRST CHARACTERS AFTER THE STUDENT's LANE - every character from the first where the run has
+/// no lane (`Resident.studentLaneCount`). A lane's character is commanded by pose, and a plan's knots are a tracker's
+/// actions: no character is both, here or where the planners are chosen by trouble instead, around the policy, in
+/// the blocks these ones' candidates hold (`Sim.choosePlanners`). With several clips each world keeps the clip of its
+/// index (`robotgpu.ClipAssignment.by_character`), so planners side by side are on clips one after another, and the
+/// teacher plans on every clip once it has as many planners as there are clips.
 ///
 /// Memory: the planning's buffers, the caller's to free (`Planning.deinit`); the planners' list is this call's
 /// scratch, from `gpa`.
@@ -905,13 +1297,25 @@ fn initTeacherPlanning(
     teacher: lab.Teacher,
     first_character_world: u32,
 ) !robotgpu_host.Planning {
+    // The first planners are the characters after the student's lane: a lane's world is commanded by pose and
+    // follows no plan. The recipe was held to both fitting among the characters (`lab.GenoRun.problem`).
+    const lane_characters: u32 = learner.studentLaneCount();
+    const character_count: u32 = @intCast(fleet.options.envs);
+    const lane_and_planners_fit: bool = lane_characters + teacher.planners <= character_count;
+    assertf(lane_and_planners_fit, @src(), "a lane of {d} and {d} planners among {d} characters", .{
+        lane_characters,
+        teacher.planners,
+        character_count,
+    });
     const planner_worlds: []u32 = try gpa.alloc(u32, teacher.planners);
     defer gpa.free(planner_worlds);
     for (planner_worlds, 0..) |*planner_world, planner_index| {
         const planner: u32 = @intCast(planner_index);
-        planner_world.* = first_character_world + planner;
+        planner_world.* = first_character_world + lane_characters + planner;
     }
     const offset_count: u32 = @intCast(rbt.actionSize(fleet.m));
+    // The candidates' noise is in units of the characters' own exploration (`rbt.PlanDrawing`).
+    const exploration_spread: f32 = learner.options.sigma;
     var planning: robotgpu_host.Planning = try .init(
         gpa,
         simulator.counts,
@@ -919,6 +1323,7 @@ fn initTeacherPlanning(
         planner_worlds,
         offset_count,
         fleet.options.action_scale,
+        exploration_spread,
         teacher.planning,
     );
     errdefer planning.deinit(gpa);
@@ -931,6 +1336,13 @@ fn initTeacherPlanning(
     });
     try simulator.copyWorlds(gpa, planning.copy_sources);
     try simulator.startPlansFromActions(gpa, &planning);
+    // The candidates scored as the policy's objective scores: the policy's own discount a decision, and the loss's
+    // cost in its place of the critic's forfeited value (`rbt.PlanningOptions.loss_cost`).
+    simulator.setPlanScore(
+        learner.options.policy_discount,
+        teacher.planning.loss_cost,
+        teacher.planning.return_potential,
+    );
     try learner.acceptCandidateRecording(
         planning.candidateCapacity(),
         teacher.planning.candidates_per_planner,
@@ -953,10 +1365,11 @@ fn initTeacherPlanning(
 /// characters begin new episodes, and its curriculum its bins afresh, as a resumed CPU fleet's do.
 ///
 /// WITH A TEACHER (`lab.Teacher.planners` above 0) the simulator's first worlds are the planners' candidates, and
-/// the characters follow them, the planners first (`initTeacherPlanning`):
+/// the characters follow them: the student's lane first, where the run has one (`Resident.studentLaneCount`; L is 0
+/// without), then the first planners (`initTeacherPlanning`), then the others:
 ///
-///     world    0 .. C - 1                            C .. C + P - 1     C + P ..
-///              the candidates, a block a planner      the planners       the other characters
+///     world    0 .. C - 1                           C .. C + L - 1        C + L .. C + L + P - 1    C + L + P ..
+///              the candidates, a block a planner    the student's lane    the first planners        the others
 ///
 /// A replan runs at every decision whose number is a multiple of the teacher's replan interval
 /// (`Sim.actTrainerOnDevice`): the candidates looked ahead, each planner's best its new plan. The plans and the
@@ -969,6 +1382,8 @@ const DeviceCharacters = struct {
     events: robotgpu_host.DeviceEvents = .{},
     /// The teacher's planners and their plans, for a run that has a teacher.
     planning: ?robotgpu_host.Planning = null,
+    /// The ways back its planners choose among, for a teacher with ways (`lab.Teacher.ways`).
+    ways: ?robotgpu_host.PlannerWays = null,
     /// The stream the replans draw their candidates, and how each planner follows its plan, from.
     planner_stream: Random.DefaultPrng,
 
@@ -994,6 +1409,13 @@ const DeviceCharacters = struct {
         const first_character_world: u32 = candidate_count;
         const simulated_worlds: u32 = candidate_count + character_count;
         const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = simulatorKernelEntries();
+        // The planners' plan shape is the simulator's from its start: the knots size every world's plan. A pose
+        // student learns from the records' pose commands: the simulator keeps a pose record for each world.
+        const has_student: bool = learner.options.flow.student;
+        const simulator_shape: robotgpu.SimShape = .{
+            .plan = teacher.planning.shape,
+            .records_pose_commands = has_student,
+        };
         var simulator: robotgpu_host.Sim = try .initGpuTracking(
             gpa,
             device,
@@ -1002,6 +1424,7 @@ const DeviceCharacters = struct {
             fleet.m,
             simulated_worlds,
             tables.clips,
+            simulator_shape,
         );
         errdefer simulator.deinit();
         const has_teacher: bool = teacher.planners > 0;
@@ -1009,12 +1432,21 @@ const DeviceCharacters = struct {
         if (has_teacher and learner.kit.world_steps > lookahead_decisions) {
             return error.WindowLongerThanLookahead;
         }
-        // The fleet's task as one value, with the learner's filter at each decision.
-        const decision_filter: rbt.DecisionFilterShares = .{
+        // The fleet's task as one value, with the learner's acting at each decision: the action's filter and its
+        // noise's, the exploration's growth with trouble, and the student's lane - its first characters, after the
+        // candidates - commanded by pose.
+        const lane: rbt.PoseCommandWorlds = .{ .first = first_character_world, .count = learner.studentLaneCount() };
+        // The fleet's books told the lane too: its characters' starts and returns are the student's, counted apart
+        // from the two halves of the returns.
+        fleet.setStudentCharacters(lane.count);
+        const trainer_acting: rbt.TrainerActing = .{
             .offsets = learner.options.filter,
             .stiffness = learner.options.stiffness_filter,
+            .noise = learner.options.exploration_filter,
+            .trouble = .{ .gain = learner.options.exploration_trouble, .scale = learner.options.trouble_scale },
+            .pose_lane = lane,
         };
-        try simulator.setTracking(gpa, fleet.trackingSettings(decision_filter));
+        try simulator.setTracking(gpa, fleet.trackingSettings(trainer_acting));
         try simulator.uploadStartBins(gpa, fleet);
         const arrays: robotgpu.WorldStateLayout = simulator.layout.world_f;
         try learner.acceptDeviceActing(
@@ -1026,6 +1458,7 @@ const DeviceCharacters = struct {
         const start_clock: robotgpu.DecisionClock = .{
             .number = nextDecisionNumber(learner),
             .push_top_share = fleet.pushTopShare(),
+            .pushes_have_begun = fleet.pushesHaveBegun(),
         };
         try simulator.startEveryWorld(gpa, first_character_world, start_clock);
         // The teacher's planners, once their worlds stand at their first episodes' starts.
@@ -1046,11 +1479,37 @@ const DeviceCharacters = struct {
     }
 
     fn deinit(characters: *DeviceCharacters, gpa: Allocator) void {
+        if (characters.ways) |*ways| {
+            ways.deinit(gpa);
+        }
         if (characters.planning) |planning| {
             planning.deinit(gpa);
         }
         characters.simulator.deinit();
         characters.tables.deinit(gpa);
+    }
+
+    /// THE CHARACTERS' TRACKING as the last decision's judgement left it (`robotgpu_host.Sim.readTracking`): the
+    /// learner's characters, the worlds from its first on.
+    fn readTracking(
+        characters: *DeviceCharacters,
+        gpa: Allocator,
+        learner: *const SuperTrackLearner,
+    ) !robotgpu_host.Sim.TrackingSnapshot {
+        const device_acting: SuperTrackLearner.DeviceActing = learner.device_acting.?;
+        const first_world: u32 = device_acting.first_world;
+        const character_count: u32 = @intCast(device_acting.books.envs);
+        return characters.simulator.readTracking(gpa, first_world, character_count);
+    }
+
+    /// THE STUDENT's LANE as the last decision left it (`robotgpu_host.Sim.readStudentLane`): the student's gap to
+    /// its teacher at its own states, and what the policy read as the action before there - zeros without a lane.
+    fn readStudentLane(
+        characters: *DeviceCharacters,
+        gpa: Allocator,
+        learner: *const SuperTrackLearner,
+    ) !robotgpu_host.Sim.StudentLaneSnapshot {
+        return characters.simulator.readStudentLane(zn_mlp, gpa, learner);
     }
 
     /// The number of the learner's next decision: one past the acting steps it has taken, as the CPU fleet numbers
@@ -1062,18 +1521,21 @@ const DeviceCharacters = struct {
 
     /// ONE ROUND's ACTING: `decisions` decisions of every character on the device, the policy explored at
     /// `noise_scale` of its sigma (0: the policy alone, judged) and the teacher's planners replanning on their
-    /// interval, then the learner's count of acting steps advanced by them.
+    /// interval, then the learner's count of acting steps advanced by them. With `recording`, the poses of the
+    /// characters it names kept at every decision (`robotgpu_host.PoseRecording`).
     fn act(
         characters: *DeviceCharacters,
         gpa: Allocator,
         learner: *SuperTrackLearner,
         decisions: u32,
         noise_scale: f32,
+        recording: ?*robotgpu_host.PoseRecording,
     ) !void {
         const physics_steps: u32 = @intCast(learner.fleet.options.decide_every);
         const noise: robotgpu_host.ActingNoise = .ofScale(noise_scale, learner.options.sigma);
+        const ways: ?*robotgpu_host.PlannerWays = if (characters.ways) |*planner_ways| planner_ways else null;
         const planners: ?robotgpu_host.TrainerPlanners = if (characters.planning) |*planning|
-            .{ .planning = planning, .random = characters.planner_stream.random() }
+            .{ .planning = planning, .random = characters.planner_stream.random(), .ways = ways }
         else
             null;
         try characters.simulator.actTrainerOnDevice(
@@ -1086,19 +1548,26 @@ const DeviceCharacters = struct {
             noise,
             planners,
             &characters.events,
+            recording,
         );
         learner.acting_steps += decisions;
     }
 };
 
-/// Every pipeline of `zn_mlp`, from its one SPIR-V module.
-fn kernelEntries() [zn_mlp.kernels.len]z.Compute(zn_mlp).KernelWgsl {
-    var table: [zn_mlp.kernels.len]z.Compute(zn_mlp).KernelWgsl = undefined;
+/// Every pipeline of `zn_mlp`: its kernels from its SPIR-V module, then its native kernels from theirs. A pipeline is
+/// made at its kernel's first dispatch, so the native module is never loaded on a device that runs none of them.
+fn kernelEntries() [zn_mlp.kernels.len + zn_mlp.native_kernels.len]z.Compute(zn_mlp).KernelWgsl {
+    var table: [zn_mlp.kernels.len + zn_mlp.native_kernels.len]z.Compute(zn_mlp).KernelWgsl = undefined;
     inline for (zn_mlp.kernels, 0..) |name, index| {
         table[index] = .{ .name = name, .wgsl = zn_mlp_spirv };
     }
+    inline for (zn_mlp.native_kernels, zn_mlp.kernels.len..) |name, index| {
+        table[index] = .{ .name = name, .wgsl = zn_mlp_native_spirv };
+    }
     return table;
 }
+
+// ---- The command line, the runs' report and two runs compared ----
 
 const TrainerArgs = struct {
     @"--run": []const u8 = "",
@@ -1108,6 +1577,13 @@ const TrainerArgs = struct {
     @"--control": []const u8 = "",
     @"--machine-share": f32 = 1,
     @"--skip-kernel-check": bool = false,
+    @"--queue": []const u8 = "",
+    @"--hours": f32 = 12,
+    @"--dry-run": bool = false,
+    @"--flow-views": []const u8 = "",
+    @"--keep-flow": []const u8 = "",
+    @"--compare": []const u8 = "",
+    @"--with": []const u8 = "",
 };
 
 const trainer_cli: cli.Config(TrainerArgs) = .{
@@ -1137,6 +1613,38 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "start without checking the device's kernels against their CPU twin - for a rerun on " ++
                 "a device already checked; without it a run whose kernels differ from the twin is refused",
         },
+        .@"--queue" = .{
+            .description = "train every run folder in this folder - a night's runs, the folders holding a run.zon - " ++
+                "one after another, in the order of their names, each by a trainer of its own with this " ++
+                "--machine-share; what each says kept in its console.txt, the starts and ends in queue.txt; a run " ++
+                "that failed for the machine's sake started again a minute later, three times at most",
+        },
+        .@"--hours" = .{
+            .description = "with --queue: how long the queue runs, on the wall clock; then the running trainer is " ++
+                "asked to stop through its stop file - it saves and ends - and nothing more starts",
+        },
+        .@"--dry-run" = .{
+            .description = "train the run's recipe at a few characters and its smallest batches, 8 rounds of " ++
+                "training, in its folder's dry_run folder, made afresh - the run's own files untouched: whether the " ++
+                "trainer takes the recipe and runs every path of it, in a minute; with --queue, every run's dry run",
+        },
+        .@"--flow-views" = .{
+            .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
+                "every display measured (flow_display.csv), the branches between clips (flow_branches.csv) and the " ++
+                "pictures (flow_rollout_NN.svg); no device, nothing trained",
+        },
+        .@"--keep-flow" = .{
+            .description = "write beside a run's kinematic flow what the lab samples get-ups from (flow_kept.zon, " ++
+                "flow_bind.bvh): its takes read, its networks from flow.znet, the space measured on the device; " ++
+                "nothing trained - for a run whose trainer did not keep its flow beside a tracker",
+        },
+        .@"--compare" = .{
+            .description = "compare this run folder's tables of numbers with those of the run folder given by " ++
+                "--with, field by field but the times, over the rows both hold: the same, or the first number " ++
+                "apart named by its file, row and column; no device, nothing trained - for two runs of one recipe " ++
+                "and seed on the clock by rounds, or a dry run before and after a change",
+        },
+        .@"--with" = .{ .description = "with --compare: the second run folder" },
     },
 };
 
@@ -1158,18 +1666,15 @@ fn nameComesFirst(_: void, first: []const u8, second: []const u8) bool {
     return lessThan(u8, first, second);
 }
 
-/// THE REPORT OF A FOLDER OF RUNS (`--report=<folder>`, `lab.RunsReport`): every run folder in it, by name, read -
-/// its parameters, status, log, judgements and kernels' times - and the report written beside them as `report.txt`
-/// and on the console. No device is touched: files are read. The control is the run named `control_name`, or the
-/// first. Memory: the files' texts and the report in `arena`; the parsers' scratch in `gpa`.
-fn writeRunsReport(
+/// The folders inside `folder`, by name: a night's run folders, numbered so that their names give their order. Memory:
+/// the names in `arena`; the listing's own in `gpa`, freed before it returns.
+fn folderNamesInOrder(
     gpa: Allocator,
     arena: Allocator,
     io: Io,
-    runs_folder: []const u8,
-    control_name: []const u8,
-) !Exit {
-    const entries: []native_os.FolderEntry = try native_os.listFolder(gpa, io, runs_folder);
+    folder: []const u8,
+) ![]const []const u8 {
+    const entries: []native_os.FolderEntry = try native_os.listFolder(gpa, io, folder);
     defer native_os.freeFolderEntries(gpa, entries);
     var names: ArrayList([]const u8) = .empty;
     for (entries) |entry| {
@@ -1177,23 +1682,60 @@ fn writeRunsReport(
             try names.append(arena, try arena.dupe(u8, entry.name));
         }
     }
-    if (names.items.len == 0) {
+    sortSlice([]const u8, names.items, {}, nameComesFirst);
+    return names.items;
+}
+
+/// THE REPORT OF A FOLDER OF RUNS (`--report=<folder>`, `lab.RunsReport`): every run folder in it, by name, read -
+/// its parameters, status, log, judgements, recovery and returns' probes, its student's judgements and probes, its
+/// kernels' times, and its flow's files and get-up probes - and the report written beside them as `report.txt` and on
+/// the console. No device is touched: files are read. The
+/// control is the run named `control_name`, or the first. Memory: the files' texts and the report in `arena`; the
+/// parsers' scratch in `gpa`.
+fn writeRunsReport(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    runs_folder: []const u8,
+    control_name: []const u8,
+) !Exit {
+    const names: []const []const u8 = try folderNamesInOrder(gpa, arena, io, runs_folder);
+    if (names.len == 0) {
         say(io, "geno_trainer: refused: no run folders in {s}", .{runs_folder});
         return .refused;
     }
-    sortSlice([]const u8, names.items, {}, nameComesFirst);
     var runs: ArrayList(lab.ReportRun) = .empty;
-    for (names.items) |name| {
+    for (names) |name| {
         const folder: []const u8 = try pathIn(arena, runs_folder, name);
-        const texts: lab.ReportTexts = .{
+        var texts: lab.ReportTexts = .{
             .name = name,
             .parameters = try readTextEndingInZero(arena, io, folder, RunFile.parameters.fileName()),
             .status = try readTextEndingInZero(arena, io, folder, RunFile.status.fileName()),
             .log = try readTextEndingInZero(arena, io, folder, RunFile.log.fileName()),
             .judgements = try readTextEndingInZero(arena, io, folder, RunFile.judgements.fileName()),
+            .recoveries = try readTextEndingInZero(arena, io, folder, RunFile.recoveries.fileName()),
+            .student_judgements = try readTextEndingInZero(arena, io, folder, RunFile.student_judgements.fileName()),
+            .student_recoveries = try readTextEndingInZero(arena, io, folder, RunFile.student_recoveries.fileName()),
             .kernel_times = try readTextEndingInZero(arena, io, folder, RunFile.kernel_times.fileName()),
+            .flow_log = try readTextEndingInZero(arena, io, folder, RunFile.flow_log.fileName()),
+            .flow_measures = try readTextEndingInZero(arena, io, folder, RunFile.flow_measures.fileName()),
+            .latent_fit = try readTextEndingInZero(arena, io, folder, RunFile.latent_fit.fileName()),
+            .flow_curve = try readTextEndingInZero(arena, io, folder, RunFile.flow_curve.fileName()),
+            .flow_branches = try readTextEndingInZero(arena, io, folder, RunFile.flow_branches.fileName()),
+            .flow_display = try readTextEndingInZero(arena, io, folder, RunFile.flow_display.fileName()),
+            .flow_clips = try readTextEndingInZero(arena, io, folder, RunFile.flow_clips.fileName()),
+            .returns = try readTextEndingInZero(arena, io, folder, RunFile.returns.fileName()),
         };
-        try runs.append(arena, try .read(gpa, arena, texts));
+        for (&texts.flow_getup_probes, lab.ReportTexts.getup_probe_files) |*probe_text, file| {
+            probe_text.* = try readTextEndingInZero(arena, io, folder, file.fileName());
+        }
+        // A file the report cannot place - its columns not this build's - is said with its run's name, and the report
+        // refused: never a table that leaves a run out unsaid.
+        const read_run: lab.ReportRun = lab.ReportRun.read(gpa, arena, texts) catch |err| {
+            say(io, "geno_trainer: the report cannot read {s}'s files: {s}", .{ name, @errorName(err) });
+            return err;
+        };
+        try runs.append(arena, read_run);
     }
     const physics_steps_per_second: f32 = 1.0 / geno.physicsOptions().timestep;
     const runs_report: lab.RunsReport = try .init(gpa, arena, runs.items, control_name, physics_steps_per_second);
@@ -1206,6 +1748,125 @@ fn writeRunsReport(
     say(io, "geno_trainer: the report of {d} runs, written to {s}", .{ runs.items.len, report_path });
     return .finished;
 }
+
+/// The name of column `column` in a table's `header` line, or an empty name past its end.
+fn columnName(header: []const u8, column: usize) []const u8 {
+    var names: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, header, ',');
+    var index: usize = 0;
+    while (names.next()) |name| : (index += 1) {
+        if (index == column) {
+            return name;
+        }
+    }
+    return "";
+}
+
+/// One table's line of a comparison (`compareRuns`): the same over the rows both runs hold, the first number apart -
+/// its row by number and by name (`lab.DigitsComparison.rowName`: the batch, the clip), its column by name, the two
+/// numbers - or the headers' first column apart; and when one run holds more rows than the other, how many each holds.
+/// Memory: the row's name in `arena`.
+fn sayDigitsComparison(
+    arena: Allocator,
+    io: Io,
+    name: []const u8,
+    comparison: *const lab.DigitsComparison,
+    first_text: []const u8,
+) !void {
+    const header_end: usize = indexOfScalar(u8, first_text, '\n') orelse first_text.len;
+    const header: []const u8 = first_text[0..header_end];
+    if (comparison.header_difference) |column| {
+        say(io, "  {s}: the headers differ from column {d} on", .{ name, column });
+        return;
+    }
+    const same_length: bool = comparison.first_rows == comparison.second_rows;
+    if (comparison.difference) |parted| {
+        const column_name: []const u8 = columnName(header, parted.column);
+        const row_name: []const u8 = try lab.DigitsComparison.rowName(arena, header, parted.row_text);
+        say(io, "  {s}: apart at row {d} ({s}), {s}: {s} against {s}", .{
+            name,
+            parted.row,
+            row_name,
+            column_name,
+            parted.first,
+            parted.second,
+        });
+    } else if (same_length) {
+        say(io, "  {s}: the same, {d} rows of {d} columns, {d} times left out", .{
+            name,
+            comparison.rows_compared,
+            comparison.columns,
+            comparison.time_columns,
+        });
+    } else {
+        say(io, "  {s}: the same over the {d} rows both hold, {d} columns, {d} times left out", .{
+            name,
+            comparison.rows_compared,
+            comparison.columns,
+            comparison.time_columns,
+        });
+    }
+    if (!same_length) {
+        say(io, "    the first holds {d} rows, the second {d}", .{ comparison.first_rows, comparison.second_rows });
+    }
+}
+
+/// TWO RUNS' TABLES OF NUMBERS COMPARED (`--compare=<folder> --with=<folder>`, `lab.DigitsComparison`): every table of
+/// numbers a run writes (`lab.RunFile.isDigitsTable`) that either folder holds, read from both and compared field by
+/// field, the times left out - a line each on the console (`sayDigitsComparison`), and a table only one folder holds
+/// named. Two runs of one recipe and one seed on the clock by rounds (`lab.GenoControls.minutes_a_round`), on a
+/// machine that computes repeatably, are the same throughout: so a pair of short runs tells whether a machine repeats
+/// itself, and a dry run kept from before a change tells where the change first acts - the first iteration, and the
+/// first number, it moved. No device is touched: files are read. Finished when every table is the same over the rows
+/// both runs hold; `digits_apart` when one is not. Memory: the files' texts in `arena`.
+fn compareRuns(
+    arena: Allocator,
+    io: Io,
+    first_folder: []const u8,
+    second_folder: []const u8,
+) !Exit {
+    say(io, "geno_trainer: {s} against {s}, field by field but the times:", .{ first_folder, second_folder });
+    var tables_compared: usize = 0;
+    var tables_apart: usize = 0;
+    const file_count: usize = @typeInfo(RunFile).@"enum".field_names.len;
+    for (0..file_count) |index| {
+        const file: RunFile = @fromBackingInt(@intCast(index));
+        if (!file.isDigitsTable()) {
+            continue;
+        }
+        const name: []const u8 = file.fileName();
+        const first_path: []const u8 = try pathIn(arena, first_folder, name);
+        const second_path: []const u8 = try pathIn(arena, second_folder, name);
+        const first_text: ?[]u8 = try readWhole(arena, io, first_path, RunFile.most_bytes);
+        const second_text: ?[]u8 = try readWhole(arena, io, second_path, RunFile.most_bytes);
+        if (first_text == null and second_text == null) {
+            continue;
+        }
+        tables_compared += 1;
+        const in_both: bool = first_text != null and second_text != null;
+        if (!in_both) {
+            const holder: []const u8 = if (first_text != null) "the first" else "the second";
+            say(io, "  {s}: only in {s}", .{ name, holder });
+            tables_apart += 1;
+            continue;
+        }
+        const comparison: lab.DigitsComparison = .compare(first_text.?, second_text.?);
+        try sayDigitsComparison(arena, io, name, &comparison, first_text.?);
+        if (!comparison.isSame()) {
+            tables_apart += 1;
+        }
+    }
+    if (tables_apart > 0) {
+        say(io, "geno_trainer: {d} of {d} tables apart", .{ tables_apart, tables_compared });
+        return .digits_apart;
+    }
+    say(io, "geno_trainer: all {d} tables the same", .{tables_compared});
+    return .finished;
+}
+
+// ---- A run's start ----
+//
+// Geno built, the device's kernels checked against their CPU twin, the dense products chosen, and the run handed to
+// its learner's path (`runTraining`).
 
 /// Geno as every learner's run builds it, exactly as the training pages do: the model's MJCF, the robot read from it
 /// with its ball joints given the standing armature, the physics model on Geno's options, and the dance clip. Built in
@@ -1399,6 +2060,63 @@ fn checkKernelsAtStart(
     return false;
 }
 
+/// THE DENSE PRODUCTS' KERNELS FOR THIS RUN (`lab.DenseProducts`), chosen once its kernels are checked: the tensor
+/// cores where the recipe wants them, the device offers them (`ComputeCapabilities.tensor_products`) and they match
+/// their CPU twin from the check's own data (`latent_kit.checkTensorProducts`) - each register-blocked product then run
+/// by its tensor-core form wherever a network runs it (`Compute.standIn`); the register blocks otherwise, the reason
+/// said. The tensor cores are never used unchecked: a run started with `--skip-kernel-check` keeps the register blocks.
+fn chooseDenseProducts(
+    gpa: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+    wanted: lab.DenseProducts,
+    kernel_check: KernelCheckAtStart,
+) !void {
+    const f32_line: []const u8 = "geno_trainer: the dense products on the shader cores, in f32 - ";
+    if (wanted == .f32_blocks) {
+        say(io, "{s}the recipe's choice (controls.dense_products)", .{f32_line});
+        return;
+    }
+    const capabilities: vulkan_host.ComputeCapabilities = wgpu.computeCapabilities();
+    if (capabilities.tensor_products != .offered) {
+        say(io, "{s}no tensor cores for them here ({t})", .{ f32_line, capabilities.tensor_products });
+        return;
+    }
+    if (kernel_check == .skip) {
+        say(io, "{s}the tensor cores' products are not used unchecked (--skip-kernel-check)", .{f32_line});
+        return;
+    }
+    var twin: z.Compute(zn_mlp_twin) = .initCpu();
+    defer twin.deinit();
+    const options: latent_kit.KernelCheckOptions = .{};
+    const checked: ?latent_kit.KernelCheckReport.Sequence =
+        try latent_kit.checkTensorProducts(zn_mlp, zn_mlp_twin, gpa, pipe, &twin, options);
+    try latent_kit.clearKernelCheckData(zn_mlp, gpa, pipe);
+    try latent_kit.clearKernelCheckData(zn_mlp_twin, gpa, &twin);
+    const sequence: latent_kit.KernelCheckReport.Sequence = checked orelse {
+        say(io, "{s}the tensor cores' check: a readback never came", .{f32_line});
+        return;
+    };
+    if (sequence.worst) |worst| {
+        say(io, "{s}the tensor cores' products differ from their twin: {s}, {d} values past the bar {e:.0}, the " ++
+            "worst at {d}: device {e:.6}, twin {e:.6}", .{
+            f32_line,
+            worst.field,
+            worst.values_past_bar,
+            options.tensor_gap_limit,
+            worst.index,
+            worst.device_value,
+            worst.twin_value,
+        });
+        return;
+    }
+    pipe.standIn("dense_fwd_tiled", "dense_fwd_tensor");
+    pipe.standIn("dense_bwd_x_tiled", "dense_bwd_x_tensor");
+    pipe.standIn("dense_bwd_w_tiled", "dense_bwd_w_tensor");
+    say(io, "geno_trainer: the dense products on tensor cores - bfloat16 operands, f32 sums - within {e:.2} of " ++
+        "their twin (the bar {e:.0})", .{ sequence.largest_gap, options.tensor_gap_limit });
+}
+
 /// The run, once its parameters are accepted: the GPU and Geno set up, the folder's weights resumed, the servo
 /// measured, then training until the run ends, and the last save. An error - the GPU or the robot that cannot be set
 /// up, a file that cannot be written - ends the run, as `main` reports (exit 2); the weights that do not fit the run
@@ -1427,8 +2145,9 @@ fn runTraining(
     var pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &kernelEntries());
     defer pipe.deinit();
     if (!try checkKernelsAtStart(gpa, io, &pipe, kernel_check)) {
-        return .failed;
+        return .kernels_differ;
     }
+    try chooseDenseProducts(gpa, io, &pipe, parameters.dense_products, kernel_check);
     pipe.shareMachine(machine_share);
 
     // Geno, exactly as the training page builds it.
@@ -1501,54 +2220,412 @@ fn runTraining(
 
 // ---- The run's clips ----
 
+/// A KINEMATIC FLOW's ROLLOUTS AS GENO's CLIPS (its phase's, below: `runFlowPhase`) - what the phase leaves the
+/// tracker: the clips and the labels their lines carry. Memory: both with `gpa`, freed by `deinit`.
+const FlowClips = struct {
+    clips: []dance.Clip,
+    labels: [][]const u8,
+
+    /// Room for `count` rollouts, none made yet; `deinitMade` frees those made.
+    fn init(gpa: Allocator, count: usize) !FlowClips {
+        const clips: []dance.Clip = try gpa.alloc(dance.Clip, count);
+        errdefer gpa.free(clips);
+        const labels: [][]const u8 = try gpa.alloc([]const u8, count);
+        const flow_clips: FlowClips = .{ .clips = clips, .labels = labels };
+        return flow_clips;
+    }
+
+    /// Rollout `index`'s label: "flow rollout NN", as its files are named.
+    fn labelOf(gpa: Allocator, index: usize) ![]const u8 {
+        return allocPrint(gpa, "flow rollout {d:0>2}", .{index});
+    }
+
+    /// The first `made` rollouts freed, then the lists.
+    fn deinitMade(self: *FlowClips, gpa: Allocator, made: usize) void {
+        for (self.clips[0..made], self.labels[0..made]) |*clip, label| {
+            clip.deinit();
+            gpa.free(label);
+        }
+        gpa.free(self.labels);
+        gpa.free(self.clips);
+        self.* = undefined;
+    }
+
+    fn deinit(self: *FlowClips, gpa: Allocator) void {
+        self.deinitMade(gpa, self.clips.len);
+    }
+};
+
+/// WHAT A FLOW's PHASE MAKES (`runFlowPhase`): its rollouts, and its get-ups baked as ways - none unless the phase
+/// bakes them (`lab.FlowReference.getup_ways`). Memory: both with `gpa` (`FlowClips`).
+const FlowPhaseClips = struct {
+    rollouts: FlowClips,
+    getups: FlowClips,
+
+    fn deinit(self: *FlowPhaseClips, gpa: Allocator) void {
+        self.getups.deinit(gpa);
+        self.rollouts.deinit(gpa);
+        self.* = undefined;
+    }
+};
+
+/// The flow's baked get-ups read back from `folder` (`flow_getup_NN.zclip`, `lab.RunFile.flowGetUpName`), from the
+/// first on until one is missing - at most `most` - and labelled as they were made. Memory: the clips with `gpa`
+/// (`FlowClips`).
+fn readFlowGetUpClips(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    most: usize,
+) !FlowClips {
+    var clips: ArrayList(dance.Clip) = .empty;
+    var labels: ArrayList([]const u8) = .empty;
+    errdefer {
+        for (clips.items) |*clip| {
+            clip.deinit();
+        }
+        for (labels.items) |label| {
+            gpa.free(label);
+        }
+        clips.deinit(gpa);
+        labels.deinit(gpa);
+    }
+    for (0..most) |index| {
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const name: []const u8 = lab.RunFile.flowGetUpName(index, ".zclip", &name_buffer);
+        const path: []const u8 = try pathIn(gpa, folder, name);
+        defer gpa.free(path);
+        const bytes: []u8 = try readWhole(gpa, io, path, lab.RunFile.most_bytes) orelse break;
+        defer gpa.free(bytes);
+        try clips.ensureUnusedCapacity(gpa, 1);
+        try labels.ensureUnusedCapacity(gpa, 1);
+        var clip: dance.Clip = try .fromBytes(gpa, bytes);
+        errdefer clip.deinit();
+        const label: []const u8 = try allocPrint(gpa, "flow get-up {d:0>2}", .{index});
+        clips.appendAssumeCapacity(clip);
+        labels.appendAssumeCapacity(label);
+    }
+    // Moved whole into the run's lists: nothing after this can fail.
+    const getups: FlowClips = try .init(gpa, clips.items.len);
+    @memcpy(getups.clips, clips.items);
+    @memcpy(getups.labels, labels.items);
+    clips.deinit(gpa);
+    labels.deinit(gpa);
+    return getups;
+}
+
+/// THE SLOTS OF THE LIVE GET-UPS (`lab.LiveGetUps.slots`): clips of one length past every other clip of the run, which
+/// no character starts on and the ways' rule never offers - each a place a live get-up is written into, its three
+/// copies on the device renewed in place (`robotgpu_host.Sim.writeClipFrames`, `Resident.uploadClipTable`,
+/// `track.Fleet.refreshClipRoots`). Made holding Geno's reference pose at every frame; a get-up shorter than its slot
+/// is held at its last frame to the slot's end (`write`). THE BOOKS, a state a slot:
+///
+///     free     no character plays it, and the replay's rings hold no record of it: it may be written
+///     live     written, and its character on it - in the episode it was given it in
+///     aging    its character has left it, at a decision: free once `span_decisions` have passed since, by when
+///              every record of it has left the rings
+///
+/// A record keeps the rows its reference was at among the tables, not their numbers: a slot written again under an
+/// old record would give that record another reference than the one it was made with. Memory: the clips and their
+/// labels with the `gpa` given to `init`, freed by `deinit`.
+const LiveSlots = struct {
+    clips: []dance.Clip,
+    labels: [][]const u8,
+    states: []State,
+    /// The first slot's place among the run's clips (`RunClips.firstSlotClip`), set once the run's clips are made.
+    first_clip: usize = 0,
+    /// The decisions after its character leaves a slot before it is free: the longer of the replay rings' spans,
+    /// set once the learner is made (`LiveGetUpLoop.init`).
+    span_decisions: u64 = 0,
+
+    const State = union(enum) {
+        free,
+        live: LiveOn,
+        aging: Aging,
+    };
+
+    /// A live slot's character: its world, and the episode it was given the slot in.
+    const LiveOn = struct {
+        world: u32,
+        episode: u32,
+    };
+
+    /// An aging slot: the decision its character was found to have left it at.
+    const Aging = struct {
+        since_decision: u64,
+    };
+
+    /// HOW A LIVE GET-UP ENDED (`noteStands`), its character found off its slot: risen - on another way or home in
+    /// the same episode, as the ways' rule leaves a rise only once the head is up (`track.WayRule`) - or lost, its
+    /// episode ended on it.
+    const Ending = enum { risen, lost };
+
+    /// A slot whose live get-up ended at the books' last keeping, and how.
+    const Ended = struct {
+        slot: usize,
+        ending: Ending,
+    };
+
+    /// `slot_count` slots of `frame_count` frames `frame_seconds` apart, every frame `model`'s reference pose, every
+    /// slot free.
+    fn init(
+        gpa: Allocator,
+        model: *const rbt.Model,
+        slot_count: usize,
+        frame_count: usize,
+        frame_seconds: f32,
+    ) !LiveSlots {
+        const clips: []dance.Clip = try gpa.alloc(dance.Clip, slot_count);
+        errdefer gpa.free(clips);
+        const labels: [][]const u8 = try gpa.alloc([]const u8, slot_count);
+        errdefer gpa.free(labels);
+        var made: usize = 0;
+        errdefer for (clips[0..made], labels[0..made]) |*clip, label| {
+            clip.deinit();
+            gpa.free(label);
+        };
+        for (clips, labels, 0..) |*clip, *label, slot| {
+            var slot_clip: dance.Clip = try track.slotClipOf(gpa, model, frame_count, frame_seconds);
+            errdefer slot_clip.deinit();
+            const slot_label: []const u8 = try allocPrint(gpa, "live get-up slot {d:0>3}", .{slot});
+            clip.* = slot_clip;
+            label.* = slot_label;
+            made += 1;
+        }
+        const states: []State = try gpa.alloc(State, slot_count);
+        @memset(states, .free);
+        const slots: LiveSlots = .{ .clips = clips, .labels = labels, .states = states };
+        return slots;
+    }
+
+    fn deinit(slots: *LiveSlots, gpa: Allocator) void {
+        for (slots.clips, slots.labels) |*clip, label| {
+            clip.deinit();
+            gpa.free(label);
+        }
+        gpa.free(slots.states);
+        gpa.free(slots.labels);
+        gpa.free(slots.clips);
+        slots.* = undefined;
+    }
+
+    /// Slot `slot`'s place among the run's clips.
+    fn clipOf(slots: *const LiveSlots, slot: usize) usize {
+        return slots.first_clip + slot;
+    }
+
+    /// Whether world `world` is on a live get-up of these slots.
+    fn isLive(slots: *const LiveSlots, world: u32) bool {
+        for (slots.states) |state| {
+            const live_on: LiveOn = switch (state) {
+                .live => |on| on,
+                .free, .aging => continue,
+            };
+            if (live_on.world == world) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The slots free now.
+    fn freeCount(slots: *const LiveSlots) usize {
+        var free_count: usize = 0;
+        for (slots.states) |state| {
+            free_count += @intFromBool(state == .free);
+        }
+        return free_count;
+    }
+
+    /// The first free slot, or null where none is.
+    fn firstFree(slots: *const LiveSlots) ?usize {
+        for (slots.states, 0..) |state, slot| {
+            if (state == .free) {
+                return slot;
+            }
+        }
+        return null;
+    }
+
+    /// THE BOOKS KEPT at decision `decision`, every character standing as `stands` says (the worlds from
+    /// `first_character` on, as `robotgpu_host.Sim.readWayStands` reads them): a live slot whose character no longer
+    /// plays it - another way, home, or another episode - begins aging there, its get-up ended (`Ending`) and written
+    /// into `out_ended`; an aging slot whose span has passed is free. Returns how many ended: at most one a slot.
+    fn noteStands(
+        slots: *LiveSlots,
+        stands: []const robotgpu_host.WayStand,
+        first_character: u32,
+        decision: u64,
+        out_ended: []Ended,
+    ) usize {
+        assertf(out_ended.len >= slots.states.len, @src(), "room for {d} endings of {d} slots", .{
+            out_ended.len,
+            slots.states.len,
+        });
+        var ended_count: usize = 0;
+        for (slots.states, 0..) |*state, slot| {
+            switch (state.*) {
+                .free => {},
+                .live => |on| {
+                    const stand: robotgpu_host.WayStand = stands[on.world - first_character];
+                    const slot_clip: usize = slots.clipOf(slot);
+                    const plays_it: bool = if (stand.way_under_way) |way| way.clip == slot_clip else false;
+                    const is_same_episode: bool = stand.episode == on.episode;
+                    const is_still_on_it: bool = plays_it and is_same_episode;
+                    if (!is_still_on_it) {
+                        state.* = .{ .aging = .{ .since_decision = decision } };
+                        const ended: Ended = .{ .slot = slot, .ending = if (is_same_episode) .risen else .lost };
+                        out_ended[ended_count] = ended;
+                        ended_count += 1;
+                    }
+                },
+                .aging => |aging| {
+                    const has_aged: bool = decision - aging.since_decision >= slots.span_decisions;
+                    if (has_aged) {
+                        state.* = .free;
+                    }
+                },
+            }
+        }
+        return ended_count;
+    }
+
+    /// GET-UP `getup` WRITTEN INTO SLOT `slot`'s CLIP: its frames from the first, its last held to the slot's end - or
+    /// the slot's frames alone, where the get-up is the longer. Renewing the clip's three copies on the device is the
+    /// caller's.
+    fn write(slots: *LiveSlots, slot: usize, getup: *const dance.Clip) void {
+        track.writeSlotClip(&slots.clips[slot], getup);
+    }
+};
+
 /// THE RUN'S CLIPS, in the order its fleet holds them: the motion's own (`lab.GenoMotion.clipLabels`) - the clips the
-/// judge judges - then each one's variants (`lab.ClipVariants`), trained and logged but never judged (H1): its mirror
-/// image, baked, and the copies at another speed of either, built here when the run starts (`geno.clipAtSpeed`).
+/// judge judges - then, with the variants' mirror images on (`lab.ClipVariants`), each one's mirror image, baked,
+/// trained and logged but never judged. A speed range adds no clip: the fleet plays every one at an episode's speed.
 const RunClips = struct {
     /// Every clip in the fleet's order, and the label its lines carry.
     clips: []*const dance.Clip,
     labels: [][]const u8,
     /// How many of the first clips are the motion's own, the judged.
     judged_count: usize,
-    /// The speed copies, which the run owns: `clips` points into them.
-    built: []dance.Clip,
-    built_count: usize,
+    /// How many mirror images follow them, each labelled here (`lab.ClipVariants.mirroredLabel`).
+    mirrored_count: usize,
+    /// How many of a kinematic flow's rollouts follow those.
+    flow_count: usize = 0,
+    /// How many clips of the get-up database follow them, where the tracker tracks it (`lab.GetUpDatabase.tracked`).
+    database_count: usize = 0,
+    /// How many kept rises made ways follow them (`lab.KeptRises`): the first of the ways, past the trained clips.
+    kept_count: usize = 0,
+    /// How many of a kinematic flow's get-ups baked as ways follow them (`lab.FlowReference.getup_ways`).
+    getup_count: usize = 0,
+    /// How many slots of the live get-ups follow them, last (`LiveSlots`).
+    slot_count: usize = 0,
 
-    /// Memory: `clips`, `built` and the labels with `gpa`, released by `deinit` - the list of labels and each
-    /// variant's label, which is made here (a judged clip's label is the motion's own text). None of it in the run's
-    /// arena: the training loop resets that every round, and the labels are read at every save.
+    /// The first clip the fleet's characters start on (`track.Fleet.Options.first_trained_clip`): a run tracking a
+    /// flow's rollouts trains on them alone, the motion capture before them judged; any other run trains on all.
+    fn firstTrainedClip(self: *const RunClips) usize {
+        if (self.flow_count == 0) {
+            return 0;
+        }
+        return self.judged_count + self.mirrored_count;
+    }
+
+    /// The end of the judged clips and their mirror images (`track.Fleet.Options.judged_clip_end`): the clips a start
+    /// held for the judged clips is on.
+    fn judgedClipEnd(self: *const RunClips) usize {
+        return self.judged_count + self.mirrored_count;
+    }
+
+    /// The first slot of the live get-ups among the clips: the place past every other clip.
+    fn firstSlotClip(self: *const RunClips) usize {
+        return self.clips.len - self.slot_count;
+    }
+
+    /// Where the trained clips end (`track.Fleet.Options.trained_clip_end`): before the kept rises and the get-ups
+    /// baked as ways and the live get-ups' slots, which no character starts on - or null, every clip from the first
+    /// trained on, where there are none.
+    fn trainedClipEnd(self: *const RunClips) ?usize {
+        const way_clip_count: usize = self.kept_count + self.getup_count + self.slot_count;
+        if (way_clip_count == 0) {
+            return null;
+        }
+        return self.clips.len - way_clip_count;
+    }
+
+    /// The kept rises made ways, as the ways' clips name them (`track.WayClips.kept_rises`): their indices among the
+    /// run's clips, into `out_indices` - as many as there are, the slice returned.
+    fn keptRiseIndices(self: *const RunClips, out_indices: []usize) []usize {
+        const first_kept: usize = self.firstSlotClip() - self.getup_count - self.kept_count;
+        const indices: []usize = out_indices[0..self.kept_count];
+        for (indices, first_kept..) |*index, clip_index| {
+            index.* = clip_index;
+        }
+        return indices;
+    }
+
+    /// The get-ups baked as ways, as the ways' clips name them (`track.WayClips.flow_rises`): their indices among the
+    /// run's clips, into `out_indices` - as many as there are, the slice returned.
+    fn getUpIndices(self: *const RunClips, out_indices: []usize) []usize {
+        const first_getup: usize = self.firstSlotClip() - self.getup_count;
+        const indices: []usize = out_indices[0..self.getup_count];
+        for (indices, first_getup..) |*index, clip_index| {
+            index.* = clip_index;
+        }
+        return indices;
+    }
+
+    /// The get-up database's clips, as the ways' clips name them (`track.WayClips.database_rises`): their indices
+    /// among the run's clips, into `out_indices` - as many as there are, the slice returned.
+    fn databaseIndices(self: *const RunClips, out_indices: []usize) []usize {
+        const first_database: usize = self.firstSlotClip() - self.getup_count - self.kept_count - self.database_count;
+        const indices: []usize = out_indices[0..self.database_count];
+        for (indices, first_database..) |*index, clip_index| {
+            index.* = clip_index;
+        }
+        return indices;
+    }
+
+    /// Memory: `clips` and the labels with `gpa`, released by `deinit` - the list of labels and each mirror image's
+    /// label, which is made here (a judged clip's label is the motion's own text, a flow rollout's, a database take's,
+    /// a kept rise's or a get-up's its `FlowClips`'s). None of it in the run's arena: the training loop resets that
+    /// every round, and the labels are read at every save. A run whose reference is a kinematic flow's has its rollouts
+    /// next (`flow_clips`), the clips it is made to track; then the get-up database's takes where it tracks them
+    /// (`database`, `makeDatabaseClips`), trained as the motion's own; then the ways, which it never starts on: the
+    /// kept rises (`kept_rises`, `makeKeptRiseClips`), the flow's get-ups baked as ways (`getups`), and last the live
+    /// get-ups' slots (`slots`, labelled by `LiveSlots`).
     fn init(
         gpa: Allocator,
         body: *const GenoBody,
         motion: lab.GenoMotion,
         variants: lab.ClipVariants,
+        flow_clips: ?*const FlowClips,
+        database: ?*const FlowClips,
+        kept_rises: ?*const FlowClips,
+        getups: ?*const FlowClips,
+        slots: ?*const LiveSlots,
     ) !RunClips {
-        const model: *const rbt.Model = &body.imported.model;
         const motion_labels: []const []const u8 = motion.clipLabels();
-        var variant_room: [lab.ClipVariants.most_per_clip]lab.ClipVariant = undefined;
-        const variant_list: []const lab.ClipVariant = variants.list(&variant_room);
-        var speed_copies_per_clip: usize = 0;
-        for (variant_list) |variant| {
-            if (variant.speed != 1) {
-                speed_copies_per_clip += 1;
-            }
-        }
-        const clip_count: usize = motion_labels.len * variant_list.len;
+        const mirrored_count: usize = if (variants.mirrored) motion_labels.len else 0;
+        const flow_count: usize = if (flow_clips) |made| made.clips.len else 0;
+        const database_count: usize = if (database) |made| made.clips.len else 0;
+        const kept_count: usize = if (kept_rises) |made| made.clips.len else 0;
+        const getup_count: usize = if (getups) |made| made.clips.len else 0;
+        const slot_count: usize = if (slots) |made| made.clips.len else 0;
+        const made_count: usize = flow_count + database_count + kept_count + getup_count + slot_count;
+        const clip_count: usize = motion_labels.len + mirrored_count + made_count;
         var self: RunClips = .{
             .clips = try gpa.alloc(*const dance.Clip, clip_count),
             .labels = &.{},
             .judged_count = motion_labels.len,
-            .built = &.{},
-            .built_count = 0,
+            .mirrored_count = mirrored_count,
+            .flow_count = flow_count,
+            .database_count = database_count,
+            .kept_count = kept_count,
+            .getup_count = getup_count,
+            .slot_count = slot_count,
         };
         errdefer gpa.free(self.clips);
         self.labels = try gpa.alloc([]const u8, clip_count);
         errdefer gpa.free(self.labels);
-        self.built = try gpa.alloc(dance.Clip, motion_labels.len * speed_copies_per_clip);
-        errdefer gpa.free(self.built);
-        errdefer for (self.built[0..self.built_count]) |*copy| {
-            copy.deinit();
-        };
         const own_clips: [4]*const dance.Clip = body.clipsOf(false);
         const mirrored_clips: [4]*const dance.Clip = body.clipsOf(true);
         // The judged clips first: each clip itself.
@@ -1556,29 +2633,35 @@ const RunClips = struct {
             self.clips[index] = own_clips[index];
             self.labels[index] = label;
         }
-        // Then each clip's variants, the clip itself among them skipped.
-        var probe: rbt.Data = try .init(gpa, model);
-        defer probe.deinit();
+        // Then each clip's mirror image, labelled as its own.
         var at: usize = motion_labels.len;
-        // The variants' labels made so far, freed if a later one fails.
-        errdefer for (self.labels[motion_labels.len..at]) |variant_label| {
-            gpa.free(variant_label);
+        // The mirror images' labels made so far, freed if a later one fails.
+        errdefer for (self.labels[motion_labels.len..at]) |mirrored_label| {
+            gpa.free(mirrored_label);
         };
-        for (motion_labels, 0..) |label, index| {
-            for (variant_list) |variant| {
-                if (variant.isTheClip()) {
-                    continue;
-                }
-                const side: *const dance.Clip = if (variant.mirrored) mirrored_clips[index] else own_clips[index];
-                if (variant.speed == 1) {
-                    self.clips[at] = side;
-                } else {
-                    const at_speed: geno.ClipAtSpeed = try geno.clipAtSpeed(model, &probe, side, variant.speed);
-                    self.built[self.built_count] = at_speed.clip;
-                    self.clips[at] = &self.built[self.built_count];
-                    self.built_count += 1;
-                }
-                self.labels[at] = try variant.label(gpa, label);
+        if (variants.mirrored) {
+            for (motion_labels, 0..) |label, index| {
+                self.clips[at] = mirrored_clips[index];
+                self.labels[at] = try lab.ClipVariants.mirroredLabel(gpa, label);
+                at += 1;
+            }
+        }
+        // Then the flow's rollouts, the database's takes, the kept rises, and last the flow's get-ups baked as ways,
+        // each labelled by its `FlowClips`.
+        const flow_lists = [4]?*const FlowClips{ flow_clips, database, kept_rises, getups };
+        for (flow_lists) |maybe_made| {
+            const made: *const FlowClips = maybe_made orelse continue;
+            for (made.clips, made.labels) |*clip, label| {
+                self.clips[at] = clip;
+                self.labels[at] = label;
+                at += 1;
+            }
+        }
+        // The slots past them all, each labelled by its slots.
+        if (slots) |made| {
+            for (made.clips, made.labels) |*clip, label| {
+                self.clips[at] = clip;
+                self.labels[at] = label;
                 at += 1;
             }
         }
@@ -1586,13 +2669,11 @@ const RunClips = struct {
     }
 
     fn deinit(self: *RunClips, gpa: Allocator) void {
-        for (self.built[0..self.built_count]) |*copy| {
-            copy.deinit();
-        }
-        gpa.free(self.built);
-        // The variants' labels, after the judged clips' - which are the motion's own text, not this struct's.
-        for (self.labels[self.judged_count..]) |variant_label| {
-            gpa.free(variant_label);
+        // The mirror images' labels, after the judged clips' - which are the motion's own text, not this struct's;
+        // a flow rollout's label is its `FlowClips`'s.
+        const mirrored_labels: [][]const u8 = self.labels[self.judged_count..][0..self.mirrored_count];
+        for (mirrored_labels) |mirrored_label| {
+            gpa.free(mirrored_label);
         }
         gpa.free(self.labels);
         gpa.free(self.clips);
@@ -1608,13 +2689,6933 @@ const RunClips = struct {
     }
 };
 
+// ---- The kinematic flow's phase ----
+//
+// A run whose reference is a kinematic flow's (`lab.ReferenceMotion`) begins with the flow: the Control Operators
+// character with no control, trained on the minute's four takes and their mirror images on the learner's device for
+// its budget, then rolled out on the host - each rollout from a frame of the takes, every next frame drawn from the
+// frame before alone - and each rollout copied onto Geno as the baked clips are (`geno.copyClip`, rested on the
+// floor). Those are the clips the tracker trains on. Everything the phase makes is written into the run's folder: its
+// log (`flow_log.csv`), and each rollout as a clip (`flow_rollout_NN.zclip`, which a resumed run reads back instead of
+// training again) and as a capture (`flow_rollout_NN.bvh`, to open in any viewer).
+
+/// The captures the minute's four clips are cut from, embedded, in `geno.minute_cuts`'s order.
+const minute_take_captures = [4][]const u8{
+    @embedFile("minute_take_dance"),
+    @embedFile("minute_take_getup"),
+    @embedFile("minute_take_walk"),
+    @embedFile("minute_take_run"),
+};
+
+/// The flow and its autoencoder on the learner's device.
+const KinematicFlow = z.character_flow_kit.KinematicFlow(zn_mlp);
+const PoseAutoencoder = z.character_flow_kit.PoseAutoencoder(zn_mlp);
+const ChunkAutoencoder = z.character_flow_kit.ChunkAutoencoder(zn_mlp);
+const ChunkCodeFlow = z.character_flow_kit.ChunkCodeFlow(zn_mlp);
+const LatentStatistics = z.character_flow_kit.LatentStatistics;
+const TimescaledWindow = z.character_flow_kit.TimescaledWindow;
+const NetworkFile = z.kit_mlp.NetworkFile;
+/// What a flow's file keeps beside its weights: its shape and its form (`KinematicFlow.weightShape`).
+const FlowWeightShape = [7]u32;
+
+/// THE BLOCKS OF A FLOW's FILE, by name (`lab.FlowBlockNames`).
+const FlowBlockNames = lab.FlowBlockNames;
+
+/// THE FLOW's NETWORKS KEPT (`RunFile.flow_networks`): the two blocks `blocks` - the autoencoder's, then the flow's -
+/// written into `folder` as one file of named blocks, each with the shape it was laid out for - what another run's
+/// flow starts from (`lab.FlowReference.start_from`), so that a flow is trained once and read by every run after it;
+/// said with each block's count. Memory: scratch with `gpa`, freed before the return.
+fn writeFlowFile(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    blocks: *const [2]NetworkFile.Block,
+) !void {
+    const bytes: []u8 = try NetworkFile.encode(gpa, blocks);
+    defer gpa.free(bytes);
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_networks);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, bytes);
+    say(io, "geno_trainer: the flow's networks kept - the {s}'s {d} weights and the {s}'s {d} ({s})", .{
+        blocks[0].name,
+        blocks[0].numbers.len,
+        blocks[1].name,
+        blocks[1].numbers.len,
+        lab.RunFile.flow_networks.fileName(),
+    });
+}
+
+/// THE FLOW's CHECKPOINT RECORD of `folder`, where a start before this one wrote one beside its networks
+/// (`writeFlowCheckpoint`) - null where there is none, or none readable. Memory: scratch with `gpa`, freed before the
+/// return.
+fn readFlowResume(gpa: Allocator, io: Io, folder: []const u8) !?lab.FlowResume {
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_resume);
+    defer gpa.free(path);
+    const bytes: []u8 = try readWhole(gpa, io, path, lab.RunFile.most_bytes) orelse return null;
+    defer gpa.free(bytes);
+    const source: [:0]u8 = try gpa.dupeSentinel(u8, bytes, 0);
+    defer gpa.free(source);
+    return lab.FlowResume.parse(gpa, source);
+}
+
+/// ANOTHER RUN's FILE OF NETWORKS, read whole for a run that starts from it (`lab.FlowReference.start_from`; `path` as
+/// the run's entry resolved it, `resolveStartFile`) - or `error.StartFileRefused`, the reason said. Memory: the bytes
+/// in `arena`.
+fn readStartFile(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
+    const bytes: []u8 = try readWhole(arena, io, path, lab.RunFile.most_network_bytes) orelse {
+        say(io, "geno_trainer: refused: no file of networks at {s}", .{path});
+        return error.StartFileRefused;
+    };
+    return bytes;
+}
+
+/// ONE BLOCK OF ANOTHER RUN's NETWORKS, from its file's bytes into `out_weights` - where the file holds a block of
+/// that name, laid out for `shape` and as many numbers (`kit_mlp.NetworkFile.readBlock`) - or
+/// `error.StartFileRefused`, the reason said: a file is never poured into networks shaped otherwise.
+fn readStartBlock(
+    io: Io,
+    file_bytes: []const u8,
+    path: []const u8,
+    name: []const u8,
+    shape: []const u32,
+    out_weights: []f32,
+) !void {
+    NetworkFile.readBlock(file_bytes, name, shape, out_weights) catch |err| {
+        const why: []const u8 = switch (err) {
+            error.NotANetworkFile => "it is not a file of networks",
+            error.BlockMissing => "it holds no block of that name",
+            error.BlockShapeDiffers => "the block was laid out for another shape than this run's",
+        };
+        say(io, "geno_trainer: refused: {s}: the block \"{s}\": {s}", .{ path, name, why });
+        return error.StartFileRefused;
+    };
+}
+
+/// A FILE's FLOW INTO `kinematic_flow` (`lab.FlowReference.start_from`; the file's bytes, read from `path`): its
+/// block as this flow lays it out and reads it - shape and form (`KinematicFlow.weightShape`), goal and all; or, for
+/// a flow of the reference's form (`KinematicFlow.isReferenceForm`), a flow trained before the rise goal - its block
+/// of the goalless shape (`KinematicFlow.goallessWeightShape`) - its weights widened by the goal's inputs at zero, the
+/// warm start (`KinematicFlow.uploadGoallessWeights`), said. A block of any other shape or form is refused, said
+/// (`readStartBlock`). Memory: scratch with `gpa`, freed before the return.
+fn uploadFlowFromFile(
+    gpa: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+    kinematic_flow: *const KinematicFlow,
+    file_bytes: []const u8,
+    path: []const u8,
+) !void {
+    const names: FlowBlockNames = .{};
+    const weights: []f32 = try gpa.alloc(f32, kinematic_flow.network.parameter_count);
+    defer gpa.free(weights);
+    const shape: FlowWeightShape = kinematic_flow.weightShape();
+    if (NetworkFile.readBlock(file_bytes, names.flow, &shape, weights)) {
+        kinematic_flow.uploadWeights(pipe, weights);
+        return;
+    } else |err| {
+        // A missing block, or no file of networks at all, is said as every refusal of a start file is - and so is
+        // a goalless file for a flow of another form than the reference's, which no warm start serves.
+        const is_warm_startable: bool = err == error.BlockShapeDiffers and kinematic_flow.isReferenceForm();
+        if (!is_warm_startable) {
+            return readStartBlock(io, file_bytes, path, names.flow, &shape, weights);
+        }
+    }
+    const goalless_weights: []f32 = try gpa.alloc(f32, kinematic_flow.goallessWeightCount());
+    defer gpa.free(goalless_weights);
+    const goalless_shape: [3]u32 = kinematic_flow.goallessWeightShape();
+    try readStartBlock(io, file_bytes, path, names.flow, &goalless_shape, goalless_weights);
+    try kinematic_flow.uploadGoallessWeights(gpa, pipe, goalless_weights);
+    say(io, "geno_trainer: the file's flow was trained before the rise goal - its {d} weights taken with the " ++
+        "goal's inputs at zero, so it rolls out as it did until training teaches it the goal ({s})", .{
+        goalless_weights.len,
+        path,
+    });
+}
+
+/// WHERE A RUN's START FILE IS (`lab.FlowReference.start_from`): `relative` from the run's `folder`. A DRY RUN reads
+/// the file of the same name in the dry run's folder beside it - "../03_week_flow/flow.znet" becomes
+/// "../03_week_flow/dry_run/flow.znet", the networks that run's own dry run wrote, shaped as a dry run's are - and
+/// gets null where there is none: a dry run then starts from nothing, since a night's file is shaped for the night.
+/// Memory: the path in `arena`.
+fn resolveStartFile(
+    arena: Allocator,
+    io: Io,
+    folder: []const u8,
+    relative: []const u8,
+    is_dry_run: bool,
+) !?[]const u8 {
+    if (!is_dry_run) {
+        return try resolvedPathIn(arena, folder, relative);
+    }
+    const source_folder: []const u8 = dirname(relative) orelse "";
+    const dry_twin: []const u8 = try std.fs.path.resolveAlloc(arena, &.{
+        folder,
+        source_folder,
+        RunFile.dry_run_folder,
+        basename(relative),
+    });
+    const twin_bytes: ?[]u8 = try readWhole(arena, io, dry_twin, lab.RunFile.most_network_bytes);
+    return if (twin_bytes != null) dry_twin else null;
+}
+
+// ---- The flow's takes ----
+//
+// What a flow trains on: the minute's takes, a database's takes, a run's kept rises, and the rise goals read from them.
+
+/// THE CHOSEN TAKES' FOLDERS AS THE TRAINER OPENS THEM (`lab.ChosenTakes.folders`): each a path from the run's
+/// `folder`. A DRY RUN reads each one's twin in that run's own dry run, as a start file's (`resolveStartFile`) -
+/// "../02_live/chosen_getups" becomes "../02_live/dry_run/chosen_getups", what that run's dry run kept - and leaves out
+/// a folder with no twin. A night's run refuses a folder that is not there (`error.ChosenFolderMissing`, said): a
+/// mistaken path would otherwise refit the flow on its own takes alone. Memory: the list and its paths in `arena`.
+fn chosenFoldersOf(
+    arena: Allocator,
+    io: Io,
+    folder: []const u8,
+    chosen: lab.ChosenTakes,
+    is_dry_run: bool,
+) ![]const []const u8 {
+    const resolved: [][]const u8 = try arena.alloc([]const u8, chosen.folders.len);
+    var resolved_count: usize = 0;
+    for (chosen.folders) |relative| {
+        if (!is_dry_run) {
+            const path: []const u8 = try resolvedPathIn(arena, folder, relative);
+            if (!fileExists(io, path)) {
+                say(io, "geno_trainer: refused: task.reference.flow.chosen_takes.folders: {s} is not there", .{path});
+                return error.ChosenFolderMissing;
+            }
+            resolved[resolved_count] = path;
+            resolved_count += 1;
+            continue;
+        }
+        const source_folder: []const u8 = dirname(relative) orelse "";
+        const dry_twin: []const u8 = try std.fs.path.resolveAlloc(arena, &.{
+            folder,
+            source_folder,
+            RunFile.dry_run_folder,
+            basename(relative),
+        });
+        if (!fileExists(io, dry_twin)) {
+            say(io, "geno_trainer: the dry run reads no chosen takes from {s} - no dry run's beside it yet", .{
+                relative,
+            });
+            continue;
+        }
+        resolved[resolved_count] = dry_twin;
+        resolved_count += 1;
+    }
+    return resolved[0..resolved_count];
+}
+
+/// Whether two skeletons have the same joints - their names, in the same order - and so give a pose of one layout.
+fn sameJoints(skeleton: z.character_flow.Skeleton, other: z.character_flow.Skeleton) bool {
+    if (skeleton.jointCount() != other.jointCount()) {
+        return false;
+    }
+    for (skeleton.names, other.names) |name, other_name| {
+        if (!eql(u8, name, other_name)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// THE GET-UP DATABASE's FOLDER as the trainer opens it (`lab.GetUpDatabase.folder`): a path from the run's `folder`,
+/// or a whole path as it is (`resolvedPathIn`). Memory: the path in `arena`.
+fn databaseFolderOf(
+    arena: Allocator,
+    folder: []const u8,
+    database: lab.GetUpDatabase,
+) ![]const u8 {
+    const named: []const u8 = database.folder;
+    if (named.len == 0) {
+        return named;
+    }
+    return try resolvedPathIn(arena, folder, named);
+}
+
+/// ONE TAKE OF THE GET-UP DATABASE's FILE, read whole (`lab.GetUpDatabase.Take`): `<name>.bvh` in `folder`, a path the
+/// trainer opens as it is (`databaseFolderOf`). A missing file is said and refused. Memory: the text with `gpa`, the
+/// caller's.
+fn readDatabaseTake(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    take: lab.GetUpDatabase.Take,
+) ![]u8 {
+    const file_name: []const u8 = try allocPrint(gpa, "{s}.bvh", .{take.name});
+    defer gpa.free(file_name);
+    const path: []const u8 = try std.fs.path.join(gpa, &.{ folder, file_name });
+    defer gpa.free(path);
+    const most_bytes: usize = lab.GetUpDatabase.Take.most_bytes;
+    const source: []u8 = try readWhole(gpa, io, path, most_bytes) orelse {
+        say(io, "geno_trainer: the get-up database's take {s} is not there ({s})", .{ take.name, path });
+        return error.DatabaseTakeMissing;
+    };
+    return source;
+}
+
+/// THE FRAMES OF A DATABASE TAKE THAT ARE LEARNED (`lab.GetUpDatabase.Take`): `count` from `first`, or every frame from
+/// `first` on where the take names no count - checked against the `frame_count` its file holds, at least two frames.
+const DatabaseCut = struct {
+    first: usize,
+    count: usize,
+
+    /// The cut `take` names, in a file of `frame_count` frames; one the file does not hold is said and refused.
+    fn ofTake(io: Io, take: lab.GetUpDatabase.Take, frame_count: usize) !DatabaseCut {
+        const first: usize = take.first;
+        const count: usize = if (take.count > 0) take.count else frame_count -| first;
+        const holds_the_cut: bool = count >= 2 and first + count <= frame_count;
+        if (!holds_the_cut) {
+            say(io, "geno_trainer: the get-up database's take {s} holds {d} frames, not {d} from {d}", .{
+                take.name,
+                frame_count,
+                count,
+                first,
+            });
+            return error.DatabaseTakeCutOutside;
+        }
+        const cut: DatabaseCut = .{ .first = first, .count = count };
+        return cut;
+    }
+};
+
+/// WHAT THE FLOW's FALLS ARE MADE WITH (`FlowTakes.init`, `FallMaker`): Geno, to fall; the recipe's falls
+/// (`lab.FallTakes`); and the get-up probe that names the actors' lying frames and reads their rises
+/// (`lab.FlowReference.getup_probe`, `TakesGetUps`).
+const FallSource = struct {
+    body: *const GenoBody,
+    falls: lab.FallTakes,
+    probe: z.character_flow.GetUpProbe,
+
+    /// The falls `flow` asks for, made with `body`.
+    fn ofFlow(body: *const GenoBody, flow: lab.FlowReference) FallSource {
+        const source: FallSource = .{ .body = body, .falls = flow.fall_takes, .probe = flow.getup_probe };
+        return source;
+    }
+};
+
+/// THE TAKES AS THE FLOW LEARNS THEM: the actors' - the minute's four (embedded, cut as the tracker's clips are,
+/// `geno.minute_cuts`) and the get-up database's (`lab.GetUpDatabase`, read from its folder) - and the falls
+/// simulated on Geno and carried into the actors' rises (`lab.FallTakes`, `FallMaker`). Each read
+/// (`character_flow.readTake`) or made, prepared whole (`prepareTake`), its mirror image made and prepared
+/// (`mirrorTake`), and its cut taken as a range: every take's range, then every take's mirror image's. So range `r` is
+/// of take `r` modulo the takes' count (`takeOf`), a mirror image from the count on (`isMirrorImage`); the minute's
+/// four come first, in the clips' order, and the falls last (`isFall`). Every take shares the first's skeleton and
+/// frame time - the flow's pose has one layout and one clock. The falls are made from the actors' takes alone, under
+/// the recipe's seed, so that every phase that prepares the takes - the flow's training, the flow kept beside the
+/// tracker, its views written again - prepares the same. Memory: every slice and take with `gpa`, freed by `deinit`;
+/// the ranges point into `prepared`, which stays where it was allocated however the struct moves.
+const FlowTakes = struct {
+    takes: []z.character_flow.Take,
+    prepared: []z.character_flow.PreparedTake,
+    ranges: []z.character_flow.TakeRange,
+    /// How many of the takes are falls: the last ones.
+    fall_count: usize,
+
+    /// The minute's takes, first among the takes.
+    const minute_count: usize = geno.minute_cuts.len;
+
+    /// The frames of a take the flow learns from.
+    const Cut = struct {
+        first: usize,
+        count: usize,
+    };
+
+    /// Where a row of the flow's table lies: its range, and the range's first row.
+    const RowPlace = struct {
+        range_index: usize,
+        range_start: usize,
+    };
+
+    /// The actors' takes: the minute's and `database`'s, its folder a path the trainer can open as it is (the run's
+    /// entry settles it, `databaseFolderOf`) - no falls yet (`addFalls`). A database take that is missing, whose
+    /// skeleton or frame time is not the minute's, or whose cut it does not hold, is said and refused.
+    fn init(gpa: Allocator, io: Io, database: lab.GetUpDatabase) !FlowTakes {
+        const database_takes: []const lab.GetUpDatabase.Take = database.takes;
+        const actor_count: usize = minute_count + database_takes.len;
+        const take_count: usize = actor_count;
+        const takes: []z.character_flow.Take = try gpa.alloc(z.character_flow.Take, take_count);
+        errdefer gpa.free(takes);
+        const cuts: []Cut = try gpa.alloc(Cut, take_count);
+        defer gpa.free(cuts);
+        var takes_read: usize = 0;
+        errdefer for (takes[0..takes_read]) |*take| {
+            take.deinit(gpa);
+        };
+        // The minute's, embedded, each holding its cut.
+        for (0..minute_count) |index| {
+            const capture: []const u8 = minute_take_captures[index];
+            const minute_cut: geno.MinuteCut = geno.minute_cuts[index];
+            const take: *z.character_flow.Take = &takes[index];
+            const cut: *Cut = &cuts[index];
+            take.* = try z.character_flow.readTake(gpa, capture, .{});
+            takes_read += 1;
+            const holds_the_cut: bool = minute_cut.first + minute_cut.count <= take.frame_count;
+            assertf(holds_the_cut, @src(), "{s}: frames {d} to {d} of {d}", .{
+                minute_cut.path,
+                minute_cut.first,
+                minute_cut.first + minute_cut.count,
+                take.frame_count,
+            });
+            cut.* = .{ .first = minute_cut.first, .count = minute_cut.count };
+        }
+        // The database's, from their files: each of the minute's skeleton and clock, holding its cut.
+        const database_reads: []z.character_flow.Take = takes[minute_count..actor_count];
+        const database_cuts: []Cut = cuts[minute_count..actor_count];
+        var database_frames: usize = 0;
+        for (database_takes, database_reads, database_cuts) |database_take, *take, *cut| {
+            const source: []u8 = try readDatabaseTake(gpa, io, database.folder, database_take);
+            defer gpa.free(source);
+            take.* = try z.character_flow.readTake(gpa, source, .{});
+            takes_read += 1;
+            const reference: z.character_flow.Take = takes[0];
+            if (!sameJoints(take.skeleton, reference.skeleton)) {
+                say(io, "geno_trainer: the get-up database's take {s} has a skeleton other than the minute's", .{
+                    database_take.name,
+                });
+                return error.DatabaseTakeSkeletonDiffers;
+            }
+            const clock_difference: f32 = @abs(take.frame_seconds - reference.frame_seconds);
+            if (clock_difference > 1.0e-6) {
+                say(io, "geno_trainer: the get-up database's take {s} has frames of {d:.4} s, the minute's {d:.4}", .{
+                    database_take.name,
+                    take.frame_seconds,
+                    reference.frame_seconds,
+                });
+                return error.DatabaseTakeFrameTimeDiffers;
+            }
+            const take_cut: DatabaseCut = try .ofTake(io, database_take, take.frame_count);
+            cut.* = .{ .first = take_cut.first, .count = take_cut.count };
+            database_frames += take_cut.count;
+        }
+        // Each take prepared whole, so that its cut's edges are smoothed with the frames around them, and its mirror
+        // image, the same frames of the mirrored take - `take_count` places after it.
+        const prepared: []z.character_flow.PreparedTake = try gpa.alloc(z.character_flow.PreparedTake, 2 * take_count);
+        errdefer gpa.free(prepared);
+        var prepared_takes: usize = 0;
+        errdefer for (0..prepared_takes) |take_index| {
+            prepared[take_index].deinit(gpa);
+            prepared[take_count + take_index].deinit(gpa);
+        };
+        for (takes, 0..) |take, take_index| {
+            const pair: [2]z.character_flow.PreparedTake = try preparedWithMirrorImage(gpa, take);
+            prepared[take_index] = pair[0];
+            prepared[take_count + take_index] = pair[1];
+            prepared_takes += 1;
+        }
+        if (database_takes.len > 0) {
+            const frame_seconds: f32 = takes[0].frame_seconds;
+            say(io, "geno_trainer: the get-up database - {d} takes, {d} frames ({d:.1} min), beside the minute's " ++
+                "four, each with its mirror image ({s})", .{
+                database_takes.len,
+                database_frames,
+                float64(database_frames) * frame_seconds / 60.0,
+                database.folder,
+            });
+        }
+        const ranges: []z.character_flow.TakeRange = try gpa.alloc(z.character_flow.TakeRange, 2 * take_count);
+        for (ranges, prepared, 0..) |*range, *prepared_take, range_index| {
+            const cut: Cut = cuts[range_index % take_count];
+            range.* = .{ .prepared = prepared_take, .first = cut.first, .count = cut.count };
+        }
+        const flow_takes: FlowTakes = .{
+            .takes = takes,
+            .prepared = prepared,
+            .ranges = ranges,
+            .fall_count = 0,
+        };
+        return flow_takes;
+    }
+
+    /// A TAKE PREPARED WHOLE AND ITS MIRROR IMAGE (`character_flow.prepareTake`, `mirrorTake`): the take's, then its
+    /// mirror image's. Memory: both with `gpa`, the caller's; the mirrored take freed before the return.
+    fn preparedWithMirrorImage(gpa: Allocator, take: z.character_flow.Take) ![2]z.character_flow.PreparedTake {
+        const preparation: z.character_flow.Preparation = .{};
+        var prepared: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, take, preparation);
+        errdefer prepared.deinit(gpa);
+        var mirrored: z.character_flow.Take = try z.character_flow.mirrorTake(gpa, take);
+        defer mirrored.deinit(gpa);
+        const prepared_image: z.character_flow.PreparedTake =
+            try z.character_flow.prepareTake(gpa, mirrored, preparation);
+        return .{ prepared, prepared_image };
+    }
+
+    /// THE FALLS ADDED (`lab.FallTakes`, made from these takes by `FallMaker`): `falls`, takes made with `gpa`, each
+    /// learned over its cut in `fall_cuts` - prepared whole with their mirror images, and laid after the actors': range
+    /// `r` still of take `r` modulo the takes' count, a mirror image from the count on, the falls the last takes
+    /// (`isFall`). The arrays made again with room for them, the actors' takes and prepared takes moved into them, not
+    /// copied; the falls taken over on success, the caller's still on an error, when the takes are as they were.
+    /// Scratch with `gpa`, freed before the return.
+    fn addFalls(
+        self: *FlowTakes,
+        gpa: Allocator,
+        falls: []const z.character_flow.Take,
+        fall_cuts: []const Cut,
+    ) !void {
+        assertf(self.fall_count == 0 and falls.len == fall_cuts.len, @src(), "{d} falls, {d} cuts, {d} before", .{
+            falls.len,
+            fall_cuts.len,
+            self.fall_count,
+        });
+        const actor_count: usize = self.takes.len;
+        const fall_count: usize = falls.len;
+        const take_count: usize = actor_count + fall_count;
+        // The falls prepared, each with its mirror image.
+        const fall_prepared: [][2]z.character_flow.PreparedTake =
+            try gpa.alloc([2]z.character_flow.PreparedTake, fall_count);
+        defer gpa.free(fall_prepared);
+        var prepared_falls: usize = 0;
+        errdefer for (fall_prepared[0..prepared_falls]) |*pair| {
+            pair[0].deinit(gpa);
+            pair[1].deinit(gpa);
+        };
+        for (falls, fall_prepared) |fall, *pair| {
+            pair.* = try preparedWithMirrorImage(gpa, fall);
+            prepared_falls += 1;
+        }
+        // The arrays made again; from here on nothing fails.
+        const takes: []z.character_flow.Take = try gpa.alloc(z.character_flow.Take, take_count);
+        errdefer gpa.free(takes);
+        const prepared: []z.character_flow.PreparedTake = try gpa.alloc(z.character_flow.PreparedTake, 2 * take_count);
+        errdefer gpa.free(prepared);
+        const ranges: []z.character_flow.TakeRange = try gpa.alloc(z.character_flow.TakeRange, 2 * take_count);
+        @memcpy(takes[0..actor_count], self.takes);
+        @memcpy(takes[actor_count..], falls);
+        @memcpy(prepared[0..actor_count], self.prepared[0..actor_count]);
+        @memcpy(prepared[take_count..][0..actor_count], self.prepared[actor_count..]);
+        for (fall_prepared, actor_count..) |pair, take_index| {
+            prepared[take_index] = pair[0];
+            prepared[take_count + take_index] = pair[1];
+        }
+        for (ranges, prepared, 0..) |*range, *prepared_take, range_index| {
+            const take_index: usize = range_index % take_count;
+            const is_fall: bool = take_index >= actor_count;
+            const actor_range: z.character_flow.TakeRange = self.ranges[take_index % actor_count];
+            const cut: Cut = if (is_fall)
+                fall_cuts[take_index - actor_count]
+            else
+                .{ .first = actor_range.first, .count = actor_range.count };
+            range.* = .{ .prepared = prepared_take, .first = cut.first, .count = cut.count };
+        }
+        gpa.free(self.ranges);
+        gpa.free(self.prepared);
+        gpa.free(self.takes);
+        self.* = .{ .takes = takes, .prepared = prepared, .ranges = ranges, .fall_count = fall_count };
+    }
+
+    /// The take range `range_index` is of.
+    fn takeOf(self: *const FlowTakes, range_index: usize) usize {
+        return range_index % self.takes.len;
+    }
+
+    /// Whether range `range_index` is a mirror image's.
+    fn isMirrorImage(self: *const FlowTakes, range_index: usize) bool {
+        return range_index >= self.takes.len;
+    }
+
+    /// Whether range `range_index` is a fall's (`lab.FallTakes`), or its mirror image's, rather than an actor's.
+    fn isFall(self: *const FlowTakes, range_index: usize) bool {
+        const actor_count: usize = self.takes.len - self.fall_count;
+        return self.takeOf(range_index) >= actor_count;
+    }
+
+    /// Where row `row` of the flow's table lies: the ranges' frames one after another (`FlowExamples`).
+    fn rowPlace(self: *const FlowTakes, row: usize) RowPlace {
+        var place: RowPlace = .{ .range_index = 0, .range_start = 0 };
+        while (row >= place.range_start + self.ranges[place.range_index].count) {
+            place.range_start += self.ranges[place.range_index].count;
+            place.range_index += 1;
+        }
+        return place;
+    }
+
+    /// THE ACTORS' STANDING HEAD: the head's height standing (`character_flow.standingHeadHeight`), read from the
+    /// frames of the actors' ranges among `heights` - every row's (`rangesHeadHeights`) - the falls' left out: what
+    /// a head up is measured against is the actors' standing, whatever the falls add of lying and rising. Scratch
+    /// from `gpa`, freed before the return.
+    fn standingHead(self: *const FlowTakes, gpa: Allocator, heights: []const f32) !f32 {
+        const actor_heights: []f32 = try gpa.alloc(f32, heights.len);
+        defer gpa.free(actor_heights);
+        var actor_rows: usize = 0;
+        var range_start: usize = 0;
+        for (self.ranges, 0..) |range, range_index| {
+            const range_end: usize = range_start + range.count;
+            if (!self.isFall(range_index)) {
+                const range_heights: []const f32 = heights[range_start..range_end];
+                @memcpy(actor_heights[actor_rows..][0..range.count], range_heights);
+                actor_rows += range.count;
+            }
+            range_start = range_end;
+        }
+        return z.character_flow.standingHeadHeight(gpa, actor_heights[0..actor_rows]);
+    }
+
+    fn deinit(self: *FlowTakes, gpa: Allocator) void {
+        gpa.free(self.ranges);
+        for (self.prepared) |*prepared| {
+            prepared.deinit(gpa);
+        }
+        gpa.free(self.prepared);
+        for (self.takes) |*take| {
+            take.deinit(gpa);
+        }
+        gpa.free(self.takes);
+        self.* = undefined;
+    }
+};
+
+/// THE GET-UP DATABASE TRACKED (`lab.GetUpDatabase.tracked`): each take's cut copied onto Geno from his bind pose as
+/// the minute's clips were baked (`geno.copyClip` - the rotations exact, the fingers the copy does not read), rested
+/// on the floor (`geno.restClipOnFloor`) at the baked get-ups' clearance, and labelled by its take's name; with
+/// `mirrored`, its mirror image after it (`geno.copyMirroredClip`), labelled as a mirror image is
+/// (`lab.ClipVariants.mirroredLabel`). Every take is read from the database's folder, a path the trainer opens as it is
+/// (`databaseFolderOf`), and must be
+/// of the minute's frame time - the tracker's clips share one clock. Memory: the clips and their labels with `gpa`
+/// (`FlowClips`, the caller's); each take's text and parse freed once copied.
+fn makeDatabaseClips(
+    gpa: Allocator,
+    io: Io,
+    body: *const GenoBody,
+    database: lab.GetUpDatabase,
+    mirrored: bool,
+) !FlowClips {
+    const sides: usize = if (mirrored) 2 else 1;
+    const clip_count: usize = sides * database.takes.len;
+    var made: FlowClips = try .init(gpa, clip_count);
+    var made_count: usize = 0;
+    errdefer made.deinitMade(gpa, made_count);
+    const model: *const rbt.Model = &body.imported.model;
+    var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+    defer bind.deinit(gpa);
+    var floor_probe: rbt.Data = try .init(gpa, model);
+    defer floor_probe.deinit();
+    const floor_clearance: f32 = 0.001;
+    const minute_frame_seconds: f32 = body.clipsOf(false)[0].frame_time;
+    var frames_made: usize = 0;
+    for (database.takes) |take| {
+        const source: []u8 = try readDatabaseTake(gpa, io, database.folder, take);
+        defer gpa.free(source);
+        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, source, null);
+        defer capture.deinit();
+        const clock_difference: f32 = @abs(capture.frame_time - minute_frame_seconds);
+        if (clock_difference > 1.0e-6) {
+            say(io, "geno_trainer: the get-up database's take {s} has frames of {d:.4} s, the minute's {d:.4}", .{
+                take.name,
+                capture.frame_time,
+                minute_frame_seconds,
+            });
+            return error.DatabaseTakeFrameTimeDiffers;
+        }
+        const cut: DatabaseCut = try .ofTake(io, take, capture.frame_count);
+        const channels: usize = capture.channel_count;
+        var cut_capture: codecs.bvh.Data = capture;
+        cut_capture.frame_count = cut.count;
+        cut_capture.motion = capture.motion[cut.first * channels ..][0 .. cut.count * channels];
+        for (0..sides) |side| {
+            const is_mirror_image: bool = side == 1;
+            var clip: dance.Clip = if (is_mirror_image)
+                try geno.copyMirroredClip(gpa, &body.imported, bind, cut_capture)
+            else
+                try geno.copyClip(gpa, &body.imported, bind, cut_capture);
+            errdefer clip.deinit();
+            _ = geno.restClipOnFloor(model, &floor_probe, &clip, floor_clearance);
+            const label: []const u8 = if (is_mirror_image)
+                try lab.ClipVariants.mirroredLabel(gpa, take.name)
+            else
+                try gpa.dupe(u8, take.name);
+            made.clips[made_count] = clip;
+            made.labels[made_count] = label;
+            made_count += 1;
+            frames_made += clip.frame_count;
+        }
+    }
+    say(io, "geno_trainer: the get-up database tracked - {d} clips of {d} takes{s}, {d} frames ({d:.1} min), " ++
+        "trained beside the motion's clips ({s})", .{
+        clip_count,
+        database.takes.len,
+        if (mirrored) " and their mirror images" else "",
+        frames_made,
+        float64(frames_made) * minute_frame_seconds / 60.0,
+        database.folder,
+    });
+    return made;
+}
+
+/// THE KEPT RISES' FOLDER AS THE TRAINER OPENS IT (`lab.KeptRises.folder`): a path from the run's `folder`. A DRY RUN
+/// reads its twin in that run's own dry run, as the chosen takes' folders are (`chosenFoldersOf`), and reads none -
+/// null, said - where there is no twin yet. A night's run refuses a folder that is not there
+/// (`error.KeptRisesFolderMissing`, said). Memory: the path in `arena`.
+fn keptRisesFolderOf(
+    arena: Allocator,
+    io: Io,
+    folder: []const u8,
+    relative: []const u8,
+    is_dry_run: bool,
+) !?[]const u8 {
+    if (!is_dry_run) {
+        const path: []const u8 = try resolvedPathIn(arena, folder, relative);
+        if (!fileExists(io, path)) {
+            say(io, "geno_trainer: refused: task.kept_rises.folder: {s} is not there", .{path});
+            return error.KeptRisesFolderMissing;
+        }
+        return path;
+    }
+    const source_folder: []const u8 = dirname(relative) orelse "";
+    const dry_twin: []const u8 = try std.fs.path.resolveAlloc(arena, &.{
+        folder,
+        source_folder,
+        RunFile.dry_run_folder,
+        basename(relative),
+    });
+    if (!fileExists(io, dry_twin)) {
+        say(io, "geno_trainer: the dry run reads no kept rises from {s} - no dry run's beside it yet", .{relative});
+        return null;
+    }
+    return dry_twin;
+}
+
+/// THE KEPT RISES MADE WAYS (`lab.KeptRises`): the bodies' own rises an earlier run kept among its chosen get-ups,
+/// each `chosen_rise_<index>.bvh` in `kept_rises.folder` (`lab.RunFile.chosenOfName`) - the newest `kept_rises.most`
+/// of them, by index, the tracker then at its latest - copied onto Geno as a database take is (`geno.copyClip`, the
+/// takes' skeleton both), rested on the floor at the same clearance, and labelled "kept rise <index>"; with
+/// `mirrored`, its mirror image after it (`geno.copyMirroredClip`). The tracker's clips share one clock, the minute's:
+/// a rise written at another - a body's own, recorded a pose a decision, a thirtieth of a second against the minute's
+/// sixtieth - is read at the minute's first, as a flow reads it (`character_flow.resampleTake`: every frame between two
+/// recorded poses blended from them). Memory: the clips and their labels with `gpa` (`FlowClips`, the caller's); each
+/// rise's text, parse and resampled take freed once copied.
+fn makeKeptRiseClips(
+    gpa: Allocator,
+    io: Io,
+    body: *const GenoBody,
+    kept_rises: lab.KeptRises,
+    mirrored: bool,
+) !FlowClips {
+    // The rises in the folder, the newest first.
+    const entries: []native_os.FolderEntry = try native_os.listFolder(gpa, io, kept_rises.folder);
+    defer native_os.freeFolderEntries(gpa, entries);
+    var indices: ArrayList(u32) = .empty;
+    defer indices.deinit(gpa);
+    for (entries) |entry| {
+        if (entry.kind != .file) {
+            continue;
+        }
+        const chosen: lab.RunFile.ChosenFile = lab.RunFile.chosenOfName(entry.name) orelse continue;
+        if (!chosen.is_rise) {
+            continue;
+        }
+        try indices.append(gpa, chosen.index);
+    }
+    sortSlice(u32, indices.items, {}, std.sort.desc(u32));
+    const rise_count: usize = @min(indices.items.len, kept_rises.most);
+    const sides: usize = if (mirrored) 2 else 1;
+    const clip_count: usize = sides * rise_count;
+    var made: FlowClips = try .init(gpa, clip_count);
+    var made_count: usize = 0;
+    errdefer made.deinitMade(gpa, made_count);
+    const model: *const rbt.Model = &body.imported.model;
+    var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+    defer bind.deinit(gpa);
+    var floor_probe: rbt.Data = try .init(gpa, model);
+    defer floor_probe.deinit();
+    const floor_clearance: f32 = 0.001;
+    const minute_frame_seconds: f32 = body.clipsOf(false)[0].frame_time;
+    var frames_made: usize = 0;
+    var resampled_count: usize = 0;
+    for (indices.items[0..rise_count]) |index| {
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const rise_name: []const u8 = lab.RunFile.chosenRiseName(index, &name_buffer);
+        const path: []const u8 = try std.fs.path.join(gpa, &.{ kept_rises.folder, rise_name });
+        defer gpa.free(path);
+        const most_bytes: usize = lab.GetUpDatabase.Take.most_bytes;
+        const source: []u8 = try readWhole(gpa, io, path, most_bytes) orelse {
+            say(io, "geno_trainer: the kept rise {s} could not be read", .{path});
+            return error.KeptRiseMissing;
+        };
+        defer gpa.free(source);
+        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, source, null);
+        defer capture.deinit();
+        // A rise at another clock - a body's, a pose a decision - read at the minute's frames, as a flow reads it.
+        const clock_difference: f32 = @abs(capture.frame_time - minute_frame_seconds);
+        if (clock_difference > 1.0e-6) {
+            var take: z.character_flow.Take = try z.character_flow.readTake(gpa, source, .{});
+            defer take.deinit(gpa);
+            var resampled: z.character_flow.Take =
+                try z.character_flow.resampleTake(gpa, take, minute_frame_seconds);
+            defer resampled.deinit(gpa);
+            const resampled_capture: codecs.bvh.Data = try z.character_flow.captureOfTake(gpa, resampled);
+            capture.deinit();
+            capture = resampled_capture;
+            resampled_count += 1;
+        }
+        for (0..sides) |side| {
+            const is_mirror_image: bool = side == 1;
+            var clip: dance.Clip = if (is_mirror_image)
+                try geno.copyMirroredClip(gpa, &body.imported, bind, capture)
+            else
+                try geno.copyClip(gpa, &body.imported, bind, capture);
+            errdefer clip.deinit();
+            _ = geno.restClipOnFloor(model, &floor_probe, &clip, floor_clearance);
+            const own_label: []const u8 = try allocPrint(gpa, "kept rise {d:0>5}", .{index});
+            const label: []const u8 = if (is_mirror_image) mirrored: {
+                defer gpa.free(own_label);
+                break :mirrored try lab.ClipVariants.mirroredLabel(gpa, own_label);
+            } else own_label;
+            made.clips[made_count] = clip;
+            made.labels[made_count] = label;
+            made_count += 1;
+            frames_made += clip.frame_count;
+        }
+    }
+    say(io, "geno_trainer: the kept rises made ways - {d} clips of {d} rises{s}, {d} of them read at the " ++
+        "minute's clock from another, {d} frames ({d:.1} min), the rule's beside the motion capture ({s})", .{
+        clip_count,
+        rise_count,
+        if (mirrored) " and their mirror images" else "",
+        resampled_count,
+        frames_made,
+        float64(frames_made) * minute_frame_seconds / 60.0,
+        kept_rises.folder,
+    });
+    return made;
+}
+
+/// EVERY ROLLOUT FREE (`character_flow.RiseGoal.none`): the goals of `rollout_count` rollouts where none is asked to
+/// rise - the phase's own rollouts and its curve's, which roam the takes as the flow does unasked. Memory: with `gpa`,
+/// the caller's.
+fn freeRolloutGoals(gpa: Allocator, rollout_count: u32) ![]f32 {
+    const goal_floats: usize = @as(usize, rollout_count) * z.character_flow.RiseGoal.width;
+    const goals: []f32 = try gpa.alloc(f32, goal_floats);
+    @memset(goals, 0);
+    return goals;
+}
+
+/// THE TAKES' RISE GOALS (`character_flow.writeRiseGoals`): every frame of the flow's table - `frame_count` of them,
+/// the takes' ranges one after another, then the chosen takes' (`chosen_ranges`, `ChosenSet`) - given its goal from
+/// where its head goes next in its own range: the heads by forward kinematics (`rangesHeadHeights`), the standing head
+/// the actors' own (`FlowTakes.standingHead`), a head up as the get-up probe reads it
+/// (`lab.FlowReference.getup_probe`), the countdown capped and held as the recipe says (`rise_goal`); the counts
+/// said. A skeleton with no Head gives every frame none: the free flow. Memory: the goals with `gpa`, the caller's;
+/// the heights freed before the return.
+fn takesRiseGoals(
+    gpa: Allocator,
+    io: Io,
+    takes: *const FlowTakes,
+    chosen_ranges: []const z.character_flow.TakeRange,
+    flow: lab.FlowReference,
+    frame_seconds: f32,
+    frame_count: usize,
+) ![]f32 {
+    const goal_width: usize = KinematicFlow.goal_width;
+    const goals: []f32 = try gpa.alloc(f32, frame_count * goal_width);
+    errdefer gpa.free(goals);
+    const skeleton: z.character_flow.Skeleton = takes.prepared[0].skeleton;
+    const head: usize = skeleton.jointNamed("Head") orelse {
+        @memset(goals, 0);
+        say(io, "geno_trainer: the takes' rise goals not read - their skeleton has no Head; every frame free", .{});
+        return goals;
+    };
+    const heights: []f32 = try gpa.alloc(f32, frame_count);
+    defer gpa.free(heights);
+    var takes_rows: usize = 0;
+    for (takes.ranges) |range| {
+        takes_rows += range.count;
+    }
+    try z.character_flow.rangesHeadHeights(gpa, takes.ranges, head, heights[0..takes_rows]);
+    try z.character_flow.rangesHeadHeights(gpa, chosen_ranges, head, heights[takes_rows..]);
+    const standing_head: f32 = try takes.standingHead(gpa, heights[0..takes_rows]);
+    const range_count: usize = takes.ranges.len + chosen_ranges.len;
+    const range_counts: []usize = try gpa.alloc(usize, range_count);
+    defer gpa.free(range_counts);
+    for (takes.ranges, range_counts[0..takes.ranges.len]) |range, *count| {
+        count.* = range.count;
+    }
+    for (chosen_ranges, range_counts[takes.ranges.len..]) |range, *count| {
+        count.* = range.count;
+    }
+    const rise_goal: z.character_flow.RiseGoal = flow.rise_goal;
+    const probe: z.character_flow.GetUpProbe = flow.getup_probe;
+    const counts: z.character_flow.RiseGoalCounts =
+        z.character_flow.writeRiseGoals(heights, range_counts, standing_head, probe, rise_goal, frame_seconds, goals);
+    say(io, "geno_trainer: the takes' rise goals - {d} frames counting down to a rise within {d:.0} s, {d} up and " ++
+        "staying up {d:.1} s, {d} with none; the goal dropped from a share {d:.2} of each batch's rows", .{
+        counts.rising,
+        rise_goal.cap_seconds,
+        counts.up,
+        rise_goal.hold_seconds,
+        counts.none,
+        flow.network.goal_drop_share,
+    });
+    return goals;
+}
+
+/// The flow's rollouts read back from `folder` - every one of the `count` the phase writes (`flow_rollout_NN.zclip`)
+/// - or null when any is missing: a run resumed after its phase tracks the rollouts it made, never new ones.
+/// Memory: the clips with `gpa` (`FlowClips`).
+fn readFlowClips(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    count: usize,
+) !?FlowClips {
+    var flow_clips: FlowClips = try .init(gpa, count);
+    var made: usize = 0;
+    errdefer flow_clips.deinitMade(gpa, made);
+    for (0..count) |index| {
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const name: []const u8 = lab.RunFile.flowRolloutName(index, ".zclip", &name_buffer);
+        const path: []const u8 = try pathIn(gpa, folder, name);
+        defer gpa.free(path);
+        const bytes: []u8 = try readWhole(gpa, io, path, lab.RunFile.most_bytes) orelse {
+            flow_clips.deinitMade(gpa, made);
+            return null;
+        };
+        defer gpa.free(bytes);
+        flow_clips.clips[index] = try .fromBytes(gpa, bytes);
+        errdefer flow_clips.clips[index].deinit();
+        flow_clips.labels[index] = try FlowClips.labelOf(gpa, index);
+        made += 1;
+    }
+    return flow_clips;
+}
+
+// ---- The flow's logs and measures ----
+
+/// A FLOW's LOG as it is written - a network's (`lab.FlowLog`) or the quality curve's (`lab.FlowCurveLog`): its lines
+/// so far, the header first, and the file they are rewritten to with each new one. Memory: the lines and the path
+/// with the `gpa` given to `init`, freed by `deinit`.
+const FlowLogFile = struct {
+    lines: ArrayList(u8),
+    path: []const u8,
+
+    /// A log begun with `header` - or, when `keeps_written`, with what the file already holds (a start resumed after
+    /// one ended mid-training: the lines of the starts before kept, the new ones after them), the header where the
+    /// file holds nothing yet.
+    fn init(
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        file: lab.RunFile,
+        header: []const u8,
+        keeps_written: bool,
+    ) !FlowLogFile {
+        const path: []const u8 = try runFilePath(gpa, folder, file);
+        errdefer gpa.free(path);
+        var lines: ArrayList(u8) = .empty;
+        errdefer lines.deinit(gpa);
+        const written: ?[]u8 = if (keeps_written) try readWhole(gpa, io, path, lab.RunFile.most_bytes) else null;
+        if (written) |bytes| {
+            defer gpa.free(bytes);
+            try lines.appendSlice(gpa, bytes);
+        } else {
+            try lines.appendSlice(gpa, header);
+        }
+        const log_file: FlowLogFile = .{ .lines = lines, .path = path };
+        return log_file;
+    }
+
+    fn deinit(log_file: *FlowLogFile, gpa: Allocator) void {
+        gpa.free(log_file.path);
+        log_file.lines.deinit(gpa);
+        log_file.* = undefined;
+    }
+
+    /// One more line - the update, the phase's minutes so far, the loss, the rate - and the file rewritten.
+    fn addLine(
+        log_file: *FlowLogFile,
+        gpa: Allocator,
+        io: Io,
+        update: u32,
+        elapsed_ms: f64,
+        loss: f32,
+        rate: f32,
+    ) !void {
+        const minutes: f64 = elapsed_ms / 60000.0;
+        const line: []u8 = try allocPrint(gpa, "{d},{d:.2},{d:.5},{e:.3}\n", .{ update, minutes, loss, rate });
+        defer gpa.free(line);
+        try log_file.appendLine(gpa, io, line);
+    }
+
+    /// One more line, `line` as written, and the file rewritten.
+    fn appendLine(
+        log_file: *FlowLogFile,
+        gpa: Allocator,
+        io: Io,
+        line: []const u8,
+    ) !void {
+        try log_file.lines.appendSlice(gpa, line);
+        try writeWhole(gpa, io, log_file.path, log_file.lines.items);
+    }
+};
+
+/// WHAT A NETWORK OF THE FLOW's PHASE TRAINS ON (`FlowBatches`): windows of a frame and `chunk_frames` frames after
+/// it - 1 for the pose autoencoder's pairs, a chunk for the frame flow and for both of the chunk code's networks -
+/// `windows` of them a batch, drawn under `seed`.
+const FlowBatchShape = struct {
+    chunk_frames: u32,
+    windows: u32,
+    seed: u64,
+};
+
+/// THE TABLE THE PHASE's NETWORKS TRAIN ON: the takes' examples (`character_flow.FlowExamples`) - the actors' takes
+/// and the falls, then any chosen takes (`ChosenSet`) - and, with chosen takes, the pool their rows make: the table's
+/// rows from `pool_first_row` on, drawn at `pool_share` of every batch (`ExampleWindows.poolLastRows`), its draws the
+/// `paired` windows alone where a refit is paired (`ExampleWindows.pairPool`, `ChosenPairs`). A share of 0: no pool,
+/// every window drawn alike. With a funnel (`lab.FlowReference.funnel`), its draws over the same table push a share of
+/// every batch's windows (`Funnel.pushWindows`) - never a paired one; none, no window pushed.
+const TrainingTable = struct {
+    examples: z.character_flow.FlowExamples,
+    pool_first_row: u32 = 0,
+    pool_share: f32 = 0,
+    paired: []const z.character_flow_kit.PairedWindow = &.{},
+    funnel: ?*const z.character_flow_kit.Funnel = null,
+};
+
+/// A NETWORK's BATCHES AS THE PHASE DRAWS THEM: each update's windows of frames at random speeds - pairs for the
+/// autoencoder, a first frame and a chunk for the flow (`z.character_flow_kit.ExampleWindows`, the recipe's
+/// `timescale_spread`) - drawn on the host under the network's own seed into a batch's room, the table's pool at its
+/// share (`TrainingTable`), and the network's update taken on them: the autoencoder's, or the flow's, its frames at
+/// their speeds encoded by the autoencoder (`KinematicFlow.trainStepTimescaled`). The flow's timing
+/// (`timeFlowUpdate`) takes its updates as its training does. Memory: the windows and their tables with the `gpa`
+/// given to `init`, freed by `deinit`; the table's examples must outlive it.
+const FlowBatches = struct {
+    generator: Random.DefaultPrng,
+    example_windows: z.character_flow_kit.ExampleWindows,
+    windows: []TimescaledWindow,
+    funnel: ?*const z.character_flow_kit.Funnel,
+
+    /// Batches of the windows `shape` says, from `table` - its pool at its share, where it has one.
+    fn init(
+        gpa: Allocator,
+        table: TrainingTable,
+        shape: FlowBatchShape,
+    ) !FlowBatches {
+        const previous_rows: []const u32 = table.examples.previous_rows;
+        const next_rows: []const u32 = table.examples.next_rows;
+        var example_windows: z.character_flow_kit.ExampleWindows =
+            try .init(gpa, previous_rows, next_rows, shape.chunk_frames);
+        errdefer example_windows.deinit(gpa);
+        if (table.pool_share > 0) {
+            example_windows.poolLastRows(table.pool_first_row, table.pool_share);
+        }
+        if (table.paired.len > 0) {
+            example_windows.pairPool(table.paired);
+        }
+        const windows: []TimescaledWindow = try gpa.alloc(TimescaledWindow, shape.windows);
+        const generator: Random.DefaultPrng = .init(shape.seed);
+        const batches: FlowBatches = .{
+            .generator = generator,
+            .example_windows = example_windows,
+            .windows = windows,
+            .funnel = table.funnel,
+        };
+        return batches;
+    }
+
+    fn deinit(batches: *FlowBatches, gpa: Allocator) void {
+        gpa.free(batches.windows);
+        batches.example_windows.deinit(gpa);
+        batches.* = undefined;
+    }
+
+    /// The next batch's windows at their speeds, into `windows` - then a share of them pushed, where the table has a
+    /// funnel. Without one the draws are the windows' alone, as they were before the funnel.
+    fn draw(batches: *FlowBatches, flow: lab.FlowReference) void {
+        const random: Random = batches.generator.random();
+        batches.example_windows.drawTimescaled(random, flow.timescale_spread, batches.windows);
+        const funnel: *const z.character_flow_kit.Funnel = batches.funnel orelse return;
+        funnel.pushWindows(random, batches.windows);
+    }
+};
+
+/// A NETWORK's PROGRESS SAID ON THE CONSOLE (`lab.FlowReference.progress_minutes`): a line at most every `every_ms`,
+/// the first that long after the training's start. A night's queue holds a trainer that says nothing for twenty
+/// minutes hung and ends it (`QueueSettings.most_silent_minutes`) - the sixth night's flows, silent for an hour and a
+/// half while they trained, were ended every time, and every start trained again from nothing.
+const ProgressLines = struct {
+    every_ms: f64,
+    next_ms: f64,
+
+    fn init(every_minutes: f32, started_ms: f64) ProgressLines {
+        const every_ms: f64 = 60000.0 * @as(f64, every_minutes);
+        const lines: ProgressLines = .{ .every_ms = every_ms, .next_ms = started_ms + every_ms };
+        return lines;
+    }
+
+    /// Whether a line is due at `now_ms`; the next one set if it is.
+    fn isDue(self: *ProgressLines, now_ms: f64) bool {
+        if (now_ms < self.next_ms) {
+            return false;
+        }
+        self.next_ms = now_ms + self.every_ms;
+        return true;
+    }
+};
+
+/// HOW WELL THE LATENT REBUILDS THE TAKES (`lab.LatentFitLog`, the annex's bar: under 1 cm a joint): every frame of
+/// the takes - the examples' table - its latent normalised (`latent_statistics`) decoded back on the device a room's
+/// rows at a time (`PoseAutoencoder.decodeRows`), and every joint's gap from the frame itself
+/// (`character_flow.jointGap`). And the rebuilt frames' novelty - each one's distance from the nearest take frame in
+/// `projection`, in the takes' steps: what a rollout that only copied the takes would read, every decoded pose
+/// carrying the latent's own error - the floor a rollout's novelty is read against. Written into `folder` and said.
+/// Memory: scratch with `gpa`, freed before the return.
+fn measureLatentFit(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    autoencoder: *const PoseAutoencoder,
+    latent_statistics: *const z.character_flow_kit.LatentStatistics,
+    examples: z.character_flow.FlowExamples,
+    statistics: z.character_flow.PoseStatistics,
+    parents: []const i32,
+    projection: *const z.character_flow_kit.TakeProjection,
+) !void {
+    const frame_count: usize = examples.frame_count;
+    const pose_width: usize = examples.width;
+    const latent_width: usize = latent_statistics.width;
+    const rebuilt: []f32 = try gpa.alloc(f32, frame_count * pose_width);
+    defer gpa.free(rebuilt);
+    pipe.uploadAt(.acts, autoencoder.latents_at, latent_statistics.normalised);
+    var first: usize = 0;
+    while (first < frame_count) {
+        const rows: usize = @min(autoencoder.decoded_rows, frame_count - first);
+        const latents_at: u32 = autoencoder.latents_at + @as(u32, @intCast(first * latent_width));
+        const out_rows: []f32 = rebuilt[first * pose_width ..][0 .. rows * pose_width];
+        try autoencoder.decodeRows(gpa, pipe, latents_at, @intCast(rows), out_rows);
+        first += rows;
+    }
+    const takes_frames: []const f32 = examples.normalised;
+    const gap: z.character_flow.JointGap =
+        try z.character_flow.jointGap(gpa, statistics, parents, takes_frames, rebuilt);
+    // The rebuilt takes' novelty.
+    const scratch: []f32 = try gpa.alloc(f32, projection.axis_count);
+    defer gpa.free(scratch);
+    var rebuilt_steps_sum: f64 = 0;
+    for (0..frame_count) |frame| {
+        const rebuilt_pose: []const f32 = rebuilt[frame * pose_width ..][0..pose_width];
+        const nearest: z.character_flow_kit.TakeProjection.Nearest = projection.nearestTake(rebuilt_pose, scratch);
+        rebuilt_steps_sum += nearest.steps;
+    }
+    const rebuilt_novelty: f64 = rebuilt_steps_sum / float64(@max(frame_count, 1));
+    const settings: z.character_flow_kit.AutoencoderSettings = autoencoder.settings;
+    var kept_buffer: [16]u8 = undefined;
+    const kept_text: []const u8 = switch (settings.kind) {
+        .trained => "",
+        .weighted_pca => try bufPrint(&kept_buffer, "{d:.5}", .{autoencoder.pca_variance_kept}),
+    };
+    const text: []u8 = try allocPrint(gpa, "{s}{s},{d},{s},{d:.3},{d:.3},{d:.2}\n", .{
+        lab.LatentFitLog.header,
+        @tagName(settings.kind),
+        settings.latent_width,
+        kept_text,
+        gap.mean_centimetres,
+        gap.worst_frame_centimetres,
+        rebuilt_novelty,
+    });
+    defer gpa.free(text);
+    const path: []const u8 = try runFilePath(gpa, folder, .latent_fit);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, text);
+    say(io, "geno_trainer: the latent ({s}, {d}) rebuilds the takes' poses within {d:.2} cm a joint, the worst " ++
+        "frame {d:.2} cm; a rebuilt frame stands {d:.2} steps from the nearest take frame ({s})", .{
+        @tagName(settings.kind),
+        settings.latent_width,
+        gap.mean_centimetres,
+        gap.worst_frame_centimetres,
+        rebuilt_novelty,
+        lab.RunFile.latent_fit.fileName(),
+    });
+}
+
+/// HOW WELL THE CHUNK CODE REBUILDS THE TAKES (`lab.LatentFitLog`, the frame latent's bar: under 1 cm a joint):
+/// `fit_windows` windows of the takes at the data's speed, spread evenly over all of them (`window_first_rows`, their
+/// codes `codes` as the encoder wrote them, `ChunkAutoencoder.encodeWindows`) - each chunk decoded on the host from
+/// its frame before and its code (`ChunkAutoencoder.decodeChunkHost`, the trained weights read back from `pipe`), and
+/// every joint's gap from the takes' own frames (`character_flow.jointGap`). And the rebuilt frames' novelty, as
+/// `measureLatentFit` reads it. Written into `folder` and said. Memory: scratch with `gpa`, freed before the return.
+fn measureChunkFit(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    autoencoder: *const ChunkAutoencoder,
+    window_first_rows: []const u32,
+    codes: []const f32,
+    fit_windows: usize,
+    examples: z.character_flow.FlowExamples,
+    statistics: z.character_flow.PoseStatistics,
+    parents: []const i32,
+    projection: *const z.character_flow_kit.TakeProjection,
+) !void {
+    const settings: z.character_flow_kit.ChunkCodeSettings = autoencoder.settings;
+    const pose_width: usize = examples.width;
+    const chunk_frames: usize = settings.chunk_frames;
+    const code_width: usize = settings.code_width;
+    const chunk_floats: usize = chunk_frames * pose_width;
+    const window_count: usize = window_first_rows.len;
+    const measured_windows: usize = @min(fit_windows, window_count);
+    if (measured_windows == 0) {
+        say(io, "geno_trainer: the chunk code's fit not measured - no window of the takes holds a chunk", .{});
+        return;
+    }
+    const host_params: []f32 = try gpa.alloc(f32, autoencoder.decoder.paramsEnd());
+    defer gpa.free(host_params);
+    try autoencoder.readWeights(gpa, pipe, host_params);
+    var scratch: ChunkAutoencoder.DecodeScratch = try .init(gpa, autoencoder.*);
+    defer scratch.deinit(gpa);
+    const takes_frames: []f32 = try gpa.alloc(f32, measured_windows * chunk_floats);
+    defer gpa.free(takes_frames);
+    const rebuilt: []f32 = try gpa.alloc(f32, measured_windows * chunk_floats);
+    defer gpa.free(rebuilt);
+    for (0..measured_windows) |measured| {
+        const window: usize = (measured * window_count) / measured_windows;
+        const first_row: usize = window_first_rows[window];
+        const frame_before: []const f32 = examples.rowOf(first_row);
+        const code: []const f32 = codes[window * code_width ..][0..code_width];
+        const rebuilt_chunk: []f32 = rebuilt[measured * chunk_floats ..][0..chunk_floats];
+        autoencoder.decodeChunkHost(host_params, frame_before, code, statistics.spreads, scratch, rebuilt_chunk);
+        // The chunk's own frames: the rows after the first, as the window reads them at the data's speed.
+        for (0..chunk_frames) |chunk_frame| {
+            const take_frame_at: usize = measured * chunk_floats + chunk_frame * pose_width;
+            const take_frame: []f32 = takes_frames[take_frame_at..][0..pose_width];
+            @memcpy(take_frame, examples.rowOf(first_row + 1 + chunk_frame));
+        }
+    }
+    const gap: z.character_flow.JointGap =
+        try z.character_flow.jointGap(gpa, statistics, parents, takes_frames, rebuilt);
+    // The rebuilt chunks' novelty.
+    const projected: []f32 = try gpa.alloc(f32, projection.axis_count);
+    defer gpa.free(projected);
+    const rebuilt_frames: usize = measured_windows * chunk_frames;
+    var rebuilt_steps_sum: f64 = 0;
+    for (0..rebuilt_frames) |frame| {
+        const rebuilt_pose: []const f32 = rebuilt[frame * pose_width ..][0..pose_width];
+        const nearest: z.character_flow_kit.TakeProjection.Nearest = projection.nearestTake(rebuilt_pose, projected);
+        rebuilt_steps_sum += nearest.steps;
+    }
+    const rebuilt_novelty: f64 = rebuilt_steps_sum / float64(rebuilt_frames);
+    const text: []u8 = try allocPrint(gpa, "{s}chunk_code,{d},,{d:.3},{d:.3},{d:.2}\n", .{
+        lab.LatentFitLog.header,
+        code_width,
+        gap.mean_centimetres,
+        gap.worst_frame_centimetres,
+        rebuilt_novelty,
+    });
+    defer gpa.free(text);
+    const path: []const u8 = try runFilePath(gpa, folder, .latent_fit);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, text);
+    say(io, "geno_trainer: the chunk code ({d} for {d} frames) rebuilds the takes' chunks within {d:.2} cm a joint, " ++
+        "the worst frame {d:.2} cm, over {d} of its {d} windows; a rebuilt frame stands {d:.2} steps from the " ++
+        "nearest take frame ({s})", .{
+        code_width,
+        chunk_frames,
+        gap.mean_centimetres,
+        gap.worst_frame_centimetres,
+        measured_windows,
+        window_count,
+        rebuilt_novelty,
+        lab.RunFile.latent_fit.fileName(),
+    });
+}
+
+// ---- The flow's networks ----
+//
+// The flow in either of its spaces - a frame's latent, or a chunk's code - with the autoencoder that makes the space.
+
+/// THE FLOW's NETWORKS IN THE FRAME LATENT (`lab.FlowReference.space`, `.frame_latent`): the reference's - the pose
+/// autoencoder, trained or the poses' weighted principal axes solved, and the kinematic flow over its latent, each
+/// frame's latent drawn from the latent of the frame before. Its space is made once the autoencoder is: every frame
+/// encoded, the latents' statistics (`makeSpace`). A rollout's start pose is encoded on the device and its frames
+/// decoded (`samplePoses`). One of the two spaces `FlowNetworks` holds; `ChunkCodeNetworks` answers the same calls.
+const FrameLatentNetworks = struct {
+    autoencoder: PoseAutoencoder,
+    kinematic_flow: KinematicFlow,
+    /// Every frame's latent, normalised, and their statistics (`makeSpace`) - none before.
+    latent_statistics: ?LatentStatistics = null,
+
+    /// Both networks laid out in `layout`, the autoencoder first, with room to decode every rollout of
+    /// `rollout_shape` at once. Memory: the networks' lists in `arena`.
+    fn init(
+        arena: Allocator,
+        layout: *z.kit_mlp.KitLayout,
+        frame_count: u32,
+        pose_width: u32,
+        flow: lab.FlowReference,
+        rollout_shape: z.character_flow_kit.RolloutShape,
+    ) !FrameLatentNetworks {
+        const decoded_rows: u32 = rollout_shape.rollouts * rollout_shape.frames;
+        const autoencoder: PoseAutoencoder =
+            try .init(arena, layout, frame_count, pose_width, flow.autoencoder, decoded_rows);
+        const latent_width: u32 = flow.autoencoder.latent_width;
+        const kinematic_flow: KinematicFlow = .init(layout, frame_count, latent_width, flow.network, rollout_shape);
+        const networks: FrameLatentNetworks = .{ .autoencoder = autoencoder, .kinematic_flow = kinematic_flow };
+        return networks;
+    }
+
+    fn deinit(networks: *FrameLatentNetworks, gpa: Allocator) void {
+        if (networks.latent_statistics) |*latents| {
+            latents.deinit(gpa);
+        }
+        networks.* = undefined;
+    }
+
+    /// The autoencoder's start on `pipe` (`PoseAutoencoder.upload`): its first weights, or the principal axes
+    /// solved; the takes' table and the pose's numbers.
+    fn uploadStart(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        examples: z.character_flow.FlowExamples,
+        statistics: z.character_flow.PoseStatistics,
+        weights: []const f32,
+    ) !void {
+        try networks.autoencoder.upload(gpa, pipe, examples.normalised, statistics, weights);
+    }
+
+    /// The phase's networks said: the takes, the autoencoder or the principal axes, the flow over the latent, and
+    /// the flow's form.
+    fn sayShape(
+        networks: FrameLatentNetworks,
+        io: Io,
+        flow: lab.FlowReference,
+        database_takes: usize,
+        fall_count: usize,
+        frame_count: u32,
+        pose_width: u32,
+    ) void {
+        const autoencoder: PoseAutoencoder = networks.autoencoder;
+        const flow_parameters: u32 = networks.kinematic_flow.network.parameter_count;
+        const latent_width: u32 = flow.autoencoder.latent_width;
+        switch (flow.autoencoder.kind) {
+            .trained => {
+                const autoencoder_parameters: u32 = autoencoder.decoder.paramsEnd() - autoencoder.encoder.paramsStart();
+                say(io, "geno_trainer: the kinematic flow on the minute's takes, the get-up database's ({d}) and " ++
+                    "{d} falls, and their mirror images - {d} frames of {d} numbers, read at speeds of spread " ++
+                    "{d:.2}; the autoencoder {d} parameters, the flow {d} over its latent of {d}; {d:.2} h", .{
+                    database_takes,
+                    fall_count,
+                    frame_count,
+                    pose_width,
+                    flow.timescale_spread,
+                    autoencoder_parameters,
+                    flow_parameters,
+                    latent_width,
+                    flow.hours,
+                });
+            },
+            .weighted_pca => {
+                const kept_percent: f32 = 100 * autoencoder.pca_variance_kept;
+                say(io, "geno_trainer: the kinematic flow on the minute's takes, the get-up database's ({d}) and " ++
+                    "{d} falls, and their mirror images - {d} frames of {d} numbers, read at speeds of spread " ++
+                    "{d:.2}; their {d} weighted principal axes, {d:.3}% of the weighted variance, the flow {d} " ++
+                    "parameters over them; {d:.2} h", .{
+                    database_takes,
+                    fall_count,
+                    frame_count,
+                    pose_width,
+                    flow.timescale_spread,
+                    latent_width,
+                    kept_percent,
+                    flow_parameters,
+                    flow.hours,
+                });
+            },
+        }
+        // The flow's form (`KinematicFlowSettings`): the frames a sample makes, the share of the way to each frame's
+        // projection, the path's point as the network reads it.
+        const form: z.character_flow_kit.KinematicFlowSettings = flow.network;
+        const path_reading: []const u8 = if (form.path_scaling) "at one size at every time" else "as it is";
+        say(io, "geno_trainer: the flow's form - {d} frames a sample, each 1/{d} of the way from the frame before " ++
+            "to its projection, the path's point read {s}", .{
+            form.chunk_frames,
+            form.projection_frames,
+            path_reading,
+        });
+    }
+
+    /// THE AUTOENCODER OF ANOTHER RUN's FILE (`lab.FlowReference.start_from`; `file_bytes` read from `path`) in place
+    /// of the start's: taken as it is and trained no further - its latent is the space the file's flow was trained
+    /// in. Refused, said, where the file holds no autoencoder of this shape (`readStartBlock`). Memory: scratch with
+    /// `gpa`, freed before the return.
+    fn readAutoencoderFile(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        file_bytes: []const u8,
+        path: []const u8,
+    ) !void {
+        const names: FlowBlockNames = .{};
+        const file_weights: []f32 = try gpa.alloc(f32, networks.autoencoder.weightCount());
+        defer gpa.free(file_weights);
+        const shape: [4]u32 = networks.autoencoder.weightShape();
+        try readStartBlock(io, file_bytes, path, names.autoencoder, &shape, file_weights);
+        networks.autoencoder.uploadWeights(pipe, file_weights);
+    }
+
+    /// Whether the autoencoder trains before the flow: a trained one does; the principal axes are solved.
+    fn trainsAutoencoder(networks: FrameLatentNetworks) bool {
+        return networks.autoencoder.settings.kind == .trained;
+    }
+
+    /// The autoencoder's batches: pairs, a frame and the one after it.
+    fn autoencoderBatch(networks: FrameLatentNetworks) FlowBatchShape {
+        const settings: z.character_flow_kit.AutoencoderSettings = networks.autoencoder.settings;
+        return .{ .chunk_frames = 1, .windows = settings.batch_pairs, .seed = settings.seed };
+    }
+
+    fn trainAutoencoderStep(
+        networks: *FrameLatentNetworks,
+        pipe: *z.Compute(zn_mlp),
+        windows: []const TimescaledWindow,
+    ) void {
+        networks.autoencoder.trainStep(pipe, windows);
+    }
+
+    /// The last update's loss, recorded and read back: the device has finished every update recorded so far.
+    fn readAutoencoderLoss(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !f32 {
+        networks.autoencoder.recordLoss(pipe);
+        return networks.autoencoder.readLoss(gpa, pipe);
+    }
+
+    fn autoencoderRateAt(networks: FrameLatentNetworks, update: u32) f32 {
+        return networks.autoencoder.settings.rateAt(update);
+    }
+
+    fn autoencoderSteps(networks: FrameLatentNetworks) u32 {
+        return networks.autoencoder.settings.training_steps;
+    }
+
+    fn setAutoencoderSteps(networks: *FrameLatentNetworks, steps: u32) void {
+        networks.autoencoder.settings.training_steps = steps;
+    }
+
+    /// THE FLOW STARTED ON FRAMES OF NO MATTER, for its update to be timed before anything trains (`timeFlowUpdate`):
+    /// every latent zero, every spread 1, every goal none. The flow is started over on its own frames before it trains
+    /// (`uploadFlow`). Memory: scratch with `gpa`, freed before the return.
+    fn uploadTimingFlow(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        const kinematic_flow: *KinematicFlow = &networks.kinematic_flow;
+        const width: usize = kinematic_flow.frame_width;
+        const frames: []f32 = try gpa.alloc(f32, @as(usize, kinematic_flow.frame_count) * width);
+        defer gpa.free(frames);
+        @memset(frames, 0);
+        const spreads: []f32 = try gpa.alloc(f32, width);
+        defer gpa.free(spreads);
+        @memset(spreads, 1);
+        const bounds: []const f32 = frames[0..width];
+        const goals: []f32 = try gpa.alloc(f32, @as(usize, kinematic_flow.frame_count) * KinematicFlow.goal_width);
+        defer gpa.free(goals);
+        @memset(goals, 0);
+        try kinematic_flow.upload(gpa, pipe, frames, goals, spreads, bounds, bounds);
+    }
+
+    /// The flow's batches: windows of a frame and its chunk.
+    fn flowBatch(networks: FrameLatentNetworks) FlowBatchShape {
+        const settings: z.character_flow_kit.KinematicFlowSettings = networks.kinematic_flow.settings;
+        return .{ .chunk_frames = settings.chunk_frames, .windows = settings.batch_rows, .seed = settings.seed };
+    }
+
+    /// The flow's update on `windows`, encoded by the autoencoder at their speeds
+    /// (`KinematicFlow.trainStepTimescaled`).
+    fn trainFlowStep(
+        networks: *FrameLatentNetworks,
+        pipe: *z.Compute(zn_mlp),
+        windows: []const TimescaledWindow,
+    ) void {
+        networks.kinematic_flow.trainStepTimescaled(pipe, &networks.autoencoder, windows);
+    }
+
+    /// The last update's loss, recorded and read back: the device has finished every update recorded so far.
+    fn readFlowLoss(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !f32 {
+        networks.kinematic_flow.recordLoss(pipe);
+        return networks.kinematic_flow.readLoss(gpa, pipe);
+    }
+
+    fn flowRateAt(networks: FrameLatentNetworks, update: u32) f32 {
+        return networks.kinematic_flow.settings.rateAt(update);
+    }
+
+    fn flowSteps(networks: FrameLatentNetworks) u32 {
+        return networks.kinematic_flow.settings.training_steps;
+    }
+
+    fn setFlowSteps(networks: *FrameLatentNetworks, steps: u32) void {
+        networks.kinematic_flow.settings.training_steps = steps;
+    }
+
+    fn flowParameterCount(networks: FrameLatentNetworks) u32 {
+        return networks.kinematic_flow.network.parameter_count;
+    }
+
+    /// THE SPACE MADE, once the autoencoder is trained or read: every frame encoded on `pipe`
+    /// (`PoseAutoencoder.encodeFrames`), the latents' statistics kept (`LatentStatistics`) and uploaded for the
+    /// flow's batches, and how well the latent rebuilds the takes measured (`measureLatentFit`). Memory: the
+    /// statistics with `gpa`, freed by `deinit`; the latents freed before the return.
+    fn makeSpace(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        pipe: *z.Compute(zn_mlp),
+        examples: z.character_flow.FlowExamples,
+        statistics: z.character_flow.PoseStatistics,
+        parents: []const i32,
+        projection: *const z.character_flow_kit.TakeProjection,
+    ) !void {
+        const latent_width: u32 = networks.kinematic_flow.frame_width;
+        const latents: []f32 = try gpa.alloc(f32, examples.frame_count * latent_width);
+        defer gpa.free(latents);
+        try networks.autoencoder.encodeFrames(gpa, pipe, latents);
+        const latent_statistics: LatentStatistics = try .ofLatents(gpa, latents, latent_width);
+        networks.latent_statistics = latent_statistics;
+        try networks.autoencoder.uploadLatentStatistics(gpa, pipe, latent_statistics);
+        const autoencoder: *const PoseAutoencoder = &networks.autoencoder;
+        const kept: *const LatentStatistics = &networks.latent_statistics.?;
+        try measureLatentFit(gpa, io, folder, pipe, autoencoder, kept, examples, statistics, parents, projection);
+    }
+
+    /// THE FLOW STARTED OVER on its own frames (`KinematicFlow.upload`): every frame's latent, normalised, and its rise
+    /// goal (`rise_goals`); the latents' spreads and bounds. After `makeSpace`.
+    fn uploadFlow(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        rise_goals: []const f32,
+    ) !void {
+        const latents: LatentStatistics = networks.latent_statistics.?;
+        const normalised: []const f32 = latents.normalised;
+        const spreads: []const f32 = latents.spreads;
+        try networks.kinematic_flow.upload(gpa, pipe, normalised, rise_goals, spreads, latents.lowest, latents.highest);
+    }
+
+    /// The flow of another run's file in place of the untrained one (`uploadFlowFromFile`: widened to the rise goal
+    /// where it was trained before it).
+    fn readFlowFile(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        file_bytes: []const u8,
+        path: []const u8,
+    ) !void {
+        try uploadFlowFromFile(gpa, io, pipe, &networks.kinematic_flow, file_bytes, path);
+    }
+
+    /// BOTH NETWORKS KEPT (`writeFlowFile`): their weights read back from `pipe`, each at its own place of one params
+    /// array reaching past both; the autoencoder's block, then the flow's. Memory: scratch with `gpa`, freed before
+    /// the return.
+    fn writeNetworks(
+        networks: FrameLatentNetworks,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        const autoencoder: PoseAutoencoder = networks.autoencoder;
+        const kinematic_flow: KinematicFlow = networks.kinematic_flow;
+        const autoencoder_start: u32 = autoencoder.encoder.paramsStart();
+        const autoencoder_end: u32 = autoencoder.decoder.paramsEnd();
+        const flow_start: u32 = kinematic_flow.network.params_start;
+        const flow_end: u32 = flow_start + kinematic_flow.network.parameter_count;
+        const host_params: []f32 = try gpa.alloc(f32, @max(autoencoder_end, flow_end));
+        defer gpa.free(host_params);
+        try autoencoder.readWeights(gpa, pipe, host_params);
+        try kinematic_flow.readWeights(gpa, pipe, host_params);
+        const names: FlowBlockNames = .{};
+        const autoencoder_shape: [4]u32 = autoencoder.weightShape();
+        const flow_shape: FlowWeightShape = kinematic_flow.weightShape();
+        const blocks = [2]NetworkFile.Block{
+            .{
+                .name = names.autoencoder,
+                .shape = &autoencoder_shape,
+                .numbers = host_params[autoencoder_start..autoencoder_end],
+            },
+            .{ .name = names.flow, .shape = &flow_shape, .numbers = host_params[flow_start..flow_end] },
+        };
+        try writeFlowFile(gpa, io, folder, &blocks);
+    }
+
+    fn rolloutShape(networks: FrameLatentNetworks) z.character_flow_kit.RolloutShape {
+        return networks.kinematic_flow.rollout_shape;
+    }
+
+    fn rolloutNoiseFloatsFor(networks: FrameLatentNetworks, frame_count: u32) usize {
+        return networks.kinematic_flow.rolloutNoiseFloatsFor(frame_count);
+    }
+
+    fn drawRolloutNoise(
+        networks: FrameLatentNetworks,
+        rollout_noise: z.character_flow_kit.RolloutNoise,
+        random: Random,
+        out_noise: []f32,
+    ) void {
+        networks.kinematic_flow.drawRolloutNoise(rollout_noise, random, out_noise);
+    }
+
+    /// ROLLOUTS SAMPLED FROM POSES, read back as poses: each start - a normalised pose, `start_poses` a rollout's after
+    /// another - encoded on the device (`PoseAutoencoder.encodePoses`) and normalised as the table's latents are; the
+    /// latents sampled side by side (`KinematicFlow.sampleRollouts`, `goals`, `noise` for the frames `out_poses`
+    /// holds); every frame decoded on the device (`PoseAutoencoder.decodeRows`) into `out_poses`
+    /// ([frame][rollout][number]). A rollout's first frame is its start encoded and decoded - the latent's own
+    /// rebuilding of it. After `makeSpace`. Memory: scratch with `gpa`, freed before the return.
+    fn samplePoses(
+        networks: *FrameLatentNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        start_poses: []const f32,
+        goals: z.character_flow_kit.RolloutGoals,
+        noise: []const f32,
+        out_poses: []f32,
+    ) !void {
+        const latents: LatentStatistics = networks.latent_statistics.?;
+        const kinematic_flow: *const KinematicFlow = &networks.kinematic_flow;
+        const rollout_count: usize = kinematic_flow.rollout_shape.rollouts;
+        const latent_width: usize = kinematic_flow.frame_width;
+        const pose_width: usize = start_poses.len / rollout_count;
+        const frame_count: usize = out_poses.len / (rollout_count * pose_width);
+        const raw_starts: []f32 = try gpa.alloc(f32, rollout_count * latent_width);
+        defer gpa.free(raw_starts);
+        try networks.autoencoder.encodePoses(gpa, pipe, start_poses, raw_starts);
+        const starts: []f32 = try gpa.alloc(f32, rollout_count * latent_width);
+        defer gpa.free(starts);
+        latents.normaliseLatents(raw_starts, starts);
+        const latent_frames: []f32 = try gpa.alloc(f32, frame_count * rollout_count * latent_width);
+        defer gpa.free(latent_frames);
+        try kinematic_flow.sampleRollouts(gpa, pipe, starts, goals, noise, latent_frames);
+        const rows: u32 = @intCast(frame_count * rollout_count);
+        try networks.autoencoder.decodeRows(gpa, pipe, kinematic_flow.rollout_frames_at, rows, out_poses);
+    }
+};
+
+/// EVERY WINDOW OF THE TAKES, by its first row: each pair of `examples` whose range holds a chunk of `chunk_frames`
+/// frames after its frame before (`ExampleWindows.eligible`) gives the table row of that frame before. What the chunk
+/// code's space is measured over - every window encoded at the data's speed (`ChunkAutoencoder.encodeWindows`), the
+/// codes' statistics taken - in the phase (`ChunkCodeNetworks.makeSpace`) and beside the tracker (`keptChunkCodeOf`)
+/// alike. Memory: the rows with `gpa`, the caller's; the windows' scratch freed before the return.
+fn chunkWindowFirstRows(
+    gpa: Allocator,
+    examples: z.character_flow.FlowExamples,
+    chunk_frames: u32,
+) ![]u32 {
+    const previous_rows: []const u32 = examples.previous_rows;
+    const next_rows: []const u32 = examples.next_rows;
+    var windows: z.character_flow_kit.ExampleWindows = try .init(gpa, previous_rows, next_rows, chunk_frames);
+    defer windows.deinit(gpa);
+    const first_rows: []u32 = try gpa.alloc(u32, windows.eligible.len);
+    for (first_rows, windows.eligible) |*first_row, pair| {
+        first_row.* = previous_rows[pair];
+    }
+    return first_rows;
+}
+
+/// THE FLOW's NETWORKS IN THE CHUNK CODE (`lab.FlowReference.space`, `.chunk_code`): the chunk autoencoder and the flow
+/// over its codes (`character_flow_kit`'s head, "THE CHUNK CODE"), a chunk's code drawn after the frame before the
+/// chunk as it is. Its space is made once the autoencoder is trained: every window of the takes encoded, the codes'
+/// statistics (`makeSpace`). A rollout begins at its start pose itself, and its chunks are decoded on the device as
+/// they are drawn (`samplePoses`). One of the two spaces `FlowNetworks` holds; `FrameLatentNetworks` answers the same
+/// calls.
+const ChunkCodeNetworks = struct {
+    autoencoder: ChunkAutoencoder,
+    code_flow: ChunkCodeFlow,
+    /// Every window's code at the data's speed and their statistics (`makeSpace`) - none before.
+    code_statistics: ?LatentStatistics = null,
+
+    /// The windows `makeSpace` decodes on the host to measure the code's fit (`measureChunkFit`): a few thousand
+    /// frames, spread over the takes.
+    const fit_windows: usize = 512;
+
+    /// Both networks laid out in `layout`, the chunk autoencoder first, the flow with room for the rollouts of
+    /// `rollout_shape`. Memory: the networks' lists in `arena`.
+    fn init(
+        arena: Allocator,
+        layout: *z.kit_mlp.KitLayout,
+        frame_count: u32,
+        pose_width: u32,
+        flow: lab.FlowReference,
+        rollout_shape: z.character_flow_kit.RolloutShape,
+    ) !ChunkCodeNetworks {
+        const autoencoder: ChunkAutoencoder = try .init(arena, layout, frame_count, pose_width, flow.chunk_code);
+        const code_flow: ChunkCodeFlow = .init(layout, autoencoder, flow.network, rollout_shape);
+        const networks: ChunkCodeNetworks = .{ .autoencoder = autoencoder, .code_flow = code_flow };
+        return networks;
+    }
+
+    fn deinit(networks: *ChunkCodeNetworks, gpa: Allocator) void {
+        if (networks.code_statistics) |*codes| {
+            codes.deinit(gpa);
+        }
+        networks.* = undefined;
+    }
+
+    /// The chunk autoencoder's start on `pipe` (`ChunkAutoencoder.upload`): its first weights, the takes' table and
+    /// the pose's numbers.
+    fn uploadStart(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        examples: z.character_flow.FlowExamples,
+        statistics: z.character_flow.PoseStatistics,
+        weights: []const f32,
+    ) !void {
+        try networks.autoencoder.upload(gpa, pipe, examples.normalised, statistics, weights);
+    }
+
+    /// The phase's networks said: the takes, the chunk autoencoder and its code, the flow over the codes, and how a
+    /// code is drawn.
+    fn sayShape(
+        networks: ChunkCodeNetworks,
+        io: Io,
+        flow: lab.FlowReference,
+        database_takes: usize,
+        fall_count: usize,
+        frame_count: u32,
+        pose_width: u32,
+    ) void {
+        const settings: z.character_flow_kit.ChunkCodeSettings = networks.autoencoder.settings;
+        say(io, "geno_trainer: the kinematic flow on the minute's takes, the get-up database's ({d}) and {d} falls, " ++
+            "and their mirror images - {d} frames of {d} numbers, read at speeds of spread {d:.2}; the chunk " ++
+            "autoencoder {d} parameters, a code of {d} for {d} frames; the flow {d} over the codes; {d:.2} h", .{
+            database_takes,
+            fall_count,
+            frame_count,
+            pose_width,
+            flow.timescale_spread,
+            networks.autoencoder.weightCount(),
+            settings.code_width,
+            settings.chunk_frames,
+            networks.code_flow.network.parameter_count,
+            flow.hours,
+        });
+        const path_reading: []const u8 = if (flow.network.path_scaling) "at one size at every time" else "as it is";
+        say(io, "geno_trainer: the flow's form - a chunk's code drawn whole after the frame before it, decoded with " ++
+            "it into {d} frames; the path's point read {s}", .{ settings.chunk_frames, path_reading });
+    }
+
+    /// THE CHUNK AUTOENCODER OF ANOTHER RUN's FILE (`lab.FlowReference.start_from`; `file_bytes` read from `path`) in
+    /// place of the start's: taken as it is and trained no further - its codes are the space the file's flow was
+    /// trained in. Refused, said, where the file holds no chunk autoencoder of this shape (`readStartBlock`). Memory:
+    /// scratch with `gpa`, freed before the return.
+    fn readAutoencoderFile(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        file_bytes: []const u8,
+        path: []const u8,
+    ) !void {
+        const names: FlowBlockNames = .{};
+        const file_weights: []f32 = try gpa.alloc(f32, networks.autoencoder.weightCount());
+        defer gpa.free(file_weights);
+        const shape: [5]u32 = networks.autoencoder.weightShape();
+        try readStartBlock(io, file_bytes, path, names.chunk_autoencoder, &shape, file_weights);
+        networks.autoencoder.uploadWeights(pipe, file_weights);
+    }
+
+    /// The chunk autoencoder always trains before the flow.
+    fn trainsAutoencoder(networks: ChunkCodeNetworks) bool {
+        _ = networks;
+        return true;
+    }
+
+    /// The autoencoder's batches: windows of a frame and its chunk.
+    fn autoencoderBatch(networks: ChunkCodeNetworks) FlowBatchShape {
+        const settings: z.character_flow_kit.ChunkCodeSettings = networks.autoencoder.settings;
+        return .{ .chunk_frames = settings.chunk_frames, .windows = settings.batch_windows, .seed = settings.seed };
+    }
+
+    fn trainAutoencoderStep(
+        networks: *ChunkCodeNetworks,
+        pipe: *z.Compute(zn_mlp),
+        windows: []const TimescaledWindow,
+    ) void {
+        networks.autoencoder.trainStep(pipe, windows);
+    }
+
+    /// The last update's loss, recorded and read back: the device has finished every update recorded so far.
+    fn readAutoencoderLoss(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !f32 {
+        networks.autoencoder.recordLoss(pipe);
+        return networks.autoencoder.readLoss(gpa, pipe);
+    }
+
+    fn autoencoderRateAt(networks: ChunkCodeNetworks, update: u32) f32 {
+        return networks.autoencoder.settings.rateAt(update);
+    }
+
+    fn autoencoderSteps(networks: ChunkCodeNetworks) u32 {
+        return networks.autoencoder.settings.training_steps;
+    }
+
+    fn setAutoencoderSteps(networks: *ChunkCodeNetworks, steps: u32) void {
+        networks.autoencoder.settings.training_steps = steps;
+    }
+
+    /// THE FLOW STARTED ON CODES OF NO MATTER, for its update to be timed before anything trains (`timeFlowUpdate`):
+    /// the codes read as the encoder writes them (every scale 1, every offset 0), every code spread 1, every bound 0,
+    /// every goal none. The codes' own statistics replace them (`makeSpace`), and the flow is started over before it
+    /// trains (`uploadFlow`). Memory: scratch with `gpa`, freed before the return.
+    fn uploadTimingFlow(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        const code_width: usize = networks.code_flow.code_width;
+        const ones: []f32 = try gpa.alloc(f32, code_width);
+        defer gpa.free(ones);
+        @memset(ones, 1);
+        const zeros: []f32 = try gpa.alloc(f32, code_width);
+        defer gpa.free(zeros);
+        @memset(zeros, 0);
+        try networks.autoencoder.uploadCodeStatistics(gpa, pipe, ones, zeros);
+        const goal_floats: usize = @as(usize, networks.code_flow.frame_count) * ChunkCodeFlow.goal_width;
+        const goals: []f32 = try gpa.alloc(f32, goal_floats);
+        defer gpa.free(goals);
+        @memset(goals, 0);
+        try networks.code_flow.upload(gpa, pipe, goals, ones, zeros, zeros);
+    }
+
+    /// The flow's batches: windows of a frame and its chunk, the chunk the autoencoder's.
+    fn flowBatch(networks: ChunkCodeNetworks) FlowBatchShape {
+        const settings: z.character_flow_kit.KinematicFlowSettings = networks.code_flow.settings;
+        const chunk_frames: u32 = networks.autoencoder.settings.chunk_frames;
+        return .{ .chunk_frames = chunk_frames, .windows = settings.batch_rows, .seed = settings.seed };
+    }
+
+    /// The flow's update on `windows`, their codes encoded at their speeds (`ChunkCodeFlow.trainStep`).
+    fn trainFlowStep(
+        networks: *ChunkCodeNetworks,
+        pipe: *z.Compute(zn_mlp),
+        windows: []const TimescaledWindow,
+    ) void {
+        networks.code_flow.trainStep(pipe, &networks.autoencoder, windows);
+    }
+
+    /// The last update's loss, recorded and read back: the device has finished every update recorded so far.
+    fn readFlowLoss(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !f32 {
+        networks.code_flow.recordLoss(pipe);
+        return networks.code_flow.readLoss(gpa, pipe);
+    }
+
+    fn flowRateAt(networks: ChunkCodeNetworks, update: u32) f32 {
+        return networks.code_flow.settings.rateAt(update);
+    }
+
+    fn flowSteps(networks: ChunkCodeNetworks) u32 {
+        return networks.code_flow.settings.training_steps;
+    }
+
+    fn setFlowSteps(networks: *ChunkCodeNetworks, steps: u32) void {
+        networks.code_flow.settings.training_steps = steps;
+    }
+
+    fn flowParameterCount(networks: ChunkCodeNetworks) u32 {
+        return networks.code_flow.network.parameter_count;
+    }
+
+    /// THE SPACE MADE, once the chunk autoencoder is trained or read: every window of the takes at the data's speed -
+    /// each pair's first row whose range holds a chunk after it (`ExampleWindows`) - encoded on `pipe`
+    /// (`ChunkAutoencoder.encodeWindows`); the codes' statistics kept (`LatentStatistics`) and uploaded for the flow's
+    /// batches and for decoding its samples; and how well the code rebuilds the takes measured (`measureChunkFit`).
+    /// Memory: the statistics with `gpa`, freed by `deinit`; the windows and codes freed before the return.
+    fn makeSpace(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        pipe: *z.Compute(zn_mlp),
+        examples: z.character_flow.FlowExamples,
+        statistics: z.character_flow.PoseStatistics,
+        parents: []const i32,
+        projection: *const z.character_flow_kit.TakeProjection,
+    ) !void {
+        const settings: z.character_flow_kit.ChunkCodeSettings = networks.autoencoder.settings;
+        const code_width: usize = settings.code_width;
+        const first_rows: []u32 = try chunkWindowFirstRows(gpa, examples, settings.chunk_frames);
+        defer gpa.free(first_rows);
+        const codes: []f32 = try gpa.alloc(f32, first_rows.len * code_width);
+        defer gpa.free(codes);
+        try networks.autoencoder.encodeWindows(gpa, pipe, first_rows, codes);
+        const code_statistics: LatentStatistics = try .ofLatents(gpa, codes, @intCast(code_width));
+        networks.code_statistics = code_statistics;
+        try networks.autoencoder.uploadCodeStatistics(gpa, pipe, code_statistics.scales, code_statistics.offsets);
+        const autoencoder: *const ChunkAutoencoder = &networks.autoencoder;
+        try measureChunkFit(
+            gpa,
+            io,
+            folder,
+            pipe,
+            autoencoder,
+            first_rows,
+            codes,
+            fit_windows,
+            examples,
+            statistics,
+            parents,
+            projection,
+        );
+    }
+
+    /// THE FLOW STARTED OVER (`ChunkCodeFlow.upload`): every frame's rise goal (`rise_goals`), the codes' spreads and
+    /// bounds. After `makeSpace`.
+    fn uploadFlow(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        rise_goals: []const f32,
+    ) !void {
+        const codes: LatentStatistics = networks.code_statistics.?;
+        try networks.code_flow.upload(gpa, pipe, rise_goals, codes.spreads, codes.lowest, codes.highest);
+    }
+
+    /// THE FLOW OF ANOTHER RUN's FILE in place of the untrained one: its block as this flow lays it out and reads it
+    /// (`ChunkCodeFlow.weightShape`); or, for a mean flow, a plain flow's block (`ChunkCodeFlow.plainWeightShape`) -
+    /// its weights widened by the jump's and the gain's columns at zero, the warm start
+    /// (`ChunkCodeFlow.uploadPlainWeights`), said. A block of any other shape is refused, said (`readStartBlock`).
+    /// Memory: scratch with `gpa`, freed before the return.
+    fn readFlowFile(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        file_bytes: []const u8,
+        path: []const u8,
+    ) !void {
+        const names: FlowBlockNames = .{};
+        const code_flow: ChunkCodeFlow = networks.code_flow;
+        const weights: []f32 = try gpa.alloc(f32, code_flow.network.parameter_count);
+        defer gpa.free(weights);
+        const shape: [9]u32 = code_flow.weightShape();
+        if (NetworkFile.readBlock(file_bytes, names.code_flow, &shape, weights)) {
+            code_flow.uploadWeights(pipe, weights);
+            return;
+        } else |err| {
+            // A missing block, or no file of networks at all, is said as every refusal of a start file is - and so is
+            // a block of another shape for a flow that is no mean flow, which no warm start serves.
+            const is_warm_startable: bool = err == error.BlockShapeDiffers and code_flow.settings.mean_flow;
+            if (!is_warm_startable) {
+                return readStartBlock(io, file_bytes, path, names.code_flow, &shape, weights);
+            }
+        }
+        const plain_weights: []f32 = try gpa.alloc(f32, code_flow.plainWeightCount());
+        defer gpa.free(plain_weights);
+        const plain_shape: [9]u32 = code_flow.plainWeightShape();
+        try readStartBlock(io, file_bytes, path, names.code_flow, &plain_shape, plain_weights);
+        try code_flow.uploadPlainWeights(gpa, pipe, plain_weights);
+        say(io, "geno_trainer: the file's flow is a plain flow - its {d} weights taken with the mean flow's columns " ++
+            "at zero, so it says the plain flow's velocity at every jump until training teaches it the jumps ({s})", .{
+            plain_weights.len,
+            path,
+        });
+    }
+
+    /// BOTH NETWORKS KEPT (`writeFlowFile`): their weights read back from `pipe`, each at its own place of one params
+    /// array reaching past both; the chunk autoencoder's block, then the code flow's. Memory: scratch with `gpa`,
+    /// freed before the return.
+    fn writeNetworks(
+        networks: ChunkCodeNetworks,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        const autoencoder: ChunkAutoencoder = networks.autoencoder;
+        const code_flow: ChunkCodeFlow = networks.code_flow;
+        const autoencoder_start: u32 = autoencoder.encoder.paramsStart();
+        const autoencoder_end: u32 = autoencoder.decoder.paramsEnd();
+        const flow_start: u32 = code_flow.network.params_start;
+        const flow_end: u32 = flow_start + code_flow.network.parameter_count;
+        const host_params: []f32 = try gpa.alloc(f32, @max(autoencoder_end, flow_end));
+        defer gpa.free(host_params);
+        try autoencoder.readWeights(gpa, pipe, host_params);
+        try code_flow.readWeights(gpa, pipe, host_params);
+        const names: FlowBlockNames = .{};
+        const autoencoder_shape: [5]u32 = autoencoder.weightShape();
+        const flow_shape: [9]u32 = code_flow.weightShape();
+        const blocks = [2]NetworkFile.Block{
+            .{
+                .name = names.chunk_autoencoder,
+                .shape = &autoencoder_shape,
+                .numbers = host_params[autoencoder_start..autoencoder_end],
+            },
+            .{ .name = names.code_flow, .shape = &flow_shape, .numbers = host_params[flow_start..flow_end] },
+        };
+        try writeFlowFile(gpa, io, folder, &blocks);
+    }
+
+    fn rolloutShape(networks: ChunkCodeNetworks) z.character_flow_kit.RolloutShape {
+        return networks.code_flow.rollout_shape;
+    }
+
+    fn rolloutNoiseFloatsFor(networks: ChunkCodeNetworks, frame_count: u32) usize {
+        return networks.code_flow.rolloutNoiseFloatsFor(frame_count);
+    }
+
+    fn drawRolloutNoise(
+        networks: ChunkCodeNetworks,
+        rollout_noise: z.character_flow_kit.RolloutNoise,
+        random: Random,
+        out_noise: []f32,
+    ) void {
+        networks.code_flow.drawRolloutNoise(rollout_noise, random, out_noise);
+    }
+
+    /// ROLLOUTS SAMPLED FROM POSES, read back as poses (`ChunkCodeFlow.sampleRollouts`): each start - a normalised
+    /// pose, `start_poses` a rollout's after another - is its rollout's first frame as it is; every chunk after it is
+    /// drawn and decoded on the device, into `out_poses` ([frame][rollout][number]) for the frames it holds, `noise`
+    /// and `goals` for them. After `makeSpace`.
+    fn samplePoses(
+        networks: *ChunkCodeNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        start_poses: []const f32,
+        goals: z.character_flow_kit.RolloutGoals,
+        noise: []const f32,
+        out_poses: []f32,
+    ) !void {
+        try networks.code_flow.sampleRollouts(gpa, pipe, &networks.autoencoder, start_poses, goals, noise, out_poses);
+    }
+};
+
+/// THE FLOW's NETWORKS, IN THE SPACE ITS RECIPE CHOSE (`lab.FlowReference.space`): the phase trains, keeps and samples
+/// them through these calls alone, each passed on to the space's own (`FrameLatentNetworks`, `ChunkCodeNetworks`,
+/// which answer the same calls). What the phase does after sampling reads poses, whatever the space.
+const FlowNetworks = union(z.character_flow_kit.FlowSpace) {
+    frame_latent: FrameLatentNetworks,
+    chunk_code: ChunkCodeNetworks,
+
+    /// The space `flow` chose, its networks laid out in `layout` (`FrameLatentNetworks.init`,
+    /// `ChunkCodeNetworks.init`). Memory: the networks' lists in `arena`; what the space makes later with the `gpa`
+    /// given to it, freed by `deinit`.
+    fn init(
+        arena: Allocator,
+        layout: *z.kit_mlp.KitLayout,
+        frame_count: u32,
+        pose_width: u32,
+        flow: lab.FlowReference,
+        rollout_shape: z.character_flow_kit.RolloutShape,
+    ) !FlowNetworks {
+        switch (flow.space) {
+            .frame_latent => {
+                const frame_latent: FrameLatentNetworks =
+                    try .init(arena, layout, frame_count, pose_width, flow, rollout_shape);
+                return .{ .frame_latent = frame_latent };
+            },
+            .chunk_code => {
+                const chunk_code: ChunkCodeNetworks =
+                    try .init(arena, layout, frame_count, pose_width, flow, rollout_shape);
+                return .{ .chunk_code = chunk_code };
+            },
+        }
+    }
+
+    fn deinit(networks: *FlowNetworks, gpa: Allocator) void {
+        switch (networks.*) {
+            inline else => |*space| space.deinit(gpa),
+        }
+    }
+
+    /// THE ROOM OF A REFIT PAIRED's NOISE, `rows` chunks of it, reserved in `layout`
+    /// (`ChunkCodeFlow.reservePairedNoise`): the chunk code's alone - the recipe refuses chosen takes in the frame
+    /// latent (`lab.FlowReference.problem`).
+    fn reservePairedNoise(
+        networks: *FlowNetworks,
+        layout: *z.kit_mlp.KitLayout,
+        rows: u32,
+    ) void {
+        switch (networks.*) {
+            .frame_latent => assertUnreachable(@src(), "a paired noise for the frame latent's flow", .{}),
+            .chunk_code => |*space| space.code_flow.reservePairedNoise(layout, rows),
+        }
+    }
+
+    /// A refit paired's noise onto `pipe` (`ChunkCodeFlow.uploadPairedNoise`), after `reservePairedNoise`.
+    fn uploadPairedNoise(
+        networks: *const FlowNetworks,
+        pipe: *z.Compute(zn_mlp),
+        noises: []const f32,
+    ) void {
+        switch (networks.*) {
+            .frame_latent => assertUnreachable(@src(), "a paired noise for the frame latent's flow", .{}),
+            .chunk_code => |*space| space.code_flow.uploadPairedNoise(pipe, noises),
+        }
+    }
+
+    fn uploadStart(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        examples: z.character_flow.FlowExamples,
+        statistics: z.character_flow.PoseStatistics,
+        weights: []const f32,
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.uploadStart(gpa, pipe, examples, statistics, weights),
+        }
+    }
+
+    fn sayShape(
+        networks: *const FlowNetworks,
+        io: Io,
+        flow: lab.FlowReference,
+        database_takes: usize,
+        fall_count: usize,
+        frame_count: u32,
+        pose_width: u32,
+    ) void {
+        switch (networks.*) {
+            inline else => |*space| space.sayShape(io, flow, database_takes, fall_count, frame_count, pose_width),
+        }
+    }
+
+    fn readAutoencoderFile(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        file_bytes: []const u8,
+        path: []const u8,
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.readAutoencoderFile(gpa, io, pipe, file_bytes, path),
+        }
+    }
+
+    fn trainsAutoencoder(networks: *const FlowNetworks) bool {
+        return switch (networks.*) {
+            inline else => |*space| space.trainsAutoencoder(),
+        };
+    }
+
+    /// The funnel's spring given to the space's autoencoder, whose window rows every network of the space reads
+    /// (`PoseAutoencoder.push_rate`, `ChunkAutoencoder.push_rate`): `rate` a frame, 0 where no window is pushed.
+    fn setPushRate(networks: *FlowNetworks, rate: f32) void {
+        switch (networks.*) {
+            inline else => |*space| space.autoencoder.push_rate = rate,
+        }
+    }
+
+    fn autoencoderBatch(networks: *const FlowNetworks) FlowBatchShape {
+        return switch (networks.*) {
+            inline else => |*space| space.autoencoderBatch(),
+        };
+    }
+
+    fn trainAutoencoderStep(
+        networks: *FlowNetworks,
+        pipe: *z.Compute(zn_mlp),
+        windows: []const TimescaledWindow,
+    ) void {
+        switch (networks.*) {
+            inline else => |*space| space.trainAutoencoderStep(pipe, windows),
+        }
+    }
+
+    fn readAutoencoderLoss(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !f32 {
+        return switch (networks.*) {
+            inline else => |*space| space.readAutoencoderLoss(gpa, pipe),
+        };
+    }
+
+    fn autoencoderRateAt(networks: *const FlowNetworks, update: u32) f32 {
+        return switch (networks.*) {
+            inline else => |*space| space.autoencoderRateAt(update),
+        };
+    }
+
+    fn autoencoderSteps(networks: *const FlowNetworks) u32 {
+        return switch (networks.*) {
+            inline else => |*space| space.autoencoderSteps(),
+        };
+    }
+
+    fn setAutoencoderSteps(networks: *FlowNetworks, steps: u32) void {
+        switch (networks.*) {
+            inline else => |*space| space.setAutoencoderSteps(steps),
+        }
+    }
+
+    fn uploadTimingFlow(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.uploadTimingFlow(gpa, pipe),
+        }
+    }
+
+    fn flowBatch(networks: *const FlowNetworks) FlowBatchShape {
+        return switch (networks.*) {
+            inline else => |*space| space.flowBatch(),
+        };
+    }
+
+    fn trainFlowStep(
+        networks: *FlowNetworks,
+        pipe: *z.Compute(zn_mlp),
+        windows: []const TimescaledWindow,
+    ) void {
+        switch (networks.*) {
+            inline else => |*space| space.trainFlowStep(pipe, windows),
+        }
+    }
+
+    fn readFlowLoss(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+    ) !f32 {
+        return switch (networks.*) {
+            inline else => |*space| space.readFlowLoss(gpa, pipe),
+        };
+    }
+
+    fn flowRateAt(networks: *const FlowNetworks, update: u32) f32 {
+        return switch (networks.*) {
+            inline else => |*space| space.flowRateAt(update),
+        };
+    }
+
+    fn flowSteps(networks: *const FlowNetworks) u32 {
+        return switch (networks.*) {
+            inline else => |*space| space.flowSteps(),
+        };
+    }
+
+    fn setFlowSteps(networks: *FlowNetworks, steps: u32) void {
+        switch (networks.*) {
+            inline else => |*space| space.setFlowSteps(steps),
+        }
+    }
+
+    fn flowParameterCount(networks: *const FlowNetworks) u32 {
+        return switch (networks.*) {
+            inline else => |*space| space.flowParameterCount(),
+        };
+    }
+
+    fn makeSpace(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        pipe: *z.Compute(zn_mlp),
+        examples: z.character_flow.FlowExamples,
+        statistics: z.character_flow.PoseStatistics,
+        parents: []const i32,
+        projection: *const z.character_flow_kit.TakeProjection,
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| {
+                try space.makeSpace(gpa, io, folder, pipe, examples, statistics, parents, projection);
+            },
+        }
+    }
+
+    fn uploadFlow(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        rise_goals: []const f32,
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.uploadFlow(gpa, pipe, rise_goals),
+        }
+    }
+
+    fn readFlowFile(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        file_bytes: []const u8,
+        path: []const u8,
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.readFlowFile(gpa, io, pipe, file_bytes, path),
+        }
+    }
+
+    fn writeNetworks(
+        networks: *const FlowNetworks,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.writeNetworks(gpa, io, folder, pipe),
+        }
+    }
+
+    fn rolloutShape(networks: *const FlowNetworks) z.character_flow_kit.RolloutShape {
+        return switch (networks.*) {
+            inline else => |*space| space.rolloutShape(),
+        };
+    }
+
+    fn rolloutNoiseFloatsFor(networks: *const FlowNetworks, frame_count: u32) usize {
+        return switch (networks.*) {
+            inline else => |*space| space.rolloutNoiseFloatsFor(frame_count),
+        };
+    }
+
+    fn drawRolloutNoise(
+        networks: *const FlowNetworks,
+        rollout_noise: z.character_flow_kit.RolloutNoise,
+        random: Random,
+        out_noise: []f32,
+    ) void {
+        switch (networks.*) {
+            inline else => |*space| space.drawRolloutNoise(rollout_noise, random, out_noise),
+        }
+    }
+
+    fn samplePoses(
+        networks: *FlowNetworks,
+        gpa: Allocator,
+        pipe: *z.Compute(zn_mlp),
+        start_poses: []const f32,
+        goals: z.character_flow_kit.RolloutGoals,
+        noise: []const f32,
+        out_poses: []f32,
+    ) !void {
+        switch (networks.*) {
+            inline else => |*space| try space.samplePoses(gpa, pipe, start_poses, goals, noise, out_poses),
+        }
+    }
+};
+
+// ---- Training the flow ----
+
+/// THE FLOW's UPDATE TIMED before anything trains, so that the autoencoder can be given as many updates as the flow
+/// will take (`trainAutoencoderForBudget`): the flow started on frames of no matter (`FlowNetworks.uploadTimingFlow`),
+/// one update taken - its batch at its speeds encoded by the untrained autoencoder - and waited for (the pipelines'
+/// first use), then `flow.flow_timing_updates` more, timed. Returns the milliseconds of one. The flow is started over
+/// on its own frames before it trains (`FlowNetworks.uploadFlow`). Memory: scratch with `gpa`, freed before the
+/// return.
+fn timeFlowUpdate(
+    gpa: Allocator,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    table: TrainingTable,
+    flow: lab.FlowReference,
+) !f64 {
+    try networks.uploadTimingFlow(gpa, pipe);
+    var batches: FlowBatches = try .init(gpa, table, networks.flowBatch());
+    defer batches.deinit(gpa);
+    batches.draw(flow);
+    networks.trainFlowStep(pipe, batches.windows);
+    _ = try networks.readFlowLoss(gpa, pipe);
+    const started_ms: f64 = wgpu.nowMs();
+    for (0..flow.flow_timing_updates) |_| {
+        batches.draw(flow);
+        networks.trainFlowStep(pipe, batches.windows);
+    }
+    _ = try networks.readFlowLoss(gpa, pipe);
+    const elapsed_ms: f64 = wgpu.nowMs() - started_ms;
+    return elapsed_ms / float(flow.flow_timing_updates);
+}
+
+/// A CHECKPOINT OF THE FLOW's TRAINING (`lab.FlowReference.checkpoint_minutes`): both networks kept as at the phase's
+/// end (`FlowNetworks.writeNetworks`), then the phase's minutes recorded beside them (`lab.FlowResume`,
+/// `lab.RunFile.flow_resume`) - in that order, each file written whole, so a record always has its networks. What a
+/// start after this one ended resumes from (`readFlowResume`). Memory: scratch with `gpa`, freed before the return.
+fn writeFlowCheckpoint(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    networks: *const FlowNetworks,
+    phase_minutes: f32,
+) !void {
+    try networks.writeNetworks(gpa, io, folder, pipe);
+    const record: lab.FlowResume = .{ .minutes = phase_minutes };
+    var text_buffer: [64]u8 = undefined;
+    const text: []const u8 = record.text(&text_buffer);
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_resume);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, text);
+    say(io, "geno_trainer: the flow's checkpoint at {d:.0} minutes into the phase ({s})", .{
+        phase_minutes,
+        lab.RunFile.flow_resume.fileName(),
+    });
+}
+
+/// THE AUTOENCODER TRAINED FOR ITS SHARE OF THE PHASE (`lab.FlowReference.hours`, the phase begun at
+/// `phase_started_ms`): update after update on `pipe`, each batch drawn on the host under its seed. Its first
+/// `timing_updates` are timed, and the count of updates both networks take then fixed - the reference's two networks
+/// take as many steps each - so that the autoencoder's and the flow's, at `flow_update_ms` each, end with the budget:
+///
+///     N = (the time left + the timed updates' time) / (an autoencoder's update + a flow's update)
+///
+/// at least the updates already taken - or, for a phase counted by its recipe (`lab.FlowReference.updates`), that
+/// count, timed for nothing. The rate's schedule is linear to zero over N. A line of the autoencoder's log
+/// every `log_every_updates` (`RunFile.autoencoder_log`), and its progress on the console every `progress_minutes`
+/// (`ProgressLines`). The autoencoder is the space's (`FlowNetworks`): the pose autoencoder on pairs, or the chunk
+/// autoencoder on windows of a chunk. Returns N. Memory: scratch with `gpa`, freed before the return.
+fn trainAutoencoderForBudget(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    table: TrainingTable,
+    flow: lab.FlowReference,
+    flow_update_ms: f64,
+    phase_started_ms: f64,
+) !u32 {
+    const budget_ms: f64 = 3600.0 * 1000.0 * flow.hours;
+    const started_ms: f64 = wgpu.nowMs();
+    var batches: FlowBatches = try .init(gpa, table, networks.autoencoderBatch());
+    defer batches.deinit(gpa);
+    var log_file: FlowLogFile = try .init(gpa, io, folder, .autoencoder_log, lab.FlowLog.header, false);
+    defer log_file.deinit(gpa);
+    const timing_updates: u32 = flow.timing_updates;
+    var planned_updates: u32 = @max(networks.autoencoderSteps(), timing_updates);
+    // A phase counted by its recipe (`lab.FlowReference.updates`) plans its updates now, and times none for a plan.
+    const is_counted: bool = flow.updates > 0;
+    if (is_counted) {
+        planned_updates = flow.updates;
+        networks.setAutoencoderSteps(planned_updates);
+        say(io, "geno_trainer: the autoencoder and the flow - {d} updates each, counted", .{planned_updates});
+    }
+    var progress: ProgressLines = .init(flow.progress_minutes, started_ms);
+    var update: u32 = 0;
+    while (update < planned_updates) {
+        batches.draw(flow);
+        networks.trainAutoencoderStep(pipe, batches.windows);
+        update += 1;
+        const is_timed_end: bool = update == timing_updates and !is_counted;
+        const is_log_line: bool = update % flow.log_every_updates == 0 or update == planned_updates;
+        if (!is_timed_end and !is_log_line) {
+            continue;
+        }
+        // The loss read back: the device has finished every update recorded so far.
+        const loss: f32 = try networks.readAutoencoderLoss(gpa, pipe);
+        const now_ms: f64 = wgpu.nowMs();
+        if (is_timed_end) {
+            const timed_ms: f64 = now_ms - started_ms;
+            const update_ms: f64 = timed_ms / float(timing_updates);
+            const remaining_ms: f64 = @max(budget_ms - (now_ms - phase_started_ms), 0);
+            // At most a billion: the count stays a u32 whatever the budget.
+            const both_share: f64 = @min((remaining_ms + timed_ms) / (update_ms + flow_update_ms), 1.0e9);
+            const both_updates: u32 = @floor(both_share);
+            planned_updates = @max(both_updates, timing_updates);
+            networks.setAutoencoderSteps(planned_updates);
+            say(io, "geno_trainer: the autoencoder - {d:.1} ms an update, the flow {d:.1}; {d} updates each in " ++
+                "{d:.2} h", .{
+                update_ms,
+                flow_update_ms,
+                planned_updates,
+                flow.hours,
+            });
+        }
+        if (is_log_line) {
+            const rate: f32 = networks.autoencoderRateAt(update);
+            try log_file.addLine(gpa, io, update, now_ms - phase_started_ms, loss, rate);
+        }
+        if (progress.isDue(now_ms)) {
+            const phase_minutes: f64 = (now_ms - phase_started_ms) / 60000.0;
+            say(io, "geno_trainer: the autoencoder - update {d} of {d}, {d:.0} minutes into the phase, the loss " ++
+                "{d:.5}", .{
+                update,
+                planned_updates,
+                phase_minutes,
+                loss,
+            });
+        }
+    }
+    const total_minutes: f64 = (wgpu.nowMs() - started_ms) / 60000.0;
+    say(io, "geno_trainer: the autoencoder trained - {d} updates in {d:.1} minutes", .{ update, total_minutes });
+    return planned_updates;
+}
+
+/// THE FLOW's UPDATES WHEN NOTHING TRAINS BEFORE IT - its latent the poses' weighted principal axes
+/// (`character_flow_kit.AutoencoderKind.weighted_pca`), solved, not trained: as many updates as the rest of the phase
+/// holds at `flow_update_ms` each (`timeFlowUpdate`), one at least - or the recipe's count
+/// (`lab.FlowReference.updates`). The rate's schedule is linear to zero over them.
+fn flowUpdatesForBudget(
+    io: Io,
+    flow: lab.FlowReference,
+    flow_update_ms: f64,
+    phase_started_ms: f64,
+) u32 {
+    if (flow.updates > 0) {
+        say(io, "geno_trainer: no autoencoder to train - the flow {d} updates, counted", .{flow.updates});
+        return flow.updates;
+    }
+    const budget_ms: f64 = 3600.0 * 1000.0 * flow.hours;
+    const remaining_ms: f64 = @max(budget_ms - (wgpu.nowMs() - phase_started_ms), 0);
+    // At most a billion: the count stays a u32 whatever the budget.
+    const update_share: f64 = @min(remaining_ms / flow_update_ms, 1.0e9);
+    const fitting_updates: u32 = @floor(update_share);
+    const updates: u32 = @max(fitting_updates, 1);
+    say(io, "geno_trainer: no autoencoder to train - the flow {d:.1} ms an update, {d} updates in {d:.2} h", .{
+        flow_update_ms,
+        updates,
+        flow.hours,
+    });
+    return updates;
+}
+
+/// One line of the flow's measures (`lab.FlowMeasuresLog`) onto `lines`: the motion's name, how it was shown (its
+/// smoothing, its feet locked or not), its frames, and `measures` read as means.
+fn appendMeasuresLine(
+    gpa: Allocator,
+    lines: *ArrayList(u8),
+    motion_name: []const u8,
+    display: z.character_flow_kit.PoseDisplay,
+    frames: usize,
+    measures: z.character_flow.MotionMeasures,
+) !void {
+    const feet_locked: u32 = @intFromBool(display.feet != null);
+    const line: []u8 = try allocPrint(gpa, "{s},{d:.2},{d},{d},{d:.4},{d:.3},{d:.4},{d:.3},{d:.3}\n", .{
+        motion_name,
+        display.smoothing,
+        feet_locked,
+        frames,
+        measures.footSlipCentimetres(),
+        measures.contactShare(),
+        measures.jitterCentimetres(),
+        measures.lowest_hips,
+        measures.highest_hips,
+    });
+    defer gpa.free(line);
+    try lines.appendSlice(gpa, line);
+}
+
+/// What the flow's quality curve measures with (`FlowCurve`), borrowed from the phase, which outlives it: the
+/// autoencoder that decodes the samples, the pose's statistics, the prepared skeleton's parents and its toes, the
+/// takes' projection the branches are read in and the frames a clip must hold to count.
+const CurveInstruments = struct {
+    statistics: *const z.character_flow.PoseStatistics,
+    parents: []const i32,
+    toe_bones: [2]usize,
+    projection: *const z.character_flow_kit.TakeProjection,
+    hold_frames: usize,
+};
+
+/// THE ROLLOUTS THAT LEFT THE TAKES (robotgpu_plan.md E8): of a batch's rollouts - `poses`, [frame][rollout][number] -
+/// how many hold a frame that is no pose (`character_flow_kit.soundFrameCount`), and the earliest such frame. Each is
+/// decoded to there and held (`character_flow_kit.decodePoseRollout`); the batch says so once, where it is read
+/// (`sayIfAny`), and its tables are written as ever.
+const DivergedRollouts = struct {
+    count: usize = 0,
+    earliest_frame: usize = 0,
+
+    fn ofBatch(
+        statistics: z.character_flow.PoseStatistics,
+        poses: []const f32,
+        rollout_count: usize,
+    ) DivergedRollouts {
+        const pose_width: usize = statistics.layout.width();
+        const frame_count: usize = poses.len / (rollout_count * pose_width);
+        var diverged: DivergedRollouts = .{ .earliest_frame = frame_count };
+        for (0..rollout_count) |rollout| {
+            const sound_frames: usize = z.character_flow_kit.soundFrameCount(statistics, poses, rollout_count, rollout);
+            const has_left_the_takes: bool = sound_frames < frame_count;
+            if (has_left_the_takes) {
+                diverged.count += 1;
+                diverged.earliest_frame = @min(diverged.earliest_frame, sound_frames);
+            }
+        }
+        return diverged;
+    }
+
+    /// The batch's line on the console where any of its rollouts left the takes - `what` names the batch.
+    fn sayIfAny(
+        diverged: DivergedRollouts,
+        io: Io,
+        what: []const u8,
+        rollout_count: usize,
+        frame_seconds: f32,
+    ) void {
+        if (diverged.count == 0) {
+            return;
+        }
+        // An f32 widens to f64 by itself; `float64` takes integers only.
+        const seconds_per_frame: f64 = frame_seconds;
+        const earliest_seconds: f64 = float64(diverged.earliest_frame) * seconds_per_frame;
+        say(io, "geno_trainer: {s} - {d} of {d} rollouts left the takes, the first at {d:.2} s: each is decoded to " ++
+            "its last pose that holds and held there", .{ what, diverged.count, rollout_count, earliest_seconds });
+    }
+};
+
+/// THE FLOW's QUALITY CURVE AS IT TRAINS (`lab.FlowReference.curve_minutes`, `lab.FlowCurveLog`): the same rollouts -
+/// their starts and noise drawn once, under the seed after the rollouts' own - sampled on the device every so many
+/// minutes of the phase and at its end, `curve_seconds` long, as poses (`FlowNetworks.samplePoses`), measured raw
+/// (`MotionMeasures`) and their branches between the clips counted: what each half hour of the flow's training buys,
+/// on rollouts that change with nothing but the flow. Memory: every slice with the `gpa` given to `init`, freed by
+/// `deinit`.
+const FlowCurve = struct {
+    every_ms: f64,
+    next_ms: f64,
+    frame_count: u32,
+    rollout_count: u32,
+    frame_seconds: f32,
+    starts: []f32,
+    noise: []f32,
+    poses: []f32,
+    labels: []u8,
+    steps: []f32,
+    log_file: FlowLogFile,
+    instruments: CurveInstruments,
+
+    /// The curve of `flow`'s phase into `folder`: its rollouts' starts frames of the takes (`examples`, normalised
+    /// poses) and their noise for the space of `networks`, drawn now. None where the recipe draws no curve.
+    fn init(
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        flow: lab.FlowReference,
+        networks: *const FlowNetworks,
+        examples: z.character_flow.FlowExamples,
+        instruments: CurveInstruments,
+        keeps_written: bool,
+    ) !?FlowCurve {
+        if (flow.curve_minutes <= 0) {
+            return null;
+        }
+        const frame_seconds: f32 = instruments.statistics.frame_seconds;
+        const rollout_shape: z.character_flow_kit.RolloutShape = networks.rolloutShape();
+        const rollout_count: u32 = rollout_shape.rollouts;
+        const wanted_frames: u32 = @round(flow.curve_seconds / frame_seconds);
+        const frame_count: u32 = clamp(wanted_frames, 2, rollout_shape.frames);
+        const pose_width: usize = instruments.statistics.layout.width();
+        const starts: []f32 = try gpa.alloc(f32, @as(usize, rollout_count) * pose_width);
+        errdefer gpa.free(starts);
+        const noise: []f32 = try gpa.alloc(f32, networks.rolloutNoiseFloatsFor(frame_count));
+        errdefer gpa.free(noise);
+        const poses: []f32 = try gpa.alloc(f32, @as(usize, frame_count) * rollout_count * pose_width);
+        errdefer gpa.free(poses);
+        const labels: []u8 = try gpa.alloc(u8, @as(usize, frame_count) * rollout_count);
+        errdefer gpa.free(labels);
+        const steps: []f32 = try gpa.alloc(f32, @as(usize, frame_count) * rollout_count);
+        errdefer gpa.free(steps);
+        var generator: Random.DefaultPrng = .init(flow.rollout_seed +% 1);
+        const random: Random = generator.random();
+        for (0..rollout_count) |rollout| {
+            const start_row: usize = random.uintLessThan(usize, examples.frame_count);
+            @memcpy(starts[rollout * pose_width ..][0..pose_width], examples.rowOf(start_row));
+        }
+        networks.drawRolloutNoise(flow.noise, random, noise);
+        const header: []const u8 = lab.FlowCurveLog.header;
+        var log_file: FlowLogFile = try .init(gpa, io, folder, .flow_curve, header, keeps_written);
+        errdefer log_file.deinit(gpa);
+        const every_ms: f64 = 60.0 * 1000.0 * flow.curve_minutes;
+        const curve: FlowCurve = .{
+            .every_ms = every_ms,
+            .next_ms = every_ms,
+            .frame_count = frame_count,
+            .rollout_count = rollout_count,
+            .frame_seconds = frame_seconds,
+            .starts = starts,
+            .noise = noise,
+            .poses = poses,
+            .labels = labels,
+            .steps = steps,
+            .log_file = log_file,
+            .instruments = instruments,
+        };
+        return curve;
+    }
+
+    fn deinit(curve: *FlowCurve, gpa: Allocator) void {
+        curve.log_file.deinit(gpa);
+        gpa.free(curve.steps);
+        gpa.free(curve.labels);
+        gpa.free(curve.poses);
+        gpa.free(curve.noise);
+        gpa.free(curve.starts);
+        curve.* = undefined;
+    }
+
+    /// Whether a point is due at `elapsed_ms` of the phase - or the phase's last update, `is_last`, has come.
+    fn isDue(curve: FlowCurve, elapsed_ms: f64, is_last: bool) bool {
+        return is_last or elapsed_ms >= curve.next_ms;
+    }
+
+    /// ONE POINT of the curve, after update `update` at `elapsed_ms` of the phase: the rollouts sampled on `pipe` as
+    /// poses (`FlowNetworks.samplePoses`, their first frames alone), each made a motion raw and measured; a line of
+    /// the log, and the next point a period on.
+    fn measure(
+        curve: *FlowCurve,
+        gpa: Allocator,
+        io: Io,
+        pipe: *z.Compute(zn_mlp),
+        networks: *FlowNetworks,
+        update: u32,
+        elapsed_ms: f64,
+    ) !void {
+        const instruments: CurveInstruments = curve.instruments;
+        // The curve's rollouts free, as the phase's own: what the flow does unasked, point after point.
+        const free_goals: []f32 = try freeRolloutGoals(gpa, curve.rollout_count);
+        defer gpa.free(free_goals);
+        const goals: z.character_flow_kit.RolloutGoals = .{ .starts = free_goals };
+        try networks.samplePoses(gpa, pipe, curve.starts, goals, curve.noise, curve.poses);
+        const statistics: z.character_flow.PoseStatistics = instruments.statistics.*;
+        const bone_count: usize = statistics.layout.bone_count;
+        // A rollout that left the takes is measured to where it left and held there - said, never a crash mid-phase.
+        const diverged: DivergedRollouts = .ofBatch(statistics, curve.poses, curve.rollout_count);
+        var what_buffer: [64]u8 = undefined;
+        const what: []const u8 = try bufPrint(&what_buffer, "the curve at update {d}", .{update});
+        diverged.sayIfAny(io, what, curve.rollout_count, curve.frame_seconds);
+        var measures: z.character_flow.MotionMeasures = .{};
+        for (0..curve.rollout_count) |rollout| {
+            var motion: z.character_flow.Motion = try .init(gpa, bone_count, curve.frame_count, curve.frame_seconds);
+            defer motion.deinit(gpa);
+            const raw: z.character_flow_kit.PoseDisplay = .{};
+            const rollouts: usize = curve.rollout_count;
+            _ = try z.character_flow_kit.decodePoseRollout(
+                gpa,
+                statistics,
+                curve.poses,
+                rollouts,
+                rollout,
+                raw,
+                &motion,
+            );
+            try measures.addMotion(gpa, motion, instruments.parents, instruments.toe_bones);
+        }
+        // The branches between the clips, and how far the rollouts stray from the takes.
+        const projection: *const z.character_flow_kit.TakeProjection = instruments.projection;
+        try projection.labelRollouts(gpa, curve.poses, curve.rollout_count, curve.labels, curve.steps);
+        const frame_count: usize = curve.frame_count;
+        var switches: usize = 0;
+        for (0..curve.rollout_count) |rollout| {
+            const rollout_labels: []const u8 = curve.labels[rollout * frame_count ..][0..frame_count];
+            switches += z.character_flow.countSwitches(rollout_labels, instruments.hold_frames);
+        }
+        var steps_sum: f64 = 0;
+        for (curve.steps) |frame_steps| {
+            steps_sum += frame_steps;
+        }
+        const novelty: f64 = steps_sum / float64(@max(curve.steps.len, 1));
+        const rollouts_minutes: f64 = float64(curve.rollout_count * frame_count) * curve.frame_seconds / 60.0;
+        const minutes: f64 = elapsed_ms / 60000.0;
+        const line: []u8 = try allocPrint(gpa, "{d},{d:.2},{d:.4},{d:.3},{d:.4},{d:.3},{d:.3},{d:.2},{d:.2}\n", .{
+            update,
+            minutes,
+            measures.footSlipCentimetres(),
+            measures.contactShare(),
+            measures.jitterCentimetres(),
+            measures.lowest_hips,
+            measures.highest_hips,
+            float64(switches) / rollouts_minutes,
+            novelty,
+        });
+        defer gpa.free(line);
+        try curve.log_file.appendLine(gpa, io, line);
+        while (curve.next_ms <= elapsed_ms) {
+            curve.next_ms += curve.every_ms;
+        }
+    }
+};
+
+/// THE FLOW TRAINED, the flow's `training_steps` updates on `pipe` (`FlowNetworks.flowSteps`) - the count the
+/// autoencoder's timing fixed (`trainAutoencoderForBudget`) - each batch drawn on the host under the network's seed,
+/// the rate linear to zero over them. A line of the flow's log every `log_every_updates` (`RunFile.flow_log`), the
+/// phase's minutes from `phase_started_ms` - its lines from the starts before kept where `keeps_logs`; at those lines,
+/// once its period has passed and at the last update, a point of the quality curve where there is one (`curve`), the
+/// progress on the console (`ProgressLines`), and both networks written as a checkpoint every `checkpoint_minutes`
+/// (`writeFlowCheckpoint`). Memory: scratch with `gpa`, freed before the return.
+fn trainFlowUpdates(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    table: TrainingTable,
+    flow: lab.FlowReference,
+    phase_started_ms: f64,
+    curve: ?*FlowCurve,
+    keeps_logs: bool,
+) !void {
+    const started_ms: f64 = wgpu.nowMs();
+    var batches: FlowBatches = try .init(gpa, table, networks.flowBatch());
+    defer batches.deinit(gpa);
+    var log_file: FlowLogFile = try .init(gpa, io, folder, .flow_log, lab.FlowLog.header, keeps_logs);
+    defer log_file.deinit(gpa);
+    const planned_updates: u32 = networks.flowSteps();
+    var progress: ProgressLines = .init(flow.progress_minutes, started_ms);
+    var checkpoints: ProgressLines = .init(flow.checkpoint_minutes, started_ms);
+    var update: u32 = 0;
+    while (update < planned_updates) {
+        batches.draw(flow);
+        networks.trainFlowStep(pipe, batches.windows);
+        update += 1;
+        const is_log_line: bool = update % flow.log_every_updates == 0 or update == planned_updates;
+        if (!is_log_line) {
+            continue;
+        }
+        const loss: f32 = try networks.readFlowLoss(gpa, pipe);
+        const rate: f32 = networks.flowRateAt(update);
+        const now_ms: f64 = wgpu.nowMs();
+        const elapsed_ms: f64 = now_ms - phase_started_ms;
+        try log_file.addLine(gpa, io, update, elapsed_ms, loss, rate);
+        // The progress on the console, that a queue watching the trainer hears it at work.
+        if (progress.isDue(now_ms)) {
+            say(io, "geno_trainer: the flow - update {d} of {d}, {d:.0} minutes into the phase, the loss {d:.5}", .{
+                update,
+                planned_updates,
+                elapsed_ms / 60000.0,
+                loss,
+            });
+        }
+        // A checkpoint, that a start after this one ends resumes from it.
+        if (checkpoints.isDue(now_ms) and update < planned_updates) {
+            const phase_minutes: f32 = @floatCast(elapsed_ms / 60000.0);
+            try writeFlowCheckpoint(gpa, io, folder, pipe, networks, phase_minutes);
+        }
+        // The quality curve's point, when one is due: the device is idle, the loss just read.
+        const flow_curve: *FlowCurve = curve orelse continue;
+        const is_last: bool = update == planned_updates;
+        if (flow_curve.isDue(elapsed_ms, is_last)) {
+            try flow_curve.measure(gpa, io, pipe, networks, update, elapsed_ms);
+        }
+    }
+    const total_minutes: f64 = (wgpu.nowMs() - started_ms) / 60000.0;
+    say(io, "geno_trainer: the flow trained - {d} updates in {d:.1} minutes", .{ update, total_minutes });
+}
+
+// ---- The flow's views and its clips' audit ----
+
+/// How the flow's views are made (`writeFlowViews`): the principal axes the branches are labelled in, the time a clip
+/// must hold to count as a branch, the distance from every take frame past which a frame has strayed from the takes -
+/// in the takes' steps, past the furthest the minute's clips stand from one another at their closest (2.6) - and the
+/// pictures' drawing.
+const FlowViewSettings = struct {
+    label_axes: usize = 32,
+    hold_seconds: f32 = 0.5,
+    stray_steps: f32 = 3,
+    picture: z.character_flow.PictureStyle = .{},
+
+    /// The frames a clip must hold, at a frame of `frame_seconds`: one at least.
+    fn holdFrames(settings: FlowViewSettings, frame_seconds: f32) usize {
+        const rounded_hold_frames: usize = @round(settings.hold_seconds / frame_seconds);
+        return @max(rounded_hold_frames, 1);
+    }
+};
+
+/// The minute's four clips as the flow's views name and colour them, in the takes' order (`geno.minute_cuts`), and
+/// the frames that stray from the takes (`FlowViewSettings.stray_steps`) as the pictures name and colour them.
+const FlowClipNames = struct {
+    names: [4][]const u8 = .{ "dance", "get-up", "walk", "run" },
+    colours: [4][]const u8 = .{ "#c0392b", "#d68910", "#1e8449", "#2471a3" },
+    strayed_name: []const u8 = "away from the takes",
+    strayed_colour: []const u8 = "#7f8c8d",
+    /// The get-up's place among the names: the get-up database's takes are named so.
+    getup_label: u8 = 1,
+};
+
+/// Every take frame's clip, in the examples' order (`FlowExamples`: range after range): a minute's take is its clip,
+/// a take of the get-up database a get-up and so is a fall carried into a rise (`FlowTakes.isFall`), a mirror image
+/// its take's (`FlowTakes.takeOf`). Memory: with `gpa`, the caller's.
+fn flowTakeLabels(gpa: Allocator, takes: *const FlowTakes, frame_count: usize) ![]u8 {
+    const names: FlowClipNames = .{};
+    const take_labels: []u8 = try gpa.alloc(u8, frame_count);
+    var label_at: usize = 0;
+    for (takes.ranges, 0..) |range, range_index| {
+        const take: usize = takes.takeOf(range_index);
+        const label: u8 = if (take < FlowTakes.minute_count) @intCast(take) else names.getup_label;
+        @memset(take_labels[label_at..][0..range.count], label);
+        label_at += range.count;
+    }
+    assertf(label_at == frame_count, @src(), "{d} frames labelled of {d}", .{ label_at, frame_count });
+    return take_labels;
+}
+
+/// A way of showing the rollouts that the views measure (`writeFlowViews`): its name in `flow_display.csv`, and the
+/// display.
+const NamedDisplay = struct {
+    name: []const u8,
+    display: z.character_flow_kit.PoseDisplay,
+};
+
+/// A clip's audit and its feet by the judge's rule (`auditFlowClips`), summed over several clips
+/// (`lab.ClipAuditSums`), and a clip's feet added to them (`lab.addClipFeet`).
+const ClipAuditSums = lab.ClipAuditSums;
+const addClipFeet = lab.addClipFeet;
+
+/// THE ROLLOUTS AS CLIPS ON GENO (`lab.FlowClipsLog`): each of the minute's own clips and their mirror images, then
+/// each rollout copied onto Geno (`rollout_clips`), audited (`dance.auditClip`: the inverse kinematics' fit, the
+/// joints' ranges, sign flips, jumps) and its feet measured by the judge's rule (`addClipFeet`) - whether the
+/// generated references are as trackable, in principle, as the motion capture; written into `folder` and said.
+/// Memory: scratch with `gpa`, freed before the return.
+fn auditFlowClips(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    body: *const GenoBody,
+    rollout_clips: []const dance.Clip,
+) !void {
+    const model: *const rbt.Model = &body.imported.model;
+    var d: rbt.Data = try .init(gpa, model);
+    defer d.deinit();
+    var state: track.State = try .init(gpa, model.body_count);
+    defer state.deinit(gpa);
+    const feet: []bool = try track.contactExemptMask(
+        gpa,
+        model.body_count,
+        geno.tracking_task.contact_exempt,
+        body.imported.names,
+    );
+    defer gpa.free(feet);
+    const rule: track.QualityRule = .{};
+    var lines: ArrayList(u8) = .empty;
+    defer lines.deinit(gpa);
+    try lines.appendSlice(gpa, lab.FlowClipsLog.header);
+    // The minute's own clips, then their mirror images.
+    const names: FlowClipNames = .{};
+    const own_clips: [4]*const dance.Clip = .{ &body.clip, &body.getup_clip, &body.walk_clip, &body.run_clip };
+    var clips_sums: ClipAuditSums = .{};
+    for (0..2) |mirror| {
+        for (own_clips, &body.mirrored_clips, names.names) |own_clip, *mirrored_clip, name| {
+            const clip: *const dance.Clip = if (mirror == 0) own_clip else mirrored_clip;
+            var sums: ClipAuditSums = .{};
+            sums.addAudit(dance.auditClip(model, clip));
+            addClipFeet(&sums, model, &d, &state, clip, feet, rule);
+            var name_buffer: [32]u8 = undefined;
+            const suffix: []const u8 = if (mirror == 0) "" else "_mirror";
+            const clip_name: []const u8 = try bufPrint(&name_buffer, "{s}{s}", .{ name, suffix });
+            try sums.appendLine(gpa, &lines, clip_name);
+            clips_sums.addSums(sums);
+        }
+    }
+    // The rollouts.
+    var rollouts_sums: ClipAuditSums = .{};
+    for (rollout_clips, 0..) |*clip, index| {
+        var sums: ClipAuditSums = .{};
+        sums.addAudit(dance.auditClip(model, clip));
+        addClipFeet(&sums, model, &d, &state, clip, feet, rule);
+        var name_buffer: [32]u8 = undefined;
+        const rollout_name: []const u8 = try bufPrint(&name_buffer, "rollout_{d:0>2}", .{index});
+        try sums.appendLine(gpa, &lines, rollout_name);
+        rollouts_sums.addSums(sums);
+    }
+    try clips_sums.appendLine(gpa, &lines, "clips");
+    try rollouts_sums.appendLine(gpa, &lines, "rollouts");
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_clips);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, lines.items);
+    const centimetres: f64 = 100;
+    say(io, "geno_trainer: the rollouts on Geno - the inverse kinematics within {d:.2} cm (the clips' {d:.2}), " ++
+        "the feet slipping {d:.1} cm/s (the clips' {d:.1}), {d} frames out of a joint's range (the clips' {d}) " ++
+        "({s})", .{
+        centimetres * rollouts_sums.residual_sum / float64(@max(rollouts_sums.frames, 1)),
+        centimetres * clips_sums.residual_sum / float64(@max(clips_sums.frames, 1)),
+        centimetres * rollouts_sums.slip_speed_sum / float64(@max(rollouts_sums.feet_down, 1)),
+        centimetres * clips_sums.slip_speed_sum / float64(@max(clips_sums.feet_down, 1)),
+        rollouts_sums.range_excess_frames,
+        clips_sums.range_excess_frames,
+        lab.RunFile.flow_clips.fileName(),
+    });
+}
+
+/// THE AUDIT A BAKED GET-UP PASSES TO BE A WAY (`lab.GetUpAudit`), its bars the minute's own clips' (`ownClipsAudit`).
+const GetUpAudit = lab.GetUpAudit;
+
+/// THE AUDIT's BARS FOR A RUN's GET-UPS (`lab.GetUpAudit.ofClips`): each measure's worst over the minute's own clips on
+/// `body` and their mirror images, times `slack` - motion capture the tracker follows, so a get-up within them is as
+/// trackable, by these measures, as the takes. Scratch from `gpa`, freed before the return.
+fn ownClipsAudit(gpa: Allocator, body: *const GenoBody, slack: f32) !GetUpAudit {
+    const own_clips: [4]*const dance.Clip = .{ &body.clip, &body.getup_clip, &body.walk_clip, &body.run_clip };
+    var audited_clips: [2 * own_clips.len]*const dance.Clip = undefined;
+    for (own_clips, &body.mirrored_clips, 0..) |own_clip, *mirrored_clip, index| {
+        audited_clips[index] = own_clip;
+        audited_clips[own_clips.len + index] = mirrored_clip;
+    }
+    return GetUpAudit.ofClips(gpa, &body.imported, &audited_clips, slack);
+}
+
+/// THE RAW ROLLOUTS KEPT (`lab.FlowRollouts`, `RunFile.flow_rollouts`): written into `folder`, for any display to be
+/// re-run on them after the night (`--flow-views`). Memory: the file's bytes with `gpa`, freed before the return.
+fn writeFlowRollouts(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    rollouts: lab.FlowRollouts,
+) !void {
+    const bytes: []u8 = try rollouts.encode(gpa);
+    defer gpa.free(bytes);
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_rollouts);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, bytes);
+}
+
+/// THE FLOW's VIEWS of its raw rollouts `rollouts`, written into `folder`:
+///
+///   the displays    every rollout shown each way the display can - raw; smoothed; the reference's feet, locked on the
+///                   bind pose's floor; the lock released at 20 cm instead of 1; the floor where the takes' planted
+///                   toes stand (`character_flow.plantedToeHeight`); both - each measured over every rollout
+///                   (`lab.FlowDisplayLog`): the display's open questions, answered on the night's own rollouts
+///   the branches    every frame labelled with the clip of its nearest take frame (`TakeProjection.labelRollouts`),
+///                   each rollout's switches counted - a clip held `hold_seconds` to count - its frames' shares of
+///                   the clips, and its novelty: its frames' distance from the nearest take frame, in the takes'
+///                   steps, and the share past `stray_steps` (`lab.FlowBranchesLog`); and the branch graph - the
+///                   switches clip to clip and the distance from the takes where they happen, beside how close the
+///                   takes of the two clips ever come (`lab.FlowTransitionsLog`)
+///   the pictures    each rollout as the tracker gets it, drawn coloured by clip (`flow_rollout_NN.svg`,
+///                   `character_flow.pictureOfMotion`)
+///
+/// `takes`, `statistics` and `projection` the phase's own (`flowTakeLabels`, `TakeProjection.ofTakes`). What the
+/// phase writes at its end, and what `--flow-views` writes again from a run's kept rollouts. Scratch from `gpa`, freed
+/// before the return.
+fn writeFlowViews(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    takes: *const FlowTakes,
+    statistics: z.character_flow.PoseStatistics,
+    projection: *const z.character_flow_kit.TakeProjection,
+    rollouts: lab.FlowRollouts,
+    flow: lab.FlowReference,
+    settings: FlowViewSettings,
+) !void {
+    const skeleton: z.character_flow.Skeleton = takes.prepared[0].skeleton;
+    const parents: []const i32 = skeleton.parents;
+    const toe_bones: [2]usize = try z.character_flow.contactBones(skeleton, .{});
+    const bone_count: usize = statistics.layout.bone_count;
+    const rollout_count: usize = rollouts.rollouts;
+    const frame_count: usize = rollouts.frames;
+    const frame_seconds: f32 = rollouts.frame_seconds;
+    // A rollout that left the takes is shown to where it left and held there: said once, for every view below.
+    const diverged: DivergedRollouts = .ofBatch(statistics, rollouts.poses, rollout_count);
+    diverged.sayIfAny(io, "the flow's views", rollout_count, frame_seconds);
+    // The takes' own floor: their planted toes' median height.
+    const take_motions: []z.character_flow.Motion = try gpa.alloc(z.character_flow.Motion, takes.ranges.len);
+    defer gpa.free(take_motions);
+    var motions_made: usize = 0;
+    defer for (take_motions[0..motions_made]) |*take_motion| {
+        take_motion.deinit(gpa);
+    };
+    for (take_motions, takes.ranges) |*take_motion, range| {
+        take_motion.* = try .ofRange(gpa, range);
+        motions_made += 1;
+    }
+    const takes_floor: f32 = try z.character_flow.plantedToeHeight(gpa, take_motions, parents, toe_bones);
+    // The displays.
+    const bind_rig: z.character_flow.FeetRig = try .ofSkeleton(gpa, skeleton, geno.bind_bvh, .{});
+    const released_locking: z.character_flow.FootLocking = .{ .release_distance = 0.2 };
+    var bind_released: z.character_flow.FeetRig = bind_rig;
+    bind_released.locking = released_locking;
+    const takes_rig: z.character_flow.FeetRig = bind_rig.withToeHeight(takes_floor);
+    var takes_released: z.character_flow.FeetRig = takes_rig;
+    takes_released.locking = released_locking;
+    const smoothing: f32 = flow.noise.smoothing;
+    const displays: [6]NamedDisplay = .{
+        .{ .name = "raw", .display = .{} },
+        .{ .name = "smoothed", .display = .{ .smoothing = smoothing } },
+        .{ .name = "reference", .display = .{ .smoothing = smoothing, .feet = bind_rig } },
+        .{ .name = "release_20cm", .display = .{ .smoothing = smoothing, .feet = bind_released } },
+        .{ .name = "takes_floor", .display = .{ .smoothing = smoothing, .feet = takes_rig } },
+        .{ .name = "takes_floor_release_20cm", .display = .{ .smoothing = smoothing, .feet = takes_released } },
+    };
+    var motion: z.character_flow.Motion = try .init(gpa, bone_count, frame_count, frame_seconds);
+    defer motion.deinit(gpa);
+    var display_lines: ArrayList(u8) = .empty;
+    defer display_lines.deinit(gpa);
+    try display_lines.appendSlice(gpa, lab.FlowDisplayLog.header);
+    for (displays) |named| {
+        var measures: z.character_flow.MotionMeasures = .{};
+        for (0..rollout_count) |rollout| {
+            const poses: []const f32 = rollouts.poses;
+            const display: z.character_flow_kit.PoseDisplay = named.display;
+            _ = try z.character_flow_kit.decodePoseRollout(
+                gpa,
+                statistics,
+                poses,
+                rollout_count,
+                rollout,
+                display,
+                &motion,
+            );
+            try measures.addMotion(gpa, motion, parents, toe_bones);
+        }
+        const feet: ?z.character_flow.FeetRig = named.display.feet;
+        const feet_locked: u32 = @intFromBool(feet != null);
+        const toe_height: f32 = if (feet) |rig| rig.toe_height else 0;
+        const release: f32 = if (feet) |rig| rig.locking.release_distance else 0;
+        const line: []u8 = try allocPrint(gpa, "{s},{d:.2},{d},{d:.4},{d:.3},{d:.4},{d:.3},{d:.4},{d:.3},{d:.3}\n", .{
+            named.name,
+            named.display.smoothing,
+            feet_locked,
+            toe_height,
+            release,
+            measures.footSlipCentimetres(),
+            measures.contactShare(),
+            measures.jitterCentimetres(),
+            measures.lowest_hips,
+            measures.highest_hips,
+        });
+        defer gpa.free(line);
+        try display_lines.appendSlice(gpa, line);
+    }
+    const display_path: []const u8 = try runFilePath(gpa, folder, .flow_display);
+    defer gpa.free(display_path);
+    try writeWhole(gpa, io, display_path, display_lines.items);
+    // The branches: every rollout frame labelled with the clip of its nearest take frame.
+    const clips: FlowClipNames = .{};
+    const clip_names: [4][]const u8 = clips.names;
+    const clip_colours: [4][]const u8 = clips.colours;
+    const labels: []u8 = try gpa.alloc(u8, rollout_count * frame_count);
+    defer gpa.free(labels);
+    const steps: []f32 = try gpa.alloc(f32, rollout_count * frame_count);
+    defer gpa.free(steps);
+    try projection.labelRollouts(gpa, rollouts.poses, rollout_count, labels, steps);
+    const hold_frames: usize = settings.holdFrames(frame_seconds);
+    const rollout_minutes: f64 = float64(frame_count) * frame_seconds / 60.0;
+    // The branch graph: the switches clip to clip and where they happen, beside where the takes pass close.
+    const clip_count: usize = clip_names.len;
+    var transitions: [clip_count * clip_count]usize = @splat(0);
+    var switch_steps: [clip_count * clip_count]f64 = @splat(0);
+    for (0..rollout_count) |rollout| {
+        const rollout_labels: []const u8 = labels[rollout * frame_count ..][0..frame_count];
+        const rollout_steps: []const f32 = steps[rollout * frame_count ..][0..frame_count];
+        z.character_flow.addTransitions(
+            rollout_labels,
+            rollout_steps,
+            hold_frames,
+            clip_count,
+            &transitions,
+            &switch_steps,
+        );
+    }
+    var closest: [clip_count * clip_count]f32 = undefined;
+    projection.closestApproaches(clip_count, &closest);
+    var transition_lines: ArrayList(u8) = .empty;
+    defer transition_lines.deinit(gpa);
+    try transition_lines.appendSlice(gpa, lab.FlowTransitionsLog.header);
+    const all_rollout_minutes: f64 = rollout_minutes * float64(rollout_count);
+    for (0..clip_count) |from| {
+        for (0..clip_count) |to| {
+            if (from == to) {
+                continue;
+            }
+            const pair: usize = from * clip_count + to;
+            const count: usize = transitions[pair];
+            var at_switch_buffer: [32]u8 = undefined;
+            const mean_at_switch: f64 = switch_steps[pair] / float64(@max(count, 1));
+            const at_switch: []const u8 = if (count == 0) "" else try bufPrint(&at_switch_buffer, "{d:.2}", .{
+                mean_at_switch,
+            });
+            const line: []u8 = try allocPrint(gpa, "{s},{s},{d},{d:.3},{d:.2},{s}\n", .{
+                clip_names[from],
+                clip_names[to],
+                count,
+                float64(count) / all_rollout_minutes,
+                closest[pair],
+                at_switch,
+            });
+            defer gpa.free(line);
+            try transition_lines.appendSlice(gpa, line);
+        }
+    }
+    const transitions_path: []const u8 = try runFilePath(gpa, folder, .flow_transitions);
+    defer gpa.free(transitions_path);
+    try writeWhole(gpa, io, transitions_path, transition_lines.items);
+    var branch_lines: ArrayList(u8) = .empty;
+    defer branch_lines.deinit(gpa);
+    try branch_lines.appendSlice(gpa, lab.FlowBranchesLog.header);
+    var all_switches: usize = 0;
+    var all_counts: [clip_names.len]usize = @splat(0);
+    var all_steps_sum: f64 = 0;
+    var all_strayed: usize = 0;
+    var all_near_measures: z.character_flow.MotionMeasures = .{};
+    var all_strayed_measures: z.character_flow.MotionMeasures = .{};
+    const switches: []usize = try gpa.alloc(usize, rollout_count);
+    defer gpa.free(switches);
+    const near_frames: []bool = try gpa.alloc(bool, frame_count);
+    defer gpa.free(near_frames);
+    const strayed_frames: []bool = try gpa.alloc(bool, frame_count);
+    defer gpa.free(strayed_frames);
+    const raw: z.character_flow_kit.PoseDisplay = .{};
+    const branch_format: []const u8 =
+        "{s},{d},{d},{d:.2},{d:.3},{d:.3},{d:.3},{d:.3},{d:.2},{d:.3},{d:.4},{d:.4},{d:.4},{d:.4}\n";
+    for (switches, 0..) |*rollout_switches, rollout| {
+        const rollout_labels: []const u8 = labels[rollout * frame_count ..][0..frame_count];
+        const rollout_steps: []const f32 = steps[rollout * frame_count ..][0..frame_count];
+        rollout_switches.* = z.character_flow.countSwitches(rollout_labels, hold_frames);
+        var counts: [clip_names.len]usize = @splat(0);
+        for (rollout_labels) |label| {
+            counts[label] += 1;
+        }
+        for (&all_counts, counts) |*all_count, count| {
+            all_count.* += count;
+        }
+        // The novelty: how far each frame is from every take frame.
+        var steps_sum: f64 = 0;
+        var strayed: usize = 0;
+        for (rollout_steps, near_frames, strayed_frames) |frame_steps, *is_near, *has_strayed| {
+            has_strayed.* = frame_steps > settings.stray_steps;
+            is_near.* = !has_strayed.*;
+            steps_sum += frame_steps;
+            strayed += @intFromBool(has_strayed.*);
+        }
+        all_steps_sum += steps_sum;
+        all_strayed += strayed;
+        all_switches += rollout_switches.*;
+        // The raw motion measured apart near the takes and away from them: new motion, or broken motion.
+        const kept_poses: []const f32 = rollouts.poses;
+        _ = try z.character_flow_kit.decodePoseRollout(
+            gpa,
+            statistics,
+            kept_poses,
+            rollout_count,
+            rollout,
+            raw,
+            &motion,
+        );
+        var near_measures: z.character_flow.MotionMeasures = .{};
+        var strayed_measures: z.character_flow.MotionMeasures = .{};
+        try near_measures.addFrames(gpa, motion, parents, toe_bones, near_frames);
+        try strayed_measures.addFrames(gpa, motion, parents, toe_bones, strayed_frames);
+        all_near_measures.addMeasures(near_measures);
+        all_strayed_measures.addMeasures(strayed_measures);
+        var rollout_buffer: [16]u8 = undefined;
+        const rollout_name: []const u8 = try bufPrint(&rollout_buffer, "{d}", .{rollout});
+        const frames: f64 = float64(frame_count);
+        const line: []u8 = try allocPrint(gpa, branch_format, .{
+            rollout_name,
+            frame_count,
+            rollout_switches.*,
+            float64(rollout_switches.*) / rollout_minutes,
+            float64(counts[0]) / frames,
+            float64(counts[1]) / frames,
+            float64(counts[2]) / frames,
+            float64(counts[3]) / frames,
+            steps_sum / frames,
+            float64(strayed) / frames,
+            near_measures.footSlipCentimetres(),
+            strayed_measures.footSlipCentimetres(),
+            near_measures.jitterCentimetres(),
+            strayed_measures.jitterCentimetres(),
+        });
+        defer gpa.free(line);
+        try branch_lines.appendSlice(gpa, line);
+    }
+    const all_frames: f64 = float64(rollout_count * frame_count);
+    const all_line: []u8 = try allocPrint(gpa, branch_format, .{
+        "all",
+        rollout_count * frame_count,
+        all_switches,
+        float64(all_switches) / (rollout_minutes * float64(rollout_count)),
+        float64(all_counts[0]) / all_frames,
+        float64(all_counts[1]) / all_frames,
+        float64(all_counts[2]) / all_frames,
+        float64(all_counts[3]) / all_frames,
+        all_steps_sum / all_frames,
+        float64(all_strayed) / all_frames,
+        all_near_measures.footSlipCentimetres(),
+        all_strayed_measures.footSlipCentimetres(),
+        all_near_measures.jitterCentimetres(),
+        all_strayed_measures.jitterCentimetres(),
+    });
+    defer gpa.free(all_line);
+    try branch_lines.appendSlice(gpa, all_line);
+    const branches_path: []const u8 = try runFilePath(gpa, folder, .flow_branches);
+    defer gpa.free(branches_path);
+    try writeWhole(gpa, io, branches_path, branch_lines.items);
+    // The pictures: each rollout as the tracker gets it - its feet released where the recipe says - coloured by clip,
+    // grey where it strays from the takes.
+    var shown_rig: z.character_flow.FeetRig = bind_rig;
+    shown_rig.locking.release_distance = flow.noise.lock_release;
+    const shown: z.character_flow_kit.PoseDisplay = .{
+        .smoothing = smoothing,
+        .feet = if (flow.noise.lock_feet) shown_rig else null,
+    };
+    var picture_names: [clip_count + 1][]const u8 = undefined;
+    var picture_colours: [clip_count + 1][]const u8 = undefined;
+    @memcpy(picture_names[0..clip_count], &clip_names);
+    @memcpy(picture_colours[0..clip_count], &clip_colours);
+    const strayed_label: u8 = clip_count;
+    picture_names[strayed_label] = clips.strayed_name;
+    picture_colours[strayed_label] = clips.strayed_colour;
+    const picture_labels: z.character_flow.PictureLabels = .{ .names = &picture_names, .colours = &picture_colours };
+    const frame_labels: []u8 = try gpa.alloc(u8, frame_count);
+    defer gpa.free(frame_labels);
+    const all_poses: []const f32 = rollouts.poses;
+    for (0..rollout_count) |rollout| {
+        _ = try z.character_flow_kit.decodePoseRollout(
+            gpa,
+            statistics,
+            all_poses,
+            rollout_count,
+            rollout,
+            shown,
+            &motion,
+        );
+        var shown_measures: z.character_flow.MotionMeasures = .{};
+        try shown_measures.addMotion(gpa, motion, parents, toe_bones);
+        const rollout_labels: []const u8 = labels[rollout * frame_count ..][0..frame_count];
+        const rollout_steps: []const f32 = steps[rollout * frame_count ..][0..frame_count];
+        var steps_sum: f64 = 0;
+        for (frame_labels, rollout_labels, rollout_steps) |*frame_label, label, frame_steps| {
+            const has_strayed: bool = frame_steps > settings.stray_steps;
+            frame_label.* = if (has_strayed) strayed_label else label;
+            steps_sum += frame_steps;
+        }
+        var title_buffer: [256]u8 = undefined;
+        const title: []const u8 = try bufPrint(&title_buffer, "flow rollout {d:0>2} - {d:.0} s; a planted toe " ++
+            "slips {d:.2} cm a frame as shown; {d} switches between clips; {d:.1} steps from the takes", .{
+            rollout,
+            float64(frame_count) * frame_seconds,
+            shown_measures.footSlipCentimetres(),
+            switches[rollout],
+            steps_sum / float64(frame_count),
+        });
+        const picture: []u8 = try z.character_flow.pictureOfMotion(
+            gpa,
+            motion,
+            parents,
+            frame_labels,
+            picture_labels,
+            title,
+            settings.picture,
+        );
+        defer gpa.free(picture);
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const picture_name: []const u8 = lab.RunFile.flowRolloutName(rollout, ".svg", &name_buffer);
+        const picture_path: []const u8 = try pathIn(gpa, folder, picture_name);
+        defer gpa.free(picture_path);
+        try writeWhole(gpa, io, picture_path, picture);
+    }
+    say(io, "geno_trainer: the flow's views - {d:.1} switches between clips a minute; a planted toe's slip by " ++
+        "display in {s}; {d} pictures (flow_rollout_NN.svg)", .{
+        float64(all_switches) / (rollout_minutes * float64(rollout_count)),
+        lab.RunFile.flow_display.fileName(),
+        rollout_count,
+    });
+}
+
+// ---- The takes' get-ups, the falls carried into rises, the chosen takes ----
+
+/// THE TAKES' GET-UPS, read once for the flow's get-up probes (`probeFlowGetUps`): every frame's head in the flow's
+/// table order (`character_flow.rangesHeadHeights`), the standing head's height (`standingHeadHeight`), the lying
+/// frames kept apart (`lyingRows`), and each lying frame's take read on from it to its range's end (`readGetUp`) -
+/// how soon the actor rose from there - and the take's snap from there, its fastest joint over the probe's first
+/// seconds (`fastestJointSpeed`). Those the actor rose from are listed again with their readings (`risen_rows`): a
+/// start no take holds - a simulated fall's - is held to the one of them nearest its pose (`startsAtFalls`). The
+/// median of their rises, and of every lying frame's snap, are said beside the probes' own. Every slice from the `gpa`
+/// given to `init`, freed by `deinit`.
+const TakesGetUps = struct {
+    heights: []f32,
+    standing_head: f32,
+    lying_rows: []usize,
+    lying_readings: []z.character_flow.GetUpReading,
+    risen_rows: []usize,
+    risen_readings: []z.character_flow.GetUpReading,
+    risen_count: usize,
+    median_rise: f32,
+    median_snap: f32,
+
+    fn init(
+        gpa: Allocator,
+        takes: *const FlowTakes,
+        head: usize,
+        probe: z.character_flow.GetUpProbe,
+        frame_seconds: f32,
+    ) !TakesGetUps {
+        const range_counts: []usize = try gpa.alloc(usize, takes.ranges.len);
+        defer gpa.free(range_counts);
+        var frame_total: usize = 0;
+        for (takes.ranges, range_counts) |range, *count| {
+            count.* = range.count;
+            frame_total += range.count;
+        }
+        const heights: []f32 = try gpa.alloc(f32, frame_total);
+        errdefer gpa.free(heights);
+        try z.character_flow.rangesHeadHeights(gpa, takes.ranges, head, heights);
+        const standing_head: f32 = try takes.standingHead(gpa, heights);
+        const spacing_frames: usize = @round(probe.spacing_seconds / frame_seconds);
+        const every_row: []usize = try gpa.alloc(usize, frame_total);
+        defer gpa.free(every_row);
+        const lying_found: usize =
+            z.character_flow.lyingRows(heights, range_counts, standing_head, probe, spacing_frames, every_row);
+        // The actors' lying frames alone: a fall's lie is a body's, and its rise an actor's carried into it.
+        var lying_count: usize = 0;
+        for (every_row[0..lying_found]) |row| {
+            const place: FlowTakes.RowPlace = takes.rowPlace(row);
+            if (takes.isFall(place.range_index)) {
+                continue;
+            }
+            every_row[lying_count] = row;
+            lying_count += 1;
+        }
+        const lying_rows: []usize = try gpa.dupe(usize, every_row[0..lying_count]);
+        errdefer gpa.free(lying_rows);
+        const lying_readings: []z.character_flow.GetUpReading =
+            try gpa.alloc(z.character_flow.GetUpReading, lying_count);
+        errdefer gpa.free(lying_readings);
+        const rises: []f32 = try gpa.alloc(f32, lying_count);
+        defer gpa.free(rises);
+        const snaps: []f32 = try gpa.alloc(f32, lying_count);
+        defer gpa.free(snaps);
+        const snap_frames: usize = @round(probe.snap_seconds / frame_seconds);
+        var risen_count: usize = 0;
+        for (lying_rows, lying_readings, snaps) |row, *reading, *snap| {
+            // The take the row is in, and where in it.
+            const place: FlowTakes.RowPlace = takes.rowPlace(row);
+            const range_start: usize = place.range_start;
+            const range: z.character_flow.TakeRange = takes.ranges[place.range_index];
+            const range_end: usize = range_start + range.count;
+            reading.* = z.character_flow.readGetUp(heights[row..range_end], frame_seconds, standing_head, probe);
+            if (reading.has_risen) {
+                rises[risen_count] = reading.rise_seconds;
+                risen_count += 1;
+            }
+            // The take's snap from the row: its first frames from there.
+            const offset: usize = row - range_start;
+            const snap_range: z.character_flow.TakeRange = .{
+                .prepared = range.prepared,
+                .first = range.first + offset,
+                .count = @min(snap_frames, range.count - offset),
+            };
+            var snap_motion: z.character_flow.Motion = try .ofRange(gpa, snap_range);
+            defer snap_motion.deinit(gpa);
+            const parents: []const i32 = range.prepared.skeleton.parents;
+            snap.* = try z.character_flow.fastestJointSpeed(gpa, snap_motion, parents, snap_frames);
+        }
+        sortSlice(f32, rises[0..risen_count], {}, ascending(f32));
+        const median_rise: f32 = if (risen_count > 0) rises[risen_count / 2] else 0;
+        sortSlice(f32, snaps, {}, ascending(f32));
+        const median_snap: f32 = if (lying_count > 0) snaps[lying_count / 2] else 0;
+        // The lying frames the actor rose from, with their readings.
+        const risen_rows: []usize = try gpa.alloc(usize, risen_count);
+        errdefer gpa.free(risen_rows);
+        const risen_readings: []z.character_flow.GetUpReading =
+            try gpa.alloc(z.character_flow.GetUpReading, risen_count);
+        errdefer gpa.free(risen_readings);
+        var risen_place: usize = 0;
+        for (lying_rows, lying_readings) |row, reading| {
+            if (!reading.has_risen) {
+                continue;
+            }
+            risen_rows[risen_place] = row;
+            risen_readings[risen_place] = reading;
+            risen_place += 1;
+        }
+        const takes_getups: TakesGetUps = .{
+            .heights = heights,
+            .standing_head = standing_head,
+            .lying_rows = lying_rows,
+            .lying_readings = lying_readings,
+            .risen_rows = risen_rows,
+            .risen_readings = risen_readings,
+            .risen_count = risen_count,
+            .median_rise = median_rise,
+            .median_snap = median_snap,
+        };
+        return takes_getups;
+    }
+
+    fn deinit(takes_getups: *TakesGetUps, gpa: Allocator) void {
+        gpa.free(takes_getups.risen_readings);
+        gpa.free(takes_getups.risen_rows);
+        gpa.free(takes_getups.lying_readings);
+        gpa.free(takes_getups.lying_rows);
+        gpa.free(takes_getups.heights);
+        takes_getups.* = undefined;
+    }
+};
+
+/// THE FALLS CARRIED INTO THE ACTORS' RISES (`lab.FallTakes`), made one after another (`make`) from the actors' takes -
+/// a `FlowTakes` of the actors alone, the falls not yet among them: their pose statistics and table (`PoseStatistics`,
+/// `FlowExamples`), the weights the autoencoder weighs a pose's numbers by (`writePoseWeights`), and the lying frames
+/// the actors rose from (`TakesGetUps.risen_rows`); and Geno to fall, read back onto the takes' skeleton through the
+/// copy turned around (`geno.Copier`, its capture the first take's first frame), as the fall probe's starts are
+/// (`startsAtFalls`). Every draw under the recipe's seed: the same recipe makes the same falls. Refused where no actor
+/// rose from a lying frame (`error.NoActorRoseForTheFalls`) or the skeleton has no head to read a rise by. Memory:
+/// everything with the `gpa` given to `init`, freed by `deinit`.
+const FallMaker = struct {
+    falls: lab.FallTakes,
+    body: *const GenoBody,
+    statistics: z.character_flow.PoseStatistics,
+    examples: z.character_flow.FlowExamples,
+    weights: []f32,
+    takes_getups: TakesGetUps,
+    bind: geno.Posed,
+    bind_capture: codecs.bvh.Data,
+    copier: geno.Copier,
+    data: rbt.Data,
+    /// A fall's last frames, Geno's positions one after another (`geno.limpFall`); its last pose as the flow reads
+    /// it, then normalised.
+    window: []f32,
+    raw_pose: []f32,
+    pose: []f32,
+    generator: Random.DefaultPrng,
+
+    fn init(gpa: Allocator, actors: *const FlowTakes, source: FallSource) !FallMaker {
+        var statistics: z.character_flow.PoseStatistics = try .ofRanges(gpa, actors.ranges);
+        errdefer statistics.deinit(gpa);
+        var examples: z.character_flow.FlowExamples = try .ofRanges(gpa, statistics, actors.ranges);
+        errdefer examples.deinit(gpa);
+        const pose_width: usize = examples.width;
+        const weights: []f32 = try gpa.alloc(f32, pose_width);
+        errdefer gpa.free(weights);
+        const prepared_skeleton: z.character_flow.Skeleton = actors.ranges[0].prepared.skeleton;
+        try z.character_flow.writePoseWeights(statistics.layout, prepared_skeleton.names, weights);
+        const head: usize = prepared_skeleton.jointNamed("Head") orelse return error.NoHead;
+        const frame_seconds: f32 = statistics.frame_seconds;
+        var takes_getups: TakesGetUps = try .init(gpa, actors, head, source.probe, frame_seconds);
+        errdefer takes_getups.deinit(gpa);
+        if (takes_getups.risen_count == 0) {
+            return error.NoActorRoseForTheFalls;
+        }
+        var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+        errdefer bind.deinit(gpa);
+        const first_range: z.character_flow.TakeRange = actors.ranges[0];
+        const first_frame: z.character_flow.TakeRange = .{
+            .prepared = first_range.prepared,
+            .first = first_range.first,
+            .count = 1,
+        };
+        var first_motion: z.character_flow.Motion = try .ofRange(gpa, first_frame);
+        defer first_motion.deinit(gpa);
+        const take_skeleton: z.character_flow.Skeleton = actors.takes[0].skeleton;
+        var bind_capture: codecs.bvh.Data = try z.character_flow.captureOfMotion(gpa, take_skeleton, first_motion);
+        errdefer bind_capture.deinit();
+        var copier: geno.Copier = try .init(gpa, &source.body.imported, bind, bind_capture);
+        errdefer copier.deinit(gpa);
+        const model: *const rbt.Model = &source.body.imported.model;
+        var data: rbt.Data = try .init(gpa, model);
+        errdefer data.deinit();
+        const fall: geno.LimpFall = .{};
+        const window: []f32 = try gpa.alloc(f32, fall.window_frames * model.coordinate_count);
+        errdefer gpa.free(window);
+        const raw_pose: []f32 = try gpa.alloc(f32, pose_width);
+        errdefer gpa.free(raw_pose);
+        const pose: []f32 = try gpa.alloc(f32, pose_width);
+        errdefer gpa.free(pose);
+        const generator: Random.DefaultPrng = .init(source.falls.seed);
+        const maker: FallMaker = .{
+            .falls = source.falls,
+            .body = source.body,
+            .statistics = statistics,
+            .examples = examples,
+            .weights = weights,
+            .takes_getups = takes_getups,
+            .bind = bind,
+            .bind_capture = bind_capture,
+            .copier = copier,
+            .data = data,
+            .window = window,
+            .raw_pose = raw_pose,
+            .pose = pose,
+            .generator = generator,
+        };
+        return maker;
+    }
+
+    fn deinit(maker: *FallMaker, gpa: Allocator) void {
+        gpa.free(maker.pose);
+        gpa.free(maker.raw_pose);
+        gpa.free(maker.window);
+        maker.data.deinit();
+        maker.copier.deinit(gpa);
+        maker.bind_capture.deinit();
+        maker.bind.deinit(gpa);
+        maker.takes_getups.deinit(gpa);
+        gpa.free(maker.weights);
+        maker.examples.deinit(gpa);
+        maker.statistics.deinit(gpa);
+        maker.* = undefined;
+    }
+
+    /// THE NEXT FALL CARRIED INTO AN ACTOR's RISE, made into `out_take` (its slices with `gpa`, the caller's), its cut
+    /// returned:
+    ///
+    ///     the fall      Geno at a frame of the dance, the walk or the run, shoved and left limp (`geno.limpFall`);
+    ///                   his last frames made a take on the takes' skeleton (`geno.takeOfRagdollPoses`), and its last
+    ///                   frame read as the flow's pose - prepared as the takes are, normalised by the actors'
+    ///                   statistics
+    ///     the rise      the lying frame the actor rose from nearest that pose (`nearestRisen`), and the actor's take
+    ///                   from there - its mirror image's for a mirror image's frame - until `hold_seconds` past the
+    ///                   rise (`most_seconds` at most, the range's end at the latest)
+    ///     the take      the fall carried into the rise (`character_flow.carryIntoTake`), its lie fading over
+    ///                   `blend_seconds`; its cut the fall's last `lie_seconds`, then the actor's frames
+    ///
+    /// The actors' takes are `actors`, the same `init` was given. Scratch with `gpa`, freed before the return.
+    fn make(
+        maker: *FallMaker,
+        gpa: Allocator,
+        actors: *const FlowTakes,
+        out_take: *z.character_flow.Take,
+    ) !FlowTakes.Cut {
+        const model: *const rbt.Model = &maker.body.imported.model;
+        const coordinate_count: usize = model.coordinate_count;
+        const random: Random = maker.generator.random();
+        const frame_seconds: f32 = maker.statistics.frame_seconds;
+        const falls: lab.FallTakes = maker.falls;
+        // The fall, from a frame of a clip Geno stands in: every one but the get-up, whose frames may lie already.
+        const clips: [4]*const dance.Clip = maker.body.clipsOf(false);
+        const standing_clips = [3]*const dance.Clip{ clips[0], clips[2], clips[3] };
+        const clip: *const dance.Clip = standing_clips[random.uintLessThan(usize, standing_clips.len)];
+        const clip_frame: usize = 1 + random.uintLessThan(usize, clip.frame_count - 1);
+        const fall: geno.LimpFall = .{};
+        try geno.limpFall(model, &maker.data, clip, clip_frame, fall, random, frame_seconds, maker.window);
+        const take_skeleton: z.character_flow.Skeleton = actors.takes[0].skeleton;
+        var lead: z.character_flow.Take = try geno.takeOfRagdollPoses(
+            gpa,
+            maker.copier,
+            maker.bind_capture,
+            take_skeleton,
+            maker.window,
+            coordinate_count,
+            frame_seconds,
+        );
+        defer lead.deinit(gpa);
+        const preparation: z.character_flow.Preparation = .{};
+        var prepared_lead: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, lead, preparation);
+        defer prepared_lead.deinit(gpa);
+        z.character_flow.writePoseVector(prepared_lead, prepared_lead.frame_count - 1, maker.raw_pose);
+        maker.statistics.normalise(maker.raw_pose, maker.pose);
+        // The rise: from the risen lying frame nearest the lie, to the hold past it.
+        const place: usize = maker.nearestRisen(maker.pose);
+        const row: usize = maker.takes_getups.risen_rows[place];
+        const reading: z.character_flow.GetUpReading = maker.takes_getups.risen_readings[place];
+        const row_place: FlowTakes.RowPlace = actors.rowPlace(row);
+        const range: z.character_flow.TakeRange = actors.ranges[row_place.range_index];
+        const take_frame: usize = range.first + (row - row_place.range_start);
+        const frames_after: usize = range.first + range.count - 1 - take_frame;
+        assertf(frames_after > 0, @src(), "a risen lying frame at its range's end ({d})", .{row});
+        const kept_seconds: f32 = @min(reading.rise_seconds + falls.hold_seconds, falls.most_seconds);
+        const kept_frames: usize = @round(kept_seconds / frame_seconds);
+        const follow_count: usize = clamp(kept_frames, 1, frames_after);
+        // The actor's frames from the lying frame on: a window of the raw take - mirrored for a mirror image's frame,
+        // as its whole take was.
+        const take: z.character_flow.Take = actors.takes[actors.takeOf(row_place.range_index)];
+        const joint_count: usize = take.skeleton.jointCount();
+        const window_end: usize = take_frame + follow_count + 1;
+        const window: z.character_flow.Take = .{
+            .skeleton = take.skeleton,
+            .frame_count = follow_count + 1,
+            .frame_seconds = take.frame_seconds,
+            .local_positions = take.local_positions[take_frame * joint_count .. window_end * joint_count],
+            .local_rotations = take.local_rotations[take_frame * joint_count .. window_end * joint_count],
+        };
+        const is_mirror_image: bool = actors.isMirrorImage(row_place.range_index);
+        var mirrored: ?z.character_flow.Take =
+            if (is_mirror_image) try z.character_flow.mirrorTake(gpa, window) else null;
+        defer if (mirrored) |*mirrored_window| {
+            mirrored_window.deinit(gpa);
+        };
+        const follow: z.character_flow.Take = mirrored orelse window;
+        const rounded_blend_frames: usize = @round(falls.blend_seconds / frame_seconds);
+        const blend_frames: usize = @max(rounded_blend_frames, 1);
+        out_take.* = try z.character_flow.carryIntoTake(gpa, lead, follow, 0, follow_count, blend_frames);
+        const lie_frames: usize = @round(falls.lie_seconds / frame_seconds);
+        const cut: FlowTakes.Cut = .{ .first = lead.frame_count - lie_frames, .count = lie_frames + follow_count };
+        return cut;
+    }
+
+    /// The place, among the actors' risen lying frames (`TakesGetUps.risen_rows`), of the one nearest `pose` - a
+    /// normalised pose - by the weighted distance the autoencoder's loss weighs a pose's numbers by: the sum over
+    /// numbers of w (x - y)^2. A face-down lie finds a face-down get-up, a lie on the back one from the back.
+    fn nearestRisen(maker: *const FallMaker, pose: []const f32) usize {
+        var nearest_place: usize = 0;
+        var nearest_squared: f32 = inf(f32);
+        for (maker.takes_getups.risen_rows, 0..) |row, place| {
+            const row_pose: []const f32 = maker.examples.rowOf(row);
+            var squared: f32 = 0;
+            for (pose, row_pose, maker.weights) |number, row_number, weight| {
+                const gap: f32 = number - row_number;
+                squared += weight * gap * gap;
+            }
+            if (squared < nearest_squared) {
+                nearest_squared = squared;
+                nearest_place = place;
+            }
+        }
+        return nearest_place;
+    }
+};
+
+/// THE FLOW's TAKES WITH ITS FALLS: the actors' takes (`FlowTakes.init`), then the falls `fall_source` asks for, made
+/// from them (`FallMaker`) and added after them (`FlowTakes.addFalls`). Every phase that prepares the takes - the
+/// flow's training, the flow kept beside the tracker, its views written again - prepares them so, and the same recipe
+/// makes the same falls in each. Memory: the takes with `gpa` (`FlowTakes.deinit`); scratch freed before the return.
+fn flowTakesOf(
+    gpa: Allocator,
+    io: Io,
+    database: lab.GetUpDatabase,
+    fall_source: FallSource,
+) !FlowTakes {
+    var takes: FlowTakes = try .init(gpa, io, database);
+    errdefer takes.deinit(gpa);
+    const fall_count: usize = fall_source.falls.count;
+    if (fall_count == 0) {
+        return takes;
+    }
+    const falls: []z.character_flow.Take = try gpa.alloc(z.character_flow.Take, fall_count);
+    defer gpa.free(falls);
+    const fall_cuts: []FlowTakes.Cut = try gpa.alloc(FlowTakes.Cut, fall_count);
+    defer gpa.free(fall_cuts);
+    var made: usize = 0;
+    var handed_over: bool = false;
+    defer if (!handed_over) {
+        for (falls[0..made]) |*fall| {
+            fall.deinit(gpa);
+        }
+    };
+    var maker: FallMaker = try .init(gpa, &takes, fall_source);
+    defer maker.deinit(gpa);
+    var fall_frames: usize = 0;
+    for (falls, fall_cuts) |*fall, *cut| {
+        cut.* = try maker.make(gpa, &takes, fall);
+        made += 1;
+        fall_frames += cut.count;
+    }
+    try takes.addFalls(gpa, falls, fall_cuts);
+    handed_over = true;
+    const frame_seconds: f32 = takes.takes[0].frame_seconds;
+    say(io, "geno_trainer: the flow's falls - {d} simulated on Geno, each carried into the actors' rise nearest its " ++
+        "lie: {d} frames ({d:.1} min), each with its mirror image", .{
+        fall_count,
+        fall_frames,
+        float64(fall_frames) * frame_seconds / 60.0,
+    });
+    return takes;
+}
+
+/// THE PAIRED WINDOWS OF A REFIT PAIRED (`ChosenSet.pairWindows`, `lab.ChosenTakes.paired`): every chunk of the kept
+/// rises paired with the noise that drew it (`character_flow_kit.PairedWindow`), the noise table they name - a code's
+/// numbers a row, in the windows' order - and each rise's lag, in frames, at which its body followed its get-up. None
+/// for a phase not paired. Memory: with the `gpa` given to `deinit`.
+const ChosenPairs = struct {
+    windows: []z.character_flow_kit.PairedWindow = &.{},
+    noises: []f32 = &.{},
+    lags: []u32 = &.{},
+
+    fn deinit(pairs: *ChosenPairs, gpa: Allocator) void {
+        gpa.free(pairs.lags);
+        gpa.free(pairs.noises);
+        gpa.free(pairs.windows);
+        pairs.* = undefined;
+    }
+
+    /// The pairing said: the chunks paired from how many rises, and the lags at which their bodies followed - the
+    /// least, the median and the most, in frames and in seconds at `frame_seconds`. Scratch with `gpa`, freed before
+    /// the return.
+    fn sayPairing(pairs: ChosenPairs, gpa: Allocator, io: Io, frame_seconds: f32) !void {
+        if (pairs.lags.len == 0) {
+            say(io, "geno_trainer: the chosen takes paired - no rise with its noise and its get-up: none learned", .{});
+            return;
+        }
+        const sorted: []u32 = try gpa.dupe(u32, pairs.lags);
+        defer gpa.free(sorted);
+        sortSlice(u32, sorted, {}, ascending(u32));
+        const median: u32 = sorted[sorted.len / 2];
+        say(io, "geno_trainer: the chosen takes paired - {d} chunks of {d} rises, each learned from the noise " ++
+            "that drew the chunk its body was given; the bodies followed their get-ups {d} to {d} frames late, {d} " ++
+            "at the median ({d:.3} s)", .{
+            pairs.windows.len,
+            pairs.lags.len,
+            sorted[0],
+            sorted[sorted.len - 1],
+            median,
+            float(median) * frame_seconds,
+        });
+    }
+};
+
+/// THE CHOSEN TAKES OF A FLOW's PHASE (`lab.ChosenTakes`): every file of the recipe's kind in its folders - each a path
+/// the trainer opens as it is, settled at the run's entry (`chosenFoldersOf`) - read in the order the get-ups were kept
+/// (`lab.RunFile.chosenOfName`), folder after folder. Each is checked against the actors' skeleton (`reference`), read
+/// at their frame time where it was recorded at another - a body's rise is a pose a decision
+/// (`character_flow.resampleTake`) - prepared whole with its mirror image (`FlowTakes.preparedWithMirrorImage`) and
+/// audited - its fastest joint from frame to frame (`character_flow.fastestJointSpeed`) at most `most_joint_speed` -
+/// until the next would pass `most_frames`, its mirror image counted. Their ranges - each take whole, the takes and
+/// then their mirror images - follow the actors' and the falls' in the training's table alone (`TrainingTable`). A
+/// refit paired reads the rises alone, each with its pairing and no mirror image (`initPaired`, `pairWindows`).
+/// Memory: with `gpa`, freed by `deinit`.
+const ChosenSet = struct {
+    prepared: []z.character_flow.PreparedTake,
+    ranges: []z.character_flow.TakeRange,
+    counts: Counts,
+    /// A REFIT PAIRED's (`lab.ChosenTakes.paired`): for each kept rise, in the ranges' order, the get-up its body was
+    /// given and the noise that drew it (`Pairing`) - none otherwise.
+    pairings: []Pairing = &.{},
+
+    /// What the reading found: the files of the recipe's kind; those kept, and those of them read at the actors'
+    /// frame time from another (`character_flow.resampleTake`); those refused - unreadable, of another skeleton, of
+    /// no frame time a body records at, or too short to prepare, and those with a joint too fast; those left out past
+    /// the frames' most; the rises a refit paired leaves out for want of their noise or their get-up; and the frames
+    /// kept, their mirror images counted.
+    const Counts = struct {
+        listed: usize = 0,
+        kept: usize = 0,
+        resampled: usize = 0,
+        unlike: usize = 0,
+        too_fast: usize = 0,
+        left_out: usize = 0,
+        unpaired: usize = 0,
+        frames: usize = 0,
+    };
+
+    /// ONE RISE's PAIRING (`lab.ChosenTakes.paired`): the get-up its body was given, read at the actors' frame time
+    /// and prepared, and the noise it was sampled under, with its first frame's place in the rise (`lab.ChosenNoise`).
+    const Pairing = struct {
+        getup: z.character_flow.PreparedTake,
+        noise: lab.ChosenNoise,
+
+        fn deinit(pairing: *Pairing, gpa: Allocator) void {
+            pairing.noise.deinit(gpa);
+            pairing.getup.deinit(gpa);
+            pairing.* = undefined;
+        }
+    };
+
+    /// A chosen file read at the actors' frame time (`readLikeReference`): the take, the caller's, and whether it was
+    /// read from another.
+    const ReadTake = struct {
+        take: z.character_flow.Take,
+        is_resampled: bool,
+    };
+
+    /// The longest frame time a chosen take may have: a decision of a few physics steps - longer is no motion
+    /// recorded as a body moves.
+    const most_frame_seconds: f32 = 0.25;
+
+    /// One file to read: its folder's place among the recipe's, which chosen file it is, and its path.
+    const Listed = struct {
+        folder: usize,
+        file: lab.RunFile.ChosenFile,
+        path: []const u8,
+
+        /// The order the chosen were kept in: folder after folder, and in a folder as the get-ups were kept.
+        fn isBefore(_: void, listed: Listed, other: Listed) bool {
+            if (listed.folder != other.folder) {
+                return listed.folder < other.folder;
+            }
+            return listed.file.isBefore(other.file);
+        }
+    };
+
+    /// The chosen takes of `chosen`, read against the actors' `reference` take - each with its mirror image, or, for a
+    /// refit paired, each rise with its pairing alone (`initPaired`: its noise drawn for the code and the chunk of
+    /// `chunk_code`).
+    fn init(
+        gpa: Allocator,
+        io: Io,
+        chosen: lab.ChosenTakes,
+        reference: z.character_flow.Take,
+        chunk_code: z.character_flow_kit.ChunkCodeSettings,
+    ) !ChosenSet {
+        // Every file of the kind in the folders, in the order they were kept.
+        var listed: ArrayList(Listed) = .empty;
+        defer {
+            for (listed.items) |item| {
+                gpa.free(item.path);
+            }
+            listed.deinit(gpa);
+        }
+        for (chosen.folders, 0..) |chosen_folder, folder_index| {
+            const entries: []native_os.FolderEntry = try native_os.listFolder(gpa, io, chosen_folder);
+            defer native_os.freeFolderEntries(gpa, entries);
+            for (entries) |entry| {
+                if (entry.kind != .file) {
+                    continue;
+                }
+                const file: lab.RunFile.ChosenFile = lab.RunFile.chosenOfName(entry.name) orelse continue;
+                if (!chosen.takesFile(file.is_rise)) {
+                    continue;
+                }
+                const path: []u8 = try std.fs.path.join(gpa, &.{ chosen_folder, entry.name });
+                errdefer gpa.free(path);
+                try listed.append(gpa, .{ .folder = folder_index, .file = file, .path = path });
+            }
+        }
+        sortSlice(Listed, listed.items, {}, Listed.isBefore);
+        if (chosen.paired) {
+            return initPaired(gpa, io, chosen, reference, chunk_code, listed.items);
+        }
+        // Each read, checked, prepared and audited in that order, until the frames' most.
+        var counts: Counts = .{ .listed = listed.items.len };
+        var pairs: ArrayList([2]z.character_flow.PreparedTake) = .empty;
+        defer pairs.deinit(gpa);
+        errdefer for (pairs.items) |*pair| {
+            pair[0].deinit(gpa);
+            pair[1].deinit(gpa);
+        };
+        for (listed.items, 0..) |item, listed_index| {
+            const read: ReadTake = try readLikeReference(gpa, io, item.path, reference) orelse {
+                counts.unlike += 1;
+                continue;
+            };
+            var take: z.character_flow.Take = read.take;
+            defer take.deinit(gpa);
+            const is_resampled: bool = read.is_resampled;
+            const frames_with_image: usize = 2 * take.frame_count;
+            if (counts.frames + frames_with_image > chosen.most_frames) {
+                counts.left_out = listed.items.len - listed_index;
+                break;
+            }
+            var pair: [2]z.character_flow.PreparedTake = try FlowTakes.preparedWithMirrorImage(gpa, take);
+            const fastest: f32 = fastestJointOf(gpa, &pair[0]) catch |err| {
+                pair[0].deinit(gpa);
+                pair[1].deinit(gpa);
+                return err;
+            };
+            if (fastest > chosen.most_joint_speed) {
+                pair[0].deinit(gpa);
+                pair[1].deinit(gpa);
+                counts.too_fast += 1;
+                continue;
+            }
+            pairs.append(gpa, pair) catch |err| {
+                pair[0].deinit(gpa);
+                pair[1].deinit(gpa);
+                return err;
+            };
+            counts.kept += 1;
+            counts.resampled += @intFromBool(is_resampled);
+            counts.frames += frames_with_image;
+        }
+        // Laid as the table reads them: the takes, then their mirror images, each range a take whole.
+        const kept_count: usize = pairs.items.len;
+        const prepared: []z.character_flow.PreparedTake = try gpa.alloc(z.character_flow.PreparedTake, 2 * kept_count);
+        errdefer gpa.free(prepared);
+        const ranges: []z.character_flow.TakeRange = try gpa.alloc(z.character_flow.TakeRange, 2 * kept_count);
+        // From here on nothing fails: the prepared takes move out of the pairs.
+        for (pairs.items, 0..) |pair, index| {
+            prepared[index] = pair[0];
+            prepared[kept_count + index] = pair[1];
+        }
+        pairs.clearRetainingCapacity();
+        for (ranges, prepared) |*range, *prepared_take| {
+            range.* = .{ .prepared = prepared_take, .first = 0, .count = prepared_take.frame_count };
+        }
+        const set: ChosenSet = .{ .prepared = prepared, .ranges = ranges, .counts = counts };
+        return set;
+    }
+
+    /// THE CHOSEN READ FOR A REFIT PAIRED (`lab.ChosenTakes.paired`): each listed rise (`listed`, in the order kept)
+    /// read at the actors' frame time, with its pairing (`readPairing`) - a rise without one is left out, counted -
+    /// then prepared whole, audited as the others are, until the next would pass the frames' most. No mirror image:
+    /// a noise means a chunk of the code, and a code has no mirror. The ranges each rise whole, the pairings beside
+    /// them.
+    fn initPaired(
+        gpa: Allocator,
+        io: Io,
+        chosen: lab.ChosenTakes,
+        reference: z.character_flow.Take,
+        chunk_code: z.character_flow_kit.ChunkCodeSettings,
+        listed: []const Listed,
+    ) !ChosenSet {
+        var counts: Counts = .{ .listed = listed.len };
+        var rises: ArrayList(z.character_flow.PreparedTake) = .empty;
+        defer rises.deinit(gpa);
+        errdefer for (rises.items) |*kept_rise| {
+            kept_rise.deinit(gpa);
+        };
+        var pairings: ArrayList(Pairing) = .empty;
+        defer pairings.deinit(gpa);
+        errdefer for (pairings.items) |*kept_pairing| {
+            kept_pairing.deinit(gpa);
+        };
+        for (listed, 0..) |item, listed_index| {
+            const read: ReadTake = try readLikeReference(gpa, io, item.path, reference) orelse {
+                counts.unlike += 1;
+                continue;
+            };
+            var take: z.character_flow.Take = read.take;
+            defer take.deinit(gpa);
+            if (counts.frames + take.frame_count > chosen.most_frames) {
+                counts.left_out = listed.len - listed_index;
+                break;
+            }
+            var pairing: Pairing = try readPairing(gpa, io, chosen, item, reference, chunk_code) orelse {
+                counts.unpaired += 1;
+                continue;
+            };
+            errdefer pairing.deinit(gpa);
+            var rise: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, take, .{});
+            errdefer rise.deinit(gpa);
+            const fastest: f32 = try fastestJointOf(gpa, &rise);
+            if (fastest > chosen.most_joint_speed) {
+                rise.deinit(gpa);
+                pairing.deinit(gpa);
+                counts.too_fast += 1;
+                continue;
+            }
+            try rises.ensureUnusedCapacity(gpa, 1);
+            try pairings.ensureUnusedCapacity(gpa, 1);
+            rises.appendAssumeCapacity(rise);
+            pairings.appendAssumeCapacity(pairing);
+            counts.kept += 1;
+            counts.resampled += @intFromBool(read.is_resampled);
+            counts.frames += take.frame_count;
+        }
+        const kept_count: usize = rises.items.len;
+        const prepared: []z.character_flow.PreparedTake = try gpa.alloc(z.character_flow.PreparedTake, kept_count);
+        errdefer gpa.free(prepared);
+        const kept_pairings: []Pairing = try gpa.alloc(Pairing, kept_count);
+        errdefer gpa.free(kept_pairings);
+        const ranges: []z.character_flow.TakeRange = try gpa.alloc(z.character_flow.TakeRange, kept_count);
+        // From here on nothing fails: the rises and their pairings move out of their lists.
+        @memcpy(prepared, rises.items);
+        @memcpy(kept_pairings, pairings.items);
+        rises.clearRetainingCapacity();
+        pairings.clearRetainingCapacity();
+        for (ranges, prepared) |*range, *prepared_take| {
+            range.* = .{ .prepared = prepared_take, .first = 0, .count = prepared_take.frame_count };
+        }
+        const set: ChosenSet = .{
+            .prepared = prepared,
+            .ranges = ranges,
+            .counts = counts,
+            .pairings = kept_pairings,
+        };
+        return set;
+    }
+
+    fn deinit(set: *ChosenSet, gpa: Allocator) void {
+        for (set.pairings) |*pairing| {
+            pairing.deinit(gpa);
+        }
+        gpa.free(set.pairings);
+        for (set.prepared) |*prepared_take| {
+            prepared_take.deinit(gpa);
+        }
+        gpa.free(set.ranges);
+        gpa.free(set.prepared);
+        set.* = undefined;
+    }
+
+    /// A CHOSEN FILE READ AT THE ACTORS' FRAME TIME (`reference`'s): the take, or null where it is unlike the actors'
+    /// takes - unreadable (`readChosenTake`), of other joints, of no frame time a body records at - or too short to
+    /// prepare at their frame time (`character_flow.Preparation.leastFrames`, a second). A take at another rate - a
+    /// body's rise, a pose a decision - is read at the actors' frames (`character_flow.resampleTake`). The take the
+    /// caller's; scratch with `gpa`, freed before the return.
+    fn readLikeReference(
+        gpa: Allocator,
+        io: Io,
+        path: []const u8,
+        reference: z.character_flow.Take,
+    ) !?ReadTake {
+        var take: z.character_flow.Take = try readChosenTake(gpa, io, path) orelse return null;
+        // The actors' joints, and a motion of two frames at least at a frame time a body records at.
+        const has_a_clock: bool = take.frame_seconds > 0 and take.frame_seconds <= most_frame_seconds;
+        const is_like: bool = sameJoints(take.skeleton, reference.skeleton) and has_a_clock and
+            take.frame_count >= 2;
+        if (!is_like) {
+            take.deinit(gpa);
+            return null;
+        }
+        const clock_difference: f32 = @abs(take.frame_seconds - reference.frame_seconds);
+        const is_resampled: bool = clock_difference > 1.0e-6;
+        if (is_resampled) {
+            const resampled: z.character_flow.Take =
+                try z.character_flow.resampleTake(gpa, take, reference.frame_seconds);
+            take.deinit(gpa);
+            take = resampled;
+        }
+        const preparation: z.character_flow.Preparation = .{};
+        if (take.frame_count < preparation.leastFrames()) {
+            take.deinit(gpa);
+            return null;
+        }
+        const read: ReadTake = .{ .take = take, .is_resampled = is_resampled };
+        return read;
+    }
+
+    /// THE PAIRING OF RISE `item`, read from its folder beside it: the noise its get-up was sampled under
+    /// (`lab.RunFile.chosenNoiseName`, `lab.ChosenNoise`), drawn for the code and the chunk of `chunk_code`, and the
+    /// get-up its body was given (`lab.RunFile.chosenGetUpName`), read at the actors' frame time and prepared - or null
+    /// where either is missing, unreadable or of another shape. Memory: the pairing with `gpa`, the caller's
+    /// (`Pairing.deinit`); scratch freed before the return.
+    fn readPairing(
+        gpa: Allocator,
+        io: Io,
+        chosen: lab.ChosenTakes,
+        item: Listed,
+        reference: z.character_flow.Take,
+        chunk_code: z.character_flow_kit.ChunkCodeSettings,
+    ) !?Pairing {
+        const folder: []const u8 = chosen.folders[item.folder];
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const noise_name: []const u8 = lab.RunFile.chosenNoiseName(item.file.index, &name_buffer);
+        const noise_path: []const u8 = try pathIn(gpa, folder, noise_name);
+        defer gpa.free(noise_path);
+        const noise_bytes: []u8 = try readWhole(gpa, io, noise_path, lab.RunFile.most_bytes) orelse return null;
+        defer gpa.free(noise_bytes);
+        const code_width: u32 = chunk_code.code_width;
+        const chunk_frames: u32 = chunk_code.chunk_frames;
+        var noise: lab.ChosenNoise = lab.ChosenNoise.decode(gpa, noise_bytes, code_width, chunk_frames) catch |err| {
+            switch (err) {
+                error.OutOfMemory => return err,
+                else => return null,
+            }
+        };
+        errdefer noise.deinit(gpa);
+        const getup_name: []const u8 = lab.RunFile.chosenGetUpName(item.file.index, &name_buffer);
+        const getup_path: []const u8 = try pathIn(gpa, folder, getup_name);
+        defer gpa.free(getup_path);
+        const read: ReadTake = try readLikeReference(gpa, io, getup_path, reference) orelse {
+            noise.deinit(gpa);
+            return null;
+        };
+        var getup_take: z.character_flow.Take = read.take;
+        defer getup_take.deinit(gpa);
+        const getup: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, getup_take, .{});
+        const pairing: Pairing = .{ .getup = getup, .noise = noise };
+        return pairing;
+    }
+
+    /// THE PAIRED WINDOWS OF A REFIT PAIRED (`lab.ChosenTakes.paired`), and the noise table they name, for the training
+    /// table that lays the kept rises from its row `first_row` on, in the ranges' order. For each rise: the frame its
+    /// get-up began at, the noise's start at the frames' clock (`frame_seconds`); the lag at which the body followed
+    /// the get-up (`character_flow.bestLag`, at most `most_lag_frames`, the poses read by `statistics` and `weights`);
+    /// then each chunk k of the get-up - its frames 1 + k C to (k + 1) C, drawn after frame k C under the noise's chunk
+    /// k - paired with the rise's frames where the body lived it, from the get-up's first frame plus k C plus the lag:
+    /// a window of the frame before and the chunk, inside both the rise and the get-up given. Memory: with `gpa`,
+    /// freed by `ChosenPairs.deinit`; scratch freed before the return.
+    fn pairWindows(
+        set: *const ChosenSet,
+        gpa: Allocator,
+        statistics: z.character_flow.PoseStatistics,
+        weights: []const f32,
+        chunk_code: z.character_flow_kit.ChunkCodeSettings,
+        first_row: u32,
+        frame_seconds: f32,
+        most_lag_frames: usize,
+    ) !ChosenPairs {
+        const chunk_frames: usize = chunk_code.chunk_frames;
+        const code_width: usize = chunk_code.code_width;
+        var windows: ArrayList(z.character_flow_kit.PairedWindow) = .empty;
+        defer windows.deinit(gpa);
+        var noises: ArrayList(f32) = .empty;
+        defer noises.deinit(gpa);
+        const lags: []u32 = try gpa.alloc(u32, set.pairings.len);
+        errdefer gpa.free(lags);
+        var rise_row: usize = first_row;
+        for (set.pairings, set.prepared, lags) |pairing, rise, *rise_lag| {
+            defer rise_row += rise.frame_count;
+            const start_frame: usize = @round(pairing.noise.start_seconds / frame_seconds);
+            const getup: z.character_flow.PreparedTake = pairing.getup;
+            const lag: usize =
+                try z.character_flow.bestLag(gpa, statistics, weights, getup, rise, start_frame, most_lag_frames);
+            rise_lag.* = @intCast(lag);
+            const noise_chunks: usize = pairing.noise.chunkCount(@intCast(code_width));
+            const getup_chunks: usize = (getup.frame_count - 1) / chunk_frames;
+            const chunk_count: usize = @min(noise_chunks, getup_chunks);
+            for (0..chunk_count) |chunk| {
+                const before_frame: usize = start_frame + lag + chunk * chunk_frames;
+                const last_frame: usize = before_frame + chunk_frames;
+                if (last_frame >= rise.frame_count) {
+                    break;
+                }
+                const noise_row: usize = noises.items.len / code_width;
+                const paired: z.character_flow_kit.PairedWindow = .{
+                    .first_row = @intCast(rise_row + before_frame),
+                    .noise_row = @intCast(noise_row),
+                };
+                try windows.append(gpa, paired);
+                try noises.appendSlice(gpa, pairing.noise.noise[chunk * code_width ..][0..code_width]);
+            }
+        }
+        const kept_windows: []z.character_flow_kit.PairedWindow = try windows.toOwnedSlice(gpa);
+        errdefer gpa.free(kept_windows);
+        const kept_noises: []f32 = try noises.toOwnedSlice(gpa);
+        const pairs: ChosenPairs = .{ .windows = kept_windows, .noises = kept_noises, .lags = lags };
+        return pairs;
+    }
+
+    /// A chosen take's file read as a take (`character_flow.readTake`), or null where it cannot be: missing, too
+    /// large, or not a capture. Scratch with `gpa`, freed before the return; the take the caller's.
+    fn readChosenTake(gpa: Allocator, io: Io, path: []const u8) !?z.character_flow.Take {
+        const most_bytes: usize = lab.GetUpDatabase.Take.most_bytes;
+        const source: []u8 = try readWhole(gpa, io, path, most_bytes) orelse return null;
+        defer gpa.free(source);
+        const take: z.character_flow.Take = z.character_flow.readTake(gpa, source, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return null,
+        };
+        return take;
+    }
+
+    /// The fastest any joint of `prepared` moves from one frame to the next, over the whole take
+    /// (`character_flow.fastestJointSpeed`), in metres a second. Scratch with `gpa`, freed before the return.
+    fn fastestJointOf(gpa: Allocator, prepared: *const z.character_flow.PreparedTake) !f32 {
+        const whole: z.character_flow.TakeRange = .{ .prepared = prepared, .first = 0, .count = prepared.frame_count };
+        var motion: z.character_flow.Motion = try .ofRange(gpa, whole);
+        defer motion.deinit(gpa);
+        const parents: []const i32 = prepared.skeleton.parents;
+        return z.character_flow.fastestJointSpeed(gpa, motion, parents, motion.frame_count);
+    }
+
+    /// What the reading found, said: the takes kept and their frames, the share of every batch they are drawn at, and
+    /// those refused or left out.
+    fn sayCounts(
+        set: *const ChosenSet,
+        io: Io,
+        chosen: lab.ChosenTakes,
+        frame_seconds: f32,
+    ) void {
+        const counts: Counts = set.counts;
+        const images: []const u8 = if (chosen.paired) "paired, no mirror image" else "with their mirror images";
+        say(io, "geno_trainer: the chosen takes ({s}) - {d} kept of {d} in {d} folders, {d} of them read at the " ++
+            "takes' frame time from another: {d} frames ({d:.1} min) {s}, drawn at {d:.2} of every batch; {d} " ++
+            "refused unread or unlike the actors' takes, {d} with a joint faster than {d:.0} m/s, {d} without their " ++
+            "noise or their get-up, {d} left out past {d} frames", .{
+            @tagName(chosen.kind),
+            counts.kept,
+            counts.listed,
+            chosen.folders.len,
+            counts.resampled,
+            counts.frames,
+            float64(counts.frames) * frame_seconds / 60.0,
+            images,
+            chosen.share,
+            counts.unlike,
+            counts.too_fast,
+            chosen.most_joint_speed,
+            counts.unpaired,
+            counts.left_out,
+            chosen.most_frames,
+        });
+    }
+};
+
+// ---- The flow's views written again ----
+
+/// THE FLOW's VIEWS WRITTEN AGAIN (`--flow-views=<run folder>`): a run's kept rollouts (`RunFile.flow_rollouts`) and
+/// its recipe read, the takes prepared as its phase prepared them - its falls made again on Geno - and every view
+/// written afresh beside them (`writeFlowViews`) - no device, nothing trained: a display tried after the night, on the
+/// night's own rollouts. Memory: the recipe in `arena`; every scratch with `gpa`, freed before the return.
+fn runFlowViews(gpa: Allocator, arena: Allocator, io: Io, folder: []const u8) !Exit {
+    const recipe: lab.GenoRun = try readRunParameters(gpa, arena, io, folder) orelse return .refused;
+    const flow: lab.FlowReference = recipe.task.reference.flow;
+    var database: lab.GetUpDatabase = recipe.task.getup_database;
+    database.folder = try databaseFolderOf(arena, folder, database);
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_rollouts);
+    defer gpa.free(path);
+    const bytes: []u8 = try readWhole(gpa, io, path, lab.RunFile.most_bytes) orelse {
+        const file_name: []const u8 = lab.RunFile.flow_rollouts.fileName();
+        say(io, "geno_trainer: refused: no kept rollouts in {s} ({s})", .{ folder, file_name });
+        return .refused;
+    };
+    defer gpa.free(bytes);
+    var rollouts: lab.FlowRollouts = try .decode(gpa, bytes);
+    defer rollouts.deinit(gpa);
+    // Geno, to make the falls the phase learned beside the takes.
+    var body: GenoBody = undefined;
+    try body.init(gpa);
+    defer body.deinit();
+    var takes: FlowTakes = try flowTakesOf(gpa, io, database, .ofFlow(&body, flow));
+    defer takes.deinit(gpa);
+    var statistics: z.character_flow.PoseStatistics = try .ofRanges(gpa, takes.ranges);
+    defer statistics.deinit(gpa);
+    var examples: z.character_flow.FlowExamples = try .ofRanges(gpa, statistics, takes.ranges);
+    defer examples.deinit(gpa);
+    if (rollouts.width != examples.width) {
+        say(io, "geno_trainer: refused: kept rollouts of {d} numbers, the takes' poses {d}", .{
+            rollouts.width,
+            examples.width,
+        });
+        return .refused;
+    }
+    const weights: []f32 = try gpa.alloc(f32, examples.width);
+    defer gpa.free(weights);
+    try z.character_flow.writePoseWeights(statistics.layout, takes.prepared[0].skeleton.names, weights);
+    const view_settings: FlowViewSettings = .{};
+    const take_labels: []u8 = try flowTakeLabels(gpa, &takes, examples.frame_count);
+    defer gpa.free(take_labels);
+    const spreads: []const f32 = statistics.spreads;
+    var take_projection: z.character_flow_kit.TakeProjection =
+        try .ofTakes(gpa, examples.normalised, take_labels, examples.width, weights, spreads, view_settings.label_axes);
+    defer take_projection.deinit(gpa);
+    try writeFlowViews(gpa, io, folder, &takes, statistics, &take_projection, rollouts, flow, view_settings);
+    say(io, "geno_trainer: the flow's views of {d} kept rollouts written again in {s}", .{ rollouts.rollouts, folder });
+    return .finished;
+}
+
+/// WHERE A GET-UP PROBE's ROLLOUTS BEGIN (`readFlowGetUps`), one start a rollout: its latent, normalised as the flow's
+/// table is - what the rollout begins at; the pose that latent stands for, normalised - what the rollout's decoded
+/// first frame is held to; the start's label in the log (its row of the table, or the fall's number); the head's
+/// share of standing where the start was taken, as its source has it; and the reading its rise is held to - the
+/// take's own from the same frame, or, for a start no take holds, the take's from the risen lying frame most like it.
+/// Every slice from the `gpa` given to `init`, freed by `deinit`.
+const GetUpStarts = struct {
+    poses: []f32,
+    labels: []usize,
+    source_shares: []f32,
+    bars: []z.character_flow.GetUpReading,
+
+    fn init(gpa: Allocator, rollout_count: usize, pose_width: usize) !GetUpStarts {
+        const poses: []f32 = try gpa.alloc(f32, rollout_count * pose_width);
+        errdefer gpa.free(poses);
+        const labels: []usize = try gpa.alloc(usize, rollout_count);
+        errdefer gpa.free(labels);
+        const source_shares: []f32 = try gpa.alloc(f32, rollout_count);
+        errdefer gpa.free(source_shares);
+        const bars: []z.character_flow.GetUpReading = try gpa.alloc(z.character_flow.GetUpReading, rollout_count);
+        errdefer gpa.free(bars);
+        const starts: GetUpStarts = .{
+            .poses = poses,
+            .labels = labels,
+            .source_shares = source_shares,
+            .bars = bars,
+        };
+        return starts;
+    }
+
+    fn deinit(starts: *GetUpStarts, gpa: Allocator) void {
+        gpa.free(starts.bars);
+        gpa.free(starts.source_shares);
+        gpa.free(starts.labels);
+        gpa.free(starts.poses);
+        starts.* = undefined;
+    }
+};
+
+/// THE TAKES' LYING FRAMES AS STARTS (`GetUpStarts`): one a rollout, spread evenly over all the lying frames; each the
+/// frame's own row of the examples' table, held to the take's own rise from it.
+fn startsAtLyingFrames(
+    takes_getups: TakesGetUps,
+    examples: z.character_flow.FlowExamples,
+    starts: *GetUpStarts,
+) void {
+    const rollout_count: usize = starts.labels.len;
+    const lying_count: usize = takes_getups.lying_rows.len;
+    const pose_width: usize = examples.width;
+    for (0..rollout_count) |rollout| {
+        const lying: usize = (rollout * lying_count) / rollout_count;
+        const row: usize = takes_getups.lying_rows[lying];
+        @memcpy(starts.poses[rollout * pose_width ..][0..pose_width], examples.rowOf(row));
+        starts.labels[rollout] = row;
+        starts.source_shares[rollout] = takes_getups.heights[row] / takes_getups.standing_head;
+        starts.bars[rollout] = takes_getups.lying_readings[lying];
+    }
+}
+
+/// SIMULATED FALLS AS STARTS (`GetUpStarts`): one a rollout - Geno at a frame drawn from the dance, walking or
+/// running, shoved and left limp (`geno.limpFall`); his last frames read into the flow's normalised frame through the
+/// copy turned around (`geno.flowPoseOfRagdoll`, prepared as the takes are) - the pose each rollout starts from,
+/// whatever the flow's space does with it (`FlowNetworks.samplePoses`). The copy's capture is the first take's first
+/// frame, on the takes' own skeleton: its joints name the turns read back.
+/// No take holds a body that fell this way: each start is held to the rise of the lying frame the actor rose from
+/// that is nearest its pose in the takes' leading axes (`TakeProjection.nearestAmong` over `TakesGetUps.risen_rows`) -
+/// how soon the actor rose from the lie most like this one, a face-down fall held to a face-down get-up, a fall on the
+/// back to one from the back. With no lying frame risen, to no rise: the slack alone. `random` draws the frames, the
+/// shoves and the tumbles. Memory: scratch from `gpa`, freed before the return.
+fn startsAtFalls(
+    gpa: Allocator,
+    body: *const GenoBody,
+    takes: *const FlowTakes,
+    statistics: z.character_flow.PoseStatistics,
+    projection: *const z.character_flow_kit.TakeProjection,
+    takes_getups: TakesGetUps,
+    random: Random,
+    starts: *GetUpStarts,
+) !void {
+    const model: *const rbt.Model = &body.imported.model;
+    const coordinate_count: usize = model.coordinate_count;
+    const fall: geno.LimpFall = .{};
+    const frame_seconds: f32 = statistics.frame_seconds;
+    const preparation: z.character_flow.Preparation = .{};
+    var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+    defer bind.deinit(gpa);
+    const first_range: z.character_flow.TakeRange = takes.ranges[0];
+    const first_frame: z.character_flow.TakeRange = .{
+        .prepared = first_range.prepared,
+        .first = first_range.first,
+        .count = 1,
+    };
+    var first_motion: z.character_flow.Motion = try .ofRange(gpa, first_frame);
+    defer first_motion.deinit(gpa);
+    const take_skeleton: z.character_flow.Skeleton = takes.takes[0].skeleton;
+    var bind_capture: codecs.bvh.Data = try z.character_flow.captureOfMotion(gpa, take_skeleton, first_motion);
+    defer bind_capture.deinit();
+    var copier: geno.Copier = try .init(gpa, &body.imported, bind, bind_capture);
+    defer copier.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, model);
+    defer data.deinit();
+    const window: []f32 = try gpa.alloc(f32, fall.window_frames * coordinate_count);
+    defer gpa.free(window);
+    const head_body: u32 = body.imported.bodyIndex("Head") orelse return error.NoHeadBody;
+    // The clips a fall begins on: every one but the get-up, whose frames may lie already.
+    const clips: [4]*const dance.Clip = body.clipsOf(false);
+    const standing_clips = [3]*const dance.Clip{ clips[0], clips[2], clips[3] };
+    const pose_width: usize = statistics.layout.width();
+    const projected_scratch: []f32 = try gpa.alloc(f32, projection.axis_count);
+    defer gpa.free(projected_scratch);
+    for (0..starts.labels.len) |rollout| {
+        const clip: *const dance.Clip = standing_clips[random.uintLessThan(usize, standing_clips.len)];
+        const frame: usize = 1 + random.uintLessThan(usize, clip.frame_count - 1);
+        try geno.limpFall(model, &data, clip, frame, fall, random, frame_seconds, window);
+        const pose_row: []f32 = starts.poses[rollout * pose_width ..][0..pose_width];
+        try geno.flowPoseOfRagdoll(
+            gpa,
+            copier,
+            bind_capture,
+            take_skeleton,
+            window,
+            coordinate_count,
+            frame_seconds,
+            preparation,
+            statistics,
+            pose_row,
+        );
+        starts.labels[rollout] = rollout;
+        starts.source_shares[rollout] = data.body_positions[head_body][2] / takes_getups.standing_head;
+        // Its bar: the rise from the risen lying frame most like it.
+        const risen_rows: []const usize = takes_getups.risen_rows;
+        const bar: z.character_flow.GetUpReading = if (risen_rows.len == 0) .{} else nearest: {
+            const nearest: z.character_flow_kit.TakeProjection.NearestPlace =
+                projection.nearestAmong(pose_row, risen_rows, projected_scratch);
+            break :nearest takes_getups.risen_readings[nearest.place];
+        };
+        starts.bars[rollout] = bar;
+    }
+}
+
+/// THE TAKES' LYING FRAMES PREPARED AT THE WINDOW's EDGE (`GetUpStarts`): the rows `startsAtLyingFrames` takes, held to
+/// the same takes' rises, each prepared as a live body's frame is. A table row was prepared with its whole take, the
+/// smoothing filters centred on it, the frames after it known; a live body has only its past. So each start is the
+/// window of `window_frames` of the raw take ending at its frame - the mirrored window for a mirror image's row - made
+/// a take of its own, prepared (`character_flow.prepareTake`, the filters fitting their one-sided edge at the last
+/// frame, as `geno.flowPoseOfRagdoll` prepares a fall's), its last frame written as a pose vector and normalised.
+/// Sampled with the centred starts' noise, the two sets differ by the edge alone: whether a live body's preparation
+/// moves the get-ups. A row with fewer frames before it than the simulation bone's direction window cannot be prepared
+/// so (`error.LyingFrameTooEarly`). Memory: scratch from `gpa`, freed before the return.
+fn startsAtLyingEdges(
+    gpa: Allocator,
+    takes: *const FlowTakes,
+    statistics: z.character_flow.PoseStatistics,
+    takes_getups: TakesGetUps,
+    window_frames: usize,
+    starts: *GetUpStarts,
+) !void {
+    const rollout_count: usize = starts.labels.len;
+    const lying_count: usize = takes_getups.lying_rows.len;
+    const pose_width: usize = statistics.layout.width();
+    const preparation: z.character_flow.Preparation = .{};
+    const pose: []f32 = try gpa.alloc(f32, pose_width);
+    defer gpa.free(pose);
+    for (0..rollout_count) |rollout| {
+        const lying: usize = (rollout * lying_count) / rollout_count;
+        const row: usize = takes_getups.lying_rows[lying];
+        // The range the row is in, and the take's frame it is.
+        var range_index: usize = 0;
+        var range_start: usize = 0;
+        while (row >= range_start + takes.ranges[range_index].count) {
+            range_start += takes.ranges[range_index].count;
+            range_index += 1;
+        }
+        const range: z.character_flow.TakeRange = takes.ranges[range_index];
+        const frame: usize = range.first + (row - range_start);
+        // The raw take's frames up to that one, a window of them - a view, not a copy.
+        const take: z.character_flow.Take = takes.takes[takes.takeOf(range_index)];
+        const window_end: usize = frame + 1;
+        const window_first: usize = window_end -| window_frames;
+        if (window_end - window_first < preparation.direction_window) {
+            return error.LyingFrameTooEarly;
+        }
+        const joint_count: usize = take.skeleton.jointCount();
+        const window: z.character_flow.Take = .{
+            .skeleton = take.skeleton,
+            .frame_count = window_end - window_first,
+            .frame_seconds = take.frame_seconds,
+            .local_positions = take.local_positions[window_first * joint_count .. window_end * joint_count],
+            .local_rotations = take.local_rotations[window_first * joint_count .. window_end * joint_count],
+        };
+        // A mirror image's row: the window mirrored, as its whole take was.
+        const is_mirror_image: bool = takes.isMirrorImage(range_index);
+        var mirrored: ?z.character_flow.Take =
+            if (is_mirror_image) try z.character_flow.mirrorTake(gpa, window) else null;
+        defer if (mirrored) |*mirrored_window| {
+            mirrored_window.deinit(gpa);
+        };
+        const windowed: z.character_flow.Take = mirrored orelse window;
+        var prepared: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, windowed, preparation);
+        defer prepared.deinit(gpa);
+        z.character_flow.writePoseVector(prepared, prepared.frame_count - 1, pose);
+        statistics.normalise(pose, starts.poses[rollout * pose_width ..][0..pose_width]);
+        starts.labels[rollout] = row;
+        starts.source_shares[rollout] = takes_getups.heights[row] / takes_getups.standing_head;
+        starts.bars[rollout] = takes_getups.lying_readings[lying];
+    }
+}
+
+/// WHAT A SET OF GET-UP STARTS IS, for its reading (`readFlowGetUps`): the run's file it is written into, its name in
+/// the report's line, how many starts there were to choose from (the lying frames, or the falls), the seed of its
+/// rollouts' noise, and whether its rollouts are asked to rise (`character_flow.RiseGoal`) - each counting down from
+/// its bar's rise - or left free.
+const GetUpSource = struct {
+    file: lab.RunFile,
+    name: []const u8,
+    start_count: usize,
+    noise_seed: u64,
+    asks_rise: bool = false,
+
+    /// The same starts asked to rise, under the same noise, written into the file kept for them
+    /// (`lab.RunFile.askedGetUps`): the two sets differ by the goal alone.
+    fn asked(source: GetUpSource) GetUpSource {
+        var asked_source: GetUpSource = source;
+        asked_source.file = source.file.askedGetUps();
+        asked_source.asks_rise = true;
+        return asked_source;
+    }
+};
+
+/// THE GET-UPS BAKED AS WAYS (`lab.FlowReference.getup_ways`), and the live ones (`LiveGetUpLoop`), made clips on Geno
+/// and audited (`lab.GetUpBaking`, `lab.getUpClipOfMotion`).
+const GetUpBaking = lab.GetUpBaking;
+const GetUpClip = lab.GetUpClip;
+const getUpClipOfMotion = lab.getUpClipOfMotion;
+
+/// The get-ups a baking made, handed over as `FlowClips` (the caller's from then on); the baking keeps none.
+fn takeBakedGetUps(baking: *GetUpBaking, gpa: Allocator) !FlowClips {
+    const getups: FlowClips = try .init(gpa, baking.clips.items.len);
+    @memcpy(getups.clips, baking.clips.items);
+    @memcpy(getups.labels, baking.labels.items);
+    baking.clips.clearRetainingCapacity();
+    baking.labels.clearRetainingCapacity();
+    return getups;
+}
+
+/// ONE GET-UP BAKED AS A WAY (`GetUpBaking`): rollout `rollout` of `rollout_count`'s decoded poses (`poses`, as the
+/// rollouts are decoded: [frame][rollout][number]) made a motion with the tracker's display (`decodePoseRollout` -
+/// the smoothing, the feet locked) and made a clip on Geno, cut after its head rose as `reading` read it
+/// (`getUpClipOfMotion`): one the audit refuses goes no further; one it keeps has its clip and its capture written
+/// into `folder` (`lab.RunFile.flowGetUpName`, numbered among the kept) and is kept, labelled, in the baking's lists.
+/// Scratch from `gpa`, freed before the return; the clip and its label the baking's.
+fn bakeGetUp(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    baking: *GetUpBaking,
+    statistics: z.character_flow.PoseStatistics,
+    poses: []const f32,
+    rollout_count: usize,
+    rollout: usize,
+    reading: z.character_flow.GetUpReading,
+) !void {
+    const frame_seconds: f32 = statistics.frame_seconds;
+    const bone_count: usize = statistics.layout.bone_count;
+    const pose_width: usize = statistics.layout.width();
+    const frame_count: usize = poses.len / (rollout_count * pose_width);
+    var motion: z.character_flow.Motion = try .init(gpa, bone_count, frame_count, frame_seconds);
+    defer motion.deinit(gpa);
+    const display: z.character_flow_kit.PoseDisplay = baking.display;
+    // Its set said already how many of its rollouts left the takes (`readFlowGetUps`): this one is held where it left.
+    _ = try z.character_flow_kit.decodePoseRollout(gpa, statistics, poses, rollout_count, rollout, display, &motion);
+    var made: GetUpClip = try getUpClipOfMotion(gpa, baking, motion, reading.rise_seconds) orelse return;
+    defer made.capture.deinit();
+    var clip: dance.Clip = made.clip;
+    errdefer clip.deinit();
+    const capture: codecs.bvh.Data = made.capture;
+    // Into the folder, named by its place among the baked.
+    const index: usize = baking.clips.items.len;
+    var name_buffer: lab.RunFile.NameBuffer = undefined;
+    const clip_bytes: []u8 = try clip.toBytes(gpa);
+    defer gpa.free(clip_bytes);
+    const clip_name: []const u8 = lab.RunFile.flowGetUpName(index, ".zclip", &name_buffer);
+    const clip_path: []const u8 = try pathIn(gpa, folder, clip_name);
+    defer gpa.free(clip_path);
+    try writeWhole(gpa, io, clip_path, clip_bytes);
+    const capture_text: []u8 = try codecs.bvh.encode(gpa, capture);
+    defer gpa.free(capture_text);
+    const capture_name: []const u8 = lab.RunFile.flowGetUpName(index, ".bvh", &name_buffer);
+    const capture_path: []const u8 = try pathIn(gpa, folder, capture_name);
+    defer gpa.free(capture_path);
+    try writeWhole(gpa, io, capture_path, capture_text);
+    try baking.clips.ensureUnusedCapacity(gpa, 1);
+    try baking.labels.ensureUnusedCapacity(gpa, 1);
+    const label: []const u8 = try allocPrint(gpa, "flow get-up {d:0>2}", .{index});
+    baking.clips.appendAssumeCapacity(clip);
+    baking.labels.appendAssumeCapacity(label);
+}
+
+/// A get-up's verdict against its bar: began standing, lay on, too fast, as the bar, late (`character_flow`).
+const GetUpVerdict = z.character_flow.GetUpVerdict;
+
+/// ONE SET OF GET-UP STARTS SAMPLED AND READ (`probeFlowGetUps`): the rollouts sampled from `starts` with noise drawn
+/// under the source's seed, decoded on the device as the phase's rollouts are; each read from its head (`readGetUp`)
+/// and judged against its bar (`GetUpReading.verdictAgainst`), its start's gap (the pose it began from against
+/// its decoded first frame, `character_flow.jointGap`: how well the pose code holds the start), and measured raw
+/// (`MotionMeasures`); a line a rollout, one for all and one for the takes written into the source's file
+/// (`lab.FlowGetUpsLog`), and the whole said. With `baking`, each rollout that rose as its bar asks is baked as a way
+/// (`bakeGetUp`). Memory: every scratch from `gpa`, freed before the return.
+fn readFlowGetUps(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    statistics: z.character_flow.PoseStatistics,
+    skeleton: z.character_flow.Skeleton,
+    head: usize,
+    takes_getups: TakesGetUps,
+    flow: lab.FlowReference,
+    source: GetUpSource,
+    starts: GetUpStarts,
+    baking: ?*GetUpBaking,
+) !void {
+    const probe: z.character_flow.GetUpProbe = flow.getup_probe;
+    const rollout_shape: z.character_flow_kit.RolloutShape = networks.rolloutShape();
+    const rollout_count: u32 = rollout_shape.rollouts;
+    const rollout_frames: u32 = rollout_shape.frames;
+    const frame_seconds: f32 = statistics.frame_seconds;
+    const standing_head: f32 = takes_getups.standing_head;
+    var generator: Random.DefaultPrng = .init(source.noise_seed);
+    const random: Random = generator.random();
+    const noise: []f32 = try gpa.alloc(f32, networks.rolloutNoiseFloatsFor(rollout_frames));
+    defer gpa.free(noise);
+    networks.drawRolloutNoise(flow.noise, random, noise);
+    // Each rollout's goal: asked to rise as its bar rose - a bar that never rose asks for the cap - or free.
+    const rise_goal: z.character_flow.RiseGoal = flow.rise_goal;
+    const goal_width: usize = z.character_flow.RiseGoal.width;
+    const goal_starts: []f32 = try gpa.alloc(f32, rollout_count * goal_width);
+    defer gpa.free(goal_starts);
+    const asked_seconds: []f32 = try gpa.alloc(f32, rollout_count);
+    defer gpa.free(asked_seconds);
+    for (starts.bars, asked_seconds, 0..) |bar, *asked, rollout| {
+        const goal_numbers: *[2]f32 = goal_starts[rollout * goal_width ..][0..goal_width];
+        if (!source.asks_rise) {
+            asked.* = 0;
+            goal_numbers.* = z.character_flow.RiseGoal.none;
+            continue;
+        }
+        const bar_seconds: f32 = if (bar.has_risen) bar.rise_seconds else rise_goal.cap_seconds;
+        asked.* = @min(bar_seconds, rise_goal.cap_seconds);
+        goal_numbers.* = rise_goal.ofSeconds(bar_seconds);
+    }
+    const goals: z.character_flow_kit.RolloutGoals = .{
+        .starts = goal_starts,
+        .countdown_step = rise_goal.countdownStep(frame_seconds),
+    };
+    const pose_width: usize = statistics.layout.width();
+    const decoded_rows: u32 = rollout_count * rollout_frames;
+    const poses: []f32 = try gpa.alloc(f32, decoded_rows * pose_width);
+    defer gpa.free(poses);
+    try networks.samplePoses(gpa, pipe, starts.poses, goals, noise, poses);
+    // A rollout that left the takes is read to where it left and held there: said once, for the set.
+    const diverged: DivergedRollouts = .ofBatch(statistics, poses, rollout_count);
+    var what_buffer: [96]u8 = undefined;
+    const what: []const u8 = try bufPrint(&what_buffer, "the flow's get-ups ({s})", .{source.name});
+    diverged.sayIfAny(io, what, rollout_count, frame_seconds);
+    // Each rollout read from its head and measured, raw: as the flow made it.
+    const bone_count: usize = statistics.layout.bone_count;
+    const raw: z.character_flow_kit.PoseDisplay = .{};
+    const parents: []const i32 = skeleton.parents;
+    const toe_bones: [2]usize = try z.character_flow.contactBones(skeleton, .{});
+    const rollout_heights: []f32 = try gpa.alloc(f32, rollout_frames);
+    defer gpa.free(rollout_heights);
+    const rise_seconds: []f32 = try gpa.alloc(f32, rollout_count);
+    defer gpa.free(rise_seconds);
+    const highest_shares: []f32 = try gpa.alloc(f32, rollout_count);
+    defer gpa.free(highest_shares);
+    const snaps: []f32 = try gpa.alloc(f32, rollout_count);
+    defer gpa.free(snaps);
+    const snap_frames: usize = @round(probe.snap_seconds / frame_seconds);
+    var risen_count: usize = 0;
+    var began_standing: usize = 0;
+    var risen_as_the_bars: usize = 0;
+    var risen_too_fast: usize = 0;
+    var gaps_sum: f64 = 0;
+    var all_measures: z.character_flow.MotionMeasures = .{};
+    var lines: ArrayList(u8) = .empty;
+    defer lines.deinit(gpa);
+    try lines.appendSlice(gpa, lab.FlowGetUpsLog.header);
+    for (0..rollout_count) |rollout| {
+        var motion: z.character_flow.Motion = try .init(gpa, bone_count, rollout_frames, frame_seconds);
+        defer motion.deinit(gpa);
+        _ = try z.character_flow_kit.decodePoseRollout(gpa, statistics, poses, rollout_count, rollout, raw, &motion);
+        try z.character_flow.headHeights(gpa, motion, parents, head, rollout_heights);
+        const reading: z.character_flow.GetUpReading =
+            z.character_flow.readGetUp(rollout_heights, frame_seconds, standing_head, probe);
+        var measures: z.character_flow.MotionMeasures = .{};
+        try measures.addMotion(gpa, motion, parents, toe_bones);
+        all_measures.addMeasures(measures);
+        // Its snap: the fastest joint of its first quarter second, raw.
+        const snap: f32 = try z.character_flow.fastestJointSpeed(gpa, motion, parents, snap_frames);
+        snaps[rollout] = snap;
+        // Its verdict against its bar (`GetUpReading.verdictAgainst`): began standing - its lying start not held by
+        // the pose code, no get-up quick or slow - lay on, too fast, as the bar, or late.
+        const bar: z.character_flow.GetUpReading = starts.bars[rollout];
+        const bar_rise: f32 = if (bar.has_risen) bar.rise_seconds else 0;
+        const verdict: GetUpVerdict = reading.verdictAgainst(bar, probe);
+        if (reading.has_risen) {
+            rise_seconds[risen_count] = reading.rise_seconds;
+            risen_count += 1;
+        }
+        began_standing += @intFromBool(verdict == .began_standing);
+        risen_as_the_bars += @intFromBool(verdict == .as_the_bar);
+        risen_too_fast += @intFromBool(verdict == .too_fast);
+        highest_shares[rollout] = reading.highest_share;
+        // The start's gap: the pose it began from against the rollout's first frame - in the frame latent, the start
+        // encoded and decoded, the latent's own rebuilding of it; in the chunk code, the start itself, the gap 0.
+        const start_pose: []const f32 = starts.poses[rollout * pose_width ..][0..pose_width];
+        const first_decoded: []const f32 = poses[rollout * pose_width ..][0..pose_width];
+        const gap: z.character_flow.JointGap =
+            try z.character_flow.jointGap(gpa, statistics, parents, start_pose, first_decoded);
+        gaps_sum += gap.mean_centimetres;
+        // A get-up that rose as its bar asks, baked as a way where the phase bakes them.
+        if (verdict == .as_the_bar) {
+            if (baking) |getup_baking| {
+                try bakeGetUp(gpa, io, folder, getup_baking, statistics, poses, rollout_count, rollout, reading);
+            }
+        }
+        const line_format: []const u8 =
+            "{d},{d},{d:.3},{d:.3},{d:.3},{d},{d:.3},{d:.3},{d:.3},{d:.4},{d:.4},{d:.3},{d:.3}\n";
+        const line: []u8 = try allocPrint(gpa, line_format, .{
+            rollout,
+            starts.labels[rollout],
+            starts.source_shares[rollout],
+            reading.start_share,
+            gap.mean_centimetres,
+            @intFromBool(reading.has_risen),
+            reading.rise_seconds,
+            bar_rise,
+            reading.highest_share,
+            measures.footSlipCentimetres(),
+            measures.jitterCentimetres(),
+            snap,
+            asked_seconds[rollout],
+        });
+        defer gpa.free(line);
+        try lines.appendSlice(gpa, line);
+    }
+    // The whole: how many rose as their bars ask, too fast, and at all; the median rise, the median highest head,
+    // the starts' mean gap, the median snap.
+    sortSlice(f32, rise_seconds[0..risen_count], {}, ascending(f32));
+    sortSlice(f32, highest_shares, {}, ascending(f32));
+    sortSlice(f32, snaps, {}, ascending(f32));
+    const median_rise: f32 = if (risen_count > 0) rise_seconds[risen_count / 2] else 0;
+    const median_highest: f32 = highest_shares[rollout_count / 2];
+    const median_snap: f32 = snaps[rollout_count / 2];
+    const mean_gap: f64 = gaps_sum / float64(rollout_count);
+    const all_format: []const u8 = "all,{d},{d},{d},{d},{d},{d:.3},{d:.3},{d:.3},{d:.4},{d:.4},{d:.3}\n";
+    const all_line: []u8 = try allocPrint(gpa, all_format, .{
+        source.start_count,
+        began_standing,
+        risen_count,
+        risen_as_the_bars,
+        risen_too_fast,
+        median_rise,
+        median_highest,
+        mean_gap,
+        all_measures.footSlipCentimetres(),
+        all_measures.jitterCentimetres(),
+        median_snap,
+    });
+    defer gpa.free(all_line);
+    try lines.appendSlice(gpa, all_line);
+    const takes_risen: usize = takes_getups.risen_count;
+    const takes_median_rise: f32 = takes_getups.median_rise;
+    const takes_median_snap: f32 = takes_getups.median_snap;
+    const takes_line: []u8 =
+        try allocPrint(gpa, "takes,{d},{d:.3},{d:.3}\n", .{ takes_risen, takes_median_rise, takes_median_snap });
+    defer gpa.free(takes_line);
+    try lines.appendSlice(gpa, takes_line);
+    const getups_path: []const u8 = try runFilePath(gpa, folder, source.file);
+    defer gpa.free(getups_path);
+    try writeWhole(gpa, io, getups_path, lines.items);
+    const asked_words: []const u8 = if (source.asks_rise) ", asked to rise as their bars rose" else ", free";
+    say(io, "geno_trainer: the flow's get-ups from {s}{s} - {d} of {d} rollouts rose as their bars ask (no later " ++
+        "than the take from the same lying frame, or from the one most like the fall, and {d:.0} s), {d} too fast, " ++
+        "{d} began standing, {d} rose at all (the median rise {d:.1} s; the takes' own {d:.1} s, {d} of {d} lying " ++
+        "frames rising); the median highest head {d:.2} of standing ({d:.2} m); the starts rebuilt within {d:.2} cm " ++
+        "a joint; the first {d:.2} s's fastest joint {d:.2} m/s (the takes' {d:.2} from their lying frames); a " ++
+        "planted toe's slip {d:.3} cm a frame, the jitter {d:.3} cm; {d} starts to choose from ({s})", .{
+        source.name,
+        asked_words,
+        risen_as_the_bars,
+        rollout_count,
+        probe.slack_seconds,
+        risen_too_fast,
+        began_standing,
+        risen_count,
+        median_rise,
+        takes_median_rise,
+        takes_risen,
+        takes_getups.lying_rows.len,
+        median_highest,
+        standing_head,
+        mean_gap,
+        probe.snap_seconds,
+        median_snap,
+        takes_median_snap,
+        all_measures.footSlipCentimetres(),
+        all_measures.jitterCentimetres(),
+        source.start_count,
+        source.file.fileName(),
+    });
+}
+
+/// THE FLOW's GET-UPS (`lab.FlowReference.getup_probe`, `character_flow.GetUpProbe`): what the flow does with a
+/// character that lies - the get-up from a perturbed state, asked in the flow's own space, before any physics drives
+/// the body. Three times, as many rollouts as the phase's own each time: begun at the takes' lying frames, each held to
+/// its take (`startsAtLyingFrames`, `lab.RunFile.flow_getups`); begun at simulated falls - bodies no actor made - each
+/// held to the take from the lying frame most like it in the takes' leading axes (`projection`; `startsAtFalls`,
+/// `lab.RunFile.flow_fall_getups`); and begun at the takes' lying frames again, each prepared at its window's edge as
+/// a live body's frame is, under the first set's noise (`startsAtLyingEdges`, `lab.RunFile.flow_edge_getups`). Each
+/// set sampled, decoded and read twice under the same noise (`readFlowGetUps`): free, then asked to rise - each
+/// rollout counting down from its bar's rise (`character_flow.RiseGoal`, `GetUpSource.asked`) - into a file of its
+/// own (`lab.RunFile.askedGetUps`); the falls' noise under a stream of its own. With `baking`, the asked falls'
+/// rollouts that rise as their bar asks are baked as ways (`bakeGetUp`): the get-ups a fall is given are asked for.
+/// Memory: every scratch from `gpa`, freed before the return.
+fn probeFlowGetUps(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    statistics: z.character_flow.PoseStatistics,
+    examples: z.character_flow.FlowExamples,
+    takes: *const FlowTakes,
+    projection: *const z.character_flow_kit.TakeProjection,
+    body: *const GenoBody,
+    flow: lab.FlowReference,
+    baking: ?*GetUpBaking,
+) !void {
+    const probe: z.character_flow.GetUpProbe = flow.getup_probe;
+    const skeleton: z.character_flow.Skeleton = takes.prepared[0].skeleton;
+    const head: usize = skeleton.jointNamed("Head") orelse {
+        say(io, "geno_trainer: the flow's get-ups not tried - the takes' skeleton has no Head", .{});
+        return;
+    };
+    var takes_getups: TakesGetUps = try .init(gpa, takes, head, probe, statistics.frame_seconds);
+    defer takes_getups.deinit(gpa);
+    if (takes_getups.lying_rows.len == 0) {
+        say(io, "geno_trainer: the flow's get-ups not tried - no frame of the takes lies", .{});
+        return;
+    }
+    const rollout_count: usize = networks.rolloutShape().rollouts;
+    const pose_width: usize = statistics.layout.width();
+    var lying_starts: GetUpStarts = try .init(gpa, rollout_count, pose_width);
+    defer lying_starts.deinit(gpa);
+    startsAtLyingFrames(takes_getups, examples, &lying_starts);
+    const lying_source: GetUpSource = .{
+        .file = .flow_getups,
+        .name = "lying poses",
+        .start_count = takes_getups.lying_rows.len,
+        .noise_seed = flow.rollout_seed +% 1,
+    };
+    // Each set read twice, under the same noise: free, then asked to rise as its bars rose.
+    const lying_sources = [2]GetUpSource{ lying_source, lying_source.asked() };
+    for (lying_sources) |source| {
+        try readFlowGetUps(
+            gpa,
+            io,
+            folder,
+            pipe,
+            networks,
+            statistics,
+            skeleton,
+            head,
+            takes_getups,
+            flow,
+            source,
+            lying_starts,
+            null,
+        );
+    }
+    var fall_starts: GetUpStarts = try .init(gpa, rollout_count, pose_width);
+    defer fall_starts.deinit(gpa);
+    var fall_generator: Random.DefaultPrng = .init(flow.rollout_seed +% 3);
+    const fall_random: Random = fall_generator.random();
+    try startsAtFalls(gpa, body, takes, statistics, projection, takes_getups, fall_random, &fall_starts);
+    const fall_source: GetUpSource = .{
+        .file = .flow_fall_getups,
+        .name = "simulated falls",
+        .start_count = rollout_count,
+        .noise_seed = flow.rollout_seed +% 2,
+    };
+    // The falls free, then asked to rise: the asked get-ups are the ones baked as ways - the get-ups a live fall will
+    // be given are asked for too.
+    const fall_sources = [2]GetUpSource{ fall_source, fall_source.asked() };
+    const fall_bakings = [2]?*GetUpBaking{ null, baking };
+    for (fall_sources, fall_bakings) |source, source_baking| {
+        try readFlowGetUps(
+            gpa,
+            io,
+            folder,
+            pipe,
+            networks,
+            statistics,
+            skeleton,
+            head,
+            takes_getups,
+            flow,
+            source,
+            fall_starts,
+            source_baking,
+        );
+    }
+    // The lying frames again, each prepared at its window's edge as a live body's is, sampled with the centred
+    // starts' noise: the two sets differ by the preparation alone.
+    var edge_starts: GetUpStarts = try .init(gpa, rollout_count, pose_width);
+    defer edge_starts.deinit(gpa);
+    const fall: geno.LimpFall = .{};
+    startsAtLyingEdges(gpa, takes, statistics, takes_getups, fall.window_frames, &edge_starts) catch |err| {
+        say(io, "geno_trainer: the flow's get-ups from lying poses at the window's edge not tried ({s})", .{
+            @errorName(err),
+        });
+        return;
+    };
+    const edge_source: GetUpSource = .{
+        .file = .flow_edge_getups,
+        .name = "lying poses at the window's edge",
+        .start_count = takes_getups.lying_rows.len,
+        .noise_seed = lying_source.noise_seed,
+    };
+    const edge_sources = [2]GetUpSource{ edge_source, edge_source.asked() };
+    for (edge_sources) |source| {
+        try readFlowGetUps(
+            gpa,
+            io,
+            folder,
+            pipe,
+            networks,
+            statistics,
+            skeleton,
+            head,
+            takes_getups,
+            flow,
+            source,
+            edge_starts,
+            null,
+        );
+    }
+}
+
+/// THE PHASE's ROLLOUTS SAMPLED (`runFlowPhase`): `flow.rollouts` starts drawn from `examples`' frames under the
+/// rollout seed - their normalised poses, their rows into `start_rows` - and the rollouts' noise drawn after them, on
+/// the host; then the rollouts sampled free on the device, the flow roaming the takes unasked as the views read it,
+/// and read back as poses (`FlowNetworks.samplePoses`) into `poses`: `rollout_frames` frames of `flow.rollouts`
+/// rollouts side by side. Scratch from `gpa`, freed before the return.
+fn sampleFlowRollouts(
+    gpa: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    examples: z.character_flow.FlowExamples,
+    flow: lab.FlowReference,
+    rollout_frames: u32,
+    start_rows: []usize,
+    poses: []f32,
+) !void {
+    const pose_width: usize = examples.width;
+    var rollout_generator: Random.DefaultPrng = .init(flow.rollout_seed);
+    const rollout_random: Random = rollout_generator.random();
+    const starts: []f32 = try gpa.alloc(f32, flow.rollouts * pose_width);
+    defer gpa.free(starts);
+    for (start_rows, 0..) |*start_row, rollout| {
+        start_row.* = rollout_random.uintLessThan(usize, examples.frame_count);
+        @memcpy(starts[rollout * pose_width ..][0..pose_width], examples.rowOf(start_row.*));
+    }
+    const noise: []f32 = try gpa.alloc(f32, networks.rolloutNoiseFloatsFor(rollout_frames));
+    defer gpa.free(noise);
+    networks.drawRolloutNoise(flow.noise, rollout_random, noise);
+    const sampling_started_ms: f64 = wgpu.nowMs();
+    const free_goals: []f32 = try freeRolloutGoals(gpa, flow.rollouts);
+    defer gpa.free(free_goals);
+    const goals: z.character_flow_kit.RolloutGoals = .{ .starts = free_goals };
+    try networks.samplePoses(gpa, pipe, starts, goals, noise, poses);
+    const sampling_seconds: f64 = (wgpu.nowMs() - sampling_started_ms) / 1000.0;
+    say(io, "geno_trainer: the flow's {d} rollouts of {d} frames sampled and decoded on the device in {d:.1} s", .{
+        flow.rollouts,
+        rollout_frames,
+        sampling_seconds,
+    });
+}
+
+/// THE PHASE's ROLLOUTS MADE CLIPS ON GENO (`runFlowPhase`): each rollout of `poses` (`flow.rollouts` of
+/// `rollout_frames`, side by side, from the takes' rows `start_rows`) decoded twice - raw, as the flow made it, and as
+/// the tracker is shown it (`shown`) - and measured both ways beside the takes' own (every range of `takes`); copied
+/// onto Geno from his bind pose, as the baked clips are, and rested on the floor at the baking's clearance
+/// (`geno.restClipOnFloor`); written into `folder` as a clip and a capture (`lab.RunFile.flowRolloutName`). Then the
+/// measures of each, of all and of the takes written (`lab.RunFile.flow_measures`) and said. Memory: the clips with
+/// `gpa` (`FlowClips`, the caller's); every scratch freed before the return.
+fn writeRolloutClips(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    body: *const GenoBody,
+    takes: *const FlowTakes,
+    statistics: z.character_flow.PoseStatistics,
+    shown: z.character_flow_kit.PoseDisplay,
+    flow: lab.FlowReference,
+    poses: []const f32,
+    start_rows: []const usize,
+    rollout_frames: u32,
+) !FlowClips {
+    const skeleton: z.character_flow.Skeleton = takes.prepared[0].skeleton;
+    const toe_bones: [2]usize = try z.character_flow.contactBones(skeleton, .{});
+    const frame_seconds: f32 = statistics.frame_seconds;
+    // A rollout that left the takes is made a clip to where it left and held there - the eighth night's assert, met
+    // here as a leg of no length, said instead (robotgpu_plan.md E8).
+    const diverged: DivergedRollouts = .ofBatch(statistics, poses, flow.rollouts);
+    diverged.sayIfAny(io, "the flow's rollouts", flow.rollouts, frame_seconds);
+    var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+    defer bind.deinit(gpa);
+    const model: *const rbt.Model = &body.imported.model;
+    var probe: rbt.Data = try .init(gpa, model);
+    defer probe.deinit();
+    const floor_clearance: f32 = 0.001;
+    const bone_count: usize = statistics.layout.bone_count;
+    // The takes' own measures, what the rollouts' are read against: every range, the clips and their mirror images.
+    var measures_lines: ArrayList(u8) = .empty;
+    defer measures_lines.deinit(gpa);
+    try measures_lines.appendSlice(gpa, lab.FlowMeasuresLog.header);
+    var takes_measures: z.character_flow.MotionMeasures = .{};
+    var takes_frames: usize = 0;
+    for (takes.ranges) |range| {
+        var range_motion: z.character_flow.Motion = try .ofRange(gpa, range);
+        defer range_motion.deinit(gpa);
+        try takes_measures.addMotion(gpa, range_motion, range.prepared.skeleton.parents, toe_bones);
+        takes_frames += range.count;
+    }
+    const raw: z.character_flow_kit.PoseDisplay = .{};
+    try appendMeasuresLine(gpa, &measures_lines, "takes", raw, takes_frames, takes_measures);
+    var raw_rollouts_measures: z.character_flow.MotionMeasures = .{};
+    var shown_rollouts_measures: z.character_flow.MotionMeasures = .{};
+    var flow_clips: FlowClips = try .init(gpa, flow.rollouts);
+    var made: usize = 0;
+    errdefer flow_clips.deinitMade(gpa, made);
+    for (0..flow.rollouts) |index| {
+        const start_row: usize = start_rows[index];
+        var motion: z.character_flow.Motion = try .init(gpa, bone_count, rollout_frames, frame_seconds);
+        defer motion.deinit(gpa);
+        _ = try z.character_flow_kit.decodePoseRollout(gpa, statistics, poses, flow.rollouts, index, shown, &motion);
+        // Its measures: as the flow made it, raw, and as the tracker gets it.
+        var raw_motion: z.character_flow.Motion = try .init(gpa, bone_count, rollout_frames, frame_seconds);
+        defer raw_motion.deinit(gpa);
+        _ = try z.character_flow_kit.decodePoseRollout(gpa, statistics, poses, flow.rollouts, index, raw, &raw_motion);
+        var raw_measures: z.character_flow.MotionMeasures = .{};
+        try raw_measures.addMotion(gpa, raw_motion, skeleton.parents, toe_bones);
+        var shown_measures: z.character_flow.MotionMeasures = .{};
+        try shown_measures.addMotion(gpa, motion, skeleton.parents, toe_bones);
+        raw_rollouts_measures.addMeasures(raw_measures);
+        shown_rollouts_measures.addMeasures(shown_measures);
+        var rollout_name_buffer: [32]u8 = undefined;
+        const rollout_name: []const u8 = try bufPrint(&rollout_name_buffer, "rollout_{d:0>2}", .{index});
+        try appendMeasuresLine(gpa, &measures_lines, rollout_name, raw, rollout_frames, raw_measures);
+        try appendMeasuresLine(gpa, &measures_lines, rollout_name, shown, rollout_frames, shown_measures);
+        var capture: codecs.bvh.Data = try z.character_flow.captureOfMotion(gpa, takes.takes[0].skeleton, motion);
+        defer capture.deinit();
+        var clip: dance.Clip = try geno.copyClip(gpa, &body.imported, bind, capture);
+        errdefer clip.deinit();
+        _ = geno.restClipOnFloor(model, &probe, &clip, floor_clearance);
+        // The clip and the capture into the folder.
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const clip_bytes: []u8 = try clip.toBytes(gpa);
+        defer gpa.free(clip_bytes);
+        const clip_name: []const u8 = lab.RunFile.flowRolloutName(index, ".zclip", &name_buffer);
+        const clip_path: []const u8 = try pathIn(gpa, folder, clip_name);
+        defer gpa.free(clip_path);
+        try writeWhole(gpa, io, clip_path, clip_bytes);
+        const capture_text: []u8 = try codecs.bvh.encode(gpa, capture);
+        defer gpa.free(capture_text);
+        const capture_name: []const u8 = lab.RunFile.flowRolloutName(index, ".bvh", &name_buffer);
+        const capture_path: []const u8 = try pathIn(gpa, folder, capture_name);
+        defer gpa.free(capture_path);
+        try writeWhole(gpa, io, capture_path, capture_text);
+        flow_clips.labels[index] = try FlowClips.labelOf(gpa, index);
+        errdefer gpa.free(flow_clips.labels[index]);
+        flow_clips.clips[index] = clip;
+        made += 1;
+        say(io, "geno_trainer: flow rollout {d:0>2} - {d:.0} s from frame {d} of the takes, copied onto Geno", .{
+            index,
+            flow.rollout_seconds,
+            start_row,
+        });
+    }
+    // Every rollout together, raw then shown, and the measures written.
+    const rollouts_frames: usize = @as(usize, flow.rollouts) * rollout_frames;
+    try appendMeasuresLine(gpa, &measures_lines, "rollouts", raw, rollouts_frames, raw_rollouts_measures);
+    try appendMeasuresLine(gpa, &measures_lines, "rollouts", shown, rollouts_frames, shown_rollouts_measures);
+    const measures_path: []const u8 = try runFilePath(gpa, folder, .flow_measures);
+    defer gpa.free(measures_path);
+    try writeWhole(gpa, io, measures_path, measures_lines.items);
+    say(io, "geno_trainer: the rollouts' measures - a planted toe's slip {d:.3} cm a frame raw, {d:.3} shown, the " ++
+        "takes' {d:.3}; the jitter {d:.3} cm raw, {d:.3} shown, the takes' {d:.3} ({s})", .{
+        raw_rollouts_measures.footSlipCentimetres(),
+        shown_rollouts_measures.footSlipCentimetres(),
+        takes_measures.footSlipCentimetres(),
+        raw_rollouts_measures.jitterCentimetres(),
+        shown_rollouts_measures.jitterCentimetres(),
+        takes_measures.jitterCentimetres(),
+        lab.RunFile.flow_measures.fileName(),
+    });
+    return flow_clips;
+}
+
+/// THE FLOW's GET-UPS (`runFlowPhase`): the phase's flow asked to get a lying character up - from the takes' lying
+/// frames, and from simulated falls (`probeFlowGetUps`) - and, where the recipe bakes them (`flow.getup_ways`), those
+/// of the falls that rise as their bar asks audited on Geno against the minute's own clips' worst (`ownClipsAudit`) and
+/// kept as ways (`GetUpBaking`); the refusals said by their measure. A probe that fails is said, and the run goes on
+/// with none. Memory: the baked clips with `gpa` (`FlowClips`, the caller's); every scratch freed before the return.
+fn probeAndBakeFlowGetUps(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    networks: *FlowNetworks,
+    statistics: z.character_flow.PoseStatistics,
+    examples: z.character_flow.FlowExamples,
+    takes: *const FlowTakes,
+    projection: *const z.character_flow_kit.TakeProjection,
+    body: *const GenoBody,
+    flow: lab.FlowReference,
+    shown: z.character_flow_kit.PoseDisplay,
+) !FlowClips {
+    const take_skeleton: z.character_flow.Skeleton = takes.takes[0].skeleton;
+    const hold_seconds: f32 = flow.getup_hold_seconds;
+    const audit_slack: f32 = flow.getup_audit_slack;
+    const baking_bars: ?GetUpAudit = if (flow.getup_ways) try ownClipsAudit(gpa, body, audit_slack) else null;
+    var baking_state: ?GetUpBaking = if (baking_bars) |audit|
+        try GetUpBaking.init(gpa, &body.imported, shown, take_skeleton, hold_seconds, audit)
+    else
+        null;
+    defer if (baking_state) |*getup_baking| {
+        getup_baking.deinit(gpa);
+    };
+    const baking: ?*GetUpBaking = if (baking_state) |*getup_baking| getup_baking else null;
+    probeFlowGetUps(
+        gpa,
+        io,
+        folder,
+        pipe,
+        networks,
+        statistics,
+        examples,
+        takes,
+        projection,
+        body,
+        flow,
+        baking,
+    ) catch |err| {
+        say(io, "geno_trainer: the flow's get-ups failed ({s}); the run goes on", .{@errorName(err)});
+    };
+    const getup_baking: *GetUpBaking = baking orelse return FlowClips.init(gpa, 0);
+    const getups: FlowClips = try takeBakedGetUps(getup_baking, gpa);
+    const bars: GetUpAudit = getup_baking.audit;
+    const centimetres: f64 = 100;
+    const degrees: f32 = 180.0 / pi;
+    say(io, "geno_trainer: {d} of the flow's get-ups from simulated falls baked as ways - the clips past the " ++
+        "trained ones, which the ways' rule may rise by; refused by the audit on Geno: {d} for their feet's " ++
+        "slip (above {d:.1} cm/s), {d} for a joint's jump (above {d:.1} deg), {d} for a joint past its range " ++
+        "(above {d:.3} hinge-frames a frame)", .{
+        getups.clips.len,
+        getup_baking.refusedBy(.slip),
+        centimetres * bars.slip_speed,
+        getup_baking.refusedBy(.jump),
+        degrees * bars.jump,
+        getup_baking.refusedBy(.range),
+        bars.range_share,
+    });
+    return getups;
+}
+
+// ---- The flow's phase, run ----
+
+/// THE KINEMATIC FLOW's PHASE (the section "The kinematic flow's phase"): the rollouts read back where a resumed run
+/// finds them all in `folder` (`readFlowClips`); otherwise the takes prepared - the minute's and `database`'s
+/// (`FlowTakes`, its folder as
+/// the run's entry settled it) - and the two networks of the recipe's space laid out on `pipe` side by side
+/// (`FlowNetworks`: the pose autoencoder and the frame flow, or the chunk autoencoder and the flow over its codes);
+/// the flow's update timed (`timeFlowUpdate`), the autoencoder trained for its share of the budget
+/// (`trainAutoencoderForBudget`), the space made - every frame or window encoded, normalised, and how well it rebuilds
+/// the takes measured (`FlowNetworks.makeSpace`) - the flow started over in it and trained as many updates, its
+/// quality curve drawn as it goes (`trainFlowUpdates`, `FlowCurve`), and both networks kept as a file
+/// (`FlowNetworks.writeNetworks`) - or, for a flow that starts from another run's (`lab.FlowReference.start_from`, its
+/// path as the run's entry settled it), the file's autoencoder taken as it is and its flow trained on for the phase's
+/// hours, none at all where they are 0; then `flow.rollouts` rollouts sampled free on the device from frames of the
+/// takes (`sampleFlowRollouts`), each made a clip on `body`, written and measured beside the takes
+/// (`writeRolloutClips`), kept raw (`writeFlowRollouts`) and viewed (`writeFlowViews`); last, the flow asked to get
+/// lying characters up, and those that rise as their bars ask baked as ways where the recipe bakes them
+/// (`probeAndBakeFlowGetUps`). Memory: the clips with `gpa` (`FlowClips`); every scratch freed before the return. The
+/// pipe's buffers are the phase's until it returns - the learner lays its own out after.
+fn runFlowPhase(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    body: *const GenoBody,
+    recipe_flow: lab.FlowReference,
+    database: lab.GetUpDatabase,
+) !FlowPhaseClips {
+    if (try readFlowClips(gpa, io, folder, recipe_flow.rollouts)) |read_back| {
+        var rollouts: FlowClips = read_back;
+        errdefer rollouts.deinit(gpa);
+        const getups: FlowClips = if (recipe_flow.getup_ways)
+            try readFlowGetUpClips(gpa, io, folder, recipe_flow.rollouts)
+        else
+            try FlowClips.init(gpa, 0);
+        say(io, "geno_trainer: the flow's {d} rollouts and {d} get-ups read back from {s}", .{
+            recipe_flow.rollouts,
+            getups.clips.len,
+            folder,
+        });
+        const phase_clips: FlowPhaseClips = .{ .rollouts = rollouts, .getups = getups };
+        return phase_clips;
+    }
+    // A START AFTER ONE ENDED MID-TRAINING (`readFlowResume`): the run's own checkpoint in place of the recipe's start,
+    // its minutes already the phase's - the autoencoder as written, the flow trained on for what is left of the
+    // hours (the phase counted from that many minutes ago), the logs of the starts before kept.
+    var flow: lab.FlowReference = recipe_flow;
+    var resumed_minutes: f32 = 0;
+    const own_networks_path: []const u8 = try runFilePath(gpa, folder, .flow_networks);
+    defer gpa.free(own_networks_path);
+    if (try readFlowResume(gpa, io, folder)) |record| {
+        if (fileExists(io, own_networks_path)) {
+            flow.start_from = own_networks_path;
+            resumed_minutes = record.minutes;
+            say(io, "geno_trainer: the flow resumes from its own checkpoint - {d:.0} of its {d:.0} minutes trained " ++
+                "before this start ({s})", .{ resumed_minutes, 60 * flow.hours, own_networks_path });
+        }
+    }
+    const keeps_logs: bool = resumed_minutes > 0;
+    const phase_started_ms: f64 = wgpu.nowMs() - 60000.0 * @as(f64, resumed_minutes);
+    var takes: FlowTakes = try flowTakesOf(gpa, io, database, .ofFlow(body, flow));
+    defer takes.deinit(gpa);
+    var statistics: z.character_flow.PoseStatistics = try .ofRanges(gpa, takes.ranges);
+    defer statistics.deinit(gpa);
+    // THE TRAINING's TABLE (`TrainingTable`): the actors' takes and the falls, then the chosen takes where the recipe
+    // reads them (`lab.ChosenTakes`, `ChosenSet`), drawn at their share of every batch. Everything else the phase reads
+    // of the takes - the poses' statistics above, the space's, the labels, the rollouts' starts, the probes - is the
+    // actors' and the falls' alone: `examples`, the table's first rows.
+    var chosen: ChosenSet = try .init(gpa, io, flow.chosen_takes, takes.takes[0], flow.chunk_code);
+    defer chosen.deinit(gpa);
+    if (flow.chosen_takes.isOn()) {
+        chosen.sayCounts(io, flow.chosen_takes, statistics.frame_seconds);
+    }
+    const training_ranges: []z.character_flow.TakeRange =
+        try concat(gpa, z.character_flow.TakeRange, &.{ takes.ranges, chosen.ranges });
+    defer gpa.free(training_ranges);
+    var training_examples: z.character_flow.FlowExamples = try .ofRanges(gpa, statistics, training_ranges);
+    defer training_examples.deinit(gpa);
+    var takes_rows: usize = 0;
+    for (takes.ranges) |range| {
+        takes_rows += range.count;
+    }
+    const examples: z.character_flow.FlowExamples = training_examples.leading(takes_rows);
+    const has_chosen: bool = chosen.ranges.len > 0;
+    const frame_count: u32 = @intCast(training_examples.frame_count);
+    const pose_width: u32 = @intCast(examples.width);
+    const weights: []f32 = try gpa.alloc(f32, pose_width);
+    defer gpa.free(weights);
+    try z.character_flow.writePoseWeights(statistics.layout, takes.prepared[0].skeleton.names, weights);
+    // THE FUNNEL (`lab.FlowReference.funnel`): its draws over the whole training table - a window may be pushed
+    // toward a chosen take's simulated lie as well as toward a take's frame.
+    var funnel_state: ?z.character_flow_kit.Funnel = null;
+    if (flow.funnel.isOn()) {
+        const funnel: z.character_flow_kit.Funnel =
+            try .init(gpa, flow.funnel, training_examples, statistics.layout, weights);
+        funnel_state = funnel;
+    }
+    defer if (funnel_state) |*funnel| funnel.deinit(gpa);
+    // A REFIT PAIRED (`lab.ChosenTakes.paired`): every chunk of the kept rises paired with the noise that drew it, the
+    // pool's draws those windows alone - none of them, no pool.
+    const frame_seconds: f32 = statistics.frame_seconds;
+    var pairs: ChosenPairs = .{};
+    if (flow.chosen_takes.paired) {
+        const most_lag_frames: usize = @round(flow.chosen_takes.most_lag_seconds / frame_seconds);
+        const pool_first_row: u32 = @intCast(takes_rows);
+        pairs = try chosen.pairWindows(
+            gpa,
+            statistics,
+            weights,
+            flow.chunk_code,
+            pool_first_row,
+            frame_seconds,
+            most_lag_frames,
+        );
+        try pairs.sayPairing(gpa, io, frame_seconds);
+    }
+    defer pairs.deinit(gpa);
+    const has_pool: bool = has_chosen and (!flow.chosen_takes.paired or pairs.windows.len > 0);
+    const table: TrainingTable = .{
+        .examples = training_examples,
+        .pool_first_row = @intCast(takes_rows),
+        .pool_share = if (has_pool) flow.chosen_takes.share else 0,
+        .paired = pairs.windows,
+        .funnel = if (funnel_state) |*funnel| funnel else null,
+    };
+    if (funnel_state) |funnel| {
+        say(io, "geno_trainer: the funnel - {d:.0}% of every batch's windows pushed, at most {d:.0} of the takes' " ++
+            "steps ({d:.4} each), eased away with a half-life of {d:.2} s", .{
+            100 * flow.funnel.share,
+            flow.funnel.most_steps,
+            funnel.mean_step,
+            flow.funnel.half_life,
+        });
+    }
+    // The takes seen in their leading weighted principal axes, where the rollouts' branches are read.
+    const view_settings: FlowViewSettings = .{};
+    const take_labels: []u8 = try flowTakeLabels(gpa, &takes, examples.frame_count);
+    defer gpa.free(take_labels);
+    const spreads: []const f32 = statistics.spreads;
+    const label_axes: usize = view_settings.label_axes;
+    const takes_table: []const f32 = examples.normalised;
+    var take_projection: z.character_flow_kit.TakeProjection =
+        try .ofTakes(gpa, takes_table, take_labels, pose_width, weights, spreads, label_axes);
+    defer take_projection.deinit(gpa);
+    // The two networks laid out side by side in the recipe's space (`FlowNetworks`): the autoencoder, then the flow -
+    // with the room of a refit paired's noise.
+    const rollout_frames: u32 = @round(flow.rollout_seconds / frame_seconds);
+    const rollout_shape: z.character_flow_kit.RolloutShape = .{ .rollouts = flow.rollouts, .frames = rollout_frames };
+    const decoded_rows: u32 = flow.rollouts * rollout_frames;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var layout: z.kit_mlp.KitLayout = .{};
+    var networks: FlowNetworks = try .init(arena, &layout, frame_count, pose_width, flow, rollout_shape);
+    defer networks.deinit(gpa);
+    const has_pairs: bool = pairs.windows.len > 0;
+    if (has_pairs) {
+        networks.reservePairedNoise(&layout, @intCast(pairs.windows.len));
+    }
+    try layout.checkFitsKit(zn_mlp);
+    try networks.uploadStart(gpa, pipe, training_examples, statistics, weights);
+    if (has_pairs) {
+        networks.uploadPairedNoise(pipe, pairs.noises);
+    }
+    if (flow.funnel.isOn()) {
+        networks.setPushRate(flow.funnel.frameRate(frame_seconds));
+    }
+    networks.sayShape(io, flow, database.takes.len, takes.fall_count, frame_count, pose_width);
+    const flow_settings: z.character_flow_kit.KinematicFlowSettings = flow.network;
+    if (flow_settings.isShortcut()) {
+        say(io, "geno_trainer: the shortcut - steps down to 1/{d}, {d} of every {d} rows taught by the averaged " ++
+            "network's half steps (following at {d}), samples of {d} step(s)", .{
+            flow_settings.finestSteps(),
+            flow_settings.shortcutRows(flow_settings.batch_rows),
+            flow_settings.batch_rows,
+            flow_settings.shortcut_target_follow,
+            flow_settings.euler_steps,
+        });
+    }
+    if (flow_settings.mean_flow) {
+        say(io, "geno_trainer: the mean flow - {d} of every {d} rows jumping, the rest flow matching, their times " ++
+            "from logit-normal({d}, {d}); samples of {d} jump(s)", .{
+            flow_settings.meanFlowJumpRows(flow_settings.batch_rows),
+            flow_settings.batch_rows,
+            flow_settings.mean_flow_time_location,
+            flow_settings.mean_flow_time_scale,
+            flow_settings.euler_steps,
+        });
+    }
+    if (flow_settings.goal_gain_column) {
+        say(io, "geno_trainer: the goal's gain a column - each row's drawn from w^-{d} on [1, {d}], the guided " ++
+            "velocity learned; samples asked at {d}, in one pass", .{
+            flow_settings.goal_gain_power,
+            flow_settings.goal_gain_most,
+            flow_settings.goal_guidance,
+        });
+    }
+    // A FLOW FROM ANOTHER RUN's FILE (`lab.FlowReference.start_from`): its autoencoder's weights in place now, taken
+    // as they are and trained no further - its space is the one the file's flow was trained in.
+    const start_path: []const u8 = flow.start_from;
+    const starts_from_a_file: bool = start_path.len > 0;
+    const start_bytes: []const u8 = if (starts_from_a_file) try readStartFile(arena, io, start_path) else "";
+    if (starts_from_a_file) {
+        try networks.readAutoencoderFile(gpa, io, pipe, start_bytes, start_path);
+        say(io, "geno_trainer: the flow starts from {s} - its autoencoder as the file has it", .{start_path});
+    }
+    // The updates the flow takes: none where a file's flow is only sampled; the whole budget where no autoencoder
+    // trains before it; else as many as the autoencoder, which trains first.
+    const trains_the_flow: bool = flow.hours > 0;
+    const trains_the_autoencoder: bool = !starts_from_a_file and networks.trainsAutoencoder();
+    var updates: u32 = 0;
+    if (trains_the_flow) {
+        const flow_update_ms: f64 = try timeFlowUpdate(gpa, pipe, &networks, table, flow);
+        updates = if (trains_the_autoencoder)
+            try trainAutoencoderForBudget(
+                gpa,
+                io,
+                folder,
+                pipe,
+                &networks,
+                table,
+                flow,
+                flow_update_ms,
+                phase_started_ms,
+            )
+        else
+            flowUpdatesForBudget(io, flow, flow_update_ms, phase_started_ms);
+    }
+    // The space made - every frame (or window) encoded, the statistics normalising it - and how well it rebuilds the
+    // takes measured, before the flow learns it (`FlowNetworks.makeSpace`).
+    const skeleton: z.character_flow.Skeleton = takes.prepared[0].skeleton;
+    const parents: []const i32 = skeleton.parents;
+    const toe_bones: [2]usize = try z.character_flow.contactBones(skeleton, .{});
+    const projection: *const z.character_flow_kit.TakeProjection = &take_projection;
+    try networks.makeSpace(gpa, io, folder, pipe, examples, statistics, parents, projection);
+    // Every frame's rise goal beside it (`takesRiseGoals`): what the flow learns a countdown asks for. The flow
+    // started over in the space made.
+    const rise_goals: []f32 = try takesRiseGoals(gpa, io, &takes, chosen.ranges, flow, frame_seconds, frame_count);
+    defer gpa.free(rise_goals);
+    try networks.uploadFlow(gpa, pipe, rise_goals);
+    networks.setFlowSteps(updates);
+    // The file's flow in place of the untrained one.
+    if (starts_from_a_file) {
+        try networks.readFlowFile(gpa, io, pipe, start_bytes, start_path);
+        say(io, "geno_trainer: the flow's {d} weights from the file; {d} updates more", .{
+            networks.flowParameterCount(),
+            updates,
+        });
+    }
+    // The flow trained, its quality curve drawn as it goes.
+    const instruments: CurveInstruments = .{
+        .statistics = &statistics,
+        .parents = parents,
+        .toe_bones = toe_bones,
+        .projection = &take_projection,
+        .hold_frames = view_settings.holdFrames(frame_seconds),
+    };
+    var maybe_curve: ?FlowCurve = try .init(gpa, io, folder, flow, &networks, examples, instruments, keeps_logs);
+    defer if (maybe_curve) |*curve| curve.deinit(gpa);
+    const curve: ?*FlowCurve = if (maybe_curve) |*flow_curve| flow_curve else null;
+    if (trains_the_flow) {
+        try trainFlowUpdates(gpa, io, folder, pipe, &networks, table, flow, phase_started_ms, curve, keeps_logs);
+    }
+    // Both networks kept before anything is sampled from them, as a last checkpoint: what the phase learned outlives
+    // whatever follows, and a start after one ended from here on trains no more than an update before it samples.
+    const trained_minutes: f32 = @floatCast((wgpu.nowMs() - phase_started_ms) / 60000.0);
+    try writeFlowCheckpoint(gpa, io, folder, pipe, &networks, trained_minutes);
+    // The rollouts: their starts drawn from the takes and sampled free on the device, read back as poses.
+    const start_rows: []usize = try gpa.alloc(usize, flow.rollouts);
+    defer gpa.free(start_rows);
+    const poses: []f32 = try gpa.alloc(f32, @as(usize, decoded_rows) * pose_width);
+    defer gpa.free(poses);
+    try sampleFlowRollouts(gpa, io, pipe, &networks, examples, flow, rollout_frames, start_rows, poses);
+    // How the tracker's motion is shown: the reference controller's smoothing, and its feet locked on Geno's floor,
+    // released where the recipe says (`RolloutNoise.lock_release`).
+    const shown_locking: z.character_flow.FootLocking = .{ .release_distance = flow.noise.lock_release };
+    const feet: z.character_flow.FeetRig = try .ofSkeleton(gpa, skeleton, geno.bind_bvh, shown_locking);
+    const shown: z.character_flow_kit.PoseDisplay = .{
+        .smoothing = flow.noise.smoothing,
+        .feet = if (flow.noise.lock_feet) feet else null,
+    };
+    // The raw rollouts kept FIRST, before anything decodes them: whatever a decode below meets, the rollouts are on the
+    // disk to be read again (`--flow-views`) - the eighth night's crash left none (robotgpu_plan.md F14, E8).
+    const raw_rollouts: lab.FlowRollouts = .{
+        .rollouts = flow.rollouts,
+        .frames = rollout_frames,
+        .width = pose_width,
+        .frame_seconds = frame_seconds,
+        .poses = poses,
+    };
+    try writeFlowRollouts(gpa, io, folder, raw_rollouts);
+    // Each rollout made a clip on Geno and written, with the measures of each beside the takes'.
+    const takes_view: *const FlowTakes = &takes;
+    var flow_clips: FlowClips = try writeRolloutClips(
+        gpa,
+        io,
+        folder,
+        body,
+        takes_view,
+        statistics,
+        shown,
+        flow,
+        poses,
+        start_rows,
+        rollout_frames,
+    );
+    errdefer flow_clips.deinit(gpa);
+    // The views and the audit measure and draw, and nothing reads them back: one that fails is said, and the run goes
+    // on to its tracker. The views: every display measured, the branches, the pictures.
+    writeFlowViews(gpa, io, folder, takes_view, statistics, projection, raw_rollouts, flow, view_settings) catch |err| {
+        say(io, "geno_trainer: the flow's views failed ({s}); the run goes on", .{@errorName(err)});
+    };
+    // The rollouts as clips on Geno, beside the minute's own.
+    auditFlowClips(gpa, io, folder, body, flow_clips.clips) catch |err| {
+        say(io, "geno_trainer: the rollouts' audit on Geno failed ({s}); the run goes on", .{@errorName(err)});
+    };
+    // The flow's get-ups, and those baked as ways where the phase bakes them.
+    const getups: FlowClips = try probeAndBakeFlowGetUps(
+        gpa,
+        io,
+        folder,
+        pipe,
+        &networks,
+        statistics,
+        examples,
+        takes_view,
+        projection,
+        body,
+        flow,
+        shown,
+    );
+    const phase_clips: FlowPhaseClips = .{ .rollouts = flow_clips, .getups = getups };
+    return phase_clips;
+}
+
+/// THE KEPT FLOW's NETWORKS (`lab.KeptNetworks`) and the flow kept for get-ups at runtime (`lab.KeptFlow`): what the
+/// tracker's live get-ups are sampled from, made here from the takes (`keptFlowOf`) and written beside the run's flow
+/// for the lab (`writeKeptFlow`).
+const KeptNetworks = lab.KeptNetworks;
+const FlowKept = lab.KeptFlow;
+
+// ---- The flow kept beside a tracker ----
+
+/// THE FRAME LATENT KEPT (`KeptNetworks`): the pose autoencoder laid on `pipe` from its start with every frame of
+/// `examples` - a flow beside it for its shape alone - both networks' weights read from the run's flow file
+/// (`file_bytes`, read from `path`), every frame encoded and the latents' statistics taken. A block not shaped as this
+/// recipe's networks is refused, as a start file's is (`readStartBlock`). Memory: the kept with `gpa`, the caller's;
+/// the networks' lists in `arena`; the latents freed before the return.
+fn keptFrameLatentOf(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+    flow: lab.FlowReference,
+    examples: z.character_flow.FlowExamples,
+    pose_statistics: z.character_flow.PoseStatistics,
+    pose_weights: []const f32,
+    file_bytes: []const u8,
+    path: []const u8,
+) !KeptNetworks {
+    const frame_count: u32 = @intCast(examples.frame_count);
+    const pose_width: u32 = @intCast(examples.width);
+    var layout: z.kit_mlp.KitLayout = .{};
+    const autoencoder_settings: z.character_flow_kit.AutoencoderSettings = flow.autoencoder;
+    var autoencoder: PoseAutoencoder = try .init(arena, &layout, frame_count, pose_width, autoencoder_settings, 1);
+    const latent_width: u32 = autoencoder_settings.latent_width;
+    const shape_only: z.character_flow_kit.RolloutShape = .{ .rollouts = 1, .frames = 1 };
+    const flow_shape_of: KinematicFlow = .initSampler(&layout, latent_width, flow.network, shape_only);
+    try layout.checkFitsKit(zn_mlp);
+    try autoencoder.upload(gpa, pipe, examples.normalised, pose_statistics, pose_weights);
+    const block_names: FlowBlockNames = .{};
+    const autoencoder_weights: []f32 = try gpa.alloc(f32, autoencoder.weightCount());
+    errdefer gpa.free(autoencoder_weights);
+    const autoencoder_shape: [4]u32 = autoencoder.weightShape();
+    try readStartBlock(io, file_bytes, path, block_names.autoencoder, &autoencoder_shape, autoencoder_weights);
+    autoencoder.uploadWeights(pipe, autoencoder_weights);
+    const flow_weights: []f32 = try gpa.alloc(f32, flow_shape_of.network.parameter_count);
+    errdefer gpa.free(flow_weights);
+    const flow_shape: FlowWeightShape = flow_shape_of.weightShape();
+    try readStartBlock(io, file_bytes, path, block_names.flow, &flow_shape, flow_weights);
+    // Every frame encoded; the latents' statistics.
+    const latents: []f32 = try gpa.alloc(f32, @as(usize, frame_count) * latent_width);
+    defer gpa.free(latents);
+    try autoencoder.encodeFrames(gpa, pipe, latents);
+    const latent_statistics: LatentStatistics = try .ofLatents(gpa, latents, latent_width);
+    const networks: KeptNetworks = .{
+        .autoencoder_weights = autoencoder_weights,
+        .flow_weights = flow_weights,
+        .space_statistics = latent_statistics,
+    };
+    return networks;
+}
+
+/// THE CHUNK CODE KEPT (`KeptNetworks`): the chunk autoencoder laid on `pipe` from its start with every frame of
+/// `examples` - a code flow beside it for its shape alone - both networks' weights read from the run's flow file
+/// (`file_bytes`, read from `path`), every window at the data's speed encoded (`chunkWindowFirstRows`) and the codes'
+/// statistics taken, as the phase made its space (`ChunkCodeNetworks.makeSpace`). A block not shaped as this recipe's
+/// networks is refused, as a start file's is (`readStartBlock`). Memory: the kept with `gpa`, the caller's; the
+/// networks' lists in `arena`; the windows and their codes freed before the return.
+fn keptChunkCodeOf(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+    flow: lab.FlowReference,
+    examples: z.character_flow.FlowExamples,
+    pose_statistics: z.character_flow.PoseStatistics,
+    pose_weights: []const f32,
+    file_bytes: []const u8,
+    path: []const u8,
+) !KeptNetworks {
+    const frame_count: u32 = @intCast(examples.frame_count);
+    const pose_width: u32 = @intCast(examples.width);
+    var layout: z.kit_mlp.KitLayout = .{};
+    const code_settings: z.character_flow_kit.ChunkCodeSettings = flow.chunk_code;
+    var autoencoder: ChunkAutoencoder = try .init(arena, &layout, frame_count, pose_width, code_settings);
+    const shape_only: z.character_flow_kit.RolloutShape = .{ .rollouts = 1, .frames = 1 };
+    const code_flow_shape_of: ChunkCodeFlow = .initSampler(&layout, autoencoder, flow.network, shape_only);
+    try layout.checkFitsKit(zn_mlp);
+    try autoencoder.upload(gpa, pipe, examples.normalised, pose_statistics, pose_weights);
+    const block_names: FlowBlockNames = .{};
+    const autoencoder_weights: []f32 = try gpa.alloc(f32, autoencoder.weightCount());
+    errdefer gpa.free(autoencoder_weights);
+    const autoencoder_shape: [5]u32 = autoencoder.weightShape();
+    const autoencoder_block: []const u8 = block_names.chunk_autoencoder;
+    try readStartBlock(io, file_bytes, path, autoencoder_block, &autoencoder_shape, autoencoder_weights);
+    autoencoder.uploadWeights(pipe, autoencoder_weights);
+    const flow_weights: []f32 = try gpa.alloc(f32, code_flow_shape_of.network.parameter_count);
+    errdefer gpa.free(flow_weights);
+    const flow_shape: [9]u32 = code_flow_shape_of.weightShape();
+    try readStartBlock(io, file_bytes, path, block_names.code_flow, &flow_shape, flow_weights);
+    // Every window at the data's speed encoded; the codes' statistics.
+    const first_rows: []u32 = try chunkWindowFirstRows(gpa, examples, code_settings.chunk_frames);
+    defer gpa.free(first_rows);
+    const code_width: u32 = code_settings.code_width;
+    const codes: []f32 = try gpa.alloc(f32, first_rows.len * code_width);
+    defer gpa.free(codes);
+    try autoencoder.encodeWindows(gpa, pipe, first_rows, codes);
+    const code_statistics: LatentStatistics = try .ofLatents(gpa, codes, code_width);
+    const networks: KeptNetworks = .{
+        .autoencoder_weights = autoencoder_weights,
+        .flow_weights = flow_weights,
+        .space_statistics = code_statistics,
+    };
+    return networks;
+}
+
+/// THE TRIAL LIES (`lab.KeptFlow.trial_poses`, `trial_rises`; `keptFlowOf`): `out_rises.len` of the takes' lying
+/// frames (`TakesGetUps.lying_rows`), spread evenly over them - the k-th of n the lying frame k / n of the way along -
+/// each its normalised pose (`examples`' row) into `out_poses` and the seconds its take took to rise from it into
+/// `out_rises`, `cap_seconds` where the take lay on to its range's end. What the sampler beside the tracker is first
+/// tried on (`tryLiveFlowOnTheTakes`), each asked to rise as its take rose.
+fn writeTrialLies(
+    takes_getups: *const TakesGetUps,
+    examples: z.character_flow.FlowExamples,
+    cap_seconds: f32,
+    out_poses: []f32,
+    out_rises: []f32,
+) void {
+    const lying_count: usize = takes_getups.lying_rows.len;
+    const trial_count: usize = out_rises.len;
+    const pose_width: usize = examples.width;
+    assertf(out_poses.len == trial_count * pose_width and trial_count <= lying_count, @src(), "{d} trials of " ++
+        "{d} numbers into {d}, from {d} lying frames", .{ trial_count, pose_width, out_poses.len, lying_count });
+    for (out_rises, 0..) |*rise, trial| {
+        const lying: usize = trial * lying_count / trial_count;
+        const row: usize = takes_getups.lying_rows[lying];
+        @memcpy(out_poses[trial * pose_width ..][0..pose_width], examples.rowOf(row));
+        const reading: z.character_flow.GetUpReading = takes_getups.lying_readings[lying];
+        rise.* = if (reading.has_risen) reading.rise_seconds else cap_seconds;
+    }
+}
+
+/// THE FLOW KEPT FROM A RUN's OWN FLOW FILE (`FlowKept`), before the learner lays its networks out: the takes read as
+/// the phase read them (`FlowTakes`, `database`), their statistics, both networks read from the run's file in `folder`
+/// - which the phase writes before it samples anything, and a resumed run finds as it was - and the space the flow
+/// draws in measured on `pipe`, in the recipe's space (`keptFrameLatentOf`, `keptChunkCodeOf`), and the trial lies
+/// chosen. A file whose flow is not this recipe's shape is refused, as a start file is (`readStartBlock`). Memory:
+/// the kept with `gpa`, the caller's; the pipe's buffers are free again once it returns, for the learner.
+fn keptFlowOf(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    pipe: *z.Compute(zn_mlp),
+    body: *const GenoBody,
+    flow: lab.FlowReference,
+    database: lab.GetUpDatabase,
+) !FlowKept {
+    // The takes, read and prepared for what is taken from them here - the falls made again as the phase made them -
+    // and freed at the return: a database of takes is gigabytes once prepared, and the tracker needs their skeletons
+    // and one frame.
+    var takes: FlowTakes = try flowTakesOf(gpa, io, database, .ofFlow(body, flow));
+    defer takes.deinit(gpa);
+    var take_skeleton: z.character_flow.Skeleton = try z.character_flow.copySkeleton(gpa, takes.takes[0].skeleton);
+    errdefer take_skeleton.deinit(gpa);
+    var prepared_skeleton: z.character_flow.Skeleton =
+        try z.character_flow.copySkeleton(gpa, takes.prepared[0].skeleton);
+    errdefer prepared_skeleton.deinit(gpa);
+    // The takes' first frame, as a capture of the read skeleton: what the copy turned around reads a body through.
+    const first_range: z.character_flow.TakeRange = takes.ranges[0];
+    const first_frame: z.character_flow.TakeRange = .{
+        .prepared = first_range.prepared,
+        .first = first_range.first,
+        .count = 1,
+    };
+    var first_motion: z.character_flow.Motion = try .ofRange(gpa, first_frame);
+    defer first_motion.deinit(gpa);
+    var bind_capture: codecs.bvh.Data = try z.character_flow.captureOfMotion(gpa, take_skeleton, first_motion);
+    errdefer bind_capture.deinit();
+    var pose_statistics: z.character_flow.PoseStatistics = try .ofRanges(gpa, takes.ranges);
+    errdefer pose_statistics.deinit(gpa);
+    var examples: z.character_flow.FlowExamples = try .ofRanges(gpa, pose_statistics, takes.ranges);
+    defer examples.deinit(gpa);
+    const pose_width: u32 = @intCast(examples.width);
+    const pose_weights: []f32 = try gpa.alloc(f32, pose_width);
+    errdefer gpa.free(pose_weights);
+    const skeleton: z.character_flow.Skeleton = takes.prepared[0].skeleton;
+    try z.character_flow.writePoseWeights(pose_statistics.layout, skeleton.names, pose_weights);
+    // Both networks from the run's own file, and the space the flow draws in measured on the pipe, in the recipe's
+    // space: every frame's latent, or every window's code.
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const path: []const u8 = try runFilePath(arena, folder, .flow_networks);
+    const file_bytes: []const u8 = try readStartFile(arena, io, path);
+    var networks: KeptNetworks = switch (flow.space) {
+        .frame_latent => try keptFrameLatentOf(
+            gpa,
+            arena,
+            io,
+            pipe,
+            flow,
+            examples,
+            pose_statistics,
+            pose_weights,
+            file_bytes,
+            path,
+        ),
+        .chunk_code => try keptChunkCodeOf(
+            gpa,
+            arena,
+            io,
+            pipe,
+            flow,
+            examples,
+            pose_statistics,
+            pose_weights,
+            file_bytes,
+            path,
+        ),
+    };
+    errdefer networks.deinit(gpa);
+    const encoded_count: usize = networks.space_statistics.frame_count;
+    const space_said: []const u8 = switch (flow.space) {
+        .frame_latent => try allocPrint(arena, "the latents of {d} frames", .{encoded_count}),
+        .chunk_code => try allocPrint(arena, "the codes of {d} windows of {d} frames", .{
+            encoded_count,
+            flow.chunk_code.chunk_frames,
+        }),
+    };
+    // The trial lies: lying frames spread over the takes, each with its take's rise.
+    const head: usize = skeleton.jointNamed("Head") orelse return error.NoHead;
+    const frame_seconds: f32 = pose_statistics.frame_seconds;
+    var takes_getups: TakesGetUps = try .init(gpa, &takes, head, flow.getup_probe, frame_seconds);
+    defer takes_getups.deinit(gpa);
+    const lying_count: usize = takes_getups.lying_rows.len;
+    if (lying_count == 0) {
+        return error.NoLyingFrame;
+    }
+    const trial_count: usize = @min(FlowKept.most_trials, lying_count);
+    const trial_poses: []f32 = try gpa.alloc(f32, trial_count * pose_width);
+    errdefer gpa.free(trial_poses);
+    const trial_rises: []f32 = try gpa.alloc(f32, trial_count);
+    errdefer gpa.free(trial_rises);
+    writeTrialLies(&takes_getups, examples, flow.rise_goal.cap_seconds, trial_poses, trial_rises);
+    // A live start's asked rise: the takes in their leading weighted axes, as the probes see them, and the lying frames
+    // the actor rose from with their readings.
+    const view_settings: FlowViewSettings = .{};
+    const take_labels: []u8 = try flowTakeLabels(gpa, &takes, examples.frame_count);
+    defer gpa.free(take_labels);
+    const spreads: []const f32 = pose_statistics.spreads;
+    const label_axes: usize = view_settings.label_axes;
+    var projection: z.character_flow_kit.TakeProjection =
+        try .ofTakes(gpa, examples.normalised, take_labels, pose_width, pose_weights, spreads, label_axes);
+    errdefer projection.deinit(gpa);
+    const risen_rows: []usize = try gpa.dupe(usize, takes_getups.risen_rows);
+    errdefer gpa.free(risen_rows);
+    const risen_readings: []z.character_flow.GetUpReading =
+        try gpa.dupe(z.character_flow.GetUpReading, takes_getups.risen_readings);
+    errdefer gpa.free(risen_readings);
+    // The audit's bars a live get-up passes to be given, as the phase's baked ones pass theirs.
+    const audit: GetUpAudit = try ownClipsAudit(gpa, body, flow.getup_audit_slack);
+    say(io, "geno_trainer: the flow kept for the tracker - its networks from {s}, {s}, {d} lying frames to try it " ++
+        "on, {d} the actor rose from to ask a live get-up's rise by", .{
+        path,
+        space_said,
+        trial_count,
+        risen_rows.len,
+    });
+    const kept: FlowKept = .{
+        .take_skeleton = take_skeleton,
+        .prepared_skeleton = prepared_skeleton,
+        .bind_capture = bind_capture,
+        .pose_statistics = pose_statistics,
+        .pose_weights = pose_weights,
+        .networks = networks,
+        .standing_head = takes_getups.standing_head,
+        .trial_poses = trial_poses,
+        .trial_rises = trial_rises,
+        .projection = projection,
+        .risen_rows = risen_rows,
+        .risen_readings = risen_readings,
+        .audit = audit,
+    };
+    return kept;
+}
+
+/// THE FRAMES OF A LIVE GET-UP (`lab.liveGetUpFrames`) - a sampled get-up's, and so a slot's (`LiveSlots`).
+const liveGetUpFrames = lab.liveGetUpFrames;
+
+/// THE HOST's HALF OF A LIVE GET-UP (`lab.GetUpMaker`): a body's start read, a sampled rollout made a candidate on
+/// Geno, and the best of a body's candidates chosen (`lab.chooseGetUp`) - the live get-ups' and the live probe's.
+const GetUpMaker = lab.GetUpMaker;
+const GetUpCandidate = lab.GetUpCandidate;
+const chooseGetUp = lab.chooseGetUp;
+const freeCandidates = lab.freeCandidates;
+
+/// THE FLOW's POSE AS THE TAKES GIVE IT, for what is measured without the takes read whole (`--layout`): the width of
+/// its pose vector (`character_flow.PoseLayout`) and the takes' frame time. Every take the flow reads has the minute's
+/// skeleton and clock (`FlowTakes.init` refuses any other), so the minute's first take, read and prepared as the
+/// flow's takes are, gives a run's own.
+const FlowPoseShape = struct {
+    width: u32,
+    frame_seconds: f32,
+
+    /// The shape of the minute's first take. Scratch from `gpa`, freed before the return.
+    fn ofMinute(gpa: Allocator) !FlowPoseShape {
+        var take: z.character_flow.Take = try z.character_flow.readTake(gpa, minute_take_captures[0], .{});
+        defer take.deinit(gpa);
+        const preparation: z.character_flow.Preparation = .{};
+        var prepared: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, take, preparation);
+        defer prepared.deinit(gpa);
+        const pose_layout: z.character_flow.PoseLayout = .ofSkeleton(prepared.skeleton);
+        const shape: FlowPoseShape = .{
+            .width = @intCast(pose_layout.width()),
+            .frame_seconds = take.frame_seconds,
+        };
+        return shape;
+    }
+};
+
+/// THE FLOW BESIDE THE TRACKER (`lab.LiveFlow`): the kept flow's autoencoder and flow laid on the learner's pipe after
+/// everything the learner uses, sampling a batch of get-ups side by side - its networks laid out
+/// (`LiveFlow.Layout`) being what a run lays after its learner's buffers, and what `--layout` measures at the
+/// night's sizes.
+const LiveFlow = lab.LiveFlow(zn_mlp);
+const LiveFlowLayout = LiveFlow.Layout;
+
+/// THE FLOW KEPT, WRITTEN BESIDE THE RUN's FLOW (`lab.RunFile.kept_flow`, `lab.RunFile.kept_flow_bind`): what the lab
+/// samples get-ups from without the takes (`lab.KeptFlow.encodeFile`, `encodeBind`) - the networks' weights stay in the
+/// run's flow file. Said. Memory: scratch from `gpa`, freed before the return.
+fn writeKeptFlow(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    kept: *const FlowKept,
+) !void {
+    const file_text: []u8 = try kept.encodeFile(gpa);
+    defer gpa.free(file_text);
+    const file_path: []const u8 = try runFilePath(gpa, folder, .kept_flow);
+    defer gpa.free(file_path);
+    try writeWhole(gpa, io, file_path, file_text);
+    const bind_text: []u8 = try kept.encodeBind(gpa);
+    defer gpa.free(bind_text);
+    const bind_path: []const u8 = try runFilePath(gpa, folder, .kept_flow_bind);
+    defer gpa.free(bind_path);
+    try writeWhole(gpa, io, bind_path, bind_text);
+    say(io, "geno_trainer: the flow kept for the lab written beside it ({s}, {s})", .{
+        lab.RunFile.kept_flow.fileName(),
+        lab.RunFile.kept_flow_bind.fileName(),
+    });
+}
+
+/// THE FLOW KEPT FOR THE LAB, OF A RUN THAT HAS ITS FLOW ALREADY (`--keep-flow`): the run's recipe read, the GPU set up
+/// without a window, the flow kept as a run that keeps it beside its tracker keeps it - its takes read, its networks
+/// from the run's flow file, the space measured (`keptFlowOf`) - and written beside it (`writeKeptFlow`): the files the
+/// lab samples get-ups from, for a run whose trainer did not write them. Nothing trained. Memory: scratch with `gpa`
+/// and `arena`, freed before the return.
+fn runKeepFlow(gpa: Allocator, arena: Allocator, io: Io, folder: []const u8) !Exit {
+    const recipe: lab.GenoRun = try readRunParameters(gpa, arena, io, folder) orelse return .refused;
+    const reference: lab.ReferenceMotion = recipe.task.reference;
+    if (reference.source != .kinematic_flow) {
+        say(io, "geno_trainer: refused: the run in {s} has no kinematic flow to keep", .{folder});
+        return .refused;
+    }
+    var database: lab.GetUpDatabase = recipe.task.getup_database;
+    database.folder = try databaseFolderOf(arena, folder, database);
+    const screen_side: u32 = 64;
+    try vulkan_host.startHeadlessWithScreen(screen_side, screen_side);
+    defer _ = vulkan_host.shutdown();
+    const device: wgpu.DeviceHandle = wgpu.initDevice();
+    const queue: wgpu.QueueHandle = wgpu.getQueue(device);
+    var pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &kernelEntries());
+    defer pipe.deinit();
+    var body: GenoBody = undefined;
+    try body.init(gpa);
+    defer body.deinit();
+    var kept: FlowKept = try keptFlowOf(gpa, io, folder, &pipe, &body, reference.flow, database);
+    defer kept.deinit(gpa);
+    try writeKeptFlow(gpa, io, folder, &kept);
+    return .finished;
+}
+
+/// THE FLOW BESIDE THE TRACKER LAID (`LiveFlow.init`) after everything the learner uses (`Resident.buffers_used`,
+/// extended past it so that whatever the learner lays out later goes after it), its size said. Memory: as
+/// `LiveFlow`'s; the kept is the caller's and outlives it.
+fn layLiveFlow(
+    gpa: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+    learner: *SuperTrackLearner,
+    kept: *const FlowKept,
+    flow: lab.FlowReference,
+) !LiveFlow {
+    const live: lab.LiveGetUps = flow.live_getups;
+    var layout: z.kit_mlp.KitLayout = learner.buffers_used;
+    const live_flow: LiveFlow = try .init(gpa, pipe, &layout, kept, flow);
+    const added_params: u32 = layout.params_floats - learner.buffers_used.params_floats;
+    const added_acts: u32 = layout.acts_floats - learner.buffers_used.acts_floats;
+    learner.buffers_used = layout;
+    const start_said: []const u8 = switch (flow.space) {
+        .frame_latent => "each from its body's pose encoded",
+        .chunk_code => "each from its body's pose itself, a chunk's code at a time",
+    };
+    say(io, "geno_trainer: the flow beside the tracker - {d} get-ups of {d:.1} s side by side, {s}; {d:.1} " ++
+        "million parameters and {d:.1} million activations after the learner's", .{
+        live.batch,
+        live.seconds,
+        start_said,
+        float(added_params) / 1.0e6,
+        float(added_acts) / 1.0e6,
+    });
+    return live_flow;
+}
+
+/// THE SAMPLER TRIED, at the tracker's start: a batch of get-ups from the kept's trial lies (`FlowKept`) - the lies
+/// repeated to fill the batch - each asked to rise as its take rose, read from its head as the probes read theirs
+/// (`character_flow.readGetUp`): how many rose, how soon, against their takes, and how long the batch took. What the
+/// live get-ups will be given, seen before the first fall asks. Memory: scratch from `gpa`, freed before the return.
+fn tryLiveFlowOnTheTakes(
+    live_flow: *LiveFlow,
+    gpa: Allocator,
+    io: Io,
+    pipe: *z.Compute(zn_mlp),
+) !void {
+    const kept: *const FlowKept = live_flow.kept;
+    const batch: usize = live_flow.laid.rolloutShape().rollouts;
+    const pose_width: usize = kept.pose_statistics.layout.width();
+    const trial_count: usize = kept.trial_rises.len;
+    const start_poses: []f32 = try gpa.alloc(f32, batch * pose_width);
+    defer gpa.free(start_poses);
+    const rise_seconds: []f32 = try gpa.alloc(f32, batch);
+    defer gpa.free(rise_seconds);
+    for (rise_seconds, 0..) |*rise, rollout| {
+        const trial: usize = rollout % trial_count;
+        const trial_pose: []const f32 = kept.trial_poses[trial * pose_width ..][0..pose_width];
+        @memcpy(start_poses[rollout * pose_width ..][0..pose_width], trial_pose);
+        rise.* = kept.trial_rises[trial];
+    }
+    const frames: usize = live_flow.frameCount();
+    const poses: []f32 = try gpa.alloc(f32, frames * batch * pose_width);
+    defer gpa.free(poses);
+    const started_ms: f64 = wgpu.nowMs();
+    try live_flow.sampleGetUps(gpa, pipe, start_poses, rise_seconds, poses, null);
+    const sampling_seconds: f64 = (wgpu.nowMs() - started_ms) / 1000.0;
+    // Each read from its head, as a probe's rollout is.
+    const skeleton: z.character_flow.Skeleton = kept.prepared_skeleton;
+    const head: usize = skeleton.jointNamed("Head") orelse return error.NoHead;
+    const statistics: z.character_flow.PoseStatistics = kept.pose_statistics;
+    const bone_count: usize = statistics.layout.bone_count;
+    const frame_seconds: f32 = statistics.frame_seconds;
+    const heights: []f32 = try gpa.alloc(f32, frames);
+    defer gpa.free(heights);
+    // A get-up that left the takes is read to where it left and held there: said once, for the batch.
+    const diverged: DivergedRollouts = .ofBatch(statistics, poses, batch);
+    diverged.sayIfAny(io, "the live flow's trial", batch, frame_seconds);
+    var risen: usize = 0;
+    var rises_sum: f64 = 0;
+    var asked_sum: f64 = 0;
+    for (0..batch) |rollout| {
+        var motion: z.character_flow.Motion = try .init(gpa, bone_count, frames, frame_seconds);
+        defer motion.deinit(gpa);
+        const raw: z.character_flow_kit.PoseDisplay = .{};
+        _ = try z.character_flow_kit.decodePoseRollout(gpa, statistics, poses, batch, rollout, raw, &motion);
+        try z.character_flow.headHeights(gpa, motion, skeleton.parents, head, heights);
+        const standing_head: f32 = kept.standing_head;
+        const reading: z.character_flow.GetUpReading =
+            z.character_flow.readGetUp(heights, frame_seconds, standing_head, live_flow.flow.getup_probe);
+        asked_sum += rise_seconds[rollout];
+        if (reading.has_risen) {
+            risen += 1;
+            rises_sum += reading.rise_seconds;
+        }
+    }
+    const mean_rise: f64 = if (risen > 0) rises_sum / float64(risen) else 0;
+    say(io, "geno_trainer: the flow beside the tracker tried on {d} lying frames of the takes - {d} of {d} " ++
+        "get-ups rose, in {d:.1} s on average, asked for {d:.1} s; sampled and decoded in {d:.2} s", .{
+        trial_count,
+        risen,
+        batch,
+        mean_rise,
+        asked_sum / float64(batch),
+        sampling_seconds,
+    });
+}
+
+// ---- The live get-ups ----
+
+/// THE BODIES' RECENT PAST: every character's pose at each of the last `capacity` decisions, kept on the host as the
+/// rounds' acting records them (`robotgpu_host.PoseRecording`, every character named) - a ring, the oldest decision
+/// overwritten by the newest. What a kept rise begins with - its body's fall and its lie settling before its get-up
+/// was given - and what a live start is prepared over: the body's own frames, rather than its present held. A body's
+/// past is only its own episode's decisions (`robotgpu_host.WayStand.episode_decisions`): further back, another
+/// episode's body stood elsewhere. Memory: with the `gpa` given to `init`, freed by `deinit`.
+const PoseRing = struct {
+    /// [decision slot][character][coordinate]: the decision pushed `n`-th in slot `n % capacity`.
+    poses: []f32,
+    character_count: usize,
+    coordinate_count: usize,
+    capacity: usize,
+    /// The decisions pushed since the run began: the newest in slot `(pushed - 1) % capacity`.
+    pushed: u64 = 0,
+
+    /// A ring of `capacity` decisions of `character_count` characters' poses, `coordinate_count` numbers each.
+    fn init(
+        gpa: Allocator,
+        capacity: usize,
+        character_count: usize,
+        coordinate_count: usize,
+    ) !PoseRing {
+        const poses: []f32 = try gpa.alloc(f32, capacity * character_count * coordinate_count);
+        @memset(poses, 0);
+        const ring: PoseRing = .{
+            .poses = poses,
+            .character_count = character_count,
+            .coordinate_count = coordinate_count,
+            .capacity = capacity,
+        };
+        return ring;
+    }
+
+    fn deinit(ring: *PoseRing, gpa: Allocator) void {
+        gpa.free(ring.poses);
+        ring.* = undefined;
+    }
+
+    /// One decision's poses - every character's, in order - pushed as the newest, over the oldest once the ring is
+    /// full.
+    fn push(ring: *PoseRing, decision_poses: []const f32) void {
+        const decision_floats: usize = ring.character_count * ring.coordinate_count;
+        assertf(decision_poses.len == decision_floats, @src(), "a decision of {d} numbers for {d}", .{
+            decision_poses.len,
+            decision_floats,
+        });
+        const slot: usize = @intCast(ring.pushed % ring.capacity);
+        @memcpy(ring.poses[slot * decision_floats ..][0..decision_floats], decision_poses);
+        ring.pushed += 1;
+    }
+
+    /// How far back a character's past reaches in decisions: the decisions its episode has run, as many as the ring
+    /// holds.
+    fn pastOf(ring: *const PoseRing, episode_decisions: u32) usize {
+        const held: usize = @intCast(@min(ring.pushed, ring.capacity));
+        return @min(held, @as(usize, episode_decisions));
+    }
+
+    /// Character `character`'s pose `back` decisions before the newest - 0 the newest - within what the ring holds.
+    fn poseBack(ring: *const PoseRing, character: usize, back: usize) []const f32 {
+        const held: usize = @intCast(@min(ring.pushed, ring.capacity));
+        assertf(back < held, @src(), "a pose {d} decisions back of {d} held", .{ back, held });
+        const decision: u64 = ring.pushed - 1 - back;
+        const slot: usize = @intCast(decision % ring.capacity);
+        const decision_floats: usize = ring.character_count * ring.coordinate_count;
+        const coordinate_count: usize = ring.coordinate_count;
+        return ring.poses[slot * decision_floats + character * coordinate_count ..][0..coordinate_count];
+    }
+};
+
+/// THE LIVE GET-UPS' LOOP (`lab.LiveGetUps`), run once a round before the round's acting (`serveRound`): the tracker's
+/// own falls given get-ups the kept flow samples from where they lie, each written into a slot (`LiveSlots`) and
+/// begun as its character's way - a rise the ways' rule keeps while the body is down and leaves for a walk or home
+/// once it is up (`robotgpu_host.PlannerWays.commitLiveRise`):
+///
+///     the past        every character's poses the round before recorded, one a decision
+///                     (`robotgpu_host.PoseRecording`), pushed on the bodies' recent past (`PoseRing`); each live
+///                     slot's character's kept on its slot too: the body's own rise, begun with its past
+///     the stands      where every character stands, read back at once (`Sim.readWayStands`); the slots' books kept
+///                     by it (`LiveSlots.noteStands`)
+///     the endings     each live get-up whose character left its slot ended - risen on it, or lost with its episode -
+///                     and each risen one kept among the chosen: the get-up's capture, and the body's rise beside it
+///                     (`endGetUps`)
+///     the candidates  coming back (in an aftermath or on a way, outside a blend) in an episode drawn among the served
+///                     share, followed by no planner, on no live get-up, down as the rule reads one - the lane's
+///                     fallen starts first, then the others
+///     the still       the candidates' velocities read back: the root slower than the bar, every turning rate under
+///                     its bar; as many as the batch holds bodies (`lab.LiveGetUps.bodiesPerBatch`) and the free slots
+///                     take, in that order
+///     the starts      each body's coordinates read back, prepared over its own past on the ring - the flow's frame
+///                     time apart, within its episode (`fillStartWindow`) - read into the flow's frame
+///                     (`geno.flowPoseOfRagdoll`), asked to rise in the seconds the actor took from the takes' nearest
+///                     lie (`FlowKept.riseSecondsOf`), and copied into the rows of its candidates
+///                     (`lab.GetUpMaker.readStart`)
+///     the get-ups     the batch sampled and decoded beside the learner (`LiveFlow.sampleGetUps`); each row decoded
+///                     with the tracker's display and read from its head (`character_flow.readGetUp`); one that rose
+///                     cut once up for the hold, copied onto Geno and audited (`lab.GetUpMaker.makeOfRollout`); the
+///                     best of each body's candidates given (`lab.chooseGetUp`)
+///     the ways        each one given written into a free slot, its three copies on the device renewed, and begun in
+///                     its world from its first frame, placed on the body's own trajectory frame - the frame the
+///                     get-up began from is the body's own pose
+///
+/// The worlds given a way are observed again, so their next decision reads it; the round's acting records every
+/// character, one pose a decision, for the next round's past. A body none of whose candidates rose, or was kept by the
+/// audit, keeps what the rule gives it at the next replan (`Sim.orderRuledWays`), counted apart.
+///
+/// THE PIECES THE STEPS DRAW ON, AND WHERE THEY LIVE:
+///
+///     the recipe          `lab.LiveGetUps`: the batch, the slots, the candidates, the past kept, the still bars
+///     the sampler         `lab.LiveFlow`: the kept flow laid on the training's pipe, beside the learner's networks
+///     the host's half     `lab.GetUpMaker`: a body's window read as a start; a sampled rollout made a candidate
+///     the choice          `lab.chooseGetUp`: the candidate furthest inside the audit's bars
+///     the slots           `LiveSlots`: clips past the run's others, rewritten in place - free, live, aging
+///     the past            `PoseRing`, filled from `robotgpu_host.PoseRecording`: every body's last poses
+///     the way             `robotgpu_host.PlannerWays.commitLiveRise`: a slot begun as a body's way
+///     the probe           `LiveProbeRises`, through `LiveRiseDesk`: the same steps for the judge's fallen starts
+///     the lab             `lab.BodyGetUps`: the same steps for the one character the lab shows
+///
+/// Memory: the scratch, the making, the recording and the rises with the `gpa` given to `init`, freed by `deinit`; the
+/// flow and the slots are the caller's and outlive it.
+const LiveGetUpLoop = struct {
+    live_flow: *LiveFlow,
+    slots: *LiveSlots,
+    live: lab.LiveGetUps,
+    /// The host's half of every get-up: a start read, a rollout made a candidate (`lab.GetUpMaker`).
+    maker: GetUpMaker,
+    /// Per character: where it stands, its world, and - the candidates - the characters in the order they are served.
+    stands: []robotgpu_host.WayStand,
+    worlds: []u32,
+    candidates: []u32,
+    /// Every character's block of coordinates and of velocities, as the device's world arrays hold them.
+    positions: []f32,
+    velocities: []f32,
+    /// Per body served: who it is for. Per row of the batch: its start and the seconds it is asked to rise in - a
+    /// body's candidates' rows side by side; the batch's poses as they are decoded ([frame][rollout][number]); one
+    /// body's candidates made and the batch's rows they were sampled in (`lab.GetUpMaker.makeBest`); the ways' orders.
+    served: []Served,
+    start_poses: []f32,
+    rise_seconds: []f32,
+    poses: []f32,
+    made: []GetUpCandidate,
+    made_rollouts: []usize,
+    orders: []robotgpu.WorldWayOrder,
+    /// THE CHOSEN, per slot: the capture of the get-up written into it, as BVH text - what is kept if its character
+    /// rises on it (`endGetUps`); empty for a slot with none. The slots that ended at the books' last keeping. The
+    /// folder the chosen are written into (`lab.RunFile.chosen_getups`), its path; null where none are kept.
+    captures: [][]const u8,
+    ended: []LiveSlots.Ended,
+    chosen_folder: ?[]const u8,
+    /// THE NOISE OF THE CHOSEN (`lab.ChosenNoise`), where chosen get-ups are kept in the chunk code: the batch's noise
+    /// as it was sampled under (`LiveFlow.sampleGetUps`); per slot, its get-up's - the given candidate's row, chunk
+    /// after chunk (`ChunkCodeFlow.rolloutNoiseOf`), `slot_noise_floats` a slot - and the seconds from its rise's first
+    /// pose to the get-up's first frame: what is written beside the pair if its character rises on it, for a refit
+    /// paired (`lab.ChosenTakes.paired`). Empty, and `slot_noise_floats` 0, where none is kept.
+    batch_noise: []f32,
+    slot_noises: []f32,
+    slot_noise_floats: usize,
+    rise_starts: []f32,
+    /// THE BODIES' PAST AND THEIR OWN RISES: the recording the round's acting keeps (`robotgpu_host.PoseRecording`) -
+    /// every character named, in order, in `recorded_worlds` - pushed on the bodies' recent past (`past`); and per slot
+    /// the poses its character has had, one a decision (`decision_seconds` apart), from `past_decisions` before its
+    /// get-up began - its fall and its lie settling, within its episode - through its rise: what is written beside the
+    /// get-up among the chosen if it rises on it, at the decisions' clock it was recorded at. THE TWO CLOCKS: the
+    /// flow's frames - the takes', the minute's - are `frame_in_decisions` of a decision apart (a sixtieth of a second
+    /// against a thirtieth: half a decision). A live start's past is read at the frames' clock, a frame between two
+    /// decisions read between their poses (`poseDecisionsBack`).
+    recording: robotgpu_host.PoseRecording,
+    recorded_worlds: []u32,
+    past: PoseRing,
+    past_decisions: usize,
+    rises: []ArrayList(f32),
+    decision_seconds: f32,
+    frame_in_decisions: f32,
+    totals: Totals = .{},
+    said_at_round: u64 = 0,
+
+    /// A body a row of the batch is sampled for: its character among the learner's, its world, where it stood.
+    const Served = struct {
+        character: u32,
+        world: u32,
+        stand: robotgpu_host.WayStand,
+    };
+
+    /// THE LOOP's COUNTS since the run's start: the bodies sampled get-ups for, each counted once by what its
+    /// candidates came to - given as a way, none whose head rose, every risen one refused by the audit on Geno - and
+    /// the still bodies that found no room - no free slot, or past the batch; then those given that ended, their
+    /// character risen on them or lost with its episode, and the risen whose captures were written among the chosen.
+    const Totals = struct {
+        sampled: u64 = 0,
+        given: u64 = 0,
+        not_risen: u64 = 0,
+        refused: u64 = 0,
+        waited: u64 = 0,
+        risen: u64 = 0,
+        lost: u64 = 0,
+        chosen: u64 = 0,
+    };
+
+    /// The totals said every so many rounds.
+    const say_every_rounds: u64 = 200;
+
+    /// The loop for `live_flow`'s get-ups and `slots`, beside `simulator` and `learner` as `teacher` made them: the
+    /// slots' span the longer of the replay ring's and the candidates' ring's (a lookahead kept a replan), the making
+    /// as the recipe shows its get-ups (`lab.GetUpMaker`: the copy turned around through the kept's capture of the
+    /// takes' first frame, the tracker's display, the hold, the audit's bars), every scratch sized for the characters
+    /// and the batch, and - where the recipe keeps chosen get-ups - their folder made in the run's `folder`.
+    fn init(
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        body: *const GenoBody,
+        live_flow: *LiveFlow,
+        slots: *LiveSlots,
+        learner: *const SuperTrackLearner,
+        teacher: lab.Teacher,
+        simulator: *const robotgpu_host.Sim,
+    ) !LiveGetUpLoop {
+        const kept: *const FlowKept = live_flow.kept;
+        const flow: lab.FlowReference = live_flow.flow;
+        const live: lab.LiveGetUps = flow.live_getups;
+        // The slots' span: no record of a slot is left in either ring once it has passed.
+        const ring_span: u64 = learner.data.ring.capacity;
+        const lookaheads_kept: u64 = if (learner.candidate_recording) |recording| recording.lookaheads_kept else 0;
+        const candidates_span: u64 = lookaheads_kept * teacher.planning.replan_interval;
+        slots.span_decisions = @max(ring_span, candidates_span);
+        // The making, as the phase shows its get-ups.
+        var maker: GetUpMaker = try .init(gpa, &body.imported, kept, flow);
+        errdefer maker.deinit(gpa);
+        // The scratch.
+        const device_acting: SuperTrackLearner.DeviceActing = learner.device_acting.?;
+        const character_count: usize = device_acting.books.envs;
+        const batch: usize = live.batch;
+        const pose_width: usize = kept.pose_statistics.layout.width();
+        const frames: usize = live_flow.frameCount();
+        const coordinate_count: usize = learner.fleet.m.coordinate_count;
+        const position_floats: usize = character_count * simulator.worldBlockFloats("joint_positions");
+        const velocity_floats: usize = character_count * simulator.worldBlockFloats("joint_velocities");
+        const stands: []robotgpu_host.WayStand = try gpa.alloc(robotgpu_host.WayStand, character_count);
+        errdefer gpa.free(stands);
+        const worlds: []u32 = try gpa.alloc(u32, character_count);
+        errdefer gpa.free(worlds);
+        const candidates: []u32 = try gpa.alloc(u32, character_count);
+        errdefer gpa.free(candidates);
+        const positions: []f32 = try gpa.alloc(f32, position_floats);
+        errdefer gpa.free(positions);
+        const velocities: []f32 = try gpa.alloc(f32, velocity_floats);
+        errdefer gpa.free(velocities);
+        const served: []Served = try gpa.alloc(Served, batch);
+        errdefer gpa.free(served);
+        const start_poses: []f32 = try gpa.alloc(f32, batch * pose_width);
+        errdefer gpa.free(start_poses);
+        const rise_seconds: []f32 = try gpa.alloc(f32, batch);
+        errdefer gpa.free(rise_seconds);
+        const poses: []f32 = try gpa.alloc(f32, frames * batch * pose_width);
+        errdefer gpa.free(poses);
+        const made: []GetUpCandidate = try gpa.alloc(GetUpCandidate, live.candidates);
+        errdefer gpa.free(made);
+        const made_rollouts: []usize = try gpa.alloc(usize, live.candidates);
+        errdefer gpa.free(made_rollouts);
+        const orders: []robotgpu.WorldWayOrder = try gpa.alloc(robotgpu.WorldWayOrder, batch);
+        errdefer gpa.free(orders);
+        // The chosen: a capture's room a slot, the endings' a slot, and their folder.
+        const slot_count: usize = slots.states.len;
+        const captures: [][]const u8 = try gpa.alloc([]const u8, slot_count);
+        errdefer gpa.free(captures);
+        @memset(captures, &.{});
+        const ended: []LiveSlots.Ended = try gpa.alloc(LiveSlots.Ended, slot_count);
+        errdefer gpa.free(ended);
+        const chosen_folder: ?[]const u8 = if (live.most_chosen > 0) made: {
+            const path: []const u8 = try runFilePath(gpa, folder, .chosen_getups);
+            errdefer gpa.free(path);
+            try Io.Dir.cwd().createDirPath(io, path);
+            break :made path;
+        } else null;
+        errdefer if (chosen_folder) |path| {
+            gpa.free(path);
+        };
+        // The noise of the chosen: the chunk code's, where the chosen are kept.
+        const keeps_noise: bool = chosen_folder != null and live_flow.laid == .chunk_code;
+        const batch_noise_floats: usize = if (keeps_noise) live_flow.noiseFloats() else 0;
+        const slot_noise_floats: usize = batch_noise_floats / batch;
+        const batch_noise: []f32 = try gpa.alloc(f32, batch_noise_floats);
+        errdefer gpa.free(batch_noise);
+        const slot_noises: []f32 = try gpa.alloc(f32, slot_count * slot_noise_floats);
+        errdefer gpa.free(slot_noises);
+        const rise_starts: []f32 = try gpa.alloc(f32, slot_count);
+        errdefer gpa.free(rise_starts);
+        @memset(rise_starts, 0);
+        // The past and the rises: the recording's room for a round's decisions of every character, each named in it
+        // in order; the ring, as long as a kept rise's past and a start's window reach; and a rise a slot.
+        const round_decisions: usize = learner.options.collect;
+        const recorded_poses: []f32 = try gpa.alloc(f32, round_decisions * character_count * coordinate_count);
+        errdefer gpa.free(recorded_poses);
+        const recorded_worlds: []u32 = try gpa.alloc(u32, character_count);
+        errdefer gpa.free(recorded_worlds);
+        for (recorded_worlds, device_acting.first_world..) |*world, character_world| {
+            world.* = @intCast(character_world);
+        }
+        const decision_seconds: f32 = learner.fleet.decisionSeconds();
+        const frame_seconds: f32 = kept.pose_statistics.frame_seconds;
+        const frame_in_decisions: f32 = frame_seconds / decision_seconds;
+        const past_decisions: usize = @round(live.past_seconds / decision_seconds);
+        const window_frames_back: f32 = @floatFromInt(GetUpMaker.window_frames - 1);
+        const window_decisions: usize = @ceil(window_frames_back * frame_in_decisions);
+        const ring_decisions: usize = @max(past_decisions, window_decisions, 1);
+        var past: PoseRing = try .init(gpa, ring_decisions, character_count, coordinate_count);
+        errdefer past.deinit(gpa);
+        const rises: []ArrayList(f32) = try gpa.alloc(ArrayList(f32), slot_count);
+        errdefer gpa.free(rises);
+        @memset(rises, .empty);
+        const recording: robotgpu_host.PoseRecording = .{
+            .worlds = recorded_worlds,
+            .coordinate_count = @intCast(coordinate_count),
+            .poses = recorded_poses,
+        };
+        // A run started again numbers its chosen on from those its earlier starts wrote.
+        var totals: Totals = .{};
+        if (chosen_folder) |path| {
+            const entries: []native_os.FolderEntry = try native_os.listFolder(gpa, io, path);
+            defer native_os.freeFolderEntries(gpa, entries);
+            for (entries) |entry| {
+                const is_chosen: bool = entry.kind == .file and startsWith(u8, entry.name, "chosen_getup_");
+                totals.chosen += @intFromBool(is_chosen);
+            }
+        }
+        const loop: LiveGetUpLoop = .{
+            .live_flow = live_flow,
+            .slots = slots,
+            .live = live,
+            .maker = maker,
+            .stands = stands,
+            .worlds = worlds,
+            .candidates = candidates,
+            .positions = positions,
+            .velocities = velocities,
+            .served = served,
+            .start_poses = start_poses,
+            .rise_seconds = rise_seconds,
+            .poses = poses,
+            .made = made,
+            .made_rollouts = made_rollouts,
+            .orders = orders,
+            .captures = captures,
+            .ended = ended,
+            .chosen_folder = chosen_folder,
+            .batch_noise = batch_noise,
+            .slot_noises = slot_noises,
+            .slot_noise_floats = slot_noise_floats,
+            .rise_starts = rise_starts,
+            .recording = recording,
+            .recorded_worlds = recorded_worlds,
+            .past = past,
+            .past_decisions = past_decisions,
+            .rises = rises,
+            .decision_seconds = decision_seconds,
+            .frame_in_decisions = frame_in_decisions,
+            .totals = totals,
+        };
+        return loop;
+    }
+
+    fn deinit(loop: *LiveGetUpLoop, gpa: Allocator) void {
+        for (loop.rises) |*rise| {
+            rise.deinit(gpa);
+        }
+        gpa.free(loop.rises);
+        loop.past.deinit(gpa);
+        gpa.free(loop.recorded_worlds);
+        gpa.free(loop.recording.poses);
+        gpa.free(loop.rise_starts);
+        gpa.free(loop.slot_noises);
+        gpa.free(loop.batch_noise);
+        if (loop.chosen_folder) |path| {
+            gpa.free(path);
+        }
+        gpa.free(loop.ended);
+        for (loop.captures) |capture| {
+            gpa.free(capture);
+        }
+        gpa.free(loop.captures);
+        gpa.free(loop.orders);
+        gpa.free(loop.made_rollouts);
+        gpa.free(loop.made);
+        gpa.free(loop.poses);
+        gpa.free(loop.rise_seconds);
+        gpa.free(loop.start_poses);
+        gpa.free(loop.served);
+        gpa.free(loop.velocities);
+        gpa.free(loop.positions);
+        gpa.free(loop.candidates);
+        gpa.free(loop.worlds);
+        gpa.free(loop.stands);
+        loop.maker.deinit(gpa);
+        loop.* = undefined;
+    }
+
+    /// THE CANDIDATES into `loop.candidates`, the characters in the order they are served - the lane's fallen starts
+    /// first, then the others, each in the characters' order: every character standing as `loop.stands` says (the
+    /// worlds from `first_character` on) that comes back, in an episode drawn among the served share
+    /// (`lab.LiveGetUps.serve_share`), is followed by none of `planning`'s planners, is on no live get-up, and is down
+    /// as `ways`' rule reads one. How many there are.
+    fn findCandidates(
+        loop: *LiveGetUpLoop,
+        ways: *robotgpu_host.PlannerWays,
+        planning: *const robotgpu_host.Planning,
+        fleet: *const track.Fleet,
+        first_character: u32,
+    ) usize {
+        const planner_worlds: []const u32 = planning.planners();
+        var candidate_count: usize = 0;
+        const fallen_first = [2]bool{ true, false };
+        for (fallen_first) |takes_fallen_starts| {
+            for (loop.stands, 0..) |stand, character| {
+                const is_fallen_start: bool = fleet.start_kinds[character] == .fallen;
+                if (is_fallen_start != takes_fallen_starts) {
+                    continue;
+                }
+                if (!stand.choosesWay()) {
+                    continue;
+                }
+                const world: u32 = first_character + @as(u32, @intCast(character));
+                const share_draw: f32 = rbt.drawUniform(fleet.draw_seed, world, stand.episode, .live_getup_share, 0);
+                if (share_draw >= loop.live.serve_share) {
+                    continue;
+                }
+                if (indexOfScalar(u32, planner_worlds, world) != null) {
+                    continue;
+                }
+                if (loop.slots.isLive(world)) {
+                    continue;
+                }
+                if (!ways.isDown(stand)) {
+                    continue;
+                }
+                loop.candidates[candidate_count] = @intCast(character);
+                candidate_count += 1;
+            }
+        }
+        return candidate_count;
+    }
+
+    /// THE STILL AMONG THE FIRST `candidate_count` CANDIDATES (`isStill`, their velocities read into
+    /// `loop.velocities`, `velocity_floats` a character), into `loop.served` in the candidates' order - at most
+    /// `room` of them; the still past the room counted as waiting. How many are served.
+    fn chooseStill(
+        loop: *LiveGetUpLoop,
+        candidate_count: usize,
+        velocity_floats: usize,
+        dof_count: usize,
+        first_character: u32,
+        room: usize,
+    ) usize {
+        var served_count: usize = 0;
+        var still_count: usize = 0;
+        for (loop.candidates[0..candidate_count]) |character| {
+            const velocities: []const f32 = loop.velocities[character * velocity_floats ..][0..dof_count];
+            if (!loop.live.isStill(velocities)) {
+                continue;
+            }
+            still_count += 1;
+            if (served_count == room) {
+                continue;
+            }
+            loop.served[served_count] = .{
+                .character = character,
+                .world = first_character + character,
+                .stand = loop.stands[character],
+            };
+            served_count += 1;
+        }
+        loop.totals.waited += still_count - served_count;
+        return served_count;
+    }
+
+    /// THE BATCH's STARTS: each served body's coordinates (its block of `loop.positions`, `position_floats` a
+    /// character, `coordinate_count` of them its pose) its present, prepared over its own past (`fillStartWindow`) and
+    /// read as its start into every row of its candidates (`lab.GetUpMaker.readStartIntoRows`); the batch's rows past
+    /// the served bodies' the first one's again - sampled, never read. Scratch from `gpa`, freed before the return.
+    fn readStarts(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        served_count: usize,
+        position_floats: usize,
+        coordinate_count: usize,
+    ) !void {
+        const pose_width: usize = loop.live_flow.kept.pose_statistics.layout.width();
+        const candidate_count: usize = loop.live.candidates;
+        const starts: []f32 = loop.start_poses;
+        const seconds: []f32 = loop.rise_seconds;
+        for (loop.served[0..served_count], 0..) |served, body| {
+            const character: usize = served.character;
+            const coordinates: []const f32 = loop.positions[character * position_floats ..][0..coordinate_count];
+            loop.fillStartWindow(character, served.stand.episode_decisions, coordinates);
+            const first_row: usize = body * candidate_count;
+            _ = try loop.maker.readStartIntoRows(gpa, starts, seconds, first_row, candidate_count);
+        }
+        const used_rows: usize = served_count * candidate_count;
+        const unused_rows: usize = loop.live.batch - used_rows;
+        GetUpMaker.copyStartRows(starts, seconds, pose_width, 0, used_rows, unused_rows);
+    }
+
+    /// THE SERVED GET-UPS GIVEN, from the batch's decoded poses: each served body's best candidates made on Geno -
+    /// each decoded with the tracker's display, read from its head, risen made a clip and audited, every one or the
+    /// best of a cheap reading (`lab.GetUpMaker.makeBest`) - and the best made (`lab.chooseGetUp`) begun in a free slot
+    /// as the body's way (`beginInFreeSlot`), its row of the batch with it; a body given none counted by why. How many
+    /// ways were ordered, in `loop.orders`. Scratch from `gpa`, freed before the return.
+    fn giveGetUps(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        simulator: *robotgpu_host.Sim,
+        ways: *robotgpu_host.PlannerWays,
+        learner: *SuperTrackLearner,
+        served_count: usize,
+    ) !usize {
+        const batch: usize = loop.live.batch;
+        const candidate_count: usize = loop.live.candidates;
+        var order_count: usize = 0;
+        for (loop.served[0..served_count], 0..) |served, body| {
+            const first_rollout: usize = body * candidate_count;
+            const made_count: usize =
+                try loop.maker.makeBest(gpa, loop.poses, batch, first_rollout, loop.made, loop.made_rollouts);
+            const made_candidates: []GetUpCandidate = loop.made[0..made_count];
+            defer freeCandidates(made_candidates);
+            const chosen: usize = switch (chooseGetUp(made_candidates)) {
+                .given => |index| index,
+                .not_risen => {
+                    loop.totals.not_risen += 1;
+                    continue;
+                },
+                .refused => {
+                    loop.totals.refused += 1;
+                    continue;
+                },
+            };
+            const made: *const GetUpClip = &made_candidates[chosen].made.getup;
+            const row: usize = loop.made_rollouts[chosen];
+            loop.orders[order_count] = try loop.beginInFreeSlot(gpa, simulator, ways, learner, served, made, row);
+            order_count += 1;
+            loop.totals.given += 1;
+        }
+        return order_count;
+    }
+
+    /// A GIVEN GET-UP BEGUN AS `served`'s WAY: `made` written into a free slot (`LiveSlots.write`) - one is free, the
+    /// batch was cut to the free slots - and its capture kept beside it, among the chosen should its character rise
+    /// on it (`endGetUps`), with the noise its candidate's row of the batch (`row`) was sampled under where the loop
+    /// keeps it; the body's rise begun anew from its own past (`beginRiseWithPast`), the get-up's first frame that
+    /// many decisions into it; the slot's clip renewed in the simulator's tables, the learner's and the fleet's roots;
+    /// the way committed to - from the clip's first frame, the body's own pose, placed on the body's own trajectory
+    /// frame - and the slot live on the body's world. The way's order, for the device. Scratch from `gpa`, freed
+    /// before the return.
+    fn beginInFreeSlot(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        simulator: *robotgpu_host.Sim,
+        ways: *robotgpu_host.PlannerWays,
+        learner: *SuperTrackLearner,
+        served: Served,
+        made: *const GetUpClip,
+        row: usize,
+    ) !robotgpu.WorldWayOrder {
+        const fleet: *track.Fleet = learner.fleet;
+        const slot: usize = loop.slots.firstFree() orelse {
+            assertUnreachable(@src(), "a get-up served with no slot free", .{});
+            unreachable;
+        };
+        loop.slots.write(slot, &made.clip);
+        if (loop.chosen_folder != null) {
+            const capture_text: []u8 = try codecs.bvh.encode(gpa, made.capture);
+            gpa.free(loop.captures[slot]);
+            loop.captures[slot] = capture_text;
+        }
+        if (loop.slot_noise_floats > 0) {
+            const code_flow: *const ChunkCodeFlow = &loop.live_flow.laid.chunk_code.code_flow;
+            code_flow.rolloutNoiseOf(loop.batch_noise, row, loop.slotNoise(slot));
+        }
+        const past_count: usize =
+            try loop.beginRiseWithPast(gpa, slot, served.character, served.stand.episode_decisions);
+        loop.rise_starts[slot] = float(past_count) * loop.decision_seconds;
+        const clip_index: usize = loop.slots.clipOf(slot);
+        try simulator.writeClipFrames(gpa, fleet, clip_index);
+        try learner.data.uploadClipTable(fleet, clip_index);
+        fleet.refreshClipRoots(clip_index);
+        const body_trajectory: rbt.Pose = rbt.trajectoryOf(served.stand.body.root);
+        const way: rbt.Way = .{
+            .clip = @intCast(clip_index),
+            .frame = 0,
+            .trajectory = .ofFloorPose(body_trajectory),
+        };
+        const order: robotgpu.WorldWayOrder = ways.commitLiveRise(served.world, served.stand, way);
+        loop.slots.states[slot] = .{ .live = .{ .world = served.world, .episode = served.stand.episode } };
+        return order;
+    }
+
+    /// THE POSES THE ROUND's ACTING RECORDED (`recording`, every character in order): each decision's pushed on the
+    /// bodies' recent past (`past`), and each live slot's character's appended to its slot's rise, one a decision in
+    /// order - the slots as the round's acting found them, unchanged since - then the recording emptied, so no pose is
+    /// kept twice. A character's index is its world's place after `first_character`'s. The rises grow with `gpa`.
+    fn keepRecordedPoses(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        first_character: u32,
+    ) !void {
+        const recording: *robotgpu_host.PoseRecording = &loop.recording;
+        const decision_floats: usize = recording.worlds.len * recording.coordinate_count;
+        for (0..recording.decisions_recorded) |decision| {
+            const decision_poses: []const f32 = recording.poses[decision * decision_floats ..][0..decision_floats];
+            loop.past.push(decision_poses);
+        }
+        for (loop.slots.states, loop.rises) |state, *rise| {
+            const live_on: LiveSlots.LiveOn = switch (state) {
+                .live => |on| on,
+                .free, .aging => continue,
+            };
+            const character: usize = live_on.world - first_character;
+            for (0..recording.decisions_recorded) |decision| {
+                try rise.appendSlice(gpa, recording.poseAt(decision, character));
+            }
+        }
+        recording.decisions_recorded = 0;
+    }
+
+    /// A SLOT's RISE BEGUN WITH ITS BODY's PAST: emptied, then `character`'s last `past_decisions` poses on the ring,
+    /// oldest first - as many as its episode has run (`episode_decisions`) - its fall and its lie settling before its
+    /// get-up was given. The rise goes on, the next decision's pose on, as the rounds record it (`keepRecordedPoses`):
+    /// the ring's newest is the decision before the body's present, the recording's first the present - the pose the
+    /// get-up's first frame is. How many past poses it begins with: the get-up's first frame's place in the rise.
+    /// Grows with `gpa`.
+    fn beginRiseWithPast(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        slot: usize,
+        character: usize,
+        episode_decisions: u32,
+    ) !usize {
+        const rise: *ArrayList(f32) = &loop.rises[slot];
+        rise.clearRetainingCapacity();
+        const past_count: usize = @min(loop.past_decisions, loop.past.pastOf(episode_decisions));
+        var back: usize = past_count;
+        while (back > 0) {
+            back -= 1;
+            try rise.appendSlice(gpa, loop.past.poseBack(character, back));
+        }
+        return past_count;
+    }
+
+    /// Slot `slot`'s get-up's noise (`slot_noises`).
+    fn slotNoise(loop: *const LiveGetUpLoop, slot: usize) []f32 {
+        return loop.slot_noises[slot * loop.slot_noise_floats ..][0..loop.slot_noise_floats];
+    }
+
+    /// A BODY's POSE `back` WHOLE DECISIONS BEFORE ITS PRESENT: the present itself (`coordinates`) at 0, else its pose
+    /// on the ring (`past`), whose newest is the decision before the present.
+    fn pastPose(
+        loop: *const LiveGetUpLoop,
+        character: usize,
+        coordinates: []const f32,
+        back: usize,
+    ) []const f32 {
+        if (back == 0) {
+            return coordinates;
+        }
+        return loop.past.poseBack(character, back - 1);
+    }
+
+    /// A BODY's POSE `decisions_back` DECISIONS BEFORE ITS PRESENT, a time that may fall between two decisions: at a
+    /// whole number the pose then (`pastPose`); between two, the pose that share of the way from the newer pose to
+    /// the older (`rbt.interpolatePose`, each joint along its own path - a ball's turn along the shortest arc). No
+    /// further back than the past its episode has on the ring (`episode_reach`, `PoseRing.pastOf`): a time before
+    /// that reads the oldest pose of its episode there. Into `out`.
+    fn poseDecisionsBack(
+        loop: *const LiveGetUpLoop,
+        character: usize,
+        coordinates: []const f32,
+        episode_reach: usize,
+        decisions_back: f32,
+        out: []f32,
+    ) void {
+        const reach_decisions: f32 = @floatFromInt(episode_reach);
+        const back: f32 = @min(decisions_back, reach_decisions);
+        const newer_back: usize = @floor(back);
+        const newer_back_decisions: f32 = @floatFromInt(newer_back);
+        const share_to_older: f32 = back - newer_back_decisions;
+        const newer: []const f32 = loop.pastPose(character, coordinates, newer_back);
+        if (share_to_older == 0) {
+            @memcpy(out, newer);
+            return;
+        }
+        const older: []const f32 = loop.pastPose(character, coordinates, newer_back + 1);
+        const model: *const rbt.Model = &loop.maker.baking.imported.model;
+        rbt.interpolatePose(model, newer, older, share_to_older, out);
+    }
+
+    /// THE WINDOW A LIVE START IS PREPARED OVER (`GetUpMaker.window`, read by `GetUpMaker.readStart`): its frames the
+    /// flow's frame time apart, oldest first, the last the body's present (`coordinates`), each earlier one its pose a
+    /// frame's time further back (`frame_in_decisions` decisions, `poseDecisionsBack`) - at a flow frame of half a
+    /// decision every second frame a decision's own pose, every other one between two. A frame further back than its
+    /// episode reaches on the ring (`episode_decisions`) holds the episode's oldest pose there: a body fallen in the
+    /// episode's first second has no earlier motion to read.
+    fn fillStartWindow(
+        loop: *LiveGetUpLoop,
+        character: usize,
+        episode_decisions: u32,
+        coordinates: []const f32,
+    ) void {
+        const maker: *GetUpMaker = &loop.maker;
+        const coordinate_count: usize = maker.coordinate_count;
+        const frame_count: usize = GetUpMaker.window_frames;
+        const reach: usize = loop.past.pastOf(episode_decisions);
+        for (0..frame_count) |frame| {
+            const frame_pose: []f32 = maker.window[frame * coordinate_count ..][0..coordinate_count];
+            const frames_back: f32 = @floatFromInt(frame_count - 1 - frame);
+            const decisions_back: f32 = frames_back * loop.frame_in_decisions;
+            loop.poseDecisionsBack(character, coordinates, reach, decisions_back, frame_pose);
+        }
+    }
+
+    /// THE BODY's OWN RISE AS BVH TEXT: `poses` - the body's coordinates a decision apart, from its past before its
+    /// get-up was given (`beginRiseWithPast`) through its rise - made a take of the flow's skeleton as a start's pose
+    /// is read (`geno.takeOfRagdollPoses`, the copy turned around) and written as a capture of it
+    /// (`character_flow.captureOfTake`), at the decisions' clock it was recorded at: what reads it reads it at the
+    /// takes' (`character_flow.resampleTake`). The text from `gpa`, the caller's; the scratch freed before the return.
+    fn riseText(loop: *const LiveGetUpLoop, gpa: Allocator, poses: []const f32) ![]u8 {
+        const kept: *const FlowKept = loop.live_flow.kept;
+        var take: z.character_flow.Take = try geno.takeOfRagdollPoses(
+            gpa,
+            loop.maker.copier,
+            kept.bind_capture,
+            kept.take_skeleton,
+            poses,
+            loop.recording.coordinate_count,
+            loop.decision_seconds,
+        );
+        defer take.deinit(gpa);
+        var capture: codecs.bvh.Data = try z.character_flow.captureOfTake(gpa, take);
+        defer capture.deinit();
+        const text: []u8 = try codecs.bvh.encode(gpa, capture);
+        return text;
+    }
+
+    /// `text` written as the file `name` in `folder`. Scratch from `gpa`, freed before the return.
+    fn writeInFolder(
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        name: []const u8,
+        text: []const u8,
+    ) !void {
+        const path: []const u8 = try pathIn(gpa, folder, name);
+        defer gpa.free(path);
+        try writeWhole(gpa, io, path, text);
+    }
+
+    /// THE NOISE OF CHOSEN GET-UP `index` written beside its pair in `folder` (`lab.RunFile.chosenNoiseName`,
+    /// `lab.ChosenNoise`): slot `slot`'s get-up's noise, drawn for the code flow's code and chunk, and the seconds
+    /// into its rise its first frame is - where the loop keeps the noise of the chosen; nothing otherwise. Scratch
+    /// from `gpa`, freed before the return.
+    fn writeNoise(
+        loop: *const LiveGetUpLoop,
+        gpa: Allocator,
+        io: Io,
+        folder: []const u8,
+        index: usize,
+        slot: usize,
+    ) !void {
+        if (loop.slot_noise_floats == 0) {
+            return;
+        }
+        const code_flow: *const ChunkCodeFlow = &loop.live_flow.laid.chunk_code.code_flow;
+        const start_seconds: f32 = loop.rise_starts[slot];
+        const noise: []const f32 = loop.slotNoise(slot);
+        const bytes: []u8 =
+            try lab.ChosenNoise.encode(gpa, noise, code_flow.code_width, code_flow.chunk_frames, start_seconds);
+        defer gpa.free(bytes);
+        var name_buffer: lab.RunFile.NameBuffer = undefined;
+        const noise_name: []const u8 = lab.RunFile.chosenNoiseName(index, &name_buffer);
+        try writeInFolder(gpa, io, folder, noise_name, bytes);
+    }
+
+    /// THE LIVE GET-UPS THAT ENDED (`LiveSlots.Ending`), counted: each whose character rose on it kept among the chosen
+    /// while the recipe's number is not reached, numbered as they rose - its capture written into the chosen's folder
+    /// (`lab.RunFile.chosenGetUpName`) and the body's own rise beside it (`lab.RunFile.chosenRiseName`, `riseText`),
+    /// where its poses are at least two, with the noise its get-up was sampled under where the loop keeps it
+    /// (`lab.RunFile.chosenNoiseName`, `lab.ChosenNoise`) - and every ended slot's capture and rise let go. Scratch
+    /// from `gpa`, freed before the return.
+    fn endGetUps(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        io: Io,
+        ended: []const LiveSlots.Ended,
+    ) !void {
+        const coordinate_count: usize = loop.recording.coordinate_count;
+        for (ended) |slot_ended| {
+            const slot: usize = slot_ended.slot;
+            const capture: []const u8 = loop.captures[slot];
+            defer {
+                gpa.free(capture);
+                loop.captures[slot] = &.{};
+                loop.rises[slot].clearRetainingCapacity();
+            }
+            switch (slot_ended.ending) {
+                .lost => loop.totals.lost += 1,
+                .risen => {
+                    loop.totals.risen += 1;
+                    const folder: []const u8 = loop.chosen_folder orelse continue;
+                    const has_room: bool = loop.totals.chosen < loop.live.most_chosen;
+                    if (!has_room or capture.len == 0) {
+                        continue;
+                    }
+                    const index: usize = loop.totals.chosen;
+                    var name_buffer: lab.RunFile.NameBuffer = undefined;
+                    const getup_name: []const u8 = lab.RunFile.chosenGetUpName(index, &name_buffer);
+                    try writeInFolder(gpa, io, folder, getup_name, capture);
+                    const rise_poses: []const f32 = loop.rises[slot].items;
+                    const has_motion: bool = rise_poses.len >= 2 * coordinate_count;
+                    if (has_motion) {
+                        const rise_text: []u8 = try loop.riseText(gpa, rise_poses);
+                        defer gpa.free(rise_text);
+                        const rise_name: []const u8 = lab.RunFile.chosenRiseName(index, &name_buffer);
+                        try writeInFolder(gpa, io, folder, rise_name, rise_text);
+                        try loop.writeNoise(gpa, io, folder, index, slot);
+                    }
+                    loop.totals.chosen += 1;
+                },
+            }
+        }
+    }
+
+    /// The loop's totals said, every `say_every_rounds` rounds from `round`.
+    fn sayTotals(loop: *LiveGetUpLoop, io: Io, round: u64) void {
+        const is_due: bool = round >= loop.said_at_round + say_every_rounds;
+        if (!is_due) {
+            return;
+        }
+        loop.said_at_round = round;
+        const totals: Totals = loop.totals;
+        say(io, "geno_trainer: the live get-ups at round {d} - {d} sampled, {d} given as ways, {d} that never rose, " ++
+            "{d} refused by the audit on Geno; {d} times a still body found no room; {d} of {d} slots free; of " ++
+            "those given, {d} risen on and {d} lost with their episode, {d} kept among the chosen", .{
+            round,
+            totals.sampled,
+            totals.given,
+            totals.not_risen,
+            totals.refused,
+            totals.waited,
+            loop.slots.freeCount(),
+            loop.slots.states.len,
+            totals.risen,
+            totals.lost,
+            totals.chosen,
+        });
+    }
+
+    /// ONE ROUND's LIVE GET-UPS, before the round's acting (`LiveGetUpLoop`), for `characters` on the device and
+    /// `learner`'s characters among its worlds, at the run's round `round`. A run with no ways back - none to begin a
+    /// live get-up as - serves none. Scratch from `gpa`, freed before the return.
+    fn serveRound(
+        loop: *LiveGetUpLoop,
+        gpa: Allocator,
+        io: Io,
+        characters: *DeviceCharacters,
+        learner: *SuperTrackLearner,
+        round: u64,
+    ) !void {
+        const ways: *robotgpu_host.PlannerWays = if (characters.ways) |*planner_ways| planner_ways else return;
+        const planning: *const robotgpu_host.Planning = if (characters.planning) |*made| made else return;
+        defer loop.sayTotals(io, round);
+        const simulator: *robotgpu_host.Sim = &characters.simulator;
+        const fleet: *track.Fleet = learner.fleet;
+        const device_acting: SuperTrackLearner.DeviceActing = learner.device_acting.?;
+        const first_character: u32 = device_acting.first_world;
+        const character_count: u32 = @intCast(device_acting.books.envs);
+        const decision: u64 = learner.acting_steps;
+        // The poses the round before recorded, on the bodies' past and their slots' rises; then where every character
+        // stands, at once, and the slots' books kept by it.
+        try loop.keepRecordedPoses(gpa, first_character);
+        for (loop.worlds, first_character..) |*world, character_world| {
+            world.* = @intCast(character_world);
+        }
+        try simulator.readWayStands(gpa, fleet, loop.worlds, loop.stands);
+        const ended_count: usize = loop.slots.noteStands(loop.stands, first_character, decision, loop.ended);
+        try loop.endGetUps(gpa, io, loop.ended[0..ended_count]);
+        const room: usize = @min(loop.live.bodiesPerBatch(), loop.slots.freeCount());
+        const candidate_count: usize = loop.findCandidates(ways, planning, fleet, first_character);
+        if (candidate_count == 0) {
+            return;
+        }
+        // The still among them, up to the room.
+        try simulator.readWorldBlocks(gpa, "joint_velocities", first_character, character_count, loop.velocities);
+        const velocity_floats: usize = simulator.worldBlockFloats("joint_velocities");
+        const dof_count: usize = simulator.counts.dof_count;
+        const served_count: usize =
+            loop.chooseStill(candidate_count, velocity_floats, dof_count, first_character, room);
+        if (served_count == 0) {
+            return;
+        }
+        // Their starts, the batch sampled beside the learner, and each get-up read, baked, written and begun.
+        try simulator.readWorldBlocks(gpa, "joint_positions", first_character, character_count, loop.positions);
+        const position_floats: usize = simulator.worldBlockFloats("joint_positions");
+        const coordinate_count: usize = fleet.m.coordinate_count;
+        try loop.readStarts(gpa, served_count, position_floats, coordinate_count);
+        const kept_noise: ?[]f32 = if (loop.slot_noise_floats > 0) loop.batch_noise else null;
+        const pipe: *z.Compute(zn_mlp) = learner.kit.pipe;
+        try loop.live_flow.sampleGetUps(gpa, pipe, loop.start_poses, loop.rise_seconds, loop.poses, kept_noise);
+        loop.totals.sampled += served_count;
+        const order_count: usize = try loop.giveGetUps(gpa, simulator, ways, learner, served_count);
+        if (order_count == 0) {
+            return;
+        }
+        simulator.giveWays(loop.orders[0..order_count]);
+        simulator.observeWorlds(first_character, first_character + character_count);
+    }
+};
+
+// ---- A run that is the flow alone ----
+
+/// A RUN THAT IS THE FLOW ALONE (`lab.FlowThen.stop`): the device made and its kernels checked as a learner's run
+/// makes them, then the flow's phase (`runFlowPhase`) into `folder` - the whole run. A run started again after its
+/// rollouts are written finds them and finishes at once.
+fn runFlowAlone(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    run: lab.GenoRun,
+    machine_share: *z.MachineShare,
+    kernel_check: KernelCheckAtStart,
+) !Exit {
+    const screen_side: u32 = 64;
+    try vulkan_host.startHeadlessWithScreen(screen_side, screen_side);
+    defer _ = vulkan_host.shutdown();
+    const device: wgpu.DeviceHandle = wgpu.initDevice();
+    const queue: wgpu.QueueHandle = wgpu.getQueue(device);
+    var pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &kernelEntries());
+    defer pipe.deinit();
+    if (!try checkKernelsAtStart(gpa, io, &pipe, kernel_check)) {
+        return .kernels_differ;
+    }
+    try chooseDenseProducts(gpa, io, &pipe, run.controls.dense_products, kernel_check);
+    pipe.shareMachine(machine_share);
+    var body: GenoBody = undefined;
+    try body.init(gpa);
+    defer body.deinit();
+    const flow: lab.FlowReference = run.task.reference.flow;
+    var phase_clips: FlowPhaseClips = try runFlowPhase(gpa, io, folder, &pipe, &body, flow, run.task.getup_database);
+    defer phase_clips.deinit(gpa);
+    say(io, "geno_trainer: the flow alone, finished - {d} rollouts and {d} get-ups in {s}", .{
+        phase_clips.rollouts.clips.len,
+        phase_clips.getups.clips.len,
+        folder,
+    });
+    return .finished;
+}
+
 // ---- SuperTrack's path ----
 //
-// SuperTrack learns in ROUNDS (`robot_track_resident.Resident`): every character simulates `collect` steps with the
-// policy acting from its CPU mirror and exploration noise, every step recorded into the GPU's ring; then the world
-// model and the policy each take their updates on windows the GPU gathers from that ring. Its run folder holds its
-// own state file (`supertrack_state`: both networks, Adam's moments, the counters, the random stream) and its own log
-// (`lab.SuperTrackLog`), beside the files every learner's run shares: `policy`, `status.zon`, `stop`.
+// SuperTrack learns in ROUNDS (`robot_track_resident.Resident`): every character acts for the round's decisions with
+// exploration noise - simulated on the device (`DeviceCharacters`), or on the CPU's fleet (`lab.TrainingPhysics`) -
+// every decision recorded into the ring on the device; then the world model and the policy each take their updates on
+// windows the device gathers from that ring. Its run folder holds its own state file (`supertrack_state`: both
+// networks, Adam's moments, the counters, the random stream) and its own log (`lab.SuperTrackLog`), beside the files
+// every learner's run shares: `policy`, `status.zon`, `stop`.
 
 /// The recent rounds' steps watched and failures, kept in a ring: what the run's recent time to failure is taken
 /// over (`lab.SuperTrackLog.window_rounds`).
@@ -1647,6 +9648,30 @@ const RecentRounds = struct {
         return combinedSecondsToFailure(&.{self.*}, steps_per_second);
     }
 
+    /// The window's failures as the pushes' beginning reads them (`robot.RecentFailures`): the steps watched made
+    /// seconds at `step_seconds` each, the failures among them, and the `characters` they were watched over - what
+    /// says how long each lived through the window.
+    fn recentFailures(
+        self: *const RecentRounds,
+        step_seconds: f32,
+        characters: u64,
+    ) rbt.RecentFailures {
+        const counted: usize = @min(self.count, window_rounds);
+        var steps_watched: u64 = 0;
+        var failures: u64 = 0;
+        for (0..counted) |slot| {
+            steps_watched += self.steps_watched[slot];
+            failures += self.failures[slot];
+        }
+        const watched_seconds: f64 = float64(steps_watched) * step_seconds;
+        const recent: rbt.RecentFailures = .{
+            .watched_seconds = watched_seconds,
+            .failures = failures,
+            .characters = characters,
+        };
+        return recent;
+    }
+
     /// Seconds between failures over several clips' windows taken together - their steps watched and failures summed:
     /// a run's variants, as one line reports them.
     fn combinedSecondsToFailure(recents: []const RecentRounds, steps_per_second: f32) ?f32 {
@@ -1671,8 +9696,14 @@ const RoundTotals = struct {
     /// The teacher's planners' part of the two (`Resident.countPlannerDecision`).
     planner_steps_watched: u64,
     planner_failures: u64,
+    /// The student's lane's part of the two (`Resident.countLaneDecision`).
+    lane_steps_watched: u64,
+    lane_failures: u64,
     pushes: u64,
     push_speed_sum: f64,
+    /// The reference's skips and their lengths' sum in frames (`robot_track.ReferenceSkips`).
+    skips: u64,
+    skip_frames_sum: u64,
     planning_decisions: u64,
     planned_steps: u64,
     nonfinite_actions: u64,
@@ -1684,6 +9715,16 @@ const RoundTotals = struct {
     /// both paths - a device's host tells the fleet each one it reads (`Fleet.noteWatchedPush`).
     watched_pushes: u64,
     watched_came_back: u64,
+    /// The return lane's starts and returns by kind (`robot.StartKind`): the fleet's counts on both paths - a
+    /// device's host draws each new episode's kind again and tells the fleet (`Fleet.noteDeviceStart`).
+    drifted_starts: u64,
+    fallen_starts: u64,
+    drifted_returns: u64,
+    fallen_returns: u64,
+    /// The ruled half's among them, and the student's lane's (`robot.ReturnGroup`, `Fleet.ruled_lane`,
+    /// `Fleet.student_lane`): the planned half's are the rest.
+    ruled_lane: track.LaneCounts,
+    student_lane: track.LaneCounts,
     /// The teacher's: the policy's updates on the planners' labels, the world model's on their candidates, the
     /// lookaheads recorded whole, the labels the books have kept and those they dropped for decisions after a loss -
     /// each 0 for a run without a teacher.
@@ -1699,11 +9740,19 @@ const RoundTotals = struct {
     teacher_plans: u64 = 0,
     teacher_teaching_plans: u64 = 0,
     teacher_advantage_sum: f64 = 0,
+    /// The rises by their origin (`track.RiseCounts`): the fleet's books, which a device's ways tell each rise.
+    rises: track.RiseCounts = .{},
+    /// The live get-ups' loop's (`LiveGetUpLoop.Totals`) - none without live get-ups.
+    live: LiveGetUpLoop.Totals = .{},
 
     /// The learner's totals; with `device_characters`, the pushes and the returns are the device's, counted from its
     /// worlds' flags (`robotgpu_host.DeviceEvents`) - the CPU fleet steps nothing in such a run. A device's pushes'
-    /// speeds are the host's own: each made again from the push's draw.
-    fn of(learner: *const SuperTrackLearner, device_characters: ?*const DeviceCharacters) RoundTotals {
+    /// speeds are the host's own: each made again from the push's draw. With `live_loop`, its totals.
+    fn of(
+        learner: *const SuperTrackLearner,
+        device_characters: ?*const DeviceCharacters,
+        live_loop: ?*const LiveGetUpLoop,
+    ) RoundTotals {
         const lookaheads: u64 = if (learner.candidate_recording) |recording| recording.lookaheads_complete else 0;
         const label_books: ?track.LabelBooks = if (learner.device_acting) |acting| acting.books.labels else null;
         const labels_kept: u64 = if (label_books) |books| books.labels_kept else 0;
@@ -1713,8 +9762,12 @@ const RoundTotals = struct {
             .failures = learner.failures,
             .planner_steps_watched = learner.planner_exposure,
             .planner_failures = learner.planner_failures,
+            .lane_steps_watched = learner.lane_exposure,
+            .lane_failures = learner.lane_failures,
             .pushes = learner.fleet.pushes_given,
             .push_speed_sum = learner.fleet.push_speed_sum,
+            .skips = learner.fleet.skips_given,
+            .skip_frames_sum = learner.fleet.skip_frames_sum,
             .planning_decisions = learner.planning_decisions,
             .planned_steps = learner.planned_steps,
             .nonfinite_actions = learner.nonfinite_actions,
@@ -1724,17 +9777,29 @@ const RoundTotals = struct {
             .return_steps_sum = learner.fleet.return_steps_sum,
             .watched_pushes = learner.fleet.watched_pushes_settled,
             .watched_came_back = learner.fleet.watched_pushes_came_back,
+            .drifted_starts = learner.fleet.drifted_starts,
+            .fallen_starts = learner.fleet.fallen_starts,
+            .drifted_returns = learner.fleet.drifted_returns,
+            .fallen_returns = learner.fleet.fallen_returns,
+            .ruled_lane = learner.fleet.ruled_lane,
+            .student_lane = learner.fleet.student_lane,
             .label_updates = learner.label_updates,
             .candidate_world_updates = learner.candidate_world_updates,
             .lookaheads = lookaheads,
             .labels_kept = labels_kept,
             .labels_dropped_after_losses = labels_dropped_after_losses,
             .skip_world_updates = learner.skip_world_updates,
+            .rises = learner.fleet.rises,
         };
+        if (live_loop) |loop| {
+            totals.live = loop.totals;
+        }
         if (device_characters) |characters| {
             const events: robotgpu_host.DeviceEvents = characters.events;
             totals.pushes = events.pushes;
             totals.push_speed_sum = events.push_speed_sum;
+            totals.skips = events.skips;
+            totals.skip_frames_sum = events.skip_frames_sum;
             totals.returns = events.returns;
             totals.return_steps_sum = events.return_decisions * learner.fleet.options.decide_every;
             if (characters.planning) |planning| {
@@ -1744,6 +9809,28 @@ const RoundTotals = struct {
             }
         }
         return totals;
+    }
+};
+
+/// THE ROUND's RISES OF ONE ORIGIN (`track.RiseOrigin`): begun, replaced and returned between two readings of the
+/// fleet's rise counts (`track.RiseCounts`) - the round's own, as every count of the round's line is.
+const RoundRises = struct {
+    begun: u64,
+    replaced: u64,
+    returned: u64,
+
+    fn between(
+        before: track.RiseCounts,
+        after: track.RiseCounts,
+        origin: track.RiseOrigin,
+    ) RoundRises {
+        const at: usize = @backingInt(origin);
+        const rises: RoundRises = .{
+            .begun = after.begun[at] - before.begun[at],
+            .replaced = after.replaced[at] - before.replaced[at],
+            .returned = after.returned[at] - before.returned[at],
+        };
+        return rises;
     }
 };
 
@@ -1862,23 +9949,341 @@ const TripwireStart = struct {
     replay_head: ?u64,
 };
 
+// ---- SuperTrack's judgements' books ----
+
+/// Where in the run a judgement is: its round, its iteration of training and its minutes - every judgement line's
+/// first three columns.
+const JudgedAt = struct {
+    rounds: u64,
+    iteration: u64,
+    minutes: f32,
+};
+
+/// THE JUDGED LISTS: the text of the run's six judged files - `judge.csv`, `recovery.csv`, `returns.csv`,
+/// `student_judge.csv`, `student_recovery.csv`, `student_one_step_judge.csv` - and the student's gaps to its policy
+/// summed over the judgement under way, in its own Euler steps and in one. They are `SuperTrackProgress`'s, LENT to a
+/// judgement for as long as it runs (`JudgementJob`): taken from the progress when it starts (`lendJudgedLists`),
+/// given back when it ends (`returnJudgedLists`), so that nothing but the judgement touches them meanwhile and no lock
+/// is needed. Grown with the program's `gpa`, as the progress owns them.
+const JudgedLists = struct {
+    judgements: ArrayList(u8) = .empty,
+    recoveries: ArrayList(u8) = .empty,
+    returns: ArrayList(u8) = .empty,
+    student_judgements: ArrayList(u8) = .empty,
+    student_recoveries: ArrayList(u8) = .empty,
+    student_one_step_judgements: ArrayList(u8) = .empty,
+    student_gaps: resident.StudentGaps = .{},
+    student_one_step_gaps: resident.StudentGaps = .{},
+};
+
+/// THE DESK BETWEEN A JUDGEMENT's THREAD AND THE TRAINING's, for the live probe's get-ups (`LiveProbeRises`). The flow
+/// that samples them lives on the training's pipe, which the training's thread alone drives: the judgement's thread
+/// leaves its batch here and waits, and the training's samples it between two rounds - or as it waits for the
+/// judgement to end (`serveJudgementAsk`). One ask at a time:
+///
+///     idle       nothing asked                          the judgement's thread fills the ask; then asked
+///     asked      the starts, their seconds, the seed    the training's thread samples into the poses; then answered
+///     answered   the poses written                      the judgement's thread reads them; then idle
+///     closed     the training has left the judgement    every ask fails at once (`error.JudgementAbandoned`)
+///
+/// Each move is one thread's, made with an atomic exchange or store: what an ask or an answer writes is written before
+/// the state that hands it over is stored (release), and read after that state is seen (acquire), so no lock is
+/// needed. Nothing moves out of closed: the training's thread closes the desk only to join the judgement's, which must
+/// not then wait on it.
+const LiveRiseDesk = struct {
+    state: std.atomic.Value(State) = .init(.idle),
+    start_poses: []const f32 = &.{},
+    rise_seconds: []const f32 = &.{},
+    noise_seed: u64 = 0,
+    poses: []f32 = &.{},
+
+    const State = enum(u8) { idle, asked, answered, closed };
+
+    /// THE JUDGEMENT's ASK, on its thread: `start_poses` and `rise_seconds` - a batch of the training's live flow
+    /// (`LiveFlow.sampleGetUpsUnder`) - sampled under noise drawn from `noise_seed` into `poses`, waited for a
+    /// millisecond at a time. A desk closed before or while it waits fails it.
+    fn sample(
+        desk: *LiveRiseDesk,
+        io: Io,
+        start_poses: []const f32,
+        rise_seconds: []const f32,
+        noise_seed: u64,
+        poses: []f32,
+    ) !void {
+        desk.start_poses = start_poses;
+        desk.rise_seconds = rise_seconds;
+        desk.noise_seed = noise_seed;
+        desk.poses = poses;
+        if (desk.state.cmpxchgStrong(.idle, .asked, .acq_rel, .acquire) != null) {
+            return error.JudgementAbandoned;
+        }
+        while (true) {
+            const state: State = desk.state.load(.acquire);
+            switch (state) {
+                .answered => break,
+                .closed => return error.JudgementAbandoned,
+                .idle, .asked => try io.sleep(.fromMilliseconds(1), .awake),
+            }
+        }
+        if (desk.state.cmpxchgStrong(.answered, .idle, .acq_rel, .acquire) != null) {
+            return error.JudgementAbandoned;
+        }
+    }
+
+    /// THE ASK SERVED, on the training's thread, if one waits: sampled by `live_flow` on `pipe` under the ask's seed,
+    /// then answered. Scratch from `gpa`, freed before the return.
+    fn serve(
+        desk: *LiveRiseDesk,
+        gpa: Allocator,
+        live_flow: *LiveFlow,
+        pipe: *z.Compute(zn_mlp),
+    ) !void {
+        if (desk.state.load(.acquire) != .asked) {
+            return;
+        }
+        var generator: Random.DefaultPrng = .init(desk.noise_seed);
+        const random: Random = generator.random();
+        try live_flow.sampleGetUpsUnder(gpa, pipe, desk.start_poses, desk.rise_seconds, random, desk.poses, null);
+        desk.state.store(.answered, .release);
+    }
+
+    /// Closed by the training's thread, which leaves the judgement: its asks fail from here on.
+    fn close(desk: *LiveRiseDesk) void {
+        desk.state.store(.closed, .release);
+    }
+};
+
+/// WHAT A JUDGEMENT's LIVE PROBE READS (`LiveProbeRises`), for a run with live get-ups: Geno's import, the kept flow
+/// and the recipe's flow - the training's, none of which change while it trains - the job's desk, and the seed its
+/// noise is drawn from: the flow's rollout seed, moved on by the judged iteration.
+const LiveProbeSnapshot = struct {
+    imported: *const rmj.Imported,
+    kept: *const FlowKept,
+    flow: lab.FlowReference,
+    desk: *LiveRiseDesk,
+    noise_seed: u64,
+};
+
+/// THE LIVE PROBE's GET-UPS, MADE ON A JUDGEMENT's THREAD (`track.LiveRises`): each asking body's start read here
+/// (`lab.GetUpMaker.readStart`) into the rows of its candidates, the batch sampled on the training's pipe through the
+/// desk (`LiveRiseDesk`), then every body's candidates made here and the best written into its slot
+/// (`lab.chooseGetUp`, `track.writeSlotClip`) - the training's live get-ups' steps, for the lies the probe gives. As
+/// many bodies a sampling as the training's batch holds (`lab.LiveGetUps.bodiesPerBatch`): more asks, more samplings,
+/// each under noise of its own - the judgement's seed, moved on by the samplings before it. Memory: the making and the
+/// batch's scratch with the `gpa` given to `init`, freed by `deinit`.
+const LiveProbeRises = struct {
+    maker: GetUpMaker,
+    desk: *LiveRiseDesk,
+    io: Io,
+    live: lab.LiveGetUps,
+    pose_width: usize,
+    /// The batch: its starts and the seconds each is asked to rise in, its poses as sampled ([frame][rollout][number]);
+    /// one body's candidates made and their rows (`lab.GetUpMaker.makeBest`).
+    start_poses: []f32,
+    rise_seconds: []f32,
+    poses: []f32,
+    made: []GetUpCandidate,
+    made_rollouts: []usize,
+    noise_seed: u64,
+    samplings: u64 = 0,
+
+    /// The making and the scratch for `live_probe`'s flow - its batch the training's - on `io`.
+    fn init(gpa: Allocator, io: Io, live_probe: LiveProbeSnapshot) !LiveProbeRises {
+        const kept: *const FlowKept = live_probe.kept;
+        const live: lab.LiveGetUps = live_probe.flow.live_getups;
+        var maker: GetUpMaker = try .init(gpa, live_probe.imported, kept, live_probe.flow);
+        errdefer maker.deinit(gpa);
+        const pose_width: usize = kept.pose_statistics.layout.width();
+        const batch: usize = live.batch;
+        const start_poses: []f32 = try gpa.alloc(f32, batch * pose_width);
+        errdefer gpa.free(start_poses);
+        const rise_seconds: []f32 = try gpa.alloc(f32, batch);
+        errdefer gpa.free(rise_seconds);
+        const poses: []f32 = try gpa.alloc(f32, maker.frame_count * batch * pose_width);
+        errdefer gpa.free(poses);
+        const made: []GetUpCandidate = try gpa.alloc(GetUpCandidate, live.candidates);
+        errdefer gpa.free(made);
+        const made_rollouts: []usize = try gpa.alloc(usize, live.candidates);
+        const rises: LiveProbeRises = .{
+            .maker = maker,
+            .desk = live_probe.desk,
+            .io = io,
+            .live = live,
+            .pose_width = pose_width,
+            .start_poses = start_poses,
+            .rise_seconds = rise_seconds,
+            .poses = poses,
+            .made = made,
+            .made_rollouts = made_rollouts,
+            .noise_seed = live_probe.noise_seed,
+        };
+        return rises;
+    }
+
+    fn deinit(rises: *LiveProbeRises, gpa: Allocator) void {
+        gpa.free(rises.made_rollouts);
+        gpa.free(rises.made);
+        gpa.free(rises.poses);
+        gpa.free(rises.rise_seconds);
+        gpa.free(rises.start_poses);
+        rises.maker.deinit(gpa);
+        rises.* = undefined;
+    }
+
+    /// The probe's interface to these get-ups: slots of a sampled get-up's frames, at the flow's frame time.
+    fn interface(rises: *LiveProbeRises) track.LiveRises {
+        const frame_seconds: f32 = rises.maker.kept.pose_statistics.frame_seconds;
+        const source: track.LiveRises = .{
+            .context = rises,
+            .slot_frames = @intCast(rises.maker.frame_count),
+            .frame_seconds = frame_seconds,
+            .give = give,
+        };
+        return source;
+    }
+
+    /// `track.LiveRises.give`: the asks served a batch's bodies at a time (`giveBatch`).
+    fn give(
+        context: *anyopaque,
+        gpa: Allocator,
+        asks: []track.LiveRiseAsk,
+    ) anyerror!void {
+        const rises: *LiveProbeRises = @ptrCast(@alignCast(context));
+        const bodies_per_batch: usize = rises.live.bodiesPerBatch();
+        var first_ask: usize = 0;
+        while (first_ask < asks.len) {
+            const ask_end: usize = @min(asks.len, first_ask + bodies_per_batch);
+            try rises.giveBatch(gpa, asks[first_ask..ask_end]);
+            first_ask = ask_end;
+        }
+    }
+
+    /// ONE BATCH's ASKS SERVED: each body's start read into its candidates' rows, the rows past them the first one's
+    /// again; sampled through the desk; each body's best candidates made (`lab.GetUpMaker.makeBest`), the best made
+    /// written into its slot - its outcome and its frames on its ask - and every made one let go. Scratch from `gpa`,
+    /// freed before the return.
+    fn giveBatch(
+        rises: *LiveProbeRises,
+        gpa: Allocator,
+        asks: []track.LiveRiseAsk,
+    ) !void {
+        const pose_width: usize = rises.pose_width;
+        const batch: usize = rises.live.batch;
+        const candidate_count: usize = rises.live.candidates;
+        const starts: []f32 = rises.start_poses;
+        const seconds: []f32 = rises.rise_seconds;
+        // A probe's fallen start has no recorded past: its present held over the window, as a still body's.
+        for (asks, 0..) |ask, body| {
+            rises.maker.holdPresent(ask.coordinates);
+            const first_row: usize = body * candidate_count;
+            _ = try rises.maker.readStartIntoRows(gpa, starts, seconds, first_row, candidate_count);
+        }
+        const used_rows: usize = asks.len * candidate_count;
+        const unused_rows: usize = batch - used_rows;
+        GetUpMaker.copyStartRows(starts, seconds, pose_width, 0, used_rows, unused_rows);
+        const sampling_seed: u64 = rises.noise_seed +% rises.samplings;
+        rises.samplings += 1;
+        try rises.desk.sample(rises.io, rises.start_poses, rises.rise_seconds, sampling_seed, rises.poses);
+        for (asks, 0..) |*ask, body| {
+            const first_rollout: usize = body * candidate_count;
+            const made_count: usize =
+                try rises.maker.makeBest(gpa, rises.poses, batch, first_rollout, rises.made, rises.made_rollouts);
+            const made_candidates: []GetUpCandidate = rises.made[0..made_count];
+            defer freeCandidates(made_candidates);
+            switch (chooseGetUp(made_candidates)) {
+                .given => |index| {
+                    const getup: *const dance.Clip = &made_candidates[index].made.getup.clip;
+                    track.writeSlotClip(ask.slot, getup);
+                    ask.outcome = .given;
+                    ask.frames = @intCast(getup.frame_count);
+                },
+                .not_risen => ask.outcome = .not_risen,
+                .refused => ask.outcome = .refused,
+            }
+        }
+    }
+};
+
+/// WHAT A JUDGEMENT JUDGES, taken on the training's thread at the moment it begins (`snapshotSuperTrackJudgement`):
+/// everything it reads that the training would go on to change is a copy - the policy's file, decoded, and the
+/// learner's judging (`Resident.copyJudging`) - and the rest is the run's and does not change while it trains: the
+/// model, the clips and their labels, the bodies' names, the folder, the probes' settings. So the judgement may run on
+/// a thread of its own while the training goes on, and judges exactly what it would have judged at once. Its live
+/// probe's get-ups, where the run gives live get-ups, are sampled by the training's own pipe through the job's desk
+/// (`live_probe`).
+const JudgementSnapshot = struct {
+    folder: []const u8,
+    model: *rbt.Model,
+    /// The run's TRAINED clips (`track.Fleet.trainedClipEnd`; the returns' probe walks between them) - never the
+    /// get-ups baked as ways, nor the live get-ups' slots, which the training's thread rewrites as it goes - and the
+    /// labels of the first - the motion's own, before their variants (`RunClips`) - which are the ones judged; how
+    /// many mirror images follow those.
+    clips: []const *const dance.Clip,
+    judged_labels: []const []const u8,
+    mirrored_count: usize,
+    body_names: []const []const u8,
+    /// The policy's file as the lab plays it, or null for a flow run, whose policy no file holds: then the learner's
+    /// judging acts, on a fleet of its own action (`learnerJudgeFleet`).
+    policy: ?*lab.GenoPolicy,
+    judging: *SuperTrackLearner.Judging,
+    learner_fleet: track.Fleet.Options,
+    /// Whether the learner has a student flow, judged alone beside the policy.
+    has_student: bool,
+    probe: track.RecoveryProbe,
+    /// A start every this many seconds of each judged clip (`lab.JudgeSchedule.starts_seconds`).
+    starts_seconds: f32,
+    at: JudgedAt,
+    /// The live probe's reading, for a run with live get-ups (`startSuperTrackJudgement`); none without.
+    live_probe: ?LiveProbeSnapshot = null,
+};
+
+/// A JUDGEMENT OFF THE TRAINING's CLOCK: its snapshot (`JudgementSnapshot`) and the lists it grows, lent by the
+/// progress (`JudgedLists`), judged on a thread of its own (`runSuperTrackJudgement`) while the rounds go on. One at a
+/// time. Its memory - the snapshot's copies, the starts, the files' text - in its own arena over the program's `gpa`,
+/// which is safe across threads; the job itself made with `gpa` too, and both freed when it ends.
+const JudgementJob = struct {
+    arena_state: ArenaAllocator,
+    snapshot: JudgementSnapshot,
+    lists: JudgedLists,
+    /// Where its live probe's batches wait for the training's pipe (`LiveRiseDesk`).
+    desk: LiveRiseDesk = .{},
+    /// The clock at its start, and the working milliseconds it took, its thread's to set as it ends.
+    started: ClockReading,
+    working_ms: f64 = 0,
+    result: anyerror!void = {},
+    thread: std.Thread,
+    /// Set by its thread, last, once everything above is written: the training's thread may then join it at once.
+    is_done: std.atomic.Value(bool),
+};
+
 /// Where a SuperTrack run is between rounds: its log, its rounds and their recent failures, when it started and last
 /// saved. Plain state, as `RunProgress` is for PPO.
 const SuperTrackProgress = struct {
-    /// The most clips a run trains at once: the minute's four, each with every variant (`lab.ClipVariants`).
-    const most_clips: usize = 4 * lab.ClipVariants.most_per_clip;
+    /// The most clips a run holds at once: the minute's four, each with its mirror image (`lab.ClipVariants`), then a
+    /// kinematic flow's rollouts and its get-ups baked as ways (`lab.FlowReference.most_rollouts` of each), then the
+    /// get-up database's takes, each with its mirror image (`lab.GetUpDatabase.most_takes`), and the live get-ups'
+    /// slots (`lab.LiveGetUps.most_slots`).
+    const most_clips: usize = 4 * lab.ClipVariants.most_sides + 2 * lab.FlowReference.most_rollouts +
+        lab.ClipVariants.most_sides * lab.GetUpDatabase.most_takes + lab.LiveGetUps.most_slots;
 
-    /// The run's clips as the judge's and the probe's lines name them - one per clip of the fleet, in its order - and
-    /// how many of the first are judged: the motion's own, before their variants (`RunClips`).
+    /// The run's clips as the judge's and the probe's lines name them - one per clip of the fleet, in its order - how
+    /// many of the first are judged: the motion's own, before their variants (`RunClips`) - and how many mirror images
+    /// follow those.
     clip_labels: []const []const u8 = &.{"dance"},
     judged_clip_count: usize = 1,
+    mirrored_clip_count: usize = 0,
     /// Each clip's recent rounds, and the learner's per-clip counts already taken into them.
     clip_recent: [most_clips]RecentRounds = @splat(.{}),
     clip_exposure_seen: [most_clips]u64 = @splat(0),
     clip_failures_seen: [most_clips]u64 = @splat(0),
-    /// The milliseconds the last judgement and its probes took - carried into the next round's line, the round they
-    /// delayed.
+    /// The milliseconds the last judgement and its probes took on their own thread - carried into the next round's
+    /// line, after the round it ended in.
     pending_judging_ms: f32 = 0,
+    /// THE JUDGEMENT UNDER WAY on its own thread (`JudgementJob`), or none; whether one is wanted - due while another
+    /// ran - and the iteration the newest was asked for at, so that one iteration asks once.
+    judgement_in_flight: ?*JudgementJob = null,
+    judgement_wanted: bool = false,
+    judgement_asked_at_iteration: u64 = 0,
     /// THE ACTIVE CLOCK (`superTrackActiveMinutes`): the working milliseconds this start spent judging, probing and
     /// checkpointing, and the active minutes of the earlier starts (their log's last `active_minutes`).
     paused_ms: f64 = 0,
@@ -1896,6 +10301,10 @@ const SuperTrackProgress = struct {
     /// Whether a round has been said to have dispatches no timing mark covered: said once, the first time.
     has_said_untimed: bool = false,
     round_ended_ms: f64 = 0,
+    /// THE PLANNERS' SHARE OF THE TIME since the last progress line: the rounds' host time in their replans
+    /// (`rbt.RoundPhase.replans`) and the rounds' working time - their wall time less the machine's rests.
+    replans_ms_since_line: f64 = 0,
+    working_ms_since_line: f64 = 0,
     /// Each timed pipe's kernels over this start (`KernelTotals`), by `TimedPipe`: empty unless the run times every
     /// dispatch.
     kernel_totals: [TimedPipe.count]KernelTotals = @splat(.{}),
@@ -1912,9 +10321,9 @@ const SuperTrackProgress = struct {
     collapsed_clip: []const u8 = "",
     /// The state checkpoints this start keeps at once - the run's `lab.GenoControls.kept_state_checkpoints`: each
     /// holds every weight and the optimisers' moments, so a long run keeps the newest few rather than all - and the
-    /// minutes of those it has written and keeps, oldest first (`saveSuperTrackCheckpoint`).
+    /// iterations of those it has written and keeps, oldest first (`saveSuperTrackCheckpoint`).
     kept_state_checkpoints: usize = 4,
-    state_checkpoint_minutes: [lab.GenoControls.most_kept_state_checkpoints]u64 = @splat(0),
+    state_checkpoint_iterations: [lab.GenoControls.most_kept_state_checkpoints]u64 = @splat(0),
     state_checkpoint_count: usize = 0,
     log: ArrayList(u8) = .empty,
     rounds: u64 = 0,
@@ -1925,6 +10334,9 @@ const SuperTrackProgress = struct {
     /// The clock when training started, and the minutes trained before it by earlier starts.
     started: ClockReading = .{},
     minutes_before_this_start: f32 = 0,
+    /// THE TRAINING CLOCK BY ROUNDS (`lab.GenoControls.minutes_a_round`): above 0, the run's minutes are its rounds at
+    /// this many minutes each (`superTrackMinutes`), whatever the machine's clock says.
+    minutes_a_round: f32 = 0,
     has_saved_this_start: bool = false,
     saved_at_minutes: f32 = 0,
     reported_at_ms: f64 = 0,
@@ -1934,43 +10346,105 @@ const SuperTrackProgress = struct {
     /// Whether this start's first policy file was read back and found to play as the learner acts
     /// (`superTrackPolicyPlaysAsTrained`).
     has_checked_policy_this_start: bool = false,
-    checkpointed_at_minutes: f32 = 0,
+    /// The iteration of the newest checkpoint, so that none is kept twice at one: rounds that only collect - after a
+    /// start, the replay refilled - leave the iteration where it was. Set to the iteration resumed at on every start.
+    checkpointed_at_iteration: u64 = 0,
     /// The run's judgements as `judge.csv` holds them (`lab.JudgeLog`), grown with the program's `gpa`.
     judgements: ArrayList(u8) = .empty,
     /// The run's recovery probes as `recovery.csv` holds them (`lab.RecoveryLog`): the servo's lines, then one set
     /// per judgement.
     recoveries: ArrayList(u8) = .empty,
-    judged_at_minutes: f32 = 0,
+    /// THE STUDENT FLOW's JUDGEMENTS AND PROBES, judged alone beside the policy (`judgeSuperTrackStudent`), as
+    /// `student_judge.csv` and `student_recovery.csv` hold them, and its judgements in one Euler step as
+    /// `student_one_step_judge.csv` does: empty without a student.
+    student_judgements: ArrayList(u8) = .empty,
+    student_recoveries: ArrayList(u8) = .empty,
+    student_one_step_judgements: ArrayList(u8) = .empty,
+    /// The run's returns' probes as `returns.csv` holds them (`lab.ReturnLog`): the servo's lines, then one set per
+    /// judgement.
+    returns: ArrayList(u8) = .empty,
+    /// THE STUDENT's GAPS TO ITS POLICY (`resident.StudentGaps`): summed over the judgement under way, clip after
+    /// clip, and the newest judgement's - what every round's line carries until the next - in its own Euler steps and
+    /// in one.
+    student_gaps: resident.StudentGaps = .{},
+    newest_student_gaps: resident.StudentGaps = .{},
+    student_one_step_gaps: resident.StudentGaps = .{},
+    newest_student_one_step_gaps: resident.StudentGaps = .{},
+    /// The iteration of the newest judgement, 0 before the first - no iteration 0 is judged: none is judged twice at
+    /// one, and a run that ends with no iteration trained since is not judged again at its end.
+    judged_at_iteration: u64 = 0,
+    /// The training rounds' working times since this start, for the round that takes far longer than those before it
+    /// (`lab.SlowRoundWatch`).
+    slow_rounds: lab.SlowRoundWatch = .{},
 };
 
+// ---- Saving a SuperTrack run ----
+
 /// The minutes a SuperTrack run has trained, over every start: working minutes, the machine's share's rests left out
-/// (`ClockReading`).
+/// (`ClockReading`) - or, on the clock by rounds (`SuperTrackProgress.minutes_a_round`), its rounds' nominal minutes.
 fn superTrackMinutes(progress: *const SuperTrackProgress) f32 {
+    if (progress.minutes_a_round > 0) {
+        const rounds: f32 = float(progress.rounds);
+        return rounds * progress.minutes_a_round;
+    }
     const elapsed_ms: f64 = ClockReading.now(progress.machine_share).workingMsSince(progress.started);
     const elapsed_minutes: f32 = @floatCast(elapsed_ms / 60_000.0);
     return progress.minutes_before_this_start + elapsed_minutes;
 }
 
+/// THE TRAINING TOLD TO THE FLEET before a round (`robot_track.Fleet.tellTraining`): the run's training hours, and the
+/// recent rounds' failures (`RecentRounds.recentFailures`), their counts in decisions of the fleet's own length. The
+/// round where this telling begins the pushes - the training's take-off - is said, with the failures that passed the
+/// take-off's bar.
+fn tellSuperTrackTraining(
+    io: Io,
+    learner: *SuperTrackLearner,
+    progress: *const SuperTrackProgress,
+) void {
+    const minutes: f32 = superTrackMinutes(progress);
+    const decision_seconds: f32 = learner.fleet.decisionSeconds();
+    const characters: u64 = learner.fleet.options.envs;
+    const recent_failures: rbt.RecentFailures = progress.recent.recentFailures(decision_seconds, characters);
+    const pushes_waited: bool = !learner.fleet.pushesHaveBegun();
+    learner.fleet.tellTraining(minutes / 60.0, recent_failures);
+    const pushes_begin_now: bool = pushes_waited and learner.fleet.pushesHaveBegun();
+    if (!pushes_begin_now) {
+        return;
+    }
+    const seconds_to_failure: f64 = recent_failures.secondsToFailureAtLeast();
+    say(io, "geno_trainer: the pushes begin at iteration {d}, {d:.1} minutes in - the training's take-off: it fails " ++
+        "once every {d:.1} s or less often, over its recent rounds", .{
+        learner.training_rounds,
+        minutes,
+        seconds_to_failure,
+    });
+}
+
 /// THE ACTIVE MINUTES a SuperTrack run has trained, over every start - InstantMimic's measure of a run's time: the
 /// training clock less what this start spent judging, probing and checkpointing (`SuperTrackProgress.paused_ms`),
-/// which no learner needs to train. The start's own setup is outside the clock already.
+/// which no learner needs to train. The start's own setup is outside the clock already. On the clock by rounds, the
+/// training minutes themselves: no pause is a round.
 fn superTrackActiveMinutes(progress: *const SuperTrackProgress) f32 {
+    if (progress.minutes_a_round > 0) {
+        return superTrackMinutes(progress);
+    }
     const elapsed_ms: f64 = ClockReading.now(progress.machine_share).workingMsSince(progress.started);
     const active_ms: f64 = @max(elapsed_ms - progress.paused_ms, 0);
     const active_minutes: f32 = @floatCast(active_ms / 60_000.0);
     return progress.active_minutes_before_this_start + active_minutes;
 }
 
-/// THE RUN's SUCCESS, read from its judgements and its log (`lab.JudgeLog.superMimicSuccess`): the first judgement
-/// with every judged clip completed whole and their mean normalised return at the bar, and the active minutes of its
-/// round's line. Kept once found; said when first found. Read from the files' text, so it holds across a resume.
+/// THE RUN's SUCCESS, read from its judgements and its log (`lab.JudgeLog.superMimicSuccess`): the judgement that
+/// completes the first run of the bar's judgements in a row, each with every judged clip completed whole and their mean
+/// normalised return at the bar, and the active minutes of its round's line. Kept once found; said when first found.
+/// Read from the files' text, so it holds across a resume.
 fn noteSuperTrackSuccess(io: Io, progress: *SuperTrackProgress) void {
     if (progress.success_round != null) {
         return;
     }
     const judged_labels: []const []const u8 = progress.clip_labels[0..progress.judged_clip_count];
     const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
-    const bar: f32 = lab.JudgeLog.success_normalised_return;
+    const bar: lab.JudgeLog.SuccessBar = .{};
     const success: lab.JudgeLog.SuperMimicSuccess =
         lab.JudgeLog.superMimicSuccess(progress.judgements.items, judged_labels, scales, bar) orelse return;
     const log_text: []const u8 = progress.log.items;
@@ -1979,8 +10453,14 @@ fn noteSuperTrackSuccess(io: Io, progress: *SuperTrackProgress) void {
     const active_minutes: f32 = @floatCast(active_at_round);
     progress.success_round = success.batch;
     progress.success_active_minutes = active_minutes;
-    say(io, "SUCCESS at round {d}: every clip completed, their mean normalised return {d:.3} - after {d:.1} active" ++
-        " minutes", .{ success.batch, success.mean_normalised_return, active_minutes });
+    say(io, "SUCCESS at round {d}: every clip completed and their mean normalised return {d:.2} or more, {d}" ++
+        " judgements running (here {d:.3}) - after {d:.1} active minutes", .{
+        success.batch,
+        bar.normalised_return,
+        bar.judgements_in_a_row,
+        success.mean_normalised_return,
+        active_minutes,
+    });
 }
 
 /// The learner's policy file (`lab.policyOfSuperTrack`) from its newest weights: the readback brought up to every
@@ -2064,6 +10544,11 @@ fn saveSuperTrack(
         const state_bytes: []u8 = try learner.exportState(arena);
         const state_path: []const u8 = try runFilePath(arena, folder, .supertrack_state);
         try writeWhole(arena, io, state_path, state_bytes);
+        // The tracker as a file of networks, of the same readback: what another run starts from
+        // (`RunFile.tracker_networks`), where the state is what this run carries on from.
+        const tracker_bytes: []u8 = try learner.exportTracker(arena);
+        const tracker_path: []const u8 = try runFilePath(arena, folder, .tracker_networks);
+        try writeWhole(arena, io, tracker_path, tracker_bytes);
     }
     // The policy file: the policy, and a flow run's flow correcting it (`lab.PolicyFlow`) - what the lab plays.
     if (saves_state) {
@@ -2119,13 +10604,13 @@ fn saveSuperTrack(
     progress.saved_at_minutes = superTrackMinutes(progress);
 }
 
-/// A CHECKPOINT under the run's minute of training: the learner's newest policy, `policy_m<minute>`, as every learner's
-/// run keeps them - the lab's timeline of a run, a flow run's with its flow (`lab.PolicyFlow`) -
-/// and its whole state, `supertrack_state_m<minute>`, the newest few that this start has written kept - as many as the
-/// run's controls say, none when they say zero (`lab.GenoControls.kept_state_checkpoints`; an earlier start's stay,
-/// so a resumed run may hold more): what a run goes back to when its newest state is not the one wanted. Nothing is
-/// written when the newest readback is not finite (`error.StateNotFinite`, the watchdog's). Memory: the policy, the
-/// state, their bytes and the paths in `arena`.
+/// A CHECKPOINT under the run's iteration, its rounds of training: the learner's newest policy,
+/// `policy_i<iteration>`, as every learner's run keeps them - the lab's timeline of a run, a flow run's with its flow
+/// (`lab.PolicyFlow`) - and its whole state, `supertrack_state_i<iteration>`, the newest few that this start has
+/// written kept - as many as the run's controls say, none when they say zero
+/// (`lab.GenoControls.kept_state_checkpoints`; an earlier start's stay, so a resumed run may hold more): what a run
+/// goes back to when its newest state is not the one wanted. Nothing is written when the newest readback is not finite
+/// (`error.StateNotFinite`, the watchdog's). Memory: the policy, the state, their bytes and the paths in `arena`.
 fn saveSuperTrackCheckpoint(
     arena: Allocator,
     io: Io,
@@ -2134,36 +10619,35 @@ fn saveSuperTrackCheckpoint(
     settings: lab.SuperTrackLearner,
     progress: *SuperTrackProgress,
 ) !void {
-    const minutes: f32 = superTrackMinutes(progress);
     learner.waitForReadback();
     if (learner.nonfiniteCause()) |cause| {
         progress.nonfinite_cause = cause;
         return error.StateNotFinite;
     }
-    const whole_minutes: u64 = @floor(minutes);
+    const iteration: u64 = learner.training_rounds;
     var name_buffer: RunFile.NameBuffer = undefined;
     // The policy's checkpoint: the lab's timeline of the run.
     const policy: lab.GenoPolicy = try superTrackPolicy(arena, learner, settings.action_scale);
     const policy_bytes: []u8 = try lab.PolicyFile.encode(arena, &policy);
-    const checkpoint_name: []const u8 = RunFile.policyCheckpointName(whole_minutes, &name_buffer);
+    const checkpoint_name: []const u8 = RunFile.policyCheckpointName(iteration, &name_buffer);
     const checkpoint_path: []const u8 = try pathIn(arena, folder, checkpoint_name);
     try writeWhole(arena, io, checkpoint_path, policy_bytes);
     const keeps_states: bool = progress.kept_state_checkpoints > 0;
     if (!keeps_states) {
-        progress.checkpointed_at_minutes = minutes;
+        progress.checkpointed_at_iteration = iteration;
         return;
     }
-    // The state, and the oldest kept one let go once more than `kept_state_checkpoints` are. A checkpoint in the same
-    // minute as the newest kept one overwrites it, and is not kept twice.
+    // The state, and the oldest kept one let go once more than `kept_state_checkpoints` are. A checkpoint at the
+    // iteration of the newest kept one - a run started again there - overwrites it, and is not kept twice.
     const state_bytes: []u8 = try learner.exportState(arena);
-    const state_name: []const u8 = RunFile.stateCheckpointName(whole_minutes, &name_buffer);
+    const state_name: []const u8 = RunFile.stateCheckpointName(iteration, &name_buffer);
     const state_path: []const u8 = try pathIn(arena, folder, state_name);
     try writeWhole(arena, io, state_path, state_bytes);
-    const kept: []u64 = progress.state_checkpoint_minutes[0..progress.kept_state_checkpoints];
+    const kept: []u64 = progress.state_checkpoint_iterations[0..progress.kept_state_checkpoints];
     const count: usize = progress.state_checkpoint_count;
-    const overwrote_newest: bool = count > 0 and kept[count - 1] == whole_minutes;
+    const overwrote_newest: bool = count > 0 and kept[count - 1] == iteration;
     if (overwrote_newest) {
-        progress.checkpointed_at_minutes = minutes;
+        progress.checkpointed_at_iteration = iteration;
         return;
     }
     if (progress.state_checkpoint_count == kept.len) {
@@ -2173,68 +10657,332 @@ fn saveSuperTrackCheckpoint(
         copyForwards(u64, kept[0 .. kept.len - 1], kept[1..]);
         progress.state_checkpoint_count -= 1;
     }
-    kept[progress.state_checkpoint_count] = whole_minutes;
+    kept[progress.state_checkpoint_count] = iteration;
     progress.state_checkpoint_count += 1;
-    progress.checkpointed_at_minutes = minutes;
+    progress.checkpointed_at_iteration = iteration;
 }
 
-/// The newest SuperTrack policy judged on EACH of the run's clips (`lab.judgePolicy`), a line per clip added to
-/// `judge.csv` and a probe per clip to `recovery.csv` - and, before the first, the servo alone on the same starts. The
-/// judge is every learner's: Geno's own task (not the training task's grace), DReCon's bodies, starts a second apart
-/// across each clip, the policy's mean action - so its servo lines are a PPO run's, and the two runs' judgements can
-/// be read against each other. Each clip on its own: a run on the dance and the get-up must not let the one's
-/// numbers hide the other's. Memory: the policy, the judge's actor and the starts in `arena`; the judge's fleets with
-/// `gpa`, freed before it returns; the judgements grow in `progress` with `gpa`.
-fn judgeSuperTrackPolicy(
+// ---- SuperTrack's judgements, on a thread of their own ----
+
+/// One clip of a judgement, as the student flow is judged on it (`judgeSuperTrackStudent`): the clip and its two lines'
+/// labels, the judge's starts and the whole clip's one, the student's actor on the learner's fleet, and the judge's
+/// settings, which the probe reads.
+const StudentJudged = struct {
+    clip: *const dance.Clip,
+    clip_label: []const u8,
+    whole_label: []const u8,
+    starts: []const usize,
+    whole_starts: []const usize,
+    actor: ProbedController.LearnerActor,
+    judge_settings: lab.PolicyJudgeSettings,
+    /// The judging the student's actor acts from, for its gaps to its policy over the judgement
+    /// (`resident.StudentGaps`).
+    judging: *SuperTrackLearner.Judging,
+};
+
+/// A STUDENT's JUDGEMENT ON ONE CLIP, SAID: sampled in `euler_steps` Euler steps, its falls on the policy's starts
+/// (`judgement`), the whole clip's end, return and tracking (`whole`), and its action's gaps to its policy at its own
+/// states (`gaps`), in an episode's first second and after it.
+fn sayStudentJudged(
+    io: Io,
+    at: JudgedAt,
+    clip_label: []const u8,
+    euler_steps: u32,
+    judgement: track.Judgement,
+    whole: track.Judgement,
+    gaps: resident.StudentGaps,
+) void {
+    const quality: track.QualitySums = whole.quality;
+    const is_completed: bool = whole.failures == 0 and whole.reached_end == whole.starts;
+    const completed: []const u8 = if (is_completed) "completed" else "fell";
+    const steps_word: []const u8 = if (euler_steps == 1) "step" else "steps";
+    say(io, "judged at iteration {d}, {s}, the student flow alone in {d} Euler {s}: falls every {d:.2} s, {d} of {d}" ++
+        " starts; whole: {s}, normalised return {d:.3}, bodies {d:.2} cm, joints {d:.2} deg; its action off its" ++
+        " policy's at its own states {d:.3} in an episode's first second, {d:.3} after", .{
+        at.iteration,
+        clip_label,
+        euler_steps,
+        steps_word,
+        judgement.meanTimeToFailure(),
+        judgement.failures,
+        judgement.starts,
+        completed,
+        whole.superMimicNormalisedReturn(geno.tracking_task.super_mimic),
+        quality.bodyPositionCm(),
+        quality.jointDegrees(),
+        gaps.firstSecondRms(),
+        gaps.afterRms(),
+    });
+}
+
+/// THE STUDENT FLOW JUDGED ALONE on one clip (`Resident.Judging.actor`, `FlowSettings.student`): its whole action
+/// from zero noise on the learner's own fleet, on the policy's starts and on the whole clip, each a line of
+/// `student_judge.csv`; then the recovery probe of it, its bands lines of `student_recovery.csv`. The same starts,
+/// pushes and measures as the policy's, so the student's lines read against the policy's line for line. It acts from
+/// the judgement's copy (`Resident.copyJudging`): the training after it is as it would have been. Memory: the files'
+/// text in `arena`, the caller's; the judge's fleets with `gpa`, freed before it returns; the lines grow in `lists`
+/// with `gpa`, as their owner's.
+///
+/// THEN THE SAME TWO JUDGEMENTS IN ONE EULER STEP (`Judging.setStudentEulerSteps`), into
+/// `student_one_step_judge.csv` and the one-step gaps - no probe: the question is whether one step acts as the
+/// flow's own steps do, and the starts and the whole clip answer it. A flow taught clean labels has a label that is
+/// one point given its condition, so its learned paths are nearly straight, and one Euler step of a straight path
+/// lands where any number would: the two alike, the student needs no more. Nothing to judge again where its own steps
+/// are one.
+fn judgeSuperTrackStudent(
     gpa: Allocator,
     arena: Allocator,
     io: Io,
     folder: []const u8,
+    model: *rbt.Model,
+    body_names: []const []const u8,
+    judged: StudentJudged,
+    probe: track.RecoveryProbe,
+    lists: *JudgedLists,
+    at: JudgedAt,
+) !void {
+    const student_actor: track.Actor = judged.actor.actor;
+    const fleet_options: track.Fleet.Options = judged.actor.fleet_options;
+    // Its gaps to its policy over the two judgements - never the probe's, whose pushes take it elsewhere.
+    judged.judging.beginStudentGaps();
+    const judgement: track.Judgement =
+        try track.judge(gpa, model, judged.clip, fleet_options, judged.starts, student_actor);
+    const whole: track.Judgement =
+        try track.judge(gpa, model, judged.clip, fleet_options, judged.whole_starts, student_actor);
+    const gaps: resident.StudentGaps = judged.judging.endStudentGaps();
+    lists.student_gaps = lists.student_gaps.plus(gaps);
+    const judgements: *ArrayList(u8) = &lists.student_judgements;
+    if (judgements.items.len == 0) {
+        try judgements.appendSlice(gpa, lab.JudgeLog.header);
+    }
+    try lab.JudgeLog.appendLine(gpa, judgements, at.rounds, at.iteration, at.minutes, judged.clip_label, judgement);
+    try lab.JudgeLog.appendLine(gpa, judgements, at.rounds, at.iteration, at.minutes, judged.whole_label, whole);
+    const judgements_path: []const u8 = try runFilePath(arena, folder, .student_judgements);
+    try writeWhole(arena, io, judgements_path, judgements.items);
+    try probeAndRecord(
+        gpa,
+        arena,
+        io,
+        folder,
+        model,
+        body_names,
+        judged.clip,
+        judged.clip_label,
+        .{ .student = judged.actor },
+        judged.judge_settings,
+        probe,
+        &lists.student_recoveries,
+        .student_recoveries,
+        at.rounds,
+        at.minutes,
+    );
+    const own_steps: u32 = judged.judging.studentEulerSteps();
+    sayStudentJudged(io, at, judged.clip_label, own_steps, judgement, whole, gaps);
+    if (own_steps == 1) {
+        return;
+    }
+    // THE SAME JUDGEMENTS IN ONE EULER STEP, the judging's sampler set back to the flow's own after them: the next
+    // clip's judgement samples as the flow does.
+    judged.judging.setStudentEulerSteps(1);
+    defer judged.judging.setStudentEulerSteps(own_steps);
+    judged.judging.beginStudentGaps();
+    const one_step: track.Judgement =
+        try track.judge(gpa, model, judged.clip, fleet_options, judged.starts, student_actor);
+    const one_step_whole: track.Judgement =
+        try track.judge(gpa, model, judged.clip, fleet_options, judged.whole_starts, student_actor);
+    const one_step_gaps: resident.StudentGaps = judged.judging.endStudentGaps();
+    lists.student_one_step_gaps = lists.student_one_step_gaps.plus(one_step_gaps);
+    const one_step_lines: *ArrayList(u8) = &lists.student_one_step_judgements;
+    if (one_step_lines.items.len == 0) {
+        try one_step_lines.appendSlice(gpa, lab.JudgeLog.header);
+    }
+    try lab.JudgeLog.appendLine(gpa, one_step_lines, at.rounds, at.iteration, at.minutes, judged.clip_label, one_step);
+    try lab.JudgeLog.appendLine(
+        gpa,
+        one_step_lines,
+        at.rounds,
+        at.iteration,
+        at.minutes,
+        judged.whole_label,
+        one_step_whole,
+    );
+    const one_step_path: []const u8 = try runFilePath(arena, folder, .student_one_step_judgements);
+    try writeWhole(arena, io, one_step_path, one_step_lines.items);
+    sayStudentJudged(io, at, judged.clip_label, 1, one_step, one_step_whole, one_step_gaps);
+}
+
+/// The judged lists taken from `progress` (`JudgedLists`), which holds none of them until `returnJudgedLists`; the
+/// student's gaps begun afresh.
+fn lendJudgedLists(progress: *SuperTrackProgress) JudgedLists {
+    const taken: JudgedLists = .{
+        .judgements = progress.judgements,
+        .recoveries = progress.recoveries,
+        .returns = progress.returns,
+        .student_judgements = progress.student_judgements,
+        .student_recoveries = progress.student_recoveries,
+        .student_one_step_judgements = progress.student_one_step_judgements,
+    };
+    progress.judgements = .empty;
+    progress.recoveries = .empty;
+    progress.returns = .empty;
+    progress.student_judgements = .empty;
+    progress.student_recoveries = .empty;
+    progress.student_one_step_judgements = .empty;
+    progress.student_gaps = .{};
+    progress.student_one_step_gaps = .{};
+    return taken;
+}
+
+/// The judged lists - grown by the judgement - back in `progress`, with the student's gaps it summed.
+fn returnJudgedLists(lists: *JudgedLists, progress: *SuperTrackProgress) void {
+    progress.judgements = lists.judgements;
+    progress.recoveries = lists.recoveries;
+    progress.returns = lists.returns;
+    progress.student_judgements = lists.student_judgements;
+    progress.student_recoveries = lists.student_recoveries;
+    progress.student_one_step_judgements = lists.student_one_step_judgements;
+    progress.student_gaps = lists.student_gaps;
+    progress.student_one_step_gaps = lists.student_one_step_gaps;
+    lists.* = .{};
+}
+
+/// The judgement of the newest policy made ready on the training's thread (`JudgementSnapshot`): the weights of the
+/// round's last update, once their readback has landed, in the mirror - which the policy's file is written from -
+/// then copied with everything the judge's own actors read. Memory: every copy in `arena`, the judgement's, freed when
+/// it ends.
+fn snapshotSuperTrackJudgement(
+    arena: Allocator,
+    folder: []const u8,
     learner: *SuperTrackLearner,
     settings: lab.SuperTrackLearner,
-    progress: *SuperTrackProgress,
-    probe: track.RecoveryProbe,
-) !void {
+    progress: *const SuperTrackProgress,
+    controls: lab.GenoControls,
+) !JudgementSnapshot {
     const fleet: *track.Fleet = learner.fleet;
     const labels_match: bool = fleet.clips.len == progress.clip_labels.len;
     assertf(labels_match, @src(), "{d} clips, {d} labels", .{ fleet.clips.len, progress.clip_labels.len });
-    // The judgement is the motion's own clips', never a variant's: they come first (`RunClips`).
-    const judged_count: usize = progress.judged_clip_count;
-    const judged_clips: []const *const dance.Clip = fleet.clips[0..judged_count];
-    const judged_labels: []const []const u8 = progress.clip_labels[0..judged_count];
-    const frames_per_second: usize = 60;
-    const body_names: []const []const u8 = fleet.options.body_names;
     const model: *rbt.Model = fleet.m;
-    const is_first_judgement: bool = progress.judgements.items.len == 0;
-    if (is_first_judgement) {
-        try progress.judgements.appendSlice(gpa, lab.JudgeLog.header);
-    }
-    // The newest policy, whichever way it is judged: the weights of the round's last update, once their readback
-    // has landed, in the mirror - which the policy's file is written from and the learner's own actor reads.
+    const body_names: []const []const u8 = fleet.options.body_names;
     learner.waitForReadback();
     learner.syncMirror();
-    // What is judged: the policy's file, as the lab plays it - or, for a flow run, whose policy no policy file
-    // holds, the learner's own judging actor: its flow from its mirror at zero noise, through its own filter, on a
-    // fleet of its own action (`learnerJudgeFleet`).
+    const judging: *SuperTrackLearner.Judging = try arena.create(SuperTrackLearner.Judging);
+    judging.* = try learner.copyJudging(arena, model);
     var policy: ?*lab.GenoPolicy = null;
     if (!judgesWithLearnerActor(settings)) {
         const file_policy: *lab.GenoPolicy = try arena.create(lab.GenoPolicy);
         file_policy.* = try superTrackPolicy(arena, learner, settings.action_scale);
         policy = file_policy;
     }
-    const learner_fleet: track.Fleet.Options = learnerJudgeFleet(settings, geno.tracking_task, body_names);
+    // The trained clips alone: the slots past them are rewritten by the training's thread while the judgement reads.
+    const trained_clips: []const *const dance.Clip = fleet.clips[0..fleet.trainedClipEnd()];
+    const snapshot: JudgementSnapshot = .{
+        .folder = folder,
+        .model = model,
+        .clips = trained_clips,
+        .judged_labels = progress.clip_labels[0..progress.judged_clip_count],
+        .mirrored_count = progress.mirrored_clip_count,
+        .body_names = body_names,
+        .policy = policy,
+        .judging = judging,
+        .learner_fleet = learnerJudgeFleet(settings, geno.tracking_task, body_names),
+        .has_student = learner.host.student != null,
+        .probe = controls.probe,
+        .starts_seconds = controls.judge.starts_seconds,
+        .at = .{
+            .rounds = progress.rounds,
+            .iteration = learner.training_rounds,
+            .minutes = superTrackMinutes(progress),
+        },
+    };
+    return snapshot;
+}
+
+/// The newest SuperTrack policy judged on EACH of the run's clips (`lab.judgePolicy`), from its snapshot
+/// (`JudgementSnapshot`): a line per clip added to `judge.csv` and a probe per clip to `recovery.csv` and
+/// `returns.csv` - and, before the first, the servo alone on the same starts. The judge is every learner's: Geno's
+/// task, its episodes ending at SuperMimic's fall with Geno's own limits watched beside it (`track.judgeTask`),
+/// DReCon's bodies, starts a second apart across each clip, the policy's mean action - so its servo lines are a PPO
+/// run's, and the two runs' judgements can be read against each other. Each clip on its own: a run on the dance and
+/// the get-up must not let the one's numbers hide the other's. It reads only the snapshot and writes only `lists`
+/// and the five files, so it runs on any thread - its live probe's batches alone are sampled elsewhere, on the
+/// training's pipe through the job's desk (`LiveRiseDesk`), which the training's thread serves. Memory: the starts and
+/// the files' text in `arena`; the judge's fleets and the live probe's making with `gpa`, freed before it returns;
+/// the lines grow in `lists` with `gpa`.
+fn judgeSuperTrackSnapshot(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    snapshot: JudgementSnapshot,
+    lists: *JudgedLists,
+) !void {
+    const folder: []const u8 = snapshot.folder;
+    const model: *rbt.Model = snapshot.model;
+    const body_names: []const []const u8 = snapshot.body_names;
+    const judged_labels: []const []const u8 = snapshot.judged_labels;
+    const judged_clips: []const *const dance.Clip = snapshot.clips[0..judged_labels.len];
+    const probe: track.RecoveryProbe = snapshot.probe;
+    const judging: *SuperTrackLearner.Judging = snapshot.judging;
+    const learner_fleet: track.Fleet.Options = snapshot.learner_fleet;
+    const policy: ?*lab.GenoPolicy = snapshot.policy;
+    const rounds: u64 = snapshot.at.rounds;
+    const iteration: u64 = snapshot.at.iteration;
+    const minutes: f32 = snapshot.at.minutes;
+    const is_first_judgement: bool = lists.judgements.items.len == 0;
+    if (is_first_judgement) {
+        try lists.judgements.appendSlice(gpa, lab.JudgeLog.header);
+    }
     const judged: ProbedController = if (policy) |file_policy|
         .{ .policy = file_policy }
     else
-        .{ .learner_actor = .{ .actor = learner.judgeActor(), .fleet_options = learner_fleet } };
-    const minutes: f32 = superTrackMinutes(progress);
-    const rounds: u64 = progress.rounds;
-    for (judged_clips, judged_labels) |clip, clip_label| {
-        const starts: []usize = try track.evenStarts(arena, clip, frames_per_second);
+        .{ .learner_actor = .{ .actor = judging.actor(.policy), .fleet_options = learner_fleet } };
+    // The student flow, when the learner has one: judged alone beside the policy, on the learner's own fleet
+    // commanded by pose, as the student commands (`track.CommandForm.pose`) - its gaps to its policy summed afresh
+    // over the clips.
+    var student_fleet: track.Fleet.Options = learner_fleet;
+    student_fleet.command = .pose;
+    const student: ?ProbedController.LearnerActor = if (snapshot.has_student)
+        .{ .actor = judging.actor(.student), .fleet_options = student_fleet }
+    else
+        null;
+    // THE RETURNS' PROBE: every clip of the run in its fleet, the fallen starts lying as the run's get-up lies - the
+    // first of the motion's own clips whose pose lies (`track.firstLyingClip`) - its starts three seconds apart, each
+    // start fifteen characters followed six seconds.
+    const return_probe: track.ReturnProbe = .{};
+    const head_options: track.Fleet.Options = .{ .task = geno.tracking_task, .body_names = body_names };
+    const lying_share: f32 = return_probe.lying_share;
+    const lying_clip: ?usize = try track.firstLyingClip(gpa, model, judged_clips, head_options, lying_share);
+    const way_clips: ?track.WayClips = wayClipsOf(judged_labels, snapshot.mirrored_count);
+    // THE LIVE PROBE's GET-UPS, for a run with live get-ups, a lying clip and ways: made on this thread, sampled on
+    // the training's pipe through the job's desk (`LiveProbeRises`).
+    var live_rises: ?LiveProbeRises = null;
+    defer if (live_rises) |*rises| rises.deinit(gpa);
+    if (snapshot.live_probe) |live_probe| {
+        const probes_live: bool = lying_clip != null and way_clips != null;
+        if (probes_live) {
+            live_rises = try LiveProbeRises.init(gpa, io, live_probe);
+        }
+    }
+    for (judged_clips, judged_labels, 0..) |clip, clip_label, clip_index| {
+        // A start every `starts_seconds` of the clip (`lab.JudgeSchedule`), in its own frames: a frame apart at least.
+        const frames_between_starts: f32 = @max(snapshot.starts_seconds / clip.frame_time, 1);
+        const start_spacing_frames: usize = @round(frames_between_starts);
+        const starts: []usize = try track.evenStarts(arena, clip, start_spacing_frames);
         const judge_settings: lab.PolicyJudgeSettings = .{
             .starts = starts,
             .task = geno.tracking_task,
             .bodies = geno.drecon_bodies,
+        };
+        var return_settings: lab.PolicyJudgeSettings = judge_settings;
+        return_settings.starts = try track.evenStarts(arena, clip, 3 * start_spacing_frames);
+        const returns_probes: ClipReturnsProbes = .{
+            .folder = folder,
+            .model = model,
+            .body_names = body_names,
+            .clips = snapshot.clips,
+            .judged_clip = clip_index,
+            .lying_clip = lying_clip,
+            .settings = return_settings,
+            .returns = &lists.returns,
         };
         // SUPERMIMIC'S EVALUATION: the whole clip from its first frame a start is defined at, one start - recorded as
         // the clip's "/whole" line, from which its normalised return and whether it reached the end are read.
@@ -2247,10 +10995,10 @@ fn judgeSuperTrackPolicy(
         if (is_first_judgement) {
             const servo: track.Judgement =
                 try lab.judgePolicy(gpa, arena, model, body_names, clip, null, judge_settings);
-            try lab.JudgeLog.appendLine(gpa, &progress.judgements, 0, 0, clip_label, servo);
+            try lab.JudgeLog.appendLine(gpa, &lists.judgements, 0, 0, 0, clip_label, servo);
             const servo_whole: track.Judgement =
                 try lab.judgePolicy(gpa, arena, model, body_names, clip, null, whole_settings);
-            try lab.JudgeLog.appendLine(gpa, &progress.judgements, 0, 0, whole_label, servo_whole);
+            try lab.JudgeLog.appendLine(gpa, &lists.judgements, 0, 0, 0, whole_label, servo_whole);
             try probeAndRecord(
                 gpa,
                 arena,
@@ -2263,10 +11011,12 @@ fn judgeSuperTrackPolicy(
                 .servo,
                 judge_settings,
                 probe,
-                &progress.recoveries,
+                &lists.recoveries,
+                .recoveries,
                 0,
                 0,
             );
+            try returns_probes.record(gpa, arena, io, clip_label, .servo, return_probe, 0, 0);
         }
         var judgement: track.Judgement = undefined;
         var whole: track.Judgement = undefined;
@@ -2279,8 +11029,8 @@ fn judgeSuperTrackPolicy(
             judgement = try track.judge(gpa, model, clip, learner_fleet, starts, learner_actor);
             whole = try track.judge(gpa, model, clip, learner_fleet, &whole_clip_start, learner_actor);
         }
-        try lab.JudgeLog.appendLine(gpa, &progress.judgements, rounds, minutes, clip_label, judgement);
-        try lab.JudgeLog.appendLine(gpa, &progress.judgements, rounds, minutes, whole_label, whole);
+        try lab.JudgeLog.appendLine(gpa, &lists.judgements, rounds, iteration, minutes, clip_label, judgement);
+        try lab.JudgeLog.appendLine(gpa, &lists.judgements, rounds, iteration, minutes, whole_label, whole);
         try probeAndRecord(
             gpa,
             arena,
@@ -2293,27 +11043,71 @@ fn judgeSuperTrackPolicy(
             judged,
             judge_settings,
             probe,
-            &progress.recoveries,
+            &lists.recoveries,
+            .recoveries,
             rounds,
             minutes,
         );
+        try returns_probes.record(gpa, arena, io, clip_label, judged, return_probe, rounds, minutes);
+        // THE WAYS' PROBE: the same starts, the fallen and drifted ones shown the ways back from the run's own clips -
+        // the get-up while down, the walk or the run toward home while far, home when near (`track.WayRule`) - its
+        // lines labelled "<clip> on ways": how often the policy comes back when a way back is shown to it.
+        if (way_clips) |clips_of_ways| {
+            var ways_probe: track.ReturnProbe = return_probe;
+            ways_probe.ways = clips_of_ways;
+            var ways_label_buffer: [80]u8 = undefined;
+            const ways_label: []const u8 = try bufPrint(&ways_label_buffer, "{s} on ways", .{clip_label});
+            try returns_probes.record(gpa, arena, io, ways_label, judged, ways_probe, rounds, minutes);
+        }
+        // THE LIVE PROBE: the same starts' fallen ones given get-ups made for their own lie by the run's kept flow
+        // (`LiveProbeRises`) - their walks, runs and home the rule's - its lines labelled "<clip> on live": the flow's
+        // rises read beside the motion capture's, on the same lies.
+        if (live_rises) |*rises| {
+            var live_probe: track.ReturnProbe = return_probe;
+            live_probe.ways = way_clips;
+            live_probe.live_rises = rises.interface();
+            var live_label_buffer: [80]u8 = undefined;
+            const live_label: []const u8 = try bufPrint(&live_label_buffer, "{s} on live", .{clip_label});
+            try returns_probes.record(gpa, arena, io, live_label, judged, live_probe, rounds, minutes);
+        }
+        if (student) |student_actor| {
+            const student_judged: StudentJudged = .{
+                .clip = clip,
+                .clip_label = clip_label,
+                .whole_label = whole_label,
+                .starts = starts,
+                .whole_starts = &whole_clip_start,
+                .actor = student_actor,
+                .judge_settings = judge_settings,
+                .judging = judging,
+            };
+            try judgeSuperTrackStudent(gpa, arena, io, folder, model, body_names, student_judged, probe, lists, .{
+                .rounds = rounds,
+                .iteration = iteration,
+                .minutes = minutes,
+            });
+        }
+        // The judge's falls, and the reference lost by Geno's own limits beside them (`track.judgeTask`).
         const error_seconds: f32 = judgement.meanTimeToFailureError() orelse 0;
-        say(io, "judged at round {d}, {s}: loses the reference every {d:.2} s (standard error {d:.2} s), {d} of {d}" ++
-            " starts", .{
-            rounds,
+        say(io, "judged at iteration {d}, {s}: falls every {d:.2} s (standard error {d:.2} s), {d} of {d} starts;" ++
+            " loses the reference every {d:.2} s, {d} of {d}", .{
+            iteration,
             clip_label,
             judgement.meanTimeToFailure(),
             error_seconds,
             judgement.failures,
             judgement.starts,
+            judgement.meanTimeToReferenceLoss(),
+            judgement.reference_losses,
+            judgement.starts,
         });
         // SuperMimic's evaluation of the whole clip, and BlinkMimic's measures of its tracking (`track.QualitySums`).
         const quality: track.QualitySums = whole.quality;
         const is_completed: bool = whole.failures == 0 and whole.reached_end == whole.starts;
-        const completed: []const u8 = if (is_completed) "completed" else "lost";
-        say(io, "judged at round {d}, {s} whole: {s}, normalised return {d:.3}; bodies {d:.2} cm and {d:.2} deg," ++
+        const completed: []const u8 = if (is_completed) "completed" else "fell";
+        say(io, "judged at iteration {d}, {s} whole: {s}, normalised return {d:.3}; bodies {d:.2} cm and {d:.2} deg," ++
             " joints {d:.2} deg, foot slip {d:.2} cm/s (the reference's {d:.2}), contact {d:.3}, depth {d:.3} mm", .{
-            rounds,
+            iteration,
             clip_label,
             completed,
             whole.superMimicNormalisedReturn(geno.tracking_task.super_mimic),
@@ -2327,9 +11121,23 @@ fn judgeSuperTrackPolicy(
         });
     }
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
-    try writeWhole(arena, io, judgements_path, progress.judgements.items);
-    progress.judged_at_minutes = minutes;
+    try writeWhole(arena, io, judgements_path, lists.judgements.items);
+}
+
+/// A JUDGEMENT ENDED, recorded on the training's thread with its lists given back (`finishSuperTrackJudgement`): the
+/// iteration judged, the student's gaps the round lines carry until the next, the collapse alarm and the success
+/// over every judgement the run has, and the minutes it took on its own thread - carried into the next round's line.
+fn recordSuperTrackJudgement(
+    io: Io,
+    progress: *SuperTrackProgress,
+    at: JudgedAt,
+    working_ms: f64,
+) void {
+    progress.judged_at_iteration = at.iteration;
+    progress.newest_student_gaps = progress.student_gaps;
+    progress.newest_student_one_step_gaps = progress.student_one_step_gaps;
     // The collapse alarm, over every judgement the run has: said once, when a clip first collapses.
+    const judged_labels: []const []const u8 = progress.clip_labels[0..progress.judged_clip_count];
     const judgements_in_a_row: u32 = 3;
     const collapsed: []const u8 = lab.JudgeLog.collapsedClip(
         progress.judgements.items,
@@ -2343,7 +11151,157 @@ fn judgeSuperTrackPolicy(
         });
     }
     progress.collapsed_clip = collapsed;
+    noteSuperTrackSuccess(io, progress);
+    progress.pending_judging_ms = @floatCast(working_ms);
+    const judging_seconds: f64 = working_ms / 1000;
+    say(io, "judging and probing iteration {d} took {d:.1} s on its own thread", .{ at.iteration, judging_seconds });
 }
+
+/// A judgement's thread (`JudgementJob`): the snapshot judged into the lent lists, the time it took, then the flag
+/// the training's thread reads - set last, once everything else is written.
+fn runSuperTrackJudgement(
+    job: *JudgementJob,
+    gpa: Allocator,
+    io: Io,
+    machine_share: ?*const z.MachineShare,
+) void {
+    const arena: Allocator = job.arena_state.allocator();
+    job.result = judgeSuperTrackSnapshot(gpa, arena, io, job.snapshot, &job.lists);
+    job.working_ms = ClockReading.now(machine_share).workingMsSince(job.started);
+    job.is_done.store(true, .release);
+}
+
+/// THE LIVE PROBE's ASK SERVED, on the training's thread, if the judgement under way left one on its desk
+/// (`LiveRiseDesk.serve`): sampled by the live get-ups' flow on the learner's pipe. Nothing without a judgement under
+/// way, or without live get-ups (`live_loop`). Scratch from `gpa`, freed before the return.
+fn serveJudgementAsk(
+    gpa: Allocator,
+    progress: *SuperTrackProgress,
+    live_loop: ?*LiveGetUpLoop,
+    learner: *SuperTrackLearner,
+) !void {
+    const job: *JudgementJob = progress.judgement_in_flight orelse return;
+    const loop: *LiveGetUpLoop = live_loop orelse return;
+    try job.desk.serve(gpa, loop.live_flow, learner.kit.pipe);
+}
+
+/// THE NEWEST POLICY's JUDGEMENT BEGUN on a thread of its own (`JudgementJob`): its snapshot taken here, on the
+/// training's thread - the only part of it the training waits for, counted as a pause of the active clock
+/// (`superTrackActiveMinutes`) - with, for a run with live get-ups (`live_loop`), what its live probe reads; the
+/// progress's judged lists lent to it, and the thread started. None may be under way.
+fn startSuperTrackJudgement(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    learner: *SuperTrackLearner,
+    settings: lab.SuperTrackLearner,
+    progress: *SuperTrackProgress,
+    controls: lab.GenoControls,
+    live_loop: ?*const LiveGetUpLoop,
+) !void {
+    const is_idle: bool = progress.judgement_in_flight == null;
+    assertf(is_idle, @src(), "a judgement begun while another is under way", .{});
+    const snapshot_start: ClockReading = .now(progress.machine_share);
+    const job: *JudgementJob = try gpa.create(JudgementJob);
+    errdefer gpa.destroy(job);
+    job.* = .{
+        .arena_state = ArenaAllocator.init(gpa),
+        .snapshot = undefined,
+        .lists = .{},
+        .started = snapshot_start,
+        .thread = undefined,
+        .is_done = std.atomic.Value(bool).init(false),
+    };
+    errdefer job.arena_state.deinit();
+    const arena: Allocator = job.arena_state.allocator();
+    job.snapshot = try snapshotSuperTrackJudgement(arena, folder, learner, settings, progress, controls);
+    if (live_loop) |loop| {
+        const flow: lab.FlowReference = loop.live_flow.flow;
+        job.snapshot.live_probe = .{
+            .imported = loop.maker.baking.imported,
+            .kept = loop.live_flow.kept,
+            .flow = flow,
+            .desk = &job.desk,
+            .noise_seed = flow.rollout_seed +% job.snapshot.at.iteration,
+        };
+    }
+    job.lists = lendJudgedLists(progress);
+    errdefer returnJudgedLists(&job.lists, progress);
+    // The judged policy's fingerprint (`Judging.fingerprint`), taken before the judgement's thread reads the copy: the
+    // same numbers wherever the same policy is judged.
+    const print: SuperTrackLearner.Judging.Fingerprint = job.snapshot.judging.fingerprint();
+    job.thread = try std.Thread.spawn(.{}, runSuperTrackJudgement, .{ job, gpa, io, progress.machine_share });
+    progress.judgement_in_flight = job;
+    progress.paused_ms += ClockReading.now(progress.machine_share).workingMsSince(snapshot_start);
+    say(io, "judging iteration {d} on its own thread - the judged policy's fingerprint: weights {x:0>16}, " ++
+        "normaliser {x:0>16}, flow {x:0>16}", .{
+        job.snapshot.at.iteration,
+        print.weights,
+        print.normaliser,
+        print.flow,
+    });
+}
+
+/// THE JUDGEMENT UNDER WAY ENDED: its thread joined - at once when it is done, else waited for, the wait counted as a
+/// pause, its live probe's asks served as it waits (`serveJudgementAsk`: its thread may be waiting on the training's
+/// pipe) - its lists given back to the progress, its memory freed, and, when it judged to the end, recorded
+/// (`recordSuperTrackJudgement`); its error, if it failed. Nothing when none is under way.
+fn finishSuperTrackJudgement(
+    gpa: Allocator,
+    io: Io,
+    progress: *SuperTrackProgress,
+    live_loop: ?*LiveGetUpLoop,
+    learner: *SuperTrackLearner,
+) !void {
+    const job: *JudgementJob = progress.judgement_in_flight orelse return;
+    const wait_start: ClockReading = .now(progress.machine_share);
+    while (!job.is_done.load(.acquire)) {
+        try serveJudgementAsk(gpa, progress, live_loop, learner);
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    job.thread.join();
+    progress.paused_ms += ClockReading.now(progress.machine_share).workingMsSince(wait_start);
+    progress.judgement_in_flight = null;
+    returnJudgedLists(&job.lists, progress);
+    const at: JudgedAt = job.snapshot.at;
+    const result: anyerror!void = job.result;
+    const working_ms: f64 = job.working_ms;
+    job.arena_state.deinit();
+    gpa.destroy(job);
+    try result;
+    recordSuperTrackJudgement(io, progress, at, working_ms);
+}
+
+/// The judgement under way, if one is, ended without a record - the run leaving early, on an error or a refusal: its
+/// desk closed, so that a live probe waiting on the training's pipe fails at once, then joined, its lists given back,
+/// its memory freed.
+fn abandonSuperTrackJudgement(gpa: Allocator, progress: *SuperTrackProgress) void {
+    const job: *JudgementJob = progress.judgement_in_flight orelse return;
+    job.desk.close();
+    job.thread.join();
+    progress.judgement_in_flight = null;
+    returnJudgedLists(&job.lists, progress);
+    job.arena_state.deinit();
+    gpa.destroy(job);
+}
+
+/// THE NEWEST POLICY JUDGED NOW: begun and waited for (`startSuperTrackJudgement`, `finishSuperTrackJudgement`) - at
+/// the run's end, where nothing is left to train meanwhile.
+fn judgeSuperTrackNow(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    learner: *SuperTrackLearner,
+    settings: lab.SuperTrackLearner,
+    progress: *SuperTrackProgress,
+    controls: lab.GenoControls,
+    live_loop: ?*LiveGetUpLoop,
+) !void {
+    try startSuperTrackJudgement(gpa, io, folder, learner, settings, progress, controls, live_loop);
+    try finishSuperTrackJudgement(gpa, io, progress, live_loop, learner);
+}
+
+// ---- Resuming a SuperTrack run, and its tripwires ----
 
 /// Whether the folder's policy file plays as the learner acts: read back, decoded, and asked through the lab's own
 /// decider (`lab.PolicyDecider`) for every character's action now, against the learner's mirror (`policyRow` on
@@ -2360,7 +11318,12 @@ fn superTrackPolicyPlaysAsTrained(
 ) !bool {
     const path: []const u8 = try pathIn(arena, folder, RunFile.policy_name);
     const bytes: []u8 = try readWhole(arena, io, path, RunFile.most_bytes) orelse return false;
-    const policy: lab.GenoPolicy = try lab.PolicyFile.decode(arena, bytes);
+    const file_policy: lab.GenoPolicy = try lab.PolicyFile.decode(arena, bytes);
+    // Played on the learner's own fleet, which takes a whole decision a step: the file's interval, `decimation` of a
+    // player's single physics steps, is one of this fleet's steps - so its goal is the reference a decision ahead, as
+    // the learner's is (`resident.FeatureRule.decision_steps`), not `decimation` decisions ahead.
+    var policy: lab.GenoPolicy = file_policy;
+    policy.decimation = 1;
     const fleet: *track.Fleet = learner.fleet;
     const character_count: usize = fleet.options.envs;
     const action_count: usize = learner.host.raw.len;
@@ -2369,9 +11332,9 @@ fn superTrackPolicyPlaysAsTrained(
         try .init(arena, fleet.m, decider.subset, character_count, policy.controllerOptions());
     const decided_actions: []f32 = try arena.alloc(f32, character_count * action_count);
     decider.decide(&policy, &controller, fleet, character_count, decided_actions);
-    // The learner's own answer: the judged policy's, corrected by the flow from zero noise where the run has one - as
-    // the learner's judging actor acts (`Resident.judgeActor`).
-    const has_flow: bool = learner.host.flow != null;
+    // The learner's own answer: the judged policy's, corrected by the flow from zero noise where the run has one that
+    // acts - as the learner's judging actor acts (`Resident.judgeActor`). A student flow is no part of the policy.
+    const has_flow: bool = learner.flowActs();
     const zero_noise: []f32 = try arena.alloc(f32, learner.host.flow_coefficients.len);
     @memset(zero_noise, 0);
     var worst_difference: f32 = 0.0;
@@ -2390,14 +11353,44 @@ fn superTrackPolicyPlaysAsTrained(
         }
     }
     const rounding_allowed: f32 = 1.0e-5 * @max(largest_action, 1.0e-3);
-    return worst_difference <= rounding_allowed;
+    const plays_as_trained: bool = worst_difference <= rounding_allowed;
+    if (!plays_as_trained) {
+        say(io, "the policy file's actions are up to {d} from the learner's, {d} allowed, the largest action {d}", .{
+            worst_difference,
+            rounding_allowed,
+            largest_action,
+        });
+    }
+    return plays_as_trained;
 }
 
-/// Carries a SuperTrack run on from the folder's state and log, when it has them. False, after saying why, when the
-/// state is not this learner's (`Resident.stateProblem` names the first thing that differs) - the run is then refused,
-/// and nothing in the folder is overwritten. The replay is not kept: the first rounds refill it before the first
-/// update. Memory: the folder's files read into `arena`, the caller's scratch for this start; the log copied into
-/// `progress.log` with `gpa`, which `progress` owns for the rest of the run.
+/// A run file's text, as an earlier start left it, back into `text` - whose lines the next write of the file rewrites
+/// whole - or `text` left as it is when the folder has no such file. Memory: the file read into `arena`; its copy grows
+/// in `text` with `gpa`, as its owner's.
+fn restoreRunText(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    folder: []const u8,
+    file: RunFile,
+    text: *ArrayList(u8),
+) !void {
+    const path: []const u8 = try runFilePath(arena, folder, file);
+    const saved: []u8 = try readWhole(arena, io, path, RunFile.most_bytes) orelse return;
+    text.clearRetainingCapacity();
+    try text.appendSlice(gpa, saved);
+}
+
+/// HOW A SUPERTRACK RUN's START FOUND ITS FOLDER (`resumeSuperTrack`): no state - the run's first start; its state
+/// read back - carrying on; or a state that is not this run's - refused.
+const ResumeOutcome = enum { first_start, resumed, refused };
+
+/// Carries a SuperTrack run on from the folder's state and log, when it has them: `resumed`; `first_start` where the
+/// folder holds no state. `refused`, after saying why, when the state is not this learner's
+/// (`Resident.stateProblem` names the first thing that differs) - nothing in the folder is then overwritten. The
+/// replay is not kept: the first rounds refill it before the first update. Memory: the folder's files read into
+/// `arena`, the caller's scratch for this start; the log copied into `progress.log` with `gpa`, which `progress` owns
+/// for the rest of the run.
 fn resumeSuperTrack(
     gpa: Allocator,
     arena: Allocator,
@@ -2405,20 +11398,27 @@ fn resumeSuperTrack(
     folder: []const u8,
     learner: *SuperTrackLearner,
     progress: *SuperTrackProgress,
-) !bool {
+) !ResumeOutcome {
     const state_path: []const u8 = try runFilePath(arena, folder, .supertrack_state);
-    const state_bytes: []u8 = try readWhole(arena, io, state_path, RunFile.most_bytes) orelse return true;
+    const state_bytes: []u8 = try readWhole(arena, io, state_path, RunFile.most_bytes) orelse return .first_start;
     if (learner.stateProblem(state_bytes)) |problem| {
         say(io, "geno_trainer: refused: the folder's SuperTrack state is not this run's ({s})", .{problem});
-        return false;
+        return .refused;
     }
     try learner.importState(gpa, state_bytes);
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     if (try readWhole(arena, io, judgements_path, RunFile.most_bytes)) |saved_judgements| {
         progress.judgements.clearRetainingCapacity();
         try progress.judgements.appendSlice(gpa, saved_judgements);
-        progress.judged_at_minutes = lastJudgedMinutes(saved_judgements);
+        progress.judged_at_iteration = lastJudgedIteration(saved_judgements);
     }
+    // The probes' lines and the student's carry on after the earlier starts' too: each file is rewritten whole at the
+    // next judgement, from what the progress holds.
+    try restoreRunText(gpa, arena, io, folder, .recoveries, &progress.recoveries);
+    try restoreRunText(gpa, arena, io, folder, .student_judgements, &progress.student_judgements);
+    try restoreRunText(gpa, arena, io, folder, .student_recoveries, &progress.student_recoveries);
+    try restoreRunText(gpa, arena, io, folder, .student_one_step_judgements, &progress.student_one_step_judgements);
+    try restoreRunText(gpa, arena, io, folder, .returns, &progress.returns);
     const log_path: []const u8 = try runFilePath(arena, folder, .log);
     if (try readWhole(arena, io, log_path, RunFile.most_bytes)) |saved_log| {
         progress.log.clearRetainingCapacity();
@@ -2441,7 +11441,40 @@ fn resumeSuperTrack(
         learner.world_updates,
         learner.policy_updates,
     });
-    return true;
+    return .resumed;
+}
+
+/// THE TRACKER FROM ANOTHER RUN's FILE (`lab.SuperTrackLearner.start_from`) into `learner`, at the run's first start:
+/// the file at `path` read whole (`readStartFile`) and taken part by part (`Resident.importTracker`) - the parts taken
+/// said. A file the learner refuses - not a file of networks, a required part missing, a part shaped for another
+/// learner, numbers that are not finite - is said, and the run refused (`error.StartFileRefused`). Memory: the file's
+/// bytes in `arena`; the import's scratch with `gpa`, freed before the return.
+fn startTrackerFromFile(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    learner: *SuperTrackLearner,
+    path: []const u8,
+) !void {
+    const file_bytes: []const u8 = try readStartFile(arena, io, path);
+    const parts: SuperTrackLearner.TrackerParts = learner.importTracker(gpa, file_bytes) catch |err| {
+        const why: []const u8 = switch (err) {
+            error.NotANetworkFile => "it is not a file of networks",
+            error.BlockMissing => "it lacks a part this tracker needs",
+            error.BlockShapeDiffers => "a part was laid out for another tracker's shape than this run's",
+            error.TrackerNumbersUnusable => "a part holds numbers that are not finite, or spreads not above zero",
+            else => return err,
+        };
+        say(io, "geno_trainer: refused: learner.supertrack.start_from: {s}: {s}", .{ path, why });
+        return error.StartFileRefused;
+    };
+    var names_buffer: [512]u8 = undefined;
+    var names_writer: Io.Writer = .fixed(&names_buffer);
+    var parts_iterator: SuperTrackLearner.TrackerParts.Iterator = parts.iterator();
+    while (parts_iterator.next()) |part| {
+        names_writer.print(" {s}", .{@tagName(part)}) catch break;
+    }
+    say(io, "geno_trainer: the tracker starts from {s} - its parts:{s}", .{ path, names_writer.buffered() });
 }
 
 /// THE SERVO's OFFSETS FROM THE POLICY over every character on the device (`lab.OffsetMagnitudes`): each character's
@@ -2590,7 +11623,9 @@ fn judgeTripwires(
         gpa.free(start.parameters);
         progress.tripwire_start = null;
     }
-    // Every network the learner has: due updates since the first reading or not, and how far its weights moved.
+    // Every network the learner has: due updates since the first reading or not, how far its weights moved, and its
+    // gradient's length where it is measured - where it is bounded.
+    const stats: @FieldType(SuperTrackLearner, "device_stats") = learner.device_stats;
     const networks = [_]SuperTrackLearner.Network{ .world_model, .policy, .critic, .flow };
     var motions: [networks.len]lab.NetworkMotion = undefined;
     var motion_count: usize = 0;
@@ -2598,10 +11633,16 @@ fn judgeTripwires(
         const range: SuperTrackLearner.ParameterRange = learner.networkParameters(network) orelse continue;
         const before: []const f32 = start.parameters[range.first..][0..range.count];
         const after: []const f32 = weights[range.first..][0..range.count];
+        const gradient_norm: ?f32 = switch (network) {
+            .world_model => if (settings.world_gradient_clip > 0) stats.world_gradient_norm else null,
+            .policy => if (settings.policy_gradient_clip > 0) stats.policy_gradient_norm else null,
+            .critic, .flow => null,
+        };
         motions[motion_count] = .{
             .name = network.label(),
             .updated = networkDueUpdates(network, learner, start),
             .largest_change = lab.largestChange(before, after),
+            .gradient_norm = gradient_norm,
         };
         motion_count += 1;
     }
@@ -2618,15 +11659,11 @@ fn judgeTripwires(
         try characterOffsetMagnitudes(gpa, characters, learner)
     else
         null;
-    // The gradients' lengths are measured where they are bounded.
-    const stats: @FieldType(SuperTrackLearner, "device_stats") = learner.device_stats;
     const replay_head: ?u64 = learner.data.ring.appended;
     const reading: lab.TripwireReading = .{
         .replay_moved = replay_head != null and replay_head != start.replay_head,
         .teacher = if (has_teacher) arrivals else null,
         .networks = motions[0..motion_count],
-        .world_gradient_norm = if (settings.world_gradient_clip > 0) stats.world_gradient_norm else null,
-        .policy_gradient_norm = if (settings.policy_gradient_clip > 0) stats.policy_gradient_norm else null,
         .offsets = offsets,
     };
     const fired: ?lab.TripwireFired = lab.firstTripwire(reading, bars);
@@ -2637,7 +11674,7 @@ fn judgeTripwires(
 }
 
 /// Whether a SuperTrack run must end now, and how: something no longer finite (the watchdog), its folder's `stop` file,
-/// or its limits - hours of training, or policy updates (`controls.stop_after_updates`).
+/// or one of its limits (`lab.GenoControls.limitReached`) - rounds of training, policy updates, or hours of training.
 fn superTrackEndState(
     arena: Allocator,
     io: Io,
@@ -2656,23 +11693,23 @@ fn superTrackEndState(
         return .stopped;
     }
     const hours_trained: f32 = superTrackMinutes(progress) / 60.0;
-    const is_past_hours: bool = controls.stop_after_hours > 0 and hours_trained >= controls.stop_after_hours;
-    const update_limit: u64 = controls.stop_after_updates;
-    const is_past_updates: bool = update_limit > 0 and learner.policy_updates >= update_limit;
-    return if (is_past_hours or is_past_updates) .finished else null;
+    const is_past_a_limit: bool = controls.limitReached(hours_trained, learner.policy_updates, learner.training_rounds);
+    return if (is_past_a_limit) .finished else null;
 }
 
-/// One clip's recent time to failure as the console line says it - "dance 1.20 s", or "dance no losses" while nothing
-/// on it failed in the recent rounds - in `buffer`; "?" if it does not fit.
+// ---- A SuperTrack round, reported ----
+
+/// One clip's recent time to a fall as the console line says it - "dance 1.20 s", or "dance no falls" while nothing on
+/// it fell in the recent rounds - in `buffer`; "?" if it does not fit.
 fn clipTimeText(buffer: []u8, label: []const u8, seconds: ?f32) []const u8 {
     if (seconds) |clip_seconds| {
         return bufPrint(buffer, "{s} {d:.2} s", .{ label, clip_seconds }) catch "?";
     }
-    return bufPrint(buffer, "{s} no losses", .{label}) catch "?";
+    return bufPrint(buffer, "{s} no falls", .{label}) catch "?";
 }
 
 /// A line of SuperTrack's progress, at most every `report_interval_ms`: the run, its round, its minutes, its updates
-/// and the recent time to failure.
+/// and the recent time to failure - a fall, by the training task's termination (`lab.superTrackTrainingTask`).
 fn reportSuperTrack(
     io: Io,
     report_interval_ms: f64,
@@ -2693,9 +11730,9 @@ fn reportSuperTrack(
     const decisions_per_second: f32 = 1.0 / learner.fleet.decisionSeconds();
     const recent_seconds: ?f32 = progress.recent.secondsToFailure(decisions_per_second);
     const failure_text: []const u8 = if (recent_seconds) |seconds|
-        bufPrint(&failure_buffer, "loses the reference every {d:.2} s", .{seconds}) catch "?"
+        bufPrint(&failure_buffer, "falls every {d:.2} s", .{seconds}) catch "?"
     else
-        "no losses in the recent rounds";
+        "no falls in the recent rounds";
     // With planners, theirs beside it: "  planners 2.31 s".
     var planner_buffer: [48]u8 = undefined;
     const has_planners: bool = progress.planner_recent.count > 0 and progress.planner_recent.watched() > 0;
@@ -2705,7 +11742,7 @@ fn reportSuperTrack(
     else if (planner_seconds) |seconds|
         bufPrint(&planner_buffer, "  planners {d:.2} s", .{seconds}) catch "?"
     else
-        "  planners no losses";
+        "  planners no falls";
     // With several clips, each judged clip's own time beside it, and the variants' together after them:
     // "  (dance 0.74 s, get-up 1.59 s, ..., variants 0.91 s)".
     var clips_buffer: [192]u8 = undefined;
@@ -2805,6 +11842,28 @@ fn reportSuperTrack(
     });
 }
 
+/// A SLOW ROUND said (`lab.SlowRoundWatch`), as it ends: its working time against the median of the rounds before it,
+/// its device's time and its host's wait for the device - which of the two grew says whether the device was slowed or
+/// the host stalled - and the time of day (local on Windows), to match with what the computer did then.
+fn saySlowRound(
+    io: Io,
+    times: lab.RoundTimeLog.Line,
+    slow: lab.SlowRoundWatch.Slow,
+) void {
+    var moment_buffer: [native_os.DateAndTime.most_text_bytes]u8 = undefined;
+    const moment: []const u8 = native_os.dateAndTimeNow(io).text(&moment_buffer);
+    const milliseconds_per_second: f32 = 1000;
+    say(io, "geno_trainer: round {d} slow, at {s}: {d:.1} s of work against the latest rounds' median of {d:.1} s - " ++
+        "the device busy {d:.1} s, the host waiting {d:.1} s for it", .{
+        times.round,
+        moment,
+        slow.working_ms / milliseconds_per_second,
+        slow.median_ms / milliseconds_per_second,
+        times.gpu_busy_ms / milliseconds_per_second,
+        times.host_wait_ms / milliseconds_per_second,
+    });
+}
+
 /// THE ROUND's TIME (`lab.RoundTimeLog`), gathered at the round's end, after its training is submitted: the device's
 /// time by phase from both pipes' marks - read here, which waits for the device's last work of the round, a wait
 /// counted as the host's - then the host's clock ended, and the round's submissions and dispatches since
@@ -2814,6 +11873,7 @@ fn roundTimes(
     learner: *SuperTrackLearner,
     device_characters: ?*DeviceCharacters,
     progress: *SuperTrackProgress,
+    unix_seconds: i64,
     between_rounds_ms: f64,
     rested_ms: f64,
     work_before: PipeWork,
@@ -2847,6 +11907,7 @@ fn roundTimes(
     const measured: lab.RoundTimeLog.Measured = .{
         .round = progress.rounds,
         .training_minutes = superTrackMinutes(progress),
+        .unix_seconds = unix_seconds,
         .between_rounds_ms = between_rounds_ms,
         .rested_ms = rested_ms,
         .gpu_microseconds = gpu_microseconds,
@@ -2860,10 +11921,378 @@ fn roundTimes(
     return lab.RoundTimeLog.lineOf(measured);
 }
 
-/// Trains a SuperTrack run round after round until it must end (`superTrackEndState`), logging every round - its
-/// counts and where its time went - and saving everything at its first round and every `save_minutes`; the state it
-/// ended in. Memory: each round's paths and files in `arena_state`, reset every round; the logs grow in `progress`
-/// with `gpa`.
+/// THE ROUND's LINE (`lab.SuperTrackLog.Line`): what one round did, told from the run's totals before and after it
+/// (`RoundTotals`, each count the two's difference) - its steps and failures, pushes, skips and returns, its rises by
+/// their origin (`RoundRises`), the live get-ups' counts and the slots free at its end (`live_loop`'s, none without
+/// one), the planners', the student's and the teachers' counts - with the learner's own numbers as the round left
+/// them, the characters' tracking and the student's lane as its last decision left them (`tracking`,
+/// `student_lane`), the time of its two halves (`acting_ms`, `training_ms`) and the wall clock at its end
+/// (`unix_seconds`).
+fn superTrackRoundLine(
+    learner: *const SuperTrackLearner,
+    progress: *const SuperTrackProgress,
+    before: RoundTotals,
+    after: RoundTotals,
+    live_loop: ?*const LiveGetUpLoop,
+    tracking: robotgpu_host.Sim.TrackingSnapshot,
+    student_lane: robotgpu_host.Sim.StudentLaneSnapshot,
+    unix_seconds: i64,
+    acting_ms: f64,
+    training_ms: f64,
+) lab.SuperTrackLog.Line {
+    const steps_watched: u64 = after.steps_watched - before.steps_watched;
+    const pushes: u64 = after.pushes - before.pushes;
+    const push_speed_sum: f64 = after.push_speed_sum - before.push_speed_sum;
+    const skips: u64 = after.skips - before.skips;
+    const skip_frames: u64 = after.skip_frames_sum - before.skip_frames_sum;
+    const frame_seconds: f32 = learner.fleet.m.opt.timestep;
+    const planned_steps: u64 = after.planned_steps - before.planned_steps;
+    const returns: u64 = after.returns - before.returns;
+    const return_steps: u64 = after.return_steps_sum - before.return_steps_sum;
+    const teacher_plans: u64 = after.teacher_plans - before.teacher_plans;
+    const teacher_teaching_plans: u64 = after.teacher_teaching_plans - before.teacher_teaching_plans;
+    const teacher_advantage_sum: f64 = after.teacher_advantage_sum - before.teacher_advantage_sum;
+    // The round's rises by their origin, and the slots free at its end.
+    const mocap_rises: RoundRises = .between(before.rises, after.rises, .mocap);
+    const flow_rises: RoundRises = .between(before.rises, after.rises, .flow);
+    const live_rises: RoundRises = .between(before.rises, after.rises, .live);
+    const kept_rises: RoundRises = .between(before.rises, after.rises, .kept);
+    const live_slots_free: u32 = if (live_loop) |loop| @intCast(loop.slots.freeCount()) else 0;
+    // The round's return lane by group: the ruled half's, and the student's lane's.
+    const ruled_round: track.LaneCounts = after.ruled_lane.less(before.ruled_lane);
+    const student_round: track.LaneCounts = after.student_lane.less(before.student_lane);
+    const round_line: lab.SuperTrackLog.Line = .{
+        .round = progress.rounds,
+        .active_minutes = superTrackActiveMinutes(progress),
+        .training_minutes = superTrackMinutes(progress),
+        .unix_seconds = unix_seconds,
+        .iteration = learner.training_rounds,
+        .steps_watched = steps_watched,
+        .failures = after.failures - before.failures,
+        .world_updates = learner.world_updates,
+        .policy_updates = learner.policy_updates,
+        .pushes = pushes,
+        .push_mean_speed = @floatCast(push_speed_sum / float64(@max(pushes, 1))),
+        .push_top_speed = learner.fleet.pushTopSpeed(),
+        .push_line_speed = learner.fleet.pushLineSpeed(),
+        .watched_pushes = after.watched_pushes - before.watched_pushes,
+        .watched_came_back = after.watched_came_back - before.watched_came_back,
+        .reference_skips = skips,
+        .reference_skip_mean_seconds = float(skip_frames) * frame_seconds / float(@max(skips, 1)),
+        .returns = returns,
+        .return_mean_seconds = float(return_steps) * learner.fleet.m.opt.timestep / float(@max(returns, 1)),
+        .drifted_starts = after.drifted_starts - before.drifted_starts,
+        .fallen_starts = after.fallen_starts - before.fallen_starts,
+        .drifted_returns = after.drifted_returns - before.drifted_returns,
+        .fallen_returns = after.fallen_returns - before.fallen_returns,
+        .ruled_drifted_starts = ruled_round.drifted_starts,
+        .ruled_fallen_starts = ruled_round.fallen_starts,
+        .ruled_drifted_returns = ruled_round.drifted_returns,
+        .ruled_fallen_returns = ruled_round.fallen_returns,
+        .mocap_rises = mocap_rises.begun,
+        .mocap_rises_replaced = mocap_rises.replaced,
+        .mocap_rise_returns = mocap_rises.returned,
+        .flow_rises = flow_rises.begun,
+        .flow_rises_replaced = flow_rises.replaced,
+        .flow_rise_returns = flow_rises.returned,
+        .live_rises = live_rises.begun,
+        .live_rises_replaced = live_rises.replaced,
+        .live_rise_returns = live_rises.returned,
+        .kept_rises = kept_rises.begun,
+        .kept_rises_replaced = kept_rises.replaced,
+        .kept_rise_returns = kept_rises.returned,
+        .live_sampled = after.live.sampled - before.live.sampled,
+        .live_not_risen = after.live.not_risen - before.live.not_risen,
+        .live_refused = after.live.refused - before.live.refused,
+        .live_waited = after.live.waited - before.live.waited,
+        .live_slots_free = live_slots_free,
+        .live_risen = after.live.risen - before.live.risen,
+        .live_lost = after.live.lost - before.live.lost,
+        .flagged_share = flaggedShare(learner),
+        .mean_hazard = meanHazard(learner),
+        .planning_decisions = after.planning_decisions - before.planning_decisions,
+        .planned_step_share = float(planned_steps) / float(@max(steps_watched, 1)),
+        .planner_steps_watched = after.planner_steps_watched - before.planner_steps_watched,
+        .planner_failures = after.planner_failures - before.planner_failures,
+        .student_lane_steps_watched = after.lane_steps_watched - before.lane_steps_watched,
+        .student_lane_failures = after.lane_failures - before.lane_failures,
+        .student_lane_drifted_starts = student_round.drifted_starts,
+        .student_lane_fallen_starts = student_round.fallen_starts,
+        .student_lane_drifted_returns = student_round.drifted_returns,
+        .student_lane_fallen_returns = student_round.fallen_returns,
+        .student_lane_gap = student_lane.asked_gap_rms,
+        .student_lane_action_before = student_lane.lane_action_peak,
+        .tracker_action_before = student_lane.others_action_peak,
+        .student_lane_command_before = student_lane.lane_command_peak,
+        .character_reward = tracking.reward_mean,
+        .character_body_error = tracking.body_error_rms,
+        .teacher_plans = teacher_plans,
+        .teacher_teaching_share = float(teacher_teaching_plans) / float(@max(teacher_plans, 1)),
+        .teacher_mean_advantage = @floatCast(teacher_advantage_sum / float64(@max(teacher_plans, 1))),
+        .teacher2_examples = learner.distillationExamples(),
+        .teacher3_examples = learner.fpo_example_count,
+        .critic_trust = learner.criticTrust(),
+        .label_share = learner.labelShare(),
+        .policy_rate_multiplier = learner.policyRateMultiplier(),
+        .label_updates = after.label_updates - before.label_updates,
+        .candidate_world_updates = after.candidate_world_updates - before.candidate_world_updates,
+        .lookaheads = after.lookaheads - before.lookaheads,
+        .labels_kept = after.labels_kept - before.labels_kept,
+        .labels_dropped_after_losses = after.labels_dropped_after_losses - before.labels_dropped_after_losses,
+        .skip_world_updates = after.skip_world_updates - before.skip_world_updates,
+        .gate_passes = learner.gate_passes_in_a_row,
+        .nonfinite_actions = after.nonfinite_actions - before.nonfinite_actions,
+        .mirrors_refused = after.mirrors_refused - before.mirrors_refused,
+        .windows_refused = after.windows_refused - before.windows_refused,
+        .acting_ms = @floatCast(acting_ms),
+        .training_ms = @floatCast(training_ms),
+        .judging_ms = progress.pending_judging_ms,
+        .student_gap_first_second = progress.newest_student_gaps.firstSecondRms(),
+        .student_gap_after = progress.newest_student_gaps.afterRms(),
+        .student_one_step_gap_first_second = progress.newest_student_one_step_gaps.firstSecondRms(),
+        .student_one_step_gap_after = progress.newest_student_one_step_gaps.afterRms(),
+        .device = learner.device_stats,
+    };
+    return round_line;
+}
+
+/// THE ROUND's TIMES KEPT (`roundTimes`, read once the device has done the round's last work): the line added to the
+/// run's time log (`SuperTrackProgress.times`) and kept as the newest, and the planners' time and the working time
+/// added up for the next progress line. Said: a training round (`is_training_round`) far slower than those before it,
+/// with its time of day (`lab.SlowRoundWatch`); and, the first time, dispatches no timing mark covered, which leave
+/// the round's phases short of their time. The time the round rested the device for the machine's share is counted
+/// from `round_start`.
+fn keepRoundTimes(
+    gpa: Allocator,
+    io: Io,
+    learner: *SuperTrackLearner,
+    device_characters: ?*DeviceCharacters,
+    progress: *SuperTrackProgress,
+    round_start: ClockReading,
+    unix_seconds: i64,
+    between_rounds_ms: f64,
+    work_before: PipeWork,
+    is_training_round: bool,
+) !void {
+    const round_rested_ms: f64 = ClockReading.now(progress.machine_share).slept_ms - round_start.slept_ms;
+    const round_times: lab.RoundTimeLog.Line = roundTimes(
+        learner,
+        device_characters,
+        progress,
+        unix_seconds,
+        between_rounds_ms,
+        round_rested_ms,
+        work_before,
+    );
+    try lab.RoundTimeLog.appendLine(gpa, &progress.times, round_times);
+    progress.last_round_times = round_times;
+    const replans_times: lab.RoundTimeLog.PhaseTimes = round_times.phases[@backingInt(rbt.RoundPhase.replans)];
+    progress.replans_ms_since_line += replans_times.host_ms;
+    progress.working_ms_since_line += round_times.wall_ms - round_times.rested_ms;
+    if (is_training_round) {
+        const working_ms: f64 = round_times.wall_ms - round_rested_ms;
+        if (progress.slow_rounds.observe(@floatCast(working_ms))) |slow| {
+            saySlowRound(io, round_times, slow);
+        }
+    }
+    if (round_times.untimed_dispatches > 0 and !progress.has_said_untimed) {
+        progress.has_said_untimed = true;
+        say(io, "geno_trainer: round {d}: {d} dispatches untimed - the timing marks ran out, and time.csv's " ++
+            "phases leave them out", .{ round_times.round, round_times.untimed_dispatches });
+    }
+}
+
+/// THE RECENT ROUNDS (`SuperTrackProgress.recent`, `planner_recent`, `clip_recent`): the round's steps watched and
+/// failures (`round_line`) added to the run's recent window, the planners' to theirs, and each clip's to its own - a
+/// clip's told from the learner's totals by clip (`exposure_by_clip`, `failures_by_clip`) since the round before.
+fn addRecentRounds(
+    learner: *const SuperTrackLearner,
+    progress: *SuperTrackProgress,
+    round_line: lab.SuperTrackLog.Line,
+) void {
+    progress.recent.add(round_line.steps_watched, round_line.failures);
+    progress.planner_recent.add(round_line.planner_steps_watched, round_line.planner_failures);
+    for (0..learner.exposure_by_clip.len) |clip| {
+        const clip_steps: u64 = learner.exposure_by_clip[clip] - progress.clip_exposure_seen[clip];
+        const clip_failures: u64 = learner.failures_by_clip[clip] - progress.clip_failures_seen[clip];
+        progress.clip_recent[clip].add(clip_steps, clip_failures);
+        progress.clip_exposure_seen[clip] = learner.exposure_by_clip[clip];
+        progress.clip_failures_seen[clip] = learner.failures_by_clip[clip];
+    }
+}
+
+/// THE JUDGEMENTS, OFF THE CLOCK (`JudgementJob`), after a round at `iteration`: one ended since the round before is
+/// recorded (`finishSuperTrackJudgement`); one due at this iteration (`lab.JudgeSchedule`) is asked for once, and begun
+/// as soon as none is under way - at once, or after the one under way - judging the policy of the round it begins at
+/// (`startSuperTrackJudgement`).
+fn advanceSuperTrackJudgements(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    learner: *SuperTrackLearner,
+    settings: lab.SuperTrackLearner,
+    progress: *SuperTrackProgress,
+    controls: lab.GenoControls,
+    live_loop: ?*LiveGetUpLoop,
+    iteration: u64,
+) !void {
+    const judgement_has_ended: bool = if (progress.judgement_in_flight) |job| job.is_done.load(.acquire) else false;
+    if (judgement_has_ended) {
+        try finishSuperTrackJudgement(gpa, io, progress, live_loop, learner);
+    }
+    const is_judgement_due: bool = controls.judge.judgesAt(iteration) and
+        progress.judged_at_iteration != iteration and progress.judgement_asked_at_iteration != iteration;
+    if (is_judgement_due) {
+        progress.judgement_asked_at_iteration = iteration;
+        progress.judgement_wanted = true;
+    }
+    const may_begin_judgement: bool = progress.judgement_wanted and progress.judgement_in_flight == null;
+    if (may_begin_judgement) {
+        progress.judgement_wanted = false;
+        try startSuperTrackJudgement(gpa, io, folder, learner, settings, progress, controls, live_loop);
+    }
+}
+
+/// THE WAYS THE PLANNERS LIVED (`robotgpu_host.PlannerWays`), since the run's start, said beside a progress line, a
+/// line each: the ways the planners coming back took, the two halves of the returns, the ways the rule gave the
+/// returns without a planner, the rises by kind of start, and where the planners' ways came from.
+fn sayPlannerWays(
+    io: Io,
+    folder: []const u8,
+    learner: *const SuperTrackLearner,
+    ways: *const robotgpu_host.PlannerWays,
+) void {
+    const taken: robotgpu_host.PlannerWays.Taken = ways.taken;
+    say(io, "{s}  the ways the planners lived: rise {d}, walk {d}, run {d}, home {d}, kept {d}", .{
+        basename(folder),
+        taken.rise,
+        taken.walk,
+        taken.run,
+        taken.home,
+        taken.kept,
+    });
+    // THE TWO HALVES OF THE RETURNS (`robot.ReturnGroup`), since the run's start: the planned and the
+    // ruled, each kind's returns of its starts; and the ways the rule gave those without a planner. The halves are
+    // the tracker's alone: a student's lane's characters are in neither, and say their own line.
+    const fleet_now: *const track.Fleet = learner.fleet;
+    const planned: track.LaneCounts = fleet_now.plannedLane();
+    const ruled: track.LaneCounts = fleet_now.ruled_lane;
+    const halves_line: []const u8 = "{s}  the returns by half - planned: fallen {d} of {d}, drifted" ++
+        " {d} of {d}; ruled: fallen {d} of {d}, drifted {d} of {d}";
+    say(io, halves_line, .{
+        basename(folder),
+        planned.fallen_returns,
+        planned.fallen_starts,
+        planned.drifted_returns,
+        planned.drifted_starts,
+        ruled.fallen_returns,
+        ruled.fallen_starts,
+        ruled.drifted_returns,
+        ruled.drifted_starts,
+    });
+    if (fleet_now.student_characters > 0) {
+        const student: track.LaneCounts = fleet_now.student_lane;
+        const student_line: []const u8 = "{s}  the student's lane's returns, in neither half: fallen {d} of {d}," ++
+            " drifted {d} of {d}";
+        say(io, student_line, .{
+            basename(folder),
+            student.fallen_returns,
+            student.fallen_starts,
+            student.drifted_returns,
+            student.drifted_starts,
+        });
+    }
+    const rule_taken: robotgpu_host.PlannerWays.Taken = ways.ruled_taken;
+    const rule_line: []const u8 = "{s}  the rule's ways to the returns without a planner: rise {d}," ++
+        " walk {d}, run {d}, home {d}";
+    say(io, rule_line, .{
+        basename(folder),
+        rule_taken.rise,
+        rule_taken.walk,
+        rule_taken.run,
+        rule_taken.home,
+    });
+    // THE RISES BY KIND OF START, the planners' and the rule's alone, and of each those by one of the
+    // flow's get-ups (`PlannerWays.Taken.rises_by_start`): with the rule rising by both, how often a
+    // lie of each kind - the actor's, the physics' - is nearer a get-up the flow made than the
+    // motion's own.
+    const StartRises = robotgpu_host.PlannerWays.Taken.StartRises;
+    const planned_fallen: StartRises = taken.risesOf(.fallen);
+    const planned_drifted: StartRises = taken.risesOf(.drifted);
+    const planned_ordinary: StartRises = taken.risesOf(.ordinary);
+    const ruled_fallen: StartRises = rule_taken.risesOf(.fallen);
+    const ruled_drifted: StartRises = rule_taken.risesOf(.drifted);
+    const ruled_ordinary: StartRises = rule_taken.risesOf(.ordinary);
+    const rises_line: []const u8 = "{s}  the rises by kind of start, the flow's get-ups' of all -" ++
+        " the planners': fallen {d} of {d}, drifted {d} of {d}, ordinary {d} of {d}; the rule's" ++
+        " alone: fallen {d} of {d}, drifted {d} of {d}, ordinary {d} of {d}";
+    say(io, rises_line, .{
+        basename(folder),
+        planned_fallen.by_flow,
+        planned_fallen.all,
+        planned_drifted.by_flow,
+        planned_drifted.all,
+        planned_ordinary.by_flow,
+        planned_ordinary.all,
+        ruled_fallen.by_flow,
+        ruled_fallen.all,
+        ruled_drifted.by_flow,
+        ruled_drifted.all,
+        ruled_ordinary.by_flow,
+        ruled_ordinary.all,
+    });
+    const origins_line: []const u8 = "{s}  ... from the rule {d}, kept {d}, varied {d}, drawn {d}," ++
+        " as they were {d}; switched {d} of {d} committed";
+    say(io, origins_line, .{
+        basename(folder),
+        taken.from(.ruled),
+        taken.from(.kept),
+        taken.from(.varied),
+        taken.from(.drawn),
+        taken.from(.as_is),
+        taken.switches,
+        taken.committed_replans,
+    });
+}
+
+/// THE PLANNERS' LINES, beside a progress line: with planners, their share of the rounds' time since the line before,
+/// beside the budget's share of the decisions the recipe was held to - the times added up since then starting again -
+/// and, with ways, what the planners coming back have lived since the run's start (`sayPlannerWays`).
+fn sayPlannersSinceLine(
+    io: Io,
+    folder: []const u8,
+    learner: *const SuperTrackLearner,
+    settings: lab.SuperTrackLearner,
+    device_characters: ?*const DeviceCharacters,
+    progress: *SuperTrackProgress,
+) void {
+    const plans: bool = settings.teacher.planners > 0 and progress.working_ms_since_line > 0;
+    if (plans) {
+        const time_share: f64 = progress.replans_ms_since_line / progress.working_ms_since_line;
+        say(io, "{s}  the planners took {d:.0}% of the rounds' time since the last line", .{
+            basename(folder),
+            100 * time_share,
+        });
+    }
+    progress.replans_ms_since_line = 0;
+    progress.working_ms_since_line = 0;
+    const characters: *const DeviceCharacters = device_characters orelse return;
+    if (characters.ways) |*ways| {
+        sayPlannerWays(io, folder, learner, ways);
+    }
+}
+
+// ---- SuperTrack's rounds ----
+
+/// Trains a SuperTrack run round after round until it must end (`superTrackEndState`); the state it ended in. A round,
+/// step by step: a judgement's waiting probe served (`serveJudgementAsk`); the characters act - on the device where
+/// they live there, each round's live get-ups given first with `live_loop` (`LiveGetUpLoop.serveRound`) - and the
+/// learner trains; the round's line logged (`superTrackRoundLine`), the tripwires judged once (`judgeTripwires`), its
+/// times kept (`keepRoundTimes`) and its counts added to the recent rounds (`addRecentRounds`); everything saved at
+/// the first round and every `save_minutes`, the policy file's play checked once a start, a checkpoint kept where one
+/// is due, the judgements advanced (`advanceSuperTrackJudgements`), and a progress line said when one is due, the
+/// planners' beside it (`sayPlannersSinceLine`). Memory: each round's paths and files in `arena_state`, reset every
+/// round; the logs grow in `progress` with `gpa`.
 fn trainSuperTrack(
     gpa: Allocator,
     io: Io,
@@ -2874,21 +12303,35 @@ fn trainSuperTrack(
     settings: lab.SuperTrackLearner,
     learner: *SuperTrackLearner,
     device_characters: ?*DeviceCharacters,
+    live_loop: ?*LiveGetUpLoop,
     progress: *SuperTrackProgress,
 ) !RunState {
     const save_minutes: f32 = run.controls.save_minutes;
+    // A run leaving early - an error, a refusal - leaves no judgement running behind it.
+    defer abandonSuperTrackJudgement(gpa, progress);
     while (true) {
         _ = arena_state.reset(.retain_capacity);
         const arena: Allocator = arena_state.allocator();
         if (try superTrackEndState(arena, io, folder, run.controls, learner, progress)) |end_state| {
+            // The judgement under way ends first: its iteration may be the end's.
+            try finishSuperTrackJudgement(gpa, io, progress, live_loop, learner);
+            // A run that ends at one of its limits is judged at its end, its policy then being the one its results are
+            // read from - unless judging is off, or no round has trained since the newest judgement (one due with the
+            // last round, or a finished run started again). Rounds, not minutes: the clock runs on through a
+            // judgement, so a judgement's minute is always behind the end's.
+            const ends_at_a_limit: bool = end_state == .finished;
+            const judges: bool = run.controls.judge.judgesEver();
+            const is_judged_at_this_iteration: bool = progress.judged_at_iteration == learner.training_rounds;
+            if (ends_at_a_limit and judges and !is_judged_at_this_iteration) {
+                try judgeSuperTrackNow(gpa, io, folder, learner, settings, progress, run.controls, live_loop);
+            }
             return end_state;
         }
         // The round, its two halves timed apart; its counts the totals' differences.
-        // The pushes' top follows the run's training hours, where the brake allows (`robot.PushTop`).
-        learner.fleet.tellTrainingHours(superTrackMinutes(progress) / 60.0);
-        // And the rates' schedule, when it is in hours (`robot_track_resident.Options.rate_decay_hours`).
-        learner.training_hours = learner.fleet.training_hours;
-        const before: RoundTotals = .of(learner, device_characters);
+        // The pushes' top follows the run's training hours, where the brake allows - from the training's take-off,
+        // for pushes that wait for it, read from the recent rounds' failures (`robot.PushTop`).
+        tellSuperTrackTraining(io, learner, progress);
+        const before: RoundTotals = .of(learner, device_characters, live_loop);
         const work_before: PipeWork = .of(learner, device_characters);
         const round_start: ClockReading = .now(progress.machine_share);
         const round_started_ms: f64 = round_start.wall_ms;
@@ -2896,71 +12339,60 @@ fn trainSuperTrack(
         const has_round_before: bool = progress.round_ended_ms > 0;
         const between_rounds_ms: f64 = if (has_round_before) round_started_ms - progress.round_ended_ms else 0;
         progress.clock.begin(round_started_ms);
-        // The round's acting: on the device where the run's characters live there, else on the CPU fleet.
+        // A judgement's live probe waiting on the learner's pipe is served first (`LiveRiseDesk`).
+        try serveJudgementAsk(gpa, progress, live_loop, learner);
+        // The round's acting: on the device where the run's characters live there - its live get-ups given first,
+        // where the run gives them, and their bodies' poses recorded through it - else on the CPU fleet.
         if (device_characters) |characters| {
-            try characters.act(gpa, learner, learner.options.collect, 1.0);
+            var recording: ?*robotgpu_host.PoseRecording = null;
+            if (live_loop) |loop| {
+                try loop.serveRound(gpa, io, characters, learner, progress.rounds);
+                recording = &loop.recording;
+            }
+            try characters.act(gpa, learner, learner.options.collect, 1.0, recording);
         } else {
             learner.act(learner.options.collect, 1.0);
         }
+        const training_rounds_before: u64 = learner.training_rounds;
         const acting_end: ClockReading = .now(progress.machine_share);
         learner.train();
         const training_end: ClockReading = .now(progress.machine_share);
-        const after: RoundTotals = .of(learner, device_characters);
+        const is_training_round: bool = learner.training_rounds > training_rounds_before;
+        const round_unix_seconds: i64 = native_os.wallClockSeconds(io);
+        const after: RoundTotals = .of(learner, device_characters, live_loop);
         progress.rounds += 1;
-        const steps_watched: u64 = after.steps_watched - before.steps_watched;
-        const pushes: u64 = after.pushes - before.pushes;
-        const push_speed_sum: f64 = after.push_speed_sum - before.push_speed_sum;
-        const planned_steps: u64 = after.planned_steps - before.planned_steps;
-        const returns: u64 = after.returns - before.returns;
-        const return_steps: u64 = after.return_steps_sum - before.return_steps_sum;
-        const teacher_plans: u64 = after.teacher_plans - before.teacher_plans;
-        const teacher_teaching_plans: u64 = after.teacher_teaching_plans - before.teacher_teaching_plans;
-        const teacher_advantage_sum: f64 = after.teacher_advantage_sum - before.teacher_advantage_sum;
-        const round_line: lab.SuperTrackLog.Line = .{
-            .round = progress.rounds,
-            .active_minutes = superTrackActiveMinutes(progress),
-            .training_minutes = superTrackMinutes(progress),
-            .steps_watched = steps_watched,
-            .failures = after.failures - before.failures,
-            .world_updates = learner.world_updates,
-            .policy_updates = learner.policy_updates,
-            .pushes = pushes,
-            .push_mean_speed = @floatCast(push_speed_sum / float64(@max(pushes, 1))),
-            .push_top_speed = learner.fleet.pushTopSpeed(),
-            .push_line_speed = learner.fleet.pushLineSpeed(),
-            .watched_pushes = after.watched_pushes - before.watched_pushes,
-            .watched_came_back = after.watched_came_back - before.watched_came_back,
-            .returns = returns,
-            .return_mean_seconds = float(return_steps) * learner.fleet.m.opt.timestep / float(@max(returns, 1)),
-            .flagged_share = flaggedShare(learner),
-            .mean_hazard = meanHazard(learner),
-            .planning_decisions = after.planning_decisions - before.planning_decisions,
-            .planned_step_share = float(planned_steps) / float(@max(steps_watched, 1)),
-            .planner_steps_watched = after.planner_steps_watched - before.planner_steps_watched,
-            .planner_failures = after.planner_failures - before.planner_failures,
-            .teacher_plans = teacher_plans,
-            .teacher_teaching_share = float(teacher_teaching_plans) / float(@max(teacher_plans, 1)),
-            .teacher_mean_advantage = @floatCast(teacher_advantage_sum / float64(@max(teacher_plans, 1))),
-            .teacher2_examples = learner.distillationExamples(),
-            .teacher3_examples = learner.fpo_example_count,
-            .critic_trust = learner.criticTrust(),
-            .label_share = learner.labelShare(),
-            .policy_rate_multiplier = learner.policyRateMultiplier(),
-            .label_updates = after.label_updates - before.label_updates,
-            .candidate_world_updates = after.candidate_world_updates - before.candidate_world_updates,
-            .lookaheads = after.lookaheads - before.lookaheads,
-            .labels_kept = after.labels_kept - before.labels_kept,
-            .labels_dropped_after_losses = after.labels_dropped_after_losses - before.labels_dropped_after_losses,
-            .skip_world_updates = after.skip_world_updates - before.skip_world_updates,
-            .gate_passes = learner.gate_passes_in_a_row,
-            .nonfinite_actions = after.nonfinite_actions - before.nonfinite_actions,
-            .mirrors_refused = after.mirrors_refused - before.mirrors_refused,
-            .windows_refused = after.windows_refused - before.windows_refused,
-            .acting_ms = @floatCast(acting_end.workingMsSince(round_start)),
-            .training_ms = @floatCast(training_end.workingMsSince(acting_end)),
-            .judging_ms = progress.pending_judging_ms,
-            .device = learner.device_stats,
-        };
+        // The characters' tracking as the round's last decision left it - on the device, where they live there.
+        const no_snapshot: robotgpu_host.Sim.TrackingSnapshot = .{ .reward_mean = 0, .body_error_rms = 0 };
+        const tracking: robotgpu_host.Sim.TrackingSnapshot = if (device_characters) |characters|
+            try characters.readTracking(gpa, learner)
+        else
+            no_snapshot;
+        // The student's lane as that decision left it: its gap to its teacher, and what the teacher read there.
+        const no_lane: robotgpu_host.Sim.StudentLaneSnapshot = .{};
+        const student_lane: robotgpu_host.Sim.StudentLaneSnapshot = if (device_characters) |characters|
+            try characters.readStudentLane(gpa, learner)
+        else
+            no_lane;
+        // The bound the policy's reading of a lane's action before is held in, for the next round's decisions: the
+        // size of the trackers' own actions as this round's last decision showed it. A run's first round holds at
+        // zero - the policy asked in the lane as at an episode's first decision.
+        if (device_characters) |characters| {
+            characters.simulator.setLaneActionHold(student_lane.others_action_peak);
+        }
+        const acting_ms: f64 = acting_end.workingMsSince(round_start);
+        const training_ms: f64 = training_end.workingMsSince(acting_end);
+        const round_line: lab.SuperTrackLog.Line = superTrackRoundLine(
+            learner,
+            progress,
+            before,
+            after,
+            live_loop,
+            tracking,
+            student_lane,
+            round_unix_seconds,
+            acting_ms,
+            training_ms,
+        );
         progress.pending_judging_ms = 0;
         try lab.SuperTrackLog.appendLine(gpa, &progress.log, round_line);
         // THE TRIPWIRES, once, after the first rounds (`lab.Tripwire`): a run that learns nothing ends here.
@@ -2968,29 +12400,20 @@ fn trainSuperTrack(
             progress.tripwire_fired = fired;
             return .failed_tripwire;
         }
-        // Where the round's time went: read once the device has done the round's last work.
-        const round_rested_ms: f64 = ClockReading.now(progress.machine_share).slept_ms - round_start.slept_ms;
-        const round_times: lab.RoundTimeLog.Line =
-            roundTimes(learner, device_characters, progress, between_rounds_ms, round_rested_ms, work_before);
-        try lab.RoundTimeLog.appendLine(gpa, &progress.times, round_times);
-        progress.last_round_times = round_times;
-        // Dispatches no timing mark covered leave the round's phases short of their time: said the first time.
-        if (round_times.untimed_dispatches > 0 and !progress.has_said_untimed) {
-            progress.has_said_untimed = true;
-            say(io, "geno_trainer: round {d}: {d} dispatches untimed - the timing marks ran out, and time.csv's " ++
-                "phases leave them out", .{ round_times.round, round_times.untimed_dispatches });
-        }
+        try keepRoundTimes(
+            gpa,
+            io,
+            learner,
+            device_characters,
+            progress,
+            round_start,
+            round_unix_seconds,
+            between_rounds_ms,
+            work_before,
+            is_training_round,
+        );
         progress.round_ended_ms = wgpu.nowMs();
-        progress.recent.add(round_line.steps_watched, round_line.failures);
-        progress.planner_recent.add(round_line.planner_steps_watched, round_line.planner_failures);
-        // And each clip's recent rounds, from the learner's per-clip counts.
-        for (0..learner.exposure_by_clip.len) |clip| {
-            const clip_steps: u64 = learner.exposure_by_clip[clip] - progress.clip_exposure_seen[clip];
-            const clip_failures: u64 = learner.failures_by_clip[clip] - progress.clip_failures_seen[clip];
-            progress.clip_recent[clip].add(clip_steps, clip_failures);
-            progress.clip_exposure_seen[clip] = learner.exposure_by_clip[clip];
-            progress.clip_failures_seen[clip] = learner.failures_by_clip[clip];
-        }
+        addRecentRounds(learner, progress, round_line);
         const minutes_since_save: f32 = superTrackMinutes(progress) - progress.saved_at_minutes;
         const is_save_due: bool = !progress.has_saved_this_start or minutes_since_save >= save_minutes;
         if (is_save_due) {
@@ -3007,10 +12430,11 @@ fn trainSuperTrack(
             }
             progress.has_checked_policy_this_start = true;
         }
-        const minutes: f32 = superTrackMinutes(progress);
-        const checkpoint_minutes: f32 = run.controls.checkpoint_minutes;
-        const minutes_since_checkpoint: f32 = minutes - progress.checkpointed_at_minutes;
-        const is_checkpoint_due: bool = checkpoint_minutes > 0 and minutes_since_checkpoint >= checkpoint_minutes;
+        // The checkpoints and the judgements by iteration, each once at its iteration (`lab.JudgeSchedule`).
+        const iteration: u64 = learner.training_rounds;
+        const checkpoint_every: u64 = run.controls.checkpoint_every_iterations;
+        const is_checkpoint_due: bool =
+            lab.keepsPolicyAt(checkpoint_every, iteration) and progress.checkpointed_at_iteration != iteration;
         if (is_checkpoint_due) {
             const checkpoint_start: ClockReading = .now(progress.machine_share);
             saveSuperTrackCheckpoint(arena, io, folder, learner, settings, progress) catch |err| switch (err) {
@@ -3019,28 +12443,32 @@ fn trainSuperTrack(
             };
             progress.paused_ms += ClockReading.now(progress.machine_share).workingMsSince(checkpoint_start);
         }
-        const judge_minutes: f32 = run.controls.judge_minutes;
-        const minutes_since_judgement: f32 = minutes - progress.judged_at_minutes;
-        const is_judgement_due: bool = judge_minutes > 0 and minutes_since_judgement >= judge_minutes;
-        if (is_judgement_due) {
-            const judging_start: ClockReading = .now(progress.machine_share);
-            try judgeSuperTrackPolicy(gpa, arena, io, folder, learner, settings, progress, run.controls.probe);
-            const judging_ms: f64 = ClockReading.now(progress.machine_share).workingMsSince(judging_start);
-            progress.pending_judging_ms = @floatCast(judging_ms);
-            progress.paused_ms += judging_ms;
-            noteSuperTrackSuccess(io, progress);
-            // Said at once as well as logged with the next round: what a judgement costs sets how often to judge.
-            const judging_seconds: f32 = progress.pending_judging_ms / 1000;
-            say(io, "judging and probing took {d:.1} s", .{judging_seconds});
-        }
+        try advanceSuperTrackJudgements(
+            gpa,
+            io,
+            folder,
+            learner,
+            settings,
+            progress,
+            run.controls,
+            live_loop,
+            iteration,
+        );
+        const reported_at_ms: f64 = progress.reported_at_ms;
         reportSuperTrack(io, report_interval_ms, folder, learner, progress);
+        const has_reported: bool = progress.reported_at_ms != reported_at_ms;
+        if (has_reported) {
+            sayPlannersSinceLine(io, folder, learner, settings, device_characters, progress);
+        }
     }
 }
 
-/// A SuperTrack run, once its parameters are accepted: the GPU and Geno set up, the fleet built on SuperTrack's
-/// training task, the servo measured on it, the clip's feature normaliser measured, the learner made - and carried on
-/// from the folder's state when it has one - then training until the run ends, and the last save. Errors and refusals
-/// end the run as `runTraining`'s do.
+// ---- A SuperTrack run ----
+//
+// Everything a SuperTrack run is made of before its first round: the fleet's options, the learner's layout measured
+// against its device, the characters put on the device, what the console says at the start - then the rounds
+// (`runSuperTrack`).
+
 /// Whether `err` is a learner's refusal of a buffer too small for it (`kit_mlp.KitLayout.checkFitsKit`).
 fn isBufferRefusal(err: anyerror) bool {
     return err == error.KitActivationsTooSmall or err == error.KitGradientsTooSmall or
@@ -3061,13 +12489,15 @@ fn sayBufferRefusal(io: Io, err: anyerror) void {
         "`geno_trainer --run=<folder> --layout` measures what it needs", .{ @errorName(err), capacity });
 }
 
-/// A SuperTrack run's training fleet (`track.Fleet.Options`): its characters, their replay and their task, the
-/// pushes, the returns and the curriculum, and how its physics runs - one definition for the run (`runSuperTrack`)
-/// and its layout alone (`measureSuperTrackLayout`). With several clips each character keeps its own
-/// (`track.ClipAssignment.by_character`), so a harder clip gets its share of the time. The physics' tasks are as many
-/// as the run asks, within `machine_share` of the machine's cores (`physicsThreads`).
+/// A SuperTrack run's training fleet (`track.Fleet.Options`): its characters, their replay and their task, the pushes,
+/// the returns and the curriculum, the speeds its references play at (the variants' `speed_range`), and how its physics
+/// runs - one definition for the run (`runSuperTrack`) and its layout alone (`measureSuperTrackLayout`). With several
+/// clips each character keeps its own (`track.ClipAssignment.by_character`), so a harder clip gets its share of the
+/// time. The physics' tasks are as many as the run asks, within `machine_share` of the machine's cores
+/// (`physicsThreads`).
 fn superTrackFleetOptions(
     settings: lab.SuperTrackLearner,
+    variants: lab.ClipVariants,
     body: *const GenoBody,
     clip_count: usize,
     machine_share: f32,
@@ -3078,10 +12508,14 @@ fn superTrackFleetOptions(
         .envs = settings.characters,
         .capacity = settings.replay_steps,
         .action_scale = settings.action_scale,
-        .task = lab.superTrackTrainingTask(settings),
+        .task = lab.superTrackTrainingTask(),
         // Geno's task exempts its feet from unexpected contact by name; the fleet resolves them through these.
         .body_names = body.imported.names,
         .pushes = settings.pushes,
+        .skips = settings.skips,
+        .blends = settings.blends,
+        .drift_starts = settings.drift_starts,
+        .fallen_starts = settings.fallen_starts,
         .aftermath_steps = settings.aftermath_steps,
         .aftermath_share = settings.aftermath_share,
         .return_steps = settings.return_steps,
@@ -3091,17 +12525,51 @@ fn superTrackFleetOptions(
         .physics_threads = physicsThreads(settings.physics_threads, machine_share),
         .decide_every = settings.decide_every,
         .max_steps = settings.max_steps,
+        .reference_speed_range = variants.speed_range,
     };
     return options;
+}
+
+/// A STAND-IN FOR A KINEMATIC FLOW's ROLLOUT before the flow has made it: `like`'s frames over and over, `frame_count`
+/// of them, with their inverse kinematics' residuals - what a run's tables are measured with
+/// (`measureSuperTrackLayout`) and never trained on. Memory: with `gpa`, the clip's own (`dance.Clip.deinit`).
+fn placeholderRollout(
+    gpa: Allocator,
+    like: *const dance.Clip,
+    frame_count: usize,
+) !dance.Clip {
+    const nq: usize = like.nq;
+    const targets: []f32 = try gpa.alloc(f32, frame_count * nq);
+    errdefer gpa.free(targets);
+    const residual: []f32 = try gpa.alloc(f32, frame_count);
+    errdefer gpa.free(residual);
+    const residual_body: []u32 = try gpa.alloc(u32, frame_count);
+    for (0..frame_count) |frame| {
+        const source: usize = frame % like.frame_count;
+        @memcpy(targets[frame * nq ..][0..nq], like.targets[source * nq ..][0..nq]);
+        residual[frame] = like.residual[source];
+        residual_body[frame] = like.residual_body[source];
+    }
+    const clip: dance.Clip = .{
+        .gpa = gpa,
+        .frame_count = frame_count,
+        .frame_time = like.frame_time,
+        .nq = nq,
+        .targets = targets,
+        .residual = residual,
+        .residual_body = residual_body,
+    };
+    return clip;
 }
 
 /// THE RUN's BUFFERS, MEASURED (`--layout`): the learner the run describes, built on the CPU twin of the kernels - no
 /// device - with what a run on the device adds to it (`DeviceCharacters`: the characters' acting rows, the teacher's
 /// candidates' recording and their rows), and how much of each kernel buffer it all needs, against this build's sizes
 /// (`zn_mlp_sizes_trainer.zig`). The device's strides are its simulator's layout for the run's worlds
-/// (`robotgpu.layoutFor`), with no arena's bound. Nothing is trained and the folder is not written: a recipe's fit is
-/// known before a night starts, on any machine. `finished` when every buffer holds what it needs; `refused` when one
-/// does not - the learner refuses it by the buffer's name.
+/// (`robotgpu.layoutFor`), with no arena's bound. A run tracking a kinematic flow's rollouts is measured with
+/// stand-ins as many and as long as its rollouts (`placeholderRollout`). Nothing is trained and the folder is not
+/// written: a recipe's fit is known before a night starts, on any machine. `finished` when every buffer holds what it
+/// needs; `refused` when one does not - the learner refuses it by the buffer's name.
 fn measureSuperTrackLayout(
     gpa: Allocator,
     io: Io,
@@ -3112,11 +12580,84 @@ fn measureSuperTrackLayout(
     try body.init(gpa);
     defer body.deinit();
     const model: *rbt.Model = &body.imported.model;
-    var run_clips: RunClips = try .init(gpa, &body, run.task.motion, run.task.variants);
+    // A run tracking a kinematic flow's rollouts holds them after the motion's clips, and they do not exist before the
+    // night: placeholders as many and as long as the recipe makes them stand in for them, so that every table is
+    // measured with the night's frames.
+    const reference: lab.ReferenceMotion = run.task.reference;
+    const tracks_rollouts: bool = reference.source == .kinematic_flow and reference.flow.then == .track_rollouts;
+    const placeholder_count: usize = if (tracks_rollouts) reference.flow.rollouts else 0;
+    var placeholders: FlowClips = try .init(gpa, placeholder_count);
+    var placeholders_made: usize = 0;
+    defer placeholders.deinitMade(gpa, placeholders_made);
+    const rollout_frames: usize = @round(reference.flow.rollout_seconds / body.clip.frame_time);
+    for (placeholders.clips, placeholders.labels, 0..) |*clip, *label, index| {
+        clip.* = try placeholderRollout(gpa, &body.clip, rollout_frames);
+        label.* = FlowClips.labelOf(gpa, index) catch |err| {
+            clip.deinit();
+            return err;
+        };
+        placeholders_made += 1;
+    }
+    const flow_clips: ?*const FlowClips = if (tracks_rollouts) &placeholders else null;
+    // The get-ups baked as ways, as many as the falls the flow rolls out at most, each as long as a rollout.
+    const bakes_getups: bool = reference.source == .kinematic_flow and reference.flow.getup_ways;
+    const getup_placeholder_count: usize = if (bakes_getups) reference.flow.rollouts else 0;
+    var getup_placeholders: FlowClips = try .init(gpa, getup_placeholder_count);
+    var getup_placeholders_made: usize = 0;
+    defer getup_placeholders.deinitMade(gpa, getup_placeholders_made);
+    for (getup_placeholders.clips, getup_placeholders.labels, 0..) |*clip, *label, index| {
+        clip.* = try placeholderRollout(gpa, &body.clip, rollout_frames);
+        label.* = allocPrint(gpa, "flow get-up {d:0>2}", .{index}) catch |err| {
+            clip.deinit();
+            return err;
+        };
+        getup_placeholders_made += 1;
+    }
+    const getups: ?*const FlowClips = if (bakes_getups) &getup_placeholders else null;
+    // The get-up database tracked: its takes copied as the run copies them - they exist before the night.
+    const database: lab.GetUpDatabase = run.task.getup_database;
+    var database_clips: ?FlowClips = null;
+    defer if (database_clips) |*made| {
+        made.deinit(gpa);
+    };
+    if (database.tracked) {
+        database_clips = try makeDatabaseClips(gpa, io, &body, database, run.task.variants.mirrored);
+    }
+    const database_made: ?*const FlowClips = if (database_clips) |*made| made else null;
+    // The kept rises made ways, as the run reads them - they exist before the night.
+    var kept_rise_clips: ?FlowClips = null;
+    defer if (kept_rise_clips) |*made| {
+        made.deinit(gpa);
+    };
+    if (run.task.kept_rises.isOn()) {
+        kept_rise_clips = try makeKeptRiseClips(gpa, io, &body, run.task.kept_rises, run.task.variants.mirrored);
+    }
+    const kept_rises_made: ?*const FlowClips = if (kept_rise_clips) |*made| made else null;
+    // The live get-ups' slots, as many and as long as the recipe makes them, at the takes' frame time - read from the
+    // minute's first take, whose skeleton and clock every take the flow reads has (`FlowPoseShape`).
+    const live: lab.LiveGetUps = reference.flow.live_getups;
+    const keeps_the_flow: bool = reference.source == .kinematic_flow and live.batch > 0;
+    const pose_shape: ?FlowPoseShape = if (keeps_the_flow) try .ofMinute(gpa) else null;
+    var live_slots: ?LiveSlots = null;
+    defer if (live_slots) |*slots| {
+        slots.deinit(gpa);
+    };
+    if (pose_shape) |shape| {
+        const slot_frames: usize = liveGetUpFrames(live, shape.frame_seconds);
+        live_slots = try LiveSlots.init(gpa, model, live.slots, slot_frames, shape.frame_seconds);
+    }
+    const slots_made: ?*const LiveSlots = if (live_slots) |*slots| slots else null;
+    const motion: lab.GenoMotion = run.task.motion;
+    const run_variants: lab.ClipVariants = run.task.variants;
+    var run_clips: RunClips =
+        try .init(gpa, &body, motion, run_variants, flow_clips, database_made, kept_rises_made, getups, slots_made);
     defer run_clips.deinit(gpa);
     const clips: []const *const dance.Clip = run_clips.clips;
+    say(io, "geno_trainer: --layout: {d} clips, {d} frames in all", .{ clips.len, run_clips.frameCount() });
     const whole_machine: f32 = 1;
-    const fleet_options: track.Fleet.Options = superTrackFleetOptions(settings, &body, clips.len, whole_machine);
+    const variants: lab.ClipVariants = run.task.variants;
+    const fleet_options: track.Fleet.Options =
+        superTrackFleetOptions(settings, variants, &body, clips.len, whole_machine);
     const fleet: *track.Fleet = try .init(gpa, model, clips, fleet_options);
     defer fleet.deinit();
     const normalizer: latent.Normalizer = try latent.measureClipNormalizer(gpa, model, clips);
@@ -3143,7 +12684,11 @@ fn measureSuperTrackLayout(
         const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
         defer tables.deinit(gpa);
         const world_counts: robotgpu.Counts = robotgpu.countsOf(model, candidate_count + character_count);
-        const counts: robotgpu.Counts = robotgpu.countsWithClips(world_counts, tables.clips);
+        const clip_counts: robotgpu.Counts = robotgpu.countsWithClips(world_counts, tables.clips);
+        // The planners' plan shape, as the run's simulator is made with it: its knots size every world's plan, its
+        // horizon every candidate's recorded lookahead.
+        const run_shape: robotgpu.SimShape = .{ .plan = teacher.planning.shape };
+        const counts: robotgpu.Counts = robotgpu.countsWithShape(clip_counts, run_shape);
         const unbounded: u32 = maxInt(u32);
         const no_bounds: robotgpu.Capacities = .{
             .world_f = unbounded,
@@ -3180,6 +12725,23 @@ fn measureSuperTrackLayout(
             try learner.acceptCandidateActing(candidate_count);
         }
     }
+    // The flow beside the tracker, laid after everything the learner uses as a run lays it (`LiveFlowLayout`).
+    if (pose_shape) |shape| {
+        var live_arena_state: ArenaAllocator = .init(gpa);
+        defer live_arena_state.deinit();
+        const live_arena: Allocator = live_arena_state.allocator();
+        var live_layout: z.kit_mlp.KitLayout = learner.buffers_used;
+        _ = try LiveFlowLayout.lay(live_arena, &live_layout, shape.width, shape.frame_seconds, reference.flow);
+        live_layout.checkFitsKit(zn_mlp) catch |err| {
+            say(io, "geno_trainer: --layout: the flow beside the tracker does not fit after the learner's", .{});
+            sayBufferRefusal(io, err);
+            return .refused;
+        };
+        const added_params: u32 = live_layout.params_floats - learner.buffers_used.params_floats;
+        say(io, "geno_trainer: --layout: the flow beside the tracker - {d} get-ups of {d:.1} s at once, {d} " ++
+            "parameters after the learner's", .{ live.batch, live.seconds, added_params });
+        learner.buffers_used = live_layout;
+    }
     const used: @FieldType(SuperTrackLearner, "buffers_used") = learner.buffers_used;
     say(io, "geno_trainer: --layout: activations {d} of {d} floats, their gradients {d} of {d}, " ++
         "parameters {d} of {d}, the replay's ring {d} of {d}", .{
@@ -3204,11 +12766,263 @@ fn measureSuperTrackLayout(
     return .finished;
 }
 
+/// THE SERVO's SECONDS TO A FAILURE on the training fleet (`ppo_track.secondsToFailure`; `runSuperTrack`), counted as
+/// the learner counts itself: `servo_steps` decisions of every one of `character_count` characters under zero
+/// actions, a step watched per character and a failure for each that fell - the training task's termination,
+/// SuperMimic's fall (`lab.superTrackTrainingTask`). Null where none fell. It also puts real steps in the fleet before
+/// the learner exists. Scratch from `gpa`, freed before the return.
+fn servoSecondsToFailure(
+    gpa: Allocator,
+    fleet: *track.Fleet,
+    character_count: usize,
+    servo_steps: usize,
+) !?f32 {
+    const zero_actions: []f32 = try gpa.alloc(f32, character_count * fleet.action_width);
+    defer gpa.free(zero_actions);
+    @memset(zero_actions, 0.0);
+    var servo_failures: u64 = 0;
+    for (0..servo_steps) |_| {
+        _ = fleet.step(zero_actions);
+        for (fleet.failures) |is_lost| {
+            if (is_lost) {
+                servo_failures += 1;
+            }
+        }
+    }
+    // A fleet's step is a decision: the decisions watched, over the decisions a second.
+    const decisions_per_second: f32 = 1.0 / fleet.decisionSeconds();
+    const servo_decisions_watched: u64 = character_count * servo_steps;
+    return ppo_track.secondsToFailure(servo_decisions_watched, servo_failures, decisions_per_second);
+}
+
+/// THE CHARACTERS PUT ON THE DEVICE (`lab.TrainingPhysics.device`; `runSuperTrack`), after the resume - the
+/// simulator's clock is the learner's count of acting steps, which the state file restores. First what the teacher's
+/// planners score and read by: the return's potential at the run's own clips' rates, where the run holds a get-up or
+/// a walk (`potentialAtTheClipsRates`), and THE WAYS' CODE where they have ways to choose among - its four directions
+/// on the body's own mirror of an action (`wayCodeDirectionsOf`). Then the simulator, made on the learner's own
+/// device and written into `out_characters` - the run's, which owns it from there and frees it - and on it THE WAYS
+/// BACK, where the teacher's planners choose them (`robotgpu_host.PlannerWays`): offered from the run's own clips -
+/// the flow's get-ups, the database's takes and the kept rises among them - each read from a candidate's noise
+/// along the code's directions, which the ways then own. A recipe the run cannot honour is said and refused
+/// (`error.RunRefused`): a body with no mirror for the ways' code, a window longer than a planner's lookahead, ways
+/// asked of clips that hold none. Memory: the characters with `gpa`, the caller's; every scratch freed before the
+/// return.
+fn putCharactersOnDevice(
+    gpa: Allocator,
+    io: Io,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    model: *const rbt.Model,
+    fleet: *track.Fleet,
+    learner: *SuperTrackLearner,
+    settings: lab.SuperTrackLearner,
+    progress: *const SuperTrackProgress,
+    run_clips: *const RunClips,
+    machine_share: *z.MachineShare,
+    out_characters: *?DeviceCharacters,
+) !void {
+    var teacher: lab.Teacher = settings.teacher;
+    const judged_labels: []const []const u8 = progress.clip_labels[0..progress.judged_clip_count];
+    const way_clips: ?track.WayClips = wayClipsOf(judged_labels, progress.mirrored_clip_count);
+    var way_code_directions: ?track.WayCodeDirections = null;
+    defer if (way_code_directions) |*directions| {
+        directions.deinit(gpa);
+    };
+    if (teacher.planners > 0) {
+        // THE PLANNERS' BUDGET, as the recipe sets them: their lookaheads' share of the simulated decisions
+        // (`lab.planningShareOf`), which the recipe's check has held within its budget.
+        const recipe_share: f32 = lab.planningShareOf(teacher, settings.characters);
+        const budget: lab.PlanningBudget = teacher.planning_budget;
+        say(io, "geno_trainer: the planners' lookaheads take {d:.0}% of the simulated decisions (the budget " ++
+            "{d:.0}% to {d:.0}%); their share of the rounds' time is said beside each progress line", .{
+            100 * recipe_share,
+            100 * budget.least,
+            100 * budget.most,
+        });
+        if (way_clips) |ways| {
+            const recipe_potential: rbt.ReturnPotential = teacher.planning.return_potential;
+            teacher.planning.return_potential = try potentialAtTheClipsRates(gpa, io, fleet, ways, recipe_potential);
+            const has_limb_stiffness: bool = settings.limb_stiffness;
+            const built: track.WayCodeDirections = wayCodeDirectionsOf(gpa, model, has_limb_stiffness) catch |err| {
+                // A body that has no such mirror is the run's own matter, known at its start.
+                const is_the_bodys_own: bool = err == error.BodyHasNoMirrorImage or
+                    err == error.JointAxisNotMirrored or
+                    err == error.ActionTooPlainForACode;
+                if (!is_the_bodys_own) {
+                    return err;
+                }
+                say(io, "geno_trainer: refused: the body's action has no mirror ({s}) - a way's side is read " ++
+                    "from a noise through it", .{@errorName(err)});
+                return error.RunRefused;
+            };
+            say(io, "geno_trainer: the ways' code - four directions of the action's {d} numbers, the side's " ++
+                "turned over by the body's mirror", .{built.width});
+            way_code_directions = built;
+        }
+    }
+    const simulator_started_ms: f64 = wgpu.nowMs();
+    const characters: DeviceCharacters =
+        DeviceCharacters.init(gpa, device, queue, fleet, learner, teacher) catch |err| {
+            if (err != error.WindowLongerThanLookahead) {
+                return err;
+            }
+            say(io, "geno_trainer: learner.supertrack.window: longer than a planner's lookahead - a window of the " ++
+                "candidates is drawn inside one lookahead", .{});
+            return error.RunRefused;
+        };
+    const simulator_seconds: f64 = (wgpu.nowMs() - simulator_started_ms) / 1000;
+    say(io, "geno_trainer: the simulator made - its tables, its buffers and its {d} kernels' pipelines - " ++
+        "in {d:.1} s", .{ robotgpu.kernels.len, simulator_seconds });
+    out_characters.* = characters;
+    const on_device: *DeviceCharacters = &out_characters.*.?;
+    on_device.simulator.pipe.shareMachine(machine_share);
+    if (teacher.ways and teacher.planners > 0) {
+        var ways_clips: track.WayClips = way_clips orelse {
+            say(io, "geno_trainer: refused: learner.supertrack.teacher.ways - the run's clips hold no get-up, walk " ++
+                "or run to make a way of", .{});
+            return error.RunRefused;
+        };
+        // The flow's get-ups baked as ways, the run's last clips: what the rule may rise by (`teacher.rise_from`).
+        // The get-up database's takes before them, where the run tracks them: motion capture the rule rises by as it
+        // rises by the motion's get-up. The kept rises between the two: what bodies really did, risen by beside the
+        // motion capture.
+        var getup_indices: [lab.FlowReference.most_rollouts]usize = undefined;
+        ways_clips.flow_rises = run_clips.getUpIndices(&getup_indices);
+        var database_indices: [lab.ClipVariants.most_sides * lab.GetUpDatabase.most_takes]usize = undefined;
+        ways_clips.database_rises = run_clips.databaseIndices(&database_indices);
+        var kept_indices: [lab.ClipVariants.most_sides * lab.KeptRises.most_rises]usize = undefined;
+        ways_clips.kept_rises = run_clips.keptRiseIndices(&kept_indices);
+        const rule: track.WayRule = .{ .rise_from = teacher.rise_from };
+        const planning: *const robotgpu_host.Planning = &on_device.planning.?;
+        const world_count: u32 = on_device.simulator.counts.world_count;
+        const directions: track.WayCodeDirections = way_code_directions.?;
+        const replans: track.WayReplans = teacher.way_replans;
+        const planner_ways: robotgpu_host.PlannerWays =
+            try .init(gpa, fleet, ways_clips, directions, planning, world_count, replans, rule);
+        on_device.ways = planner_ways;
+        way_code_directions = null;
+        say(io, "geno_trainer: the ways back - a planner coming back gives each candidate a way of the run's " ++
+            "clips, read from its noise, and lives its best whole; the rule rises by {s} ({d} of the flow's " ++
+            "get-ups, {d} of the get-up database's clips, {d} kept rises)", .{
+            @tagName(teacher.rise_from),
+            ways_clips.flow_rises.len,
+            ways_clips.database_rises.len,
+            ways_clips.kept_rises.len,
+        });
+    }
+    const simulator: *const robotgpu_host.Sim = &on_device.simulator;
+    say(io, "geno_trainer: the characters are simulated on the device - {d} worlds, {d} curriculum bins", .{
+        simulator.counts.world_count,
+        simulator.counts.curriculum_bin_total,
+    });
+    if (teacher.planners > 0) {
+        const candidate_count: u32 = teacher.planners * teacher.planning.candidates_per_planner;
+        say(io, "geno_trainer: the teacher - {d} planners among the characters, {d} candidates before them, a " ++
+            "replan every {d} decisions over {d}", .{
+            teacher.planners,
+            candidate_count,
+            teacher.planning.replan_interval,
+            simulator.counts.plan_horizon,
+        });
+    }
+    // The student's lane, where the run has one: which worlds are commanded by pose, and so follow no plan.
+    const pose_worlds: rbt.PoseCommandWorlds = simulator.pipe.params.options.poseCommandWorlds();
+    if (pose_worlds.count > 0) {
+        say(io, "geno_trainer: the student's lane - {d} characters commanded by pose, worlds {d} to {d}; the " ++
+            "planners are other characters", .{
+            pose_worlds.count,
+            pose_worlds.first,
+            pose_worlds.first + pose_worlds.count - 1,
+        });
+    }
+}
+
+/// THE RUN's FIRST LINES, before its first round (`runSuperTrack`): what the world model's output is, where it is not
+/// the change - a run's first lines tell an ablation's arms apart; how much of each kernel buffer the learner fills,
+/// so that a run near a limit is seen at its start, before it grows; the device's own envelope beside it - the most
+/// one buffer may bind, its memory, and the share the run's buffers take of it, the networks' and the simulator's
+/// where the characters live there (`has_device_characters`), made whole at this build's sizes whatever the run
+/// fills; the clips by kind; and the run itself.
+fn sayRunAtStart(
+    io: Io,
+    folder: []const u8,
+    run: lab.GenoRun,
+    settings: lab.SuperTrackLearner,
+    learner: *const SuperTrackLearner,
+    has_device_characters: bool,
+    run_clips: *const RunClips,
+    machine_share: *const z.MachineShare,
+) void {
+    switch (settings.world_output) {
+        .change => {},
+        .projected_state => say(io, "geno_trainer: the world model says a projected state, {d} decisions on - each " ++
+            "step 1/{d} of the way to it", .{ settings.projection_steps, settings.projection_steps }),
+        .projected_at_own_pace => say(io, "geno_trainer: the world model says a projected state, each feature at " ++
+            "its own pace - its typical change over its spread", .{}),
+    }
+    const used: @FieldType(SuperTrackLearner, "buffers_used") = learner.buffers_used;
+    const acts_share: f32 = float(used.acts_floats) / float(zn_mlp.acts_len);
+    const dacts_share: f32 = float(used.dacts_floats) / float(zn_mlp.dacts_len);
+    const params_share: f32 = float(used.params_floats) / float(zn_mlp.config.max);
+    const ring_share: f32 = float(used.ring_floats) / float(zn_mlp.ring_len);
+    say(io, "geno_trainer: buffers used - activations {d:.0}%, their gradients {d:.0}%, parameters {d:.0}%, " ++
+        "the replay's ring {d:.0}%", .{
+        100 * acts_share,
+        100 * dacts_share,
+        100 * params_share,
+        100 * ring_share,
+    });
+    const capabilities: vulkan_host.ComputeCapabilities = wgpu.computeCapabilities();
+    const megabyte: f32 = 1024 * 1024;
+    const binding_megabytes: f32 = float(capabilities.max_storage_binding_bytes) / megabyte;
+    const device_megabytes: f32 = float(capabilities.device_local_bytes) / megabyte;
+    const activations_megabytes: f32 = float(zn_mlp.acts_len) * @sizeOf(f32) / megabyte;
+    const ring_megabytes: f32 = float(zn_mlp.ring_len) * @sizeOf(f32) / megabyte;
+    say(io, "geno_trainer: the device binds {d:.0} MB in one buffer and holds {d:.0} MB; the activations take " ++
+        "{d:.0} MB, the replay's ring {d:.0} MB", .{
+        binding_megabytes,
+        device_megabytes,
+        activations_megabytes,
+        ring_megabytes,
+    });
+    const networks_megabytes: f32 = float(@sizeOf(zn_mlp.Buffers)) / megabyte;
+    const simulator_bytes: usize = if (has_device_characters) @sizeOf(robotgpu.Buffers) else 0;
+    const buffers_megabytes: f32 = networks_megabytes + float(simulator_bytes) / megabyte;
+    const memory_share: f32 = buffers_megabytes / @max(device_megabytes, 1);
+    say(io, "geno_trainer: the run's buffers take {d:.0} MB of the device's memory, {d:.0}% of it", .{
+        buffers_megabytes,
+        100 * memory_share,
+    });
+    if (memory_share > machine_share.share) {
+        say(io, "geno_trainer: that is more than the machine's share, {d:.0}% - the buffers' sizes are this " ++
+            "build's (`zn_mlp_sizes_trainer.zig`, `robotgpu_sizes.zig`)", .{100 * machine_share.share});
+    }
+    say(io, "geno_trainer: {d} clips, {d} judged, {d} mirror images, {d} flow rollouts, {d} of the get-up database, " ++
+        "{d} flow get-ups and {d} live get-up slots, {d} frames in all - the characters start on the clips from " ++
+        "clip {d}", .{
+        run_clips.clips.len,
+        run_clips.judged_count,
+        run_clips.mirrored_count,
+        run_clips.flow_count,
+        run_clips.database_count,
+        run_clips.getup_count,
+        run_clips.slot_count,
+        run_clips.frameCount(),
+        run_clips.firstTrainedClip(),
+    });
+    say(io, "geno_trainer: SuperTrack on the {s} in {s}, {d} characters", .{
+        run.task.motion.label(),
+        folder,
+        settings.characters,
+    });
+}
+
 /// A SUPERTRACK RUN, once its parameters are accepted: the GPU, Geno and the run's clips set up, the training fleet
-/// and the learner made, the folder's state resumed, the characters put on the device where the run asks, then
-/// training round after round until the run ends (`trainSuperTrack`), and the last save. Every pipe on the device -
-/// the learner's, the simulator's - keeps to `machine_share`, the physics' tasks within its share of the cores, and
-/// the run's clocks leave its rests out.
+/// and the learner made, the folder's state resumed, the characters put on the device where the run asks
+/// (`putCharactersOnDevice`), the run's first lines said (`sayRunAtStart`), then training round after round until
+/// the run ends (`trainSuperTrack`), and the last save. Every pipe on the device - the learner's, the simulator's -
+/// keeps to `machine_share`, the physics' tasks within its share of the cores, and the run's clocks leave its rests
+/// out. Errors and refusals end the run as `runTraining`'s do.
 fn runSuperTrack(
     gpa: Allocator,
     io: Io,
@@ -3242,23 +13056,119 @@ fn runSuperTrack(
         pipe_seconds,
     });
     if (!try checkKernelsAtStart(gpa, io, &pipe, kernel_check)) {
-        return .failed;
+        return .kernels_differ;
     }
+    try chooseDenseProducts(gpa, io, &pipe, run.controls.dense_products, kernel_check);
     pipe.shareMachine(machine_share);
 
     var body: GenoBody = undefined;
     try body.init(gpa);
     defer body.deinit();
     const model: *rbt.Model = &body.imported.model;
+    // A run that makes a kinematic flow's motion: the flow's phase first, on this pipe, before the learner lays its
+    // own buffers out (`runFlowPhase`) - or its rollouts read back, when the run resumes after it. Its rollouts are
+    // the clips tracked (`track_rollouts`), or only written beside the motion's own (`track_mocap`); its get-ups baked
+    // as ways, where it bakes them, are the run's last clips (`lab.FlowReference.getup_ways`).
+    var phase_clips: ?FlowPhaseClips = null;
+    defer if (phase_clips) |*made| {
+        made.deinit(gpa);
+    };
+    const reference: lab.ReferenceMotion = run.task.reference;
+    const database: lab.GetUpDatabase = run.task.getup_database;
+    if (reference.source == .kinematic_flow) {
+        phase_clips = try runFlowPhase(gpa, io, folder, &pipe, &body, reference.flow, database);
+    }
+    // THE FLOW KEPT FOR THE TRACKER (`lab.LiveGetUps`), from the run's own flow file - before the learner lays its
+    // networks out, while the pipe's buffers are the flow's to encode the takes in (`keptFlowOf`).
+    const keeps_the_flow: bool = reference.source == .kinematic_flow and reference.flow.live_getups.batch > 0;
+    var flow_kept: ?FlowKept = null;
+    defer if (flow_kept) |*kept| {
+        kept.deinit(gpa);
+    };
+    if (keeps_the_flow) {
+        flow_kept = try keptFlowOf(gpa, io, folder, &pipe, &body, reference.flow, database);
+        try writeKeptFlow(gpa, io, folder, &flow_kept.?);
+    }
+    const tracks_rollouts: bool = reference.source == .kinematic_flow and reference.flow.then == .track_rollouts;
+    var flow_clips_made: ?*const FlowClips = null;
+    var getups_made: ?*const FlowClips = null;
+    if (phase_clips) |*made| {
+        flow_clips_made = if (tracks_rollouts) &made.rollouts else null;
+        getups_made = &made.getups;
+    }
+    // The get-up database, where the tracker tracks it: its takes copied onto Geno, each with its mirror image where
+    // the run trains the motion's (`makeDatabaseClips`).
+    var database_clips: ?FlowClips = null;
+    defer if (database_clips) |*made| {
+        made.deinit(gpa);
+    };
+    if (database.tracked) {
+        database_clips = try makeDatabaseClips(gpa, io, &body, database, run.task.variants.mirrored);
+    }
+    const database_made: ?*const FlowClips = if (database_clips) |*made| made else null;
+    // The kept rises made ways, where the recipe reads them (`makeKeptRiseClips`).
+    var kept_rise_clips: ?FlowClips = null;
+    defer if (kept_rise_clips) |*made| {
+        made.deinit(gpa);
+    };
+    if (run.task.kept_rises.isOn()) {
+        kept_rise_clips = try makeKeptRiseClips(gpa, io, &body, run.task.kept_rises, run.task.variants.mirrored);
+    }
+    const kept_rises_made: ?*const FlowClips = if (kept_rise_clips) |*made| made else null;
     // The run's clips: the first of Geno's, as many as its motion names (`lab.GenoMotion.clipLabels`), then their
     // variants (`RunClips`) - with several, each character keeping its own (`track.ClipAssignment.by_character`), so
-    // a harder clip gets its share of the time.
-    var run_clips: RunClips = try .init(gpa, &body, run.task.motion, run.task.variants);
+    // a harder clip gets its share of the time - then a flow's rollouts, the database's takes, the kept rises, and
+    // last the flow's get-ups baked as ways.
+    // The live get-ups' slots, the run's last clips (`LiveSlots`): as many as the recipe asks, each a live get-up's
+    // frames at the takes' frame time. They outlive the fleet, which holds their clips.
+    var live_slots: ?LiveSlots = null;
+    defer if (live_slots) |*slots| {
+        slots.deinit(gpa);
+    };
+    if (flow_kept) |*kept| {
+        const live: lab.LiveGetUps = reference.flow.live_getups;
+        const frame_seconds: f32 = kept.pose_statistics.frame_seconds;
+        const slot_frames: usize = liveGetUpFrames(live, frame_seconds);
+        live_slots = try LiveSlots.init(gpa, model, live.slots, slot_frames, frame_seconds);
+    }
+    const slots_made: ?*const LiveSlots = if (live_slots) |*slots| slots else null;
+    const motion: lab.GenoMotion = run.task.motion;
+    const run_variants: lab.ClipVariants = run.task.variants;
+    var run_clips: RunClips = try .init(
+        gpa,
+        &body,
+        motion,
+        run_variants,
+        flow_clips_made,
+        database_made,
+        kept_rises_made,
+        getups_made,
+        slots_made,
+    );
     defer run_clips.deinit(gpa);
+    if (live_slots) |*slots| {
+        slots.first_clip = run_clips.firstSlotClip();
+    }
     const clips: []const *const dance.Clip = run_clips.clips;
     const clip_labels: []const []const u8 = run_clips.labels;
     const character_count: usize = settings.characters;
-    const fleet_options: track.Fleet.Options = superTrackFleetOptions(settings, &body, clips.len, machine_share.share);
+    const variants: lab.ClipVariants = run.task.variants;
+    const share: f32 = machine_share.share;
+    var fleet_options: track.Fleet.Options = superTrackFleetOptions(settings, variants, &body, clips.len, share);
+    // A run tracking a flow's rollouts starts its characters on them alone: the motion capture before them is the
+    // judge's (`RunClips.firstTrainedClip`); a run with get-ups baked as ways never starts on them, its last clips.
+    fleet_options.first_trained_clip = run_clips.firstTrainedClip();
+    fleet_options.trained_clip_end = run_clips.trainedClipEnd();
+    // The starts held for the judged clips and their mirror images, where the run trains on them: a run tracking a
+    // flow's rollouts keeps its judged clips for the judge alone.
+    const holds_judged_starts: bool = settings.judged_start_share > 0;
+    if (holds_judged_starts and run_clips.firstTrainedClip() > 0) {
+        say(io, "geno_trainer: refused: learner.supertrack.judged_start_share: this run trains on a flow's " ++
+            "rollouts, its judged clips the judge's alone - no start is held for them", .{});
+        return .refused;
+    }
+    fleet_options.judged_start_share = settings.judged_start_share;
+    fleet_options.judged_clip_end = run_clips.judgedClipEnd();
     const fleet: *track.Fleet = try .init(gpa, model, clips, fleet_options);
     // The physics' tasks on the trainer's own threads: the same numbers, sooner.
     fleet.physics_io = io;
@@ -3268,14 +13178,20 @@ fn runSuperTrack(
     var progress: SuperTrackProgress = .{
         .clip_labels = clip_labels,
         .judged_clip_count = run_clips.judged_count,
+        .mirrored_clip_count = run_clips.mirrored_count,
         .kept_state_checkpoints = run.controls.kept_state_checkpoints,
         .machine_share = machine_share,
+        .minutes_a_round = run.controls.minutes_a_round,
     };
     const clips_fit: bool = clips.len <= SuperTrackProgress.most_clips;
     assertf(clips_fit, @src(), "{d} clips; the progress keeps {d}", .{ clips.len, SuperTrackProgress.most_clips });
     defer progress.log.deinit(gpa);
     defer progress.judgements.deinit(gpa);
     defer progress.recoveries.deinit(gpa);
+    defer progress.student_judgements.deinit(gpa);
+    defer progress.student_recoveries.deinit(gpa);
+    defer progress.student_one_step_judgements.deinit(gpa);
+    defer progress.returns.deinit(gpa);
     defer progress.times.deinit(gpa);
     defer if (progress.tripwire_start) |start| {
         gpa.free(start.parameters);
@@ -3285,39 +13201,39 @@ fn runSuperTrack(
     };
     try progress.log.appendSlice(gpa, lab.SuperTrackLog.header);
     try progress.times.appendSlice(gpa, lab.RoundTimeLog.header);
-    // The servo alone on the training fleet, counted as the learner counts itself: a step watched per character and
-    // a failure for each that lost the reference. It also puts real steps in the replay before the learner exists.
-    const zero_actions: []f32 = try gpa.alloc(f32, character_count * fleet.action_width);
-    defer gpa.free(zero_actions);
-    @memset(zero_actions, 0.0);
+    // The servo alone on the training fleet first, the baseline the learner's falls are read against.
     const servo_steps: usize = 200;
-    var servo_failures: u64 = 0;
-    for (0..servo_steps) |_| {
-        _ = fleet.step(zero_actions);
-        for (fleet.failures) |is_lost| {
-            if (is_lost) {
-                servo_failures += 1;
-            }
-        }
-    }
-    // A fleet's step is a decision: the decisions watched, over the decisions a second.
-    const decisions_per_second: f32 = 1.0 / fleet.decisionSeconds();
-    const servo_decisions_watched: u64 = character_count * servo_steps;
-    progress.servo_seconds_to_failure = ppo_track.secondsToFailure(
-        servo_decisions_watched,
-        servo_failures,
-        decisions_per_second,
-    );
+    progress.servo_seconds_to_failure = try servoSecondsToFailure(gpa, fleet, character_count, servo_steps);
     // The features' normaliser from the reference clips themselves (SuperTrack's way) - over every clip of the run,
-    // so the get-up's lying and the dance's steps are both typical to it: fixed before the first step. A resumed run
-    // takes the one its state file saved instead.
-    const normalizer: latent.Normalizer = try latent.measureClipNormalizer(gpa, model, clips);
+    // so the get-up's lying and the dance's steps are both typical to it: fixed before the first step. The live
+    // get-ups' slots are left out: they hold a standing pose until their first get-up, and get-ups like the database's
+    // after. A resumed run takes the one its state file saved instead.
+    const measured_clips: []const *const dance.Clip = clips[0..run_clips.firstSlotClip()];
+    const normalizer: latent.Normalizer = try latent.measureClipNormalizer(gpa, model, measured_clips);
     defer gpa.free(normalizer.mean);
     defer gpa.free(normalizer.spread);
+    // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
+    // and in a flow's run the flow's phase and the flow kept for the live get-ups - each laying its regions from offset
+    // 0, as the learner will. Whatever the learner reserves and never writes - a statistic of a part it lacks - would
+    // read their numbers: the seventh night's log read the flow's weights there. Cleared, the learner starts as it
+    // does on a fresh device.
+    z.kit_mlp.clearBuffers(zn_mlp, &pipe);
     const learner: *SuperTrackLearner = try .init(gpa, &pipe, fleet, normalizer, settings.options());
     defer learner.deinit();
-    if (!try resumeSuperTrack(gpa, arena, io, folder, learner, &progress)) {
-        return .refused;
+    // The folder's state carried on from; or, at the run's first start, another run's tracker where the recipe
+    // names one (`lab.SuperTrackLearner.start_from`) - never over a run's own state.
+    const resume_outcome: ResumeOutcome = try resumeSuperTrack(gpa, arena, io, folder, learner, &progress);
+    switch (resume_outcome) {
+        .refused => return .refused,
+        .resumed => {},
+        .first_start => if (settings.start_from.len > 0) {
+            startTrackerFromFile(gpa, arena, io, learner, settings.start_from) catch |err| {
+                if (err == error.StartFileRefused) {
+                    return .refused;
+                }
+                return err;
+            };
+        },
     }
     // The characters on the device, when the run asks for them (`lab.TrainingPhysics.device`): the simulator on the
     // learner's own device, after the resume - its clock is the learner's count of acting steps, which the state
@@ -3327,39 +13243,70 @@ fn runSuperTrack(
         characters.deinit(gpa);
     };
     if (settings.physics == .device) {
-        const teacher: lab.Teacher = settings.teacher;
-        const simulator_started_ms: f64 = wgpu.nowMs();
-        const characters: DeviceCharacters =
-            DeviceCharacters.init(gpa, device, queue, fleet, learner, teacher) catch |err| {
-                if (err != error.WindowLongerThanLookahead) {
-                    return err;
-                }
-                say(io, "geno_trainer: learner.supertrack.window: longer than a planner's lookahead - a window " ++
-                    "of the candidates is drawn inside one lookahead", .{});
+        putCharactersOnDevice(
+            gpa,
+            io,
+            device,
+            queue,
+            model,
+            fleet,
+            learner,
+            settings,
+            &progress,
+            &run_clips,
+            machine_share,
+            &characters_on_device,
+        ) catch |err| {
+            if (err == error.RunRefused) {
                 return .refused;
-            };
-        const simulator_seconds: f64 = (wgpu.nowMs() - simulator_started_ms) / 1000;
-        say(io, "geno_trainer: the simulator made - its tables, its buffers and its {d} kernels' pipelines - " ++
-            "in {d:.1} s", .{ robotgpu.kernels.len, simulator_seconds });
-        characters_on_device = characters;
-        characters_on_device.?.simulator.pipe.shareMachine(machine_share);
-        const simulator: *const robotgpu_host.Sim = &characters_on_device.?.simulator;
-        const candidate_count: u32 = teacher.planners * teacher.planning.candidates_per_planner;
-        say(io, "geno_trainer: the characters are simulated on the device - {d} worlds, {d} curriculum bins", .{
-            simulator.counts.world_count,
-            simulator.counts.curriculum_bin_total,
-        });
-        if (teacher.planners > 0) {
-            say(io, "geno_trainer: the teacher - {d} planners among the characters, {d} candidates before them, " ++
-                "a replan every {d} decisions over {d}", .{
-                teacher.planners,
-                candidate_count,
-                teacher.planning.replan_interval,
-                simulator.counts.plan_horizon,
-            });
-        }
+            }
+            return err;
+        };
     }
     const device_characters: ?*DeviceCharacters = if (characters_on_device) |*characters| characters else null;
+    // THE FLOW BESIDE THE TRACKER (`LiveFlow`): the kept flow laid after everything the learner uses, now that its
+    // acting rows and its candidates' are laid too - and tried at once on lying frames of the takes.
+    var live_flow: ?LiveFlow = null;
+    defer if (live_flow) |*beside| {
+        beside.deinit();
+    };
+    if (flow_kept) |*kept| {
+        live_flow = try layLiveFlow(gpa, io, &pipe, learner, kept, reference.flow);
+        try tryLiveFlowOnTheTakes(&live_flow.?, gpa, io, &pipe);
+    }
+    // THE LIVE GET-UPS' LOOP (`LiveGetUpLoop`), once a round from the first: the characters live on the device (the
+    // ways' machinery is the teacher's planners', and they look ahead there), the slots in the run's clips.
+    var live_loop: ?LiveGetUpLoop = null;
+    defer if (live_loop) |*loop| {
+        loop.deinit(gpa);
+    };
+    if (live_flow) |*beside| {
+        const characters: *DeviceCharacters = device_characters orelse {
+            say(io, "geno_trainer: refused: task.reference.flow.live_getups - the characters live on the device " ++
+                "(learner.supertrack.physics .device)", .{});
+            return .refused;
+        };
+        const slots: *LiveSlots = &live_slots.?;
+        const teacher: lab.Teacher = settings.teacher;
+        const simulator: *const robotgpu_host.Sim = &characters.simulator;
+        live_loop = try LiveGetUpLoop.init(gpa, io, folder, &body, beside, slots, learner, teacher, simulator);
+        // A rise on a slot is a live one, in the rises' counts by origin (`track.RiseOrigin`).
+        if (characters.ways) |*planner_ways| {
+            planner_ways.first_slot_clip = slots.first_clip;
+        }
+        const live_getups: lab.LiveGetUps = reference.flow.live_getups;
+        say(io, "geno_trainer: the live get-ups - a round's still falls given up to {d} get-ups of {d:.1} s, each " ++
+            "the best of {d} sampled and {d} baked on Geno, in {d} slots, each busy while its character plays it " ++
+            "and {d} decisions after", .{
+            live_getups.bodiesPerBatch(),
+            live_getups.seconds,
+            live_getups.candidates,
+            live_getups.bakedCount(),
+            slots.states.len,
+            slots.span_decisions,
+        });
+    }
+    const live_loop_now: ?*LiveGetUpLoop = if (live_loop) |*loop| loop else null;
     // THE RUN's TIME (`lab.RoundTimeLog`): both pipes time their dispatches on the device - by phase, or one by one
     // for a run that asks for its kernels' times - and the learner and the simulator tell the host's clock each
     // phase they enter.
@@ -3390,63 +13337,10 @@ fn runSuperTrack(
         }
         say(io, "geno_trainer: every dispatch is timed - kernel_times.csv, written with each save", .{});
     }
-    // How much of each kernel buffer the learner fills: a run near a limit is seen at its start, before it grows.
-    const used: @FieldType(SuperTrackLearner, "buffers_used") = learner.buffers_used;
-    const acts_share: f32 = float(used.acts_floats) / float(zn_mlp.acts_len);
-    const dacts_share: f32 = float(used.dacts_floats) / float(zn_mlp.dacts_len);
-    const params_share: f32 = float(used.params_floats) / float(zn_mlp.config.max);
-    const ring_share: f32 = float(used.ring_floats) / float(zn_mlp.ring_len);
-    say(io, "geno_trainer: buffers used - activations {d:.0}%, their gradients {d:.0}%, parameters {d:.0}%, " ++
-        "the replay's ring {d:.0}%", .{
-        100 * acts_share,
-        100 * dacts_share,
-        100 * params_share,
-        100 * ring_share,
-    });
-    // The device's own envelope, beside it: the most one buffer may bind, and its memory.
-    const capabilities: vulkan_host.ComputeCapabilities = wgpu.computeCapabilities();
-    const megabyte: f32 = 1024 * 1024;
-    const binding_megabytes: f32 = float(capabilities.max_storage_binding_bytes) / megabyte;
-    const device_megabytes: f32 = float(capabilities.device_local_bytes) / megabyte;
-    const activations_megabytes: f32 = float(zn_mlp.acts_len) * @sizeOf(f32) / megabyte;
-    const ring_megabytes: f32 = float(zn_mlp.ring_len) * @sizeOf(f32) / megabyte;
-    say(io, "geno_trainer: the device binds {d:.0} MB in one buffer and holds {d:.0} MB; the activations take " ++
-        "{d:.0} MB, the replay's ring {d:.0} MB", .{
-        binding_megabytes,
-        device_megabytes,
-        activations_megabytes,
-        ring_megabytes,
-    });
-    // The device's memory the run's buffers take - the networks', and the simulator's where the characters live
-    // there: made whole at this build's sizes, whatever the run fills - against the device's, and its share.
-    const networks_megabytes: f32 = float(@sizeOf(zn_mlp.Buffers)) / megabyte;
-    const simulator_bytes: usize = if (device_characters != null) @sizeOf(robotgpu.Buffers) else 0;
-    const buffers_megabytes: f32 = networks_megabytes + float(simulator_bytes) / megabyte;
-    const memory_share: f32 = buffers_megabytes / @max(device_megabytes, 1);
-    say(io, "geno_trainer: the run's buffers take {d:.0} MB of the device's memory, {d:.0}% of it", .{
-        buffers_megabytes,
-        100 * memory_share,
-    });
-    if (memory_share > machine_share.share) {
-        say(io, "geno_trainer: that is more than the machine's share, {d:.0}% - the buffers' sizes are this " ++
-            "build's (`zn_mlp_sizes_trainer.zig`, `robotgpu_sizes.zig`)", .{100 * machine_share.share});
-    }
-    // The clips: how many, their frames, and the variants among them.
-    const variant_count: usize = clips.len - run_clips.judged_count;
-    say(io, "geno_trainer: {d} clips, {d} judged and {d} variants, {d} frames in all", .{
-        clips.len,
-        run_clips.judged_count,
-        variant_count,
-        run_clips.frameCount(),
-    });
-    say(io, "geno_trainer: SuperTrack on the {s} in {s}, {d} characters", .{
-        run.task.motion.label(),
-        folder,
-        character_count,
-    });
+    sayRunAtStart(io, folder, run, settings, learner, device_characters != null, &run_clips, machine_share);
     progress.started = .now(progress.machine_share);
     progress.saved_at_minutes = progress.minutes_before_this_start;
-    progress.checkpointed_at_minutes = progress.minutes_before_this_start;
+    progress.checkpointed_at_iteration = learner.training_rounds;
 
     const end_state: RunState = try trainSuperTrack(
         gpa,
@@ -3458,6 +13352,7 @@ fn runSuperTrack(
         settings,
         learner,
         device_characters,
+        live_loop_now,
         &progress,
     );
     _ = arena_state.reset(.retain_capacity);
@@ -3488,15 +13383,814 @@ fn runSuperTrack(
     return .finished;
 }
 
+/// Whether `share` is a share of the machine a run can take (`--machine-share`): above 0, at most 1.
+fn isMachineShare(share: f32) bool {
+    return share > 0 and share <= 1;
+}
+
+/// What `settleForHours` changed, for `undo` as the program ends.
+const SettledForHours = struct {
+    console_mode: ?native_os.ConsoleMode,
+
+    /// Gives the computer back its sleep, and the console its mode.
+    fn undo(settled: SettledForHours) void {
+        native_os.letComputerSleep();
+        if (settled.console_mode) |mode| {
+            native_os.restoreConsoleMode(mode);
+        }
+    }
+};
+
+/// A PROGRAM LEFT ALONE FOR HOURS (`native_os`): the computer kept awake while it runs - its screen still free to turn
+/// off and its session to lock - the program out of power throttling, and the console's QuickEdit off, so that neither
+/// sleep, a locked session nor a stray click stops or slows it; each undone by `SettledForHours.undo` as the program
+/// ends. Said in one line after `opening` ("started"), with the date and time, which the console's later notes and the
+/// logs' rows are read against.
+fn settleForHours(io: Io, opening: []const u8) SettledForHours {
+    const is_kept_awake: bool = native_os.keepComputerAwake();
+    const is_unthrottled: bool = native_os.optOutOfPowerThrottling();
+    const console_mode: ?native_os.ConsoleMode = native_os.turnOffConsoleQuickEdit();
+    var started_buffer: [native_os.DateAndTime.most_text_bytes]u8 = undefined;
+    const started: []const u8 = native_os.dateAndTimeNow(io).text(&started_buffer);
+    const awake_note: []const u8 = if (is_kept_awake)
+        "the computer kept awake while it runs"
+    else
+        "the computer's sleep left to its settings";
+    const throttling_note: []const u8 = if (is_unthrottled)
+        "the program out of power throttling"
+    else
+        "its power throttling left to the system";
+    const quick_edit_note: []const u8 = if (console_mode != null)
+        "the console's QuickEdit off"
+    else
+        "no QuickEdit to turn off";
+    say(io, "geno_trainer: {s} {s} - {s}, {s}, {s}", .{
+        opening,
+        started,
+        awake_note,
+        throttling_note,
+        quick_edit_note,
+    });
+    const settled: SettledForHours = .{ .console_mode = console_mode };
+    return settled;
+}
+
+// ---- The night's queue ----
+//
+// A night trains several runs one after another, on a computer nobody watches. The queue (`--queue=<folder>`) is this
+// program started once for all of them: it trains every run folder of the night's folder - the folders holding a
+// `run.zon` - in the order of their names, each by a trainer of its own, this program again as `geno_trainer
+// --run=<folder>`, and after each start decides what comes next as a person at the computer would. The trainer's exit
+// and the state its run's status says after it give the start's verdict (`lab.startVerdict`):
+//
+//     the trainer's end                        its verdict        what the queue does
+//     exit 0, the status finished              finished           the next run
+//     exit 0, the status stopped               stopped            the queue's end if its deadline stopped the run;
+//                                                                 the next run if a person's stop file did
+//     exit 1                                   refused            the next run
+//     exit 4                                   kernels_differ     the same run at once, its kernels' check skipped
+//     exit 2, the status naming its failure    failed_itself      the next run: started again, it would fail again
+//     anything else: exit 2 still training,    failed_machine     the same run after a minute, three times at most,
+//       a crash, a signal, a silent trainer                       then the next run
+//
+// The queue passes on everything a trainer says - to its own console, and into the run's `console.txt`, each start
+// under a line with its date and time - and keeps its own log of the starts and ends, `queue.txt` in the night's
+// folder. At its deadline (`--hours`) it asks the running trainer to stop through the run's `stop` file - the trainer
+// saves and ends, as it would for a person - and starts nothing more. A run whose status says it is done - finished,
+// or failed of its own - is passed over, so a queue started again after an interruption carries on where the night
+// stood, each run from its own folder.
+
+/// THE QUEUE's CHOICES (`runQueue`): how often a run that failed for the machine's sake starts again, how long the
+/// queue waits on a trainer, and how often it looks at one.
+const QueueSettings = struct {
+    /// How many times one run that failed for the machine's sake (`lab.StartVerdict.failed_machine`) is started
+    /// again, at most: a fault that comes back every time is the run's own, and the night goes on without it.
+    most_restarts: u32 = 3,
+    /// The wait before such a start: long enough for a device whose driver reset itself to come back.
+    restart_wait_seconds: u32 = 60,
+    /// A trainer silent this long is held hung: ended, and counted as failed for the machine's sake. A trainer says
+    /// something every few seconds (`--report-seconds`); its longest silences - its start's pipelines, a judgement -
+    /// last minutes.
+    most_silent_minutes: u32 = 20,
+    /// How long a trainer asked to stop at the deadline has to save and end before the queue ends it.
+    stop_grace_minutes: u32 = 15,
+    /// How often the queue looks at the deadline and at the trainer's silence while the trainer says nothing.
+    look_milliseconds: u32 = 1000,
+    /// The room made for a trainer's output between two looks: a stream's buffer grows past it only for a longer
+    /// line.
+    stream_room_bytes: usize = 64 * 1024,
+};
+
+/// What the queue gives every trainer it starts, as the queue itself was given them.
+const TrainerOptions = struct {
+    machine_share: f32,
+    report_seconds: f32,
+    /// Every run's dry run (`--dry-run`) rather than the run: its status read from the run's dry-run folder, its
+    /// output kept in the run's `dry_run_console.txt`, and no run passed over as done.
+    dry_run: bool,
+};
+
+/// Why the queue ended a trainer itself (`TrainerEnd`).
+const EndedByQueue = enum {
+    /// It did not: the trainer ended on its own.
+    no,
+    /// It said nothing for `QueueSettings.most_silent_minutes`.
+    silence,
+    /// Asked to stop at the deadline, it had not ended after `QueueSettings.stop_grace_minutes`.
+    stop_unheeded,
+};
+
+/// How one start of a trainer ended (`trainOnce`).
+const TrainerEnd = struct {
+    /// Its exit code; null when it ended without one - by a signal, or ended by the queue.
+    exit_code: ?u8,
+    /// Whether the queue asked it to stop, at the deadline, while it ran.
+    was_asked_to_stop: bool,
+    ended_by_queue: EndedByQueue,
+    /// The start's time on the wall clock.
+    wall_seconds: i64,
+};
+
+/// How a run of the queue came out, for the queue's last lines.
+const QueueOutcome = enum {
+    /// Its status said it was done when the queue came to it: not started.
+    done_before,
+    finished,
+    /// Stopped at the queue's deadline, its state saved.
+    stopped_at_deadline,
+    /// Stopped by its stop file, made by a person.
+    stopped_by_its_file,
+    refused,
+    failed_itself,
+    /// Failed for the machine's sake, as many times as a run is started again.
+    given_up,
+    /// Failed for the machine's sake as the deadline came - ended by the queue, or waiting to start again.
+    failed_at_deadline,
+    /// The deadline came before it.
+    not_reached,
+
+    fn text(outcome: QueueOutcome) []const u8 {
+        return switch (outcome) {
+            .done_before => "done before the queue came to it",
+            .finished => "finished",
+            .stopped_at_deadline => "stopped at the deadline, its state saved",
+            .stopped_by_its_file => "stopped by its stop file",
+            .refused => "refused - its reason in its console",
+            .failed_itself => "failed of its own - its status names why",
+            .given_up => "given up after failing as often as a run starts again",
+            .failed_at_deadline => "failed as the deadline came",
+            .not_reached => "not reached before the deadline",
+        };
+    }
+};
+
+/// One run of the queue as `trainQueuedRun` leaves it.
+const QueuedRun = struct {
+    outcome: QueueOutcome,
+    /// The times the queue started its trainer.
+    starts: u32,
+    /// Whether the deadline came while it ran, or waited to start again: nothing more starts.
+    has_reached_deadline: bool,
+};
+
+/// A line of the queue's own log, after the date and time: on the console, and appended to `queue.txt`.
+fn queueSay(
+    io: Io,
+    log: *native_os.AppendingFile,
+    comptime format: []const u8,
+    arguments: anytype,
+) !void {
+    var message_buffer: [448]u8 = undefined;
+    const message: []const u8 = bufPrint(&message_buffer, format, arguments) catch "(a line too long to say)";
+    var moment_buffer: [native_os.DateAndTime.most_text_bytes]u8 = undefined;
+    const moment: []const u8 = native_os.dateAndTimeNow(io).text(&moment_buffer);
+    var line_buffer: [512]u8 = undefined;
+    // lint:off catch-suppression: cannot fail - the moment's 26 bytes, the message's 448 and the separators fit
+    const line: []const u8 = bufPrint(&line_buffer, "{s}  {s}\n", .{ moment, message }) catch unreachable;
+    // lint:off catch-suppression: the console first, a courtesy - a console gone ends nothing but the showing
+    Io.File.stdout().writeStreamingAll(io, line) catch {};
+    try log.append(io, line);
+}
+
+/// The state a run folder's `status.zon` says, or null when it has none that can be read. Memory: the file's text in
+/// `arena`; the parser's scratch in `gpa`.
+fn runStateIn(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    folder: []const u8,
+) !?RunState {
+    const status_text: [:0]const u8 = try readTextEndingInZero(arena, io, folder, RunFile.status.fileName()) orelse
+        return null;
+    const status: RunStatus = RunStatus.parse(gpa, arena, status_text) orelse return null;
+    return status.state;
+}
+
+/// The queue's run folders in `queue_folder`, by name: its folders that hold a `run.zon` - a folder without one would
+/// be given every default by its trainer. Memory: the names in `arena`; the listing's own in `gpa`.
+fn queuedRunNames(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    queue_folder: []const u8,
+) ![]const []const u8 {
+    const folder_names: []const []const u8 = try folderNamesInOrder(gpa, arena, io, queue_folder);
+    var names: ArrayList([]const u8) = .empty;
+    for (folder_names) |name| {
+        const folder: []const u8 = try pathIn(arena, queue_folder, name);
+        const run_path: []const u8 = try runFilePath(arena, folder, .parameters);
+        if (fileExists(io, run_path)) {
+            try names.append(arena, name);
+        }
+    }
+    return names.items;
+}
+
+/// PASSES ON WHAT A TRAINER SAID since the last call: each stream's whole lines - everything, at the end - written to
+/// the queue's console and appended to the run's console file, then let go of. A line written in part waits for its
+/// end, so that a line of one stream is never cut by the other's. The bytes passed on.
+fn passWholeLines(
+    io: Io,
+    streams: *Io.File.MultiReader,
+    console: *native_os.AppendingFile,
+    is_end: bool,
+) !usize {
+    var passed_bytes: usize = 0;
+    const stream_count: usize = 2;
+    for (0..stream_count) |stream_index| {
+        const reader: *Io.Reader = streams.reader(stream_index);
+        const text: []const u8 = reader.buffered();
+        const whole_length: usize = if (is_end)
+            text.len
+        else if (lastIndexOfScalar(u8, text, '\n')) |last_newline| last_newline + 1 else 0;
+        if (whole_length == 0) {
+            continue;
+        }
+        const whole_lines: []const u8 = text[0..whole_length];
+        // lint:off catch-suppression: a console gone ends nothing but the showing; the console file keeps every line
+        Io.File.stdout().writeStreamingAll(io, whole_lines) catch {};
+        try console.append(io, whole_lines);
+        // A trainer's last line without its end: ended here, so that the next start's line begins a line of its own.
+        const is_line_unended: bool = whole_lines[whole_lines.len - 1] != '\n';
+        if (is_line_unended) {
+            try console.append(io, "\n");
+        }
+        reader.toss(whole_length);
+        passed_bytes += whole_length;
+    }
+    return passed_bytes;
+}
+
+/// ONE START OF A TRAINER (`argv`), watched to its end: everything it says passed on as it comes
+/// (`passWholeLines`), its stop file (`stop_path`) made once the deadline has come, and the trainer ended by the queue
+/// if it stays silent too long or does not heed the stop (`QueueSettings`). The trainer reads nothing: its input is
+/// the null device, so it never touches the queue's console's mode. How it ended (`TrainerEnd`). Memory: the streams'
+/// buffers in `gpa`, freed before it returns.
+fn trainOnce(
+    gpa: Allocator,
+    io: Io,
+    environ_map: *const std.process.Environ.Map,
+    argv: []const []const u8,
+    stop_path: []const u8,
+    console: *native_os.AppendingFile,
+    deadline_unix_seconds: i64,
+    settings: QueueSettings,
+) !TrainerEnd {
+    const started_unix_seconds: i64 = native_os.wallClockSeconds(io);
+    var child: std.process.Child = try std.process.spawn(io, .{
+        .argv = argv,
+        .environ_map = environ_map,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+    // A trainer the queue ends itself, or one left by an error: ended here. Nothing for one already waited for.
+    defer child.kill(io);
+    const seconds_per_minute: i64 = 60;
+    const most_silent_seconds: i64 = seconds_per_minute * settings.most_silent_minutes;
+    const stop_grace_seconds: i64 = seconds_per_minute * settings.stop_grace_minutes;
+    var was_asked_to_stop: bool = false;
+    var ended_by_queue: EndedByQueue = .no;
+    // The streams read inside their own block: their reads are given up before the trainer is ended, never on
+    // handles its end has closed.
+    {
+        var streams_buffer: Io.File.MultiReader.Buffer(2) = undefined;
+        var streams: Io.File.MultiReader = undefined;
+        streams.init(gpa, io, streams_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+        defer streams.deinit();
+        const look: Io.Timeout = .{
+            .duration = .{ .raw = .fromMilliseconds(settings.look_milliseconds), .clock = .awake },
+        };
+        var last_said: Io.Clock.Timestamp = .now(io, .awake);
+        var asked_to_stop_at: ?Io.Clock.Timestamp = null;
+        while (true) {
+            // Waits until either stream has more, or a look's time has passed; the end once both have ended. Anything
+            // heard is speech - a part of a line too: only nothing at all is silence. (The sixth night's queue counted
+            // whole lines alone, and ended a trainer at the first part of a line after a long silence.)
+            var has_heard: bool = true;
+            const is_end: bool = if (streams.fill(settings.stream_room_bytes, look)) |_| false else |err| switch (err) {
+                error.EndOfStream => true,
+                error.Timeout => timed_out: {
+                    has_heard = false;
+                    break :timed_out false;
+                },
+                else => |other| return other,
+            };
+            const passed_bytes: usize = try passWholeLines(io, &streams, console, is_end);
+            if (has_heard or passed_bytes > 0) {
+                last_said = Io.Clock.Timestamp.now(io, .awake);
+            }
+            if (is_end) {
+                break;
+            }
+            const is_past_deadline: bool = native_os.wallClockSeconds(io) >= deadline_unix_seconds;
+            if (is_past_deadline and !was_asked_to_stop) {
+                try writeWhole(gpa, io, stop_path, "the night's queue, at its deadline\n");
+                was_asked_to_stop = true;
+                asked_to_stop_at = Io.Clock.Timestamp.now(io, .awake);
+            }
+            if (asked_to_stop_at) |asked_at| {
+                const is_unheeded: bool = asked_at.untilNow(io).raw.toSeconds() > stop_grace_seconds;
+                if (is_unheeded) {
+                    ended_by_queue = .stop_unheeded;
+                    break;
+                }
+            }
+            const is_silent: bool = last_said.untilNow(io).raw.toSeconds() > most_silent_seconds;
+            if (is_silent) {
+                ended_by_queue = .silence;
+                break;
+            }
+        }
+    }
+    const exit_code: ?u8 = if (ended_by_queue != .no) by_queue: {
+        child.kill(io);
+        break :by_queue null;
+    } else waited: {
+        const termination: std.process.Child.Term = try child.wait(io);
+        break :waited switch (termination) {
+            .exited => |code| code,
+            .signal, .stopped, .unknown => null,
+        };
+    };
+    const trainer_end: TrainerEnd = .{
+        .exit_code = exit_code,
+        .was_asked_to_stop = was_asked_to_stop,
+        .ended_by_queue = ended_by_queue,
+        .wall_seconds = native_os.wallClockSeconds(io) - started_unix_seconds,
+    };
+    return trainer_end;
+}
+
+/// Waits `seconds`, a second at a time, unless the deadline comes first: whether it came.
+fn waitUnlessDeadline(io: Io, seconds: u32, deadline_unix_seconds: i64) bool {
+    const one_second: Io.Clock.Duration = .{ .raw = .fromSeconds(1), .clock = .awake };
+    for (0..seconds) |_| {
+        const is_past_deadline: bool = native_os.wallClockSeconds(io) >= deadline_unix_seconds;
+        if (is_past_deadline) {
+            return true;
+        }
+        // lint:off catch-suppression: a wait cut short only looks at the deadline sooner
+        one_second.sleep(io) catch {};
+    }
+    return native_os.wallClockSeconds(io) >= deadline_unix_seconds;
+}
+
+/// The line that opens a start in the run's console file: its date and time, the start's number in this queue, and the
+/// trainer's command.
+fn sayStartInConsole(
+    io: Io,
+    console: *native_os.AppendingFile,
+    start: u32,
+    argv: []const []const u8,
+) !void {
+    var moment_buffer: [native_os.DateAndTime.most_text_bytes]u8 = undefined;
+    const moment: []const u8 = native_os.dateAndTimeNow(io).text(&moment_buffer);
+    var line_buffer: [1024]u8 = undefined;
+    var line: Io.Writer = .fixed(&line_buffer);
+    line.print("==== {s} - start {d} by the night's queue:", .{ moment, start }) catch return;
+    for (argv) |argument| {
+        line.print(" {s}", .{argument}) catch return;
+    }
+    line.writeAll(" ====\n") catch return;
+    try console.append(io, line.buffered());
+}
+
+/// A duration on the wall clock as a person reads it: seconds under a minute, minutes under an hour, then hours - in
+/// `buffer`.
+fn durationText(seconds: i64, buffer: *[24]u8) []const u8 {
+    const seconds_per_minute: i64 = 60;
+    const seconds_per_hour: i64 = 3600;
+    if (seconds < seconds_per_minute) {
+        return bufPrint(buffer, "{d} s", .{seconds}) catch "?";
+    }
+    if (seconds < seconds_per_hour) {
+        const minutes: f32 = float(seconds) / float(seconds_per_minute);
+        return bufPrint(buffer, "{d:.1} min", .{minutes}) catch "?";
+    }
+    const hours: f32 = float(seconds) / float(seconds_per_hour);
+    return bufPrint(buffer, "{d:.2} h", .{hours}) catch "?";
+}
+
+/// "1 start", "3 starts".
+fn startsText(starts: u32, buffer: *[24]u8) []const u8 {
+    const noun: []const u8 = if (starts == 1) "start" else "starts";
+    return bufPrint(buffer, "{d} {s}", .{ starts, noun }) catch "?";
+}
+
+/// The words for a start's verdict (`lab.StartVerdict`) in the queue's log; a stop the queue asked for, at its
+/// deadline, named as such.
+fn verdictText(verdict: lab.StartVerdict, was_asked_to_stop: bool) []const u8 {
+    return switch (verdict) {
+        .finished => "finished - its limits reached",
+        .stopped => if (was_asked_to_stop)
+            "stopped at the queue's deadline, its state saved"
+        else
+            "stopped - its stop file",
+        .refused => "refused - its reason in its console",
+        .kernels_differ => "refused - the device's kernels differ from their CPU twin",
+        .failed_itself => "failed of its own - its status names why",
+        .failed_machine => "failed for the machine's sake",
+    };
+}
+
+/// The log's line on a start's end: its verdict, how the trainer ended, the state its status says, and how long it ran.
+fn sayStartEnd(
+    io: Io,
+    log: *native_os.AppendingFile,
+    name: []const u8,
+    trainer_end: TrainerEnd,
+    state_after: ?RunState,
+    verdict: lab.StartVerdict,
+) !void {
+    var how_buffer: [32]u8 = undefined;
+    const how: []const u8 = switch (trainer_end.ended_by_queue) {
+        .no => if (trainer_end.exit_code) |code|
+            bufPrint(&how_buffer, "exit {d}", .{code}) catch "an exit"
+        else
+            "ended without an exit code",
+        .silence => "ended by the queue for its silence",
+        .stop_unheeded => "ended by the queue, still running after its stop",
+    };
+    const state_text: []const u8 = if (state_after) |state| @tagName(state) else "none";
+    var duration_buffer: [24]u8 = undefined;
+    const duration: []const u8 = durationText(trainer_end.wall_seconds, &duration_buffer);
+    try queueSay(io, log, "{s}: {s} ({s}, its status {s}) after {s}", .{
+        name,
+        verdictText(verdict, trainer_end.was_asked_to_stop),
+        how,
+        state_text,
+        duration,
+    });
+}
+
+/// ONE RUN OF THE QUEUE: its trainer started, and started again as each start's verdict asks (`lab.startVerdict`),
+/// until the run is done, passed over, or the deadline comes. A run whose status says it is done is not started.
+/// Memory: the paths, the trainer's arguments and the status's text in `arena`; `gpa` the streams' and the parsers'
+/// scratch.
+fn trainQueuedRun(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    environ_map: *const std.process.Environ.Map,
+    executable: []const u8,
+    folder: []const u8,
+    name: []const u8,
+    log: *native_os.AppendingFile,
+    deadline_unix_seconds: i64,
+    trainer_options: TrainerOptions,
+    settings: QueueSettings,
+) !QueuedRun {
+    // A dry run's status and stop file are in the run's dry-run folder, which each dry run makes afresh; its console
+    // beside it, in the run's folder.
+    const is_dry_run: bool = trainer_options.dry_run;
+    const status_folder: []const u8 = if (is_dry_run) try pathIn(arena, folder, RunFile.dry_run_folder) else folder;
+    const state_before: ?RunState = try runStateIn(gpa, arena, io, folder);
+    if (state_before) |state| {
+        const is_done: bool = state == .finished or state == .failed_nonfinite or state == .failed_tripwire;
+        if (is_done and !is_dry_run) {
+            try queueSay(io, log, "{s}: done before - its status says {s}; not started", .{ name, @tagName(state) });
+            const done_before: QueuedRun = .{ .outcome = .done_before, .starts = 0, .has_reached_deadline = false };
+            return done_before;
+        }
+    }
+    const console_path: []const u8 = if (is_dry_run)
+        try pathIn(arena, folder, RunFile.dry_run_console)
+    else
+        try runFilePath(arena, folder, .console);
+    var console: native_os.AppendingFile = try .open(io, console_path);
+    defer console.close(io);
+    const stop_path: []const u8 = try runFilePath(arena, status_folder, .stop);
+    const run_argument: []const u8 = try allocPrint(arena, "--run={s}", .{folder});
+    const share_argument: []const u8 = try allocPrint(arena, "--machine-share={d}", .{trainer_options.machine_share});
+    const report_seconds: f32 = trainer_options.report_seconds;
+    const report_argument: []const u8 = try allocPrint(arena, "--report-seconds={d}", .{report_seconds});
+    // The trainer's command: the run, the queue's share and reports, a dry run's flag, then the kernels' check
+    // skipped when a start asks for it.
+    var argument_buffer: [6][]const u8 = undefined;
+    var arguments: ArrayList([]const u8) = .initBuffer(&argument_buffer);
+    arguments.appendSliceAssumeCapacity(&.{ executable, run_argument, share_argument, report_argument });
+    if (is_dry_run) {
+        arguments.appendAssumeCapacity("--dry-run");
+    }
+    const arguments_with_check: usize = arguments.items.len;
+    arguments.appendAssumeCapacity("--skip-kernel-check");
+    var starts: u32 = 0;
+    var restarts: u32 = 0;
+    var skips_kernel_check: bool = false;
+    while (true) {
+        const is_past_deadline: bool = native_os.wallClockSeconds(io) >= deadline_unix_seconds;
+        if (is_past_deadline) {
+            const outcome: QueueOutcome = if (starts == 0) .not_reached else .failed_at_deadline;
+            const at_deadline: QueuedRun = .{ .outcome = outcome, .starts = starts, .has_reached_deadline = true };
+            return at_deadline;
+        }
+        starts += 1;
+        const argument_count: usize = if (skips_kernel_check) arguments.items.len else arguments_with_check;
+        const argv: []const []const u8 = arguments.items[0..argument_count];
+        try sayStartInConsole(io, &console, starts, argv);
+        const check_note: []const u8 = if (skips_kernel_check) ", its kernels' check skipped" else "";
+        try queueSay(io, log, "{s}: start {d}{s}", .{ name, starts, check_note });
+        const trainer_end: TrainerEnd =
+            try trainOnce(gpa, io, environ_map, argv, stop_path, &console, deadline_unix_seconds, settings);
+        const state_after: ?RunState = try runStateIn(gpa, arena, io, status_folder);
+        const verdict: lab.StartVerdict = lab.startVerdict(trainer_end.exit_code, state_after);
+        try sayStartEnd(io, log, name, trainer_end, state_after, verdict);
+        const outcome: QueueOutcome = switch (verdict) {
+            .finished => .finished,
+            .stopped => if (trainer_end.was_asked_to_stop) .stopped_at_deadline else .stopped_by_its_file,
+            .refused => .refused,
+            .failed_itself => .failed_itself,
+            // Once: a start without the check is never refused for it.
+            .kernels_differ => if (skips_kernel_check) .refused else {
+                skips_kernel_check = true;
+                try queueSay(io, log, "{s}: started again at once, its kernels' check skipped - the refusal kept " ++
+                    "in its console", .{name});
+                continue;
+            },
+            .failed_machine => failed: {
+                if (trainer_end.was_asked_to_stop) {
+                    break :failed .failed_at_deadline;
+                }
+                if (restarts == settings.most_restarts) {
+                    try queueSay(io, log, "{s}: given up after {d} starts - the next run", .{ name, starts });
+                    break :failed .given_up;
+                }
+                restarts += 1;
+                try queueSay(io, log, "{s}: started again in {d} s - {d} of at most {d} starts again", .{
+                    name,
+                    settings.restart_wait_seconds,
+                    restarts,
+                    settings.most_restarts,
+                });
+                const is_deadline_first: bool =
+                    waitUnlessDeadline(io, settings.restart_wait_seconds, deadline_unix_seconds);
+                if (is_deadline_first) {
+                    break :failed .failed_at_deadline;
+                }
+                continue;
+            },
+        };
+        const has_reached_deadline: bool = outcome == .stopped_at_deadline or outcome == .failed_at_deadline;
+        const queued_run: QueuedRun = .{
+            .outcome = outcome,
+            .starts = starts,
+            .has_reached_deadline = has_reached_deadline,
+        };
+        return queued_run;
+    }
+}
+
+/// THE NIGHT's QUEUE (`--queue=<folder>`, the section's comment): every run folder of `queue_folder` trained in turn
+/// (`trainQueuedRun`) until each is done or the deadline - `hours` on the wall clock - has come; then each run's
+/// outcome in the queue's log. `.finished` once it has ended - for dry runs only once every one of them finished,
+/// `.failed` otherwise, so that a script starts the night only after its dry runs all passed; `.refused` for a folder
+/// with no run in it. Memory: the paths, names and outcomes in `arena`; `gpa` the streams' and the parsers' scratch.
+fn runQueue(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    environ_map: *const std.process.Environ.Map,
+    queue_folder: []const u8,
+    hours: f32,
+    trainer_options: TrainerOptions,
+    settings: QueueSettings,
+) !Exit {
+    const names: []const []const u8 = try queuedRunNames(gpa, arena, io, queue_folder);
+    if (names.len == 0) {
+        say(io, "geno_trainer: refused: no run folder with a {s} in {s}", .{
+            RunFile.parameters.fileName(),
+            queue_folder,
+        });
+        return .refused;
+    }
+    // The trainers are this program, wherever it was started from.
+    const executable: []const u8 = try std.process.executablePathAlloc(io, arena);
+    // The dry runs' queue keeps a log of its own: the night's own log says nothing but the night.
+    const log_name: []const u8 = if (trainer_options.dry_run) "dry_run_queue.txt" else "queue.txt";
+    const log_path: []const u8 = try pathIn(arena, queue_folder, log_name);
+    var log: native_os.AppendingFile = try .open(io, log_path);
+    defer log.close(io);
+    const seconds_per_hour: f32 = 3600;
+    const queue_seconds: i64 = @round(hours * seconds_per_hour);
+    const deadline_unix_seconds: i64 = native_os.wallClockSeconds(io) + queue_seconds;
+    const percent: f32 = 100;
+    const what_runs: []const u8 = if (trainer_options.dry_run) "dry runs" else "runs";
+    try queueSay(io, &log, "the queue started: {d} {s} in {s}, for {d} hours, each at {d:.0}% of the machine", .{
+        names.len,
+        what_runs,
+        queue_folder,
+        hours,
+        percent * trainer_options.machine_share,
+    });
+    var queued_runs: ArrayList(QueuedRun) = .empty;
+    var has_reached_deadline: bool = false;
+    for (names) |name| {
+        if (has_reached_deadline) {
+            try queued_runs.append(arena, .{ .outcome = .not_reached, .starts = 0, .has_reached_deadline = true });
+            continue;
+        }
+        const folder: []const u8 = try pathIn(arena, queue_folder, name);
+        const queued_run: QueuedRun = try trainQueuedRun(
+            gpa,
+            arena,
+            io,
+            environ_map,
+            executable,
+            folder,
+            name,
+            &log,
+            deadline_unix_seconds,
+            trainer_options,
+            settings,
+        );
+        try queued_runs.append(arena, queued_run);
+        has_reached_deadline = queued_run.has_reached_deadline;
+    }
+    const ending: []const u8 = if (has_reached_deadline) "at its deadline" else "every run done";
+    try queueSay(io, &log, "the queue ended, {s}:", .{ending});
+    for (names, queued_runs.items) |name, queued_run| {
+        var starts_buffer: [24]u8 = undefined;
+        const starts: []const u8 = startsText(queued_run.starts, &starts_buffer);
+        try queueSay(io, &log, "  {s}: {s}, {s}", .{ name, queued_run.outcome.text(), starts });
+    }
+    // A dry run that did not finish fails the dry runs' queue: the night is not to start on its recipe.
+    if (trainer_options.dry_run) {
+        for (queued_runs.items) |queued_run| {
+            if (queued_run.outcome != .finished) {
+                return .failed;
+            }
+        }
+    }
+    return .finished;
+}
+
+// ---- The program ----
+//
+// The files a recipe names settled against its folder, the dry run's folder, and `main`: the command line read, and
+// the one thing it asks for done - a run (or its layout, or its dry run), the queue, a report of a folder of runs, two
+// runs compared, a run's flow viewed again or kept.
+
+/// THE FILES A RECIPE NAMES, SETTLED (`main`): each told from this run's `folder` once for everything that trains -
+/// and in a dry run (`is_dry_run`), each its twin in that run's own dry run. A FLOW and a TRACKER THAT START FROM
+/// ANOTHER RUN's FILE (`lab.FlowReference.start_from`, `lab.SuperTrackLearner.start_from`; `resolveStartFile`): in a
+/// dry run, from nothing where that run has no dry run yet. THE CHOSEN TAKES' FOLDERS (`lab.ChosenTakes.folders`;
+/// `chosenFoldersOf`). THE GET-UP DATABASE's FOLDER (`lab.GetUpDatabase.folder`): a dry run's too - the takes are
+/// data, the same for both. THE KEPT RISES' FOLDER (`lab.KeptRises.folder`; `keptRisesFolderOf`): none read where a
+/// dry run has no twin yet. A folder the recipe needs that is missing is refused (`error.RunRefused`), said where it
+/// was found. `written_run` is the recipe as trained - the dry run's where `is_dry_run`; the run returned is it with
+/// every path settled. Memory: the paths in `lasting`, the program's.
+fn settleRunFiles(
+    lasting: Allocator,
+    io: Io,
+    folder: []const u8,
+    written_run: lab.GenoRun,
+    is_dry_run: bool,
+) !lab.GenoRun {
+    var run: lab.GenoRun = written_run;
+    const flow_start: []const u8 = written_run.task.reference.flow.start_from;
+    const flow_starts_from_a_file: bool = written_run.task.reference.source == .kinematic_flow and flow_start.len > 0;
+    if (flow_starts_from_a_file) {
+        const resolved_start: ?[]const u8 = try resolveStartFile(lasting, io, folder, flow_start, is_dry_run);
+        run.task.reference.flow.start_from = resolved_start orelse "";
+        if (resolved_start == null) {
+            say(io, "geno_trainer: the dry run's flow starts from nothing - no dry run of {s} beside it yet", .{
+                flow_start,
+            });
+        }
+    }
+    if (run.learner == .supertrack) {
+        const tracker_start: []const u8 = written_run.learner.supertrack.start_from;
+        if (tracker_start.len > 0) {
+            const resolved_tracker: ?[]const u8 = try resolveStartFile(lasting, io, folder, tracker_start, is_dry_run);
+            run.learner.supertrack.start_from = resolved_tracker orelse "";
+            if (resolved_tracker == null) {
+                say(io, "geno_trainer: the dry run's tracker starts from nothing - no dry run of {s} beside it yet", .{
+                    tracker_start,
+                });
+            }
+        }
+    }
+    const recipe_chosen: lab.ChosenTakes = written_run.task.reference.flow.chosen_takes;
+    const reads_chosen_takes: bool = written_run.task.reference.source == .kinematic_flow and recipe_chosen.isOn();
+    if (reads_chosen_takes) {
+        const chosen_folders: []const []const u8 =
+            chosenFoldersOf(lasting, io, folder, recipe_chosen, is_dry_run) catch |err| switch (err) {
+                error.ChosenFolderMissing => return error.RunRefused,
+                else => return err,
+            };
+        run.task.reference.flow.chosen_takes.folders = chosen_folders;
+    }
+    run.task.getup_database.folder = try databaseFolderOf(lasting, folder, written_run.task.getup_database);
+    const recipe_kept: lab.KeptRises = written_run.task.kept_rises;
+    if (recipe_kept.isOn()) {
+        const rises_folder: ?[]const u8 =
+            keptRisesFolderOf(lasting, io, folder, recipe_kept.folder, is_dry_run) catch |err| switch (err) {
+                error.KeptRisesFolderMissing => return error.RunRefused,
+                else => return err,
+            };
+        run.task.kept_rises.folder = rises_folder orelse "";
+        if (rises_folder == null) {
+            run.task.kept_rises.most = 0;
+        }
+    }
+    return run;
+}
+
+/// THE DRY RUN's FOLDER (`--dry-run`, `lab.GenoRun.dryRun`; `main`): `RunFile.dry_run_folder` inside the run's
+/// `folder`, emptied and made afresh, with the recipe it trains written in it (`written_run`, the dry run's) - the
+/// run's own files untouched. A folder that cannot be emptied is said and refused (`error.RunRefused`). Memory: the
+/// path in `lasting`, the program's; the recipe's text in `arena`, the caller's scratch.
+fn makeDryRunFolder(
+    arena: Allocator,
+    lasting: Allocator,
+    io: Io,
+    folder: []const u8,
+    written_run: lab.GenoRun,
+) ![]const u8 {
+    const dry_folder: []const u8 = try pathIn(lasting, folder, RunFile.dry_run_folder);
+    native_os.deleteFolder(io, dry_folder) catch |err| {
+        say(io, "geno_trainer: refused: the dry run's folder {s} cannot be emptied ({s})", .{
+            dry_folder,
+            @errorName(err),
+        });
+        return error.RunRefused;
+    };
+    try native_os.makeFolder(io, dry_folder);
+    var dry_text: Io.Writer.Allocating = .init(arena);
+    try written_run.write(&dry_text.writer);
+    try dry_text.writer.writeAll("\n");
+    const dry_run_path: []const u8 = try runFilePath(arena, dry_folder, .parameters);
+    try writeWhole(arena, io, dry_run_path, dry_text.written());
+    say(io, "geno_trainer: a dry run of {s}, in {s}: 8 rounds of training at its smallest", .{ folder, dry_folder });
+    return dry_folder;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa: Allocator = init.gpa;
     const io: Io = init.io;
+    // Two arenas for two lifetimes. `arena` is scratch: the training empties it every round or batch
+    // (`trainSuperTrack`, `train`). `lasting` lives as long as the program: the run's parameters - the training reads
+    // the judge's rows from them to its end - and the dry run's folder.
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
+    const lasting: Allocator = init.arena.allocator();
 
     const arguments: TrainerArgs = cli.args(&init, TrainerArgs, trainer_cli);
     // A folder of runs reported, nothing trained.
+    // A flow's views written again from its kept rollouts (`runFlowViews`).
+    const views_folder: []const u8 = arguments.@"--flow-views";
+    if (views_folder.len > 0) {
+        const viewed: Exit = runFlowViews(gpa, arena, io, views_folder) catch |err| {
+            say(io, "geno_trainer: the flow's views failed: {s}", .{@errorName(err)});
+            return Exit.failed.code();
+        };
+        return viewed.code();
+    }
+    // Two runs' tables of numbers compared (`compareRuns`).
+    const first_compared: []const u8 = arguments.@"--compare";
+    if (first_compared.len > 0) {
+        const second_compared: []const u8 = arguments.@"--with";
+        if (second_compared.len == 0) {
+            say(io, "geno_trainer: refused: --compare needs the second run folder, --with", .{});
+            return Exit.refused.code();
+        }
+        const compared: Exit = compareRuns(arena, io, first_compared, second_compared) catch |err| {
+            say(io, "geno_trainer: the comparison failed: {s}", .{@errorName(err)});
+            return Exit.failed.code();
+        };
+        return compared.code();
+    }
+    // A run's flow kept for the lab (`runKeepFlow`).
+    const kept_folder: []const u8 = arguments.@"--keep-flow";
+    if (kept_folder.len > 0) {
+        const kept_exit: Exit = runKeepFlow(gpa, arena, io, kept_folder) catch |err| {
+            say(io, "geno_trainer: keeping the flow failed: {s}", .{@errorName(err)});
+            return Exit.failed.code();
+        };
+        return kept_exit.code();
+    }
     const runs_to_report: []const u8 = arguments.@"--report";
     if (runs_to_report.len > 0) {
         const reported: Exit = writeRunsReport(gpa, arena, io, runs_to_report, arguments.@"--control") catch |err| {
@@ -3505,19 +14199,86 @@ pub fn main(init: std.process.Init) !u8 {
         };
         return reported.code();
     }
+    // A night's runs, one after another, each by a trainer of its own (`runQueue`).
+    const queue_folder: []const u8 = arguments.@"--queue";
+    if (queue_folder.len > 0) {
+        const hours: f32 = arguments.@"--hours";
+        const queue_share: f32 = arguments.@"--machine-share";
+        const are_hours: bool = hours > 0;
+        if (!are_hours) {
+            say(io, "geno_trainer: refused: --hours={d}: above 0", .{hours});
+            return Exit.refused.code();
+        }
+        if (!isMachineShare(queue_share)) {
+            say(io, "geno_trainer: refused: --machine-share={d}: above 0 and at most 1", .{queue_share});
+            return Exit.refused.code();
+        }
+        const queue_settled: SettledForHours = settleForHours(io, "the queue started");
+        defer queue_settled.undo();
+        const trainer_options: TrainerOptions = .{
+            .machine_share = queue_share,
+            .report_seconds = arguments.@"--report-seconds",
+            .dry_run = arguments.@"--dry-run",
+        };
+        // Dry runs are not started again: a dry run is there to say what fails, at once.
+        const queue_settings: QueueSettings = if (trainer_options.dry_run) .{ .most_restarts = 0 } else .{};
+        const queued: Exit = runQueue(
+            gpa,
+            arena,
+            io,
+            init.environ_map,
+            queue_folder,
+            hours,
+            trainer_options,
+            queue_settings,
+        ) catch |err| failed: {
+            say(io, "geno_trainer: the queue failed: {s}", .{@errorName(err)});
+            break :failed .failed;
+        };
+        return queued.code();
+    }
     const folder: []const u8 = arguments.@"--run";
     if (folder.len == 0) {
-        say(io, "geno_trainer: refused: name the run folder, --run=<folder>", .{});
+        say(io, "geno_trainer: refused: name the run folder, --run=<folder>, or a night's, --queue=<folder>", .{});
         return Exit.refused.code();
     }
     native_os.makeFolder(io, folder) catch |err| {
         say(io, "geno_trainer: refused: the run folder {s} cannot be made ({s})", .{ folder, @errorName(err) });
         return Exit.refused.code();
     };
-    const run: lab.GenoRun = try readRunParameters(gpa, arena, io, folder) orelse return Exit.refused.code();
-    if (run.problem()) |why| {
+    const recipe: lab.GenoRun = try readRunParameters(gpa, lasting, io, folder) orelse return Exit.refused.code();
+    if (recipe.problem()) |why| {
         say(io, "geno_trainer: refused: run.zon: {s}", .{why});
         return Exit.refused.code();
+    }
+    // THE DRY RUN (`--dry-run`, `lab.GenoRun.dryRun`): the recipe at its smallest, trained in a folder of its own
+    // inside the run's, made afresh, with the run.zon it trains - the run's own files untouched.
+    const is_dry_run: bool = arguments.@"--dry-run";
+    const has_dry_run: bool = recipe.learner == .supertrack or recipe.isFlowAlone();
+    if (is_dry_run and !has_dry_run) {
+        say(io, "geno_trainer: refused: --dry-run trains a SuperTrack run's recipe, or a kinematic flow alone", .{});
+        return Exit.refused.code();
+    }
+    const written_run: lab.GenoRun = if (is_dry_run) recipe.dryRun() else recipe;
+    if (written_run.problem()) |why| {
+        say(io, "geno_trainer: refused: the dry run's recipe: {s}", .{why});
+        return Exit.refused.code();
+    }
+    // Every file and folder the recipe names, told from this run's folder once for everything that trains.
+    const run: lab.GenoRun = settleRunFiles(lasting, io, folder, written_run, is_dry_run) catch |err| {
+        if (err == error.RunRefused) {
+            return Exit.refused.code();
+        }
+        return err;
+    };
+    var trained_folder: []const u8 = folder;
+    if (is_dry_run) {
+        trained_folder = makeDryRunFolder(arena, lasting, io, folder, written_run) catch |err| {
+            if (err == error.RunRefused) {
+                return Exit.refused.code();
+            }
+            return err;
+        };
     }
     // The run's buffers measured alone, no device: whether a recipe fits this build.
     if (arguments.@"--layout") {
@@ -3538,8 +14299,7 @@ pub fn main(init: std.process.Init) !u8 {
     // its user - the program's priority below the other programs', the physics on that share of the cores at most,
     // the device rested after each submission so that it works that share of the time.
     const share: f32 = arguments.@"--machine-share";
-    const is_share: bool = share > 0 and share <= 1;
-    if (!is_share) {
+    if (!isMachineShare(share)) {
         say(io, "geno_trainer: refused: --machine-share={d}: above 0 and at most 1", .{share});
         return Exit.refused.code();
     }
@@ -3550,16 +14310,30 @@ pub fn main(init: std.process.Init) !u8 {
         say(io, "geno_trainer: {d:.0}% of the machine - the device rested after each submission, the physics on " ++
             "{d:.0}% of the cores at most, the priority {s}", .{ 100 * share, 100 * share, priority });
     }
+    const settled: SettledForHours = settleForHours(io, "started");
+    defer settled.undo();
     const report_interval_ms: f64 = 1000.0 * arguments.@"--report-seconds";
     const kernel_check: KernelCheckAtStart = if (arguments.@"--skip-kernel-check") .skip else .check;
-    // The learner the run chose, each on its own path; EfficientTDMPC joins the trainer later.
+    // A run that is the kinematic flow alone (`lab.FlowThen.stop`): its phase is the whole run, whatever its learner.
+    if (run.isFlowAlone()) {
+        const flow_exit: Exit = runFlowAlone(gpa, io, trained_folder, run, &machine_share, kernel_check) catch |err| {
+            // A start file that cannot be this run's is the run's own matter, said where it was found.
+            if (err == error.StartFileRefused) {
+                return Exit.refused.code();
+            }
+            say(io, "geno_trainer: failed: {s}", .{@errorName(err)});
+            return Exit.failed.code();
+        };
+        return flow_exit.code();
+    }
+    // The learner the run chose, each on its own path; EfficientTDMPC has none in the trainer.
     const trained: anyerror!Exit = switch (run.learner) {
         .ppo => runTraining(
             gpa,
             io,
             report_interval_ms,
             &arena_state,
-            folder,
+            trained_folder,
             run.toPpoRun().?,
             &machine_share,
             kernel_check,
@@ -3569,7 +14343,7 @@ pub fn main(init: std.process.Init) !u8 {
             io,
             report_interval_ms,
             &arena_state,
-            folder,
+            trained_folder,
             run,
             settings,
             &machine_share,
@@ -3580,12 +14354,20 @@ pub fn main(init: std.process.Init) !u8 {
             return Exit.refused.code();
         },
     };
-    const exit: Exit = trained catch |err| failed: {
-        say(io, "geno_trainer: failed: {s}", .{@errorName(err)});
+    const exit: Exit = trained catch |err| ended: {
+        // A learner its buffers cannot hold is refused, as an out-of-range run.zon is: the run's own, the same at
+        // every start - not a failure of the machine, which a night's queue would start again.
         if (isBufferRefusal(err)) {
+            say(io, "geno_trainer: refused: {s}", .{@errorName(err)});
             sayBufferRefusal(io, err);
+            break :ended .refused;
         }
-        break :failed .failed;
+        // A start file that cannot be this run's, said where it was found: the run's own too.
+        if (err == error.StartFileRefused) {
+            break :ended .refused;
+        }
+        say(io, "geno_trainer: failed: {s}", .{@errorName(err)});
+        break :ended .failed;
     };
     return exit.code();
 }

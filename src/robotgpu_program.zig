@@ -127,31 +127,44 @@ pub const after_step_program = [_]Dispatch{
 /// THE OBSERVATION, once a decision, after its last physics step: the derived quantities it reads brought forward to
 /// the state the step left - the bodies' poses, the subtrees' centres of mass, the dofs' axes, the bodies' spatial
 /// velocities, the step program's own kernels for them (the static form of Isaac Lab's lazy buffers) - then the
-/// character's half of each world's observation (`observe_character`) and the reference's (`observe_reference`).
+/// character's half of each world's observation (`observe_character`) and the reference's (`observe_reference`),
+/// a blending world's reference walked joint by joint beforehand (`blend_reference_now`) and kept for it to read.
 pub const observe_program = [_]Dispatch{
     .{ .kernel = "kinematics_branch", .invocations = .per_world_and_branch },
     .{ .kernel = "subtree_centres_of_mass", .invocations = .per_world },
     .{ .kernel = "dof_axes", .invocations = .per_world_and_dof },
     .{ .kernel = "body_velocities_branch", .invocations = .per_world_and_branch },
     .{ .kernel = "observe_character", .invocations = .per_world },
+    .{ .kernel = "blend_reference_now", .invocations = .per_world_and_body },
     .{ .kernel = "observe_reference", .invocations = .per_world },
 };
 
-/// A DECISION's START, before its first physics step: each world's effort zeroed for the decision's sums.
+/// A DECISION's START, before its first physics step: each world's effort zeroed for the decision's sums, and its count
+/// of the decision's physics steps begun at none (`begin_decision`).
 pub const decision_start_program = [_]Dispatch{
-    .{ .kernel = "zero_effort", .invocations = .per_world },
+    .{ .kernel = "begin_decision", .invocations = .per_world },
 };
 
 /// THE POLICY's INPUTS: every world observed as it is now (`observe_program` - a reset or a step since the last
 /// observation has moved its bodies), then its row of normalised goal and state features (`policy_inputs`) for the
-/// learning kit's policy to read. The observation is part of the program, so inputs can never come from a stale one.
+/// learning kit's policy to read, and the action given before its decision as the policy reads one - a tracker's
+/// offsets, whatever commands the world (`tracker_actions`). The observation is part of the program, so inputs can
+/// never come from a stale one. A blending world's goal, a decision ahead, is walked first (`blend_reference_ahead`).
 pub const policy_inputs_program = observe_program ++ [_]Dispatch{
+    .{ .kernel = "blend_reference_ahead", .invocations = .per_world_and_body },
     .{ .kernel = "policy_inputs", .invocations = .per_world },
+    .{ .kernel = "tracker_actions", .invocations = .per_world },
 };
 
 /// THE COPIES: every world the copy table names a source for takes that world's whole state (`copy_world_state`).
 pub const copy_program = [_]Dispatch{
     .{ .kernel = "copy_world_state", .invocations = .per_world },
+};
+
+/// THE WAYS: every world the host gave an order (`way_command`) begins its way or goes home, between two decisions
+/// (`begin_ways`).
+pub const ways_program = [_]Dispatch{
+    .{ .kernel = "begin_ways", .invocations = .per_world },
 };
 
 /// THE RECORDS: each world's row for the learner's ring (`record_rows`), packed after the decision's action is given
@@ -183,15 +196,25 @@ pub const follow_plans_program = [_]Dispatch{
 /// flow's correction added where the decision has one (`add_flow_corrections`); the exploration added to the numbers
 /// that are the action (`explore_actions`), at the clock of the decision about to be stepped; then the choices
 /// blended into `actions` through the action filter at each decision (`filter_decision`) - at a share of 1, the
-/// explored choice exactly.
+/// explored choice exactly. Where the records teach a pose student, the choice is kept as it was before its noise and
+/// filtered beside the explored one (`clean_chosen_actions`, `clean_actions`): the decision the policy meant.
 pub const give_program = [_]Dispatch{
     .{ .kernel = "add_flow_corrections", .invocations = .per_world },
     .{ .kernel = "explore_actions", .invocations = .per_world },
     .{ .kernel = "filter_decision", .invocations = .per_world },
 };
 
+/// THE DECISION RE-EXPRESSED AS A POSE COMMAND (`aim_pose_commands`), run where a caller reads it: once every world's
+/// action for the decision is final - given, and replaced by a plan's where a world follows one - and before its
+/// physics, each world's decision as the pose command that aims where its servo will aim on the decision's last step -
+/// and beside it, where the records teach a pose student, the same decision without its exploration's noise.
+pub const pose_aims_program = [_]Dispatch{
+    .{ .kernel = "aim_pose_commands", .invocations = .per_world_and_joint },
+};
+
 /// THE NEW EPISODES: every world whose episode is marked finished begins another (`begin_reset`) at its start frame's
-/// pose (`reset_pose`), rested on the floor, with its start's noise and, for a start in trouble, its push. A run's
+/// pose (`reset_pose`), rested on the floor, with its start's noise and, for a start in trouble, its push; a world
+/// commanded by pose then holding that pose (`start_pose_commands`). A run's
 /// first episodes begin by this program alone (`Sim.startEveryWorld`): no episode has ended yet, so there is nothing
 /// for the curriculum to fold.
 pub const new_episodes_program = [_]Dispatch{
@@ -207,22 +230,32 @@ pub const new_episodes_program = [_]Dispatch{
     .{ .kernel = "kinematics_branch", .invocations = .per_world_and_branch },
     .{ .kernel = "body_lowest_points", .invocations = .per_world_and_body },
     .{ .kernel = "rest_after_noise", .invocations = .per_world },
+    // A fallen start's reference made the drawn moment and placed on the character (`start_fallen`), from the
+    // settled pose's kinematics.
+    .{ .kernel = "kinematics_branch", .invocations = .per_world_and_branch },
+    .{ .kernel = "start_fallen", .invocations = .per_world },
     // A start in trouble's push (`start_in_trouble`): a velocity only, after the pose is settled.
     .{ .kernel = "start_in_trouble", .invocations = .per_world },
+    // A drifted start (`start_drifted`): the reference's placement only.
+    .{ .kernel = "start_drifted", .invocations = .per_world },
+    // A world commanded by pose begins holding its start pose (`start_pose_commands`), once the pose is final.
+    .{ .kernel = "start_pose_commands", .invocations = .per_world_and_joint },
 };
 
 /// THE RESETS, once a decision after its judgement: the decision's pushes, for the worlds still in their episode
-/// (`push_worlds`); the curriculum's round - the episodes that ended folded into their start bins, the bins
-/// refreshed (`curriculum_round`); then the new episodes (`new_episodes_program`), their starts drawn from the bins
-/// as the round left them.
+/// (`push_worlds`), and the reference's skips, for those of them not pushed (`skip_references`); the curriculum's
+/// round - the episodes that ended folded into their start bins, the bins refreshed (`curriculum_round`); then the new
+/// episodes (`new_episodes_program`), their starts drawn from the bins as the round left them.
 pub const reset_program = [_]Dispatch{
     .{ .kernel = "push_worlds", .invocations = .per_world },
+    .{ .kernel = "skip_references", .invocations = .per_world },
     .{ .kernel = "curriculum_round", .invocations = .once },
 } ++ new_episodes_program;
 
 /// THE JUDGEMENT, once a decision, after the observation (which has brought the bodies' poses and velocities forward):
 /// each body's lowest point, then each world's tracking error against its reference and its rewards - what the CPU
-/// fleet's `step` measures and earns after its physics.
+/// fleet's `step` measures and earns after its physics. A blending world's reference is the one the observation walked
+/// and kept (`blend_reference_now`).
 pub const judge_program = [_]Dispatch{
     .{ .kernel = "body_lowest_points", .invocations = .per_world_and_body },
     .{ .kernel = "judge_tracking", .invocations = .per_world },

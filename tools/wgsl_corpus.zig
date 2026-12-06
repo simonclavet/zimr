@@ -491,7 +491,7 @@ fn readCorpus(arena: Allocator, io: Io, corpus_path: []const u8) ![]const Built 
     var corpus_dir: Io.Dir = try Io.Dir.cwd().openDir(io, corpus_path, .{ .iterate = true });
     defer corpus_dir.close(io);
     var walker: Io.Dir.Walker = try corpus_dir.walk(arena);
-    defer walker.deinit();
+    defer walker.deinit(io);
     var built: ArrayList(Built) = .empty;
     while (try walker.next(io)) |entry| {
         const is_spirv: bool = entry.kind == .file and endsWith(u8, entry.path, ".spv");

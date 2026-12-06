@@ -1,7 +1,9 @@
-# test-everything and build-everything: two commands for all of it (PLAN v10, FINAL Nov 22, D5 revised that day)
+# test-everything and build-everything: two commands for all of it (PLAN v11, Dec 3: time added; v10 FINAL Nov 22)
 
-Status (Nov 22, 16:21): **being implemented - S1 to S4 written, S5 next; what remains is the journal's last entry,
-"WHAT REMAINS".** FINAL Nov 22 (Simon: "Agreed, all of it"); D5 revised and D8 dropped the same day (section 7).
+Status (Dec 3): **being implemented - S1 to S4 written; v11 adds what v10 left out, how long each tier may take
+(section 9), and its stages T1-T4 come before S5.** T1 written Dec 3. FINAL Nov 22 (Simon: "Agreed, all of it"); D5
+revised and D8 dropped the same day (section 7); v11 on Simon's word, Dec 3: "Tests are way too long. We really need
+to do something" - then "look at it, make the plan better, continue it".
 
 build.zig is being edited while this plan is written (it changed at 12:14 on Nov 22), so the plan names what it
 cites - a function, a variable, a step, a comment's words - rather than a line number that moves.
@@ -411,6 +413,8 @@ cross-cutting work), and the `focus` option's description of tier-A.
 
 ## 6. Stages (each ends green, each check seen to fail first)
 
+v11 (Dec 3): the time stages T1-T4 (section 9d) come between S4 and S5.
+
 - **S1 - the registry, behaviour unchanged**, in four sub-steps that each end buildable (a turn's shown code stays
   near 150 lines):
   - S1a: the types (`CheckTier`, `Need`, `StepKind`) and `StepRegistry` (`step`, `declare`, `tierStep`); the four
@@ -481,6 +485,15 @@ cross-cutting work), and the `focus` option's description of tier-A.
 - **D8 - the examples' mode: DROPPED Nov 22 (Simon: "Drop it"), every page smoked once, in the `-Dmode` given.**
   First decided the same day as every page smoked twice, as Debug and as release wasm: a second web module graph,
   every example's wasm compiled twice per run - the biggest piece left, given up to finish sooner (section 3a).
+- **D9 - the robot union: OPEN (v11), decided by T3's two timings** - one binary as today, or every member its own
+  root (section 9d).
+- **D10 - the budgets: PROPOSED (v11), section 9c** - a quick test 1 s, a shard 30 s, `test-fast` after a one-file
+  change 2 minutes, the gate 5 minutes from a warm cache; read from `test-times`, never enforced by failing.
+- **D11 - the quick tier's build: OPEN (Dec 6), measured on Simon's machine (journal, Dec 6, 18:20)** - the fast
+  roots in ReleaseSafe through LLVM as today (robot_tests' compile 310-680 s, then 19 s a shard), in Debug through
+  LLVM (63 s, then 195 s a shard until T2b trims five tests), or in Debug on Zig's own backend (12 s, but it
+  miscompiles robotgpu's CPU twin: 53 tests). The engine's binary is ReleaseSafe in every mode (`test_mod`), and
+  the slow twins take the fast roots' mode.
 
 ## 8. Final review (Nov 22) - AGREED by Simon, Nov 22: "Agreed, all of it"
 
@@ -521,6 +534,89 @@ cross-cutting work), and the `focus` option's description of tier-A.
 Simon agreed to all of the above on Nov 22, so this plan is **FINAL**. That is still not permission to implement: S1
 starts only when he says so. Before S1, check that no other session is editing build.zig - it changed under this
 plan at 12:14 on Nov 22 - since every stage edits it.
+
+## 9. Time: each tier with a budget (v11, Dec 3)
+
+v10 says what each tier holds and what it needs; it says nothing of how long a tier may take, and leaves timing to
+"the first full run", last. But the time is what hurts: a tier nobody can afford to run is a tier that does not run.
+So v11 makes time a placement rule beside need - **a check sits in the cheapest tier its cost allows** - measures it
+first, and puts the time stages (T1-T4) before S5.
+
+### 9a. What is measured (Dec 2-3, and the tree's own comments)
+
+In the sandbox (2 cores, 8 GB), Dec 2: the gate from a warm cache, about 15 minutes, most of it outside the robot
+code (audio, web, codecs, platforms); `robot_tests`' ReleaseSafe compile killed by the memory limit at `-j2` and at
+`-j1`; Zig's own x86-64 backend crashing on it ("*[262144]f32 [@fromBackingInt(257104)]: 8 != 4", then SEGV); in
+LLVM Debug, 8 minutes to compile and its first of two shards still running 100 s later; `robot_lab` alone in LLVM
+Debug, 1.5 minutes compile and run (406 tests); `character_flow` on Zig's own backend, 7 s; a filtered kit root,
+32 s; the Vulkan host test 2 minutes to build, 20-50 s a check on lavapipe; the night's trainer 3 minutes
+(ReleaseSafe), 25 s as its Debug twin.
+
+From build.zig's and the runner's comments: the robot family is one binary of ~760 tests (`src/robot_tests.zig`);
+`robot_mpc` alone 117 s (finite-difference sweeps); `src/tests.zig` 235 s ReleaseSafe and past 285 s in Debug;
+`c2js-diff` ~100 s; `test` cold ~8 GB of cache. Zig's own backend miscompiled the latent kit's tests (Nov 17), so the
+kit roots need LLVM even in Debug (`-Dtest-llvm`).
+
+On Simon's machine nothing is measured per tier yet: T1 is that measurement.
+
+### 9b. Where the time goes
+
+1. **One binary for the robot family.** A change to any robot file recompiles the whole union's closure through LLVM,
+   whose code generation is one thread, and reruns all ~760 tests (sharded). In the sandbox it cannot compile at all.
+   The union was made to compile shared closures once (`robotTestsMembers`); the price is that nothing is incremental.
+2. **LLVM for every fast root.** ReleaseSafe is LLVM: minutes a root, where Zig's own backend takes seconds - but that
+   backend crashes or miscompiles on the two biggest roots, so it cannot simply be switched on.
+3. **Tests sized for confidence, not for their tier**: whole takes, whole fleets, long sweeps - a quick test that is
+   minutes long belongs to the slow tier, or wants smaller data.
+4. **The GPU checks on lavapipe**: slow in the sandbox only.
+5. **A gate that holds the whole engine.** Cached results make a robot change cheap to gate on a warm machine; a cold
+   or a broad change rebuilds every root.
+6. **The engine's binary in one process.** `src/tests.zig` ran on std's runner, every test one after another (235 s
+   ReleaseSafe), while the robot family's binary has been spread over the cores since October. Fixed by T2a.
+
+### 9c. The budgets (proposed, on Simon's machine)
+
+| what | budget | over it |
+|---|---|---|
+| a quick test (`test`, `test-fast`) | 1 s | made smaller, or behind `slow_tests` (its slow twin runs it in `test-everything`) |
+| one fast root's run, a shard | 30 s | more shards, or its slow tests moved |
+| `test-fast` after a one-file change, compile included | 2 min | the union split (T3), the root narrowed |
+| `gate` from a warm cache | 5 min | Simon's rule for any run (claude.md) |
+| `test-everything` | none | the long run, overnight if need be |
+
+In the sandbox the turn's own loop: only the roots a change reaches, each under ~2 minutes; the gate on Simon's
+machine every 5-10 turns, not here (T4).
+
+**Never enforced by failing.** A time differs from machine to machine and run to run; a test that fails for being
+slow on a busy machine is a flaky test. The runner measures every test anyway; the budget is read from the table T1
+prints, and a test over it is a line of T2's work, not a red run.
+
+### 9d. Stages T1-T4 (before S5)
+
+- **T1 - `zig build test-times`** (written Dec 3). Every fast root's run writes its tests' times (`--timing-out=`, a
+  file the build caches with the run); a `runs` step gathers them (`tools/test_times.zig`) into one table: each root
+  with its tests, its shards and its longest shard, and the slowest tests of the tier against the quick budget.
+  Cached runs keep their last times, so after a `test-fast` it costs the gathering alone. Simon's first run of it is
+  section 9a's missing column.
+- **T2 - the slow binaries spread, then the tests over budget.**
+  - T2a (written Dec 3): the engine's binary on zimr's runner, as the robot family's is - `-Dtest-shards` processes
+    (one a core by default), `-Dtest-filter` chosen at run time instead of a compile filter, every process's times in
+    `test-times`. The tests are the same; only who runs them changed. Its risk: a test that leans on another's
+    leftover state in the same process now finds it in another process - none known, and `-Dtest-filter` would have
+    broken such a test already. Seen to hold on Simon's machine: `zig build test`, then `zig build test-times`.
+  - T2b: the tests over budget, slowest first: each made smaller (shorter takes, smaller fleets, fewer sweeps) or put
+    behind `slow_tests`; each its own small change, its time before and after in the journal.
+- **T3 - the robot union, decided by measurement (D9).** Today one binary; the alternative, every member its own root
+  (each has its `test-<stem>` step already): compiles in parallel across the cores, a change recompiling only the roots
+  it reaches - against more compile work in all, the shared closure compiled once per root. An option
+  (`-Drobot-union=false`) builds the members as `test-fast`'s roots, so both are timed on Simon's machine - `test-fast`
+  cold, and after touching `robot_lab.zig` - before choosing. It also decides whether the sandbox can run the family at
+  all.
+- **T4 - the turn's loop, written down**: what to run for a change (the Debug trainer, `-Dfast-root` with
+  `-Dtest-filter`, LLVM Debug for the robot members), what never to run here (`robot_tests` in ReleaseSafe, the
+  gate), and the gate's place - claude.md's "HOW TO RUN TESTS", with S6's rewrite.
+
+Then S5 (the needs), S6 (zbuild, the docs), S7 (the simplifications) and the first full run, as v10 has them.
 
 ## Appendix A - every step's proposed kind (Nov 22)
 
@@ -878,3 +974,168 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   **The first full run**, timed per tier, and S3's seen-to-fail there: a slow test made to fail fails
   `test-everything`, not `gate`. Quiet-on-a-pass candidates noted on the way: `c2js-canary`'s line, `doc-sync`'s
   two summary lines, `geno-trainer-layout`'s eight, `vk-shader-probe`'s summary.
+- Dec 3, 04:41: **v11 - time added; T1 and T2a written** (Simon, Dec 2: "Tests are way too long. We really need to do
+  something", after a sandbox gate of ~15 minutes and a `robot_tests` that could not compile here; Dec 3: "make the
+  plan better, continue it"). Section 9: what is measured, where the time goes, the budgets (D10, proposed), stages
+  T1-T4 before S5; D9 (the robot union) open, to be decided by measurement. Written:
+  - T1, `zig build test-times`: `src/test_runner.zig` takes `--timing-out=PATH` and writes the shard's tests and
+    their nanoseconds there at the end, pass or fail, printing nothing; `addFastTestRun` gives every run one, kept by
+    the build with the run (`FastRun`); `tools/test_times.zig` gathers them into the table. Seen here:
+    `-Dfast-root=src/character_flow.zig` (Debug, Zig's own backend) - 82 tests in 5.4 s, none over 1 s;
+    `-Dfast-root=src/robot_lab.zig` (Debug, LLVM; its binary holds the geno, latent, dance and MJCF tests it reaches
+    by path) - 495 tests in 68.3 s, 25 over 1 s, the slowest 6.0 s (Geno standing up along his hips' y). Release
+    times on Simon's machine are T1's real column.
+  - T2a: the engine's binary (`src/tests.zig`) on zimr's runner, sharded like the robot family, its filter chosen at
+    run time, its times in the table (with `-Dfast-root`, left out of it). `help-checks` configures clean: `test`
+    holds `run test tests 0/2` and `1/2` here (two cores), `test-times` is among the runs. Not run here: the engine's
+    binary (the sandbox's `test` rule) - Simon's `zig build test` is its first run.
+  - Next: Simon's `zig build test-times` on his machine (the table, pasted) to start T2b and decide D10; T3's
+    option for D9; T4.
+- Dec 3, 05:29: **The parts that need Simon's machine wait; the sandbox's loop first** (Simon: "I will not be able to
+  test today on windows ... focus on your workflow in your sandbox ... test every 5 turns?"). Measured here: the lab's
+  root on Zig's own backend compiles in seconds and runs - 1:11 against 1:31 through LLVM - and spread over the two
+  cores like the robot family (build.zig: `is_lab`), 40 s; the Debug trainer 20 s; `lint-check` 2-30 s. **T4
+  written**: claude.md's "THE SANDBOX's LOOP" - every turn the checks a change reaches (about a minute), every five
+  turns the release trainer, a dry run, the Vulkan checks, and never here the gate, `zig build test` or
+  `robot_tests`. Waiting for Simon's machine: T1's real column, T2a's first run, T3's two timings.
+- Dec 6, 12:39: **Measuring on Simon's Windows machine, step by step** (Simon: "Yes proceed in the best order. And
+  Let's test more on this windows machine. Tell me what to do step by step."). The tree is on Zig 0.18.0-dev.1452
+  since today; T1, T2a and T4 are still uncommitted. Order, each step's result read before the next: (1) `zbuild
+  help-checks` - the build script configures on today's Zig, with T1 and T2a; (2) `zbuild --complete test-times` -
+  every fast root and the engine's binary, cold after the compiler changed: T1's real column and T2a's first run;
+  (3) `zbuild test` - the rest of the quick tier; (4) S2b's four `*-verify` checks with `dag-check`/`dag-report`, and
+  `doc-sync` since its line index. T3's option waits for the table: a union member's binary also runs the tests of
+  every file it reaches by path, so `-Drobot-union=false` times the same tests once each only if every member's run
+  skips the other members' prefixes (`--skip-prefix`) and the five union files with no root of their own
+  (`kit_mlp_tests`, `robot_bmpc`, `robot_bmpc_dance`, `robot_ppo_track`, `robot_sac_track`) get one - worth writing
+  only if the table shows the union's compile as the long pole. Then T2b from the table.
+- Dec 6, 12:55: **Step 2 running, as `zig build test-times`** (Simon: "I prefer not using zbuild so I can see
+  progress. It takes a really long time to build that" - zbuild's pipes hide zig's progress tree; commands for Simon
+  are plain `zig build` now). What he sees: `compile test safe native`, 63,533 functions, in LLVM's one-threaded
+  `Emit Object` - section 9b's first two causes. Two gaps found: the table holds the tests' run times only, while the
+  compile is what hurts - a run with `--summary all` prints every step that ran with its time (`result_duration_ns`
+  in the Maker), compiles included, so later runs carry it; and every fast root's binary is named `test`, so the
+  progress tree cannot say which root it is compiling - naming each after its root costs one full recompile (the name
+  is in each compile's cache key), to be bundled with T2b's first change.
+- Dec 6, 12:55: **T1's first table, on Simon's machine** (`zig build test-times`, cold after Zig dev.1452; 16 cores):
+  5,518 test runs in 67 processes, 122.2 s between them, every test passing; the longest process robot_tests' shard
+  9/16, 15.5 s - so the run is ~16 s of wall time, and **the hours are the compiles**, not the tests. Per root:
+  robot_tests 1,000 tests / 16 shards / 80.8 s / longest 15.5 s; tests (the engine's, T2a's first run) 2,524 / 16 /
+  20.1 s / 6.1 s; robot_lab 511 / 16 / 6.5 s / 0.8 s; sound 157 / 6.2 s; codecs 190 / 3.8 s; the other 17 roots 1.5 s
+  or less. Over the 1 s budget, 17 tests, 61.8 s: gpu_learn's flow (12.25 s) and weighted PCA (9.91 s), sound's long
+  two-hand session (5.5 s, run twice), robot_bmpc_dance 4.76 s, robot_track_resident 4.51 s, the latent kit's
+  recovery probe 4.23 s, then eleven of 1.2-2.5 s. T1 and T2a seen to hold. **Found: reruns** - read from the 67
+  times files the run left (a stale 12:39 robot_tests group set aside): 918 of the 3,778 distinct tests ran in two
+  to seven binaries, 1,740 runs, 23 s - the engine rerunning `sound`'s (6.1 s) and `codecs`' (3.7 s), robot_lab the
+  union members' it reaches (robot_geno 4.5 s, robot_latent 3.5 s, ...). **Written**: every test runs in one binary,
+  its own file's root or the robot union for its members (`owned_stems` and `union_member_stems` replace the
+  codecs-only `tests_run_elsewhere`; the engine's runs skip every owned file's tests); the runner takes 128
+  `--skip-prefix` arguments, not 4; every test binary is named for its root (`compile robot_tests safe native`), which
+  recompiles every root once - the run in which `--summary new` gives each compile's time. claude.md's two notes on
+  reruns rewritten. fmt, ast-check and the 60 rules clean (the linter seen live on a plant). The 3,778 names are kept
+  (zig-out/test-names-dec6-before.txt): the next table must hold them all, in fewer runs.
+- Dec 6, 13:10: **Step 3 failed: every fast run panicked reading its command line** ("unable to parse command line
+  args: OutOfMemory", src/test_runner.zig's `main`). The runner read its arguments into an 8 KiB fixed buffer, and on
+  Windows `std.process.Args.toSlice` copies the command line more than once (an iterator's buffer, a growing list,
+  then the slices); some fifty `--skip-prefix=` arguments no longer fit. Fixed: an arena on the page allocator. The
+  runner is compiled into every test binary, so the next run compiles them all again - the run that gives each
+  compile's time. Checked first on the smallest root, `zig build test-cli` (its run carries the same fifty), then
+  `zig build test-times --summary new`. fmt, ast-check and the 60 rules clean.
+- Dec 6, 13:35: **Step 3 green, and the compile times** (`zig build test-cli`, then `zig build test-times --summary
+  new`: 395/395 steps, 3,971 of 4,126 tests passed, 155 skipped). **Compiles, ReleaseSafe through LLVM, cold, 16
+  cores**: robot_tests 11 min (3 GB), the engine's `tests` 7 min (2 GB), robot_lab 3 min (1 GB), zimrnum and
+  robotgpu_tests 1 min; the other 17 roots 22-58 s each. So a cold `test-fast` is robot_tests' compile - eleven
+  minutes on one LLVM thread - and a robot change pays most of it again; the tests' run after it is ~15 s. **Reruns**:
+  5,518 runs to 4,138, 122.2 s to 97.8 s - robot_lab 6.5 s to 0.1 s, the engine's binary 20.1 s to 0.7 s. **And a
+  loss the names caught**: 53 of the morning's 3,778 tests ran nowhere - `codecs.png`, `.rectpack`, `.code_point`,
+  `.jpeg`, `.obj`, `.gif`, `spv2wgsl.wgsl_check`: the engine's `refAllDecls` reaches them, the codecs and spv2wgsl
+  roots' binaries never include them, and the engine had been given `codecs.` and `spv2wgsl.` to leave out. Fixed: the
+  engine's binary leaves nothing out (its reruns are ~1 s of wall time over 16 shards); the fast roots' dedupe lost
+  nothing. To see: `zig build test-times` (no compile - only the engine's runs change), the names compared again.
+  Next lever, by these times: the compile, not the tests - first Zig's own backend in Debug for the fast roots (one
+  command), then T3 (the union split) by measurement.
+- Dec 6, 13:55: **Step 4: no test lost** (`zig build test-times`, the engine's binary leaving nothing out again):
+  3,779 distinct tests ran - the morning's 3,778 and robot_lab's `ReturnLog` test, new today - in 4,962 runs (5,518
+  in the morning; the engine's reruns, ~820, kept on purpose). So the dedupe is seen to hold, and robot_tests was
+  seen to rebuild under another session's robot edit: 91.8 s of tests this time, its gpu_learn pair at 15 s each.
+  **`-Dtest-llvm` is three-way now**: true for LLVM, false for Zig's own backend - asked for, where Zig would choose
+  LLVM itself (Windows) - and unset for Zig's choice, the builds unchanged. Next, step 5: `zig build test-times
+  -Dtest-optimize=Debug -Dtest-llvm=false --summary new` - the fast roots in Debug on Zig's own backend, each
+  compile timed, against robot_tests' 11 minutes through LLVM; a crash of the compiler (seen Dec 2 on an older Zig)
+  or a miscompile (Nov 17, the latent kit) is a finding too.
+- Dec 6, 14:10: **Step 5 under way - robotgpu_tests breaks on Zig's own backend in Debug** (`-Dtest-optimize=Debug
+  -Dtest-llvm=false`): 10 pass, 1 fail, 25 crash of 36, every one passing in ReleaseSafe through LLVM. The crashes are
+  `index out of bounds: index 9 (17, 25, 2), len 0` - a model's slice read back empty, with no stack trace - and the
+  failure is the R1 gate, robot.zig's 200-step fingerprints (expected 13564986735549518318, found
+  320240922529971571). Two readings: the backend miscompiles (as it did the latent kit's tests on Nov 17), or Debug
+  shows a bug ReleaseSafe hides (claude.md: a dangling slice reads as the value it last held when optimised). Told
+  apart by the same root in Debug through LLVM: `-Dfast-root=src/robotgpu_tests.zig -Dtest-optimize=Debug
+  -Dtest-llvm=true`. A fingerprint pinned to LLVM's floating point may differ on another backend without a bug. Seen
+  on the way: robot_tests compiled on Zig's own backend this time and its shards run (it crashed the compiler on
+  Dec 2, an older Zig).
+- Dec 6, 14:50: **Step 5: the fast tier in Debug on Zig's own backend** (`-Dtest-optimize=Debug -Dtest-llvm=false
+  --summary new`). **Compiles**: robot_tests 12 s (656 MB) against 11 min (3 GB) through LLVM in ReleaseSafe;
+  robot_lab 5 s against 3 min; robotgpu_tests 3 s against 1 min; every other root 1-2 s against 22-58 s. **Runs**
+  (from the 67 times files of 14:35-14:41; the table was not printed, a failed run stopping `test-times`): robot_tests
+  448.9 s of tests, its longest shard 91.5 s (80-92 s and 14-21 s in ReleaseSafe); codecs 42.7 s, sound 27.6 s,
+  zimrnum 18.8 s, each one shard (4.8, 6.4, 2.4 s); the slowest tests the latent kit's recovery probe 57.9 s and
+  track_resident's projected statistics 56.6 s (about 4 s each in ReleaseSafe), track.judge 25.6 s, the mixer's long
+  session 22.8 s. So a cold `test-fast` would be ~2 min on this backend against ~11.5 through LLVM. **But 53 tests
+  break, every one on robotgpu's CPU twin**: robotgpu_tests 25 crashes and the R1 gate's fingerprints, robot_tests 27
+  crashes, all robot_latent_kit_tests' - `index out of bounds: index 9 (17, 19, 25, 2), len 0`, a twin buffer's
+  slice read back empty. The same 53 as Nov 17, when this backend laid a pointer constant over a string and the twin's
+  buffers were addressed through it (build.zig, at `-Dtest-llvm`): the toolchain's bug, still in dev.1452, Windows
+  too. Next, step 6: the same in Debug through LLVM (`-Dtest-llvm=true`) - do the 53 pass there, and what does LLVM
+  cost without its optimizer - before choosing how the quick tier is built (a decision for Simon).
+- Dec 6, 15:05: **Step 6's first result: Debug through LLVM** (`-Dtest-optimize=Debug -Dtest-llvm=true`):
+  robotgpu_tests 35 of 36 pass - the 25 crashes are gone, so they were Zig's own backend miscompiling the twin. The
+  one failure is the R1 gate again, Geno's line (src/robotgpu_tests.zig:799; the humanoid's fingerprint matches), and
+  with the very value Zig's own backend gave (320240922529971571), where ReleaseSafe gives the recorded one. So not a
+  backend: Debug itself. Two readings, not yet told apart: an undefined read in Geno's path (Debug fills undefined
+  memory with 0xaa on both backends; ReleaseSafe leaves what was there) - a bug ReleaseSafe hides - or a value
+  ReleaseSafe computes at compile time (LLVM folding a constant `@sin` with the host's library) that Debug computes at
+  run time. zm's `mulAdd` is ruled out (always `v0 * v1 + v2`). The gate itself is the TEMPORARY R1 of Nov 1,
+  "removed once it has run". Waiting for the rest: the 27 robot_latent_kit_tests crashes through LLVM, and every
+  root's compile time in LLVM Debug.
+- Dec 6, 15:30: **Correction to 15:05 - the R1 failure is not Debug's.** Simon's `zig build test` (ReleaseSafe,
+  LLVM) fails it too, with the same value (320240922529971571, 0x0471b96c1df13d73), where the 13:2x ReleaseSafe run
+  passed. The cause: `src/tests/fixtures/robot/geno.xml` was rewritten at 14:02 by robot_geno.zig's R8a test, which
+  rebuilds Geno's model (`writeSymmetricModel`) and rewrites the fixture when it differs, failing once ("review the
+  diff and run again"). Since the Zig update the model's printed numbers differ in their last digits - eight lines:
+  three inertias (3.345195e-2 to 3.345194e-2), a capsule's ends (0.053081 to 0.053080), a foot's quaternion (0.6621741
+  to 0.6621740) - so Geno's 200-step fingerprint moved for every mode and backend; the humanoid's did not. The 15:05
+  readings (an undefined read, constant folding) are withdrawn. What is left to decide, Simon's: drop the R1 gate - its
+  own comment calls it TEMPORARY, "removed once it has run", and a bit-exact gate breaks at every toolchain update - or
+  record Geno's new value. Step 6's tail (LLVM Debug's compile times) was not captured.
+- Dec 6, 15:40: **R1's Geno value recorded again** (Simon: "Record the new value"): src/robotgpu_tests.zig's R1 gate
+  now expects 0x0471b96c1df13d73 for Geno (320240922529971571, what every mode found after R8a rewrote geno.xml), the
+  humanoid's Oct 31 value unchanged; the gate's comment says why (the Zig update's last digits). fmt, ast-check and the
+  60 rules clean. To see: `zig build test-robotgpu_tests -Dtest-filter="R1 gate"`, then `zig build test` green.
+- Dec 6, 15:45: **R1 seen to pass** with Geno's new value (`zig build test-robotgpu_tests -Dtest-filter="R1 gate"`).
+  Next: step 7, `zig build test` whole; then step 8, S2b's four `*-verify` checks with `dag-check`, `dag-report` and
+  `doc-sync`; then robot_tests' compile time in Debug through LLVM, the column the quick tier's build choice needs.
+- Dec 6, 18:00: **`zig build test` seen green whole** (Simon: "It passed"): the quick tier with R1's new value. Only
+  robotgpu_tests' run was new - the 15:25 run had failed R1 alone, and build.zig is unchanged since 15:20. Next: step 8,
+  `zig build shadowmap-sw-verify cel-shading-verify shader-effects-verify hybrid-render-verify dag-check dag-report
+  doc-sync` - S2b's four checks, never run since S2b was written (Nov 22) and never on today's Zig: four native
+  ReleaseFast programs through LLVM, each importing zimr whole. Only `dag-report` prints on a pass, by design.
+- Dec 6, 18:20: **Step 8 green, checked from the cache** (Simon: "check yourself"; a `zig build` of mine was
+  refused by the auto-mode check, as the no-compiling rule wants). Simon's 18:09 build compiled S2b's four
+  `*-verify` programs on today's Zig and wrote their pictures; run again from .zig-cache, each exits 0 and prints
+  nothing (0.3-0.45 s) and writes pictures byte-identical to his (cel 480x360, the effects' sheet 1320x160, hybrid
+  320x220, the two 8x8 corners), and each picture is what its check asserts. `dag-check` 0 and silent; `dag-report`
+  34 lines (148 modules, 726 edges, no cycle); `doc-sync` 0 drifted (robots.html 8,287 lines checked, the mocap
+  tutorial 26,996). Found on the way: the effects check renders and asserts five effects, spotlight the fifth,
+  where its header and build.zig's comment name four.
+  **Section 9a's missing column, read from the cache** - a compile's output folder is made when it starts and its
+  binary written when it ends (checked against two `--summary` readings: robot_tests 11:20 in ReleaseSafe, 12 s on
+  Zig's own backend). robot_tests, compiled seven times today in ReleaseSafe: 310-680 s each; in Debug through
+  LLVM (step 6) 63 s; on Zig's own backend 12 s. robot_lab: 135-319 s, 31 s, 5 s. The engine's binary is
+  ReleaseSafe in every mode (`test_mod`) and compiled nine times today, 235-438 s each. The runs, from the times
+  files: robot_tests' 845 tests take 81.7 s in ReleaseSafe, its longest shard 19.1 s; in Debug through LLVM
+  1,010 s, its longest shard 195 s - five tests over 40 s (the kinematic flow 166 s, the weighted PCA 122 s, the
+  recovery probe's returns 62 s, the resident's projected statistics 49 s, the dance agent's parts 42 s), each
+  9-16 times its ReleaseSafe time. So a robot change costs 5.5-11.5 minutes to its first result in ReleaseSafe and
+  about 4.3 in Debug through LLVM - under 2 once those five are trimmed (T2b), section 9c's budget. Step 7's
+  `zig build test` was not quick, as I had said it would be: other sessions' edits since 15:25 recompiled
+  robot_tests, robot_lab and the engine's binary. Open, Simon's: D11, the quick tier's build.

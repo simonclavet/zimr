@@ -107,9 +107,9 @@ const no_timeout: u64 = zm.maxInt(u64);
 // ---- Handles ----
 
 /// A handle as the engine holds it: which slot of its pool, and which generation of that slot. The slot is stored
-/// plus one, so the all-zero handle names no object - zimr's and WebGPU's "none". Being a packed struct, its fields
+/// plus one, so the all-zero handle names no object - zimr's and WebGPU's "none". Being a bitpack struct, its fields
 /// ARE the bits: the slot in the low 24, the generation in the high 8.
-const Handle = packed struct(u32) {
+const Handle = bitpack struct(u32) {
     slot_plus_one: u24,
     generation: u8,
 
@@ -372,6 +372,29 @@ pub const MessageCounts = struct {
 /// Its defaults describe a device with none - no shared memory, no subgroups: what `wgpu.computeCapabilities`
 /// reports off the native host.
 pub const ComputeCapabilities = struct {
+    /// The most half-precision product shapes recorded (`half_product_shapes`): the devices that offer any offer one
+    /// to four.
+    pub const most_half_product_shapes: usize = 8;
+
+    /// One shape of a half-precision product: A of `m` x `k`, B of `k` x `n`, their numbers `halves`.
+    pub const HalfProductShape = struct {
+        halves: spv_vulkan.MatrixHalves = .none,
+        m: u32 = 0,
+        n: u32 = 0,
+        k: u32 = 0,
+    };
+
+    /// Why a device's kernels may not use its tensor cores (`matrix_halves` `.none`), or that they may (`.offered`):
+    /// the kit's tensor-core products need cooperative matrices with bfloat16 factors and f32 sums at 16 x 16 x 16, a
+    /// subgroup's, and subgroups of 32.
+    pub const TensorProducts = enum {
+        offered,
+        no_cooperative_matrices,
+        no_bfloat16_matrices,
+        no_bfloat16_tile,
+        subgroups_not_32,
+    };
+
     max_shared_memory_bytes: u32 = 0,
     max_push_constant_bytes: u32 = 0,
     max_workgroup_count: [3]u32 = @splat(0),
@@ -393,6 +416,21 @@ pub const ComputeCapabilities = struct {
     /// together must fit.
     max_storage_binding_bytes: u64 = 0,
     device_local_bytes: u64 = 0,
+    /// THE HALF-PRECISION PRODUCTS a subgroup can make together (VK_KHR_cooperative_matrix): the shapes M x N x K of a
+    /// product of A, M x K, and B, K x N, in 16-bit floats - IEEE halves or bfloat16 - summed in 32-bit floats into C
+    /// and the result, M x N: what a GPU with tensor cores makes on them, many times the rate of its shader cores.
+    /// Recorded, and said at bring-up. The first `half_product_shape_count` are the device's; none on a device without
+    /// the extension.
+    half_product_shapes: [most_half_product_shapes]HalfProductShape = @splat(.{}),
+    half_product_shape_count: u32 = 0,
+    /// THE TENSOR CORES' FACTORS, as the host enables them for kernels: bfloat16 where the device offers the kit's
+    /// tensor-core products (`tensor_products`), the extensions and features enabled with the device; `.none`
+    /// elsewhere. The 16-bit type a kernel's cooperative-matrix placeholders are legalized into
+    /// (`spv_vulkan.legalize`) - on a device without them, the native module that holds such kernels is refused, by
+    /// name, should anything dispatch one.
+    matrix_halves: spv_vulkan.MatrixHalves = .none,
+    /// Whether the kit's tensor-core products may run here, or why not.
+    tensor_products: TensorProducts = .no_cooperative_matrices,
 
     /// Whether compute shaders may use every subgroup operation in `operations`.
     pub fn hasSubgroupOperations(capabilities: ComputeCapabilities, operations: vk.SubgroupFeatureFlags) bool {
@@ -770,6 +808,8 @@ pub const Statistics = struct {
     descriptor_pages: usize,
     staging_chunks: usize,
     waiting_destroys: usize,
+    /// The device memory allocations alive: one a buffer or an image, one a staging chunk.
+    memory_allocations: u32,
 };
 
 /// The host's current counts, as `Statistics` describes them.
@@ -779,6 +819,7 @@ pub fn statistics() Statistics {
         .descriptor_pages = self.descriptor_pages.items.len,
         .staging_chunks = self.staging.chunks.items.len,
         .waiting_destroys = self.retiring_destroys.items.len + self.pending_destroys.items.len,
+        .memory_allocations = self.allocations,
     };
 }
 
@@ -988,11 +1029,13 @@ fn hasDeviceExtension(
     return hasExtensionNamed(extensions[0..count], name);
 }
 
-/// A device's compute capabilities (`ComputeCapabilities`), from four sources:
+/// A device's compute capabilities (`ComputeCapabilities`), from six sources:
 ///
 ///     the core limits             shared memory, push constants, workgroups   (`limits`, already read)
 ///     Vulkan 1.1's properties     the subgroup: size, stages, operations      (vkGetPhysicalDeviceProperties2)
 ///     VK_EXT_shader_atomic_float  float atomic add on storage buffers         (vkGetPhysicalDeviceFeatures2)
+///     VK_KHR_cooperative_matrix   the half-precision products' shapes         (its own enumeration), and with
+///     and VK_KHR_shader_bfloat16  their features whether the kit's tensor-core products may run (`tensor_products`)
 ///     the host's queue family     the bits its timestamps keep                (`queue_family`'s properties)
 ///
 /// Vulkan extends a query with a `p_next` CHAIN: the outer structure points at a further structure the driver fills
@@ -1021,6 +1064,84 @@ fn computeCapabilities(
         var features_query: vk.PhysicalDeviceFeatures2 = .{ .p_next = &atomic_float_features };
         self.instance_dispatch.getPhysicalDeviceFeatures2(physical_device, &features_query);
     }
+    // The half-precision products, from the extension's own enumeration - asked only of a device that offers it: the
+    // loader hands out the command whatever the device, and a driver without the extension has nothing behind it.
+    var half_product_shapes: [ComputeCapabilities.most_half_product_shapes]ComputeCapabilities.HalfProductShape =
+        @splat(.{});
+    var half_product_shape_count: u32 = 0;
+    // The tile the kit's tensor-core products multiply (`zn_mlp`'s tensor-core products, `kompute.matrix_side`).
+    const tensor_tile_side: u32 = 16;
+    var offers_bfloat16_tile: bool = false;
+    const cooperative_matrix_name: [*:0]const u8 = vk.khr_cooperative_matrix_extension_name;
+    const offers_cooperative_matrix: bool = try hasDeviceExtension(self, physical_device, cooperative_matrix_name);
+    const list_shapes: ?vk.PfnGetPhysicalDeviceCooperativeMatrixPropertiesKHR =
+        self.instance_dispatch.getPhysicalDeviceCooperativeMatrixPropertiesKHR;
+    if (offers_cooperative_matrix and list_shapes != null) {
+        var offered_count: u32 = 0;
+        try vk.check(list_shapes.?(physical_device, &offered_count, null));
+        const offered: []vk.CooperativeMatrixPropertiesKHR =
+            try self.gpa.alloc(vk.CooperativeMatrixPropertiesKHR, offered_count);
+        defer self.gpa.free(offered);
+        @memset(offered, .{});
+        try vk.check(list_shapes.?(physical_device, &offered_count, offered.ptr));
+        for (offered[0..offered_count]) |shape| {
+            const same_factors: bool = shape.a_type == shape.b_type;
+            const halves: spv_vulkan.MatrixHalves = switch (shape.a_type) {
+                .float16 => .float16,
+                .bfloat16 => .bfloat16,
+                else => .none,
+            };
+            const singles_out: bool = shape.c_type == .float32 and shape.result_type == .float32;
+            const by_subgroup: bool = shape.scope == .subgroup;
+            const is_half_product: bool = same_factors and halves != .none and singles_out and by_subgroup;
+            if (!is_half_product) {
+                continue;
+            }
+            const is_tensor_tile: bool = shape.m_size == tensor_tile_side and shape.n_size == tensor_tile_side and
+                shape.k_size == tensor_tile_side;
+            if (halves == .bfloat16 and is_tensor_tile) {
+                offers_bfloat16_tile = true;
+            }
+            if (half_product_shape_count == half_product_shapes.len) {
+                continue;
+            }
+            const recorded: ComputeCapabilities.HalfProductShape = .{
+                .halves = halves,
+                .m = shape.m_size,
+                .n = shape.n_size,
+                .k = shape.k_size,
+            };
+            half_product_shapes[half_product_shape_count] = recorded;
+            half_product_shape_count += 1;
+        }
+    }
+    // The cooperative matrices' features and bfloat16's, through one features query whose chain holds both - asked
+    // only of a device that offers both extensions, as the atomic floats' are.
+    const bfloat16_name: [*:0]const u8 = vk.khr_shader_bfloat16_extension_name;
+    const offers_bfloat16: bool = try hasDeviceExtension(self, physical_device, bfloat16_name);
+    var bfloat16_features: vk.PhysicalDeviceShaderBfloat16FeaturesKHR = .{};
+    var matrix_features: vk.PhysicalDeviceCooperativeMatrixFeaturesKHR = .{ .p_next = &bfloat16_features };
+    if (offers_cooperative_matrix and offers_bfloat16) {
+        var features_query: vk.PhysicalDeviceFeatures2 = .{ .p_next = &matrix_features };
+        self.instance_dispatch.getPhysicalDeviceFeatures2(physical_device, &features_query);
+    }
+    // The kit's tensor-core products are written for subgroups of 32 (`zn_mlp`'s `tensor_subgroups`).
+    const tensor_subgroup_size: u32 = 32;
+    const has_matrices: bool = offers_cooperative_matrix and matrix_features.cooperative_matrix == vk.bool_true;
+    const has_bfloat16_matrices: bool = offers_bfloat16 and
+        bfloat16_features.shader_b_float_16_type == vk.bool_true and
+        bfloat16_features.shader_b_float_16_cooperative_matrix == vk.bool_true;
+    const tensor_products: ComputeCapabilities.TensorProducts = if (!has_matrices)
+        .no_cooperative_matrices
+    else if (!has_bfloat16_matrices)
+        .no_bfloat16_matrices
+    else if (!offers_bfloat16_tile)
+        .no_bfloat16_tile
+    else if (vulkan_11_properties.subgroup_size != tensor_subgroup_size)
+        .subgroups_not_32
+    else
+        .offered;
+    const matrix_halves: spv_vulkan.MatrixHalves = if (tensor_products == .offered) .bfloat16 else .none;
     const subgroup_stages: vk.ShaderStageFlags = vulkan_11_properties.subgroup_supported_stages;
     const compute_uses_subgroups: bool = subgroup_stages.compute;
     const has_float_atomic_add: bool = atomic_float_features.shader_buffer_float_32_atomic_add == vk.bool_true;
@@ -1051,6 +1172,10 @@ fn computeCapabilities(
         .timestamp_valid_bits = timestamp_valid_bits,
         .max_storage_binding_bytes = limits.max_storage_buffer_range,
         .device_local_bytes = largest_device_local,
+        .half_product_shapes = half_product_shapes,
+        .half_product_shape_count = half_product_shape_count,
+        .matrix_halves = matrix_halves,
+        .tensor_products = tensor_products,
     };
     return capabilities;
 }
@@ -1119,6 +1244,46 @@ fn suitableQueueFamily(
         }
     }
     return null;
+}
+
+/// The half-precision products the chosen GPU offers (`ComputeCapabilities.half_product_shapes`), said in one line:
+/// each shape M x N x K, or none.
+fn logHalfProductShapes(compute: ComputeCapabilities) void {
+    const count: u32 = compute.half_product_shape_count;
+    if (count == 0) {
+        log.info("compute: half-precision products (cooperative matrices, 16-bit floats into f32): none offered", .{});
+        return;
+    }
+    // Every shape, "kind M x N x K" each, into one line: 8 shapes of a kind and 3 x 5 digits, and their separators.
+    var line_bytes: [384]u8 = undefined;
+    var line_length: usize = 0;
+    for (compute.half_product_shapes[0..count], 0..) |shape, index| {
+        const separator: []const u8 = if (index == 0) "" else ", ";
+        const written: []const u8 = bufPrint(line_bytes[line_length..], "{s}{t} {d} x {d} x {d}", .{
+            separator,
+            shape.halves,
+            shape.m,
+            shape.n,
+            shape.k,
+        }) catch break;
+        line_length += written.len;
+    }
+    log.info("compute: half-precision products (cooperative matrices, 16-bit floats into f32), a subgroup's: {s}", .{
+        line_bytes[0..line_length],
+    });
+}
+
+/// Whether the kit's tensor-core products may run on the chosen GPU (`ComputeCapabilities.tensor_products`), said in
+/// one line: enabled, or why not.
+fn logTensorProducts(compute: ComputeCapabilities) void {
+    const answer: []const u8 = switch (compute.tensor_products) {
+        .offered => "enabled - bfloat16 cooperative matrices, 16 x 16 x 16 into f32, in subgroups of 32",
+        .no_cooperative_matrices => "off - the device offers no cooperative matrices",
+        .no_bfloat16_matrices => "off - the device's cooperative matrices take no bfloat16 (VK_KHR_shader_bfloat16)",
+        .no_bfloat16_tile => "off - no bfloat16 product of 16 x 16 x 16 into f32 among the device's shapes",
+        .subgroups_not_32 => "off - the device's subgroups are not of 32",
+    };
+    log.info("compute: the tensor-core products: {s}", .{answer});
 }
 
 /// The GPU the host runs on. Every GPU is logged, with whether it can run the host; among those that can, the one
@@ -1206,13 +1371,17 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
         compute.max_storage_binding_bytes / megabyte,
         compute.device_local_bytes / megabyte,
     });
+    logHalfProductShapes(compute);
+    logTensorProducts(compute);
     return chosen;
 }
 
 /// The device: the program's handle on the chosen GPU, through which every later object is made. Creating it asks for
 /// one queue from the chosen family, enables exactly the features the host stands on - a feature the GPU merely
 /// offers is not on until it is enabled here - and, with a window, the swapchain extension; maintenance5 too, where
-/// the GPU offers it. The device's dispatch tables are loaded once it exists, and its queue is fetched.
+/// the GPU offers it, and the tensor cores' cooperative matrices of bfloat16 where the kit's tensor-core products may
+/// run (`ComputeCapabilities.tensor_products`). The device's dispatch tables are loaded once it exists, and its queue
+/// is fetched.
 fn createDevice(self: *Host) BringUpError!void {
     // One queue, at the highest priority (priorities only rank a device's queues against each other).
     const priority: f32 = 1.0;
@@ -1247,7 +1416,18 @@ fn createDevice(self: *Host) BringUpError!void {
     var supported: vk.PhysicalDeviceFeatures2 = .{ .p_next = if (offers_maintenance_5) &maintenance_5 else null };
     self.instance_dispatch.getPhysicalDeviceFeatures2(self.gpu.physical_device, &supported);
     const enables_maintenance_5: bool = maintenance_5.maintenance_5 == vk.bool_true;
-    vulkan_13.p_next = if (enables_maintenance_5) &maintenance_5 else null;
+    // THE TENSOR CORES, where the GPU offers the kit's tensor-core products (`ComputeCapabilities.tensor_products`):
+    // cooperative matrices, and bfloat16 as their numbers - the two extensions, and their features at the chain's end.
+    const enables_tensor_products: bool = self.gpu.compute.matrix_halves == .bfloat16;
+    var matrix_features: vk.PhysicalDeviceCooperativeMatrixFeaturesKHR = .{ .cooperative_matrix = vk.bool_true };
+    var bfloat16_features: vk.PhysicalDeviceShaderBfloat16FeaturesKHR = .{
+        .p_next = &matrix_features,
+        .shader_b_float_16_type = vk.bool_true,
+        .shader_b_float_16_cooperative_matrix = vk.bool_true,
+    };
+    const tensor_chain: ?*anyopaque = if (enables_tensor_products) &bfloat16_features else null;
+    maintenance_5.p_next = tensor_chain;
+    vulkan_13.p_next = if (enables_maintenance_5) &maintenance_5 else tensor_chain;
     // WebGPU bounds-checks every buffer access; robust buffer access keeps out-of-bounds behaviour alike. Vertex
     // stores are enabled when offered (every desktop GPU does): a vertex-stage storage buffer the legalizer cannot
     // prove read-only (its pointer passed into a function) stays undecorated, which is legal only with this feature.
@@ -1258,8 +1438,9 @@ fn createDevice(self: *Host) BringUpError!void {
             .vertex_pipeline_stores_and_atomics = supported.features.vertex_pipeline_stores_and_atomics,
         },
     };
-    // The device extensions: the swapchain with a window, maintenance5 where its feature is enabled.
-    var extensions: [2][*:0]const u8 = undefined;
+    // The device extensions: the swapchain with a window, maintenance5 where its feature is enabled, the cooperative
+    // matrices and bfloat16 where the tensor-core products are.
+    var extensions: [4][*:0]const u8 = undefined;
     var extension_count: u32 = 0;
     if (self.window != null) {
         extensions[extension_count] = vk.khr_swapchain_extension_name;
@@ -1268,6 +1449,11 @@ fn createDevice(self: *Host) BringUpError!void {
     if (enables_maintenance_5) {
         extensions[extension_count] = vk.khr_maintenance5_extension_name;
         extension_count += 1;
+    }
+    if (enables_tensor_products) {
+        extensions[extension_count] = vk.khr_cooperative_matrix_extension_name;
+        extensions[extension_count + 1] = vk.khr_shader_bfloat16_extension_name;
+        extension_count += 2;
     }
     const device_info: vk.DeviceCreateInfo = .{
         .p_next = &features,
@@ -2710,7 +2896,8 @@ fn createShaderModule(
     const words: []u32 = try self.gpa.alloc(u32, bytes.len / 4);
     defer self.gpa.free(words);
     @memcpy(sliceAsBytes(words), bytes);
-    const legal: []u32 = spv_vulkan.legalize(self.gpa, words) catch |err| switch (err) {
+    const options: spv_vulkan.LegalizeOptions = .{ .matrix_halves = self.gpu.compute.matrix_halves };
+    const legal: []u32 = spv_vulkan.legalize(self.gpa, words, options) catch |err| switch (err) {
         error.NotSpirv => panic(not_spirv, .{label}),
         else => panic("vulkan host: shader `{s}` cannot run on Vulkan: {s}", .{ label, @errorName(err) }),
     };
@@ -3917,12 +4104,18 @@ pub fn queueSubmit(queue: u32, cmd_buffer: u32) void {
 /// Waits until the GPU has finished every submission made so far: the thread blocks in the driver until the timeline
 /// reaches the last submission's number (`waitTimeline`), rather than polling it in a loop of its own - the driver
 /// puts it to sleep and wakes it when the device signals. Writes still pending (`queueWriteBuffer`) are not submitted
-/// by it, and so not waited for.
+/// by it, and so not waited for. Then everything the finished submissions held is reclaimed (`retireCompleted`): the
+/// objects released while the GPU could still use them are destroyed now, their memory freed, rather than at some
+/// later call - a program that releases a large scene and waits for the queue has that scene's memory back before it
+/// builds the next.
 pub fn queueWaitIdle(queue: u32) void {
     _ = queue;
     const self: *Host = theHost();
     waitTimeline(self, self.submitted) catch |err| {
         panic("vulkan host: waiting for the queue failed: {s}", .{@errorName(err)});
+    };
+    retireCompleted(self) catch |err| {
+        panic("vulkan host: reclaiming after the queue's wait failed: {s}", .{@errorName(err)});
     };
 }
 

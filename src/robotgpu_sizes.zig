@@ -1,9 +1,10 @@
 //! robotgpu's arena lengths for the HEADLESS TRAINER ON A DESKTOP GPU (`zig build geno-trainer`), in elements of each
 //! arena: Geno at up to 2,543 worlds - the first night's 1,536 (1,024 characters and the teacher's 512 candidates) with
-//! room - and in the model's constants a run's clips, the minute of motion with every variant. The numbers a world are
-//! measured on the first night's recipe (`geno_trainer --layout`). Each arena is well within a desktop GPU's binding of
-//! 2 to 4 GB. The largest, the constraint rows, is 256 MB - past the 128 MB every device binds, so on a device that
-//! binds no more this trainer stops at its first binding of it, loudly (the Vulkan host's `createBindGroup`); the
+//! room - and in the model's constants a run's clips, the minute of motion with every variant or beside a get-up
+//! database. The numbers a world are measured on the first night's recipe (`geno_trainer --layout`). Each arena is well
+//! within a desktop GPU's binding of 2 to 4 GB. The largest, the model's constants, is 512 MB, and the constraint rows
+//! 256 MB - past the 128 MB every device binds, so on a device that binds no more this trainer stops at its first
+//! binding of one, loudly (the Vulkan host's `createBindGroup`); the
 //! trainer built portable (`-Dtrainer-portable=true`, robotgpu_sizes_portable.zig) runs there, with smaller runs. Tests
 //! and lavapipe use robotgpu_sizes_test.zig, chosen by the build.
 //!
@@ -16,9 +17,11 @@ pub const cpu_twin: bool = false;
 /// Real-valued model constants - bodies, joints, dofs, geoms - and a tracking task's clips beside them: every frame's
 /// coordinates and its reference's features and bodies. For Geno that is 986 numbers a frame (99 coordinates, 387
 /// features, 500 of bodies), so the minute of motion with its six variants - 24 clips, 22,192 frames - takes 21.9
-/// million of these 33.6 million; this holds about 34,000 frames. (At 1 << 23 a simulator refuses those clips:
-/// `ModelConstantsTooSmall`.)
-pub const model_f: u32 = 1 << 25;
+/// million of these 134 million; this holds about 136,000 frames: the minute and its mirror image beside a get-up
+/// database of twelve minutes and its mirror image (`robot_lab.GetUpDatabase`) - 94,000 frames - and a flow's get-ups
+/// baked as ways. 512 MB, within the 4 GB a desktop GPU binds. (At 1 << 23 a simulator refuses the minute's clips, at
+/// 1 << 25 the database's: `ModelConstantsTooSmall`.)
+pub const model_f: u32 = 1 << 27;
 /// Topology and index tables.
 pub const model_u: u32 = 1 << 18;
 /// Per-world model parameters, for domain randomisation.

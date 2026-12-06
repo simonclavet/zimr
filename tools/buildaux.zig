@@ -76,7 +76,7 @@ fn distCopy(io: Io, gpa: Allocator) !void {
     defer src_dir.close(io);
 
     var walker: Io.Dir.Walker = try src_dir.walk(gpa);
-    defer walker.deinit();
+    defer walker.deinit(io);
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) {
             continue;
@@ -136,7 +136,7 @@ fn runGit(
     argv: []const []const u8,
 ) ![]const u8 {
     const result: std.process.RunResult = try std.process.run(arena, io, .{ .argv = argv, .environ_map = env });
-    const git_succeeded: bool = result.term.success();
+    const git_succeeded: bool = result.term.eql(.success);
     if (!git_succeeded) {
         try File.stderr().writeStreamingAll(io, result.stderr);
         const failure_message: []u8 = try allocPrint(arena, "publish-pages: `git {s}` failed\n", .{argv[1]});
@@ -243,7 +243,7 @@ fn publishPages(
         .argv = &.{ "git", "push", remote, refspec, "--force" },
     });
     const push_term: std.process.Child.Term = try push.wait(io);
-    const push_succeeded: bool = push_term.success();
+    const push_succeeded: bool = push_term.eql(.success);
     if (!push_succeeded) {
         const failure_message: []u8 = try allocPrint(
             arena,

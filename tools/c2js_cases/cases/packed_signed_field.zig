@@ -1,4 +1,4 @@
-//! Signed sub-32-bit packed-struct bitfields (`i7`, `i3`, `i9`, `i13`) read back
+//! Signed sub-32-bit bitpack-struct bitfields (`i7`, `i3`, `i9`, `i13`) read back
 //! WITHOUT sign extension - a negative field read as its raw unsigned bits
 //! (e.g. i7 -3 -> 125): silent, 0 markers. The C backend extracts the field and
 //! calls `zig_wrap_iN(x, UINT8_C(width))`; the transpiler parsed the leading
@@ -6,11 +6,11 @@
 //! width silently defaulted to 32 and the `<<(32-w)>>(32-w)` sign-extension
 //! collapsed to a no-op. Fixed by parsing the width from the unwrapped
 //! expression. All fields here fit within 32 bits (the supported range; a wider
-//! packed struct is the separate `packed_struct_wide` xfail). Read at RUNTIME so
+//! bitpack struct is the separate `packed_struct_wide` xfail). Read at RUNTIME so
 //! the wrap path is exercised. run_test() returns 0 on success.
 
-const P1 = packed struct { a: i7, b: u9, c: i16 }; // 32 bits
-const P2 = packed struct { a: i3, b: i9, c: i13, d: u7 }; // 32 bits
+const P1 = bitpack struct { a: i7, b: u9, c: i16 }; // 32 bits
+const P2 = bitpack struct { a: i3, b: i9, c: i13, d: u7 }; // 32 bits
 
 export fn run_test() i32 {
     var p: P1 = .{ .a = -3, .b = 300, .c = -1000 };

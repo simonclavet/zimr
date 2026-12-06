@@ -1,0 +1,179 @@
+//! examples/zimrnum_flow/counting.zig - COUNTING (`src/notes/zimrnum_flow_plan.md`, 1.4 and 4.5): flow matching with a
+//! table for a network. Each pair - a noise x0 and a draw x1 of the drawing - visits every step row's time t; its
+//! point there, x_t = (1 - t) x0 + t x1, is split between the two columns around it, the count C taking each share and
+//! the sum S each share times x1 - x0. S / C is the cell's velocity, a kernel regression of x1 - x0 on x_t: the
+//! network's loss (S2) with one weight a cell. C, normalised, is the density. Faded every frame, both become running
+//! means, so a new stroke is counted in within seconds. Pure: the page draws the pairs and says when to fade.
+
+const zm = @import("zm");
+const exact = @import("exact.zig");
+const falling = @import("falling.zig");
+
+const float = zm.float;
+const float64 = zm.float64;
+const sqrt = zm.sqrt;
+
+/// A cell that has counted less than this share of a pair has no velocity of its own (the plan's 4.5): it reads its
+/// row's nearest counted cell, as a particle straying into it does.
+pub const least_count: f32 = 0.01;
+/// A cell faded below this is emptied: it counts nothing that matters, and numbers that small only slow the
+/// arithmetic.
+const faded_out_count: f32 = 1.0e-6;
+
+/// THE COUNTING TABLE: per step row and column, the count C and the sum S - in f32, half f64's room; a sum of a
+/// million shares keeps every digit that shows.
+pub const Table = struct {
+    counts: [exact.step_rows][exact.columns]f32,
+    sums: [exact.step_rows][exact.columns]f32,
+
+    /// COUNT AFRESH: every cell empty.
+    pub fn clear(table: *Table) void {
+        table.counts = @splat(@splat(0.0));
+        table.sums = @splat(@splat(0.0));
+    }
+
+    /// THE MEMORY: every count and sum times `factor`, under one; a cell faded to almost nothing is emptied.
+    pub fn fade(table: *Table, factor: f32) void {
+        for (&table.counts, &table.sums) |*count_row, *sum_row| {
+            for (count_row, sum_row) |*count, *sum| {
+                count.* *= factor;
+                sum.* *= factor;
+                const is_faded_out: bool = count.* < faded_out_count;
+                if (is_faded_out) {
+                    count.* = 0.0;
+                    sum.* = 0.0;
+                }
+            }
+        }
+    }
+
+    /// ONE PAIR SPLATTED into every step row (1.4): at row j's time t its point x_t = (1 - t) x0 + t x1, split between
+    /// the two columns around it - each share added to the count, and the share times x1 - x0 to the sum. A point
+    /// past the board is not counted.
+    pub fn splatPair(table: *Table, noise_x: f64, data_x: f64) void {
+        const displacement: f64 = data_x - noise_x;
+        const last_column: f64 = float64(exact.columns - 1);
+        for (&table.counts, &table.sums, 0..) |*count_row, *sum_row, row_index| {
+            const time: f64 = exact.rowTime(row_index);
+            const point: f64 = (1.0 - time) * noise_x + time * data_x;
+            const position: f64 = (point - exact.columnX(0)) / exact.column_spacing;
+            const is_on_board: bool = position >= 0.0 and position <= last_column;
+            if (!is_on_board) {
+                continue;
+            }
+            const left_column: usize = @min(zm.floori(usize, position), exact.columns - 2);
+            const right_share: f64 = position - float64(left_column);
+            const left_share: f64 = 1.0 - right_share;
+            count_row[left_column] += float(left_share);
+            count_row[left_column + 1] += float(right_share);
+            sum_row[left_column] += float(left_share * displacement);
+            sum_row[left_column + 1] += float(right_share * displacement);
+        }
+    }
+};
+
+/// The nearer of an empty cell's nearest counted cells, to its left and to its right - the left one on a tie. At least
+/// one of the two exists.
+fn nearerCounted(
+    column_index: usize,
+    left_counted: ?usize,
+    right_counted: ?usize,
+) usize {
+    const left: usize = left_counted orelse return right_counted.?;
+    const right: usize = right_counted orelse return left;
+    const left_is_nearer: bool = column_index - left <= right - column_index;
+    return if (left_is_nearer) left else right;
+}
+
+/// THE COUNTED VELOCITY OF ONE ROW at every column: S / C where the cell has counted `least_count` or more, elsewhere
+/// the velocity of the row's nearest counted cell (`nearerCounted`) - what a particle straying into an empty cell
+/// reads (4.5). A row with nothing counted reads zero everywhere.
+pub fn rowVelocities(
+    table: *const Table,
+    row_index: usize,
+    out_velocities: *[exact.columns]f64,
+) void {
+    var is_counted: [exact.columns]bool = undefined;
+    var has_a_counted_cell: bool = false;
+    const counts: *const [exact.columns]f32 = &table.counts[row_index];
+    const sums: *const [exact.columns]f32 = &table.sums[row_index];
+    for (out_velocities, &is_counted, counts, sums) |*velocity, *counted, count, sum| {
+        counted.* = count >= least_count;
+        velocity.* = if (counted.*) float64(sum) / float64(count) else 0.0;
+        has_a_counted_cell = has_a_counted_cell or counted.*;
+    }
+    if (!has_a_counted_cell) {
+        return;
+    }
+    // Each cell's nearest counted cell to its left, in one sweep rightward...
+    var left_counted: [exact.columns]?usize = undefined;
+    var last_counted: ?usize = null;
+    for (&left_counted, is_counted, 0..) |*left, counted, column_index| {
+        if (counted) {
+            last_counted = column_index;
+        }
+        left.* = last_counted;
+    }
+    // ...then, sweeping back leftward with the nearest to the right, each empty cell takes the nearer one's velocity.
+    var right_counted: ?usize = null;
+    var column_index: usize = exact.columns;
+    while (column_index > 0) {
+        column_index -= 1;
+        if (is_counted[column_index]) {
+            right_counted = column_index;
+            continue;
+        }
+        const source: usize = nearerCounted(column_index, left_counted[column_index], right_counted);
+        out_velocities[column_index] = out_velocities[source];
+    }
+}
+
+/// THE COUNTED DENSITY OF ONE ROW at every column: the counts over their sum times the column spacing, so that the row
+/// integrates to one as p_t does. A row counting nothing reads zero.
+pub fn rowDensities(
+    table: *const Table,
+    row_index: usize,
+    out_densities: *[exact.columns]f64,
+) void {
+    const counts: *const [exact.columns]f32 = &table.counts[row_index];
+    var count_sum: f64 = 0.0;
+    for (counts) |count| {
+        count_sum += float64(count);
+    }
+    const has_counts: bool = count_sum > 0.0;
+    for (out_densities, counts) |*density, count| {
+        density.* = if (has_counts) float64(count) / (count_sum * exact.column_spacing) else 0.0;
+    }
+}
+
+/// THE COUNTED FIELD FOR K EULER STEPS: step k reads row k (64 / K)'s counted velocities. Counting keeps no average
+/// velocity, so it has no jumps.
+pub fn eulerFieldFromCounts(
+    table: *const Table,
+    steps: falling.Steps,
+    out_field: *falling.StepField,
+) void {
+    const step_count: usize = steps.count();
+    const rows_per_step: usize = exact.step_rows / step_count;
+    out_field.step_count = step_count;
+    for (0..step_count) |step_index| {
+        rowVelocities(table, step_index * rows_per_step, &out_field.velocities[step_index]);
+    }
+}
+
+/// THE COUNTED FIELD's GAP TO THE EXACT ONE (the plan's 4.7): the RMS of their difference over every step row's cells,
+/// each weighted by the exact density there - the counted field as the particles read it, empty cells and all.
+pub fn fieldGap(table: *const Table, tables: *const exact.Tables) f64 {
+    var weighted_square_sum: f64 = 0.0;
+    var weight_sum: f64 = 0.0;
+    for (tables.rows[0..exact.step_rows], 0..) |*exact_row, row_index| {
+        var counted_velocities: [exact.columns]f64 = undefined;
+        rowVelocities(table, row_index, &counted_velocities);
+        for (counted_velocities, exact_row.velocities, exact_row.densities) |counted, exact_velocity, density| {
+            const gap: f64 = counted - exact_velocity;
+            weighted_square_sum += density * gap * gap;
+            weight_sum += density;
+        }
+    }
+    return sqrt(weighted_square_sum / weight_sum);
+}

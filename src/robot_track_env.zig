@@ -299,7 +299,7 @@ pub const Transition = struct {
     discount: f32,
 };
 
-/// N-STEP TRANSITIONS over `TrackEnv` decisions - TD4's 5-step returns, and SAC's with them (plan I5 T1).
+/// N-STEP TRANSITIONS over `TrackEnv` decisions - TD4's 5-step returns, and SAC's with them.
 ///
 /// Why bother: a one-step target leans entirely on the critic's own guess one decision later, and early in training
 /// that guess is noise. An n-step target spends n real rewards first and only then leans on the guess - discounted by

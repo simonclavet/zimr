@@ -101,7 +101,7 @@ fn escapeInto(w: *Writer, s: []const u8) !void {
 
 // `code`, **bold**, *italic*, [text](url) and bare http(s) autolinks.  Applied
 // in one left-to-right pass so a `*` inside `code` is never taken for emphasis.
-fn inline_md(w: *Writer, s: []const u8) !void {
+fn writeInlineMarkdown(w: *Writer, s: []const u8) !void {
     var i: usize = 0;
     while (i < s.len) {
         const c: u8 = s[i];
@@ -120,7 +120,7 @@ fn inline_md(w: *Writer, s: []const u8) !void {
         if (c == '*' and i + 1 < s.len and s[i + 1] == '*') {
             if (indexOfPos(u8, s, i + 2, "**")) |end| {
                 try w.writeAll("<strong>");
-                try inline_md(w, s[i + 2 .. end]);
+                try writeInlineMarkdown(w, s[i + 2 .. end]);
                 try w.writeAll("</strong>");
                 i = end + 2;
                 continue;
@@ -129,7 +129,7 @@ fn inline_md(w: *Writer, s: []const u8) !void {
         if (c == '*') {
             if (indexOfScalarPos(u8, s, i + 1, '*')) |end| {
                 try w.writeAll("<em>");
-                try inline_md(w, s[i + 1 .. end]);
+                try writeInlineMarkdown(w, s[i + 1 .. end]);
                 try w.writeAll("</em>");
                 i = end + 1;
                 continue;
@@ -142,7 +142,7 @@ fn inline_md(w: *Writer, s: []const u8) !void {
                         try w.writeAll("<a href=\"");
                         try escapeInto(w, s[rb + 2 .. rp]);
                         try w.writeAll("\">");
-                        try inline_md(w, s[i + 1 .. rb]);
+                        try writeInlineMarkdown(w, s[i + 1 .. rb]);
                         try w.writeAll("</a>");
                         i = rp + 1;
                         continue;
@@ -229,7 +229,7 @@ fn render(w: *Writer, md: []const u8) !void {
             try w.writeAll("<h");
             try w.writeByte(tag);
             try w.writeAll(">");
-            try inline_md(w, text);
+            try writeInlineMarkdown(w, text);
             try w.writeAll("</h");
             try w.writeByte(tag);
             try w.writeAll(">\n");
@@ -259,7 +259,7 @@ fn render(w: *Writer, md: []const u8) !void {
                 try w.writeAll("<");
                 try w.writeAll(cell_tag);
                 try w.writeAll(">");
-                try inline_md(w, trim(u8, cell, " \t"));
+                try writeInlineMarkdown(w, trim(u8, cell, " \t"));
                 try w.writeAll("</");
                 try w.writeAll(cell_tag);
                 try w.writeAll(">");
@@ -276,7 +276,7 @@ fn render(w: *Writer, md: []const u8) !void {
                 mode = .list;
             }
             try w.writeAll("<li>");
-            try inline_md(w, trimmed[2..]);
+            try writeInlineMarkdown(w, trimmed[2..]);
             try w.writeAll("</li>\n");
             continue;
         }
@@ -294,7 +294,7 @@ fn render(w: *Writer, md: []const u8) !void {
             try closeBlock(w, &mode, &table_head_done);
         }
         try w.writeAll("<p>");
-        try inline_md(w, trimmed);
+        try writeInlineMarkdown(w, trimmed);
         try w.writeAll("</p>\n");
     }
     try closeBlock(w, &mode, &table_head_done);

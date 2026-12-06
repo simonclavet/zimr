@@ -444,9 +444,18 @@
 //!     flows between those calls (now shared with the 64-bit BigInt path; see
 //!     bigIntWide). Construction, +,-,*, the wrapping shifts, and & | ^ ~ are exact;
 //!     `lo`/`hi` extract a 64-bit word as a Number (lossy beyond 2^53, so the usual
-//!     `@intCast(x & mask)` is exact, but a wide `@truncate` is not). Comparison,
-//!     division/remainder, and 128-bit values in the HEAP (struct/array/global; they
-//!     need 16-byte word-split storage) are NOT modeled yet and emit a loud marker.
+//!     `@intCast(x & mask)` is exact, but a wide `@truncate` is not). A 128-bit value
+//!     in the HEAP (struct/array/global) is four 32-bit words, low first, loaded and
+//!     stored as one BigInt (`__ldbig`/`__stbig`, see heapLoad); an f128 there is not
+//!     modeled and emits a loud marker.
+//!   * Integers WIDER than 128 bits (u256, ...) live in memory - a `struct int_128xN`
+//!     of 128-bit limbs, low limb first - and zig.h's `_big` helpers take their
+//!     addresses. Those helpers read the limbs as 32-bit words into one BigInt
+//!     (`__ldbig`), compute exactly, and write back masked (`__stbig`); see
+//!     bigIntMemory. +,-,*, shifts, & | ^ ~, clz/ctz, compare, min/max, bitCast and
+//!     casts to and from <=128-bit values are lowered; division, remainder, and the overflow
+//!     and saturating forms emit the loud unhandled-helper marker. Zig's float
+//!     formatter needs them: it multiplies two u128s into a u256 in ReleaseSmall.
 //!   * f32 arithmetic (+,-,*,/), the f32 math intrinsics, and f64->f32 narrowing
 //!     are wrapped in Math.fround, so they are bit-exact with native f32. Only
 //!     the transcendental f32 intrinsics (sin/cos/exp/log/pow/...) are not
@@ -519,7 +528,7 @@
 //! oracle. Recursion with address-taken locals is now handled by the shadow stack
 //! (see above); 64-bit BITWISE via bare operators (& | ^ ~) remains a known numeric
 //! item above - left for the reasons given, not a mere gap. f32 rounding, 64-bit
-//! arithmetic, and <=32-bit packed structs are also handled (a packed struct wider
+//! arithmetic, and <=32-bit bitpack structs are also handled (a bitpack struct wider
 //! than 32 bits is flagged with a loud marker: a field above bit 32 would need a
 //! true 64-bit heap load/store).
 //!
@@ -1512,6 +1521,12 @@ fn elemSize(e: Elem) usize {
     if (e.bits > 32 and e.bits <= 64) {
         return 8;
     }
+    // A 128-bit integer occupies 16 bytes: the stride of an array of them, the limbs of an integer wider than 128
+    // bits (`struct int_128x2 { zig_u128 limbs[2]; }`) included. c2js loads and stores no 128-bit value through a
+    // typed view (`heapLoad` refuses one); the `_big` helpers read the limbs as words (`__ldbig`).
+    if (e.bits > 64 and e.bits <= 128 and !e.float) {
+        return 16;
+    }
     return @as(usize, 1) << elemShift(e);
 }
 
@@ -1703,7 +1718,7 @@ fn structTypeNameOf(specs: []const Token) ?[]const u8 {
 }
 
 /// Byte size of a C primitive type name, used to resolve `sizeof(T)` and the
-/// underlying width of a packed-struct (`bitpack__...`) typedef.
+/// underlying width of a bitpack-struct (`bitpack__...`) typedef.
 fn primSizeOf(name: []const u8) ?u32 {
     if (eql(u8, name, "uint8_t") or eql(u8, name, "int8_t") or eql(u8, name, "bool")) {
         return 1;
@@ -1826,6 +1841,21 @@ fn baseType(name: []const u8) ?CType {
     return null;
 }
 
+// Is this identifier a qualifier that may follow a `*` inside a declarator - the
+// `const` in `int32_t (*const *t5)(int32_t)`, a pointer to a const function
+// pointer? Only these four can sit between a declarator's stars. A qualifier says
+// whether the slot may be written, never where it is or how wide, so the JS model
+// of the pointer is the same with or without it: a declarator scan steps over them.
+fn isPointerQualifier(name: []const u8) bool {
+    const qualifiers = [_][]const u8{ "const", "volatile", "restrict", "_Atomic" };
+    for (qualifiers) |qualifier| {
+        if (eql(u8, name, qualifier)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Is this identifier a C type keyword/qualifier - something a declaration could
 // start with? Covers the standard set plus the backend's `zig_*` specifiers,
 // but NOT `zig_e_*` (how the backend escapes a real name that collides with a C
@@ -1851,10 +1881,16 @@ fn isTypeQualifierOrSpecifier(name: []const u8) bool {
     // (zig_atomic_store/_load, zig_atomicrmw_*, zig_cmpxchg_*, zig_fence) are FUNCTIONS
     // too and must be excluded for the same reason - but `zig_atomic` (no trailing
     // `_`) is the type macro used in casts `(zig_atomic(T) *)`, so it stays a specifier.
+    // So are the helpers for integers wider than 128 bits (`zig_mul_big(&r, &a, &b,
+    // ...);`, `zig_big_intCast_u128(...)`): most return nothing and stand as a
+    // statement of their own, which as a "declaration" vanished - leaving the wide
+    // integer unwritten, read back as 0.
+    const is_big_integer_helper: bool = endsWith(u8, name, "_big") or startsWith(u8, name, "zig_big_");
     if (startsWith(u8, name, "zig_") and !startsWith(u8, name, "zig_e_") and
         !eql(u8, name, "zig_unreachable") and !eql(u8, name, "zig_trap") and
         !startsWith(u8, name, "zig_atomic_") and !startsWith(u8, name, "zig_atomicrmw") and
-        !startsWith(u8, name, "zig_cmpxchg") and !startsWith(u8, name, "zig_fence"))
+        !startsWith(u8, name, "zig_cmpxchg") and !startsWith(u8, name, "zig_fence") and
+        !is_big_integer_helper)
     {
         return true;
     }
@@ -2061,7 +2097,7 @@ const Transpiler = struct {
     // `typedef struct TAG NAME;` (e.g. the C backend's `aligned__N_X`) -> real
     // struct TAG; alignment is irrelevant in the heap-offset model
     struct_aliases: StringHashMap([]const u8),
-    bitpack_sizes: StringHashMap(u32), // packed-struct typedef name (`bitpack__...`) -> byte size
+    bitpack_sizes: StringHashMap(u32), // bitpack-struct typedef name (`bitpack__...`) -> byte size
     recursive_fns: StringHashMap(void), // function names in a call-graph cycle (direct or mutual)
     // SHADOW STACK (recursive functions only). Address-taken locals normally get a
     // fixed static scratch slot (fast, reused - but NOT reentrant). In a recursive
@@ -2261,10 +2297,10 @@ const Transpiler = struct {
     fn run(self: *Transpiler) !void {
         // record enum constants and typedefs FIRST: struct layouts (computed inside
         // prescanData) size their fields via tyFromSpecifiers, which resolves typedef
-        // element types (e.g. a packed-struct `bitpack__...` -> u64, or an enum tag
+        // element types (e.g. a bitpack-struct `bitpack__...` -> u64, or an enum tag
         // `enum__...` -> u8) through type_aliases/bitpack_sizes. If those run after the
         // layouts, a typedef'd element silently defaults to a 32-bit int - so an array
-        // of an 8-byte packed struct strided by 4 and the elements overlapped.
+        // of an 8-byte bitpack struct strided by 4 and the elements overlapped.
         try self.prescanEnums();
         try self.prescanTypedefs();
         // pre-pass: assign heap offsets to initialized string-data statics (also
@@ -2399,6 +2435,14 @@ const Transpiler = struct {
             );
         }
         try self.emit(
+            \\// Integers past 128 bits (zig.h's `_big` helpers): N bits in memory as 32-bit words, low word first.
+            // lint:off line-length: emitted-JS template - one source line is one output line
+            \\function __ldbig(a, n) { var w = Math.ceil(n / 32), v = 0n, i; for (i = w - 1; i >= 0; i--) v = (v << 32n) | BigInt(__HEAPU32[(a >> 2) + i] >>> 0); return v; }
+            // lint:off line-length: emitted-JS template - one source line is one output line
+            \\function __stbig(a, v, n) { var w = Math.ceil(n / 32), r = v, i; v = BigInt.asUintN(w * 32, v); for (i = 0; i < w; i++) { __HEAPU32[(a >> 2) + i] = Number(v & 0xFFFFFFFFn); v >>= 32n; } return r; }
+            \\function __clzbig(v, n) { v = BigInt.asUintN(n, v); return v === 0n ? n : n - v.toString(2).length; }
+            // lint:off line-length: emitted-JS template - one source line is one output line
+            \\function __ctzbig(v, n) { v = BigInt.asUintN(n, v); if (v === 0n) return n; var c = 0; while ((v & 1n) === 0n) { v >>= 1n; c++; } return c; }
             \\// saturating-arithmetic clamps (unsigned / signed) to an N-bit range.
             // lint:off line-length: emitted-JS template - one source line is one output line
             \\function __clampu(v, n) { if (typeof v === 'bigint') { var hb = (1n << BigInt(n)) - 1n; return v < 0n ? 0n : (v > hb ? hb : v); } var hi = n >= 53 ? 9007199254740991 : Math.pow(2, n) - 1; return v < 0 ? 0 : (v > hi ? hi : v); }
@@ -3340,7 +3384,7 @@ const Transpiler = struct {
                     k -= 1;
                     if (self.toks[k].kind == .ident and !eql(u8, self.toks[k].text, "typedef")) {
                         try self.typedefs.put(self.toks[k].text, {});
-                        // packed structs lower to `typedef <uintN_t> bitpack__...;`;
+                        // bitpack structs lower to `typedef <uintN_t> bitpack__...;`;
                         // record the byte width so the local gets a heap slot and
                         // `sizeof(bitpack__...)` resolves.
                         if (startsWith(u8, self.toks[k].text, "bitpack_") and i + 1 < n) {
@@ -3715,7 +3759,7 @@ const Transpiler = struct {
             // A bare pointer global initialized with `&otherGlobal` is a deferred
             // relocation (the pointee offset may not be assigned yet); record it
             // and leave the slot zeroed for now.
-            var val: u64 = 0;
+            var val: u128 = 0;
             if (ty.kind == .ptr) {
                 if (self.addrOfGlobalAt(ei + 1, n)) |gname| {
                     try self.pending_relocs.append(self.gpa, .{
@@ -3731,12 +3775,12 @@ const Transpiler = struct {
                 val = self.parseScalarInit(ei + 1, n);
             }
             // little-endian store of the initial value into the slot. `val` is a
-            // u64, so a wider global (u80/u96/u128) gets only its low 8 bytes from
-            // val; the rest are zero - writing them via `val >> (b*8)` would
-            // overflow the shift-amount cast (b*8 >= 64) and panic.
+            // u128 (a `zig_init_u128(hi, lo)` fills all of it), so a wider global
+            // gets only its low 16 bytes from val; the rest are zero - writing them
+            // via `val >> (b*8)` would overflow the shift-amount cast (b*8 >= 128).
             var b: u32 = 0;
             while (b < width) : (b += 1) {
-                const byte: u8 = if (b < 8) @intCast((val >> @intCast(b * 8)) & 0xff) else 0;
+                const byte: u8 = if (b < 16) @intCast((val >> @intCast(b * 8)) & 0xff) else 0;
                 try self.data.append(self.gpa, byte);
             }
             while (self.data.items.len % 4 != 0) {
@@ -3816,13 +3860,18 @@ const Transpiler = struct {
     /// f64 via HEAPF64) reads through its typed view. Centralizing here is what
     /// makes 64-bit values in structs/arrays/through-pointers round-trip.
     fn heapLoad(self: *Transpiler, e: Elem, byte_addr: []const u8) ![]const u8 {
+        if (e.bits == 128 and !e.float) {
+            // A 128-bit integer: four 32-bit words, low first, read as one BigInt (`__ldbig`) - the storage the
+            // limbs of an integer wider than 128 bits have too, so a limb written either way reads back either way.
+            self.last_w = 128;
+            const m: []const u8 = if (e.signed) "asIntN" else "asUintN";
+            return allocPrint(self.gpa, "BigInt.{s}(128,__ldbig({s},128))", .{ m, byte_addr });
+        }
         if (e.bits == 128) {
-            // A 128-bit value needs 16 bytes (word-split); not supported in the heap yet.
-            // Loud rather than truncating to 32 bits (which then mixes BigInt with Number).
+            // An f128 is not modeled. Loud rather than truncating to 32 bits.
             return allocPrint(
                 self.gpa,
-                "/*?int128-heap-load-unsupported: 128-bit values in the heap " ++
-                    "(struct/array/global) need word-split storage*/ 0n",
+                "/*?f128-heap-load-unsupported: 128-bit floats in the heap are not modeled*/ 0n",
                 .{},
             );
         }
@@ -3859,11 +3908,15 @@ const Transpiler = struct {
         byte_addr: []const u8,
         val: []const u8,
     ) ![]const u8 {
+        if (e.bits == 128 and !e.float) {
+            // A 128-bit integer: written as four 32-bit words, low first (`__stbig`, which returns `val`). `BigInt()`
+            // takes a literal that is still a Number.
+            return allocPrint(self.gpa, "__stbig({s}, BigInt({s}), 128)", .{ byte_addr, val });
+        }
         if (e.bits == 128) {
             return allocPrint(
                 self.gpa,
-                "/*?int128-heap-store-unsupported: 128-bit values in the heap " ++
-                    "(struct/array/global) need word-split storage*/ 0n",
+                "/*?f128-heap-store-unsupported: 128-bit floats in the heap are not modeled*/ 0n",
                 .{},
             );
         }
@@ -3962,7 +4015,7 @@ const Transpiler = struct {
         self: *Transpiler,
         start: usize,
         n: usize,
-    ) u64 {
+    ) u128 {
         var index: usize = start;
         const constant: Constant = self.evaluateConstant(&index, n);
         const has_element_ended: bool = index >= n or self.isElementEnd(index);
@@ -3971,13 +4024,15 @@ const Transpiler = struct {
             self.noteUnreadableConstant(index);
             return 0;
         }
-        return constant.bits;
+        return (@as(u128, constant.high) << 64) | constant.bits;
     }
 
     /// A constant read from a static initializer: the bits the data image stores, and whether they are a float's IEEE
-    /// pattern - which neither a minus sign nor an integer cast may treat as an integer.
+    /// pattern - which neither a minus sign nor an integer cast may treat as an integer. `high` holds bits 64-127,
+    /// which only a 128-bit constant has (`zig_init_u128(hi, lo)`); every other constant's bits fit in `bits`.
     const Constant = struct {
         bits: u64,
+        high: u64 = 0,
         is_float: bool = false,
     };
 
@@ -4000,6 +4055,8 @@ const Transpiler = struct {
     ///               | `zig_make_f32(hexfloat, bits)` or `zig_make_f64(...)`: a float, by its bits
     ///               | `zig_make_special_fNN(sign, name, argument, bits)` or `zig_init_special_fNN(...)`:
     ///                 an inf or a nan
+    ///               | `zig_init_u128(hi, lo)`, `zig_make_u128(...)` and their i128 forms: a 128-bit integer, its
+    ///                 halves constants (a limb of an integer wider than 128 bits is written so)
     ///
     /// A cast to an integer type keeps the bits that type holds (`castConstant`): `(uint8_t)0x1ff` is 0xff. A pointer
     /// cast keeps the value: the C backend writes an undefined pointer as `((T const *)0xaaaaaaaaul)`. Anything outside
@@ -4021,6 +4078,11 @@ const Transpiler = struct {
             if (operand.is_float) {
                 // The C backend writes a negative float with its sign inside `zig_make_fNN`. A minus before one would
                 // flip the sign bit, not negate the bits as an integer; that form is not written, so it is reported.
+                self.noteUnreadableConstant(sign_index);
+                return .{ .bits = 0 };
+            }
+            if (operand.high != 0) {
+                // A 128-bit constant carries its sign inside `zig_init_i128(hi, lo)`; no minus is written before one.
                 self.noteUnreadableConstant(sign_index);
                 return .{ .bits = 0 };
             }
@@ -4130,6 +4192,31 @@ const Transpiler = struct {
         return baseType(word) != null or isTypeQualifierOrSpecifier(word) or is_declared_type;
     }
 
+    /// `ty`, the type `tyFromSpecifiers` read from a declaration's `specs`, with a typedef'd integer wider than 32 bits
+    /// resolved. An `enum(u64)`'s tag type is `typedef uint64_t enum__...;`, which tyFromSpecifiers - blind to the
+    /// alias tables - reads as a 32-bit int: a local, parameter or return value of it was a Number, and narrowing a u64
+    /// into it with `| 0` threw on mixing BigInt with Number (Zig's float formatter returns one, `Unrounded`). A 64- or
+    /// 128-bit alias gives the declaration its width, in the BigInt domain. A narrower alias - the usual `enum(u8)` -
+    /// keeps the 32-bit default its 4-byte handling relies on; a pointer and a bitpack struct are left as they are.
+    fn withWideAlias(self: *Transpiler, specs: []const Token, ty: CType) CType {
+        if (ty.kind == .ptr) {
+            return ty;
+        }
+        for (specs) |spec| {
+            if (spec.kind != .ident) {
+                continue;
+            }
+            if (self.bitpack_sizes.contains(spec.text)) {
+                return ty; // a bitpack struct's typedef: its own handling
+            }
+            if (self.type_aliases.get(spec.text)) |alias_type| {
+                const is_wide_integer: bool = alias_type.kind == .int and alias_type.bits > 32;
+                return if (is_wide_integer) alias_type else ty;
+            }
+        }
+        return ty;
+    }
+
     /// A constant cast to `cast_type`. An integer type keeps the bits it holds: the low `bits`, sign-extended to 64
     /// when it is signed, so `(int8_t)0xff` is -1 and `(uint8_t)0x1ff` is 0xff. A pointer keeps its 32-bit value; a
     /// bool is 0 or 1. A float cast to anything, or anything cast to a float or to void, would change the value
@@ -4149,8 +4236,12 @@ const Transpiler = struct {
             .boolean => return .{ .bits = if (operand.bits != 0) 1 else 0 },
             .int => {
                 const width: u16 = cast_type.bits;
-                if (width == 0 or width >= 64) {
+                if (width == 0 or width > 64) {
                     return operand;
+                }
+                if (width == 64) {
+                    // A 64-bit type holds the low half of a 128-bit constant.
+                    return .{ .bits = operand.bits };
                 }
                 const width_mask: u64 = (@as(u64, 1) << @intCast(width)) - 1;
                 const kept_bits: u64 = operand.bits & width_mask;
@@ -4235,6 +4326,19 @@ const Transpiler = struct {
             const float_bits: Constant = self.evaluateArgument(literal_index, opening_index, closing_index, 3, 4);
             return .{ .bits = float_bits.bits, .is_float = true };
         }
+        // A 128-bit integer, `zig_init_u128(hi, lo)`: the high half its first argument, the low half its second. An
+        // i128's halves are its two's-complement words, so the same two words make either.
+        const is_128_bit_integer: bool = eql(u8, name, "zig_init_u128") or eql(u8, name, "zig_make_u128") or
+            eql(u8, name, "zig_init_i128") or eql(u8, name, "zig_make_i128");
+        if (is_128_bit_integer) {
+            const high_half: Constant = self.evaluateArgument(literal_index, opening_index, closing_index, 0, 2);
+            const low_half: Constant = self.evaluateArgument(literal_index, opening_index, closing_index, 1, 2);
+            if (high_half.is_float or low_half.is_float) {
+                self.noteUnreadableConstant(literal_index);
+                return .{ .bits = 0 };
+            }
+            return .{ .bits = low_half.bits, .high = high_half.bits };
+        }
         self.noteUnreadableConstant(literal_index);
         return .{ .bits = 0 };
     }
@@ -4297,18 +4401,18 @@ const Transpiler = struct {
     fn writeBytesAt(
         self: *Transpiler,
         addr: u32,
-        val: u64,
+        val: u128,
         width: u32,
     ) void {
         const idx: u32 = addr - self.data_base;
         var b: u32 = 0;
         while (b < width) : (b += 1) {
             if (idx + b < self.data.items.len) {
-                // a u64 source has only 8 meaningful bytes; any wider field (e.g.
+                // a u128 source has only 16 meaningful bytes; any wider field (e.g.
                 // a raw `u8 array[N]` inside an array wrapper reached as a scalar)
                 // gets its remaining bytes left as zero rather than overflowing the
                 // shift amount.
-                const byte: u8 = if (b < 8) @intCast((val >> @intCast(b * 8)) & 0xff) else 0;
+                const byte: u8 = if (b < 16) @intCast((val >> @intCast(b * 8)) & 0xff) else 0;
                 self.data.items[idx + b] = byte;
             }
         }
@@ -5103,12 +5207,12 @@ const Transpiler = struct {
             }
             const nk: usize = name_k orelse continue;
             var fty: CType = tyFromSpecifiers(seg[0..nk]);
-            // Resolve a packed-struct `bitpack__...` element to its real byte width.
-            // A packed struct is modelled as one uN word and accessed via __ld*64/
+            // Resolve a bitpack-struct `bitpack__...` element to its real byte width.
+            // A bitpack struct is modelled as one uN word and accessed via __ld*64/
             // __st64 (an 8-byte op for the u64 case), so the field - and the stride
             // of any array of it - MUST match that width. tyFromSpecifiers is a free
             // fn and can't see the alias tables, so it would default it to a 32-bit
-            // int and an array of an 8-byte packed struct would stride by 4, its
+            // int and an array of an 8-byte bitpack struct would stride by 4, its
             // elements overlapping. (Enum-tag aliases are intentionally NOT resolved
             // here: their field access goes through the 4-byte cast-pointer store
             // path, so a 4-byte slot stays self-consistent.)
@@ -5150,7 +5254,7 @@ const Transpiler = struct {
                 for (seg[0..nk]) |st| {
                     if (st.kind == .ident) {
                         if (self.bitpack_sizes.contains(st.text)) {
-                            break; // packed struct: own handling
+                            break; // bitpack struct: own handling
                         }
                         if (self.type_aliases.get(st.text)) |aty| {
                             if (aty.kind == .int or aty.kind == .float or aty.kind == .boolean) {
@@ -5332,7 +5436,8 @@ const Transpiler = struct {
         self.frame_off.clearRetainingCapacity();
         self.frame_size = 0;
 
-        self.ret_ty = tyFromSpecifiers(self.toks[self.p..sig.name_idx]);
+        const return_specifiers: []const Token = self.toks[self.p..sig.name_idx];
+        self.ret_ty = self.withWideAlias(return_specifiers, tyFromSpecifiers(return_specifiers));
         const name: []const u8 = self.applyDefine(self.toks[sig.name_idx].text);
         self.cur_fn = self.toks[sig.name_idx].text;
 
@@ -5375,7 +5480,7 @@ const Transpiler = struct {
                 }
                 const pname: []const u8 = if (name_k) |nk| seg[nk].text else "a";
                 const pspecs: []const Token = if (name_k) |nk| seg[0..nk] else seg;
-                const pty: CType = tyFromSpecifiers(pspecs);
+                const pty: CType = self.withWideAlias(pspecs, tyFromSpecifiers(pspecs));
                 try self.vars.put(pname, .{ .ty = pty });
                 // Function-pointer parameter: `RET (*name)(params)` (a callback).
                 // `name` holds a __FTABLE index, so calling it inside the body
@@ -5730,7 +5835,7 @@ const Transpiler = struct {
             break;
         }
         const specs: []const Token = self.toks[start..self.p];
-        var ty: CType = tyFromSpecifiers(specs);
+        var ty: CType = self.withWideAlias(specs, tyFromSpecifiers(specs));
         // Resolve an enum-tag alias pointee to its real width: a deref (`*p`) or
         // index (`p[i]`) of an enum POINTER local must load/stride at the enum's
         // true size (1/2 bytes), not tyFromSpecifiers' default 4-byte int (which
@@ -5740,7 +5845,7 @@ const Transpiler = struct {
             for (specs) |st| {
                 if (st.kind == .ident) {
                     if (self.bitpack_sizes.contains(st.text)) {
-                        break; // packed struct: own handling
+                        break; // bitpack struct: own handling
                     }
                     if (self.type_aliases.get(st.text)) |aty| {
                         if (aty.kind == .int or aty.kind == .float or aty.kind == .boolean) {
@@ -5760,11 +5865,24 @@ const Transpiler = struct {
         // such a slot (deref'd with the ordinary 4-byte pointer load/store). Without
         // this the declarator's `(` was mistaken for "no name", leaving `name`
         // undeclared (an implicit global) and the fn-ptr unusable.
+        //
+        // Qualifiers may sit between the stars: since 0.18.0-dev.1272 the backend
+        // declares the address of a const array's element as `RET (*const *name)(args)`
+        // (a pointer to a const fn-ptr). They are stepped over and only the stars
+        // counted - stopping at the `const` left `name` undeclared again.
         if (self.atText("(") and eql(u8, self.lookahead(1).text, "*")) {
             var stars: usize = 0;
             var q: usize = self.p + 1; // first token after '('
-            while (q < self.toks.len and eql(u8, self.toks[q].text, "*")) : (q += 1) {
-                stars += 1;
+            while (q < self.toks.len) : (q += 1) {
+                const declarator_text: []const u8 = self.toks[q].text;
+                if (eql(u8, declarator_text, "*")) {
+                    stars += 1;
+                    continue;
+                }
+                if (stars > 0 and isPointerQualifier(declarator_text)) {
+                    continue;
+                }
+                break;
             }
             if (q < self.toks.len and self.toks[q].kind == .ident and
                 q + 1 < self.toks.len and eql(u8, self.toks[q + 1].text, ")"))
@@ -5805,7 +5923,7 @@ const Transpiler = struct {
         self.p += 1;
         const name: []const u8 = name_tok.text;
 
-        // Local packed-struct value: the C backend lowers a packed struct to a
+        // Local bitpack-struct value: the C backend lowers a bitpack struct to a
         // single integer typedef (`typedef uint8_t bitpack__...;`), then takes its
         // address and read-modify-writes through the pointer (`&t0`, `(*p) = ...`).
         // So the local needs real backing memory - give it a heap scratch slot and
@@ -5813,14 +5931,14 @@ const Transpiler = struct {
         // globals fallthrough) and the existing pointer-deref + bit-op helpers
         // (zig_shr_u8 / zig_and_u8 / bare `<<`,`|`) do the field packing. The
         // packing was never the issue - only the address-taken scalar local was.
-        // A POINTER to a packed struct (`bitpack__... const *p`) is NOT a packed-struct
+        // A POINTER to a bitpack struct (`bitpack__... const *p`) is NOT a bitpack-struct
         // value - it's a 32-bit address - so it must fall through to the pointer/struct-
         // pointer handling, not be heap-backed as the backing integer.
         for (specs) |sp| {
             if (sp.kind == .ident and countStars(specs) == 0) {
                 if (self.bitpack_sizes.get(sp.text)) |sz| {
                     if (sz <= 8) {
-                        // <=64-bit packed struct: the whole value fits one heap slot and
+                        // <=64-bit bitpack struct: the whole value fits one heap slot and
                         // the field packing the backend emits (`*(&p)` RMW with bare
                         // `<<`,`&`,`|`, plus whole-value `@bitCast` via heapLoad/heapStore)
                         // is exact. For sz>4 the backing is a u64, so it rides the 64-bit
@@ -5830,7 +5948,7 @@ const Transpiler = struct {
                         // whole-value read or store all reach. A single home is required -
                         // if the read and the store resolved to different locations, a
                         // store could write a JS variable the read never sees, miscompiling
-                        // @bitCast of/to a packed struct.
+                        // @bitCast of/to a bitpack struct.
                         const off: u32 = self.allocScratch(sz);
                         try self.scalar_slots.put(name, off);
                         try self.addr_taken.put(name, {});
@@ -5843,7 +5961,7 @@ const Transpiler = struct {
                         _ = self.consume(";");
                         return null;
                     }
-                    // >64-bit packed struct (u65..u128 backing): needs 128-bit word-split
+                    // >64-bit bitpack struct (u65..u128 backing): needs 128-bit word-split
                     // heap storage (heapLoad/heapStore only model up to 64-bit). Flag it
                     // loudly instead of miscompiling silently.
                     try self.vars.put(name, .{ .ty = .{ .kind = .other } });
@@ -5851,7 +5969,7 @@ const Transpiler = struct {
                     _ = self.consume(";");
                     return try allocPrint(
                         self.gpa,
-                        "/*?packed-struct>64bit: {s} needs 128-bit word-split heap storage*/ 0",
+                        "/*?bitpack-struct>64bit: {s} needs 128-bit word-split heap storage*/ 0",
                         .{name},
                     );
                 }
@@ -8643,6 +8761,298 @@ const Transpiler = struct {
         return null; // anything still unmodeled - caller emits a loud marker
     }
 
+    /// What a zig.h helper for integers wider than 128 bits takes and gives (`bigIntForm`). Such an integer lives in
+    /// memory - the C backend declares it as a `struct int_128xN` of 128-bit limbs, low limb first - and every helper
+    /// takes its address, with the signedness and width to read it at as its last two arguments.
+    const BigIntForm = union(enum) {
+        /// `zig_<op>_big(res, lhs, rhs, is_signed, bits)`: `*res = lhs op rhs`, the text the JavaScript operator, or
+        /// `min` or `max`.
+        binary: []const u8,
+        /// `zig_not_big(res, arg, is_signed, bits)`: `*res = ~arg`.
+        not,
+        /// `zig_shl_big(res, lhs, shift, is_signed, bits)`, `zig_shlw_big` and `zig_shr_big`, the text the JavaScript
+        /// operator: the shift amount is a value, not an address.
+        shift: []const u8,
+        /// `zig_clz_big(arg, is_signed, bits)` and `zig_ctz_big`, the text the prelude function: a count, a Number.
+        count: []const u8,
+        /// `zig_cmp_big(lhs, rhs, is_signed, bits)`: -1, 0 or 1.
+        compare,
+        /// `zig_big_intCast_u128(res, value, res_is_signed, res_bits)` and `zig_big_truncate_<u|i><w>`: a value of at
+        /// most 128 bits, stored as a wide integer.
+        from_value,
+        /// `zig_big_intCast_big(res, arg, res_is_signed, res_bits, arg_is_signed, arg_bits)` and
+        /// `zig_big_truncate_big`: a wide integer stored as another.
+        from_big,
+        /// `zig_big_bitCast_big(res, arg, res_is_signed, bits)`: the same `bits` of a wide integer, read at the
+        /// result's signedness - an i256 as a u256, or back.
+        bit_cast,
+        /// `zig_u128_intCast_big(arg, arg_is_signed, arg_bits)`: a wide integer read as the type the name begins with.
+        cast_to: CType,
+        /// `zig_u128_truncate_big(arg, res_bits, arg_is_signed, arg_bits)`: its low `res_bits`, as that type.
+        truncate_to: CType,
+
+        fn argumentCount(form: BigIntForm) usize {
+            return switch (form) {
+                .count, .cast_to => 3,
+                .not, .compare, .from_value, .bit_cast, .truncate_to => 4,
+                .binary, .shift => 5,
+                .from_big => 6,
+            };
+        }
+    };
+
+    /// The form of `name` if it is a zig.h helper for integers wider than 128 bits that c2js lowers (`bigIntMemory`),
+    /// else null. Division, remainder, and the overflow and saturating forms are not lowered: they reach the
+    /// unhandled-helper marker, which fails the run.
+    fn bigIntForm(name: []const u8) ?BigIntForm {
+        // Its own argument list: no source signedness or width, one `bits` for both sides. (`zig_big_bitCast_f80`, an
+        // f80's bits, is not lowered: c2js models no f80.)
+        if (eql(u8, name, "zig_big_bitCast_big")) {
+            return .bit_cast;
+        }
+        // A value or a wide integer stored as a wide integer: `zig_big_intCast_u128`, `zig_big_truncate_big`.
+        for ([_][]const u8{ "zig_big_intCast_", "zig_big_truncate_" }) |prefix| {
+            if (startsWith(u8, name, prefix)) {
+                const source: []const u8 = name[prefix.len..];
+                if (eql(u8, source, "big")) {
+                    return .from_big;
+                }
+                if (integerTypeNamed(source) != null) {
+                    return .from_value;
+                }
+                return null;
+            }
+        }
+        if (!startsWith(u8, name, "zig_") or !endsWith(u8, name, "_big")) {
+            return null;
+        }
+        const middle: []const u8 = name["zig_".len .. name.len - "_big".len];
+        // A wide integer read as a value: `zig_u128_intCast_big`, `zig_u32_truncate_big`.
+        for ([_][]const u8{ "_intCast", "_truncate" }) |cast_name| {
+            if (endsWith(u8, middle, cast_name)) {
+                const result_type: CType = integerTypeNamed(middle[0 .. middle.len - cast_name.len]) orelse return null;
+                if (eql(u8, cast_name, "_intCast")) {
+                    return .{ .cast_to = result_type };
+                }
+                return .{ .truncate_to = result_type };
+            }
+        }
+        const Binary = struct { name: []const u8, operator: []const u8 };
+        for ([_]Binary{
+            .{ .name = "add", .operator = "+" },   .{ .name = "addw", .operator = "+" },
+            .{ .name = "sub", .operator = "-" },   .{ .name = "subw", .operator = "-" },
+            .{ .name = "mul", .operator = "*" },   .{ .name = "mulw", .operator = "*" },
+            .{ .name = "and", .operator = "&" },   .{ .name = "or", .operator = "|" },
+            .{ .name = "xor", .operator = "^" },   .{ .name = "min", .operator = "min" },
+            .{ .name = "max", .operator = "max" },
+        }) |binary| {
+            if (eql(u8, middle, binary.name)) {
+                return .{ .binary = binary.operator };
+            }
+        }
+        if (eql(u8, middle, "not")) {
+            return .not;
+        }
+        if (eql(u8, middle, "shl") or eql(u8, middle, "shlw")) {
+            return .{ .shift = "<<" };
+        }
+        if (eql(u8, middle, "shr")) {
+            return .{ .shift = ">>" };
+        }
+        if (eql(u8, middle, "clz")) {
+            return .{ .count = "__clzbig" };
+        }
+        if (eql(u8, middle, "ctz")) {
+            return .{ .count = "__ctzbig" };
+        }
+        if (eql(u8, middle, "cmp")) {
+            return .compare;
+        }
+        return null;
+    }
+
+    /// The integer type zig.h names `text` in a helper's name - `u128`, `i32` - or null for any other text.
+    fn integerTypeNamed(text: []const u8) ?CType {
+        if (text.len < 2 or (text[0] != 'u' and text[0] != 'i')) {
+            return null;
+        }
+        const bits: u16 = parseInt(u16, text[1..], 10) catch return null;
+        if (bits == 0 or bits > 128) {
+            return null;
+        }
+        return .{ .kind = .int, .bits = bits, .signed = text[0] == 'i' };
+    }
+
+    /// Lowers a call of a zig.h helper for integers wider than 128 bits (`bigIntForm`), or returns null - having
+    /// consumed nothing - for any other name. A wide integer is read from memory as one BigInt at the helper's
+    /// signedness and width (`__ldbig`), and a result is written back masked to them (`__stbig`), so the arithmetic is
+    /// JavaScript's own exact BigInt arithmetic. A result that is a value - a count, a comparison, a cast to at most
+    /// 128 bits - takes the domain of its type: a Number up to 32 bits, a BigInt past.
+    fn bigIntMemory(self: *Transpiler, name: []const u8) error{OutOfMemory}!?[]const u8 {
+        const form: BigIntForm = bigIntForm(name) orelse return null;
+        if (!self.atText("(")) {
+            return null;
+        }
+        self.p += 1;
+        var arguments: ArrayList([]const u8) = .empty;
+        while (self.current().kind != .eof and !self.atText(")")) {
+            try arguments.append(self.gpa, try self.parseAssign());
+            if (!self.consume(",")) {
+                break;
+            }
+        }
+        self.expect(")");
+        self.last_w = 0;
+        const a: []const []const u8 = arguments.items;
+        if (a.len != form.argumentCount()) {
+            self.noteUnmodeledAt(self.p -| 1, "a zig.h big-integer helper called with a wrong argument count");
+            return try allocPrint(self.gpa, "/*?big-helper-arguments:{s}*/ 0", .{name});
+        }
+        switch (form) {
+            .binary => |operator| {
+                const signed: bool = self.signednessArg(a[3]);
+                const bits: u16 = self.bitsArg(a[4], 0);
+                const lhs: []const u8 = try self.bigLoad(a[1], signed, bits);
+                const rhs: []const u8 = try self.bigLoad(a[2], signed, bits);
+                const is_min: bool = eql(u8, operator, "min");
+                const is_max: bool = eql(u8, operator, "max");
+                const value: []const u8 = if (is_min or is_max)
+                    try allocPrint(self.gpa, "(({s}){s}({s})?({s}):({s}))", .{
+                        lhs, if (is_min) "<" else ">", rhs, lhs, rhs,
+                    })
+                else
+                    try allocPrint(self.gpa, "({s}){s}({s})", .{ lhs, operator, rhs });
+                return try self.bigStore(a[0], value, signed, bits);
+            },
+            .not => {
+                const signed: bool = self.signednessArg(a[2]);
+                const bits: u16 = self.bitsArg(a[3], 0);
+                const value: []const u8 = try allocPrint(self.gpa, "~({s})", .{try self.bigLoad(a[1], signed, bits)});
+                return try self.bigStore(a[0], value, signed, bits);
+            },
+            .shift => |operator| {
+                // A signed `>>` reads the integer sign-extended, so BigInt's arithmetic shift is zig.h's; an unsigned
+                // one reads it non-negative, where the arithmetic shift is the logical one.
+                const signed: bool = self.signednessArg(a[3]);
+                const bits: u16 = self.bitsArg(a[4], 0);
+                const lhs: []const u8 = try self.bigLoad(a[1], signed, bits);
+                const value: []const u8 = try allocPrint(self.gpa, "({s}){s}BigInt({s})", .{ lhs, operator, a[2] });
+                return try self.bigStore(a[0], value, signed, bits);
+            },
+            .count => |function| {
+                const bits: u16 = self.bitsArg(a[2], 0);
+                return try allocPrint(self.gpa, "{s}(__ldbig({s},{d}),{d})", .{ function, a[0], bits, bits });
+            },
+            .compare => {
+                const signed: bool = self.signednessArg(a[2]);
+                const bits: u16 = self.bitsArg(a[3], 0);
+                const lhs: []const u8 = try self.bigLoad(a[0], signed, bits);
+                const rhs: []const u8 = try self.bigLoad(a[1], signed, bits);
+                return try allocPrint(self.gpa, "(({s})<({s})?-1:({s})>({s})?1:0)", .{ lhs, rhs, lhs, rhs });
+            },
+            .from_value => {
+                // The value is a Number up to 32 bits and a BigInt past; `BigInt()` takes either.
+                const signed: bool = self.signednessArg(a[2]);
+                const bits: u16 = self.bitsArg(a[3], 0);
+                const value: []const u8 = try allocPrint(self.gpa, "BigInt({s})", .{a[1]});
+                return try self.bigStore(a[0], value, signed, bits);
+            },
+            .from_big => {
+                const signed: bool = self.signednessArg(a[2]);
+                const bits: u16 = self.bitsArg(a[3], 0);
+                const source_signed: bool = self.signednessArg(a[4]);
+                const source_bits: u16 = self.bitsArg(a[5], 0);
+                const value: []const u8 = try self.bigLoad(a[1], source_signed, source_bits);
+                return try self.bigStore(a[0], value, signed, bits);
+            },
+            .bit_cast => {
+                // zig.h copies the bytes and re-extends the top one at the result's signedness: the bit pattern at
+                // `bits`, read unsigned, stored at the result's signedness.
+                const signed: bool = self.signednessArg(a[2]);
+                const bits: u16 = self.bitsArg(a[3], 0);
+                const value: []const u8 = try self.bigLoad(a[1], false, bits);
+                return try self.bigStore(a[0], value, signed, bits);
+            },
+            .cast_to => |result_type| {
+                const source_signed: bool = self.signednessArg(a[1]);
+                const source_bits: u16 = self.bitsArg(a[2], 0);
+                const value: []const u8 = try self.bigLoad(a[0], source_signed, source_bits);
+                return try self.bigValueAs(value, result_type.bits, result_type.signed);
+            },
+            .truncate_to => |result_type| {
+                const result_bits: u16 = self.bitsArg(a[1], result_type.bits);
+                const source_signed: bool = self.signednessArg(a[2]);
+                const source_bits: u16 = self.bitsArg(a[3], 0);
+                const value: []const u8 = try self.bigLoad(a[0], source_signed, source_bits);
+                const kept: []const u8 = try allocPrint(self.gpa, "BigInt.{s}({d},{s})", .{
+                    if (result_type.signed) "asIntN" else "asUintN", result_bits, value,
+                });
+                return try self.bigValueAs(kept, result_type.bits, result_type.signed);
+            },
+        }
+    }
+
+    /// The wide integer at address `address`, read as a BigInt at `bits`, sign-extended when `signed`.
+    fn bigLoad(
+        self: *Transpiler,
+        address: []const u8,
+        signed: bool,
+        bits: u16,
+    ) error{OutOfMemory}![]const u8 {
+        return allocPrint(self.gpa, "BigInt.{s}({d},__ldbig({s},{d}))", .{
+            if (signed) "asIntN" else "asUintN", bits, address, bits,
+        });
+    }
+
+    /// A store of BigInt `value`, wrapped to `bits` as `signed` says, as the wide integer at address `address`.
+    fn bigStore(
+        self: *Transpiler,
+        address: []const u8,
+        value: []const u8,
+        signed: bool,
+        bits: u16,
+    ) error{OutOfMemory}![]const u8 {
+        return allocPrint(self.gpa, "__stbig({s},BigInt.{s}({d},{s}),{d})", .{
+            address, if (signed) "asIntN" else "asUintN", bits, value, bits,
+        });
+    }
+
+    /// BigInt `value` as an integer of `bits`: a Number up to 32 bits, a BigInt past - c2js's two value domains, which
+    /// the width tracker (`last_w`) is told of.
+    fn bigValueAs(
+        self: *Transpiler,
+        value: []const u8,
+        bits: u16,
+        signed: bool,
+    ) error{OutOfMemory}![]const u8 {
+        const wrap_name: []const u8 = if (signed) "asIntN" else "asUintN";
+        if (bits <= 32) {
+            self.last_w = 0;
+            return allocPrint(self.gpa, "Number(BigInt.{s}({d},{s}))", .{ wrap_name, bits, value });
+        }
+        self.last_w = if (bits <= 64) 64 else 128;
+        return allocPrint(self.gpa, "BigInt.{s}({d},{s})", .{ wrap_name, bits, value });
+    }
+
+    /// The `is_signed` argument of a zig.h helper - `false` or `true` as the C writes it. Anything else is recorded
+    /// (`noteDiag`) and read as unsigned, so the run fails rather than read a wide integer at a guessed signedness.
+    fn signednessArg(self: *Transpiler, e: []const u8) bool {
+        const text: []const u8 = trim(u8, e, "() ");
+        if (eql(u8, text, "true") or eql(u8, text, "1")) {
+            return true;
+        }
+        if (eql(u8, text, "false") or eql(u8, text, "0")) {
+            return false;
+        }
+        const message: []const u8 = allocPrint(
+            self.gpa,
+            "could not read a signedness from '{s}'; guessed unsigned",
+            .{text},
+        ) catch "could not read a signedness argument; guessed unsigned";
+        self.noteDiag(message);
+        return false;
+    }
+
     /// Monomorphic call emission. A facade call (`Value.call`/`callVoid`) carries a
     /// comptime-literal method name, which Zig lowers to a (ptr,len) into a static
     /// data constant. Resolving that constant back to the name at emit time lets us
@@ -8946,6 +9356,12 @@ const Transpiler = struct {
                 "/*?wideint-helper-unmodeled: this 64/128-bit op isn't lowered to BigInt yet*/ 0n",
             );
         }
+        // Integers wider than 128 bits: kept in memory and handed to zig.h's `_big` helpers by address. Zig's float
+        // formatter (std/fmt/fp.zig) multiplies two u128s into a u256 in ReleaseSmall, so any program printing a float
+        // reaches these. Checked before the bit builtins below, whose `zig_clz_` prefix `zig_clz_big` also has.
+        if (try self.bigIntMemory(name)) |js| {
+            return js;
+        }
         // @returnAddress() / zig_return_address(): the caller's code address. There
         // are no code addresses in the transpiled JS, and the value is only ever used
         // for diagnostics (panic traces, allocator bookkeeping) that don't apply here,
@@ -8983,7 +9399,7 @@ const Transpiler = struct {
                 // case is `local = @bitCast(CONST)`, where the constant is a global
                 // (heap-backed at a known offset); it is resolved here because the
                 // normal path would treat the local's *value* as an address.
-                // A packed-struct (or other address-taken) local is heap-backed at
+                // A bitpack-struct (or other address-taken) local is heap-backed at
                 // a scratch slot with NO plain JS variable - its canonical location
                 // is the slot, exactly like a global. Fold it into the global path so
                 // the byte-reinterpret reads/writes the slot instead of a bare name
@@ -9730,7 +10146,7 @@ const Transpiler = struct {
             }
         }
 
-        // sizeof(TYPE): the backend emits this for packed-struct zero-init
+        // sizeof(TYPE): the backend emits this for bitpack-struct zero-init
         // (`memset(&t0, 0, sizeof(bitpack__T))`). Resolve to the type's byte size.
         if (eql(u8, name, "sizeof")) {
             self.expect("(");
@@ -9775,7 +10191,7 @@ const Transpiler = struct {
         }
 
         // bitwise and/or/xor helpers: zig_and/or/xor_TN(a, b). The backend emits
-        // these (rather than bare operators) for e.g. packed-struct field reads.
+        // these (rather than bare operators) for e.g. bitpack-struct field reads.
         // For <=32-bit, JS &|^ are exact. For 64-bit, JS bitwise truncates to 32
         // bits, so split into hi/lo halves (correct within 2^53). (Bare-operator
         // 64-bit bitwise stays a type-light gap - see EXPRESSIONS - but these

@@ -1522,7 +1522,7 @@ fn renderCommands(arena: Allocator, registry: *const Registry) GenerateError![]c
     return joinLines(arena, lines);
 }
 
-// ---- Flags: one packed structure per flags type ----
+// ---- Flags: one bitpack structure per flags type ----
 
 /// Adds the flags types of `definition`'s declarations (its `member`s or `param`s) to `used`, once each.
 fn noteFlagsTypes(
@@ -1614,7 +1614,7 @@ fn flagFieldName(
     return quotedIfNeeded(arena, try std.ascii.allocLowerString(arena, field));
 }
 
-/// One packed structure per flags type: a `bool` per bit, at the bit's position, so `.{ .transfer_dst = true }` is
+/// One bitpack structure per flags type: a `bool` per bit, at the bit's position, so `.{ .transfer_dst = true }` is
 /// the flags value with that one bit set. Positions no bit is named for yet are reserved fields.
 fn renderFlags(
     arena: Allocator,
@@ -1622,7 +1622,7 @@ fn renderFlags(
     flags_names: []const []const u8,
 ) GenerateError![]const u8 {
     var lines: Lines = .empty;
-    try lines.append(arena, "// ---- Flags: one packed structure per flags type, a field per bit ----\n");
+    try lines.append(arena, "// ---- Flags: one bitpack structure per flags type, a field per bit ----\n");
     for (flags_names) |flags_name| {
         const bits_name: []const u8 = bitsOfFlags(registry, flags_name).?;
         const bits: FlagBitList = registry.flag_bits.get(bits_name).?;
@@ -1649,7 +1649,7 @@ fn renderFlags(
             }
         }
         const backing: []const u8 = if (width == 64) "Flags64" else "Flags";
-        try addLine(arena, &lines, "pub const {s} = packed struct({s}) {{", .{ flags_name[2..], backing });
+        try addLine(arena, &lines, "pub const {s} = bitpack struct({s}) {{", .{ flags_name[2..], backing });
         for (0..width) |position| {
             if (fields[position]) |field| {
                 try addLine(arena, &lines, "    {s}: bool = false,", .{field});
@@ -1967,7 +1967,7 @@ test "vk_gen: flags - bits gathered from the registry, named, placed" {
     try expectEqualStrings("VK_PIPELINE_STAGE_2_", stage_prefix);
     // The structure: a field at each named position, reserved ones between, 32 bits in all.
     const text: []const u8 = try renderFlags(arena, &registry, &.{"VkQueueFlags"});
-    try expectEqual(true, indexOf(u8, text, "pub const QueueFlags = packed struct(Flags) {") != null);
+    try expectEqual(true, indexOf(u8, text, "pub const QueueFlags = bitpack struct(Flags) {") != null);
     try expectEqual(true, indexOf(u8, text, "    graphics: bool = false,\n    compute: bool = false,\n") != null);
     const around_video: []const u8 = "    _reserved_bit_4: bool = false,\n    video_khr: bool = false,\n";
     try expectEqual(true, indexOf(u8, text, around_video) != null);

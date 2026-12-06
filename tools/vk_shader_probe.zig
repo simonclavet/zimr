@@ -17,7 +17,16 @@
 //!
 //! It prints the device it used, every finding with its shader's name, and a summary; any finding fails the run.
 //! The device is created with the features the native host enables, so the layer judges each module against the
-//! same device the host would create.
+//! same device the host would create - and IEEE halves where the device offers them.
+//!
+//! A MODULE OF COOPERATIVE MATRICES (the kit's native module, the tensor-core products) is legalized for a device that
+//! offers them: `--matrix-halves=float16` (or `bfloat16`) before its `name=path` legalizes it, and every module after,
+//! as for such a device (`spv_vulkan.LegalizeOptions`). The layer then validates its SPIR-V whole. A device without
+//! cooperative matrices - lavapipe - cannot enable them, so the layer also says that the module's cooperative-matrix
+//! capability and extension need what the device lacks: those findings, and only those, are EXPECTED, counted apart
+//! and not failures. The layer's SPIR-V validator predates bfloat16 (SPV_KHR_bfloat16, 2025) on most machines, so the
+//! sandbox's check is the IEEE-half form - the same module but for the factors' type, its declaration and its
+//! capability.
 
 const builtin = @import("builtin");
 const std = @import("std");
@@ -28,7 +37,9 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ArrayList = std.ArrayList;
 const eql = std.mem.eql;
+const indexOf = std.mem.indexOf;
 const indexOfScalar = std.mem.indexOfScalar;
+const startsWith = std.mem.startsWith;
 const print = std.debug.print;
 const sliceAsBytes = std.mem.sliceAsBytes;
 
@@ -60,11 +71,39 @@ const DeviceCommands = struct {
 const Findings = struct {
     errors: u32 = 0,
     warnings: u32 = 0,
+    /// The layer's findings that only say the device lacks cooperative matrices (`isUnofferedMatrixFinding`), for a
+    /// module legalized as for a device that offers them.
+    expected: u32 = 0,
     /// The shader being created, so each printed message names it.
     shader_name: []const u8 = "(before the first shader)",
+    /// Whether the shader being created was legalized for cooperative matrices this device does not offer.
+    expects_unoffered_matrices: bool = false,
 };
 
-/// The debug messenger's callback: prints the message under the current shader's name and counts it.
+/// Whether `message` only says that a module's cooperative-matrix capability or extension needs what the device does
+/// not offer: the layer's two shader-module checks of a capability's and an extension's requirements, naming the
+/// cooperative matrices' own.
+fn isUnofferedMatrixFinding(message: []const u8) bool {
+    const requirement_checks = [_][]const u8{
+        "VUID-VkShaderModuleCreateInfo-pCode-08740",
+        "VUID-VkShaderModuleCreateInfo-pCode-08742",
+    };
+    const matrix_names = [_][]const u8{ "CooperativeMatrixKHR", "SPV_KHR_cooperative_matrix" };
+    const is_requirement_check: bool = for (requirement_checks) |check_id| {
+        if (indexOf(u8, message, check_id) != null) {
+            break true;
+        }
+    } else false;
+    const names_matrices: bool = for (matrix_names) |matrix_name| {
+        if (indexOf(u8, message, matrix_name) != null) {
+            break true;
+        }
+    } else false;
+    return is_requirement_check and names_matrices;
+}
+
+/// The debug messenger's callback: prints the message under the current shader's name and counts it - as expected
+/// when it only says the device lacks cooperative matrices a module was legalized for.
 fn reportMessage(
     severity: vk.DebugUtilsMessageSeverityFlagsEXT,
     message_types: vk.DebugUtilsMessageTypeFlagsEXT,
@@ -73,14 +112,18 @@ fn reportMessage(
 ) callconv(vk.call_conv) vk.Bool32 {
     _ = message_types;
     const findings: *Findings = @ptrCast(@alignCast(user_data.?));
+    const message: []const u8 = std.mem.span(callback_data.p_message orelse "(no message)");
     const is_error: bool = severity.@"error";
-    if (is_error) {
+    const is_expected: bool = findings.expects_unoffered_matrices and isUnofferedMatrixFinding(message);
+    if (is_expected) {
+        findings.expected += 1;
+    } else if (is_error) {
         findings.errors += 1;
     } else {
         findings.warnings += 1;
     }
-    const message: [*:0]const u8 = callback_data.p_message orelse "(no message)";
-    print("  [{s}] {s}: {s}\n", .{ if (is_error) "ERROR" else "warning", findings.shader_name, message });
+    const kind: []const u8 = if (is_expected) "expected" else if (is_error) "ERROR" else "warning";
+    print("  [{s}] {s}: {s}\n", .{ kind, findings.shader_name, message });
     return vk.bool_false;
 }
 
@@ -221,7 +264,9 @@ const Probe = struct {
 
     /// A device with one graphics queue and the features the native host enables (`wgpu_vulkan.zig`'s bring-up):
     /// dynamic rendering, synchronization2, timeline semaphores, robust buffer access, and vertex-stage stores when
-    /// offered. The validation layer checks each module's capabilities against these.
+    /// offered - and IEEE halves when offered, which a cooperative-matrix module legalized for them declares. The
+    /// validation layer checks each module's capabilities against these. Cooperative matrices are never enabled
+    /// (the file's head).
     fn createDevice(
         gpa: Allocator,
         commands: InstanceCommands,
@@ -238,7 +283,8 @@ const Probe = struct {
             }
         } else return error.NoQueueFamily;
 
-        var supported: vk.PhysicalDeviceFeatures2 = .{};
+        var supported_vulkan_12: vk.PhysicalDeviceVulkan12Features = .{};
+        var supported: vk.PhysicalDeviceFeatures2 = .{ .p_next = &supported_vulkan_12 };
         commands.getPhysicalDeviceFeatures2(physical_device, &supported);
         var vulkan_13: vk.PhysicalDeviceVulkan13Features = .{
             .dynamic_rendering = vk.bool_true,
@@ -247,6 +293,7 @@ const Probe = struct {
         var vulkan_12: vk.PhysicalDeviceVulkan12Features = .{
             .p_next = &vulkan_13,
             .timeline_semaphore = vk.bool_true,
+            .shader_float_16 = supported_vulkan_12.shader_float_16,
         };
         const features: vk.PhysicalDeviceFeatures2 = .{
             .p_next = &vulkan_12,
@@ -281,18 +328,23 @@ const Outcome = struct {
     check_violations: usize = 0,
     layer_errors: u32 = 0,
     layer_warnings: u32 = 0,
+    /// The layer's findings that only say the device lacks the cooperative matrices the module was legalized for.
+    layer_expected: u32 = 0,
 
     fn failed(outcome: Outcome) bool {
         return outcome.legalize_error != null or outcome.check_violations > 0 or outcome.layer_errors > 0;
     }
 };
 
+/// One shader, legalized as `options` describe the device it is for (the file's head), checked, and created under the
+/// layer.
 fn probeShader(
     io: Io,
     gpa: Allocator,
     probe: *Probe,
     name: []const u8,
     path: []const u8,
+    options: spv_vulkan.LegalizeOptions,
 ) !Outcome {
     var outcome: Outcome = .{ .name = name };
     const cwd: Io.Dir = .cwd();
@@ -303,7 +355,7 @@ fn probeShader(
     defer gpa.free(words);
     @memcpy(sliceAsBytes(words), bytes[0 .. words.len * 4]);
 
-    const legal: []u32 = spv_vulkan.legalize(gpa, words) catch |err| {
+    const legal: []u32 = spv_vulkan.legalize(gpa, words, options) catch |err| {
         print("  [LEGALIZE] {s}: {s}\n", .{ name, @errorName(err) });
         outcome.legalize_error = err;
         return outcome;
@@ -317,7 +369,7 @@ fn probeShader(
     }
     outcome.check_violations = violations.len;
 
-    probe.findings.* = .{ .shader_name = name };
+    probe.findings.* = .{ .shader_name = name, .expects_unoffered_matrices = options.matrix_halves != .none };
     const module_info: vk.ShaderModuleCreateInfo = .{ .code_size = legal.len * 4, .p_code = legal.ptr };
     var module: vk.ShaderModule = .null_handle;
     const created: vk.Result = probe.device_commands.createShaderModule(probe.device, &module_info, null, &module);
@@ -329,6 +381,7 @@ fn probeShader(
     }
     outcome.layer_errors = probe.findings.errors;
     outcome.layer_warnings = probe.findings.warnings;
+    outcome.layer_expected = probe.findings.expected;
     return outcome;
 }
 
@@ -351,29 +404,44 @@ pub fn main(init: std.process.Init) !u8 {
 
     var outcomes: ArrayList(Outcome) = .empty;
     defer outcomes.deinit(gpa);
+    // The device the shaders are legalized for: none with cooperative matrices, until an argument says otherwise.
+    var options: spv_vulkan.LegalizeOptions = .{};
+    const matrix_halves_flag: []const u8 = "--matrix-halves=";
     for (arguments[1..]) |argument| {
+        if (startsWith(u8, argument, matrix_halves_flag)) {
+            const halves_name: []const u8 = argument[matrix_halves_flag.len..];
+            options.matrix_halves = std.meta.stringToEnum(spv_vulkan.MatrixHalves, halves_name) orelse {
+                print("vk-shader-probe: `{s}`: none, float16 or bfloat16\n", .{argument});
+                return 2;
+            };
+            continue;
+        }
         const separator: usize = indexOfScalar(u8, argument, '=') orelse {
             print("vk-shader-probe: argument `{s}` is not name=path\n", .{argument});
             return 2;
         };
         const name: []const u8 = argument[0..separator];
         const path: []const u8 = argument[separator + 1 ..];
-        const outcome: Outcome = try probeShader(init.io, gpa, &probe, name, path);
+        const outcome: Outcome = try probeShader(init.io, gpa, &probe, name, path, options);
         try outcomes.append(gpa, outcome);
     }
 
     var failures: usize = 0;
     var warnings: u32 = 0;
+    var expected: u32 = 0;
     for (outcomes.items) |outcome| {
         warnings += outcome.layer_warnings;
+        expected += outcome.layer_expected;
         if (outcome.failed()) {
             failures += 1;
         }
     }
     if (failures == 0) {
-        print("vk-shader-probe: {d} shaders, every one valid for Vulkan ({d} warnings)\n", .{
+        print("vk-shader-probe: {d} shaders, every one valid for Vulkan ({d} warnings, {d} expected findings of " ++
+            "cooperative matrices this device lacks)\n", .{
             outcomes.items.len,
             warnings,
+            expected,
         });
         return 0;
     }

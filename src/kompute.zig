@@ -32,7 +32,7 @@ const expect = std.testing.expect;
 
 /// True when compiling for SPIR-V (the GPU dispatch). False for the native CPU
 /// loop. Kernel files comptime-branch on it via the generated helpers below.
-pub const is_gpu: bool = builtin.target.cpu.arch.isSpirV();
+pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();
 
 // ---- Atomics (the parallel-grid primitive) ----
 // An atomic operation lets thousands of threads read and change one word without losing any change: an atomic add
@@ -186,6 +186,271 @@ pub inline fn subgroupMax(value: f32) f32 {
           [scope] "" (subgroup_scope),
           [value] "" (value),
     );
+}
+
+/// SPIR-V's `SubgroupId` built-in, by the name Zig's SPIR-V backend decorates as it: the index of this invocation's
+/// subgroup within its workgroup. Declared only - analysed where `subgroupId` is called, on the GPU.
+extern const subgroup_id: u32 addrspace(.input);
+
+/// THIS INVOCATION's SUBGROUP within its workgroup, 0 to the workgroup's subgroups less one - the same in every
+/// invocation of a subgroup, which is what lets a subgroup choose its share of a workgroup's work and stay in uniform
+/// control flow. Which invocations share a subgroup is the device's to decide: not necessarily consecutive local
+/// indices. GPU-only, as `localId`. The legaliser declares the `GroupNonUniform` capability the built-in needs.
+pub inline fn subgroupId() u32 {
+    return subgroup_id;
+}
+
+// ---- Cooperative matrices: the tensor cores (native Vulkan only) ----
+// A COOPERATIVE MATRIX is a small matrix that a whole subgroup holds together, each invocation some of its numbers,
+// which of them the device's own business. Its one great operation is the product of two of them added to a third -
+// for 16 x 16 matrices, 4,096 multiply-adds in a few instructions of the GPU's TENSOR CORES, many times the rate of its
+// shader cores. VK_KHR_cooperative_matrix offers them in SPIR-V (SPV_KHR_cooperative_matrix):
+//
+//     OpTypeCooperativeMatrixKHR    a matrix type: its numbers' type, its scope (a subgroup), rows, columns, and its
+//                                   use - the left factor ("A"), the right factor ("B"), or the sums ("accumulator")
+//     OpCooperativeMatrixLoadKHR    a matrix read from memory, row by row or column by column, `stride` apart
+//     OpCooperativeMatrixMulAddKHR  left x right + sums
+//     OpCooperativeMatrixStoreKHR   a matrix written to memory
+//
+// Every invocation of the subgroup takes part in each of these, with the same operands: UNIFORM CONTROL FLOW within
+// the subgroup, as for a barrier.
+//
+// ZIG CANNOT NAME THE TYPE. Its SPIR-V backend assembles the four instructions - inline assembly - but not
+// `OpTypeCooperativeMatrixKHR`, which only a type can bring in. So a kernel names a PLACEHOLDER: an array of f32 whose
+// length says which matrix it stands for - its use, rows and columns - in a range no kernel's own arrays come near:
+//
+//     length = 0xC0_0000 + use x 0x1_0000 + rows x 0x100 + columns        (use: left 0, right 1, sums 2)
+//
+// and the native host's legaliser, when it loads the module, rewrites each placeholder array type into the matrix
+// type it stands for - with its factors' numbers in the 16-bit format the device offers (bfloat16), its sums' in f32 -
+// and declares the capabilities and extensions (`spv_vulkan.legalize`, its sixth adjustment, whose copy of the
+// encoding must stay equal to `matrixPlaceholderLength`'s).
+//
+// A MATRIX LIVES IN A FUNCTION VARIABLE. Zig passes no array to inline assembly as a value, but a pointer to one it
+// passes, so each operation below loads the matrices it reads from their variables, computes, and stores what it
+// makes into its variable: `var sums: SumsMatrix = undefined; matrixZero(&sums);`. A driver keeps such variables
+// in registers, as it does any function variable.
+//
+// The factors are read from workgroup memory holding their numbers in bfloat16 two to a word, the low half first
+// (`zm.floatToBfloat16`); a matrix's stride is in words, and its rows (or columns) start 16-byte aligned, as Vulkan
+// requires of a cooperative matrix's memory. NATIVE-ONLY, as the subgroup operations: a kernel the web never
+// translates (`zn_mlp`'s native kernels) calls them.
+//
+// ON THE CPU, AN EMULATION. There a matrix is the matrix itself - its 256 numbers, row after row, the factors' widened
+// from bfloat16 to f32 - and each operation does what SPIR-V says it does, number by number: a load reads each number
+// where its layout and stride put it, a product adds each sum's 16 products in the inner index's order, a store writes
+// each sum's bits. No CPU twin of one lane can run them - a matrix belongs to a whole subgroup - but code that runs a
+// workgroup's lanes itself, phase by phase, can: `zn_mlp.emulateTensorWorkgroup`, which checks the device path's
+// places and strides against the twin.
+
+/// A cooperative matrix's side here: 16 x 16, every factor and every sum - the shape every device with tensor cores
+/// offers for 16-bit factors and f32 sums.
+pub const matrix_side: u32 = 16;
+
+/// What a cooperative matrix is in a product (SPIR-V's `CooperativeMatrixUse`): the left factor, the right factor, or
+/// the sums they are added into.
+pub const MatrixUse = enum(u32) { left = 0, right = 1, sums = 2 };
+
+/// How a cooperative matrix lies in memory (SPIR-V's `CooperativeMatrixLayout`): row after row, each row's numbers
+/// together and rows `stride` apart, or column after column.
+pub const MatrixLayout = enum(u32) { row_major = 0, column_major = 1 };
+
+/// The placeholder's length for a `use` matrix of `rows` x `columns` (the section's head): what the legaliser decodes.
+pub fn matrixPlaceholderLength(use: MatrixUse, rows: u32, columns: u32) u32 {
+    const placeholder_base: u32 = 0xC0_0000;
+    const use_place: u32 = 0x1_0000;
+    const rows_place: u32 = 0x100;
+    return placeholder_base + @backingInt(use) * use_place + rows * rows_place + columns;
+}
+
+/// The type of a cooperative matrix of `use`, `matrix_side` x `matrix_side` (the section's head): its placeholder on
+/// the GPU; on the CPU, the matrix itself, row after row.
+pub fn CooperativeMatrix(comptime use: MatrixUse) type {
+    if (!is_gpu) {
+        return [matrix_side * matrix_side]f32;
+    }
+    return [matrixPlaceholderLength(use, matrix_side, matrix_side)]f32;
+}
+
+/// A bfloat16 number's f32, exactly: its bits as the top half of the f32's (`zm.bfloat16ToFloat`, the same rule).
+/// Inline, as every helper here a kernel's CPU code calls: inlined, it is compiled for the kernel's target, which a
+/// build may set apart from this module's (the kit's tests build this module for the web's wasm32).
+inline fn bfloat16Widened(bits: u16) f32 {
+    const widened: u32 = @as(u32, bits) << 16;
+    return @bitCast(widened);
+}
+
+/// A pointer to a word of workgroup memory - where a matrix's first number lies - on the GPU; a plain pointer on the
+/// CPU, where the operations below are never compiled, so that their declarations stay valid there too.
+pub const SharedWordPointer = if (is_gpu) *addrspace(.shared) u32 else *u32;
+
+pub const LeftMatrix = CooperativeMatrix(.left);
+pub const RightMatrix = CooperativeMatrix(.right);
+pub const SumsMatrix = CooperativeMatrix(.sums);
+
+/// `sums` set to zero in every number (`OpCompositeConstruct` of one number, which a cooperative matrix spreads over
+/// all of its own).
+pub inline fn matrixZero(sums: *SumsMatrix) void {
+    if (!is_gpu) {
+        @memset(sums, 0);
+        return;
+    }
+    asm volatile (
+        \\%zero_matrix = OpCompositeConstruct %sums_type %zero
+        \\OpStore %sums %zero_matrix
+        :
+        : [sums_type] "t" (SumsMatrix),
+          [sums] "" (sums),
+          [zero] "" (@as(f32, 0.0)),
+    );
+}
+
+/// A factor read from workgroup memory: `Matrix` (`LeftMatrix` or `RightMatrix`) from the words starting at `first`,
+/// laid out as `layout` says, its rows (or columns) `stride` words apart - bfloat16 numbers, two to a word.
+pub inline fn matrixLoad(
+    comptime Matrix: type,
+    matrix: *Matrix,
+    first: SharedWordPointer,
+    stride: u32,
+    comptime layout: MatrixLayout,
+) void {
+    if (!is_gpu) {
+        // Line after line - a row, or a column - `stride` words apart, a line's numbers two to a word.
+        const words: [*]const u32 = @ptrCast(first);
+        for (0..matrix_side) |line| {
+            for (0..matrix_side) |along| {
+                const word: u32 = words[line * stride + along / 2];
+                const shift: u5 = if (along % 2 == 0) 0 else 16;
+                const bits: u16 = @truncate(word >> shift);
+                const row: usize = if (layout == .row_major) line else along;
+                const column: usize = if (layout == .row_major) along else line;
+                matrix[row * matrix_side + column] = bfloat16Widened(bits);
+            }
+        }
+        return;
+    }
+    const layout_value: u32 = @backingInt(layout);
+    asm volatile (
+        \\%loaded = OpCooperativeMatrixLoadKHR %matrix_type %first %layout %stride
+        \\OpStore %matrix %loaded
+        :
+        : [matrix_type] "t" (Matrix),
+          [matrix] "" (matrix),
+          [first] "" (first),
+          [layout] "" (layout_value),
+          [stride] "" (stride),
+    );
+}
+
+/// `sums` += `left` x `right`: the tensor cores' product.
+pub inline fn matrixMultiplyAdd(
+    sums: *SumsMatrix,
+    left: *LeftMatrix,
+    right: *RightMatrix,
+) void {
+    if (!is_gpu) {
+        for (0..matrix_side) |row| {
+            for (0..matrix_side) |column| {
+                var sum: f32 = sums[row * matrix_side + column];
+                for (0..matrix_side) |inner| {
+                    sum += left[row * matrix_side + inner] * right[inner * matrix_side + column];
+                }
+                sums[row * matrix_side + column] = sum;
+            }
+        }
+        return;
+    }
+    asm volatile (
+        \\%left_value = OpLoad %left_type %left
+        \\%right_value = OpLoad %right_type %right
+        \\%sums_value = OpLoad %sums_type %sums
+        \\%product = OpCooperativeMatrixMulAddKHR %sums_type %left_value %right_value %sums_value
+        \\OpStore %sums %product
+        :
+        : [left_type] "t" (LeftMatrix),
+          [right_type] "t" (RightMatrix),
+          [sums_type] "t" (SumsMatrix),
+          [left] "" (left),
+          [right] "" (right),
+          [sums] "" (sums),
+    );
+}
+
+/// `sums` written to workgroup memory from `first`, row after row, rows `stride` words apart - each sum an f32 in a
+/// word of its own.
+pub inline fn matrixStore(
+    first: SharedWordPointer,
+    sums: *SumsMatrix,
+    stride: u32,
+) void {
+    if (!is_gpu) {
+        const words: [*]u32 = @ptrCast(first);
+        for (0..matrix_side) |row| {
+            for (0..matrix_side) |column| {
+                words[row * stride + column] = @bitCast(sums[row * matrix_side + column]);
+            }
+        }
+        return;
+    }
+    const row_major: u32 = @backingInt(MatrixLayout.row_major);
+    asm volatile (
+        \\%sums_value = OpLoad %sums_type %sums
+        \\OpCooperativeMatrixStoreKHR %first %sums_value %layout %stride
+        :
+        : [sums_type] "t" (SumsMatrix),
+          [sums] "" (sums),
+          [first] "" (first),
+          [layout] "" (row_major),
+          [stride] "" (stride),
+    );
+}
+
+test "kompute: a cooperative matrix's placeholder length says its use, rows and columns" {
+    try expect(matrixPlaceholderLength(.left, 16, 16) == 0xC0_1010);
+    try expect(matrixPlaceholderLength(.right, 16, 16) == 0xC1_1010);
+    try expect(matrixPlaceholderLength(.sums, 16, 8) == 0xC2_1008);
+    // On the CPU, the matrix itself.
+    try expect(@typeInfo(SumsMatrix).array.len == matrix_side * matrix_side);
+}
+
+test "kompute: the cooperative matrices' CPU emulation - a load by rows and by columns, a product, a store" {
+    // Two factors in words of bfloat16 pairs, 10 words a line: the left one by rows, the right one by columns - its
+    // column c the words of line c - each number i + j / 8 (exact in bfloat16) at row i and column j of its matrix.
+    const stride: u32 = 10;
+    var words: [2 * matrix_side * stride]u32 = @splat(0);
+    const right_first: usize = matrix_side * stride;
+    for (0..matrix_side) |line| {
+        for (0..matrix_side / 2) |pair| {
+            const even: u32 = @intCast(2 * pair);
+            const line_value: f32 = @floatFromInt(line);
+            const even_value: f32 = @floatFromInt(even);
+            const low: f32 = line_value + even_value / 8;
+            const high: f32 = line_value + (even_value + 1) / 8;
+            const low_bits: u32 = @as(u32, @bitCast(low)) >> 16;
+            const high_bits: u32 = @as(u32, @bitCast(high)) >> 16;
+            words[line * stride + pair] = low_bits | (high_bits << 16);
+            // The right factor's column `line` holds its rows' numbers: row r of column c is c + r / 8 there.
+            words[right_first + line * stride + pair] = low_bits | (high_bits << 16);
+        }
+    }
+    var left: LeftMatrix = undefined;
+    var right: RightMatrix = undefined;
+    matrixLoad(LeftMatrix, &left, &words[0], stride, .row_major);
+    matrixLoad(RightMatrix, &right, &words[right_first], stride, .column_major);
+    try expect(left[3 * matrix_side + 5] == 3 + 5.0 / 8.0);
+    try expect(right[5 * matrix_side + 3] == 3 + 5.0 / 8.0);
+    var sums: SumsMatrix = undefined;
+    matrixZero(&sums);
+    matrixMultiplyAdd(&sums, &left, &right);
+    var expected: f32 = 0;
+    for (0..matrix_side) |inner| {
+        const inner_value: f32 = @floatFromInt(inner);
+        expected += (2 + inner_value / 8) * (7 + inner_value / 8);
+    }
+    try expect(sums[2 * matrix_side + 7] == expected);
+    var stored: [matrix_side * 20]u32 = @splat(0);
+    matrixStore(&stored[0], &sums, 20);
+    try expect(@as(f32, @bitCast(stored[2 * 20 + 7])) == expected);
 }
 
 // ---- Workgroup shared memory + barriers (the tiling primitive) ----

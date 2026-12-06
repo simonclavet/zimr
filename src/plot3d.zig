@@ -342,7 +342,7 @@ pub const Marker = enum(i32) {
 };
 
 /// Legend location (bit flags for N/S/E/W composition).
-pub const Location = packed struct(u32) {
+pub const Location = bitpack struct(u32) {
     north: bool = false,
     south: bool = false,
     west: bool = false,
@@ -397,7 +397,7 @@ pub const Colormap = plot_core.Colormap;
 //=============================================================================
 
 /// Flags for beginPlot(ctx).
-pub const Flags = packed struct(u32) {
+pub const Flags = bitpack struct(u32) {
     no_title: bool = false, // bit 0
     no_legend: bool = false, // bit 1
     no_mouse_text: bool = false, // bit 2
@@ -414,19 +414,19 @@ pub const Flags = packed struct(u32) {
 };
 
 /// Common item flags (bits 0-1 shared by every *Flags struct below).
-pub const ItemFlags = packed struct(u32) {
+pub const ItemFlags = bitpack struct(u32) {
     no_legend: bool = false, // bit 0
     no_fit: bool = false, // bit 1
     _pad: u30 = 0,
 };
 
-pub const ScatterFlags = packed struct(u32) {
+pub const ScatterFlags = bitpack struct(u32) {
     no_legend: bool = false,
     no_fit: bool = false,
     _pad: u30 = 0,
 };
 
-pub const LineFlags = packed struct(u32) {
+pub const LineFlags = bitpack struct(u32) {
     no_legend: bool = false, // bit 0
     no_fit: bool = false, // bit 1
     _pad0: u8 = 0,
@@ -436,7 +436,7 @@ pub const LineFlags = packed struct(u32) {
     _pad1: u19 = 0,
 };
 
-pub const TriangleFlags = packed struct(u32) {
+pub const TriangleFlags = bitpack struct(u32) {
     no_legend: bool = false,
     no_fit: bool = false,
     _pad0: u8 = 0,
@@ -446,7 +446,7 @@ pub const TriangleFlags = packed struct(u32) {
     _pad1: u19 = 0,
 };
 
-pub const QuadFlags = packed struct(u32) {
+pub const QuadFlags = bitpack struct(u32) {
     no_legend: bool = false,
     no_fit: bool = false,
     _pad0: u8 = 0,
@@ -456,7 +456,7 @@ pub const QuadFlags = packed struct(u32) {
     _pad1: u19 = 0,
 };
 
-pub const SurfaceFlags = packed struct(u32) {
+pub const SurfaceFlags = bitpack struct(u32) {
     no_legend: bool = false,
     no_fit: bool = false,
     _pad0: u8 = 0,
@@ -466,7 +466,7 @@ pub const SurfaceFlags = packed struct(u32) {
     _pad1: u19 = 0,
 };
 
-pub const MeshFlags = packed struct(u32) {
+pub const MeshFlags = bitpack struct(u32) {
     no_legend: bool = false,
     no_fit: bool = false,
     _pad0: u8 = 0,
@@ -476,24 +476,24 @@ pub const MeshFlags = packed struct(u32) {
     _pad1: u19 = 0,
 };
 
-pub const ImageFlags = packed struct(u32) {
+pub const ImageFlags = bitpack struct(u32) {
     no_legend: bool = false,
     no_fit: bool = false,
     _pad: u30 = 0,
 };
 
-pub const DummyFlags = packed struct(u32) {
+pub const DummyFlags = bitpack struct(u32) {
     _pad: u32 = 0,
 };
 
-pub const LegendFlags = packed struct(u32) {
+pub const LegendFlags = bitpack struct(u32) {
     no_buttons: bool = false, // bit 0
     no_highlight_item: bool = false, // bit 1
     horizontal: bool = false, // bit 2
     _pad: u29 = 0,
 };
 
-pub const AxisFlags = packed struct(u32) {
+pub const AxisFlags = bitpack struct(u32) {
     no_label: bool = false, // bit 0
     no_grid_lines: bool = false, // bit 1
     no_tick_marks: bool = false, // bit 2
@@ -826,7 +826,7 @@ const Im = struct {
     };
 
     // ---- Mouse / input -------------------------------------------------
-    const Modifiers = packed struct(u8) {
+    const Modifiers = bitpack struct(u8) {
         ctrl: bool = false,
         shift: bool = false,
         alt: bool = false,
@@ -958,7 +958,7 @@ const Im = struct {
         flags: anytype,
         flag_bit: @TypeOf(flags.*),
     ) bool {
-        // Emulate ImGui::CheckboxFlags over a packed-struct flag set.
+        // Emulate ImGui::CheckboxFlags over a bitpack-struct flag set.
         const B = @typeInfo(@TypeOf(flags.*)).@"struct".backing_integer.?;
         const f: B = @bitCast(flag_bit);
         var on: bool = (@as(B, @bitCast(flags.*)) & f) == f;

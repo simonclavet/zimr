@@ -26,10 +26,10 @@
 /// its seed as an argument, so this constant never reaches that path.
 const seed: u32 = 0x9E3779B9;
 
-/// A packed struct exercises sub-width field loads/stores, which lower to
+/// A bitpack struct exercises sub-width field loads/stores, which lower to
 /// masking helpers with a `bits` argument narrower than the storage width -
 /// exactly the case where treating a same-width cast as identity goes wrong.
-const Packed = packed struct {
+const Packed = bitpack struct {
     a: u9,
     b: u3,
     c: i7,
@@ -88,7 +88,7 @@ fn battery(s: u32) u32 {
     const w128: u128 = @as(u128, w64) *% 0xFFFF_FFFF_FFFF_FFC5;
     acc ^= @truncate(w128 >> 64);
 
-    // packed struct: sub-width fields stored and read back
+    // bitpack struct: sub-width fields stored and read back
     const p: Packed = .{
         .a = @truncate(acc),
         .b = @truncate(acc >> 9),

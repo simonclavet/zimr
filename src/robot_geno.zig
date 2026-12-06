@@ -38,12 +38,13 @@
 //!   - **R6b, the model.** All of the above written out as MJCF the engine loads (`writeModel`): the
 //!     kinematic tree in the bind pose, ball joints with measured limits, the body's own masses.
 //!
-//! The shapes, the floor and the actuators follow, one measured step at a time (the plan's Phase R).
+//! The shapes, the floor and the actuators follow, one measured step at a time.
 
 const std = @import("std");
 const report = @import("test_report.zig");
 const zm = @import("zm");
 const codecs = @import("codecs.zig");
+const character_flow = @import("character_flow.zig");
 /// The task's clip format - a copied clip is one, exactly as an IK-baked clip is.
 const dance = @import("robot_dance.zig");
 /// SuperTrack's learner on the CPU: the latent world model and the policy trained through it.
@@ -86,10 +87,10 @@ const dot3 = zm.dot3;
 const normalize3 = zm.normalize3;
 const dot4 = zm.dot4;
 const normalize4 = zm.normalize4;
+const isFinite = zm.isFinite;
 const atan2Rad = zm.atan2Rad;
 const int = zm.int;
 const float = zm.float;
-const floatMax = zm.floatMax;
 const float64 = zm.float64;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const radFromDeg = zm.radFromDeg;
@@ -99,6 +100,8 @@ const cross = zm.cross;
 const quatToEulerXYZ = zm.quatToEulerXYZ;
 const quatToEulerZXY = zm.quatToEulerZXY;
 const asinRad = zm.asinRad;
+const acosRad = zm.acosRad;
+const cosTurns = zm.cosTurns;
 const clamp = zm.clamp;
 const pi = zm.pi;
 const length3 = zm.length3;
@@ -2185,6 +2188,32 @@ pub const Copier = struct {
         }
     }
 
+    /// ONE FRAME READ BACK FROM `qpos` - `write` turned around: every body's capture joint's local turn into
+    /// `out_turns` (indexed as the capture's joints), the root's local place into `out_root_place`, both in the
+    /// capture's frame, y up. Every bone the captures turn is a body (`body_names`), so each body carries one capture
+    /// joint and the reading is exact: a joint holds its turn away from rest, `jointFromLocal(rest, pose)`, which is
+    /// rest* pose, and the pose is the rest times it. The root's place and turn come back from the z-up world as
+    /// `write` sent them.
+    /// Joints no body carries - the fingers, the ends - keep what `out_turns` held: the caller's rest turns.
+    pub fn read(
+        self: Copier,
+        qpos: []const f32,
+        out_turns: []Quat,
+        out_root_place: *Vec,
+    ) void {
+        const z_up_to_y_up: Quat = conjugate(y_up_to_z_up);
+        const place: Vec = vec(qpos[self.root_adr], qpos[self.root_adr + 1], qpos[self.root_adr + 2]);
+        out_root_place.* = rotate(z_up_to_y_up, place);
+        const held: Quat = self.load(qpos, self.root_adr + 3);
+        const whole: Quat = if (self.root_absolute) held else qmul(self.root_rest, held);
+        out_turns[self.root_joint] = qmul(z_up_to_y_up, whole);
+        for (self.links) |link| {
+            assertf(link.chain_len == 1, @src(), "Copier.read: a body carrying {d} capture joints", .{link.chain_len});
+            const joint_turn: Quat = self.load(qpos, link.adr);
+            out_turns[link.chain[0]] = qmul(link.rest, joint_turn);
+        }
+    }
+
     /// Write one frame - every capture joint's local turn, and the root's local place - into `qpos`.
     pub fn write(self: Copier, turns: []const Quat, root_place: Vec, qpos: []f32) void {
         const place: Vec = rotate(y_up_to_z_up, root_place);
@@ -2298,6 +2327,200 @@ pub fn copyClip(
         .residual = residual,
         .residual_body = residual_body,
     };
+}
+
+/// A TAKE OF THE KINEMATIC FLOW's FROM THE RAGDOLL's POSES - the copy turned around (`Copier.read`): `qpos_frames`,
+/// positions of the model one after another (`frame_seconds` apart), each read back into the capture's joints, then
+/// laid joint by joint, by name, on `take_skeleton` - a take's skeleton, the flow's own (`character_flow.readTake` of
+/// Geno's bind pose: the fingers left out). Each joint's local turn is its capture joint's; its local place is its
+/// bind offset, the root's its read-back place. A joint no body carries keeps its turn in `bind_capture`'s first frame,
+/// the bind pose. Each joint's turns are kept continuous in sign from frame to frame, as `readTake` keeps them.
+///
+/// What a simulated body is to the flow: a perturbed state - a body thrown to the floor - made a take, then prepared
+/// as the takes are (`character_flow.prepareTake`) and read as the flow's frame. The take's slices and its skeleton's
+/// from `gpa` (`character_flow.Take.deinit`); the scratch freed before the return.
+pub fn takeOfRagdollPoses(
+    gpa: Allocator,
+    copier: Copier,
+    bind_capture: codecs.bvh.Data,
+    take_skeleton: character_flow.Skeleton,
+    qpos_frames: []const f32,
+    coordinate_count: usize,
+    frame_seconds: f32,
+) !character_flow.Take {
+    assertf(qpos_frames.len % coordinate_count == 0, @src(), "{d} positions in frames of {d}", .{
+        qpos_frames.len,
+        coordinate_count,
+    });
+    const frame_count: usize = qpos_frames.len / coordinate_count;
+    const joint_count: usize = take_skeleton.jointCount();
+    // Which capture joint each of the take's joints is.
+    const capture_joints: []usize = try gpa.alloc(usize, joint_count);
+    defer gpa.free(capture_joints);
+    for (take_skeleton.names, capture_joints) |name, *capture_joint| {
+        capture_joint.* = for (bind_capture.joints, 0..) |joint, index| {
+            if (std.mem.eql(u8, joint.name, name)) {
+                break index;
+            }
+        } else return error.TakeJointNotInCapture;
+    }
+    // The bind pose's turns, what a joint no body carries keeps.
+    const capture_count: usize = bind_capture.joints.len;
+    const bind_places: []Vec = try gpa.alloc(Vec, capture_count);
+    defer gpa.free(bind_places);
+    const bind_turns: []Quat = try gpa.alloc(Quat, capture_count);
+    defer gpa.free(bind_turns);
+    captureFrame(bind_capture, 0, bind_places, bind_turns);
+    const turns: []Quat = try gpa.alloc(Quat, capture_count);
+    defer gpa.free(turns);
+    var skeleton: character_flow.Skeleton = try character_flow.copySkeleton(gpa, take_skeleton);
+    errdefer skeleton.deinit(gpa);
+    const local_positions: []Vec = try gpa.alloc(Vec, frame_count * joint_count);
+    errdefer gpa.free(local_positions);
+    const local_rotations: []Quat = try gpa.alloc(Quat, frame_count * joint_count);
+    errdefer gpa.free(local_rotations);
+    for (0..frame_count) |frame| {
+        @memcpy(turns, bind_turns);
+        var root_place: Vec = undefined;
+        const qpos: []const f32 = qpos_frames[frame * coordinate_count ..][0..coordinate_count];
+        copier.read(qpos, turns, &root_place);
+        const first: usize = frame * joint_count;
+        for (capture_joints, take_skeleton.offsets, 0..) |capture_joint, offset, joint| {
+            const is_root: bool = take_skeleton.parents[joint] < 0;
+            local_positions[first + joint] = if (is_root) root_place else offset;
+            var turn: Quat = turns[capture_joint];
+            // Continuous in sign: the turn nearer the frame before's.
+            if (frame > 0 and dot4(turn, local_rotations[first - joint_count + joint]) < 0) {
+                turn = -turn;
+            }
+            local_rotations[first + joint] = turn;
+        }
+    }
+    const take: character_flow.Take = .{
+        .skeleton = skeleton,
+        .frame_count = frame_count,
+        .frame_seconds = frame_seconds,
+        .local_positions = local_positions,
+        .local_rotations = local_rotations,
+    };
+    return take;
+}
+
+/// THE FLOW's FRAME OF A RAGDOLL's PRESENT POSE - a perturbed state as the kinematic flow begins from it. The flow's
+/// frame of a pose is more than the pose: its simulation bone is smoothed over a window of frames, its velocities are
+/// differences between frames, and its contacts are voted over frames (`character_flow.prepareTake`). So a body's
+/// state is its recent past: `qpos_frames`, the model's positions over the last stretch - `frame_seconds` apart, the
+/// takes' own frame time, at least the simulation bone's direction window of them, the last the present - made a take
+/// (`takeOfRagdollPoses`), prepared as the takes are with `preparation`, its last frame written as a pose vector
+/// (`character_flow.writePoseVector`) and normalised by the flow's own pose statistics into `out_normalised_pose`:
+/// what the autoencoder encodes into the flow's start (`PoseAutoencoder.encodePoses`,
+/// `LatentStatistics.normaliseLatents`). At the window's last frame the smoothing filters fit their one-sided edge:
+/// what a body moving now has, the frames after it not yet made. Scratch from `gpa`, freed before the return.
+pub fn flowPoseOfRagdoll(
+    gpa: Allocator,
+    copier: Copier,
+    bind_capture: codecs.bvh.Data,
+    take_skeleton: character_flow.Skeleton,
+    qpos_frames: []const f32,
+    coordinate_count: usize,
+    frame_seconds: f32,
+    preparation: character_flow.Preparation,
+    statistics: character_flow.PoseStatistics,
+    out_normalised_pose: []f32,
+) !void {
+    var take: character_flow.Take =
+        try takeOfRagdollPoses(gpa, copier, bind_capture, take_skeleton, qpos_frames, coordinate_count, frame_seconds);
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, preparation);
+    defer prepared.deinit(gpa);
+    const pose: []f32 = try gpa.alloc(f32, statistics.layout.width());
+    defer gpa.free(pose);
+    character_flow.writePoseVector(prepared, prepared.frame_count - 1, pose);
+    statistics.normalise(pose, out_normalised_pose);
+}
+
+/// HOW A LIMP FALL IS MADE (`limpFall`). The shove: the root's speed across the floor added to the clip's own, drawn
+/// between `least_shove` and `most_shove` metres a second in a direction drawn all round; and a tumble, the root's
+/// turning speed about each of its own axes drawn with a spread of `tumble_spread` radians a second. Then the body is
+/// left limp for `seconds`, and its last `window_frames` frames are kept - at least the flow's direction window (61)
+/// at the takes' frame time, the window a body's frame is prepared over (`flowPoseOfRagdoll`).
+pub const LimpFall = struct {
+    least_shove: f32 = 0.5,
+    most_shove: f32 = 3.0,
+    tumble_spread: f32 = 1.5,
+    seconds: f32 = 4,
+    window_frames: usize = 90,
+};
+
+/// A LIMP FALL - a lying pose no actor made, the kind a perturbed body ends in. Geno is set at frame `frame` of `clip`
+/// with the clip's own velocity there (`robot_track.resetToFrame`), shoved and tumbled by `random` (`LimpFall`), then
+/// left with no force of his own - no servo, his joints' ranges and damping alone - on robot.zig's floor, the contacts
+/// the device makes (`rbt.pushFloorContacts`) at Geno's floor friction, stepped exactly as a fleet steps a character
+/// with its torques zero (`robot_track.Fleet.driveOnce`). His positions are kept every `frame_seconds` (a whole
+/// number of the model's steps), the last `fall.window_frames` of them written into `out_window`, oldest first:
+/// a body's recent past, what it hands the flow (`flowPoseOfRagdoll`). Limp, a standing body folds where it stands;
+/// the shove and the tumble decide which way, so that the falls lie in many poses. `data` is the caller's, left at
+/// the fall's end.
+pub fn limpFall(
+    model: *const rbt.Model,
+    data: *rbt.Data,
+    clip: *const dance.Clip,
+    frame: usize,
+    fall: LimpFall,
+    random: Random,
+    frame_seconds: f32,
+    out_window: []f32,
+) !void {
+    const coordinate_count: usize = model.coordinate_count;
+    const timestep: f32 = model.opt.timestep;
+    const steps_per_frame: usize = @round(frame_seconds / timestep);
+    const total_frames: usize = @round(fall.seconds / frame_seconds);
+    const window_frames: usize = fall.window_frames;
+    const frames_fit: bool = steps_per_frame >= 1 and total_frames >= window_frames and window_frames >= 1;
+    assertf(frames_fit, @src(), "{d} s of frames {d} s apart, {d} steps each, for a window of {d}", .{
+        fall.seconds,
+        frame_seconds,
+        steps_per_frame,
+        window_frames,
+    });
+    assertf(out_window.len == window_frames * coordinate_count, @src(), "{d} numbers for {d} frames of {d}", .{
+        out_window.len,
+        window_frames,
+        coordinate_count,
+    });
+    robot_track.resetToFrame(model, data, clip, frame);
+    // The shove across the floor, the free joint's first two velocities in the world's frame; the tumble about the
+    // root's own axes, its last three.
+    const shove_speed: f32 = fall.least_shove + (fall.most_shove - fall.least_shove) * random.float(f32);
+    const shove_heading: f32 = 2 * pi * random.float(f32);
+    data.joint_velocities[0] += shove_speed * @cos(shove_heading);
+    data.joint_velocities[1] += shove_speed * @sin(shove_heading);
+    for (data.joint_velocities[3..6]) |*turning| {
+        turning.* += fall.tumble_spread * random.floatNorm(f32);
+    }
+    data.stage = .stale;
+    const ground: rbt.Floor = .{ .friction = floor_friction };
+    const first_kept: usize = total_frames - window_frames;
+    for (0..total_frames) |fall_frame| {
+        for (0..steps_per_frame) |_| {
+            if (!data.stage.atLeast(.velocity)) {
+                rbt.forward(model, data);
+            }
+            data.clearContacts();
+            try rbt.pushFloorContacts(model, data, ground);
+            @memset(data.applied_joint_forces, 0);
+            rbt.step(model, data);
+            rbt.kinematics(model, data);
+            rbt.comPos(model, data);
+            rbt.crb(model, data);
+            rbt.comVel(model, data);
+        }
+        if (fall_frame < first_kept) {
+            continue;
+        }
+        const kept: usize = fall_frame - first_kept;
+        @memcpy(out_window[kept * coordinate_count ..][0..coordinate_count], data.joint_positions);
+    }
 }
 
 // -------- Mirrored captures --------
@@ -2992,13 +3215,13 @@ const robot_physics = @import("robot_physics.zig");
 /// the task's to forgive. So: 1 m for the root's place, 90 degrees for its rotation (relative to the reference's,
 /// so lying is fine while the reference lies) - and the observation now SHOWS the policy where the reference is.
 ///
-/// And the WORST BODY (plan T2, Sep 27): the pose limits are means over the bodies, which forgive one limb far off -
+/// And the WORST BODY: the pose limits are means over the bodies, which forgive one limb far off -
 /// an arm pinned under the body barely moves the mean. MimicKit fails on the worst body instead; here it is 0.8 m,
 /// measured: the servo alone never bends a limb over 0.16 m from the reference's shape (it fails whole), the
 /// teacher - the best tracker - swings limbs out to 0.69 m WHILE SUCCEEDING, and nothing either of them does is cut
 /// from 0.7 m up. 0.8 leaves 11 cm over that largest good swing and still catches a limb that is truly lost.
 ///
-/// And UNEXPECTED CONTACT (plan T3, Sep 27): a body on the floor that the reference holds higher than 0.3 m - chosen
+/// And UNEXPECTED CONTACT: a body on the floor that the reference holds higher than 0.3 m - chosen
 /// on the geometry, not measured: Geno's knee end stands at ~0.45 m and its hands and hips at 0.7-0.9 m, so each
 /// touching down while the reference stands reads well over 0.3; a get-up's hands and knees read 0 (the
 /// reference's are down too); and a hand lagging the reference's lift off the floor (~0.5-1 m/s) is tolerated for
@@ -3014,7 +3237,7 @@ const robot_physics = @import("robot_physics.zig");
 /// numbers recorded": rejected, in this frame-by-frame form. A lag-tolerant form (unexpected only if the reference
 /// has not had that body down within the last ~0.5 s) is in the plan for later.
 ///
-/// SUPERTRACK'S RULE, ADOPTED (Sep 27, plan F3b): the HEAD's height more than 25 cm off the reference head's, plus the
+/// SUPERTRACK'S RULE, ADOPTED: the HEAD's height more than 25 cm off the reference head's, plus the
 /// root held within 1 m / 90 degrees (the paper's drift variant, and the root-motion requirement) - every other
 /// limit OFF, our old pose defaults (mean 0.35 m / 1.2 rad) included. Judged side by side the two were equally
 /// strict: servo alone on the 10-second dance MTTF 1.53 s (ours 1.61), on the get-up 2.75 s (ours 2.89); the teacher
@@ -3052,8 +3275,12 @@ pub const tracking_task: robot_track.Task = .{
     .weights = task_weights,
     .termination = task_termination,
     .contact_exempt = &foot_bodies,
-    // The head, for the head-height term (SuperTrack's failure rule - plan F3b).
+    // The head, for the head-height term (SuperTrack's failure rule).
     .head_body = "Head",
+    // The way he faces at rest: -y in the engine's z-up world (the capture-point reflex leans him the same way).
+    .rest_facing = vec(0, -1, 0),
+    // The contact term's feet, in imagination: each foot's own body, its origin at the ankle.
+    .contact_feet = .{ "LeftFoot", "RightFoot" },
 };
 
 /// ONE FAILURE CRITERION (ON.0b, Sep 26) - used by the teacher's fall penalty, every survival loop, the recorder,
@@ -3078,6 +3305,8 @@ pub const FailureCheck = struct {
     contact_exempt: []bool,
     /// The head (`tracking_task.head_body`), resolved the same way - for the head-height term.
     head: ?usize,
+    /// The root's up axis (`rbt.rootUpAxis`), as the fleet reads SuperMimic's tilt along it.
+    root_up: Vec,
 
     pub fn init(
         gpa: Allocator,
@@ -3101,6 +3330,7 @@ pub const FailureCheck = struct {
             .root = robot_track.rootBody(m),
             .contact_exempt = exempt,
             .head = head,
+            .root_up = rbt.rootUpAxis(m.body_rest_rotation[robot_track.rootBody(m)]),
         };
     }
 
@@ -3135,7 +3365,7 @@ pub const FailureCheck = struct {
     }
 
     /// The criterion against `limits` instead of the check's own - for an early warning built from the task's rule
-    /// with some limits left out (`teacher_warning`, plan T4b). The error is measured exactly as always; only the
+    /// with some limits left out (`teacher_warning`). The error is measured exactly as always; only the
     /// verdict's limits change.
     pub fn withinLimits(
         self: *FailureCheck,
@@ -3164,7 +3394,8 @@ pub const FailureCheck = struct {
         robot_track.stateOf(m, data, &self.sim_state);
         robot_track.exemptFromContact(&self.sim_state, self.contact_exempt);
         robot_track.stateOf(m, &self.judge, &self.ref_state);
-        self.last = robot_track.trackingErrorWithHead(self.sim_state, self.ref_state, self.root, self.head);
+        self.last =
+            robot_track.trackingErrorWithHead(self.sim_state, self.ref_state, self.root, self.head, self.root_up);
         return robot_track.terminated(self.last, limits);
     }
 };
@@ -3662,10 +3893,10 @@ pub const Planner = struct {
         /// How much a metre of the root's wandering across the floor counts against a metre of shape. Shape first,
         /// as tracking rewards weigh it: scored in the world, a body that has drifted gets bent toward where the
         /// dance IS on the floor, and loses the dance itself. But the task holds the root to the reference's again
-        /// (1 m / 90 degrees, Sep 26), so a teacher that barely weighs drift ends its runs by drifting (plan T4).
+        /// (1 m / 90 degrees), so a teacher that barely weighs drift ends its runs by drifting.
         across_weight: f32 = 0.3,
         /// The limits the early warning (`danger`) scales - null is the check's own, the task's whole rule.
-        /// `d5_teacher` sets `teacher_warning`: the task's rule without its EVENT limits (plan T4b).
+        /// `d5_teacher` sets `teacher_warning`: the task's rule without its EVENT limits.
         warning: ?robot_track.Termination = null,
         /// The fall penalty's EARLY WARNING: a rollout pays it once it comes within this fraction of the task's
         /// own limits (`FailureCheck.within`) - the one failure criterion, with a margin. At the full limits the
@@ -4258,32 +4489,6 @@ pub fn restClipOnFloor(
     return .{ .frames = raised, .most = most };
 }
 
-/// A clip at another speed, rested on the floor, and how the floor raised it (`clipAtSpeed`).
-pub const ClipAtSpeed = struct { clip: dance.Clip, raise: Raise };
-
-/// A CLIP PLAYED FASTER OR SLOWER, AS A RUN TAKES IT: `dance.Clip.atSpeed`, then rested on the floor as its source
-/// rests (`restClipOnFloor`) - no frame lower than the source's lowest, which for a baked clip is the bake's clearance:
-/// a pose between two frames that rest on the floor can dip a little below it. A run builds its speed variants so when
-/// it starts, from the baked clips and their mirror images. `probe` is any data for `m`. The caller owns the clip.
-pub fn clipAtSpeed(
-    m: *const rbt.Model,
-    probe: *rbt.Data,
-    clip: *const dance.Clip,
-    speed: f32,
-) !ClipAtSpeed {
-    var source_lowest: f32 = floatMax(f32);
-    for (0..clip.frame_count) |frame| {
-        @memcpy(probe.joint_positions, clip.pose(frame));
-        probe.stage = .stale;
-        rbt.kinematics(m, probe);
-        source_lowest = @min(source_lowest, rbt.lowestPoint(m, probe));
-    }
-    var copy: dance.Clip = try clip.atSpeed(m, speed);
-    errdefer copy.deinit();
-    const raise: Raise = restClipOnFloor(m, probe, &copy, source_lowest);
-    return .{ .clip = copy, .raise = raise };
-}
-
 /// A pose HELD: one frame of a capture, copied onto the robot and repeated for `seconds` at `frame_time` -
 /// a clip the task can run like any other, whose reference simply never moves. The root is lifted 5 mm,
 /// as Geno's soles sit 4.5 mm below the floor at rest. The caller owns the clip.
@@ -4328,7 +4533,8 @@ const expect = std.testing.expect;
 const expectError = std.testing.expectError;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
-const bind_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_bind.bvh");
+/// Geno's bind pose as a capture (`readPose`): the rest every capture is copied onto him from (`copyClip`).
+pub const bind_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_bind.bvh");
 const stance_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_stance.bvh");
 const mesh_bin: []const u8 = @embedFile("tests/fixtures/robot/geno.bin");
 
@@ -5130,13 +5336,25 @@ test "robot_geno: the mirror's known answer - a paw turned back, mirrored; and t
     }
 }
 
-test "robot_geno: the speed variants - the minute and its mirror at 0.8 and 1.2, grounded, 6.17 times the frames" {
-    // The six variants a run trains on, built as a run builds them: the minute's four baked clips and their mirror
-    // images, each also played 20% slower and 20% faster (`clipAtSpeed`, grounded as its source: the bake's 1 mm).
-    // Every frame rests on the floor - its lowest point the clearance, or above it in a flight - and the grounding
-    // lifted the poses between two frames by no more than their dip below it: 1.8 mm at most, measured (bar 3 mm).
-    // Together they hold (1 + 1/0.8 + 1/1.2) x 2 = 6.17 times the minute's frames - 6.164 counted, each copy ending on
-    // a whole frame.
+/// An angle in degrees from its cosine, for a report.
+fn acosDegrees(cosine: f32) f32 {
+    const bounded: f32 = clamp(cosine, -1.0, 1.0);
+    return acosRad(bounded) * 180.0 / pi;
+}
+
+test "robot_geno: Geno's action has a mirror - twice is nothing, M a moves him as his image, a code reads a side" {
+    // THE ACTION's MIRROR ON GENO (`rbt.ActionMirror`), whose joints are balls and who faces -y at rest: his
+    // left-right axis is the world's x. With a stiffness per limb after the joints' numbers, as a night's tracker
+    // acts. What must hold, for a way's code to read a side from his noise:
+    //   - the mirror builds. His pose at rest is a capture's and no mirror image of itself; with every ball turned
+    //     back to its parent's frame he is one, and there every body has its partner and every ball's three axes
+    //     are read whole on its partner's;
+    //   - M M a = a, and M keeps an action's length;
+    //   - under M a each body's frame is the mirror image of its partner's under a, exactly, and his bodies stand
+    //     within his bones' own asymmetry of their images; under a itself the frames are far from it;
+    //   - the code's four directions build on it (`robot_track.WayCodeDirections`), the mirror image of a noise
+    //     reads the opposite side, the same kind, frame and speed, and a noise with no part along the limbs'
+    //     stiffnesses reads the same code: the directions lie in the joints' offsets alone.
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -5147,12 +5365,392 @@ test "robot_geno: the speed variants - the minute and its mirror at 0.8 and 1.2,
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
     defer robot.deinit();
-    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, .{});
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
     defer imported.deinit();
-    const model: *const rbt.Model = &imported.model;
-    var probe: rbt.Data = try .init(gpa, model);
-    defer probe.deinit();
-    const clearance: f32 = 0.001;
+    const m: *const rbt.Model = &imported.model;
+    const rest_facing: Vec = tracking_task.rest_facing;
+    var mirror: rbt.ActionMirror = try .init(gpa, m, .{ .rest_facing = rest_facing, .limb_stiffness = true });
+    defer mirror.deinit(gpa);
+    const joint_actions: usize = rbt.actionSize(m);
+    const width: usize = joint_actions + m.limb_count;
+    try expectEqual(width, mirror.width);
+    var generator: Random.DefaultPrng = .init(31);
+    const random: Random = generator.random();
+    const action: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(action);
+    const image: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(image);
+    const image_of_image: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(image_of_image);
+    for (action) |*number| {
+        number.* = 0.5 * random.floatNorm(f32);
+    }
+    mirror.apply(action, image);
+    mirror.apply(image, image_of_image);
+    var length_squared: f32 = 0;
+    var image_length_squared: f32 = 0;
+    var worst_return: f32 = 0;
+    for (action, image, image_of_image) |number, image_number, returned| {
+        worst_return = @max(worst_return, @abs(returned - number));
+        length_squared += number * number;
+        image_length_squared += image_number * image_number;
+    }
+    const action_scale: f32 = 0.6;
+    const joints: []const f32 = action[0..joint_actions];
+    const image_joints: []const f32 = image[0..joint_actions];
+    const mirrored_gap: rbt.ActionMirror.ImageGap = try mirror.imageGap(gpa, m, joints, image_joints, action_scale);
+    const unmirrored_gap: rbt.ActionMirror.ImageGap = try mirror.imageGap(gpa, m, joints, joints, action_scale);
+    report.print("\n  Geno's action mirror: {d} numbers; twice, off by {e:.2} at worst; lengths {d:.4} and {d:.4}; " ++
+        "under M a his frames {e:.2} from their images (the sine of the angle) and his bodies {d:.4} m; under a " ++
+        "itself {d:.3} and {d:.3} m\n", .{
+        width,
+        worst_return,
+        @sqrt(length_squared),
+        @sqrt(image_length_squared),
+        mirrored_gap.turn,
+        mirrored_gap.place,
+        unmirrored_gap.turn,
+        unmirrored_gap.place,
+    });
+    try expect(worst_return < 1.0e-4);
+    try expectApproxEqAbs(@sqrt(length_squared), @sqrt(image_length_squared), 1.0e-3 * @sqrt(length_squared));
+    // His joints mirror exactly; his places as far as his measured bones differ from side to side, a few centimetres
+    // at a hand.
+    try expect(mirrored_gap.turn < 1.0e-3);
+    try expect(mirrored_gap.place < 0.05);
+    try expect(unmirrored_gap.turn > 0.05);
+    // A way's code on his noise: the image of a noise reads the other side, and the rest alike.
+    const coded: robot_track.CodedWays = .{};
+    var directions: robot_track.WayCodeDirections = try .init(gpa, mirror, coded.directions_seed);
+    defer directions.deinit(gpa);
+    const code: robot_track.WayCode = directions.read(action);
+    const image_code: robot_track.WayCode = directions.read(image);
+    try expectApproxEqAbs(-code.side, image_code.side, 1.0e-3);
+    try expectApproxEqAbs(code.kind, image_code.kind, 1.0e-3);
+    try expectApproxEqAbs(code.frame, image_code.frame, 1.0e-3);
+    try expectApproxEqAbs(code.speed, image_code.speed, 1.0e-3);
+    // The directions lie in the joints' offsets alone: the same noise with nothing along the limbs' stiffnesses - as
+    // a planner's candidates are drawn - reads the same code.
+    const offsets_alone: []f32 = try gpa.dupe(f32, action);
+    defer gpa.free(offsets_alone);
+    @memset(offsets_alone[joint_actions..], 0);
+    const offsets_code: robot_track.WayCode = directions.read(offsets_alone);
+    try expectApproxEqAbs(code.side, offsets_code.side, 1.0e-6);
+    try expectApproxEqAbs(code.kind, offsets_code.kind, 1.0e-6);
+    try expectApproxEqAbs(code.frame, offsets_code.frame, 1.0e-6);
+    try expectApproxEqAbs(code.speed, offsets_code.speed, 1.0e-6);
+}
+
+test "robot_geno: each kind of feature's own pace on the minute - the decisions its change takes to cover its spread" {
+    // A MEASUREMENT: its table, printed under `-Dtest-report`, is its product. Over every frame of the minute's four
+    // clips, posed as the fleet poses a reference, each of the features a world model reads (`robot_track.local`)
+    // has a SPREAD - its standard deviation over the motion - and a spread of its CHANGE over one decision, two
+    // frames at 30 decisions a second. Their ratio is the feature's OWN PACE in decisions,
+    //
+    //     K = spread / change's spread            how many decisions of its typical change cover its spread
+    //
+    // the K at which a projection of that feature - where it is heading, K decisions on - has its two parts, the
+    // state and K times its change, of one size (`robot_track_resident.WorldOutput.projected_at_own_pace`). The
+    // table is by kind of feature: the quartiles of K over that kind's features, those that never move left out.
+    if (!report.requested()) {
+        return error.SkipZigTest;
+    }
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io: Io = threaded.io();
+    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
+    defer gpa.free(model_text);
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
+    defer document.deinit();
+    var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
+    defer robot.deinit();
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
+    defer imported.deinit();
+    const m: *rbt.Model = &imported.model;
+    const paths = [_][]const u8{
+        "examples/geno_ppo/dance.zclip",
+        "examples/geno_ppo/getup.zclip",
+        "examples/geno_ppo/walk.zclip",
+        "examples/geno_ppo/run.zclip",
+    };
+    const feature_count: usize = robot_track.localSize(m.body_count);
+    const root: usize = robot_track.rootBody(m);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    var state: robot_track.State = try .init(gpa, m.body_count);
+    defer state.deinit(gpa);
+    const now: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(now);
+    const a_decision_on: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(a_decision_on);
+    // Each feature's sums over the frames: of itself and its square, of its change and its square.
+    const FeatureSums = struct { value: f64 = 0, value_squared: f64 = 0, change: f64 = 0, change_squared: f64 = 0 };
+    const sums: []FeatureSums = try gpa.alloc(FeatureSums, feature_count);
+    defer gpa.free(sums);
+    @memset(sums, .{});
+    const frames_a_decision: usize = 2;
+    var frame_pairs: f64 = 0;
+    for (paths) |path| {
+        const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
+        defer gpa.free(bytes);
+        var clip: dance.Clip = try .fromBytes(gpa, bytes);
+        defer clip.deinit();
+        // Frame 0 has no frame before it to take its velocities from.
+        for (1..clip.frame_count - frames_a_decision) |frame| {
+            robot_track.resetToFrame(m, &data, &clip, frame);
+            robot_track.stateOf(m, &data, &state);
+            robot_track.local(state, root, now);
+            robot_track.resetToFrame(m, &data, &clip, frame + frames_a_decision);
+            robot_track.stateOf(m, &data, &state);
+            robot_track.local(state, root, a_decision_on);
+            for (sums, now, a_decision_on) |*feature_sums, value, next_value| {
+                const change: f64 = @as(f64, next_value) - @as(f64, value);
+                feature_sums.value += value;
+                feature_sums.value_squared += @as(f64, value) * @as(f64, value);
+                feature_sums.change += change;
+                feature_sums.change_squared += change * change;
+            }
+            frame_pairs += 1;
+        }
+    }
+    // Each kind's features' own paces, sorted for their quartiles.
+    const kind_count: usize = @typeInfo(rbt.LocalFeatureKind).@"enum".field_names.len;
+    var paces_by_kind: [kind_count]ArrayList(f32) = @splat(.empty);
+    defer for (&paces_by_kind) |*paces| {
+        paces.deinit(gpa);
+    };
+    const local_layout: rbt.LocalLayout = .of(@intCast(m.body_count));
+    const least_spread: f64 = 1.0e-6;
+    for (sums, 0..) |feature_sums, feature| {
+        const mean: f64 = feature_sums.value / frame_pairs;
+        const variance: f64 = @max(feature_sums.value_squared / frame_pairs - mean * mean, 0);
+        const change_mean: f64 = feature_sums.change / frame_pairs;
+        const change_variance: f64 = @max(feature_sums.change_squared / frame_pairs - change_mean * change_mean, 0);
+        const spread: f64 = @sqrt(variance);
+        const change_spread: f64 = @sqrt(change_variance);
+        const never_moves: bool = spread < least_spread or change_spread < least_spread;
+        if (never_moves) {
+            continue;
+        }
+        const place: rbt.LocalFeaturePlace = local_layout.placeOf(@intCast(feature));
+        const own_pace: f32 = @floatCast(spread / change_spread);
+        try paces_by_kind[@backingInt(place.kind)].append(gpa, own_pace);
+    }
+    report.print("\n  each kind of feature's own pace on the minute, in decisions (K = spread / change's spread), " ++
+        "over {d:.0} pairs of frames:\n    kind                features   quartile   median   quartile\n", .{
+        frame_pairs,
+    });
+    for (&paces_by_kind, 0..) |*paces, kind_index| {
+        const kind: rbt.LocalFeatureKind = @fromBackingInt(@intCast(kind_index));
+        const sorted: []f32 = paces.items;
+        if (sorted.len == 0) {
+            continue;
+        }
+        sortSlice(f32, sorted, {}, std.sort.asc(f32));
+        const lower: f32 = sorted[sorted.len / 4];
+        const median: f32 = sorted[sorted.len / 2];
+        const upper: f32 = sorted[(3 * sorted.len) / 4];
+        report.print("    {s:<18}  {d:>8}   {d:>8.1}   {d:>6.1}   {d:>8.1}\n", .{
+            @tagName(kind),
+            sorted.len,
+            lower,
+            median,
+            upper,
+        });
+    }
+}
+
+test "robot_geno: Geno stands up along his hips' y, his metres are 1.1 of the G1's, and the training falls in them" {
+    // SuperMimic reads its fall's tilt along its G1 pelvis's z, the pelvis's up. Geno's hips have the capture's frame,
+    // up along their y: the fleet's root up axis (`rbt.rootUpAxis`, from the hips' rest rotation) is the hips' y within
+    // 3 degrees, and Geno standing reads upright along it - the reference's uprightness at the dance's first frame
+    // over 0.95. His metres (`rbt.metresScale`): the hips' median height over the minute's four clips, about 0.85 m,
+    // over the G1's 0.76 m - so SuperMimic's 0.25 m fall is about 0.28 m of Geno's. His facing, -y at rest: the run
+    // travels along his heading. And the fleets' terminations: his own task's limits kept as written, and a training
+    // task's SuperMimic's fall in his metres (`robot_track.taskTermination`) - on the CPU and in the device's settings
+    // alike - with the fall watched beside either rule.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io: Io = threaded.io();
+    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
+    defer gpa.free(model_text);
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
+    defer document.deinit();
+    var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
+    defer robot.deinit();
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
+    defer imported.deinit();
+    const m: *rbt.Model = &imported.model;
+    const paths = [_][]const u8{
+        "examples/geno_ppo/dance.zclip",
+        "examples/geno_ppo/getup.zclip",
+        "examples/geno_ppo/walk.zclip",
+        "examples/geno_ppo/run.zclip",
+    };
+    var clips: [paths.len]dance.Clip = undefined;
+    var loaded: usize = 0;
+    defer {
+        for (clips[0..loaded]) |*clip| {
+            clip.deinit();
+        }
+    }
+    for (paths, &clips) |path, *clip| {
+        const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
+        defer gpa.free(bytes);
+        clip.* = try .fromBytes(gpa, bytes);
+        loaded += 1;
+    }
+    var clip_pointers: [paths.len]*const dance.Clip = undefined;
+    for (&clips, &clip_pointers) |*clip, *pointer| {
+        pointer.* = clip;
+    }
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &clip_pointers, .{
+        .envs = 1,
+        .capacity = 8,
+        .task = tracking_task,
+        .body_names = imported.names,
+    });
+    defer fleet.deinit();
+    // The root's up axis: the hips' own y, within 3 degrees.
+    const hips_y: Vec = vec(0, 1, 0);
+    const along_y: f32 = dot3(fleet.root_up, hips_y);
+    const three_degrees_in_turns: f32 = 3.0 / 360.0;
+    try expect(along_y > cosTurns(three_degrees_in_turns));
+    // Standing at the dance's first frame, upright along it.
+    var state: robot_track.State = try .init(gpa, m.body_count);
+    defer state.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    fleet.referenceStateInto(&clips[0], 0, &data, &state);
+    const standing: f32 = rbt.uprightness(state.rotations[fleet.root], fleet.root_up);
+    try expect(standing > 0.95);
+    // His metres, and SuperMimic's fall in them.
+    const scales: rbt.SuperMimicScales = tracking_task.super_mimic;
+    const fall_height: f32 = scales.fall_height * fleet.metres_scale;
+    report.print("\n  Geno's root up axis {any} (the hips' y within {d:.2} degrees), upright {d:.4} at the dance's " ++
+        "first frame; his metres {d:.4} of the G1's - SuperMimic's fall {d:.3} m, its sigmoid {d:.4} m wide\n", .{
+        fleet.root_up,
+        acosDegrees(along_y),
+        standing,
+        fleet.metres_scale,
+        fall_height,
+        scales.fall_height_width * fleet.metres_scale,
+    });
+    try expect(fleet.metres_scale > 1.0 and fleet.metres_scale < 1.25);
+    // HIS FACING (`robot_track.Task.rest_facing`, -y): the run's root travels where he faces. Over the frames where
+    // the root moves faster than half a metre a second, the turn from his heading (`rootHeadingRad`) to the root's
+    // horizontal travel over a sixth of a second, as a unit vector; their mean points along the typical turn - near 0
+    // for a facing read right, near a quarter or a half turn for a facing read along another axis - and its length
+    // is 1 where every frame turns alike. The walk, which steps back and aside as much as ahead, is reported beside.
+    const travel_frames: usize = 10;
+    const travel_clips = [2]*const dance.Clip{ &clips[2], &clips[3] };
+    var mean_turns_rad: [2]f32 = undefined;
+    var turn_agreements: [2]f32 = undefined;
+    var later_state: robot_track.State = try .init(gpa, m.body_count);
+    defer later_state.deinit(gpa);
+    for (travel_clips, &mean_turns_rad, &turn_agreements) |travel_clip, *mean_turn_rad, *agreement| {
+        var turn_cosine_sum: f32 = 0;
+        var turn_sine_sum: f32 = 0;
+        var moving_frames: usize = 0;
+        for (0..travel_clip.frame_count - travel_frames) |frame_index| {
+            const frame: u32 = @intCast(frame_index);
+            const later_frame: u32 = @intCast(frame_index + travel_frames);
+            fleet.referenceStateInto(travel_clip, frame, &data, &state);
+            fleet.referenceStateInto(travel_clip, later_frame, &data, &later_state);
+            const travel: Vec = later_state.positions[fleet.root] - state.positions[fleet.root];
+            const flat_travel: Vec = vec(travel[0], travel[1], 0);
+            const travel_seconds: f32 = float(travel_frames) * travel_clip.frame_time;
+            const flat_speed: f32 = length3(flat_travel) / travel_seconds;
+            if (flat_speed < 0.5) {
+                continue;
+            }
+            const heading_rad: f32 = robot_track.rootHeadingRad(state.rotations[fleet.root], fleet.root_facing);
+            const travel_rad: f32 = atan2Rad(flat_travel[1], flat_travel[0]);
+            const turn_rad: f32 = travel_rad - heading_rad;
+            turn_cosine_sum += @cos(turn_rad);
+            turn_sine_sum += @sin(turn_rad);
+            moving_frames += 1;
+        }
+        const frames_counted: f32 = float(@max(moving_frames, 1));
+        const mean_cosine: f32 = turn_cosine_sum / frames_counted;
+        const mean_sine: f32 = turn_sine_sum / frames_counted;
+        mean_turn_rad.* = atan2Rad(mean_sine, mean_cosine);
+        agreement.* = @sqrt(mean_cosine * mean_cosine + mean_sine * mean_sine);
+    }
+    const degrees_per_rad: f32 = 180.0 / pi;
+    report.print("  his facing: the run travels {d:.1} degrees from his heading (agreement {d:.3}), the walk " ++
+        "{d:.1} degrees (agreement {d:.3})\n", .{
+        mean_turns_rad[1] * degrees_per_rad,
+        turn_agreements[1],
+        mean_turns_rad[0] * degrees_per_rad,
+        turn_agreements[0],
+    });
+    const fifteen_degrees_rad: f32 = 15.0 / degrees_per_rad;
+    try expect(@abs(mean_turns_rad[1]) < fifteen_degrees_rad);
+    try expect(turn_agreements[1] > 0.7);
+    // Geno's own task keeps its limits - losing the reference - on the CPU and in the device's settings alike, with
+    // SuperMimic's fall in his metres watched beside them (`robot_track.Fleet.fall_limits`).
+    const own_settings: rbt.TrackingSettings = fleet.trackingSettings(.{});
+    try expect(std.meta.eql(fleet.options.task.termination, task_termination));
+    try expect(std.meta.eql(own_settings.judgement.termination, task_termination));
+    var watched_fall: rbt.Termination = rbt.superMimicTermination(scales, fleet.metres_scale);
+    watched_fall.grace_steps = task_termination.grace_steps;
+    try expect(std.meta.eql(fleet.fall_limits, watched_fall));
+    // THE TRAINING's TERMINATION (`robot_track.TerminationRule.super_mimic_fall`): a fleet on the same clips whose
+    // task ends its episodes at SuperMimic's fall puts SuperMimic's two limits in its task's place, the hips' height
+    // in his metres, every other limit off - its grace kept - and the device's settings carry the same limits.
+    var falling_task: robot_track.Task = tracking_task;
+    falling_task.termination_rule = .super_mimic_fall;
+    falling_task.termination.grace_steps = 12;
+    const falling_fleet: *robot_track.Fleet = try .init(gpa, m, &clip_pointers, .{
+        .envs = 1,
+        .capacity = 8,
+        .task = falling_task,
+        .body_names = imported.names,
+    });
+    defer falling_fleet.deinit();
+    var expected_fall: rbt.Termination = rbt.superMimicTermination(scales, falling_fleet.metres_scale);
+    expected_fall.grace_steps = 12;
+    const falling: rbt.Termination = falling_fleet.options.task.termination;
+    try expect(std.meta.eql(falling, expected_fall));
+    try expect(std.meta.eql(falling_fleet.fall_limits, expected_fall));
+    try expectEqual(fall_height, falling.root_height);
+    try expectEqual(scales.fall_tilt, falling.up_vertical);
+    try expectEqual(@as(f32, 1.0e30), falling.head_height);
+    try expectEqual(@as(f32, 1.0e30), falling.root_position);
+    const falling_settings: rbt.TrackingSettings = falling_fleet.trackingSettings(.{});
+    try expect(std.meta.eql(falling_settings.judgement.termination, expected_fall));
+    try expectEqual(@as(u32, 12), falling_settings.episode.grace_steps);
+}
+
+test "robot_geno: the feet's floors in the minute's clips - each clip's and foot's, and what one height costs" {
+    // The contact term reads a reference foot against its own clip's floor - BlinkMimic's rule: the foot's 5% quantile
+    // of heights over the clip, plus 1.5 cm (`rbt.referenceFootContacts`) - and the imagined foot against ONE height
+    // for every clip: the floors' median plus the same margin (`ResidentData.uploadTables`). For the minute's eight
+    // baked clips (at any speed a reference keeps its clip's floors): each foot's floor and share of frames down; the
+    // floors' median and spread, in the contact sigmoid's widths; and what the one height costs a character that
+    // tracks the reference exactly - the term's agreement part, 1 - (c - c_ref)^2, averaged over every frame and foot,
+    // and the share of planted frames that read up and of swing frames that read down, with the one height and with
+    // each clip's own. A MEASUREMENT: printed with -Dtest-report.
+    if (!report.requested()) {
+        return error.SkipZigTest;
+    }
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io: Io = threaded.io();
+    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
+    defer gpa.free(model_text);
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
+    defer document.deinit();
+    var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
+    defer robot.deinit();
+    // Geno as the runs build him: the clips' 60 Hz a whole number of the model's steps, as the fleet asks.
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
+    defer imported.deinit();
+    const m: *rbt.Model = &imported.model;
     const paths = [_][]const u8{
         "examples/geno_ppo/dance.zclip",
         "examples/geno_ppo/getup.zclip",
@@ -5163,45 +5761,150 @@ test "robot_geno: the speed variants - the minute and its mirror at 0.8 and 1.2,
         "examples/geno_ppo/walk_mirrored.zclip",
         "examples/geno_ppo/run_mirrored.zclip",
     };
-    const speeds = [_]f32{ 0.8, 1.2 };
-    var baked_frames: usize = 0;
-    var variant_frames: usize = 0;
-    var deepest_dip: f32 = 0;
-    var lowest_above_floor: f32 = floatMax(f32);
-    for (paths) |path| {
+    var clips: [paths.len]dance.Clip = undefined;
+    var loaded: usize = 0;
+    defer {
+        for (clips[0..loaded]) |*clip| {
+            clip.deinit();
+        }
+    }
+    for (paths, &clips) |path, *clip| {
         const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
         defer gpa.free(bytes);
-        var baked: dance.Clip = try .fromBytes(gpa, bytes);
-        defer baked.deinit();
-        baked_frames += baked.frame_count;
-        variant_frames += baked.frame_count;
-        for (speeds) |speed| {
-            var at_speed: ClipAtSpeed = try clipAtSpeed(model, &probe, &baked, speed);
-            defer at_speed.clip.deinit();
-            variant_frames += at_speed.clip.frame_count;
-            deepest_dip = @max(deepest_dip, at_speed.raise.most);
-            for (0..at_speed.clip.frame_count) |frame| {
-                @memcpy(probe.joint_positions, at_speed.clip.pose(frame));
-                probe.stage = .stale;
-                rbt.kinematics(model, &probe);
-                lowest_above_floor = @min(lowest_above_floor, rbt.lowestPoint(model, &probe));
+        clip.* = try .fromBytes(gpa, bytes);
+        loaded += 1;
+    }
+    var clip_pointers: [paths.len]*const dance.Clip = undefined;
+    for (&clips, &clip_pointers) |*clip, *pointer| {
+        pointer.* = clip;
+    }
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &clip_pointers, .{
+        .envs = 1,
+        .capacity = 8,
+        .task = tracking_task,
+        .body_names = imported.names,
+    });
+    defer fleet.deinit();
+    const feet: [2]usize = fleet.contact_feet orelse return error.NoContactFeet;
+    const rule: rbt.ReferenceContactRule = tracking_task.reference_contacts;
+    const width: f32 = tracking_task.super_mimic.contact_width;
+    // Every clip's frames end to end, a foot's after the other's: heights and the rule's contacts.
+    var clip_starts: [paths.len]usize = undefined;
+    var total_frames: usize = 0;
+    var longest_clip: usize = 0;
+    for (clips, &clip_starts) |clip, *start| {
+        start.* = total_frames;
+        total_frames += clip.frame_count;
+        longest_clip = @max(longest_clip, clip.frame_count);
+    }
+    const heights: []f32 = try gpa.alloc(f32, 2 * total_frames);
+    defer gpa.free(heights);
+    const contacts: []f32 = try gpa.alloc(f32, 2 * total_frames);
+    defer gpa.free(contacts);
+    const speeds: []f32 = try gpa.alloc(f32, 2 * longest_clip);
+    defer gpa.free(speeds);
+    const sorted: []f32 = try gpa.alloc(f32, longest_clip);
+    defer gpa.free(sorted);
+    var state: robot_track.State = try .init(gpa, m.body_count);
+    defer state.deinit(gpa);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    var floors: [2 * paths.len]f32 = undefined;
+    var down_shares: [2 * paths.len]f32 = undefined;
+    for (fleet.clips, clip_starts, 0..) |clip, start, clip_index| {
+        const frames: usize = clip.frame_count;
+        for (0..frames) |frame| {
+            fleet.referenceStateInto(clip, @intCast(frame), &data, &state);
+            for (feet, 0..) |foot, side| {
+                const velocity: Vec = state.velocities[foot];
+                heights[side * total_frames + start + frame] = state.positions[foot][2];
+                speeds[side * longest_clip + frame] = @sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+            }
+        }
+        for (0..2) |side| {
+            const foot_heights: []const f32 = heights[side * total_frames + start ..][0..frames];
+            const foot_speeds: []const f32 = speeds[side * longest_clip ..][0..frames];
+            const foot_contacts: []f32 = contacts[side * total_frames + start ..][0..frames];
+            const scratch: []f32 = sorted[0..frames];
+            const clip_floor: f32 = rbt.referenceFootContacts(foot_heights, foot_speeds, rule, scratch, foot_contacts);
+            var down_count: f32 = 0;
+            for (foot_contacts) |contact| {
+                down_count += contact;
+            }
+            floors[2 * clip_index + side] = clip_floor;
+            down_shares[2 * clip_index + side] = down_count / float(frames);
+        }
+    }
+    var sorted_floors: [2 * paths.len]f32 = undefined;
+    const floor_median: f32 = rbt.quantileOf(&floors, 0.5, &sorted_floors);
+    const one_height: f32 = floor_median + rule.margin;
+    const lowest_floor: f32 = sorted_floors[0];
+    const highest_floor: f32 = sorted_floors[sorted_floors.len - 1];
+    // A character on the reference exactly, read against the one height and against its clip's own.
+    var one_agreement: f64 = 0;
+    var own_agreement: f64 = 0;
+    var planted_frames: usize = 0;
+    var swing_frames: usize = 0;
+    var planted_up: [2]usize = .{ 0, 0 };
+    var swing_down: [2]usize = .{ 0, 0 };
+    for (clips, clip_starts, 0..) |clip, start, clip_index| {
+        for (0..2) |side| {
+            const own_height: f32 = floors[2 * clip_index + side] + rule.margin;
+            for (0..clip.frame_count) |frame| {
+                const at: usize = side * total_frames + start + frame;
+                const reference_contact: f32 = contacts[at];
+                const readings: [2]f32 = .{
+                    rbt.footContact(heights[at], one_height, width),
+                    rbt.footContact(heights[at], own_height, width),
+                };
+                const planted: bool = reference_contact == 1;
+                planted_frames += @intFromBool(planted);
+                swing_frames += @intFromBool(!planted);
+                for (readings, 0..) |reading, which| {
+                    const miss: f32 = reading - reference_contact;
+                    const agreement: f64 = 1 - miss * miss;
+                    if (which == 0) {
+                        one_agreement += agreement;
+                    } else {
+                        own_agreement += agreement;
+                    }
+                    planted_up[which] += @intFromBool(planted and reading < 0.5);
+                    swing_down[which] += @intFromBool(!planted and reading > 0.5);
+                }
             }
         }
     }
-    // The originals' frames, the mirrored clips' as many again.
-    const minute_frames: usize = baked_frames / 2;
-    const times_the_minute: f32 = float(variant_frames) / float(minute_frames);
-    report.print("\n  the speed variants: {d} frames, {d:.3} times the minute's {d}; the dip between frames " ++
-        "{d:.5} m at most, every frame {d:.6} m or more above the floor\n", .{
-        variant_frames,
-        times_the_minute,
-        minute_frames,
-        deepest_dip,
-        lowest_above_floor,
+    const foot_frames: f64 = float(2 * total_frames);
+    report.print("\n  the feet's floors, the minute's eight clips (the left foot's, then the right's):\n", .{});
+    for (paths, 0..) |path, clip_index| {
+        report.print("    {s:<42} {d:.4} m, down {d:5.1}%   {d:.4} m, down {d:5.1}%\n", .{
+            path,
+            floors[2 * clip_index],
+            100 * down_shares[2 * clip_index],
+            floors[2 * clip_index + 1],
+            100 * down_shares[2 * clip_index + 1],
+        });
+    }
+    report.print("  the floors' median {d:.4} m, from {d:.4} to {d:.4} m: a spread of {d:.4} m, {d:.1} sigmoid " ++
+        "widths; the one height {d:.4} m\n", .{
+        floor_median,
+        lowest_floor,
+        highest_floor,
+        highest_floor - lowest_floor,
+        (highest_floor - lowest_floor) / width,
+        one_height,
     });
-    try expect(@abs(times_the_minute - 6.1667) < 0.01);
-    try expect(lowest_above_floor > clearance - 1.0e-6);
-    try expect(deepest_dip < 3.0e-3);
+    report.print("  on the reference exactly, the agreement part a foot and frame: {d:.4} with the one height, " ++
+        "{d:.4} with each clip's own; planted frames reading up {d:.2}% and {d:.2}%; swing frames reading down " ++
+        "{d:.2}% and {d:.2}%\n", .{
+        one_agreement / foot_frames,
+        own_agreement / foot_frames,
+        100 * float(planted_up[0]) / float(planted_frames),
+        100 * float(planted_up[1]) / float(planted_frames),
+        100 * float(swing_down[0]) / float(swing_frames),
+        100 * float(swing_down[1]) / float(swing_frames),
+    });
+    try expect(planted_frames + swing_frames == 2 * total_frames);
 }
 
 test "robot_geno: a body's rest bone - its midline child before the others, a leaf along its capsule outward" {
@@ -6278,6 +6981,8 @@ pub const servo_task: robot_track.Task = .{
     .gains = servo_gains,
     .floor_friction = floor_friction,
     .rest_on_floor = true,
+    // His facing at rest, a robot fact like the servo: the probes' directions read it, no reward or limit does.
+    .rest_facing = vec(0, -1, 0),
 };
 
 /// How long each controller is judged in the real simulator, in frames (20 s).
@@ -7982,6 +8687,23 @@ const lab_clip_path: []const u8 = "examples/geno_ppo/dance.zclip";
 const getup_clip_frames: usize = 1080;
 const getup_clip_path: []const u8 = "examples/geno_ppo/getup.zclip";
 
+/// One of the minute's four cuts: frames [first, first + count) of the capture at `path`.
+pub const MinuteCut = struct {
+    path: []const u8,
+    first: usize,
+    count: usize,
+};
+
+/// THE MINUTE's FOUR CUTS (`robot_lab.GenoMotion.one_minute`), in its clips' order - the dance from 5 s for 20 s, the
+/// whole fall and get-up, 11 s of walking and of running from each take's second second: the captures and frames the
+/// trainer's four clips are baked from (the baking test's cuts), and that a kinematic flow learns the same motion from.
+pub const minute_cuts = [4]MinuteCut{
+    .{ .path = "assets/lafan1/dance1_subject2.bvh", .first = train_clip_first, .count = lab_clip_frames },
+    .{ .path = "assets/lafan1/fallAndGetUp2_subject2.bvh", .first = 0, .count = getup_clip_frames },
+    .{ .path = "assets/lafan1/walk1_subject2.bvh", .first = 120, .count = 660 },
+    .{ .path = "assets/lafan1/run1_subject2.bvh", .first = 120, .count = 660 },
+};
+
 /// One cut of a copied capture as the runs take it: frames [first, first + count) of `whole`, each rested on the floor
 /// (`restClipOnFloor`), baked (`dance.Clip.toBytes`) and held byte-equal to the file at `path`. A missing or stale file
 /// is rewritten and the cut reported not current, so the test fails once and the new clip arrives as a diff.
@@ -8671,7 +9393,7 @@ pub const GenoTask = struct {
 /// (`Planner.Options.danger`, `teacher_warning`). Named once because `teacher_warning` is built around it.
 pub const teacher_danger: f32 = 0.6;
 
-/// The TEACHER's early warning (plan T4b): a MARGIN on the task's gradual limits, NONE on its event limits.
+/// The TEACHER's early warning: a MARGIN on the task's gradual limits, NONE on its event limits.
 ///
 /// The teacher pays its fall penalty within `teacher_danger` (0.6) of every limit it is given. For the GRADUAL limits
 /// - drift, heading, height, tilt - that margin is the point: steer away before the end. For the EVENT limits - the
@@ -9195,7 +9917,7 @@ test "robot_geno: D5 (i) - the teacher's decisions replayed in the trainer's fle
     // quantities are current, so they must be recomputed here - or the first step collides and servos with the
     // body poses of the fleet's own random reset (measured: a 10 mm jolt at step 1).
     rbt.forward(m, &fleet.data[0]);
-    fleet.frame[0] = @intCast(from);
+    fleet.placeReferenceAt(0, @intCast(from));
     fleet.steps[0] = 0;
 
     var apart: [frames]f32 = undefined;
@@ -10241,7 +10963,7 @@ test "robot_geno: ON.0b - which limit ends the TEACHER's dance runs?" {
 }
 
 test "robot_geno: T2 - where would a worst-body limit end the servo's and the teacher's runs?" {
-    // How `task_termination.worst_body` was chosen (plan T2; 0.8 m, Sep 27). A worst-body limit only CHANGES
+    // How `task_termination.worst_body` was chosen (0.8 m). A worst-body limit only CHANGES
     // anything when it fires BEFORE the rest of the rule does - so for every run we note when the worst body first
     // crosses each candidate, and when the task's rule WITHOUT a worst-body limit loses the reference (pinned below,
     // so this measures the same thing it did when the value was chosen). A crossing earlier than that loss is a run
@@ -10366,10 +11088,10 @@ test "robot_geno: T2 - where would a worst-body limit end the servo's and the te
 }
 
 test "robot_geno: T4 - how much should the teacher weigh the root's drift?" {
-    // Plan T4. The task holds the root to the reference's again (1 m / 90 degrees, Sep 26), while the teacher's cost
-    // weighs a metre of drift at 0.3 of a metre of shape - so its runs can end by DRIFTING. Measured at 0.3 (today),
-    // 1.0 and 2.0 on the two yardsticks every teacher change is judged by: D1's dance starts (360 / 720 / 1080 /
-    // 1440, each until the task's rule loses the reference, capped at 5 s; the servo alone for scale) and the
+    // The teacher's drift. The task holds the root to the reference's again (1 m / 90 degrees), while the teacher's
+    // cost weighs a metre of drift at 0.3 of a metre of shape - so its runs can end by DRIFTING. Measured at 0.3
+    // (today), 1.0 and 2.0 on the two yardsticks every teacher change is judged by: D1's dance starts (360 / 720 /
+    // 1080 / 1440, each until the task's rule loses the reference, capped at 5 s; the servo alone for scale) and the
     // get-up's floor lift (ON.2.1h's three floor starts and `d5_teacher`'s own gravity: the head's best height
     // against the reference's). The value that keeps the dance at ~3 s or more AND the lift goes into `d5_teacher`;
     // if none does, it is recorded and the night moves on - its learner is not the teacher.
@@ -10449,8 +11171,9 @@ test "robot_geno: T4 - how much should the teacher weigh the root's drift?" {
 }
 
 test "robot_geno: F1 - the judge's servo baseline on the 10-second dance" {
-    // Plan F1: the number every later foundation step is compared with - the servo alone on `dance_5_15`, from 20
-    // starts every 0.5 s, judged by the task's rule. Printed with -Dtest-report.
+    // The number every later foundation step is compared with - the servo alone on `dance_5_15`, from 20
+    // starts every 0.5 s, judged by the judge's rule (its falls) with the task's own limits watched beside it.
+    // Printed with -Dtest-report.
     const options = @import("build_options");
     if (!(comptime @hasDecl(options, "slow_tests") and options.slow_tests)) {
         return error.SkipZigTest;
@@ -10473,13 +11196,16 @@ test "robot_geno: F1 - the judge's servo baseline on the 10-second dance" {
         .task = tracking_task,
         .body_names = task.imported.names,
     }, starts, null);
-    report.print("\n  F1 judge, servo alone on the 10-second dance ({d} starts every 0.5 s): mean time to failure " ++
-        "{d:.2} s; {d} of {d} reached the clip's end; {d} lost; mean reward {d:.3}\n", .{
+    report.print("\n  F1 judge, servo alone on the 10-second dance ({d} starts every 0.5 s): falls every {d:.2} s;" ++
+        " {d} of {d} reached the clip's end; {d} fell; loses the reference every {d:.2} s, {d} lost; mean reward" ++
+        " {d:.3}\n", .{
         starts.len,
         servo.meanTimeToFailure(),
         servo.reached_end,
         servo.starts,
         servo.failures,
+        servo.meanTimeToReferenceLoss(),
+        servo.reference_losses,
         servo.meanReward(),
     });
     try expect(servo.failures + servo.reached_end == servo.starts);
@@ -10564,7 +11290,7 @@ test "robot_geno: the servo on robot.zig's floor contacts against the physics en
 }
 
 test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher" {
-    // Plan F3b. SuperTrack ends an episode when the HEAD is more than 25 cm off the reference head's height (after
+    // The head rule. SuperTrack ends an episode when the HEAD is more than 25 cm off the reference head's height (after
     // a minimum length - our grace, a training aid, zero in the judge). Ours has five limits. The paper's rule here
     // keeps the root limits (1 m / 90 degrees - the root-motion requirement; the paper's drift variant has the
     // same) and turns every other limit OFF, including our pose defaults. The servo alone through F1's judge on the
@@ -10606,11 +11332,13 @@ test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher
                 .task = judged,
                 .body_names = task.imported.names,
             }, starts, null);
-            report.print("\n  F3b {s}, servo alone, {s} rule: MTTF {d:.2} s, {d}/{d} to the end, reward {d:.3}", .{
+            // The rule compared is the task's own limits, which the judge watches beside its falls.
+            report.print("\n  F3b {s}, servo alone, {s} rule: loses the reference every {d:.2} s, {d}/{d} lost," ++
+                " reward {d:.3}", .{
                 @tagName(motion),
                 name,
-                servo.meanTimeToFailure(),
-                servo.reached_end,
+                servo.meanTimeToReferenceLoss(),
+                servo.reference_losses,
                 servo.starts,
                 servo.meanReward(),
             });
@@ -10653,10 +11381,11 @@ test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher
 }
 
 test "robot_geno: F3 - the servo alone, with and without velocity feedforward" {
-    // Plan F3: does the servo last clearly longer when it damps toward the reference's velocity instead of toward
-    // zero? Sep 24 said no on survival (1.74 vs 1.73 s, the old rule) though each step's lag fell 14.3 -> 4.8 mm at
-    // the fastest frame - "the limit is balance". Asked again with F1's judge and the task's rule as it is now:
-    // mean time to failure, the share reaching the end, and the gated reward, which lag costs directly.
+    // Velocity feedforward: does the servo last clearly longer when it damps toward the reference's velocity instead
+    // of toward zero? An earlier measure said no on survival (1.74 vs 1.73 s, the old rule) though each step's lag
+    // fell 14.3 -> 4.8 mm at the fastest frame - "the limit is balance". Asked again with the judge and the task's rule
+    // as they are now: mean time to failure, the share reaching the end, and the gated reward, which lag costs
+    // directly.
     const options = @import("build_options");
     if (!(comptime @hasDecl(options, "slow_tests") and options.slow_tests)) {
         return error.SkipZigTest;
@@ -10682,11 +11411,13 @@ test "robot_geno: F3 - the servo alone, with and without velocity feedforward" {
             .task = judged_task,
             .body_names = task.imported.names,
         }, starts, null);
-        report.print("\n  F3 servo alone, {s}: MTTF {d:.2} s, {d}/{d} to the end, reward {d:.3}", .{
+        report.print("\n  F3 servo alone, {s}: falls every {d:.2} s, {d}/{d} to the end; loses the reference every" ++
+            " {d:.2} s; reward {d:.3}", .{
             if (feedforward) "velocity feedforward" else "zero-velocity damping",
             servo.meanTimeToFailure(),
             servo.reached_end,
             servo.starts,
+            servo.meanTimeToReferenceLoss(),
             servo.meanReward(),
         });
     }
@@ -10783,9 +11514,9 @@ test "robot_geno: T3 revisit - what would end the teacher's rise from the floor?
 }
 
 test "robot_geno: T4b - the teacher's early warning without the event limits" {
-    // Plan T4b, measured on T4's two yardsticks with `d5_teacher` as it now is (its warning is `teacher_warning`: a
-    // margin on the gradual limits, none on the event limits - leaving the event limits out altogether gave the lift
-    // back, 0.77 / 0.90 / 1.12 m, but the dance 1.13 s, the servo's):
+    // The teacher's early warning, measured on the drift's two yardsticks with `d5_teacher` as it is (its warning is
+    // `teacher_warning`: a margin on the gradual limits, none on the event limits - leaving the event limits out
+    // altogether gave the lift back, 0.77 / 0.90 / 1.12 m, but the dance 1.13 s, the servo's):
     // the dance JUDGED BY THE TASK'S WHOLE RULE (D1's four starts, cap 5 s - T4 had 1.37 s with the event limits in
     // the warning), and the floor lift (ON.2.1h's three starts, 4 s - T4 had 0.62 / 0.63 / 0.66 m; Sep 26, before
     // T2/T3, 0.75 / 0.91 / 1.19 m).
@@ -10868,7 +11599,8 @@ test "robot_geno: FailureCheck's error IS the fleet's - every field, velocities 
     robot_track.stateOf(m, &fleet.data[0], &sim);
     robot_track.exemptFromContact(&sim, fleet.contact_exempt);
     fleet.referenceStateInto(&task.clip, fleet.frame[0], &probe, &reference);
-    const fleets: robot_track.TrackingError = robot_track.trackingErrorWithHead(sim, reference, fleet.root, fleet.head);
+    const fleets: robot_track.TrackingError =
+        robot_track.trackingErrorWithHead(sim, reference, fleet.root, fleet.head, fleet.root_up);
     var check: FailureCheck = try .init(gpa, m, task.imported.names);
     defer check.deinit(gpa);
     _ = check.lost(m, &fleet.data[0], &task.clip, fleet.frame[0]);
@@ -10889,9 +11621,9 @@ test "robot_geno: FailureCheck's error IS the fleet's - every field, velocities 
 }
 
 test "teacher_warning: a margin on the gradual limits, none on the event limits" {
-    // Plan T4b's known answer, on the warning AS THE TEACHER APPLIES IT (scaled by its danger): every gradual limit is
-    // the task's times the margin; the worst-body and contact limits land back on the task's own values. Walking the
-    // struct, so a limit added to the task later is covered too.
+    // The early warning's known answer, on the warning AS THE TEACHER APPLIES IT (scaled by its danger): every gradual
+    // limit is the task's times the margin; the worst-body and contact limits land back on the task's own values.
+    // Walking the struct, so a limit added to the task later is covered too.
     const applied: robot_track.Termination = teacher_warning.scaled(teacher_danger);
     const info = @typeInfo(robot_track.Termination).@"struct";
     inline for (info.field_names, info.field_types) |name, field_type| {
@@ -10911,11 +11643,12 @@ test "teacher_warning: a margin on the gradual limits, none on the event limits"
 }
 
 test "tracking_task: the gravity gate and the failure rule; servo_task differs in exactly those" {
-    // The known answer for plan T1. `tracking_task` is what trains and judges Geno, so it must be the gated
+    // The whole task's known answer. `tracking_task` is what trains and judges Geno, so it must be the gated
     // reward and the task's termination - the two things the drifted call sites had lost. `servo_task` is the
     // D-phase condition: the same servo, floor and rest, and the DEFAULT reward and limits, nothing else changed.
     // (Since T3 the failure rule includes WHICH bodies may touch the floor - Geno's feet - which only the contact
-    // limit reads, so it belongs to the rule `servo_task` leaves out.)
+    // limit reads, so it belongs to the rule `servo_task` leaves out. The head and the contact term's feet are named
+    // with it: robot facts that only the head term and the imagined reward read.)
     try expect(std.meta.eql(tracking_task.weights, task_weights));
     try expect(std.meta.eql(tracking_task.termination, task_termination));
     try expect(std.meta.eql(tracking_task.gains, servo_gains));
@@ -10929,6 +11662,191 @@ test "tracking_task: the gravity gate and the failure rule; servo_task differs i
     servo_task_with_the_gates.termination = task_termination;
     servo_task_with_the_gates.contact_exempt = tracking_task.contact_exempt;
     servo_task_with_the_gates.head_body = tracking_task.head_body;
+    servo_task_with_the_gates.contact_feet = tracking_task.contact_feet;
     try expect(std.meta.eql(servo_task_with_the_gates, tracking_task));
     try expect(tracking_task.contact_exempt.len == foot_bodies.len);
+}
+
+test "robot_geno: the copy turned around - the get-up read back is the flow's own take; a limp fall, a start" {
+    // The get-up's capture copied onto the ragdoll (`copyClip`), every frame's positions read back into a take on the
+    // flow's skeleton (`takeOfRagdollPoses`), beside the take the flow reads from the same file (`readTake`): every
+    // joint's turn alike up to float rounding, the hips where the file has them; and prepared both ways, the flow's
+    // frames alike within the capture's own stretch - what the flow is given of a simulated body is what it learned.
+    // Then a limp fall from the take's first frame (`limpFall`): Geno on the floor, nearly still, and the window of
+    // his fall a frame of the flow's (`flowPoseOfRagdoll`) whose head, decoded on the flow's skeleton, is where his
+    // is. Geno is built as a trainer builds him: the standing armature on his ball joints, his physics options.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io: Io = threaded.io();
+    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
+    defer gpa.free(model_text);
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
+    defer doc.deinit();
+    var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
+    defer robot.deinit();
+    for (robot.joints) |*joint| {
+        if (joint.kind == .ball) {
+            joint.armature = standing_armature;
+        }
+    }
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
+    defer imported.deinit();
+    var bind: Posed = try readPose(gpa, bind_bvh);
+    defer bind.deinit(gpa);
+    const getup_path: []const u8 = "assets/lafan1/fallAndGetUp2_subject2.bvh";
+    const bytes: []u8 = readAsset(gpa, io, getup_path) catch return error.SkipZigTest;
+    defer gpa.free(bytes);
+    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    defer capture.deinit();
+    var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
+    defer clip.deinit();
+    var direct: character_flow.Take = try character_flow.readTake(gpa, bytes, .{});
+    defer direct.deinit(gpa);
+    var copier: Copier = try .init(gpa, &imported, bind, capture);
+    defer copier.deinit(gpa);
+    // The capture itself as the joints' rest: the joints no body carries keep its turns, which it never changes.
+    var read_back: character_flow.Take =
+        try takeOfRagdollPoses(gpa, copier, capture, direct.skeleton, clip.targets, clip.nq, capture.frame_time);
+    defer read_back.deinit(gpa);
+    try expectEqual(direct.frame_count, read_back.frame_count);
+    const joint_count: usize = direct.skeleton.jointCount();
+    var frame: usize = 0;
+    while (frame < direct.frame_count) : (frame += 7) {
+        for (0..joint_count) |joint| {
+            const index: usize = direct.at(frame, joint);
+            const alike: f32 = @abs(dot4(direct.local_rotations[index], read_back.local_rotations[index]));
+            try expect(alike > 1 - 1.0e-5);
+        }
+        const root_index: usize = direct.at(frame, 0);
+        const root_gap: Vec = direct.local_positions[root_index] - read_back.local_positions[root_index];
+        try expect(@sqrt(dot3(root_gap, root_gap)) < 1.0e-4);
+    }
+    // Prepared both ways, the flow's frames alike: within the capture's stretch of its limbs, a few millimetres - the
+    // contacts aside, a verdict on a toe's speed that the stretch can tip on a frame at its edge.
+    var prepared_direct: character_flow.PreparedTake = try character_flow.prepareTake(gpa, direct, .{});
+    defer prepared_direct.deinit(gpa);
+    var prepared_back: character_flow.PreparedTake = try character_flow.prepareTake(gpa, read_back, .{});
+    defer prepared_back.deinit(gpa);
+    const layout: character_flow.PoseLayout = .ofSkeleton(prepared_direct.skeleton);
+    const pose_width: usize = layout.width();
+    const pose_direct: []f32 = try gpa.alloc(f32, pose_width);
+    defer gpa.free(pose_direct);
+    const pose_back: []f32 = try gpa.alloc(f32, pose_width);
+    defer gpa.free(pose_back);
+    const middle: usize = direct.frame_count / 2;
+    character_flow.writePoseVector(prepared_direct, middle, pose_direct);
+    character_flow.writePoseVector(prepared_back, middle, pose_back);
+    const contacts_first: usize = layout.rangeOf(.contacts).first;
+    var largest_gap: f32 = 0;
+    for (pose_direct[0..contacts_first], pose_back[0..contacts_first]) |number_direct, number_back| {
+        largest_gap = @max(largest_gap, @abs(number_direct - number_back));
+    }
+    try expect(largest_gap < 0.05);
+    // A present pose: the last three seconds up to the middle frame, as a simulated body's recent past - read back
+    // into the flow's normalised frame (`flowPoseOfRagdoll`), against the same stretch of the file's take prepared on
+    // its own and its last frame normalised alike. Both stretches end at the filters' one-sided edge.
+    const preparation: character_flow.Preparation = .{};
+    const window_frames: usize = 90;
+    const window_first: usize = middle + 1 - window_frames;
+    const window_joints: usize = window_frames * joint_count;
+    const direct_window: character_flow.Take = .{
+        .skeleton = direct.skeleton,
+        .frame_count = window_frames,
+        .frame_seconds = direct.frame_seconds,
+        .local_positions = direct.local_positions[window_first * joint_count ..][0..window_joints],
+        .local_rotations = direct.local_rotations[window_first * joint_count ..][0..window_joints],
+    };
+    var prepared_window: character_flow.PreparedTake = try character_flow.prepareTake(gpa, direct_window, preparation);
+    defer prepared_window.deinit(gpa);
+    const whole_count: usize = direct.frame_count;
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared_direct, .first = 0, .count = whole_count }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    character_flow.writePoseVector(prepared_window, window_frames - 1, pose_direct);
+    const window_qpos: []const f32 = clip.targets[window_first * clip.nq ..][0 .. window_frames * clip.nq];
+    const normalised_back: []f32 = try gpa.alloc(f32, pose_width);
+    defer gpa.free(normalised_back);
+    try flowPoseOfRagdoll(
+        gpa,
+        copier,
+        capture,
+        direct.skeleton,
+        window_qpos,
+        clip.nq,
+        capture.frame_time,
+        preparation,
+        statistics,
+        normalised_back,
+    );
+    statistics.denormalise(normalised_back, pose_back);
+    var largest_window_gap: f32 = 0;
+    for (pose_direct[0..contacts_first], pose_back[0..contacts_first]) |number_direct, number_back| {
+        try expect(isFinite(number_back));
+        largest_window_gap = @max(largest_window_gap, @abs(number_direct - number_back));
+    }
+    try expect(largest_window_gap < 0.05);
+    // A limp fall from the take's first frame, shoved: on the floor at its end - the head under half a metre - and
+    // nearly still; its window, read into the flow's frame, finite.
+    const model: *const rbt.Model = &imported.model;
+    var data: rbt.Data = try .init(gpa, model);
+    defer data.deinit();
+    const fall: LimpFall = .{};
+    const fall_window: []f32 = try gpa.alloc(f32, fall.window_frames * model.coordinate_count);
+    defer gpa.free(fall_window);
+    var generator: Random.DefaultPrng = .init(11);
+    try limpFall(model, &data, &clip, 1, fall, generator.random(), capture.frame_time, fall_window);
+    rbt.forward(model, &data);
+    const head_body: u32 = imported.bodyIndex("Head") orelse return error.NoHeadBody;
+    const head_height: f32 = data.body_positions[head_body][2];
+    const root_velocity: Vec = vec(data.joint_velocities[0], data.joint_velocities[1], data.joint_velocities[2]);
+    const root_speed: f32 = @sqrt(dot3(root_velocity, root_velocity));
+    report.print("  a limp fall: the head at {d:.3} m after {d:.0} s, the root at {d:.3} m/s\n", .{
+        head_height,
+        fall.seconds,
+        root_speed,
+    });
+    try expect(head_height < 0.5);
+    try expect(root_speed < 0.5);
+    for (fall_window) |number| {
+        try expect(isFinite(number));
+    }
+    try flowPoseOfRagdoll(
+        gpa,
+        copier,
+        capture,
+        direct.skeleton,
+        fall_window,
+        model.coordinate_count,
+        capture.frame_time,
+        preparation,
+        statistics,
+        normalised_back,
+    );
+    for (normalised_back) |number| {
+        try expect(isFinite(number));
+    }
+    // The fall's frame decoded as a rollout's first frame is (`character_flow.startPoseFrame`), the bones placed by
+    // forward kinematics on the flow's skeleton: its head where his is - the copy turned around keeps a lying body
+    // lying, whatever the flow's code then makes of it.
+    const prepared_skeleton: character_flow.Skeleton = prepared_direct.skeleton;
+    const bone_count: usize = prepared_skeleton.jointCount();
+    var start_frame: character_flow.PoseFrame = try .init(gpa, bone_count);
+    defer start_frame.deinit(gpa);
+    character_flow.startPoseFrame(statistics, normalised_back, pose_back, &start_frame);
+    const global_positions: []Vec = try gpa.alloc(Vec, bone_count);
+    defer gpa.free(global_positions);
+    const global_rotations: []Quat = try gpa.alloc(Quat, bone_count);
+    defer gpa.free(global_rotations);
+    const parents: []const i32 = prepared_skeleton.parents;
+    const local_positions: []const Vec = start_frame.local_positions;
+    const local_rotations: []const Quat = start_frame.local_rotations;
+    character_flow.forwardKinematics(parents, local_positions, local_rotations, global_positions, global_rotations);
+    const head_joint: usize = prepared_skeleton.jointNamed("Head") orelse return error.NoHeadJoint;
+    const read_head_height: f32 = global_positions[head_joint][1];
+    report.print("  the fall read back as the flow's frame: the head at {d:.3} m, Geno's at {d:.3} m\n", .{
+        read_head_height,
+        head_height,
+    });
+    try expect(@abs(read_head_height - head_height) < 0.1);
 }

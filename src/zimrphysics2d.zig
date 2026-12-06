@@ -3560,7 +3560,7 @@ pub const MotionQuality = physics_common.MotionQuality;
 /// expressed positively (a `false` field freezes that axis) and grouped into one value with
 /// named presets, mirroring the 3D engine's `AllowedDofs`. The solver enforces a frozen axis
 /// as a hard constraint during position integration.
-pub const AllowedDofs = packed struct {
+pub const AllowedDofs = bitpack struct {
     translation_x: bool = true,
     translation_y: bool = true,
     rotation_z: bool = true,
@@ -3573,7 +3573,7 @@ pub const AllowedDofs = packed struct {
 
 /// Persistent per-body flags (locks, behavior toggles, transient solver markers).
 /// box2d: the b2Body / b2BodySim flag bits  body.h:17-55
-pub const BodyFlags = packed struct(u32) {
+pub const BodyFlags = bitpack struct(u32) {
     lock_linear_x: bool = false, // freeze world-x translation
     lock_linear_y: bool = false, // freeze world-y translation
     lock_angular_z: bool = false, // freeze rotation
@@ -3590,7 +3590,7 @@ pub const BodyFlags = packed struct(u32) {
 
 /// Solver-scratch flags carried on `BodyState`, gating velocity write-back and the
 /// per-axis motion locks during integration. box2d: b2BodyState flags  body.h
-pub const StateFlags = packed struct(u32) {
+pub const StateFlags = bitpack struct(u32) {
     dynamic: bool = false, // only dynamic bodies receive constraint impulses
     lock_x: bool = false,
     lock_y: bool = false,
@@ -3713,7 +3713,7 @@ pub const BodyState = struct {
 const node_null: i32 = -1;
 
 /// Tree node state bits. box2d: b2TreeNodeFlags  collision.h:674
-const NodeFlags = packed struct(u16) {
+const NodeFlags = bitpack struct(u16) {
     allocated: bool = false,
     enlarged: bool = false, // AABB grew this step; broad phase must re-test it
     leaf: bool = false,
@@ -4961,7 +4961,7 @@ pub const BroadPhase = struct {
 // ================================================================================
 
 /// Persistent + per-step contact flags. box2d: b2ContactFlags  contact.h:9
-pub const ContactFlags = packed struct(u32) {
+pub const ContactFlags = bitpack struct(u32) {
     touching: bool = false, // authoritative touching state (drives islands + events)
     enable_contact_events: bool = false, // either shape opted into begin/end events
     enable_pre_solve: bool = false, // either shape opted into pre-solve callbacks

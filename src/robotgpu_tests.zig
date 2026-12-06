@@ -3,6 +3,7 @@
 //! twin's own arenas.
 
 const std = @import("std");
+const Random = std.Random;
 const robot = @import("robot");
 const zm = @import("zm");
 /// The MJCF importer, as a module: its own tests stay in its own roots.
@@ -26,6 +27,11 @@ const sortSlice = std.mem.sort;
 const vec = zm.vec;
 const Vec = zm.Vec;
 const float = zm.float;
+const float64 = zm.float64;
+const DefaultPrng = Random.DefaultPrng;
+const pi = zm.pi;
+const sinTurns = zm.sinTurns;
+const length3 = zm.length3;
 
 const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
 const geno_xml: []const u8 = @embedFile("tests/fixtures/robot/geno.xml");
@@ -769,7 +775,9 @@ test "robotgpu: Geno, packed and read back through the accessors, is the model's
 /// robot.zig's state after 200 steps, hashed. The expected values are the ones recorded on Oct 31, when `moveByJoint`
 /// was extracted under the same gate: the same steps and the same hash, so equal values mean not one bit moved. Geno's
 /// was recorded again on Nov 16, when its model was made symmetric (`robot_geno.writeSymmetricModel`): the model
-/// moved and robot.zig did not - the humanoid's value is still Oct 31's.
+/// moved and robot.zig did not - the humanoid's value is still Oct 31's. And again on Dec 6: the Zig update (0.18
+/// dev.1452) wrote the symmetric model's numbers with other last digits, robot_geno's R8a rewrote the fixture
+/// (`src/tests/fixtures/robot/geno.xml`, eight lines), and the model moved by those digits alone.
 fn fingerprintOf200Steps(gpa: Allocator, source: []const u8) !u64 {
     var imported: robot_import.Imported = try modelFromMjcf(gpa, source);
     defer imported.deinit();
@@ -790,7 +798,7 @@ test "R1 gate: robot.zig's 200-step fingerprints are unchanged" {
     const humanoid_fingerprint: u64 = try fingerprintOf200Steps(testing_allocator, humanoid_xml);
     const geno_fingerprint: u64 = try fingerprintOf200Steps(testing_allocator, geno_xml);
     try expectEqual(@as(u64, 0x2acacc17d2834891), humanoid_fingerprint);
-    try expectEqual(@as(u64, 0xbc408390cb5091ee), geno_fingerprint);
+    try expectEqual(@as(u64, 0x0471b96c1df13d73), geno_fingerprint);
 }
 
 test "robotgpu: the twin, run directly - clear_overflow clears every world's word and writes nothing else" {
@@ -1317,8 +1325,7 @@ fn expectTwinReferenceTargets(gpa: Allocator, model: *const robot.Model) !u32 {
     var world: u32 = 0;
     while (world < world_count) : (world += 1) {
         const frame: u32 = if (world == world_count - 1) frame_count - 1 else world;
-        integers.world_clip.store(world, 0, 0);
-        integers.world_frame.store(world, 0, frame);
+        twin.setWorldClip(world, 0, frame);
         const world_actions: []f32 = actions[world * action_count ..][0..action_count];
         for (world_actions, 0..) |*action, index| {
             // In [-1, 1], as a squashed policy's, different in every world and number.
@@ -1564,7 +1571,9 @@ test "robotgpu: the twin's action filter is robot.zig's, bit for bit - three phy
     try expectApproxEqAbs(0.875 * asked[0], applied[0], 1.0e-6);
 }
 
-test "robotgpu: each world's frame advanced a frame by the twin's clock" {
+test "robotgpu: each world's frame advanced a frame by the twin's clock - its clip's last frame held" {
+    // Three worlds on a clip of three frames, at its frames 0, 1 and 2: a step on, each playhead's steps one more, its
+    // frame the next - the last world's held at the clip's last frame, with no phase.
     const gpa: Allocator = testing_allocator;
     var fixtures: Fixtures = try .load(gpa);
     defer fixtures.deinit();
@@ -1576,14 +1585,18 @@ test "robotgpu: each world's frame advanced a frame by the twin's clock" {
     const world_count: u32 = 3;
     const twin: Twin = try .initTracking(model, world_count, &clips);
     const integers: robotgpu.WorldIntegersLayout = twin.layout.world_u;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
     var world: u32 = 0;
     while (world < world_count) : (world += 1) {
-        integers.world_frame.store(world, 0, 10 * world);
+        twin.setWorldClip(world, 0, world);
     }
     Twin.run("advance_frames", world_count);
     world = 0;
     while (world < world_count) : (world += 1) {
-        try expectEqual(10 * world + 1, integers.world_frame.load(world, 0));
+        const expected_frame: u32 = @min(world + 1, frame_count - 1);
+        try expectEqual(expected_frame, integers.world_frame.load(world, 0));
+        try expectEqual(@as(u32, 1), integers.reference_steps.load(world, 0));
+        try expectEqual(@as(f32, 0), state.reference_phase.load(world, 0));
     }
 }
 
@@ -2171,8 +2184,14 @@ test "robotgpu: on the twin, the dynamics after kinematics match robot.zig, bit 
 }
 
 /// The two worlds' whole blocks, every array of both layouts but the copy table, compared to the bit - read from the
-/// twin's arenas, which are the module's own arrays (`robotgpu.g.B`).
-fn expectWorldsIdentical(twin: Twin, first: u32, second: u32) !void {
+/// twin's arenas, which are the module's own arrays (`robotgpu.g.B`). The first difference is printed when `difference`
+/// is `.reported`; a test that expects the worlds to differ passes `.quiet`, its error alone telling.
+fn expectWorldsIdentical(
+    twin: Twin,
+    first: u32,
+    second: u32,
+    difference: enum { reported, quiet },
+) !void {
     const numbers: robotgpu.WorldStateLayout = twin.layout.world_f;
     inline for (@typeInfo(robotgpu.WorldStateLayout).@"struct".field_names) |field_name| {
         const array: @FieldType(robotgpu.WorldStateLayout, field_name) = @field(numbers, field_name);
@@ -2183,14 +2202,16 @@ fn expectWorldsIdentical(twin: Twin, first: u32, second: u32) !void {
             const first_bits: u32 = @bitCast(first_value);
             const second_bits: u32 = @bitCast(second_value);
             if (first_bits != second_bits) {
-                report.failure("\n{s}[{d}]: world {d} {d}, world {d} {d}\n", .{
-                    field_name,
-                    number,
-                    first,
-                    first_value,
-                    second,
-                    second_value,
-                });
+                if (difference == .reported) {
+                    report.failure("\n{s}[{d}]: world {d} {d}, world {d} {d}\n", .{
+                        field_name,
+                        number,
+                        first,
+                        first_value,
+                        second,
+                        second_value,
+                    });
+                }
                 return error.WorldsDiffer;
             }
         }
@@ -2205,14 +2226,16 @@ fn expectWorldsIdentical(twin: Twin, first: u32, second: u32) !void {
                 const first_value: u32 = robotgpu.g.B.world_u[array.offset + first * array.stride + number];
                 const second_value: u32 = robotgpu.g.B.world_u[array.offset + second * array.stride + number];
                 if (first_value != second_value) {
-                    report.failure("\n{s}[{d}]: world {d} {d}, world {d} {d}\n", .{
-                        field_name,
-                        number,
-                        first,
-                        first_value,
-                        second,
-                        second_value,
-                    });
+                    if (difference == .reported) {
+                        report.failure("\n{s}[{d}]: world {d} {d}, world {d} {d}\n", .{
+                            field_name,
+                            number,
+                            first,
+                            first_value,
+                            second,
+                            second_value,
+                        });
+                    }
                     return error.WorldsDiffer;
                 }
             }
@@ -2248,7 +2271,7 @@ test "robotgpu: a world made a copy of another steps as its source does, every n
     inline for (robotgpu.copy_program) |dispatch| {
         Twin.run(dispatch.kernel, robotgpu.invocationCount(dispatch.invocations, twin.counts));
     }
-    try expectWorldsIdentical(twin, source, copy);
+    try expectWorldsIdentical(twin, source, copy, .reported);
     // Ten more steps of every world: the copy and its source stay the same to the bit.
     step = 0;
     while (step < steps_after) : (step += 1) {
@@ -2256,9 +2279,9 @@ test "robotgpu: a world made a copy of another steps as its source does, every n
             Twin.run(dispatch.kernel, robotgpu.invocationCount(dispatch.invocations, twin.counts));
         }
     }
-    try expectWorldsIdentical(twin, source, copy);
+    try expectWorldsIdentical(twin, source, copy, .reported);
     // And it was a real copy: world 3 had differed from world 1 before it.
-    try expectError(error.WorldsDiffer, expectWorldsIdentical(twin, source, 2));
+    try expectError(error.WorldsDiffer, expectWorldsIdentical(twin, source, 2, .quiet));
 }
 
 test "robotgpu: the twin steps as robot.zig does, every world to the bit after twenty steps" {
@@ -2373,4 +2396,913 @@ test "robotgpu: a record's moment says the decision before it failed where it lo
         // A label is the host's to say, from the world's plan.
         try expect(!moment.labelled);
     }
+}
+
+/// The balls' rotation boxes `boxes` written into the twin's table, as the tracking settings write them
+/// (`CpuTwin.setTracking`) - every joint's twelve numbers, a joint with no box all zero.
+fn setTwinBoxes(twin: Twin, boxes: []const ?robot.RotationBox) void {
+    const boxes_at: u32 = twin.layout.model_f.ball_boxes.at(0);
+    const box_numbers: []f32 = robotgpu.g.B.model_f[boxes_at..][0 .. 12 * twin.counts.joint_count];
+    robotgpu.rotationBoxNumbers(boxes, box_numbers);
+}
+
+/// The twin's table of boxes cleared: the model's constants are not cleared by a new twin (`CpuTwin.initTracking`
+/// packs the model over them), and a box left behind would hold the next test's targets.
+fn clearTwinBoxes(twin: Twin) void {
+    const boxes_at: u32 = twin.layout.model_f.ball_boxes.at(0);
+    @memset(robotgpu.g.B.model_f[boxes_at..][0 .. 12 * twin.counts.joint_count], 0);
+}
+
+/// THE TWIN's TARGETS FOR WORLDS COMMANDED BY POSE AGAINST robot.zig's: four worlds of `model`, every one commanded by
+/// pose, each its own command with numbers past -1 and 1 among them - so a box's and a limit's holds are met - and the
+/// balls' boxes drawn from a clip as a fleet draws them, or none (`draws_boxes`: the balls then on the tracker's
+/// reach); the twin's `reference_targets`, and robot.zig's `poseCommandTargets` on each world's command with the same
+/// boxes and reach. Every coordinate of every joint but a free root equal to the bit; a free root's aim stays the
+/// reference's, which no servo drives.
+fn expectTwinPoseCommandTargets(
+    gpa: Allocator,
+    model: *const robot.Model,
+    draws_boxes: bool,
+) !void {
+    const world_count: u32 = 4;
+    const frame_count: u32 = 5;
+    const poses: []f32 = try testClipPoses(gpa, model, frame_count);
+    defer gpa.free(poses);
+    const clips = [_]robotgpu.ClipPoses{.{ .poses = poses, .frame_count = frame_count, .frame_time = 0.1 }};
+    const twin: Twin = try .initTracking(model, world_count, &clips);
+    defer clearTwinBoxes(twin);
+    const boxes: []?robot.RotationBox = try gpa.alloc(?robot.RotationBox, model.joint_count);
+    defer gpa.free(boxes);
+    @memset(boxes, null);
+    if (draws_boxes) {
+        const box_margin: f32 = 0.1745;
+        robot.rotationBoxes(model, poses, frame_count, box_margin, boxes);
+    }
+    setTwinBoxes(twin, boxes);
+    const reach: f32 = 0.6;
+    robotgpu.g.P.options.action_scale = reach;
+    // World 0 a tracker, the worlds after it commanded by pose: a lane after a planner's candidates.
+    const first_pose_world: u32 = 1;
+    const pose_world_count: u32 = world_count - first_pose_world;
+    const pose_worlds: robot.PoseCommandWorlds = .{ .first = first_pose_world, .count = pose_world_count };
+    robotgpu.g.P.options.setPoseCommandWorlds(pose_worlds);
+    const action_count: usize = robot.actionSize(model);
+    const commands: []f32 = try gpa.alloc(f32, world_count * action_count);
+    defer gpa.free(commands);
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        twin.setWorldClip(world, 0, world);
+        const world_commands: []f32 = commands[world * action_count ..][0..action_count];
+        for (world_commands, 0..) |*command, index| {
+            // In [-1.4, 1.4]: a share of every world's numbers past a box's corner or a limit.
+            const phase: f32 = 1.3 * float(index + 1) + 0.7 * float(world);
+            command.* = 1.4 * @sin(phase);
+            state.actions.store(world, @intCast(index), command.*);
+        }
+    }
+    // The filter at its default, 1: each world's applied command becomes its command exactly.
+    Twin.run("filter_actions", world_count * twin.counts.action_count);
+    Twin.run("reference_targets", world_count * twin.counts.joint_count);
+    const targets: []f32 = try gpa.alloc(f32, model.coordinate_count);
+    defer gpa.free(targets);
+    world = first_pose_world;
+    while (world < world_count) : (world += 1) {
+        const world_commands: []const f32 = commands[world * action_count ..][0..action_count];
+        robot.poseCommandTargets(model, boxes, reach, world_commands, model.reference_joint_positions, targets);
+        for (0..model.joint_count) |joint| {
+            if (model.joint_type[joint] == .free) {
+                continue;
+            }
+            const first: usize = model.joint_first_coordinate[joint];
+            const count: usize = model.joint_type[joint].posCount();
+            for (first..first + count) |coordinate| {
+                try expectEqual(targets[coordinate], state.servo_targets.load(world, @intCast(coordinate)));
+            }
+        }
+    }
+}
+
+test "robotgpu: the twin's targets for worlds commanded by pose are robot.zig's, bit for bit - Geno and the humanoid" {
+    const gpa: Allocator = testing_allocator;
+    var fixtures: Fixtures = try .load(gpa);
+    defer fixtures.deinit();
+    // Each of the three ranges: Geno's balls in their boxes, then without boxes, on the tracker's reach; the humanoid's
+    // hinges, each between its limits.
+    try expectTwinPoseCommandTargets(gpa, &fixtures.geno.model, true);
+    try expectTwinPoseCommandTargets(gpa, &fixtures.geno.model, false);
+    try expectTwinPoseCommandTargets(gpa, &fixtures.humanoid.model, true);
+}
+
+/// A CLIP OF SMOOTH MOTION AT THE PHYSICS RATE for the checks of pose commands: `frame_count` frames of `model`'s
+/// coordinates, a frame a physics step, the model's reference pose with every actuated dof swinging on a sine of its
+/// own - a fifth to a half of a radian, a third of a turn to a turn and a half a second, so a joint moves at up to
+/// about five radians a second, a limb's pace in a quick motion - and the free root held. Owned by the caller.
+fn swingingClipPoses(gpa: Allocator, model: *const robot.Model, frame_count: u32) ![]f32 {
+    const coordinate_count: usize = model.coordinate_count;
+    const poses: []f32 = try gpa.alloc(f32, frame_count * coordinate_count);
+    errdefer gpa.free(poses);
+    const offsets: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(offsets);
+    const root_dofs: usize = robot.rootDofCount(model);
+    const frame_seconds: f32 = model.opt.timestep;
+    for (0..frame_count) |frame| {
+        const seconds: f32 = frame_seconds * float(frame);
+        @memset(offsets, 0);
+        for (offsets[root_dofs..], 0..) |*offset, number| {
+            const amplitude: f32 = 0.2 + 0.15 * float(number % 3);
+            const turns_a_second: f32 = 0.33 + 0.4 * float(number % 4);
+            const phase_turns: f32 = 0.11 * float(number);
+            offset.* = amplitude * sinTurns(turns_a_second * seconds + phase_turns);
+        }
+        const pose: []f32 = poses[frame * coordinate_count ..][0..coordinate_count];
+        @memcpy(pose, model.reference_joint_positions);
+        robot.integratePos(model, pose, offsets, 1.0);
+    }
+    return poses;
+}
+
+/// THE POSE RECORDS, AND A POSE WORLD's ACTION IN A TRACKER's FORM, on `model` with its balls' boxes drawn from a
+/// swinging clip: three worlds at the same frame of it - world 0 commanded by pose, worlds 1 and 2 trackers begun
+/// alike - on a twin made with pose records (`robotgpu.SimShape.records_pose_commands`), the clip carrying reference
+/// features of zeros so its records are packed.
+///
+///     a pose world begins        every world flagged as begun: `start_pose_commands` gives world 0 the pose command
+///     holding its start pose     of its pose as its action given, applied and before (`robot.poseCommandsOf`), bit
+///                                for bit, and leaves the trackers at rest
+///     the choice before its      every world given a choice and explored (`explore_actions`): the choice as it
+///     noise                      was is kept (`clean_chosen_actions`), bit for bit, and the noise is in what is given
+///     the two aims               world 2's choice put back as it was before the noise - world 1 without its
+///                                exploration. Given and aimed (`filter_decision`, `aim_pose_commands`): world 2's
+///                                two aims are one number; world 1's clean aim is world 2's aim, bit for bit, and
+///                                not its own acted one
+///     a decision's pose record   each world's (`record_rows`, `robot.PoseRecordLayout`): its aim as taken, its aim
+///                                without its noise, its limbs' stiffnesses as asked before the noise, bit for bit
+///     a tracker's form           world 1 given world 0's recorded action, as the tracker it is, aims where world
+///                                0's command aims: its decision re-expressed is world 0's to a ten-thousandth
+fn expectTwinPoseRecords(gpa: Allocator, model: *const robot.Model) !void {
+    const world_count: u32 = 3;
+    const frame_count: u32 = 8;
+    const poses: []f32 = try swingingClipPoses(gpa, model, frame_count);
+    defer gpa.free(poses);
+    const feature_count: usize = robot.localSize(model.body_count);
+    const features: []f32 = try gpa.alloc(f32, frame_count * feature_count);
+    defer gpa.free(features);
+    @memset(features, 0);
+    const body_numbers: usize = frame_count * model.body_count * robot.reference_body_numbers;
+    const bodies: []f32 = try gpa.alloc(f32, body_numbers);
+    defer gpa.free(bodies);
+    @memset(bodies, 0);
+    const clips = [_]robotgpu.ClipPoses{.{
+        .poses = poses,
+        .frame_count = frame_count,
+        .frame_time = model.opt.timestep,
+        .reference_features = features,
+        .reference_bodies = bodies,
+    }};
+    const shape: robotgpu.SimShape = .{ .records_pose_commands = true };
+    const twin: Twin = try .initTrackingShaped(model, world_count, &clips, shape);
+    defer clearTwinBoxes(twin);
+    const boxes: []?robot.RotationBox = try gpa.alloc(?robot.RotationBox, model.joint_count);
+    defer gpa.free(boxes);
+    const box_margin: f32 = 0.1745;
+    robot.rotationBoxes(model, poses, frame_count, box_margin, boxes);
+    setTwinBoxes(twin, boxes);
+    const reach: f32 = 0.6;
+    const options: *robotgpu.StepOptions = &robotgpu.g.P.options;
+    options.setActionScale(reach);
+    options.decision_physics_steps = 2;
+    options.setPoseCommandWorlds(.{ .first = 0, .count = 1 });
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const integers: robotgpu.WorldIntegersLayout = twin.layout.world_u;
+    const start_frame: u32 = 2;
+    const start_pose: []const f32 = poses[start_frame * model.coordinate_count ..][0..model.coordinate_count];
+    const began: u32 = robotgpu.episodeFlagBit(.finished);
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        twin.setWorldClip(world, 0, start_frame);
+        state.joint_positions.storeAll(world, start_pose);
+        integers.episode_flags.store(world, 0, began);
+    }
+    // A POSE WORLD BEGINS HOLDING ITS START POSE; the trackers are left at rest.
+    const joint_invocations: u32 = world_count * twin.counts.joint_count;
+    Twin.run("start_pose_commands", joint_invocations);
+    const joint_numbers: usize = robot.actionSize(model);
+    const start_commands: []f32 = try gpa.alloc(f32, joint_numbers);
+    defer gpa.free(start_commands);
+    robot.poseCommandsOf(model, boxes, reach, start_pose, start_commands);
+    for (start_commands, 0..) |command, joint_number| {
+        const command_at: u32 = @intCast(joint_number);
+        try expectEqual(command, state.actions.load(0, command_at));
+        try expectEqual(command, state.applied_actions.load(0, command_at));
+        try expectEqual(command, state.previous_actions.load(0, command_at));
+        try expectEqual(@as(f32, 0), state.actions.load(1, command_at));
+    }
+    // THE DECISION: the pose world chooses a command inside its ranges, from its start's; the two trackers the same
+    // offsets, from the same action given before. Every limb's stiffness is chosen too.
+    const action_count: u32 = twin.counts.action_count;
+    const choices: []f32 = try gpa.alloc(f32, world_count * action_count);
+    defer gpa.free(choices);
+    var number: u32 = 0;
+    while (number < action_count) : (number += 1) {
+        const phase_turns: f32 = 0.21 * float(number + 1);
+        const pose_choice: f32 = 0.8 * sinTurns(phase_turns);
+        const tracker_choice: f32 = 0.5 * sinTurns(phase_turns + 0.1);
+        const tracker_before: f32 = 0.2 * sinTurns(0.13 * float(number + 1));
+        choices[number] = pose_choice;
+        state.chosen_actions.store(0, number, pose_choice);
+        var tracker: u32 = 1;
+        while (tracker < world_count) : (tracker += 1) {
+            choices[tracker * action_count + number] = tracker_choice;
+            state.chosen_actions.store(tracker, number, tracker_choice);
+            state.actions.store(tracker, number, tracker_before);
+            state.applied_actions.store(tracker, number, tracker_before);
+        }
+    }
+    options.decision_filter = 0.25;
+    options.decision_stiffness_filter = 0.5;
+    options.exploration_spread = 0.3;
+    options.decision_number = 7;
+    // THE CHOICE BEFORE ITS NOISE: kept as it was, for every world; the noise is in what is given.
+    Twin.run("explore_actions", world_count);
+    var numbers_explored: u32 = 0;
+    world = 0;
+    while (world < world_count) : (world += 1) {
+        number = 0;
+        while (number < action_count) : (number += 1) {
+            const choice: f32 = choices[world * action_count + number];
+            try expectEqual(choice, state.clean_chosen_actions.load(world, number));
+            numbers_explored += @intFromBool(state.chosen_actions.load(world, number) != choice);
+        }
+    }
+    try expect(numbers_explored >= world_count * joint_numbers / 2);
+    // World 2 is world 1 without its exploration: its choice as it was before the noise.
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        state.chosen_actions.store(2, number, state.clean_chosen_actions.load(2, number));
+    }
+    // THE TWO AIMS: given, then aimed.
+    Twin.run("filter_decision", world_count);
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        const given_without_noise: f32 = state.actions.load(2, number);
+        try expectEqual(given_without_noise, state.clean_actions.load(2, number));
+        try expectEqual(given_without_noise, state.clean_actions.load(1, number));
+    }
+    Twin.run("aim_pose_commands", joint_invocations);
+    Twin.run("record_rows", world_count);
+    const command_numbers: u32 = twin.counts.record_pose_command_numbers;
+    try expectEqual(@as(u32, @intCast(joint_numbers)), command_numbers);
+    var aims_moved_by_noise: u32 = 0;
+    var command_number: u32 = 0;
+    while (command_number < command_numbers) : (command_number += 1) {
+        const aim_without_noise: f32 = state.aimed_pose_commands.load(2, command_number);
+        try expectEqual(aim_without_noise, state.clean_pose_commands.load(2, command_number));
+        try expectEqual(aim_without_noise, state.clean_pose_commands.load(1, command_number));
+        const acted: f32 = state.aimed_pose_commands.load(1, command_number);
+        aims_moved_by_noise += @intFromBool(acted != aim_without_noise);
+    }
+    // Some joints' targets are held at their boxes with or without the noise; the others' aims moved.
+    try expect(aims_moved_by_noise > 0);
+    // A DECISION's POSE RECORD: the aim as taken, the aim without its noise, the limbs' stiffnesses as asked.
+    const pose_layout: robot.PoseRecordLayout = .{
+        .joint_numbers = command_numbers,
+        .limb_count = twin.counts.limb_count,
+    };
+    world = 0;
+    while (world < world_count) : (world += 1) {
+        command_number = 0;
+        while (command_number < command_numbers) : (command_number += 1) {
+            const acted: f32 = state.aimed_pose_commands.load(world, command_number);
+            const clean: f32 = state.clean_pose_commands.load(world, command_number);
+            try expectEqual(acted, state.pose_records.load(world, pose_layout.actedAimAt() + command_number));
+            try expectEqual(clean, state.pose_records.load(world, pose_layout.cleanAimAt() + command_number));
+        }
+        var limb: u32 = 0;
+        while (limb < pose_layout.limb_count) : (limb += 1) {
+            const asked: f32 = choices[world * action_count + command_numbers + limb];
+            try expectEqual(asked, state.pose_records.load(world, pose_layout.cleanStiffnessesAt() + limb));
+        }
+    }
+    // A TRACKER's FORM: world 0's recorded joints' numbers given to world 1, applied whole, and its decision aimed.
+    const action_at: u32 = @intCast(feature_count);
+    number = 0;
+    while (number < joint_numbers) : (number += 1) {
+        const offset: f32 = state.records.load(0, action_at + number);
+        state.actions.store(1, number, offset);
+        state.applied_actions.store(1, number, offset);
+    }
+    Twin.run("aim_pose_commands", joint_invocations);
+    number = 0;
+    while (number < joint_numbers) : (number += 1) {
+        const commanded: f32 = state.aimed_pose_commands.load(0, number);
+        const tracked: f32 = state.aimed_pose_commands.load(1, number);
+        try expectApproxEqAbs(commanded, tracked, 1e-4);
+    }
+}
+
+test "robotgpu: a pose record - a decision's aim as taken and without its noise; a pose world's as a tracker's" {
+    const gpa: Allocator = testing_allocator;
+    var fixtures: Fixtures = try .load(gpa);
+    defer fixtures.deinit();
+    try expectTwinPoseRecords(gpa, &fixtures.geno.model);
+    try expectTwinPoseRecords(gpa, &fixtures.humanoid.model);
+}
+
+/// A STUDENT's LANE TAUGHT BY ITS TEACHER, on `model` with its balls' boxes drawn from a swinging clip: three worlds at
+/// the same frame of it, the physics-rate filter at 1 as a lane asks. World 0 is commanded by pose and a student acts
+/// in it (`StepOptions.lane_student_acts`); world 1 is a tracker beside it; world 2 is A TRACKER IN WORLD 0's PLACE -
+/// the same pose, the same reference, its action before world 0's own in a tracker's form (`tracker_actions`).
+///
+///     the policy's reading       world 0's action before in a tracker's form, each joint's number held inside a
+///                                bound for the policy to read (`policy_actions_before`); a tracker's own is not
+///                                held; and world 2 is given the TRUE one, which the label's filter must use
+///     the policy's choice kept   world 0's choice is the policy's, a tracker's offsets; its correction is a student's
+///                                action less that choice. After the corrections are added the world's choice is the
+///                                student's action, and its clean choice the policy's, bit for bit; the exploration
+///                                leaves the clean choice as it is
+///     the teacher's decision     world 2 is given the same choice with no correction and no noise. Its action is the
+///                                decision a tracker takes in world 0's place: world 0's clean action, bit for bit
+///     the teacher's aim          world 0's clean aim is world 2's aim, bit for bit - and is not world 0's own acted
+///                                aim, the student's decision
+///     the lane's pose record     the student's aim as taken, the teacher's aim, and the limbs' stiffnesses the
+///                                policy asked
+fn expectTwinLaneTeacher(gpa: Allocator, model: *const robot.Model) !void {
+    const world_count: u32 = 3;
+    const frame_count: u32 = 8;
+    const poses: []f32 = try swingingClipPoses(gpa, model, frame_count);
+    defer gpa.free(poses);
+    const feature_count: usize = robot.localSize(model.body_count);
+    const features: []f32 = try gpa.alloc(f32, frame_count * feature_count);
+    defer gpa.free(features);
+    @memset(features, 0);
+    const body_numbers: usize = frame_count * model.body_count * robot.reference_body_numbers;
+    const bodies: []f32 = try gpa.alloc(f32, body_numbers);
+    defer gpa.free(bodies);
+    @memset(bodies, 0);
+    const clips = [_]robotgpu.ClipPoses{.{
+        .poses = poses,
+        .frame_count = frame_count,
+        .frame_time = model.opt.timestep,
+        .reference_features = features,
+        .reference_bodies = bodies,
+    }};
+    const shape: robotgpu.SimShape = .{ .records_pose_commands = true };
+    const twin: Twin = try .initTrackingShaped(model, world_count, &clips, shape);
+    defer clearTwinBoxes(twin);
+    const boxes: []?robot.RotationBox = try gpa.alloc(?robot.RotationBox, model.joint_count);
+    defer gpa.free(boxes);
+    const box_margin: f32 = 0.1745;
+    robot.rotationBoxes(model, poses, frame_count, box_margin, boxes);
+    setTwinBoxes(twin, boxes);
+    const reach: f32 = 0.6;
+    const options: *robotgpu.StepOptions = &robotgpu.g.P.options;
+    options.setActionScale(reach);
+    options.setActionFilter(1.0, 1.0);
+    options.decision_physics_steps = 2;
+    options.setPoseCommandWorlds(.{ .first = 0, .count = 1 });
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const start_frame: u32 = 2;
+    const start_pose: []const f32 = poses[start_frame * model.coordinate_count ..][0..model.coordinate_count];
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        twin.setWorldClip(world, 0, start_frame);
+        state.joint_positions.storeAll(world, start_pose);
+    }
+    // WORLD 0's COMMAND BEFORE: the pose command of its pose moved a little, inside its ranges; a stiffness a limb.
+    const joint_numbers: u32 = @intCast(robot.actionSize(model));
+    const action_count: u32 = twin.counts.action_count;
+    const start_commands: []f32 = try gpa.alloc(f32, joint_numbers);
+    defer gpa.free(start_commands);
+    robot.poseCommandsOf(model, boxes, reach, start_pose, start_commands);
+    var number: u32 = 0;
+    while (number < action_count) : (number += 1) {
+        const is_joint: bool = number < joint_numbers;
+        const moved: f32 = 0.1 * sinTurns(0.17 * float(number + 1));
+        const command_before: f32 = if (is_joint) start_commands[number] + moved else 0.3 + moved;
+        state.actions.store(0, number, command_before);
+        state.applied_actions.store(0, number, command_before);
+    }
+    // The action before in a tracker's form: world 0's own - and world 2 holds exactly that, as the tracker in world
+    // 0's place it is. THE POLICY's READING OF IT is held inside a bound (`StepOptions.lane_action_hold`), small
+    // enough here that some of world 0's joints are past it: those read at the bound, the others and the limbs'
+    // stiffnesses as they are; a tracker's world reads its own action whatever its size.
+    const hold: f32 = 0.02;
+    options.setLaneActionHold(hold);
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        state.actions.store(1, number, 0.9 * sinTurns(0.11 * float(number + 1)));
+    }
+    Twin.run("tracker_actions", world_count);
+    var offsets_not_zero: u32 = 0;
+    var numbers_held: u32 = 0;
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        const before_as_tracker: f32 = state.tracker_actions.load(0, number);
+        const is_joint: bool = number < joint_numbers;
+        const read: f32 = if (is_joint) robot.heldActionBefore(before_as_tracker, hold) else before_as_tracker;
+        try expectEqual(read, state.policy_actions_before.load(0, number));
+        try expectEqual(state.actions.load(1, number), state.policy_actions_before.load(1, number));
+        numbers_held += @intFromBool(read != before_as_tracker);
+        state.actions.store(2, number, before_as_tracker);
+        state.applied_actions.store(2, number, before_as_tracker);
+        offsets_not_zero += @intFromBool(before_as_tracker != 0);
+    }
+    try expect(offsets_not_zero >= joint_numbers / 2);
+    try expect(numbers_held > 0);
+    // THE CHOICES: the policy's at every world, a tracker's offsets; world 0's correction a student's action less it.
+    const policy_choices: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(policy_choices);
+    const student_actions: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(student_actions);
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        const phase_turns: f32 = 0.21 * float(number + 1);
+        policy_choices[number] = 0.5 * sinTurns(phase_turns + 0.1);
+        student_actions[number] = 0.7 * sinTurns(phase_turns + 0.4);
+        world = 0;
+        while (world < world_count) : (world += 1) {
+            state.chosen_actions.store(world, number, policy_choices[number]);
+            state.flow_corrections.store(world, number, 0);
+        }
+        state.flow_corrections.store(0, number, student_actions[number] - policy_choices[number]);
+    }
+    options.flow_corrections = .enabled;
+    options.lane_student_acts = .enabled;
+    options.decision_filter = 0.25;
+    options.decision_stiffness_filter = 0.5;
+    options.exploration_spread = 0.3;
+    options.decision_number = 7;
+    // THE POLICY's CHOICE KEPT, the student's action given in its place.
+    Twin.run("add_flow_corrections", world_count);
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        const correction: f32 = student_actions[number] - policy_choices[number];
+        try expectEqual(policy_choices[number], state.clean_chosen_actions.load(0, number));
+        try expectEqual(policy_choices[number] + correction, state.chosen_actions.load(0, number));
+        try expectEqual(policy_choices[number], state.chosen_actions.load(2, number));
+    }
+    Twin.run("explore_actions", world_count);
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        // The exploration keeps a tracker's own choice, and leaves the lane world's teacher's where it is.
+        try expectEqual(policy_choices[number], state.clean_chosen_actions.load(0, number));
+        try expectEqual(policy_choices[number], state.clean_chosen_actions.load(1, number));
+        // World 2 takes the choice without its noise.
+        state.chosen_actions.store(2, number, policy_choices[number]);
+    }
+    // THE TEACHER's DECISION: world 0's clean action is the action of the tracker in its place.
+    Twin.run("filter_decision", world_count);
+    number = 0;
+    while (number < action_count) : (number += 1) {
+        try expectEqual(state.actions.load(2, number), state.clean_actions.load(0, number));
+    }
+    // THE TEACHER's AIM: world 0's clean aim is that tracker's aim, and not the student's own.
+    const joint_invocations: u32 = world_count * twin.counts.joint_count;
+    Twin.run("aim_pose_commands", joint_invocations);
+    var aims_apart: u32 = 0;
+    number = 0;
+    while (number < joint_numbers) : (number += 1) {
+        const teachers_aim: f32 = state.aimed_pose_commands.load(2, number);
+        try expectEqual(teachers_aim, state.clean_pose_commands.load(0, number));
+        aims_apart += @intFromBool(state.aimed_pose_commands.load(0, number) != teachers_aim);
+    }
+    try expect(aims_apart >= joint_numbers / 2);
+    // THE LANE's POSE RECORD: the student's aim as taken, the teacher's aim, the stiffnesses the policy asked.
+    Twin.run("record_rows", world_count);
+    const pose_layout: robot.PoseRecordLayout = .{
+        .joint_numbers = joint_numbers,
+        .limb_count = twin.counts.limb_count,
+    };
+    number = 0;
+    while (number < joint_numbers) : (number += 1) {
+        const students_aim: f32 = state.aimed_pose_commands.load(0, number);
+        const teachers_aim: f32 = state.clean_pose_commands.load(0, number);
+        try expectEqual(students_aim, state.pose_records.load(0, pose_layout.actedAimAt() + number));
+        try expectEqual(teachers_aim, state.pose_records.load(0, pose_layout.cleanAimAt() + number));
+    }
+    var limb: u32 = 0;
+    while (limb < pose_layout.limb_count) : (limb += 1) {
+        const asked: f32 = policy_choices[joint_numbers + limb];
+        try expectEqual(asked, state.pose_records.load(0, pose_layout.cleanStiffnessesAt() + limb));
+    }
+}
+
+test "robotgpu: a student's lane taught by its teacher - the policy's choice kept, aimed as a tracker in its place" {
+    const gpa: Allocator = testing_allocator;
+    var fixtures: Fixtures = try .load(gpa);
+    defer fixtures.deinit();
+    try expectTwinLaneTeacher(gpa, &fixtures.geno.model);
+    try expectTwinLaneTeacher(gpa, &fixtures.humanoid.model);
+}
+
+/// HOW FAR A WORLD LANDS FROM ANOTHER after a decision, as the pose-command check measures it: the largest gap of a
+/// joint over the actuated dofs (radians, `robot.differentiatePos` from the one to the other), the largest gap of a
+/// joint's velocity (radians a second), and the largest distance between a body and the same body of the other
+/// (metres).
+const LandingGap = struct {
+    joint: f32,
+    velocity: f32,
+    body: f32,
+};
+
+/// World `world`'s landing gap from world `other` on the twin (`LandingGap`). The twin's kinematics must have been run
+/// since the last step, so the bodies are where the coordinates put them.
+fn landingGapOf(
+    gpa: Allocator,
+    model: *const robot.Model,
+    twin: Twin,
+    world: u32,
+    other: u32,
+) !LandingGap {
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const coordinates: []f32 = try gpa.alloc(f32, 2 * model.coordinate_count);
+    defer gpa.free(coordinates);
+    const world_coordinates: []f32 = coordinates[0..model.coordinate_count];
+    const other_coordinates: []f32 = coordinates[model.coordinate_count..];
+    for (world_coordinates, other_coordinates, 0..) |*mine, *theirs, coordinate| {
+        mine.* = state.joint_positions.load(world, @intCast(coordinate));
+        theirs.* = state.joint_positions.load(other, @intCast(coordinate));
+    }
+    const differences: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(differences);
+    robot.differentiatePos(model, differences, other_coordinates, world_coordinates, 1.0);
+    var gap: LandingGap = .{ .joint = 0, .velocity = 0, .body = 0 };
+    const root_dofs: usize = robot.rootDofCount(model);
+    for (root_dofs..model.dof_count) |dof| {
+        gap.joint = @max(gap.joint, @abs(differences[dof]));
+        const world_velocity: f32 = state.joint_velocities.load(world, @intCast(dof));
+        const other_velocity: f32 = state.joint_velocities.load(other, @intCast(dof));
+        gap.velocity = @max(gap.velocity, @abs(world_velocity - other_velocity));
+    }
+    var body: u32 = 1;
+    while (body < model.body_count) : (body += 1) {
+        const apart: Vec = state.body_positions.loadVec(world, body) - state.body_positions.loadVec(other, body);
+        gap.body = @max(gap.body, length3(apart));
+    }
+    return gap;
+}
+
+/// THE LANDING GAPS OF ONE WAY OF HOLDING A DECISION's AIMS, over many decisions: each measure summed, for its mean,
+/// and kept at its largest, and the gaps after the last decision.
+const LandingGaps = struct {
+    joint_sum: f64 = 0,
+    joint_most: f32 = 0,
+    velocity_sum: f64 = 0,
+    velocity_most: f32 = 0,
+    body_sum: f64 = 0,
+    body_most: f32 = 0,
+    count: u32 = 0,
+    last: LandingGap = .{ .joint = 0, .velocity = 0, .body = 0 },
+
+    fn add(gaps: *LandingGaps, gap: LandingGap) void {
+        gaps.joint_sum += gap.joint;
+        gaps.joint_most = @max(gaps.joint_most, gap.joint);
+        gaps.velocity_sum += gap.velocity;
+        gaps.velocity_most = @max(gaps.velocity_most, gap.velocity);
+        gaps.body_sum += gap.body;
+        gaps.body_most = @max(gaps.body_most, gap.body);
+        gaps.count += 1;
+        gaps.last = gap;
+    }
+
+    fn meanBody(gaps: LandingGaps) f64 {
+        return gaps.body_sum / float64(gaps.count);
+    }
+
+    fn meanJoint(gaps: LandingGaps) f64 {
+        return gaps.joint_sum / float64(gaps.count);
+    }
+
+    fn meanVelocity(gaps: LandingGaps) f64 {
+        return gaps.velocity_sum / float64(gaps.count);
+    }
+};
+
+/// Where the pose-command check's Geno is: floating, with no contact anywhere - the servo alone - or on the floor.
+const PoseCheckGround = enum { floating, on_floor };
+
+/// THE POSE-COMMAND CHECK's SCENE: Geno on the twin as the trainer steps it - sixty physics steps a second, two a
+/// decision, its servo damped toward rest at the trainer's law and reach - floating or on the floor (`ground`),
+/// `world_count` worlds at the first frame of `poses`, the first `pose_worlds` of them commanded by pose and every
+/// decision's aims re-expressed; the balls' boxes, drawn from the clip, into `boxes`. Clear the boxes after
+/// (`clearTwinBoxes`).
+fn poseCheckTwin(
+    gpa: Allocator,
+    model: *const robot.Model,
+    clips: []const robotgpu.ClipPoses,
+    ground_kind: PoseCheckGround,
+    world_count: u32,
+    pose_worlds: u32,
+    boxes: []?robot.RotationBox,
+) !Twin {
+    const poses: []const f32 = clips[0].poses;
+    const twin: Twin = try .initTracking(model, world_count, clips);
+    const box_margin: f32 = 0.1745;
+    robot.rotationBoxes(model, poses, clips[0].frame_count, box_margin, boxes);
+    setTwinBoxes(twin, boxes);
+    // The floor a millimetre below the first frame's lowest point, found under a floor high above everything.
+    var data: robot.Data = try .init(gpa, model);
+    defer data.deinit();
+    @memcpy(data.joint_positions, poses[0..model.coordinate_count]);
+    robot.kinematics(model, &data);
+    const probe_height: f32 = 10.0;
+    const probe: robot.Floor = .{ .plane = .{ .point = vec(0, 0, probe_height), .normal = vec(0, 0, 1) } };
+    data.clearContacts();
+    try robot.pushFloorContacts(model, &data, probe);
+    var lowest_distance: f32 = 0;
+    for (data.contacts[0..data.contact_count]) |contact| {
+        lowest_distance = @min(lowest_distance, contact.distance);
+    }
+    const clearance: f32 = 0.001;
+    const floor_height: f32 = probe_height + lowest_distance - clearance;
+    const ground: robot.Floor = .{
+        .plane = .{ .point = vec(0, 0, floor_height), .normal = vec(0, 0, 1) },
+        .friction = 1.0,
+    };
+    const options: *robotgpu.StepOptions = &robotgpu.g.P.options;
+    if (ground_kind == .on_floor) {
+        try options.setFloor(ground);
+    }
+    options.setServo(.{}, .toward_rest);
+    options.setActionScale(0.6);
+    options.decision_physics_steps = 2;
+    options.setPoseCommandWorlds(.{ .first = 0, .count = pose_worlds });
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        twin.setWorldClip(world, 0, 0);
+        for (poses[0..model.coordinate_count], 0..) |coordinate_value, coordinate| {
+            state.joint_positions.store(world, @intCast(coordinate), coordinate_value);
+        }
+    }
+    return twin;
+}
+
+/// THE TRACKER's DECISIONS as a trainer gives them: each a policy's raw choice - a mean of up to 0.4 that drifts from
+/// one decision to the next, each number on a sine of its own, and white exploration at the trainer's sigma of 0.1 -
+/// blended into the action given before through the action filter at each decision, at the trainer's 0.25
+/// (`robot.filteredActionNumber`). The same draws for every measurement, from one seed.
+const TrackerDecisions = struct {
+    random: DefaultPrng,
+    given: []f32,
+
+    const sigma: f32 = 0.1;
+    const filter_share: f32 = 0.25;
+
+    fn init(gpa: Allocator, action_count: usize) !TrackerDecisions {
+        const given: []f32 = try gpa.alloc(f32, action_count);
+        @memset(given, 0);
+        const seed: u64 = 17;
+        const random: DefaultPrng = .init(seed);
+        const decisions: TrackerDecisions = .{ .random = random, .given = given };
+        return decisions;
+    }
+
+    fn deinit(decisions: *TrackerDecisions, gpa: Allocator) void {
+        gpa.free(decisions.given);
+    }
+
+    /// Decision `decision`'s given action, into `given` and returned.
+    fn next(decisions: *TrackerDecisions, decision: u32) []const f32 {
+        const random: Random = decisions.random.random();
+        for (decisions.given, 0..) |*given_number, index| {
+            const phase: f32 = 0.9 * float(index) + 0.35 * float(decision);
+            const raw: f32 = 0.4 * @sin(phase) + sigma * random.floatNorm(f32);
+            given_number.* = robot.filteredActionNumber(filter_share, raw, given_number.*);
+        }
+        return decisions.given;
+    }
+};
+
+/// One decision of the twin's worlds, as the host submits one (`Sim.submitDecision`): its start, then its physics
+/// steps, each with its filter and targets before it and its clocks after; then the kinematics, so every world's bodies
+/// are where its coordinates put them.
+fn stepTwinDecision(twin: Twin, physics_steps: u32) void {
+    twin.runProgram(&robotgpu.decision_start_program);
+    var physics_step: u32 = 0;
+    while (physics_step < physics_steps) : (physics_step += 1) {
+        twin.runProgram(&robotgpu.before_step_program);
+        twin.runProgram(&robotgpu.step_program);
+        twin.runProgram(&robotgpu.after_step_program);
+    }
+    Twin.run("kinematics_branch", twin.counts.world_count * twin.counts.branch_count);
+}
+
+/// THE TRACKER's AIM `steps_ahead` physics steps into a decision, as robot_track forms a target (`Fleet.driveOnce`) -
+/// the reference that many steps past the decision's first frame `first_frame` of `poses`, `action` on it, the balls
+/// held in their boxes and the hinges in their limits - re-expressed as a pose command into `out`
+/// (`robot.poseCommandsOf`). `dof_scratch` holds the model's dofs, `aim` its coordinates.
+fn trackerAimCommands(
+    model: *const robot.Model,
+    poses: []const f32,
+    boxes: []const ?robot.RotationBox,
+    reach: f32,
+    first_frame: usize,
+    steps_ahead: usize,
+    action: []const f32,
+    dof_scratch: []f32,
+    aim: []f32,
+    out: []f32,
+) void {
+    const coordinate_count: usize = model.coordinate_count;
+    const reference: []const f32 = poses[(first_frame + steps_ahead) * coordinate_count ..][0..coordinate_count];
+    robot.applyAction(model, reference, action, reach, dof_scratch, aim);
+    robot.clampBalls(model, boxes, aim);
+    robot.clampHinges(model, aim);
+    robot.poseCommandsOf(model, boxes, reach, aim, out);
+}
+
+/// THE WAYS OF HOLDING A DECISION's AIMS the pose-command check measures, in the order of their worlds: the ramp from
+/// the decision before's last aim to this one's (`filter_actions`, `aim_pose_commands`), the mean of the two aims
+/// held, and the last aim held.
+const aim_ways = [_][]const u8{ "the ramp", "mean held", "last held" };
+
+/// HOW THE CHECK's POSE WORLDS ARE KEPT BESIDE THE TRACKER: each made a copy of it before every decision - the gaps a
+/// single decision opens from the same state - or only at the start, so the gaps the decisions add up to.
+const PoseCheckCopies = enum { every_decision, start_only };
+
+/// THE LANDING GAPS OF EACH WAY OF HOLDING A DECISION's AIMS (`aim_ways`), over `decision_count` decisions of Geno
+/// following the clip `clips`, floating or on the floor: worlds 0, 1 and 2 commanded by pose, one a way, beside the
+/// tracker, world 3 - made copies of it before every decision or only at the start (`copies`) - each given the
+/// tracker's decision its way. The twin's re-expression is checked against the tracker's last aim's command to the bit
+/// on the way.
+fn measureAimWays(
+    gpa: Allocator,
+    model: *const robot.Model,
+    clips: []const robotgpu.ClipPoses,
+    ground_kind: PoseCheckGround,
+    copies: PoseCheckCopies,
+    decision_count: u32,
+    boxes: []?robot.RotationBox,
+) ![aim_ways.len]LandingGaps {
+    const poses: []const f32 = clips[0].poses;
+    const physics_steps: u32 = 2;
+    const world_count: u32 = 4;
+    const tracker: u32 = 3;
+    const twin: Twin = try poseCheckTwin(gpa, model, clips, ground_kind, world_count, aim_ways.len, boxes);
+    defer clearTwinBoxes(twin);
+    const reach: f32 = robotgpu.g.P.options.action_scale;
+    const action_count: usize = robot.actionSize(model);
+    const scratch: []f32 = try gpa.alloc(f32, 3 * action_count + model.dof_count + model.coordinate_count);
+    defer gpa.free(scratch);
+    const first_aim_commands: []f32 = scratch[0..action_count];
+    const last_aim_commands: []f32 = scratch[action_count..][0..action_count];
+    const commands_before: []f32 = scratch[2 * action_count ..][0..action_count];
+    const dof_scratch: []f32 = scratch[3 * action_count ..][0..model.dof_count];
+    const aim: []f32 = scratch[3 * action_count + model.dof_count ..][0..model.coordinate_count];
+    var decisions: TrackerDecisions = try .init(gpa, action_count);
+    defer decisions.deinit(gpa);
+    const integers: robotgpu.WorldIntegersLayout = twin.layout.world_u;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    // Before the first decision the tracker aimed at its reference's first frame, no action on it.
+    robot.poseCommandsOf(model, boxes, reach, poses[0..model.coordinate_count], commands_before);
+    var gaps: [aim_ways.len]LandingGaps = @splat(.{});
+    var decision: u32 = 0;
+    while (decision < decision_count) : (decision += 1) {
+        // Each world commanded by pose made a copy of the tracker where the decision begins - at every decision, or
+        // where the first begins (every world starts at the clip's first frame, at rest: `poseCheckTwin`).
+        const copies_now: bool = copies == .every_decision;
+        if (copies_now) {
+            var world: u32 = 0;
+            while (world < world_count) : (world += 1) {
+                const is_tracker: bool = world == tracker;
+                const entry: u32 = if (is_tracker) robotgpu.no_copy_source else robotgpu.copySourceEntry(tracker);
+                integers.copy_source.store(world, 0, entry);
+            }
+            twin.runProgram(&robotgpu.copy_program);
+        }
+        // The tracker's decision, and its first and last aims re-expressed.
+        const tracker_action: []const f32 = decisions.next(decision);
+        for (tracker_action, 0..) |number, index| {
+            state.actions.store(tracker, @intCast(index), number);
+        }
+        const first_frame: usize = decision * physics_steps;
+        const first_steps_ahead: usize = 1;
+        trackerAimCommands(
+            model,
+            poses,
+            boxes,
+            reach,
+            first_frame,
+            first_steps_ahead,
+            tracker_action,
+            dof_scratch,
+            aim,
+            first_aim_commands,
+        );
+        trackerAimCommands(
+            model,
+            poses,
+            boxes,
+            reach,
+            first_frame,
+            physics_steps,
+            tracker_action,
+            dof_scratch,
+            aim,
+            last_aim_commands,
+        );
+        // The twin's re-expression is the last aim's command, to the bit. The ramp begins where the decision before
+        // ended - its last aim; the two held ways begin where they end.
+        twin.runProgram(&robotgpu.pose_aims_program);
+        for (first_aim_commands, last_aim_commands, commands_before, 0..) |first, last, before, index| {
+            const number: u32 = @intCast(index);
+            try expectEqual(last, state.aimed_pose_commands.load(tracker, number));
+            const mean: f32 = (first + last) * 0.5;
+            const given = [aim_ways.len]f32{ last, mean, last };
+            const begun = [aim_ways.len]f32{ before, mean, last };
+            for (given, begun, 0..) |given_number, begun_number, way| {
+                state.actions.store(@intCast(way), number, given_number);
+                state.applied_actions.store(@intCast(way), number, begun_number);
+            }
+        }
+        @memcpy(commands_before, last_aim_commands);
+        stepTwinDecision(twin, physics_steps);
+        for (&gaps, 0..) |*way_gaps, way| {
+            way_gaps.add(try landingGapOf(gpa, model, twin, @intCast(way), tracker));
+        }
+    }
+    return gaps;
+}
+
+test "robotgpu: a world commanded by pose, given a tracker's decisions re-expressed, lands where the tracker lands" {
+    // THE CHECK OF THE POSE COMMAND: a tracker's decision, re-expressed, given to a world commanded by pose from the
+    // same state, lands where the tracker lands - to the tolerance a decision's two aims leave. Through a decision of
+    // two physics steps a tracker's servo aims at two targets, the reference moving on beneath its action. A world
+    // commanded by pose ramps from its command before to the decision's last aim (`filter_actions`,
+    // `aim_pose_commands`); two ways of holding one target instead are measured beside it (`aim_ways`). Then the three
+    // follow the tracker's decisions from the same start without being copied again: how far apart they drift. Geno
+    // as the trainer steps it, its joints swinging at up to five radians a second - floating, where the servo alone
+    // decides the gaps, and on the floor, where a contact made or missed by a hair can open them past any servo's.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try robot_import.importSource(gpa, geno_xml, .{
+        .max_contacts = 256,
+        .timestep = 1.0 / 60.0,
+        .gravity = vec(0, 0, -9.81),
+    });
+    defer geno.deinit();
+    var model: robot.Model = geno.model;
+    model.opt.solver.algorithm = .newton;
+    const decision_count: u32 = 40;
+    const physics_steps: u32 = 2;
+    const frame_count: u32 = (decision_count + 1) * physics_steps + 1;
+    const poses: []f32 = try swingingClipPoses(gpa, &model, frame_count);
+    defer gpa.free(poses);
+    const frame_time: f32 = model.opt.timestep;
+    const clips = [_]robotgpu.ClipPoses{.{ .poses = poses, .frame_count = frame_count, .frame_time = frame_time }};
+    const boxes: []?robot.RotationBox = try gpa.alloc(?robot.RotationBox, model.joint_count);
+    defer gpa.free(boxes);
+    const degrees: f64 = 180.0 / pi;
+    const grounds = [_]PoseCheckGround{ .floating, .on_floor };
+    var gaps_by_ground: [grounds.len][aim_ways.len]LandingGaps = undefined;
+    var drifts_by_ground: [grounds.len][aim_ways.len]LandingGaps = undefined;
+    for (grounds, &gaps_by_ground, &drifts_by_ground) |ground_kind, *ground_gaps, *ground_drifts| {
+        ground_gaps.* = try measureAimWays(gpa, &model, &clips, ground_kind, .every_decision, decision_count, boxes);
+        ground_drifts.* = try measureAimWays(gpa, &model, &clips, ground_kind, .start_only, decision_count, boxes);
+        report.print("\nGeno {s}, {d} decisions of two physics steps:\n", .{ @tagName(ground_kind), decision_count });
+        for (aim_ways, ground_gaps.*, ground_drifts.*) |way, way_gaps, drift| {
+            report.print("  {s:<10} copied each decision: joints {d:.3} deg mean, {d:.3} most; velocities {d:.3}" ++
+                " rad/s mean, {d:.3} most; bodies {d:.2} mm mean, {d:.2} most\n", .{
+                way,
+                way_gaps.meanJoint() * degrees,
+                way_gaps.joint_most * degrees,
+                way_gaps.meanVelocity(),
+                way_gaps.velocity_most,
+                way_gaps.meanBody() * 1000.0,
+                way_gaps.body_most * 1000.0,
+            });
+            report.print("  {s:<10} copied once: joints {d:.3} deg, bodies {d:.2} mm at the end; the most {d:.3}" ++
+                " deg, {d:.2} mm\n", .{
+                "",
+                drift.last.joint * degrees,
+                drift.last.body * 1000.0,
+                drift.joint_most * degrees,
+                drift.body_most * 1000.0,
+            });
+        }
+    }
+    // WHAT DECIDED THE RAMP. Floating, where the servo alone opens the gaps: on the ramp a world's joint velocities
+    // land closest to the tracker's - a held target stops while the tracker's goes on, and its joints leave the
+    // decision moving at another speed - and over the 40 decisions it drifts least. Its joints land within a degree,
+    // its bodies within a centimetre and a half, after every decision. On the floor, where a velocity a little off
+    // makes or misses a contact, it lands closest in joints and in bodies too. (Measured: floating, joint velocities
+    // 0.32 rad/s from the tracker's on the ramp, 1.4 held at the mean, 0.70 at the last aim; drift after 40 decisions
+    // 10 mm, 14 and 46. On the floor, bodies 8.1 mm on the ramp, 8.7 and 25; joints 1.7 degrees, 1.9 and 3.5.)
+    const floating_gaps: [aim_ways.len]LandingGaps = gaps_by_ground[0];
+    const floating_drifts: [aim_ways.len]LandingGaps = drifts_by_ground[0];
+    const floor_gaps: [aim_ways.len]LandingGaps = gaps_by_ground[1];
+    const ramp: LandingGaps = floating_gaps[0];
+    try expect(ramp.meanVelocity() < floating_gaps[1].meanVelocity());
+    try expect(ramp.meanVelocity() < floating_gaps[2].meanVelocity());
+    try expect(floating_drifts[0].last.body < floating_drifts[1].last.body);
+    try expect(floating_drifts[0].last.body < floating_drifts[2].last.body);
+    const one_degree: f32 = pi / 180.0;
+    try expect(ramp.joint_most < one_degree);
+    try expect(ramp.body_most < 0.015);
+    const floor_ramp: LandingGaps = floor_gaps[0];
+    try expect(floor_ramp.meanBody() < floor_gaps[1].meanBody());
+    try expect(floor_ramp.meanBody() < floor_gaps[2].meanBody());
+    try expect(floor_ramp.meanJoint() < floor_gaps[1].meanJoint());
+    try expect(floor_ramp.meanJoint() < floor_gaps[2].meanJoint());
 }
