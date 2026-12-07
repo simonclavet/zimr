@@ -997,6 +997,79 @@ fn verdict(passes: bool) []const u8 {
     return if (passes) "PASS" else "FAIL";
 }
 
+/// T6's bars: the share of the get-ups from the takes' lying poses that rise as their bars ask - USABLE half,
+/// GOOD five in six (the plan's 12 and 20 of 24).
+const usable_getup_share: f32 = 0.5;
+const good_getup_share: f32 = 5.0 / 6.0;
+
+/// A get-up probe's count, as the trainer says it: so many of so many rollouts rose as their bars ask.
+const RiseCount = struct {
+    risen: usize,
+    rollouts: usize,
+};
+
+/// The count in the trainer's line "... free - <risen> of <rollouts> rollouts rose as their bars ask ...", or null for
+/// a line that does not say it.
+fn riseCountOf(line: []const u8) ?RiseCount {
+    const marker: []const u8 = "free - ";
+    const marker_at: usize = indexOf(u8, line, marker) orelse return null;
+    var words = tokenizeAny(u8, line[marker_at + marker.len ..], " ");
+    const risen_word: []const u8 = words.next() orelse return null;
+    const of_word: []const u8 = words.next() orelse return null;
+    const rollouts_word: []const u8 = words.next() orelse return null;
+    const says_of: bool = eql(u8, of_word, "of");
+    if (!says_of) {
+        return null;
+    }
+    const risen: usize = parseInt(usize, risen_word, 10) catch return null;
+    const rollouts: usize = parseInt(usize, rollouts_word, 10) catch return null;
+    const count: RiseCount = .{ .risen = risen, .rollouts = rollouts };
+    return count;
+}
+
+/// T1 and T6 from the trainer's own lines in the run's `console.txt`: the takes it read, and how many of its get-ups
+/// from the takes' lying poses rose as their bars ask (its first such line, the free one). Says so when there is none.
+fn sayTrainerLines(
+    io: Io,
+    arena: Allocator,
+    out: *Io.Writer,
+    run_folder: []const u8,
+) !void {
+    const console_path: []const u8 = try pathJoin(arena, &.{ run_folder, "console.txt" });
+    const console: []const u8 = Io.Dir.cwd().readFileAlloc(io, console_path, arena, .unlimited) catch {
+        try out.print("T1, T6: no console.txt in {s} - the trainer's own lines are not there to read\n", .{run_folder});
+        return;
+    };
+    var said_takes: bool = false;
+    var said_getups: bool = false;
+    var lines = splitScalar(u8, console, '\n');
+    while (lines.next()) |raw_line| {
+        const line: []const u8 = trimEnd(u8, raw_line, "\r");
+        const names_the_takes: bool = indexOf(u8, line, "the get-up database - ") != null;
+        if (names_the_takes and !said_takes) {
+            try out.print("T1: {s}\n", .{line});
+            said_takes = true;
+        }
+        const says_free_getups: bool = indexOf(u8, line, "get-ups from lying poses, free - ") != null;
+        if (says_free_getups and !said_getups) {
+            if (riseCountOf(line)) |count| {
+                const share: f32 = floatOf(count.risen) / floatOf(@max(count.rollouts, 1));
+                try out.print("T6: {d} of {d} get-ups from the takes' lying poses rose as their bars ask - " ++
+                    "USABLE {s}, GOOD {s}\n", .{
+                    count.risen,
+                    count.rollouts,
+                    verdict(share >= usable_getup_share),
+                    verdict(share >= good_getup_share),
+                });
+                said_getups = true;
+            }
+        }
+    }
+    if (!said_getups) {
+        try out.print("T6: no get-up line from the takes' lying poses in {s}\n", .{console_path});
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const io: Io = init.io;
     const arena: Allocator = init.arena.allocator();
@@ -1191,5 +1264,6 @@ pub fn main(init: std.process.Init) !void {
         database.longest_still_seconds,
         verdict(still_share_holds and still_stretch_holds),
     });
+    try sayTrainerLines(io, arena, out, request.run_folder);
     try out.flush();
 }
