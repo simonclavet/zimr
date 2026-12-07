@@ -576,11 +576,20 @@ fn deinit(gpa: Allocator, s: *State) void {
 }
 
 /// The panel: which rollout, how far in, and the controls. Returns whether the UI holds the pointer.
+///
+/// SIZED TO THE VIEWPORT, as `cartpole`'s: this page is meant for a phone, where a panel in pixels is unreadable. On a
+/// narrow screen it spans the width, about 30 characters across - its widest line, "rollout 12 of 24, 37.5 s of 60",
+/// is 31 - and on a wide one it floats at a third of it.
 fn drawPanel(s: *State, f: *z.Frame) bool {
     const u: ui.Ui = s.ui_host.begin(f);
     const captured: bool = u.wantCaptureMouse();
-    const placement: ui.WindowOpts = .{ .initial_pos = .{ 4, 4 }, .initial_size = .{ 300, 200 } };
-    if (u.window("A flow's dreams", placement)) |window| {
+    const viewport_w: f32 = f.window.widthf();
+    const narrow: bool = ui.Ui.isNarrow(viewport_w);
+    const panel_w: f32 = if (narrow) viewport_w - 16 else @min(400.0, viewport_w * 0.32);
+    _ = u.scaleToViewport(panel_w, if (narrow) 32.0 else 24.0);
+    u.setNextWindowPos(.{ 8, 8 }, .{});
+    u.setNextWindowSize(.{ panel_w, 0 }, .{});
+    if (u.window("A flow's dreams", .{})) |window| {
         defer window.close();
         const rollout_count: usize = s.pack.places.len;
         const rollout_seconds: f32 = float(s.capture.frames()) * s.capture.clip.frame_time;
