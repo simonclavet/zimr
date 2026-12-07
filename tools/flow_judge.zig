@@ -136,15 +136,17 @@ fn turnAbout(axis: Vec3, radians: f32) Quat {
     return result;
 }
 
-/// A motion's category, by its take's name.
+/// A motion's category, by its take's name - or `nowhere`, a rollout pose farther than `nowhere_distance_m` from every
+/// pose of the takes, which no category describes.
 const Category = enum(u8) {
     walk,
     run,
     dance,
     getup,
+    nowhere,
     other,
 
-    const count: usize = 5;
+    const count: usize = 6;
 
     fn ofTake(name: []const u8) Category {
         const is_walk: bool = startsWith(u8, name, "walk");
@@ -171,7 +173,11 @@ const Category = enum(u8) {
     }
 };
 
-const all_categories = [Category.count]Category{ .walk, .run, .dance, .getup, .other };
+const all_categories = [Category.count]Category{ .walk, .run, .dance, .getup, .nowhere, .other };
+
+/// A rollout pose farther than this from every pose of the takes - the root mean square of the pose vector's numbers,
+/// metres - is `nowhere`: its nearest take pose names no motion it resembles. The check run's median was 0.05 m.
+const nowhere_distance_m: f32 = 0.15;
 
 const Channel = enum { x_position, y_position, z_position, x_rotation, y_rotation, z_rotation };
 
@@ -444,6 +450,42 @@ fn poseVector(
     out_features[velocity_place + 2] = innerProduct(velocity, forward) * velocity_seconds;
 }
 
+/// A point is STILL when nothing moves, against the point `seconds` before it: the twelve joints, placed from the hips,
+/// at a root mean square of under this many metres a second, and the hips themselves under it too. The check run's
+/// rollout 03 sat on the floor for 56 s; the takes' actors are still for seconds at a time.
+const still_speed_m_s: f32 = 0.15;
+
+/// How fast a pose moves against the one `seconds` before it: its twelve joints from the hips (their root mean
+/// square, metres a second) and the hips themselves (metres a second).
+const Speeds = struct {
+    joints: f32,
+    hips: f32,
+};
+
+fn speedsOf(previous: []const f32, current: []const f32, seconds: f32) Speeds {
+    var squared: f32 = 0.0;
+    for (0..3 * feature_joint_count) |place| {
+        const moved: f32 = current[place] - previous[place];
+        squared += moved * moved;
+    }
+    var hips_squared: f32 = 0.0;
+    for (0..3) |axis| {
+        const component: f32 = current[velocity_place + axis] / velocity_seconds;
+        hips_squared += component * component;
+    }
+    const speeds: Speeds = .{
+        .joints = @sqrt(squared / floatOf(feature_joint_count)) / seconds,
+        .hips = @sqrt(hips_squared),
+    };
+    return speeds;
+}
+
+/// Whether the pose vector `current` is still after `previous`, `seconds` before it (`still_speed_m_s`).
+fn isStill(previous: []const f32, current: []const f32, seconds: f32) bool {
+    const speeds: Speeds = speedsOf(previous, current, seconds);
+    return speeds.joints < still_speed_m_s and speeds.hips < still_speed_m_s;
+}
+
 /// `features` mirrored: left and right swapped, and every sideways number turned over.
 fn mirrorVector(features: []const f32, out_mirrored: []f32) void {
     @memcpy(out_mirrored, features);
@@ -524,6 +566,9 @@ const Database = struct {
     points_by_category: [Category.count]usize = @splat(0),
     standing_points: usize = 0,
     own_points: usize = 0,
+    /// The takes' own stillness: their still points (`isStill`, unmirrored), and their longest still stretch, seconds.
+    still_points: usize = 0,
+    longest_still_seconds: f32 = 0.0,
 
     fn rowOf(database: *const Database, index: usize) []const f32 {
         return database.rows.items[index * feature_width ..][0..feature_width];
@@ -536,6 +581,8 @@ const Request = struct {
     takes_zon: ?[]const u8 = null,
     takes_folder: ?[]const u8 = null,
     stride: usize = 4,
+    /// The rollout whose points are said one a second (`--trace=<index>`), or none.
+    trace: ?usize = null,
 };
 
 fn readRequest(arguments: []const [:0]const u8) !Request {
@@ -550,6 +597,8 @@ fn readRequest(arguments: []const [:0]const u8) !Request {
             request.takes_folder = argument["--takes-folder=".len..];
         } else if (startsWith(u8, argument, "--stride=")) {
             request.stride = try parseInt(usize, argument["--stride=".len..], 10);
+        } else if (startsWith(u8, argument, "--trace=")) {
+            request.trace = try parseInt(usize, argument["--trace=".len..], 10);
         } else {
             return error.UnknownArgument;
         }
@@ -592,8 +641,19 @@ fn fillDatabase(
         try database.take_names.append(gpa, name_copy);
         var frame: usize = cut.first;
         var sampled: usize = 0;
+        const point_seconds: f32 = capture.frame_seconds * floatOf(stride);
+        var previous_row: [feature_width]f32 = undefined;
+        var still_run: usize = 0;
         while (frame < last) : (frame += stride) {
             poseVector(capture, keys, frame, places, turns, &row);
+            const is_still: bool = sampled > 0 and isStill(&previous_row, &row, point_seconds);
+            still_run = if (is_still) still_run + 1 else 0;
+            if (is_still) {
+                database.still_points += 1;
+            }
+            const still_seconds: f32 = floatOf(still_run) * point_seconds;
+            database.longest_still_seconds = @max(database.longest_still_seconds, still_seconds);
+            previous_row = row;
             mirrorVector(&row, &mirrored_row);
             try database.rows.appendSlice(gpa, &row);
             try database.rows.appendSlice(gpa, &mirrored_row);
@@ -675,6 +735,9 @@ const RolloutJudgement = struct {
     switches: usize,
     longest_copy_seconds: f32,
     median_distance_m: f32,
+    /// Its still points (`isStill`), and its longest stretch of them, seconds.
+    still_points: usize,
+    longest_still_seconds: f32,
 
     fn keepsItsHeight(judgement: RolloutJudgement) bool {
         const height_moved: f32 = @abs(judgement.last_third_hips_m - judgement.first_third_hips_m);
@@ -753,6 +816,7 @@ fn judgeRollout(
     database: *const Database,
     capture: Capture,
     stride: usize,
+    trace_out: ?*Io.Writer,
 ) !RolloutJudgement {
     const keys: KeyJoints = try .of(capture.joints);
     const places: []Vec3 = try arena.alloc(Vec3, capture.joints.len);
@@ -765,22 +829,62 @@ fn judgeRollout(
         highest = @max(highest, height);
     }
     const point_count: usize = (capture.frame_count + stride - 1) / stride;
+    const point_seconds: f32 = capture.frame_seconds * floatOf(stride);
     const labels: []Category = try arena.alloc(Category, point_count);
     const heights: []f32 = try arena.alloc(f32, point_count);
     const distances: []f32 = try arena.alloc(f32, point_count);
     const nearest_entries: []Entry = try arena.alloc(Entry, point_count);
     var row: [feature_width]f32 = undefined;
+    var previous_row: [feature_width]f32 = undefined;
+    var still_run: usize = 0;
+    var still_points: usize = 0;
+    var longest_still: usize = 0;
+    const rounded_points_a_second: usize = @round(1.0 / point_seconds);
+    const points_a_second: usize = @max(rounded_points_a_second, 1);
     for (0..point_count) |point| {
         const frame: usize = point * stride;
         poseVector(capture, keys, frame, places, turns, &row);
         const nearest: Nearest = nearestPoint(database, &row);
         const entry: Entry = database.entries.items[nearest.index];
-        labels[point] = entry.category;
+        const distance: f32 = @sqrt(nearest.squared / floatOf(feature_width));
+        const is_nowhere: bool = distance > nowhere_distance_m;
+        labels[point] = if (is_nowhere) .nowhere else entry.category;
         nearest_entries[point] = entry;
         heights[point] = row[hips_height_place];
-        distances[point] = @sqrt(nearest.squared / floatOf(feature_width));
+        distances[point] = distance;
+        const has_previous: bool = point > 0;
+        const speeds: Speeds = if (has_previous) speedsOf(&previous_row, &row, point_seconds) else .{
+            .joints = 0.0,
+            .hips = 0.0,
+        };
+        const is_still: bool = has_previous and isStill(&previous_row, &row, point_seconds);
+        still_run = if (is_still) still_run + 1 else 0;
+        if (is_still) {
+            still_points += 1;
+        }
+        longest_still = @max(longest_still, still_run);
+        previous_row = row;
+        // The trace: a line a second - the heights, the speeds, the nearest take pose and how far it is.
+        const traces_here: bool = trace_out != null and point % points_a_second == 0;
+        if (traces_here) {
+            const lowest_foot: f32 = @min(row[3 * 8 + 1], row[3 * 9 + 1]);
+            try trace_out.?.print("  {d:5.1} s: hips {d:.2} m, head {d:.2} m, lowest foot {d:.2} m; joints " ++
+                "{d:.2} m/s, hips {d:.2} m/s - nearest {s}{s} frame {d}, {d:.3} m away: {s}{s}\n", .{
+                floatOf(frame) * capture.frame_seconds,
+                row[hips_height_place],
+                row[3 * 1 + 1],
+                lowest_foot,
+                speeds.joints,
+                speeds.hips,
+                database.take_names.items[entry.take],
+                if (entry.mirrored) " (mirrored)" else "",
+                entry.frame,
+                distance,
+                @tagName(labels[point]),
+                if (is_still) ", still" else "",
+            });
+        }
     }
-    const point_seconds: f32 = capture.frame_seconds * floatOf(stride);
     const rounded_window: usize = @round(0.5 * label_window_seconds / point_seconds);
     const window: usize = @max(rounded_window, 1);
     const held: []Category = try arena.alloc(Category, point_count);
@@ -799,6 +903,8 @@ fn judgeRollout(
         .switches = 0,
         .longest_copy_seconds = 0.0,
         .median_distance_m = 0.0,
+        .still_points = still_points,
+        .longest_still_seconds = floatOf(longest_still) * point_seconds,
     };
     for (held, heights) |label, height| {
         judgement.points_by_category[label.place()] += 1;
@@ -932,12 +1038,17 @@ pub fn main(init: std.process.Init) !void {
             else => return err,
         };
         const capture: Capture = try readCapture(scratch, text);
-        const judgement: RolloutJudgement = try judgeRollout(scratch, &database, capture, request.stride);
+        const is_traced: bool = request.trace == index;
+        if (is_traced) {
+            try out.print("rollout {d:0>2}, point by point:\n", .{index});
+        }
+        const trace_out: ?*Io.Writer = if (is_traced) out else null;
+        const judgement: RolloutJudgement = try judgeRollout(scratch, &database, capture, request.stride, trace_out);
         try judgements.append(arena, judgement);
         const points: f32 = floatOf(judgement.point_count);
         try out.print("rollout {d:0>2}: {d:.0} s, hips {d:.2} to {d:.2} m, thirds {d:.2} -> {d:.2} m and {d:.0}% -> " ++
-            "{d:.0}% standing ({s}); walk {d:.0}% run {d:.0}% dance {d:.0}% get-up {d:.0}%; {d} changes; " ++
-            "longest copy {d:.1} s; median distance {d:.3} m\n", .{
+            "{d:.0}% standing ({s}); walk {d:.0}% run {d:.0}% dance {d:.0}% get-up {d:.0}% nowhere {d:.0}%; " ++
+            "{d} changes; longest copy {d:.1} s; median distance {d:.3} m; still {d:.0}%, longest {d:.1} s\n", .{
             index,
             judgement.seconds,
             judgement.lowest_hips_m,
@@ -951,9 +1062,12 @@ pub fn main(init: std.process.Init) !void {
             100.0 * floatOf(judgement.points_by_category[Category.run.place()]) / points,
             100.0 * floatOf(judgement.points_by_category[Category.dance.place()]) / points,
             100.0 * floatOf(judgement.points_by_category[Category.getup.place()]) / points,
+            100.0 * floatOf(judgement.points_by_category[Category.nowhere.place()]) / points,
             judgement.switches,
             judgement.longest_copy_seconds,
             judgement.median_distance_m,
+            100.0 * floatOf(judgement.still_points) / points,
+            judgement.longest_still_seconds,
         });
         try out.flush();
     }
@@ -974,7 +1088,11 @@ pub fn main(init: std.process.Init) !void {
     var switches: usize = 0;
     var seconds: f32 = 0.0;
     var longest_copy: f32 = 0.0;
+    var still_points: usize = 0;
+    var longest_still: f32 = 0.0;
     for (judgements.items) |judgement| {
+        still_points += judgement.still_points;
+        longest_still = @max(longest_still, judgement.longest_still_seconds);
         const sinks: bool = judgement.lowest_hips_m < floor_hips_m;
         if (sinks) {
             floor_holds = false;
@@ -1060,6 +1178,18 @@ pub fn main(init: std.process.Init) !void {
         switches_a_minute,
         longest_copy,
         verdict(changes_enough and copies_short),
+    });
+    const rollouts_still: f32 = floatOf(still_points) / points;
+    const takes_still: f32 = floatOf(database.still_points) / own_points;
+    const still_share_holds: bool = @abs(rollouts_still - takes_still) <= share_points;
+    const still_stretch_holds: bool = longest_still <= database.longest_still_seconds;
+    try out.print("T5 moving: still {d:.0}% of the time, the takes {d:.0}%; the longest still stretch {d:.1} s, " ++
+        "the takes' {d:.1} s - {s}\n", .{
+        100.0 * rollouts_still,
+        100.0 * takes_still,
+        longest_still,
+        database.longest_still_seconds,
+        verdict(still_share_holds and still_stretch_holds),
     });
     try out.flush();
 }
