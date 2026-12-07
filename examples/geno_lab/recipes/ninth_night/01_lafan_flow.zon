@@ -1,0 +1,55 @@
+// THE NINTH NIGHT, ON THE LAPTOP (Dec 6): THE CHUNK FLOW ALONE ON LAFAN1 - walks, runs, dances and get-ups, some
+// twelve minutes of each, eight hours (robotgpu_plan.md, the journal of Dec 6). LT6 (`laptop/lt6_chunk_funnel.zon`,
+// the funnel on) with the data no flow had: the minute's 60 s of dance, walk and run beside twelve minutes of get-ups
+// was all one ever learned. The trainer of Dec 6 holds the chunk chain in the takes' range (K3), and a rollout that
+// leaves it never ends a run (E8). Kept as the defaults are: 60 s rollouts, a curve point every 30 minutes, the four
+// simulated falls; the database untracked, as a flow alone wants (no tracker to copy it onto Geno for).
+// The takes read from lafan\, two folders up from this run's (the bench's), each cut from 2 s in to 1 s before its
+// end - their subjects spread, the minute's own (subject 2) left out; the get-ups LT6's cuts.
+// THE LENGTH BY COUNT, NOT BY THE CLOCK: the check (`00_lafan_check.zon`, Dec 6 19:47) timed the autoencoder at 23.5 ms
+// an update and ran it at 16.3, the flow at 49 and ran it at 92 (F16) - eight hours split by those timings run eleven,
+// and the queue ends a flow phase that outlives its deadline before it writes a rollout. 240,000 updates each: the
+// autoencoder some 65 minutes (N8's 70), the flow some 6.1 hours at the check's speed; the hours the clock of the
+// curve and the checkpoints alone.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 8,
+                .updates = 240000,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .funnel = .{ .share = 0.25 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                // The walks: 44,225 frames, 12.3 minutes.
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                // The runs and a sprint: 44,805 frames, 12.4 minutes.
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                // The dances: 40,083 frames, 11.1 minutes.
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                // The get-ups, LT6's cuts: 43,198 frames, 12.0 minutes.
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

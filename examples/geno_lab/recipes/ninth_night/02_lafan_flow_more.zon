@@ -1,0 +1,49 @@
+// THE NINTH NIGHT's CONTINUATION (Dec 6; Simon, through another session): the night's flow (`01_lafan_flow.zon`)
+// trained on for some two and a half hours, so that the morning compares the flow at eight hours with the flow at ten
+// and a half. Its autoencoder taken as it is and trained no further (`start_from`); its flow from the night's weights,
+// at a quarter of the rate the night started at - a continuation starts its schedule again at the peak, and N8's
+// resumed flow lost some seventy minutes climbing back from it (F15) - linear to zero over 105,000 updates, by count
+// (F16: a flow timed at 49 ms ran at 92). The same takes, falls, funnel and rollouts as 01 - the same 24 starts, under
+// the same `rollout_seed` (the default, 1, as 01's) - so that the two compare rollout for rollout. Run by
+// `run_more.bat` once the night is over, its dry run first. Its folder, more\02_lafan_flow_more on the bench: the
+// night's flow two folders up and across (runs\01_lafan_flow), the takes in lafan\ as the night's.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 2.5,
+                .updates = 105000,
+                .start_from = "../../runs/01_lafan_flow/flow.znet",
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .network = .{ .learning_rate = 2.5e-4 },
+                .funnel = .{ .share = 0.25 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

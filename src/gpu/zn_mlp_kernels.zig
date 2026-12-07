@@ -214,6 +214,7 @@ pub const kernels = [_][:0]const u8{
     "mean_flow_gradient",
     "goal_gain_free_rows",
     "goal_gain_free_target",
+    "line_flow_rows",
 };
 
 /// The kit's NATIVE kernels (the file's head): the dense products on tensor cores, bfloat16 operands and f32 sums -

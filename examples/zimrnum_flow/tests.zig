@@ -213,6 +213,8 @@ test "at t = 0 the exact row is the noise's own, and its velocity E[x1] - x - on
 }
 
 test "the exact velocity is -d_t F / p by central differences in t, wherever the path has mass" {
+    // Why: the mass left of x changes only by what crosses x, p v a unit of time, so d_t F_t(x) = -p_t(x) v(x, t) -
+    // the continuity equation, integrated up to x. A second road to v, apart from `computeRow`'s posterior mean.
     const mixture: Mixture = try twoBumpsMixture();
     // The step's own error is under 1e-5 here. zimrmath's erfc is good to 1.2e-7 and smooth in its argument, which
     // moves the difference by about 2e-4 at most where the density is 0.05.
@@ -335,6 +337,29 @@ test "one Euler step of the exact field lands every particle on E[x1]: a spike, 
     try expect(@abs(readout.distance_to_drawing - spike_distance) < 3.0e-3);
 }
 
+test "particles far behind the clock start again at their old places in the stream, not all at once" {
+    const mixture: Mixture = try gaussianMixture();
+    const tables: *exact.Tables = try endRowsTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *falling.StepField = try testing_allocator.create(falling.StepField);
+    defer testing_allocator.destroy(field);
+    field.* = .{ .step_count = 0, .velocities = undefined };
+    falling.fieldFromExact(tables, .one, .average_velocity, field);
+    const fall: *falling.Fall = try fallTwice(field);
+    defer testing_allocator.destroy(fall);
+    // Ten seconds unseen - four falls, a hidden tab - then one advance: every particle is far behind.
+    var generator: Random.DefaultPrng = .init(19);
+    fall.advance(field, generator.random(), 2.0 * falling.fall_seconds + 10.0);
+    // The starts still spread over a whole fall, as `restart` spread them; all at once they would not spread at all.
+    var earliest_start: f64 = fall.particles[0].start_seconds;
+    var latest_start: f64 = earliest_start;
+    for (fall.particles) |particle| {
+        earliest_start = @min(earliest_start, particle.start_seconds);
+        latest_start = @max(latest_start, particle.start_seconds);
+    }
+    try expect(latest_start - earliest_start > 0.9 * falling.fall_seconds);
+}
+
 test "one exact jump lands every particle on the transport map, the landings' ranks in order across the bins" {
     const mixture: Mixture = try gaussianMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
@@ -454,8 +479,8 @@ test "a pair splats into the two columns around its point at each row's time, it
         var row_count: f64 = 0.0;
         var row_sum: f64 = 0.0;
         for (count_row, sum_row) |count, sum| {
-            row_count += float64(count);
-            row_sum += float64(sum);
+            row_count += @as(f64, count);
+            row_sum += @as(f64, sum);
         }
         try expect(@abs(row_count - 1.0) < 1.0e-6);
         try expect(@abs(row_sum - displacement) < 1.0e-5);
@@ -545,4 +570,60 @@ test "a hundred thousand draws through the quantile table follow the drawing's c
     }
     const knot_share: f64 = 1.0 / float64(target.quantile_knot_count - 1);
     try expect(largest_distance < 1.949 / sqrt(draw_count) + knot_share);
+}
+
+/// The sorted pairing's tables, made from `independent`'s t = 1 row, on the heap: 400 KB.
+fn sortedTablesOf(independent: *const exact.Tables) !*exact.Tables {
+    const sorted: *exact.Tables = try testing_allocator.create(exact.Tables);
+    sorted.* = .{ .rows = undefined, .row_versions = @splat(null), .next_row = 0 };
+    exact.computeSortedRows(independent, sorted);
+    return sorted;
+}
+
+test "sorted pairs go straight: a Gaussian target's sorted field is its affine map's own, mu + (s - 1) x0" {
+    const mixture: Mixture = try gaussianMixture();
+    const tables: *exact.Tables = try endRowsTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const sorted: *exact.Tables = try sortedTablesOf(tables);
+    defer testing_allocator.destroy(sorted);
+    // Paired with its own landing T(x0) = mu + s x0, a noise's line is x = t mu + ((1 - t) + t s) x0: straight, its
+    // spread going straight from 1 to s - the independent pairing's goes as sqrt((1 - t)^2 + t^2 s^2) - and its slope
+    // mu + (s - 1) x0. T read from the t = 1 row is good to about 1e-3 at 2.5 spreads, and the velocity's error is that
+    // over the path's spread, (1 - t) + t s - at t = 1, over s: the bar is 4e-3, and 2e-3 for the rank.
+    const spread: f64 = gaussianSpread();
+    for ([_]usize{ 0, 16, 32, 48, 64 }) |row_index| {
+        const time: f64 = exact.rowTime(row_index);
+        const path_spread: f64 = (1.0 - time) + time * spread;
+        const row: *const exact.Row = &sorted.rows[row_index];
+        for (row.velocities, row.cumulatives, 0..) |velocity, cumulative, column_index| {
+            const noise_x: f64 = (exact.columnX(column_index) - time * gaussian_mean) / path_spread;
+            const is_in_bulk: bool = @abs(noise_x) <= 2.5;
+            if (!is_in_bulk) {
+                continue;
+            }
+            try expect(@abs(velocity - (gaussian_mean + (spread - 1.0) * noise_x)) < 4.0e-3);
+            try expect(@abs(cumulative - target.normalCumulative(noise_x)) < 2.0e-3);
+        }
+    }
+}
+
+test "sorted pairs leave the noise where it is: with N(0, 1) drawn, nothing moves" {
+    var drawing: Drawing = .twoBumps();
+    drawing.drawGaussian();
+    const mixture: Mixture = Mixture.of(drawing) orelse return error.NothingDrawn;
+    const tables: *exact.Tables = try endRowsTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const sorted: *exact.Tables = try sortedTablesOf(tables);
+    defer testing_allocator.destroy(sorted);
+    // T is the identity, so every line stands still and every velocity is zero - where independent pairs, on the same
+    // target, narrow the cloud to 0.71 and widen it back (1.2's gotcha). The board's ends cut 3e-5 of the noise's mass
+    // from each tail of the drawing, which moves T by 3e-5 / phi(x): within two spreads, under 6e-4.
+    for ([_]usize{ 0, 16, 32, 48, 64 }) |row_index| {
+        for (sorted.rows[row_index].velocities, 0..) |velocity, column_index| {
+            const is_in_bulk: bool = @abs(exact.columnX(column_index)) <= 2.0;
+            if (is_in_bulk) {
+                try expect(@abs(velocity) < 2.0e-3);
+            }
+        }
+    }
 }

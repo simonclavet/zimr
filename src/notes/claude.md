@@ -434,8 +434,10 @@ sandbox (2 cores, 8 GB), where a gate took ~15 minutes and `robot_tests` compile
                                                            Zig's own backend: robot_lab 40 s (495 tests, two
                                                            processes), character_flow 10 s - seconds to compile
     zbuild test-gpu_learn_tests -Dtest-optimize=Debug -Dtest-llvm=true -Dtest-filter=...
-                                                           the kit's roots need LLVM (Zig's own backend
-                                                           miscompiles them, Nov 17): 30 s and more
+                                                           the kit's roots need LLVM here (Zig's own backend
+                                                           miscompiled them, Nov 17; on Windows it runs them since
+                                                           Dec 6 - `robotgpu.wholeArena`, the test plan's journal):
+                                                           30 s and more
     zig build test-fast -Dfast-root=src/robot_tests.zig -Dtest-llvm=true -Dtest-filter=... --summary all
                                                            THE ROBOT FAMILY's ROOT IN ONE COMPILE (5 min, 4 GB at
                                                            its peak, Dec 5): the kit's tests, the trainer's and
@@ -3710,6 +3712,10 @@ column holds the translation, which was the assumption that produced the wrong a
   If something is missing, ASK — don't hunt the network.
 
 ## ★ THE TEST SUITE BUILDS ReleaseSafe, AND THAT IS A DELIBERATE CHOICE
+
+(The engine's binary, `src/tests.zig`. Since Dec 6 the fast tier's roots build Debug by default, on Zig's own
+backend on x86-64 Windows: there the compile was the cost - the robot union 10 s against 5 to 11 minutes - and the
+slow builds stay ReleaseSafe. D11 in `test_build_everything_plan.md`.)
 
 Debug and ReleaseSafe both keep every safety check — bounds, overflow, undefined reads — which
 is the part that matters. What differs is speed, and the speed is not a luxury:

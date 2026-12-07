@@ -9132,6 +9132,75 @@ fn runFitDeviceCheck(
     return largest_gap;
 }
 
+/// THE LINE FLOW's ROWS CHECKED (`runLineFlowRowsCheck`): a coarse table of knots (`lineFlowRowsOn` says why), a
+/// page's batch of rows, one seed.
+const line_flow_knots: u32 = 65;
+const line_flow_rows_checked: u32 = 1024;
+const line_flow_seed: u32 = 20261206;
+
+/// THE LINE FLOW's ROWS ON `pipe` (`line_flow_rows`, zimrnum_flow's kernel): a curved table, its knots c^3 + c / 2 at
+/// c = 2 share - 1, rising, and the rows the kernel lays from it, their inputs then their targets, read back. Owned by
+/// the caller. WHY CURVED AND COARSE: on a straight table every pair of knots, extended, is the same line, so a
+/// device reading the wrong pair would pass; on this curve, knots 1/32 apart, the wrong pair is off by up to 6e-3 -
+/// hundreds of times the bar - where a draw a device rounds differently moves a row by about 1e-6.
+fn lineFlowRowsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp), sorted_flag: u32) ![]f32 {
+    var layout: kit_mlp.KitLayout = .{};
+    const table_at: u32 = layout.reserveActs(line_flow_knots);
+    const rows_at: u32 = layout.reserveActs(line_flow_rows_checked * zn_mlp.line_flow_row_width);
+    const targets_at: u32 = layout.reserveActs(line_flow_rows_checked);
+    layout.requireFitsKit(zn_mlp);
+    var table: [line_flow_knots]f32 = undefined;
+    for (&table, 0..) |*knot, knot_index| {
+        const centred: f32 = 2.0 * float(knot_index) / float(line_flow_knots - 1) - 1.0;
+        knot.* = centred * centred * centred + 0.5 * centred;
+    }
+    pipe.uploadAt(.acts, table_at, &table);
+    pipe.params = .{
+        .rows = line_flow_rows_checked,
+        .lat_seed = line_flow_seed,
+        .x_off = table_at,
+        .count = line_flow_knots,
+        .y_off = rows_at,
+        .t_off = targets_at,
+        .line_flow_sorted = sorted_flag,
+    };
+    pipe.run("line_flow_rows", line_flow_rows_checked);
+    // The targets follow the rows in acts, so one range holds everything the kernel laid.
+    const laid_count: u32 = line_flow_rows_checked * (zn_mlp.line_flow_row_width + 1);
+    const laid: []f32 = try gpa.alloc(f32, laid_count);
+    errdefer gpa.free(laid);
+    var request: z.Compute(zn_mlp).RangeRequest(.acts) = try pipe.requestRange(gpa, .acts, rows_at, laid_count);
+    request.wait(laid);
+    return laid;
+}
+
+/// ZIMRNUM_FLOW's ROWS KERNEL ON THE DEVICE (its plan's S2a): `line_flow_rows` on the device and on the twin from one
+/// table and one seed, at random and sorted, every number it lays compared. Its draws take a logarithm and a cosine,
+/// and its sorted shares an erfc, all of which a device may round differently in the last bit, so the measure is the
+/// kit's relative gap, not equality. Prints each pairing's gap; returns the largest.
+fn runLineFlowRowsCheck(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+) !f32 {
+    var on_device: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
+    defer on_device.deinit();
+    var twin: z.Compute(zn_mlp) = .initCpu();
+    defer twin.deinit();
+    var largest_gap: f32 = 0;
+    for ([_]u32{ 0, 1 }) |sorted_flag| {
+        const device_rows: []f32 = try lineFlowRowsOn(gpa, &on_device, sorted_flag);
+        defer gpa.free(device_rows);
+        const twin_rows: []f32 = try lineFlowRowsOn(gpa, &twin, sorted_flag);
+        defer gpa.free(twin_rows);
+        const gap: f32 = latent_kit.largestRelativeGap(device_rows, twin_rows);
+        const pairing_name: []const u8 = if (sorted_flag == 1) "sorted" else "at random";
+        print("vk-host-test: zimrnum_flow's rows kernel, pairs {s}: {e:.2}\n", .{ pairing_name, gap });
+        largest_gap = @max(largest_gap, gap);
+    }
+    return largest_gap;
+}
+
 /// The numbers not zero in every buffer of `pipe`, as far as a kernel check reaches (`latent_kit.kernelCheckReach`):
 /// read by range requests, each copied after every write and dispatch so far.
 fn countNumbersReached(gpa: Allocator, pipe: *z.Compute(zn_mlp)) !usize {
@@ -10302,6 +10371,13 @@ test "zimrnum_fit's device check: a fresh network by SGD agrees with the twin at
     defer timer.report();
     const opened: TestDevice = try .open();
     try expect(kitMatches(try runFitDeviceCheck(testing.allocator, opened.device, opened.queue)));
+}
+
+test "zimrnum_flow's rows kernel lays on the device the rows it lays on the twin, at random and sorted" {
+    const timer: TestTimer = .start("zimrnum_flow's rows kernel");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try expect(kitMatches(try runLineFlowRowsCheck(testing.allocator, opened.device, opened.queue)));
 }
 
 test "robotgpu probe's reductions are the twin's within rounding, and repeat exactly" {

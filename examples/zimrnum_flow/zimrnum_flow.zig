@@ -1,13 +1,14 @@
-//! zimrnum_flow - draw a density and watch the noise flow into it (`src/notes/zimrnum_flow_plan.md`).
+//! zimrnum_flow - FLOW MATCHING, SEEN IN ONE DIMENSION (`src/notes/zimrnum_flow_plan.md`).
 //!
-//! A Galton board you program by drawing the pile you want: particles fall from the noise, N(0, 1), through a velocity
-//! field into bins under your drawing. Being written stage by stage - today (S1c-ii) the fall through the exact answer
-//! (`exact.zig`) or through counting (`counting.zig`, flow matching with a table for a network), in 1 to 64 steps,
-//! each along the velocity (Euler) or, for the exact answer, the average velocity (a jump) (`falling.zig`), over the
-//! field's density or velocity and the exact paths: drag across the bins to reshape the drawing, and the bars of the
-//! landings follow it, coloured by where each particle started - blue at the noise's left, red at its right - while
-//! the map, under the panel's readouts, sets each landing against the transport map. The exact answer is kept up with
-//! the drawing a few rows a frame, within a budget, so the frame never waits for the whole grid.
+//! A Galton board you program by drawing the pile you want:
+//!   - dots start at the top, t = 0, as draws of the noise N(0, 1), and fall to t = 1 through a velocity field;
+//!   - they land in bars under the density you draw - the field is right when the bars fill it;
+//!   - a dot's colour is where it started, and the colours land in order: the optimal transport map;
+//!   - the field is worked out exactly, or counted from noise-to-data pairs - flow matching with a table for a
+//!     network - and crossed in 1 to 64 Euler steps, or in exact jumps.
+//! The files: `target.zig` the drawing and its mixture; `exact.zig` the exact field; `counting.zig` the counted one;
+//! `falling.zig` the dots, the sampler and the readouts; this file the page. The exact field is kept up with the
+//! drawing a few rows a frame, within a budget, so a frame never waits for the whole grid.
 
 const std = @import("std");
 const z = @import("zimr");
@@ -27,7 +28,6 @@ const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const exp = zm.exp;
-const float = zm.float;
 const float64 = zm.float64;
 const lerp = zm.lerp;
 const sqrt = zm.sqrt;
@@ -50,6 +50,11 @@ const floor_draw_count: u32 = 64;
 /// few of them.
 const pairs_per_frame: usize = 2048;
 const counting_memory_seconds: f64 = 2.0;
+/// THE PAIRS ON SHOW: this many of the newest counted pairs drawn as straight lines, a few of each frame's taken in -
+/// so a line stays about half a second instead of flickering away every frame - faint behind the dots.
+const shown_pair_capacity: usize = 256;
+const pairs_shown_per_frame: usize = 8;
+const pair_alpha: u8 = 70;
 /// The board's height given to the fall; the bins have the rest.
 const fall_share: f32 = 0.62;
 /// The fall's time axis: the plot's y is -t, so t runs down from 0 at the top; its ticks are relabelled.
@@ -62,10 +67,10 @@ const particle_radius: f32 = 2.0;
 /// speed that colours a velocity cell fully, half the board's width a unit of time.
 const background_alpha: f64 = 120.0;
 const velocity_scale: f64 = 4.0;
-/// THE EXACT PATHS: this many iso-quantile lines, their quantiles evenly spread from the lowest share to the highest.
+/// THE EXACT PATHS: this many iso-quantile lines, their ranks evenly spread from the lowest to the highest.
 const path_count: usize = 21;
-const path_lowest_share: f64 = 0.025;
-const path_highest_share: f64 = 0.975;
+const path_lowest_rank: f64 = 0.025;
+const path_highest_rank: f64 = 0.975;
 const path_alpha: u8 = 150;
 /// The bars let the drawing's curve show through them.
 const bar_alpha: u8 = 150;
@@ -75,23 +80,44 @@ const frame_average_rate: f32 = 0.05;
 const dropped_frame_ms: f32 = 21.0;
 /// The drawing's colour, as zimrnum_fit's.
 const drawing_color: Color = .{ .r = 96, .g = 165, .b = 250, .a = 255 };
+/// THE GUIDE's TEXT (`drawGuide`): what the board shows, why the colours matter, what flow matching is, what to try.
+const guide_the_fall: []const u8 = "Each dot starts at the top (t = 0) as a random draw of the bell curve N(0, 1) - " ++
+    "the noise - and falls to the bottom (t = 1), pushed sideways by a velocity field. The bars under your drawing " ++
+    "are where the dots land: the field is right when they fill your curve.";
+const guide_the_colours: []const u8 = "A dot's colour is where it started: blue at the noise's left, red at its " ++
+    "right. No dot ever passes another, so the colours land in order - in one dimension that order is the optimal " ++
+    "transport map, plotted at the bottom.";
+const guide_flow_matching: []const u8 = "Flow matching makes the field from pairs: a start x0 from the noise and " ++
+    "an end x1 from your drawing, joined by a straight line - tick 'the pairs' to see some. The velocity at a point " ++
+    "is the average slope x1 - x0 of the lines through it. The lines cross freely; the flow they average never " ++
+    "lets one dot pass another. Exact works that average out; counted averages random pairs in a grid - what a " ++
+    "network would learn.";
+const guide_what_to_try: []const u8 = "Try 1 step with Euler: every dot lands on your drawing's mean. Then jumps: " ++
+    "each lands where it should. Then sort the pairs: the paths go straight, and even 1 Euler step lands right.";
 
 /// WHAT THE FALL SHOWS BEHIND ITS PARTICLES of the field it reads (the plan's 4.2).
 const Background = enum(i32) { density = 0, velocity = 1, none = 2 };
 /// WHERE THE FALL's FIELD COMES FROM (the plan's 4.10): the exact answer, or counting.
 const FieldSource = enum(i32) { exact = 0, counted = 1 };
+/// HOW THE PAIRS ARE MADE (the plan's 4.4, D7): each start with any end of the drawing - flow matching as it is
+/// trained - or with its own landing, T(x0).
+const Pairing = enum(i32) { independent = 0, sorted = 1 };
 
 const State = struct {
     font: z.Font,
     ui_host: z.UiHost,
-    /// The drawing, and its mixture: the last one with any mass - a drawing wiped to nothing keeps the one before.
+    /// The drawing, and its mixture: the last one with any mass - a drawing wiped to nothing keeps the one before, and
+    /// says so (`keepExactFresh` sets the flag; a stroke later in the frame does not move it).
     drawing: target.Drawing,
     mixture: target.Mixture,
-    /// The exact answer, refreshed a few rows a frame (`keepExactFresh`).
+    drawing_is_empty: bool,
+    /// The exact answer, refreshed a few rows a frame (`keepExactFresh`) - and the sorted pairing's, made whole from
+    /// its t = 1 row whenever that row changes (`keepSortedFresh`).
     tables: exact.Tables,
-    /// THE FALL (`falling.zig`): its field - 64 Euler steps through the exact answer - its particles and landings, and
-    /// the generator of their noise. It starts once every row of the exact answer has been computed: before that,
-    /// rows hold no numbers at all.
+    sorted_tables: exact.Tables,
+    /// THE FALL (`falling.zig`): its field - K steps through the field's source - its particles and landings, and the
+    /// generator of their noise. It starts once every row of the exact answer has been computed: before that, rows
+    /// hold no numbers at all.
     field: falling.StepField,
     fall: falling.Fall,
     fall_has_started: bool,
@@ -102,18 +128,27 @@ const State = struct {
     along: falling.Along,
     wanted_steps: falling.Steps,
     wanted_along: falling.Along,
-    /// The field's source, and the panel's wish for it, taken up as the sampler's is.
+    /// The field's source and the pairing, and the panel's wishes for them, taken up as the sampler's is.
     source: FieldSource,
     wanted_source: FieldSource,
+    pairing: Pairing,
+    wanted_pairing: Pairing,
     /// COUNTING (`counting.zig`), always under way: the table, the quantile table its pairs draw the drawing through -
     /// made again whenever the drawing has changed - and the counted field's gap to the exact one, read with the
     /// landings.
     counting_table: counting.Table,
     quantile_table: target.QuantileTable,
     field_gap: f64,
-    /// What the fall shows behind its particles, and whether it draws the exact paths.
+    /// What the fall shows behind its particles, whether it draws the exact paths, and whether the guide is open.
     background: Background,
     shows_exact_paths: bool,
+    shows_guide: bool,
+    /// THE PAIRS ON SHOW: the newest few counted pairs' x0 and x1, in a ring - the next slot is the number taken so
+    /// far, modulo the ring's size - and whether to draw them.
+    shown_noise_xs: [shown_pair_capacity]f64,
+    shown_data_xs: [shown_pair_capacity]f64,
+    shown_pairs_taken: usize,
+    shows_pairs: bool,
     /// The landings read against the exact answer (`falling.readLandings`), the room it sorts them in, and the frames
     /// since the last reading.
     readout: falling.Readout,
@@ -153,7 +188,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .ui_host = z.UiHost.init(gpa, font),
         .drawing = drawing,
         .mixture = mixture,
+        .drawing_is_empty = false,
         .tables = undefined,
+        .sorted_tables = undefined,
         .field = undefined,
         .fall = undefined,
         .fall_has_started = false,
@@ -164,11 +201,18 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .wanted_along = .velocity,
         .source = .exact,
         .wanted_source = .exact,
+        .pairing = .independent,
+        .wanted_pairing = .independent,
         .counting_table = undefined,
         .quantile_table = quantile_table,
         .field_gap = 0.0,
         .background = .density,
         .shows_exact_paths = true,
+        .shows_guide = true,
+        .shown_noise_xs = undefined,
+        .shown_data_xs = undefined,
+        .shown_pairs_taken = 0,
+        .shows_pairs = false,
         .readout = .{
             .bin_counts = @splat(0),
             .bin_rank_sums = @splat(0.0),
@@ -202,6 +246,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .worst_frame_ms = 0.0,
     };
     s.tables.reset();
+    s.sorted_tables.reset();
     s.counting_table.clear();
 }
 
@@ -216,7 +261,9 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn keepExactFresh(s: *State) bool {
     const drawing_has_changed: bool = s.drawing.version != s.mixture.version;
     if (drawing_has_changed) {
-        if (target.Mixture.of(s.drawing)) |mixture| {
+        const new_mixture: ?target.Mixture = target.Mixture.of(s.drawing);
+        s.drawing_is_empty = new_mixture == null;
+        if (new_mixture) |mixture| {
             s.mixture = mixture;
         }
     }
@@ -232,19 +279,61 @@ fn keepExactFresh(s: *State) bool {
     return has_refreshed;
 }
 
+/// THE SORTED PAIRING KEPT UP: its rows made again, all at once - they follow from straight lines and cost little -
+/// whenever the exact answer's t = 1 row, the T they read, is newer than the one they were made from. Says whether
+/// they were.
+fn keepSortedFresh(s: *State) bool {
+    const end_version: ?u32 = s.tables.row_versions[exact.step_rows];
+    const sorted_version: ?u32 = s.sorted_tables.row_versions[exact.step_rows];
+    const has_end_row: bool = end_version != null;
+    if (!has_end_row) {
+        return false;
+    }
+    const is_fresh: bool = sorted_version != null and sorted_version.? == end_version.?;
+    if (is_fresh) {
+        return false;
+    }
+    exact.computeSortedRows(&s.tables, &s.sorted_tables);
+    return true;
+}
+
+/// THE EXACT ANSWER FOR THE PAIRING the fall reads: the independent pairs' or the sorted pairs'.
+fn pairingTables(s: *const State) *const exact.Tables {
+    return switch (s.pairing) {
+        .independent => &s.tables,
+        .sorted => &s.sorted_tables,
+    };
+}
+
 /// COUNTING EACH FRAME (the plan's 4.5): the table faded by the frame's share of its memory, then `pairs_per_frame`
 /// fresh pairs splatted - a noise, and a draw of the drawing through the quantile table, made again first if the
-/// drawing has changed. Always under way, so that a switch to the counted field finds it counted.
+/// drawing has changed; sorted, the noise's own landing instead - the first few of them also kept on show. Always
+/// under way, so that a switch to the counted field finds it counted.
 fn countPairs(s: *State, frame_seconds: f32) void {
     const quantile_table_is_stale: bool = s.quantile_table.version != s.mixture.version;
     if (quantile_table_is_stale) {
         s.quantile_table = .of(s.mixture);
     }
-    const fade_factor: f32 = float(exp(-float64(frame_seconds) / counting_memory_seconds));
+    const elapsed_seconds: f64 = frame_seconds;
+    const fade_factor: f32 = @floatCast(exp(-elapsed_seconds / counting_memory_seconds));
     s.counting_table.fade(fade_factor);
     const random: Random = s.generator.random();
-    for (0..pairs_per_frame) |_| {
-        s.counting_table.splatPair(random.floatNorm(f64), s.quantile_table.draw(random.float(f64)));
+    for (0..pairs_per_frame) |pair_index| {
+        const noise_x: f64 = random.floatNorm(f64);
+        // The data a noise is paired with: a draw of its own, or - sorted - its own landing, T(x0) = Q(Phi(x0)).
+        const data_rank: f64 = switch (s.pairing) {
+            .independent => random.float(f64),
+            .sorted => target.normalCumulative(noise_x),
+        };
+        const data_x: f64 = s.quantile_table.draw(data_rank);
+        s.counting_table.splatPair(noise_x, data_x);
+        const is_shown: bool = pair_index < pairs_shown_per_frame;
+        if (is_shown) {
+            const slot: usize = s.shown_pairs_taken % shown_pair_capacity;
+            s.shown_noise_xs[slot] = noise_x;
+            s.shown_data_xs[slot] = data_x;
+            s.shown_pairs_taken += 1;
+        }
     }
 }
 
@@ -272,30 +361,37 @@ fn measureTheFloor(s: *State) void {
     s.floor_count += 1;
 }
 
-/// THE FIELD THE FALL READS, made from its source: the exact answer, along the velocity or the average velocity; or
-/// the counts, along the velocity alone.
+/// THE FIELD THE FALL READS, made from its source: the exact answer for the pairing, along the velocity or the average
+/// velocity; or the counts, along the velocity alone.
 fn makeTheField(s: *State) void {
     switch (s.source) {
-        .exact => falling.fieldFromExact(&s.tables, s.steps, s.along, &s.field),
+        .exact => falling.fieldFromExact(pairingTables(s), s.steps, s.along, &s.field),
         .counted => counting.eulerFieldFromCounts(&s.counting_table, s.steps, &s.field),
     }
 }
 
 /// THE FALL RUN (the plan's 4.6): started once every exact row has been computed for the drawing - before that, rows
-/// hold no numbers - and started afresh when the panel wants another sampler or source, as the landings belong to
-/// the old one; its field made again whenever its source has changed - an exact row refreshed, or a frame counted;
-/// every particle advanced to `now_seconds`; the landings read every few frames.
+/// hold no numbers - and started afresh when the panel wants another sampler, source or pairing, as the landings
+/// belong to the old one; its field made again whenever its source has changed - an exact row refreshed, or a frame
+/// counted; every particle advanced to `now_seconds`; the landings read every few frames.
 fn runTheFall(s: *State, rows_have_changed: bool, now_seconds: f64) void {
     const every_row_is_computed: bool = s.tables.freshRowCount(s.mixture.version) == exact.time_rows;
     const sampler_is_wanted_otherwise: bool = s.wanted_steps != s.steps or s.wanted_along != s.along;
-    const fall_is_wanted_otherwise: bool = sampler_is_wanted_otherwise or s.wanted_source != s.source;
+    const field_is_wanted_otherwise: bool = s.wanted_source != s.source or s.wanted_pairing != s.pairing;
+    const fall_is_wanted_otherwise: bool = sampler_is_wanted_otherwise or field_is_wanted_otherwise;
     const is_time_to_start: bool = !s.fall_has_started and every_row_is_computed;
     const is_time_to_restart: bool = s.fall_has_started and fall_is_wanted_otherwise;
     const field_has_changed: bool = rows_have_changed or s.source == .counted;
     if (is_time_to_start or is_time_to_restart) {
+        // The other pairing's counts would linger for the memory's seconds: count afresh.
+        const pairing_has_changed: bool = s.wanted_pairing != s.pairing;
+        if (pairing_has_changed) {
+            s.counting_table.clear();
+        }
         s.steps = s.wanted_steps;
         s.along = s.wanted_along;
         s.source = s.wanted_source;
+        s.pairing = s.wanted_pairing;
         makeTheField(s);
         s.fall.restart(&s.field, s.generator.random(), now_seconds);
         s.fall_has_started = true;
@@ -316,7 +412,7 @@ fn runTheFall(s: *State, rows_have_changed: bool, now_seconds: f64) void {
         measureTheFloor(s);
         const is_counted: bool = s.source == .counted;
         if (is_counted) {
-            s.field_gap = counting.fieldGap(&s.counting_table, &s.tables);
+            s.field_gap = counting.fieldGap(&s.counting_table, pairingTables(s));
         }
         s.frames_since_readout = 0;
     }
@@ -397,8 +493,8 @@ fn backgroundColor(
     }
 }
 
-/// ONE STEP ROW OF THE FIELD THE FALL READS, its density and its velocity at every column: the exact answer's, or the
-/// counts'.
+/// ONE STEP ROW OF THE FIELD THE FALL READS, its density and its velocity at every column: the exact answer's for the
+/// pairing, or the counts'.
 fn sourceRow(
     s: *const State,
     row_index: usize,
@@ -407,8 +503,8 @@ fn sourceRow(
 ) void {
     switch (s.source) {
         .exact => {
-            out_densities.* = s.tables.rows[row_index].densities;
-            out_velocities.* = s.tables.rows[row_index].velocities;
+            out_densities.* = pairingTables(s).rows[row_index].densities;
+            out_velocities.* = pairingTables(s).rows[row_index].velocities;
         },
         .counted => {
             counting.rowDensities(&s.counting_table, row_index, out_densities);
@@ -468,18 +564,19 @@ fn drawFallBackground(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
 }
 
 /// THE EXACT PATHS (the plan's 4.4): `path_count` iso-quantile lines, each the noise's quantile q carried down -
-/// F_t^-1(q) at every row - the road the exact flow takes a particle of rank q along. Drawn under the particles: at
-/// 64 steps they ride the roads; at one jump each takes the chord, leaving its road and meeting it again at the end.
+/// F_t^-1(q) at every row - the road the exact flow takes a particle of rank q along; sorted, the pairs' own straight
+/// lines. Drawn under the particles: at 64 steps they ride the roads; at one jump each takes the chord, leaving its
+/// road and meeting it again at the end.
 fn drawExactPaths(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
     var path_color: Color = z.colors.slate_200;
     path_color.a = path_alpha;
-    const share_step: f64 = (path_highest_share - path_lowest_share) / float64(path_count - 1);
+    const rank_step: f64 = (path_highest_rank - path_lowest_rank) / float64(path_count - 1);
     for (0..path_count) |path_index| {
-        const share: f64 = path_lowest_share + share_step * float64(path_index);
-        const start_x: f64 = exact.quantileOfRow(&s.tables.rows[0], share);
+        const rank: f64 = path_lowest_rank + rank_step * float64(path_index);
+        const start_x: f64 = exact.quantileOfRow(&pairingTables(s).rows[0], rank);
         var previous_pixel: Vec2 = s.fall_plot_state.plotToPixels(.{ start_x, 0.0 });
         for (1..exact.time_rows) |row_index| {
-            const path_x: f64 = exact.quantileOfRow(&s.tables.rows[row_index], share);
+            const path_x: f64 = exact.quantileOfRow(&pairingTables(s).rows[row_index], rank);
             const pixel: Vec2 = s.fall_plot_state.plotToPixels(.{ path_x, -exact.rowTime(row_index) });
             draw_list.addLine(u.drawListAllocator(), previous_pixel, pixel, path_color.toWire(), 1.0);
             previous_pixel = pixel;
@@ -487,16 +584,34 @@ fn drawExactPaths(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
     }
 }
 
-/// THE FALL's PLOT: x across, time down from 0 at the top to 1 at the bottom; behind the particles the exact answer's
-/// density or velocity and its paths, as the panel's Show asks; each particle a dot in its rank's colour - all drawn
-/// into the window's draw list over the plot.
+/// THE PAIRS (the plan's 4.2): the newest counted pairs as straight lines from x0 at the top to x1 at the bottom, each
+/// faint in its start's colour - the lines whose average slope is the velocity. They cross one another freely; the
+/// flow they average never lets one dot pass another.
+fn drawPairs(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
+    const shown_count: usize = @min(s.shown_pairs_taken, shown_pair_capacity);
+    for (s.shown_noise_xs[0..shown_count], s.shown_data_xs[0..shown_count]) |noise_x, data_x| {
+        const is_on_the_board: bool = @abs(noise_x) < target.highest_x;
+        if (!is_on_the_board) {
+            continue;
+        }
+        const start: Vec2 = s.fall_plot_state.plotToPixels(.{ noise_x, 0.0 });
+        const end: Vec2 = s.fall_plot_state.plotToPixels(.{ data_x, -1.0 });
+        var color: Color = rankColor(target.normalCumulative(noise_x));
+        color.a = pair_alpha;
+        draw_list.addLine(u.drawListAllocator(), start, end, color.toWire(), 1.0);
+    }
+}
+
+/// THE FALL's PLOT: x across, time down from 0 at the top to 1 at the bottom; behind the particles the field's density
+/// or velocity, the exact paths and the pairs, as the panel's "Behind the dots" asks; each particle a dot in its
+/// rank's colour - all drawn into the window's draw list over the plot.
 fn drawFall(u: ui.Ui, s: *State, size: Vec2, now_seconds: f64) void {
     // An untitled plot's hit target has one id; the bins' plot has it, so this one is pushed apart (zimrnum_fit's).
     u.pushId("the fall");
     defer u.popId();
     plot_ui.show(u, &s.fall_plot_state, size, &.{}, .{
         .interactive = false,
-        .y_label = "time",
+        .y_label = "time t - from the noise (0) down to your drawing (1)",
         .y_tick_values = &time_tick_values,
         .y_tick_labels = &time_tick_labels,
     });
@@ -510,6 +625,9 @@ fn drawFall(u: ui.Ui, s: *State, size: Vec2, now_seconds: f64) void {
     }
     if (s.shows_exact_paths) {
         drawExactPaths(u, s, draw_list);
+    }
+    if (s.shows_pairs) {
+        drawPairs(u, s, draw_list);
     }
     for (&s.fall.particles) |*particle| {
         if (particle.boardPoint(s.field.step_count, now_seconds)) |board_point| {
@@ -588,7 +706,7 @@ fn drawBins(u: ui.Ui, s: *State, size: Vec2) void {
     };
     plot_ui.show(u, &s.bins_plot_state, size, &drawing_series, .{
         .interactive = false,
-        .x_label = "x - drag across to draw",
+        .x_label = "x - drag to draw; bars: where the dots landed, coloured by where they started",
         .y_label = "density",
     });
     drawWithThePointer(u, s);
@@ -649,53 +767,83 @@ fn drawMap(u: ui.Ui, s: *State) void {
     }
 }
 
-/// THE SAMPLER's CONTROLS (the plan's 4.10): K from a list of the powers of two - a slider would show the power, not K,
-/// as `SliderOpts.fmt` is not honoured, and seven radio buttons would not fit across the panel - and the step along
-/// the velocity or the average velocity. Only a wish: `runTheFall` takes it up on the next frame.
+/// HOW THE DOTS CROSS - the sampler (the plan's 4.10): K steps from a list of the powers of two - a slider would show
+/// the power, not K, as `SliderOpts.fmt` is not honoured, and seven radio buttons would not fit across the panel -
+/// each along the velocity or the average velocity, with a line saying which. Only a wish: `runTheFall` takes it up
+/// on the next frame.
 fn drawSampler(u: ui.Ui, s: *State) void {
-    u.separatorText("Sampler");
+    u.separatorText("How the dots cross");
     var steps_index: i32 = @backingInt(s.wanted_steps);
     if (u.combo("steps", &steps_index, &step_labels, .{})) {
         s.wanted_steps = @fromBackingInt(@intCast(steps_index));
     }
+    u.setItemTooltip("how many steps each dot takes from t = 0 to t = 1", .{});
     var along_choice: i32 = @backingInt(s.wanted_along);
-    _ = u.radioButton("Euler (velocity)", &along_choice, @backingInt(falling.Along.velocity));
-    // Counting keeps no average velocity: jumps are the exact answer's alone.
+    _ = u.radioButton("Euler", &along_choice, @backingInt(falling.Along.velocity));
+    u.setItemTooltip("each step follows the velocity at the step's start: few steps cut the corners", .{});
+    u.sameLine(.{});
+    // Counting keeps no average velocity: jumps are the exact field's alone.
     const jumps_are_offered: bool = s.wanted_source == .exact;
     u.beginDisabled(!jumps_are_offered);
-    _ = u.radioButton("jumps (average velocity)", &along_choice, @backingInt(falling.Along.average_velocity));
+    _ = u.radioButton("jumps", &along_choice, @backingInt(falling.Along.average_velocity));
     u.endDisabled();
+    u.setItemTooltip("each step goes straight to where the exact path is at the step's end: the average velocity " ++
+        "over the step, what mean flows learn", .{});
     if (!jumps_are_offered) {
         along_choice = @backingInt(falling.Along.velocity);
     }
     s.wanted_along = @fromBackingInt(@intCast(along_choice));
+    const along_hint: []const u8 = if (!jumps_are_offered)
+        "Euler only: jumps need the exact field"
+    else switch (s.wanted_along) {
+        .velocity => "each step: the velocity at its start",
+        .average_velocity => "each step lands on the true path",
+    };
+    u.textDisabled("{s}", .{along_hint});
 }
 
-/// THE FIELD's SOURCE (the plan's 4.10): the exact answer or counting - a change starts the fall afresh - and, while
-/// counted, the table emptied on asking.
+/// THE VELOCITY FIELD's SOURCE (the plan's 4.10): worked out exactly, or counted from pairs; the pairs made at random
+/// or sorted - either change starts the fall afresh - and, while counted, how far the counts are from the exact
+/// field, and a button to empty them.
 fn drawFieldSource(u: ui.Ui, s: *State) void {
-    u.separatorText("Field");
+    u.separatorText("Velocity field");
     var source_choice: i32 = @backingInt(s.wanted_source);
-    _ = u.radioButton("exact", &source_choice, @backingInt(FieldSource.exact));
-    u.sameLine(.{});
-    _ = u.radioButton("counted", &source_choice, @backingInt(FieldSource.counted));
+    _ = u.radioButton("exact (worked out)", &source_choice, @backingInt(FieldSource.exact));
+    u.setItemTooltip("the average slope E[x1 - x0 | x_t = x] of the pairs' lines, worked out in closed form", .{});
+    _ = u.radioButton("counted (from pairs)", &source_choice, @backingInt(FieldSource.counted));
+    u.setItemTooltip("2,048 random pairs a frame splatted into a 64 x 256 grid, each cell the mean slope of the " ++
+        "lines through it: flow matching with one number per cell instead of a network", .{});
     s.wanted_source = @fromBackingInt(source_choice);
-    const is_counted: bool = s.wanted_source == .counted;
+    var pairing_choice: i32 = @backingInt(s.wanted_pairing);
+    _ = u.radioButton("pairs at random", &pairing_choice, @backingInt(Pairing.independent));
+    u.setItemTooltip("each start x0 joined to any point x1 of your drawing: flow matching as it is trained", .{});
+    u.sameLine(.{});
+    _ = u.radioButton("sorted", &pairing_choice, @backingInt(Pairing.sorted));
+    u.setItemTooltip("each start joined to its own landing T(x0) - minibatch optimal transport, in one dimension a " ++
+        "sort: the lines never cross, so they are the paths - straight, and one Euler step lands right", .{});
+    s.wanted_pairing = @fromBackingInt(pairing_choice);
+    const is_counted: bool = s.source == .counted;
     if (is_counted) {
-        if (u.button("Count afresh", .{})) {
+        u.text("  counted vs exact: {d:.4}", .{s.field_gap});
+        u.setItemTooltip("the RMS distance between the counted and the exact velocity, weighted by where the dots " ++
+            "are: it falls as pairs come in", .{});
+        if (u.button("Clear the counts", .{})) {
             s.counting_table.clear();
         }
+        u.setItemTooltip("empty the grid: the dots fall straight down until it fills again", .{});
     }
 }
 
-/// WHAT THE FALL SHOWS (the plan's 4.10): behind the particles, the exact answer's density, its velocity - with which
-/// colour carries which way - or nothing; and the exact paths, or not.
+/// BEHIND THE DOTS (the plan's 4.10): the field's density, its velocity - with which colour carries which way - or
+/// nothing; the exact paths, or not; the pairs, or not.
 fn drawShow(u: ui.Ui, s: *State) void {
-    u.separatorText("Show");
+    u.separatorText("Behind the dots");
     var background_choice: i32 = @backingInt(s.background);
     _ = u.radioButton("density", &background_choice, @backingInt(Background.density));
+    u.setItemTooltip("p_t: where the dots should be at each time", .{});
     u.sameLine(.{});
     _ = u.radioButton("velocity", &background_choice, @backingInt(Background.velocity));
+    u.setItemTooltip("v: which way, and how fast, the field carries a dot", .{});
     u.sameLine(.{});
     _ = u.radioButton("none", &background_choice, @backingInt(Background.none));
     s.background = @fromBackingInt(background_choice);
@@ -706,64 +854,109 @@ fn drawShow(u: ui.Ui, s: *State) void {
         u.textColored(z.colors.sky_400, "leftward", .{});
     }
     _ = u.checkbox("exact paths", &s.shows_exact_paths);
+    u.setItemTooltip("the road the exact flow takes the dots of 21 ranks along: a dot never changes rank", .{});
+    u.sameLine(.{});
+    _ = u.checkbox("the pairs", &s.shows_pairs);
+    u.setItemTooltip("some of the newest random pairs, x0 from the noise to x1 from your drawing, as straight " ++
+        "lines: the velocity is their average slope. They cross; the flow they average never does", .{});
 }
 
+/// WHAT YOU SEE (for a learner): what the board shows and what to try first, at the top of the panel - open until
+/// closed.
+fn drawGuide(u: ui.Ui, s: *State) void {
+    const is_open: bool = u.collapsingHeader("What you see", &s.shows_guide);
+    if (!is_open) {
+        return;
+    }
+    u.textWrapped("{s}", .{guide_the_fall});
+    u.textWrapped("{s}", .{guide_the_colours});
+    u.textWrapped("{s}", .{guide_flow_matching});
+    u.textWrapped("{s}", .{guide_what_to_try});
+}
+
+/// YOUR DRAWING: the presets - or drag across the bins - and a word when the drawing has been wiped to nothing.
+fn drawDrawingChoices(u: ui.Ui, s: *State) void {
+    u.separatorText("Your drawing");
+    if (u.button("Two bumps", .{})) {
+        s.drawing.drawTwoBumps();
+    }
+    u.setItemTooltip("two bumps holding 30% and 70% of the mass, an empty gap between them", .{});
+    u.sameLine(.{});
+    if (u.button("N(0, 1)", .{})) {
+        s.drawing.drawGaussian();
+    }
+    u.setItemTooltip("the noise itself: nothing needs to move, yet the cloud narrows and widens on the way down - " ++
+        "the pairs join each start to any end, not to itself. Sort the pairs, and nothing moves", .{});
+    u.textDisabled("or drag across the bins to draw", .{});
+    if (s.drawing_is_empty) {
+        u.textColored(z.colors.amber_400, "nothing drawn: the last drawing stays", .{});
+    }
+}
+
+/// HOW WELL THE DOTS LANDED (the plan's 4.7): W1 beside what true samples score, and the rank gap to the optimal map -
+/// once the ring holds `landing_capacity` landings: fewer would read W1 high against a floor measured on that many.
+fn drawReadouts(u: ui.Ui, s: *const State) void {
+    u.separatorText("How well they landed");
+    if (!s.fall_has_started) {
+        u.textDisabled("the dots fall once the field is ready", .{});
+        return;
+    }
+    const landed_count: usize = s.fall.landings.count;
+    const ring_is_full: bool = landed_count >= falling.landing_capacity;
+    if (!ring_is_full) {
+        u.textDisabled("landing: {d} of {d}", .{ landed_count, falling.landing_capacity });
+        return;
+    }
+    u.text("distance to your drawing (W1): {d:.4}", .{s.readout.distance_to_drawing});
+    u.setItemTooltip("how far, on average, the last 4,096 landings would have to move to match your drawing " ++
+        "exactly", .{});
+    const floor_is_measured: bool = s.floor_count >= 2 and s.floor_version == s.mixture.version;
+    if (floor_is_measured) {
+        const set_count: f64 = float64(s.floor_count);
+        const floor_mean: f64 = s.floor_sum / set_count;
+        // A difference of two near sums can round below zero.
+        const floor_variance: f64 = @max(0.0, s.floor_square_sum / set_count - floor_mean * floor_mean);
+        u.text("  true samples score: {d:.4} +- {d:.4}", .{ floor_mean, sqrt(floor_variance) });
+    } else {
+        u.textDisabled("  true samples score: measuring", .{});
+    }
+    u.setItemTooltip("what 4,096 true samples of your drawing score, and how much one set of them wanders: a " ++
+        "perfect field reads about this, never zero", .{});
+    u.text("off the optimal map: {d:.4}", .{s.readout.map_rank_gap});
+    u.setItemTooltip("how far each landing's rank in your drawing is from its start's rank in the noise (RMS): 0 " ++
+        "when every dot keeps its place - the optimal transport map", .{});
+}
+
+/// THE PAGE's WORKINGS, dim: how much of the exact field is worked out for this drawing, and the frames' time.
+fn drawWorkings(u: ui.Ui, s: *const State) void {
+    u.separatorText("Workings");
+    const fresh_rows: usize = s.tables.freshRowCount(s.mixture.version);
+    u.textDisabled("exact field: {d} of {d} time rows", .{ fresh_rows, exact.time_rows });
+    u.setItemTooltip("after a stroke the exact field catches up a few time rows a frame", .{});
+    const frames_are_smooth: bool = s.worst_frame_ms < dropped_frame_ms;
+    const frames_tint: Color = if (frames_are_smooth) z.colors.emerald_400 else z.colors.red_400;
+    u.textColored(frames_tint, "frames {d:.1} ms, worst {d:.0} ms", .{ s.average_frame_ms, s.worst_frame_ms });
+    u.setItemTooltip("a frame past 21 ms is a dropped frame at 60 Hz; the worst since the dots last restarted", .{});
+}
+
+/// THE PANEL, in the order a learner meets things: what you see, your drawing, how the field is made, how the dots
+/// cross, what is behind them, how well they landed, the workings, and the map last - it takes the height left.
 fn drawPanel(u: ui.Ui, s: *State, layout: Layout) void {
     u.setNextWindowPos(layout.panel_position, .{});
     u.setNextWindowSize(layout.panel_size, .{});
     const panel_flags: ui.WindowFlags = .{ .no_move = true, .no_resize = true };
-    const panel_title: []const u8 = "zimrnum flow - noise into your drawing";
+    const panel_title: []const u8 = "Flow matching: noise into your drawing";
     const window: ui.WindowHandle = u.window(panel_title, .{ .flags = panel_flags }) orelse return;
     defer window.close();
+    drawGuide(u, s);
+    drawDrawingChoices(u, s);
     drawFieldSource(u, s);
-    u.separatorText("Drawing");
-    if (u.button("Two bumps", .{})) {
-        s.drawing.drawTwoBumps();
-    }
-    u.sameLine(.{});
-    if (u.button("Gaussian", .{})) {
-        s.drawing.drawGaussian();
-    }
-    // `keepExactFresh` ran this frame: a drawing it found no mass in is still ahead of the mixture.
-    const nothing_is_drawn: bool = s.drawing.version != s.mixture.version;
-    if (nothing_is_drawn) {
-        u.textColored(z.colors.amber_400, "nothing drawn: the last drawing stays", .{});
-    }
     drawSampler(u, s);
     drawShow(u, s);
-    u.separatorText("Exact answer");
-    const fresh_rows: usize = s.tables.freshRowCount(s.mixture.version);
-    u.text("rows fresh {d} of {d}", .{ fresh_rows, exact.time_rows });
-    const is_counted: bool = s.source == .counted;
-    if (is_counted) {
-        u.text("the counted field off by {d:.4}", .{s.field_gap});
-    }
-    u.separatorText("Landings");
-    if (s.fall_has_started) {
-        const step_noun: []const u8 = switch (s.along) {
-            .velocity => "Euler steps",
-            .average_velocity => "jumps",
-        };
-        u.text("{d} landed, {d} {s}", .{ s.fall.landings.count, s.field.step_count, step_noun });
-        u.text("from the drawing: W1 {d:.4}", .{s.readout.distance_to_drawing});
-        const floor_is_measured: bool = s.floor_count >= 2 and s.floor_version == s.mixture.version;
-        if (floor_is_measured) {
-            const set_count: f64 = float64(s.floor_count);
-            const floor_mean: f64 = s.floor_sum / set_count;
-            // A difference of two near sums can round below zero.
-            const floor_variance: f64 = @max(0.0, s.floor_square_sum / set_count - floor_mean * floor_mean);
-            u.text("  a perfect fall: {d:.4} +- {d:.4}", .{ floor_mean, sqrt(floor_variance) });
-        } else {
-            u.textColored(z.colors.slate_400, "  a perfect fall: measuring", .{});
-        }
-        u.text("from the transport map: {d:.4} in rank", .{s.readout.map_rank_gap});
-    } else {
-        u.textColored(z.colors.slate_400, "the fall starts once every exact row is computed", .{});
-    }
-    const frames_are_smooth: bool = s.worst_frame_ms < dropped_frame_ms;
-    const frames_tint: Color = if (frames_are_smooth) z.colors.emerald_400 else z.colors.red_400;
-    u.textColored(frames_tint, "frames {d:.1} ms, worst {d:.0} ms", .{ s.average_frame_ms, s.worst_frame_ms });
-    u.separatorText("The map: each noise to its landing");
+    drawReadouts(u, s);
+    drawWorkings(u, s);
+    u.separatorText("Start x0 vs landing x1");
+    u.textDisabled("line: the optimal transport map", .{});
     drawMap(u, s);
 }
 
@@ -771,8 +964,9 @@ fn update(f: *z.Frame, s: *State) void {
     measureFrame(s, f.time.delta_time);
     const now_seconds: f64 = z.wgpu.nowMs() / 1000.0;
     const rows_have_changed: bool = keepExactFresh(s);
+    const sorted_rows_have_changed: bool = keepSortedFresh(s);
     countPairs(s, f.time.delta_time);
-    runTheFall(s, rows_have_changed, now_seconds);
+    runTheFall(s, rows_have_changed or sorted_rows_have_changed, now_seconds);
     z.clearViewport(f, z.colors.slate_900);
     const u: ui.Ui = s.ui_host.begin(f);
     const layout: Layout = pageLayout(f.window.widthf(), f.window.heightf());

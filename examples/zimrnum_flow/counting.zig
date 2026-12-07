@@ -1,15 +1,19 @@
 //! examples/zimrnum_flow/counting.zig - COUNTING (`src/notes/zimrnum_flow_plan.md`, 1.4 and 4.5): flow matching with a
 //! table for a network. Each pair - a noise x0 and a draw x1 of the drawing - visits every step row's time t; its
 //! point there, x_t = (1 - t) x0 + t x1, is split between the two columns around it, the count C taking each share and
-//! the sum S each share times x1 - x0. S / C is the cell's velocity, a kernel regression of x1 - x0 on x_t: the
-//! network's loss (S2) with one weight a cell. C, normalised, is the density. Faded every frame, both become running
-//! means, so a new stroke is counted in within seconds. Pure: the page draws the pairs and says when to fade.
+//! the sum S each share times x1 - x0, the velocity of the pair's straight path.
+//!
+//! WHY THIS IS FLOW MATCHING: the loss is the sum of (v - (x1 - x0))^2 over the pairs, and a table holds one v per
+//! cell. The v that minimises a cell's part, the sum of share (v - (x1 - x0))^2, is the weighted mean S / C: the loss
+//! solved exactly, cell by cell, where a network (S2) takes gradient steps on the same sum. As the pairs grow and the
+//! cells shrink, S / C tends to E[x1 - x0 | x_t], the exact field; C, normalised, is the density. Faded every frame,
+//! both become running means, so a new stroke is counted in within seconds. Pure: the page draws the pairs and says
+//! when to fade.
 
 const zm = @import("zm");
 const exact = @import("exact.zig");
 const falling = @import("falling.zig");
 
-const float = zm.float;
 const float64 = zm.float64;
 const sqrt = zm.sqrt;
 
@@ -51,7 +55,7 @@ pub const Table = struct {
     /// the two columns around it - each share added to the count, and the share times x1 - x0 to the sum. A point
     /// past the board is not counted.
     pub fn splatPair(table: *Table, noise_x: f64, data_x: f64) void {
-        const displacement: f64 = data_x - noise_x;
+        const straight_path_velocity: f64 = data_x - noise_x;
         const last_column: f64 = float64(exact.columns - 1);
         for (&table.counts, &table.sums, 0..) |*count_row, *sum_row, row_index| {
             const time: f64 = exact.rowTime(row_index);
@@ -64,10 +68,15 @@ pub const Table = struct {
             const left_column: usize = @min(zm.floori(usize, position), exact.columns - 2);
             const right_share: f64 = position - float64(left_column);
             const left_share: f64 = 1.0 - right_share;
-            count_row[left_column] += float(left_share);
-            count_row[left_column + 1] += float(right_share);
-            sum_row[left_column] += float(left_share * displacement);
-            sum_row[left_column + 1] += float(right_share * displacement);
+            // Worked out in f64, kept in the table's f32.
+            const left_count: f32 = @floatCast(left_share);
+            const right_count: f32 = @floatCast(right_share);
+            const left_sum: f32 = @floatCast(left_share * straight_path_velocity);
+            const right_sum: f32 = @floatCast(right_share * straight_path_velocity);
+            count_row[left_column] += left_count;
+            count_row[left_column + 1] += right_count;
+            sum_row[left_column] += left_sum;
+            sum_row[left_column + 1] += right_sum;
         }
     }
 };
@@ -99,7 +108,7 @@ pub fn rowVelocities(
     const sums: *const [exact.columns]f32 = &table.sums[row_index];
     for (out_velocities, &is_counted, counts, sums) |*velocity, *counted, count, sum| {
         counted.* = count >= least_count;
-        velocity.* = if (counted.*) float64(sum) / float64(count) else 0.0;
+        velocity.* = if (counted.*) @as(f64, sum) / @as(f64, count) else 0.0;
         has_a_counted_cell = has_a_counted_cell or counted.*;
     }
     if (!has_a_counted_cell) {
@@ -138,16 +147,16 @@ pub fn rowDensities(
     const counts: *const [exact.columns]f32 = &table.counts[row_index];
     var count_sum: f64 = 0.0;
     for (counts) |count| {
-        count_sum += float64(count);
+        count_sum += @as(f64, count);
     }
     const has_counts: bool = count_sum > 0.0;
     for (out_densities, counts) |*density, count| {
-        density.* = if (has_counts) float64(count) / (count_sum * exact.column_spacing) else 0.0;
+        density.* = if (has_counts) @as(f64, count) / (count_sum * exact.column_spacing) else 0.0;
     }
 }
 
-/// THE COUNTED FIELD FOR K EULER STEPS: step k reads row k (64 / K)'s counted velocities. Counting keeps no average
-/// velocity, so it has no jumps.
+/// THE COUNTED FIELD FOR K EULER STEPS: step k reads row k (64 / K)'s counted velocities. Counting has no jumps: an
+/// average velocity over a step follows the field's curved paths, which no pair's straight segment knows.
 pub fn eulerFieldFromCounts(
     table: *const Table,
     steps: falling.Steps,

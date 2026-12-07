@@ -86,6 +86,65 @@ the character on the GPU - and then a physics Geno tracks him.
      no worse than the tracking set's (7.3 mm at most, robot_geno.zig:2214-2221); then the tracker's score on it - a
      measurement until a tracker is trained for navigation.
 
+### 0.1 The proof, test by test (Dec 6, Simon: "make it more precise regarding testing of the kinematic part")
+
+THE CLAIM NOT YET MADE: a flow learned in zimr generates motion capture - uncontrolled, it walks, runs, dances, falls
+and gets up as the takes do, for a minute at a time, and changes from one to the other. Until Dec 6 no flow had seen
+more than 60 s of walking, running and dancing (`robot_geno.minute_cuts`) beside 12 minutes of get-ups, nor trained
+more than a quarter hour on the laptop: LT6 (Dec 6, 15 min) left 5 of its 24 rollouts lying for 20 s (highest hips
+0.15-0.20 m), none standing as high as the takes (0.97 m), its feet slipping 15 times the takes' (0.71 against 0.048
+cm a frame) and 0 switches a minute. THE NINTH NIGHT (robotgpu_plan.md's section 4; recipes/ninth_night/) is the
+first run that can make the claim: the chunk flow with the funnel, 8 h on the laptop's RTX 5060, on LAFAN1's walks,
+runs and a sprint, dances and get-ups - about 12 minutes of each, mirrored - then 24 rollouts of 60 s.
+
+Each test says what it reads, its bar, and the run that must fail it (R1: a check seen to fail). USABLE is the
+claim; GOOD is section 0's G2. Bars are PROVISIONAL until the first night's numbers (R5: bars from measurements).
+
+  T1 THE DATA, as the trainer read it. Its loading lines: minutes per category within 10% of the recipe's (12.3 walk,
+     12.4 run, 11.1 dance, 12.0 get-up); the takes' own slip, jitter and hips heights (`flow_measures.csv`, row
+     `takes`) - the reference every later bar is a multiple of, never a pass of its own.
+  T2 THE CODE REBUILDS THE TAKES (G1). `latent_fit.csv`: mean joint error under 1 cm (LT6: 0.78), worst frame under
+     8 cm (LT6: 6.05). NEW: the same by category - a dance's hands and a get-up's lying pose are where a code of 128
+     numbers loses most, and one mean hides them.
+  T3 A MINUTE HOLDS (G2, made precise). 24 rollouts of 60 s, `flow_measures.csv` raw (no smoothing, feet unlocked):
+     - none non-finite; at most 2 of 24 leave the takes (E8's "left the takes" line);
+     - USABLE: foot slip at most 5 x the takes', jitter at most 2 x; GOOD: both at most 2 x (G2);
+     - the floor: no rollout's lowest hips under -0.02 m; at least 20 of 24 stand at some moment (highest hips over
+       0.85 m - LT6: 0 of 24);
+     - NEW, no drift: per rollout, the hips' mean height and its standing share (hips over 0.75 m) in its last 20 s
+       within 0.15 m and 20 points of its first 20 s, in at least 20 of 24. LT5's failure was exactly this - the
+       hips' height falling in 22 of 24 (F13) - and a 20 s rollout hides most of it.
+  T4 THE DISTRIBUTION IS THE TAKES' (NEW). Every rollout frame labelled with the category of its nearest take frame,
+     by the autoencoder's weighted pose distance (`FallMaker.nearestRisen`'s metric, over all the takes): each
+     category's share of the rollouts' frames within 10 points of the takes' (25% each by construction); the
+     standing share within 10 points of the takes'. A flow that only walks, or lies, fails here and nowhere else.
+  T5 IT CHANGES, AND IT DOES NOT COPY. `flow_curve.csv`'s switches a minute, by CATEGORY (NEW - today's count is by
+     the minute's four clips): at least 1 a minute over the 24 minutes; the longest stretch that follows one take
+     frame after frame (`novelty_steps`, `flow_transitions.csv`'s closest steps) under 4 s - beyond it the flow is
+     replaying, which T3 and T4 would pass.
+  T6 IT GETS UP (the probes, unchanged). `flow_getups.csv`, from the takes' lying frames: USABLE 12 of 24 rise as
+     their bars ask (`GetUpVerdict`); GOOD 20 of 24. N8's dry run: 3 of 24.
+  T7 THE EYE. examples/flow_player on the phone - a single-file page built from the night's rollouts and sent in
+     the chat, never published (Simon, Dec 6: the tests stay private): the rollouts on Geno's skinned mesh, nothing
+     corrected but the floor's lift (a checkbox). Simon watches ten and names what each does - walking, running,
+     dancing, lying, rising, or nothing nameable. The verdict goes in this journal, beside T3-T6's numbers: the
+     numbers can pass a motion no one would call human (R7), and only the eye says so.
+
+THE PROOF IS T3 AT USABLE, T4, T5 AND T7 ON ONE NIGHT; GOOD adds T3 at G2's bars and T6. SEEN TO FAIL: LT6's flow,
+the same tests on its rollouts - it fails T3's floor, T4 and T5 - so a pass is the night's, not the tests'.
+WHERE THE NEW ONES LIVE: T3's floor and drift, T4 and T5 read only a run's folder and the takes, so one offline judge
+computes them for any night, the old ones included, with no new training: `tools/flow_judge.zig` (`zig build
+flow-judge`, BUILT Dec 6, branch `flow-player`). Every frame a pose vector - twelve joints from the hips in the hips'
+heading frame, their heights kept, then the hips' height and velocity - and every rollout point labelled with the
+category of its nearest take point (the takes and their mirror images, every fourth frame: 86,170 points); T3's
+slip and jitter read from `flow_measures.csv`. 11 s for 24 rollouts. T5 counts a change only into a category then
+held 2 s: by single labels LT6's lying rollouts "changed" 8.9 times a minute, flickering between get-up and walk on
+crouched poses. T2 by category needs the autoencoder - the trainer's, NOT BUILT.
+SEEN TO FAIL (Dec 6), LT6 against the ninth night's takes - every test red: T3's floor (5 of 24 stand, hips under
+the floor), T3's drift (11 of 24 hold - the hips 0.48 m in a first third, 0.02 m in the last), T3's slip (14.7 x the
+takes'; jitter 1.0 x), T4 (get-up 89% of the frames against 25%, standing 4% against 65%), T5 (1.0 change a minute -
+under the bar, but at its edge: the bar may be too low).
+
 
 ## 1. What exists - verified
 
@@ -1004,3 +1063,30 @@ T6 TRACKABLE BY CONSTRUCTION (2.U, FlowDPG (c)): once a tracker's world model ex
   D6 (c), D7 (a), each as picked. Every decision and every smaller choice read back; the user: "i agree. Don't implement
   it just yet". THE PLAN IS FINAL AND NOT IMPLEMENTED: F0 (the kit's products timed at the flow's shapes) is the first
   stage, and it starts only on Simon's go.
+- Dec 6 (THE PROOF, 0.1). Simon, from his phone: the big machine is gone; a flow learned on get-ups, walks, dance and
+  runs must play on a character tonight, seen on the phone in the morning, and the testing of the kinematic part made
+  precise. Found: every flow so far saw 60 s of non-get-up motion; all of LAFAN1 on Geno's skeleton at 60 fps is on
+  the laptop (C:\dev\tests202601\Flomo\data\lafan\bvh, 77 takes), and the trainer reads any take list from a folder
+  (`FlowTakes.init`). WRITTEN: 0.1, the tests T1-T7 and the proof. The ninth night's recipe and launch are the
+  current plan's (its journal, Dec 6). BUILT for T7, on branch `flow-player` (worktree C:\dev\zimr_flow):
+  `examples/flow_player` (Geno's skinned mesh playing packed rollouts, 30 a second blended to the frame), and
+  `tools/flow_pack.zig` (a run's `flow_rollout_NN.bvh` packed - one frame in two, each channel 16 bits between its
+  rollout's extremes: 6 rollouts of 20 s in 1.46 MB), and `build_night_page.ps1` (pack, then build the single-file
+  page in release in the branch's worktree, into the run's folder). NOTHING PUBLISHED (Simon: the tests stay private;
+  pages are sent in the chat). FOUND: a cold build of the tool chain beside a trainer ran out of memory on the laptop
+  (3.7 GB free of 15.3, other sessions compiling too) - builds wait for the night to end, at -j4. The test page (LT6's
+  sample, debug) opened and played on Simon's phone in Chrome: the way the night's page will go. BUILT the same
+  evening: `tools/flow_judge.zig` (0.1's last paragraph), LT6 red on all five. The ninth night started at 20:26.
+  THE CHECK RUN JUDGED (ninth/check/00_lafan_check: the night's recipe for a quarter hour, 24 rollouts of 60 s) - the
+  first look at the new data: the code rebuilds the takes to 0.74 cm (T2 green); no hips under the floor (K3 holds
+  them at the takes' lowest, 0.018 m); no copies (0.5 s at most); BUT 17 of 24 rollouts go down and stay down (T3
+  drift 7 of 24), standing 11% of the frames against the takes' 65%, the feet slipping 23 x the takes'. TRACED
+  (`--trace=3`): running at 0 s; at 1 s a flip no take holds - the head under the floor, the joints at 6.8 m/s; from
+  4 s to 60 s SEATED - hips 0.00 m, head 0.60 m, nearest the seated frames 12,676-12,864 of walk3_subject4 - the body
+  nearly still (joints 0.09-0.23 m/s from the hips) while the hips GLIDE across the floor, faster and faster, 0.18 to
+  0.51 m/s. Not a frozen pose (still 7% of the time, the takes 8% - a new test, T5 moving, that LT6 fails at 29%):
+  the root's motion come loose from the body, which is the foot slip's 23 x. TWO LESSONS FOR THE JUDGE: a take's name
+  is not its motion (walk3 ends seated, and T4 called a seated glide "walk"); and a height is not stillness (I called
+  the glide "motionless" from the hips' and the head's heights - the speeds said otherwise). FOR THE NIGHT: the curve's
+  foot slip every 30 minutes is the measure of the glide; the hips' highest and the standing share, of the going
+  down. NEXT: the night's page, its judge and its T1 and T6 lines; T7 on the phone.

@@ -3265,6 +3265,10 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         windows_at: u32,
         window_rows_at: u32,
         decoder_inputs_at: u32,
+        /// In acts: the takes' own range of every number of the pose, its lowest then its highest
+        /// (`uploadPoseStatistics`) - what a sampled chunk's frames are clipped into (`recordDecodeChunk`;
+        /// robotgpu_plan.md K3).
+        pose_bounds_at: u32,
         /// In acts: the codes' statistics (`uploadCodeStatistics`) - each number's scale and offset, which a normalised
         /// code is un-normalised by before the decoder reads it; one over each scale and minus each offset over its
         /// scale, which normalise a code as the encoder writes it.
@@ -3335,6 +3339,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const windows_at: u32 = layout.reserveActs(rows * window_floats);
             const window_rows_at: u32 = layout.reserveActs(rows * window_width);
             const decoder_inputs_at: u32 = layout.reserveActs(rows * decoder_input_width);
+            const pose_bounds_at: u32 = layout.reserveActs(2 * pose_width);
             const code_scales_at: u32 = layout.reserveActs(code_width);
             const code_offsets_at: u32 = layout.reserveActs(code_width);
             const normalising_scales_at: u32 = layout.reserveActs(code_width);
@@ -3363,6 +3368,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 .windows_at = windows_at,
                 .window_rows_at = window_rows_at,
                 .decoder_inputs_at = decoder_inputs_at,
+                .pose_bounds_at = pose_bounds_at,
                 .code_scales_at = code_scales_at,
                 .code_offsets_at = code_offsets_at,
                 .normalising_scales_at = normalising_scales_at,
@@ -3415,8 +3421,9 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         }
 
         /// THE POSE's NUMBERS BESIDE THE WEIGHTS, onto `pipe`: every number's spread - what a decoded change is
-        /// multiplied by - its weight in the losses, and how the data at another speed reads it
-        /// (`PoseAutoencoder.writeTimescaleReadings`). `upload` writes them with the start; an autoencoder given its
+        /// multiplied by - its weight in the losses, how the data at another speed reads it
+        /// (`PoseAutoencoder.writeTimescaleReadings`), and the takes' own range of it, which a sampled chunk's frames
+        /// are clipped into (`pose_bounds_at`, K3). `upload` writes them with the start; an autoencoder given its
         /// weights from a file to decode alone needs them and nothing else. Scratch from `gpa`, freed before the
         /// return.
         pub fn uploadPoseStatistics(
@@ -3432,6 +3439,12 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 spreads.len,
                 weights.len,
             });
+            const bounds_fit: bool = statistics.lowest.len == pose_width and statistics.highest.len == pose_width;
+            assertf(bounds_fit, @src(), "{d} lowest and {d} highest for {d} numbers", .{
+                statistics.lowest.len,
+                statistics.highest.len,
+                pose_width,
+            });
             const readings: []f32 = try gpa.alloc(f32, pose_width);
             defer gpa.free(readings);
             const velocity_offsets: []f32 = try gpa.alloc(f32, pose_width);
@@ -3441,6 +3454,8 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pipe.uploadAt(.acts, autoencoder.weights_at, weights);
             pipe.uploadAt(.acts, autoencoder.readings_at, readings);
             pipe.uploadAt(.acts, autoencoder.velocity_offsets_at, velocity_offsets);
+            pipe.uploadAt(.acts, autoencoder.pose_bounds_at, statistics.lowest);
+            pipe.uploadAt(.acts, autoencoder.pose_bounds_at + autoencoder.pose_width, statistics.highest);
         }
 
         /// WINDOWS' ROWS AT THEIR SPEEDS, recorded onto `pipe` in the caller's recording (`timescale_rows`, window by
@@ -3759,9 +3774,9 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         /// `row_count` rollouts, each code - the point at acts `points_at` after the flow's last Euler step - clipped
         /// into the codes' own range (`code_bounds_at`: every number's lowest, then its highest) and un-normalised,
         /// beside the rollout's frame before (packed rows at acts `frames_before_at`), as the decoder's inputs
-        /// (`chunk_decoder_inputs`); the decoder; and each frame of the chunk, x_0 + s d_k, written into the rollouts'
-        /// room from acts `out_room_at` - a block of `row_count` x `pose_width` a frame (`chunk_decode_frames`). At
-        /// most a pass's rows.
+        /// (`chunk_decoder_inputs`); the decoder; and each frame of the chunk, x_0 + s d_k clipped into the takes' own
+        /// range (`pose_bounds_at`; robotgpu_plan.md K3), written into the rollouts' room from acts `out_room_at` - a
+        /// block of `row_count` x `pose_width` a frame (`chunk_decode_frames`). At most a pass's rows.
         pub fn recordDecodeChunk(
             autoencoder: Self,
             pipe: *Pipe,
@@ -3797,6 +3812,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 .x_off = autoencoder.decoder_pass.outputsOffset(),
                 .z_off = frames_before_at,
                 .l_off = autoencoder.spreads_at,
+                .t_off = autoencoder.pose_bounds_at,
                 .u_off = out_room_at,
                 .flow_chunk_frames = settings.chunk_frames,
             };
@@ -3829,10 +3845,12 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             }
         };
 
-        /// A CHUNK DECODED ON THE HOST - the device's (`recordDecodeChunk`) for one row, transcribed: the decoder on
-        /// [`frame_before` | `code`] (the code as the encoder writes it, un-normalised), on the weights `host_params`
-        /// (laid out as the kit's, `readWeights`), each frame x_0 + s d_k with `spreads` the pose's - into
-        /// `out_frames`, the chunk's frames one after another.
+        /// A CHUNK DECODED ON THE HOST - the device's (`recordDecodeChunk`) for one row, transcribed but for its clip:
+        /// the decoder on [`frame_before` | `code`] (the code as the encoder writes it, un-normalised), on the weights
+        /// `host_params` (laid out as the kit's, `readWeights`), each frame x_0 + s d_k with `spreads` the pose's -
+        /// into `out_frames`, the chunk's frames one after another, as the decoder made them. A sampled chunk is then
+        /// clipped into the takes' range (`ChunkCodeFlow.sampleChunkHost`); a take's chunk rebuilt is measured as it
+        /// is (the trainer's latent fit).
         pub fn decodeChunkHost(
             autoencoder: Self,
             host_params: []const f32,
@@ -4915,7 +4933,8 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         /// the condition `frame_before` (a normalised pose) and the chunk's rise goal `goal`, on the weights
         /// `host_params` (laid out as the kit's: the flow's and the autoencoder's, `readWeights` of each); the code
         /// clipped into the codes' range and un-normalised; and the chunk decoded (`ChunkAutoencoder.decodeChunkHost`,
-        /// `pose_spreads`) into `out_frames`, the chunk's frames one after another.
+        /// the spreads of `pose_statistics`) into `out_frames`, the chunk's frames one after another, each clipped into
+        /// the takes' own range (`PoseStatistics.clipNormalised`), as the device's are (robotgpu_plan.md K3).
         pub fn sampleChunkHost(
             code_flow: Self,
             autoencoder: Autoencoder,
@@ -4924,7 +4943,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             goal: []const f32,
             noise: []const f32,
             code_statistics: LatentStatistics,
-            pose_spreads: []const f32,
+            pose_statistics: character_flow.PoseStatistics,
             scratch: SampleScratch,
             decode_scratch: Autoencoder.DecodeScratch,
             out_frames: []f32,
@@ -4988,7 +5007,11 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 code.* = clipped * scales[number] + offsets[number];
             }
             const code: []const f32 = scratch.code;
+            const pose_spreads: []const f32 = pose_statistics.spreads;
             autoencoder.decodeChunkHost(host_params, frame_before, code, pose_spreads, decode_scratch, out_frames);
+            for (0..code_flow.chunk_frames) |chunk_frame| {
+                pose_statistics.clipNormalised(out_frames[chunk_frame * pose_width ..][0..pose_width]);
+            }
         }
     };
 }

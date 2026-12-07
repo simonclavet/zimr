@@ -109,7 +109,9 @@ pub const Drawing = struct {
 
 /// THE DRAWING AS A MIXTURE (the plan's 1.3): an atom at each sample, at the sample's x, its weight the sample's height
 /// over all the heights, its width one sample's spacing - the drawn curve, smoothed by one sample. Every exact quantity
-/// of the page is a sum over these atoms. `weights_below` holds the weight of all the atoms before each one, so that
+/// of the page is a sum over these atoms. The width matters: atoms that were points would shrink every path's spread
+/// S_t to nothing at t = 1, and the velocity near the end, (mu_a - x) / (1 - t), would grow without bound; one
+/// sample's width keeps every row finite. `weights_below` holds the weight of all the atoms before each one, so that
 /// the cumulative at a point sums only the atoms near it.
 pub const Mixture = struct {
     weights: [sample_count]f64,
@@ -173,11 +175,11 @@ pub const Mixture = struct {
 pub const quantile_knot_count: usize = 1025;
 
 /// THE QUANTILE TABLE, x = Q(u) (the plan's 4.3): the mixture's cumulative inverted at `quantile_knot_count` evenly
-/// spaced shares of its mass, straight between them. What turns a uniform number into a draw of the drawing - on the
-/// host (counting) and on the device (the network's rows, S2), so that both draw one distribution - and, read at
-/// u = Phi(x0), the optimal transport map T(x0) itself (the plan's 1.2), which the sorted pairing draws. Its ends are
-/// the mixture's support: `Mixture.reach_in_widths` atom widths past its outermost atoms. Where the drawing has a gap,
-/// the share of the mass one knot spans - a 1024th - is smeared across it: below the bins' noise.
+/// spaced shares of its mass, straight between them. What turns a uniform number into a draw of the drawing - the
+/// counting's data now, and the network's later (S2), so that both draw one distribution. Read at u = Phi(x0) it is
+/// the optimal transport map T(x0) itself (the plan's 1.2). Its ends are the mixture's support:
+/// `Mixture.reach_in_widths` atom widths past its outermost atoms. Where the drawing has a gap, the share of the mass
+/// one knot spans - a 1024th - is smeared across it: below the bins' noise.
 pub const QuantileTable = struct {
     knots: [quantile_knot_count]f64,
     /// The version of the drawing it was made from.

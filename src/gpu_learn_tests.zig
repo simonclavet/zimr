@@ -8047,7 +8047,8 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
     //   5. A sample begun (`code_sample_begin`) and one Euler step (`flow_sample_step`), the time in its column past
     //      the frame.
     //   6. The decoder's inputs, the code clipped and un-normalised (`chunk_decoder_inputs`), and a chunk decoded into
-    //      the rollouts' room (`chunk_decode_frames`).
+    //      the rollouts' room, each frame clipped into the pose's own range (`chunk_decode_frames`, robotgpu_plan.md
+    //      K3) - a range these numbers leave below and above, both, and keep others inside.
     //   7. The pipe cleared for a job after this one (`kit_mlp.clearBuffers`).
     const gpa: Allocator = testing_allocator;
     var arena_state: ArenaAllocator = .init(gpa);
@@ -8092,6 +8093,8 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
     const code_bounds = [4]f32{ -1, -0.5, 1, 0.5 };
     const code_scales = [2]f32{ 2, 3 };
     const code_offsets = [2]f32{ 0.1, -0.2 };
+    // The pose's own range, each number's lowest then its highest: the decoded frames leave it on both sides.
+    const pose_bounds = [6]f32{ 0.6, 0.2, 0, 1.5, 0.75, 1 };
     var layout: kit_mlp.KitLayout = .{};
     const table_at: u32 = layout.reserveActs(table.len);
     const readings_at: u32 = layout.reserveActs(width);
@@ -8114,6 +8117,7 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
     const code_offsets_at: u32 = layout.reserveActs(code_width);
     const decoder_inputs_at: u32 = layout.reserveActs(window_count * (width + code_width));
     const room_at: u32 = layout.reserveActs(chunk_frames * window_count * width);
+    const pose_bounds_at: u32 = layout.reserveActs(2 * width);
     // The rollouts' frames before, packed rows: here each window's first frame.
     const before_rows_at: u32 = layout.reserveActs(window_count * width);
     const chunk_gradient_at: u32 = layout.reserveDacts(window_count * chunk_width);
@@ -8143,6 +8147,7 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
     @memcpy(host_acts[bounds_at..][0..code_bounds.len], &code_bounds);
     @memcpy(host_acts[code_scales_at..][0..code_width], &code_scales);
     @memcpy(host_acts[code_offsets_at..][0..code_width], &code_offsets);
+    @memcpy(host_acts[pose_bounds_at..][0..pose_bounds.len], &pose_bounds);
     @memcpy(host_acts[velocities_at..][0..sample_velocities.len], &sample_velocities);
     var before_rows: [6]f32 = undefined;
     for (windows, 0..) |window, window_index| {
@@ -8359,6 +8364,7 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
         .x_off = decoded_at,
         .z_off = before_rows_at,
         .l_off = spreads_at,
+        .t_off = pose_bounds_at,
         .u_off = room_at,
         .flow_chunk_frames = chunk_frames,
     };
@@ -8366,6 +8372,8 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
     const sampled: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
     const step_rest: f32 = 1 - step_share;
     const scale_after_step: f32 = 1 / @sqrt(step_share * step_share + step_rest * step_rest);
+    var clipped_below: u32 = 0;
+    var clipped_above: u32 = 0;
     for (0..window_count) |row| {
         const row_at: usize = input_rows_at + row * stride;
         for (0..code_width) |column| {
@@ -8384,10 +8392,15 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
             const before: f32 = before_rows[row * width + column];
             try expectEqual(before, sampled[row_at + code_width + column]);
             try expectEqual(before, sampled[decoder_inputs_at + row * (width + code_width) + column]);
+            const pose_lowest: f32 = pose_bounds[column];
+            const pose_highest: f32 = pose_bounds[width + column];
             for (0..chunk_frames) |chunk_frame| {
                 const change: f32 = spreads[column] * decoded[row * chunk_width + chunk_frame * width + column];
+                const decoded_value: f32 = before + change;
                 const room_index: usize = room_at + (chunk_frame * window_count + row) * width + column;
-                try expectApproxEqAbs(before + change, sampled[room_index], 1.0e-5);
+                try expectApproxEqAbs(clamp(decoded_value, pose_lowest, pose_highest), sampled[room_index], 1.0e-5);
+                clipped_below += @intFromBool(decoded_value < pose_lowest);
+                clipped_above += @intFromBool(decoded_value > pose_highest);
             }
         }
         // The goal counted down a tenth of the cap, the mask kept; the time where a code's row has it, after the step.
@@ -8396,6 +8409,10 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
         try expectEqual(row_goals[row * goal_width + 1], sampled[row_at + code_width + width + 1]);
         try expectEqual(step_share, sampled[row_at + code_width + width + goal_width]);
     }
+    // The clip met on both sides, and numbers it leaves as they were decoded.
+    const both_sides_met: bool = clipped_below > 0 and clipped_above > 0;
+    const some_left_inside: bool = clipped_below + clipped_above < window_count * chunk_width;
+    try expect(both_sides_met and some_left_inside);
     // THE PIPE CLEARED for a job after this one: the activations, their gradients and a parameter's five buffers zero
     // again, as a fresh device hands them over.
     pipe.uploadAt(.params, 0, &[3]f32{ 1, 2, 3 });
@@ -9797,7 +9814,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
                 &free_goal,
                 chunk_noise,
                 code_statistics,
-                statistics.spreads,
+                statistics,
                 sample_scratch,
                 decode_scratch,
                 host_chunk,
@@ -9810,6 +9827,49 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
                     try expectApproxEqAbs(host_number, device_number, 1.0e-4);
                 }
             }
+        }
+    }
+    // A FRAME BEFORE FAR PAST THE TAKES (robotgpu_plan.md F13, K3): the second rollout started with its hips 1000 of
+    // their units above every take's - a frame no decoder was taught from, as a diverging chain hands it the next.
+    // The start stays the start, exactly; every frame sampled after it, of either rollout, lies inside the takes' own
+    // range, number by number.
+    const far_starts: []f32 = try arena.dupe(f32, starts);
+    const hips_height: usize = statistics.layout.rangeOf(.hips_position).first + 1;
+    const far_start: []f32 = far_starts[pose_width..][0..pose_width];
+    far_start[hips_height] = statistics.highest[hips_height] + 1000;
+    const far_poses: []f32 = try arena.alloc(f32, code_flow.rolloutFramesFloats());
+    try code_flow.sampleRollouts(gpa, &pipe, &autoencoder, far_starts, rollout_goals, noise, far_poses);
+    try expectEqualSlices(f32, far_starts, far_poses[0..far_starts.len]);
+    const first_sampled_row: usize = rollout_shape.rollouts;
+    const sampled_rows: usize = far_poses.len / pose_width;
+    for (first_sampled_row..sampled_rows) |sampled_row| {
+        const sampled_pose: []const f32 = far_poses[sampled_row * pose_width ..][0..pose_width];
+        for (sampled_pose, statistics.lowest, statistics.highest) |number, lowest, highest| {
+            const is_inside: bool = number >= lowest and number <= highest;
+            try expect(is_inside);
+        }
+    }
+    // The far rollout's first chunk against the host's sampler, from the same start and noise: clipped as the
+    // device's is.
+    const far_noise: []const f32 = noise[code_width..][0..code_width];
+    code_flow.sampleChunkHost(
+        autoencoder,
+        host_params,
+        far_start,
+        &free_goal,
+        far_noise,
+        code_statistics,
+        statistics,
+        sample_scratch,
+        decode_scratch,
+        host_chunk,
+    );
+    for (0..chunk_frames) |chunk_frame| {
+        const device_at: usize = (1 + chunk_frame) * pose_block_floats + pose_width;
+        const device_frame: []const f32 = far_poses[device_at..][0..pose_width];
+        const host_frame: []const f32 = host_chunk[chunk_frame * pose_width ..][0..pose_width];
+        for (host_frame, device_frame) |host_number, device_number| {
+            try expectApproxEqAbs(host_number, device_number, 1.0e-4);
         }
     }
     // The same two rollouts asked to rise within a second, sampled as trained and then guided toward the goal
@@ -9843,7 +9903,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
             &chunk_goal,
             chunk_noise,
             code_statistics,
-            statistics.spreads,
+            statistics,
             sample_scratch,
             decode_scratch,
             host_chunk,
@@ -9884,7 +9944,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
             &chunk_goal,
             chunk_noise,
             code_statistics,
-            statistics.spreads,
+            statistics,
             sample_scratch,
             decode_scratch,
             host_chunk,
@@ -9896,7 +9956,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
             &chunk_goal,
             chunk_noise,
             code_statistics,
-            statistics.spreads,
+            statistics,
             warm_scratch,
             decode_scratch,
             warm_chunk,
@@ -9958,7 +10018,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
                 &free_goal,
                 chunk_noise,
                 code_statistics,
-                statistics.spreads,
+                statistics,
                 shortcut_scratch,
                 decode_scratch,
                 host_chunk,
@@ -10018,7 +10078,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
                 &free_goal,
                 chunk_noise,
                 code_statistics,
-                statistics.spreads,
+                statistics,
                 mean_scratch,
                 decode_scratch,
                 host_chunk,
@@ -10052,7 +10112,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
             &chunk_goal,
             chunk_noise,
             code_statistics,
-            statistics.spreads,
+            statistics,
             mean_scratch,
             decode_scratch,
             host_chunk,
@@ -10420,13 +10480,13 @@ test "gpu learn: both spaces' flows fit the trainer's buffers on a night's takes
 }
 
 test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls, its device rollouts the host's" {
-    // A small flow - two layers of 16, batches of 64, a frame a sample: the twin's parameters hold 2^18, and the output
+    // A small flow - two layers of 16, batches of 16, a frame a sample: the twin's parameters hold 2^18, and the output
     // layer alone, reading [h | x], is 677 x 329 - each frame a third of the way to its projection, the path's point
-    // scaled, on four seconds of the tracking set's walk, on the twin: 150 updates, the loss over the first ten against
+    // scaled, on four seconds of the tracking set's walk, on the twin: 60 updates, the loss over the first ten against
     // the last ten. The loss starts near twice the mean of the spreads' squares - the target P - z~ has a variance of
     // about 2 spread^2 a number, and the first velocities are small - and falls as the network learns where each frame
     // goes: never to zero, as the noised condition leaves the next frame uncertain. Each frame's rise goal is its own
-    // (`character_flow.writeRiseGoals`): a walk is up throughout. Then three rollouts of two seconds sampled side by
+    // (`character_flow.writeRiseGoals`): a walk is up throughout. Then three rollouts of half a second sampled side by
     // side on the device, the noise drifting, one free and two asked to rise: each of their first frames against the
     // host's sampler from the same noise, the device's frame before and the countdown at that frame (within 1e-4),
     // every frame inside the data's range; one decoded, written as a capture and read back as a take - every frame
@@ -10450,14 +10510,17 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     const settings: character_flow_kit.KinematicFlowSettings = .{
         .hidden_width = 16,
         .depth = 2,
-        .batch_rows = 64,
-        .training_steps = 150,
+        // T2b (Dec 6): 150 updates of 64 rows took 236 s on Zig's own backend in Debug - each update multiplies the
+        // 677 x 329 output layer by every row, nine tenths of the test - where 60 of 16 do a tenth of that work.
+        .batch_rows = 16,
+        .training_steps = 60,
         .learning_rate = 3.0e-3,
         .chunk_frames = 1,
         .projection_frames = 3,
         .path_scaling = true,
     };
-    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 3, .frames = 120 };
+    // Half a second each: nothing is checked past the eighth frame but every frame's range, and the decode.
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 3, .frames = 30 };
     const pose_width: u32 = @intCast(examples.width);
     const frame_count: u32 = @intCast(examples.frame_count);
     var layout: kit_mlp.KitLayout = .{};
@@ -10513,8 +10576,13 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
         spreads_square_sum += spread * spread;
     }
     const mean_spread_square: f64 = spreads_square_sum / float(pose_width);
-    // Measured: the spreads' squares 2.64 on average; the loss 5.33 a number over the first ten updates, 1.78 over the
-    // last - two thirds gone in 150 updates of a tiny network.
+    // Measured: the spreads' squares 2.64 on average; at 60 updates of 16 rows (T2b, Dec 6) the loss 6.04 a number
+    // over the first ten updates, 3.21 over the last - nearly half gone (150 of 64 rows: 5.33, then 1.78). Printed by
+    // `-Dtest-report`.
+    const first_loss: f32 = first_losses / float(measured_updates);
+    const last_loss: f32 = last_losses / float(measured_updates);
+    report.print("\n  the kinematic flow, {d} updates of {d} rows: the loss {d:.2} a number over the first ten, " ++
+        "{d:.2} over the last\n", .{ settings.training_steps, settings.batch_rows, first_loss, last_loss });
     try expect(first_losses > 1.5 * mean_spread_square * float(measured_updates));
     try expect(last_losses < 0.75 * first_losses);
     // Three rollouts side by side, from three frames of the walk.

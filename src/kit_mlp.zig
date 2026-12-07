@@ -1404,6 +1404,13 @@ pub const Spec = struct {
     act: DenseActivation = .relu,
     /// Examples per step. Every buffer is sized for this, so it is fixed for the network's life.
     rows: u32 = 256,
+    /// Rows of a FORWARD-ONLY application beside the training one (`setFieldInputs`, `recordFieldForward`,
+    /// `requestFieldOutputs`): the network read on inputs of the caller's choosing - zimrnum_flow's grid of the field
+    /// it has learned - in the same submission as the training, the batch untouched. 0, the default, reserves nothing.
+    field_rows: u32 = 0,
+    /// Floats of acts kept for a table of the caller's own (`KitMlp.table_offset`), which its own kernels read -
+    /// zimrnum_flow's quantile table, through which its rows' kernel draws. 0, the default, reserves nothing.
+    table_floats: u32 = 0,
     /// How large the OUTPUT layer starts, as a uniform range around zero. One leaves it alone.
     ///
     /// A residual policy wants this tiny. Its job is to correct an open-loop controller that is
@@ -1458,6 +1465,11 @@ pub fn KitMlp(comptime M: type) type {
         targets_offset: u32,
         /// dacts: the gradient at the outputs, [rows, outputs] - where the backward starts.
         outputs_gradient_offset: u32,
+        /// The forward-only application over `spec.field_rows` rows - null when there are none - and, in acts, its
+        /// inputs, [field_rows, inputs], and the caller's table, `spec.table_floats` long.
+        field_application: ?Network.Application,
+        field_inputs_offset: u32,
+        table_offset: u32,
         /// Total parameters: every layer's W then b, end to end from params offset 0.
         param_count: u32,
         /// A host-side mirror of the weights, as of the last `syncParameters`.
@@ -1466,13 +1478,18 @@ pub fn KitMlp(comptime M: type) type {
 
         /// WHERE A NETWORK OF A SPEC LIVES in the kit's buffers: the parameters from offset 0; in acts the batch's
         /// inputs first, then the application's regions, then the targets; in dacts the application's gradients, then
-        /// the outputs' gradient. One placement, for `init` and for `fits`.
+        /// the outputs' gradient. After all of them, the field's inputs and its forward-only application, then the
+        /// caller's table - so a spec without them is placed exactly as before, every existing caller's offsets
+        /// unmoved. One placement, for `init` and for `fits`.
         const Placement = struct {
             network: Network,
             application: Network.Application,
             inputs_offset: u32,
             targets_offset: u32,
             outputs_gradient_offset: u32,
+            field_application: ?Network.Application,
+            field_inputs_offset: u32,
+            table_offset: u32,
         };
 
         fn place(owned: Allocator, layout: *KitLayout, spec: Spec) !Placement {
@@ -1488,12 +1505,22 @@ pub fn KitMlp(comptime M: type) type {
             const application: Network.Application = try network.application(owned, layout, spec.rows);
             const targets_offset: u32 = layout.reserveActs(spec.rows * spec.outputs);
             const outputs_gradient_offset: u32 = layout.reserveDacts(spec.rows * spec.outputs);
+            const field_inputs_offset: u32 = layout.reserveActs(spec.field_rows * spec.inputs);
+            const has_field: bool = spec.field_rows > 0;
+            const field_application: ?Network.Application = if (has_field)
+                try network.forwardOnlyApplication(owned, layout, spec.field_rows)
+            else
+                null;
+            const table_offset: u32 = layout.reserveActs(spec.table_floats);
             const placement: Placement = .{
                 .network = network,
                 .application = application,
                 .inputs_offset = inputs_offset,
                 .targets_offset = targets_offset,
                 .outputs_gradient_offset = outputs_gradient_offset,
+                .field_application = field_application,
+                .field_inputs_offset = field_inputs_offset,
+                .table_offset = table_offset,
             };
             return placement;
         }
@@ -1524,6 +1551,9 @@ pub fn KitMlp(comptime M: type) type {
                 .inputs_offset = 0,
                 .targets_offset = 0,
                 .outputs_gradient_offset = 0,
+                .field_application = null,
+                .field_inputs_offset = 0,
+                .table_offset = 0,
                 .param_count = 0,
                 .cpu_params = undefined,
             };
@@ -1539,6 +1569,9 @@ pub fn KitMlp(comptime M: type) type {
             self.application = placement.application;
             self.targets_offset = placement.targets_offset;
             self.outputs_gradient_offset = placement.outputs_gradient_offset;
+            self.field_application = placement.field_application;
+            self.field_inputs_offset = placement.field_inputs_offset;
+            self.table_offset = placement.table_offset;
             self.param_count = layout.params_floats;
             // Every region has to fit the kit's buffers, and the parameters are what surprises you: a
             // 361 -> 512 -> 512 -> 108 network is half a million weights, twice what the kit holds. Better a message
@@ -1680,8 +1713,10 @@ pub fn KitMlp(comptime M: type) type {
             self.pipe.submitRecording();
         }
 
-        /// One training step, into the open recording (`trainSteps`).
-        fn recordStep(self: *Self) void {
+        /// ONE TRAINING STEP, into the open recording, on whatever the batch's regions hold (`inputs_offset`,
+        /// `targets_offset`): `trainSteps` records them back to back on one batch, and a caller that lays its own rows
+        /// on the device records each step's rows just before it - zimrnum_flow's kernel draws fresh pairs every step.
+        pub fn recordStep(self: *Self) void {
             const rows: u32 = self.spec.rows;
             self.adam_step += 1;
             const outputs_offset: u32 = self.application.outputsOffset();
@@ -1769,6 +1804,39 @@ pub fn KitMlp(comptime M: type) type {
             const outputs_offset: u32 = self.application.outputsOffset();
             const output_count: u32 = self.spec.rows * self.spec.outputs;
             return self.pipe.requestRange(gpa, .acts, outputs_offset, output_count);
+        }
+
+        /// The field's forward-only application - which a spec with no field rows does not have.
+        fn fieldApplication(self: *const Self) Network.Application {
+            const has_field: bool = self.field_application != null;
+            assertf(has_field, @src(), "this network has no field rows: its spec's field_rows is 0", .{});
+            return self.field_application.?;
+        }
+
+        /// THE FIELD's INPUTS, uploaded: `spec.field_rows` rows of inputs, packed, which `recordFieldForward` reads
+        /// until the next call. Before a recording begins, as `setBatch`.
+        pub fn setFieldInputs(self: *Self, inputs: []const f32) void {
+            _ = self.fieldApplication();
+            const input_count: u32 = self.spec.field_rows * self.spec.inputs;
+            const shapes_fit: bool = inputs.len == input_count;
+            assertf(shapes_fit, @src(), "the field is {d} inputs, got {d}", .{ input_count, inputs.len });
+            self.pipe.uploadAt(.acts, self.field_inputs_offset, inputs);
+        }
+
+        /// THE FIELD's FORWARD, into the open recording: the network on the field's inputs, on the weights as the
+        /// steps recorded before it leave them; the outputs wait for `requestFieldOutputs`. The batch is not touched,
+        /// so training goes on around it.
+        pub fn recordFieldForward(self: *Self) void {
+            const field_application: Network.Application = self.fieldApplication();
+            field_application.forward(self.pipe, self.field_inputs_offset, 0);
+        }
+
+        /// ASK FOR THE FIELD's OUTPUTS, [field_rows, outputs], as the last `recordFieldForward` left them: a range of
+        /// the activations, collected at once on the twin and a frame later on a device. Not inside a recording.
+        pub fn requestFieldOutputs(self: *Self, gpa: Allocator) Allocator.Error!Pipe.RangeRequest(.acts) {
+            const field_application: Network.Application = self.fieldApplication();
+            const output_count: u32 = self.spec.field_rows * self.spec.outputs;
+            return self.pipe.requestRange(gpa, .acts, field_application.outputsOffset(), output_count);
         }
 
         /// THE TRAINING's STATE ON ITS WAY BACK (`requestState`): a range request for each buffer, and the step count,

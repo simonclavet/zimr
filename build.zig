@@ -5523,11 +5523,31 @@ fn isListed(names: []const []const u8, wanted: []const u8) bool {
     return false;
 }
 
+/// The fast tier's backend (D11, Dec 6): `-Dtest-llvm` when it is given (`llvm_option`). Else, for Debug, Zig's own
+/// x86-64 backend on x86-64 Windows - a robot root compiled in seconds where LLVM takes a minute, and every robot test
+/// green there since `robotgpu.wholeArena` - and LLVM elsewhere: on Linux the own backend broke the CPU twin's pointer
+/// constants (Nov 17) and crashed compiling the robot union (Dec 2). For a release mode, Zig's own choice: LLVM.
+fn fastTestsLlvm(
+    llvm_option: ?bool,
+    optimize: std.builtin.OptimizeMode,
+    target: ResolvedTarget,
+) ?bool {
+    if (llvm_option) |llvm_given| {
+        return llvm_given;
+    }
+    const is_debug: bool = optimize == .debug;
+    if (!is_debug) {
+        return null;
+    }
+    const own_backend_verified: bool = target.result.os.tag == .windows and target.result.cpu.arch == .x86_64;
+    return !own_backend_verified;
+}
+
 /// What a fast test root's binary is built from, beside its root and the build options (`addFastTestCompile`).
 const FastTestWiring = struct {
     target: ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    /// `-Dtest-llvm`: true for LLVM, false for Zig's own backend, null - the option not given - for Zig's own choice.
+    /// True for LLVM, false for Zig's own backend, null for Zig's own choice (`fastTestsLlvm`).
     use_llvm: ?bool,
     zimrmath_mod: *Module,
     shader_interface_mod: *Module,
@@ -8338,6 +8358,12 @@ pub fn build(b: *std.Build) void {
             .title = "zimr - Geno's body, on the captures",
         },
         .{
+            // Geno's skinned mesh playing a kinematic flow's rollouts - motion sampled from noise by the flow the
+            // geno trainer learned on LAFAN1, packed by tools/flow_pack.zig (`zig build flow-pack`).
+            .name = "flow_player",
+            .title = "zimr - a flow's dreams, on Geno",
+        },
+        .{
             // Geno as a physical robot: its model from the fixture, on a floor, pulled through a copied
             // clip by the tracking task's own servo - no learning, just how far a spring alone gets.
             .name = "geno_track",
@@ -9830,7 +9856,7 @@ pub fn build(b: *std.Build) void {
     // GPU learning kit's CPU twin. It trains a small agent for a few minutes, so it runs on demand, not in test-fast.
     // Built ReleaseFast: the kit's twin runs its kernels' inner loops millions of times a run, and Zig's bounds checks
     // there doubled the kit gate's time (about 360 s ReleaseSafe, 170 s ReleaseFast). The gate measures LEARNING; the
-    // correctness of every piece is the known answers' job, run ReleaseSafe in test-fast with every check live. In this
+    // correctness of every piece is the known answers' job, run in test-fast with every check live. In this
     // mode a failed zimr assert is `unreachable` - pass -Dassert-log to have it logged instead. zm, zn and zrl set no
     // optimisation of their own, so they compile as this root does.
     {
@@ -10835,15 +10861,24 @@ pub fn build(b: *std.Build) void {
         // `-Dfast-root=<file>`: that one file of the list alone - its tests checked without building every other root.
         const fast_root_description: []const u8 = "test-fast: run only this file of the fast list (its path as listed)";
         const fast_root_only: ?[]const u8 = b.option([]const u8, "fast-root", fast_root_description);
-        // `-Dtest-optimize=Debug`: the fast tier compiled by Zig's own x86-64 backend in seconds instead of LLVM's
-        // minutes - kept for finding what Debug finds that ReleaseSafe hides (a dangling slice reads as the value it
-        // last held when optimised). ReleaseSafe stays the default.
-        const fast_optimize_description: []const u8 = "The fast tier's optimisation (default ReleaseSafe)";
-        const fast_tests_optimize: std.builtin.OptimizeMode =
-            b.option(std.builtin.OptimizeMode, "test-optimize", fast_optimize_description) orelse .ReleaseSafe;
-        const fast_llvm_description: []const u8 =
-            "The fast tier's backend: true for LLVM in any mode, false for Zig's own (default: Zig's choice)";
-        const fast_tests_llvm: ?bool = b.option(bool, "test-llvm", fast_llvm_description);
+        // -- THE FAST TIER's BUILD (D11, Dec 6): DEBUG, ON ZIG's OWN BACKEND WHERE IT IS VERIFIED --
+        //
+        // The quick tests compile in Debug by default: the robot union in 10 s on Zig's own x86-64 backend, where
+        // ReleaseSafe through LLVM took 5 to 11 minutes a change (`test-times` and the cache, Dec 6), and Debug finds
+        // what ReleaseSafe hides (a dangling slice reads as the value it last held when optimised, Nov 17). Its tests
+        // run slower - the long ones 9 to 16 times - which T2b trims. A build of the slow tests stays ReleaseSafe:
+        // `-Dslow-tests`, and `test-everything`'s slow twins, whose long simulations want the optimiser and whose LLVM
+        // compile is the quick tests' second opinion. The backend: `fastTestsLlvm`.
+        const fast_optimize_description: []const u8 =
+            "The fast tier's optimisation (default Debug; ReleaseSafe with -Dslow-tests and for the slow twins)";
+        const slow_build_optimize: std.builtin.OptimizeMode = .ReleaseSafe;
+        const optimize_option: ?std.builtin.OptimizeMode =
+            b.option(std.builtin.OptimizeMode, "test-optimize", fast_optimize_description);
+        const default_fast_optimize: std.builtin.OptimizeMode = if (slow_tests) slow_build_optimize else .Debug;
+        const fast_tests_optimize: std.builtin.OptimizeMode = optimize_option orelse default_fast_optimize;
+        const fast_llvm_description: []const u8 = "The fast tier's backend: true for LLVM, false for Zig's own " ++
+            "(default: Zig's own for Debug on x86-64 Windows, LLVM for Debug elsewhere, Zig's choice otherwise)";
+        const llvm_option: ?bool = b.option(bool, "test-llvm", fast_llvm_description);
         // A file NOT on the list would select nothing, and the step would report success for a run that tested
         // nothing. It fails instead, naming the file and where the list is.
         if (fast_root_only) |only_root| {
@@ -10886,23 +10921,27 @@ pub fn build(b: *std.Build) void {
                 owned_stems.append(b.allocator, member_stem) catch @panic("OOM");
             }
         }
-        // Tests run ReleaseSafe: optimised, with every bounds and overflow check still armed,
-        // which is what a test is for. A TRAINING chunk is different - it is the same code,
-        // already proven by those tests, run for hours - so under `-Dtrain-chunk` it builds
-        // ReleaseFast. Zig's ReleaseFast does not relax floating point, so the numbers are
-        // the same; only the checks are gone.
+        // A TRAINING chunk is the same code, already proven by the tests, run for hours - so under `-Dtrain-chunk` it
+        // builds ReleaseFast. Zig's ReleaseFast does not relax floating point, so the numbers are the same; only the
+        // checks are gone.
         const fast_optimize: std.builtin.OptimizeMode = if (train_chunk) .ReleaseFast else fast_tests_optimize;
         // What every fast root's binary is built from, beside its root and the options (`addFastTestCompile`).
         const fast_wiring: FastTestWiring = .{
             .target = native_target,
             .optimize = fast_optimize,
-            .use_llvm = fast_tests_llvm,
+            .use_llvm = fastTestsLlvm(llvm_option, fast_optimize, native_target),
             .zimrmath_mod = zimrmath_mod,
             .shader_interface_mod = shader_interface_mod,
             .kompute_mod = kompute_mod,
             .zimrnum_mod = zimrnum_mod,
             .zimrrl_mod = zimrrl_mod,
         };
+        // The slow twins' (`test-everything`): ReleaseSafe unless `-Dtest-optimize` names a mode, their backend by the
+        // same rule as the quick binaries'.
+        const slow_twin_optimize: std.builtin.OptimizeMode = optimize_option orelse slow_build_optimize;
+        var slow_twin_wiring: FastTestWiring = fast_wiring;
+        slow_twin_wiring.optimize = slow_twin_optimize;
+        slow_twin_wiring.use_llvm = fastTestsLlvm(llvm_option, slow_twin_optimize, native_target);
         // -- THE QUICK TESTS' TIMES: `zig build test-times` --
         //
         // Every run of `test-fast` and of the engine's binary writes its tests' times (`addFastTestRun`); one program
@@ -10989,7 +11028,7 @@ pub fn build(b: *std.Build) void {
             // inside `test-everything` - unless `-Dslow-tests` made this build slow already.
             const has_slow_twin: bool = runs_in_test_fast and !slow_tests;
             const slow_ft: ?*Compile = if (has_slow_twin)
-                addFastTestCompile(b, root, slow_build_opts, fast_wiring)
+                addFastTestCompile(b, root, slow_build_opts, slow_twin_wiring)
             else
                 null;
             var slow_run_wiring: FastRunWiring = run_wiring;
@@ -11377,6 +11416,27 @@ pub fn build(b: *std.Build) void {
     dist_copy.setCwd(b.path("."));
     dist_copy.step.dependOn(web_examples_step);
     dist_step.dependOn(&dist_copy.step);
+
+    // ---- `zig build flow-pack` -- the packer of a flow run's rollouts (`flow_rollout_NN.bvh`) for
+    // examples/flow_player: one frame in two, each channel a 16-bit step (tools/flow_pack.zig). INSTALLED, not run
+    // through the build, as
+    // `measure` is: this Zig's `Build` has no `b.args` to forward its `--run=` and `--out=`. Then:
+    //
+    //     zig-out\bin\flow_pack --run=<run folder> --out=examples/flow_player/rollouts.bin
+    const flow_pack_exe: *Compile = b.addExecutable(.{
+        .name = "flow_pack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/flow_pack.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const flow_pack_install: *Step.InstallArtifact = b.addInstallArtifact(flow_pack_exe, .{});
+    const flow_pack_step: *Step = steps.build(
+        "flow-pack",
+        "Build the rollouts' packer into zig-out/bin (then: flow_pack --run=<run folder> --out=<file>)",
+    );
+    flow_pack_step.dependOn(&flow_pack_install.step);
 
     // ---- `zig build publish -Dmode=release` -- dist, then force-push prebuilt/ to `pages`.
     // Replaces release.bat / release.sh (`buildaux publish-pages`).  main stays

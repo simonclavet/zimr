@@ -23,7 +23,9 @@ const nan = zm.nan;
 const testing_allocator = std.testing.allocator;
 const Random = std.Random;
 const Spec = kit_mlp.Spec;
+const erfc = zm.erfc;
 const float = zm.float;
+const sqrt1_2 = zm.sqrt1_2;
 const expect = std.testing.expect;
 
 // -- The checks. A trainer is only worth building on if it computes what it claims. --
@@ -681,6 +683,153 @@ test "kit_mlp: the outputs a step leaves are the network's on the weights before
     const after_step: kit_mlp.TrainingState = try copiedState(gpa, net);
     defer freeState(gpa, after_step);
     try expect(!eql(f32, weights_before, after_step.weights));
+}
+
+test "kit_mlp: field rows and a caller's table come after everything else - no existing offset moves" {
+    // Two networks of one shape, one with a field and a table: every region of the plain one keeps its place in the
+    // other, and the extras begin where the plain one's activations end, the table last.
+    const gpa: Allocator = testing_allocator;
+    var host: Host = .initCpu();
+    const plain_spec: Spec = .{ .inputs = 3, .hidden = &.{ 8, 8 }, .outputs = 1, .act = .tanh, .rows = 16 };
+    var extended_spec: Spec = plain_spec;
+    extended_spec.field_rows = 32;
+    extended_spec.table_floats = 1025;
+    const plain: *Mlp = try Mlp.init(gpa, &host, plain_spec);
+    defer plain.deinit();
+    const extended: *Mlp = try Mlp.init(gpa, &host, extended_spec);
+    defer extended.deinit();
+    try expectEqual(plain.inputs_offset, extended.inputs_offset);
+    try expectEqual(plain.targets_offset, extended.targets_offset);
+    try expectEqual(plain.outputs_gradient_offset, extended.outputs_gradient_offset);
+    try expectEqual(plain.application.outputsOffset(), extended.application.outputsOffset());
+    try expectEqual(plain.param_count, extended.param_count);
+    try expectEqual(plain.layout.acts_floats, extended.field_inputs_offset);
+    try expectEqual(extended.layout.acts_floats, extended.table_offset + extended_spec.table_floats);
+    try expect(plain.field_application == null);
+    try expect(extended.field_application != null);
+}
+
+test "kit_mlp: the field's forward, recorded after a step, is the network on paper on the stepped weights" {
+    // A step and the field's forward in one recording, as a page records them: the field's outputs must be the
+    // plain-Zig reference's on the weights AFTER the step - its update comes before the field's forward - and the step
+    // must have moved the weights, or before and after could not be told apart. The field's inputs are rows of their
+    // own, not the batch's.
+    const gpa: Allocator = testing_allocator;
+    var host: Host = .initCpu();
+    const spec: Spec = .{
+        .inputs = 3,
+        .hidden = &.{ 7, 5 },
+        .outputs = 1,
+        .act = .tanh,
+        .rows = 6,
+        .rate = 0.05,
+        .seed = 23,
+        .field_rows = 9,
+    };
+    const net: *Mlp = try Mlp.init(gpa, &host, spec);
+    defer net.deinit();
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const inputs: []f32 = try arena.alloc(f32, spec.rows * spec.inputs);
+    const targets: []f32 = try arena.alloc(f32, spec.rows * spec.outputs);
+    const field_inputs: []f32 = try arena.alloc(f32, spec.field_rows * spec.inputs);
+    var rng: Random.DefaultPrng = .init(31);
+    const random: Random = rng.random();
+    for (inputs) |*input| {
+        input.* = random.floatNorm(f32);
+    }
+    for (targets) |*target| {
+        target.* = random.floatNorm(f32);
+    }
+    for (field_inputs) |*field_input| {
+        field_input.* = random.floatNorm(f32);
+    }
+    const weights_before: []f32 = try arena.dupe(f32, net.parameters());
+    net.setBatch(inputs, targets);
+    net.setFieldInputs(field_inputs);
+    host.beginRecording();
+    net.recordStep();
+    net.recordFieldForward();
+    host.submitRecording();
+    var field_request: Host.RangeRequest(.acts) = try net.requestFieldOutputs(gpa);
+    const field_outputs: []f32 = try arena.alloc(f32, spec.field_rows * spec.outputs);
+    try expect(field_request.collect(field_outputs));
+    const after_step: kit_mlp.TrainingState = try copiedState(gpa, net);
+    defer freeState(gpa, after_step);
+    try expect(!eql(f32, weights_before, after_step.weights));
+    const reference: Reference = .{ .spec = spec, .params = after_step.weights };
+    var want: [1]f32 = undefined;
+    var worst: f32 = 0.0;
+    for (0..spec.field_rows) |row| {
+        reference.forward(net.network.layers, field_inputs[row * spec.inputs ..][0..spec.inputs], &want);
+        worst = @max(worst, gapInUnits(field_outputs[row], want[0], 1.0));
+    }
+    try expect(worst < 1.0e-6);
+}
+
+test "kit_mlp: the line flow's rows are the pairs their draws say, at random or sorted, and no row past the last" {
+    // The rows kernel on the twin, against its draws made again here (`latStepSeed`, `latGaussian`, `latUniform`): a
+    // noise x0 (sub-seed 7), a share - a draw of its own (8), or Phi(x0) sorted - and a time t (9). The drawing is a
+    // table of 1,025 knots evenly over [-1, 1], so a share's partner is x1 = -1 + 2 share in closed form, to a rounding
+    // or two of f32. Each row must hold x_t on the pair's straight path, then t and no jump, and its target x1 - x0;
+    // one thread past the last row must leave its row as it found it.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const row_count: u32 = 64;
+    const knot_count: u32 = 1025;
+    const row_width: u32 = zn_mlp.line_flow_row_width;
+    var layout: kit_mlp.KitLayout = .{};
+    const table_at: u32 = layout.reserveActs(knot_count);
+    const rows_at: u32 = layout.reserveActs((row_count + 1) * row_width);
+    const targets_at: u32 = layout.reserveActs(row_count + 1);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: Host = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    const sentinel: f32 = 7.0;
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, sentinel);
+    for (host_acts[table_at..][0..knot_count], 0..) |*knot, knot_index| {
+        knot.* = -1.0 + 2.0 * float(knot_index) / float(knot_count - 1);
+    }
+    pipe.upload(.acts, host_acts);
+    const seed: u32 = 2026;
+    for ([_]u32{ 0, 1 }) |sorted_flag| {
+        pipe.params = .{
+            .rows = row_count,
+            .lat_seed = seed,
+            .x_off = table_at,
+            .count = knot_count,
+            .y_off = rows_at,
+            .t_off = targets_at,
+            .line_flow_sorted = sorted_flag,
+        };
+        pipe.run("line_flow_rows", row_count + 1);
+        const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+        const is_sorted: bool = sorted_flag == 1;
+        for (0..row_count) |row_index| {
+            const row: u32 = @intCast(row_index);
+            const noise: f32 = zn_mlp.latGaussian(zn_mlp.latStepSeed(seed, 7), row, 0);
+            const share: f32 = if (is_sorted)
+                0.5 * erfc(-noise * sqrt1_2)
+            else
+                zn_mlp.latUniform(zn_mlp.latStepSeed(seed, 8), row);
+            const partner: f32 = -1.0 + 2.0 * share;
+            const time: f32 = zn_mlp.latUniform(zn_mlp.latStepSeed(seed, 9), row);
+            const laid: []const f32 = acts[rows_at + row * row_width ..][0..row_width];
+            try expect(@abs(laid[0] - ((1.0 - time) * noise + time * partner)) < 1.0e-6);
+            try expectEqual(time, laid[1]);
+            try expectEqual(@as(f32, 0.0), laid[2]);
+            try expect(@abs(acts[targets_at + row] - (partner - noise)) < 1.0e-6);
+        }
+        const row_past_the_last: []const f32 = acts[rows_at + row_count * row_width ..][0..row_width];
+        for (row_past_the_last) |number| {
+            try expectEqual(sentinel, number);
+        }
+        try expectEqual(sentinel, acts[targets_at + row_count]);
+    }
 }
 
 test "kit_mlp: fits names the buffer a network would overflow, where init would assert" {

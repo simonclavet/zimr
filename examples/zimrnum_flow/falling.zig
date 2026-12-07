@@ -20,7 +20,8 @@ pub const fall_seconds: f64 = 2.5;
 /// Landings kept: the newest `landing_capacity`, each new one over the oldest.
 pub const landing_capacity: usize = 4096;
 /// A particle more than this many falls behind the clock - the page paused, a tab hidden - starts afresh rather than
-/// taking every step it missed.
+/// taking every step it missed: from fresh noise, but at its old place in the stream, so that the particles still
+/// fall one after another rather than all at once.
 const falls_behind_to_skip: f64 = 2.0;
 
 /// THE SAMPLER's STEP COUNTS, K: the powers of two from 1 to 64 - each divides the tables' 64 step rows, so every
@@ -167,7 +168,8 @@ pub const Fall = struct {
             const falls_behind: f64 = (now_seconds - particle.start_seconds) / fall_seconds;
             const is_far_behind: bool = falls_behind > falls_behind_to_skip;
             if (is_far_behind) {
-                launch(particle, field, random, now_seconds);
+                const skipped_falls: f64 = @floor(falls_behind);
+                launch(particle, field, random, particle.start_seconds + fall_seconds * skipped_falls);
             }
             while (true) {
                 const reached_step: f64 = step_count * (now_seconds - particle.start_seconds) / fall_seconds;
@@ -270,8 +272,8 @@ fn distanceToDrawing(sorted_xs: []const f64, end_row: *const exact.Row) f64 {
     var distance_sum: f64 = 0.0;
     const count: f64 = float64(sorted_xs.len);
     for (sorted_xs, 0..) |x, rank_index| {
-        const share: f64 = (float64(rank_index) + 0.5) / count;
-        distance_sum += @abs(x - exact.quantileOfRow(end_row, share));
+        const rank: f64 = (float64(rank_index) + 0.5) / count;
+        distance_sum += @abs(x - exact.quantileOfRow(end_row, rank));
     }
     return distance_sum / count;
 }
@@ -332,11 +334,10 @@ pub fn noiseFloor(
     return distanceToDrawing(scratch, end_row);
 }
 
-/// THE TRANSPORT MAP's LINE, for the map plot: T(x0) = F_1^-1(Phi(x0)) at each column's x0, F_1 the exact t = 1 row's.
-/// Where the drawing has an empty stretch, T jumps across it between two columns.
+/// THE TRANSPORT MAP's LINE, for the map plot: T(x0) (`exact.Tables.transportMap`) at each column's x0. Where the
+/// drawing has an empty stretch, T jumps across it between two columns.
 pub fn mapLine(tables: *const exact.Tables, out_landed_xs: *[exact.columns]f64) void {
-    const end_row: *const exact.Row = &tables.rows[exact.step_rows];
     for (out_landed_xs, 0..) |*landed_x, column_index| {
-        landed_x.* = exact.quantileOfRow(end_row, target.normalCumulative(exact.columnX(column_index)));
+        landed_x.* = tables.transportMap(exact.columnX(column_index));
     }
 }

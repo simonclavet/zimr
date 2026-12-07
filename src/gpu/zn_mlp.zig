@@ -27,6 +27,8 @@ const tanh = zm.tanh;
 const exp = zm.exp;
 const ln = zm.ln;
 const clamp = zm.clamp;
+const erfc = zm.erfc;
+const sqrt1_2 = zm.sqrt1_2;
 const cosRad = zm.cosRad;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
@@ -558,9 +560,10 @@ pub const Params = extern struct {
     // -- THE FORWARD ALONG A DIRECTION (`dense_fwd_tiled`, `dense_fwd_tensor`; `forwardInput`, `blockedStart`): 1
     // where the blocked forward computes its linear part's move along its inputs' move - no bias, each input's move
     // times the input affine's scale alone - its activation then linear (`act`, the caller's); 0, the forward itself.
-    // The simple `dense_fwd` does not read it. Then three words. 16 bytes.
+    // The simple `dense_fwd` does not read it. Then THE LINE FLOW's PAIRING (`line_flow_rows`): 1 where a noise is
+    // paired with its own landing, 0 where with a draw of its own. Then two words. 16 bytes.
     dense_along_direction: u32 = 0,
-    _p44: u32 = 0,
+    line_flow_sorted: u32 = 0,
     _p45: u32 = 0,
     _p46: u32 = 0,
     // -- THE MEAN FLOW (`code_flow_rows`, `mean_flow_boundary`, `mean_flow_tangent_rows`, `mean_flow_gradient`,
@@ -8838,6 +8841,51 @@ pub fn mean_flow_gradient(id: u32) void {
     }
 }
 
+/// The line flow's rows are the network's inputs [x_t | t | h]: three numbers a row (`line_flow_rows`).
+pub const line_flow_row_width: u32 = 3;
+
+/// THE NOISE's SHARE BELOW x, Phi(x): the standard normal's cumulative, through zimrmath's erfc.
+fn normalShare(x: f32) f32 {
+    return 0.5 * erfc(-x * sqrt1_2);
+}
+
+/// THE LINE FLOW's QUANTILE TABLE READ at `share` (`line_flow_rows`): `count` knots at acts `x_off`, the drawing's x
+/// at the shares 0, 1 / (count - 1) .. 1 of its mass, read straight between the two around it - as the page's own
+/// table reads it (examples/zimrnum_flow's `QuantileTable.draw`).
+fn lineFlowQuantile(share: f32) f32 {
+    const last_knot: u32 = params.count - 1;
+    const position: f32 = clamp(share, 0.0, 1.0) * float(last_knot);
+    const knot_at_or_below: u32 = @trunc(position);
+    const lower_knot: u32 = @min(knot_at_or_below, last_knot - 1);
+    const along: f32 = position - float(lower_knot);
+    const lower_x: f32 = b_acts[params.x_off + lower_knot];
+    const upper_x: f32 = b_acts[params.x_off + lower_knot + 1];
+    return lower_x + (upper_x - lower_x) * along;
+}
+
+/// THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8), ONE THREAD PER TRAINING ROW: flow matching's pairs of
+/// the noise and a one-dimensional drawing, laid on the device so that a step needs no upload. The noise x0 ~ N(0, 1);
+/// its partner x1 the drawing's quantile table (`lineFlowQuantile`) at a uniform share - or, where `line_flow_sorted`
+/// is 1, at Phi(x0), the noise's own landing; the time t uniform in [0, 1). The row's inputs at acts `y_off`,
+/// `line_flow_row_width` a row: x_t = (1 - t) x0 + t x1, on the pair's straight path, then t, then h = 0 - no jump;
+/// its target, x1 - x0, at acts `t_off`. Each draw has a sub-seed of `lat_seed` of its own, clear of the robot flow's
+/// 0 to 6: 7 the noise, 8 the share, 9 the time.
+pub fn line_flow_rows(id: u32) void {
+    if (id >= params.rows) {
+        return;
+    }
+    const noise: f32 = latGaussian(latStepSeed(params.lat_seed, 7), id, 0);
+    const is_sorted: bool = params.line_flow_sorted != 0;
+    const share: f32 = if (is_sorted) normalShare(noise) else latUniform(latStepSeed(params.lat_seed, 8), id);
+    const data: f32 = lineFlowQuantile(share);
+    const time: f32 = latUniform(latStepSeed(params.lat_seed, 9), id);
+    const row_start: u32 = params.y_off + id * line_flow_row_width;
+    b_acts[row_start] = (1.0 - time) * noise + time * data;
+    b_acts[row_start + 1] = time;
+    b_acts[row_start + 2] = 0.0;
+    b_acts[params.t_off + id] = data - noise;
+}
+
 /// THE CHUNK DECODER's INPUTS FOR SAMPLED CODES, ONE THREAD PER (row, number of the input): for `rows` rollouts, the
 /// decoder's input rows [x_0 | code] at acts `y_off`, packed - x_0 each rollout's frame before (packed rows of
 /// `flow_condition_width` at acts `z_off`), the code its point after the last Euler step (acts `u_off`, `in_dim` a
@@ -8867,9 +8915,12 @@ pub fn chunk_decoder_inputs(id: u32) void {
 
 /// A DECODED CHUNK's FRAMES INTO THE ROLLOUTS' ROOM, ONE THREAD PER (row, number of the chunk): frame k of each of
 /// `rows` rollouts' chunks, x'_k = x_0 + s d_k - the frame before at acts `z_off` (packed rows of `in_dim`), the
-/// decoder's outputs at acts `x_off` (C frames a row, `flowChunkFrames`), the spreads at acts `l_off` - written into
-/// the room at acts `u_off`, a block of `rows` x `in_dim` a frame from the chunk's first ([frame][rollout][number], as
-/// the rollouts' room lies). The chunk's last frame is the next chunk's frame before.
+/// decoder's outputs at acts `x_off` (C frames a row, `flowChunkFrames`), the spreads at acts `l_off` - clipped into
+/// the pose's own range (its lowest at acts `t_off` + number, its highest `in_dim` after), as the frame flow's frames
+/// are (`flow_sample_end`), and written into the room at acts `u_off`, a block of `rows` x `in_dim` a frame from the
+/// chunk's first ([frame][rollout][number], as the rollouts' room lies). The chunk's last frame is the next chunk's
+/// frame before: clipped, the chain never hands its decoder a frame past every one it learned from (robotgpu_plan.md
+/// F13, K3).
 pub fn chunk_decode_frames(id: u32) void {
     const width: u32 = params.in_dim;
     const chunk_width: u32 = flowChunkFrames() * width;
@@ -8882,7 +8933,10 @@ pub fn chunk_decode_frames(id: u32) void {
     const column: u32 = chunk_number % width;
     const first_value: f32 = b_acts[params.z_off + row * width + column];
     const change: f32 = b_acts[params.l_off + column] * b_acts[params.x_off + id];
-    b_acts[params.u_off + (chunk_frame * params.rows + row) * width + column] = first_value + change;
+    const lowest: f32 = b_acts[params.t_off + column];
+    const highest: f32 = b_acts[params.t_off + width + column];
+    const frame_value: f32 = clamp(first_value + change, lowest, highest);
+    b_acts[params.u_off + (chunk_frame * params.rows + row) * width + column] = frame_value;
 }
 
 /// FLOWDPG'S GRADIENT at the velocity, ONE THREAD PER ROW. The target velocity (`zimrrl.FlowPolicy.flowDpgTargets`)

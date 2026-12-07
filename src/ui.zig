@@ -8353,10 +8353,28 @@ pub fn widgetId(
     return hashStr(seed, label);
 }
 
+/// The vertical scrollbar's width, and the gap between it and the window's right edge (`renderScrollbar`).
+const scrollbar_width: f32 = 10;
+const scrollbar_edge_gap: f32 = 2;
+
+/// The room the vertical scrollbar takes at `w`'s right edge while it shows. Last frame's overflow decides, since
+/// widgets ask before this frame's content is laid out - Dear ImGui decides `ScrollbarY` the same way, in `Begin`.
+fn scrollbarRoom(w: *const Window) f32 {
+    const shows_scrollbar: bool = w.scroll_max_y > 0 and !w.flags.no_scrollbar;
+    return if (shows_scrollbar) scrollbar_width + scrollbar_edge_gap else 0;
+}
+
+/// The right edge of `w`'s content - where a full-width widget ends and a right-hand label stops: the padding sits
+/// inside the scrollbar's room, so the bar never covers content, as Dear ImGui takes `ScrollbarSize` off the
+/// window's inner rect (`DecoOuterSizeX2`).
+fn contentRight(ctx: *const UiContext, w: *const Window) f32 {
+    return w.pos[0] + w.size[0] - scrollbarRoom(w) - ctx.style.window_padding[0];
+}
+
 /// Vertical scrollbar - track + draggable thumb on the right edge of
 /// the window. minimum: thumb-drag and mouse-wheel both
 /// update `w.scroll_y`; track-clicks (jump to position) are deferred.
-/// Rendered LAST in `closeWindow` so it overlays content; ID hashed
+/// Rendered LAST in `closeWindow`, in the room `scrollbarRoom` keeps beside the content; ID hashed
 /// from the window's id so it's stable + unique across windows.
 /// Vertical scrollbar - track + draggable thumb on the right edge
 /// of the window's content area. Uses `w.layout.origin[1]` /
@@ -8372,8 +8390,7 @@ pub fn widgetId(
 ///   - The window's `scroll_y` is mutated in-place if the user
 ///     drags the thumb.
 fn renderScrollbar(ctx: *UiContext, w: *Window) void {
-    const scrollbar_w: f32 = 10;
-    const track_x: f32 = w.pos[0] + w.size[0] - scrollbar_w - 2;
+    const track_x: f32 = w.pos[0] + w.size[0] - scrollbar_width - scrollbar_edge_gap;
     const track_y: f32 = w.layout.origin[1];
     const track_h: f32 = @max(0, w.layout.work_rect_max[1] - w.layout.origin[1]);
     if (track_h <= 0 or w.scroll_max_y <= 0) {
@@ -8396,7 +8413,7 @@ fn renderScrollbar(ctx: *UiContext, w: *Window) void {
     const thumb_y: f32 = track_y + t * (track_h - thumb_h);
 
     // ---- Hit-test + drag --------------------------------------------
-    // Visible thumb is `scrollbar_w` (10 px) wide - fine for mouse,
+    // Visible thumb is `scrollbar_width` (10 px) wide - fine for mouse,
     // far below the ~44-48 px touch-target minimum.  Hit-test rect
     // inflates leftward (into content area) by `touch_inflate` so a
     // fingertip landing in a ~32-px-wide band to the left of the
@@ -8406,13 +8423,13 @@ fn renderScrollbar(ctx: *UiContext, w: *Window) void {
     const hit_rect: Rectangle = .{
         .x = track_x - touch_inflate,
         .y = thumb_y,
-        .width = scrollbar_w + touch_inflate,
+        .width = scrollbar_width + touch_inflate,
         .height = thumb_h,
     };
     const visual_thumb_rect: Rectangle = .{
         .x = track_x,
         .y = thumb_y,
-        .width = scrollbar_w,
+        .width = scrollbar_width,
         .height = thumb_h,
     };
     const scroll_id: Id = widgetId(ctx, w, "##scroll_thumb");
@@ -8441,7 +8458,7 @@ fn renderScrollbar(ctx: *UiContext, w: *Window) void {
     // ---- Render: track + thumb -------------------------------------
     drawRectFilled(
         ctx,
-        .{ .x = track_x, .y = track_y, .width = scrollbar_w, .height = track_h },
+        .{ .x = track_x, .y = track_y, .width = scrollbar_width, .height = track_h },
         Color.toWire(ctx.style.scrollbar_bg),
     );
     const thumb_col: Color = if (ctx.active_id == scroll_id)
@@ -8572,9 +8589,14 @@ fn closeWindow(ctx: *UiContext, w: *Window) void {
     // padding above AND below - without the second, the last item sat on the window's bottom edge.
     const padding_above_and_below: f32 = 2 * ctx.style.window_padding[1];
     const fitted_h: f32 = content_h_natural + effectiveTitleBarHeight(ctx, w) + padding_above_and_below;
+    // A fitted window leaves the scrollbar its room beside the content, or the widest item would end under the bar, as
+    // Dear ImGui's `CalcWindowAutoFitSize` adds `ScrollbarSize`. Read before `scroll_max_y` is recomputed below: the
+    // room the widgets were laid out with. Without it, a window refitted every frame would shrink by the room every
+    // frame: its full-width widgets end short of the room, and the fit would take that as the content's width.
+    const fitted_w: f32 = content_w_natural + scrollbarRoom(w);
     // The fit keeps within the window's size constraints, as Dear ImGui's does: a window held shorter than its
     // content is given the scroll below to reach the rest.
-    const fitted_size: Vec2 = clampWindowSize(.{ content_w_natural, fitted_h }, w.size_min, w.size_max);
+    const fitted_size: Vec2 = clampWindowSize(.{ fitted_w, fitted_h }, w.size_min, w.size_max);
     // P5.2: `always_auto_resize` matches imgui's
     // `ImGuiWindowFlags_AlwaysAutoResize` semantics - every frame,
     // window matches its content's natural extent (BOTH grow AND
@@ -9420,8 +9442,9 @@ fn openWindow(
         w.pos[0] + ctx.style.window_padding[0],
         w.pos[1] + effectiveTitleBarHeight(ctx, w) + ctx.style.window_padding[1],
     };
+    // The right edge is the one every widget stops at (`contentRight`): inside the scrollbar's room while it shows.
     const inner_max: Vec2 = .{
-        w.pos[0] + w.size[0] - ctx.style.window_padding[0],
+        contentRight(ctx, w),
         w.pos[1] + w.size[1] - ctx.style.window_padding[1],
     };
     // Reset the whole LayoutScope each frame. Origin = inner top-
@@ -10302,7 +10325,7 @@ fn textWrappedImpl(
     }
 
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
-    const wrap_x: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const wrap_x: f32 = contentRight(ctx, w);
     const max_width: f32 = wrap_x - at[0];
     if (max_width <= 0) {
         // No room - just draw and advance like normal text would.
@@ -10428,7 +10451,7 @@ fn separatorTextImpl(ctx: *UiContext, label: []const u8) void {
 
     // Row spans from cursor to the right edge of the window's work area
     // (window right minus right-side padding).
-    const row_right_x: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const row_right_x: f32 = contentRight(ctx, w);
     const row_width: f32 = row_right_x - at[0];
 
     // Rules are drawn at the row's vertical centre. `rule_y` is the TOP
@@ -10587,7 +10610,7 @@ fn invisibleButtonImpl(
     // height (`font_size + 2 * frame_padding[1]`, matching imgui's
     // `GetFrameHeight()`). Mirrors imgui's `0 -> -FLT_MIN -> fill` for
     // the X axis.
-    const row_right_x: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const row_right_x: f32 = contentRight(ctx, w);
     const available_x: f32 = row_right_x - at[0];
     const default_h: f32 = ctx.style.font_size + 2 * ctx.style.frame_padding[1];
     const size: Vec2 = .{
@@ -10747,7 +10770,7 @@ fn sliderScalar(
     const val_str = formatScalar(&val_buf, T, value.*, opts.fmt);
     const val_size: Vec2 = measureTextS(ctx, val_str);
 
-    const inner_w: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0] - (resolveCursor(
+    const inner_w: f32 = contentRight(ctx, w) - (resolveCursor(
         w,
         ctx.style.item_spacing[0],
     )[0]);
@@ -11677,7 +11700,7 @@ fn splitterImpl(
     const total: f32 = if (opts.total_along_axis > 0)
         opts.total_along_axis
     else switch (axis) {
-        .x => @max(0, w.pos[0] + w.size[0] - ctx.style.window_padding[0] - cur[0]),
+        .x => @max(0, contentRight(ctx, w) - cur[0]),
         .y => @max(0, w.pos[1] + w.size[1] - ctx.style.window_padding[1] - cur[1]),
     };
 
@@ -11688,7 +11711,7 @@ fn splitterImpl(
     // separates the two panes visibly.
     const perp_extent: f32 = switch (axis) {
         .x => @max(0, w.pos[1] + w.size[1] - ctx.style.window_padding[1] - cur[1]),
-        .y => @max(0, w.pos[0] + w.size[0] - ctx.style.window_padding[0] - cur[0]),
+        .y => @max(0, contentRight(ctx, w) - cur[0]),
     };
 
     // Visible-bar rect. Located AT the cursor position - the caller
@@ -12134,7 +12157,7 @@ fn collapsingHeaderImpl(
 
     const padding: Vec2 = ctx.style.frame_padding;
     const row_h: f32 = ctx.style.font_size + 2 * padding[1];
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const row_w: f32 = inner_right - at[0];
 
@@ -12211,7 +12234,7 @@ fn beginTableImpl(
 
     const id: Id = widgetId(ctx, w, label);
     const start: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const outer_w: f32 = if (opts.outer_width > 0) opts.outer_width else (inner_right - start[0]);
 
     // Look up the persistent scroll offset for this table id; 0 when
@@ -13556,7 +13579,7 @@ fn comboImpl(
 
     const visible_label: []const u8 = visibleLabelPart(label);
     const text_size: Vec2 = measureTextS(ctx, visible_label);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
 
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const reserve_label: f32 = text_size[0] + ctx.style.item_spacing[0];
@@ -13822,7 +13845,7 @@ fn beginComboImpl(
     const row_h: f32 = ctx.style.font_size + 2 * padding[1];
     const arrow_size: f32 = ctx.style.font_size;
     const text_size: Vec2 = measureTextS(ctx, label);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const reserve_label: f32 = text_size[0] + ctx.style.item_spacing[0];
     const box_w: f32 = effectiveItemWidth(
@@ -14062,7 +14085,7 @@ fn treeNodeExImpl(
     // triangle+gap+label; `avail_width` extends to right edge.
     // Other span variants accepted but treated as `default` /
     // `avail_width` per MVP scope (see TreeNodeSpan doc).
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const natural_w: f32 = label_x_offset + text_size[0];
     const span_w: f32 = switch (opts.span) {
         .default, .label_width => natural_w,
@@ -14544,7 +14567,7 @@ fn menuItemImpl(
     const row_h: f32 = ctx.style.font_size + 2 * padding[1];
 
     // Full-row layout - extend to the parent popup's right edge.
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     // Min row width: label + shortcut + 2 paddings + spacing.
     const label_size: Vec2 = measureTextS(ctx, label);
@@ -14676,7 +14699,7 @@ fn openTabBar(
     // Resolve any pending sameLine; we want the bar at the current row.
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const bar_h: f32 = ctx.style.font_size + 2 * ctx.style.frame_padding[1];
-    const right_x: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const right_x: f32 = contentRight(ctx, w);
     const bar_rect: Rectangle = .{
         .x = at[0],
         .y = at[1],
@@ -14942,7 +14965,7 @@ fn progressBarImpl(
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
 
     // Resolve auto sizes. Width: full content row. Height: 1 text row + padding.
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const default_w: f32 = @max(60, inner_right - at[0]);
     const default_h: f32 = ctx.style.font_size + 2 * padding[1];
     const bar_w: f32 = if (size[0] > 0) size[0] else default_w;
@@ -15272,7 +15295,7 @@ fn inputScalarImpl(
     const padding: Vec2 = ctx.style.frame_padding;
     const text_size: Vec2 = measureTextS(ctx, label);
     const box_h: f32 = ctx.style.font_size + 2 * padding[1];
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const reserve_label: f32 = text_size[0] + ctx.style.item_spacing[0];
     const default_box_w: f32 = @max(60, inner_right - at[0] - reserve_label);
@@ -16353,7 +16376,7 @@ pub const Ui = struct {
     pub fn separator(self: Ui) void {
         const w: *Window = self.ctx.current_window orelse return;
         const start: Vec2 = self.cursorScreenPos();
-        const end_x: f32 = w.pos[0] + w.size[0] - self.ctx.style.window_padding[0];
+        const end_x: f32 = contentRight(self.ctx, w);
         drawRectFilled(
             self.ctx,
             .{ .x = start[0], .y = start[1], .width = end_x - start[0], .height = 1 },
@@ -25146,7 +25169,11 @@ fn openListBox(
     const padding_x: f32 = ctx.style.frame_padding[0];
     const padding_y: f32 = ctx.style.frame_padding[1];
     const inner_origin: Vec2 = .{ box.x + padding_x, box.y + padding_y };
-    const inner_max: Vec2 = .{ box.x + box.width - padding_x, box.y + box.height - padding_y };
+    // The rows stop short of the box's scrollbar while it shows (`scrollbarRoom`), as a window's widgets do.
+    const inner_max: Vec2 = .{
+        box.x + box.width - scrollbarRoom(list_box) - padding_x,
+        box.y + box.height - padding_y,
+    };
     const shifted_top: Vec2 = .{ inner_origin[0], inner_origin[1] - list_box.scroll_y };
     list_box.layout = .{
         .origin = inner_origin,
@@ -25225,7 +25252,7 @@ fn inputArray(
     const inner_spacing: f32 = 4;
     const text_size: Vec2 = measureTextS(ctx, label);
     const box_h: f32 = ctx.style.font_size + 2 * padding[1];
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const reserve_label: f32 = text_size[0] + ctx.style.item_spacing[0];
     const gaps: f32 = inner_spacing * float(n - 1);
@@ -28303,8 +28330,9 @@ fn beginChildImpl(
     const pad_x: f32 = if (use_padding) ctx.style.window_padding[0] else 0;
     const pad_y: f32 = if (use_padding) ctx.style.window_padding[1] else 0;
     const inner_origin: Vec2 = .{ child_rect.x + pad_x, child_rect.y + pad_y };
+    // The content stops short of the child's scrollbar while it shows (`scrollbarRoom`), as a window's does.
     const inner_max: Vec2 = .{
-        child_rect.x + child_rect.width - pad_x,
+        child_rect.x + child_rect.width - scrollbarRoom(child) - pad_x,
         child_rect.y + child_rect.height - pad_y,
     };
     const shifted_top: Vec2 = .{ inner_origin[0], inner_origin[1] - child.scroll_y };
@@ -30029,7 +30057,7 @@ fn sliderArray(
     const padding: Vec2 = ctx.style.frame_padding;
     const inner_spacing: f32 = 4;
     const label_size: Vec2 = measureTextS(ctx, label);
-    const inner_w: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0] - resolveCursor(
+    const inner_w: f32 = contentRight(ctx, w) - resolveCursor(
         w,
         ctx.style.item_spacing[0],
     )[0];
@@ -30155,7 +30183,7 @@ fn colorEditNFloat(
     // Compute available width per channel slider. Reserve room for
     // swatch on the right and the label after it.
     const label_size: Vec2 = measureTextS(ctx, label);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const reserve_right: f32 = swatch_size + ctx.style.item_spacing[0] + label_size[0];
     const total_bar_w: f32 = inner_right - at[0] - reserve_right;
     const channel_gap: f32 = 4;
@@ -30385,7 +30413,7 @@ fn plotCurvesImpl(
     // The frame: the row's width, or what the caller asks; 160 pixels high by default, and a line of text below it
     // for the x range's ends.
     const start: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const default_width: f32 = @max(80, inner_right - start[0]);
     const frame_width: f32 = effectiveItemWidth(ctx, opts.width, default_width);
     const frame_height: f32 = if (opts.height > 0) opts.height else 160;
@@ -30497,7 +30525,7 @@ fn plotImpl(
     // Layout: frame fills available row width minus the label
     // reserve. Height comes from opts (defaults to 80).
     const start: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const label_reserve: f32 = if (label.len > 0) label_size[0] + ctx.style.item_spacing[0] else 0;
     const default_w: f32 = @max(80, inner_right - start[0] - label_reserve);
     const frame_w: f32 = effectiveItemWidth(ctx, opts.width, default_w);
@@ -31358,7 +31386,7 @@ fn dragArray(
     const padding: Vec2 = ctx.style.frame_padding;
     const inner_spacing: f32 = 4;
     const label_size: Vec2 = measureTextS(ctx, label);
-    const inner_w: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0] - resolveCursor(
+    const inner_w: f32 = contentRight(ctx, w) - resolveCursor(
         w,
         ctx.style.item_spacing[0],
     )[0];
@@ -31580,7 +31608,7 @@ fn selectableImpl(
 
     const padding: Vec2 = ctx.style.frame_padding;
     const row_h: f32 = ctx.style.font_size + 2 * padding[1];
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const row_w: f32 = effectiveItemWidth(ctx, opts.width, inner_right - at[0]);
 
@@ -32568,7 +32596,7 @@ fn inputTextImpl(
     const visible_label: []const u8 = visibleLabelPart(label);
     const text_size: Vec2 = measureTextS(ctx, visible_label);
     const box_h: f32 = ctx.style.font_size + 2 * padding[1];
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
 
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const reserve_label: f32 = if (visible_label.len > 0) text_size[0] + ctx.style.item_spacing[0] else 0;
@@ -33226,7 +33254,7 @@ fn inputTextMultilineImpl(
 
     const padding: Vec2 = ctx.style.frame_padding;
     const line_h: f32 = ctx.style.font_size + float(ctx.style.line_spacing);
-    const inner_right: f32 = w.pos[0] + w.size[0] - ctx.style.window_padding[0];
+    const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
 
     var actual_w: f32 = if (size[0] > 0) size[0] else (inner_right - at[0]);
@@ -41070,6 +41098,65 @@ test "auto-fit: a fitted window keeps within its size constraints, and scrolls t
     const w: *Window = env.ctx.windows.get(hashStr(0, "held")).?;
     try expectEqual(tallest, w.size[1]);
     try expect(w.scroll_max_y > 0);
+}
+
+test "auto-fit: a fitted window that scrolls widens by the scrollbar's room, so its items clear the bar" {
+    var env = TestEnv.init(testing_allocator);
+    defer env.deinit();
+    const button_size: Vec2 = .{ 120, 40 };
+    const labels = [_][]const u8{ "one", "two", "three", "four", "five" };
+    var widest_right: f32 = 0;
+    // Three frames: the first finds the content overflowing, the second leaves the bar its room, the third keeps it.
+    for (0..3) |_| {
+        const u: Ui = env.beginFrameWith(.{});
+        u.setNextWindowSizeConstraints(null, .{ 1000, 100 });
+        const fitting: WindowFlags = .{ .always_auto_resize = true };
+        const window: WindowHandle = u.window("held", .{ .flags = fitting }) orelse unreachable;
+        for (labels) |label| {
+            _ = u.button(label, .{ .size = button_size });
+        }
+        const last_rect: Rectangle = window.win.layout.last_item_rect;
+        widest_right = last_rect.x + last_rect.width;
+        window.close();
+    }
+    const w: *Window = env.ctx.windows.get(hashStr(0, "held")).?;
+    try expect(w.scroll_max_y > 0);
+    const padding: f32 = env.ctx.style.window_padding[0];
+    const room: f32 = scrollbar_width + scrollbar_edge_gap;
+    try expectApproxEqAbs(button_size[0] + 2 * padding + room, w.size[0], 1e-3);
+    const bar_left: f32 = w.pos[0] + w.size[0] - room;
+    try expectApproxEqAbs(bar_left - padding, widest_right, 1e-3);
+}
+
+test "a sized window that scrolls ends its full-width content a padding short of the scrollbar" {
+    var env = TestEnv.init(testing_allocator);
+    defer env.deinit();
+    const window_size: Vec2 = .{ 300, 120 };
+    const button_size: Vec2 = .{ 120, 40 };
+    const labels = [_][]const u8{ "one", "two", "three", "four" };
+    var row_right: f32 = 0;
+    var region_right: f32 = 0;
+    // Two frames: the first finds the content overflowing, the second lays it out beside the bar.
+    for (0..2) |_| {
+        const u: Ui = env.beginFrameWith(.{});
+        u.setNextWindowSize(window_size, .{});
+        const window: WindowHandle = u.window("scrolled", .{}) orelse unreachable;
+        _ = u.selectable("row", false, .{});
+        const row: Rectangle = window.win.layout.last_item_rect;
+        row_right = row.x + row.width;
+        region_right = u.getCursorPos()[0] + u.getContentRegionAvail()[0];
+        for (labels) |label| {
+            _ = u.button(label, .{ .size = button_size });
+        }
+        window.close();
+    }
+    // A full-width row, and the room `getContentRegionAvail` reports, both stop a padding short of the bar.
+    const w: *Window = env.ctx.windows.get(hashStr(0, "scrolled")).?;
+    try expect(w.scroll_max_y > 0);
+    const padding: f32 = env.ctx.style.window_padding[0];
+    const bar_left: f32 = w.pos[0] + w.size[0] - scrollbar_width - scrollbar_edge_gap;
+    try expectApproxEqAbs(bar_left - padding, row_right, 1e-3);
+    try expectApproxEqAbs(bar_left - padding, region_right, 1e-3);
 }
 
 test "P5.2: no_saved_settings excludes the window from persistence" {

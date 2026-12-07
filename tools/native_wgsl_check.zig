@@ -5,10 +5,13 @@
 //! means some build path embedded the browser's form of a shader where the native one belonged, as the engine's
 //! shaders embedded for apps once were.
 //!
-//! WGSL marks each shader stage's entry point with an attribute - `@vertex`, `@fragment` or `@compute` - text that no
-//! SPIR-V module contains and no engine code compiled into a native program does. So a native program that contains one
-//! embeds WGSL somewhere. This check reads each program after it links, and fails the build at the first marker,
-//! printing the text that follows it: usually the shader's own first lines, which name it.
+//! WGSL marks each shader stage's entry point with an attribute - `@vertex`, `@fragment` or `@compute` - and goes on as
+//! WGSL does: blank space, then another attribute (`@compute @workgroup_size(64)`) or the entry point's `fn`. No SPIR-V
+//! module contains that, and no engine code compiled into a native program does, so a native program that does embeds
+//! WGSL somewhere. The marker's text alone is not enough: it turns up by chance. The launcher once held the log message
+//! `compute: timestamps ...` right after machine code whose last byte was 0x40, an `@`. So a marker counts only when
+//! what follows it goes on as WGSL (`continuesAsWgsl`). This check reads each program after it links, and fails the
+//! build at the first marker, printing the text that follows it: usually the shader's own first lines, which name it.
 //!
 //! Usage: `native_wgsl_check <program>...` (build.zig runs it on every Windows program it builds).
 
@@ -19,7 +22,8 @@ const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Writer = Io.Writer;
 const File = Io.File;
-const indexOf = std.mem.indexOf;
+const findPos = std.mem.findPos;
+const startsWith = std.mem.startsWith;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -46,14 +50,42 @@ const Found = struct {
     offset: usize,
 };
 
-/// The earliest WGSL entry marker in `bytes`, or null when it holds none.
+/// Whether `byte` is blank space between WGSL tokens: a space, a tab or a line break.
+fn isBlank(byte: u8) bool {
+    return byte == ' ' or byte == '\t' or byte == '\r' or byte == '\n';
+}
+
+/// Whether `rest`, the bytes right after an entry marker, go on as WGSL does: blank space, then another attribute
+/// (`@compute @workgroup_size(64, 1, 1)`, the blank optional) or the entry point's `fn` (`@fragment`, then
+/// `fn entry(...)` on the next line). The marker's text going on otherwise - `@compute: timestamps ...` - is no marker.
+fn continuesAsWgsl(rest: []const u8) bool {
+    var index: usize = 0;
+    while (index < rest.len and isBlank(rest[index])) {
+        index += 1;
+    }
+    const next: []const u8 = rest[index..];
+    if (startsWith(u8, next, "@")) {
+        return true;
+    }
+    const has_blank_before: bool = index > 0;
+    const is_fn: bool = startsWith(u8, next, "fn") and next.len > 2 and isBlank(next[2]);
+    return has_blank_before and is_fn;
+}
+
+/// The earliest WGSL entry marker in `bytes` that goes on as WGSL (`continuesAsWgsl`), or null when it holds none.
 fn firstMarker(bytes: []const u8) ?Found {
     var earliest: ?Found = null;
     for (wgsl_entry_markers) |marker| {
-        const offset: usize = indexOf(u8, bytes, marker) orelse continue;
-        const is_earlier: bool = if (earliest) |found| offset < found.offset else true;
-        if (is_earlier) {
-            earliest = .{ .marker = marker, .offset = offset };
+        var search_from: usize = 0;
+        while (findPos(u8, bytes, search_from, marker)) |offset| {
+            if (continuesAsWgsl(bytes[offset + marker.len ..])) {
+                const is_earlier: bool = if (earliest) |found| offset < found.offset else true;
+                if (is_earlier) {
+                    earliest = .{ .marker = marker, .offset = offset };
+                }
+                break;
+            }
+            search_from = offset + 1;
         }
     }
     return earliest;
@@ -107,4 +139,24 @@ test "native-wgsl-check: finds the earliest entry marker, and none in SPIR-V-lik
     try expectEqual(@as(usize, 22), found.offset);
     const spirv_like = [_]u8{ 0x03, 0x02, 0x23, 0x07, 0x00, 0x00, 0x01, 0x00, '@', 'x' };
     try expect(firstMarker(&spirv_like) == null);
+}
+
+test "native-wgsl-check: a marker's text that does not go on as WGSL is no marker" {
+    // The bytes the launcher held on 2026-12-06: the 0x40 that ends `mov rbx, [rbp+0x40]`, then a log message.
+    const machine_code_then_log: []const u8 = "\x48\x8b\x5d\x40compute: timestamps {s}, a tick every {d} ns";
+    try expect(firstMarker(machine_code_then_log) == null);
+    try expect(firstMarker("@computed @vertexes @fragment") == null);
+    // A chance marker before a shader does not hide the shader.
+    const chance_then_shader: []const u8 = "@compute: log text\x00@vertex\r\nfn entry() {}\n";
+    const found: Found = firstMarker(chance_then_shader) orelse return error.MarkerMissed;
+    try expectEqualStrings("@vertex", found.marker);
+    try expectEqual(@as(usize, 19), found.offset);
+}
+
+test "native-wgsl-check: finds the forms the shaders take" {
+    // spv2wgsl writes `@compute @workgroup_size(...)`; the engine's .wgsl files put the `fn` on the next line.
+    const generated: []const u8 = "@compute @workgroup_size(64, 1, 1)\nfn fwd_out(inputs: fwd_outInputs) {}\n";
+    try expect(firstMarker(generated) != null);
+    const handwritten: []const u8 = "@fragment\nfn entry(inputs: entryInputs) -> entryOutputs {}\n";
+    try expect(firstMarker(handwritten) != null);
 }

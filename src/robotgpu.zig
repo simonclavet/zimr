@@ -156,6 +156,17 @@ pub fn ArenaElement(comptime arena: Arena) type {
     return std.meta.Elem(@FieldType(Buffers, @tagName(arena)));
 }
 
+/// Arena `arena` of `buffers`, whole, as a slice made at run time: what the CPU twin hands `pack` and its kin, and what
+/// a test reads the twin's arenas through. Written `&g.B.model_u` where a `[]u32` is wanted, the slice is known at
+/// compile time, and Zig's own x86-64 backend (0.18 dev.1452) stores it as a constant with its pointer and a length of
+/// 0 - every whole-arena slice in robotgpu_tests' Debug binary, Dec 6, and the 52 crashes of the twin's tests on that
+/// backend (`index out of bounds: index 9, len 0`). `buffers` is a run-time parameter, so the slice is made in
+/// registers instead; LLVM makes either form right. Zig is fixed when the own backend's run of robotgpu_tests passes
+/// with `&g.B.model_u` back in `CpuTwin.initTrackingShaped`'s `pack`.
+pub fn wholeArena(comptime arena: Arena, buffers: *Buffers) []ArenaElement(arena) {
+    return &@field(buffers.*, @tagName(arena));
+}
+
 /// One number of `arena`, at `index`. The arena's binding, `comptime g.bind(arena)`, is a COMPILE-TIME constant, as a
 /// binding bound at module scope is - never a pointer passed at run time: a SPIR-V function parameter pointing into a
 /// storage buffer needs a capability (VariablePointers) the Vulkan host does not enable. Each arena gets its own copy
@@ -9390,7 +9401,7 @@ pub const CpuTwin = struct {
     /// The judgement's weights for the twin's worlds (`writeJudgementWeights`): the tracker's reward weights and
     /// SuperMimic's scales, as robot_track's `Task` holds them.
     pub fn setJudgementWeights(twin: CpuTwin, weights: JudgementWeights) void {
-        writeJudgementWeights(twin.layout.model_f, &g.B.model_f, weights);
+        writeJudgementWeights(twin.layout.model_f, wholeArena(.model_f, &g.B), weights);
     }
 
     /// `world_count` worlds of `model` in the twin's arenas with a tracking task's `clips`: the worlds' arenas and
@@ -9421,8 +9432,8 @@ pub const CpuTwin = struct {
         @memset(&g.B.io, 0);
         const counts: Counts = countsWithShape(countsWithClips(countsOf(model, world_count), clips), shape);
         const layout: Layout = try layoutFor(counts, .{});
-        pack(model, layout, &g.B.model_u, &g.B.model_f);
-        packClips(clips, counts, layout, &g.B.model_u, &g.B.model_f);
+        pack(model, layout, wholeArena(.model_u, &g.B), wholeArena(.model_f, &g.B));
+        packClips(clips, counts, layout, wholeArena(.model_u, &g.B), wholeArena(.model_f, &g.B));
         // Every world's first episode begins with nothing discounted yet: its discount's power is one, as a start
         // sets it (`begin_reset`); the arrays' zero would leave every return at zero.
         var world: u32 = 0;

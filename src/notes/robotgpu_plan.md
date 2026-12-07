@@ -39,9 +39,13 @@ two readings BUILT - the come-back curve and the five verdicts counted. N8's FIX
 the laptop's ladder LT1 to LT6 run (LT6: the funnel holds the chunk chain at a quarter hour); E8 DONE (18:20) - a
 rollout that leaves the takes is decoded to its last pose and held, counted and said; its test red, then green; in
 N8's 01 dry run it held 3 of 24 fall get-ups. The laptop's digits are kept again, as
-`kept\01_chunk_flow_after_e8`: a test run's fixture rewrite (14:02) moved the old ones. NEXT: K3, E9 to E13, each
-with its test; then batch 7's second part - E7, A3, E6, the rest of E5. `C` RESUMES at the first batch of section 4
-not marked DONE; the journal (section 10) says what the last turn did.
+`kept\01_chunk_flow_after_e8`: a test run's fixture rewrite (14:02) moved the old ones. K3 DONE (19:45) - every frame
+the chunk chain decodes clipped into the takes' range, as the frame flow's are; red, then green; in the dry run the
+training's tables the same, the rollouts' all moved, no rollout left the takes (`kept\01_chunk_flow_after_k3`). THE
+NINTH NIGHT ON THE LAPTOP (Simon, Dec 6 evening, through another session): the chunk flow alone on LAFAN1's walks,
+runs, dances and get-ups, eight hours (`recipes/ninth_night/`). NEXT: its reading; E9 to E13, each with its test; then
+batch 7's second part - E7, A3, E6, the rest of E5. `C` RESUMES at the first batch of section 4 not marked DONE; the
+journal (section 10) says what the last turn did.
 
 HOW TO READ THIS FILE
   1  the goal, the method in six lines, the proof's links, what the nights have shown     why we do what we do
@@ -592,7 +596,8 @@ by step ... you can make me run the commands myself").                          
         the red half of K3's and E8's proofs.
   THEN THE FIXES, each with its check (Track E and Track K have them in full): E8 a rollout never ends a run (F14;
     DONE Dec 6: its test red then green, and N8's 01 dry run whole, 3 fall get-ups held);
-    K3 the chunk chain held (F13); E9 the resume continues its schedule (F15); E10 the hours shared by measured time
+    K3 the chunk chain held (F13; DONE Dec 6, every decoded frame clipped); E9 the resume continues its schedule
+    (F15); E10 the hours shared by measured time
     (F16); E11 the queue tells an assert from the machine (F14); E12 a dry run rolls the night's seconds (F17); E13
     the tensor cores' SPIR-V made valid (F18, found by LT4).
   DONE WHEN: LT5's run ends whole, its curve's lowest hips inside the takes' range, every rollout counted.
@@ -1145,6 +1150,16 @@ K3 THE CHUNK CHAIN HELD (F13). Its frame before clipped into the takes' own rang
    FIRST READ (Dec 6, LT5 against LT6, a quarter hour each): THE FUNNEL HOLDS THE DRIFT - the lowest hips -0.04 m
    where LT5's sank to -0.76, the jitter the takes', 24 of 24 lying frames rising when asked. The clip waits on the
    length pair (journal, Dec 6): whether the funnel still holds with N8's 70 minutes of autoencoder.
+   BUILT (Dec 6, 19:45; Simon: "Yes, write K3"), AS THE FRAME FLOW's CLIP, NOT THE FRAME BEFORE's ALONE: every frame
+   `chunk_decode_frames` writes is clipped into the pose's own range, its lowest and highest at `t_off`
+   (`ChunkAutoencoder.pose_bounds_at`, uploaded by `uploadPoseStatistics` - a kept flow's sampler too), as
+   `flow_sample_end` clips the frame flow's - the reference's Zmin and Zmax on every generated frame. The frame before
+   is the chunk's last, so it is clipped with them; clipping it alone would leave a jump at every chunk's end where the
+   clip acts. B520 (the decoded frames clipped) is the same change. The host's sampler clips the same way
+   (`sampleChunkHost`, `PoseStatistics.clipNormalised`); `decodeChunkHost` stays the decoder's own, for the latent fit.
+   CHECKED: the kit's kernel test with bounds met below, above and not at all, and a rollout started 1000 units past
+   the takes' hips - each red on the unfixed kernel, green after; N8's 01 dry run against `kept\01_chunk_flow_after_e8`:
+   the logs and the latent fit the same, the twelve rollout tables apart, no "left the takes" line.
 
 BANK K
   QUALITY, most promising first
@@ -1162,6 +1177,7 @@ BANK K
   B521, B566 THE SEAM's WEIGHT (`seam_weight`) - if the fall probes' snap stays above the takes'.
   B598, B620 THE FLOW's WEIGHTS AVERAGED once it trains inside a loop (H5); both probed on the same noise.
   B520 THE DECODED FRAMES CLIPPED to the takes' range - if a minute's rollout shows the hips or a joint drifting.
+       BUILT with K3 (Dec 6).
   B465 THE GOAL's SHARE OF THE BATCH (the countdown's frames weighted up) - if asked probes rise no better than free.
   B564 THE GOAL's GRIP: one start, one noise, asked at its bar's seconds and at half - does the rise move? A probe's
        line, read before the live loop leans on the goal.
@@ -2229,3 +2245,56 @@ THE OLDER PLANS: `archive/robotgpu_plan_v1.md` to `_v6.md`; `archive/rl_track_pl
     run that rewrites a fixture moves every flow table: read the fixtures' times before blaming a change.
   - NEXT: K3 (the chunk chain held, F13), its red half LT5's drift; E9 to E13; the length pair when the laptop is
     free.
+
+- Dec 6 (18:25 to 19:45, Simon: "Yes, write K3", then "go ahead"; Claude ran the tests, the build and the dry run):
+  K3 DONE - THE CHUNK CHAIN NEVER LEAVES THE TAKES' RANGE.
+  - DESIGN: every frame the chain decodes clipped into the pose's own range (`chunk_decode_frames`, the bounds at
+    `t_off`), as the frame flow's are - not the frame before alone, which would leave a jump at a chunk's end where the
+    clip acts. The bounds are the autoencoder's (`pose_bounds_at`, uploaded with the spreads by `uploadPoseStatistics`,
+    so a kept flow's sampler has them too); the host's sampler clips with `clipNormalised`; `decodeChunkHost` stays the
+    decoder's own, for the latent fit. B520 is the same change.
+  - RED (18:50), on the unfixed kernel: the kit's chunk kernel test, given bounds its hand-made numbers leave below and
+    above, "actual 1.8, not within absolute tolerance 0.00001 of expected 1.5"; the chunk code's test, a rollout started
+    1000 units past the takes' hips, its frames outside the range ("failed without output" - its one silent `expect`
+    the range check: E8's binary, without the new block, passes the same test).
+  - GREEN (19:26): the seven tests named "the chunk code", the far rollout's first chunk against the host's, and the
+    trainer's buffers at a night's size ("both spaces' flows fit"). The trainer rebuilt; N8's 01 dry run against
+    `kept\01_chunk_flow_after_e8`: `autoencoder_log`, `flow_log` and `latent_fit` the same, the twelve rollout tables
+    apart, no rollout leaving the takes (E8 held three before). Kept: `kept\01_chunk_flow_after_k3`.
+  - NOT DONE: a kit-check sequence for the chunk decode (the trainer's start checks 22 sequences, none of it - the
+    device's clip is seen in the dry run alone); a count of the numbers a batch's clip moved.
+
+- Dec 6 (19:45 to 20:45, Simon through another session, from his phone; Claude wrote, checked and launched): THE
+  NINTH NIGHT ON THE LAPTOP - THE CHUNK FLOW ALONE ON LAFAN1, LAUNCHED 20:25:57.
+  - THE DATA no flow had: beside the minute's 60 s, fourteen LAFAN1 takes on Geno's skeleton at 60 fps
+    (C:\dev\tests202601\Flomo\data\lafan\bvh, the get-ups' own joint list), each cut from 2 s in to 1 s before its
+    end, subjects spread, the minute's subject 2 left out: walks 12.3 min, runs and a sprint 12.4, dances 11.1, LT6's
+    get-ups 12.0 - 172,311 frames; with the 32 falls and mirror images, 375,514 frames of 329 numbers. Untracked (a
+    flow alone has no tracker to copy them onto Geno for). Recipes `recipes/ninth_night/` (00 the check, 01 the night,
+    `run_ninth.bat`); the bench `zig-out\windows\ninth\` - its own trainer (19:42, E8 and K3), lafan\, check\, runs\.
+  - THE CHECK (00, a quarter hour, 19:47 to 20:23): the takes rebuilt within 0.74 cm a joint; the autoencoder timed at
+    23.5 ms and run at 16.3, the flow timed at 49 and run at 92 (F16: eight hours by the clock would run eleven); peak
+    RAM 4.5 GB (the takes' loading), 0.8 after, GPU 4.2 of 8 GB; the 24 rollouts of 60 s sampled in 13.1 s. After 15
+    minutes: asked to rise from lying frames 21 of 24 in the bar (the median rise 3.8 s, the takes' 4.1); free, they
+    stay down; slip 0.82 cm a frame (the takes' 0.036); no switch between clips.
+  - SIZED BY COUNT (`updates` 240,000 each): the autoencoder ~65 min (N8's 70 - the length pair's question rides on
+    it), the flow ~5-6 h; the queue's deadline 11 h, a guard against a hang alone - a flow phase still training at it is
+    ended before it writes a rollout (the flow phase reads no stop file). Expected end 03:00 to 03:45.
+  - TWO LAUNCH LESSONS: a process started by `Start-Process` from Claude's PowerShell tool ends with the tool call (the
+    first launch never ran); and this machine's shells never look for a program in the current folder
+    (`NoDefaultCurrentDirectoryInExePath`): `run_ninth.bat` names the trainer `"%~dp0geno_trainer.exe"` - the eighth
+    night's bare `geno_trainer.exe` worked only from Simon's own shell.
+  - NOT DONE: the database's walks, runs and dances are named "get-up" in the branch and transition tables (every
+    database take is, by design) - a reading by category takes the take names, not those tables.
+
+- Dec 6 (20:45 to 20:50, Simon through another session: "Yes, chain it"): THE NIGHT's CONTINUATION CHAINED - the
+  morning compares the flow at eight hours with the flow at ten and a half, rollout for rollout.
+  - `recipes/ninth_night/02_lafan_flow_more.zon`: 01's recipe with `start_from` the night's flow.znet (the
+    autoencoder taken as it is), the flow at 2.5e-4 (a continuation starts its schedule again at the peak - F15's
+    seventy minutes lost), 105,000 updates by count (F16), the same rollout seed and so the same 24 starts. On the
+    bench in a queue folder of its own, `more\02_lafan_flow_more`, so the night's queue never sees it.
+  - `run_more.bat`, waiting since 20:48 as a background job: on the night's last line it checks 01's flow.znet, runs
+    the continuation's dry run (skipped if it does not finish), then its own queue with a five-hour guard; its log
+    `more\more_console.txt`. Expected end 06:00 to 06:50.
+  - UN-CHAINED (20:55; Simon, typed in the other session: "actually lets finish this run and study what happened"):
+    the waiter stopped, the night untouched; the recipe and `run_more.bat` kept, started by hand only on his decision.

@@ -936,3 +936,142 @@ so it waits for its own go.
   and the bins show the noise itself for a moment, then the field forms again; a stroke: the counted field follows
   within a couple of seconds - the memory's two; the frames line with the counting's millisecond (G1). Next:
   S1c-iii, the segments.
+- Dec 6 - Simon: "review our whole example. This is supposed to be a teaching tool for flow matching. Make sure it
+  is as understandable as it can be". A fresh reviewer (an agent reading the six files and the plan's sections 1 and
+  4 as two learners: one using the page, one reading the code) ranked 20 findings and 3 bugs; each checked against
+  the code before acting on it. ALL DONE (NOT BUILT): THE BUGS - B1, "nothing drawn" showed through every stroke and
+  on a preset's click (the version compared after the stroke had moved it): `keepExactFresh` sets
+  `drawing_is_empty`, the panel reads that; B2, after a pause past two falls every particle restarted at one instant
+  and fell in lockstep for good: it restarts whole falls later, at its old place in the stream - with a check,
+  "particles far behind the clock start again at their old places in the stream, not all at once" (red on the old
+  code: every start equal); B3, an empty ring read W1 0.0000, and a part-filled one read W1 high against a floor
+  measured on 4,096: the readouts wait for a full ring ("landing: n of 4096"). THE PAGE - a "What you see" guide at
+  the top, open until closed (the fall, the colours as the optimal transport map, flow matching as the average slope
+  of the pairs' lines, what to try); sections in the order a learner meets them: your drawing, velocity field, how
+  the dots cross, behind the dots, how well they landed, workings (dim), the map last; a tooltip on every control
+  and readout; the labels in words - "exact (worked out)" and "counted (from pairs)", "Clear the counts", "counted vs
+  exact", "Euler" and "jumps" with a dim line saying what a step does, "distance to your drawing (W1)", "true samples
+  score", "off the optimal map", the fall's time axis "from the noise (0) down to your drawing (1)", the bins' "bars:
+  where the dots landed, coloured by where they started", "N(0, 1)" for Gaussian, the title "Flow matching: noise
+  into your drawing"; every dim line under the 40 characters the panel holds. THE CODE - the module doc as a list of
+  what the page shows and what each file does; exact.zig: `pull` named `regression_slope`, and why the bracket is a
+  straight line (given the atom, x1 - x0 and x_t are jointly Gaussian); `quantileOfRow` takes a `rank`, and says why a
+  particle keeps its rank (paths cannot cross in 1-D); `jumpLanding` says why it lands where it does; a named
+  `Tables.transportMap` (falling.zig's `mapLine` reads it); target.zig: why the atoms have a width (point atoms send
+  v to infinity at t = 1), and no promise of the sorted pairing; counting.zig: why counting is flow matching (S / C
+  minimises each cell's part of the loss exactly), `straight_path_velocity` for `displacement`, why counting has no
+  jumps; tests.zig: why v = -d_t F / p (the continuity equation, integrated). Kept, against the review: the plots'
+  "density" and "velocity" short, explained in tooltips (the panel's width); "share of the mass" inside the quantile
+  table, which builds the table rather than following a particle. fmt, ast-check, zimrlint (60 rules) clean on all
+  six files. Next: S1c-iii, the segments.
+- Dec 6 - Simon: "Go on with S1c-iii"; mid-turn, his `zig build run-zimrnum-flow -Dmode=release` stopped on two
+  compile errors - zm.float given an f64, zm.float64 given an f32: zimrmath's own @compileError, both take integers
+  only. One error a wrong type, one instance of the generic, so ten uses sat behind the two lines: four in
+  `splatPair` (f64 shares into the f32 table), three in `rowVelocities` and `rowDensities` (f32 counts read in f64),
+  two in the splat check, one in `countPairs`' fade. FIXED: `@floatCast` to narrow (named f32 locals in `splatPair`),
+  `@as(f64, ...)` or a typed declaration to widen; the unused `float` aliases dropped. Every other new line read again
+  for its types - casts, enums, splats, optionals: nothing more found. S1c-iii WRITTEN (NOT BUILT), in
+  zimrnum_flow.zig: THE PAIRS - the plan's "segments", named for the learner: the first 8 of each frame's 2,048
+  counted pairs into a ring of 256, so a line stays about half a second rather than flickering away every frame;
+  `drawPairs`, each a straight line from (x0, t = 0) to (x1, t = 1), faint (alpha 70) in its start's colour, over the
+  background and the paths, under the dots; a "the pairs" checkbox beside "exact paths", off by default, with its
+  tooltip; the guide's flow matching paragraph points to it, and says the lines cross while the flow never lets one
+  dot pass another. No headless check: drawing only. fmt, ast-check, zimrlint (60 rules) clean on all six files. TO
+  SEE IT: `zig build run-zimrnum-flow -Dmode=release` - tick "the pairs": a haze of crossing lines from the noise to
+  the drawing, blue and red mixed everywhere - and the dots, carried by the field those lines average, never
+  crossing. Next: S1c-iv, the sorted pairing.
+- Dec 6 - Simon: "Go on with S1c-iv". WRITTEN (NOT BUILT). exact.zig: `computeSortedRows` - every noise x0 paired
+  with its own landing T(x0) (minibatch OT, in 1-D a sort, the brainstorm's C2): T is increasing, so the pairs'
+  straight lines never cross, each point of the board lies on one line, and its slope there is the velocity - no
+  average - and its rank Phi(x0) the cumulative; the rows follow from 2,041 lines (eight to a column's spacing, x0
+  evenly over the board, T from the independent answer's t = 1 row), `sortedRow` walking the columns and the lines up
+  together, each column straight between its two lines, its density the mass between them over the room between them;
+  every row stamped with the t = 1 row's version. Under 1 ms for all 65 rows, so made whole, not a few a frame - and
+  every reader of `Tables` (Euler and jump fields, background, paths, field gap) reads them unchanged. tests.zig: "sorted
+  pairs go straight" - a Gaussian target's sorted rows against x = t mu + ((1 - t) + t s) x0, the spread going
+  straight from 1 to s: velocity mu + (s - 1) x0 within 4e-3 (T from the t = 1 row is good to 1e-3 at 2.5 spreads, and
+  the velocity's error is that over the path's spread - at t = 1, over s), rank Phi(x0) within 2e-3; "sorted pairs leave
+  the noise where it is" - N(0, 1) drawn, every velocity within two spreads under 2e-3 (the board's ends move T by 3e-5
+  / phi(x)). zimrnum_flow.zig: `Pairing` and its wish in the State, taken up as the source's is - a change restarts the
+  fall and empties the counts (the other pairing's would linger for the memory's seconds); `sorted_tables` and
+  `keepSortedFresh` (made again whenever the independent t = 1 row is newer); `pairingTables` - what the field, the
+  background, the paths and the field gap read; counting pairs a noise with Q(Phi(x0)) when sorted; the radios "pairs at
+  random" | "sorted" under "Velocity field", with tooltips; the guide's what-to-try ends "Then sort the pairs: the paths
+  go straight, and even 1 Euler step lands right"; the N(0, 1) tooltip, "Sort the pairs, and nothing moves". fmt,
+  ast-check, zimrlint (60 rules) clean. TO SEE IT: `zig build test-zimrnum-flow` - two new checks; a mutation each: the
+  slope taken as T(x0) alone (both fail); `zig build run-zimrnum-flow -Dmode=release` - sorted: the paths turn into
+  straight lines, the dots ride them; 1 Euler step lands as well as 64 (W1 at its floor, the map's rank gap small);
+  N(0, 1) with sorted pairs: the dots fall straight down; counted and sorted: "counted vs exact" falls far lower than
+  with pairs at random - the sorted pairs agree, cell by cell, so there is no spread to average away. S1 is written
+  whole; next: S1's gate - Simon's run of the checks and the page, natively and in a browser (G1-G5), before S2.
+- Dec 6 - S1's GATE: Simon, "works. continue" - his run of S1 passed (his words; which commands, and whether the
+  browser too, not said). S2 begins. Its files at 19:56: src/gpu/zn_mlp.zig changed 18:52 and src/gpu_learn_tests.zig
+  19:18, both uncommitted - Track K's work in progress - and build.zig 19:52; src/kit_mlp.zig and
+  src/gpu/zn_mlp_kernels.zig quiet since 11:42. As the plan says, nothing of S2 touches a busy file: the kit is mapped
+  first, read only, to see what can go in quiet or new files.
+- Dec 6 - THE KIT MAPPED (an agent, read only). Track K's uncommitted edits: zn_mlp.zig's `chunk_decode_frames` alone
+  (8868-8892), gpu_learn_tests.zig 8050-8412 and 9800-10115, build.zig 27 lines. Every kit kernel must be a
+  declaration of zn_mlp.zig (`installKernelLean` exports the registry's names from it; the twin calls
+  `@field(M, name)(id)`), so `line_flow_rows` needs zn_mlp.zig whatever file holds its body - a new file would also
+  need build.zig's three copies of zn_mlp.zig to copy it. Its place: after `mean_flow_gradient` (ends 8839), away from
+  the busy lines; its registry line after zn_mlp_kernels.zig:216. Facts for it: kernels take `id: u32` and guard their
+  own range; the uniform is `params`, the seed `lat_seed`; `latUniform(seed, row)` builds the same key as
+  `latGaussian(seed, row, 0)`, so two draws need two sub-seeds (`latStepSeed(lat_seed, k)`; the robot's flow uses k
+  0-6); KitMlp keeps no targets buffer - its targets are a region of acts (`t_off`), and it has no free region: a table
+  must be reserved in `place`, after everything, so nothing moves. Checks can go in src/kit_mlp_tests.zig (quiet; it
+  imports gpu/zn_mlp.zig and has the plain-Zig `Reference` forward); the device check in tools/vk_host_test.zig
+  (quiet; `runFitDeviceCheck`'s pattern). S2a SPLIT IN THREE, the busy file last: S2a-i KitMlp (kit_mlp.zig, quiet) -
+  `recordStep` public, `Spec.field_rows` with `setFieldInputs`, `recordFieldForward` and `requestFieldOutputs` (named
+  for what they do: which chunk of the grid is the page's business, not the kit's), `Spec.table_floats` - and their
+  checks; S2a-ii the `line_flow_rows` kernel, a free word of `Params` named for the sorted pairing, the registry's
+  line, and its check on the twin against a host reference of its draws - once zn_mlp.zig is quiet, or on Simon's
+  word; S2a-iii the kernel on the device against the twin (vk_host_test).
+- Dec 6 - S2a-i WRITTEN (NOT BUILT), kit_mlp.zig and kit_mlp_tests.zig only (both untouched since 11:42 until
+  now). `Spec.field_rows` and `Spec.table_floats`, both 0 by default; `place` reserves, after everything it reserved
+  before, the field's inputs, its forward-only application (`forwardOnlyApplication`) when there are field rows, and
+  the caller's table - so a spec without them is placed as before, and `fits` counts them; `KitMlp.field_application`
+  (null without field rows), `field_inputs_offset`, `table_offset`; `recordStep` public (a caller laying its own rows
+  records them before each step); `setFieldInputs` (an upload, before a recording, as `setBatch`),
+  `recordFieldForward` (into the open recording, on the weights the steps before it leave), `requestFieldOutputs` (a
+  range request, as `requestOutputs`), and `fieldApplication`, which asserts a field exists. Checks, in
+  kit_mlp_tests.zig: "field rows and a caller's table come after everything else - no existing offset moves" (two
+  networks of one shape, every region of the plain one in its place in the other, the extras from the plain one's end,
+  the table last); "the field's forward, recorded after a step, is the network on paper on the stepped weights" (a
+  step and the field's forward in one recording, the field's nine rows against the file's plain-Zig `Reference` on the
+  weights after the step - within 1e-6 - and the step seen to move the weights). fmt, ast-check, zimrlint (60 rules)
+  clean. kit_mlp_tests.zig runs in the robot family's binary (src/robot_tests.zig imports it): `zig build
+  test-robot_tests -Dtest-filter="kit_mlp:"`. Mutations: the field's forward recorded before the step (the second
+  check, its outputs then the weights before); the table reserved before the targets (the first). Next: S2a-ii, the
+  rows kernel - zn_mlp.zig busy at 18:52 with Track K's `chunk_decode_frames`.
+- Dec 6 - Simon, asked whether the kernel may go into zn_mlp.zig beside Track K's uncommitted edits: "Yes, add it
+  now". S2a-ii WRITTEN (NOT BUILT). src/gpu/zn_mlp_kernels.zig: "line_flow_rows" after "goal_gain_free_target", the
+  list's last (no index moves). src/gpu/zn_mlp.zig, three hunks clear of Track K's two (8918, 8936): `erfc` and
+  `sqrt1_2` bound from zm (30); `Params._p44` named `line_flow_sorted`, its row's comment saying so (563); and, after
+  `mean_flow_gradient` (8844), `line_flow_row_width` (3: [x_t | t | h]), `normalShare` (Phi through zm's erfc),
+  `lineFlowQuantile` (`count` knots at acts `x_off`, read straight between the two around a share - the page's
+  `QuantileTable.draw`, in f32), and `line_flow_rows`, one thread a row: x0 = latGaussian(sub-seed 7); the share a
+  latUniform(8), or Phi(x0) when `line_flow_sorted`; x1 its quantile; t = latUniform(9) - sub-seeds clear of the robot
+  flow's 0-6; the row [x_t, t, 0] at acts `y_off`, the target x1 - x0 at acts `t_off`. src/kit_mlp_tests.zig: "the
+  line flow's rows are the pairs their draws say, at random or sorted, and no row past the last" - on the twin, 64
+  rows and one thread more, a table of 1,025 knots evenly over [-1, 1] so that x1 = -1 + 2 share in closed form; every
+  row's x_t and target within 1e-6, t exact, h 0, both pairings; the row past the last untouched (a sentinel). fmt,
+  ast-check, zimrlint (60 rules) clean. TO SEE IT: `zig build test-robot_tests -Dtest-filter="kit_mlp:"` (S2a-i's two
+  checks and this one); mutations: the noise drawn under sub-seed 8 (x_t and the target fail), the guard `id >
+  params.rows` (the sentinel fails). The kernel joins every page that translates all the kit's kernels (build.zig's
+  `zn_mlp_entries`) - its WGSL is a corpus note, and S2a-iii checks it on a device. Next: S2a-iii, the device check.
+- Dec 6 - Simon: "Go on with S2a-iii". WRITTEN (NOT BUILT), tools/vk_host_test.zig alone (quiet since 11:42), beside
+  zimrnum_fit's device check: `line_flow_knots` (65, coarse on purpose), `line_flow_rows_checked` (1,024, a page's
+  batch), `line_flow_seed`; `lineFlowRowsOn` - on one pipe, a curved table (knots c^3 + c / 2 at c = 2 share - 1,
+  rising), the kernel's rows, and its inputs and targets read back in one range (the targets follow the rows in acts,
+  `reserveActs` pads nothing). Why curved and coarse: on a straight table every pair of knots, extended, is the same
+  line, so a device reading the wrong pair would pass; on the curve the wrong pair is off by the second difference,
+  6 c h^2 - at 1,025 knots at most 2e-5, twice the bar, so first written that way the check barely saw it; at 65
+  knots (h = 1/32) up to 6e-3, hundreds of times the bar; `runLineFlowRowsCheck` - the device and the twin, at random and
+  sorted, `latent_kit.largestRelativeGap` over every number laid, each pairing's gap printed; the test "zimrnum_flow's
+  rows kernel lays on the device the rows it lays on the twin, at random and sorted", passing within `kitMatches`'
+  bar, 1e-5 - the draws' logarithm and cosine, and the sorted pairing's erf, may round differently in a device's last
+  bit; through the table's slope, at most 7, that is about 1e-6. fmt, ast-check, zimrlint (60 rules) clean. TO SEE IT:
+  `zig build vk-host-test -Dtest-filter="rows kernel"` on a GPU; a mutation: the twin's run given another seed (the gap
+  past the bar). S2a WRITTEN WHOLE. Next: S2b, the network on the GPU - the page's trainer (the table uploaded, each
+  step's rows then the step in one recording, the field read back in chunks, the loss and its floor); build.zig's
+  zimrnum_flow entry needs the kit's kernels then, and build.zig is another session's (changed 20:03).

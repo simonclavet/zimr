@@ -489,11 +489,14 @@ v11 (Dec 3): the time stages T1-T4 (section 9d) come between S4 and S5.
   root (section 9d).
 - **D10 - the budgets: PROPOSED (v11), section 9c** - a quick test 1 s, a shard 30 s, `test-fast` after a one-file
   change 2 minutes, the gate 5 minutes from a warm cache; read from `test-times`, never enforced by failing.
-- **D11 - the quick tier's build: OPEN (Dec 6), measured on Simon's machine (journal, Dec 6, 18:20)** - the fast
-  roots in ReleaseSafe through LLVM as today (robot_tests' compile 310-680 s, then 19 s a shard), in Debug through
-  LLVM (63 s, then 195 s a shard until T2b trims five tests), or in Debug on Zig's own backend (12 s, but it
-  miscompiles robotgpu's CPU twin: 53 tests). The engine's binary is ReleaseSafe in every mode (`test_mod`), and
-  the slow twins take the fast roots' mode.
+- **D11 - the quick tier's build: DECIDED Dec 6 (Simon: "Own backend"), Debug on Zig's own backend where it is
+  verified** - x86-64 Windows, since `robotgpu.wholeArena`; LLVM for Debug elsewhere (`fastTestsLlvm`). A build
+  of the slow tests - `-Dslow-tests`, `test-everything`'s slow twins - stays ReleaseSafe through LLVM, the quick
+  tests' second opinion. Measured (journal, Dec 6, 18:20 to 19:57), robot_tests: ReleaseSafe through LLVM
+  compiled 310-680 s, then 19 s a shard; Debug through LLVM 63 s, then 195 s; Debug on the own backend 10 s,
+  then 266 s, its tests a quarter slower than LLVM Debug's. Debug wants T2b's trims: five tests over 40 s, 9-16
+  times their ReleaseSafe time. The engine's binary stays ReleaseSafe (`test_mod`, 235-438 s a compile) -
+  measured next.
 
 ## 8. Final review (Nov 22) - AGREED by Simon, Nov 22: "Agreed, all of it"
 
@@ -1139,3 +1142,128 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   about 4.3 in Debug through LLVM - under 2 once those five are trimmed (T2b), section 9c's budget. Step 7's
   `zig build test` was not quick, as I had said it would be: other sessions' edits since 15:25 recompiled
   robot_tests, robot_lab and the engine's binary. Open, Simon's: D11, the quick tier's build.
+- Dec 6, 18:45: **The own backend's crashes, understood** (Simon: "I would like to understand the nature of the
+  miscompilation. Maybe there is a way to setup our side in such a way that we can workaround the problem"). Read
+  without compiling: step 5's own-backend binaries run from .zig-cache, under LLDB (Zed's CodeLLDB), and the .exe
+  scanned. robotgpu_tests' fourth test panics `index out of bounds: index 9, len 0`, the kit's (in the union's
+  binary) `index 19, len 0` - the same bug. The CPU twin's arenas are one static global, `pub var B: Buffers =
+  undefined` (kompute.zig:821; 27,000,832 bytes for robotgpu's tests, written into the .exe as 0xAA - why the
+  own-backend robot_tests.exe is 755 MB). `CpuTwin.init` passes two whole arenas to `pack` as slices, `pack(model,
+  layout, &g.B.model_u, &g.B.model_f)` (robotgpu.zig:9424; also :9425 and :9393): a compile-time pointer coerced
+  to `[]u32` makes a compile-time slice, `{&g.B.model_u, 65536}`, which Zig's own backend stores as a 16-byte
+  constant in .rdata and loads at the call - with its pointer written and its length 0. All four such constants in
+  the binary (`model_u` three times, `model_f` once) hold the right address and length 0; none holds its length.
+  `pack` gets an empty arena, and its first table slice panics. Plain pointers into the arenas are right on
+  Windows (`@memset(&g.B.world_f, 0)`, every `(comptime g.bind(arena))[i]`). On Linux the same family hit the
+  pointers (Nov 17: `&g.B.world_f` kept 4 of its 8 bytes) and the compiler itself (Dec 2: `*[262144]f32 ...: 8 !=
+  4`, a pointer to model_f's array, then SEGV). LLVM compiles the same code right. Workarounds, for Simon: (1)
+  the three whole-arena slices built at run time - a helper taking the arena's pointer as a run-time parameter -
+  seen in seconds with `zig build test-robotgpu_tests -Dtest-optimize=Debug -Dtest-llvm=false`; (2) `B` given a
+  zero initializer, an unproven one-line experiment; (3) LLVM for the twin's roots, today's rule (robot_tests 63 s
+  against 12 s); (4) a small reproduction for Zig, and a canary for when an update fixes it. If (1) clears the 52,
+  D11 gains Debug on Zig's own backend - and `--watch -fincremental` for the robot family on Windows.
+- Dec 6, 19:20: **Workaround (1) written** (Simon: "Yes, add it"): `robotgpu.wholeArena(arena, buffers)`
+  (src/robotgpu.zig, after `ArenaElement`) - an arena of `buffers`, whole, as a slice made at run time from its
+  pointer parameter - at every whole-arena slice of the twin: `CpuTwin`'s `writeJudgementWeights`, `pack` and
+  `packClips` (`model_u`, `model_f`), robotgpu_tests' `expectPackedTables` and `expectPackedConstants`, and
+  robot_latent_kit_tests' two `world_f`s (:5052, :10171). Its doc says when it can go: when the own backend's
+  run passes with `&g.B.model_u` back in `pack`. Left as it was: robot_track_resident_tests' `&zn_mlp.g.B.acts`
+  and `.dacts` (:3921) - another module's arenas, not among step 5's crashes. fmt, ast-check and the 60 rules
+  clean (the planted copy flagged). To see: `zig build test-robotgpu_tests test-robot_tests -Dtest-optimize=Debug
+  -Dtest-llvm=false --summary new` - robotgpu_tests 36 of 36 where 25 crashed, the union without the kit's 27.
+- Dec 6, 19:44: **Own backend, first run with `wholeArena`** (Simon's `zig build test-robotgpu_tests
+  test-robot_tests -Dtest-optimize=Debug -Dtest-llvm=false --summary new`): robotgpu_tests 33 pass, 3 crash, where
+  25 crashed - the three "packed and read back through the accessors" tests (KUKA, humanoid, Geno), `len 0` again.
+  Their `expectPacked` took an alias first, `const twin: *robotgpu.Buffers = &robotgpu.g.B;`, then passed
+  `&twin.model_u` and `&twin.model_f` to `pack` - as compile-time-known as `&robotgpu.g.B.model_u`, and missed by
+  a search for `g.B.<field>`. Now `robotgpu.wholeArena(.model_u, twin)` and `(.model_f, twin)`
+  (src/robotgpu_tests.zig:749). The tree's other alias of a `g.B` (:511) only zeroes two arenas through pointers
+  and indexes them at run time - right on Windows, its test passes. fmt, ast-check, the 60 rules clean. The
+  union's part of the run was still going.
+- Dec 6, 19:48: **The union on the own backend, no crash** (Simon: "Check yourself" - read from the cache:
+  the runner writes its times when a process exits, 0 ns for every test an earlier process ran, so a crash leaves
+  a run of leading zeros). Before `wholeArena` (step 5, 14:36) every one of the union's 16 shards had about 34
+  leading zeros, six or seven of them the kit's; now (Simon's run, 19:42 to 19:47:50) all 16 have none - all 845
+  tests run in one process each, the kit's included. Compiled by Zig's own backend: robot_tests 10 s,
+  robotgpu_tests 1 s (LLVM Debug: 63 s and 10 s). Its tests run a quarter slower than LLVM Debug's: per test a
+  median of 1.24 times (the middle half 1.07 to 1.48), 1,033 s against 867 s over the 686 timed in both; the
+  longest shard 266 s (the kinematic flow 207 s against 166 s). Not seen from the cache: whether a test failed
+  without crashing. Next: Simon's rerun with `--summary all` - robotgpu_tests rebuilt with :749, the union's 16
+  runs `cached` if they passed. geno.xml untouched (R8a found nothing to rewrite).
+- Dec 6, 19:57: **All green on Zig's own backend** (Simon: "all green", the rerun with `--summary all`):
+  robotgpu_tests 36 of 36 with `wholeArena` at :749 - R1's bit-exact fingerprints included - and the union's 16
+  runs passed. So on Windows the own backend now runs every robot test, the twin's and the kit's included, in
+  Debug: robot_tests compiled in 10 s. On Linux untried since: there it broke pointer constants too (Nov 17) and
+  crashed compiling the union (Dec 2), so the sandbox's loop keeps LLVM. D11 now has its fourth option measured.
+- Dec 6, 20:02: **D11 decided and wired** (Simon: "Own backend"). build.zig: `-Dtest-optimize` defaults to
+  Debug, to ReleaseSafe under `-Dslow-tests` (`default_fast_optimize`); `-Dtest-llvm`, when not given, is
+  `fastTestsLlvm`'s - Zig's own backend for Debug on x86-64 Windows, LLVM for Debug elsewhere, Zig's choice
+  (LLVM) for a release mode; the slow twins build from `slow_twin_wiring`, ReleaseSafe unless `-Dtest-optimize`
+  names a mode. An explicit `-Dtest-optimize` or `-Dtest-llvm` still wins. The options' descriptions, the kit
+  gate's comment ("run in test-fast") and claude.md's ReleaseSafe section (the engine's binary; the fast tier
+  Debug since today) follow. To see: `zig build test` - the fast roots compiled on the own backend in seconds,
+  the engine's binary in ReleaseSafe as before - then `zig build test-times` for the table in the new mode.
+- Dec 6, 20:07: **D11's first configure failed - mine.** Simon's `zig build run`: "build.zig:5538:41: error: no
+  field named 'Debug' in enum 'lang.Optimize'". On dev.1452 `std.builtin.OptimizeMode` is `std.lang.Optimize`,
+  fields `debug, safe, fast, small`; `Debug` and its kin are deprecated declarations, reached as decl literals only
+  where a result type exists - build.zig's `.optimize = .Debug` - and `fastTestsLlvm`'s `optimize == .Debug` has
+  none. ast-check and lint cannot see it; the std source could have. Line 5538 reads `optimize == .debug` since
+  20:03:40 (fixed in the tree, not by this session); nothing else of D11's compares the enum. Not run yet in the new
+  mode: no test binary built since 19:55. Running instead: `zig build test-everything` (since 19:59:27, configured
+  before D11) and `zig build serve-only`.
+- Dec 6, 20:20: **The first full `test-everything`, as the cache saw it** (Simon's, 19:59:27 to 20:19:29,
+  configured before D11). It compiled 356 programs: the Windows build of every example (10-25 s each), the night
+  trainer - the longest, 466 s ReleaseSafe - `geno_train` 40 s, `track_train` 33 s, `shadowmap_sw_verify` 38 s.
+  It compiled no slow twin and wrote no times file: the 35 `(slow tests)` runs never ran - a failed step they
+  wait on, or the run stopped first. Not seen from the cache: its summary and any failure - asked of Simon. Other
+  builds meanwhile: another `zig build test` (filtered, 20:14:56) compiled robot_tests on the own backend in 12 s
+  and robot_lab in 15 s - D11's default at work - and a `zig build run` (20:17:09).
+- Dec 6, 20:35: **D11 seen green** (Simon's `zig build test test-times`, pasted; the table prints only after every
+  fast run it reads passed, and no error before it). The quick tier in Debug, the fast roots on Zig's own backend:
+  4,968 tests in 67 processes, 1,553.7 s of tests. robot_tests 848 tests in 16 shards, 1,399.3 s, the longest
+  shard 259.8 s - the quick tier's wall now; then codecs 42.7 s and sound 27.6 s in one process each, the engine's
+  binary (ReleaseSafe) 24.8 s over 16, robotgpu_tests 24.0 s, zimrnum 18.8 s. Over the 1 s budget: 161 tests,
+  1,460.4 s between them. Over 60 s: the kinematic flow 236.4 s, the weighted PCA 130.9 s (both gpu_learn_tests),
+  the resident's projected statistics 87.8 s, the dance agent's parts 80.9 s, the recovery probe's returns 71.0 s
+  - 607 s, 42 % of it; then the chunk code 36.8 s, `track.judge` 35.2 s, the pose autoencoder 25.5 s,
+  `judgePolicy` 25.4 s, the push counting 23.1 s, the two-hand mixer session 22.8 s. Next: T2b, slowest first.
+- Dec 6, 20:40: **T2b begun, test by test, made smaller** (Simon: "Shrink each"). First the kinematic flow
+  (gpu_learn_tests, 236.4 s in Debug on the own backend, 12.6 s ReleaseSafe): its training is nine tenths of its
+  work - each update multiplies the 677 x 329 output layer by every row, about 6.7 G multiply-adds in 150 updates
+  of 64 rows, against about 0.7 G for its two rollout runs (3 x 120 frames, 4 Euler steps a frame). Now 60 updates
+  of 16 rows, a tenth of the training, and rollouts of 30 frames: the checks unchanged - the first ten updates'
+  loss near twice the spreads' squares, the last ten under 0.75 of them (it was a third at 150 x 64), the first
+  eight frames against the host's sampler within 1e-4, every frame in range, the sampler alone frame for frame,
+  the decode. `-Dtest-report` prints the two loss averages, for the comment's new numbers. fmt, ast-check, the 60
+  rules clean. To see: `zig build test-gpu_learn_tests -Dtest-filter="kinematic flow learns" -Dtest-report
+  --summary all`.
+- Dec 6, 20:49: **The kinematic flow: 236.4 s to 27 s**, green (Simon's run: `run test gpu_learn_tests 9/16 1 pass
+  27s`, the root compiled in 8 s on the own backend). The built binary run again with the filter printed the loss
+  at 60 updates of 16 rows: 6.04 a number over the first ten, 3.21 over the last - nearly half gone, the check's
+  0.75 met at 0.53; in the comment now. NEXT, THE WEIGHTED PCA (130.9 s), and it does not shrink: its time is
+  `zn.eigh`, cyclic Jacobi on the covariance of the walk's moving numbers (about 300 of the pose's 329), twice -
+  the test's full-rank `PrincipalAxes.ofFrames`, and the autoencoder's own in `upload` (character_flow_kit.zig:
+  1449) - and n is the pose's, not the test's: its frames (600) cost little. Every element `eigh` touches goes
+  through the generic `a.at(&.{ i, j })` / `setAt` - a rank check, a bounds check per axis, an error to `try`;
+  a rotation touches 12n, a sweep n^2/2 rotations: some 3 billion accesses in the two, 40-50 ns each in Debug.
+  zimrnum's `at2`/`setAt2` (rank 2, no error, the stride arithmetic alone) were made for this (claude.md, "catch
+  unreachable IS GONE"); `eigh` checks rank 2 and the shapes at its top, so the arithmetic, and the result, would
+  be the same. Asked of Simon.
+- Dec 6, 21:02: **`zn.eigh` through `at2`/`setAt2`** (Simon: "Yes, speed it up"; src/zimrnum.zig, `eigh`): its 19
+  generic accesses - the Frobenius norm, the identity, the off-diagonal sum, the rotation's angle, the three loops
+  of each rotation - now `a.at2(i, j)` / `a.setAt2(i, j, v)`, the same arithmetic in the same order; a paragraph
+  on why in its doc. fmt, ast-check, the 60 rules clean (the planted copy flagged). Not run yet. THEN Simon: "This
+  is worrying. Is there other such low hanging fruits for performance?" Two answers. (1) THE SAME PATTERN: 393
+  generic accesses in zimrnum.zig, 253 of them in tests; 140 in 21 library functions - `eig` 29, `svd` 19, `qr` 9,
+  `hessenberg` 7, `matmulNT`/`matmulTN` (their innermost product), `outer`, `conv2d`, `pool2d`, `softmaxBackward`,
+  `logSoftmaxRows`, `cumsum`, `solveTriangular` and more; zimrrl's one, `cartpoleStepBatch`, is ten a row. Outside
+  zimrnum none is called on a slow robot test's path (zimrrl's `svd` and the GPU conformance check only): a
+  mechanical sweep for zimrnum's own sake, not the suite's. (2) WHERE THE OTHER SLOW TESTS GO, sampled - LLDB's
+  Python stopping the LLVM Debug union binary of step 6 every 2 s, its PDB through `pdb_void_workaround`, every
+  thread's stack tallied (scratchpad prof/sampler.py): the resident's projected statistics, 19 samples, all in
+  `trainWorld`, 17 in the kit twin's dense kernels (`blockedProduct`, `dense_fwd_tiled`, `dense_bwd_w_tiled`,
+  `muon_matmul_tiled`); the dance agent's parts, the BMPC planner's networks on zimrnum (`matmulColumns` - already
+  vectorised, direct slices - `softmaxRows`, `exp_f32`, `layerNormRows`); the recovery probe's returns, robot.zig's
+  physics (`solveNewton`, `choleskyFactor`, `solveLdl`); `track.judge`, the physics too, and a quarter of its
+  samples in setup - `loadClip`, `retargetClip`, `ikStep`, each clip retargeted afresh. Real work, slow in Debug:
+  no second accessor. The levers there are T2b's sizes, and perhaps a retargeted clip kept for a process's tests.

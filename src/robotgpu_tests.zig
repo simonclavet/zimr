@@ -535,7 +535,7 @@ test "robotgpu: the accessors read and write an array's own arena, at its own pl
 /// The tables `pack` copies from robot.zig's model, each equal to the model's table of the same name, and each
 /// joint's type packed as robot.zig's tag - MuJoCo's numbering.
 fn expectPackedTables(model: *const robot.Model, tables: robotgpu.ModelTablesLayout) !void {
-    const model_u: []const u32 = &robotgpu.g.B.model_u;
+    const model_u: []const u32 = robotgpu.wholeArena(.model_u, &robotgpu.g.B);
     const copied_table_names = [_][:0]const u8{
         "body_parent",
         "body_subtree_count",
@@ -573,7 +573,7 @@ fn expectPackedTables(model: *const robot.Model, tables: robotgpu.ModelTablesLay
 fn expectPackedConstants(model: *const robot.Model, layout: robotgpu.Layout) !void {
     const constants: robotgpu.ModelConstantsLayout = layout.model_f;
     const tables: robotgpu.ModelTablesLayout = layout.model_u;
-    const model_f: []const f32 = &robotgpu.g.B.model_f;
+    const model_f: []const f32 = robotgpu.wholeArena(.model_f, &robotgpu.g.B);
     const vector_table_names = [_][:0]const u8{
         "body_rest_position",
         "body_rest_rotation",
@@ -746,7 +746,7 @@ fn expectPacked(model: *const robot.Model) !void {
     const counts: robotgpu.Counts = robotgpu.countsOf(model, 4);
     const layout: robotgpu.Layout = try robotgpu.layoutFor(counts, .{});
     const twin: *robotgpu.Buffers = &robotgpu.g.B;
-    robotgpu.pack(model, layout, &twin.model_u, &twin.model_f);
+    robotgpu.pack(model, layout, robotgpu.wholeArena(.model_u, twin), robotgpu.wholeArena(.model_f, twin));
     try expectPackedTables(model, layout.model_u);
     try expectPackedConstants(model, layout);
     try expectPackedChains(model, layout.model_u);

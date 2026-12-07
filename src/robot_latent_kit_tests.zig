@@ -5049,7 +5049,7 @@ fn actOnTwin(
     // The policy's inputs from the state as it is now (the program observes first).
     twin.runProgram(&robotgpu.policy_inputs_program);
     // The twin's world arrays, one block world after world, as the device lays them out.
-    const world_f: []f32 = &robotgpu.g.B.world_f;
+    const world_f: []f32 = robotgpu.wholeArena(.world_f, &robotgpu.g.B);
     const arrays: robotgpu.WorldStateLayout = robotgpu.g.P.layout.world_f;
     const world_count: u32 = twin.counts.world_count;
     const input_numbers: u32 = world_count * acting.input_stride;
@@ -10168,7 +10168,7 @@ fn expectClosedLoopIsTheTrainers(gpa: Allocator) !void {
     defer robotgpu.g.P.options.setRootTarget(false);
     // Both sides from the same previous actions: the judge's slots start as the twin's. The twin's rows have room
     // for each limb's stiffness after the joints' offsets; the trainer's slots hold the offsets alone.
-    const world_f: []f32 = &robotgpu.g.B.world_f;
+    const world_f: []f32 = robotgpu.wholeArena(.world_f, &robotgpu.g.B);
     const trainer_width: usize = learner.host.raw.len;
     const trainer_actions: []f32 = try gpa.alloc(f32, world_count * trainer_width);
     defer gpa.free(trainer_actions);

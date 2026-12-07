@@ -3017,6 +3017,14 @@ const ZimrWgpu = struct {
     /// Errors go to `window.__wzFail`, the page's existing full-screen error surface, so a
     /// compile failure paints the same way an uncaught exception does. Warnings are left to the
     /// console: a warning that paints over the app is a warning nobody keeps.
+    ///
+    /// A REFUSED report is not a compile error, and it does not paint. Chrome refuses one for a
+    /// single reason: the page's GPU connection was torn down while the report was pending -
+    /// Dawn cancels every pending callback on disconnect, and Blink words that "Instance dropped
+    /// error in getCompilationInfo". Painting it put one copy per in-flight module on screen,
+    /// reading like a shader bug, while the real cause went unsaid. `ZimrBoot.reportDeviceLoss`
+    /// says it once, plainly. A module that truly fails to compile still paints through
+    /// `uncapturederror` when its pipeline is made.
     fn reportShaderCompilation(module: Value) void {
         const fun: Value = global().get("Function");
         const reporter: Value = fun.new(.{
@@ -3040,7 +3048,7 @@ const ZimrWgpu = struct {
                 \\    window.__wzNoteOk(m.label);
                 \\  }
                 \\}).catch(function (e) {
-                \\  if (window.__wzFail) { window.__wzFail("getCompilationInfo failed: " + e); }
+                \\  console.warn("[wgsl] no compile report for \"" + (m.label || "?") + "\": " + e);
                 \\});
             ),
         });
@@ -6236,6 +6244,35 @@ const ZimrBoot = struct {
         }
     }
 
+    /// Say so, full-screen, when the browser takes the GPU device away.
+    ///
+    /// A device is LOST when the browser's GPU process crashes or restarts, or the driver
+    /// resets. No `uncapturederror` follows - a lost device does nothing and reports nothing -
+    /// so without this the canvas just froze, and the only trace was every in-flight shader's
+    /// compile report being refused ("Instance dropped error in getCompilationInfo", once per
+    /// module). The page cannot get its device back; a reload asks for a new one, so the panel
+    /// says to reload, with the browser's own words under it.
+    ///
+    /// `destroyed` stays quiet: that is `device.destroy()`, ending the device on purpose.
+    fn reportDeviceLoss(device: Value) void {
+        const fun: Value = global().get("Function");
+        const reporter: Value = fun.new(.{
+            str("d"),
+            str(
+                \\if (!d || !d.lost) { return; }
+                \\d.lost.then(function (info) {
+                \\  if (info.reason === "destroyed") { return; }
+                \\  var said = "device.lost (" + info.reason + "): " + (info.message || "no message");
+                \\  console.error("[zimr GPU] " + said);
+                \\  if (window.__wzFail) {
+                \\    window.__wzFail("GPU connection lost - reload the page to start again.\n  " + said);
+                \\  }
+                \\});
+            ),
+        });
+        _ = reporter.call("call", .{ global(), device });
+    }
+
     fn modU8(ptr: u32, len: u32) Value {
         const buf: Value = g.boot.module_exports.get("memory").get("buffer");
         return global().get("Uint8Array").new(.{ buf, ptr, len });
@@ -7255,6 +7292,8 @@ const ZimrBoot = struct {
                 }
                 // Surface GPU validation errors instead of silently going black.
                 _ = device.call("addEventListener", .{ str("uncapturederror"), func(&onGpuError) });
+                // And the device itself going away, which no error event reports.
+                reportDeviceLoss(device);
 
                 // ---- GPU-timing infra (only when 'timestamp-query' was granted) ----
                 // Build the timestamp query set + its two staging buffers once,

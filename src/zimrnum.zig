@@ -10387,6 +10387,12 @@ pub fn conditionNumber(
 /// `DomainError` if the sweeps run out. Cyclic Jacobi converges quadratically and reaches
 /// working precision in well under ten sweeps for any matrix this will see; returning an
 /// unconverged answer silently is the failure this avoids.
+///
+/// EVERY ELEMENT THROUGH `at2` / `setAt2`: the rank and the shapes are checked once, below, and
+/// the generic `at(&.{ i, j })` checked them again at every touch - the rank, each axis's bound,
+/// an error to `try` - where a rotation touches 12n elements and a sweep is n^2/2 rotations.
+/// The weighted PCA test's two solves, over a pose's 300-odd moving numbers, make some three
+/// billion such touches (131 s in Debug on Dec 6). Same arithmetic, same order, same result.
 pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     if (a.rank != 2 or vectors.rank != 2) {
@@ -10404,7 +10410,7 @@ pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Err
     var frobenius: CompensatedSum(T) = .{};
     for (0..n) |i| {
         for (0..n) |j| {
-            const x: T = try a.at(&.{ i, j });
+            const x: T = a.at2(i, j);
             frobenius.add(x * x);
         }
     }
@@ -10414,7 +10420,7 @@ pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Err
 
     vectors.fill(0);
     for (0..n) |i| {
-        try vectors.setAt(&.{ i, i }, 1);
+        vectors.setAt2(i, i, 1);
     }
 
     const max_sweeps: usize = 60;
@@ -10423,26 +10429,26 @@ pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Err
         var off: CompensatedSum(T) = .{};
         for (0..n) |p| {
             for (p + 1..n) |q| {
-                const x: T = try a.at(&.{ p, q });
+                const x: T = a.at2(p, q);
                 off.add(x * x);
             }
         }
         if (@sqrt(off.value()) <= threshold) {
             for (0..n) |i| {
-                values[i] = try a.at(&.{ i, i });
+                values[i] = a.at2(i, i);
             }
             return;
         }
 
         for (0..n) |p| {
             for (p + 1..n) |q| {
-                const apq: T = try a.at(&.{ p, q });
+                const apq: T = a.at2(p, q);
                 if (apq == 0) {
                     continue;
                 }
                 // The rotation that zeroes a[p][q]. `t` is the SMALLER root, taken in the form
                 // that avoids subtracting nearby numbers when theta is large.
-                const theta: T = ((try a.at(&.{ q, q })) - (try a.at(&.{ p, p }))) / (2 * apq);
+                const theta: T = (a.at2(q, q) - a.at2(p, p)) / (2 * apq);
                 const magnitude: T = @abs(theta) + @sqrt(theta * theta + 1);
                 const t: T = if (theta >= 0) 1 / magnitude else -1 / magnitude;
                 const c: T = 1 / @sqrt(t * t + 1);
@@ -10450,22 +10456,22 @@ pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Err
 
                 // Columns p and q of `a`, then rows p and q, then the accumulated rotations.
                 for (0..n) |k| {
-                    const kp: T = try a.at(&.{ k, p });
-                    const kq: T = try a.at(&.{ k, q });
-                    try a.setAt(&.{ k, p }, c * kp - sn * kq);
-                    try a.setAt(&.{ k, q }, sn * kp + c * kq);
+                    const kp: T = a.at2(k, p);
+                    const kq: T = a.at2(k, q);
+                    a.setAt2(k, p, c * kp - sn * kq);
+                    a.setAt2(k, q, sn * kp + c * kq);
                 }
                 for (0..n) |k| {
-                    const pk: T = try a.at(&.{ p, k });
-                    const qk: T = try a.at(&.{ q, k });
-                    try a.setAt(&.{ p, k }, c * pk - sn * qk);
-                    try a.setAt(&.{ q, k }, sn * pk + c * qk);
+                    const pk: T = a.at2(p, k);
+                    const qk: T = a.at2(q, k);
+                    a.setAt2(p, k, c * pk - sn * qk);
+                    a.setAt2(q, k, sn * pk + c * qk);
                 }
                 for (0..n) |k| {
-                    const kp: T = try vectors.at(&.{ k, p });
-                    const kq: T = try vectors.at(&.{ k, q });
-                    try vectors.setAt(&.{ k, p }, c * kp - sn * kq);
-                    try vectors.setAt(&.{ k, q }, sn * kp + c * kq);
+                    const kp: T = vectors.at2(k, p);
+                    const kq: T = vectors.at2(k, q);
+                    vectors.setAt2(k, p, c * kp - sn * kq);
+                    vectors.setAt2(k, q, sn * kp + c * kq);
                 }
             }
         }
