@@ -1621,6 +1621,14 @@
       "functions": []
     },
     {
+      "name": "flow_player",
+      "module": "robot",
+      "stars": 3,
+      "title": "zimr - a flow's dreams, on Geno",
+      "description": "Geno's skinned mesh playing motion no actor performed: rollouts sampled from noise by a kinematic flow learned on LAFAN1's walks, runs, dances and get-ups, one after another",
+      "functions": []
+    },
+    {
       "name": "geno_lab",
       "module": "robot",
       "stars": 3,

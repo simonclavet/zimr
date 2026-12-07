@@ -8338,6 +8338,12 @@ pub fn build(b: *std.Build) void {
             .title = "zimr - Geno's body, on the captures",
         },
         .{
+            // Geno's skinned mesh playing a kinematic flow's rollouts - motion sampled from noise by the flow the
+            // geno trainer learned on LAFAN1, packed by tools/flow_pack.zig (`zig build flow-pack`).
+            .name = "flow_player",
+            .title = "zimr - a flow's dreams, on Geno",
+        },
+        .{
             // Geno as a physical robot: its model from the fixture, on a floor, pulled through a copied
             // clip by the tracking task's own servo - no learning, just how far a spring alone gets.
             .name = "geno_track",
@@ -11377,6 +11383,27 @@ pub fn build(b: *std.Build) void {
     dist_copy.setCwd(b.path("."));
     dist_copy.step.dependOn(web_examples_step);
     dist_step.dependOn(&dist_copy.step);
+
+    // ---- `zig build flow-pack` -- the packer of a flow run's rollouts (`flow_rollout_NN.bvh`) for
+    // examples/flow_player: one frame in two, each channel a 16-bit step (tools/flow_pack.zig). INSTALLED, not run
+    // through the build, as
+    // `measure` is: this Zig's `Build` has no `b.args` to forward its `--run=` and `--out=`. Then:
+    //
+    //     zig-out\bin\flow_pack --run=<run folder> --out=examples/flow_player/rollouts.bin
+    const flow_pack_exe: *Compile = b.addExecutable(.{
+        .name = "flow_pack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/flow_pack.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const flow_pack_install: *Step.InstallArtifact = b.addInstallArtifact(flow_pack_exe, .{});
+    const flow_pack_step: *Step = steps.build(
+        "flow-pack",
+        "Build the rollouts' packer into zig-out/bin (then: flow_pack --run=<run folder> --out=<file>)",
+    );
+    flow_pack_step.dependOn(&flow_pack_install.step);
 
     // ---- `zig build publish -Dmode=release` -- dist, then force-push prebuilt/ to `pages`.
     // Replaces release.bat / release.sh (`buildaux publish-pages`).  main stays
