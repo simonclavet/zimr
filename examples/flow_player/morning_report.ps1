@@ -26,8 +26,10 @@ if ($built -ne 0 -or -not (Test-Path $judge)) {
     exit 1
 }
 
-foreach ($run in $Runs) {
-    $run = (Resolve-Path $run).Path
+# `powershell -File` hands `-Runs a,b` over as one string "a,b", not as two: split every item on its commas.
+$runList = @($Runs | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() -ne '' })
+foreach ($run in $runList) {
+    $run = (Resolve-Path $run.Trim()).Path
     $report = Join-Path $run 'morning.txt'
     $name = Split-Path $run -Leaf
     "===== $name ($run)" | Tee-Object -FilePath $report
