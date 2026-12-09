@@ -2334,6 +2334,65 @@ fn pathScaleHost(path_scaling: bool, time: f32) f32 {
     return 1 / @sqrt(time * time + rest * rest);
 }
 
+/// A FLOW FILE's SHAPE AS ITS COUNTS (`kit_mlp.NetworkFile`'s block shape): `shape`'s fields in their order, each a
+/// count. The order is the file's - a count added later is a field at the end, as a block's shape grows - and the
+/// names are the code's: a count is never read by its place (B694).
+fn shapeCounts(comptime Shape: type, shape: Shape) [@typeInfo(Shape).@"struct".field_names.len]u32 {
+    const field_names = @typeInfo(Shape).@"struct".field_names;
+    var counts: [field_names.len]u32 = undefined;
+    inline for (field_names, &counts) |field_name, *count| {
+        count.* = @field(shape, field_name);
+    }
+    return counts;
+}
+
+/// WHAT A KINEMATIC FLOW's WEIGHTS ARE LAID OUT FOR AND READ BY, each count by its name (`KinematicFlow.weightShape`):
+/// the frames' width and the goal's - the network reads a chunk, the frame before, the goal and the time, and writes
+/// the chunk - its hidden width and its depth; then its form (`isReferenceForm`): the chunk's frames, the projection's,
+/// and whether the path is scaled (0 or 1). A file keeps it as its counts, in this order (`counts`).
+pub const KinematicFlowShape = struct {
+    frame_width: u32,
+    goal_width: u32,
+    hidden_width: u32,
+    depth: u32,
+    chunk_frames: u32,
+    projection_frames: u32,
+    path_scaling: u32,
+
+    /// How many counts a file keeps.
+    pub const count: usize = @typeInfo(KinematicFlowShape).@"struct".field_names.len;
+
+    /// The counts in the file's order.
+    pub fn counts(shape: KinematicFlowShape) [count]u32 {
+        return shapeCounts(KinematicFlowShape, shape);
+    }
+};
+
+/// WHAT A CHUNK CODE FLOW's WEIGHTS ARE LAID OUT FOR AND READ BY, each count by its name (`ChunkCodeFlow.weightShape`):
+/// the code's width, the pose's, the goal's - the network reads a code, the frame before, the goal and the time, and
+/// writes the code - its hidden width and depth, whether its path is scaled, its shortcut's levels (0 for none),
+/// whether it is a mean flow, and whether the goal's gain is a column (each switch 0 or 1). A file keeps it as its
+/// counts, in this order (`counts`).
+pub const CodeFlowShape = struct {
+    code_width: u32,
+    pose_width: u32,
+    goal_width: u32,
+    hidden_width: u32,
+    depth: u32,
+    path_scaling: u32,
+    shortcut_levels: u32,
+    mean_flow: u32,
+    goal_gain_column: u32,
+
+    /// How many counts a file keeps.
+    pub const count: usize = @typeInfo(CodeFlowShape).@"struct".field_names.len;
+
+    /// The counts in the file's order.
+    pub fn counts(shape: CodeFlowShape) [count]u32 {
+        return shapeCounts(CodeFlowShape, shape);
+    }
+};
+
 /// THE KINEMATIC FLOW over kernel module `M` (this file's head, "WHAT THE FLOW LEARNS"): its network's place in the
 /// kit, its optimiser, the normalised frames table, the spreads and the clip's bounds resident in the activations, the
 /// batch's two tables, the network's input rows and the targets, the rollouts' room, and the loss's slot for the log.
@@ -2866,21 +2925,19 @@ pub fn KinematicFlow(comptime M: type) type {
             request.wait(network_weights);
         }
 
-        /// WHAT THE WEIGHTS ARE LAID OUT FOR AND READ BY, as a file keeps it beside them (`kit_mlp.NetworkFile`): the
-        /// frames' width and the goal's - the network reads a chunk, the frame before, the goal and the time, and
-        /// writes the chunk - its hidden width and its depth; then its form (`isReferenceForm`), the chunk's frames,
-        /// the projection's and whether the path is scaled: weights trained in one form sampled in another would be
-        /// read wrong without a word, so a file of another form is refused as one of another shape is.
-        pub fn weightShape(kinematic_flow: Self) [7]u32 {
+        /// WHAT THE WEIGHTS ARE LAID OUT FOR AND READ BY (`KinematicFlowShape`), as a file keeps it beside them
+        /// (`kit_mlp.NetworkFile`): weights trained in one form sampled in another would be read wrong without a word,
+        /// so a file of another form is refused as one of another shape is.
+        pub fn weightShape(kinematic_flow: Self) KinematicFlowShape {
             const settings: KinematicFlowSettings = kinematic_flow.settings;
             return .{
-                kinematic_flow.frame_width,
-                goal_width,
-                settings.hidden_width,
-                settings.depth,
-                settings.chunk_frames,
-                settings.projection_frames,
-                @intFromBool(settings.path_scaling),
+                .frame_width = kinematic_flow.frame_width,
+                .goal_width = goal_width,
+                .hidden_width = settings.hidden_width,
+                .depth = settings.depth,
+                .chunk_frames = settings.chunk_frames,
+                .projection_frames = settings.projection_frames,
+                .path_scaling = @intFromBool(settings.path_scaling),
             };
         }
 
@@ -2949,9 +3006,9 @@ pub fn KinematicFlow(comptime M: type) type {
 
         /// WHAT A STATELESS FLOW's WEIGHTS ARE LAID OUT FOR, as a file kept them: `weightShape` with the rise goal's
         /// width for the goal's.
-        pub fn statelessWeightShape(kinematic_flow: Self) [7]u32 {
-            var shape: [7]u32 = kinematic_flow.weightShape();
-            shape[1] = character_flow.RiseGoal.width;
+        pub fn statelessWeightShape(kinematic_flow: Self) KinematicFlowShape {
+            var shape: KinematicFlowShape = kinematic_flow.weightShape();
+            shape.goal_width = character_flow.RiseGoal.width;
             return shape;
         }
 
@@ -4740,34 +4797,31 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             request.wait(network_weights);
         }
 
-        /// WHAT THE WEIGHTS ARE LAID OUT FOR AND READ BY, as a file keeps it beside them (`kit_mlp.NetworkFile`): the
-        /// code's width, the pose's, the goal's - the network reads a code, the frame before, the goal and the time,
-        /// and writes the code - its hidden width and depth, whether its path is scaled, its shortcut's levels (0 for
-        /// none), whether it is a mean flow, and whether the goal's gain is a column: a shortcut's network and a mean
-        /// flow's read a column the others do not, and what its numbers mean - a level, a jump - is theirs alone; the
-        /// gain is one column more.
-        pub fn weightShape(code_flow: Self) [9]u32 {
+        /// WHAT THE WEIGHTS ARE LAID OUT FOR AND READ BY (`CodeFlowShape`), as a file keeps it beside them
+        /// (`kit_mlp.NetworkFile`): a shortcut's network and a mean flow's read a column the others do not, and what
+        /// its numbers mean - a level, a jump - is theirs alone; the gain is one column more.
+        pub fn weightShape(code_flow: Self) CodeFlowShape {
             const settings: KinematicFlowSettings = code_flow.settings;
             return .{
-                code_flow.code_width,
-                code_flow.pose_width,
-                goal_width,
-                settings.hidden_width,
-                settings.depth,
-                @intFromBool(settings.path_scaling),
-                settings.shortcut_levels,
-                @intFromBool(settings.mean_flow),
-                @intFromBool(settings.goal_gain_column),
+                .code_width = code_flow.code_width,
+                .pose_width = code_flow.pose_width,
+                .goal_width = goal_width,
+                .hidden_width = settings.hidden_width,
+                .depth = settings.depth,
+                .path_scaling = @intFromBool(settings.path_scaling),
+                .shortcut_levels = settings.shortcut_levels,
+                .mean_flow = @intFromBool(settings.mean_flow),
+                .goal_gain_column = @intFromBool(settings.goal_gain_column),
             };
         }
 
         /// WHAT A PLAIN FLOW's WEIGHTS ARE LAID OUT FOR, as a file kept them (`weightShape` with no shortcut, no mean
         /// flow and no gain): the flow a mean flow may start from (`uploadPlainWeights`).
-        pub fn plainWeightShape(code_flow: Self) [9]u32 {
-            var shape: [9]u32 = code_flow.weightShape();
-            shape[6] = 0;
-            shape[7] = 0;
-            shape[8] = 0;
+        pub fn plainWeightShape(code_flow: Self) CodeFlowShape {
+            var shape: CodeFlowShape = code_flow.weightShape();
+            shape.shortcut_levels = 0;
+            shape.mean_flow = 0;
+            shape.goal_gain_column = 0;
             return shape;
         }
 

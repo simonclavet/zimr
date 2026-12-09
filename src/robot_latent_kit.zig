@@ -1356,7 +1356,9 @@ pub fn FlowActor(comptime M: type) type {
 
         /// How the flow learns: FlowDPG's step share (alpha), its step floor - by default the typical length of the
         /// flow's noise, sigma sqrt(action width), so a flow that starts at rest takes noise-sized steps - its anchor
-        /// (lambda), and its optimiser's settings.
+        /// (lambda), and its optimiser's settings. The action flow's teachers - FlowDPG, the planners' distillation,
+        /// FPO - are DORMANT: no night since the fifth has used them (robotgpu_plan.md 2.10, C6) - kept until Simon
+        /// decides.
         pub const Teacher = struct {
             /// THE TEACHERS' SHARES (`kit_mlp.TeacherShares`): with `share_teachers`, each teacher's gradient over the
             /// flow's weights is measured alone and scaled to its share before they are summed - FlowDPG's to
@@ -1430,7 +1432,8 @@ pub fn FlowActor(comptime M: type) type {
         /// and lowers it for those that turned out worse - learning from what happened, which no error of the world
         /// model can fool.
         /// Teacher 3's settings: its batch's rows (0: no teacher 3), the draws per example, its weight beside the other
-        /// teachers, and PPO's clip.
+        /// teachers, and PPO's clip. DORMANT: no night since the fifth has used it (robotgpu_plan.md 2.10, C6) - kept
+        /// until Simon decides.
         pub const FpoSettings = struct {
             rows: u32 = 0,
             draws: u32 = 4,
@@ -3791,11 +3794,14 @@ pub fn LatentKit(comptime M: type) type {
         }
 
         /// WHERE A LABEL STEP's ROWS ARE STAGED (`policyLabelTrainStep`, `policyModeTrainStep`): each row's goal and
-        /// state at the start of its first wide row - `width` apart - and the action applied before it, packed
-        /// [rows][actions]. A gather of labels' windows fills them; so can a batch drawn straight into them.
+        /// state at the start of its first wide row - `width` apart - its label in that row's action columns
+        /// (`labels_at`, the same stride: what `policyLabelTrainStep` pulls the policy's action to), and the action
+        /// applied before it, packed [rows][actions]. A gather of labels' windows fills them; so can a batch drawn
+        /// straight into them.
         pub const LabelRows = struct {
             conditions_at: u32,
             condition_stride: u32,
+            labels_at: u32,
             applied_at: u32,
         };
 
@@ -3804,6 +3810,7 @@ pub fn LatentKit(comptime M: type) type {
             return .{
                 .conditions_at = self.blockX(first_decision),
                 .condition_stride = self.width,
+                .labels_at = self.actionColumns(first_decision),
                 .applied_at = self.appliedBeforeAt(first_decision),
             };
         }
@@ -5864,29 +5871,36 @@ pub fn LatentKit(comptime M: type) type {
                     self.givenCorrection(given, k, raw);
                 },
             }
-            // And the action into the row: `lat_act` scales the raw output (and adds this step's noise)
-            // straight into the action columns the world model's layers will read next - the two
-            // networks never exchange a buffer, only columns of one row.
-            const action_columns_at: u32 = self.actionColumns(k);
-            const step_seed: u32 = M.latStepSeed(self.seed, k);
-            // The action before, for the action filter - the one the first layer read: the previous decision's
-            // action columns in its wide row, or before the window its starting actions, packed one row after another.
-            const previous_action_at: u32 = self.appliedBeforeAt(k);
-            const previous_action_stride: u32 = self.appliedBeforeStride(k);
+            // And the action into the row, with this step's exploration.
+            self.writeAction(k, self.sigma, M.latStepSeed(self.seed, k));
+        }
+
+        /// DECISION k's ACTION INTO ITS ROW (`zn_mlp.lat_act`): the raw action at the decision's raw block
+        /// (`policyBlocks`) scaled, the exploration at `sigma` from `seed` added, and blended by the action filter into
+        /// the action applied before - the previous decision's action columns in its wide row, or before the window its
+        /// starting actions, packed one row after another - straight into the action columns the world model's layers
+        /// read next: the two networks never exchange a buffer, only columns of one row. The end of the policy's turn
+        /// (`policyStep`); in a held rollout, the whole decision (`heldRollout`).
+        fn writeAction(
+            self: Self,
+            k: u32,
+            sigma: f32,
+            seed: u32,
+        ) void {
             self.pipe.params = .{
                 .rows = self.rows,
                 .count = self.actions,
                 .stride = self.width,
-                .x_off = raw,
-                .y_off = action_columns_at,
+                .x_off = self.policyBlocks(k).raw,
+                .y_off = self.actionColumns(k),
                 .lat_scale = self.action_scale,
-                .lat_sigma = self.sigma,
-                .lat_seed = step_seed,
+                .lat_sigma = sigma,
+                .lat_seed = seed,
                 .lat_filter = self.filter,
                 .lat_stiffness_filter = self.stiffness_filter,
                 .lat_stiffness_count = self.stiffness_count,
-                .lat_prev_action = previous_action_at,
-                .lat_prev_action_stride = previous_action_stride,
+                .lat_prev_action = self.appliedBeforeAt(k),
+                .lat_prev_action_stride = self.appliedBeforeStride(k),
             };
             self.pipe.run("lat_act", self.rows * self.actions);
         }
@@ -6453,24 +6467,7 @@ pub fn LatentKit(comptime M: type) type {
                     }
                     self.policyStep(k);
                 }
-                const change: u32 = self.worldForward(k);
-                // The output read by its statistics: the change's, or the projected state's, whose third block is
-                // the share of itself the state keeps (`anchor_at`).
-                const output_statistics_at: ?u32 = self.outputStatisticsAt();
-                self.pipe.params = .{
-                    .rows = self.rows,
-                    .count = self.features,
-                    .stride = self.width,
-                    .x_off = self.blockX(k) + self.lead,
-                    .t_off = change,
-                    .y_off = self.blockX(k + 1) + self.lead,
-                    .z_off = self.blockZ(k + 1),
-                    .lat_increments_on = if (output_statistics_at != null) 1 else 0,
-                    .lat_increments_at = output_statistics_at orelse 0,
-                    .lat_step_scale = self.stepScale(k),
-                    .lat_anchor_on = if (self.anchor_at != null) 1 else 0,
-                };
-                self.pipe.run("lat_advance", self.rows * self.features);
+                self.worldStep(k);
             }
             // The root at the last state, which no policy step reads: what its cost and the log measure there.
             if (acting) {
@@ -6479,6 +6476,240 @@ pub fn LatentKit(comptime M: type) type {
                     self.imaginedRootStep(root, rollout_steps, writes_target);
                 }
             }
+        }
+
+        /// THE WORLD MODEL's STEP k: its layers over the decision's wide row (`worldForward`), and the state after it,
+        /// state k + 1 - the state plus the change, or the projected state's share (`zn_mlp.lat_advance`) - into the
+        /// next wide row and the states' block.
+        fn worldStep(self: Self, k: u32) void {
+            const change: u32 = self.worldForward(k);
+            // The output read by its statistics: the change's, or the projected state's, whose third block is the share
+            // of itself the state keeps (`anchor_at`).
+            const output_statistics_at: ?u32 = self.outputStatisticsAt();
+            self.pipe.params = .{
+                .rows = self.rows,
+                .count = self.features,
+                .stride = self.width,
+                .x_off = self.blockX(k) + self.lead,
+                .t_off = change,
+                .y_off = self.blockX(k + 1) + self.lead,
+                .z_off = self.blockZ(k + 1),
+                .lat_increments_on = if (output_statistics_at != null) 1 else 0,
+                .lat_increments_at = output_statistics_at orelse 0,
+                .lat_step_scale = self.stepScale(k),
+                .lat_anchor_on = if (self.anchor_at != null) 1 else 0,
+            };
+            self.pipe.run("lat_advance", self.rows * self.features);
+        }
+
+        // ---- THE ROLLOUT ON HELD ACTIONS (nablamimic_plan.md, C4.1) ----
+        //
+        // The world model asked what the simulator was asked: from a window's first real state, the decisions' choices
+        // the simulator took - not the policy's - rolled through it, the root imagined beneath its states, and the
+        // gradient of the window's discounted tracking in each choice. N2 sets it beside the simulator's own
+        // (`track.Fleet.windowBackward`) at the same states: where the two differ is what the world model's dynamics
+        // give the policy that the simulator's would not.
+
+        /// Where a held rollout reads decision `k`'s CHOICE (`heldRollout`), [rows][actions]: the policy's raw block of
+        /// the decision - the raw action, before the action's scale and the filter, where the policy's output lies.
+        pub fn heldChoicesAt(self: Self, k: u32) u32 {
+            return self.policyBlocks(k).raw;
+        }
+
+        /// Where `heldBackward` leaves decision `k`'s gradient, [rows][actions]: over the decision's choice
+        /// (`heldChoicesAt`), which the walk back reads for the last time just before - so a held rollout's choices
+        /// are staged again before the next.
+        pub fn heldGradientAt(self: Self, k: u32) u32 {
+            return self.heldChoicesAt(k);
+        }
+
+        /// THE ROOT A HELD ROLLOUT OF `steps` DECISIONS IMAGINES (`heldRollout`, `heldBackward`): the kit's own, its
+        /// drift's cost weighed at nothing - the held objective is the tracking total alone. It must pose the reward's
+        /// bodies (`reward`), keep the reward's pose gradients (`reward_loss`), and carry a gradient (`gradient_at`);
+        /// every step must be a single decision, as the reward charges them; and the steps at least one, at most the
+        /// kit's horizon.
+        fn heldRoot(self: Self, steps: u32) ImaginedRoot {
+            const steps_fit: bool = steps >= 1 and steps <= self.steps;
+            assertf(steps_fit, @src(), "a held rollout of {d} decisions in a horizon of {d}", .{ steps, self.steps });
+            assertf(self.imagined_root != null, @src(), "a held rollout imagines the root: this kit does not", .{});
+            var root: ImaginedRoot = self.imagined_root.?;
+            const poses_bodies: bool = root.reward != null and root.reward_loss != null and root.gradient_at != null;
+            const reason: []const u8 = "a held rollout scores the reward's bodies and carries the root's gradient";
+            assertf(poses_bodies, @src(), "{s}", .{reason});
+            assertf(self.rollsSingleDecisions(), @src(), "a held rollout steps a decision at a time", .{});
+            root.position_weight = 0;
+            root.rotation_weight = 0;
+            return root;
+        }
+
+        /// THE ROLLOUT ON HELD ACTIONS, the first `steps` decisions of the kit's horizon: the acting rollout
+        /// (`rollout`) with each decision's policy step replaced by the choice given at `heldChoicesAt(k)`, written
+        /// through the action's scale and filter with no exploration (`writeAction`); the root imagined beneath every
+        /// state as the acting rollout imagines it, no target written, no policy reading one; the world model's step
+        /// after each decision. The window's first state, its goals, references and roots, and the action given before
+        /// it, as a gather of the policy's starts leaves them.
+        pub fn heldRollout(self: Self, steps: u32) void {
+            const root: ImaginedRoot = self.heldRoot(steps);
+            const writes_target: bool = false;
+            const no_exploration: f32 = 0;
+            const no_seed: u32 = 0;
+            for (0..steps) |step| {
+                const k: u32 = @intCast(step);
+                if (k > 0) {
+                    self.imaginedRootStep(root, k, writes_target);
+                }
+                self.writeAction(k, no_exploration, no_seed);
+                self.worldStep(k);
+            }
+            self.imaginedRootStep(root, steps, writes_target);
+        }
+
+        /// THE HELD OBJECTIVE's TERMS, after `heldRollout` of `steps` decisions: SuperMimic's tracking total of each
+        /// rolled state against its goal by the reward's forward kernel (`zn_mlp.lat_super_mimic_reward`, into the
+        /// reward's block) - no contact, limits or rate - and where they lie in the activations, [state - 1][row]:
+        /// what `heldBackward` differentiates, discounted a decision and summed.
+        pub fn heldTotals(self: Self, steps: u32) u32 {
+            const root: ImaginedRoot = self.heldRoot(steps);
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            const count: u32 = steps * self.rows;
+            const reward_inputs: M.Params = .{
+                .rows = self.rows,
+                .lat_steps = steps,
+                .lat_features = self.features,
+                .norm_off = self.normaliserOffset(),
+                .x_off = self.z_at,
+                .t_off = self.g_at,
+                .y_off = reward.at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+            };
+            self.pipe.params =
+                M.withSuperMimicReward(reward_inputs, reward.bodies, reward.root_body, reward.scales, reward.fall);
+            self.pipe.run("lat_super_mimic_reward", count);
+            return reward.at + @backingInt(M.LatRewardNumber.total) * count;
+        }
+
+        /// THE HELD ROLLOUT's GRADIENT, after `heldRollout`: of the held objective
+        ///
+        ///     J = sum over rows of  sum_k discount^(k - 1) T_k,      k = 1 .. steps (`heldRollout`'s)
+        ///
+        /// T_k SuperMimic's tracking total of rolled state k against its goal - the bodies posed from the state's
+        /// features and the root imagined beneath them (`zn_mlp.lat_super_mimic_reward_bwd`'s `total`) - with no
+        /// survival, no action rate, no contact or limits, no root drift and no barrier: the objective N2's simulator
+        /// half differences. Its gradient in each decision's held choice into `heldGradientAt(k)`, walked back as the
+        /// policy's is (`policyBackward`) without the policy: each state's gradient from its own total, the state
+        /// after it, the world model's input gradient in its state columns and the root's chain; each choice's from
+        /// the action columns the world model read, with the filter's carry from the decisions after. The world
+        /// model's weights get none.
+        pub fn heldBackward(self: Self, steps: u32) void {
+            const root: ImaginedRoot = self.heldRoot(steps);
+            const step_actions: u32 = self.rows * self.actions;
+            // The filter's carry and the applied action's gradient: none past the last decision, and no policy reads an
+            // applied action here. The root's carried gradient: none past the last state.
+            const filtering: bool = self.filter < 1.0 or self.stiffness_filter < 1.0;
+            if (filtering) {
+                self.pipe.params = .{ .rows = step_actions, .y_off = self.filter_carry_at };
+                self.pipe.run("zero_gradient_rows", step_actions);
+            }
+            self.pipe.params = .{ .rows = step_actions, .y_off = self.applied_gradient_at };
+            self.pipe.run("zero_gradient_rows", step_actions);
+            const carried_floats: u32 = self.rows * M.lat_root_gradient_numbers;
+            self.pipe.params = .{ .rows = carried_floats, .y_off = root.carriedGradientAt() };
+            self.pipe.run("zero_gradient_rows", carried_floats);
+            self.heldTrackingGrad(root, steps);
+            // The last state's root, back through the step that moved it.
+            const read_by_policy: bool = false;
+            self.imaginedRootBackward(root, steps, read_by_policy);
+            var step: u32 = steps;
+            while (step > 0) {
+                step -= 1;
+                const k: u32 = step;
+                // The world model, fixed: input gradients only - the action columns' for the choice, the state
+                // columns' for the state before.
+                const wants_inputs_gradient: bool = true;
+                self.worldBackward(k, self.changeGradient(k + 1), .none, wants_inputs_gradient);
+                self.heldChoiceBackward(k);
+                if (k == 0) {
+                    break;
+                }
+                self.carryStateGradient(k);
+                self.take(self.dx_at, self.inputs, k);
+                self.imaginedRootBackward(root, k, read_by_policy);
+            }
+        }
+
+        /// EVERY ROLLED STATE's GRADIENT OF THE HELD OBJECTIVE at once (`heldBackward`): the tracking total's at each
+        /// state, discounted a decision and the first state's counted whole, by the reward's backward without the
+        /// survival's blocks (offsets of 0: every state weighs 1, no termination charged) and without the contact term
+        /// or the limits - its features' into the states' gradients, emptied first, its root pose's into the reward's
+        /// own block, which the root's chain reads state by state (`imaginedRootBackward`).
+        fn heldTrackingGrad(
+            self: Self,
+            root: ImaginedRoot,
+            steps: u32,
+        ) void {
+            const reward: ImaginedRoot.ImaginedReward = root.reward.?;
+            const reward_loss: ImaginedRoot.RewardLoss = root.reward_loss.?;
+            const state_gradient_floats: u32 = steps * self.rows * self.features;
+            self.pipe.params = .{ .rows = state_gradient_floats, .y_off = self.blockDZ(1) };
+            self.pipe.run("zero_gradient_rows", state_gradient_floats);
+            const first_state_weight: f32 = 1;
+            const reward_inputs: M.Params = .{
+                .rows = self.rows,
+                .lat_steps = steps,
+                .lat_features = self.features,
+                .norm_off = self.normaliserOffset(),
+                .x_off = self.z_at,
+                .t_off = self.g_at,
+                .dx_off = self.blockDZ(1),
+                .dy_off = reward_loss.pose_gradient_at,
+                .lat_roots_off = root.roots_at,
+                .lat_goal_roots_off = root.goal_roots_at,
+                .loss_weight = first_state_weight,
+                .gamma = reward_loss.discount,
+            };
+            self.pipe.params =
+                M.withSuperMimicReward(reward_inputs, reward.bodies, reward.root_body, reward.scales, reward.fall);
+            self.pipe.run("lat_super_mimic_reward_bwd", steps * self.rows);
+        }
+
+        /// DECISION k's HELD CHOICE's GRADIENT (`heldBackward`): the action columns' gradient the world model's step
+        /// left, with the filter's carry from the decision after, back through the action's scale and filter into the
+        /// raw choice - and the carry on to the decision before (`zn_mlp.lat_act_bwd`, with no price, no smoothness
+        /// and no rate) - then kept at `heldGradientAt(k)`, over the choice, out of the raw gradient's block, which
+        /// the next decision's walk writes again. No smoothness reads a neighbour's choice, so none is read after its
+        /// own walk.
+        fn heldChoiceBackward(self: Self, k: u32) void {
+            const step_actions: u32 = self.rows * self.actions;
+            const raw: u32 = self.policyBlocks(k).raw;
+            const action_gradient_at: u32 = self.dx_at + self.features + self.references;
+            // No smoothness: each neighbour is the decision itself, raw - raw, exactly zero.
+            self.pipe.params = .{
+                .rows = self.rows,
+                .count = self.actions,
+                .stride = self.inputs,
+                .dx_off = action_gradient_at,
+                .x_off = raw,
+                .dy_off = self.draw_at,
+                .lat_scale = self.action_scale,
+                .lat_prev = raw,
+                .lat_next = raw,
+                .lat_filter = self.filter,
+                .lat_stiffness_filter = self.stiffness_filter,
+                .lat_stiffness_count = self.stiffness_count,
+                .lat_carry = self.filter_carry_at,
+                .lat_applied_gradient = self.applied_gradient_at,
+            };
+            self.pipe.run("lat_act_bwd", step_actions);
+            self.pipe.params = .{
+                .rows = self.rows,
+                .count = self.actions,
+                .x_off = self.draw_at,
+                .stride = self.actions,
+                .y_off = self.heldGradientAt(k),
+                .destination_stride = self.actions,
+            };
+            self.pipe.run("copy_columns_from_gradients", step_actions);
         }
 
         /// Step k's skip, in decisions (`skips`): 1 past the schedule's end, and for every step of an empty one;
@@ -6809,6 +7040,7 @@ pub const Start = struct {
 ///                                          samples them (`searchShape`), and where the rollout reads them
 ///
 /// `writeInputs` stages all of them from the host; a search writes the corrections on the device.
+/// DORMANT: no night since the fifth has used it (robotgpu_plan.md 2.10, C6) - kept until Simon decides.
 pub fn TrackingScorer(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -7144,6 +7376,7 @@ pub fn TrackingScorer(comptime M: type) type {
 /// The search is EfficientTDMPC's, unchanged, seeded as EfficientTDMPC seeds it with its policy's plans; only what
 /// scores a plan differs - here, the cost SuperTrack's policy learns from, through SuperTrack's world model, with its
 /// critic after the plan's end.
+/// DORMANT: no night since the fifth has used it (robotgpu_plan.md 2.10, C6) - kept until Simon decides.
 pub fn TrackingPlanner(comptime M: type) type {
     return struct {
         const Self = @This();

@@ -117,6 +117,8 @@ const pairs = [_]Pair{
             "src/robotgpu.zig",
             // The ways in a replan on the device (`PlannerWays`, `WayStand`, the replan's steps).
             "src/robotgpu_host.zig",
+            // The flow's judge, whose reading of an asked state the states' section folds (`judgeStretch`, KL4).
+            "tools/flow_judge.zig",
         },
     },
 };

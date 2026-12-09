@@ -112,6 +112,10 @@ on the GPU, each kernel checked against a CPU twin.<br>
 <a href="#s60">60 The servo on the device</a> &middot;
 <a href="#s61">61 Planners on the device</a></p>
 
+<p><b>Part IX &mdash; the step, backwards.</b> The simulator's own gradient: every stage of a step run in reverse,
+each checked against the step itself, and carried back over a tracker's decisions.<br>
+<a href="#s62">62 The step, backwards</a></p>
+
 <p><b>Asides.</b> Not part of the through-line.<br>
 <a href="#s8">8 The tests</a> &middot;
 <a href="#s9">9 What phase 0 leaves out</a> &middot;
@@ -7793,6 +7797,8 @@ pub fn acceptDeviceActing(
     const characters: usize = self.fleet.options.envs;
     assertf(worlds == characters, @src(), "{d} worlds for {d} characters", .{ worlds, characters });
     assertf(self.device_acting == null, @src(), "the learner already acts through a simulator", .{});
+    const walks_back: bool = self.simulator_teacher != null;
+    assertf(!walks_back, @src(), "the simulator's gradient walks back the CPU's fleet: no device acting", .{});
     // The rows go after everything the learner already uses: its buffers as `init` left them, extended.
     var layout_with_rows: kit_mlp.KitLayout = self.buffers_used;
     const policy_rows: Kit.PolicyRows =
@@ -12324,6 +12330,701 @@ pub fn trainWorld(self: *Self, slot: u32) void {
         critic.update(self.kit.pipe, self.critic_updates);
     }
 }</code></pre></details>
+
+
+<h2 id="s62"><span class="num">62</span>The step, backwards</h2>
+
+<p>A policy learns from a gradient: how its actions should change for the character to track better. A learner that
+imagines with a world model gets that gradient through a network that has learned to answer like the simulator. The
+simulator can give it exactly, if every stage of its step can be run backwards - and that is what this section does:
+Geno's step, the one the earlier parts built, taken back stage by stage, each stage checked against the step itself.
+It is the core of &nabla;Mimic's method (the tracker trained on its simulator's own gradient, <code>nablamimic_plan.md</code>).</p>
+
+<h3 id="backwards-pairing">What a step's gradient is</h3>
+
+<p>A step is a function: from a state <em>s</em> - the coordinates and velocities - and the forces applied <em>u</em>,
+the next state <em>s'</em>. Training never needs its whole Jacobian, 75 dofs by 75 and more. It needs that Jacobian's
+transpose applied to one vector: given how the loss changes with the next state - a vector over the next state called
+its <em>cotangent</em>, written s'-bar - how the loss changes with the old state and the forces. One such product per
+step, in reverse order through the stages: each stage turns its outputs' cotangents into its inputs'.</p>
+
+<pre class="sketch"><code>   forward     s, u  --- step --->  s'
+   backward    s-bar, u-bar  &lt;---  s'-bar          s-bar = (ds'/ds)' s'-bar,   u-bar = (ds'/du)' s'-bar
+
+   paired      P(s, u) = &lt;s'-bar, step(s, u)&gt;      grad P = (s-bar, u-bar): what every test differences</code></pre>
+
+<p>The <em>pairing</em> is what makes a backward testable. The dot product of the next state with its cotangent is a
+plain scalar function of the step's inputs, and its gradient is exactly what the backward claims to compute. So each
+test moves the inputs a little along a random direction, steps again with robot.zig's own <code>step</code>, and
+compares the change in the pairing with the backward's answer along that direction. Positions are not a vector space -
+a ball joint's coordinates are a quaternion - so they are moved, and their cotangents live, along the tangents
+<code>integratePos</code> steps them by: q (+) delta.</p>
+
+<h3 id="backwards-tree">Inverse dynamics, backwards: one more pass</h3>
+
+<p>Every force in the step comes through inverse dynamics, ID(q, v, a) = M(q) a + c(q, v) - section 16's recursive
+Newton-Euler pass, gravity in. Its derivatives in q and v are never formed as tensors. The gradient of a pairing
+lambda' ID(q, v, a) is <em>one more recursive pass</em>: forward, each body's acceleration and force as RNE makes them;
+backward, each body's force reversed into its acceleration's, velocity's and inertia's cotangents, the accelerations
+carried up the tree into each dof's rate and axis, the velocity pass reversed, and finally every axis's and inertia's
+cotangent left on its body as a wrench and summed up the tree, where each dof reads its own: q-bar_i = S_i . W_subtree(i).</p>
+
+<p>The step needs three such pairings, and they are one pass each - three <em>channels</em>: lambda' ID(q, v, a*) for
+the constraint solve, y' M(q) a for the mass matrix's dependence on q (the tree at rest and weightless, its velocities'
+cotangent zero), and the servo's own nu' ID(q, v, a_servo), its root solved as section 60 solves it.</p>
+
+<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn inverseDynamicsBackward("><summary><code>inverseDynamicsBackward</code></summary><pre><code class="zig">/// THE GRADIENT OF lambda' ID(q, v, a) - the tree's inverse dynamics, gravity in and armature out (`inverseDynamics`
+/// less the armature, which depends on neither q nor v) - with respect to the positions, along q (+) delta as
+/// `integratePos` moves them (each dof its own tangent: a ball's and a free joint's rotations on the body's side), and
+/// to the velocities, into `out_position_cotangent` and `out_velocity_cotangent` (nv each, overwritten). `d` is
+/// forward-current at (q, v): its poses, its tree frames' dof axes and inertias, its velocities and axis rates
+/// (`kinematics`, `comPos`, `comVel`). A body may hold one joint at most - Geno's and most models' - which this
+/// asserts: a body of several would need each joint's anchor and axis placed in its own partial pose.
+///
+///     forward    A_b = A_parent + sum (rate_i v_i + S_i a_i),  A_world = -g;  f_b = I_b A_b + V_b x* (I_b V_b);
+///                F_b = f_b + sum F_child;  ID_i = S_i . F_body(i)
+///     backward   S-bar_i = lambda_i F_body(i), F-bar_body(i) += lambda_i S_i; F-bar down the tree; each body's force
+///                reversed (`bodyForceBackward`); A-bar up the tree into the rates, the axes and v; the velocity pass
+///                reversed (`velocityThroughJointBackward`); every axis's and inertia's cotangent left on its body as a
+///                torque and forces at points (`jointAxesBackward`, `bodyInertiaBackward`), summed up the tree as
+///                wrenches about the frame's origin, each dof reading its own: dq-bar_i = S_i . W_subtree(i)
+///
+/// A `channel` without velocities or gravity reads the tree at rest and weightless - y' M(q) a, its velocities'
+/// cotangent zero (`DynamicsChannel.mass_product`).
+pub fn inverseDynamicsBackward(
+    m: *const Model,
+    d: *const Data,
+    channel: DynamicsChannel,
+    acceleration: []const f32,
+    cotangent: []const f32,
+    scratch: *TreeAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+) void {
+    const body_count: u32 = m.body_count;
+    const dof_count: u32 = m.dof_count;
+    assertf(acceleration.len == dof_count and cotangent.len == dof_count, @src(), "{d} accelerations and {d} " ++
+        "cotangents for {d} dofs", .{ acceleration.len, cotangent.len, dof_count });
+    for (1..body_count) |body| {
+        assertf(m.body_joint_count[body] &lt;= 1, @src(), "body {d} holds {d} joints: one at most", .{
+            body,
+            m.body_joint_count[body],
+        });
+    }
+    @memset(out_position_cotangent, 0);
+    @memset(out_velocity_cotangent, 0);
+    // ---- the channel forward: each body's acceleration and force, then the forces summed up the tree ----
+    const world_acceleration: Vec = if (channel.gravity) -m.opt.gravity else vec_zero;
+    scratch.accelerations[world_body] = .{ .ang = vec_zero, .lin = world_acceleration };
+    scratch.forces[world_body] = .zero;
+    for (1..body_count) |body| {
+        var body_acceleration: Motion = scratch.accelerations[m.body_parent[body]];
+        const first_dof: u32 = m.body_first_dof[body];
+        for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
+            if (channel.velocities) {
+                body_acceleration = body_acceleration.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
+            }
+            body_acceleration = body_acceleration.add(d.dof_axes[dof].scale(acceleration[dof]));
+        }
+        scratch.accelerations[body] = body_acceleration;
+        const body_velocity: Motion = if (channel.velocities) d.body_velocities[body] else .zero;
+        scratch.forces[body] = bodyNewtonEulerForce(d.body_inertias[body], body_acceleration, body_velocity);
+    }
+    var leaf: u32 = body_count;
+    while (leaf &gt; 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        if (parent != world_body) {
+            scratch.forces[parent] = scratch.forces[parent].add(scratch.forces[leaf]);
+        }
+    }
+    // ---- the projection backwards: each dof's axis and its body's summed force ----
+    @memset(scratch.force_cotangents, .zero);
+    @memset(scratch.acceleration_cotangents, .zero);
+    @memset(scratch.velocity_cotangents, .zero);
+    @memset(scratch.wrenches, .zero);
+    @memset(scratch.axis_rate_cotangents, .zero);
+    for (0..dof_count) |dof| {
+        const body: u32 = m.dof_body[dof];
+        scratch.axis_cotangents[dof] = scratch.forces[body].scale(cotangent[dof]);
+        scratch.force_cotangents[body] = scratch.force_cotangents[body].add(d.dof_axes[dof].scale(cotangent[dof]));
+    }
+    // ---- the sum up the tree backwards: a child's summed force reads its parent's cotangent ----
+    for (1..body_count) |body| {
+        const parent: u32 = m.body_parent[body];
+        if (parent != world_body) {
+            scratch.force_cotangents[body] = scratch.force_cotangents[body].add(scratch.force_cotangents[parent]);
+        }
+    }
+    // ---- each body's force backwards ----
+    for (1..body_count) |body| {
+        const body_velocity: Motion = if (channel.velocities) d.body_velocities[body] else .zero;
+        const reversed: BodyForceCotangents = bodyForceBackward(
+            d.body_inertias[body],
+            scratch.accelerations[body],
+            body_velocity,
+            scratch.force_cotangents[body],
+        );
+        scratch.acceleration_cotangents[body] = reversed.acceleration;
+        scratch.velocity_cotangents[body] = reversed.velocity;
+        scratch.inertia_cotangents[body] = reversed.inertia;
+    }
+    // ---- the accelerations backwards, leaf to root: into each dof's rate, axis and velocity, and the parent ----
+    leaf = body_count;
+    while (leaf &gt; 1) {
+        leaf -= 1;
+        const body_cotangent: Force = scratch.acceleration_cotangents[leaf];
+        const first_dof: u32 = m.body_first_dof[leaf];
+        for (first_dof..first_dof + m.body_dof_count[leaf]) |dof| {
+            if (channel.velocities) {
+                const rate_reach: Force = body_cotangent.scale(d.joint_velocities[dof]);
+                scratch.axis_rate_cotangents[dof] = scratch.axis_rate_cotangents[dof].add(rate_reach);
+                out_velocity_cotangent[dof] += dot6(d.dof_axis_rates[dof], body_cotangent);
+            }
+            scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(body_cotangent.scale(acceleration[dof]));
+        }
+        const parent: u32 = m.body_parent[leaf];
+        if (parent != world_body) {
+            const carried: Force = scratch.acceleration_cotangents[parent].add(body_cotangent);
+            scratch.acceleration_cotangents[parent] = carried;
+        }
+    }
+    // ---- the velocity pass backwards, leaf to root: none at rest ----
+    leaf = if (channel.velocities) body_count else 1;
+    while (leaf &gt; 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        var before_cotangent: Force = scratch.velocity_cotangents[leaf];
+        if (m.body_joint_count[leaf] == 1) {
+            const joint: u32 = m.body_first_joint[leaf];
+            const velocity_before: Motion = d.body_velocities[parent];
+            before_cotangent = velocityThroughJointBackward(
+                m,
+                d,
+                joint,
+                velocity_before,
+                scratch.velocity_cotangents[leaf],
+                scratch,
+                out_velocity_cotangent,
+            );
+        }
+        if (parent != world_body) {
+            scratch.velocity_cotangents[parent] = scratch.velocity_cotangents[parent].add(before_cotangent);
+        }
+    }
+    treeGeometryBackward(m, d, scratch, out_position_cotangent);
+}</code></pre></details>
+
+<h3 id="backwards-integrator">The integrator, backwards</h3>
+
+<p>The Euler step, its damping implicit (sections 17 and 22), solves (M + hB) dv = h M a*, then v' = v + dv and q' = q (+) h v'.
+Backwards, from the end: the position update's cotangent through the exponential map that moves a ball (smooth where
+the turn is near zero, its weights by their series there); then one solve with the damped matrix the forward already
+factored, y = (M + hB)^-1 h dv-bar, which gives a*-bar = M y; and the mass matrix's own dependence on q, through the
+second channel. Without damping all of this is a*-bar = h dv-bar.</p>
+
+<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn positionStepBackward("><summary><code>positionStepBackward</code></summary><pre><code class="zig">/// THE POSITIONS' STEP BACKWARDS (`integratePos` over `dt` with `velocities`, the step's new ones), given the cotangent
+/// of the new positions along their tangents: the old positions' into `out_position_cotangent` (overwritten), the
+/// velocities' added into `velocity_cotangent`:
+///
+///     slide, hinge; a free joint's translation   q' = q + dt v       q-bar = q'-bar,          v-bar += dt q'-bar
+///     ball; a free joint's rotation              q' = q exp(dt w)    q-bar = R(dt w) q'-bar,
+///                                                                     w-bar += dt J_r(dt w)' q'-bar
+///
+/// the turn's tangent on the body's side, as `integratePos` composes it: exp(-phi) exp(delta) exp(phi) = exp(R(phi)'
+/// delta) carries an old tangent to the new one, and the rotation vector's change reaches it through J_r
+/// (`rightJacobianTransposed`).
+pub fn positionStepBackward(
+    m: *const Model,
+    velocities: []const f32,
+    dt: f32,
+    next_position_cotangent: []const f32,
+    out_position_cotangent: []f32,
+    velocity_cotangent: []f32,
+) void {
+    for (0..m.joint_count) |joint| {
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const joint_type: JointType = m.joint_type[joint];
+        const translations: u32 = switch (joint_type) {
+            .slide, .hinge =&gt; 1,
+            .ball =&gt; 0,
+            .free =&gt; 3,
+        };
+        for (first_dof..first_dof + translations) |dof| {
+            out_position_cotangent[dof] = next_position_cotangent[dof];
+            velocity_cotangent[dof] += dt * next_position_cotangent[dof];
+        }
+        const turns: bool = joint_type == .ball or joint_type == .free;
+        if (turns) {
+            const first: u32 = first_dof + translations;
+            const angular: Vec = vec(velocities[first], velocities[first + 1], velocities[first + 2]);
+            const phi: Vec = angular * splat(dt);
+            const next_tangent: Vec = vec(
+                next_position_cotangent[first],
+                next_position_cotangent[first + 1],
+                next_position_cotangent[first + 2],
+            );
+            const old_tangent: Vec = turnedByRotationVector(phi, next_tangent);
+            const angular_reach: Vec = rightJacobianTransposed(phi, next_tangent) * splat(dt);
+            inline for (0..3) |axis| {
+                out_position_cotangent[first + axis] = old_tangent[axis];
+                velocity_cotangent[first + axis] += angular_reach[axis];
+            }
+        }
+    }
+}</code></pre></details>
+
+<h3 id="backwards-newton">Newton's optimum, by the implicit function theorem</h3>
+
+<p>The hardest stage looks the least differentiable: the constraint solver (section 21) runs Newton's method until its
+objective's gradient vanishes. Running its iterations backwards would be costly and fragile. It is not needed. At the
+optimum the gradient is zero whatever the inputs were, so differentiating that condition says how the optimum moves
+when they move:</p>
+
+<pre class="sketch"><code>   G(a*, theta) = 0                       at the optimum: M a* + c - tau - passive + J_A' D_A (J_A a* - aref_A)
+   H da* + (dG/dtheta) dtheta = 0         differentiated; H = M + J_A' D_A J_A, the rows A active at the optimum
+   lambda = H^-1 a*-bar                   ONE solve, with the matrix Newton already factors
+   theta-bar = - grad_theta [ lambda' G(a*, theta) ]     inverse dynamics with lambda (the first channel), tau-bar =
+                                                         lambda, the springs', the dampers', the rows' own term</code></pre>
+
+<p>Every input reaches a* only through G, so one solve with Newton's own Hessian and one pass of each channel give
+every cotangent the solve passes back. The rows that were active stay active: a small change of the inputs leaves the
+same rows pushing, and the derivative is that of the smooth problem they define. A change large enough to turn a row
+on or off crosses a jump that no derivative describes - and the tests below refuse such a change rather than average
+across it.</p>
+
+<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn stepBackward("><summary><code>stepBackward</code></summary><pre><code class="zig">/// A STEP BACKWARDS (`step` with Euler; no actuator, tendon or activation; rows only the floor's contacts, solved by
+/// Newton): given the cotangents of the new positions (along their tangents, as `integratePos` steps them) and the new
+/// velocities, those of the old positions and velocities and of the applied forces, each overwritten. `d` is
+/// forward-current at the step's start (`forward`), its accelerations Newton's iterate - the free ones, without rows;
+/// its mass factor is borrowed for the damped solves and restored. The forward, and backwards from its end:
+///
+///     a* minimises Newton's objective: its         lambda = H^-1 a*-bar, H = M + J_A' D_A J_A at the iterate Newton
+///       gradient G = M a* + c - tau - passive(q,v)   returned, its active rows held (M alone without rows);
+///       + J_A' D_A (J_A a* - aref_A) = 0 at the    tau-bar = lambda; (q, v)-bar -= grad[lambda' ID(q, v, a*)];
+///       optimum, A its active rows                 v-bar -= B lambda; a hinge's or slide's spring: q-bar -= K lambda;
+///                                                  the rows' own term (`contactRowsBackward`)
+///     (M + hB) dv = h M a*  (Euler, damping implicit) y = (M + hB)^-1 h dv-bar; a*-bar = M y = h dv-bar - h B y;
+///                                                     q-bar += grad[y' M(q) (a* - dv / h)]
+///                                                     (`DynamicsChannel.mass_product`)
+///     v' = bound(v + dv)                              a bounded velocity's cotangent stops; v-bar = dv-bar = v'-bar
+///     q' = q (+) h v'                                 `positionStepBackward`
+///
+/// Without damping dv = h a*, and a*-bar = h dv-bar. The implicit function theorem holds at a minimum: at the iterate a
+/// capped Newton returns (Geno's 3 rounds) it is the converged step's gradient as far as the iterate has converged -
+/// measured, within 0.1% of the capped step's own differences from a warm start near the answer, and nothing like
+/// them from a cold start while sliding, where 3 rounds leave a* two thirds of its size off (`nablamimic_plan.md`,
+/// N1c).
+pub fn stepBackward(
+    m: *const Model,
+    d: *Data,
+    next_position_cotangent: []const f32,
+    next_velocity_cotangent: []const f32,
+    scratch: *StepAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+    out_applied_force_cotangent: []f32,
+) void {
+    const has_rows: bool = d.constraint_count &gt; 0;
+    const is_supported: bool = m.opt.integrator == .euler and m.actuator_count == 0 and m.tendon_count == 0 and
+        m.activation_count == 0 and (!has_rows or m.opt.solver.algorithm == .newton);
+    assertf(is_supported, @src(), "a step backwards: Euler, Newton for its {d} rows, no actuators ({d}), tendons " ++
+        "({d}) or activations", .{ d.constraint_count, m.actuator_count, m.tendon_count });
+    const dof_count: usize = m.dof_count;
+    const timestep: f32 = m.opt.timestep;
+    const bound: f32 = m.opt.max_velocity;
+    // ---- the step's own velocity change, as `dampedVelocityStep` makes it, and the new velocities bounded ----
+    const velocity_change: []f32 = scratch.velocity_change;
+    if (m.has_dof_damping) {
+        mulM(m, d, d.joint_accelerations, velocity_change);
+        for (velocity_change) |*change| {
+            change.* *= timestep;
+        }
+        factorMDamped(m, d, timestep);
+        solveM(m, d, velocity_change);
+        factorM(m, d);
+    } else {
+        for (velocity_change, d.joint_accelerations) |*change, acceleration| {
+            change.* = timestep * acceleration;
+        }
+    }
+    for (scratch.next_velocities, d.joint_velocities, velocity_change) |*next, velocity, change| {
+        const unbounded: f32 = velocity + change;
+        next.* = if (isFinite(unbounded)) clamp(unbounded, -bound, bound) else 0;
+    }
+    // ---- the positions' step backwards, then the bound's: a bounded velocity's cotangent stops there ----
+    const next_velocity_bar: []f32 = scratch.next_velocity_cotangent;
+    @memcpy(next_velocity_bar, next_velocity_cotangent);
+    positionStepBackward(
+        m,
+        scratch.next_velocities,
+        timestep,
+        next_position_cotangent,
+        out_position_cotangent,
+        next_velocity_bar,
+    );
+    for (next_velocity_bar, d.joint_velocities, velocity_change) |*bar, velocity, change| {
+        const unbounded: f32 = velocity + change;
+        const is_bounded: bool = !isFinite(unbounded) or @abs(unbounded) &gt; bound;
+        if (is_bounded) {
+            bar.* = 0;
+        }
+    }
+    // ---- v' = v + dv ----
+    @memcpy(out_velocity_cotangent, next_velocity_bar);
+    // ---- the damped solve backwards: a*'s cotangent, and M's dependence on q in its mass channel ----
+    const acceleration_bar: []f32 = scratch.acceleration_cotangent;
+    if (m.has_dof_damping) {
+        const damped: []f32 = scratch.damped_solution;
+        for (damped, next_velocity_bar) |*solution, bar| {
+            solution.* = timestep * bar;
+        }
+        factorMDamped(m, d, timestep);
+        solveM(m, d, damped);
+        factorM(m, d);
+        for (0..dof_count) |dof| {
+            const damping: f32 = m.joint_damping[m.dof_joint[dof]];
+            acceleration_bar[dof] = timestep * next_velocity_bar[dof] - timestep * damping * damped[dof];
+            scratch.mass_acceleration[dof] = d.joint_accelerations[dof] - velocity_change[dof] / timestep;
+        }
+        inverseDynamicsBackward(
+            m,
+            d,
+            .mass_product,
+            scratch.mass_acceleration,
+            damped,
+            &amp;scratch.tree,
+            scratch.channel_positions,
+            scratch.channel_velocities,
+        );
+        for (out_position_cotangent, scratch.channel_positions) |*bar, reach| {
+            bar.* += reach;
+        }
+    } else {
+        for (acceleration_bar, next_velocity_bar) |*bar, velocity_bar| {
+            bar.* = timestep * velocity_bar;
+        }
+    }
+    // ---- the acceleration backwards, by the implicit function theorem at Newton's optimum: lambda = H^-1 a*-bar ----
+    const multipliers: []f32 = scratch.multipliers;
+    @memcpy(multipliers, acceleration_bar);
+    if (has_rows) {
+        assembleNewtonHessian(m, d, scratch.hessian);
+        const factored: bool = choleskyFactor(scratch.hessian, dof_count);
+        assertf(factored, @src(), "Newton's Hessian at the step's iterate did not factor", .{});
+        choleskySolve(scratch.hessian, dof_count, multipliers);
+    } else {
+        solveM(m, d, multipliers);
+    }
+    @memcpy(out_applied_force_cotangent, multipliers);
+    inverseDynamicsBackward(
+        m,
+        d,
+        .inverse_dynamics,
+        d.joint_accelerations,
+        multipliers,
+        &amp;scratch.tree,
+        scratch.channel_positions,
+        scratch.channel_velocities,
+    );
+    for (out_position_cotangent, out_velocity_cotangent, scratch.channel_positions, scratch.channel_velocities) |
+        *position_bar,
+        *velocity_bar,
+        position_reach,
+        velocity_reach,
+    | {
+        position_bar.* -= position_reach;
+        velocity_bar.* -= velocity_reach;
+    }
+    // The passive forces' own reach: the damping's -B v, a hinge's or a slide's spring's -K (q - reference).
+    for (0..m.joint_count) |joint| {
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const joint_dofs: u32 = m.joint_type[joint].dofCount();
+        const damping: f32 = m.joint_damping[joint];
+        for (first_dof..first_dof + joint_dofs) |dof| {
+            out_velocity_cotangent[dof] -= damping * multipliers[dof];
+        }
+        const has_spring: bool = m.joint_stiffness[joint] != 0 and
+            (m.joint_type[joint] == .hinge or m.joint_type[joint] == .slide);
+        if (has_spring) {
+            out_position_cotangent[first_dof] -= m.joint_stiffness[joint] * multipliers[first_dof];
+        }
+    }
+    // ---- the floor's rows: their Jacobians', references' and weights' own dependence on q and v ----
+    if (has_rows) {
+        contactRowsBackward(
+            m,
+            d,
+            multipliers,
+            &amp;scratch.contacts,
+            &amp;scratch.tree,
+            scratch.channel_positions,
+            scratch.channel_velocities,
+        );
+        for (out_position_cotangent, out_velocity_cotangent, scratch.channel_positions, scratch.channel_velocities) |
+            *position_bar,
+            *velocity_bar,
+            position_reach,
+            velocity_reach,
+        | {
+            position_bar.* += position_reach;
+            velocity_bar.* += velocity_reach;
+        }
+    }
+}</code></pre></details>
+
+<h3 id="backwards-rows">The floor's rows, backwards</h3>
+
+<p>The rows themselves depend on the state: each contact's Jacobian J (its point's velocity along its frame's three
+directions), its reference acceleration aref = -b J v - k imp(d) d, and its regulariser D, all functions of where the
+geom is (section 59). Their cotangents go back the way they came: the contact point and its distance through the
+geom's pose; the frame's tangents, which a capsule turns to its axis, through that turn; the impedance through its
+slope. Each ends as a wrench on its body, summed up the tree by the same geometry pass as inverse dynamics' own.</p>
+
+<details class="src-fold" data-src="src/robot.zig" data-decl="fn turnedFrameBackward("><summary><code>turnedFrameBackward</code></summary><pre><code class="zig">/// A CONTACT FRAME TURNED TO AN AXIS, BACKWARDS (`contactFrame` with a hint, as a capsule's contacts take its axis):
+/// given the cotangents of the frame's two tangents, the torque that turning the axis's body reaches them with - the
+/// world-side turn omega moves the axis by omega x a, so the torque is a x a-bar:
+///
+///     forward    t1 = (a - (n . a) n) / |a - (n . a) n|,  t2 = n x t1      (n the frame's unit normal, held)
+///     backward   t1-bar += t2-bar x n; across-bar = (t1-bar - (t1 . t1-bar) t1) / |a - (n . a) n|;
+///                a-bar = across-bar - (n . across-bar) n; torque = a x a-bar
+///
+/// The axis is a unit vector off the normal (`contactFrame` takes a hint of a squared length of at least 1/4).
+fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
+    const first_tangent_bar: Vec = tangent_cotangents[0] + cross(tangent_cotangents[1], normal);
+    const across: Vec = axis - splat(dot3(normal, axis)) * normal;
+    const across_length: f32 = length3(across);
+    const first_tangent: Vec = across / splat(across_length);
+    const along_first: f32 = dot3(first_tangent, first_tangent_bar);
+    const across_bar: Vec = (first_tangent_bar - splat(along_first) * first_tangent) / splat(across_length);
+    const axis_bar: Vec = across_bar - splat(dot3(normal, across_bar)) * normal;
+    return cross(axis, axis_bar);
+}</code></pre></details>
+
+<h3 id="backwards-capped">What a capped solve does to it</h3>
+
+<p>Geno's step caps Newton at 3 rounds (<code>robot_geno.physicsOptions</code>, the nights' physics). The implicit function theorem holds
+at a minimum; at the iterate a capped Newton returns it is the gradient of the converged step, to the degree the iterate
+has converged. Measured: from a warm start near the answer, the gradient at the iterate is within 0.1% of the capped
+step's own finite differences; from a cold start while sliding - the first decisions after a reset, the warm start at
+zero - 3 rounds leave a* two thirds of its size off, and the gradient is nothing like the differences. A learner using
+this gradient marks the steps after a reset apart.</p>
+
+<h3 id="backwards-tests">How each piece is checked</h3>
+
+<p>Every backward has a test that differences robot.zig's own forward along random directions, through the pairing,
+in f32:</p>
+
+<ul>
+<li><b>The bar.</b> Central differences in f32 are good to about 1e-3 of the gradient's size on a smooth piece. Where
+Newton is in the chain its own f32 rounding - some 2.5e-4 m/s<sup>2</sup> of a* - is a floor, and the bar is 5e-3.
+Where contacts curve the step, the difference is <em>extrapolated</em> from steps of h and 3h, (9 D(h) - D(3h)) / 8,
+which cancels the h<sup>2</sup> error and lets h be large enough to stay above the rounding.</li>
+<li><b>The rows held.</b> Each difference must leave every step's active rows as the unperturbed step left them, or
+the test fails: a difference across a row turning on measures the jump, not the gradient.</li>
+<li><b>Away from zero.</b> The gradient compared is well away from zero, so a dropped term cannot pass as rounding;
+and each kind of cotangent is also tried alone, so a small term cannot hide behind a large one.</li>
+<li><b>Seen to fail.</b> Each test is run with a term of its backward removed - a carry dropped, a cross product
+zeroed - and must fail on its own line. A test that passes the instant it is written proves nothing until it does.</li>
+<li><b>The replay.</b> A recorded decision replays to the bit: the backward remakes each step's start from its record,
+and that start must be the forward's own.</li>
+</ul>
+
+<details class="src-fold" data-src="src/robot.zig" data-decl="fn pairedStep("><summary><code>pairedStep</code> (a test's pairing)</summary><pre><code class="zig">/// The paired new state of one step - `next_position_cotangent` along the tangent from `reference_next` to the step's
+/// new positions, plus `next_velocity_cotangent` with its new velocities: what `stepBackward`'s cotangents are a
+/// gradient of - refused when the rows Newton left active are not the unperturbed step's. `d`'s state is
+/// overwritten.
+fn pairedStep(m: *const Model, d: *Data, inputs: StepInputs, pairing: StepPairing) !f32 {
+    try startStep(m, d, inputs, pairing.ground);
+    step(m, d);
+    const rows: usize = d.constraint_count;
+    try expectEqual(pairing.active.len, rows);
+    try expect(eql(bool, pairing.active, d.newton_active[0..rows]));
+    differentiatePos(m, pairing.tangent_scratch, pairing.reference_next, d.joint_positions, 1.0);
+    var paired: f32 = 0;
+    for (pairing.next_position_cotangent, pairing.tangent_scratch) |weight, moved| {
+        paired += weight * moved;
+    }
+    for (pairing.next_velocity_cotangent, d.joint_velocities) |weight, velocity| {
+        paired += weight * velocity;
+    }
+    return paired;
+}</code></pre></details>
+
+<h3 id="backwards-window">From a step to a window of decisions</h3>
+
+<p>A tracker decides every two physics steps: its choice blended into the action it gave before, the targets made from
+the reference and the offsets (each held to its joint's range or its ball's box), the servo's torques, two steps. Each
+of those has its backward, and a decision's chains them (<code>robot_track.Fleet.decisionBackward</code>). What the
+learner scores is SuperMimic's tracking reward of the bodies' states, so one more piece reads a body-space cotangent
+back to q and v - the poses as wrenches about the frame's origin, the twists down the velocity pass reversed:</p>
+
+<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn bodyStatesBackward("><summary><code>bodyStatesBackward</code></summary><pre><code class="zig">/// THE BODIES' STATES BACKWARDS - the plan's B5, the tree's two sweeps reversed (`nablamimic_plan.md`, 3.2): given each
+/// body's state's cotangents (`BodyStateCotangents`), those of the positions along their tangents - q (+) delta as
+/// `integratePos` moves them - and of the velocities, into `out_position_cotangent` and `out_velocity_cotangent` (nv
+/// each, overwritten). `d` is forward-current at (q, v) (`kinematics`, `comPos`, `comVel`); a body holds one joint at
+/// most, as `inverseDynamicsBackward` asks. About the frame's origin O - the root's subtree centre of mass - with w_b
+/// the body's angular velocity and u_b its frame origin's point velocity, V_b.lin + w_b x (x_b - O):
+///
+///     a pose    x_b and R_b moved as a force f_b at x_b and a torque r-bar_b move them: the wrench
+///               W_b = ((x_b - O) x f_b + r-bar_b, f_b), f_b = p-bar_b + u-bar_b x w_b - the point velocity reads
+///               x_b too
+///     a twist   V_b, the sum of S_i v_i up its chain: its cotangent U_b = ((x_b - O) x u-bar_b + w-bar_b, u-bar_b),
+///               down the velocity pass reversed (`velocityThroughJointBackward`) - v-bar_i = S_i . U_subtree(i), and
+///               each axis's cotangent U v_i
+///     then      every axis's cotangent and the wrenches, summed up the tree (`treeGeometryBackward`):
+///               q-bar_i = S_i . W_subtree(i)
+pub fn bodyStatesBackward(
+    m: *const Model,
+    d: *const Data,
+    cotangents: BodyStateCotangents,
+    scratch: *TreeAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+) void {
+    const body_count: u32 = m.body_count;
+    const dof_count: u32 = m.dof_count;
+    const sizes_match: bool = cotangents.positions.len == body_count and out_position_cotangent.len == dof_count and
+        out_velocity_cotangent.len == dof_count;
+    assertf(sizes_match, @src(), "cotangents of {d} bodies, {d} and {d} dofs out, for {d} bodies and {d} dofs", .{
+        cotangents.positions.len,
+        out_position_cotangent.len,
+        out_velocity_cotangent.len,
+        body_count,
+        dof_count,
+    });
+    for (1..body_count) |body| {
+        assertf(m.body_joint_count[body] &lt;= 1, @src(), "body {d} holds {d} joints: one at most", .{
+            body,
+            m.body_joint_count[body],
+        });
+    }
+    d.requireStage(.velocity, "bodyStatesBackward");
+    @memset(out_position_cotangent, 0);
+    @memset(out_velocity_cotangent, 0);
+    @memset(scratch.wrenches, .zero);
+    @memset(scratch.velocity_cotangents, .zero);
+    @memset(scratch.axis_cotangents, .zero);
+    @memset(scratch.axis_rate_cotangents, .zero);
+    @memset(scratch.inertia_cotangents, .zero);
+    // ---- each body's pose as a wrench, its twist's cotangent as a force, both about the frame's origin ----
+    for (1..body_count) |body| {
+        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+        const arm: Vec = d.body_positions[body] - origin;
+        const angular_velocity: Vec = d.body_velocities[body].ang;
+        const point_velocity_bar: Vec = cotangents.velocities[body];
+        const force: Vec = cotangents.positions[body] + cross(point_velocity_bar, angular_velocity);
+        scratch.wrenches[body] = .{ .ang = cross(arm, force) + cotangents.rotations[body], .lin = force };
+        const twist_torque: Vec = cross(arm, point_velocity_bar) + cotangents.angular[body];
+        scratch.velocity_cotangents[body] = .{ .ang = twist_torque, .lin = point_velocity_bar };
+    }
+    // ---- the velocity pass backwards, leaf to root: each joint's dofs and axes, then the parent ----
+    var leaf: u32 = body_count;
+    while (leaf &gt; 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        var before_cotangent: Force = scratch.velocity_cotangents[leaf];
+        if (m.body_joint_count[leaf] == 1) {
+            const joint: u32 = m.body_first_joint[leaf];
+            const velocity_before: Motion = d.body_velocities[parent];
+            before_cotangent = velocityThroughJointBackward(
+                m,
+                d,
+                joint,
+                velocity_before,
+                scratch.velocity_cotangents[leaf],
+                scratch,
+                out_velocity_cotangent,
+            );
+        }
+        if (parent != world_body) {
+            scratch.velocity_cotangents[parent] = scratch.velocity_cotangents[parent].add(before_cotangent);
+        }
+    }
+    treeGeometryBackward(m, d, scratch, out_position_cotangent);
+}</code></pre></details>
+
+<p>A window of decisions is then carried back one decision at a time, each decision's tracking added where its end
+is, each handing the one before it the cotangents of the state, the action it was given and the filter's state:</p>
+
+<details class="src-fold" data-src="src/robot_track.zig" data-decl="pub fn windowBackward("><summary><code>Fleet.windowBackward</code></summary><pre><code class="zig">/// A WINDOW's ACTION GRADIENT, THE POLICY HELD (`nablamimic_plan.md`, N2): character `env`'s decisions `records`,
+/// in the order they were taken, and each one's tracking gradient at its end (`trackingGradient`: nv numbers a
+/// decision in `end_positions` and in `end_velocities`). The window's objective is the tracking after each
+/// decision, from its first discounted by `discount` a decision - J = sum over k of discount^k T_k - and its
+/// gradient goes, in each decision's choice, into `out_choices` (the action's width a decision), and in the
+/// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
+/// handing the one before it the cotangents of what it began from: the state, the action given before it, the
+/// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
+/// Character `env` is left at the window's start, forward-current.
+pub fn windowBackward(
+    self: *Fleet,
+    env: usize,
+    records: []const DecisionRecord,
+    end_positions: []const f32,
+    end_velocities: []const f32,
+    discount: f32,
+    shares: DecisionShares,
+    scratch: *WindowAdjointScratch,
+    out_choices: []f32,
+    out_start: WindowStartCotangents,
+) !void {
+    const dof_count: usize = self.m.dof_count;
+    const width: usize = self.action_width;
+    const decision_count: usize = records.len;
+    const sizes_match: bool = decision_count &gt; 0 and end_positions.len == decision_count * dof_count and
+        end_velocities.len == decision_count * dof_count and out_choices.len == decision_count * width;
+    assertf(sizes_match, @src(), "a window of {d} decisions: {d} and {d} end numbers, {d} choice numbers", .{
+        decision_count,
+        end_positions.len,
+        end_velocities.len,
+        out_choices.len,
+    });
+    // After the window's last decision nothing comes: its end's cotangents are its tracking's alone.
+    @memset(scratch.numbers, 0);
+    var decision: usize = decision_count;
+    while (decision &gt; 0) {
+        decision -= 1;
+        const weight: f32 = pow(discount, float(decision));
+        const tracking_positions: []const f32 = end_positions[decision * dof_count ..][0..dof_count];
+        const tracking_velocities: []const f32 = end_velocities[decision * dof_count ..][0..dof_count];
+        for (scratch.end_positions, tracking_positions) |*bar, gradient| {
+            bar.* += weight * gradient;
+        }
+        for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
+            bar.* += weight * gradient;
+        }
+        const at_end: DecisionEndCotangents = .{
+            .positions = scratch.end_positions,
+            .velocities = scratch.end_velocities,
+            .given = scratch.end_given,
+            .applied = scratch.end_applied,
+        };
+        try self.decisionBackward(env, &amp;records[decision], shares, at_end, &amp;scratch.decision, .{
+            .positions = out_start.positions,
+            .velocities = out_start.velocities,
+            .chosen = out_choices[decision * width ..][0..width],
+            .given_before = out_start.given_before,
+            .applied_before = out_start.applied_before,
+        });
+        // What this decision began from is what the one before it ended with.
+        @memcpy(scratch.end_positions, out_start.positions);
+        @memcpy(scratch.end_velocities, out_start.velocities);
+        @memcpy(scratch.end_given, out_start.given_before);
+        @memcpy(scratch.end_applied, out_start.applied_before);
+    }
+}</code></pre></details>
+
+<p>On a real tracker's states (the ninth night's, 32 characters, 128 decisions each, the physics capped as it runs) the
+first choice's gradient is finite at every window length and grows with it - some 20 times from one decision to
+sixty-four where no fall is in the window - and its tails grow faster than its median: NablaPO's per-sample clip, at 3
+times the median, would cut 0.3% of the samples at one decision, 4% at twenty and 18% at sixty-four. That is what a
+learner on this gradient has to handle, and where the next part begins.</p>
+
+<p>The tracker learns today through its world model's gradient instead, and the two can be set side by side - the
+same states, the same choices, the same discounted tracking, the world model rolled on held actions. It predicts the
+window's value within 3% over one decision, yet its gradient's median cosine with this one is 0.59 there and 0.15 over
+the policy's horizon of twenty: the robot-mocap tutorial's <a href="robot-mocap-tutorial.html#exactgrad">The world
+model's gradient beside the simulator's</a> has the measurement and how it is checked.</p>
 
 
 <p class="foot">

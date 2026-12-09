@@ -2122,6 +2122,11 @@ pub const SuperTrackLearner = struct {
         .ramp_iterations = 0,
         .label_share_after_ramp = 0.1,
     },
+    /// The simulator's gradient as the policy's teacher (`robot_track_resident.SimulatorGradient`; nablamimic_plan.md,
+    /// N4a): off - the policy learns through the world model. On, the run is NablaMimic's on the CPU's fleet: a round's
+    /// `collect` decisions are one window, walked back through the simulator, and the policy is regressed onto the
+    /// action targets; no planner, no phase and no world model's update beside it.
+    simulator_gradient: resident.SimulatorGradient = .{},
     /// The teacher's planners, for a run on the device (`Teacher`): the 8 characters in most trouble, 16 candidates
     /// each, a replan every 8 decisions, the plan followed whole after half the replans; a planner coming back gives
     /// each candidate a way of the run's clips, and the ways' rule rises by the motion capture. None, `.{}`.
@@ -2208,6 +2213,136 @@ pub const SuperTrackLearner = struct {
         return learner_options;
     }
 };
+
+/// WHETHER TWO SETTINGS OF TYPE `T` ARE THE SAME (`writeFoundationDifferences`): a struct's fields, an array's or a
+/// slice's numbers, an optional's presence and payload, a tagged union's tag and payload, each in turn; any other value
+/// as `==` compares it. A string's characters, not where they lie.
+fn settingsEqual(comptime T: type, a: T, b: T) bool {
+    switch (@typeInfo(T)) {
+        .@"struct" => {
+            inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+                const FieldType: type = @FieldType(T, field_name);
+                if (!settingsEqual(FieldType, @field(a, field_name), @field(b, field_name))) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        .optional => |optional| {
+            const a_value: optional.child = a orelse return b == null;
+            const b_value: optional.child = b orelse return false;
+            return settingsEqual(optional.child, a_value, b_value);
+        },
+        .array => |array| {
+            for (a, b) |a_item, b_item| {
+                if (!settingsEqual(array.child, a_item, b_item)) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        .pointer => |pointer| {
+            const is_slice: bool = pointer.size == .slice;
+            if (!is_slice) {
+                return a == b;
+            }
+            if (a.len != b.len) {
+                return false;
+            }
+            for (a, b) |a_item, b_item| {
+                if (!settingsEqual(pointer.child, a_item, b_item)) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        .@"union" => {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) {
+                return false;
+            }
+            switch (a) {
+                inline else => |a_payload, tag| {
+                    const b_payload: @TypeOf(a_payload) = @field(b, @tagName(tag));
+                    return settingsEqual(@TypeOf(a_payload), a_payload, b_payload);
+                },
+            }
+        },
+        else => return a == b,
+    }
+}
+
+/// ONE SETTING's VALUE AS A RECIPE READS IT (`writeFoundationDifferences`): a number in its shortest form, an enum's
+/// tag, a string in quotes, an absent optional as `none`; anything else as the formatter shows it.
+fn writeSettingValue(comptime T: type, value: T, writer: *Io.Writer) !void {
+    switch (@typeInfo(T)) {
+        .int, .float => try writer.print("{d}", .{value}),
+        .@"enum" => try writer.print("{t}", .{value}),
+        .optional => |optional| {
+            const present: optional.child = value orelse return writer.writeAll("none");
+            try writeSettingValue(optional.child, present, writer);
+        },
+        .pointer => |pointer| {
+            const is_string: bool = pointer.size == .slice and pointer.child == u8;
+            if (is_string) {
+                try writer.print("\"{s}\"", .{value});
+            } else {
+                try writer.print("{any}", .{value});
+            }
+        },
+        else => try writer.print("{any}", .{value}),
+    }
+}
+
+/// The settings of type `T` under `path` that differ from `foundation`'s (`writeFoundationDifferences`): a struct's
+/// fields each in turn, its path its fields' prefix; any other setting whole, written where it differs - its path, its
+/// value and the foundation's in brackets - after a "; " when one was written before it; `count` raised for each.
+fn writeSettingDifferences(
+    comptime T: type,
+    value: T,
+    foundation: T,
+    comptime path: []const u8,
+    writer: *Io.Writer,
+    count: *usize,
+) !void {
+    switch (@typeInfo(T)) {
+        .@"struct" => {
+            inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+                const FieldType: type = @FieldType(T, field_name);
+                const field_path: []const u8 = if (path.len == 0) field_name else path ++ "." ++ field_name;
+                const field_value: FieldType = @field(value, field_name);
+                const foundation_value: FieldType = @field(foundation, field_name);
+                try writeSettingDifferences(FieldType, field_value, foundation_value, field_path, writer, count);
+            }
+        },
+        else => {
+            if (settingsEqual(T, value, foundation)) {
+                return;
+            }
+            const separator: []const u8 = if (count.* == 0) "" else "; ";
+            try writer.print("{s}{s} ", .{ separator, path });
+            try writeSettingValue(T, value, writer);
+            try writer.writeAll(" (");
+            try writeSettingValue(T, foundation, writer);
+            try writer.writeAll(")");
+            count.* += 1;
+        },
+    }
+}
+
+/// A LEARNER's SETTINGS AWAY FROM THE FOUNDATION (B698): every setting of `learner` whose value is not the
+/// foundation's - `SuperTrackLearner`'s own defaults - a nested setting by its path (`flow.student`), written to
+/// `writer` as the setting, its value and the foundation's in brackets, `; ` between them, `none` where there are none;
+/// how many. The trainer says them at a run's start (`runSuperTrack`) and the report lists each run's
+/// (`RunsReport.writeRuns`), so that a setting copied wrong into a recipe shows the night it runs, not after.
+pub fn writeFoundationDifferences(learner: SuperTrackLearner, writer: *Io.Writer) !usize {
+    const foundation: SuperTrackLearner = .{};
+    var count: usize = 0;
+    try writeSettingDifferences(SuperTrackLearner, learner, foundation, "", writer, &count);
+    if (count == 0) {
+        try writer.writeAll("none");
+    }
+    return count;
+}
 
 /// The task a SuperTrack learner trains on (`robot_track.Task`): Geno's (`robot_geno.tracking_task`: its servo, its
 /// floor and its reward), its episodes ending at SuperMimic's fall alone - the root's height off the reference root's,
@@ -3252,7 +3387,7 @@ pub const GenoControls = struct {
 
 /// A training run on Geno, as its folder's `run.zon` writes it - learner-neutral (the plan's L1): the task every
 /// learner shares, the learner with its recipe, the run's controls. Every field defaulted, so an empty `.{}` is PPO
-/// on the dance.
+/// on the dance. A kinematic flow alone (`isFlowAlone`) names no learner: its phase reads none (B700).
 pub const GenoRun = struct {
     task: GenoRunTask = .{},
     learner: GenoLearner = .{ .ppo = .{} },
@@ -3271,11 +3406,19 @@ pub const GenoRun = struct {
     /// controls. One definition of each check, shared with `PpoRun`, which names the same fields by its own paths.
     pub fn problem(run: GenoRun) ?[]const u8 {
         const controls: GenoControls = run.controls;
-        // The get-up database, for the flow and the tracker alike; a tracked one is SuperTrack's to track.
+        // The get-up database, for the flow and the tracker alike.
         const database: GetUpDatabase = run.task.getup_database;
         if (database.problem()) |why| {
             return why;
         }
+        // A FLOW ALONE is its phase and nothing else (B700): its learner and controls are never read, but for the dense
+        // products' kernels, so its flow is all there is to check - its recipe names no learner, and a tracked
+        // database is the tracker's switch, which no tracker reads here.
+        const reference: ReferenceMotion = run.task.reference;
+        if (run.isFlowAlone()) {
+            return reference.flow.problem();
+        }
+        // A tracked database is SuperTrack's to track.
         if (database.tracked and run.learner != .supertrack) {
             return "task.getup_database.tracked: SuperTrack tracks the database's takes (learner.supertrack)";
         }
@@ -3292,15 +3435,10 @@ pub const GenoRun = struct {
                     "teacher.planners above 0";
             }
         }
-        // A flow's rollouts are tracked by SuperTrack, the learner whose clips they become; a flow alone is its phase
-        // and nothing else - its learner and controls are never read, but for the dense products' kernels.
-        const reference: ReferenceMotion = run.task.reference;
+        // A flow's rollouts are tracked by SuperTrack, the learner whose clips they become.
         if (reference.source == .kinematic_flow) {
             if (reference.flow.problem()) |why| {
                 return why;
-            }
-            if (run.isFlowAlone()) {
-                return null;
             }
             if (run.learner != .supertrack) {
                 return "task.reference.source: a flow's rollouts are tracked by SuperTrack (learner.supertrack), " ++
@@ -3337,6 +3475,27 @@ pub const GenoRun = struct {
             if (settings.phases.enabled and settings.physics != .device) {
                 return "learner.supertrack.phases.enabled: the teacher's labels come from planners on the device " ++
                     "(physics .device)";
+            }
+            // The simulator's gradient walks back the CPU's fleet, and teaches alone: the world model trains nothing,
+            // so nothing that reads it - a planner, a phase, a flow - may be asked for beside it.
+            const teaching: resident.SimulatorGradient = settings.simulator_gradient;
+            if (teaching.enabled) {
+                if (settings.physics != .cpu_fleet) {
+                    return "learner.supertrack.simulator_gradient: the simulator's gradient walks back the CPU's " ++
+                        "fleet (physics .cpu_fleet)";
+                }
+                const teaches_alone: bool = settings.teacher.planners == 0 and !settings.phases.enabled and
+                    !settings.planning.enabled and settings.actor == .gaussian;
+                if (!teaches_alone) {
+                    return "learner.supertrack.simulator_gradient: it teaches alone - no teacher's planners, no " ++
+                        "phases, no planning, a gaussian actor";
+                }
+                const is_usable: bool = teaching.regression_steps > 0 and teaching.clip_ratio > 0 and
+                    teaching.target_step > 0 and isFinite(teaching.clip_ratio) and isFinite(teaching.target_step);
+                if (!is_usable) {
+                    return "learner.supertrack.simulator_gradient: regression_steps, clip_ratio and target_step " ++
+                        "above 0";
+                }
             }
             // A device's worlds carry a stiffness per limb in every action and record (`robotgpu.Counts.action_count`).
             if (settings.physics == .device and !settings.limb_stiffness) {
@@ -5151,6 +5310,56 @@ test "the foundation: the eighth night's tracker and its control are the learner
     }
 }
 
+test "writeFoundationDifferences: each setting away from the foundation, by its path, the foundation's beside it" {
+    // B698: the foundation itself says none; the eighth night's tracker - the foundation but for its start (the test
+    // above) - says that one setting; a learner changed by hand in a number, an enum and a nested switch says those
+    // three, in the learner's order of fields, and nothing else.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var buffer: [512]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buffer);
+    const foundation: SuperTrackLearner = .{};
+    try expectEqual(@as(usize, 0), try writeFoundationDifferences(foundation, &writer));
+    try expectEqualStrings("none", writer.buffered());
+    const run: GenoRun = try embeddedNightRun("eighth_night_02_live_getups", arena);
+    writer = .fixed(&buffer);
+    try expectEqual(@as(usize, 1), try writeFoundationDifferences(run.learner.supertrack, &writer));
+    try expectEqualStrings("start_from \"../../seventh/tracker.znet\" (\"\")", writer.buffered());
+    var changed: SuperTrackLearner = .{};
+    changed.characters = 256;
+    changed.physics = .cpu_fleet;
+    changed.flow.student = true;
+    writer = .fixed(&buffer);
+    try expectEqual(@as(usize, 3), try writeFoundationDifferences(changed, &writer));
+    const expected: []const u8 = "characters 256 (1024); physics cpu_fleet (device); flow.student true (false)";
+    try expectEqualStrings(expected, writer.buffered());
+}
+
+test "a flow alone names no learner (B700): read without one, it is taken as it was, its dry run too" {
+    // A flow alone is its phase and nothing else (`GenoRun.problem`): the eighth night's chunk code flow, its learner's
+    // line taken out of its text, reads with the default learner - which no part of a flow alone's run reads - and is
+    // taken, its tracked database the tracker's switch and no tracker's; its task is the recipe's as written. So a flow
+    // alone's recipe names only what it uses, and its parse does not move when the tracker's defaults do.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const as_written: [:0]const u8 = @embedFile("eighth_night_01_chunk_flow");
+    const learner_line: []const u8 = "    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },\n";
+    const line_at: usize = indexOf(u8, as_written, learner_line) orelse return error.TestUnexpectedResult;
+    const parts = [_][]const u8{ as_written[0..line_at], as_written[line_at + learner_line.len ..] };
+    const without_learner: [:0]u8 = try std.mem.concatWithSentinel(arena, u8, &parts, 0);
+    var failure: GenoRun.ParseFailure = .{ .description = "" };
+    const run: GenoRun = try .parse(testing_allocator, arena, without_learner, &failure);
+    try expect(run.isFlowAlone());
+    try expect(run.learner == .ppo);
+    try expect(run.task.getup_database.tracked);
+    try expectEqual(@as(?[]const u8, null), run.problem());
+    try expectEqual(@as(?[]const u8, null), run.dryRun().problem());
+    const written_run: GenoRun = try embeddedNightRun("eighth_night_01_chunk_flow", arena);
+    try expectEqualDeep(written_run.task, run.task);
+}
+
 test "the projection's bench: three recipes the trainer takes, alike but for the world model's output" {
     // THE PROJECTION's BENCH (`examples/geno_lab/recipes/projection_bench/`, each embedded as
     // `projection_bench_<name>`): the world model's output the change (1), a projected state three decisions on (2),
@@ -6797,6 +7006,11 @@ pub const SuperTrackLog = struct {
         /// The live get-ups that ended in the round: their character risen on them, or its episode ended on them.
         live_risen: u64 = 0,
         live_lost: u64 = 0,
+        /// THE STILL in the round (B569): the down bodies of the live get-ups' served share that came still - each
+        /// down period counted once - and the decisions it took them, summed: down from the first round the trainer's
+        /// loop found them down, still at the first it read them still, so a round is the resolution.
+        live_stilled: u64 = 0,
+        live_still_decisions: u64 = 0,
         /// The pushes given in the round and their mean speed, in m/s - what the characters actually met.
         pushes: u64 = 0,
         push_mean_speed: f32 = 0,
@@ -9165,6 +9379,10 @@ pub const ReportRun = struct {
     flow_getup_probes: [ReportTexts.getup_probe_files.len][]const u8 = @splat(""),
     /// The returns' probe's lines (`ReturnLog`) - empty where the run probed none.
     returns: []const ReturnLog.Line = &.{},
+    /// THE LIE OF EACH FRAME OF THE RUN's LYING CLIP (`robot_track.clipLies`) - the clip its returns' fallen starts lie
+    /// as - so that the report counts its fallen starts by how they lie (B562); empty where the reader knows no lying
+    /// clip. Not in the run's files: the trainer's report finds the clip as the run's probe found it.
+    lying_lies: []const robot_track.Lie = &.{},
 
     /// The run in `texts`. Memory: `gpa` the parsers' working memory, freed before it returns; the run in `arena`.
     pub fn read(gpa: Allocator, arena: Allocator, texts: ReportTexts) !ReportRun {
@@ -10023,6 +10241,18 @@ pub const RunsReport = struct {
             try writer.writeAll(" ");
             try writeOptionalNumber(writer, training_seconds, 6, 2);
             try writer.print("  {s}\n", .{phase_text});
+        }
+        // Each SuperTrack learner's settings away from the foundation (B698): a recipe's line copied wrong shows here.
+        try writer.writeAll("\nTHE LEARNERS' SETTINGS AWAY FROM THE FOUNDATION\n");
+        for (self.runs) |*run| {
+            const recipe: GenoRun = run.run orelse continue;
+            const learner: SuperTrackLearner = switch (recipe.learner) {
+                .supertrack => |settings| settings,
+                .ppo, .efficient_tdmpc => continue,
+            };
+            try writer.print("{s:<24} ", .{run.name});
+            _ = try writeFoundationDifferences(learner, writer);
+            try writer.writeAll("\n");
         }
         try writer.writeAll("\n");
     }
@@ -11150,11 +11380,11 @@ pub const RunsReport = struct {
             "baked, the live ones, the kept ones - and the share\nthat brought their character back; the live " ++
             "get-ups ended with their character risen on them, or lost with its\nepisode; those sampled, never " ++
             "risen, refused by the audit; the still bodies that waited for a slot; the slots\nfree at a round's " ++
-            "end, on average\n\n");
+            "end, on average; the seconds a body down took to come still, on average (B569)\n\n");
         const name_width: usize = self.nameWidth();
         try writePadded(writer, "run", name_width);
         try writer.writeAll(" iterations  fallen  back   mocap  back    flow  back    live  back    kept  back  " ++
-            "risen  lost  sampled not risen refused  waited  free\n");
+            "risen  lost  sampled not risen refused  waited  free  still s\n");
         for (self.runs, rises_of) |*run, run_has_rises| {
             if (!run_has_rises) {
                 continue;
@@ -11181,6 +11411,9 @@ pub const RunsReport = struct {
                 column_sums.* = try run.columnInBins(arena, bins, column);
             }
             const slots_free: []const f64 = try run.columnInBins(arena, bins, "live_slots_free");
+            const stilled: []const f64 = try run.columnInBins(arena, bins, "live_stilled");
+            const still_decisions: []const f64 = try run.columnInBins(arena, bins, "live_still_decisions");
+            const decisions_per_second: f64 = self.logStepsPerSecond(run);
             for (counted, 0..) |bin, bin_index| {
                 if (bin.rounds == 0) {
                     continue;
@@ -11210,6 +11443,15 @@ pub const RunsReport = struct {
                 var free_buffer: [32]u8 = undefined;
                 const free_text: []const u8 = try bufPrint(&free_buffer, "{d:.1}", .{mean_slots_free});
                 try writeCell(writer, free_text, 5);
+                if (stilled[bin_index] > 0) {
+                    const mean_still_decisions: f64 = still_decisions[bin_index] / stilled[bin_index];
+                    var still_buffer: [32]u8 = undefined;
+                    const still_seconds: f64 = mean_still_decisions / decisions_per_second;
+                    const still_text: []const u8 = try bufPrint(&still_buffer, "{d:.2}", .{still_seconds});
+                    try writeCell(writer, still_text, 9);
+                } else {
+                    try writeCell(writer, "-", 9);
+                }
                 try writer.writeAll("\n");
             }
         }
@@ -11279,12 +11521,14 @@ pub const RunsReport = struct {
 
     /// THE STARTS OF `group` SHOWN `way` that `run`'s returns' probe made at `iteration`, its clips pooled
     /// (`writeReturnsProbe`, `writeOneScreen`): a fallen group's split by whether its reference is the get-up clip
-    /// rising from the very lie (`ProbeGroup.rising_reference`).
+    /// rising from the very lie (`ProbeGroup.rising_reference`) - and, given a `lie`, only its fallen starts that lie
+    /// so (`ReportRun.lying_lies` at the start's lying frame; none where the run's lies are unknown).
     fn returnsCountAt(
         run: *const ReportRun,
         iteration: u64,
         group: ProbeGroup,
         way: ProbeWay,
+        lie: ?robot_track.Lie,
     ) ReturnsCount {
         const getup_label: []const u8 = GenoMotion.getup.label();
         var count: ReturnsCount = .{};
@@ -11299,6 +11543,13 @@ pub const RunsReport = struct {
             if (group.rising_reference) |rising| {
                 const is_getup_clip: bool = startsWith(u8, read_line.clip, getup_label);
                 if (is_getup_clip != rising) {
+                    continue;
+                }
+            }
+            if (lie) |wanted_lie| {
+                const lies: []const robot_track.Lie = run.lying_lies;
+                const knows_the_lie: bool = line.kind == .fallen and line.lying_frame < lies.len;
+                if (!knows_the_lie or lies[line.lying_frame] != wanted_lie) {
                     continue;
                 }
             }
@@ -11320,13 +11571,49 @@ pub const RunsReport = struct {
         return count;
     }
 
+    /// ONE ROW OF THE RETURNS' PROBE's TABLE (`writeReturnsProbe`): the run, the iteration, the group's or the lie's
+    /// label and the way, then `count`'s starts, up, back, mean seconds to back and come-back curve.
+    fn writeReturnsRow(
+        writer: *Io.Writer,
+        run_name: []const u8,
+        name_width: usize,
+        iteration: u64,
+        label: []const u8,
+        way: ProbeWay,
+        count: ReturnsCount,
+    ) !void {
+        try writePadded(writer, run_name, name_width);
+        var iteration_buffer: [24]u8 = undefined;
+        const iteration_text: []const u8 = try bufPrint(&iteration_buffer, "{d}", .{iteration});
+        try writeCell(writer, iteration_text, 9);
+        try writer.print(" {s:<29} {s:<7}", .{ label, way.text() });
+        try writeCountCell(writer, count.starts, 6);
+        try writeCountCell(writer, count.up, 5);
+        try writeCountCell(writer, count.back, 5);
+        if (count.back > 0) {
+            var seconds_buffer: [24]u8 = undefined;
+            const mean_seconds: f64 = count.back_seconds / count.back;
+            const seconds_text: []const u8 = try bufPrint(&seconds_buffer, "{d:.2}", .{mean_seconds});
+            try writeCell(writer, seconds_text, 7);
+        } else {
+            try writeCell(writer, "-", 7);
+        }
+        for (count.back_by) |back_by| {
+            try writeShareCell(writer, back_by, count.starts, 6);
+        }
+        try writer.writeAll("\n");
+    }
+
     /// THE RETURNS' PROBE (`ReturnLog`, `robot_track.probeReturns`): for each run that probed its returns, at the
     /// newest iteration it shares with the control and at its own newest, its starts pooled over the clips by group
     /// (`probe_groups`) and by the way back shown (`ProbeWay`): none, the ways' rule's (the lines labelled "<clip> on
     /// ways"), and get-ups made for the body's own lie (the live probe's, "<clip> on live") - the starts; those up -
     /// stayed up, or got up from the floor; those back - up, in pose and in place at once; the mean seconds to back;
-    /// and the come-back curve, the share of the starts back by 1, 2, 3, 4 and 6 s (`come_back_seconds`). The judge's
-    /// fixed starts: what the training's rises say, read on starts that never change. Memory: its scratch in `arena`.
+    /// and the come-back curve, the share of the starts back by 1, 2, 3, 4 and 6 s (`come_back_seconds`). BACK BY THE
+    /// LIE (B562): under each fallen group's row, where the run's lying clip is known (`ReportRun.lying_lies`), its
+    /// starts again by how they lie - face up, on a side, face down - which lie the tracker cannot rise from. The
+    /// judge's fixed starts: what the training's rises say, read on starts that never change. Memory: its scratch in
+    /// `arena`.
     fn writeReturnsProbe(
         self: *const RunsReport,
         arena: Allocator,
@@ -11344,7 +11631,8 @@ pub const RunsReport = struct {
             "control, and at its own newest:\nthe starts of each kind pooled over the clips, with no way, shown " ++
             "the rule's way, and given get-ups from their own lie\n(live); those up (stayed up, or got up from the " ++
             "floor); those back (up, in pose and in place); the mean seconds to\nback; the come-back curve - the " ++
-            "share of the starts back by 1, 2, 3, 4 and 6 s\n\n");
+            "share of the starts back by 1, 2, 3, 4 and 6 s; under a fallen group, its\nstarts again by " ++
+            "how they lie (face up, on a side, face down) where the run's lying clip is known\n\n");
         const name_width: usize = self.nameWidth();
         try writePadded(writer, "run", name_width);
         try writer.writeAll(" iteration starts                        way     starts    up  back  back s  by 1s    " ++
@@ -11360,30 +11648,24 @@ pub const RunsReport = struct {
                 const iteration: u64 = maybe_iteration orelse continue;
                 for (probe_groups) |group| {
                     for (probe_ways) |way| {
-                        const count: ReturnsCount = returnsCountAt(run, iteration, group, way);
+                        const count: ReturnsCount = returnsCountAt(run, iteration, group, way, null);
                         if (count.starts == 0) {
                             continue;
                         }
-                        try writePadded(writer, run.name, name_width);
-                        var iteration_buffer: [24]u8 = undefined;
-                        const iteration_text: []const u8 = try bufPrint(&iteration_buffer, "{d}", .{iteration});
-                        try writeCell(writer, iteration_text, 9);
-                        try writer.print(" {s:<29} {s:<7}", .{ group.label, way.text() });
-                        try writeCountCell(writer, count.starts, 6);
-                        try writeCountCell(writer, count.up, 5);
-                        try writeCountCell(writer, count.back, 5);
-                        if (count.back > 0) {
-                            var seconds_buffer: [24]u8 = undefined;
-                            const seconds_text: []const u8 =
-                                try bufPrint(&seconds_buffer, "{d:.2}", .{count.back_seconds / count.back});
-                            try writeCell(writer, seconds_text, 7);
-                        } else {
-                            try writeCell(writer, "-", 7);
+                        try writeReturnsRow(writer, run.name, name_width, iteration, group.label, way, count);
+                        const splits_by_lie: bool = group.kind == .fallen and run.lying_lies.len > 0;
+                        if (!splits_by_lie) {
+                            continue;
                         }
-                        for (count.back_by) |back_by| {
-                            try writeShareCell(writer, back_by, count.starts, 6);
+                        for (std.enums.values(robot_track.Lie)) |lie| {
+                            const lie_count: ReturnsCount = returnsCountAt(run, iteration, group, way, lie);
+                            if (lie_count.starts == 0) {
+                                continue;
+                            }
+                            var label_buffer: [32]u8 = undefined;
+                            const lie_label: []const u8 = try bufPrint(&label_buffer, "  {s}", .{lie.text()});
+                            try writeReturnsRow(writer, run.name, name_width, iteration, lie_label, way, lie_count);
                         }
-                        try writer.writeAll("\n");
                     }
                 }
             }
@@ -11459,7 +11741,7 @@ pub const RunsReport = struct {
                 return share;
             },
             .returns => |returns| {
-                const count: ReturnsCount = returnsCountAt(run, iteration, returns.group, returns.way);
+                const count: ReturnsCount = returnsCountAt(run, iteration, returns.group, returns.way, null);
                 if (count.starts == 0) {
                     return null;
                 }
@@ -12016,6 +12298,8 @@ test "RunsReport: a flow's get-ups, the rises in training and the returns' probe
             .live_slots_free = 3,
             .live_risen = 3,
             .live_lost = 1,
+            .live_stilled = 2,
+            .live_still_decisions = 30,
         });
     }
     var judgements: ArrayList(u8) = .empty;
@@ -12069,10 +12353,11 @@ test "RunsReport: a flow's get-ups, the rises in training and the returns' probe
     try expect(hasLineBeginning(written, &getups_words));
     try expect(indexOf(u8, written, "30 rose before their range ends, the median rise 5.000 s") != null);
     // The rises: 20 fallen starts 40% back; the motion capture's 12, 40%; none baked; the live 8, 75%; none kept; 6
-    // risen on their get-ups and 2 lost; then 16 sampled, 4 never risen, 2 refused, 10 waiting, 3.0 slots free.
+    // risen on their get-ups and 2 lost; then 16 sampled, 4 never risen, 2 refused, 10 waiting, 3.0 slots free; 4
+    // bodies come still in 60 decisions, 15 each, at 30 a second (60 Hz, a decision every 2): 0.50 s.
     const rises_words = [_][]const u8{
-        "01_live", "0-2", "20", "40%", "12", "40%", "0", "-", "8", "75%", "0", "-", "6", "2", "16", "4", "2", "10",
-        "3.0",
+        "01_live", "0-2",  "20", "40%", "12", "40%", "0", "-", "8", "75%", "0", "-", "6", "2", "16", "4", "2", "10",
+        "3.0",     "0.50",
     };
     try expect(hasLineBeginning(written, &rises_words));
     // The returns' probe at iteration 2: of two fallen starts under a standing reference, one back, at 4 s - none back
@@ -12094,6 +12379,75 @@ test "RunsReport: a flow's get-ups, the rises in training and the returns' probe
     try expect(hasLineBeginning(written, &own_lie_words));
     try expect(hasLineBeginning(written, &shown_words));
     try expect(hasLineBeginning(written, &live_words));
+}
+
+test "RunsReport: back by the lie - a fallen group's starts counted face up, on a side and face down (B562)" {
+    // One run judged at iteration 2, its returns' probe at 2 on the dance - a standing reference - four fallen starts
+    // at frames 1 to 4 of its lying clip, whose lies the report is given: face up at 1 and 2, on a side at 3, face down
+    // at 4. Back, at a decision of 1/30 s: the first face-up start after 2 s, the second up and never back; the side's
+    // after 4 s; the face-down one never up. Recounted by hand - the group: 4 starts, 3 up, 2 back at 3.00 s on
+    // average; face up 2, 2, 1 at 2.00 s; on a side 1, 1, 1 at 4.00 s; face down 1, 0, 0. And without a lie table no
+    // lie's row is written.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const run: GenoRun = .{ .learner = .{ .supertrack = .{ .decide_every = 2 } } };
+    var run_text: Io.Writer.Allocating = .init(arena);
+    try run.write(&run_text.writer);
+    const parameters: [:0]const u8 = try arena.dupeSentinel(u8, run_text.written(), 0);
+    var judgements: ArrayList(u8) = .empty;
+    try judgements.appendSlice(arena, JudgeLog.header);
+    const judgement: robot_track.Judgement = reportTestJudgement(5);
+    try JudgeLog.appendLine(arena, &judgements, 0, 0, 0, "dance", judgement);
+    try JudgeLog.appendLine(arena, &judgements, 2, 2, 2, "dance", judgement);
+    const step_seconds: f32 = 1.0 / 30.0;
+    const lying: robot_track.ReturnLine = .{ .kind = .fallen, .step_seconds = step_seconds, .stayed_up = false };
+    var up_back_soon: robot_track.ReturnLine = lying;
+    up_back_soon.lying_frame = 1;
+    up_back_soon.got_up_steps = 30;
+    up_back_soon.back_steps = 60;
+    var up_never_back: robot_track.ReturnLine = lying;
+    up_never_back.lying_frame = 2;
+    up_never_back.got_up_steps = 45;
+    var side_back_late: robot_track.ReturnLine = lying;
+    side_back_late.lying_frame = 3;
+    side_back_late.got_up_steps = 60;
+    side_back_late.back_steps = 120;
+    var down_never_up: robot_track.ReturnLine = lying;
+    down_never_up.lying_frame = 4;
+    var returns: ArrayList(u8) = .empty;
+    try returns.appendSlice(arena, ReturnLog.header);
+    const lines = [_]robot_track.ReturnLine{ up_back_soon, up_never_back, side_back_late, down_never_up };
+    try ReturnLog.appendLines(arena, &returns, 2, 2, "dance", &lines);
+    const texts: ReportTexts = .{
+        .name = "01_lies",
+        .parameters = parameters,
+        .judgements = judgements.items,
+        .returns = returns.items,
+    };
+    var runs = [1]ReportRun{try .read(testing_allocator, arena, texts)};
+    // Without the lies: the group's row alone.
+    const plain_report: RunsReport = try .init(testing_allocator, arena, &runs, "01_lies", 60);
+    var plain_text: Io.Writer.Allocating = .init(arena);
+    try plain_report.writeReturnsProbe(arena, &plain_text.writer);
+    try expect(indexOf(u8, plain_text.written(), "  face up") == null);
+    // With them, a row for each lie under the group's.
+    const lies = [_]robot_track.Lie{ .face_up, .face_up, .face_up, .on_a_side, .face_down };
+    runs[0].lying_lies = &lies;
+    const runs_report: RunsReport = try .init(testing_allocator, arena, &runs, "01_lies", 60);
+    var text: Io.Writer.Allocating = .init(arena);
+    try runs_report.writeReturnsProbe(arena, &text.writer);
+    const written: []const u8 = text.written();
+    const group_words = [_][]const u8{
+        "01_lies", "2", "fallen,", "standing", "reference", "none", "4", "3", "2", "3.00",
+    };
+    const face_up_words = [_][]const u8{ "01_lies", "2", "face", "up", "none", "2", "2", "1", "2.00" };
+    const side_words = [_][]const u8{ "01_lies", "2", "on", "a", "side", "none", "1", "1", "1", "4.00" };
+    const face_down_words = [_][]const u8{ "01_lies", "2", "face", "down", "none", "1", "0", "0", "-" };
+    try expect(hasLineBeginning(written, &group_words));
+    try expect(hasLineBeginning(written, &face_up_words));
+    try expect(hasLineBeginning(written, &side_words));
+    try expect(hasLineBeginning(written, &face_down_words));
 }
 
 test "RunsReport: the control's repeat sets the noise, an ablation beyond it is longer - judged and in training" {
@@ -14253,6 +14607,28 @@ pub const PolicyDecider = struct {
             .decision_steps = decision_steps,
         };
         resident.supertrackFeaturesInto(fleet, character, rule, feature_scratch, goal, state);
+    }
+
+    /// ONE CHARACTER's DECISION, THE ACTION APPLIED BEFORE IT GIVEN (`applied`): what `decide` does for each character
+    /// of a SuperTrack policy, for a caller that keeps that action itself - the trainer's gradient probe, whose
+    /// decisions are recorded (`robot_track.Fleet.decideRecorded`). The policy's mean action, into `action`.
+    pub fn decideFor(
+        decider: *PolicyDecider,
+        policy: *const GenoPolicy,
+        fleet: *robot_track.Fleet,
+        character: usize,
+        applied: []const f32,
+        action: []f32,
+    ) void {
+        const observation: SuperTrackObservation = switch (policy.observation) {
+            .supertrack_features => |supertrack_observation| supertrack_observation,
+            .drecon => {
+                assertUnreachable(@src(), "decideFor: DReCon's observation reads its controller's action", .{});
+                return;
+            },
+        };
+        decider.observeFeatures(observation, policy.decimation, fleet, character);
+        policyMeanAction(policy, decider.observation, applied, decider.scratch, action);
     }
 };
 
@@ -17479,14 +17855,16 @@ pub fn LiveFlow(comptime M: type) type {
                 .frame_latent => |sampler| {
                     const autoencoder_shape: [4]u32 = sampler.autoencoder.weightShape();
                     try NetworkFile.readBlock(file_bytes, names.autoencoder, &autoencoder_shape, autoencoder_weights);
-                    const flow_shape: [7]u32 = sampler.kinematic_flow.weightShape();
+                    const flow_shape: [character_flow_kit.KinematicFlowShape.count]u32 =
+                        sampler.kinematic_flow.weightShape().counts();
                     try NetworkFile.readBlock(file_bytes, names.flow, &flow_shape, flow_weights);
                 },
                 .chunk_code => |sampler| {
                     const autoencoder_shape: [5]u32 = sampler.autoencoder.weightShape();
                     const autoencoder_block: []const u8 = names.chunk_autoencoder;
                     try NetworkFile.readBlock(file_bytes, autoencoder_block, &autoencoder_shape, autoencoder_weights);
-                    const flow_shape: [9]u32 = sampler.code_flow.weightShape();
+                    const flow_shape: [character_flow_kit.CodeFlowShape.count]u32 =
+                        sampler.code_flow.weightShape().counts();
                     try NetworkFile.readBlock(file_bytes, names.code_flow, &flow_shape, flow_weights);
                 },
             }
@@ -17522,7 +17900,8 @@ pub fn LiveFlow(comptime M: type) type {
             switch (laid) {
                 .frame_latent => |sampler| {
                     const autoencoder_shape: [4]u32 = sampler.autoencoder.weightShape();
-                    const flow_shape: [7]u32 = sampler.kinematic_flow.weightShape();
+                    const flow_shape: [character_flow_kit.KinematicFlowShape.count]u32 =
+                        sampler.kinematic_flow.weightShape().counts();
                     const blocks = [2]NetworkFile.Block{
                         .{ .name = names.autoencoder, .shape = &autoencoder_shape, .numbers = autoencoder_weights },
                         .{ .name = names.flow, .shape = &flow_shape, .numbers = flow_weights },
@@ -17531,7 +17910,8 @@ pub fn LiveFlow(comptime M: type) type {
                 },
                 .chunk_code => |sampler| {
                     const autoencoder_shape: [5]u32 = sampler.autoencoder.weightShape();
-                    const flow_shape: [9]u32 = sampler.code_flow.weightShape();
+                    const flow_shape: [character_flow_kit.CodeFlowShape.count]u32 =
+                        sampler.code_flow.weightShape().counts();
                     const autoencoder_block: NetworkFile.Block = .{
                         .name = names.chunk_autoencoder,
                         .shape = &autoencoder_shape,

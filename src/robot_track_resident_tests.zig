@@ -30,6 +30,7 @@ const compute_host = @import("compute_host.zig");
 const resident = @import("robot_track_resident.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const lab = @import("robot_lab.zig");
+const robot_geno = @import("robot_geno.zig");
 const rbt = @import("robot");
 const robot_policy = @import("robot_policy.zig");
 
@@ -685,6 +686,67 @@ test "robot_track_resident: the policy's slow average follows every update, and 
     try checks.finish();
 }
 
+/// The one byte at which `first` and `second` differ - two options written apart from one field - or null where they
+/// differ at none or at more than one.
+fn onlyDifferingByte(first: []const u8, second: []const u8) ?usize {
+    var differing: ?usize = null;
+    for (first, second, 0..) |first_byte, second_byte, index| {
+        if (first_byte == second_byte) {
+            continue;
+        }
+        if (differing != null) {
+            return null;
+        }
+        differing = index;
+    }
+    return differing;
+}
+
+test "robot_track_resident: a state file's options - every field in bytes of its own, read back the same, or refused" {
+    const gpa: Allocator = testing_allocator;
+    // Options away from their defaults in a number, a word of eight bytes, a bool, a choice and two nested settings.
+    var options: resident.Options = .{};
+    options.policy_rate = 3.5e-4;
+    options.seed = 0x0123_4567_89AB_CDEF;
+    options.sees_applied = !options.sees_applied;
+    options.policy_objective = .super_mimic_reward;
+    options.planning.enabled = true;
+    options.planning.candidates = 33;
+    options.phases.ramp_iterations = 77;
+    const saved_bytes: usize = resident.saved_options_bytes;
+    const written: []u8 = try gpa.alloc(u8, 2 * saved_bytes);
+    defer gpa.free(written);
+    const first: []u8 = written[0..saved_bytes];
+    const second: []u8 = written[saved_bytes..];
+    // Written over two different fillings, the same bytes: every byte is written, none left to what was there.
+    @memset(first, 0x55);
+    @memset(second, 0xAA);
+    resident.writeSavedOptions(options, first);
+    resident.writeSavedOptions(options, second);
+    try expect(eql(u8, first, second));
+    // Read back, every field the same.
+    const read_back: resident.Options = resident.readSavedOptions(first).?;
+    try expect(std.meta.eql(options, read_back));
+    // A bool's byte other than 0 or 1: no options. Its place is where two options differing in it alone differ.
+    var other: resident.Options = options;
+    other.sees_applied = !options.sees_applied;
+    resident.writeSavedOptions(other, second);
+    const bool_byte: usize = onlyDifferingByte(first, second).?;
+    @memcpy(second, first);
+    second[bool_byte] = 2;
+    try expect(resident.readSavedOptions(second) == null);
+    // A choice's tag naming none of its values: no options either - never a value outside the enum.
+    other = options;
+    other.policy_objective = .supertrack_distance;
+    resident.writeSavedOptions(other, second);
+    const choice_byte: usize = onlyDifferingByte(first, second).?;
+    @memcpy(second, first);
+    second[choice_byte] = 7;
+    try expect(resident.readSavedOptions(second) == null);
+    // Bytes of another length: no options.
+    try expect(resident.readSavedOptions(first[1..]) == null);
+}
+
 test "robot_track_resident: a saved state resumes the same learner; another learner's file is refused by name" {
     // The state file's known answers, on the kit's CPU twin. A learner is trained a few rounds - so its weights, Adam's
     // moments, its counters and its random stream have all moved from where a fresh learner starts - and saved. A
@@ -789,12 +851,10 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
     const header_size: usize = @sizeOf(resident.StateHeader);
     const other_options_state: []u8 = try gpa.dupe(u8, saved_state);
     defer gpa.free(other_options_state);
-    var other_options_header: resident.StateHeader = std.mem.bytesToValue(
-        resident.StateHeader,
-        other_options_state[0..header_size],
-    );
-    other_options_header.options.policy_rate *= 2.0;
-    @memcpy(other_options_state[0..header_size], asBytes(&other_options_header));
+    const other_options_bytes: []u8 = other_options_state[resident.saved_options_at..][0..resident.saved_options_bytes];
+    var other_options: resident.Options = resident.readSavedOptions(other_options_bytes).?;
+    other_options.policy_rate *= 2.0;
+    resident.writeSavedOptions(other_options, other_options_bytes);
     const named_problem: []const u8 = resumed_learner.stateProblem(other_options_state) orelse
         return error.TestExpectedRefusal;
     try expectEqualStrings("options.policy_rate", named_problem);
@@ -836,7 +896,7 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
     defer gpa.free(unusable_numbers_state);
     const quiet_nan_bits: u32 = 0x7FC0_0000;
     const not_a_number: f32 = @bitCast(quiet_nan_bits);
-    @memcpy(unusable_numbers_state[header_size..][0..4], asBytes(&not_a_number));
+    @memcpy(unusable_numbers_state[resident.saved_numbers_at..][0..4], asBytes(&not_a_number));
     const parameters_problem: []const u8 = resumed_learner.stateProblem(unusable_numbers_state) orelse
         return error.TestExpectedRefusal;
     try expectEqualStrings("numbers.parameters: not finite", parameters_problem);
@@ -853,7 +913,7 @@ test "robot_track_resident: a saved state resumes the same learner; another lear
     const damaged_state: []u8 = try gpa.dupe(u8, saved_state);
     defer gpa.free(damaged_state);
     const last_output_bias_index: usize = resumed_learner.kit.policyWeights().applied - 1;
-    const last_output_bias_at: usize = header_size + last_output_bias_index * @sizeOf(f32);
+    const last_output_bias_at: usize = resident.saved_numbers_at + last_output_bias_index * @sizeOf(f32);
     const exponent_byte_at: usize = last_output_bias_at + 3;
     damaged_state[exponent_byte_at] ^= 0x40;
     try resumed_learner.importState(gpa, damaged_state);
@@ -6378,4 +6438,165 @@ test "robot_track_resident: the candidates' batches at their share of the world 
         try expect(!resident.dueAtShare(update, 0.0));
         try expect(resident.dueAtShare(update, 1.0));
     }
+}
+
+test "robot_track_resident: the simulator's gradient - a round's window walked back, the policy fit to its targets" {
+    // Four of Geno on the dance - the walk back takes a body of one joint at most, which the small test humanoid is
+    // not - rounds of four decisions, the simulator's gradient teaching alone (`resident.SimulatorGradient`) with
+    // three regression steps a round, on the CPU twin. Two rounds; checked:
+    //
+    //     the counts    six policy updates, each a label update; two rounds of training; no world model update
+    //     the window    whole, no walk back failed; every gradient and target finite, the targets' rate above zero
+    //     the targets   taken from the policy alone, not from the choice: each is the policy alone moved up the
+    //                   gradient at the rate, while the choices stand the learner's spread away from the policy alone
+    //                   - the exploration, which is in no target. The round's measures are the window's: the labels'
+    //                   distance the mean square of the step as given, the offsets' root mean square the policy's
+    //     the batch     the last regression step's, read back from the kit's label rows: every row is one of the
+    //                   window's choices - its condition, the action given before it, and as its label that choice's
+    //                   target blended into the action before at the learner's filters
+    //     the weights   the policy's moved and are finite; the world model's are as they were seeded
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    // The rows' backward holds each row's inertia: the reference pose's (`rbt.contactRowsBackward`).
+    m.opt.constraint_inertia = .reference_pose;
+    const fleet: *track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 4,
+        .capacity = 32,
+        .decide_every = 2,
+        .limb_stiffness = true,
+    });
+    defer fleet.deinit();
+    const feature_count: usize = track.localSize(fleet.m.body_count);
+    const mean: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(mean);
+    const spread: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spread);
+    @memset(mean, 0.0);
+    @memset(spread, 1.0);
+    const window_decisions: u32 = 4;
+    const regression_steps: u32 = 3;
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+        .rows = 8,
+        .window = 2,
+        .hidden = 16,
+        .policy_hidden = 32,
+        .collect = window_decisions,
+        .simulator_gradient = .{ .enabled = true, .regression_steps = regression_steps },
+    });
+    defer learner.deinit();
+    host.element_count = @max(learner.data.end, learner.kit.param_count + learner.kit.policy_count);
+    const seeded: []f32 = try gpa.dupe(f32, host.readLatest(.params) orelse return error.NoReadback);
+    defer gpa.free(seeded);
+    const round_count: u32 = 2;
+    for (0..round_count) |_| {
+        learner.simulateAndTrain();
+    }
+    // The counts.
+    try expectEqual(round_count * regression_steps, learner.policy_updates);
+    try expectEqual(@as(u64, round_count * regression_steps), learner.label_updates);
+    try expectEqual(@as(u64, round_count), learner.training_rounds);
+    try expectEqual(@as(u32, 0), learner.world_updates);
+    // The window.
+    const teacher: *const resident.SimulatorTeacher = learner.simulator_teacher orelse return error.NoTeacher;
+    const window: *const @FieldType(resident.SimulatorTeacher, "window") = &teacher.window;
+    try expect(window.isFull());
+    try expectEqual(@as(u64, 0), teacher.failed_backwards);
+    try expectEqual(@as(u32, 0), teacher.statistics.nonfinite);
+    try expect(teacher.statistics.target_rate > 0);
+    try expect(teacher.statistics.mean_tracking > 0);
+    for (window.gradients, window.targets) |slope, target| {
+        try expect(zm.isFinite(slope) and zm.isFinite(target));
+    }
+    // The batch, as the last regression step left it in the kit's label rows.
+    const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const label_rows: @TypeOf(learner.kit).LabelRows = learner.kit.labelRows();
+    const row_width: usize = learner.kit.width;
+    const action_width: usize = learner.kit.actions;
+    const condition_width: usize = learner.kit.lead + learner.kit.features;
+    const offset_count: usize = track.actionSize(m);
+    try expect(offset_count < action_width);
+    // The targets, and the round's measures.
+    const rate: f32 = teacher.statistics.target_rate;
+    var exploration_squares: f64 = 0;
+    var given_step_squares: f64 = 0;
+    var offset_squares: f64 = 0;
+    for (window.records, 0..) |record, window_row| {
+        const policy_alone: []const f32 = window.policy_alone[window_row * action_width ..][0..action_width];
+        const targets: []const f32 = window.targets[window_row * action_width ..][0..action_width];
+        const slopes: []const f32 = window.gradients[window_row * action_width ..][0..action_width];
+        for (policy_alone, record.chosen, targets, slopes, 0..) |alone, choice, target, slope, number| {
+            try expectApproxEqAbs(alone + rate * slope, target, 1.0e-6);
+            const explored: f64 = choice - alone;
+            exploration_squares += explored * explored;
+            const is_offset: bool = number < offset_count;
+            const share: f32 = if (is_offset) learner.options.filter else learner.options.stiffness_filter;
+            const given_step: f64 = share * (target - alone);
+            given_step_squares += given_step * given_step;
+            if (is_offset) {
+                offset_squares += @as(f64, alone) * alone;
+            }
+        }
+    }
+    const window_numbers: f64 = @floatFromInt(window.rowCount() * action_width);
+    const offset_numbers: f64 = @floatFromInt(window.rowCount() * offset_count);
+    const exploration_spread: f32 = @floatCast(@sqrt(exploration_squares / window_numbers));
+    try expectApproxEqRel(learner.options.sigma, exploration_spread, 0.1);
+    const labels_distance: f32 = @floatCast(given_step_squares / window_numbers);
+    try expect(labels_distance > 0);
+    try expectApproxEqRel(labels_distance, teacher.measures.labels_distance, 1.0e-4);
+    const offsets_rms: f32 = @floatCast(@sqrt(offset_squares / offset_numbers));
+    try expectApproxEqRel(offsets_rms, teacher.measures.offsets_rms, 1.0e-4);
+    try expect(zm.isFinite(teacher.measures.stiffnesses_rms));
+    const expected_label: []f32 = try gpa.alloc(f32, action_width);
+    defer gpa.free(expected_label);
+    for (0..learner.kit.rows) |row| {
+        const condition: []const f32 = acts[label_rows.conditions_at + row * row_width ..][0..condition_width];
+        const label: []const f32 = acts[label_rows.labels_at + row * row_width ..][0..action_width];
+        const applied: []const f32 = acts[label_rows.applied_at + row * action_width ..][0..action_width];
+        // The window's choice this row was drawn from: the one whose condition it holds.
+        const drawn: usize = for (0..window.rowCount()) |window_row| {
+            const kept: []const f32 = window.conditions[window_row * condition_width ..][0..condition_width];
+            if (eql(f32, kept, condition)) {
+                break window_row;
+            }
+        } else return error.RowOfNoChoice;
+        const given_before: []const f32 = window.records[drawn].given_before;
+        try expect(eql(f32, given_before, applied));
+        const target: []const f32 = window.targets[drawn * action_width ..][0..action_width];
+        @memcpy(expected_label, given_before);
+        track.filterAction(learner.options.filter, target[0..offset_count], expected_label[0..offset_count]);
+        track.filterAction(learner.options.stiffness_filter, target[offset_count..], expected_label[offset_count..]);
+        try expect(eql(f32, expected_label, label));
+    }
+    // The weights: the policy's moved, every one finite; the world model's as seeded.
+    const trained: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
+    const Network = Resident(zn_mlp).Network;
+    const policy_range: Resident(zn_mlp).ParameterRange = learner.networkParameters(Network.policy) orelse
+        return error.NoPolicy;
+    const world_range: Resident(zn_mlp).ParameterRange = learner.networkParameters(Network.world_model) orelse
+        return error.NoWorldModel;
+    var policy_moved: f32 = 0;
+    const policy_now: []const f32 = trained[policy_range.first..][0..policy_range.count];
+    const policy_seeded: []const f32 = seeded[policy_range.first..][0..policy_range.count];
+    for (policy_now, policy_seeded) |now, then| {
+        try expect(zm.isFinite(now));
+        policy_moved = @max(policy_moved, @abs(now - then));
+    }
+    try expect(policy_moved > 0);
+    const world_now: []const f32 = trained[world_range.first..][0..world_range.count];
+    try expect(eql(f32, seeded[world_range.first..][0..world_range.count], world_now));
+    report.print("\n  the simulator's gradient, 2 rounds: tracking {d:.3}, rate {e:.2}, the policy moved {e:.2}; " ++
+        "the choices {d:.4} from the policy alone, the labels {e:.2} from it as given\n", .{
+        teacher.statistics.mean_tracking,
+        teacher.statistics.target_rate,
+        policy_moved,
+        exploration_spread,
+        labels_distance,
+    });
 }

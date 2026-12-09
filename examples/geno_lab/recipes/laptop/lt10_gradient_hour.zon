@@ -1,0 +1,58 @@
+// THE SIMULATOR's GRADIENT, ITS FIRST HOUR (Dec 9; nablamimic_plan.md, N4a; Simon: "you can run hour long tests to see
+// if our new code for mean flow and nablamimic works"). NablaMimic's update with the simulator the CPU's: 256 of Geno
+// on the minute and its mirror images; each round a window of 32 decisions (1.07 s) kept as the fleet steps, walked
+// back through the simulator's own adjoint for the exact gradient of the window's tracking - counted as far as each
+// character lived - in every choice the policy made; each choice's gradient clipped at 3 times its decision's median;
+// PODS's action targets a root mean square of 0.08 from the choices; the policy regressed onto them, 8 steps of 1,024
+// choices. Nothing else trains: no world model's update, no planner, no phase, no critic. From nothing.
+// THE QUESTION: does the code learn - does a policy taught by the simulator's exact gradient alone come to track?
+// THE NUMBERS: the console's line beside each progress line (the window's mean tracking a decision, of SuperMimic's 5;
+// its soft termination; the episodes that ended in it), the judge's rows (log.csv, judge.csv) and the round's times
+// (time.csv: the acting and the walk back against the regression).
+// THE BAR: none to pass - a first hour. It works if the window's tracking rises and its episodes grow longer through
+// the hour, and the judge's return rises with them; it does not if they stay where the untrained policy leaves them.
+// What an hour is here: some 3,000 decisions a second on the laptop's cores, 11 million in the hour - about 1% of the
+// decisions NablaMimic's 20 minutes take on its GPU - so a tracker of the whole minute is not expected.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the defaults.
+            .simulator_gradient = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the laptop's 16 threads: the mean flow's hours run beside this one, and the judge has its own.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn toward
+            // the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // An hour, saved every 5 minutes, judged at the judge's own rows of iterations and at the end.
+    .controls = .{ .stop_after_hours = 1.0, .save_minutes = 5 },
+}

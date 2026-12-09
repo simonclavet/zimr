@@ -54,6 +54,7 @@ const robot_policy = @import("robot_policy.zig");
 const robot_gym = @import("robot_gym.zig");
 /// The task's servo - the law a policy acts through - which Geno must be driven by unchanged (R8a).
 const robot_track = @import("robot_track.zig");
+const gradient = @import("robot_track_gradient.zig");
 const rbt = @import("robot");
 /// The stable spring both servo laws share.
 const robot_maximal = @import("robot_maximal.zig");
@@ -91,6 +92,7 @@ const isFinite = zm.isFinite;
 const atan2Rad = zm.atan2Rad;
 const int = zm.int;
 const float = zm.float;
+const pow = zm.pow;
 const float64 = zm.float64;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const radFromDeg = zm.radFromDeg;
@@ -4533,6 +4535,8 @@ const expect = std.testing.expect;
 const expectError = std.testing.expectError;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
+const expectEqualSlices = std.testing.expectEqualSlices;
 /// Geno's bind pose as a capture (`readPose`): the rest every capture is copied onto him from (`copyClip`).
 pub const bind_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_bind.bvh");
 const stance_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_stance.bvh");
@@ -11849,4 +11853,1340 @@ test "robot_geno: the copy turned around - the get-up read back is the flow's ow
         head_height,
     });
     try expect(@abs(read_head_height - head_height) < 0.1);
+}
+
+/// A CHARACTER's DECISION, PAIRED (N1d's check of `robot_track.Fleet.decisionBackward`): character 0 put back where the
+/// decision began - its state and Newton's warm start, its physics-rate filter's state, its reference's clock - then
+/// moved to the start asked, the decision taken (`decideRecorded`), and what it ends with paired with its cotangents:
+/// the positions along their tangents from the unperturbed decision's end, the velocities, the action given, the
+/// filter's state after. A decision whose steps' solves kept other rows active than the unperturbed one's is refused:
+/// it straddles a jump no derivative describes.
+const DecisionProbe = struct {
+    fleet: *robot_track.Fleet,
+    start: *const rbt.State,
+    start_clock: rbt.ReferenceClock,
+    shares: robot_track.DecisionShares,
+    record: *robot_track.DecisionRecord,
+    unperturbed: *const robot_track.DecisionRecord,
+    reference_end: []const f32,
+    end: robot_track.DecisionEndCotangents,
+    tangent: []f32,
+
+    /// The decision from the start (`positions`, `velocities`, the filter's state `applied_before`), choosing
+    /// `chosen` after `given_before`, paired with the cotangents at its end.
+    fn paired(
+        probe: *const DecisionProbe,
+        positions: []const f32,
+        velocities: []const f32,
+        chosen: []const f32,
+        given_before: []const f32,
+        applied_before: []const f32,
+    ) !f32 {
+        const fleet: *robot_track.Fleet = probe.fleet;
+        const m: *const rbt.Model = fleet.m;
+        const d: *rbt.Data = &fleet.data[0];
+        const width: usize = fleet.action_width;
+        probe.start.restore(d);
+        @memcpy(d.joint_positions, positions);
+        @memcpy(d.joint_velocities, velocities);
+        d.stage = .stale;
+        @memcpy(fleet.applied_actions[0..width], applied_before);
+        fleet.placePlayhead(0, probe.start_clock.head);
+        fleet.placements[0] = probe.start_clock.placement;
+        fleet.blends[0] = probe.start_clock.blend;
+        try fleet.decideRecorded(0, chosen, given_before, probe.shares, probe.record);
+        for (probe.record.steps, probe.unperturbed.steps) |step_record, unperturbed_step| {
+            const rows: u32 = unperturbed_step.row_count;
+            try expectEqual(rows, step_record.row_count);
+            try expect(eql(bool, unperturbed_step.active_rows[0..rows], step_record.active_rows[0..rows]));
+        }
+        rbt.differentiatePos(m, probe.tangent, probe.reference_end, d.joint_positions, 1.0);
+        var total: f32 = 0;
+        for (probe.end.positions, probe.tangent) |weight, moved| {
+            total += weight * moved;
+        }
+        for (probe.end.velocities, d.joint_velocities) |weight, velocity| {
+            total += weight * velocity;
+        }
+        for (probe.end.given, probe.record.given) |weight, given| {
+            total += weight * given;
+        }
+        for (probe.end.applied, fleet.applied_actions[0..width]) |weight, applied| {
+            total += weight * applied;
+        }
+        return total;
+    }
+};
+
+test "robot_geno: a decision backwards - the state, the choice and the actions before, by the fleet's decision (N1d)" {
+    // Geno on the dance's floor, 2 s into its 5-15 s stretch, the decision as the nights' trainer makes it: the choice
+    // blended into the action given before at 0.25 (the offsets) and 0.5 (the limbs' stiffnesses), two physics steps,
+    // the physics-rate filter at 0.8 and 0.6, the limbs' stiffness on, the floor's contacts, the servo's bound out of
+    // reach; the solve converged (a hundred rounds), so the implicit function theorem holds. Two balls' boxes drawn
+    // tight round their start in one lane - 0.02 rad - and wide in the others, so their targets are held in that lane
+    // and free in the rest. The backward's cotangents against central differences of `decideRecorded` itself along
+    // random directions in each of the decision's inputs - the positions (along their tangents, extrapolated from h and
+    // 3h as the floor's step test does), the velocities, the choice, the action given before and the filter's state
+    // before - every step's active rows the same across each difference (`DecisionProbe`). And the record replays its
+    // decision to the bit (`stepStartRemade`, then `rbt.step`).
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: robot_track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const width: usize = fleet.action_width;
+    const joint_numbers: usize = rbt.actionSize(m);
+    const dof_count: usize = m.dof_count;
+    const coordinate_count: usize = m.coordinate_count;
+    // Two balls' boxes, tight in their first lane round where the body stands.
+    var boxed: [2]u32 = undefined;
+    var boxes_made: usize = 0;
+    for (0..m.joint_count) |joint| {
+        if (boxes_made == boxed.len) {
+            break;
+        }
+        if (m.joint_type[joint] != .ball) {
+            continue;
+        }
+        const center: Quat = rbt.readJointCoordinates(m, joint, d.joint_positions).ballOrientation();
+        fleet.rotation_boxes[joint] = .{ .center = center, .low = vec(-0.02, -1.0, -1.0), .high = vec(0.02, 1.0, 1.0) };
+        boxed[boxes_made] = @intCast(joint);
+        boxes_made += 1;
+    }
+    var prng: Random.DefaultPrng = .init(83);
+    const random: Random = prng.random();
+    const ActionDraw = struct {
+        /// An action at random: the joints' offsets at `offset_spread`, the limbs' stiffnesses at `stiffness_spread`.
+        fn fill(
+            action: []f32,
+            joints: usize,
+            rng: Random,
+            offset_spread: f32,
+            stiffness_spread: f32,
+        ) void {
+            for (action, 0..) |*number, index| {
+                const spread: f32 = if (index < joints) offset_spread else stiffness_spread;
+                number.* = spread * rng.floatNorm(f32);
+            }
+        }
+    };
+    const vectors_needed: usize = 20;
+    var vectors: [vectors_needed][]f32 = undefined;
+    var made: usize = 0;
+    defer {
+        for (vectors[0..made]) |vector| {
+            gpa.free(vector);
+        }
+    }
+    const lengths = [vectors_needed]usize{
+        width,            width,            width,     width,     width,
+        width,            width,            width,     width,     coordinate_count,
+        coordinate_count, coordinate_count, dof_count, dof_count, dof_count,
+        dof_count,        dof_count,        dof_count, dof_count, dof_count,
+    };
+    for (&vectors, lengths) |*vector, length| {
+        vector.* = try gpa.alloc(f32, length);
+        made += 1;
+    }
+    const chosen: []f32 = vectors[0];
+    const given_before: []f32 = vectors[1];
+    const applied_before: []f32 = vectors[2];
+    const end_given_bar: []f32 = vectors[3];
+    const end_applied_bar: []f32 = vectors[4];
+    const chosen_bar: []f32 = vectors[5];
+    const given_before_bar: []f32 = vectors[6];
+    const applied_before_bar: []f32 = vectors[7];
+    const moved_action: []f32 = vectors[8];
+    const start_positions: []f32 = vectors[9];
+    const reference_end: []f32 = vectors[10];
+    const moved_positions: []f32 = vectors[11];
+    const start_velocities: []f32 = vectors[12];
+    const end_position_bar: []f32 = vectors[13];
+    const end_velocity_bar: []f32 = vectors[14];
+    const position_bar: []f32 = vectors[15];
+    const velocity_bar: []f32 = vectors[16];
+    const tangent: []f32 = vectors[17];
+    const direction: []f32 = vectors[18];
+    const moved_velocities: []f32 = vectors[19];
+    ActionDraw.fill(chosen, joint_numbers, random, 0.5, 0.3);
+    ActionDraw.fill(given_before, joint_numbers, random, 0.3, 0.3);
+    ActionDraw.fill(applied_before, joint_numbers, random, 0.3, 0.3);
+    ActionDraw.fill(end_given_bar, joint_numbers, random, 1.0, 1.0);
+    ActionDraw.fill(end_applied_bar, joint_numbers, random, 1.0, 1.0);
+    for (end_position_bar, end_velocity_bar) |*position_weight, *velocity_weight| {
+        position_weight.* = random.floatNorm(f32);
+        velocity_weight.* = random.floatNorm(f32);
+    }
+    // The start, kept: the state with Newton's warm start, the filter's state, the reference's clock.
+    @memcpy(fleet.applied_actions[0..width], applied_before);
+    var start: rbt.State = try .init(gpa, m);
+    defer start.deinit();
+    start.save(d);
+    @memcpy(start_positions, d.joint_positions);
+    @memcpy(start_velocities, d.joint_velocities);
+    const start_clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const shares: robot_track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    // The unperturbed decision, recorded; where it ends.
+    var unperturbed: robot_track.DecisionRecord = try .init(gpa, m, width, 2);
+    defer unperturbed.deinit(gpa);
+    var record: robot_track.DecisionRecord = try .init(gpa, m, width, 2);
+    defer record.deinit(gpa);
+    try fleet.decideRecorded(0, chosen, given_before, shares, &unperturbed);
+    @memcpy(reference_end, d.joint_positions);
+    const end_velocities: []f32 = try gpa.dupe(f32, d.joint_velocities);
+    defer gpa.free(end_velocities);
+    // The boxes hold: each boxed ball's first lane past its 0.02 rad at the decision's first step.
+    var held_balls: usize = 0;
+    for (boxed[0..boxes_made]) |joint| {
+        const unheld: []f32 = moved_positions;
+        const first_step: robot_track.DecisionRecord.StepRecord = unperturbed.steps[0];
+        const first_offsets: []const f32 = first_step.applied[0..joint_numbers];
+        rbt.applyAction(m, first_step.reference_pose, first_offsets, fleet.options.action_scale, tangent, unheld);
+        const rotation: Quat = rbt.readJointCoordinates(m, joint, unheld).ballOrientation();
+        const box: rbt.RotationBox = fleet.rotation_boxes[joint].?;
+        const lanes: Vec = rbt.rotationVectorOf(qmul(conjugate(box.center), rotation));
+        held_balls += @intFromBool(@abs(lanes[0]) > 0.02);
+    }
+    try expect(held_balls >= 1);
+    // The record replays its decision to the bit.
+    for (unperturbed.steps, 0..) |step_record, physics_step| {
+        try fleet.stepStartRemade(0, unperturbed.frame_time, step_record, 0);
+        rbt.step(m, d);
+        const is_last: bool = physics_step + 1 == unperturbed.steps.len;
+        const next_step: usize = @min(physics_step + 1, unperturbed.steps.len - 1);
+        const next_positions: []const f32 = if (is_last) reference_end else unperturbed.steps[next_step].positions;
+        const next_velocities: []const f32 = if (is_last) end_velocities else unperturbed.steps[next_step].velocities;
+        try expectEqualSlices(f32, next_positions, d.joint_positions);
+        try expectEqualSlices(f32, next_velocities, d.joint_velocities);
+    }
+    // The backward.
+    var scratch: robot_track.DecisionAdjointScratch = try .init(gpa, m, width);
+    defer scratch.deinit(gpa);
+    const at_end: robot_track.DecisionEndCotangents = .{
+        .positions = end_position_bar,
+        .velocities = end_velocity_bar,
+        .given = end_given_bar,
+        .applied = end_applied_bar,
+    };
+    try fleet.decisionBackward(0, &unperturbed, shares, at_end, &scratch, .{
+        .positions = position_bar,
+        .velocities = velocity_bar,
+        .chosen = chosen_bar,
+        .given_before = given_before_bar,
+        .applied_before = applied_before_bar,
+    });
+    const probe: DecisionProbe = .{
+        .fleet = fleet,
+        .start = &start,
+        .start_clock = start_clock,
+        .shares = shares,
+        .record = &record,
+        .unperturbed = &unperturbed,
+        .reference_end = reference_end,
+        .end = at_end,
+        .tangent = tangent,
+    };
+    // Central differences along random directions, input by input, each extrapolated from steps of h and 3h - the
+    // contacts curve the decision in the positions, and Newton's f32 rounding (some 2.5e-4 m/s^2 of a*, N1c) is a
+    // large share of a small derivative's difference at a small step: the velocities' and the actions' derivatives are
+    // a hundred times the positions' smaller, so their steps are a hundred times larger.
+    const Input = enum { positions, velocities, chosen, given_before, applied_before };
+    const directions_each: usize = 3;
+    const position_step: f32 = 1.0e-4;
+    const other_step: f32 = 1.0e-2;
+    var all_agree: bool = true;
+    for ([_]Input{ .positions, .velocities, .chosen, .given_before, .applied_before }) |input| {
+        const input_length: usize = switch (input) {
+            .positions, .velocities => dof_count,
+            .chosen, .given_before, .applied_before => width,
+        };
+        const exact_bar: []const f32 = switch (input) {
+            .positions => position_bar,
+            .velocities => velocity_bar,
+            .chosen => chosen_bar,
+            .given_before => given_before_bar,
+            .applied_before => applied_before_bar,
+        };
+        var exacts: [directions_each]f32 = undefined;
+        var differences: [directions_each]f32 = undefined;
+        for (&exacts, &differences) |*exact, *difference| {
+            const along: []f32 = direction[0..input_length];
+            var length_squared: f32 = 0;
+            for (along) |*component| {
+                component.* = random.floatNorm(f32);
+                length_squared += component.* * component.*;
+            }
+            exact.* = 0;
+            for (along, exact_bar[0..input_length]) |*component, bar| {
+                component.* /= @sqrt(length_squared);
+                exact.* += component.* * bar;
+            }
+            const step_size: f32 = if (input == .positions) position_step else other_step;
+            var central: [2]f32 = undefined;
+            for (&central, [2]f32{ step_size, 3.0 * step_size }) |*one, size| {
+                var sides: [2]f32 = undefined;
+                for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
+                    @memcpy(moved_positions, start_positions);
+                    @memcpy(moved_velocities, start_velocities);
+                    var moved_chosen: []const f32 = chosen;
+                    var moved_given_before: []const f32 = given_before;
+                    var moved_applied_before: []const f32 = applied_before;
+                    switch (input) {
+                        .positions => rbt.integratePos(m, moved_positions, along, sign * size),
+                        .velocities => for (moved_velocities, along) |*velocity, component| {
+                            velocity.* += sign * size * component;
+                        },
+                        .chosen, .given_before, .applied_before => {
+                            const base: []const f32 = switch (input) {
+                                .chosen => chosen,
+                                .given_before => given_before,
+                                else => applied_before,
+                            };
+                            for (moved_action, base, along) |*number, at, component| {
+                                number.* = at + sign * size * component;
+                            }
+                            switch (input) {
+                                .chosen => moved_chosen = moved_action,
+                                .given_before => moved_given_before = moved_action,
+                                else => moved_applied_before = moved_action,
+                            }
+                        },
+                    }
+                    side.* = try probe.paired(
+                        moved_positions,
+                        moved_velocities,
+                        moved_chosen,
+                        moved_given_before,
+                        moved_applied_before,
+                    );
+                }
+                one.* = (sides[0] - sides[1]) / (2.0 * size);
+            }
+            difference.* = (9.0 * central[0] - central[1]) / 8.0;
+        }
+        var largest: f32 = 0;
+        for (differences) |value| {
+            largest = @max(largest, @abs(value));
+        }
+        report.print("\n  N1d {t}: exact {d:.5} {d:.5} {d:.5}, differences {d:.5} {d:.5} {d:.5}", .{
+            input,
+            exacts[0],
+            exacts[1],
+            exacts[2],
+            differences[0],
+            differences[1],
+            differences[2],
+        });
+        // The solve's f32 rounding is the floor: the filter's state before, its derivatives the smallest at 0.2, agrees
+        // within 0.26% of its largest where every other input agrees within 0.15% (measured at this seed).
+        const bar: f32 = 5.0e-3;
+        all_agree = all_agree and largest > 1.0e-3;
+        for (exacts, differences) |exact, difference| {
+            all_agree = all_agree and @abs(difference - exact) <= bar * largest;
+        }
+    }
+    try expect(all_agree);
+}
+
+/// A WINDOW's DECISIONS, PAIRED (N2's check of `robot_track.Fleet.windowBackward`): character 0 put back where the
+/// window began, as `DecisionProbe` puts it, its decisions taken again from the choices asked - each on its own record,
+/// each step's solve keeping the unperturbed window's active rows - and the window's objective returned: SuperMimic's
+/// tracking after each decision, discounted from the first (`trackingGradient`'s total).
+const WindowProbe = struct {
+    fleet: *robot_track.Fleet,
+    start: *const rbt.State,
+    start_clock: rbt.ReferenceClock,
+    shares: robot_track.DecisionShares,
+    discount: f32,
+    records: []robot_track.DecisionRecord,
+    unperturbed: []const robot_track.DecisionRecord,
+    tracking: *robot_track.TrackingAdjointScratch,
+    position_scratch: []f32,
+    velocity_scratch: []f32,
+
+    /// The window from the start (`positions`, `velocities`, the filter's state `applied_before`), choosing each
+    /// decision's row of `choices` after `given_before`: its discounted tracking.
+    fn paired(
+        probe: *const WindowProbe,
+        positions: []const f32,
+        velocities: []const f32,
+        choices: []const f32,
+        given_before: []const f32,
+        applied_before: []const f32,
+    ) !f32 {
+        const fleet: *robot_track.Fleet = probe.fleet;
+        const d: *rbt.Data = &fleet.data[0];
+        const width: usize = fleet.action_width;
+        probe.start.restore(d);
+        @memcpy(d.joint_positions, positions);
+        @memcpy(d.joint_velocities, velocities);
+        d.stage = .stale;
+        @memcpy(fleet.applied_actions[0..width], applied_before);
+        fleet.placePlayhead(0, probe.start_clock.head);
+        fleet.placements[0] = probe.start_clock.placement;
+        fleet.blends[0] = probe.start_clock.blend;
+        var objective: f32 = 0;
+        var given_last: []const f32 = given_before;
+        for (probe.records, probe.unperturbed, 0..) |*record, *unperturbed, decision| {
+            const chosen: []const f32 = choices[decision * width ..][0..width];
+            try fleet.decideRecorded(0, chosen, given_last, probe.shares, record);
+            for (record.steps, unperturbed.steps) |step_record, unperturbed_step| {
+                const rows: u32 = unperturbed_step.row_count;
+                try expectEqual(rows, step_record.row_count);
+                try expect(eql(bool, unperturbed_step.active_rows[0..rows], step_record.active_rows[0..rows]));
+            }
+            const tracked: f32 =
+                fleet.trackingGradient(0, probe.tracking, probe.position_scratch, probe.velocity_scratch);
+            objective += pow(probe.discount, float(decision)) * tracked;
+            given_last = record.given;
+        }
+        return objective;
+    }
+};
+
+test "robot_geno: a window's action gradient - SuperMimic's tracking after each decision, back through them (N2)" {
+    // Geno as N1d's test takes it - the dance's floor 2 s into its 5-15 s stretch, the solve converged so that the
+    // implicit function theorem holds, the choice blended at 0.25 and 0.5, the physics-rate filter at 0.8 and 0.6 -
+    // now three decisions of random choices: the window's objective, the tracking after each decision discounted at
+    // the policy's 0.983 (`resident.Options.policy_discount`), its gradient by each decision's tracking gradient
+    // (`trackingGradient`: SuperMimic's backward, then the bodies' states to q and v) carried back through the
+    // decisions (`windowBackward`). Against central differences of the decisions taken again (`WindowProbe`), along
+    // random directions in: every choice at once; the first decision's alone, whose gradient crosses every carry; the
+    // start's state, the action given before it and the filter's state - each extrapolated from h and 3h as N1d's.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: robot_track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const width: usize = fleet.action_width;
+    const joint_numbers: usize = rbt.actionSize(m);
+    const dof_count: usize = m.dof_count;
+    const coordinate_count: usize = m.coordinate_count;
+    const decision_count: usize = 3;
+    const discount: f32 = 0.983;
+    const shares: robot_track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    var prng: Random.DefaultPrng = .init(89);
+    const random: Random = prng.random();
+    // Every buffer the test reads or writes, by its length.
+    const Buffer = enum {
+        choices,
+        choices_bar,
+        moved_choices,
+        given_before,
+        applied_before,
+        given_before_bar,
+        applied_before_bar,
+        moved_action,
+        start_positions,
+        moved_positions,
+        start_velocities,
+        moved_velocities,
+        position_bar,
+        velocity_bar,
+        end_positions,
+        end_velocities,
+        position_scratch,
+        velocity_scratch,
+        direction,
+    };
+    var buffers: std.EnumArray(Buffer, []f32) = .initUndefined();
+    var made: usize = 0;
+    defer {
+        for (buffers.values[0..made]) |buffer| {
+            gpa.free(buffer);
+        }
+    }
+    for (std.enums.values(Buffer)) |buffer| {
+        const buffer_length: usize = switch (buffer) {
+            .choices, .choices_bar, .moved_choices, .direction => decision_count * width,
+            .given_before, .applied_before, .given_before_bar, .applied_before_bar, .moved_action => width,
+            .start_positions, .moved_positions => coordinate_count,
+            .end_positions, .end_velocities => decision_count * dof_count,
+            else => dof_count,
+        };
+        buffers.set(buffer, try gpa.alloc(f32, buffer_length));
+        made += 1;
+    }
+    const choices: []f32 = buffers.get(.choices);
+    const given_before: []f32 = buffers.get(.given_before);
+    const applied_before: []f32 = buffers.get(.applied_before);
+    for (choices, 0..) |*number, index| {
+        const is_offset: bool = index % width < joint_numbers;
+        number.* = (if (is_offset) @as(f32, 0.5) else 0.3) * random.floatNorm(f32);
+    }
+    for (given_before, applied_before) |*given, *applied| {
+        given.* = 0.3 * random.floatNorm(f32);
+        applied.* = 0.3 * random.floatNorm(f32);
+    }
+    // The start, kept: the state with Newton's warm start, the filter's state, the reference's clock.
+    @memcpy(fleet.applied_actions[0..width], applied_before);
+    var start: rbt.State = try .init(gpa, m);
+    defer start.deinit();
+    start.save(d);
+    const start_positions: []f32 = buffers.get(.start_positions);
+    const start_velocities: []f32 = buffers.get(.start_velocities);
+    @memcpy(start_positions, d.joint_positions);
+    @memcpy(start_velocities, d.joint_velocities);
+    const start_clock: rbt.ReferenceClock = fleet.clockOf(0);
+    // The unperturbed window, recorded, each decision's tracking gradient at its end.
+    var records: [decision_count]robot_track.DecisionRecord = undefined;
+    var unperturbed: [decision_count]robot_track.DecisionRecord = undefined;
+    var records_made: usize = 0;
+    defer {
+        for (records[0..records_made], unperturbed[0..records_made]) |*record, *kept| {
+            record.deinit(gpa);
+            kept.deinit(gpa);
+        }
+    }
+    for (&records, &unperturbed) |*record, *kept| {
+        record.* = try robot_track.DecisionRecord.init(gpa, m, width, 2);
+        kept.* = robot_track.DecisionRecord.init(gpa, m, width, 2) catch |err| {
+            record.deinit(gpa);
+            return err;
+        };
+        records_made += 1;
+    }
+    var tracking: robot_track.TrackingAdjointScratch = try .init(gpa, m);
+    defer tracking.deinit(gpa);
+    const end_positions: []f32 = buffers.get(.end_positions);
+    const end_velocities: []f32 = buffers.get(.end_velocities);
+    var given_last: []const f32 = given_before;
+    var tracked_objective: f32 = 0;
+    for (&unperturbed, 0..) |*kept, decision| {
+        try fleet.decideRecorded(0, choices[decision * width ..][0..width], given_last, shares, kept);
+        const end_position_row: []f32 = end_positions[decision * dof_count ..][0..dof_count];
+        const end_velocity_row: []f32 = end_velocities[decision * dof_count ..][0..dof_count];
+        const tracked: f32 = fleet.trackingGradient(0, &tracking, end_position_row, end_velocity_row);
+        // The character tracks: SuperMimic's total, 5 at most - four body terms at 1, two root terms at 0.5 - above
+        // half of it after every decision.
+        try expect(tracked > 2.5);
+        tracked_objective += pow(discount, float(decision)) * tracked;
+        given_last = kept.given;
+    }
+    // The backward.
+    var window: robot_track.WindowAdjointScratch = try .init(gpa, m, width);
+    defer window.deinit(gpa);
+    const choices_bar: []f32 = buffers.get(.choices_bar);
+    const position_bar: []f32 = buffers.get(.position_bar);
+    const velocity_bar: []f32 = buffers.get(.velocity_bar);
+    const given_before_bar: []f32 = buffers.get(.given_before_bar);
+    const applied_before_bar: []f32 = buffers.get(.applied_before_bar);
+    try fleet.windowBackward(0, &unperturbed, end_positions, end_velocities, discount, shares, &window, choices_bar, .{
+        .positions = position_bar,
+        .velocities = velocity_bar,
+        .given_before = given_before_bar,
+        .applied_before = applied_before_bar,
+    });
+    const probe: WindowProbe = .{
+        .fleet = fleet,
+        .start = &start,
+        .start_clock = start_clock,
+        .shares = shares,
+        .discount = discount,
+        .records = &records,
+        .unperturbed = &unperturbed,
+        .tracking = &tracking,
+        .position_scratch = buffers.get(.position_scratch),
+        .velocity_scratch = buffers.get(.velocity_scratch),
+    };
+    // The window taken again unperturbed gives the objective it gave.
+    const replayed: f32 = try probe.paired(start_positions, start_velocities, choices, given_before, applied_before);
+    try expectEqual(tracked_objective, replayed);
+    const Input = enum { choices, first_choice, positions, velocities, given_before, applied_before };
+    const directions_each: usize = 2;
+    // The steps as N1d's, but the filter's state's: it reaches the window at a fifth of the given action's share
+    // (1 - 0.8), so its derivatives are five times smaller and an f32 step of 1e-2 leaves them at the objective's
+    // rounding (a few ulps of J, some 12, over 2h: 8e-5) - five times the step, five times above it.
+    const position_step: f32 = 1.0e-4;
+    const other_step: f32 = 1.0e-2;
+    const filter_step: f32 = 5.0e-2;
+    const moved_positions: []f32 = buffers.get(.moved_positions);
+    const moved_velocities: []f32 = buffers.get(.moved_velocities);
+    const moved_choices: []f32 = buffers.get(.moved_choices);
+    const moved_action: []f32 = buffers.get(.moved_action);
+    const direction: []f32 = buffers.get(.direction);
+    var all_agree: bool = true;
+    for (std.enums.values(Input)) |input| {
+        const input_length: usize = switch (input) {
+            .choices => decision_count * width,
+            .first_choice, .given_before, .applied_before => width,
+            .positions, .velocities => dof_count,
+        };
+        const exact_bar: []const f32 = switch (input) {
+            .choices, .first_choice => choices_bar,
+            .positions => position_bar,
+            .velocities => velocity_bar,
+            .given_before => given_before_bar,
+            .applied_before => applied_before_bar,
+        };
+        var exacts: [directions_each]f32 = undefined;
+        var differences: [directions_each]f32 = undefined;
+        for (&exacts, &differences) |*exact, *difference| {
+            const along: []f32 = direction[0..input_length];
+            var length_squared: f32 = 0;
+            for (along) |*component| {
+                component.* = random.floatNorm(f32);
+                length_squared += component.* * component.*;
+            }
+            exact.* = 0;
+            for (along, exact_bar[0..input_length]) |*component, bar| {
+                component.* /= @sqrt(length_squared);
+                exact.* += component.* * bar;
+            }
+            const step_size: f32 = switch (input) {
+                .positions => position_step,
+                .applied_before => filter_step,
+                else => other_step,
+            };
+            var central: [2]f32 = undefined;
+            for (&central, [2]f32{ step_size, 3.0 * step_size }) |*one, size| {
+                var sides: [2]f32 = undefined;
+                for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
+                    @memcpy(moved_positions, start_positions);
+                    @memcpy(moved_velocities, start_velocities);
+                    @memcpy(moved_choices, choices);
+                    var moved_given_before: []const f32 = given_before;
+                    var moved_applied_before: []const f32 = applied_before;
+                    switch (input) {
+                        .choices, .first_choice => for (moved_choices[0..input_length], along) |*number, component| {
+                            number.* += sign * size * component;
+                        },
+                        .positions => rbt.integratePos(m, moved_positions, along, sign * size),
+                        .velocities => for (moved_velocities, along) |*velocity, component| {
+                            velocity.* += sign * size * component;
+                        },
+                        .given_before, .applied_before => {
+                            const base: []const f32 = if (input == .given_before) given_before else applied_before;
+                            for (moved_action, base, along) |*number, at, component| {
+                                number.* = at + sign * size * component;
+                            }
+                            if (input == .given_before) {
+                                moved_given_before = moved_action;
+                            } else {
+                                moved_applied_before = moved_action;
+                            }
+                        },
+                    }
+                    side.* = try probe.paired(
+                        moved_positions,
+                        moved_velocities,
+                        moved_choices,
+                        moved_given_before,
+                        moved_applied_before,
+                    );
+                }
+                one.* = (sides[0] - sides[1]) / (2.0 * size);
+            }
+            difference.* = (9.0 * central[0] - central[1]) / 8.0;
+        }
+        var largest: f32 = 0;
+        for (differences) |value| {
+            largest = @max(largest, @abs(value));
+        }
+        report.print("\n  N2 window {t}: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}", .{
+            input,
+            exacts[0],
+            exacts[1],
+            differences[0],
+            differences[1],
+        });
+        const bar: f32 = 5.0e-3;
+        all_agree = all_agree and largest > 1.0e-3;
+        for (exacts, differences) |exact, difference| {
+            all_agree = all_agree and @abs(difference - exact) <= bar * largest;
+        }
+    }
+    try expect(all_agree);
+}
+
+/// A LEARNER's HALF OF A WINDOW, FOR ITS TESTS (`gradient.Window`): the action each character was given last, which its
+/// next choice is blended into at the decision's shares and which an ended episode forgets - as the resident learner
+/// keeps it.
+const WindowGiven = struct {
+    given: []f32,
+    width: usize,
+    joint_numbers: usize,
+    shares: robot_track.DecisionShares,
+
+    /// Character `character`'s action.
+    fn of(kept: WindowGiven, character: usize) []f32 {
+        return kept.given[character * kept.width ..][0..kept.width];
+    }
+
+    /// `chosen` blended into character `character`'s action (`rbt.givenAtDecision`).
+    fn give(
+        kept: WindowGiven,
+        character: usize,
+        chosen: []const f32,
+    ) void {
+        for (kept.of(character), chosen, 0..) |*given, choice, number| {
+            given.* = rbt.givenAtDecision(choice, given.*, kept.shares.of(number, kept.joint_numbers));
+        }
+    }
+
+    /// A choice drawn as N2's test draws one: the joints' offsets at half a unit, the stiffnesses at 0.3.
+    fn draw(
+        kept: WindowGiven,
+        random: Random,
+        chosen: []f32,
+    ) void {
+        for (chosen, 0..) |*number, index| {
+            const is_offset: bool = index < kept.joint_numbers;
+            number.* = (if (is_offset) @as(f32, 0.5) else 0.3) * random.floatNorm(f32);
+        }
+    }
+};
+
+test "robot_geno: a window of the fleet's own steps - kept, cut where episodes end, walked back (N4a)" {
+    // Three characters on the dance, their physics in two tasks on threads, episodes capped at three decisions, so a
+    // window of four decisions holds, for each, a piece of three and a piece of one. A twin fleet takes the same
+    // actions and is never recorded or walked back. Checked, in order:
+    //
+    //     the pieces      every episode ended at its third decision and nowhere else
+    //     the put-back    the backward leaves each character's state and Newton's warm start as they stood, and the
+    //                     fleet's next decision lands where the twin's does, to the bit
+    //     the gradients   each piece's are `windowBackward`'s over the same records (N2's function), to the bit - the
+    //                     objective here the discounted tracking alone
+    //     the records     a first decision taken again by `decideRecorded` from its saved start writes the record the
+    //                     fleet's step wrote, and its end's tracking and soft termination, with their gradients, are
+    //                     the ones the step kept
+    //     the targets     PODS's, taken from the policy alone - here half of each choice, the other half standing for
+    //                     its exploration: each is the policy alone moved up its choice's gradient at the rate, their
+    //                     root mean square distance from the policy alone is the step asked, none further than
+    //                     sqrt(2) x 3 steps
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    // The model as the backward takes it (N2's test): each row's inertia the reference pose's, the solve converged.
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: robot_track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const character_count: usize = 3;
+    const task_count: usize = 2;
+    const episode_cap: u32 = 3;
+    const fleet_options: robot_track.Fleet.Options = .{
+        .envs = character_count,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+        .physics_threads = task_count,
+        .max_steps = episode_cap,
+    };
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, fleet_options);
+    defer fleet.deinit();
+    const twin: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, fleet_options);
+    defer twin.deinit();
+    fleet.physics_io = threaded.io();
+    twin.physics_io = threaded.io();
+    const start_frames: [character_count]usize = .{ 120, 150, 200 };
+    for (start_frames, 0..) |frame, character| {
+        fleet.startAt(character, 0, frame);
+        twin.startAt(character, 0, frame);
+    }
+    const width: usize = fleet.action_width;
+    const dof_count: usize = m.dof_count;
+    const decision_count: u32 = 4;
+    const discount: f32 = 0.983;
+    const shares: robot_track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    const window_sizes: gradient.Sizes = .{
+        .characters = character_count,
+        .action_width = width,
+        .condition_width = 0,
+        .physics_steps = fleet.options.decide_every,
+        .tasks = task_count,
+    };
+    const window_options: gradient.Options = .{
+        .decisions = decision_count,
+        .discount = discount,
+        .counts_survival = false,
+    };
+    var window: gradient.Window = try .init(gpa, m, window_sizes, window_options);
+    defer window.deinit();
+    // Each character's start, kept for the records' check: its state, its reference's clock, its filter's state.
+    var starts: [character_count]rbt.State = undefined;
+    var starts_made: usize = 0;
+    defer {
+        for (starts[0..starts_made]) |*start| {
+            start.deinit();
+        }
+    }
+    var start_clocks: [character_count]rbt.ReferenceClock = undefined;
+    for (&starts, &start_clocks, 0..) |*start, *clock, character| {
+        start.* = try rbt.State.init(gpa, m);
+        starts_made += 1;
+        start.save(&fleet.data[character]);
+        clock.* = fleet.clockOf(character);
+    }
+    const start_applied: []f32 = try gpa.dupe(f32, fleet.applied_actions);
+    defer gpa.free(start_applied);
+    // The window, as a learner rolls it.
+    var prng: Random.DefaultPrng = .init(97);
+    const random: Random = prng.random();
+    const given: []f32 = try gpa.alloc(f32, character_count * width);
+    defer gpa.free(given);
+    @memset(given, 0);
+    const chosen: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(chosen);
+    const policy_alone: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(policy_alone);
+    const alone_share: f32 = 0.5;
+    const kept: WindowGiven = .{
+        .given = given,
+        .width = width,
+        .joint_numbers = rbt.actionSize(m),
+        .shares = shares,
+    };
+    window.begin();
+    for (0..decision_count) |decision| {
+        for (0..character_count) |character| {
+            kept.draw(random, chosen);
+            for (policy_alone, chosen) |*alone, choice| {
+                alone.* = alone_share * choice;
+            }
+            window.keepChoice(decision, character, .{
+                .policy_alone = policy_alone,
+                .chosen = chosen,
+                .given_before = kept.of(character),
+                .goal = &.{},
+                .state = &.{},
+            });
+            kept.give(character, chosen);
+        }
+        fleet.recording = window.recordingOf(decision);
+        _ = fleet.step(given);
+        fleet.recording = null;
+        _ = twin.step(given);
+        window.keepEnds(decision, fleet.dones);
+        // The pieces: every episode ended at the cap, its third decision.
+        const ends_here: bool = decision + 1 == episode_cap;
+        for (fleet.dones, 0..) |ended, character| {
+            try expectEqual(ends_here, ended);
+            if (ended) {
+                @memset(kept.of(character), 0);
+            }
+        }
+    }
+    // The put-back: the backward leaves every character where it stood.
+    const stood_positions: []f32 = try gpa.alloc(f32, character_count * m.coordinate_count);
+    defer gpa.free(stood_positions);
+    const stood_velocities: []f32 = try gpa.alloc(f32, 2 * character_count * dof_count);
+    defer gpa.free(stood_velocities);
+    for (0..character_count) |character| {
+        const d: *const rbt.Data = &fleet.data[character];
+        @memcpy(stood_positions[character * m.coordinate_count ..][0..m.coordinate_count], d.joint_positions);
+        @memcpy(stood_velocities[2 * character * dof_count ..][0..dof_count], d.joint_velocities);
+        @memcpy(stood_velocities[(2 * character + 1) * dof_count ..][0..dof_count], d.warmstart_accelerations);
+    }
+    try window.backward(fleet, shares);
+    try expectEqual(@as(f32, 0), window.aliveValue());
+    for (0..character_count) |character| {
+        const d: *const rbt.Data = &fleet.data[character];
+        const positions: []const f32 = stood_positions[character * m.coordinate_count ..][0..m.coordinate_count];
+        const velocities: []const f32 = stood_velocities[2 * character * dof_count ..][0..dof_count];
+        const warm_start: []const f32 = stood_velocities[(2 * character + 1) * dof_count ..][0..dof_count];
+        try expect(eql(f32, positions, d.joint_positions));
+        try expect(eql(f32, velocities, d.joint_velocities));
+        try expect(eql(f32, warm_start, d.warmstart_accelerations));
+        try expect(d.stage.atLeast(.velocity));
+    }
+    // And the fleet's next decision lands where the twin's does, which never walked back.
+    for (0..character_count) |character| {
+        kept.draw(random, chosen);
+        kept.give(character, chosen);
+    }
+    _ = fleet.step(given);
+    _ = twin.step(given);
+    for (fleet.data[0..character_count], twin.data[0..character_count]) |*walked, *never_walked| {
+        try expect(eql(f32, walked.joint_positions, never_walked.joint_positions));
+        try expect(eql(f32, walked.joint_velocities, never_walked.joint_velocities));
+    }
+    // The gradients: each piece's are `windowBackward`'s over the same records.
+    var adjoint: robot_track.WindowAdjointScratch = try .init(gpa, m, width);
+    defer adjoint.deinit(gpa);
+    const piece_numbers: []f32 = try gpa.alloc(f32, decision_count * (2 * dof_count + width) + 2 * (dof_count + width));
+    defer gpa.free(piece_numbers);
+    const end_positions: []f32 = piece_numbers[0 .. decision_count * dof_count];
+    const end_velocities: []f32 = piece_numbers[decision_count * dof_count ..][0 .. decision_count * dof_count];
+    const choices_bar: []f32 = piece_numbers[2 * decision_count * dof_count ..][0 .. decision_count * width];
+    const start_numbers: []f32 = piece_numbers[decision_count * (2 * dof_count + width) ..];
+    var piece_records: [decision_count]robot_track.DecisionRecord = undefined;
+    const pieces: [2][2]usize = .{ .{ 0, episode_cap }, .{ episode_cap, decision_count - episode_cap } };
+    for (0..character_count) |character| {
+        for (pieces) |piece| {
+            const first: usize = piece[0];
+            const count: usize = piece[1];
+            for (0..count) |step| {
+                const row: usize = window.rowOf(first + step, character);
+                piece_records[step] = window.records[row];
+                const tracking_positions: []const f32 = window.tracking_positions[row * dof_count ..][0..dof_count];
+                const tracking_velocities: []const f32 = window.tracking_velocities[row * dof_count ..][0..dof_count];
+                @memcpy(end_positions[step * dof_count ..][0..dof_count], tracking_positions);
+                @memcpy(end_velocities[step * dof_count ..][0..dof_count], tracking_velocities);
+            }
+            try fleet.windowBackward(
+                character,
+                piece_records[0..count],
+                end_positions[0 .. count * dof_count],
+                end_velocities[0 .. count * dof_count],
+                discount,
+                shares,
+                &adjoint,
+                choices_bar[0 .. count * width],
+                .{
+                    .positions = start_numbers[0..dof_count],
+                    .velocities = start_numbers[dof_count..][0..dof_count],
+                    .given_before = start_numbers[2 * dof_count ..][0..width],
+                    .applied_before = start_numbers[2 * dof_count + width ..][0..width],
+                },
+            );
+            for (0..count) |step| {
+                const row: usize = window.rowOf(first + step, character);
+                const walked: []const f32 = window.gradients[row * width ..][0..width];
+                try expect(eql(f32, choices_bar[step * width ..][0..width], walked));
+            }
+        }
+    }
+    // The records: a first decision taken again from its start is the record the fleet's step wrote.
+    var replayed: robot_track.DecisionRecord = try .init(gpa, m, width, fleet.options.decide_every);
+    defer replayed.deinit(gpa);
+    var tracking: robot_track.TrackingAdjointScratch = try .init(gpa, m);
+    defer tracking.deinit(gpa);
+    const no_action: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(no_action);
+    @memset(no_action, 0);
+    const position_bar: []f32 = start_numbers[0..dof_count];
+    const velocity_bar: []f32 = start_numbers[dof_count..][0..dof_count];
+    for (0..character_count) |character| {
+        const row: usize = window.rowOf(0, character);
+        const stepped: *const robot_track.DecisionRecord = &window.records[row];
+        starts[character].restore(&fleet.data[character]);
+        @memcpy(fleet.applied_actions[character * width ..][0..width], start_applied[character * width ..][0..width]);
+        fleet.placePlayhead(character, start_clocks[character].head);
+        fleet.placements[character] = start_clocks[character].placement;
+        fleet.blends[character] = start_clocks[character].blend;
+        try fleet.decideRecorded(character, stepped.chosen, no_action, shares, &replayed);
+        try expect(eql(f32, stepped.numbers, replayed.numbers));
+        try expectEqual(stepped.frame_time, replayed.frame_time);
+        for (stepped.steps, replayed.steps) |stepped_step, replayed_step| {
+            const rows: u32 = stepped_step.row_count;
+            try expectEqual(rows, replayed_step.row_count);
+            try expect(eql(bool, stepped_step.active_rows[0..rows], replayed_step.active_rows[0..rows]));
+        }
+        const tracked: f32 = fleet.trackingGradient(character, &tracking, position_bar, velocity_bar);
+        try expectEqual(window.tracking[row], tracked);
+        try expect(eql(f32, window.tracking_positions[row * dof_count ..][0..dof_count], position_bar));
+        try expect(eql(f32, window.tracking_velocities[row * dof_count ..][0..dof_count], velocity_bar));
+        const fallen: f32 = fleet.softTerminationGradient(character, &tracking, position_bar, velocity_bar);
+        try expectEqual(window.termination[row], fallen);
+        try expect(eql(f32, window.termination_positions[row * dof_count ..][0..dof_count], position_bar));
+        try expect(eql(f32, window.termination_velocities[row * dof_count ..][0..dof_count], velocity_bar));
+        // The character tracks: SuperMimic's total above half of its 5, its fall far off.
+        try expect(tracked > 2.5);
+        try expect(fallen < 0.01);
+    }
+    // The targets: the policy alone - half the choice the fleet took - moved up the choice's gradient at the rate; a
+    // root mean square of the step from the policy alone, none further than sqrt(2) x 3 steps.
+    const statistics: gradient.Statistics = window.makeTargets();
+    try expect(statistics.target_rate > 0);
+    try expectEqual(@as(u32, character_count), statistics.episodes_ended);
+    var distance_squares: f64 = 0;
+    var furthest: f32 = 0;
+    for (window.records, 0..) |record, row| {
+        const targets: []const f32 = window.targets[row * width ..][0..width];
+        const kept_alone: []const f32 = window.policy_alone[row * width ..][0..width];
+        const slopes: []const f32 = window.gradients[row * width ..][0..width];
+        var squares: f32 = 0;
+        for (targets, kept_alone, record.chosen, slopes) |target, alone, choice, slope| {
+            try expectEqual(alone_share * choice, alone);
+            try expectApproxEqAbs(alone + statistics.target_rate * slope, target, 1.0e-6);
+            squares += (target - alone) * (target - alone);
+        }
+        distance_squares += squares;
+        furthest = @max(furthest, @sqrt(squares));
+    }
+    const row_count: f64 = @floatFromInt(window.rowCount());
+    const root_mean_square: f32 = @floatCast(@sqrt(distance_squares / row_count));
+    const step_asked: f32 = window_options.target_step;
+    try expectApproxEqRel(step_asked, root_mean_square, 1.0e-4);
+    try expect(furthest <= @sqrt(2.0) * window_options.clip_ratio * step_asked * 1.0001);
+    report.print("\n  N4a window: {d} choices clipped of {d}, their targets at most {d:.4} away (step {d:.3})", .{
+        statistics.clipped,
+        window.rowCount(),
+        furthest,
+        step_asked,
+    });
+}
+
+/// A WINDOW's OBJECTIVE WITH SURVIVAL, PAIRED (N4a's check of `gradient.Window.backward`): character 0 put back where
+/// the window began, its decisions taken again from the choices asked (`decideRecorded`), each on a record of the
+/// probe's own, and the objective returned - SuperMimic's equation 1 written out: each decision's tracking,
+/// discounted, counted at the survival up to it, and `alive_value`, discounted past the last decision, at the
+/// survival past it. A decision whose steps meet the floor is refused: the test is of a character in flight.
+const SurvivalProbe = struct {
+    fleet: *robot_track.Fleet,
+    start: *const rbt.State,
+    start_clock: rbt.ReferenceClock,
+    start_applied: []const f32,
+    no_action: []const f32,
+    shares: robot_track.DecisionShares,
+    discount: f32,
+    alive_value: f32,
+    records: []robot_track.DecisionRecord,
+    tracking: *robot_track.TrackingAdjointScratch,
+    position_scratch: []f32,
+    velocity_scratch: []f32,
+
+    fn objective(probe: *const SurvivalProbe, choices: []const f32) !f32 {
+        const fleet: *robot_track.Fleet = probe.fleet;
+        const width: usize = fleet.action_width;
+        probe.start.restore(&fleet.data[0]);
+        @memcpy(fleet.applied_actions[0..width], probe.start_applied);
+        fleet.placePlayhead(0, probe.start_clock.head);
+        fleet.placements[0] = probe.start_clock.placement;
+        fleet.blends[0] = probe.start_clock.blend;
+        var total: f32 = 0;
+        var alive: f32 = 1;
+        var given_last: []const f32 = probe.no_action;
+        for (probe.records, 0..) |*record, decision| {
+            try fleet.decideRecorded(0, choices[decision * width ..][0..width], given_last, probe.shares, record);
+            for (record.steps) |step_record| {
+                try expectEqual(@as(u32, 0), step_record.row_count);
+            }
+            const positions: []f32 = probe.position_scratch;
+            const velocities: []f32 = probe.velocity_scratch;
+            const tracked: f32 = fleet.trackingGradient(0, probe.tracking, positions, velocities);
+            const fallen: f32 = fleet.softTerminationGradient(0, probe.tracking, positions, velocities);
+            total += alive * pow(probe.discount, float(decision)) * tracked;
+            alive *= 1.0 - fallen;
+            given_last = record.given;
+        }
+        total += alive * pow(probe.discount, float(probe.records.len)) * probe.alive_value;
+        return total;
+    }
+};
+
+test "robot_geno: a window's objective with survival - its slope in the choices is its gradient (N4a)" {
+    // Geno lifted 0.29 m off the dance's floor - just past SuperMimic's fall height (0.262 m for Geno), so its soft
+    // termination starts above a half and comes down through it as it drops: every survival weight and every
+    // termination's gradient is at work - and in flight, where no contact row appears or leaves, so the differences
+    // are of a smooth function.
+    // Three decisions of random choices, kept in a window as one character's records (`decideRecorded`); the window's
+    // backward gives the gradient of
+    //
+    //     J = sum_k c_k discount^k T_k + alive x discount^3 x V
+    //
+    // c_k the survival up to decision k, V the constant a character alive at the end is credited (`aliveValue`, held
+    // at the unperturbed window's through the differences). Against central differences of the decisions taken again
+    // (`SurvivalProbe`), along random directions in every choice at once, extrapolated from h and 3h as N2's.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: robot_track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const lift_metres: f32 = 0.29;
+    d.joint_positions[2] += lift_metres;
+    d.stage = .stale;
+    rbt.forward(m, d);
+    const width: usize = fleet.action_width;
+    const dof_count: usize = m.dof_count;
+    const decision_count: u32 = 3;
+    const discount: f32 = 0.983;
+    const shares: robot_track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    var start: rbt.State = try .init(gpa, m);
+    defer start.deinit();
+    start.save(d);
+    const start_clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const start_applied: []f32 = try gpa.dupe(f32, fleet.applied_actions[0..width]);
+    defer gpa.free(start_applied);
+    const window_sizes: gradient.Sizes = .{
+        .characters = 1,
+        .action_width = width,
+        .condition_width = 0,
+        .physics_steps = fleet.options.decide_every,
+        .tasks = 1,
+    };
+    const window_options: gradient.Options = .{ .decisions = decision_count, .discount = discount };
+    var window: gradient.Window = try .init(gpa, m, window_sizes, window_options);
+    defer window.deinit();
+    var prng: Random.DefaultPrng = .init(101);
+    const random: Random = prng.random();
+    const choice_count: usize = decision_count * width;
+    // The choices, the choices moved, a direction; a zero action; two scratch rows of nv.
+    const numbers: []f32 = try gpa.alloc(f32, 3 * choice_count + width + 2 * dof_count);
+    defer gpa.free(numbers);
+    const choices: []f32 = numbers[0..choice_count];
+    const moved_choices: []f32 = numbers[choice_count..][0..choice_count];
+    const direction: []f32 = numbers[2 * choice_count ..][0..choice_count];
+    const no_action: []f32 = numbers[3 * choice_count ..][0..width];
+    const position_scratch: []f32 = numbers[3 * choice_count + width ..][0..dof_count];
+    const velocity_scratch: []f32 = numbers[3 * choice_count + width + dof_count ..][0..dof_count];
+    @memset(no_action, 0);
+    const drawer: WindowGiven = .{
+        .given = &.{},
+        .width = width,
+        .joint_numbers = rbt.actionSize(m),
+        .shares = shares,
+    };
+    for (0..decision_count) |decision| {
+        drawer.draw(random, choices[decision * width ..][0..width]);
+    }
+    var tracking: robot_track.TrackingAdjointScratch = try .init(gpa, m);
+    defer tracking.deinit(gpa);
+    // The unperturbed window, kept as the fleet's step keeps one: each record, each end's tracking and soft
+    // termination with their gradients.
+    window.begin();
+    var given_last: []const f32 = no_action;
+    var unperturbed_objective: f32 = 0;
+    var alive: f32 = 1;
+    var terminations_at_work: u32 = 0;
+    for (0..decision_count) |decision| {
+        const row: usize = window.rowOf(decision, 0);
+        const record: *robot_track.DecisionRecord = &window.records[row];
+        try fleet.decideRecorded(0, choices[decision * width ..][0..width], given_last, shares, record);
+        const tracking_positions: []f32 = window.tracking_positions[row * dof_count ..][0..dof_count];
+        const tracking_velocities: []f32 = window.tracking_velocities[row * dof_count ..][0..dof_count];
+        const termination_positions: []f32 = window.termination_positions[row * dof_count ..][0..dof_count];
+        const termination_velocities: []f32 = window.termination_velocities[row * dof_count ..][0..dof_count];
+        const tracked: f32 = fleet.trackingGradient(0, &tracking, tracking_positions, tracking_velocities);
+        const fallen: f32 = fleet.softTerminationGradient(0, &tracking, termination_positions, termination_velocities);
+        window.tracking[row] = tracked;
+        window.termination[row] = fallen;
+        window.keepEnds(decision, &.{false});
+        unperturbed_objective += alive * pow(discount, float(decision)) * tracked;
+        alive *= 1.0 - fallen;
+        terminations_at_work += @intFromBool(fallen > 0.02 and fallen < 0.98);
+        report.print("\n  N4a survival: decision {d} tracks {d:.3}, soft termination {d:.4}", .{
+            decision,
+            tracked,
+            fallen,
+        });
+        given_last = record.given;
+    }
+    // The fall is at work at two decisions or more: the test is not of a character that tracks.
+    try expect(terminations_at_work >= 2);
+    try window.backward(fleet, shares);
+    const alive_value: f32 = window.aliveValue();
+    try expect(alive_value > 0);
+    unperturbed_objective += alive * pow(discount, float(decision_count)) * alive_value;
+    var probe_records: [decision_count]robot_track.DecisionRecord = undefined;
+    var records_made: usize = 0;
+    defer {
+        for (probe_records[0..records_made]) |*record| {
+            record.deinit(gpa);
+        }
+    }
+    for (&probe_records) |*record| {
+        record.* = try robot_track.DecisionRecord.init(gpa, m, width, fleet.options.decide_every);
+        records_made += 1;
+    }
+    const probe: SurvivalProbe = .{
+        .fleet = fleet,
+        .start = &start,
+        .start_clock = start_clock,
+        .start_applied = start_applied,
+        .no_action = no_action,
+        .shares = shares,
+        .discount = discount,
+        .alive_value = alive_value,
+        .records = &probe_records,
+        .tracking = &tracking,
+        .position_scratch = position_scratch,
+        .velocity_scratch = velocity_scratch,
+    };
+    // The window taken again unperturbed gives the objective it gave.
+    try expectEqual(unperturbed_objective, try probe.objective(choices));
+    // THE STEP, ten times N2's. The fall's sigmoid is 0.021 m wide and what is lost past it is some 150, so a metre of
+    // root height moves the objective by about 1800 - and an f32 root height near 1.2 m resolves 1.2e-7 m, 2e-4 of
+    // objective. A unit direction over the 225 choices moves the root some 1e-4 m a unit: at N2's step of 1e-2 the
+    // difference would be of a dozen such grains (measured: 2% and 8% off); at 1e-1 it is of a hundred and more, and
+    // each choice still moves by under 0.03.
+    const directions_each: usize = 2;
+    const step_size: f32 = 1.0e-1;
+    var exacts: [directions_each]f32 = undefined;
+    var differences: [directions_each]f32 = undefined;
+    for (&exacts, &differences) |*exact, *difference| {
+        var square_sum: f32 = 0;
+        for (direction) |*component| {
+            component.* = random.floatNorm(f32);
+            square_sum += component.* * component.*;
+        }
+        exact.* = 0;
+        for (direction, window.gradients) |*component, slope| {
+            component.* /= @sqrt(square_sum);
+            exact.* += component.* * slope;
+        }
+        var central: [2]f32 = undefined;
+        for (&central, [2]f32{ step_size, 3.0 * step_size }) |*one, size| {
+            var sides: [2]f32 = undefined;
+            for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
+                for (moved_choices, choices, direction) |*moved, choice, component| {
+                    moved.* = choice + sign * size * component;
+                }
+                side.* = try probe.objective(moved_choices);
+            }
+            one.* = (sides[0] - sides[1]) / (2.0 * size);
+        }
+        difference.* = (9.0 * central[0] - central[1]) / 8.0;
+    }
+    var largest: f32 = 0;
+    for (differences) |value| {
+        largest = @max(largest, @abs(value));
+    }
+    report.print("\n  N4a survival: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}; objective {d:.4}, alive {d:.3}", .{
+        exacts[0],
+        exacts[1],
+        differences[0],
+        differences[1],
+        unperturbed_objective,
+        alive_value,
+    });
+    const bar: f32 = 5.0e-3;
+    try expect(largest > 1.0e-3);
+    for (exacts, differences) |exact, difference| {
+        try expect(@abs(difference - exact) <= bar * largest);
+    }
+}
+
+test "robot_geno: the get-up take's lies by its root agree with its lies by its bodies' places alone (B562)" {
+    // The whole fall-and-get-up on Geno, frame by frame. Where the body lies - its head at most the returns' probe's
+    // share of its highest (`robot_track.ReturnProbe.lying_share`), as the probe's lying frames - its lie read two
+    // ways: from the root's rotation and the task's facing at rest (`robot_track.clipLies`, what the report counts
+    // by), and from the bodies' places alone, no facing assumed - the front the spine (the hips to Spine3) crossed
+    // with the shoulders' line (left to right), its vertical part against a half as `robot_track.lieOf` reads it.
+    // Standing, Geno facing -y with z up, that cross is up x right = z x -x = -y, the facing; lying on the back it
+    // points up. The two must agree at every lying frame but those at a lie's edge - a front within 0.1 of the half,
+    // where two readings a few degrees apart may part.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .getup)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const clip: *const dance.Clip = &task.clip;
+    const lies: []robot_track.Lie = try robot_track.clipLies(gpa, m, clip, tracking_task.rest_facing);
+    defer gpa.free(lies);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const hips: u32 = task.imported.bodyIndex("Hips").?;
+    const chest: u32 = task.imported.bodyIndex("Spine3").?;
+    const left_shoulder: u32 = task.imported.bodyIndex("LeftShoulder").?;
+    const right_shoulder: u32 = task.imported.bodyIndex("RightShoulder").?;
+    const head: u32 = task.imported.bodyIndex("Head").?;
+    // Each frame posed: the head's height, and the front's vertical part by the bodies' places.
+    const per_frame: []f32 = try gpa.alloc(f32, 2 * clip.frame_count);
+    defer gpa.free(per_frame);
+    const head_heights: []f32 = per_frame[0..clip.frame_count];
+    const fronts_up: []f32 = per_frame[clip.frame_count..];
+    var highest_head: f32 = 0;
+    for (head_heights, fronts_up, 0..) |*head_height, *front_up, frame| {
+        @memcpy(data.joint_positions, clip.targets[frame * clip.nq ..][0..clip.nq]);
+        rbt.kinematics(m, &data);
+        head_height.* = data.body_positions[head][2];
+        highest_head = @max(highest_head, head_height.*);
+        const spine: Vec = normalize3(data.body_positions[chest] - data.body_positions[hips]);
+        const shoulders: Vec = normalize3(data.body_positions[right_shoulder] - data.body_positions[left_shoulder]);
+        const front: Vec = normalize3(cross(spine, shoulders));
+        front_up.* = front[2];
+    }
+    const lying_height: f32 = (robot_track.ReturnProbe{}).lying_share * highest_head;
+    const steep: f32 = 0.5;
+    const edge: f32 = 0.1;
+    var lying_frames: usize = 0;
+    var at_edge: usize = 0;
+    var parted: usize = 0;
+    var by_lie: std.EnumArray(robot_track.Lie, usize) = .initFill(0);
+    for (head_heights, fronts_up, lies) |head_height, front_up, lie| {
+        if (head_height > lying_height) {
+            continue;
+        }
+        lying_frames += 1;
+        by_lie.getPtr(lie).* += 1;
+        const by_places: robot_track.Lie = if (front_up > steep)
+            .face_up
+        else if (front_up < -steep)
+            .face_down
+        else
+            .on_a_side;
+        if (by_places == lie) {
+            continue;
+        }
+        const is_at_edge: bool = @abs(@abs(front_up) - steep) < edge;
+        at_edge += @intFromBool(is_at_edge);
+        parted += @intFromBool(!is_at_edge);
+    }
+    report.print("\n  B562 the get-up's {d} lying frames: face up {d}, on a side {d}, face down {d}; {d} at an edge", .{
+        lying_frames,
+        by_lie.get(.face_up),
+        by_lie.get(.on_a_side),
+        by_lie.get(.face_down),
+        at_edge,
+    });
+    try expect(lying_frames > 60);
+    try expectEqual(@as(usize, 0), parted);
 }

@@ -88,9 +88,11 @@ const vec_zero = zm.vec_zero;
 const clamp = zm.clamp;
 const isFinite = zm.isFinite;
 const float = zm.float;
+const pow = zm.pow;
 const float64 = zm.float64;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
 const pi = zm.pi;
 const atan2Rad = zm.atan2Rad;
 const qmul = zm.qmul;
@@ -2618,6 +2620,339 @@ pub const RiseCounts = struct {
 // device's simulator, and what the judge and the probes run.
 // ------------------------------------------------------------------------------------------------------------------
 
+/// THE SHARES A DECISION's CHOICE IS BLENDED IN AT (`Fleet.decideRecorded`): the action given moves this share of the
+/// way from the one given at the decision before to the policy's choice - the joints' offsets at `offsets`, the limbs'
+/// stiffnesses at `stiffnesses` - as robotgpu's `filter_decision` blends a world's (the resident learner's `filter`
+/// and `stiffness_filter`: 0.25 and 0.5 in the nights' recipes). 1: the choice given as it is.
+pub const DecisionShares = struct {
+    offsets: f32 = 1.0,
+    stiffnesses: f32 = 1.0,
+
+    /// Action number `number`'s share, the action's first `joint_numbers` being the joints' offsets.
+    pub fn of(shares: DecisionShares, number: usize, joint_numbers: usize) f32 {
+        const is_offset: bool = number < joint_numbers;
+        return if (is_offset) shares.offsets else shares.stiffnesses;
+    }
+};
+
+/// ONE DECISION OF ONE CHARACTER, AS ITS BACKWARD READS IT (`Fleet.decideRecorded`, `Fleet.decisionBackward`): the
+/// policy's choice, the action given before it and the action given, the frame time the servo stepped by, and for each
+/// of the decision's physics steps what it started from and aimed at (`StepRecord`). Allocated from `gpa` for a model,
+/// an action's width and a decision's physics steps; freed by `deinit`.
+pub const DecisionRecord = struct {
+    chosen: []f32,
+    given_before: []f32,
+    given: []f32,
+    frame_time: f32,
+    steps: []StepRecord,
+    /// Every number above in one block, and every step's rows' flags in another - what `deinit` frees.
+    numbers: []f32,
+    row_flags: []bool,
+
+    /// ONE PHYSICS STEP's START AND AIM: the body's state and Newton's warm start where it began; the physics-rate
+    /// filter's state before it and the action it applied; the reference pose a step ahead its targets were made on,
+    /// and the reference's velocity the servo damps toward where the gains feed it forward; how many rows the solve
+    /// had and which of them pushed - what a difference of the decision must leave as it was.
+    pub const StepRecord = struct {
+        positions: []f32,
+        velocities: []f32,
+        warm_accelerations: []f32,
+        applied_before: []f32,
+        applied: []f32,
+        reference_pose: []f32,
+        target_velocity: []f32,
+        row_count: u32,
+        active_rows: []bool,
+
+        /// WHERE A PHYSICS STEP BEGINS, kept before it is taken (`Fleet.driveOnce`): character `d`'s state, Newton's
+        /// warm start, and the physics-rate filter's state, `applied`.
+        fn keepStart(
+            step_record: *StepRecord,
+            d: *const rbt.Data,
+            applied: []const f32,
+        ) void {
+            @memcpy(step_record.positions, d.joint_positions);
+            @memcpy(step_record.velocities, d.joint_velocities);
+            @memcpy(step_record.warm_accelerations, d.warmstart_accelerations);
+            @memcpy(step_record.applied_before, applied);
+        }
+
+        /// WHAT THE STEP AIMED AT AND MET, kept once it is taken: the action it applied, the reference it aimed at
+        /// and the velocity fed forward with it (`drive`, the scratch the step was driven in), its rows and which of
+        /// them pushed.
+        fn keepTaken(
+            step_record: *StepRecord,
+            d: *const rbt.Data,
+            applied: []const f32,
+            drive: *const DriveScratch,
+        ) void {
+            @memcpy(step_record.applied, applied);
+            @memcpy(step_record.reference_pose, drive.reference_pose);
+            @memcpy(step_record.target_velocity, drive.target_velocity);
+            const rows: u32 = d.constraint_count;
+            step_record.row_count = rows;
+            @memcpy(step_record.active_rows[0..rows], d.newton_active[0..rows]);
+        }
+    };
+
+    pub fn init(
+        gpa: Allocator,
+        m: *const rbt.Model,
+        width: usize,
+        physics_steps: u32,
+    ) !DecisionRecord {
+        const coordinate_count: usize = m.coordinate_count;
+        const dof_count: usize = m.dof_count;
+        const step_numbers: usize = 2 * coordinate_count + 3 * dof_count + 2 * width;
+        const numbers: []f32 = try gpa.alloc(f32, 3 * width + physics_steps * step_numbers);
+        errdefer gpa.free(numbers);
+        const row_capacity: usize = m.constraint_capacity;
+        const row_flags: []bool = try gpa.alloc(bool, physics_steps * row_capacity);
+        errdefer gpa.free(row_flags);
+        const steps: []StepRecord = try gpa.alloc(StepRecord, physics_steps);
+        var next_free: usize = 3 * width;
+        for (steps, 0..) |*step_record, index| {
+            const own: []f32 = numbers[next_free..][0..step_numbers];
+            next_free += step_numbers;
+            const after_state: usize = coordinate_count + 2 * dof_count;
+            const after_actions: usize = after_state + 2 * width;
+            step_record.* = .{
+                .positions = own[0..coordinate_count],
+                .velocities = own[coordinate_count..][0..dof_count],
+                .warm_accelerations = own[coordinate_count + dof_count ..][0..dof_count],
+                .applied_before = own[after_state..][0..width],
+                .applied = own[after_state + width ..][0..width],
+                .reference_pose = own[after_actions..][0..coordinate_count],
+                .target_velocity = own[after_actions + coordinate_count ..][0..dof_count],
+                .row_count = 0,
+                .active_rows = row_flags[index * row_capacity ..][0..row_capacity],
+            };
+        }
+        const record: DecisionRecord = .{
+            .chosen = numbers[0..width],
+            .given_before = numbers[width..][0..width],
+            .given = numbers[2 * width ..][0..width],
+            .frame_time = 0,
+            .steps = steps,
+            .numbers = numbers,
+            .row_flags = row_flags,
+        };
+        return record;
+    }
+
+    pub fn deinit(record: *DecisionRecord, gpa: Allocator) void {
+        gpa.free(record.steps);
+        gpa.free(record.row_flags);
+        gpa.free(record.numbers);
+        record.* = undefined;
+    }
+};
+
+/// THE COTANGENTS AT A DECISION's END (`Fleet.decisionBackward`'s input): of the state it leaves - the positions along
+/// their tangents, the velocities - of the action given, which the next decision's blend reads, and of the
+/// physics-rate filter's state, which the next decision's first step starts from. Zero where nothing comes after.
+pub const DecisionEndCotangents = struct {
+    positions: []const f32,
+    velocities: []const f32,
+    given: []const f32,
+    applied: []const f32,
+};
+
+/// THE COTANGENTS AT A DECISION's START (`Fleet.decisionBackward`'s output, each overwritten): of the state it began
+/// from (the positions along their tangents, the velocities), of the policy's choice, of the action given before and
+/// of the physics-rate filter's state before.
+pub const DecisionStartCotangents = struct {
+    positions: []f32,
+    velocities: []f32,
+    chosen: []f32,
+    given_before: []f32,
+    applied_before: []f32,
+};
+
+/// A DECISION's ADJOINT SCRATCH (`Fleet.decisionBackward`): the step's and the servo's own (`rbt.StepAdjointScratch`,
+/// `rbt.ServoAdjointScratch`); per dof the state's cotangents after and before a step, the applied torques', the
+/// servo's own reach to the state, the targets' and their velocities', and a displacement's scratch; the targets
+/// before their holds, a number per coordinate; per action number the applied action's cotangent and the given one's,
+/// the joints' offsets' alone, and each limb's stiffness's. Allocated once for a model and an action's width from
+/// `gpa`, freed by `deinit`.
+pub const DecisionAdjointScratch = struct {
+    step: rbt.StepAdjointScratch,
+    servo: rbt.ServoAdjointScratch,
+    after_positions: []f32,
+    after_velocities: []f32,
+    before_positions: []f32,
+    before_velocities: []f32,
+    torques: []f32,
+    servo_positions: []f32,
+    servo_velocities: []f32,
+    targets: []f32,
+    target_velocities: []f32,
+    displacement: []f32,
+    unheld_targets: []f32,
+    applied: []f32,
+    given: []f32,
+    offsets: []f32,
+    stiffness: []f32,
+    /// Every slice above in one block - what `deinit` frees.
+    numbers: []f32,
+    /// WHICH OF THE FLEET's DRIVE SCRATCHES THE BACKWARD WORKS IN (`Fleet.drive_scratches`, one per physics task): the
+    /// first's, unless a caller walking several characters back at once gives each of its tasks its own - as the
+    /// physics' tasks have theirs.
+    task: usize = 0,
+
+    pub fn init(
+        gpa: Allocator,
+        m: *const rbt.Model,
+        width: usize,
+    ) !DecisionAdjointScratch {
+        var step: rbt.StepAdjointScratch = try .init(gpa, m);
+        errdefer step.deinit(gpa);
+        var servo: rbt.ServoAdjointScratch = try .init(gpa, m);
+        errdefer servo.deinit(gpa);
+        const dof_count: usize = m.dof_count;
+        const joint_numbers: usize = actionSize(m);
+        const total: usize = 10 * dof_count + m.coordinate_count + 2 * width + joint_numbers + m.limb_count;
+        const numbers: []f32 = try gpa.alloc(f32, total);
+        var next_free: usize = 0;
+        const Carve = struct {
+            /// The next `count` numbers of the block.
+            fn take(block: []f32, cursor: *usize, count: usize) []f32 {
+                const taken: []f32 = block[cursor.*..][0..count];
+                cursor.* += count;
+                return taken;
+            }
+        };
+        const scratch: DecisionAdjointScratch = .{
+            .step = step,
+            .servo = servo,
+            .after_positions = Carve.take(numbers, &next_free, dof_count),
+            .after_velocities = Carve.take(numbers, &next_free, dof_count),
+            .before_positions = Carve.take(numbers, &next_free, dof_count),
+            .before_velocities = Carve.take(numbers, &next_free, dof_count),
+            .torques = Carve.take(numbers, &next_free, dof_count),
+            .servo_positions = Carve.take(numbers, &next_free, dof_count),
+            .servo_velocities = Carve.take(numbers, &next_free, dof_count),
+            .targets = Carve.take(numbers, &next_free, dof_count),
+            .target_velocities = Carve.take(numbers, &next_free, dof_count),
+            .displacement = Carve.take(numbers, &next_free, dof_count),
+            .unheld_targets = Carve.take(numbers, &next_free, m.coordinate_count),
+            .applied = Carve.take(numbers, &next_free, width),
+            .given = Carve.take(numbers, &next_free, width),
+            .offsets = Carve.take(numbers, &next_free, joint_numbers),
+            .stiffness = Carve.take(numbers, &next_free, m.limb_count),
+            .numbers = numbers,
+        };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *DecisionAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.numbers);
+        scratch.servo.deinit(gpa);
+        scratch.step.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+/// THE TRACKING's ADJOINT SCRATCH (`Fleet.trackingGradient`): the bodies' cotangents, the tree's sweeps' own, and the
+/// character's state as the tracking reads it. Allocated once for a model from `gpa`, freed by `deinit`.
+pub const TrackingAdjointScratch = struct {
+    bodies: rbt.BodyStateCotangents,
+    tree: rbt.TreeAdjointScratch,
+    sim: State,
+
+    pub fn init(gpa: Allocator, m: *const rbt.Model) !TrackingAdjointScratch {
+        var bodies: rbt.BodyStateCotangents = try .init(gpa, m.body_count);
+        errdefer bodies.deinit(gpa);
+        var tree: rbt.TreeAdjointScratch = try .init(gpa, m);
+        errdefer tree.deinit(gpa);
+        const sim: State = try .init(gpa, m.body_count);
+        const scratch: TrackingAdjointScratch = .{ .bodies = bodies, .tree = tree, .sim = sim };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *TrackingAdjointScratch, gpa: Allocator) void {
+        scratch.sim.deinit(gpa);
+        scratch.tree.deinit(gpa);
+        scratch.bodies.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+/// THE COTANGENTS AT A WINDOW's START (`Fleet.windowBackward`'s output, each overwritten): of the state its first
+/// decision began from - the positions along their tangents, the velocities - of the action given before it, and of
+/// the physics-rate filter's state then.
+pub const WindowStartCotangents = struct {
+    positions: []f32,
+    velocities: []f32,
+    given_before: []f32,
+    applied_before: []f32,
+};
+
+/// A WINDOW's ADJOINT SCRATCH (`Fleet.windowBackward`): a decision's own (`DecisionAdjointScratch`), and the cotangents
+/// at the end of the decision being reversed - what the decision after it handed back, and its own tracking: the
+/// state's (nv each) and the actions' (the action's width each). Allocated once for a model and an action's width from
+/// `gpa`, freed by `deinit`.
+pub const WindowAdjointScratch = struct {
+    decision: DecisionAdjointScratch,
+    end_positions: []f32,
+    end_velocities: []f32,
+    end_given: []f32,
+    end_applied: []f32,
+    /// The four slices' block - what `deinit` frees with the decision's scratch.
+    numbers: []f32,
+
+    pub fn init(
+        gpa: Allocator,
+        m: *const rbt.Model,
+        width: usize,
+    ) !WindowAdjointScratch {
+        var decision: DecisionAdjointScratch = try .init(gpa, m, width);
+        errdefer decision.deinit(gpa);
+        const dof_count: usize = m.dof_count;
+        const numbers: []f32 = try gpa.alloc(f32, 2 * dof_count + 2 * width);
+        const scratch: WindowAdjointScratch = .{
+            .decision = decision,
+            .end_positions = numbers[0..dof_count],
+            .end_velocities = numbers[dof_count..][0..dof_count],
+            .end_given = numbers[2 * dof_count ..][0..width],
+            .end_applied = numbers[2 * dof_count + width ..][0..width],
+            .numbers = numbers,
+        };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *WindowAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.numbers);
+        scratch.decision.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+/// EVERY CHARACTER's DECISION KEPT FOR ITS BACKWARD, AS THE FLEET STEPS (`Fleet.recording`, `Fleet.step`): what
+/// `Fleet.decideRecorded` keeps of one character's decision, kept of every character's by the fleet's own step - on
+/// its threads, with its judging and its restarts - and with it what a window's objective reads where each decision
+/// ends, measured before an ended episode restarts:
+///
+///     records        a record a character: its physics steps' starts and aims, the action given and the frame time.
+///                    The choice and the action given before are the caller's to write: the fleet is given actions
+///                    already blended
+///     tracking       SuperMimic's tracking total at the decision's end, a number a character
+///     termination    SuperMimic's soft termination there (`rbt.superMimicSoftTermination`), a number a character
+///     gradients      each one's gradient in the character's positions, along their tangents, and in its velocities -
+///                    nv numbers a character each (`Fleet.keepDecisionEnd`)
+///
+/// The slices are the caller's, each character's numbers at its place; `scratch` is the measuring loop's, one thread's.
+pub const StepRecording = struct {
+    records: []DecisionRecord,
+    tracking: []f32,
+    termination: []f32,
+    tracking_positions: []f32,
+    tracking_velocities: []f32,
+    termination_positions: []f32,
+    termination_velocities: []f32,
+    scratch: *TrackingAdjointScratch,
+};
+
 /// A fleet of characters tracking clips, stepping together and filling a `Replay`.
 ///
 /// The loop per character per frame: take an action, turn it into PD targets on the reference
@@ -2935,6 +3270,9 @@ pub const Fleet = struct {
     /// The threads the physics' tasks run on, given by the program that owns them (`Options.physics_threads`); null:
     /// every character's step on the calling thread.
     physics_io: ?Io = null,
+    /// WHERE `step` KEEPS EVERY CHARACTER's DECISION FOR ITS BACKWARD (`StepRecording`), or null: nothing kept. Set
+    /// by a learner that walks its windows back through the simulator, before each step it wants kept.
+    recording: ?StepRecording = null,
     /// Each environment's reward on the last step, and whether its episode ended there - which a
     /// learner needs per environment, not averaged: an advantage is about one trajectory.
     rewards: []f32,
@@ -4593,33 +4931,6 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
-        const stiffness_of_limbs: rbt.LimbStiffness = .{
-            .limb_of_dof = self.m.dof_limb,
-            .stiffness = applied[joint_numbers..],
-        };
-        const limbs: ?rbt.LimbStiffness = if (self.options.limb_stiffness) stiffness_of_limbs else null;
-        // Only when something made the data stale - a restart, a shove, a reset. Every step ENDS
-        // with the stages the next one reads, and nothing writes to the data between that and
-        // here, so recomputing them would produce the same numbers from the same inputs:
-        // measured, that was 28% of a step (127 of 452 us) spent reproducing what was already
-        // there. The stage watermark is what makes skipping it safe rather than hopeful.
-        if (!d.stage.atLeast(.velocity)) {
-            rbt.forward(self.m, d);
-        }
-        // Collide first, so the step that follows knows about the ground it is standing on.
-        switch (self.options.task.contacts) {
-            .robot_floor => {
-                d.clearContacts();
-                const ground: rbt.Floor = .{ .friction = self.options.task.floor_friction };
-                try rbt.pushFloorContacts(self.m, d, ground);
-            },
-            .physics_engine => {
-                try bridge.sync(world, self.m, d);
-                try zimrphysics.step(world, clip.frame_time);
-                bridge.harvest(d);
-            },
-        }
-        rbt.biasForce(self.m, d);
         const gains: Gains = self.options.task.gains;
         // With feedforward, the velocity of the step the servo aims along: `frame` -> `frame + 1`. At the clip's end
         // the aim is clamped to the last pose - held still - and `referenceVelocity` is zero there, as it must be.
@@ -4630,21 +4941,7 @@ pub const Fleet = struct {
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
             break :blk drive.target_velocity;
         } else null;
-        pdTorquesToward(
-            self.m,
-            d,
-            drive.targets,
-            moving,
-            gains,
-            limbs,
-            clip.frame_time,
-            drive.accel,
-            drive.scratch,
-            drive.dense,
-            drive.full,
-            drive.torque,
-        );
-        @memcpy(d.applied_joint_forces, drive.torque);
+        try self.applyServo(d, world, bridge, clip.frame_time, applied, moving, drive);
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -4668,6 +4965,509 @@ pub const Fleet = struct {
         rbt.comPos(self.m, d);
         rbt.crb(self.m, d);
         rbt.comVel(self.m, d);
+    }
+
+    /// THE LIMBS' STIFFNESS AN APPLIED ACTION CARRIES (`rbt.LimbStiffness`), after its joints' offsets - none where the
+    /// fleet's action carries no stiffness (`Options.limb_stiffness`).
+    fn limbsOf(self: *const Fleet, applied: []const f32) ?rbt.LimbStiffness {
+        if (!self.options.limb_stiffness) {
+            return null;
+        }
+        const joint_numbers: usize = actionSize(self.m);
+        const limbs: rbt.LimbStiffness = .{ .limb_of_dof = self.m.dof_limb, .stiffness = applied[joint_numbers..] };
+        return limbs;
+    }
+
+    /// THE SERVO's TORQUES FOR ONE PHYSICS STEP, APPLIED (`d.applied_joint_forces`): the body made current where
+    /// something left it stale, the contacts made from its pose - the floor's, or the collision world's - its bias
+    /// forces, and the servo toward `drive.targets` at the limbs' stiffness the applied action `applied` carries
+    /// (`limbsOf`), the reference's velocity `moving` fed forward where the gains ask. The middle of `driveOnce`, and
+    /// what `decisionBackward` makes again from a step's record: one definition, so the two cannot differ.
+    fn applyServo(
+        self: *const Fleet,
+        d: *rbt.Data,
+        world: *zimrphysics.World,
+        bridge: *robot_physics.Bridge,
+        frame_time: f32,
+        applied: []const f32,
+        moving: ?[]const f32,
+        drive: *DriveScratch,
+    ) !void {
+        // Only when something made the data stale - a restart, a shove, a reset. Every step ENDS
+        // with the stages the next one reads, and nothing writes to the data between that and
+        // here, so recomputing them would produce the same numbers from the same inputs:
+        // measured, that was 28% of a step (127 of 452 us) spent reproducing what was already
+        // there. The stage watermark is what makes skipping it safe rather than hopeful.
+        if (!d.stage.atLeast(.velocity)) {
+            rbt.forward(self.m, d);
+        }
+        // Collide first, so the step that follows knows about the ground it is standing on.
+        switch (self.options.task.contacts) {
+            .robot_floor => {
+                d.clearContacts();
+                const ground: rbt.Floor = .{ .friction = self.options.task.floor_friction };
+                try rbt.pushFloorContacts(self.m, d, ground);
+            },
+            .physics_engine => {
+                try bridge.sync(world, self.m, d);
+                try zimrphysics.step(world, frame_time);
+                bridge.harvest(d);
+            },
+        }
+        rbt.biasForce(self.m, d);
+        pdTorquesToward(
+            self.m,
+            d,
+            drive.targets,
+            moving,
+            self.options.task.gains,
+            self.limbsOf(applied),
+            frame_time,
+            drive.accel,
+            drive.scratch,
+            drive.dense,
+            drive.full,
+            drive.torque,
+        );
+        @memcpy(d.applied_joint_forces, drive.torque);
+    }
+
+    /// ONE CHARACTER's DECISION, RECORDED FOR ITS BACKWARD (`decisionBackward`): the policy's choice `chosen` blended
+    /// into the action given at the decision before, `given_before`, at the decision's shares (`rbt.givenAtDecision`,
+    /// as robotgpu's `filter_decision` blends it), then the decision's physics steps (`Options.decide_every`), each the
+    /// fleet's own `driveOnce`, the reference advanced a frame after each as `step` advances it - what each step
+    /// started from and aimed at written into `record`. Character `env` moves, its physics-rate filter's state with
+    /// it; nothing else of the fleet's does - no reward, no episode's end, no push: a decision's physics alone. Uses
+    /// the first task's drive scratch: never while the physics steps.
+    pub fn decideRecorded(
+        self: *Fleet,
+        env: usize,
+        chosen: []const f32,
+        given_before: []const f32,
+        shares: DecisionShares,
+        record: *DecisionRecord,
+    ) !void {
+        const width: usize = self.action_width;
+        const sizes_match: bool = chosen.len == width and given_before.len == width and record.chosen.len == width and
+            record.steps.len == self.options.decide_every;
+        assertf(sizes_match, @src(), "a choice of {d} and a record of {d} for an action of {d}; {d} steps for {d}", .{
+            chosen.len,
+            record.chosen.len,
+            width,
+            record.steps.len,
+            self.options.decide_every,
+        });
+        @memcpy(record.chosen, chosen);
+        @memcpy(record.given_before, given_before);
+        const joint_numbers: usize = actionSize(self.m);
+        for (record.given, chosen, given_before, 0..) |*given, choice, before, number| {
+            given.* = rbt.givenAtDecision(choice, before, shares.of(number, joint_numbers));
+        }
+        const d: *rbt.Data = &self.data[env];
+        const drive: *DriveScratch = &self.drive_scratches[0];
+        const applied: []f32 = self.applied_actions[env * width ..][0..width];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        record.frame_time = clip.frame_time;
+        for (record.steps, 0..) |*step_record, physics_step| {
+            step_record.keepStart(d, applied);
+            const steps_taken: u32 = @intCast(physics_step);
+            try self.driveOnce(
+                d,
+                &self.worlds[env],
+                &self.bridges[env],
+                clip,
+                self.aimOf(env),
+                record.given,
+                applied,
+                steps_taken,
+                &self.effort_sums[env],
+                drive,
+                self.pulls[env],
+            );
+            step_record.keepTaken(d, applied, drive);
+            self.advanceReferenceFrame(env);
+        }
+    }
+
+    /// A RECORDED PHYSICS STEP's START, MADE AGAIN (`decisionBackward`): character `env` put back where the step
+    /// began - its state and Newton's warm start - its targets made from the step's reference and applied action
+    /// (`trackerTargets`), the servo's torques applied (`applyServo`), the dynamics made current (`rbt.forward`): the
+    /// data as the step's own `rbt.step` held it before integrating, to the bit - `driveOnce`'s own pieces on the
+    /// record's numbers, in task `task`'s drive scratch (`DecisionAdjointScratch.task`): never while the physics steps.
+    pub fn stepStartRemade(
+        self: *Fleet,
+        env: usize,
+        frame_time: f32,
+        step_record: DecisionRecord.StepRecord,
+        task: usize,
+    ) !void {
+        const d: *rbt.Data = &self.data[env];
+        const drive: *DriveScratch = &self.drive_scratches[task];
+        @memcpy(d.joint_positions, step_record.positions);
+        @memcpy(d.joint_velocities, step_record.velocities);
+        @memcpy(d.warmstart_accelerations, step_record.warm_accelerations);
+        d.stage = .stale;
+        const joint_numbers: usize = actionSize(self.m);
+        self.trackerTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
+        const feeds_forward: bool = self.options.task.gains.velocity_feedforward;
+        const moving: ?[]const f32 = if (feeds_forward) step_record.target_velocity else null;
+        try self.applyServo(d, &self.worlds[env], &self.bridges[env], frame_time, step_record.applied, moving, drive);
+        rbt.forward(self.m, d);
+    }
+
+    /// A TRACKER's TARGETS BACKWARDS (`trackerTargets`): given the cotangent of each target along its tangent
+    /// (`target_bar`, a number per dof, changed in place), that of the offsets `applied_joints` displaced the reference
+    /// by, into `out_offsets` (`actionSize`, overwritten). Each hold reversed first, read on the targets before the
+    /// holds, made again into `unheld`: a hinge or a slide held at its limit stops its cotangent; a ball held in its
+    /// box passes it back through the box (`rbt.ballTargetInBoxBackward`). Then the offsets' own map
+    /// (`rbt.applyActionBackward`).
+    fn trackerTargetsBackward(
+        self: *const Fleet,
+        reference_pose: []const f32,
+        applied_joints: []const f32,
+        target_bar: []f32,
+        unheld: []f32,
+        displacement: []f32,
+        out_offsets: []f32,
+    ) void {
+        const m: *const rbt.Model = self.m;
+        const scale: f32 = self.options.action_scale;
+        applyAction(m, reference_pose, applied_joints, scale, displacement, unheld);
+        for (0..m.joint_count) |joint| {
+            const first_dof: u32 = m.joint_first_dof[joint];
+            switch (m.joint_type[joint]) {
+                .hinge, .slide => {
+                    const range: [2]f32 = m.joint_range[joint] orelse continue;
+                    const position: f32 = unheld[m.joint_first_coordinate[joint]];
+                    const is_held: bool = position < range[0] or position > range[1];
+                    if (is_held) {
+                        target_bar[first_dof] = 0;
+                    }
+                },
+                .ball => {
+                    const box: rbt.RotationBox = self.rotation_boxes[joint] orelse continue;
+                    const rotation: Quat = rbt.readJointCoordinates(m, joint, unheld).ballOrientation();
+                    const bar: Vec = vec(target_bar[first_dof], target_bar[first_dof + 1], target_bar[first_dof + 2]);
+                    const reached: Vec = rbt.ballTargetInBoxBackward(rotation, box, bar);
+                    inline for (0..3) |axis| {
+                        target_bar[first_dof + axis] = reached[axis];
+                    }
+                },
+                .free => {},
+            }
+        }
+        rbt.applyActionBackward(m, applied_joints, scale, target_bar, out_offsets);
+    }
+
+    /// ONE CHARACTER's DECISION BACKWARDS, from its record (`decideRecorded`): given the cotangents at the decision's
+    /// end (`at_end`), those at its start, into `out` (each overwritten). Each physics step in reverse, its start made
+    /// again (`stepStartRemade`):
+    ///
+    ///     the step       `rbt.stepBackward`: the state's cotangent before it, and the applied torques'
+    ///     the servo      `rbt.servoTorquesBackward`: its own reach to the state, the targets' and the stiffnesses'
+    ///     the targets    the holds reversed, then the offsets (`trackerTargetsBackward`)
+    ///     the filter     applied = s given + (1 - s) applied before, at the fleet's physics-rate shares
+    ///                    (`Options.action_filter`, `stiffness_filter`): the given action's cotangent gains s of the
+    ///                    applied's, the applied before keeps 1 - s of it
+    ///
+    /// then the decision's blend, given = f chosen + (1 - f) given before at `shares`: the choice's cotangent f of the
+    /// given's, the given before's 1 - f. Refused, for want of a backward: a pose command, the collision world's
+    /// contacts, a root's assist, a pull. Character `env` is left at the decision's start, forward-current. Works in
+    /// the fleet's drive scratch `scratch.task` names, and touches no character but `env`: several characters may be
+    /// walked back at once, each task in its own scratches.
+    pub fn decisionBackward(
+        self: *Fleet,
+        env: usize,
+        record: *const DecisionRecord,
+        shares: DecisionShares,
+        at_end: DecisionEndCotangents,
+        scratch: *DecisionAdjointScratch,
+        out: DecisionStartCotangents,
+    ) !void {
+        const m: *const rbt.Model = self.m;
+        const gains: Gains = self.options.task.gains;
+        const is_differentiable: bool = self.options.command == .tracker and
+            self.options.task.contacts == .robot_floor and gains.assist == 0 and self.pulls[env] == null;
+        assertf(is_differentiable, @src(), "a decision backwards: a tracker on the floor, no root assist ({d}), no " ++
+            "pull", .{gains.assist});
+        const joint_numbers: usize = actionSize(m);
+        @memcpy(scratch.after_positions, at_end.positions);
+        @memcpy(scratch.after_velocities, at_end.velocities);
+        @memcpy(scratch.applied, at_end.applied);
+        @memcpy(scratch.given, at_end.given);
+        const d: *rbt.Data = &self.data[env];
+        const drive: *DriveScratch = &self.drive_scratches[scratch.task];
+        var physics_step: usize = record.steps.len;
+        while (physics_step > 0) {
+            physics_step -= 1;
+            const step_record: DecisionRecord.StepRecord = record.steps[physics_step];
+            try self.stepStartRemade(env, record.frame_time, step_record, scratch.task);
+            // The step: the state before it, and the torques the servo applied.
+            rbt.stepBackward(
+                m,
+                d,
+                scratch.after_positions,
+                scratch.after_velocities,
+                &scratch.step,
+                scratch.before_positions,
+                scratch.before_velocities,
+                scratch.torques,
+            );
+            // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
+            const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
+            rbt.servoTorquesBackward(
+                m,
+                d,
+                drive.targets,
+                moving,
+                gains.law(),
+                self.limbsOf(step_record.applied),
+                record.frame_time,
+                scratch.torques,
+                &scratch.servo,
+                .{
+                    .positions = scratch.servo_positions,
+                    .velocities = scratch.servo_velocities,
+                    .target = scratch.targets,
+                    .target_velocity = scratch.target_velocities,
+                    .stiffness = scratch.stiffness,
+                },
+            );
+            for (scratch.before_positions, scratch.servo_positions) |*position_bar, position_reach| {
+                position_bar.* += position_reach;
+            }
+            for (scratch.before_velocities, scratch.servo_velocities) |*velocity_bar, velocity_reach| {
+                velocity_bar.* += velocity_reach;
+            }
+            // The targets, back to the applied offsets; the stiffnesses' straight to the applied action's.
+            self.trackerTargetsBackward(
+                step_record.reference_pose,
+                step_record.applied[0..joint_numbers],
+                scratch.targets,
+                scratch.unheld_targets,
+                scratch.displacement,
+                scratch.offsets,
+            );
+            for (scratch.applied[0..joint_numbers], scratch.offsets) |*bar, reach| {
+                bar.* += reach;
+            }
+            if (self.options.limb_stiffness) {
+                for (scratch.applied[joint_numbers..], scratch.stiffness) |*bar, reach| {
+                    bar.* += reach;
+                }
+            }
+            // The physics-rate filter: what reaches the applied action splits between the given and the applied before.
+            for (scratch.applied, scratch.given, 0..) |*applied_bar, *given_bar, number| {
+                const is_offset: bool = number < joint_numbers;
+                const share: f32 = if (is_offset) self.options.action_filter else self.options.stiffness_filter;
+                given_bar.* += share * applied_bar.*;
+                applied_bar.* *= 1.0 - share;
+            }
+            @memcpy(scratch.after_positions, scratch.before_positions);
+            @memcpy(scratch.after_velocities, scratch.before_velocities);
+        }
+        @memcpy(out.positions, scratch.after_positions);
+        @memcpy(out.velocities, scratch.after_velocities);
+        @memcpy(out.applied_before, scratch.applied);
+        for (out.chosen, out.given_before, scratch.given, 0..) |*chosen_bar, *before_bar, given_bar, number| {
+            const share: f32 = shares.of(number, joint_numbers);
+            chosen_bar.* = share * given_bar;
+            before_bar.* = (1.0 - share) * given_bar;
+        }
+    }
+
+    /// THE TRACKING's TOTAL AND ITS GRADIENT, THE STATE AND THE REFERENCE IN HAND (`trackingGradient`'s second half):
+    /// `scratch.sim` holds character `d`'s state (`stateOf`), the fleet's reference stands where its playhead does
+    /// (`referenceAt`). The bodies' cotangents (`rbt.superMimicTrackingBackward`) read back through the tree
+    /// (`rbt.bodyStatesBackward`) into `out_positions` and `out_velocities`, nv each, overwritten.
+    fn trackingGradientOfState(
+        self: *const Fleet,
+        d: *const rbt.Data,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const scales: SuperMimicScales = self.options.task.super_mimic;
+        const tracking: SuperMimicTracking = superMimicTracking(scratch.sim, self.reference.state, self.root, scales);
+        const sim: rbt.BodySlices = bodiesOf(scratch.sim);
+        const reference: rbt.BodySlices = bodiesOf(self.reference.state);
+        scratch.bodies.clear();
+        const total_gradient: f32 = 1.0;
+        rbt.superMimicTrackingBackward(
+            rbt.BodySlices,
+            rbt.BodyStateCotangents,
+            sim,
+            reference,
+            self.root,
+            scales,
+            total_gradient,
+            scratch.bodies,
+        );
+        rbt.bodyStatesBackward(self.m, d, scratch.bodies, &scratch.tree, out_positions, out_velocities);
+        return tracking.total;
+    }
+
+    /// SUPERMIMIC's SOFT TERMINATION AND ITS GRADIENT, THE STATE AND THE REFERENCE IN HAND, as
+    /// `trackingGradientOfState` takes them: how far the character has fallen, 0 to 1
+    /// (`rbt.superMimicSoftTermination`, the fall's limits in this fleet's metres), returned, and its gradient in the
+    /// character's positions, along their tangents, and in its velocities - the root's cotangents
+    /// (`rbt.superMimicSoftTerminationBackward`) read back through the tree - into `out_positions` and
+    /// `out_velocities`, nv each, overwritten.
+    fn softTerminationGradientOfState(
+        self: *const Fleet,
+        d: *const rbt.Data,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const scales: SuperMimicScales = self.options.task.super_mimic;
+        const fall: rbt.SoftFall = .of(scales, self.metres_scale, self.root_up);
+        const sim: rbt.BodySlices = bodiesOf(scratch.sim);
+        const reference: rbt.BodySlices = bodiesOf(self.reference.state);
+        scratch.bodies.clear();
+        const termination_gradient: f32 = 1.0;
+        rbt.superMimicSoftTerminationBackward(
+            rbt.BodySlices,
+            rbt.BodyStateCotangents,
+            sim,
+            reference,
+            self.root,
+            fall,
+            termination_gradient,
+            scratch.bodies,
+        );
+        rbt.bodyStatesBackward(self.m, d, scratch.bodies, &scratch.tree, out_positions, out_velocities);
+        return rbt.superMimicSoftTermination(rbt.BodySlices, sim, reference, self.root, fall);
+    }
+
+    /// SUPERMIMIC's TRACKING OF CHARACTER `env` AS IT STANDS, AND ITS GRADIENT (`nablamimic_plan.md`, N2): the
+    /// tracking terms' total (`superMimicTracking`) of its state against its reference where its playhead stands
+    /// (`referenceAt`) - the reward's tracking part, as the step scores it after a decision - returned; and the total's
+    /// gradient in the character's positions, along their tangents, and in its velocities, into `out_positions` and
+    /// `out_velocities` (nv each, overwritten): the bodies' cotangents (`rbt.superMimicTrackingBackward`) read back
+    /// through the tree (`rbt.bodyStatesBackward`). The character must be forward-current to its velocities, as a
+    /// decision leaves it; the fleet's reference scratch is overwritten.
+    pub fn trackingGradient(
+        self: *Fleet,
+        env: usize,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const d: *const rbt.Data = &self.data[env];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        stateOf(self.m, d, &scratch.sim);
+        self.referenceAt(clip, env);
+        return self.trackingGradientOfState(d, scratch, out_positions, out_velocities);
+    }
+
+    /// SUPERMIMIC's SOFT TERMINATION OF CHARACTER `env` AS IT STANDS, AND ITS GRADIENT - `trackingGradient`'s twin for
+    /// the fall: how far the character has fallen against its reference where its playhead stands, 0 to 1
+    /// (`rbt.superMimicSoftTermination`), returned, and its gradient in the character's positions, along their
+    /// tangents, and in its velocities, into `out_positions` and `out_velocities` (nv each, overwritten). The
+    /// character must be forward-current to its velocities; the fleet's reference scratch is overwritten.
+    pub fn softTerminationGradient(
+        self: *Fleet,
+        env: usize,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const d: *const rbt.Data = &self.data[env];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        stateOf(self.m, d, &scratch.sim);
+        self.referenceAt(clip, env);
+        return self.softTerminationGradientOfState(d, scratch, out_positions, out_velocities);
+    }
+
+    /// CHARACTER `env`'s DECISION's END, KEPT (`StepRecording`) as the step measures it - after its last physics step,
+    /// its reference advanced and evaluated where its playhead stands (`referenceAt`), before any restart:
+    /// SuperMimic's tracking total and soft termination of its state against that reference, and each one's gradient
+    /// in its positions, along their tangents, and in its velocities (`trackingGradientOfState`,
+    /// `softTerminationGradientOfState`).
+    fn keepDecisionEnd(
+        self: *const Fleet,
+        env: usize,
+        recording: StepRecording,
+    ) void {
+        const dof_count: usize = self.m.dof_count;
+        const d: *const rbt.Data = &self.data[env];
+        const scratch: *TrackingAdjointScratch = recording.scratch;
+        stateOf(self.m, d, &scratch.sim);
+        const tracking_positions: []f32 = recording.tracking_positions[env * dof_count ..][0..dof_count];
+        const tracking_velocities: []f32 = recording.tracking_velocities[env * dof_count ..][0..dof_count];
+        const termination_positions: []f32 = recording.termination_positions[env * dof_count ..][0..dof_count];
+        const termination_velocities: []f32 = recording.termination_velocities[env * dof_count ..][0..dof_count];
+        recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+        recording.termination[env] =
+            self.softTerminationGradientOfState(d, scratch, termination_positions, termination_velocities);
+    }
+
+    /// A WINDOW's ACTION GRADIENT, THE POLICY HELD (`nablamimic_plan.md`, N2): character `env`'s decisions `records`,
+    /// in the order they were taken, and each one's tracking gradient at its end (`trackingGradient`: nv numbers a
+    /// decision in `end_positions` and in `end_velocities`). The window's objective is the tracking after each
+    /// decision, from its first discounted by `discount` a decision - J = sum over k of discount^k T_k - and its
+    /// gradient goes, in each decision's choice, into `out_choices` (the action's width a decision), and in the
+    /// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
+    /// handing the one before it the cotangents of what it began from: the state, the action given before it, the
+    /// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
+    /// Character `env` is left at the window's start, forward-current.
+    pub fn windowBackward(
+        self: *Fleet,
+        env: usize,
+        records: []const DecisionRecord,
+        end_positions: []const f32,
+        end_velocities: []const f32,
+        discount: f32,
+        shares: DecisionShares,
+        scratch: *WindowAdjointScratch,
+        out_choices: []f32,
+        out_start: WindowStartCotangents,
+    ) !void {
+        const dof_count: usize = self.m.dof_count;
+        const width: usize = self.action_width;
+        const decision_count: usize = records.len;
+        const sizes_match: bool = decision_count > 0 and end_positions.len == decision_count * dof_count and
+            end_velocities.len == decision_count * dof_count and out_choices.len == decision_count * width;
+        assertf(sizes_match, @src(), "a window of {d} decisions: {d} and {d} end numbers, {d} choice numbers", .{
+            decision_count,
+            end_positions.len,
+            end_velocities.len,
+            out_choices.len,
+        });
+        // After the window's last decision nothing comes: its end's cotangents are its tracking's alone.
+        @memset(scratch.numbers, 0);
+        var decision: usize = decision_count;
+        while (decision > 0) {
+            decision -= 1;
+            const weight: f32 = pow(discount, float(decision));
+            const tracking_positions: []const f32 = end_positions[decision * dof_count ..][0..dof_count];
+            const tracking_velocities: []const f32 = end_velocities[decision * dof_count ..][0..dof_count];
+            for (scratch.end_positions, tracking_positions) |*bar, gradient| {
+                bar.* += weight * gradient;
+            }
+            for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
+                bar.* += weight * gradient;
+            }
+            const at_end: DecisionEndCotangents = .{
+                .positions = scratch.end_positions,
+                .velocities = scratch.end_velocities,
+                .given = scratch.end_given,
+                .applied = scratch.end_applied,
+            };
+            try self.decisionBackward(env, &records[decision], shares, at_end, &scratch.decision, .{
+                .positions = out_start.positions,
+                .velocities = out_start.velocities,
+                .chosen = out_choices[decision * width ..][0..width],
+                .given_before = out_start.given_before,
+                .applied_before = out_start.applied_before,
+            });
+            // What this decision began from is what the one before it ended with.
+            @memcpy(scratch.end_positions, out_start.positions);
+            @memcpy(scratch.end_velocities, out_start.velocities);
+            @memcpy(scratch.end_given, out_start.given_before);
+            @memcpy(scratch.end_applied, out_start.applied_before);
+        }
     }
 
     /// Every character's physics step (`driveOnce`), `decision_steps_taken` of the decision's physics steps behind it:
@@ -4730,6 +5530,15 @@ pub const Fleet = struct {
             const bridge: *robot_physics.Bridge = &self.bridges[env];
             const effort: *rbt.EffortSums = &self.effort_sums[env];
             const pull: ?rbt.Pull = self.pulls[env];
+            // Kept for the decision's backward, where the fleet records (`StepRecording`): where this step begins,
+            // then what it aimed at and met.
+            const step_record: ?*DecisionRecord.StepRecord = if (self.recording) |recording|
+                &recording.records[env].steps[decision_steps_taken]
+            else
+                null;
+            if (step_record) |kept| {
+                kept.keepStart(character, applied);
+            }
             self.driveOnce(
                 character,
                 world,
@@ -4745,6 +5554,9 @@ pub const Fleet = struct {
             ) catch {
                 self.drive_failed[env] = true;
             };
+            if (step_record) |kept| {
+                kept.keepTaken(character, applied, drive);
+            }
         }
     }
 
@@ -5484,6 +6296,12 @@ pub const Fleet = struct {
                 self.steps[env],
                 self.aftermath_steps_left[env] > 0,
             );
+            // The decision's record, where the fleet keeps one (`StepRecording`): the action given, the frame time.
+            if (self.recording) |recording| {
+                const record: *DecisionRecord = &recording.records[env];
+                @memcpy(record.given, action);
+                record.frame_time = self.clips[self.clip_of[env]].frame_time;
+            }
         }
         // THE CLOCK (`Options.decide_every`): the decision's action given for each of its physics steps, every
         // character's reference advancing a frame after each but the last, so the servo follows the moving reference
@@ -5507,6 +6325,10 @@ pub const Fleet = struct {
             self.steps_total += 1;
             stateOf(self.m, d, &self.sim_state);
             self.referenceAt(clip, env);
+            // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`).
+            if (self.recording) |recording| {
+                self.keepDecisionEnd(env, recording);
+            }
             // The quality before the feet are exempted from contact: their lowest points are what it reads.
             self.quality[env] = .{};
             if (self.options.measures_quality) {
@@ -7805,6 +8627,65 @@ pub fn firstLyingClip(
         }
     }
     return null;
+}
+
+/// HOW A BODY LIES (`lieOf`), as a run's report splits the returns' probe's fallen starts by it
+/// (`robot_lab.RunsReport`, B562): on its back, its front to the sky; on a side; on its front, its face to the floor.
+pub const Lie = enum(u8) {
+    face_up,
+    on_a_side,
+    face_down,
+
+    /// The words a report writes it in.
+    pub fn text(lie: Lie) []const u8 {
+        return switch (lie) {
+            .face_up => "face up",
+            .on_a_side => "on a side",
+            .face_down => "face down",
+        };
+    }
+};
+
+/// The lie of a body lying with its root at `rotation` (`Lie`), the root's facing `root_facing` in its own frame
+/// (`rbt.rootAxisAtRest` of the task's `rest_facing`, as `Fleet.root_facing`): the facing turned into the world, its
+/// vertical part against a half - the front within 60 degrees of straight up, of straight down, or between. Of a body
+/// standing the front is level, and reads as a side: only a lying body's lie means anything.
+pub fn lieOf(rotation: Quat, root_facing: Vec) Lie {
+    const facing_in_world: Vec = rotate(rotation, root_facing);
+    const facing_up: f32 = facing_in_world[2];
+    // cos 60 degrees: the steepest a front may be off straight up or down and still face that way.
+    const steep: f32 = 0.5;
+    if (facing_up > steep) {
+        return .face_up;
+    }
+    if (facing_up < -steep) {
+        return .face_down;
+    }
+    return .on_a_side;
+}
+
+/// The lie of each frame of `clip` (`lieOf`): its root's rotation read from the frame's coordinates, the root a free
+/// one; the root's facing from the task's `rest_facing`. A table as long as the clip. Memory: `gpa`, the caller's to
+/// free.
+pub fn clipLies(
+    gpa: Allocator,
+    m: *const rbt.Model,
+    clip: *const dance.Clip,
+    rest_facing: Vec,
+) ![]Lie {
+    const root: u32 = rbt.rootBody(m);
+    const root_joint: u32 = m.body_first_joint[root];
+    assertf(m.joint_type[root_joint] == .free, @src(), "clipLies: the root's joint is a {t}, not free", .{
+        m.joint_type[root_joint],
+    });
+    const root_facing: Vec = rbt.rootAxisAtRest(m.body_rest_rotation[root], rest_facing);
+    const lies: []Lie = try gpa.alloc(Lie, clip.frame_count);
+    for (lies, 0..) |*lie, frame| {
+        const coordinates: []const f32 = clip.targets[frame * clip.nq ..][0..clip.nq];
+        const rotation: Quat = rbt.readJointCoordinates(m, root_joint, coordinates).freeOrientation();
+        lie.* = lieOf(rotation, root_facing);
+    }
+    return lies;
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -12191,4 +13072,21 @@ test "the bodies' jerk: a character moving as its reference scores an excess jer
     // No reference jerk to compare: 0.
     const still: ReturnLine = .{};
     try expectEqual(@as(f32, 0), still.excessJerk());
+}
+
+test "robot_track: a body's lie - its front to the sky, level, or to the floor - read from its root's rotation" {
+    // Geno's facing at rest, -y in the world. Turned a quarter about x one way, the front points down (y to -z: face
+    // down), the other way up (face up); rolled a quarter about the facing itself, the body lies on a side, its front
+    // still level. Near the line: tipped 55 degrees up from level the front is face up (sin 55 = 0.82 > 0.5), tipped
+    // 25 degrees it is a side (sin 25 = 0.42).
+    const facing: Vec = vec(0, -1, 0);
+    const quarter: f32 = 0.5 * pi;
+    const about_x: Vec = vec(1, 0, 0);
+    try expectEqual(Lie.face_down, lieOf(quatFromNormAxisAngle(about_x, quarter), facing));
+    try expectEqual(Lie.face_up, lieOf(quatFromNormAxisAngle(about_x, -quarter), facing));
+    try expectEqual(Lie.on_a_side, lieOf(quatFromNormAxisAngle(vec(0, 1, 0), quarter), facing));
+    const degrees: f32 = pi / 180.0;
+    try expectEqual(Lie.face_up, lieOf(quatFromNormAxisAngle(about_x, -55.0 * degrees), facing));
+    try expectEqual(Lie.on_a_side, lieOf(quatFromNormAxisAngle(about_x, -25.0 * degrees), facing));
+    try expectEqualStrings("on a side", Lie.on_a_side.text());
 }

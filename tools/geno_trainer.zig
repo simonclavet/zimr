@@ -13,11 +13,13 @@
 //!     a PPO run                                   judgeNewestPolicy, train         "PPO's path"
 //!     characters simulated on the device          DeviceCharacters,                "The characters on the device"
 //!                                                 initTeacherPlanning
-//!     the command line, a folder of runs          TrainerArgs, writeRunsReport,    "The command line, the runs'
-//!       reported, two runs compared               compareRuns                      report and two runs compared"
+//!     the command line, a folder's runs read,     TrainerArgs, folderNamesInOrder, "The command line and two runs
+//!       two runs compared                         compareRuns                      compared"
 //!     Geno, the kernels' check, the learner       GenoBody, checkKernelsAtStart,   "A run's start"
 //!       chosen                                    runTraining
 //!     the clips a run's tracker follows           FlowClips, LiveSlots, RunClips   "The run's clips"
+//!     a folder of runs reported, each run's       writeRunsReport, lyingLiesOfRun  "A folder of runs, reported"
+//!       lying clip's lies made
 //!     a kinematic flow's phase, before the        minute_take_captures,            "The kinematic flow's phase"
 //!       tracker: its files                        writeFlowFile
 //!       its takes                                 FlowTakes, makeDatabaseClips     "The flow's takes"
@@ -158,6 +160,7 @@ const rmj = z.robot_mjcf;
 const mjcf = z.mjcf;
 const dance = z.robot_dance;
 const track = z.robot_track;
+const track_gradient = z.robot_track_gradient;
 const ppo_track = z.robot_ppo_track;
 const geno = z.robot_geno;
 const lab = z.robot_lab;
@@ -173,6 +176,8 @@ const SuperTrackLearner = resident.Resident(zn_mlp);
 const eql = std.mem.eql;
 const startsWith = std.mem.startsWith;
 const clamp = zm.clamp;
+const isFinite = zm.isFinite;
+const quantileOfSorted = zm.quantileOfSorted;
 const inf = zm.inf;
 const Random = std.Random;
 
@@ -1576,12 +1581,13 @@ fn kernelEntries() [zn_mlp.kernels.len + zn_mlp.native_kernels.len]z.Compute(zn_
     return table;
 }
 
-// ---- The command line, the runs' report and two runs compared ----
+// ---- The command line and two runs compared ----
 
 const TrainerArgs = struct {
     @"--run": []const u8 = "",
     @"--report-seconds": f32 = 10,
     @"--layout": bool = false,
+    @"--gradient-probe": bool = false,
     @"--report": []const u8 = "",
     @"--control": []const u8 = "",
     @"--machine-share": f32 = 1,
@@ -1606,6 +1612,11 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         .@"--layout" = .{
             .description = "build the run's SuperTrack learner on the CPU, without a device, report how much of " ++
                 "each kernel buffer it needs, and exit: 0 when it fits, 1 when not",
+        },
+        .@"--gradient-probe" = .{
+            .description = "measure the simulator's exact action gradient on the run folder's SuperTrack policy, on " ++
+                "the CPU (nablamimic_plan.md, N2): windows of 1, 8, 20 and 64 decisions, their norms and tails; " ++
+                "nothing trained, no device; gradient_probe.csv and .txt written beside the run",
         },
         .@"--report" = .{
             .description = "read every run folder in this folder - a night's runs - and write their report, " ++
@@ -1694,69 +1705,6 @@ fn folderNamesInOrder(
     }
     sortSlice([]const u8, names.items, {}, nameComesFirst);
     return names.items;
-}
-
-/// THE REPORT OF A FOLDER OF RUNS (`--report=<folder>`, `lab.RunsReport`): every run folder in it, by name, read -
-/// its parameters, status, log, judgements, recovery and returns' probes, its student's judgements and probes, its
-/// kernels' times, and its flow's files and get-up probes - and the report written beside them as `report.txt` and on
-/// the console. No device is touched: files are read. The
-/// control is the run named `control_name`, or the first. Memory: the files' texts and the report in `arena`; the
-/// parsers' scratch in `gpa`.
-fn writeRunsReport(
-    gpa: Allocator,
-    arena: Allocator,
-    io: Io,
-    runs_folder: []const u8,
-    control_name: []const u8,
-) !Exit {
-    const names: []const []const u8 = try folderNamesInOrder(gpa, arena, io, runs_folder);
-    if (names.len == 0) {
-        say(io, "geno_trainer: refused: no run folders in {s}", .{runs_folder});
-        return .refused;
-    }
-    var runs: ArrayList(lab.ReportRun) = .empty;
-    for (names) |name| {
-        const folder: []const u8 = try pathIn(arena, runs_folder, name);
-        var texts: lab.ReportTexts = .{
-            .name = name,
-            .parameters = try readTextEndingInZero(arena, io, folder, RunFile.parameters.fileName()),
-            .status = try readTextEndingInZero(arena, io, folder, RunFile.status.fileName()),
-            .log = try readTextEndingInZero(arena, io, folder, RunFile.log.fileName()),
-            .judgements = try readTextEndingInZero(arena, io, folder, RunFile.judgements.fileName()),
-            .recoveries = try readTextEndingInZero(arena, io, folder, RunFile.recoveries.fileName()),
-            .student_judgements = try readTextEndingInZero(arena, io, folder, RunFile.student_judgements.fileName()),
-            .student_recoveries = try readTextEndingInZero(arena, io, folder, RunFile.student_recoveries.fileName()),
-            .kernel_times = try readTextEndingInZero(arena, io, folder, RunFile.kernel_times.fileName()),
-            .flow_log = try readTextEndingInZero(arena, io, folder, RunFile.flow_log.fileName()),
-            .flow_measures = try readTextEndingInZero(arena, io, folder, RunFile.flow_measures.fileName()),
-            .latent_fit = try readTextEndingInZero(arena, io, folder, RunFile.latent_fit.fileName()),
-            .flow_curve = try readTextEndingInZero(arena, io, folder, RunFile.flow_curve.fileName()),
-            .flow_branches = try readTextEndingInZero(arena, io, folder, RunFile.flow_branches.fileName()),
-            .flow_display = try readTextEndingInZero(arena, io, folder, RunFile.flow_display.fileName()),
-            .flow_clips = try readTextEndingInZero(arena, io, folder, RunFile.flow_clips.fileName()),
-            .returns = try readTextEndingInZero(arena, io, folder, RunFile.returns.fileName()),
-        };
-        for (&texts.flow_getup_probes, lab.ReportTexts.getup_probe_files) |*probe_text, file| {
-            probe_text.* = try readTextEndingInZero(arena, io, folder, file.fileName());
-        }
-        // A file the report cannot place - its columns not this build's - is said with its run's name, and the report
-        // refused: never a table that leaves a run out unsaid.
-        const read_run: lab.ReportRun = lab.ReportRun.read(gpa, arena, texts) catch |err| {
-            say(io, "geno_trainer: the report cannot read {s}'s files: {s}", .{ name, @errorName(err) });
-            return err;
-        };
-        try runs.append(arena, read_run);
-    }
-    const physics_steps_per_second: f32 = 1.0 / geno.physicsOptions().timestep;
-    const runs_report: lab.RunsReport = try .init(gpa, arena, runs.items, control_name, physics_steps_per_second);
-    var text: Io.Writer.Allocating = .init(arena);
-    try runs_report.write(arena, &text.writer);
-    const report_path: []const u8 = try pathIn(arena, runs_folder, "report.txt");
-    try writeWhole(arena, io, report_path, text.written());
-    // Then on the console, a courtesy: the file is written, and a console gone ends nothing but the showing.
-    Io.File.stdout().writeStreamingAll(io, text.written()) catch return .finished;
-    say(io, "geno_trainer: the report of {d} runs, written to {s}", .{ runs.items.len, report_path });
-    return .finished;
 }
 
 /// The name of column `column` in a table's `header` line, or an empty name past its end.
@@ -2699,6 +2647,127 @@ const RunClips = struct {
     }
 };
 
+// ---- A folder of runs, reported ----
+
+/// Whether `run`'s returns' probe began any start lying (`track.ReturnKind.fallen`).
+fn hasFallenStarts(run: lab.ReportRun) bool {
+    for (run.returns) |read_line| {
+        if (read_line.line.kind == .fallen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// THE LIE OF EACH FRAME OF A RUN's LYING CLIP (`--report`, B562): the clip its returns' fallen starts lie as - the
+/// first of its motion's judged clips whose pose lies, found as the returns' probe finds it (`track.firstLyingClip`,
+/// with the probe's own task and lying share) - each frame's lie read from its root (`track.clipLies`). Empty where the
+/// run's recipe did not read, it began no start lying, or no clip of its motion lies. Memory: the table in `arena`;
+/// the clips in `gpa`, freed before the return.
+fn lyingLiesOfRun(
+    gpa: Allocator,
+    arena: Allocator,
+    body: *GenoBody,
+    run: lab.ReportRun,
+) ![]const track.Lie {
+    const recipe: lab.GenoRun = run.run orelse return &.{};
+    if (!hasFallenStarts(run)) {
+        return &.{};
+    }
+    const motion: lab.GenoMotion = recipe.task.motion;
+    const variants: lab.ClipVariants = recipe.task.variants;
+    var run_clips: RunClips = try .init(gpa, body, motion, variants, null, null, null, null, null);
+    defer run_clips.deinit(gpa);
+    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+    const model: *rbt.Model = &body.imported.model;
+    const head_options: track.Fleet.Options = .{ .task = geno.tracking_task, .body_names = body.imported.names };
+    const lying_share: f32 = (track.ReturnProbe{}).lying_share;
+    const lying_clip: usize =
+        try track.firstLyingClip(gpa, model, judged_clips, head_options, lying_share) orelse return &.{};
+    const lies: []track.Lie =
+        try track.clipLies(gpa, model, judged_clips[lying_clip], geno.tracking_task.rest_facing);
+    defer gpa.free(lies);
+    return arena.dupe(track.Lie, lies);
+}
+
+/// THE REPORT OF A FOLDER OF RUNS (`--report=<folder>`, `lab.RunsReport`): every run folder in it, by name, read -
+/// its parameters, status, log, judgements, recovery and returns' probes, its student's judgements and probes, its
+/// kernels' times, and its flow's files and get-up probes - and the report written beside them as `report.txt` and on
+/// the console. No device is touched: files are read - and, for a run whose returns' probe began starts lying, its
+/// motion's clips made, so that its fallen starts are counted by how they lie (`lyingLiesOfRun`). The
+/// control is the run named `control_name`, or the first. Memory: the files' texts and the report in `arena`; the
+/// parsers' scratch in `gpa`.
+fn writeRunsReport(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    runs_folder: []const u8,
+    control_name: []const u8,
+) !Exit {
+    const names: []const []const u8 = try folderNamesInOrder(gpa, arena, io, runs_folder);
+    if (names.len == 0) {
+        say(io, "geno_trainer: refused: no run folders in {s}", .{runs_folder});
+        return .refused;
+    }
+    var runs: ArrayList(lab.ReportRun) = .empty;
+    // Geno's body, made once, at the first run whose lying clip's lies the report needs.
+    var body: GenoBody = undefined;
+    var body_made: bool = false;
+    defer if (body_made) {
+        body.deinit();
+    };
+    for (names) |name| {
+        const folder: []const u8 = try pathIn(arena, runs_folder, name);
+        var texts: lab.ReportTexts = .{
+            .name = name,
+            .parameters = try readTextEndingInZero(arena, io, folder, RunFile.parameters.fileName()),
+            .status = try readTextEndingInZero(arena, io, folder, RunFile.status.fileName()),
+            .log = try readTextEndingInZero(arena, io, folder, RunFile.log.fileName()),
+            .judgements = try readTextEndingInZero(arena, io, folder, RunFile.judgements.fileName()),
+            .recoveries = try readTextEndingInZero(arena, io, folder, RunFile.recoveries.fileName()),
+            .student_judgements = try readTextEndingInZero(arena, io, folder, RunFile.student_judgements.fileName()),
+            .student_recoveries = try readTextEndingInZero(arena, io, folder, RunFile.student_recoveries.fileName()),
+            .kernel_times = try readTextEndingInZero(arena, io, folder, RunFile.kernel_times.fileName()),
+            .flow_log = try readTextEndingInZero(arena, io, folder, RunFile.flow_log.fileName()),
+            .flow_measures = try readTextEndingInZero(arena, io, folder, RunFile.flow_measures.fileName()),
+            .latent_fit = try readTextEndingInZero(arena, io, folder, RunFile.latent_fit.fileName()),
+            .flow_curve = try readTextEndingInZero(arena, io, folder, RunFile.flow_curve.fileName()),
+            .flow_branches = try readTextEndingInZero(arena, io, folder, RunFile.flow_branches.fileName()),
+            .flow_display = try readTextEndingInZero(arena, io, folder, RunFile.flow_display.fileName()),
+            .flow_clips = try readTextEndingInZero(arena, io, folder, RunFile.flow_clips.fileName()),
+            .returns = try readTextEndingInZero(arena, io, folder, RunFile.returns.fileName()),
+        };
+        for (&texts.flow_getup_probes, lab.ReportTexts.getup_probe_files) |*probe_text, file| {
+            probe_text.* = try readTextEndingInZero(arena, io, folder, file.fileName());
+        }
+        // A file the report cannot place - its columns not this build's - is said with its run's name, and the report
+        // refused: never a table that leaves a run out unsaid.
+        var read_run: lab.ReportRun = lab.ReportRun.read(gpa, arena, texts) catch |err| {
+            say(io, "geno_trainer: the report cannot read {s}'s files: {s}", .{ name, @errorName(err) });
+            return err;
+        };
+        const needs_lies: bool = read_run.run != null and hasFallenStarts(read_run);
+        if (needs_lies and !body_made) {
+            try body.init(gpa);
+            body_made = true;
+        }
+        if (needs_lies) {
+            read_run.lying_lies = try lyingLiesOfRun(gpa, arena, &body, read_run);
+        }
+        try runs.append(arena, read_run);
+    }
+    const physics_steps_per_second: f32 = 1.0 / geno.physicsOptions().timestep;
+    const runs_report: lab.RunsReport = try .init(gpa, arena, runs.items, control_name, physics_steps_per_second);
+    var text: Io.Writer.Allocating = .init(arena);
+    try runs_report.write(arena, &text.writer);
+    const report_path: []const u8 = try pathIn(arena, runs_folder, "report.txt");
+    try writeWhole(arena, io, report_path, text.written());
+    // Then on the console, a courtesy: the file is written, and a console gone ends nothing but the showing.
+    Io.File.stdout().writeStreamingAll(io, text.written()) catch return .finished;
+    say(io, "geno_trainer: the report of {d} runs, written to {s}", .{ runs.items.len, report_path });
+    return .finished;
+}
+
 // ---- The kinematic flow's phase ----
 //
 // A run whose reference is a kinematic flow's (`lab.ReferenceMotion`) begins with the flow: the Control Operators
@@ -2726,7 +2795,8 @@ const LatentStatistics = z.character_flow_kit.LatentStatistics;
 const TimescaledWindow = z.character_flow_kit.TimescaledWindow;
 const NetworkFile = z.kit_mlp.NetworkFile;
 /// What a flow's file keeps beside its weights: its shape and its form (`KinematicFlow.weightShape`).
-const FlowWeightShape = [7]u32;
+const FlowWeightShape = [z.character_flow_kit.KinematicFlowShape.count]u32;
+const CodeFlowCounts = [z.character_flow_kit.CodeFlowShape.count]u32;
 
 /// THE BLOCKS OF A FLOW's FILE, by name (`lab.FlowBlockNames`).
 const FlowBlockNames = lab.FlowBlockNames;
@@ -2818,7 +2888,7 @@ fn uploadFlowFromFile(
     const names: FlowBlockNames = .{};
     const weights: []f32 = try gpa.alloc(f32, kinematic_flow.network.parameter_count);
     defer gpa.free(weights);
-    const shape: FlowWeightShape = kinematic_flow.weightShape();
+    const shape: FlowWeightShape = kinematic_flow.weightShape().counts();
     if (NetworkFile.readBlock(file_bytes, names.flow, &shape, weights)) {
         kinematic_flow.uploadWeights(pipe, weights);
         return;
@@ -2832,7 +2902,7 @@ fn uploadFlowFromFile(
     // A flow trained before the states (KL6): its goal the rise goal's two numbers, widened by the state's at zero.
     const stateless_weights: []f32 = try gpa.alloc(f32, kinematic_flow.statelessWeightCount());
     defer gpa.free(stateless_weights);
-    const stateless_shape: FlowWeightShape = kinematic_flow.statelessWeightShape();
+    const stateless_shape: FlowWeightShape = kinematic_flow.statelessWeightShape().counts();
     if (NetworkFile.readBlock(file_bytes, names.flow, &stateless_shape, stateless_weights)) {
         try kinematic_flow.uploadStatelessWeights(gpa, pipe, stateless_weights);
         say(io, "geno_trainer: the file's flow was trained before the states - its {d} weights taken with the " ++
@@ -4460,7 +4530,7 @@ const FrameLatentNetworks = struct {
         try kinematic_flow.readWeights(gpa, pipe, host_params);
         const names: FlowBlockNames = .{};
         const autoencoder_shape: [4]u32 = autoencoder.weightShape();
-        const flow_shape: FlowWeightShape = kinematic_flow.weightShape();
+        const flow_shape: FlowWeightShape = kinematic_flow.weightShape().counts();
         const blocks = [2]NetworkFile.Block{
             .{
                 .name = names.autoencoder,
@@ -4828,7 +4898,7 @@ const ChunkCodeNetworks = struct {
         const code_flow: ChunkCodeFlow = networks.code_flow;
         const weights: []f32 = try gpa.alloc(f32, code_flow.network.parameter_count);
         defer gpa.free(weights);
-        const shape: [9]u32 = code_flow.weightShape();
+        const shape: CodeFlowCounts = code_flow.weightShape().counts();
         if (NetworkFile.readBlock(file_bytes, names.code_flow, &shape, weights)) {
             code_flow.uploadWeights(pipe, weights);
             return;
@@ -4842,7 +4912,7 @@ const ChunkCodeNetworks = struct {
         }
         const plain_weights: []f32 = try gpa.alloc(f32, code_flow.plainWeightCount());
         defer gpa.free(plain_weights);
-        const plain_shape: [9]u32 = code_flow.plainWeightShape();
+        const plain_shape: CodeFlowCounts = code_flow.plainWeightShape().counts();
         try readStartBlock(io, file_bytes, path, names.code_flow, &plain_shape, plain_weights);
         try code_flow.uploadPlainWeights(gpa, pipe, plain_weights);
         say(io, "geno_trainer: the file's flow is a plain flow - its {d} weights taken with the mean flow's columns " ++
@@ -4874,7 +4944,7 @@ const ChunkCodeNetworks = struct {
         try code_flow.readWeights(gpa, pipe, host_params);
         const names: FlowBlockNames = .{};
         const autoencoder_shape: [5]u32 = autoencoder.weightShape();
-        const flow_shape: [9]u32 = code_flow.weightShape();
+        const flow_shape: CodeFlowCounts = code_flow.weightShape().counts();
         const blocks = [2]NetworkFile.Block{
             .{
                 .name = names.chunk_autoencoder,
@@ -8613,7 +8683,7 @@ fn keptFrameLatentOf(
     autoencoder.uploadWeights(pipe, autoencoder_weights);
     const flow_weights: []f32 = try gpa.alloc(f32, flow_shape_of.network.parameter_count);
     errdefer gpa.free(flow_weights);
-    const flow_shape: FlowWeightShape = flow_shape_of.weightShape();
+    const flow_shape: FlowWeightShape = flow_shape_of.weightShape().counts();
     try readStartBlock(io, file_bytes, path, block_names.flow, &flow_shape, flow_weights);
     // Every frame encoded; the latents' statistics.
     const latents: []f32 = try gpa.alloc(f32, @as(usize, frame_count) * latent_width);
@@ -8664,7 +8734,7 @@ fn keptChunkCodeOf(
     autoencoder.uploadWeights(pipe, autoencoder_weights);
     const flow_weights: []f32 = try gpa.alloc(f32, code_flow_shape_of.network.parameter_count);
     errdefer gpa.free(flow_weights);
-    const flow_shape: [9]u32 = code_flow_shape_of.weightShape();
+    const flow_shape: CodeFlowCounts = code_flow_shape_of.weightShape().counts();
     try readStartBlock(io, file_bytes, path, block_names.code_flow, &flow_shape, flow_weights);
     // Every window at the data's speed encoded; the codes' statistics.
     const first_rows: []u32 = try chunkWindowFirstRows(gpa, examples, code_settings.chunk_frames);
@@ -9256,6 +9326,9 @@ const LiveGetUpLoop = struct {
     stands: []robotgpu_host.WayStand,
     worlds: []u32,
     candidates: []u32,
+    /// Per character: since when it is down (`DownSince`), and whether this round found it a candidate.
+    down_since: []DownSince,
+    down_marks: []bool,
     /// Every character's block of coordinates and of velocities, as the device's world arrays hold them.
     positions: []f32,
     velocities: []f32,
@@ -9322,6 +9395,22 @@ const LiveGetUpLoop = struct {
         risen: u64 = 0,
         lost: u64 = 0,
         chosen: u64 = 0,
+        /// THE STILL (B569): the down periods that came still, each counted once, and the decisions they took, summed
+        /// (`DownSince`).
+        stilled: u64 = 0,
+        still_decisions: u64 = 0,
+    };
+
+    /// WHEN A BODY WAS FIRST SEEN DOWN (B569): for each character, whether a round found it a candidate - down, of
+    /// the served share, free of planners and live get-ups - in which episode and at which decision that round began,
+    /// and whether that down period has come still yet: its time from down to still counted once. Down from the first
+    /// round the loop found it so, still at the first it read it still - a round is the resolution.
+    const DownSince = struct {
+        is_down: bool = false,
+        /// The episode the period was noted in; none before the first.
+        episode: ?u32 = null,
+        decision: u64 = 0,
+        came_still: bool = false,
     };
 
     /// The totals said every so many rounds.
@@ -9369,6 +9458,11 @@ const LiveGetUpLoop = struct {
         errdefer gpa.free(worlds);
         const candidates: []u32 = try gpa.alloc(u32, character_count);
         errdefer gpa.free(candidates);
+        const down_since: []DownSince = try gpa.alloc(DownSince, character_count);
+        errdefer gpa.free(down_since);
+        @memset(down_since, .{});
+        const down_marks: []bool = try gpa.alloc(bool, character_count);
+        errdefer gpa.free(down_marks);
         const positions: []f32 = try gpa.alloc(f32, position_floats);
         errdefer gpa.free(positions);
         const velocities: []f32 = try gpa.alloc(f32, velocity_floats);
@@ -9459,6 +9553,8 @@ const LiveGetUpLoop = struct {
             .stands = stands,
             .worlds = worlds,
             .candidates = candidates,
+            .down_since = down_since,
+            .down_marks = down_marks,
             .positions = positions,
             .velocities = velocities,
             .served = served,
@@ -9515,6 +9611,8 @@ const LiveGetUpLoop = struct {
         gpa.free(loop.served);
         gpa.free(loop.velocities);
         gpa.free(loop.positions);
+        gpa.free(loop.down_marks);
+        gpa.free(loop.down_since);
         gpa.free(loop.candidates);
         gpa.free(loop.worlds);
         gpa.free(loop.stands);
@@ -9567,9 +9665,41 @@ const LiveGetUpLoop = struct {
         return candidate_count;
     }
 
+    /// THE BODIES DOWN (B569), at the round that begins at `decision`: each of the first `candidate_count` candidates
+    /// down since the decision a round first found it so in its episode - noted now where it was not; every other
+    /// character no longer down. A FALLEN START's first period down in its episode is the lie it began in (its kind,
+    /// `fleet.start_kinds`): at rest from the start, it is noted as come still already, for it says nothing of how
+    /// long a body takes to settle after a fall. Its later periods, falls after a rise, are counted as any.
+    fn noteDown(
+        loop: *LiveGetUpLoop,
+        fleet: *const track.Fleet,
+        candidate_count: usize,
+        decision: u64,
+    ) void {
+        @memset(loop.down_marks, false);
+        for (loop.candidates[0..candidate_count]) |character| {
+            loop.down_marks[character] = true;
+            const episode: u32 = loop.stands[character].episode;
+            const down: *DownSince = &loop.down_since[character];
+            const is_new_episode: bool = if (down.episode) |noted_episode| noted_episode != episode else true;
+            const is_new_down: bool = !down.is_down or is_new_episode;
+            if (is_new_down) {
+                const is_start_lie: bool = is_new_episode and fleet.start_kinds[character] == .fallen;
+                down.* = .{ .is_down = true, .episode = episode, .decision = decision, .came_still = is_start_lie };
+            }
+        }
+        for (loop.down_since, loop.down_marks) |*down, is_candidate| {
+            if (!is_candidate) {
+                down.is_down = false;
+            }
+        }
+    }
+
     /// THE STILL AMONG THE FIRST `candidate_count` CANDIDATES (`isStill`, their velocities read into
     /// `loop.velocities`, `velocity_floats` a character), into `loop.served` in the candidates' order - at most
-    /// `room` of them; the still past the room counted as waiting. How many are served.
+    /// `room` of them; the still past the room counted as waiting. How many are served. A down period read still for
+    /// the first time, at the round that begins at `decision`, is counted with the decisions since it was found down
+    /// (`DownSince`, B569).
     fn chooseStill(
         loop: *LiveGetUpLoop,
         candidate_count: usize,
@@ -9577,6 +9707,7 @@ const LiveGetUpLoop = struct {
         dof_count: usize,
         first_character: u32,
         room: usize,
+        decision: u64,
     ) usize {
         var served_count: usize = 0;
         var still_count: usize = 0;
@@ -9586,6 +9717,13 @@ const LiveGetUpLoop = struct {
                 continue;
             }
             still_count += 1;
+            const down: *DownSince = &loop.down_since[character];
+            const comes_still_now: bool = down.is_down and !down.came_still;
+            if (comes_still_now) {
+                down.came_still = true;
+                loop.totals.stilled += 1;
+                loop.totals.still_decisions += decision - down.decision;
+            }
             if (served_count == room) {
                 continue;
             }
@@ -10010,6 +10148,7 @@ const LiveGetUpLoop = struct {
         try loop.endGetUps(gpa, io, loop.ended[0..ended_count]);
         const room: usize = @min(loop.live.bodiesPerBatch(), loop.slots.freeCount());
         const candidate_count: usize = loop.findCandidates(ways, planning, fleet, first_character);
+        loop.noteDown(fleet, candidate_count, decision);
         if (candidate_count == 0) {
             return;
         }
@@ -10018,7 +10157,7 @@ const LiveGetUpLoop = struct {
         const velocity_floats: usize = simulator.worldBlockFloats("joint_velocities");
         const dof_count: usize = simulator.counts.dof_count;
         const served_count: usize =
-            loop.chooseStill(candidate_count, velocity_floats, dof_count, first_character, room);
+            loop.chooseStill(candidate_count, velocity_floats, dof_count, first_character, room, decision);
         if (served_count == 0) {
             return;
         }
@@ -11997,16 +12136,17 @@ fn labelledRecordsArrived(learner: *const SuperTrackLearner) u64 {
 }
 
 /// Whether network `network` was due updates between the tripwires' first reading `start` and now: the world model at
-/// every round; the policy once the world model's time alone is over (`Options.world_alone_updates`); the critic and
-/// the flow where they had updates - a flow learns only once examples have come (teacher 2), and judging either
-/// before would fire on a run that is learning as it should.
+/// every round - unless the simulator's gradient teaches, which updates none (`resident.SimulatorGradient`); the
+/// policy once the world model's time alone is over (`Options.world_alone_updates`); the critic and the flow where
+/// they had updates - a flow learns only once examples have come (teacher 2), and judging either before would fire on
+/// a run that is learning as it should.
 fn networkDueUpdates(
     network: SuperTrackLearner.Network,
     learner: *const SuperTrackLearner,
     start: TripwireStart,
 ) bool {
     return switch (network) {
-        .world_model => true,
+        .world_model => !learner.options.simulator_gradient.enabled,
         .policy => learner.world_updates >= learner.options.world_alone_updates,
         .critic => learner.critic_updates > start.critic_updates,
         .flow => start.flow_examples > 0 and learner.label_updates > start.label_updates,
@@ -12483,6 +12623,8 @@ fn superTrackRoundLine(
         .live_slots_free = live_slots_free,
         .live_risen = after.live.risen - before.live.risen,
         .live_lost = after.live.lost - before.live.lost,
+        .live_stilled = after.live.stilled - before.live.stilled,
+        .live_still_decisions = after.live.still_decisions - before.live.still_decisions,
         .flagged_share = flaggedShare(learner),
         .mean_hazard = meanHazard(learner),
         .planning_decisions = after.planning_decisions - before.planning_decisions,
@@ -12730,6 +12872,41 @@ fn sayPlannerWays(
     });
 }
 
+/// THE SIMULATOR's GRADIENT's LINES, beside a progress line, where it teaches (`resident.SimulatorTeacher`). The
+/// first: what the last round's window found - the characters' tracking a decision, of SuperMimic's 5, and their soft
+/// termination; the episodes that ended in it; the gradients' median norm a decision and the share of the choices the
+/// per-sample clip brought back; PODS's rate; and the rounds a character's walk back failed in. The second: what it
+/// says of the policy and of its labels (`resident.SimulatorTeacher.Measures`) - the root mean square of the policy's
+/// own actions, its joints' offsets and its limbs' stiffnesses; and the labels' distance at the round's start beside
+/// the device's loss at the round's last step, which says how far the regression's steps took the policy to its
+/// targets. Nothing without one.
+fn saySimulatorGradientLine(io: Io, learner: *const SuperTrackLearner) void {
+    const teacher: *const resident.SimulatorTeacher = learner.simulator_teacher orelse return;
+    const found: track_gradient.Statistics = teacher.statistics;
+    const choices: f32 = float(teacher.window.rowCount());
+    say(io, "geno_trainer: the simulator's gradient - tracking {d:.3} a decision, soft termination {d:.4}, {d} " ++
+        "episodes ended in the window; gradients' median norm {d:.3} (largest decision's {d:.3}), {d:.1}% of the " ++
+        "choices clipped, {d} not finite; the targets' rate {e:.2}; {d} rounds with a walk back failed", .{
+        found.mean_tracking,
+        found.mean_termination,
+        found.episodes_ended,
+        found.median_norm,
+        found.largest_median_norm,
+        100.0 * float(found.clipped) / choices,
+        found.nonfinite,
+        found.target_rate,
+        teacher.failed_backwards,
+    });
+    const measures: resident.SimulatorTeacher.Measures = teacher.measures;
+    say(io, "geno_trainer: the simulator's gradient - the policy's own actions: offsets {d:.4}, stiffnesses {d:.4} " ++
+        "(root mean square, raw); the labels {e:.3} from the policy at the round's start, {e:.3} at its last step", .{
+        measures.offsets_rms,
+        measures.stiffnesses_rms,
+        measures.labels_distance,
+        learner.device_stats.policy_label_loss,
+    });
+}
+
 /// THE PLANNERS' LINES, beside a progress line: with planners, their share of the rounds' time since the line before,
 /// beside the budget's share of the decisions the recipe was held to - the times added up since then starting again -
 /// and, with ways, what the planners coming back have lived since the run's start (`sayPlannerWays`).
@@ -12934,6 +13111,7 @@ fn trainSuperTrack(
         const has_reported: bool = progress.reported_at_ms != reported_at_ms;
         if (has_reported) {
             sayPlannersSinceLine(io, folder, learner, settings, device_characters, progress);
+            saySimulatorGradientLine(io, learner);
         }
     }
 }
@@ -13241,6 +13419,1086 @@ fn measureSuperTrackLayout(
     return .finished;
 }
 
+// ---- The simulator's action gradient on a run's policy, and its world model's beside it (--gradient-probe;
+// nablamimic_plan.md, N2 and C4) ----
+
+/// THE GRADIENT PROBE's SIZES (`probeActionGradients`): its characters, each on the run's clips in turn from evenly
+/// spaced frames; each one's rollout, in decisions; the windows measured along it; NablaPO's per-sample clip
+/// (`clip_rows_to_median`: a sample's gradient past this many times the median at its decision); the tracking total, of
+/// SuperMimic's 5 at most, below which a decision leaves its character lost; and the world model's batch - the windows
+/// one gather stages (C4.2), as many as the trainer's buffers hold beside the longest window's decisions: the
+/// foundation's policy batch is 1,024 windows of 20.
+const GradientProbe = struct {
+    const characters: usize = 32;
+    const decisions: usize = 128;
+    const window_lengths = [_]usize{ 1, 8, 20, 64 };
+    const longest_window: usize = window_lengths[window_lengths.len - 1];
+    const clip_ratio: f32 = 3.0;
+    const lost_tracking: f32 = 1.0;
+    const kit_rows: u32 = 256;
+    /// A choice whose place in its window has a median norm of zero among its windows has no tail ratio
+    /// (`writeTailRatios`): it counts in no tail and no bulk.
+    const no_tail_ratio: f32 = -1;
+};
+
+/// The probe's learner's kit (`Resident.kit`): the world model's held rollouts run on it.
+const ProbeKit = latent_kit.LatentKit(zn_mlp);
+
+/// ONE WINDOW's MEASURES (`probeActionGradients`): its character, its clip, its first decision along the rollout and
+/// its length; how well the character tracked through it - the mean and the lowest of its decisions' tracking totals;
+/// its gradient's norms - the first choice's, whose chain is the window's longest, and the whole window's; where its
+/// choices' norms and gradients begin in the probe's lists of them, for the tails and the comparison; its objective,
+/// the tracking after each decision discounted; and the world model's beside the simulator's (`askWorldModel`,
+/// `compareWindows`) - its objective along its own rollout on the same choices, the same norms, and the cosines of the
+/// first choice's and of the whole window's gradient with the simulator's.
+const ProbedWindow = struct {
+    character: u32,
+    clip: u32,
+    first_decision: u32,
+    length: u32,
+    mean_tracking: f32,
+    lowest_tracking: f32,
+    first_norm: f32,
+    window_norm: f32,
+    norms_at: u32,
+    objective: f32,
+    world_objective: f32 = 0,
+    world_first_norm: f32 = 0,
+    world_window_norm: f32 = 0,
+    first_cosine: f32 = 0,
+    window_cosine: f32 = 0,
+
+    /// Whether its first decision is its character's first after a start - a cold solve, its warm start at zero.
+    fn afterReset(window: ProbedWindow) bool {
+        return window.first_decision == 0;
+    }
+
+    /// Whether its character lost the reference within it.
+    fn isLost(window: ProbedWindow) bool {
+        return window.lowest_tracking < GradientProbe.lost_tracking;
+    }
+};
+
+/// A sorted slice of norms read as a row (`zm.requireRowAccess`), for zimrmath's one quantile.
+const SortedNorms = struct {
+    values: []const f32,
+
+    pub fn at(row: SortedNorms, index: usize) f32 {
+        return row.values[index];
+    }
+};
+
+/// The `share` quantile of `sorted` (ascending) by zimrmath's one definition (`zm.quantileOfSorted`: linear between the
+/// two order statistics around it, numpy's default) - 0 the least, 1 the largest; 0 for none.
+fn quantileOfNorms(sorted: []const f32, share: f32) f32 {
+    if (sorted.len == 0) {
+        return 0;
+    }
+    const row: SortedNorms = .{ .values = sorted };
+    return quantileOfSorted(f32, SortedNorms, row, sorted.len, share);
+}
+
+/// `values` sorted ascending, in place - what `quantileOfNorms` reads.
+fn sortAscending(values: []f32) void {
+    sortSlice(f32, values, {}, std.sort.asc(f32));
+}
+
+/// WHICH WINDOWS A TABLE OF THE PROBE READS (`windowStatistics`): every window, or those whose character kept the
+/// reference through all of it - the dynamics' own tails, no fall among them.
+const WindowSelection = enum { all, kept };
+
+/// Whether `window` is one of `length` decisions that `selection` takes.
+fn windowIsTaken(window: ProbedWindow, length: usize, selection: WindowSelection) bool {
+    const is_kept: bool = !window.isLost();
+    return window.length == length and (selection == .all or is_kept);
+}
+
+/// ONE WINDOW LENGTH's MEASURES OVER THE WINDOWS SELECTED (`windowStatistics`): how many, how many lost the reference;
+/// the first choice's norm - its median, 90th percentile and largest - and the whole window's median; and the tails,
+/// each choice's norm over the median at its place in the window among the same windows - their 50th, 90th and 99th
+/// percentiles, the largest, and the share past NablaPO's clip.
+const WindowStatistics = struct {
+    count: usize = 0,
+    lost: usize = 0,
+    first_median: f32 = 0,
+    first_p90: f32 = 0,
+    first_largest: f32 = 0,
+    window_median: f32 = 0,
+    ratio_p50: f32 = 0,
+    ratio_p90: f32 = 0,
+    ratio_p99: f32 = 0,
+    ratio_largest: f32 = 0,
+    past_clip_share: f32 = 0,
+};
+
+/// EACH CHOICE's NORM OVER THE MEDIAN AT ITS PLACE in its window, among the windows of `length` decisions that
+/// `selection` takes - the tails' ratio - into `out_ratios`, a number a choice in the probe's order of norms
+/// (`ProbedWindow.norms_at`); a choice of a window not taken is left as it was. Scratch in `arena`.
+fn writeTailRatios(
+    arena: Allocator,
+    windows: []const ProbedWindow,
+    norms: []const f32,
+    length: usize,
+    selection: WindowSelection,
+    out_ratios: []f32,
+) !void {
+    var at_offset: ArrayList(f32) = .empty;
+    for (0..length) |offset| {
+        at_offset.clearRetainingCapacity();
+        for (windows) |window| {
+            if (windowIsTaken(window, length, selection)) {
+                try at_offset.append(arena, norms[window.norms_at + offset]);
+            }
+        }
+        sortAscending(at_offset.items);
+        const median: f32 = quantileOfNorms(at_offset.items, 0.5);
+        for (windows) |window| {
+            if (!windowIsTaken(window, length, selection)) {
+                continue;
+            }
+            const choice: usize = window.norms_at + offset;
+            out_ratios[choice] = if (median > 0) norms[choice] / median else GradientProbe.no_tail_ratio;
+        }
+    }
+}
+
+/// The measures of `windows` of `length` decisions that `selection` takes (`WindowStatistics`), each choice's tail
+/// ratio read from `ratios` (`writeTailRatios`, for the same selection). Scratch in `arena`.
+fn windowStatistics(
+    arena: Allocator,
+    windows: []const ProbedWindow,
+    ratios: []const f32,
+    length: usize,
+    selection: WindowSelection,
+) !WindowStatistics {
+    var first_norms: ArrayList(f32) = .empty;
+    var window_norms: ArrayList(f32) = .empty;
+    var window_ratios: ArrayList(f32) = .empty;
+    var statistics: WindowStatistics = .{};
+    for (windows) |window| {
+        if (!windowIsTaken(window, length, selection)) {
+            continue;
+        }
+        try first_norms.append(arena, window.first_norm);
+        try window_norms.append(arena, window.window_norm);
+        for (ratios[window.norms_at..][0..length]) |ratio| {
+            if (ratio != GradientProbe.no_tail_ratio) {
+                try window_ratios.append(arena, ratio);
+            }
+        }
+        statistics.count += 1;
+        statistics.lost += @intFromBool(window.isLost());
+    }
+    sortAscending(first_norms.items);
+    sortAscending(window_norms.items);
+    sortAscending(window_ratios.items);
+    var past_clip: usize = 0;
+    for (window_ratios.items) |ratio| {
+        past_clip += @intFromBool(ratio > GradientProbe.clip_ratio);
+    }
+    const ratio_count: usize = window_ratios.items.len;
+    statistics.first_median = quantileOfNorms(first_norms.items, 0.5);
+    statistics.first_p90 = quantileOfNorms(first_norms.items, 0.9);
+    statistics.first_largest = quantileOfNorms(first_norms.items, 1.0);
+    statistics.window_median = quantileOfNorms(window_norms.items, 0.5);
+    statistics.ratio_p50 = quantileOfNorms(window_ratios.items, 0.5);
+    statistics.ratio_p90 = quantileOfNorms(window_ratios.items, 0.9);
+    statistics.ratio_p99 = quantileOfNorms(window_ratios.items, 0.99);
+    statistics.ratio_largest = quantileOfNorms(window_ratios.items, 1.0);
+    statistics.past_clip_share = if (ratio_count > 0) float(past_clip) / float(ratio_count) else 0;
+    return statistics;
+}
+
+/// THE PROBE's ROLLOUTS (`rollProbe`), every number [character][decision]: each decision's record
+/// (`track.DecisionRecord`), its tracking total, and the state at its end, as `track.Fleet.trackingGradient` left it.
+const ProbeRollouts = struct {
+    records: []track.DecisionRecord,
+    tracking: []f32,
+    end_positions: []f32,
+    end_velocities: []f32,
+    dof_count: usize,
+
+    /// Where character `character`'s decision `decision` is among them.
+    fn index(character: usize, decision: usize) usize {
+        return character * GradientProbe.decisions + decision;
+    }
+
+    /// Character `character`'s records from decision `first`, `count` of them.
+    fn recordsOf(
+        rollouts: ProbeRollouts,
+        character: usize,
+        first: usize,
+        count: usize,
+    ) []const track.DecisionRecord {
+        return rollouts.records[index(character, first)..][0..count];
+    }
+};
+
+/// THE PROBE's CHARACTERS ROLLED, IN LOCKSTEP (`probeActionGradients`): each started at its frame (`start_frames`),
+/// then at every decision every character in turn - the policy's mean action where it stands
+/// (`lab.PolicyDecider.decideFor`), the decision recorded (`track.Fleet.decideRecorded`), its tracking's gradient at
+/// its end (`trackingGradient`), and the state it started from, with the action given, written into the fleet's replay
+/// as the fleet's own step writes it (`track.Replay.appendStep`: a record's action is the decision's given action) -
+/// and, every character done, the decision's records into the learner's ring (`ResidentData.appendLatest`), where the
+/// world model's windows are gathered from. Memory: `arena`'s.
+fn rollProbe(
+    arena: Allocator,
+    fleet: *track.Fleet,
+    policy: *const lab.GenoPolicy,
+    decider: *lab.PolicyDecider,
+    shares: track.DecisionShares,
+    start_frames: []const usize,
+    learner: *SuperTrackLearner,
+) !ProbeRollouts {
+    const model: *const rbt.Model = fleet.m;
+    const width: usize = fleet.action_width;
+    const dof_count: usize = model.dof_count;
+    const count: usize = GradientProbe.characters * GradientProbe.decisions;
+    const rollouts: ProbeRollouts = .{
+        .records = try arena.alloc(track.DecisionRecord, count),
+        .tracking = try arena.alloc(f32, count),
+        .end_positions = try arena.alloc(f32, count * dof_count),
+        .end_velocities = try arena.alloc(f32, count * dof_count),
+        .dof_count = dof_count,
+    };
+    for (rollouts.records) |*record| {
+        record.* = try track.DecisionRecord.init(arena, model, width, fleet.options.decide_every);
+    }
+    var tracking_scratch: track.TrackingAdjointScratch = try .init(arena, model);
+    const chosen: []f32 = try arena.alloc(f32, width);
+    // What each character was given last: the action its next decision blends into.
+    const given_before: []f32 = try arena.alloc(f32, GradientProbe.characters * width);
+    for (start_frames, 0..) |frame, character| {
+        const clip_index: usize = character % fleet.clips.len;
+        fleet.startAt(character, clip_index, frame);
+        @memcpy(given_before[character * width ..][0..width], fleet.applied_actions[character * width ..][0..width]);
+    }
+    for (0..GradientProbe.decisions) |decision| {
+        for (0..GradientProbe.characters) |character| {
+            const at: usize = ProbeRollouts.index(character, decision);
+            const record: *track.DecisionRecord = &rollouts.records[at];
+            const before: []f32 = given_before[character * width ..][0..width];
+            // Where the reference stands as the decision begins: the decision moves it.
+            const reference: track.RecordedReference = .{
+                .clip = @intCast(fleet.clip_of[character]),
+                .frame = fleet.frame[character],
+                .playhead = fleet.playheads[character],
+                .placement = fleet.placements[character],
+                .blend = fleet.blends[character],
+            };
+            decider.decideFor(policy, fleet, character, before, chosen);
+            try fleet.decideRecorded(character, chosen, before, shares, record);
+            const positions: []f32 = rollouts.end_positions[at * dof_count ..][0..dof_count];
+            const velocities: []f32 = rollouts.end_velocities[at * dof_count ..][0..dof_count];
+            rollouts.tracking[at] = fleet.trackingGradient(character, &tracking_scratch, positions, velocities);
+            const started: track.DecisionRecord.StepRecord = record.steps[0];
+            const episode_step: u32 = @intCast(decision);
+            const after_loss: bool = false;
+            fleet.replay.appendStep(
+                character,
+                started.positions,
+                started.velocities,
+                record.given,
+                reference,
+                fleet.segment[character],
+                episode_step,
+                after_loss,
+            );
+            @memcpy(before, record.given);
+        }
+        learner.data.appendLatest(fleet);
+    }
+    return rollouts;
+}
+
+/// THE PROBE's GRADIENTS, every window's choices one after another in the windows' order, [choice][action] - each
+/// window's first choice at its `norms_at`: the simulator's (`track.Fleet.windowBackward`), and the world model's at
+/// the same states on the same actions (`askWorldModel`), both of the window's discounted tracking in each choice the
+/// policy made, the decision's action before its blend. Each choice's norm and cosine beside the simulator's are the
+/// tables' (`compareWindows`).
+const ProbeGradients = struct {
+    simulator: ArrayList(f32) = .empty,
+    world_model: []f32 = &.{},
+    /// Each choice's world-model norm, and its cosine with the simulator's: a number a choice, as `norms` holds the
+    /// simulator's norms.
+    world_norms: []f32 = &.{},
+    cosines: []f32 = &.{},
+};
+
+/// WHAT ASKING THE WORLD MODEL CHECKED (`askWorldModel`): how its first batch began - the largest gap between a row's
+/// first state as the gather staged it and the record's features in the normaliser's units, and between its first
+/// action columns after the held rollout's first decision and the record's given action, both 0 up to rounding when
+/// the windows are the simulator's (`checkHeldStart`) - and, for each window length's first batch, the world model's
+/// own slope: the held objective's slope along the batch's gradient (`heldSlopeAlong`) against the gradient's length,
+/// in the raw choices' units - the two equal up to the differences' error when the device's backward is its forward's.
+const HeldChecks = struct {
+    largest_state_gap: f32 = 0,
+    largest_action_gap: f32 = 0,
+    slopes: [GradientProbe.window_lengths.len]f64 = @splat(0),
+    gradient_lengths: [GradientProbe.window_lengths.len]f64 = @splat(0),
+};
+
+/// `destination.len` activations from element `first`, read back from `pipe` once every dispatch so far has written
+/// them (`requestRange`, then `wait`) - the learner's device keeps a mirror, whose ranges are read so. Scratch from
+/// `gpa`.
+fn readActs(
+    gpa: Allocator,
+    pipe: *z.Compute(zn_mlp),
+    first: u32,
+    destination: []f32,
+) !void {
+    var request: z.Compute(zn_mlp).RangeRequest(.acts) =
+        try pipe.requestRange(gpa, .acts, first, @intCast(destination.len));
+    request.wait(destination);
+}
+
+/// The cosine of `a` and `b`: 0 where either is zero.
+fn cosineOf(a: []const f32, b: []const f32) f32 {
+    var products: f64 = 0;
+    var a_squared: f64 = 0;
+    var b_squared: f64 = 0;
+    for (a, b) |a_number, b_number| {
+        products += @as(f64, a_number) * b_number;
+        a_squared += @as(f64, a_number) * a_number;
+        b_squared += @as(f64, b_number) * b_number;
+    }
+    const lengths: f64 = @sqrt(a_squared * b_squared);
+    if (lengths == 0) {
+        return 0;
+    }
+    return @floatCast(products / lengths);
+}
+
+/// THE FIRST BATCH's START CHECKED (`HeldChecks`): for each of its rows, `staged` the windows' indices among
+/// `windows`, the state the gather staged in its first wide row against the record's - the fleet's replay at the
+/// window's first decision, in its root's frame (`track.local`) and the normaliser's units - and the action the held
+/// rollout's first decision wrote against the action the record gave; the largest gaps into `checks`. Read back from
+/// the device; scratch in `arena`.
+fn checkHeldStart(
+    arena: Allocator,
+    learner: *SuperTrackLearner,
+    rollouts: ProbeRollouts,
+    windows: []const ProbedWindow,
+    staged: []const usize,
+    checks: *HeldChecks,
+) !void {
+    const kit: *const ProbeKit = &learner.kit;
+    const fleet: *track.Fleet = learner.fleet;
+    const features: usize = kit.features;
+    const actions: usize = kit.actions;
+    const raw_features: []f32 = try arena.alloc(f32, features);
+    const normal_features: []f32 = try arena.alloc(f32, features);
+    const row_numbers: []f32 = try arena.alloc(f32, kit.width);
+    for (staged, 0..) |window_index, row| {
+        const window: ProbedWindow = windows[window_index];
+        const row_at: u32 = kit.blockX(0) + @as(u32, @intCast(row)) * kit.width;
+        try readActs(arena, kit.pipe, row_at, row_numbers);
+        fleet.stateAt(window.character, window.first_decision, &learner.data.data, &learner.data.state);
+        track.local(learner.data.state, fleet.root, raw_features);
+        learner.norm.toNormal(raw_features, normal_features);
+        for (row_numbers[kit.lead..][0..features], normal_features) |staged_number, recorded_number| {
+            checks.largest_state_gap = @max(checks.largest_state_gap, @abs(staged_number - recorded_number));
+        }
+        const record: track.DecisionRecord = rollouts.recordsOf(window.character, window.first_decision, 1)[0];
+        const action_at: usize = kit.lead + features + kit.references;
+        for (row_numbers[action_at..][0..actions], record.given) |written, given| {
+            checks.largest_action_gap = @max(checks.largest_action_gap, @abs(written - given));
+        }
+    }
+}
+
+/// THE HELD OBJECTIVE OF EACH OF THE KIT's ROWS, after a held rollout of `steps` decisions: its states' tracking totals
+/// (`LatentKit.heldTotals`) discounted a decision and summed, into `out_objectives`, a number a row. Read back from the
+/// device; scratch in `arena`.
+fn heldObjectives(
+    arena: Allocator,
+    kit: *ProbeKit,
+    steps: u32,
+    out_objectives: []f64,
+) !void {
+    const totals_at: u32 = kit.heldTotals(steps);
+    const totals: []f32 = try arena.alloc(f32, steps * kit.rows);
+    try readActs(arena, kit.pipe, totals_at, totals);
+    const discount_a_decision: f64 = kit.imagined_root.?.reward_loss.?.discount;
+    @memset(out_objectives, 0);
+    var discount: f64 = 1;
+    for (0..steps) |step| {
+        for (out_objectives, totals[step * kit.rows ..][0..kit.rows]) |*objective, total| {
+            objective.* += discount * total;
+        }
+        discount *= discount_a_decision;
+    }
+}
+
+/// THE WORLD MODEL's OWN SLOPE (`HeldChecks`): the held objective summed over the kit's rows, its slope along
+/// `direction` - the raw choices `raw_choices` ([decision][row][action], `steps` decisions) moved along it by plus and
+/// minus h and 3h, staged and rolled again - Richardson's (9 D(h) - D(3h)) / 8 at h = 5e-2, as the kit's own test takes
+/// it. The choices' blocks are written over. Scratch in `arena`.
+fn heldSlopeAlong(
+    arena: Allocator,
+    kit: *ProbeKit,
+    raw_choices: []const f32,
+    direction: []const f32,
+    steps: u32,
+) !f64 {
+    const step_actions: usize = kit.rows * kit.actions;
+    const moved: []f32 = try arena.alloc(f32, raw_choices.len);
+    const row_objectives: []f64 = try arena.alloc(f64, kit.rows);
+    const move: f32 = 5e-2;
+    var differences: [2]f64 = undefined;
+    for ([_]f32{ move, 3 * move }, &differences) |step_size, *difference| {
+        var objectives: [2]f64 = undefined;
+        for ([_]f32{ step_size, -step_size }, &objectives) |signed_move, *objective| {
+            for (moved, raw_choices, direction) |*number, choice, along| {
+                number.* = choice + signed_move * along;
+            }
+            for (0..steps) |step| {
+                const step_choices: []const f32 = moved[step * step_actions ..][0..step_actions];
+                kit.pipe.uploadAt(.acts, kit.heldChoicesAt(@intCast(step)), step_choices);
+            }
+            kit.heldRollout(steps);
+            try heldObjectives(arena, kit, steps, row_objectives);
+            objective.* = 0;
+            for (row_objectives) |row_objective| {
+                objective.* += row_objective;
+            }
+        }
+        difference.* = (objectives[0] - objectives[1]) / (2 * @as(f64, step_size));
+    }
+    return (9 * differences[0] - differences[1]) / 8;
+}
+
+/// THE WORLD MODEL ASKED (C4.2): for each window length, its windows among `windows` in batches of the learner's rows -
+/// each window's first record a start (`latent_kit.Start`, continuing its episode past the first decision), staged and
+/// gathered as the policy's starts are (`ResidentData.stagePolicyStarts`, `gather`), a batch short of rows filled with
+/// its last window again; its choices staged where the held rollout reads them, the raw action - the choice over the
+/// action's scale; the held rollout, each window's objective along it (`heldObjectives`, into `world_objective`), and
+/// its backward (`LatentKit.heldRollout`, `heldBackward`); and each choice's gradient read back over the scale - the
+/// gradient in the choice itself, as the simulator's is - into `gradients.world_model`. Checked (`HeldChecks`): the
+/// first batch's start against the records (`checkHeldStart`), and each length's first batch's gradient against the
+/// world model's own slope (`heldSlopeAlong`). On the learner's device; scratch in `arena`.
+fn askWorldModel(
+    arena: Allocator,
+    learner: *SuperTrackLearner,
+    rollouts: ProbeRollouts,
+    windows: []ProbedWindow,
+    gradients: *ProbeGradients,
+) !HeldChecks {
+    const kit: *ProbeKit = &learner.kit;
+    const rows: usize = kit.rows;
+    const actions: usize = kit.actions;
+    const step_actions: usize = rows * actions;
+    const scale: f32 = kit.action_scale;
+    gradients.world_model = try arena.alloc(f32, gradients.simulator.items.len);
+    @memset(gradients.world_model, 0);
+    const staged: []usize = try arena.alloc(usize, rows);
+    const starts: []latent_kit.Start = try arena.alloc(latent_kit.Start, rows);
+    const raw_choices: []f32 = try arena.alloc(f32, GradientProbe.longest_window * step_actions);
+    const raw_gradients: []f32 = try arena.alloc(f32, GradientProbe.longest_window * step_actions);
+    const row_objectives: []f64 = try arena.alloc(f64, rows);
+    const slot: u32 = 0;
+    var checks: HeldChecks = .{};
+    var is_start_checked: bool = false;
+    for (GradientProbe.window_lengths, 0..) |length, length_index| {
+        var of_length: ArrayList(usize) = .empty;
+        for (windows, 0..) |window, window_index| {
+            if (window.length == length) {
+                try of_length.append(arena, window_index);
+            }
+        }
+        const held_steps: u32 = @intCast(length);
+        const choice_count: usize = length * step_actions;
+        const batch_choices: []f32 = raw_choices[0..choice_count];
+        const batch_gradients: []f32 = raw_gradients[0..choice_count];
+        var first: usize = 0;
+        while (first < of_length.items.len) : (first += rows) {
+            const batch: []const usize = of_length.items[first..@min(first + rows, of_length.items.len)];
+            for (staged, starts, 0..) |*window_index, *start, row| {
+                window_index.* = batch[@min(row, batch.len - 1)];
+                const window: ProbedWindow = windows[window_index.*];
+                start.* = .{
+                    .env = window.character,
+                    .index = window.first_decision,
+                    .continues_episode = window.first_decision > 0,
+                };
+            }
+            learner.data.stagePolicyStarts(starts, slot, learner.policy_window_records);
+            learner.data.gather(kit, slot);
+            // Each decision's choices, over the action's scale: the raw action the held rollout scales back.
+            for (0..length) |offset| {
+                const step_choices: []f32 = batch_choices[offset * step_actions ..][0..step_actions];
+                for (staged, 0..) |window_index, row| {
+                    const window: ProbedWindow = windows[window_index];
+                    const record: track.DecisionRecord =
+                        rollouts.recordsOf(window.character, window.first_decision + offset, 1)[0];
+                    for (step_choices[row * actions ..][0..actions], record.chosen) |*raw, choice| {
+                        raw.* = choice / scale;
+                    }
+                }
+                kit.pipe.uploadAt(.acts, kit.heldChoicesAt(@intCast(offset)), step_choices);
+            }
+            kit.heldRollout(held_steps);
+            if (!is_start_checked) {
+                try checkHeldStart(arena, learner, rollouts, windows, staged[0..batch.len], &checks);
+                is_start_checked = true;
+            }
+            try heldObjectives(arena, kit, held_steps, row_objectives);
+            for (batch, row_objectives[0..batch.len]) |window_index, objective| {
+                windows[window_index].world_objective = @floatCast(objective);
+            }
+            kit.heldBackward(held_steps);
+            for (0..length) |offset| {
+                const step_gradients: []f32 = batch_gradients[offset * step_actions ..][0..step_actions];
+                try readActs(arena, kit.pipe, kit.heldGradientAt(@intCast(offset)), step_gradients);
+                // The batch's own windows, not the rows filled again; back over the scale.
+                for (batch, 0..) |window_index, row| {
+                    const choice: usize = windows[window_index].norms_at + offset;
+                    const out: []f32 = gradients.world_model[choice * actions ..][0..actions];
+                    for (out, step_gradients[row * actions ..][0..actions]) |*number, raw_gradient| {
+                        number.* = raw_gradient / scale;
+                    }
+                }
+            }
+            // The world model's own slope along its first batch's gradient: its backward against its forward.
+            const is_first_batch: bool = first == 0;
+            if (is_first_batch) {
+                var length_squared: f64 = 0;
+                for (batch_gradients) |number| {
+                    length_squared += @as(f64, number) * number;
+                }
+                const gradient_length: f64 = @sqrt(length_squared);
+                const direction: []f32 = try arena.alloc(f32, choice_count);
+                for (direction, batch_gradients) |*along, number| {
+                    along.* = @floatCast(@as(f64, number) / gradient_length);
+                }
+                checks.slopes[length_index] = try heldSlopeAlong(arena, kit, batch_choices, direction, held_steps);
+                checks.gradient_lengths[length_index] = gradient_length;
+            }
+        }
+    }
+    return checks;
+}
+
+/// EACH WINDOW's WORLD-MODEL GRADIENT BESIDE ITS SIMULATOR's (`ProbedWindow`, `ProbeGradients`): every choice's
+/// world-model norm and its cosine with the simulator's choice, and each window's first choice's and whole window's
+/// norms and cosines. `width` numbers a choice.
+fn compareWindows(
+    arena: Allocator,
+    windows: []ProbedWindow,
+    gradients: *ProbeGradients,
+    width: usize,
+) !void {
+    const choice_count: usize = gradients.simulator.items.len / width;
+    gradients.world_norms = try arena.alloc(f32, choice_count);
+    gradients.cosines = try arena.alloc(f32, choice_count);
+    for (0..choice_count) |choice| {
+        const simulator: []const f32 = gradients.simulator.items[choice * width ..][0..width];
+        const world_model: []const f32 = gradients.world_model[choice * width ..][0..width];
+        var squared: f64 = 0;
+        for (world_model) |number| {
+            squared += @as(f64, number) * number;
+        }
+        gradients.world_norms[choice] = @floatCast(@sqrt(squared));
+        gradients.cosines[choice] = cosineOf(simulator, world_model);
+    }
+    for (windows) |*window| {
+        const first_choice: usize = window.norms_at;
+        const window_numbers: usize = window.length * width;
+        const simulator: []const f32 = gradients.simulator.items[first_choice * width ..][0..window_numbers];
+        const world_model: []const f32 = gradients.world_model[first_choice * width ..][0..window_numbers];
+        var squared: f64 = 0;
+        for (world_model) |number| {
+            squared += @as(f64, number) * number;
+        }
+        window.world_first_norm = gradients.world_norms[first_choice];
+        window.world_window_norm = @floatCast(@sqrt(squared));
+        window.first_cosine = gradients.cosines[first_choice];
+        window.window_cosine = cosineOf(simulator, world_model);
+    }
+}
+
+/// THE WORLD MODEL's GRADIENT AGAINST THE SIMULATOR's OVER THE WINDOWS SELECTED, one window length's
+/// (`comparisonStatistics`): how far its objective is from the simulator's - the median of their gap over the
+/// simulator's - and so how well it predicts the window; the cosine of the whole window's - its median and quartiles
+/// - and of the first choice's median; the norms' ratio, the world model's over the simulator's, the whole window's
+/// median; and THE PAPER's
+/// READING, each choice's cosine as its simulator norm lies in the bulk or in the tail - its ratio over the median at
+/// its place at most NablaPO's clip, or past it: the median cosine of each, and how many choices each holds.
+const ComparisonStatistics = struct {
+    objective_gap_median: f32 = 0,
+    window_cosine_p25: f32 = 0,
+    window_cosine_median: f32 = 0,
+    window_cosine_p75: f32 = 0,
+    first_cosine_median: f32 = 0,
+    norm_ratio_median: f32 = 0,
+    bulk_cosine_median: f32 = 0,
+    tail_cosine_median: f32 = 0,
+    bulk_choices: usize = 0,
+    tail_choices: usize = 0,
+};
+
+/// The comparison of `windows` of `length` decisions that `selection` takes (`ComparisonStatistics`), each choice's
+/// tail ratio read from `ratios` (`writeTailRatios`, for the same selection). Scratch in `arena`.
+fn comparisonStatistics(
+    arena: Allocator,
+    windows: []const ProbedWindow,
+    gradients: ProbeGradients,
+    ratios: []const f32,
+    length: usize,
+    selection: WindowSelection,
+) !ComparisonStatistics {
+    var objective_gaps: ArrayList(f32) = .empty;
+    var window_cosines: ArrayList(f32) = .empty;
+    var first_cosines: ArrayList(f32) = .empty;
+    var norm_ratios: ArrayList(f32) = .empty;
+    var bulk_cosines: ArrayList(f32) = .empty;
+    var tail_cosines: ArrayList(f32) = .empty;
+    for (windows) |window| {
+        if (!windowIsTaken(window, length, selection)) {
+            continue;
+        }
+        if (window.objective != 0) {
+            try objective_gaps.append(arena, @abs(window.world_objective - window.objective) / @abs(window.objective));
+        }
+        try window_cosines.append(arena, window.window_cosine);
+        try first_cosines.append(arena, window.first_cosine);
+        if (window.window_norm > 0) {
+            try norm_ratios.append(arena, window.world_window_norm / window.window_norm);
+        }
+        for (window.norms_at..window.norms_at + length) |choice| {
+            if (ratios[choice] == GradientProbe.no_tail_ratio) {
+                continue;
+            }
+            const is_tail: bool = ratios[choice] > GradientProbe.clip_ratio;
+            const cosines: *ArrayList(f32) = if (is_tail) &tail_cosines else &bulk_cosines;
+            try cosines.append(arena, gradients.cosines[choice]);
+        }
+    }
+    sortAscending(objective_gaps.items);
+    sortAscending(window_cosines.items);
+    sortAscending(first_cosines.items);
+    sortAscending(norm_ratios.items);
+    sortAscending(bulk_cosines.items);
+    sortAscending(tail_cosines.items);
+    return .{
+        .objective_gap_median = quantileOfNorms(objective_gaps.items, 0.5),
+        .window_cosine_p25 = quantileOfNorms(window_cosines.items, 0.25),
+        .window_cosine_median = quantileOfNorms(window_cosines.items, 0.5),
+        .window_cosine_p75 = quantileOfNorms(window_cosines.items, 0.75),
+        .first_cosine_median = quantileOfNorms(first_cosines.items, 0.5),
+        .norm_ratio_median = quantileOfNorms(norm_ratios.items, 0.5),
+        .bulk_cosine_median = quantileOfNorms(bulk_cosines.items, 0.5),
+        .tail_cosine_median = quantileOfNorms(tail_cosines.items, 0.5),
+        .bulk_choices = bulk_cosines.items.len,
+        .tail_choices = tail_cosines.items.len,
+    };
+}
+
+/// THE SIMULATOR's ACTION GRADIENT ON A RUN's POLICY, AND ITS WORLD MODEL's BESIDE IT, MEASURED (`--gradient-probe`;
+/// `nablamimic_plan.md`, N2 - the paper's section 4 on our task - and C4): the folder's policy, as the lab plays it,
+/// acting on the CPU fleet of the run's own task - its motion's clips with their variants, its decision and its blend -
+/// from evenly spaced frames of each clip (`GradientProbe`), the characters in lockstep (`rollProbe`): every decision
+/// recorded with its tracking's gradient at its end, each character's first decision replayed from its record to the
+/// bit. Along each rollout, windows of 1, 8, 20 and 64 decisions end to end: each window's objective the tracking
+/// after each of its decisions discounted at the policy's discount, its gradient in every choice with the policy held
+/// (`track.Fleet.windowBackward`). THE WORLD MODEL's, where the folder holds the tracker's networks: the run's learner
+/// made on the device with the tracker imported (`Resident.importTracker`), the rollouts' records in its ring, and the
+/// same windows rolled through the world model on the same choices (`askWorldModel`). What is read of them, by window
+/// length: the simulator's first choice's gradient's norm - its median, its growth over the one-decision window's - and
+/// the tails, each choice's norm over the median at its place in the window, the share NablaPO's clip at 3 would cut;
+/// the windows that begin at a start apart, where the solve starts cold; and the world model's beside it - the cosines,
+/// the norms' ratio, and the cosine in the bulk against the cosine in the tail (`ComparisonStatistics`). Written beside
+/// the run: `gradient_probe.csv` a line per window, `gradient_probe.txt` the tables, which the console shows too.
+/// Nothing trained. Memory: `gpa`'s, freed before the return.
+fn probeActionGradients(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    run: lab.GenoRun,
+    settings: lab.SuperTrackLearner,
+) !Exit {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    // The policy as the lab plays it - on a fleet that takes a whole decision a step, as the trainer's play check
+    // plays it (`superTrackPolicyPlaysAsTrained`).
+    const policy_path: []const u8 = try pathIn(arena, folder, RunFile.policy_name);
+    const policy_bytes: []u8 = try readWhole(arena, io, policy_path, RunFile.most_bytes) orelse {
+        say(io, "geno_trainer: refused: --gradient-probe: no policy file in {s}", .{folder});
+        return .refused;
+    };
+    var policy: lab.GenoPolicy = try lab.PolicyFile.decode(arena, policy_bytes);
+    policy.decimation = 1;
+    const reads_features: bool = policy.observation == .supertrack_features;
+    if (!reads_features) {
+        say(io, "geno_trainer: refused: --gradient-probe: the policy reads DReCon's observation, not " ++
+            "SuperTrack's", .{});
+        return .refused;
+    }
+    // The tracker's networks, for the world model's half: without them, the simulator's alone.
+    const tracker_path: []const u8 = try runFilePath(arena, folder, .tracker_networks);
+    const tracker_bytes: ?[]u8 = try readWhole(arena, io, tracker_path, RunFile.most_bytes);
+    var body: GenoBody = undefined;
+    try body.init(gpa);
+    defer body.deinit();
+    const model: *rbt.Model = &body.imported.model;
+    var run_clips: RunClips = try .init(gpa, &body, run.task.motion, run.task.variants, null, null, null, null, null);
+    defer run_clips.deinit(gpa);
+    const clips: []const *const dance.Clip = run_clips.clips;
+    const whole_machine: f32 = 1;
+    var fleet_options: track.Fleet.Options =
+        superTrackFleetOptions(settings, run.task.variants, &body, clips.len, whole_machine);
+    fleet_options.envs = GradientProbe.characters;
+    fleet_options.physics_threads = 1;
+    // The replay - the learner's ring with it - holds every decision of a rollout.
+    fleet_options.capacity = @max(fleet_options.capacity, GradientProbe.decisions + 1);
+    const fleet: *track.Fleet = try .init(gpa, model, clips, fleet_options);
+    defer fleet.deinit();
+    const width: usize = fleet.action_width;
+    const dof_count: usize = model.dof_count;
+    // The policy the folder holds is its recipe's: its action, its scale and its blend.
+    const policy_fits: bool = policy.actionSize() == width and policy.action_scale == settings.action_scale and
+        policy.filter_beta == settings.filter and policy.stiffness_filter_beta == settings.stiffness_filter;
+    if (!policy_fits) {
+        say(io, "geno_trainer: refused: --gradient-probe: the policy file is not the recipe's - {d} actions for " ++
+            "{d}, scale {d} for {d}, blend {d} and {d} for {d} and {d}", .{
+            policy.actionSize(),
+            width,
+            policy.action_scale,
+            settings.action_scale,
+            policy.filter_beta,
+            policy.stiffness_filter_beta,
+            settings.filter,
+            settings.stiffness_filter,
+        });
+        return .refused;
+    }
+    const shares: track.DecisionShares = .{ .offsets = settings.filter, .stiffnesses = settings.stiffness_filter };
+    const discount: f32 = settings.policy_discount;
+    var decider: lab.PolicyDecider = try .init(arena, model, fleet.options.body_names, geno.drecon_bodies, &policy);
+    // THE LEARNER, on the device: the recipe's, its batch the probe's and its horizon the longest window, the tracker
+    // imported. Its products the shader cores' f32 sums, never the tensor cores' bfloat16 (`chooseDenseProducts`
+    // is not asked).
+    const screen_side: u32 = 64;
+    try vulkan_host.startHeadlessWithScreen(screen_side, screen_side);
+    defer _ = vulkan_host.shutdown();
+    const device: wgpu.DeviceHandle = wgpu.initDevice();
+    const queue: wgpu.QueueHandle = wgpu.getQueue(device);
+    var pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &kernelEntries());
+    defer pipe.deinit();
+    z.kit_mlp.clearBuffers(zn_mlp, &pipe);
+    const normalizer: latent.Normalizer = try latent.measureClipNormalizer(gpa, model, clips);
+    defer gpa.free(normalizer.mean);
+    defer gpa.free(normalizer.spread);
+    var learner_options: resident.Options = settings.options();
+    learner_options.rows = GradientProbe.kit_rows;
+    learner_options.policy_window = GradientProbe.longest_window;
+    const learner: *SuperTrackLearner = try .init(gpa, &pipe, fleet, normalizer, learner_options);
+    defer learner.deinit();
+    if (tracker_bytes) |bytes| {
+        _ = try learner.importTracker(gpa, bytes);
+    } else {
+        say(io, "geno_trainer: --gradient-probe: no tracker's networks in {s} - the simulator's gradient alone", .{
+            folder,
+        });
+    }
+    // The characters' starts, evenly spaced along their clips, every frame a rollout and the longest window after it
+    // read inside the clip at the fastest speed a start may draw.
+    const fastest_speed: f32 = 1.0 + fleet.options.reference_speed_range;
+    const read_decisions: usize = GradientProbe.decisions + GradientProbe.longest_window;
+    const read_frames: usize = @ceil(fastest_speed * float(read_decisions * fleet.options.decide_every));
+    const start_frames: []usize = try arena.alloc(usize, GradientProbe.characters);
+    for (start_frames, 0..) |*start_frame, character| {
+        const clip: *const dance.Clip = clips[character % clips.len];
+        const characters_on_clip: usize = (GradientProbe.characters + clips.len - 1) / clips.len;
+        const place_on_clip: usize = character / clips.len;
+        const usable_frames: usize = clip.frame_count -| (read_frames + 2);
+        start_frame.* = 1 + place_on_clip * usable_frames / characters_on_clip;
+    }
+    const rollouts: ProbeRollouts = try rollProbe(arena, fleet, &policy, &decider, shares, start_frames, learner);
+    // Each decision's tracking, and where each character first lost the reference.
+    var tracking_sum: f32 = 0;
+    var characters_lost: usize = 0;
+    var first_losses: ArrayList(f32) = .empty;
+    for (0..GradientProbe.characters) |character| {
+        const first_at: usize = ProbeRollouts.index(character, 0);
+        const tracking: []const f32 = rollouts.tracking[first_at..][0..GradientProbe.decisions];
+        for (tracking, 0..) |decision_tracking, decision| {
+            tracking_sum += decision_tracking;
+            if (decision_tracking < GradientProbe.lost_tracking) {
+                characters_lost += 1;
+                try first_losses.append(arena, float(decision + 1) * fleet.decisionSeconds());
+                break;
+            }
+        }
+    }
+    // Each character's first record replays its decision to the bit (`stepStartRemade`, then `rbt.step`).
+    var replays_failed: usize = 0;
+    for (0..GradientProbe.characters) |character| {
+        const d: *rbt.Data = &fleet.data[character];
+        const first_two: []const track.DecisionRecord = rollouts.recordsOf(character, 0, 2);
+        const first: track.DecisionRecord = first_two[0];
+        for (first.steps, 0..) |step_record, physics_step| {
+            try fleet.stepStartRemade(character, first.frame_time, step_record, 0);
+            rbt.step(model, d);
+            const is_last: bool = physics_step + 1 == first.steps.len;
+            const next: track.DecisionRecord.StepRecord =
+                if (is_last) first_two[1].steps[0] else first.steps[physics_step + 1];
+            const replays: bool =
+                eql(f32, next.positions, d.joint_positions) and eql(f32, next.velocities, d.joint_velocities);
+            replays_failed += @intFromBool(!replays);
+        }
+    }
+    // THE SIMULATOR's WINDOWS, end to end along each rollout, each length's.
+    var window_scratch: track.WindowAdjointScratch = try .init(arena, model, width);
+    const choice_gradients: []f32 = try arena.alloc(f32, GradientProbe.longest_window * width);
+    const start_cotangents: track.WindowStartCotangents = .{
+        .positions = try arena.alloc(f32, dof_count),
+        .velocities = try arena.alloc(f32, dof_count),
+        .given_before = try arena.alloc(f32, width),
+        .applied_before = try arena.alloc(f32, width),
+    };
+    var windows: ArrayList(ProbedWindow) = .empty;
+    var norms: ArrayList(f32) = .empty;
+    var gradients: ProbeGradients = .{};
+    var gradients_not_finite: usize = 0;
+    for (0..GradientProbe.characters) |character| {
+        for (GradientProbe.window_lengths) |length| {
+            var first_decision: usize = 0;
+            while (first_decision + length <= GradientProbe.decisions) : (first_decision += length) {
+                const at: usize = ProbeRollouts.index(character, first_decision);
+                const window_choices: []f32 = choice_gradients[0 .. length * width];
+                try fleet.windowBackward(
+                    character,
+                    rollouts.recordsOf(character, first_decision, length),
+                    rollouts.end_positions[at * dof_count ..][0 .. length * dof_count],
+                    rollouts.end_velocities[at * dof_count ..][0 .. length * dof_count],
+                    discount,
+                    shares,
+                    &window_scratch,
+                    window_choices,
+                    start_cotangents,
+                );
+                try gradients.simulator.appendSlice(arena, window_choices);
+                const norms_at: u32 = @intCast(norms.items.len);
+                var window_squared: f32 = 0;
+                for (0..length) |offset| {
+                    var choice_squared: f32 = 0;
+                    for (window_choices[offset * width ..][0..width]) |number| {
+                        choice_squared += number * number;
+                    }
+                    window_squared += choice_squared;
+                    try norms.append(arena, @sqrt(choice_squared));
+                }
+                gradients_not_finite += @intFromBool(!isFinite(window_squared));
+                const window_tracking: []const f32 = rollouts.tracking[at..][0..length];
+                var tracking_total: f32 = 0;
+                var lowest_tracking: f32 = window_tracking[0];
+                var objective: f32 = 0;
+                var decision_discount: f32 = 1;
+                for (window_tracking) |decision_tracking| {
+                    tracking_total += decision_tracking;
+                    lowest_tracking = @min(lowest_tracking, decision_tracking);
+                    objective += decision_discount * decision_tracking;
+                    decision_discount *= discount;
+                }
+                try windows.append(arena, .{
+                    .character = @intCast(character),
+                    .clip = @intCast(character % clips.len),
+                    .first_decision = @intCast(first_decision),
+                    .length = @intCast(length),
+                    .mean_tracking = tracking_total / float(length),
+                    .lowest_tracking = lowest_tracking,
+                    .first_norm = norms.items[norms_at],
+                    .window_norm = @sqrt(window_squared),
+                    .norms_at = norms_at,
+                    .objective = objective,
+                });
+            }
+        }
+    }
+    // THE WORLD MODEL's, at the same windows, where the tracker was imported.
+    const asks_world_model: bool = tracker_bytes != null;
+    var held_checks: HeldChecks = .{};
+    if (asks_world_model) {
+        held_checks = try askWorldModel(arena, learner, rollouts, windows.items, &gradients);
+        try compareWindows(arena, windows.items, &gradients, width);
+    }
+    // Each choice's tail ratio among every window of its length, and among the kept: the tables read them.
+    const all_ratios: []f32 = try arena.alloc(f32, norms.items.len);
+    const kept_ratios: []f32 = try arena.alloc(f32, norms.items.len);
+    @memset(all_ratios, 0);
+    @memset(kept_ratios, 0);
+    for (GradientProbe.window_lengths) |length| {
+        try writeTailRatios(arena, windows.items, norms.items, length, .all, all_ratios);
+        try writeTailRatios(arena, windows.items, norms.items, length, .kept, kept_ratios);
+    }
+    var table: ArrayList(u8) = .empty;
+    const decisions_measured: f32 = float(GradientProbe.characters * GradientProbe.decisions);
+    try table.appendSlice(arena, try allocPrint(arena, "the simulator's action gradient, the policy held - {d} " ++
+        "characters x {d} decisions on {d} clips of the run's motion; the tracking after each decision discounted " ++
+        "at {d} a decision\n", .{ GradientProbe.characters, GradientProbe.decisions, clips.len, discount }));
+    sortAscending(first_losses.items);
+    try table.appendSlice(arena, try allocPrint(arena, "  a decision's tracking total {d:.3} on average (of 5); {d} " ++
+        "of {d} characters lost the reference (a total below {d}), the median {d:.2} s after its start; {d} records " ++
+        "failed to replay; {d} windows' gradients not finite\n", .{
+        tracking_sum / decisions_measured,
+        characters_lost,
+        GradientProbe.characters,
+        GradientProbe.lost_tracking,
+        quantileOfNorms(first_losses.items, 0.5),
+        replays_failed,
+        gradients_not_finite,
+    }));
+    for ([_]WindowSelection{ .all, .kept }) |selection| {
+        const selection_heading: []const u8 = switch (selection) {
+            .all => "  every window",
+            .kept => "  the windows whose character kept the reference throughout",
+        };
+        try table.appendSlice(arena, selection_heading);
+        try table.appendSlice(arena, "\n  window  windows  lost | first choice's |dJ/da|: median       p90       " ++
+            "max   growth | window's median | tails over the median: p50    p90    p99    max  past 3x\n");
+        const ratios: []const f32 = if (selection == .all) all_ratios else kept_ratios;
+        var single_median: f32 = 0;
+        for (GradientProbe.window_lengths) |length| {
+            const statistics: WindowStatistics = try windowStatistics(arena, windows.items, ratios, length, selection);
+            if (length == GradientProbe.window_lengths[0]) {
+                single_median = statistics.first_median;
+            }
+            const growth: f32 = if (single_median > 0) statistics.first_median / single_median else 0;
+            try table.appendSlice(arena, try allocPrint(arena, "  {d:>6}  {d:>7}  {d:>4} | {d:>32.5} {d:>9.5} " ++
+                "{d:>9.5} {d:>8.2} | {d:>15.5} | {d:>26.2} {d:>6.2} {d:>6.2} {d:>6.1} {d:>7.2}%\n", .{
+                length,
+                statistics.count,
+                statistics.lost,
+                statistics.first_median,
+                statistics.first_p90,
+                statistics.first_largest,
+                growth,
+                statistics.window_median,
+                statistics.ratio_p50,
+                statistics.ratio_p90,
+                statistics.ratio_p99,
+                statistics.ratio_largest,
+                100 * statistics.past_clip_share,
+            }));
+        }
+    }
+    // The windows that begin at a start, apart from those that begin later: the first choice's norm's median and the
+    // largest tail ratio, for each length.
+    try table.appendSlice(arena, "  after a start | first choice's median, largest tail  -  later | the same\n");
+    for (GradientProbe.window_lengths) |length| {
+        var reset_norms: ArrayList(f32) = .empty;
+        var later_norms: ArrayList(f32) = .empty;
+        var reset_largest: f32 = 0;
+        var later_largest: f32 = 0;
+        for (windows.items) |window| {
+            if (window.length != length) {
+                continue;
+            }
+            var largest_ratio: f32 = 0;
+            for (all_ratios[window.norms_at..][0..length]) |ratio| {
+                largest_ratio = @max(largest_ratio, ratio);
+            }
+            if (window.afterReset()) {
+                try reset_norms.append(arena, window.first_norm);
+                reset_largest = @max(reset_largest, largest_ratio);
+            } else {
+                try later_norms.append(arena, window.first_norm);
+                later_largest = @max(later_largest, largest_ratio);
+            }
+        }
+        sortAscending(reset_norms.items);
+        sortAscending(later_norms.items);
+        try table.appendSlice(arena, try allocPrint(arena, "  {d:>6} | {d:>12.5} {d:>8.2}  -  {d:>12.5} {d:>8.2}\n", .{
+            length,
+            quantileOfNorms(reset_norms.items, 0.5),
+            reset_largest,
+            quantileOfNorms(later_norms.items, 0.5),
+            later_largest,
+        }));
+    }
+    // THE WORLD MODEL's GRADIENT BESIDE THE SIMULATOR's.
+    if (asks_world_model) {
+        try table.appendSlice(arena, try allocPrint(arena, "the world model's action gradient at the same states on " ++
+            "the same choices (the tracker's networks), beside the simulator's; its first batch began where the " ++
+            "records did - the largest gap {e:.2} in a state's features (the normaliser's units), {e:.2} in an " ++
+            "action given\n", .{ held_checks.largest_state_gap, held_checks.largest_action_gap }));
+        try table.appendSlice(arena, "  its own slope along each length's first batch's gradient (raw choices' " ++
+            "units), by differences and backpropagated:");
+        for (GradientProbe.window_lengths, held_checks.slopes, held_checks.gradient_lengths) |length, slope, gradient| {
+            const pair: []u8 = try allocPrint(arena, "  {d}: {e:.4} and {e:.4}", .{ length, slope, gradient });
+            try table.appendSlice(arena, pair);
+        }
+        try table.appendSlice(arena, "\n");
+        for ([_]WindowSelection{ .all, .kept }) |selection| {
+            const selection_heading: []const u8 = switch (selection) {
+                .all => "  every window",
+                .kept => "  the windows whose character kept the reference throughout",
+            };
+            try table.appendSlice(arena, selection_heading);
+            try table.appendSlice(arena, "\n  window | objective's gap | the window's cosine: p25 median   p75 | " ++
+                "the first choice's median | norms' ratio median | the bulk's cosine (choices) | the tail's cosine " ++
+                "(choices)\n");
+            const ratios: []const f32 = if (selection == .all) all_ratios else kept_ratios;
+            for (GradientProbe.window_lengths) |length| {
+                const compared: ComparisonStatistics =
+                    try comparisonStatistics(arena, windows.items, gradients, ratios, length, selection);
+                try table.appendSlice(arena, try allocPrint(arena, "  {d:>6} | {d:>15.3} | {d:>26.3} {d:>6.3} " ++
+                    "{d:>5.3} | {d:>25.3} | {d:>19.3} | {d:>18.3} ({d:>6}) | {d:>18.3} ({d:>5})\n", .{
+                    length,
+                    compared.objective_gap_median,
+                    compared.window_cosine_p25,
+                    compared.window_cosine_median,
+                    compared.window_cosine_p75,
+                    compared.first_cosine_median,
+                    compared.norm_ratio_median,
+                    compared.bulk_cosine_median,
+                    compared.bulk_choices,
+                    compared.tail_cosine_median,
+                    compared.tail_choices,
+                }));
+            }
+        }
+    }
+    say(io, "geno_trainer: --gradient-probe: {s}", .{table.items});
+    // A line per window.
+    var lines: ArrayList(u8) = .empty;
+    try lines.appendSlice(arena, "character,clip,first_decision,length,after_start,mean_tracking,lowest_tracking," ++
+        "first_norm,window_norm,largest_ratio,objective,world_objective,world_first_norm,world_window_norm," ++
+        "first_cosine,window_cosine\n");
+    for (windows.items) |window| {
+        var largest_ratio: f32 = 0;
+        for (all_ratios[window.norms_at..][0..window.length]) |ratio| {
+            largest_ratio = @max(largest_ratio, ratio);
+        }
+        const line_format: []const u8 =
+            "{d},{d},{d},{d},{d},{d:.4},{d:.4},{e:.6},{e:.6},{d:.4},{d:.4},{d:.4},{e:.6},{e:.6},{d:.4},{d:.4}\n";
+        try lines.appendSlice(arena, try allocPrint(arena, line_format, .{
+            window.character,
+            window.clip,
+            window.first_decision,
+            window.length,
+            @intFromBool(window.afterReset()),
+            window.mean_tracking,
+            window.lowest_tracking,
+            window.first_norm,
+            window.window_norm,
+            largest_ratio,
+            window.objective,
+            window.world_objective,
+            window.world_first_norm,
+            window.world_window_norm,
+            window.first_cosine,
+            window.window_cosine,
+        }));
+    }
+    try writeWhole(arena, io, try pathIn(arena, folder, "gradient_probe.csv"), lines.items);
+    try writeWhole(arena, io, try pathIn(arena, folder, "gradient_probe.txt"), table.items);
+    const is_whole: bool = replays_failed == 0 and gradients_not_finite == 0;
+    return if (is_whole) .finished else .failed;
+}
+
 /// THE SERVO's SECONDS TO A FAILURE on the training fleet (`ppo_track.secondsToFailure`; `runSuperTrack`), counted as
 /// the learner counts itself: `servo_steps` decisions of every one of `character_count` characters under zero
 /// actions, a step watched per character and a failure for each that fell - the training task's termination,
@@ -13512,6 +14770,14 @@ fn runSuperTrack(
     const arena: Allocator = arena_state.allocator();
     const stale_stop_path: []const u8 = try runFilePath(arena, folder, .stop);
     try native_os.deleteFileIfPresent(io, stale_stop_path);
+    // The learner's settings away from the foundation (B698), said before anything else of the run: a recipe's line
+    // copied wrong shows the night it runs.
+    var differences: Io.Writer.Allocating = .init(arena);
+    const difference_count: usize = try lab.writeFoundationDifferences(settings, &differences.writer);
+    say(io, "geno_trainer: the learner's settings away from the foundation ({d}): {s}", .{
+        difference_count,
+        differences.written(),
+    });
 
     // The GPU, without a window: the networks train there.
     const screen_side: u32 = 64;
@@ -14731,6 +15997,21 @@ pub fn main(init: std.process.Init) !u8 {
     if (recipe.problem()) |why| {
         say(io, "geno_trainer: refused: run.zon: {s}", .{why});
         return Exit.refused.code();
+    }
+    // The simulator's action gradient on the folder's policy, measured on the CPU: nothing trained, no device.
+    if (arguments.@"--gradient-probe") {
+        const probed_settings: lab.SuperTrackLearner = switch (recipe.learner) {
+            .supertrack => |supertrack_settings| supertrack_settings,
+            .ppo, .efficient_tdmpc => {
+                say(io, "geno_trainer: refused: --gradient-probe measures a SuperTrack run's policy", .{});
+                return Exit.refused.code();
+            },
+        };
+        const probed: Exit = probeActionGradients(gpa, io, folder, recipe, probed_settings) catch |err| failed: {
+            say(io, "geno_trainer: --gradient-probe failed: {s}", .{@errorName(err)});
+            break :failed .failed;
+        };
+        return probed.code();
     }
     // THE DRY RUN (`--dry-run`, `lab.GenoRun.dryRun`): the recipe at its smallest, trained in a folder of its own
     // inside the run's, made afresh, with the run.zon it trains - the run's own files untouched.

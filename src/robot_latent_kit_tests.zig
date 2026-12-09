@@ -3555,6 +3555,171 @@ test "robot_latent_kit: the reward critic's bootstrap through its view alone is 
     try expectRewardGradientsAreSlopes(rewardGradientShape(critic));
 }
 
+/// THE HELD OBJECTIVE of a staged kit's held rollout of `steps` decisions (`LatentKit.heldBackward`): SuperMimic's
+/// tracking total at each of its rolled states (`LatentKit.heldTotals`), discounted a decision - the first state's
+/// counted whole - and summed over the rows and the states in f64. No survival, rate, contact or limits: the objective
+/// the held backward differentiates.
+fn heldObjective(
+    kit: LatentKit(zn_mlp),
+    host: *compute_host.Compute(zn_mlp),
+    steps: u32,
+) !f64 {
+    const totals_at: u32 = kit.heldTotals(steps);
+    const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const discount_a_decision: f64 = kit.imagined_root.?.reward_loss.?.discount;
+    var objective: f64 = 0;
+    var discount: f64 = 1;
+    for (0..steps) |step| {
+        for (acts[totals_at + step * kit.rows ..][0..kit.rows]) |total| {
+            objective += discount * total;
+        }
+        discount *= discount_a_decision;
+    }
+    return objective;
+}
+
+/// The first `steps` decisions' `choices`, [decision][row][action], staged where a held rollout reads them.
+fn stageHeldChoices(
+    kit: LatentKit(zn_mlp),
+    staging: []f32,
+    choices: []const f32,
+    steps: u32,
+) void {
+    const step_actions: u32 = kit.rows * kit.actions;
+    for (0..steps) |step| {
+        const at: u32 = kit.heldChoicesAt(@intCast(step));
+        @memcpy(staging[at..][0..step_actions], choices[step * step_actions ..][0..step_actions]);
+    }
+}
+
+/// THE HELD GRADIENT OF `steps` DECISIONS AGAINST ITS SLOPES (the test below): `choices` staged, the held rollout and
+/// its backward run, the gradient read decision after decision; then the held objective's slopes (`heldObjective`),
+/// the rollout run again for each move - along the gradient's own direction, where the slope must be the gradient's
+/// length, and along each of its three largest numbers alone.
+fn expectHeldGradientIsSlope(
+    owned: Allocator,
+    host: *compute_host.Compute(zn_mlp),
+    staged: ImaginedRootKit,
+    kit: LatentKit(zn_mlp),
+    choices: []const f32,
+    steps: u32,
+) !void {
+    const step_actions: u32 = kit.rows * kit.actions;
+    const choice_count: usize = steps * step_actions;
+    const held_choices: []const f32 = choices[0..choice_count];
+    stageHeldChoices(kit, staged.staging, held_choices, steps);
+    staged.upload(host);
+    kit.heldRollout(steps);
+    kit.heldBackward(steps);
+    const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const gradient: []f32 = try owned.alloc(f32, choice_count);
+    for (0..steps) |step| {
+        const kept: []const f32 = acts[kit.heldGradientAt(@intCast(step))..][0..step_actions];
+        @memcpy(gradient[step * step_actions ..][0..step_actions], kept);
+    }
+    var length_squared: f64 = 0;
+    for (gradient) |number| {
+        length_squared += @as(f64, number) * @as(f64, number);
+    }
+    const gradient_length: f64 = @sqrt(length_squared);
+    var checks: report.Checks = .{};
+    checks.holds(gradient_length > 0 and isFinite(gradient_length), "{d} decisions: the gradient's length {d}\n", .{
+        steps,
+        gradient_length,
+    });
+    // The directions: the gradient's own, then each of its three largest numbers alone.
+    const direction_count: usize = 4;
+    const directions: [][]f32 = try owned.alloc([]f32, direction_count);
+    for (directions) |*direction| {
+        direction.* = try owned.alloc(f32, choice_count);
+        @memset(direction.*, 0);
+    }
+    for (directions[0], gradient) |*number, gradient_number| {
+        number.* = @floatCast(@as(f64, gradient_number) / gradient_length);
+    }
+    var largest_taken: [3]usize = @splat(choice_count);
+    for (&largest_taken, 1..) |*taken, direction_index| {
+        var best: usize = 0;
+        var best_size: f32 = -1;
+        for (gradient, 0..) |number, index| {
+            const is_taken: bool = indexOfScalar(usize, &largest_taken, index) != null;
+            if (!is_taken and @abs(number) > best_size) {
+                best = index;
+                best_size = @abs(number);
+            }
+        }
+        taken.* = best;
+        directions[direction_index][best] = 1;
+    }
+    // Each slope Richardson's (9 D(h) - D(3h)) / 8 of two central differences, their curvature's error cancelled, at
+    // h = 5e-2. The rolled states' f32 rounding moves the objective by some 1e-5 however a choice moves, and a slope
+    // carries that over 2h: at h = 1e-2 the second row's choices at its second decision came out 2-4% off, at 5e-2
+    // within 1.1% and the gradient's own direction within 1e-4 (Dec 9).
+    const move: f32 = 5e-2;
+    const moved: []f32 = try owned.alloc(f32, choice_count);
+    for (directions, 0..) |direction, direction_index| {
+        var differences: [2]f64 = undefined;
+        for ([_]f32{ move, 3 * move }, &differences) |step_size, *difference| {
+            var objectives: [2]f64 = undefined;
+            for ([_]f32{ step_size, -step_size }, &objectives) |signed_move, *objective| {
+                for (moved, held_choices, direction) |*number, choice, along| {
+                    number.* = choice + signed_move * along;
+                }
+                stageHeldChoices(kit, staged.staging, moved, steps);
+                staged.upload(host);
+                kit.heldRollout(steps);
+                objective.* = try heldObjective(kit, host, steps);
+            }
+            difference.* = (objectives[0] - objectives[1]) / (2 * @as(f64, step_size));
+        }
+        const slope: f64 = (9 * differences[0] - differences[1]) / 8;
+        var predicted: f64 = 0;
+        for (gradient, direction) |gradient_number, along| {
+            predicted += @as(f64, gradient_number) * @as(f64, along);
+        }
+        const gap: f64 = @abs(slope - predicted);
+        const allowed_gap: f64 = 2e-2 * @abs(predicted) + 1e-5 * gradient_length;
+        report.print("\n  the held objective over {d} decisions, direction {d}: {e} by differences, {e} " ++
+            "backpropagated\n", .{ steps, direction_index, slope, predicted });
+        checks.holds(gap <= allowed_gap, "{d} decisions, direction {d}: {d} by differences, {d} backpropagated (the " ++
+            "gradient's length {d})\n", .{ steps, direction_index, slope, predicted, gradient_length });
+    }
+    try checks.finish();
+}
+
+test "robot_latent_kit: a rollout on held actions - its discounted tracking's slope in every choice is its gradient" {
+    // THE KIT ON HELD ACTIONS (`LatentKit.heldRollout`, `heldBackward`; nablamimic_plan.md, C4.1), on the reward's
+    // staged kit (`rewardGradientShape`) with the action filter on - 0.6 for the offsets, 0.8 for the last five
+    // numbers, the stiffnesses - so that the filter's carry is in what is measured: each decision's choice given at
+    // random where the policy's raw action lies, the world model rolled on them from the window's first state, the
+    // root imagined beneath. The objective - SuperMimic's tracking total at every rolled state, discounted a decision,
+    // summed over the rows - scored again by the reward's forward kernel; its gradient against its slopes
+    // (`expectHeldGradientIsSlope`), as the reward's policy gradient is checked and for the same reason: a sum of
+    // totals near 1 each, rounded in f32, carries too much noise for a slope along one small number. Over the kit's
+    // whole horizon of five decisions, and over its first two alone - a window shorter than the horizon.
+    const gpa: Allocator = testing_allocator;
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const owned: Allocator = arena.allocator();
+    var rng: Random.DefaultPrng = .init(211);
+    const random: Random = rng.random();
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const no_critic: ?StagedCriticShape = null;
+    const staged: ImaginedRootKit = try stageImaginedRootKit(owned, &host, random, rewardGradientShape(no_critic));
+    var kit: LatentKit(zn_mlp) = staged.kit;
+    kit.filter = 0.6;
+    kit.stiffness_filter = 0.8;
+    kit.stiffness_count = 5;
+    // The choices: each decision's raw action at random.
+    const choices: []f32 = try owned.alloc(f32, kit.steps * kit.rows * kit.actions);
+    for (choices) |*choice| {
+        choice.* = random.floatNorm(f32);
+    }
+    try expectHeldGradientIsSlope(owned, &host, staged, kit, choices, kit.steps);
+    const shorter: u32 = 2;
+    try expectHeldGradientIsSlope(owned, &host, staged, kit, choices, shorter);
+}
+
 /// The variant of a rollout the kit is checked under (`expectPolicyRolloutFollowsCpu`): the action filter - the joints'
 /// offsets' share, the stiffnesses' share for an action's last `stiffness_count` numbers - whether each row's window
 /// starts from staged actions rather than from rest, and whether the policy reads the action applied before its

@@ -144,6 +144,7 @@ trained on the GPU. This document covers the code as it exists in <code>src/robo
   <li><a href="#planning">Planning for characters in danger</a></li>
   <li><a href="#learning">How you know it is learning</a></li>
   <li><a href="#supertrackx">Example</a></li>
+  <li><a href="#exactgrad">The world model's gradient beside the simulator's</a></li>
   </ol></li>
 <li><a href="#kit">The GPU training kit</a>
   <ol>
@@ -171,12 +172,14 @@ trained on the GPU. This document covers the code as it exists in <code>src/robo
   <li><a href="#shortcut">The shortcut model</a></li>
   <li><a href="#tangentpass">The network along a direction</a></li>
   <li><a href="#meanflow">The mean flow</a></li>
+  <li><a href="#askstate">Asking a state</a></li>
   </ol></li>
 <li><a href="#pages">Running it in a page</a>
   <ol>
   <li><a href="#register">Registering the kernels</a></li>
   <li><a href="#budget">Budgeting the frame</a></li>
   <li><a href="#learners">The learners, frame by frame</a></li>
+  <li><a href="#pageflow">A flow for the page</a></li>
   </ol></li>
 <li><a href="#gotchas">Conventions and gotchas</a>
   <ol>
@@ -201,6 +204,7 @@ trained on the GPU. This document covers the code as it exists in <code>src/robo
   <li><a href="#rresume">Stop a run and resume it</a></li>
   <li><a href="#rflowref">Track a kinematic flow's motion</a></li>
   <li><a href="#rdoc">Show another declaration in this document</a></li>
+  <li><a href="#rnight">Run a night on the laptop</a></li>
   </ol></li>
 <li><a href="#ref">Reference</a></li>
 </ol>
@@ -12982,6 +12986,7 @@ fn trainSuperTrack(
         const has_reported: bool = progress.reported_at_ms != reported_at_ms;
         if (has_reported) {
             sayPlannersSinceLine(io, folder, learner, settings, device_characters, progress);
+            saySimulatorGradientLine(io, learner);
         }
     }
 }</code></pre></details>
@@ -16785,6 +16790,9 @@ pub const Fleet = struct {
     /// The threads the physics' tasks run on, given by the program that owns them (`Options.physics_threads`); null:
     /// every character's step on the calling thread.
     physics_io: ?Io = null,
+    /// WHERE `step` KEEPS EVERY CHARACTER's DECISION FOR ITS BACKWARD (`StepRecording`), or null: nothing kept. Set
+    /// by a learner that walks its windows back through the simulator, before each step it wants kept.
+    recording: ?StepRecording = null,
     /// Each environment's reward on the last step, and whether its episode ended there - which a
     /// learner needs per environment, not averaged: an advantage is about one trajectory.
     rewards: []f32,
@@ -18443,33 +18451,6 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
-        const stiffness_of_limbs: rbt.LimbStiffness = .{
-            .limb_of_dof = self.m.dof_limb,
-            .stiffness = applied[joint_numbers..],
-        };
-        const limbs: ?rbt.LimbStiffness = if (self.options.limb_stiffness) stiffness_of_limbs else null;
-        // Only when something made the data stale - a restart, a shove, a reset. Every step ENDS
-        // with the stages the next one reads, and nothing writes to the data between that and
-        // here, so recomputing them would produce the same numbers from the same inputs:
-        // measured, that was 28% of a step (127 of 452 us) spent reproducing what was already
-        // there. The stage watermark is what makes skipping it safe rather than hopeful.
-        if (!d.stage.atLeast(.velocity)) {
-            rbt.forward(self.m, d);
-        }
-        // Collide first, so the step that follows knows about the ground it is standing on.
-        switch (self.options.task.contacts) {
-            .robot_floor =&gt; {
-                d.clearContacts();
-                const ground: rbt.Floor = .{ .friction = self.options.task.floor_friction };
-                try rbt.pushFloorContacts(self.m, d, ground);
-            },
-            .physics_engine =&gt; {
-                try bridge.sync(world, self.m, d);
-                try zimrphysics.step(world, clip.frame_time);
-                bridge.harvest(d);
-            },
-        }
-        rbt.biasForce(self.m, d);
         const gains: Gains = self.options.task.gains;
         // With feedforward, the velocity of the step the servo aims along: `frame` -&gt; `frame + 1`. At the clip's end
         // the aim is clamped to the last pose - held still - and `referenceVelocity` is zero there, as it must be.
@@ -18480,21 +18461,7 @@ pub const Fleet = struct {
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
             break :blk drive.target_velocity;
         } else null;
-        pdTorquesToward(
-            self.m,
-            d,
-            drive.targets,
-            moving,
-            gains,
-            limbs,
-            clip.frame_time,
-            drive.accel,
-            drive.scratch,
-            drive.dense,
-            drive.full,
-            drive.torque,
-        );
-        @memcpy(d.applied_joint_forces, drive.torque);
+        try self.applyServo(d, world, bridge, clip.frame_time, applied, moving, drive);
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -18518,6 +18485,509 @@ pub const Fleet = struct {
         rbt.comPos(self.m, d);
         rbt.crb(self.m, d);
         rbt.comVel(self.m, d);
+    }
+
+    /// THE LIMBS' STIFFNESS AN APPLIED ACTION CARRIES (`rbt.LimbStiffness`), after its joints' offsets - none where the
+    /// fleet's action carries no stiffness (`Options.limb_stiffness`).
+    fn limbsOf(self: *const Fleet, applied: []const f32) ?rbt.LimbStiffness {
+        if (!self.options.limb_stiffness) {
+            return null;
+        }
+        const joint_numbers: usize = actionSize(self.m);
+        const limbs: rbt.LimbStiffness = .{ .limb_of_dof = self.m.dof_limb, .stiffness = applied[joint_numbers..] };
+        return limbs;
+    }
+
+    /// THE SERVO's TORQUES FOR ONE PHYSICS STEP, APPLIED (`d.applied_joint_forces`): the body made current where
+    /// something left it stale, the contacts made from its pose - the floor's, or the collision world's - its bias
+    /// forces, and the servo toward `drive.targets` at the limbs' stiffness the applied action `applied` carries
+    /// (`limbsOf`), the reference's velocity `moving` fed forward where the gains ask. The middle of `driveOnce`, and
+    /// what `decisionBackward` makes again from a step's record: one definition, so the two cannot differ.
+    fn applyServo(
+        self: *const Fleet,
+        d: *rbt.Data,
+        world: *zimrphysics.World,
+        bridge: *robot_physics.Bridge,
+        frame_time: f32,
+        applied: []const f32,
+        moving: ?[]const f32,
+        drive: *DriveScratch,
+    ) !void {
+        // Only when something made the data stale - a restart, a shove, a reset. Every step ENDS
+        // with the stages the next one reads, and nothing writes to the data between that and
+        // here, so recomputing them would produce the same numbers from the same inputs:
+        // measured, that was 28% of a step (127 of 452 us) spent reproducing what was already
+        // there. The stage watermark is what makes skipping it safe rather than hopeful.
+        if (!d.stage.atLeast(.velocity)) {
+            rbt.forward(self.m, d);
+        }
+        // Collide first, so the step that follows knows about the ground it is standing on.
+        switch (self.options.task.contacts) {
+            .robot_floor =&gt; {
+                d.clearContacts();
+                const ground: rbt.Floor = .{ .friction = self.options.task.floor_friction };
+                try rbt.pushFloorContacts(self.m, d, ground);
+            },
+            .physics_engine =&gt; {
+                try bridge.sync(world, self.m, d);
+                try zimrphysics.step(world, frame_time);
+                bridge.harvest(d);
+            },
+        }
+        rbt.biasForce(self.m, d);
+        pdTorquesToward(
+            self.m,
+            d,
+            drive.targets,
+            moving,
+            self.options.task.gains,
+            self.limbsOf(applied),
+            frame_time,
+            drive.accel,
+            drive.scratch,
+            drive.dense,
+            drive.full,
+            drive.torque,
+        );
+        @memcpy(d.applied_joint_forces, drive.torque);
+    }
+
+    /// ONE CHARACTER's DECISION, RECORDED FOR ITS BACKWARD (`decisionBackward`): the policy's choice `chosen` blended
+    /// into the action given at the decision before, `given_before`, at the decision's shares (`rbt.givenAtDecision`,
+    /// as robotgpu's `filter_decision` blends it), then the decision's physics steps (`Options.decide_every`), each the
+    /// fleet's own `driveOnce`, the reference advanced a frame after each as `step` advances it - what each step
+    /// started from and aimed at written into `record`. Character `env` moves, its physics-rate filter's state with
+    /// it; nothing else of the fleet's does - no reward, no episode's end, no push: a decision's physics alone. Uses
+    /// the first task's drive scratch: never while the physics steps.
+    pub fn decideRecorded(
+        self: *Fleet,
+        env: usize,
+        chosen: []const f32,
+        given_before: []const f32,
+        shares: DecisionShares,
+        record: *DecisionRecord,
+    ) !void {
+        const width: usize = self.action_width;
+        const sizes_match: bool = chosen.len == width and given_before.len == width and record.chosen.len == width and
+            record.steps.len == self.options.decide_every;
+        assertf(sizes_match, @src(), "a choice of {d} and a record of {d} for an action of {d}; {d} steps for {d}", .{
+            chosen.len,
+            record.chosen.len,
+            width,
+            record.steps.len,
+            self.options.decide_every,
+        });
+        @memcpy(record.chosen, chosen);
+        @memcpy(record.given_before, given_before);
+        const joint_numbers: usize = actionSize(self.m);
+        for (record.given, chosen, given_before, 0..) |*given, choice, before, number| {
+            given.* = rbt.givenAtDecision(choice, before, shares.of(number, joint_numbers));
+        }
+        const d: *rbt.Data = &amp;self.data[env];
+        const drive: *DriveScratch = &amp;self.drive_scratches[0];
+        const applied: []f32 = self.applied_actions[env * width ..][0..width];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        record.frame_time = clip.frame_time;
+        for (record.steps, 0..) |*step_record, physics_step| {
+            step_record.keepStart(d, applied);
+            const steps_taken: u32 = @intCast(physics_step);
+            try self.driveOnce(
+                d,
+                &amp;self.worlds[env],
+                &amp;self.bridges[env],
+                clip,
+                self.aimOf(env),
+                record.given,
+                applied,
+                steps_taken,
+                &amp;self.effort_sums[env],
+                drive,
+                self.pulls[env],
+            );
+            step_record.keepTaken(d, applied, drive);
+            self.advanceReferenceFrame(env);
+        }
+    }
+
+    /// A RECORDED PHYSICS STEP's START, MADE AGAIN (`decisionBackward`): character `env` put back where the step
+    /// began - its state and Newton's warm start - its targets made from the step's reference and applied action
+    /// (`trackerTargets`), the servo's torques applied (`applyServo`), the dynamics made current (`rbt.forward`): the
+    /// data as the step's own `rbt.step` held it before integrating, to the bit - `driveOnce`'s own pieces on the
+    /// record's numbers, in task `task`'s drive scratch (`DecisionAdjointScratch.task`): never while the physics steps.
+    pub fn stepStartRemade(
+        self: *Fleet,
+        env: usize,
+        frame_time: f32,
+        step_record: DecisionRecord.StepRecord,
+        task: usize,
+    ) !void {
+        const d: *rbt.Data = &amp;self.data[env];
+        const drive: *DriveScratch = &amp;self.drive_scratches[task];
+        @memcpy(d.joint_positions, step_record.positions);
+        @memcpy(d.joint_velocities, step_record.velocities);
+        @memcpy(d.warmstart_accelerations, step_record.warm_accelerations);
+        d.stage = .stale;
+        const joint_numbers: usize = actionSize(self.m);
+        self.trackerTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
+        const feeds_forward: bool = self.options.task.gains.velocity_feedforward;
+        const moving: ?[]const f32 = if (feeds_forward) step_record.target_velocity else null;
+        try self.applyServo(d, &amp;self.worlds[env], &amp;self.bridges[env], frame_time, step_record.applied, moving, drive);
+        rbt.forward(self.m, d);
+    }
+
+    /// A TRACKER's TARGETS BACKWARDS (`trackerTargets`): given the cotangent of each target along its tangent
+    /// (`target_bar`, a number per dof, changed in place), that of the offsets `applied_joints` displaced the reference
+    /// by, into `out_offsets` (`actionSize`, overwritten). Each hold reversed first, read on the targets before the
+    /// holds, made again into `unheld`: a hinge or a slide held at its limit stops its cotangent; a ball held in its
+    /// box passes it back through the box (`rbt.ballTargetInBoxBackward`). Then the offsets' own map
+    /// (`rbt.applyActionBackward`).
+    fn trackerTargetsBackward(
+        self: *const Fleet,
+        reference_pose: []const f32,
+        applied_joints: []const f32,
+        target_bar: []f32,
+        unheld: []f32,
+        displacement: []f32,
+        out_offsets: []f32,
+    ) void {
+        const m: *const rbt.Model = self.m;
+        const scale: f32 = self.options.action_scale;
+        applyAction(m, reference_pose, applied_joints, scale, displacement, unheld);
+        for (0..m.joint_count) |joint| {
+            const first_dof: u32 = m.joint_first_dof[joint];
+            switch (m.joint_type[joint]) {
+                .hinge, .slide =&gt; {
+                    const range: [2]f32 = m.joint_range[joint] orelse continue;
+                    const position: f32 = unheld[m.joint_first_coordinate[joint]];
+                    const is_held: bool = position &lt; range[0] or position &gt; range[1];
+                    if (is_held) {
+                        target_bar[first_dof] = 0;
+                    }
+                },
+                .ball =&gt; {
+                    const box: rbt.RotationBox = self.rotation_boxes[joint] orelse continue;
+                    const rotation: Quat = rbt.readJointCoordinates(m, joint, unheld).ballOrientation();
+                    const bar: Vec = vec(target_bar[first_dof], target_bar[first_dof + 1], target_bar[first_dof + 2]);
+                    const reached: Vec = rbt.ballTargetInBoxBackward(rotation, box, bar);
+                    inline for (0..3) |axis| {
+                        target_bar[first_dof + axis] = reached[axis];
+                    }
+                },
+                .free =&gt; {},
+            }
+        }
+        rbt.applyActionBackward(m, applied_joints, scale, target_bar, out_offsets);
+    }
+
+    /// ONE CHARACTER's DECISION BACKWARDS, from its record (`decideRecorded`): given the cotangents at the decision's
+    /// end (`at_end`), those at its start, into `out` (each overwritten). Each physics step in reverse, its start made
+    /// again (`stepStartRemade`):
+    ///
+    ///     the step       `rbt.stepBackward`: the state's cotangent before it, and the applied torques'
+    ///     the servo      `rbt.servoTorquesBackward`: its own reach to the state, the targets' and the stiffnesses'
+    ///     the targets    the holds reversed, then the offsets (`trackerTargetsBackward`)
+    ///     the filter     applied = s given + (1 - s) applied before, at the fleet's physics-rate shares
+    ///                    (`Options.action_filter`, `stiffness_filter`): the given action's cotangent gains s of the
+    ///                    applied's, the applied before keeps 1 - s of it
+    ///
+    /// then the decision's blend, given = f chosen + (1 - f) given before at `shares`: the choice's cotangent f of the
+    /// given's, the given before's 1 - f. Refused, for want of a backward: a pose command, the collision world's
+    /// contacts, a root's assist, a pull. Character `env` is left at the decision's start, forward-current. Works in
+    /// the fleet's drive scratch `scratch.task` names, and touches no character but `env`: several characters may be
+    /// walked back at once, each task in its own scratches.
+    pub fn decisionBackward(
+        self: *Fleet,
+        env: usize,
+        record: *const DecisionRecord,
+        shares: DecisionShares,
+        at_end: DecisionEndCotangents,
+        scratch: *DecisionAdjointScratch,
+        out: DecisionStartCotangents,
+    ) !void {
+        const m: *const rbt.Model = self.m;
+        const gains: Gains = self.options.task.gains;
+        const is_differentiable: bool = self.options.command == .tracker and
+            self.options.task.contacts == .robot_floor and gains.assist == 0 and self.pulls[env] == null;
+        assertf(is_differentiable, @src(), "a decision backwards: a tracker on the floor, no root assist ({d}), no " ++
+            "pull", .{gains.assist});
+        const joint_numbers: usize = actionSize(m);
+        @memcpy(scratch.after_positions, at_end.positions);
+        @memcpy(scratch.after_velocities, at_end.velocities);
+        @memcpy(scratch.applied, at_end.applied);
+        @memcpy(scratch.given, at_end.given);
+        const d: *rbt.Data = &amp;self.data[env];
+        const drive: *DriveScratch = &amp;self.drive_scratches[scratch.task];
+        var physics_step: usize = record.steps.len;
+        while (physics_step &gt; 0) {
+            physics_step -= 1;
+            const step_record: DecisionRecord.StepRecord = record.steps[physics_step];
+            try self.stepStartRemade(env, record.frame_time, step_record, scratch.task);
+            // The step: the state before it, and the torques the servo applied.
+            rbt.stepBackward(
+                m,
+                d,
+                scratch.after_positions,
+                scratch.after_velocities,
+                &amp;scratch.step,
+                scratch.before_positions,
+                scratch.before_velocities,
+                scratch.torques,
+            );
+            // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
+            const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
+            rbt.servoTorquesBackward(
+                m,
+                d,
+                drive.targets,
+                moving,
+                gains.law(),
+                self.limbsOf(step_record.applied),
+                record.frame_time,
+                scratch.torques,
+                &amp;scratch.servo,
+                .{
+                    .positions = scratch.servo_positions,
+                    .velocities = scratch.servo_velocities,
+                    .target = scratch.targets,
+                    .target_velocity = scratch.target_velocities,
+                    .stiffness = scratch.stiffness,
+                },
+            );
+            for (scratch.before_positions, scratch.servo_positions) |*position_bar, position_reach| {
+                position_bar.* += position_reach;
+            }
+            for (scratch.before_velocities, scratch.servo_velocities) |*velocity_bar, velocity_reach| {
+                velocity_bar.* += velocity_reach;
+            }
+            // The targets, back to the applied offsets; the stiffnesses' straight to the applied action's.
+            self.trackerTargetsBackward(
+                step_record.reference_pose,
+                step_record.applied[0..joint_numbers],
+                scratch.targets,
+                scratch.unheld_targets,
+                scratch.displacement,
+                scratch.offsets,
+            );
+            for (scratch.applied[0..joint_numbers], scratch.offsets) |*bar, reach| {
+                bar.* += reach;
+            }
+            if (self.options.limb_stiffness) {
+                for (scratch.applied[joint_numbers..], scratch.stiffness) |*bar, reach| {
+                    bar.* += reach;
+                }
+            }
+            // The physics-rate filter: what reaches the applied action splits between the given and the applied before.
+            for (scratch.applied, scratch.given, 0..) |*applied_bar, *given_bar, number| {
+                const is_offset: bool = number &lt; joint_numbers;
+                const share: f32 = if (is_offset) self.options.action_filter else self.options.stiffness_filter;
+                given_bar.* += share * applied_bar.*;
+                applied_bar.* *= 1.0 - share;
+            }
+            @memcpy(scratch.after_positions, scratch.before_positions);
+            @memcpy(scratch.after_velocities, scratch.before_velocities);
+        }
+        @memcpy(out.positions, scratch.after_positions);
+        @memcpy(out.velocities, scratch.after_velocities);
+        @memcpy(out.applied_before, scratch.applied);
+        for (out.chosen, out.given_before, scratch.given, 0..) |*chosen_bar, *before_bar, given_bar, number| {
+            const share: f32 = shares.of(number, joint_numbers);
+            chosen_bar.* = share * given_bar;
+            before_bar.* = (1.0 - share) * given_bar;
+        }
+    }
+
+    /// THE TRACKING's TOTAL AND ITS GRADIENT, THE STATE AND THE REFERENCE IN HAND (`trackingGradient`'s second half):
+    /// `scratch.sim` holds character `d`'s state (`stateOf`), the fleet's reference stands where its playhead does
+    /// (`referenceAt`). The bodies' cotangents (`rbt.superMimicTrackingBackward`) read back through the tree
+    /// (`rbt.bodyStatesBackward`) into `out_positions` and `out_velocities`, nv each, overwritten.
+    fn trackingGradientOfState(
+        self: *const Fleet,
+        d: *const rbt.Data,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const scales: SuperMimicScales = self.options.task.super_mimic;
+        const tracking: SuperMimicTracking = superMimicTracking(scratch.sim, self.reference.state, self.root, scales);
+        const sim: rbt.BodySlices = bodiesOf(scratch.sim);
+        const reference: rbt.BodySlices = bodiesOf(self.reference.state);
+        scratch.bodies.clear();
+        const total_gradient: f32 = 1.0;
+        rbt.superMimicTrackingBackward(
+            rbt.BodySlices,
+            rbt.BodyStateCotangents,
+            sim,
+            reference,
+            self.root,
+            scales,
+            total_gradient,
+            scratch.bodies,
+        );
+        rbt.bodyStatesBackward(self.m, d, scratch.bodies, &amp;scratch.tree, out_positions, out_velocities);
+        return tracking.total;
+    }
+
+    /// SUPERMIMIC's SOFT TERMINATION AND ITS GRADIENT, THE STATE AND THE REFERENCE IN HAND, as
+    /// `trackingGradientOfState` takes them: how far the character has fallen, 0 to 1
+    /// (`rbt.superMimicSoftTermination`, the fall's limits in this fleet's metres), returned, and its gradient in the
+    /// character's positions, along their tangents, and in its velocities - the root's cotangents
+    /// (`rbt.superMimicSoftTerminationBackward`) read back through the tree - into `out_positions` and
+    /// `out_velocities`, nv each, overwritten.
+    fn softTerminationGradientOfState(
+        self: *const Fleet,
+        d: *const rbt.Data,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const scales: SuperMimicScales = self.options.task.super_mimic;
+        const fall: rbt.SoftFall = .of(scales, self.metres_scale, self.root_up);
+        const sim: rbt.BodySlices = bodiesOf(scratch.sim);
+        const reference: rbt.BodySlices = bodiesOf(self.reference.state);
+        scratch.bodies.clear();
+        const termination_gradient: f32 = 1.0;
+        rbt.superMimicSoftTerminationBackward(
+            rbt.BodySlices,
+            rbt.BodyStateCotangents,
+            sim,
+            reference,
+            self.root,
+            fall,
+            termination_gradient,
+            scratch.bodies,
+        );
+        rbt.bodyStatesBackward(self.m, d, scratch.bodies, &amp;scratch.tree, out_positions, out_velocities);
+        return rbt.superMimicSoftTermination(rbt.BodySlices, sim, reference, self.root, fall);
+    }
+
+    /// SUPERMIMIC's TRACKING OF CHARACTER `env` AS IT STANDS, AND ITS GRADIENT (`nablamimic_plan.md`, N2): the
+    /// tracking terms' total (`superMimicTracking`) of its state against its reference where its playhead stands
+    /// (`referenceAt`) - the reward's tracking part, as the step scores it after a decision - returned; and the total's
+    /// gradient in the character's positions, along their tangents, and in its velocities, into `out_positions` and
+    /// `out_velocities` (nv each, overwritten): the bodies' cotangents (`rbt.superMimicTrackingBackward`) read back
+    /// through the tree (`rbt.bodyStatesBackward`). The character must be forward-current to its velocities, as a
+    /// decision leaves it; the fleet's reference scratch is overwritten.
+    pub fn trackingGradient(
+        self: *Fleet,
+        env: usize,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const d: *const rbt.Data = &amp;self.data[env];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        stateOf(self.m, d, &amp;scratch.sim);
+        self.referenceAt(clip, env);
+        return self.trackingGradientOfState(d, scratch, out_positions, out_velocities);
+    }
+
+    /// SUPERMIMIC's SOFT TERMINATION OF CHARACTER `env` AS IT STANDS, AND ITS GRADIENT - `trackingGradient`'s twin for
+    /// the fall: how far the character has fallen against its reference where its playhead stands, 0 to 1
+    /// (`rbt.superMimicSoftTermination`), returned, and its gradient in the character's positions, along their
+    /// tangents, and in its velocities, into `out_positions` and `out_velocities` (nv each, overwritten). The
+    /// character must be forward-current to its velocities; the fleet's reference scratch is overwritten.
+    pub fn softTerminationGradient(
+        self: *Fleet,
+        env: usize,
+        scratch: *TrackingAdjointScratch,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const d: *const rbt.Data = &amp;self.data[env];
+        const clip: *const dance.Clip = self.clips[self.clip_of[env]];
+        stateOf(self.m, d, &amp;scratch.sim);
+        self.referenceAt(clip, env);
+        return self.softTerminationGradientOfState(d, scratch, out_positions, out_velocities);
+    }
+
+    /// CHARACTER `env`'s DECISION's END, KEPT (`StepRecording`) as the step measures it - after its last physics step,
+    /// its reference advanced and evaluated where its playhead stands (`referenceAt`), before any restart:
+    /// SuperMimic's tracking total and soft termination of its state against that reference, and each one's gradient
+    /// in its positions, along their tangents, and in its velocities (`trackingGradientOfState`,
+    /// `softTerminationGradientOfState`).
+    fn keepDecisionEnd(
+        self: *const Fleet,
+        env: usize,
+        recording: StepRecording,
+    ) void {
+        const dof_count: usize = self.m.dof_count;
+        const d: *const rbt.Data = &amp;self.data[env];
+        const scratch: *TrackingAdjointScratch = recording.scratch;
+        stateOf(self.m, d, &amp;scratch.sim);
+        const tracking_positions: []f32 = recording.tracking_positions[env * dof_count ..][0..dof_count];
+        const tracking_velocities: []f32 = recording.tracking_velocities[env * dof_count ..][0..dof_count];
+        const termination_positions: []f32 = recording.termination_positions[env * dof_count ..][0..dof_count];
+        const termination_velocities: []f32 = recording.termination_velocities[env * dof_count ..][0..dof_count];
+        recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+        recording.termination[env] =
+            self.softTerminationGradientOfState(d, scratch, termination_positions, termination_velocities);
+    }
+
+    /// A WINDOW's ACTION GRADIENT, THE POLICY HELD (`nablamimic_plan.md`, N2): character `env`'s decisions `records`,
+    /// in the order they were taken, and each one's tracking gradient at its end (`trackingGradient`: nv numbers a
+    /// decision in `end_positions` and in `end_velocities`). The window's objective is the tracking after each
+    /// decision, from its first discounted by `discount` a decision - J = sum over k of discount^k T_k - and its
+    /// gradient goes, in each decision's choice, into `out_choices` (the action's width a decision), and in the
+    /// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
+    /// handing the one before it the cotangents of what it began from: the state, the action given before it, the
+    /// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
+    /// Character `env` is left at the window's start, forward-current.
+    pub fn windowBackward(
+        self: *Fleet,
+        env: usize,
+        records: []const DecisionRecord,
+        end_positions: []const f32,
+        end_velocities: []const f32,
+        discount: f32,
+        shares: DecisionShares,
+        scratch: *WindowAdjointScratch,
+        out_choices: []f32,
+        out_start: WindowStartCotangents,
+    ) !void {
+        const dof_count: usize = self.m.dof_count;
+        const width: usize = self.action_width;
+        const decision_count: usize = records.len;
+        const sizes_match: bool = decision_count &gt; 0 and end_positions.len == decision_count * dof_count and
+            end_velocities.len == decision_count * dof_count and out_choices.len == decision_count * width;
+        assertf(sizes_match, @src(), "a window of {d} decisions: {d} and {d} end numbers, {d} choice numbers", .{
+            decision_count,
+            end_positions.len,
+            end_velocities.len,
+            out_choices.len,
+        });
+        // After the window's last decision nothing comes: its end's cotangents are its tracking's alone.
+        @memset(scratch.numbers, 0);
+        var decision: usize = decision_count;
+        while (decision &gt; 0) {
+            decision -= 1;
+            const weight: f32 = pow(discount, float(decision));
+            const tracking_positions: []const f32 = end_positions[decision * dof_count ..][0..dof_count];
+            const tracking_velocities: []const f32 = end_velocities[decision * dof_count ..][0..dof_count];
+            for (scratch.end_positions, tracking_positions) |*bar, gradient| {
+                bar.* += weight * gradient;
+            }
+            for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
+                bar.* += weight * gradient;
+            }
+            const at_end: DecisionEndCotangents = .{
+                .positions = scratch.end_positions,
+                .velocities = scratch.end_velocities,
+                .given = scratch.end_given,
+                .applied = scratch.end_applied,
+            };
+            try self.decisionBackward(env, &amp;records[decision], shares, at_end, &amp;scratch.decision, .{
+                .positions = out_start.positions,
+                .velocities = out_start.velocities,
+                .chosen = out_choices[decision * width ..][0..width],
+                .given_before = out_start.given_before,
+                .applied_before = out_start.applied_before,
+            });
+            // What this decision began from is what the one before it ended with.
+            @memcpy(scratch.end_positions, out_start.positions);
+            @memcpy(scratch.end_velocities, out_start.velocities);
+            @memcpy(scratch.end_given, out_start.given_before);
+            @memcpy(scratch.end_applied, out_start.applied_before);
+        }
     }
 
     /// Every character's physics step (`driveOnce`), `decision_steps_taken` of the decision's physics steps behind it:
@@ -18580,6 +19050,15 @@ pub const Fleet = struct {
             const bridge: *robot_physics.Bridge = &amp;self.bridges[env];
             const effort: *rbt.EffortSums = &amp;self.effort_sums[env];
             const pull: ?rbt.Pull = self.pulls[env];
+            // Kept for the decision's backward, where the fleet records (`StepRecording`): where this step begins,
+            // then what it aimed at and met.
+            const step_record: ?*DecisionRecord.StepRecord = if (self.recording) |recording|
+                &amp;recording.records[env].steps[decision_steps_taken]
+            else
+                null;
+            if (step_record) |kept| {
+                kept.keepStart(character, applied);
+            }
             self.driveOnce(
                 character,
                 world,
@@ -18595,6 +19074,9 @@ pub const Fleet = struct {
             ) catch {
                 self.drive_failed[env] = true;
             };
+            if (step_record) |kept| {
+                kept.keepTaken(character, applied, drive);
+            }
         }
     }
 
@@ -19334,6 +19816,12 @@ pub const Fleet = struct {
                 self.steps[env],
                 self.aftermath_steps_left[env] &gt; 0,
             );
+            // The decision's record, where the fleet keeps one (`StepRecording`): the action given, the frame time.
+            if (self.recording) |recording| {
+                const record: *DecisionRecord = &amp;recording.records[env];
+                @memcpy(record.given, action);
+                record.frame_time = self.clips[self.clip_of[env]].frame_time;
+            }
         }
         // THE CLOCK (`Options.decide_every`): the decision's action given for each of its physics steps, every
         // character's reference advancing a frame after each but the last, so the servo follows the moving reference
@@ -19357,6 +19845,10 @@ pub const Fleet = struct {
             self.steps_total += 1;
             stateOf(self.m, d, &amp;self.sim_state);
             self.referenceAt(clip, env);
+            // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`).
+            if (self.recording) |recording| {
+                self.keepDecisionEnd(env, recording);
+            }
             // The quality before the feet are exempted from contact: their lowest points are what it reads.
             self.quality[env] = .{};
             if (self.options.measures_quality) {
@@ -24536,6 +25028,154 @@ pub fn probeReturns(
     try expect(last_loss &lt; 0.5 * (first_loss orelse return error.NeverTrained));
 }</code></pre>
 
+<h3 id="exactgrad">11.17 The world model's gradient beside the simulator's<a class="anchor" href="#exactgrad">#</a></h3>
+<p>The policy learns through the world model (<a href="#stpolicy">11.11</a>): it rolls a window forward in the model,
+scores the states, and follows the gradient of the score back through the model's Jacobians into its own actions. That
+gradient is only as good as those Jacobians. A model trained to predict the next state is trained on values, never on
+slopes, and nothing in its loss says its derivative with respect to the action is the simulator's. The simulator's own
+gradient exists too: the robot course takes a whole step backwards, decision by decision (<a
+href="robots.html#backwards-window">From a step to a window of decisions</a>). So the two can be set side by side - the
+same states, the same actions, the same objective - and the question asked directly: does the world model point the
+policy where the simulator would? This is the measurement &nabla;Mimic makes on the Unitree G1 before it trains through
+the simulator instead (arXiv 2610.41654, its section 4), and the gate of our own plan for doing the same.</p>
+
+<p><strong>One objective on both sides.</strong> A window of L decisions from a real state, the policy held - its
+choices fixed, not re-asked as the states change - and the window's tracking: SuperMimic's tracking total (the six
+terms the judge scores) after each decision, discounted a decision.</p>
+<pre class="sketch"><code>   J = sum over k = 0 .. L-1 of  gamma^k  T(state after decision k)          T: the tracking total, at most 5
+
+   the simulator's  dJ/da   the recorded decisions walked backwards        robot_track's Fleet.windowBackward
+   the world model's dJ/da  the same window rolled through the model,      the kit's heldRollout, heldBackward
+                            on the same choices, walked backwards</code></pre>
+<p>The policy's real loss adds more - each state weighed by its soft survival, the action's rate, the root's drift, a
+barrier - but none of these changes the dynamics' Jacobians, which are what is compared, so both sides leave them out.
+And both read the tracking the same way: the simulator's from the bodies it simulated, the model's from the bodies
+posed from its predicted features over the root it imagines beneath them (<a href="#pastwindow">11.12</a>).</p>
+
+<p><strong>The world model on held actions.</strong> The kit's acting rollout lets the policy choose at every decision.
+A held rollout is the same rollout with that step replaced by the choice it is given - written through the action's
+scale and filter exactly as the policy's own choice is, the root imagined beneath every state as before.</p>
+<details class="src-fold" data-src="src/robot_latent_kit.zig" data-decl="pub fn heldRollout("><summary><code>heldRollout</code></summary><pre><code class="zig">/// THE ROLLOUT ON HELD ACTIONS, the first `steps` decisions of the kit's horizon: the acting rollout
+/// (`rollout`) with each decision's policy step replaced by the choice given at `heldChoicesAt(k)`, written
+/// through the action's scale and filter with no exploration (`writeAction`); the root imagined beneath every
+/// state as the acting rollout imagines it, no target written, no policy reading one; the world model's step
+/// after each decision. The window's first state, its goals, references and roots, and the action given before
+/// it, as a gather of the policy's starts leaves them.
+pub fn heldRollout(self: Self, steps: u32) void {
+    const root: ImaginedRoot = self.heldRoot(steps);
+    const writes_target: bool = false;
+    const no_exploration: f32 = 0;
+    const no_seed: u32 = 0;
+    for (0..steps) |step| {
+        const k: u32 = @intCast(step);
+        if (k &gt; 0) {
+            self.imaginedRootStep(root, k, writes_target);
+        }
+        self.writeAction(k, no_exploration, no_seed);
+        self.worldStep(k);
+    }
+    self.imaginedRootStep(root, steps, writes_target);
+}</code></pre></details>
+<p>Its backward is the policy's walk back without the policy: every state's tracking gradient at once (the reward's
+kernel with no survival weighing it), then decision by decision the world model's input gradient - its action columns
+for the choice, its state columns for the state before - the state's carry, the root's chain, and the action filter's
+carry from the decisions after. Each decision's gradient is written over its choice, which the walk has just read for
+the last time.</p>
+<details class="src-fold" data-src="src/robot_latent_kit.zig" data-decl="pub fn heldBackward("><summary><code>heldBackward</code></summary><pre><code class="zig">/// THE HELD ROLLOUT's GRADIENT, after `heldRollout`: of the held objective
+///
+///     J = sum over rows of  sum_k discount^(k - 1) T_k,      k = 1 .. steps (`heldRollout`'s)
+///
+/// T_k SuperMimic's tracking total of rolled state k against its goal - the bodies posed from the state's
+/// features and the root imagined beneath them (`zn_mlp.lat_super_mimic_reward_bwd`'s `total`) - with no
+/// survival, no action rate, no contact or limits, no root drift and no barrier: the objective N2's simulator
+/// half differences. Its gradient in each decision's held choice into `heldGradientAt(k)`, walked back as the
+/// policy's is (`policyBackward`) without the policy: each state's gradient from its own total, the state
+/// after it, the world model's input gradient in its state columns and the root's chain; each choice's from
+/// the action columns the world model read, with the filter's carry from the decisions after. The world
+/// model's weights get none.
+pub fn heldBackward(self: Self, steps: u32) void {
+    const root: ImaginedRoot = self.heldRoot(steps);
+    const step_actions: u32 = self.rows * self.actions;
+    // The filter's carry and the applied action's gradient: none past the last decision, and no policy reads an
+    // applied action here. The root's carried gradient: none past the last state.
+    const filtering: bool = self.filter &lt; 1.0 or self.stiffness_filter &lt; 1.0;
+    if (filtering) {
+        self.pipe.params = .{ .rows = step_actions, .y_off = self.filter_carry_at };
+        self.pipe.run("zero_gradient_rows", step_actions);
+    }
+    self.pipe.params = .{ .rows = step_actions, .y_off = self.applied_gradient_at };
+    self.pipe.run("zero_gradient_rows", step_actions);
+    const carried_floats: u32 = self.rows * M.lat_root_gradient_numbers;
+    self.pipe.params = .{ .rows = carried_floats, .y_off = root.carriedGradientAt() };
+    self.pipe.run("zero_gradient_rows", carried_floats);
+    self.heldTrackingGrad(root, steps);
+    // The last state's root, back through the step that moved it.
+    const read_by_policy: bool = false;
+    self.imaginedRootBackward(root, steps, read_by_policy);
+    var step: u32 = steps;
+    while (step &gt; 0) {
+        step -= 1;
+        const k: u32 = step;
+        // The world model, fixed: input gradients only - the action columns' for the choice, the state
+        // columns' for the state before.
+        const wants_inputs_gradient: bool = true;
+        self.worldBackward(k, self.changeGradient(k + 1), .none, wants_inputs_gradient);
+        self.heldChoiceBackward(k);
+        if (k == 0) {
+            break;
+        }
+        self.carryStateGradient(k);
+        self.take(self.dx_at, self.inputs, k);
+        self.imaginedRootBackward(root, k, read_by_policy);
+    }
+}</code></pre></details>
+<p><strong>How it is checked.</strong> On the twin, the kit's test rolls a small staged kit with the filter on and
+moves the choices: the objective's slope - Richardson's (9 D(h) - D(3h)) / 8 of two central differences - along the
+gradient's own direction must be the gradient's length, and along each of its three largest numbers that number,
+over the kit's whole horizon and over a shorter window. At h = 1e-2 two numbers came out 2-4% off; at 5e-2 they were
+within 1%: the rolled states' f32 rounding moves the objective by some 1e-5 however a choice moves, and a slope carries
+that over 2h. With the filter's carry dropped the test fails by 46%; with the root's chain dropped, by 6%. On the
+device, the probe checks the real model the same way along each window length's first batch - 6.5080 against 6.5080
+over one decision, 1009.4 against 1009.4 over sixty-four - and checks that each window begins where its record did:
+the gathered state within 2e-6 of the record's, the action written within 1.2e-7 of the action given.</p>
+
+<p><strong>The probe.</strong> <code>geno_trainer --run=&lt;folder&gt; --gradient-probe</code> plays the folder's policy
+on the CPU fleet of its own task: 32 characters from evenly spaced frames of its clips, 128 decisions each, in
+lockstep. Every decision is recorded for the step's backward, and written into a learner's ring as the fleet's own
+step writes it. The learner is the run's own recipe, made on the device with the run's tracker imported - its world
+model, its statistics, its normaliser - and its products the shader cores' f32 sums. Each window is staged as a policy
+start, gathered, rolled held and differentiated; the simulator's windows are walked backwards on the CPU. Nothing is
+trained. It writes <code>gradient_probe.txt</code> and a line per window in <code>gradient_probe.csv</code>.</p>
+
+<p><strong>What it measured</strong> - the ninth night B's tracker, about two and a half hours from nothing; 21 of the
+32 characters lost the reference, the median 1.9 s after their start. The simulator's gradient first: the first
+choice's norm, and the tail - each choice's norm over the median at its place in its window.</p>
+<pre class="sketch"><code>   window   first choice |dJ/da|: median    growth   |   past 3x the median    largest over the median
+      1                           0.429      1.0     |          0.3%                   13.8
+      8                           1.22       2.9     |          2.3%                   22.7
+     20                           2.37       5.5     |          6.2%                   33.0
+     64                          13.1       30.6     |         20.2%                  118.0</code></pre>
+<p>It is there and finite at every length - every record replays its decision to the bit, no gradient is ever not a
+number - and it grows with the window, its tail faster than its median. Then the world model's beside it:</p>
+<pre class="sketch"><code>   window   objective's gap   cosine: p25  median  p75   first choice   norms' ratio   bulk   tail
+      1         3.1%                 0.42   0.59   0.73      0.59          0.79        0.59   0.68
+      8         7.4%                 0.22   0.35   0.48      0.33          0.88        0.41   0.37
+     20        21.0%                 0.00   0.15   0.27      0.06          1.08        0.21   0.11
+     64        46.3%                -0.06   0.02   0.16      0.02          0.25        0.08   0.02
+
+   objective's gap   the median of |J_model - J_simulator| / J_simulator over the windows
+   cosine            of the whole window's two gradients; "first choice" the first choice's alone
+   bulk, tail        each choice's cosine, its simulator norm at most 3x its place's median, or past it</code></pre>
+<p>The world model knows the window's <em>value</em>: over one decision it predicts the tracking within 3%, over eight
+within 7%. It does not know the window's <em>slope</em>. Over one decision, where nothing has had time to compound,
+the median cosine between its gradient and the exact one is 0.59, and a quarter of the windows are under 0.42. Over
+twenty decisions - the policy's own horizon - the median is 0.15, and a quarter point away. Over sixty-four nothing is
+left. The norms are about right; the direction is what it gets wrong. And the bulk is as far off as the tail. &nabla;Mimic
+found its world model's gradient alike in the bulk and apart in the tail; ours is the worse case. That is the
+measurement the plan's first gate asked for, and it passes it: the exact gradient is there to find, and the world model's
+is not it. One caution belongs beside the numbers: this world model trained for two hours, and a longer-trained one
+may agree better - the probe is worth running on every night's tracker.</p>
+
 <h2 id="kit">12. The GPU training kit<a class="anchor" href="#kit">#</a></h2>
 <p>Training on the CPU is fine for a cartpole and slow for a humanoid. The GPU training kit moves the
 learners' updates onto the GPU without changing what they compute: the same networks, the same
@@ -28634,31 +29274,8 @@ fn policyStep(self: Self, k: u32) void {
             self.givenCorrection(given, k, raw);
         },
     }
-    // And the action into the row: `lat_act` scales the raw output (and adds this step's noise)
-    // straight into the action columns the world model's layers will read next - the two
-    // networks never exchange a buffer, only columns of one row.
-    const action_columns_at: u32 = self.actionColumns(k);
-    const step_seed: u32 = M.latStepSeed(self.seed, k);
-    // The action before, for the action filter - the one the first layer read: the previous decision's
-    // action columns in its wide row, or before the window its starting actions, packed one row after another.
-    const previous_action_at: u32 = self.appliedBeforeAt(k);
-    const previous_action_stride: u32 = self.appliedBeforeStride(k);
-    self.pipe.params = .{
-        .rows = self.rows,
-        .count = self.actions,
-        .stride = self.width,
-        .x_off = raw,
-        .y_off = action_columns_at,
-        .lat_scale = self.action_scale,
-        .lat_sigma = self.sigma,
-        .lat_seed = step_seed,
-        .lat_filter = self.filter,
-        .lat_stiffness_filter = self.stiffness_filter,
-        .lat_stiffness_count = self.stiffness_count,
-        .lat_prev_action = previous_action_at,
-        .lat_prev_action_stride = previous_action_stride,
-    };
-    self.pipe.run("lat_act", self.rows * self.actions);
+    // And the action into the row, with this step's exploration.
+    self.writeAction(k, self.sigma, M.latStepSeed(self.seed, k));
 }</code></pre></details>
 <details class="src-fold" data-src="src/gpu/zn_mlp.zig" data-decl="pub fn latNoise("><summary><code>latNoise</code></summary><pre><code class="zig">/// Exploration noise, identical on every device: an integer hash of (seed, row, column) - shifts,
 /// xors and wrapping multiplies, the same bits on any GPU - turned into four uniforms from its top 24
@@ -30107,7 +30724,7 @@ tenth: 20 rounds into phase 2 it is 1 &minus; 0.9 &times; 20/60 = 0.7, seven upd
 be bounded at no rounds at all: phase 2 begins at the first round of training, and with a ramp of no rounds the labels
 take their share after the ramp from the start - a teacher beside the rollouts through the world model, never alone,
 for a policy that learns well from the rollouts and is taught by the planners where they find better.</p>
-<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub const Phases = extern struct"><summary><code>Phases</code></summary><pre><code class="zig">/// THE TRAINING's TWO PHASES - the teacher alone first, the world model's gradient once the world model is good:
+<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub const Phases = struct"><summary><code>Phases</code></summary><pre><code class="zig">/// THE TRAINING's TWO PHASES - the teacher alone first, the world model's gradient once the world model is good:
 ///
 ///     phase 1   from the start         every policy update a label update: the policy distilled from the planners
 ///                                      (`Resident.trainPolicyOnLabels`); the world model learns - most of its batches
@@ -30124,15 +30741,16 @@ for a policy that learns well from the rollouts and is taught by the planners wh
 /// Early in training the world model's answer to an action is poor, and its gradient would move the policy in
 /// directions no physics backs, against a teacher right from the first minute; so the policy learns from the teacher
 /// until the world model is trusted. Off (`enabled` false), every policy update is a rollout's through the world
-/// model, as it always was. A fixed-width struct, so a learner's state file can hold it.
-pub const Phases = extern struct {
+/// model, as it always was. A learner's state file holds it field by field (`writeSavedOptions`).
+pub const Phases = struct {
     enabled: bool = false,
     /// What a label update teaches the policy in each phase (`LabelTarget`): in phase 1 the recorded actions start
     /// it fastest - the flow, learning the plans in the same updates, has no modes yet - and from phase 2 the flow's
     /// main mode can take over, once the flow has learned the plans' ways.
     phase_one_labels: LabelTarget = .recorded_actions,
     phase_two_labels: LabelTarget = .recorded_actions,
-    /// The byte after them, written as zero: the settings are saved byte for byte (`hasNoPadding`).
+    /// A byte that is no setting: every run file written so far names it (`robot_lab.GenoRun.write` writes each
+    /// field), so it stays, a zero, until they are rewritten.
     padding_after_labels: u8 = 0,
     /// Phase 1's bound, in rounds of training: past it phase 2 begins whatever the world model's gate says.
     phase_one_iterations: u32 = 200,
@@ -30605,8 +31223,27 @@ pub fn act(self: *Self, steps: u32, noise_scale: f32) void {
     if (acts_from_plans) {
         self.waitForReadback();
     }
+    // THE SIMULATOR's GRADIENT's WINDOW (`SimulatorTeacher`): an exploring call's steps are its decisions, each
+    // kept as it is taken - the choice as it is written (`writeAction`), the physics and the decision's end
+    // by the fleet's own step (`track.Fleet.recording`), whose episode ended after it. A judged call keeps
+    // nothing.
+    const rolling: ?*SimulatorTeacher = if (noise_scale != 0.0) self.simulator_teacher else null;
+    if (rolling) |teacher| {
+        const window_decisions: u32 = teacher.window.options.decisions;
+        assertf(steps == window_decisions, @src(), "a window of {d} decisions, {d} steps acted", .{
+            window_decisions,
+            steps,
+        });
+        teacher.window.begin();
+    }
+    defer if (rolling) |teacher| {
+        teacher.decision = null;
+    };
     for (0..steps) |step_index| {
         const is_last_step: bool = step_index + 1 == steps;
+        if (rolling) |teacher| {
+            teacher.decision = step_index;
+        }
         // The newest plans the readback has brought, before anyone acts.
         if (self.planner != null) {
             self.refreshMailbox();
@@ -30630,7 +31267,14 @@ pub fn act(self: *Self, steps: u32, noise_scale: f32) void {
         }
         // The CPU fleet's step is the round's physics, with the judgement and the resets it holds.
         self.enterPhase(.physics);
+        if (rolling) |teacher| {
+            self.fleet.recording = teacher.window.recordingOf(step_index);
+        }
         _ = self.fleet.step(self.actions);
+        if (rolling) |teacher| {
+            self.fleet.recording = null;
+            teacher.window.keepEnds(step_index, self.fleet.dones);
+        }
         self.enterPhase(.acting);
         self.acting_steps += 1;
         self.forgetEndedEpisodes();
@@ -30710,15 +31354,17 @@ pub fn syncMirror(self: *Self) void {
 as the same run. The learner therefore writes its whole state to a file and reads it back. Its state is more
 than its weights: a learner that resumed with the right weights and the wrong rest would train differently from
 the run it claims to continue, and its curves could not be read as one.</p>
-<p><strong>What the file holds.</strong> A header, then numbers, every one an f32:</p>
-<pre class="sketch"><code>  header   magic "ZSTSTA33"                         the layout's version
+<p><strong>What the file holds.</strong> A header, the options, then numbers, every one an f32:</p>
+<pre class="sketch"><code>  header   magic "ZSTSTA34"                         the layout's version
            shape     features, references, actions,  a file from another learner is refused
                      world and policy parameter counts
-           options   every Options field              a run continued under another setting is another run
            counters  world and policy updates,        Adam's step counts, and the curves' x axis
                      exposure, failures (collected and judged),
                      rejected mirrors, non-finite actions
            random    the generator's four words       every window drawn and every exploration draw from here on
+  options  every Options field, in its own bytes   a run continued under another setting is another run -
+                     a number its size, a bool a     written field by field in the order Options declares them,
+                     byte, a choice its tag          so no byte is padding and none is placed by hand
   numbers  parameters      world model, then policy   as the kit packs them
            Adam's first moments                      laid out like the parameters
            Adam's second moments                     likewise
@@ -30735,8 +31381,10 @@ second by <code>1 - beta2^t</code>. With the kit's betas, 0.9 and 0.999, a worke
   step  ~ first / sqrt(second)                           10 / sqrt(632) = 0.40 of the right size</code></pre>
 <p>The update counters are those step counts, so they travel in the header, and a resumed learner's first update
 is the step the stopped one would have taken next.</p>
-<p><strong>Refused, by name.</strong> Before a single number is trusted, the header is compared field by field
-with the learner reading it: the magic, then the shape, then every option, then the file's length. The first
+<p><strong>Refused, by name.</strong> Before a single number is trusted, the header and the options are compared
+field by field with the learner reading them: the magic, then the shape, then every option - read back first, a bool
+whose byte is neither 0 nor 1 or a choice whose tag names none of its values refused as no options at all, never made
+into a value - then the file's length. The first
 disagreement is returned as a path - <code>shape.actions</code>, <code>options.policy_rate</code> - and the file is
 not loaded. Then every number is checked before any is copied: a NaN weight or moment would poison every update that
 reads it, and a spread of zero would divide a feature by zero, so the numbers must be finite, Adam's second moments
@@ -31272,14 +31920,15 @@ pub fn importTracker(
     }
     return parts_taken;
 }</code></pre></details>
-<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub const StateHeader = "><summary><code>StateHeader</code></summary><pre><code class="zig">/// Everything a state file holds before its numbers.
+<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub const StateHeader = "><summary><code>StateHeader</code></summary><pre><code class="zig">/// A state file's first bytes: everything it holds before its options and its numbers.
 ///
 /// THE SHAPE comes first - how many features, references and actions the networks were built for, and how many
 /// parameters each network has - so that a file from a differently built learner is refused by name instead of
-/// loaded as the first N numbers of something else. THE OPTIONS the learner was trained with follow, then THE
-/// COUNTERS, which are what makes a resumed learner the same learner rather than a new one holding old weights:
-/// the update counters are also Adam's step counts, and the random stream's state decides every window drawn and
-/// every exploration draw from here on.
+/// loaded as the first N numbers of something else. THE COUNTERS follow, which are what makes a resumed learner the
+/// same learner rather than a new one holding old weights: the update counters are also Adam's step counts, and the
+/// random stream's state decides every window drawn and every exploration draw from here on. THE OPTIONS the learner
+/// was trained with come straight after the header, field by field (`writeSavedOptions`), so that no byte is padding
+/// and none is placed by hand.
 ///
 /// Why Adam's step count matters: Adam divides its first moment by `1 - beta1^t` and its second by `1 - beta2^t`,
 /// to undo their start at zero. With the kit's betas (0.9 and 0.999), after 1000 updates those divisors are about 1
@@ -31288,7 +31937,7 @@ pub fn importTracker(
 /// ratio, the second under a square root - `10 / sqrt(632)`, about 0.4 times what it should be, recovering only
 /// over the next few thousand updates.
 ///
-/// Numbers follow the header, every one an f32, in this order: the parameters of both networks (the world model's
+/// Numbers follow the options, every one an f32, in this order: the parameters of both networks (the world model's
 /// then the policy's, as the kit packs them), Adam's first moments, Adam's second moments (each laid out like the
 /// parameters), then the feature normaliser's means and spreads.
 pub const StateHeader = extern struct {
@@ -31311,7 +31960,6 @@ pub const StateHeader = extern struct {
     /// The policy's slow average (`Options.policy_average_decay`), saved straight after the policy's own weights - 0
     /// without one.
     policy_average_count: u32,
-    options: SavedOptions,
     world_updates: u32,
     policy_updates: u32,
     /// The critic's updates - its Adam step count - and a word that keeps the counters after it 8-byte aligned.
@@ -31353,9 +32001,10 @@ pub const StateHeader = extern struct {
     reward_critic_parameter_count: u32,
     reward_critic_updates: u32,
 };</code></pre></details>
-<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub fn exportState("><summary><code>Resident.exportState</code></summary><pre><code class="zig">/// The learner's whole state as a file's worth of bytes: its shape, options and counters (`StateHeader`),
-/// then both networks' parameters, Adam's two moments and the feature normaliser. Enough to carry training on
-/// exactly; the replay is not kept - a resumed learner refills it by acting before its first update.
+<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub fn exportState("><summary><code>Resident.exportState</code></summary><pre><code class="zig">/// The learner's whole state as a file's worth of bytes: its shape and counters (`StateHeader`), its options
+/// (`writeSavedOptions`), then both networks' parameters, Adam's two moments and the feature normaliser.
+/// Enough to carry training on exactly; the replay is not kept - a resumed learner refills it by acting before
+/// its first update.
 ///
 /// The parameters and moments come from the latest readback, so call `waitForReadback` first in a program
 /// that has no frames. Memory: the bytes are allocated with `gpa` and become the caller's to free.
@@ -31373,6 +32022,7 @@ pub fn exportState(self: *Self, gpa: Allocator) ![]u8 {
     const header: StateHeader = self.stateHeader();
     const state_bytes: []u8 = try gpa.alloc(u8, self.stateByteCount());
     @memcpy(state_bytes[0..@sizeOf(StateHeader)], asBytes(&amp;header));
+    writeSavedOptions(self.options, state_bytes[saved_options_at..][0..saved_options_bytes]);
     // The numbers in the order `StateHeader` documents, each section's bytes straight after the last.
     const sections: [6][]const f32 = .{
         parameters[0..parameter_count],
@@ -31382,7 +32032,7 @@ pub fn exportState(self: *Self, gpa: Allocator) ![]u8 {
         self.norm.spread,
         self.flow_noise,
     };
-    var write_offset: usize = @sizeOf(StateHeader);
+    var write_offset: usize = saved_numbers_at;
     for (sections) |section| {
         const section_bytes: []const u8 = sliceAsBytes(section);
         @memcpy(state_bytes[write_offset..][0..section_bytes.len], section_bytes);
@@ -31400,8 +32050,8 @@ pub fn exportState(self: *Self, gpa: Allocator) ![]u8 {
 /// is checked: finite, Adam's second moments not below zero, the normaliser's spreads above zero.
 pub fn stateProblem(self: *const Self, state_bytes: []const u8) ?[]const u8 {
     const header_size: usize = @sizeOf(StateHeader);
-    if (state_bytes.len &lt; header_size) {
-        return "not a SuperTrack state file: shorter than its header";
+    if (state_bytes.len &lt; saved_numbers_at) {
+        return "not a SuperTrack state file: shorter than its header and options";
     }
     const saved: StateHeader = std.mem.bytesToValue(StateHeader, state_bytes[0..header_size]);
     if (!eql(u8, &amp;saved.magic, &amp;state_file_magic)) {
@@ -31432,7 +32082,10 @@ pub fn stateProblem(self: *const Self, state_bytes: []const u8) ?[]const u8 {
     if (saved.flow_noise_count != own.flow_noise_count) {
         return "shape.flow_noise: another number of characters";
     }
-    if (optionsProblem(saved.options, self.options)) |differing_option| {
+    const saved_options: Options =
+        readSavedOptions(state_bytes[saved_options_at..][0..saved_options_bytes]) orelse
+        return "options: a bool or a choice no option can hold";
+    if (optionsProblem(saved_options, self.options)) |differing_option| {
         return differing_option;
     }
     if (state_bytes.len != self.stateByteCount()) {
@@ -31457,7 +32110,7 @@ pub fn stateProblem(self: *const Self, state_bytes: []const u8) ?[]const u8 {
     const float_size: usize = @sizeOf(f32);
     const parameter_bytes: usize = self.parameterCount() * float_size;
     const feature_bytes: usize = self.norm.mean.len * float_size;
-    const parameters_at: usize = header_size;
+    const parameters_at: usize = saved_numbers_at;
     const first_moments_at: usize = parameters_at + parameter_bytes;
     const second_moments_at: usize = first_moments_at + parameter_bytes;
     const means_at: usize = second_moments_at + parameter_bytes;
@@ -31497,7 +32150,7 @@ pub fn stateProblem(self: *const Self, state_bytes: []const u8) ?[]const u8 {
 /// Every option must agree, the step sizes and the noise included, and not only the ones that shape the networks. A
 /// resumed run is meant to be the SAME run carried on, so its curves can be read as one; a run continued under
 /// another setting is a different experiment, and is started as a run of its own.
-fn optionsProblem(saved_options: SavedOptions, wanted_options: Options) ?[]const u8 {
+fn optionsProblem(saved_options: Options, wanted_options: Options) ?[]const u8 {
     inline for (@typeInfo(Options).@"struct".field_names) |field_name| {
         const saved_value: @FieldType(Options, field_name) = @field(saved_options, field_name);
         const wanted_value: @FieldType(Options, field_name) = @field(wanted_options, field_name);
@@ -31521,7 +32174,7 @@ pub fn importState(self: *Self, gpa: Allocator, state_bytes: []const u8) !void {
     }
     const header_size: usize = @sizeOf(StateHeader);
     const saved: StateHeader = std.mem.bytesToValue(StateHeader, state_bytes[0..header_size]);
-    const number_bytes: []const u8 = state_bytes[header_size..];
+    const number_bytes: []const u8 = state_bytes[saved_numbers_at..];
     const saved_numbers: []f32 = try gpa.alloc(f32, number_bytes.len / @sizeOf(f32));
     defer gpa.free(saved_numbers);
     @memcpy(sliceAsBytes(saved_numbers), number_bytes);
@@ -36935,6 +37588,149 @@ time. <code>mean_flow_jump_share</code> (0.5) is the share of a batch that jumps
 <code>goal_gain_most</code> (8); a mean flow is guided by its gain or not at all. A mean flow's file says what it is
 (its shape's last counts), so its weights are never read into a flow that would give a column another meaning.</p>
 
+<h3 id="askstate">13.17 Asking a state<a class="anchor" href="#askstate">#</a></h3>
+<p>A flow trained free goes where its takes went, and one frame before cannot tell it where to go next: a walk take's
+walking and a get-up take's walking just before its fall look the same, so a free flow walking may fall. The page is to
+let a person choose instead - a drop-down of three states: upright and moving normally, on the ground, or dancing. The
+flow is taught to hold the state it is asked, by adding the state to its goal row.</p>
+
+<p><strong>The goal row, widened.</strong> The rise goal's two numbers - the countdown and its mask (<a
+href="#risegoal">§13.11</a>) - then the state, one-hot: five numbers in all. On a share of a batch's rows the whole goal
+is dropped to zeros, as the rise goal always was, so the one network learns both to roam free when nothing is asked
+and to hold a state when one is.</p>
+<pre class="sketch"><code>   goal row    [ countdown, mask | normal, ground, dance ]       e.g. asked the ground, no rise: [ 0, 0 | 0, 1, 0 ]
+               all zeros                                          the free flow: a row whose goal was dropped</code></pre>
+<details class="src-fold" data-src="src/character_flow.zig" data-decl="pub const BodyState = enum(u8)"><summary><code>BodyState</code></summary><pre><code class="zig">/// THE STATE A FLOW IS ASKED TO HOLD (Simon, Dec 8: "a drop down for dancing or being on the ground and normal";
+/// robotgpu_plan.md KL): upright - standing, walking, running, rising; on the ground - falling, lying, crawling; or
+/// dancing. One-hot in the flow's goal row after the rise goal (`FlowGoal`); each frame of the takes is given its own
+/// (`writeBodyStates`).
+pub const BodyState = enum(u8) {
+    normal,
+    ground,
+    dance,
+
+    /// How many states there are: the one-hot's numbers.
+    pub const count: usize = @typeInfo(BodyState).@"enum".field_names.len;
+
+    /// The state as the goal row holds it: 1 at its own place, 0 at the others'.
+    pub fn oneHot(state: BodyState) [count]f32 {
+        var numbers: [count]f32 = @splat(0);
+        numbers[@backingInt(state)] = 1;
+        return numbers;
+    }
+};</code></pre></details>
+
+<p><strong>Each frame its own state.</strong> A dance take's every frame is dancing. Any other take - walks, runs,
+get-ups, simulated falls - is read by where its head goes: it settles up where the head stays at the rise's height -
+the line the rise goal reads - for a hold, down where it stays under it as long. Each frame is given the state its
+head next settles in, looked for a second ahead, so
+the last second of a fall is already "ground" and the last seconds of a rise already "normal". That lead is what lets
+a lying body asked "normal" rise: the flow has seen lying frames labelled normal - the ones a rise begins from.</p>
+<details class="src-fold" data-src="src/character_flow.zig" data-decl="pub fn writeBodyStates("><summary><code>writeBodyStates</code></summary><pre><code class="zig">/// THE STATES OF A FLOW's TABLE (`BodyState`; robotgpu_plan.md KL2): for frames whose heads are `heights` - the ranges'
+/// frames one after another (`rangesHeadHeights`), each range `range_counts` frames long, `frame_seconds` apart - each
+/// frame's state into `out_states`. A dance range's every frame is dance (`range_is_dance`). Any other range's frame
+/// takes the state its head next SETTLES in, looked for from `lead_seconds` after it: settled up where the head stays
+/// at the rise's height (`GetUpProbe.rise_share` of `standing_head`, as the rise goal reads it) for that frame and
+/// `hold_seconds` after it, settled down where it stays under it as long - up normal, down ground. So a fall's frames
+/// are ground from a little before the head goes down, and a rise's normal from a little before it is up: a lying
+/// frame is asked normal where its actor is about to rise, and asked normal, a lying body has seen how a rise begins.
+/// The frames whose look reaches past the range's last settled frame take its state; a range never settled is normal.
+pub fn writeBodyStates(
+    heights: []const f32,
+    range_counts: []const usize,
+    range_is_dance: []const bool,
+    standing_head: f32,
+    probe: GetUpProbe,
+    hold_seconds: f32,
+    lead_seconds: f32,
+    frame_seconds: f32,
+    out_states: []BodyState,
+) BodyStateCounts {
+    const sizes_agree: bool = out_states.len == heights.len and range_is_dance.len == range_counts.len;
+    assertf(sizes_agree, @src(), "{d} states for {d} frames, {d} dance flags for {d} ranges", .{
+        out_states.len,
+        heights.len,
+        range_is_dance.len,
+        range_counts.len,
+    });
+    const risen_height: f32 = probe.rise_share * standing_head;
+    const hold_frames: usize = @round(hold_seconds / frame_seconds);
+    const lead_frames: usize = @round(lead_seconds / frame_seconds);
+    var counts: BodyStateCounts = .{};
+    var range_first: usize = 0;
+    for (range_counts, range_is_dance) |range_count, is_dance| {
+        const range_end: usize = range_first + range_count;
+        const range_states: []BodyState = out_states[range_first..range_end];
+        if (is_dance) {
+            @memset(range_states, .dance);
+        } else {
+            const range_heights: []const f32 = heights[range_first..range_end];
+            writeRangeStates(range_heights, risen_height, hold_frames, lead_frames, range_states);
+        }
+        for (range_states) |state| {
+            counts.frames[@backingInt(state)] += 1;
+        }
+        range_first = range_end;
+    }
+    assertf(range_first == heights.len, @src(), "{d} heights for the ranges' {d} frames", .{
+        heights.len,
+        range_first,
+    });
+    return counts;
+}</code></pre></details>
+
+<p><strong>The rollouts asked, in fours.</strong> At the end of its phase the flow's rollouts are sampled in fours:
+free; normal, held; dance, held; and normal, then the ground from 20 s, then normal again from 40 s. The state each
+chunk was asked is written beside the rollout (<code>flow_states.csv</code>), so the judge knows what was asked where.</p>
+
+<p><strong>The judge, by state.</strong> <code>flow_judge</code> reads each asked stretch from the poses alone:
+normal where the head is over 1.3 m, the ground where it is under 0.8 m - an actor's head stands about 1.55, kneels
+about 1.1, lies about 0.2 - and dancing where the take nearest the pose is a dance. A stretch passes when it reaches
+its state within six seconds of its start (an actor rises from lying in four, the takes' median), holds it at 70% of
+its points from there on, and is never still longer than the takes' own longest still spell, a tenth past it: a pose
+frozen upright keeps "normal" and is no motion. After a switch, the seconds a stretch took to reach its state are
+the seconds to get down, or to get up.</p>
+<details class="src-fold" data-src="tools/flow_judge.zig" data-decl="fn judgeStretch("><summary><code>judgeStretch</code></summary><pre><code class="zig">/// A STRETCH's STATE READ (KL4) on `judgement`'s points, `stride` frames and `point_seconds` apart: when it was first
+/// in its state, and how much of the stretch from there on it held it.
+fn judgeStretch(
+    judgement: RolloutJudgement,
+    stretch: AskedStretch,
+    stride: usize,
+    point_seconds: f32,
+) StretchJudgement {
+    const point_count: usize = judgement.head_heights.len;
+    const first_point: usize = @min((stretch.first_frame + stride - 1) / stride, point_count);
+    const end_point: usize = @min((stretch.end_frame + stride - 1) / stride, point_count);
+    var reached: ?usize = null;
+    var held_points: usize = 0;
+    var still_run: usize = 0;
+    var longest_still: usize = 0;
+    for (first_point..end_point) |point| {
+        const is_in: bool = isInState(judgement, point, stretch.state);
+        const is_first_in: bool = is_in and reached == null;
+        if (is_first_in) {
+            reached = point;
+        }
+        if (is_in) {
+            held_points += 1;
+        }
+        const is_counted_still: bool = reached != null and judgement.still_flags[point];
+        still_run = if (is_counted_still) still_run + 1 else 0;
+        longest_still = @max(longest_still, still_run);
+    }
+    const reached_point: usize = reached orelse return .{
+        .reached_seconds = null,
+        .held_share = 0.0,
+        .longest_still_seconds = 0.0,
+    };
+    const points_after: usize = end_point - reached_point;
+    return .{
+        .reached_seconds = floatOf(reached_point - first_point) * point_seconds,
+        .held_share = floatOf(held_points) / floatOf(@max(points_after, 1)),
+        .longest_still_seconds = floatOf(longest_still) * point_seconds,
+    };
+}</code></pre></details>
+
 <h2 id="pages">14. Running it in a page<a class="anchor" href="#pages">#</a></h2>
 <p><code>examples/cartpole_duel</code> puts the pieces on a page: one robot.zig cartpole model, a planner
 that knows the model (MPC) in front, and behind it a learner that does not — PPO, SAC or SuperTrack,
@@ -37355,6 +38151,96 @@ fn switchLearner(s: *State) void {
     drawScene(s, gl);
     drawPpo(s, gl);
     z.endMode3D(gl);
+}</code></pre></details>
+
+<h3 id="pageflow">14.4 A flow for the page<a class="anchor" href="#pageflow">#</a></h3>
+<p>The page samples a night's flow live, on the phone's GPU, in the state its drop-down asks. That flow is large: 32.2
+million weights, 129 MB as f32 - too much for a page to carry, but a file the phone can be given once. So the page's
+file holds every weight in <em>bfloat16</em>, the top half of an f32: the same eight bits of exponent, seven of
+mantissa. 65 MB, picked once from the phone's downloads.</p>
+
+<p><strong>Rounded, not cut.</strong> Each weight is rounded to the nearest bfloat16 - a tie to the even - never
+truncated. Rounding to the nearest is what bounds the error: every weight comes back within half a step of itself, a
+relative 2^-8, where cutting the low half off would leave errors twice that, all on one side. A network file takes a
+second magic for the format (<code>"ZNETB001"</code>); every reader takes either, widening bfloat16 back to f32.</p>
+<pre class="sketch"><code>   f32       s eeeeeeee mmmmmmm mmmmmmmmmmmmmmmm      kept: the sign, the exponent, the top 7 mantissa bits
+   bfloat16  s eeeeeeee mmmmmmm                       rounded on the 16 bits dropped: pi down, 1 + 3/512 up,
+                                                      1 + 1/256 a tie, to the even</code></pre>
+
+<p><strong>The page's file</strong>, <code>flow_page.zflow</code>: a ZON head - the run's flow as its recipe set it,
+and the kept flow's record - then the bind capture's skeleton, then the networks as one bfloat16 network file.
+<code>geno_trainer --keep-flow</code> writes it beside the kept flow, but only after reading it back as the page will
+read it and finding every weight within half a bfloat16 step of the kept one's; a file that is not is refused, by
+name, and never written.</p>
+<details class="src-fold" data-src="tools/geno_trainer.zig" data-decl="fn largestHalfSteps("><summary><code>largestHalfSteps</code></summary><pre><code class="zig">/// THE LARGEST GAP between each of `kept_weights` and its twin in `read_weights`, in half steps of bfloat16 at the
+/// kept weight - 2^-8 of its size, of the smallest normal f32's below it: at most 1 where every weight read is its
+/// kept one's nearest bfloat16.
+fn largestHalfSteps(kept_weights: []const f32, read_weights: []const f32) f32 {
+    const half_step_share: f32 = 1.0 / 256.0;
+    const smallest_normal: f32 = zm.floatMin(f32);
+    var largest: f32 = 0;
+    for (kept_weights, read_weights) |kept_weight, read_weight| {
+        const half_step: f32 = half_step_share * @max(@abs(kept_weight), smallest_normal);
+        const half_steps: f32 = @abs(read_weight - kept_weight) / half_step;
+        largest = @max(largest, half_steps);
+    }
+    return largest;
+}</code></pre></details>
+<details class="src-fold" data-src="tools/geno_trainer.zig" data-decl="fn writePageFlow("><summary><code>writePageFlow</code></summary><pre><code class="zig">/// THE PAGE's FILE, WRITTEN BESIDE THE KEPT FLOW (`lab.RunFile.page_flow`, `lab.PageFlowFile`): the run's flow, the
+/// kept flow and both networks in bfloat16 (`LiveFlow.encodeNetworks`) - what a page samples the flow from on the
+/// phone's own GPU. Before it is written, it is read back as the page reads it (`lab.PageFlowFile.decode`,
+/// `LiveFlow.readNetworks`), and every weight checked against the kept's own: within half a bfloat16 step of it
+/// (`largestHalfSteps`), or nothing is written and the run refused with `error.PageFlowUnfaithful` - a file that
+/// would sample another flow is never left for the phone. Said. Memory: scratch from `gpa`, freed before the return.
+fn writePageFlow(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    kept: *const FlowKept,
+    flow: lab.FlowReference,
+) !void {
+    const network_bytes: []u8 = try LiveFlow.encodeNetworks(gpa, kept, flow, .bfloat16);
+    defer gpa.free(network_bytes);
+    const page_bytes: []u8 = try lab.PageFlowFile.encode(gpa, flow, kept, network_bytes);
+    defer gpa.free(page_bytes);
+    // Read back as the page reads it, every weight against the kept's own.
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var failure: FlowKept.ParseFailure = .{ .description = "" };
+    var read: lab.PageFlowFile.Read = lab.PageFlowFile.decode(gpa, arena, page_bytes, &amp;failure) catch |err| {
+        say(io, "geno_trainer: the page's file not read back - {s}", .{failure.description});
+        return err;
+    };
+    defer read.kept.deinit(gpa);
+    try LiveFlow.readNetworks(gpa, &amp;read.kept, read.flow, read.network_bytes);
+    const networks: *const lab.KeptNetworks = &amp;kept.networks;
+    const read_networks: *const lab.KeptNetworks = &amp;read.kept.networks;
+    const autoencoder_steps: f32 =
+        largestHalfSteps(networks.autoencoder_weights, read_networks.autoencoder_weights);
+    const flow_steps: f32 = largestHalfSteps(networks.flow_weights, read_networks.flow_weights);
+    const largest_steps: f32 = @max(autoencoder_steps, flow_steps);
+    const is_faithful: bool = largest_steps &lt;= 1;
+    if (!is_faithful) {
+        say(io, "geno_trainer: refused: the page's file read back {d:.3} half steps of bfloat16 from the kept " ++
+            "weights (the autoencoder's {d:.3}, the flow's {d:.3}) - nothing written", .{
+            largest_steps,
+            autoencoder_steps,
+            flow_steps,
+        });
+        return error.PageFlowUnfaithful;
+    }
+    const page_path: []const u8 = try runFilePath(gpa, folder, .page_flow);
+    defer gpa.free(page_path);
+    try writeWhole(gpa, io, page_path, page_bytes);
+    const weight_count: usize = networks.autoencoder_weights.len + networks.flow_weights.len;
+    say(io, "geno_trainer: the flow for the page written beside it ({s}, {d:.1} MB) - {d} weights in bfloat16, " ++
+        "read back as the page reads them, each at most {d:.3} of a half step from the kept one's", .{
+        lab.RunFile.page_flow.fileName(),
+        float(page_bytes.len) / 1.0e6,
+        weight_count,
+        largest_steps,
+    });
 }</code></pre></details>
 
 <h2 id="gotchas">15. Conventions and gotchas<a class="anchor" href="#gotchas">#</a></h2>
@@ -38721,6 +39607,7 @@ fn serveRound(
     try loop.endGetUps(gpa, io, loop.ended[0..ended_count]);
     const room: usize = @min(loop.live.bodiesPerBatch(), loop.slots.freeCount());
     const candidate_count: usize = loop.findCandidates(ways, planning, fleet, first_character);
+    loop.noteDown(fleet, candidate_count, decision);
     if (candidate_count == 0) {
         return;
     }
@@ -38729,7 +39616,7 @@ fn serveRound(
     const velocity_floats: usize = simulator.worldBlockFloats("joint_velocities");
     const dof_count: usize = simulator.counts.dof_count;
     const served_count: usize =
-        loop.chooseStill(candidate_count, velocity_floats, dof_count, first_character, room);
+        loop.chooseStill(candidate_count, velocity_floats, dof_count, first_character, room, decision);
     if (served_count == 0) {
         return;
     }
@@ -39232,6 +40119,27 @@ const FlowTakes = struct {
 first line starts — and run <code>zig build doc-folds</code>. The block fills itself in from the source, and
 stays in step with it from then on.</p>
 
+<h3 id="rnight">16.12 Run a night on the laptop<a class="anchor" href="#rnight">#</a></h3>
+<p>A night is hours of one process on a machine that has its own plans. What the tenth night (Dec 8-9) taught:</p>
+<ul>
+<li><strong>Start it outside the Claude app.</strong> Started from the app's shell, the night ran inside the app's
+processes. At 03:28 the app updated itself, and Windows ended every one of them - the queue, the run and the GPU's
+logger - mid-update. Start a night from Windows' Task Scheduler instead.</li>
+<li><strong>Pause Windows Update for the night.</strong> It would have restarted the laptop at 04:26, and again before
+seven.</li>
+<li><strong>Log the GPU with a logger that exits.</strong> <code>nvidia-smi -l 300 -f</code> keeps its lines in a
+buffer and loses all of them when stopped; one short call per sample, each appending its line, loses nothing.</li>
+<li><strong>Watch the power cap.</strong> 42 of the night's 51 samples showed the clocks held by the software power
+cap - about 24 W at 1.5 to 1.7 GHz, of a card rated 95 W. In the twelve minutes the cap lifted (63.7 W, 2.76 GHz) a flow
+update took 57.6 ms, against 90.0 the rest of the night: 1.56 times the work in the same hours. Check the laptop's
+power mode before a night.</li>
+<li><strong>Stop it with its stop file.</strong> A file named <code>stop</code> in the run's folder asks the trainer
+to save and end; the flow's phase looks for it at each line of its log. A queue does the same at its deadline.</li>
+<li><strong>Resume it by starting it again.</strong> The trainer carries on from what its folder holds - the
+tracker's state (<a href="#residentstate">§13.7</a>), the flow's last checkpoint (<code>flow_resume.zon</code>) -
+toward the same limits. The tenth night left its checkpoint at 03:10.</li>
+</ul>
+
 <h2 id="ref">17. Reference<a class="anchor" href="#ref">#</a></h2>
 <p>Every public declaration of the modules this document covers, with the first sentence of its doc
 comment. This table is generated from the source by <code>zig build doc-folds</code> (and by the gate),
@@ -39372,6 +40280,15 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>LaneCounts</code></td><td>THE RETURN LANE's COUNTS OF ONE GROUP OF ITS RETURNS (<code>rbt.ReturnGroup</code>; <code>Fleet.ruled_lane</code>, <code>Fleet.student_lane</code>, <code>Fleet.plannedLane</code>): the episodes begun drifted and fallen, and the returns made in them.</td></tr>
 <tr><td><code>RiseOrigin</code></td><td>WHERE A RISE's CLIP CAME FROM, as a rise begun is counted (<code>Fleet.noteRiseOf</code>): motion capture - the motion's get-up or the get-up database's takes; one of a kinematic flow's get-ups baked as ways before the tracker (<code>WayMenu.flow_rises</code>); a live get-up, sampled from where the character itself lay and written into a slot; or a body's own rise an earlier run kept, made a way (<code>WayMenu.kept_rises</code>).</td></tr>
 <tr><td><code>RiseCounts</code></td><td>THE RISES BY THEIR ORIGIN (<code>RiseOrigin</code>), counted over a run (<code>Fleet.rises</code>): each rise begun; replaced by another before its character came back (a planner's choice, the rule's, or a live get-up given over the rule's rise); RETURNED - its character came back to the reference after it, in the same episode; and ended with its episode, never returned.</td></tr>
+<tr><td><code>DecisionShares</code></td><td>THE SHARES A DECISION's CHOICE IS BLENDED IN AT (<code>Fleet.decideRecorded</code>): the action given moves this share of the way from the one given at the decision before to the policy's choice - the joints' offsets at <code>offsets</code>, the limbs' stiffnesses at <code>stiffnesses</code> - as robotgpu's <code>filter_decision</code> blends a world's (the resident learner's <code>filter</code> and <code>stiffness_filter</code>: 0.25 and 0.5 in the nights' recipes).</td></tr>
+<tr><td><code>DecisionRecord</code></td><td>ONE DECISION OF ONE CHARACTER, AS ITS BACKWARD READS IT (<code>Fleet.decideRecorded</code>, <code>Fleet.decisionBackward</code>): the policy's choice, the action given before it and the action given, the frame time the servo stepped by, and for each of the decision's physics steps what it started from and aimed at (<code>StepRecord</code>).</td></tr>
+<tr><td><code>DecisionEndCotangents</code></td><td>THE COTANGENTS AT A DECISION's END (<code>Fleet.decisionBackward</code>'s input): of the state it leaves - the positions along their tangents, the velocities - of the action given, which the next decision's blend reads, and of the physics-rate filter's state, which the next decision's first step starts from.</td></tr>
+<tr><td><code>DecisionStartCotangents</code></td><td>THE COTANGENTS AT A DECISION's START (<code>Fleet.decisionBackward</code>'s output, each overwritten): of the state it began from (the positions along their tangents, the velocities), of the policy's choice, of the action given before and of the physics-rate filter's state before.</td></tr>
+<tr><td><code>DecisionAdjointScratch</code></td><td>A DECISION's ADJOINT SCRATCH (<code>Fleet.decisionBackward</code>): the step's and the servo's own (<code>rbt.StepAdjointScratch</code>, <code>rbt.ServoAdjointScratch</code>); per dof the state's cotangents after and before a step, the applied torques', the servo's own reach to the state, the targets' and their velocities', and a displacement's scratch; the targets before their holds, a number per coordinate; per action number the applied action's cotangent and the given one's, the joints' offsets' alone, and each limb's stiffness's.</td></tr>
+<tr><td><code>TrackingAdjointScratch</code></td><td>THE TRACKING's ADJOINT SCRATCH (<code>Fleet.trackingGradient</code>): the bodies' cotangents, the tree's sweeps' own, and the character's state as the tracking reads it.</td></tr>
+<tr><td><code>WindowStartCotangents</code></td><td>THE COTANGENTS AT A WINDOW's START (<code>Fleet.windowBackward</code>'s output, each overwritten): of the state its first decision began from - the positions along their tangents, the velocities - of the action given before it, and of the physics-rate filter's state then.</td></tr>
+<tr><td><code>WindowAdjointScratch</code></td><td>A WINDOW's ADJOINT SCRATCH (<code>Fleet.windowBackward</code>): a decision's own (<code>DecisionAdjointScratch</code>), and the cotangents at the end of the decision being reversed - what the decision after it handed back, and its own tracking: the state's (nv each) and the actions' (the action's width each).</td></tr>
+<tr><td><code>StepRecording</code></td><td>EVERY CHARACTER's DECISION KEPT FOR ITS BACKWARD, AS THE FLEET STEPS (<code>Fleet.recording</code>, <code>Fleet.step</code>): what <code>Fleet.decideRecorded</code> keeps of one character's decision, kept of every character's by the fleet's own step - on its threads, with its judging and its restarts - and with it what a window's objective reads where each decision ends, measured before an ended episode restarts:</td></tr>
 <tr><td><code>Fleet</code></td><td>A fleet of characters tracking clips, stepping together and filling a <code>Replay</code>.</td></tr>
 <tr><td><code>targetSize</code></td><td>How the servo's targets are written for a network: two numbers a hinge, six a ball.</td></tr>
 <tr><td><code>encodeTargets</code></td><td>—</td></tr>
@@ -39421,6 +40338,9 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>LiveRises</code></td><td>A SOURCE OF GET-UPS MADE FOR A BODY's OWN LIE (<code>ReturnProbe.live_rises</code>): bodies on the floor, each given a get-up that begins at its own pose, written into its slot - a clip of <code>slot_frames</code> frames <code>frame_seconds</code> apart, which the probe makes (<code>slotClipOf</code>) - or told why none (<code>LiveRiseAsk</code>).</td></tr>
 <tr><td><code>ReturnProbe</code></td><td>THE RETURNS' PROBE (<code>probeReturns</code>): how a controller comes back to its reference from apart - fallen, drifted, its reference blended away - every start followed for a few seconds and measured as it goes (<code>ReturnFollow</code>), beside its twin left on the reference.</td></tr>
 <tr><td><code>firstLyingClip</code></td><td>The first of <code>clips</code> with frames its pose lies at (<code>lyingFrames</code>, the head at most <code>lying_share</code> of its highest): a run's get-up, where it has one - the clip the returns' probe's fallen starts lie as.</td></tr>
+<tr><td><code>Lie</code></td><td>HOW A BODY LIES (<code>lieOf</code>), as a run's report splits the returns' probe's fallen starts by it (<code>robot_lab.RunsReport</code>, B562): on its back, its front to the sky; on a side; on its front, its face to the floor.</td></tr>
+<tr><td><code>lieOf</code></td><td>The lie of a body lying with its root at <code>rotation</code> (<code>Lie</code>), the root's facing <code>root_facing</code> in its own frame (<code>rbt.rootAxisAtRest</code> of the task's <code>rest_facing</code>, as <code>Fleet.root_facing</code>): the facing turned into the world, its vertical part against a half - the front within 60 degrees of straight up, of straight down, or between.</td></tr>
+<tr><td><code>clipLies</code></td><td>The lie of each frame of <code>clip</code> (<code>lieOf</code>): its root's rotation read from the frame's coordinates, the root a free one; the root's facing from the task's <code>rest_facing</code>.</td></tr>
 <tr><td><code>WayFrame</code></td><td>ONE FRAME OF A WAY's CLIP, as a way's first frame is matched to a body: the frame; the clip's root on its own trajectory frame (<code>rbt.rootOnTrajectory</code>: its height and its tilt, whatever its heading); the two feet seen from that trajectory frame; and the trajectory frame's travel over the rule's <code>travel_seconds</code>, seen from it too.</td></tr>
 <tr><td><code>WayClipFrames</code></td><td>A WAY's CLIP AND THE FRAMES IT CAN BEGIN AT (<code>Fleet.wayMenu</code>).</td></tr>
 <tr><td><code>WayMenu</code></td><td>THE MENU OF WAYS BACK (<code>Fleet.wayMenu</code>): for each kind, its clip and its mirror image's, each with the frames a way can begin at - a rise's the get-up's lying frames, a walk's and a run's every frame that travels far enough - and the rule that chooses among them.</td></tr>
@@ -39550,6 +40470,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>GateReading</code></td><td>ONE MEASUREMENT OF THE WORLD MODEL FOR ITS GATE, as the stats block holds it (<code>kit_mod.DeviceStats.gate_*</code>): its error and the no-change model's on the same windows, per number, in the loss's own units - each feature's square weighed by its loss weight, so their ratio is the one XMimic's loss would give; its answer to an action against the physics', the cosine and the length ratio, after the first step and at the window's last (<code>kit_mod.LatentKit.recordWorldModelGate</code>).</td></tr>
 <tr><td><code>gatePasses</code></td><td>WHETHER A MEASUREMENT PASSES THE GATE's BARS (<code>Gate</code>): the world model's error at most <code>state_error_ratio_bar</code> of the no-change model's, and its answer to an action - after the first step and at the window's last - a cosine of at least <code>response_cosine_bar</code> and a length ratio from 1 / <code>response_ratio_band</code> to <code>response_ratio_band</code>, each bar included.</td></tr>
 <tr><td><code>LabelTarget</code></td><td>WHAT A LABEL UPDATE TEACHES THE POLICY, each phase its own (<code>Phases.phase_one_labels</code>, <code>phase_two_labels</code>; <code>Resident.trainPolicyByKind</code>):</td></tr>
+<tr><td><code>SimulatorGradient</code></td><td>THE SIMULATOR's GRADIENT AS THE POLICY's TEACHER (<code>robot_track_gradient</code>; <code>nablamimic_plan.md</code>, N4a): NablaMimic's update on the CPU's fleet.</td></tr>
 <tr><td><code>Phases</code></td><td>THE TRAINING's TWO PHASES - the teacher alone first, the world model's gradient once the world model is good:</td></tr>
 <tr><td><code>labelUpdateShare</code></td><td>THE SHARE OF THE POLICY's UPDATES THAT ARE LABEL UPDATES at a moment of the training (<code>Phases</code>): every one in phase 1 (<code>iterations_into_phase_two</code> null); from phase 2's start, falling in a straight line to <code>label_share_after_ramp</code> over <code>ramp_iterations</code> rounds of training - the rollouts through the world model taking the rest - and held there.</td></tr>
 <tr><td><code>PlanningSettings</code></td><td>How SuperTrack's learner plans for characters in danger (<code>PlanningFlags</code>, <code>robot_latent_kit.TrackingPlanner</code>): whether it does, which characters and when (the flags' settings), and the search for each - its candidates, the plans' horizon in steps, its rounds and elites, how many of the candidates are the flow's own plans, and the temperature, read relative to the elites' own spread.</td></tr>
@@ -39561,9 +40482,14 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>WorldStatistics</code></td><td>THE WORLD MODEL's RUNNING STATISTICS (<code>Options.world_statistics</code>), as XMimic keeps them for its world model (<code>zn_mlp.lat_world_moments</code>), folded every round from every transition collected - each pair of records the books say is one step of unbroken motion (<code>track.Replay.Books.continuesAt</code>) - in raw units, from a count of 0.</td></tr>
 <tr><td><code>PolicyObjective</code></td><td>WHAT THE POLICY's LOSS SCORES ITS IMAGINED ROLLOUTS BY (<code>Options.policy_objective</code>).</td></tr>
 <tr><td><code>Options</code></td><td>—</td></tr>
-<tr><td><code>SavedOptions</code></td><td><code>Options</code> as a state file holds them: the same fields, with the same names and types, in an <code>extern struct</code>, so that their bytes have one fixed layout on every machine.</td></tr>
-<tr><td><code>StateHeader</code></td><td>Everything a state file holds before its numbers.</td></tr>
+<tr><td><code>SimulatorTeacher</code></td><td>THE SIMULATOR's GRADIENT's TEACHER IN THE RESIDENT LEARNER (<code>SimulatorGradient</code>): the window, the decision of it the acting is at, one regression batch as the kit's label step reads it, and what the last round found.</td></tr>
+<tr><td><code>StateHeader</code></td><td>A state file's first bytes: everything it holds before its options and its numbers.</td></tr>
 <tr><td><code>hasNoPadding</code></td><td>Whether <code>T</code> - an extern struct, and every extern struct inside it, through arrays - has no padding: its fields' sizes add up to its own.</td></tr>
+<tr><td><code>saved_options_at</code></td><td>WHERE A STATE FILE's OPTIONS ARE: straight after its header, every field of <code>Options</code> in the order it declares them (<code>optionByteCount</code>); its numbers straight after them.</td></tr>
+<tr><td><code>saved_options_bytes</code></td><td>—</td></tr>
+<tr><td><code>saved_numbers_at</code></td><td>—</td></tr>
+<tr><td><code>writeSavedOptions</code></td><td><code>options</code> written as a state file holds them, into <code>out</code> - <code>saved_options_bytes</code> long.</td></tr>
+<tr><td><code>readSavedOptions</code></td><td>The options a state file holds in <code>bytes</code> - <code>saved_options_bytes</code> of them, after its header - or null where they can be no options (<code>readOptionBytes</code>).</td></tr>
 <tr><td><code>FeatureScratch</code></td><td>What <code>supertrackFeaturesInto</code> works in: the character's state, the scratch the reference is evaluated in (so the fleet's own is never written - acting may run on several threads at once), and one feature vector before it is normalised.</td></tr>
 <tr><td><code>FeatureRule</code></td><td>HOW SuperTrack's FEATURES ARE MADE for one policy (<code>supertrackFeaturesInto</code>): the normaliser every feature goes through, whether the goal's slots hold the root target, and the physics steps each of the policy's decisions holds its action for - the goal is the reference where they end.</td></tr>
 <tr><td><code>supertrackGoalWidth</code></td><td>HOW WIDE SuperTrack's GOAL IS for <code>feature_count</code> features (<code>supertrackFeaturesInto</code>): the reference's features, then the root target's slots (<code>rbt.root_target_size</code>).</td></tr>

@@ -1322,3 +1322,67 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   codecs'), vorbis 8.4 s - leaving out `sound.` and `codecs.` lost 53 tests on Dec 6, so a dedup needs the owners
   to reach those tests first. Also: Simon committed the Dec 6 work at 18:33 and 21:06 (`fastTestsLlvm`, D11 in
   HEAD); uncommitted since: `eigh`, T2b's tests, this.
+- Dec 9, 10:53: **The quick tier, measured first** (`zig build test test-times`, run here, 10:51:37 to 10:53:59, the
+  machine otherwise idle): GREEN, 5,005 tests, 2 min 22 s. robot_tests 857 tests, 697.6 s over 16 shards, the longest
+  78.4 s; the engine's binary 2,537 tests, 168.1 s, its longest shard 26.6 s; codecs 37.8 s, sound 26.9 s, zimrnum
+  23.1 s, robotgpu_tests 21.2 s, each in one process. Over the 1 s budget 180 tests, 876.7 s between them (193 and
+  1,046 s on Dec 8). The slowest: the weighted PCA 35.6 s, the resident's projected statistics 35.3 s, `track.judge`
+  27.8 s, the chunk code 25.9 s, the mixer's two-hand session 23.3 s (and 22.2 s again in the engine's binary), the
+  recovery probe's returns 19.9 s, the dance agent's parts 19.7 s, the kinematic flow 19.6 s. Robot_tests' shard 4
+  the long pole: the weighted PCA and the dance agent's parts in it.
+- Dec 9, 11:12: **T2b, the weighted PCA - 29 s to 2 s alone** (`zig build test-gpu_learn_tests -Dtest-filter="weighted
+  PCA"`): its time was `eigh`'s, two cyclic Jacobi solves over 300-odd moving numbers, every touch an `at2` call.
+  `eigh` now walks the dense storage: its rows as slices (`rotateRows`), its columns in place a row apart, the
+  rotations so far kept as rows - the transpose of `vectors`, turned back once at the end (`transposeSquare`); a
+  strided view is `UnsupportedShape` (every caller passes dense tensors, `alloc` or `fromSlice`). Same arithmetic in
+  the same order: seen bit for bit against the `at2` version - a temporary test, both on random symmetric matrices of
+  1, 2, 7, 40 and 150, the matrix, the vectors and the values compared as bytes - and the transpose left out failed
+  it on its own line (`VectorsDiffer`); the temporary test then removed. zimrnum's 245 tests green, 15 s; the 60
+  rules clean.
+- Dec 9, 11:14: **T2b, `track.judge`'s two counts - 17 s to 11 s alone** (`zig build test-robot_ppo_track_tests
+  -Dtest-filter="track.judge: its falls" -Dtest-report`): the test stepped its two hand fleets the clip's 300
+  decisions whatever; the judge stops once every start's first episode has ended (`Judging.advance`), and now the
+  hand fleets do too - nothing after is read. The same report before and after: 10 starts, 8 fell, 2 reached the
+  end, 9 lost the reference, all 9 before falling. Its remaining time: setup (the walk retargeted afresh) and the
+  three fleets' physics.
+- Dec 9, 11:31: **T2b, the kit twin's blocked products - four training tests 68 s to 23 s alone**. The Dec 6 samples
+  put the resident's projected statistics in the twin's dense kernels; the chunk code, the kinematic flow and the pose
+  autoencoder train on the same. The twin's CPU path of `blockedProduct` (zn_mlp.zig; a device takes the other branch,
+  unchanged) read a row's number of A and a column's of B for every sum at every inner index - 128 reads for a lane's
+  64 sums. Now, at each inner index, each row's number once and each column's once, a row's number times a run of four
+  columns added at once, in the inner indices' order as before: the same sums, the same bits. A row past the output
+  is skipped, a run all past it too, and a lane with no sum in the output reads nothing - a small layer leaves most of
+  a 64 x 64 block's lanes idle, where the old path cost nothing either. Alone, before and after: the chunk code 16 s to
+  5, the kinematic flow 15 to 3, the pose autoencoder 9 to 2, the projected statistics 28 to 13. Seen: the blocked
+  products' test (each kernel against the untiled one, every number to the bit, edge blocks and strided inputs)
+  green; the same products summed backwards - the last bits only - failed it on its own forward comparison (first
+  difference at index 1), then the file restored; `test-zimrnum-fit` (zimrnum_fit's job against the twin, bit for
+  bit) green; the 60 rules clean.
+- Dec 9, 11:34: **T2b, Newton's Hessian and the Cholesky factor walk rows as slices** (robot.zig): each active row's
+  outer product added along a row of H, each Cholesky sum over two rows' first numbers, the forward substitution's
+  row - the same products in the same order, so the backward's factor stays the forward's to the bit and robotgpu's
+  twin still factors with this very function. A small part of the physics: alone, the recovery probe's returns 16 s
+  to 14, `judgePolicy`'s zero weights 11 s to 11 - the rest of a step is elsewhere. robot's 206 tests green (3 s),
+  robotgpu_tests' 36 green (15 s, its device tests against the twin among them), the 60 rules clean.
+- Dec 9, 11:38: **T2b, the mixer's soak - 18 s to 12 s alone** (`zig build test-fast -Dfast-root=src/sound.zig
+  -Dtest-filter="a long two-hand session"`): it renders its minutes of play to pass 2^24 frames, about 5.8 minutes,
+  where a frame count kept in an `f32` would start to round; seven minutes are 20,160,000 frames, 1.2 x 2^24, past
+  it by more than a minute (ten before). It ran twice in the quick tier, in sound's binary and in the engine's.
+- Dec 9, 11:40: **T3-adjacent, the engine binary's repeats, measured - proposed, not cut** (I3; the times files of
+  the 10:51 run, scratchpad `repeats.py`): the engine's binary ran 98 tests named `sound.*`, 27.7 s, and sound's own
+  root runs every one of them - leaving `sound.` out of the engine's binary drops nothing. It ran 171 named
+  `codecs.*`, 47.9 s: 131 its own root runs too, all of that time; 40 only the engine's binary runs - `codecs.png` 13,
+  `.rectpack` 11, `.code_point` 7, `.jpeg` 4, `.obj` 3, `.gif` 2 - in no measurable time. PROPOSED: (1)
+  `.skip_prefixes = &.{"sound."}` for the engine's run (build.zig, `engine_run_wiring`), its comment saying why;
+  (2) codecs' root reaching those six files' tests first, then `codecs.` left out too - together some 75 s of the
+  tier's CPU, and the FBX test's 14 s and vorbis's off the engine's longest shards.
+- Dec 9, 11:39: **The quick tier after the day's T2b** (`zig build test test-times`, run here, 11:37:20 to 11:39:27,
+  idle machine, every changed root recompiled): GREEN, 5,005 tests, 2 min 7 s (2 min 22 s at 10:53). Its tests'
+  time 761.1 s in all (989.1 s): robot_tests 494.0 s (697.6), its longest shard 54.8 s (78.4); sound 17.4 s (26.9);
+  zimrnum 16.3 s (23.1); robotgpu_tests 15.8 s (21.2); codecs 33.5 s; the engine's binary 171.6 s, its longest
+  shard 24.1 s (26.6). Over the 1 s budget 178 tests, 653.2 s between them (876.7 s). The slowest now: the dance
+  agent's parts 19.2 s (two planned decisions, the planner on zimrnum), the soak in the engine's binary 16.8 s and
+  in sound's 14.1 s (proposed above), the projected statistics 16.2 s, `track.judge` 15.8 s, the recovery probe's
+  returns 15.0 s, the FBX test 14.7 s in the engine's binary, `judgePolicy`'s zero weights 14.4 s - all under the
+  machine's full load; alone each is about two thirds of that. Next in T2b: the dance agent's planner sizes, the
+  physics tests' starts, the retargeted walk kept for a process's tests, and I3's proposal.

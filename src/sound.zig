@@ -5525,9 +5525,10 @@ pub const mixer = struct {
         try expectEqual(@as(u32, 0), loud_report.click_count);
     }
 
-    /// The minutes of play the soak test renders (`a long two-hand session`): ten - past 2^24 frames, some six minutes,
-    /// where a frame count kept in an `f32` would start to round.
-    const soak_minutes: u64 = 10;
+    /// The minutes of play the soak test renders (`a long two-hand session`): seven - past 2^24 frames, some 5.8
+    /// minutes, by more than a minute, where a frame count kept in an `f32` would start to round. T2b (Dec 9): ten took
+    /// 18 s alone in Debug, and ran twice in the quick tier, in sound's binary and again in the engine's.
+    const soak_minutes: u64 = 7;
 
     test "a long two-hand session: no NaN, nothing past full scale, no denormal, no click" {
         // Notes and voices as the two-hand scale star makes them, at its pace - some twelve events a second - through

@@ -10918,6 +10918,7 @@ pub fn build(b: *std.Build) void {
             "src/gpu_learn_tests.zig",
             "src/kit_mlp.zig",
             "src/robot_track.zig",
+            "src/robot_track_gradient.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",
             "src/robot_latent.zig",

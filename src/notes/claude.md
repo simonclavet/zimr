@@ -568,6 +568,15 @@ marked done; its journal says what the last turn did. v6 is `archive/robotgpu_pl
 nights' readings and the full text of every idea B217 to B659. Every other plan here, active or paused, resumes only
 when Simon names it.
 
+- `day_plan_dec9.md` - **TODAY's PLAN (Dec 9, FINAL, under way; Simon: "Work in a loop independently").** Blocks A to
+  I in order: ∇Mimic's N1d and N2's first half (`nablamimic_plan.md`), E13, C5, C6, robot.zig's map, robots.html's
+  chapter 39, E5's three readings, robot-mocap's three sections, the test plan's T2b. No training runs; dry runs
+  still check (D1). Its journal says which block the work is in; each block's own plan journals the block.
+
+- `nablamimic_plan.md` - **∇MIMIC (FINAL Dec 8, under way).** The tracker's policy gradient from Geno's own step
+  backwards - an analytic adjoint, the constraint solve by the implicit function theorem - beside the world model's,
+  behind a switch. N0 to N1c done, N1d's composition next, then N2 (gate G1). Its journal (section 7) is the record.
+
 - `robotgpu_plan.md` - **THE CURRENT PLAN (v7, Dec 5).** The flow proposes, the physics chooses, the student keeps.
   A kinematic flow draws get-ups from a fallen body's own pose; the tracker follows them through slots of the clip
   tables; what the body did is kept and the flow refit on it; planners help within a budget; a student action flow

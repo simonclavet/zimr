@@ -2,8 +2,16 @@
 
 STATUS: FINAL (Simon, Dec 8: "Agree, plan final" - all six decisions, D1-D6, section 5). STARTED Dec 8, 21:10
 (Simon: "Go. Proceed carefully, review as you go. Take your time"; "focus on nablamimic for the next 2 hours"). N0,
-N1a, N1b, N1c DONE; N1d under way (its two pure pieces done, the decision's composition next). Simon, Dec 8: "i think we should investigate nablamimic, maybe we dont need to learn a world
-model after all? Look at what is missing from our physics engine to reproduce this"; then, of the study's three ways:
+N1a, N1b, N1c, N1d DONE; N2 DONE Dec 9 - the simulator's gradient on the ninth night B's states, and the world model's
+beside it at the same states on the same choices (C4, section 7's journal). G1 READ, Dec 9: PASSED, "or more" - the
+world model predicts a window's tracking within 3% at one decision and 21% at twenty, yet its gradient's median cosine
+with the exact one is 0.59 at one decision and 0.15 at twenty, the bulk as far off as the tail. N4a BUILT Dec 9 -
+the learner's core on the CPU's fleet, behind `simulator_gradient` (section 7's journal). Its FIRST HOUR READ, Dec 9
+16:00: the characters fell less (every 2.1 s to every 7.0 s) and tracked worse, the judge's best at 13 to 28 minutes -
+its targets held the policy's exploration, which the regression fit; FIXED (the targets taken from the policy alone),
+the SECOND HOUR running (16:18 to about 17:20). N3, the device's adjoint, after the two are read.
+Simon, Dec 8: "i think we should investigate nablamimic, maybe we dont need to learn a world model after all? Look
+at what is missing from our physics engine to reproduce this"; then, of the study's three ways:
 "Plan the whole route (Recommended)". The study behind it: `nablamimic_study.md` (the paper read whole, the archive,
 NablaEngine's and NablaPO's sources in part, our engine surveyed). The current plan stays `robotgpu_plan.md`: this one
 replaces one part of its foundation - how the tracker (Track A) gets its policy gradient - and touches nothing else.
@@ -350,3 +358,286 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   servo with the limbs' stiffness (`servoTorquesBackward`), the step (`stepBackward`). robot.zig cannot import
   robot_track, so the composition and its test belong beside `driveOnce` in robot_track.zig, its truth the fleet's
   own decision. NEXT: that composition and its test; then N2.
+- Dec 9, 08:05-08:40: N1d DONE - THE DECISION BACKWARDS (robot_track.zig, beside `Fleet.driveOnce`; Simon, Dec 9:
+  "Agree ... Work in a loop independently", the day's plan `day_plan_dec9.md`, block A). THE FORWARD, RECORDED:
+  `Fleet.decideRecorded` blends the policy's choice into the action given before at the decision's shares
+  (`DecisionShares`; `rbt.givenAtDecision`, now robot.zig's one definition - robotgpu's `filter_decision` calls it),
+  then takes the decision's physics steps by the fleet's own `driveOnce`, the reference advanced after each as
+  `step` advances it, writing each step's start and aim into a `DecisionRecord` (the state, Newton's warm start, the
+  physics-rate filter's state before and the action applied, the reference pose a step ahead, the reference's
+  velocity, the solve's active rows). `driveOnce`'s servo part became `applyServo` (with `limbsOf`): the body made
+  current, the contacts, the bias, the servo's torques - so `stepStartRemade`, which makes a recorded step's start
+  again for the backward, runs `driveOnce`'s own code on the record's numbers. THE BACKWARD: `Fleet.decisionBackward`
+  - each physics step in reverse: its start made again, `rbt.stepBackward` (the state's cotangent before the step and
+  the applied torques'), `rbt.servoTorquesBackward` (its reach to the state, the targets', the stiffnesses'), the
+  targets back through their holds (`trackerTargetsBackward`: a hinge at its limit stops, a ball in its box through
+  `rbt.ballTargetInBoxBackward`) and the offsets (`rbt.applyActionBackward`), the physics-rate filter split between
+  the action given and the filter's state before; then the decision's blend split between the choice and the action
+  given before. Refused: a pose command, the collision world's contacts, a root's assist, a pull. THE TEST (robot_geno,
+  on Geno and the dance's floor, 2 s into its 5-15 s stretch: the shares 0.25 and 0.5, two physics steps, the
+  physics-rate filter at 0.8 and 0.6, the limbs' stiffness on, the solve converged, two balls' boxes tight in one lane
+  so a target is held there): the record replays its decision to the bit; the cotangents of the state at the
+  decision's start, the choice, the action given before and the filter's state before against central differences of
+  `decideRecorded` itself along three random directions each, extrapolated from h and 3h - the positions within 0.15%
+  of their largest, the velocities 0.13, the choice 0.06, the action before 0.04, the filter's state 0.26: the solve's
+  f32 rounding is the floor for the smallest derivatives (0.2), so the bar is 5e-3 for all - every step's active rows
+  the same across each difference (`DecisionProbe`). SEEN RED (each on the test's own line): the blend's share
+  dropped, the given-before's carry dropped, a ball's box skipped, the servo's reach to the positions and to the
+  velocities dropped, the stiffnesses' reach dropped, the physics-rate filter keeping the whole applied cotangent.
+  GREEN after: robot_track and robot_geno (214 passed, 57 skipped), the lab and robot.zig (384), robotgpu's kernels
+  built and its 36 tests. NEXT: N2's first half.
+- Dec 9, 08:37: REVIEWED - ONE LOG MAP's GRADIENT. N1b's `ballErrorBackward` had written SO(3)'s inverse Jacobian a
+  second time (`logJacobianWeight`), beside robot.zig's own `rotationVectorOfBackward` (the ball limits' term, a turn
+  on the left): the same weight, c = 1/t^2 - cos(t/2) / (2 t sin(t/2)) = 1/t^2 - (1 + cos t) / (2 t sin t), the same
+  series below a tenth of a radian. Now one: the error's pose side is -`rotationVectorOfBackward`(e, e-bar), its
+  target side `rotationVectorOfBackward`(-e, e-bar), J_r(e) being J_l(-e); `logJacobianWeight` gone, the gradient
+  moved up beside its new reader (the lint's order). The N tests (11) and the robot roots (482 passed) green after.
+- Dec 9, 08:45: THE N TESTS' PAIRED STEPS MADE ONE (the day plan's B2). `pairedSmoothStep` and the floor's four
+  helpers were one idea twice: now `StepInputs` (q, v, the applied forces, Newton's warm start), `StepPairing` (the
+  floor or none, the unperturbed next positions, the two cotangents, the rows Newton left active), `startStep` (the
+  state written, posed, the floor's contacts pushed where there is a floor) and `pairedStep`. The smooth step's test
+  passes `.ground = null` and no rows; the floor's tests are unchanged but for the names. Mutation: halving the
+  velocity term of `pairedStep`'s pairing turned BOTH step tests red on their own lines (8 of 10 passed) - the one
+  helper carries both. The N tests (10) and robot.zig's (205) green after.
+- Dec 9, 09:00-09:20: N2's FIRST HALF DONE - THE SIMULATOR's ACTION GRADIENT ON REAL STATES (the day plan's
+  block C). Four pieces, each with its check:
+  * B5, THE BODIES' STATES BACKWARDS (robot.zig, `bodyStatesBackward`, after `inverseDynamicsBackward`): each body's
+    four cotangents - its frame origin's position and point velocity, its rotation's, its angular velocity's
+    (`BodyStateCotangents`, also SuperMimic's tracking gradient's sink) - to q and v. The poses as wrenches about the
+    frame's origin (f = p-bar + u-bar x w, the point velocity reading the position too), the twists down the velocity
+    pass reversed (`velocityThroughJointBackward`, N1a's), then `treeGeometryBackward`. Its test, the free root, a
+    ball, a hinge and a slide, against differences, the four kinds together and each alone; three mutations red on
+    the test's own line (the u-bar x w term, the twist's arm, the velocity pass skipped).
+  * THE TRACKING's GRADIENT and THE WINDOW BACKWARDS (robot_track.zig, `Fleet.trackingGradient`,
+    `Fleet.windowBackward`): SuperMimic's tracking at a decision's end against the reference where the playhead
+    stands, its gradient by `superMimicTrackingBackward` then B5; a window's objective sum_k discount^k T_k carried
+    back through `decisionBackward`, each decision handing the one before it the state's, the given action's and the
+    filter's cotangents. Its test (robot_geno, N2): three decisions of random choices on Geno, the solve converged,
+    the physics-rate filter on, against differences in every choice, the first choice alone, the start's state, the
+    given action and the filter's state - all within 0.5% of their largest; the filter's state at 5e-2 (its
+    derivatives a fifth of the given's: at 1e-2 the objective's f32 rounding, 8e-5, was the error). Four mutations
+    red (the discount dropped, each carry dropped - the filter's too: 0.0803 for 0.0833).
+  * THE PROBE (`geno_trainer --run=<folder> --gradient-probe`; `probeActionGradients`): the folder's policy, as the
+    lab plays it (`lab.PolicyDecider.decideFor`, new: one character's decision, the applied action given), on the
+    run's own fleet (`superTrackFleetOptions`, the motion's clips with their variants), its blend and its discount
+    read from the policy file and checked against the recipe; 32 characters, 4 a clip, from evenly spaced frames;
+    128 decisions each at Geno's own physics (Newton's 3 rounds: the implicit function theorem at its iterate, D1);
+    every first decision replayed from its record to the bit; windows of 1, 8, 20, 64 end to end. 18 s.
+  THE NINTH NIGHT B's TRACKER (zig-out/windows/ninth/night2/02_everything; gradient_probe.txt and .csv there): a
+  decision's tracking total 2.79 of 5 on average; 24 of 32 characters lost the reference (a total below 1), the
+  median 2.18 s after their start - a tracker of two and a half hours from nothing. Every record replays, every
+  gradient is finite. The first choice's |dJ/da|, the policy held:
+
+      window  windows | median    p90     largest  growth | tails over the median at each place: p99  largest  past 3x
+      EVERY WINDOW
+         1     4096   |  0.426   0.744     1.59     1.0   |                                         2.52     3.7    0.37%
+         8      512   |  1.24    2.45     10.3      2.9   |                                         3.50     9.2    1.88%
+        20      192   |  2.18    8.31     27.5      5.1   |                                         5.11    12.6    5.18%
+        64       64   | 13.2    93.5     222       30.9   |                                        15.5     30.6   19.0%
+      THE WINDOWS WHOSE CHARACTER KEPT THE REFERENCE THROUGHOUT
+         1     3118   |  0.452   0.772     1.59     1.0   |                                         2.45     3.5    0.29%
+         8      355   |  1.41    2.65     10.3      3.1   |                                         3.18     8.0    1.62%
+        20      124   |  2.78    9.12     27.5      6.2   |                                         4.53    10.6    4.40%
+        64       28   |  8.90  123        222       19.7   |                                        19.1     31.6   17.8%
+
+  READ: the gradient is there and finite at every window length; it grows with the window - twenty times from one
+  decision to sixty-four where no fall is in the window, thirty with the falls - and its tails grow faster than its
+  median: past NablaPO's clip at 3, 0.3% of the samples at one decision, 4-5% at twenty, 18-19% at sixty-four, the
+  largest 31 times its median. What it means: at the world-model learner's window of 20 a clip at 3 cuts some 5%,
+  the paper's regime; at 64 the chain's tails dominate - the clip is load-bearing there, and the window length a
+  choice to make by measurement (N4). THE WINDOWS FROM A START: at 64 decisions their median is 53 against 7.3
+  later - but confounded by the falls (the later windows are mostly bodies already down, whose tracking's gradient
+  vanishes); at 1, 8 and 20 the two agree within a fifth. Not yet asked: the cold solve's own share - the windows
+  from a start with no fall in them apart (a line of the probe's, next time it is opened).
+  C4, FOR N2's SECOND HALF (written, not built): (1) the world model's gradient at the same states - the ninth night
+  B's world model from its state file, its window rolled from each window's first state on the actions the CPU took
+  (`Resident` on the CPU twin, `--layout`'s construction), its action gradient by the kit's own backward, and per
+  window the cosine with the simulator's and the ratio of norms, by window length; (2) the closed-loop gradient, the
+  policy's backward on the CPU twin, each choice's cotangent carried into the state the policy read - the policy's
+  actual gradient, the paper's object. G1 is decided on (1): the bulk alike and the tail apart, or alike everywhere.
+- Dec 9, 12:30: C4 READ AGAINST THE CODE - ITS BUILD, IN THREE STEPS (N2's second half; the day plan's list for
+  tomorrow, begun early). What the reading settled:
+  - THE WORLD MODEL IS IN THE TRACKER's FILE: `tracker.znet` (kit_mlp's `NetworkFile`) holds `world_model` (387
+    features, 138 reference numbers, 75 actions, 1,024 wide, 3 deep - 3,117,443 numbers), `world_statistics`,
+    `policy`, `policy_average`, `flow` and the normaliser; `Resident.importTracker` takes them. The state file
+    (ZSTSTA33, a layout C5 retired today) is not needed.
+  - ONE OBJECTIVE ON BOTH SIDES: SuperMimic's tracking total, discounted a decision - what N2's first half
+    differences (`Fleet.trackingGradient`, `robot.SuperMimicTracking.total`) and what the kit's reward kernel totals
+    (`zn_mlp.lat_super_mimic_reward_bwd`, its `total`). The policy's loss adds a soft survival, the action's rate, the
+    root's drift and a barrier; none changes the dynamics' Jacobians, and each is left out on the kit's side (their
+    offsets 0, their weights 0) so that the two gradients differ by the dynamics alone.
+  - THE ACTIONS HELD: the kit rolls the world model on given actions only for its own fit (`forwardRecorded`, no
+    root imagined, no reward). A held rollout is the acting one with the policy's step replaced by the given choice.
+  - THE TRAINER KEEPS NO CPU TWIN (`--layout` measures with a pipe that runs nothing): the probe's world-model half
+    runs on the device - a measurement, nothing trained (D1). The kit's own check runs on the twin, in the tests.
+  - A RECORD's ACTION is the decision's given action (the fleet's `step` is handed what `finishActing` blended);
+    `decideRecorded` writes the same into `record.given`.
+  THE STEPS:
+  C4.1 THE KIT ON HELD ACTIONS (robot_latent_kit.zig): `heldRollout` - for each decision the root imagined to it, the
+     given choice (raw, at the policy's raw block) through `lat_act` with no noise into the action columns, the world
+     model's step; `heldBackward` - the discounted tracking total's gradient at every rolled state (the reward kernel,
+     no survival), back through the world model, the imagined root (its own drift weights 0) and the action filter,
+     into each decision's raw choice; each decision's kept in the policy's free hidden block for one readback. CHECK
+     on the twin: every held number moved by plus and minus h, the forward's discounted totals differenced, against
+     the gradient; a mutation (the filter's carry dropped) red on the test's own line.
+  C4.2 THE PROBE's STATES IN THE KIT (geno_trainer, `--gradient-probe`): a learner on the device with the recipe's
+     options at the probe's sizes, the tracker imported; the probe's rollouts in lockstep, each decision's records
+     built from the live fleet (as `buildStepRecords` builds them) and uploaded into the ring; each window's start
+     staged (`kit_mod.Start`) and gathered as the policy's starts are. CHECK: the kit's first state is the record's,
+     its first action columns the record's given action.
+  C4.3 THE COMPARISON AND G1: per window, the world model's gradient over the action's scale against the
+     simulator's - the cosine (the whole window's, the first choice's) and the norms' ratio - by window length, every
+     window and those that kept the reference; the bulk's cosine against the tail's. Then G1 read.
+- Dec 9, 12:00: C4.1 BUILT AND CHECKED - THE KIT ON HELD ACTIONS (robot_latent_kit.zig). `heldRollout`: the acting
+  rollout with the policy's step replaced by the given choice - `writeAction` with no exploration (the acting
+  rollout's own `lat_act` call, factored out of `policyStep`), the root imagined beneath every state, `worldStep` (the
+  rollout's world step, factored out) after each decision. `heldBackward`: the discounted tracking total's gradient at
+  every state at once (`heldTrackingGrad`: the reward's backward with no survival, contact or limits), then back as
+  `policyBackward` walks without the policy - the world model's input gradients, each state's carry and the root's
+  chain (its drift's weights at 0, `heldRoot`), each choice through `lat_act_bwd` with the filter's carry and no
+  price, smoothness or rate (`heldChoiceBackward`) - each decision's gradient written over its choice
+  (`heldGradientAt`), where the walk has read it for the last time. CHECK (robot_latent_kit_tests, the twin): on the
+  reward's staged kit with the filter at 0.6 and 0.8 on the stiffnesses, the slopes of the objective scored again by
+  the reward's forward kernel (`heldObjective`) - Richardson's of two central differences at h = 5e-2 - along the
+  gradient (0.0738664 by differences, 0.0738615 backpropagated) and its three largest numbers alone (within 0.6%).
+  At h = 1e-2 the second row's second-decision choices came out 2-4% off: the rolled states' f32 rounding over 2h,
+  gone at 5e-2. MUTATIONS, each red on the test's own direction lines: the backward without the filter (46% off),
+  the root's chain dropped in the walk (6% off). The kit's 258 tests green (the factored rollout changes nothing),
+  the 60 rules clean.
+- Dec 9, 12:25: C4.2 AND C4.3 BUILT, N2 DONE - THE WORLD MODEL's GRADIENT BESIDE THE SIMULATOR's
+  (`geno_trainer --run=zig-out/windows/ninth/night2/02_everything --gradient-probe`, 31 s; the first half's files kept
+  as `gradient_probe_n2a.*`). THE PROBE, restructured: the characters rolled in lockstep (`rollProbe`), each decision
+  written into the fleet's replay as the fleet's own step writes it (the state it started from, the action given) and
+  every decision's records into a learner's ring (`appendLatest`); the learner the recipe's, made on the device - its
+  batch 256 windows, its horizon 64 decisions, inside the foundation's 1,024 x 20 - with `tracker.znet` imported
+  (`importTracker`: the world model, its statistics, the normaliser), its products the shader cores' f32 sums. Each
+  window staged as a policy start and gathered, its choices given over the action's scale, rolled and differentiated
+  held (`askWorldModel`). The trainer's pipe keeps a mirror: ranges are read by request (`readActs`). CHECKS: the
+  first batch began where the records did - a state's features within 1.91e-6 in the normaliser's units, the actions
+  given within 1.19e-7; the world model's own slope along each length's first batch's gradient (`heldSlopeAlong`,
+  Richardson at h = 5e-2) - 6.5080 against 6.5080 at one decision, 44.266 against 44.265 at 8, 169.98 against 170.00 at
+  20, 1009.4 against 1009.4 at 64: the device's backward is its forward's. The simulator's half as on the first run
+  (the starts moved to leave room for the horizon): 21 of 32 lost the reference, the first choice's median 0.429,
+  1.22, 2.37, 13.1 at 1, 8, 20, 64; past 3x 0.34%, 2.29%, 6.22%, 20.2%; every record replays, every gradient finite.
+
+      window | objective's gap | window cosine: p25  median  p75 | first choice | norms' ratio | bulk (choices)  tail (choices)
+      EVERY WINDOW
+         1   |      0.031      |              0.418   0.587 0.727 |    0.587     |    0.793     | 0.587 (4082)    0.675 (14)
+         8   |      0.074      |              0.216   0.354 0.476 |    0.328     |    0.884     | 0.405 (4002)    0.370 (94)
+        20   |      0.210      |              0.002   0.145 0.274 |    0.063     |    1.082     | 0.209 (3601)    0.109 (239)
+        64   |      0.463      |             -0.057   0.022 0.164 |    0.019     |    0.254     | 0.084 (3270)    0.024 (826)
+      THE WINDOWS WHOSE CHARACTER KEPT THE REFERENCE THROUGHOUT
+         1   |      0.023      |              0.419   0.584 0.721 |    0.584     |    0.804     | 0.584 (3270)    0.301 (7)
+         8   |      0.058      |              0.224   0.358 0.476 |    0.329     |    0.935     | 0.405 (2973)    0.284 (43)
+        20   |      0.195      |             -0.009   0.139 0.240 |    0.066     |    1.312     | 0.195 (2439)    0.100 (141)
+        64   |      0.508      |             -0.065   0.022 0.167 |    0.027     |    0.560     | 0.084 (1651)    0.025 (397)
+
+  (the objective's gap: the median of |J_world - J_simulator| / J_simulator over the windows; the norms' ratio, the
+  world model's over the simulator's; the bulk and the tail split each choice by its simulator norm over the median at
+  its place, at most 3 or past it.) READ: the world model knows the window's VALUE - within 3% over a decision, 7% over
+  eight - and not its SLOPE: over one decision, where nothing has compounded, its gradient's median cosine with the
+  exact one is 0.59, a quarter of the windows under 0.42; over the policy's own horizon of twenty, 0.145, a quarter of
+  them pointing away; over sixty-four, nothing left. Its norms are about right (0.8 to 1.3) - it is the direction it
+  gets wrong. And it is wrong in the bulk, not only in the tail: the paper's "the bulk alike, the tail apart" is the
+  better case; ours is the worse. G1 READ: PASSED, BY ITS "OR MORE" - the exact gradient is finite, matches finite
+  differences (N1's tests; every record replays to the bit), and the world model's differs from it everywhere: the
+  route has room to buy. One caution, written where it applies (N4): this is the ninth night B's world model, two
+  hours from nothing; a longer-trained one may agree better, and the comparison is worth repeating on the next
+  night's. Not built: C4 (2), the closed-loop gradient through the policy - G1 needed (1) alone.
+  THE KIT's SUPPORT (robot_latent_kit.zig, `heldTotals`): the held objective's terms by the reward's forward kernel,
+  which the probe and the kit's test both read. The quick tier green after the kit's changes (5,006 tests, 1 min 40 s).
+- Dec 9, 13:10: WHAT FOLLOWS THE GRADIENT TRACKER - A BRAINSTORM AT SIMON's ASK, in `robotgpu_plan.md`'s journal
+  (B710 to B719): the student's flow taught straight from the gradient tracker's PD targets under motion matching's
+  query, no kinematic flow first; B716 is this plan's own - the flow matched toward the gradient's action targets
+  at the student's own states. AND AN HOUR-LONG TEST ASKED FOR: there is no learner to run yet (N3, N4). Proposed:
+  the learner's core on the CPU fleet first - windows rolled and walked backwards on the cores (`rollProbe`'s loop,
+  `windowBackward`), the action's gradient clipped a sample, PODS targets, the policy regressed onto them by the
+  kit's label step - which an hour on the laptop can show learning or not, before the device's adjoint is written.
+- Dec 9, 14:40: N4a BUILT - THE LEARNER's CORE ON THE CPU's FLEET (Simon: "Do as you wish"; the hour-long test he
+  allowed needs a learner, and N3 is days away). What was built, each with its check:
+  THE FLEET's OWN STEP KEEPS A DECISION FOR ITS BACKWARD (`robot_track.StepRecording`, `Fleet.recording`): what
+  `decideRecorded` keeps of one character is kept of all of them by `Fleet.step` - on its threads, with its judging and
+  restarts - and at each decision's end, before an ended episode restarts, SuperMimic's tracking and its SOFT
+  TERMINATION with their gradients in q and v (`keepDecisionEnd`; `softTerminationGradient` is `trackingGradient`'s
+  twin). The backward works in a named task's drive scratch (`DecisionAdjointScratch.task`), so several characters
+  walk back at once.
+  THE WINDOW (`robot_track_gradient.zig`, new): every character's decisions of a round, laid [decision][character];
+  cut into PIECES where episodes ended; each piece's objective SuperMimic's equation 1 over the simulator's own
+  steps - the tracking after each decision, discounted from the piece's first, counted as far as the character lived
+  (`rbt.survivalOver`, which the device's reward already used), and a CONSTANT in place of a critic: a character alive
+  at a piece's end is credited the window's mean tracking for ever after (mean / (1 - discount)) - what a fall loses.
+  Each piece walked back by N2's `windowBackward`, the characters split among the fleet's threads; each character put
+  back where it stood. Then NablaPO's per-sample clip at 3 medians a decision (`clipRowsToMedian`) and PODS's targets,
+  a root mean square of `target_step` from the choices (0.08 raw: the paper's 0.03 rad a 29-joint action, carried to
+  Geno's 75 numbers at 0.6 rad a unit). THE GRADIENT IS THE OPEN LOOP's - PODS's own form; the closed loop's (through
+  the policy and its observation) is not built and not needed for targets.
+  THE RESIDENT LEARNER (`resident.SimulatorGradient`, `SimulatorTeacher`): with the option on, a round's `collect`
+  decisions are the window (`act` keeps each choice before its blend; the fleet's step the rest), and `train` is the
+  walk back, the targets and `regression_steps` label steps (8), each a batch of the window's choices staged straight
+  into the kit's label rows (`LatentKit.LabelRows.labels_at`, new) - nothing else trains. The lab refuses it off the
+  CPU's fleet or beside planners, phases, planning or a flow; the trainer's tripwires no longer expect the world model
+  to move under it, and its line is said beside each progress line. The state file's layout is ZSTSTA35 (one option
+  more).
+  CHECKED: (1) robot_geno, "a window of the fleet's own steps": three of Geno, two physics tasks on threads, episodes
+  capped at three decisions - the pieces fall where the episodes ended; the backward leaves every state and warm
+  start as it stood and the fleet's next decision lands where a twin's that never walked back does, TO THE BIT; each
+  piece's gradients are `windowBackward`'s over the same records, to the bit; a first decision taken again by
+  `decideRecorded` writes the record the step wrote, its end's tracking and soft termination and their gradients the
+  ones kept; the targets' root mean square distance is the step asked, none past sqrt(2) x 3 steps. (2) robot_geno,
+  "a window's objective with survival": Geno lifted 0.29 m, in flight, its soft termination 0.70, 0.47, 0.18 over
+  three decisions - the objective's slope along random directions in every choice against the gradient: -0.08938 and
+  -0.28768 by differences, -0.08948 and -0.28728 exact (0.14% of the larger). The step is 1e-1, ten times N2's: the
+  fall's sigmoid is 0.021 m wide and an f32 root height resolves 1.2e-7 m, 2e-4 of objective - at 1e-2 the
+  differences were 2% and 8% off, of a dozen such grains. MUTATED: the alive value halved - the test's last line red
+  (exact -0.047 and -0.164). (3) robot_track_resident, on the CPU twin with four of Geno: two rounds make six label
+  updates and no world model update; the last batch read back from the kit's rows is the window's choices - each
+  row's condition, action before and blended target; the policy's weights moved, the world model's are as seeded.
+  (4) robot_track_gradient's own: the clip by hand, a piece's weights by hand. Lint green; the quick tier green
+  before the lint's renames, run again after.
+  FOUND ON THE WAY: the small test humanoid cannot be walked back (`bodyStatesBackward` takes a body of one joint at
+  most), so the resident's test is on Geno; the backward needs each row's inertia the reference pose's
+  (`constraint_inertia = .reference_pose`, Geno's own setting) - the teacher refuses a fleet without it by name.
+  NOT YET: the run. The recipe is `examples/geno_lab/recipes/laptop/lt10_gradient_hour.zon` - 256 of Geno on the
+  minute, windows of 32 decisions (1.07 s), 8 regression steps of 1,024 choices, an hour. The trainer holds 4.1 GB of
+  the laptop's 8 GB of GPU memory whatever it runs, and the mean flow's three hours hold theirs until about 17:00: the
+  gradient's dry run and its hour follow them, one after the other. No critic, no closed loop, no action-rate price
+  yet: the core first, as the plan says.
+- Dec 9, 16:20: N4a's FIRST HOUR READ - IT LEARNED TO STAY UP, AND TRACKED WORSE; ITS TARGETS HELD THE EXPLORATION.
+  The hour (`zig-out/windows/ninth/gradient_dec9/01_gradient_hour`, the lt10 recipe; it ran beside the mean flow's
+  queue on the portable trainer): 1,264 rounds, 10,112 policy updates, no walk back failed, no gradient not finite.
+  THE TRAINING's FALLS, exploring: every 2.10 s at round 1, 4.0 s at 10 minutes, 5.5 s at 30, 7.0 s at 60.
+  THE WINDOW's TRACKING (SuperMimic's, of 5) fell the other way: 3.46 at round 1, 3.15 at 15 minutes, 3.05 at 30,
+  2.27 at 60 - down from minute 30 on, while the falls kept improving.
+  THE JUDGE (the policy alone, an episode ending at a fall) was best at 13 to 28 minutes - the walk 26 to 66 s a fall,
+  the run 28 s at 13 minutes - and worse after: at 60 minutes the dance 4.6 s, the get-up 4.7, the walk 4.8, the run
+  9.1. Its joints' error on the dance grew at every judgement - 0.03 rad (the servo alone), 0.10 at 5 minutes, 0.15 at
+  13, 0.18 at 28, 0.25 at 48, 0.28 at 60 - the bodies' 5.0 to 11.8 cm, the root's distance 19 to 45 cm.
+  THE LABELS' LOSS stood at 7.7e-4 to 7.8e-4 from the first round to the last: exactly the exploration's variance as
+  given - (69 x (0.1 x 0.25)^2 + 6 x (0.1 x 0.5)^2) / 75 = 7.75e-4 (the spread 0.1, the filters 0.25 and 0.5). The
+  step's own part, 5.3e-6: 0.7% of it.
+  THE DIAGNOSIS: a target was the CHOICE moved up its gradient, and a choice is the policy's action plus its
+  exploration - so 99.3% of what the regression was asked to fit was the exploration. Its mean is zero, but Adam
+  normalises every step: a gradient of noise moves the weights as far as one of signal, and the policy walked off at
+  random, steadily away from the reference. PODS improves the action the policy would give.
+  THE FIX (`robot_track_gradient.zig`, `robot_track_resident.zig`): the window keeps the policy alone beside each
+  choice (`Window.Choice.policy_alone`), written by the learner's phase 2 before the exploration is added
+  (`SimulatorTeacher.acting_policy_alone`); a target is the policy alone moved up the gradient measured at the choice -
+  the gradient still taken where the characters went. Two new measures on the trainer's second line
+  (`SimulatorTeacher.Measures`): the root mean square of the policy's own actions, offsets and stiffnesses - a drift
+  shows there - and the labels' distance at the round's start beside the device's loss at the round's last step - how
+  far the regression's steps take the policy to its targets.
+  CHECKED: robot_geno's window test with the policy alone half of each choice (each target the policy alone plus the
+  rate times its gradient, the step's root mean square from the policy alone); the resident's test (every target from
+  the policy alone, the choices 0.0996 from it - the learner's spread - and the measures the window's). MUTATED: the
+  targets from the choice again - both tests red on their targets' lines (-0.195 against -0.094; -0.0049 against
+  0.044). Lint and the quick tier green (16:14); the portable trainer built; its dry run's tripwires hold.
+  ALSO SEEN, not yet acted on: (1) the regression is weak - after the first minute, seven of a round's eight steps
+  leave 88 to 98% of the distance to the targets (5.34e-6 at the round's start, 4.7e-6 to 5.2e-6 at its last step);
+  in the very first rounds they overshoot it (6.8e-6). (2) The constant alive
+  value - the window's mean tracking over (1 - discount), 130 to 200, sixty decisions' worth - prizes staying up over
+  tracking: a character that drifts from its reference but stands is credited as one that tracks. A critic values the
+  drifted state lower; so would a smaller constant. Either may be part of the first hour's drift; the second hour,
+  with clean targets, tells them apart. (3) The training's get-up fell every 17 s at 60 minutes, the judge's every
+  4.7 s - not understood yet.
+  THE SECOND HOUR (`gradient_dec9/02_policy_alone`, the same recipe, the fixed trainer): started 16:18:21. Its first
+  rounds: the policy's own offsets 0.019 to 0.049 in two minutes, the labels' distance 5.34e-6 as asked.

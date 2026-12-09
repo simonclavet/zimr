@@ -877,9 +877,9 @@ pub fn dense_bwd_w(id: u32) void {
 // lane.
 //
 // EACH SUM IN THE UNTILED KERNEL's ORDER: the bias or zero first, then the inner index ascending, step after step - so
-// on the CPU twin, which computes each of a lane's sums straight from global memory, the results are the untiled
-// kernels' bits; on a device they differ only where a driver contracts a multiply-add differently. Where a sum's
-// numbers are read from, and when, changes no bit of it.
+// on the CPU twin, which reads a lane's numbers straight from global memory - each row's of A and each column's of B
+// once an inner index - the results are the untiled kernels' bits; on a device they differ only where a driver
+// contracts a multiply-add differently. Where a sum's numbers are read from, and when, changes no bit of it.
 //
 // THE RULES OF A BARRIER (`zn_matmul`'s): no early return - every lane walks every step and reaches every barrier, only
 // the final writes are guarded; the block's coordinates from the global id; loads masked by multiplication, not
@@ -1341,19 +1341,45 @@ inline fn blockedProduct(comptime product: BlockedProduct, id: u32) void {
             k.workgroupBarrier();
         }
     } else {
+        // THE CPU TWIN's PATH, from global memory and with no barrier: the inner indices one after another, at each the
+        // lane's numbers of A read once a row and of B once a column, and every sum of the lane added to - a row's
+        // number times a run of four columns at once - in the inner indices' order, as on a device. A row past the
+        // output is skipped, and a run all past it; a column past it in a run reads 0 (its `ok`), and no sum past the
+        // output is written (`blockedFinishFour`). A lane with no sum in the output reads nothing. T2b (Dec 9): read
+        // twice for every sum, a row's and a column's number, four of the twin's training tests took 68 s alone in
+        // Debug - the chunk code, the kinematic flow, the pose autoencoder, the resident's projected statistics - and
+        // 23 s so.
+        var rows: [dense_lane_sums]u32 = undefined;
         inline for (0..dense_lane_sums) |sum_row| {
-            const row: u32 = laneSumRow(place, @intCast(sum_row));
-            inline for (0..dense_lane_runs) |run| {
-                const first_column: u32 = laneRunColumn(place, @intCast(run));
-                inline for (0..lane_vector_numbers) |component| {
-                    const column: u32 = first_column + @as(u32, @intCast(component));
-                    const in_output: bool = row < shape.rows and column < shape.columns;
-                    if (in_output) {
-                        var inner: u32 = 0;
-                        while (inner < shape.inner) : (inner += 1) {
-                            const left: f32 = blockedLeft(product, row, inner, 1);
-                            const right: f32 = blockedRight(product, inner, column, 1);
-                            sums[sum_row * dense_lane_runs + run][component] += left * right;
+            rows[sum_row] = laneSumRow(place, @intCast(sum_row));
+        }
+        var first_columns: [dense_lane_runs]u32 = undefined;
+        inline for (0..dense_lane_runs) |run| {
+            first_columns[run] = laneRunColumn(place, @intCast(run));
+        }
+        // A lane's first row and first column are its least.
+        const has_output: bool = rows[0] < shape.rows and first_columns[0] < shape.columns;
+        const inner_count: u32 = if (has_output) shape.inner else 0;
+        var inner: u32 = 0;
+        while (inner < inner_count) : (inner += 1) {
+            var left_values: [dense_lane_sums]f32 = undefined;
+            inline for (rows, 0..) |row, sum_row| {
+                if (row < shape.rows) {
+                    left_values[sum_row] = blockedLeft(product, row, inner, 1);
+                }
+            }
+            inline for (first_columns, 0..) |first_column, run| {
+                if (first_column < shape.columns) {
+                    var right_vector: LaneVector = undefined;
+                    inline for (0..lane_vector_numbers) |component| {
+                        const column: u32 = first_column + @as(u32, @intCast(component));
+                        const column_ok: u32 = @intFromBool(column < shape.columns);
+                        right_vector[component] = blockedRight(product, inner, column, column_ok);
+                    }
+                    inline for (rows, 0..) |row, sum_row| {
+                        if (row < shape.rows) {
+                            const left_splat: LaneVector = @splat(left_values[sum_row]);
+                            sums[sum_row * dense_lane_runs + run] += left_splat * right_vector;
                         }
                     }
                 }

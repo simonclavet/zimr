@@ -1648,8 +1648,9 @@ modules it cannot fix:</p>
 <details class="src-fold" data-src="src/spv_vulkan.zig" data-decl="pub fn legalize("><summary><code>legalize</code></summary><pre><code class="zig">/// A copy of `words` that Vulkan accepts: `DepthReplacing` declared where `FragDepth` is written, vertex-stage
 /// storage buffers decorated `NonWritable`, pointer-type `ArrayStride`s dropped when nothing uses them, the Zig
 /// source language declared `Unknown`, the subgroup capabilities declared, the cooperative-matrix placeholders made the
-/// matrices of the device `options` describes - and `Linkage`, a struct holding a runtime array without `Block`, or a
-/// placeholder for a device without cooperative matrices, refused. The copy is owned (free it with `gpa.free`) and
+/// matrices of the device `options` describes, under the Vulkan memory model - and `Linkage`, a struct holding a
+/// runtime array without `Block`, a placeholder for a device without cooperative matrices, or one beside a `Coherent`
+/// or `Volatile` decoration, refused. The copy is owned (free it with `gpa.free`) and
 /// 4-byte aligned, as `vkCreateShaderModule` requires (an `@embedFile` is only byte aligned).
 /// Legalizing a legal module returns an identical copy.
 pub fn legalize(
@@ -1732,7 +1733,7 @@ pub fn legalize(
 
     // 4. The capabilities to declare: those the module's subgroup instructions and built-ins need that it does not
     // declare; and for its cooperative matrices (6, planned here), theirs and their half type's, with the extensions
-    // that bring them.
+    // that bring them, and the Vulkan memory model's (7, planned here) - its device scope's with it.
     var subgroup_needs: SubgroupCapabilitySet = .{};
     try findSubgroupCapabilities(words, &amp;subgroup_needs);
     if (usesSubgroupBuiltIn(module)) {
@@ -1740,6 +1741,13 @@ pub fn legalize(
     }
     var matrix_rewrite: MatrixRewrite = try planMatrixRewrite(gpa, words, options.matrix_halves);
     defer matrix_rewrite.deinit(gpa);
+    var memory_model_plan: ?VulkanMemoryModelPlan = null;
+    defer if (memory_model_plan) |*plan| {
+        plan.deinit(gpa);
+    };
+    if (matrix_rewrite.hasPlaceholders()) {
+        memory_model_plan = try planVulkanMemoryModel(gpa, module);
+    }
     var needed_capabilities: ArrayList(Capability) = .empty;
     defer needed_capabilities.deinit(gpa);
     for (subgroup_needs.present, 0..) |is_needed, offset| {
@@ -1760,6 +1768,11 @@ pub fn legalize(
             },
             .none =&gt; unreachable,
         }
+        try needed_capabilities.appendSlice(gpa, &amp;.{ .VulkanMemoryModel, .VulkanMemoryModelDeviceScope });
+        const has_core_memory_model: bool = words[1] &gt;= vulkan_memory_model_core_version;
+        if (!has_core_memory_model) {
+            try appendExtension(gpa, &amp;new_extensions, vulkan_memory_model_extension);
+        }
     }
     var new_capabilities: ArrayList(u32) = .empty;
     defer new_capabilities.deinit(gpa);
@@ -1772,7 +1785,8 @@ pub fn legalize(
     // 5. The copy: every instruction in order, the new ones at their sections' ends - the capabilities first of all,
     // straight after the header, the capability section being the module's first; the extensions after the last
     // capability; the matrices' half type and constants just before the first placeholder - the dropped ones skipped,
-    // the placeholders and the decorations on them among them, each placeholder replaced by its matrix type.
+    // the placeholders and the decorations on them among them, each placeholder replaced by its matrix type; under the
+    // Vulkan memory model, its declaration and every access to workgroup memory as the model needs them.
     var legal: ArrayList(u32) = .empty;
     errdefer legal.deinit(gpa);
     const added_word_count: usize = new_capabilities.items.len + new_execution_modes.items.len +
@@ -1812,6 +1826,11 @@ pub fn legalize(
             }
         }
         if (!dropped_starts.contains(instruction.start)) {
+            if (memory_model_plan) |*plan| {
+                if (try plan.appendAdjusted(gpa, &amp;legal, instruction)) {
+                    continue;
+                }
+            }
             const copy_start: usize = legal.items.len;
             try legal.appendSlice(gpa, words[instruction.start .. instruction.start + instruction.word_count]);
             // OpSource Zig becomes OpSource Unknown, in place: the same length, so every section offset holds.
@@ -2414,8 +2433,8 @@ and each feature the host enables answers something WebGPU promises or something
 /// one queue from the chosen family, enables exactly the features the host stands on - a feature the GPU merely
 /// offers is not on until it is enabled here - and, with a window, the swapchain extension; maintenance5 too, where
 /// the GPU offers it, and the tensor cores' cooperative matrices of bfloat16 where the kit's tensor-core products may
-/// run (`ComputeCapabilities.tensor_products`). The device's dispatch tables are loaded once it exists, and its queue
-/// is fetched.
+/// run (`ComputeCapabilities.tensor_products`), with the Vulkan memory model their modules run under. The device's
+/// dispatch tables are loaded once it exists, and its queue is fetched.
 fn createDevice(self: *Host) BringUpError!void {
     // One queue, at the highest priority (priorities only rank a device's queues against each other).
     const priority: f32 = 1.0;
@@ -2460,6 +2479,12 @@ fn createDevice(self: *Host) BringUpError!void {
         .shader_b_float_16_cooperative_matrix = vk.bool_true,
     };
     const tensor_chain: ?*anyopaque = if (enables_tensor_products) &amp;bfloat16_features else null;
+    // The Vulkan memory model their modules run under (`spv_vulkan.legalize`'s seventh adjustment), its device scope
+    // with it: Vulkan 1.2's features, beside the timeline semaphores.
+    if (enables_tensor_products) {
+        vulkan_12.vulkan_memory_model = vk.bool_true;
+        vulkan_12.vulkan_memory_model_device_scope = vk.bool_true;
+    }
     maintenance_5.p_next = tensor_chain;
     vulkan_13.p_next = if (enables_maintenance_5) &amp;maintenance_5 else tensor_chain;
     // WebGPU bounds-checks every buffer access; robust buffer access keeps out-of-bounds behaviour alike. Vertex

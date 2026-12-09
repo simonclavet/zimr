@@ -55,7 +55,9 @@ runs. E9, E10, E12, E14 and E15 BUILT AND CHECKED on the laptop. KL WRITTEN, TES
 label ... a drop down for dancing or being on the ground and normal"): the flow asked a state - normal, the ground,
 dance. KL5 CHOSEN LIVE on the phone; KL5.1 (the lab's flow asked any goal, continued) and KL5.2 (the page's file, the
 weights in bfloat16) WRITTEN AND CHECKED. NEXT: the tenth night, KL from scratch (`recipes/tenth_night/01_states.zon`),
-launched when Simon says; its reading by the judge's KL4 beside T5 moving (a frozen upright rollout passes KL4's
+LAUNCHED Dec 8, 23:14 (Simon: "Start the night run. Set it up so we learn as much as possible") and ENDED AT 03:28 BY
+THE CLAUDE APP's OWN UPDATE (the journal, Dec 9) - to be run again from scratch, launched outside the app; its reading
+by the judge's KL4 beside T5 moving (a frozen upright rollout passes KL4's
 normal); KL5.3, the page with the drop-down; E13; then batch 7's second part - E7, A3, E6, the rest of E5.
 `C` RESUMES at the first batch of section 4 not marked DONE; the journal (section 10) says what the last turn did.
 
@@ -423,7 +425,7 @@ THE FINDINGS. Each names what was read, why it matters, and the step that answer
       of fault.                                                                                          -> E12
   F18 THE TENSOR CORES' SPIR-V IS NOT VALID VULKAN (LT4, Dec 6): the legaliser (`spv_vulkan.zig`) declares
       CooperativeMatrixKHR without VulkanMemoryModel; the validation layer refuses it, NVIDIA's driver runs it.
-                                                                                                         -> E13
+                                                                                     -> E13, FIXED Dec 9
 
 WHAT THE REVIEW DOES NOT ASK FOR: no new abstraction, no split of the giant files, no framework over the recipes.
 The names that read oddly are history, not confusion, and stay with one line of explanation where they are declared:
@@ -1562,6 +1564,18 @@ E5 THE REPORT's NEXT READINGS, all from lines the runs already write: the come-b
    apart. On a dry run the recount equals the file's own counts. "Both read the lines N8 writes" was NOT SO for the
    returns' (LT2, Dec 6): today's lines hold two fields more (`live_asked`, `live_given`), and N8's 1,950 were dropped
    one by one, the section left out unsaid. Read by the file's own header since (`ReturnLog.fieldsHeld`).
+   BUILT Dec 9, B562 and B569. BACK BY THE LIE: a lying start's lie read from its frame of the take - the root's
+   facing at rest (`rbt.rootAxisAtRest`) turned by the root's rotation, its upward part against cos 60 degrees
+   (`track.Lie`, `lieOf`, `clipLies`) - and the returns' rows of a fallen group split by it (`returnsCountAt`'s lie).
+   Cross-checked in robot_geno by the bodies' places alone (the chest's front, spine by shoulders): the get-up take
+   lies FACE UP in all its 279 lying frames, both ways - so today's probe never samples another lie, and the split
+   waits for takes that do. THE SECONDS TO LIE STILL: the live get-ups' loop notes each body down from the round that
+   first finds it so, and counts it still the first round `isStill` says so (`DownSince`); a fallen start's first
+   period down - the lie it began in, at rest - is not counted. Its lines hold `live_stilled` and
+   `live_still_decisions`; the report's rises table a "still s" column. Three dry runs: every count 0 decisions -
+   at a round's resolution a fall settles within one round's acting, and the waits are for room (`live_waited`), not
+   for stillness. NOT BUILT, B565: the body's verdict beside the flow's for each live get-up needs records the runs do
+   not write yet (the tallies are in the rises table).
 E6 THE MACHINE: the products' milliseconds in a run's first lines (B480); the tensor cores checked from the host
    test on the 5070 before a night leans on them (B543); the queue's look at a hung trainer on Windows - the status
    file's age beside the streams (B436), rehearsed against a child that sleeps (B438); the sandbox's memory cap
@@ -1593,7 +1607,7 @@ E8 A ROLLOUT NEVER ENDS A RUN (F14). The phase keeps its rollouts raw (`writeFlo
    same to the digit.
 E9 THE RESUME CONTINUES ITS SCHEDULE (F15): a resumed phase's rate where the cosine stood at its last checkpoint, and
    no update at all when no time is left. CHECK: a short flow stopped and started again - its `flow_log.csv` rate
-   one curve. WRITTEN Dec 8, NOT YET BUILT: the checkpoint's record keeps the flow's update and its count
+   one curve. BUILT Dec 8: the checkpoint's record keeps the flow's update and its count
    (`lab.FlowResume.updates`, `planned`; an older record reads as a schedule begun again); a start after one ended
    goes on from that update - to the record's count where the recipe counts, else as many more as the time left holds
    (`resumedFlowUpdates`) - and the phase's last checkpoint marks the schedule done, so a start after it trains
@@ -1603,17 +1617,17 @@ E9 THE RESUME CONTINUES ITS SCHEDULE (F15): a resumed phase's rate where the cos
    1.4e-4 - one curve; the phase ended with its six minutes. The loss rose 0.50 to 0.57 after the start and came back
    (0.51): the optimiser's moments are not in the checkpoint - smaller than F15's, and a lead for later.
 E10 THE HOURS SHARED BY MEASURED TIME (F16): each phase's update timed after its first few, or the autoencoder's time
-   left handed to the flow. CHECK: a short flow's phases end within a minute of its hours. WRITTEN Dec 8, NOT YET
-   BUILT: a phase given hours sets the flow's count again at every progress line - the updates taken and as many more
+   left handed to the flow. CHECK: a short flow's phases end within a minute of its hours. BUILT Dec 8: a phase
+   given hours sets the flow's count again at every progress line - the updates taken and as many more
    as the phase's time left holds at the mean time its own updates have taken, curve points and checkpoints included
    (`plannedFlowUpdates`); the rate's schedule follows the count. CHECKED Dec 8: the count planned again 3184, 2890,
    2847 as the updates' own time grew; the flow 5.3 minutes, the phase its six.
 E11 THE QUEUE TELLS AN ASSERT FROM THE MACHINE (F14): a panic's exit is not a machine's failure, and is not started
-   again three times.
+   again three times. BUILT Dec 6 for the ninth night (the journal, Dec 6 22:36; its test `startVerdict`, the lab's).
 E12 A DRY RUN ROLLS THE NIGHT's SECONDS (F17): the rollouts at the recipe's length, the networks at their smallest.
    CHECK: N8's 01 dry run then says whether the small chain diverges too. SEEN ALREADY (Dec 6, E8's dry run): at
-   the dry run's 2 s, 3 of 24 get-ups from the simulated falls leave the takes, the first at 1.65 s. WRITTEN Dec 8,
-   NOT YET BUILT: `FlowReference.dryRun` keeps the recipe's `rollout_seconds` (it set 2); its test: a night's 24
+   the dry run's 2 s, 3 of 24 get-ups from the simulated falls leave the takes, the first at 1.65 s. BUILT Dec 8:
+   `FlowReference.dryRun` keeps the recipe's `rollout_seconds` (it set 2); its test: a night's 24
    rollouts of 60 s kept by its dry run, the networks small, the night's sizes laid out again from it (E15). CHECKED
    Dec 8: red on the two-second line ("expected 60, found 2"), green after; the laptop's dry run rolls 10 s.
 E13 THE TENSOR CORES' SPIR-V MADE VALID (F18, found on the laptop Dec 6): where the legaliser plans cooperative
@@ -1621,6 +1635,23 @@ E13 THE TENSOR CORES' SPIR-V MADE VALID (F18, found on the laptop Dec 6): where 
    the `vulkanMemoryModel` feature - after reading what the Vulkan model asks of the kernels themselves (no
    `Coherent` or `Volatile`, a barrier's semantics). CHECK: the laptop's dry run with the validation layer on - no
    `spirv-val` error; the products still within their bar.
+   BUILT Dec 9 (the day plan's block D) - `spv_vulkan.legalize`'s SEVENTH ADJUSTMENT. What the reading found: spirv-val
+   takes the `VulkanMemoryModel` capability only WITH the Vulkan memory model, so declaring it alone is no way out; and
+   under that model a plain load or store is private, ordered by no barrier - kompute's tiles, and the matrices loaded
+   from them, cross invocations through workgroup memory. So for a module with cooperative matrices: the memory model
+   Vulkan's; `VulkanMemoryModel` and `VulkanMemoryModelDeviceScope` declared (kompute's atomics are at Device scope);
+   every access through a pointer into workgroup memory - `OpLoad`, `OpStore`, `OpCopyMemory`, the matrices' loads and
+   stores, the pointer followed through access chains, copies, choices and calls - made `NonPrivatePointer`, as
+   glslang makes `shared`'s; a `Coherent` or `Volatile` decoration refused by name, and a matrix access of workgroup
+   memory without a stride (`MatrixAccessWithoutStride`). The device (`wgpu_vulkan`): the tensor products offered only
+   with Vulkan 1.2's `vulkanMemoryModel` and `vulkanMemoryModelDeviceScope` (`TensorProducts.no_vulkan_memory_model`
+   otherwise), both enabled with them. CHECKED: spv_vulkan's test (every access kind rewritten, a function's load left
+   private, both refusals; three mutations red); vk-host-test's kit checks on the 5060; `robotgpu-wgsl` whole, no WGSL
+   moved; THE LAPTOP's DRY RUN of the ninth night B's recipe, validation on (`zig-out/windows/ninth/night2/e13_check`):
+   the tensor products enabled, "within 7.15e-7 of their twin" as before, nine rounds, not one validation message -
+   and its CONTROL, Dec 8's trainer on the same recipe and GPU: the three spirv-val errors of F18 at
+   `vkCreateShaderModule` ("If the Shader and CooperativeMatrixKHR capabilities are declared, the VulkanMemoryModel
+   capability must also be declared").
 E14 THE FLOW's PHASES READ THE STOP FILE (found Dec 6, the ninth night's first run: a stop never ended it): at each
    log line the autoencoder and the flow look for the run's stop file and end there; the phase then keeps both
    networks and samples, measures and probes what they learned - a person's stop, or the queue's deadline, ends a
@@ -1717,6 +1748,10 @@ C3 FOUR HEADERS AS MAPS (F8): robot_track.zig, robot_track_resident.zig, robot_l
    doc had slid onto `StartNoise`; `liftAboveFloor` sat among the tests; a kit test said the kit's policy does not
    see what it applies (it does, through its block); the trainer's SuperTrack banner said the CPU acts; the kit's
    header said its data did not exist yet.
+   AND robot.zig's, Dec 9 (the day plan's B1): its 26 sections in the header, in order, each by its banner's words,
+   and a banner of its own for the stretch between the servo's backward and the pose command - THE TRACKER's
+   VOCABULARY (the action, its filters and mirror, the features, the errors and rewards with their backwards, the
+   limits, the balls' boxes), which ran on under the servo's banner. The step's adjoint named in its four places.
 C4 THE PLAN's IDS OUT OF THE COMMENTS (F8): fifteen places.
    BUILT Dec 5 in the files the nights run and their tests: robot_track (and a test's name), the learner's and the
    kit's tests, robotgpu_host, robot.zig, robot_lab (but the CPU recipe's block, which C2 removes), vk_host_test,
@@ -1728,10 +1763,34 @@ C4b THE RESEARCH FILES' IDS (found with C4): robot_latent.zig's forty labels - F
 C5 ONE OPTIONS STRUCT (F6; V61: after the ninth night): `resident.Options` saved as it is, `SavedOptions` gone;
    `lab.SuperTrackLearner` holds one for its sixty mirrored fields. CHECK: the state file's round trip; every recipe
    parses.
+   THE STATE FILE's HALF BUILT Dec 9 (the day plan's block E; D5, new layout only): `SavedOptions` and its three
+   hand-placed padding words gone; the options written straight after the header field by field in the order
+   `Options` declares them - a number its size, a bool a byte, a choice its tag - by one writer and one reader
+   (`writeSavedOptions`, `readSavedOptions`), a bool other than 0 or 1 or a tag naming no value refused, never made a
+   value; the layout ZSTSTA34, an older file refused by its magic. `Phases` and `PlanningSettings` no longer extern;
+   their own padding fields kept, because sixteen run files written so far name them (`GenoRun.write` writes every
+   field). CHECKED: a test of the options' bytes (read back the same, written whole over two fillings, both refusals
+   by place found from the bytes; mutations: a bool's check and floats written as zeros red on the test's own line,
+   the tag's check dropped crashes on the very conversion it guards, "invalid enum value"); the resume test with its
+   offsets from the numbers' start; the trainer's roots (604 passed); the ninth night B's recipe dry-run by the
+   trainer before C5 and after on the laptop - ALL 22 TABLES THE SAME, the state file ZSTSTA34 and 11 bytes shorter,
+   the padding words exactly. Also read from it: THE 5060 REPEATS ITSELF ON THE TRACKER's PATH (E4's open half), two
+   builds' digits the same.
+   THE LEARNER's HALF NOT DONE - a question for Simon (the day plan, block E): the recipes are parsed straight into
+   `lab.SuperTrackLearner` (`std.zon.parse`), so one `Options` inside it changes every recipe's syntax
+   (`.supertrack = .{ .options = .{ ... } }`) and every run.zon written so far - the kept digits, the nights'
+   folders the probe and `--report` read - would stop parsing. The mirroring today is checked both ways when the file
+   compiles. Recommended: keep it.
 C6 THE DORMANT PATHS (F7; V62): each marked in its doc now - "dormant: no recipe since the fifth night turns this
    on". Removal is Simon's call, proposed after L5 and L3 are read: FPO and the planners' distillation on the action
    flow, the one-step planner and scorer, the dense tanh world form, SuperTrack's distance as the default objective.
    NEVER REMOVED: the skip model's kit, the action filter, the stiffness in the action - first class.
+   BUILT Dec 9 (the day plan's B3), docs only: "DORMANT: no night since the fifth has used it (robotgpu_plan.md
+   2.10, C6) - kept until Simon decides" on the action flow's `Teacher` (FlowDPG, the planners' distillation, FPO)
+   and `FpoSettings`, `TrackingScorer`, `TrackingPlanner`, `WorldModelForm.dense_tanh` and
+   `PolicyObjective.supertrack_distance` (the default there; the foundation scores by `super_mimic_reward`).
+   CHECKED, not assumed: every `.planning` in the sixth to tenth nights' recipes sits inside `.teacher` - the device's
+   planners, on the simulator's physics - and none sets the learner's own `planning`, which builds `TrackingPlanner`.
 C7 ONE TABLE FOR A POSE COMMAND's RANGES (F10; B636), written from `rbt.poseCommandRange` when the tracking is set;
    due when a whole fleet is commanded by pose (S6, N3), not for a lane of a sixteenth.
 BANK C
@@ -1773,16 +1832,32 @@ BANK C
        flow - read by index wherever a file is written or read. A struct of named counts, written as its counts in
        field order, would give each count its field's name, and a feature its field at the end (the shape's "grows at
        its end" rule, kept by the order). With C2.
+       BUILT Dec 9: `character_flow_kit.KinematicFlowShape` (seven counts) and `CodeFlowShape` (nine), each
+       `weightShape`'s return; `counts()` the file's array in field order (`shapeCounts`), so a file written before
+       reads as it did. The two places a count was reached by its index go by name: the stateless form's goal width,
+       the plain flow's three switches. A test pins each shape's order (two fields swapped: red on its own line).
   NEW (Dec 6, with C2):
   B698 A RUN's DIFFERENCES FROM THE FOUNDATION, SAID. At a run's start the trainer says, one line, every setting its
        learner changes from the foundation (a loop over `SuperTrackLearner`'s fields against its defaults), and the
        night's report lists each run's - so a line copied wrong into a recipe shows the night it runs, not after.
+       BUILT Dec 9: `lab.writeFoundationDifferences` - every setting by its path (`flow.student`), its value and the
+       foundation's in brackets, a nested setting compared field by field, a string by its characters. Said first in
+       `runSuperTrack`; listed for each SuperTrack run after the report's table of runs. Seen at a dry run's start: 14
+       settings, the dry run's sizes among the recipe's three. Its test reads the eighth night's tracker (one
+       setting, its start) and a learner changed by hand; the nested path dropped: red on its own line.
   B699 THE PHONE's LEARNER, THE FOUNDATION SMALLER. The training page's learner differs from the night's in some
        thirty settings, its loss and its filter among them; the foundation scaled down - only its sizes and its fleet
        changed - would make what a phone learns say something about the night's recipe.
   B700 A FLOW-ALONE RUN NAMES NO TRACKER. N8's 01 and 04 name a SuperTrack learner they never train, to size the
        fleet their probes simulate; the run's fleet settings its own, under the flow, would make such a recipe say
        only what it uses - and its parse would not move when the tracker's defaults do.
+       BUILT Dec 9, AND ITS PREMISE CORRECTED: a flow alone's run reads nothing of its learner today
+       (`runFlowAlone`, `runFlowPhase`, the get-ups' probes: no fleet, no learner; only `controls.dense_products`), so
+       the line only chose the learner's kind. `GenoRun.problem` now asks a flow alone for its database's and its
+       flow's problems and nothing of a learner - a recipe of one names none, and a tracked database, the tracker's
+       switch, no longer refuses it. The fourteen recipes that ran with the line are left as they ran (the eighth
+       night's test pins them); the next flow alone leaves it out. Its test: the eighth night's chunk flow with the
+       line taken out of its text reads, is taken, and its task is the recipe's; the early return removed: red.
 
 ### Track J - the skip model (PARKED since Dec 1, V51; first class, its kit kept)
 
@@ -2609,3 +2684,111 @@ THE OLDER PLANS: `archive/robotgpu_plan_v1.md` to `_v6.md`; `archive/rl_track_pl
     N0-N6 with gates G1 (the CPU adjoint's measurement on our task), G2 (the device's twin) and G3 (a night against the
     world model). D1-D6 answered one at a time; FINAL (Simon: "Agree, plan final"), not started. This plan's
     tracks unchanged meanwhile.
+  - ∇MIMIC UNDER WAY (Dec 8, 21:10-22:13; Simon: "Go. Proceed carefully, review as you go. Take your time"; "Dont
+    start the night run just yet. We need to focus on nablamimic for the next 2 hours"): N0, N1a, N1b, N1c done, N1d's
+    two pure pieces - its own journal (`nablamimic_plan.md`, section 7). Pushed with the whole tree (Simon: "Everything
+    to main with a commit message saying just: more"): d6c617ee.
+  - 23:14 THE TENTH NIGHT LAUNCHED on the laptop (Simon: "Start the night run. Set it up so we learn as much as
+    possible"): `tenth_night_states` as dry-run at 17:40, the bench's trainer of 17:33 - KL from scratch, 7 h, its
+    24 rollouts asked in fours and the get-up probes. Two things added for what the night can teach, its training
+    untouched: THE GPU's STATE every five minutes all night (`gpu_log.csv`: its clocks, heat, power, use and the
+    reasons its clocks drop - a slow stretch explained), by `gpu_log_tenth.bat`, started by hand at 23:16 in place of
+    the launch script's own logger - an nvidia-smi looping with -l 300 -f holds its lines in a buffer and loses them
+    all when stopped (seen in the scratchpad: 0 bytes after six samples, and after a forced stop), so each sample is
+    now written by one that exits, and the logger stops itself once no trainer runs (the running bench script left
+    as launched - cmd reads a batch file from disk as it goes - its old line logging nothing; the recipe folder's copy
+    starts the new logger); its first line, 23:16: 99% busy, 50 C, 23.9 W, the clocks held by the software power cap
+    (0x4) from the start. And
+    AFTER THE RUN its flow kept for the lab and the phone's page by the trainer of 19:25, the one with KL5.2, copied
+    beside it (`geno_trainer_keep.exe --keep-flow`: flow_kept.zon, flow_bind.bvh, flow_page.zflow, about 67 MB;
+    nothing trained) - checked on a copy of the dry run's flow at 23:13 with the night's own command (18 s). The judge
+    (`flow_judge`) is the flow-player branch's, its build there of 08:35 older than KL4: it reads the night in the
+    morning, built anew. At 23:15 the device's kernels matched their twin (6.08e-6), the tensor cores within their
+    bar, the takes read. The night's end by its plan: 7 h of training, then the rollouts, probes and the flow kept -
+    about 06:50.
+  - Dec 9, 07:25 THE TENTH NIGHT ENDED AT 03:28, 251 of its 420 minutes in (the flow at update 141,000 of about
+    248,000), BY THE CLAUDE DESKTOP APP's UPDATE: at 03:28:29 its package went from 18.35363.2.0 to 18.57950.0.0 with
+    `ForceApplicationShutdownOption` - "TerminateApplications successful" (the AppX deployment log) - and the night,
+    started from this session's shell, ran inside the app's processes: the queue, the run and the GPU's logger ended
+    with it, mid-update, the launch script never reaching its end (no kept flow, no gpu_after). Had it lived, WINDOWS
+    UPDATE would have ended it at 04:26 (MoUsoCoreWorker's restart for an AMD system driver and the OS build 26300),
+    and again at 06:47-06:52. What it left: its 03:10 checkpoint (`flow_resume.zon`, update 130,500, and flow.znet) and
+    its curve - every half hour the toes' slip 3.32 -> 0.87 cm, the jitter 2.13 -> 0.58 cm, the contact share 0.53 ->
+    0.83, the loss 0.645 -> 0.25; no rollout, no probe, no judge. NEXT TIME: launched by Windows' task scheduler,
+    outside the app, and Windows Update paused for the night - both Simon's to allow.
+    THE GPU's LOG's FINDING: 42 of its 51 samples held by the SOFTWARE POWER CAP (0x4) at about 24 W and 1.5-1.7 GHz -
+    the card's limit 95 W, its clocks to 3.09 GHz - 7 idle at the curve's half-hourly measures (P8, on the CPU), and 2,
+    at 02:51 and 02:56, uncapped at 2.76 GHz and 63.7 W: FROM 02:48 TO 03:00 THE FLOW's UPDATES TOOK 57.6 ms, against
+    90.0 all night (the median of 281 stretches of 500, the 10th and 90th percentiles 90.0 and 91.2) - 1.56 times the
+    work for the same hours. Not Windows Update's: the 21:05 start measured 94.2 ms an update and the day's dry runs
+    about 101. What holds the cap, and what lifted it at 02:48, not known yet - the laptop's power mode first.
+- Dec 9, 08:45: C6 BUILT AND robot.zig's HEADER A MAP (the day plan's block B; C3 and C6 above say what). The
+  robot-mocap tutorial's `Fleet` fold and reference regenerated (`doc_folds --fix`, that page alone): N1d's methods
+  and types had left them stale, which doc-sync caught. robot.zig's tests (205), the tutorials' sync and folds green.
+- Dec 9, 09:55: E13 BUILT AND CHECKED (the day plan's block D; E13 above says what and how). F18 fixed: the tensor
+  cores' modules run under the Vulkan memory model, their workgroup accesses non-private; the laptop's dry run with the
+  validation layer on is silent where Dec 8's trainer, its control, shows F18's three errors. The gpu-compute
+  tutorial's `ComputeCapabilities` fold regenerated (the new reason).
+- Dec 9, 10:35: C5's STATE FILE HALF BUILT AND CHECKED (the day plan's block E; C5 above). The learner's half left
+  as a question for Simon: it would change every recipe's syntax.
+- Dec 9, 11:40: E5's B562 AND B569 BUILT (the day plan's block G; E5 above says what and the three dry runs'
+  reading). B565 left: it needs new records.
+- Dec 9, 11:40: T2b CONTINUED (the day plan's block I; the test plan's journal): the weighted PCA's `eigh` by rows,
+  the kit twin's blocked products reading each row's and column's number once an inner index, Newton's Hessian and
+  Cholesky by rows - each the same bits - and two tests' own sizes; the quick tier 2 min 22 s to 2 min 7 s, its
+  tests' time 989 s to 761 s.
+- Dec 9, 12:50: B698, B700 AND B694 BUILT (the day plan's list for tomorrow, begun early; each entry above says
+  what). robot_lab's 183 tests, character_flow's and gpu_learn's green; the trainer built; the 60 rules clean. A
+  build stopped mid-link left the cache claiming a trainer it did not hold (`FileNotFound` at install): its manifest
+  and its folder removed together, the one broken entry, and the build made it again.
+- Dec 9, 13:10: BRAINSTORM, AT SIMON's ASK - THE STUDENT STRAIGHT FROM THE GRADIENT TRACKER's TARGETS, NO KINEMATIC
+  FLOW FIRST (Simon: "learning a full pdcontrol target pose from the pdtargets we get when running nablamimic. The
+  condition in the flow would be the motion matching current pose and desired trajectory. If we have good simple
+  teacher anim+offset trajectories from vanilla nablamimic offset policy, we can just learn the flow from that?
+  Without learning a kinematic flow in advance?"). THE ANSWER IN SHORT: yes, for whatever the takes and their blends
+  cover - it is the known recipe of a tracker distilled into a generative student under a sparse goal (PDP's noisy
+  state and clean action; MaskedMimic's masked goal; DReCon's motion matching and offset policy, here in one network)
+  and it is GOAL II's navigator reached directly: Tracks K and H and the world model leave the critical path. What
+  it must get right: the query's coverage, the student's own states, and coherence in time; what the takes cannot
+  give is a get-up from another lie (all 279 lying frames of the get-up take face up, B562). Nothing built; the
+  ideas, for Simon to choose among:
+  B710 THE QUERY STUDENT. Today's student with one thing changed: its condition, from the reference's whole pose a
+       decision ahead to motion matching's query - the wanted root path at three horizons seen from the body's own
+       root, its facing and speed, the state's label (KL's). Its data the tracker's clean PD targets under noisy
+       states, which the pose ring already keeps. An existing tracker can teach it: the idea is testable before
+       the gradient's learner exists.
+  B711 CHUNKS OF TARGETS. The flow writes the next 4 to 8 decisions' PD targets, asked again each chunk: coherence
+       under a sparse query, as the chunk code flow has it for frames; the filter blends a chunk's first target.
+  B712 THE MASKED GOAL. One student, its goal thinned at random a row: the whole reference pose, the root path and
+       the feet, the root path alone, nothing. Tracking and navigating in the same weights; the dense rows keep the
+       signal sharp early. The rise goal's dropout is the mechanism.
+  B713 THE QUERY THAT POINTS BACK. The query from where the reference is, seen from the SIMULATED root: pushed off
+       its path, the body is told so, and the teacher's recoveries become the lesson (N2's home that moves).
+  B714 MOTION MATCHING MAKES THE REFERENCES. Plain motion matching over the 48 minutes, driven by random wanted
+       paths; the tracker follows what it stitches; the student's data then covers the query's space, transitions
+       among takes included. No training, deterministic, inspectable - DReCon's first stage in place of Track K
+       as the prerequisite. Its cheapest form: the fleet's own reference blends and skips, at random.
+  B715 THE STATE-ACTION FLOW. The flow writes the next frames' poses beside the PD targets (Diffuse-CLoC). Trained
+       on the teacher's physical rollouts, its kinematic half is a motion model of motion that happened in the
+       physics - a kinematic flow not trained first - and its poses can be checked or chosen among before acting.
+  B716 THE GRADIENT AS THE TEACHER. The gradient learner regresses its policy onto y = a + eta dJ/da; flow matching
+       is a regression onto targets. So the student's flow is matched toward y at the student's OWN states, under
+       the sparse condition, each training world still carrying a clip for its objective and its query: no
+       teacher network, no gap between the teacher's states and the student's. After N4; the vanilla offset
+       tracker first is the low-risk road.
+  B717 GET-UPS WITH NO KINEMATIC FLOW. (a) the gradient writes them: trajectories optimised through the simulator
+       from random lies toward standing, no reference; what rises is kept as data. (b) the physics chooses, as
+       now. (c) takes that begin in other lies. A flow trained on one lie has no more to give than the takes.
+  B718 THE NOISE HELD ALONG A MOTION: the student's noise drifting slowly from chunk to chunk, so the gait it chose
+       is the gait it keeps (B306's noise as a command).
+  B719 THE STUDENT A MEAN FLOW FROM THE START: one jump a decision, if the mean flow's hour (below) holds.
+  THE LADDER PROPOSED, cheapest first: (1) B710 with B713 on an existing tracker, an hour - does a sparse query
+  teach a PD-target flow at all on our stack; (2) the vanilla gradient tracker, on the CPU fleet first - the
+  hour-long test Simon asked for and the better teacher; (3) B714, B711, B712 as the student's coverage and
+  coherence ask for them; (4) B716 once N4 stands; (5) B717. Track K is not dropped: off the critical path, an
+  augmenter later, and the page's flow.
+- Dec 9, 13:10: THE MEAN FLOW's HOUR, PREPARED (Simon: "you can run hour long tests to see if our new code for mean
+  flow and nablamimic works"). Three flow-alone runs of an hour each on the ninth night's takes, alike but for the
+  network: the plain chunk flow at 4 Euler steps, the improved mean flow at one jump, the mean flow with the goal's
+  gain a column (`recipes/laptop/lt7`, `lt8`, `lt9`; `ninth/meanflow_dec9/`) - the first flow-alone recipes that name
+  no learner (B700). The queue's dry run first; a doubled brace in the generated recipes was refused by it at once.

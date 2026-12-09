@@ -469,6 +469,8 @@ pub const robot_gym = @import("robot_gym.zig");
 // its fleet, the residual policy's observation and controller, and the PPO trainer on the kit.
 pub const robot_dance = @import("robot_dance.zig");
 pub const robot_track = @import("robot_track.zig");
+/// The simulator's gradient as a teacher (NablaMimic on the CPU's fleet): a window walked back, clipped, made targets.
+pub const robot_track_gradient = @import("robot_track_gradient.zig");
 pub const robot_policy = @import("robot_policy.zig");
 pub const robot_ppo_track = @import("robot_ppo_track.zig");
 /// The latent world model and its normaliser - a page needs the normaliser to build a learner.

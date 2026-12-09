@@ -32,6 +32,15 @@
 //!      sums' in f32, at subgroup scope - declares the constants and the half type that names, the capabilities and
 //!      the extensions, and drops any decoration on the placeholder. A module with placeholders is refused for a
 //!      device that offers no cooperative matrices. Native only, as the subgroups.
+//!   7. THE VULKAN MEMORY MODEL, where cooperative matrices are: Vulkan takes a module declaring them only with the
+//!      `VulkanMemoryModel` capability (VUID-VkShaderModuleCreateInfo-pCode-08737), and spirv-val takes that
+//!      capability only with that memory model. So such a module's memory model becomes Vulkan's, with the capability
+//!      and its device scope's (kompute's atomics are at Device scope) - and since under that model a plain load or
+//!      store is PRIVATE, ordered by no barrier, every access through a pointer into workgroup memory (the tiles a
+//!      workgroup's invocations share across a barrier, and the matrices loaded from them) is made
+//!      `NonPrivatePointer`, as glslang makes a `shared` variable's (`VulkanMemoryModelPlan`). kompute's barriers are
+//!      acquire-release and its atomics relaxed, both what the model takes; a `Coherent` or `Volatile` decoration,
+//!      which it forbids, is refused.
 //!
 //! And three refusals, each by name: `Capability Linkage`, which marks a module that is not a complete program (some
 //! compiler versions emit it on every module); a vertex shader that writes a storage buffer; and a struct holding a
@@ -105,6 +114,13 @@ pub const Error = error{
     /// The module holds cooperative-matrix placeholders (`MatrixPlaceholders`) and the device it is legalized for
     /// offers no cooperative matrices (`LegalizeOptions.matrix_halves` is `.none`): its kernels cannot run there.
     CooperativeMatrixUnoffered,
+    /// A module with cooperative matrices, which runs under the Vulkan memory model (`legalize`'s seventh adjustment),
+    /// decorates something `Coherent` or `Volatile` - which that model forbids - or declares a memory model other than
+    /// GLSL450's or Vulkan's.
+    MemoryModelUnsupported,
+    /// A cooperative matrix loaded from or stored to workgroup memory without a stride, which a memory operand - its
+    /// `NonPrivatePointer` (`legalize`'s seventh adjustment) - can only follow.
+    MatrixAccessWithoutStride,
     /// `reflect` was asked for an entry point the module does not have.
     NoSuchEntryPoint,
     OutOfMemory,
@@ -117,6 +133,13 @@ pub const Error = error{
 /// `Unknown` instead - the value every validator accepts.
 const source_language_zig: u32 = 12;
 const source_language_unknown: u32 = 0;
+
+/// `OpMemoryModel`'s memory models this file reads and writes: GLSL450's, the compiler's, and Vulkan's (`legalize`'s
+/// seventh adjustment). Vulkan's is core in SPIR-V 1.5; an earlier module names its extension.
+const memory_model_glsl450: u32 = 1;
+const memory_model_vulkan: u32 = 3;
+const vulkan_memory_model_core_version: u32 = 0x0001_0500;
+const vulkan_memory_model_extension: []const u8 = "SPV_KHR_vulkan_memory_model";
 
 pub const Op = enum(u16) {
     SourceContinued = 2,
@@ -147,6 +170,7 @@ pub const Op = enum(u16) {
     FunctionParameter = 55,
     FunctionCall = 57,
     Variable = 59,
+    Load = 61,
     Store = 62,
     CopyMemory = 63,
     AccessChain = 65,
@@ -159,9 +183,12 @@ pub const Op = enum(u16) {
     GroupDecorate = 74,
     GroupMemberDecorate = 75,
     CopyObject = 83,
+    Bitcast = 124,
+    Select = 169,
     AtomicStore = 228,
     AtomicExchange = 229,
     AtomicXor = 242,
+    Phi = 245,
     LoopMerge = 246,
     SelectionMerge = 247,
     BranchConditional = 250,
@@ -193,18 +220,27 @@ pub const Capability = enum(u32) {
     GroupNonUniformQuad = 68,
     BFloat16TypeKHR = 5116,
     BFloat16CooperativeMatrixKHR = 5118,
+    VulkanMemoryModel = 5345,
+    VulkanMemoryModelDeviceScope = 5346,
     CooperativeMatrixKHR = 6022,
     _,
 
     /// Whether a native module may declare this capability: `Shader`, the subgroup family kompute's subgroup operations
-    /// need (`findSubgroupCapabilities`), and what its cooperative matrices need (`legalize`'s sixth adjustment).
+    /// need (`findSubgroupCapabilities`), and what its cooperative matrices need (`legalize`'s sixth and seventh
+    /// adjustments).
     pub fn isAllowed(capability: Capability) bool {
         const value: u32 = @backingInt(capability);
         const first_subgroup_value: u32 = @backingInt(Capability.GroupNonUniform);
         const last_subgroup_value: u32 = @backingInt(Capability.GroupNonUniformQuad);
         const is_subgroup_capability: bool = value >= first_subgroup_value and value <= last_subgroup_value;
         const is_matrix_capability: bool = switch (capability) {
-            .CooperativeMatrixKHR, .Float16, .BFloat16TypeKHR, .BFloat16CooperativeMatrixKHR => true,
+            .CooperativeMatrixKHR,
+            .Float16,
+            .BFloat16TypeKHR,
+            .BFloat16CooperativeMatrixKHR,
+            .VulkanMemoryModel,
+            .VulkanMemoryModelDeviceScope,
+            => true,
             else => false,
         };
         return capability == .Shader or is_subgroup_capability or is_matrix_capability;
@@ -244,6 +280,8 @@ pub const Decoration = enum(u32) {
     BufferBlock = 3,
     ArrayStride = 6,
     BuiltIn = 11,
+    Volatile = 21,
+    Coherent = 23,
     NonWritable = 24,
     Location = 30,
     Binding = 33,
@@ -1505,11 +1543,174 @@ fn appendExtension(gpa: Allocator, out: *ArrayList(u32), name: []const u8) Error
     @memcpy(string_bytes[0..name.len], name);
 }
 
+/// THE MEMORY OPERANDS' BITS this file reads and sets (SPIR-V's `MemoryAccess`): those that bring an operand of their
+/// own after the mask - an alignment, a scope each - and the one that makes an access non-private under the Vulkan
+/// memory model (`legalize`'s seventh adjustment).
+const MemoryAccess = struct {
+    const aligned: u32 = 0x2;
+    const make_pointer_available: u32 = 0x8;
+    const make_pointer_visible: u32 = 0x10;
+    const non_private_pointer: u32 = 0x20;
+
+    /// How many words a mask of `mask` takes with the operands its bits bring.
+    fn wordsOf(mask: u32) usize {
+        var words: usize = 1;
+        for ([_]u32{ aligned, make_pointer_available, make_pointer_visible }) |bit_with_operand| {
+            words += @intFromBool(mask & bit_with_operand != 0);
+        }
+        return words;
+    }
+};
+
+/// WHERE A MEMORY ACCESS's OPERANDS ARE (`VulkanMemoryModelPlan.appendAdjusted`): its pointer operands' places, where
+/// its first mask goes, and how many masks it may hold - two for `OpCopyMemory` (the target's, then the source's).
+const AccessOperands = struct {
+    pointers: []const usize,
+    mask_at: usize,
+    most_masks: usize = 1,
+};
+
+/// THE SEVENTH ADJUSTMENT, PLANNED (`legalize`, for a module with cooperative matrices): the pointers into workgroup
+/// memory - every id whose type is a pointer of that storage class: a variable, an access chain into one, a function's
+/// parameter or result, a copy, a choice between two, a bitcast - whose loads and stores become non-private.
+const VulkanMemoryModelPlan = struct {
+    /// The module's words, which each instruction is copied from.
+    words: []const u32,
+    workgroup_pointers: AutoHashMapUnmanaged(u32, void) = .empty,
+
+    fn deinit(plan: *VulkanMemoryModelPlan, gpa: Allocator) void {
+        plan.workgroup_pointers.deinit(gpa);
+    }
+
+    /// `instruction` written into `out` as the Vulkan memory model needs it, and true; false, nothing written, for one
+    /// it leaves as it is. `OpMemoryModel` names Vulkan's; a load or a store through a workgroup pointer - a
+    /// cooperative matrix's too - gains `NonPrivatePointer`, in each mask it has or in a mask of its own after its last
+    /// operand.
+    fn appendAdjusted(
+        plan: *const VulkanMemoryModelPlan,
+        gpa: Allocator,
+        out: *ArrayList(u32),
+        instruction: Instruction,
+    ) Error!bool {
+        const access: AccessOperands = switch (instruction.op) {
+            .MemoryModel => {
+                const memory_model_word: usize = out.items.len + 2;
+                try out.appendSlice(gpa, plan.wordsOf(instruction));
+                out.items[memory_model_word] = memory_model_vulkan;
+                return true;
+            },
+            .Load => .{ .pointers = &.{2}, .mask_at = 3 },
+            .Store => .{ .pointers = &.{0}, .mask_at = 2 },
+            .CopyMemory => .{ .pointers = &.{ 0, 1 }, .mask_at = 2, .most_masks = 2 },
+            // The pointer, the layout, the stride, then the memory operand.
+            .CooperativeMatrixLoadKHR => .{ .pointers = &.{2}, .mask_at = 5 },
+            .CooperativeMatrixStoreKHR => .{ .pointers = &.{0}, .mask_at = 4 },
+            else => return false,
+        };
+        const operands: []const u32 = instruction.operands;
+        var reaches_workgroup: bool = false;
+        for (access.pointers) |pointer_at| {
+            const is_workgroup: bool =
+                pointer_at < operands.len and plan.workgroup_pointers.contains(operands[pointer_at]);
+            reaches_workgroup = reaches_workgroup or is_workgroup;
+        }
+        if (!reaches_workgroup) {
+            return false;
+        }
+        if (operands.len < access.mask_at) {
+            return Error.MatrixAccessWithoutStride;
+        }
+        const start: usize = out.items.len;
+        try out.appendSlice(gpa, plan.wordsOf(instruction));
+        const has_mask: bool = operands.len > access.mask_at;
+        if (!has_mask) {
+            // A mask of its own after the last operand: the instruction one word longer.
+            try out.append(gpa, MemoryAccess.non_private_pointer);
+            out.items[start] = instructionHead(instruction.op, @intCast(instruction.word_count + 1));
+            return true;
+        }
+        var mask_at: usize = access.mask_at;
+        for (0..access.most_masks) |_| {
+            if (mask_at >= operands.len) {
+                break;
+            }
+            const mask: u32 = operands[mask_at];
+            out.items[start + 1 + mask_at] = mask | MemoryAccess.non_private_pointer;
+            mask_at += MemoryAccess.wordsOf(mask);
+        }
+        return true;
+    }
+
+    /// The words of `instruction`, an instruction of the plan's module: its head and its operands, as they stand.
+    fn wordsOf(plan: *const VulkanMemoryModelPlan, instruction: Instruction) []const u32 {
+        return plan.words[instruction.start..][0..instruction.word_count];
+    }
+};
+
+/// The seventh adjustment's plan for `module` (`VulkanMemoryModelPlan`) - or its refusal, by name: a `Coherent` or
+/// `Volatile` decoration, or a memory model neither GLSL450's nor Vulkan's (`Error.MemoryModelUnsupported`).
+fn planVulkanMemoryModel(gpa: Allocator, module: Module) Error!VulkanMemoryModelPlan {
+    var plan: VulkanMemoryModelPlan = .{ .words = module.words };
+    errdefer plan.deinit(gpa);
+    var reader: InstructionReader = try .init(module.words);
+    while (try reader.next()) |instruction| {
+        const operands: []const u32 = instruction.operands;
+        switch (instruction.op) {
+            .MemoryModel => {
+                const model: u32 = if (operands.len >= 2) operands[1] else 0;
+                const is_known_model: bool = model == memory_model_glsl450 or model == memory_model_vulkan;
+                if (!is_known_model) {
+                    return Error.MemoryModelUnsupported;
+                }
+            },
+            .Decorate, .MemberDecorate => {
+                const decoration_at: usize = if (instruction.op == .Decorate) 1 else 2;
+                if (operands.len <= decoration_at) {
+                    continue;
+                }
+                const decoration: Decoration = @fromBackingInt(operands[decoration_at]);
+                const is_forbidden: bool = decoration == .Coherent or decoration == .Volatile;
+                if (is_forbidden) {
+                    return Error.MemoryModelUnsupported;
+                }
+            },
+            // Every instruction that may make a pointer: its result type, then its result.
+            .Variable,
+            .AccessChain,
+            .InBoundsAccessChain,
+            .PtrAccessChain,
+            .InBoundsPtrAccessChain,
+            .FunctionParameter,
+            .FunctionCall,
+            .CopyObject,
+            .Phi,
+            .Select,
+            .Bitcast,
+            .Load,
+            => {
+                if (operands.len < 2) {
+                    continue;
+                }
+                const result_type: Instruction = module.types.get(operands[0]) orelse continue;
+                const workgroup_class: u32 = @backingInt(StorageClass.Workgroup);
+                const is_workgroup_pointer: bool = result_type.op == .TypePointer and
+                    result_type.operands.len >= 2 and result_type.operands[1] == workgroup_class;
+                if (is_workgroup_pointer) {
+                    try plan.workgroup_pointers.put(gpa, operands[1], {});
+                }
+            },
+            else => {},
+        }
+    }
+    return plan;
+}
+
 /// A copy of `words` that Vulkan accepts: `DepthReplacing` declared where `FragDepth` is written, vertex-stage
 /// storage buffers decorated `NonWritable`, pointer-type `ArrayStride`s dropped when nothing uses them, the Zig
 /// source language declared `Unknown`, the subgroup capabilities declared, the cooperative-matrix placeholders made the
-/// matrices of the device `options` describes - and `Linkage`, a struct holding a runtime array without `Block`, or a
-/// placeholder for a device without cooperative matrices, refused. The copy is owned (free it with `gpa.free`) and
+/// matrices of the device `options` describes, under the Vulkan memory model - and `Linkage`, a struct holding a
+/// runtime array without `Block`, a placeholder for a device without cooperative matrices, or one beside a `Coherent`
+/// or `Volatile` decoration, refused. The copy is owned (free it with `gpa.free`) and
 /// 4-byte aligned, as `vkCreateShaderModule` requires (an `@embedFile` is only byte aligned).
 /// Legalizing a legal module returns an identical copy.
 pub fn legalize(
@@ -1592,7 +1793,7 @@ pub fn legalize(
 
     // 4. The capabilities to declare: those the module's subgroup instructions and built-ins need that it does not
     // declare; and for its cooperative matrices (6, planned here), theirs and their half type's, with the extensions
-    // that bring them.
+    // that bring them, and the Vulkan memory model's (7, planned here) - its device scope's with it.
     var subgroup_needs: SubgroupCapabilitySet = .{};
     try findSubgroupCapabilities(words, &subgroup_needs);
     if (usesSubgroupBuiltIn(module)) {
@@ -1600,6 +1801,13 @@ pub fn legalize(
     }
     var matrix_rewrite: MatrixRewrite = try planMatrixRewrite(gpa, words, options.matrix_halves);
     defer matrix_rewrite.deinit(gpa);
+    var memory_model_plan: ?VulkanMemoryModelPlan = null;
+    defer if (memory_model_plan) |*plan| {
+        plan.deinit(gpa);
+    };
+    if (matrix_rewrite.hasPlaceholders()) {
+        memory_model_plan = try planVulkanMemoryModel(gpa, module);
+    }
     var needed_capabilities: ArrayList(Capability) = .empty;
     defer needed_capabilities.deinit(gpa);
     for (subgroup_needs.present, 0..) |is_needed, offset| {
@@ -1620,6 +1828,11 @@ pub fn legalize(
             },
             .none => unreachable,
         }
+        try needed_capabilities.appendSlice(gpa, &.{ .VulkanMemoryModel, .VulkanMemoryModelDeviceScope });
+        const has_core_memory_model: bool = words[1] >= vulkan_memory_model_core_version;
+        if (!has_core_memory_model) {
+            try appendExtension(gpa, &new_extensions, vulkan_memory_model_extension);
+        }
     }
     var new_capabilities: ArrayList(u32) = .empty;
     defer new_capabilities.deinit(gpa);
@@ -1632,7 +1845,8 @@ pub fn legalize(
     // 5. The copy: every instruction in order, the new ones at their sections' ends - the capabilities first of all,
     // straight after the header, the capability section being the module's first; the extensions after the last
     // capability; the matrices' half type and constants just before the first placeholder - the dropped ones skipped,
-    // the placeholders and the decorations on them among them, each placeholder replaced by its matrix type.
+    // the placeholders and the decorations on them among them, each placeholder replaced by its matrix type; under the
+    // Vulkan memory model, its declaration and every access to workgroup memory as the model needs them.
     var legal: ArrayList(u32) = .empty;
     errdefer legal.deinit(gpa);
     const added_word_count: usize = new_capabilities.items.len + new_execution_modes.items.len +
@@ -1672,6 +1886,11 @@ pub fn legalize(
             }
         }
         if (!dropped_starts.contains(instruction.start)) {
+            if (memory_model_plan) |*plan| {
+                if (try plan.appendAdjusted(gpa, &legal, instruction)) {
+                    continue;
+                }
+            }
             const copy_start: usize = legal.items.len;
             try legal.appendSlice(gpa, words[instruction.start .. instruction.start + instruction.word_count]);
             // OpSource Zig becomes OpSource Unknown, in place: the same length, so every section offset holds.
@@ -2295,6 +2514,151 @@ test "spv_vulkan: cooperative-matrix placeholders become the device's matrices, 
     const unused_legal: []u32 = try legalize(gpa, unused_words, .{});
     defer gpa.free(unused_legal);
     try expectEqualSlices(u32, unused_words, unused_legal);
+}
+
+/// The first instruction of `words` with `op` whose operand at `operand_at` is `value` - a result id, or the pointer
+/// an instruction without a result writes through - or null.
+fn findInstruction(
+    words: []const u32,
+    op: Op,
+    operand_at: usize,
+    value: u32,
+) Error!?Instruction {
+    var reader: InstructionReader = try .init(words);
+    while (try reader.next()) |instruction| {
+        const operands: []const u32 = instruction.operands;
+        const matches: bool = instruction.op == op and operands.len > operand_at and operands[operand_at] == value;
+        if (matches) {
+            return instruction;
+        }
+    }
+    return null;
+}
+
+/// The ids of the module `assembleWorkgroupAccesses` writes.
+const WorkgroupAccessModule = struct {
+    const bound: u32 = 60;
+    const uint32_type: u32 = 2;
+    const float32_type: u32 = 3;
+    const left_length: u32 = 10;
+    const left: u32 = 11;
+    const workgroup_pointer_type: u32 = 30;
+    const function_pointer_type: u32 = 31;
+    const tile: u32 = 32;
+    const void_type: u32 = 33;
+    const function_type: u32 = 34;
+    const layout: u32 = 35;
+    const stride: u32 = 36;
+    const function: u32 = 40;
+    const label: u32 = 41;
+    const local: u32 = 42;
+    const loaded: u32 = 43;
+    const copied: u32 = 44;
+    const local_value: u32 = 45;
+    const matrix_value: u32 = 46;
+};
+
+/// What `assembleWorkgroupAccesses` writes wrong, if anything: a `Coherent` decoration on the tile, or a matrix load
+/// from it without a stride.
+const WorkgroupAccessDefect = enum { none, coherent_tile, matrix_load_without_stride };
+
+/// A module with a cooperative matrix's placeholder - a 16 x 16 left factor - and a function that reaches a workgroup
+/// variable, `tile`, every way the seventh adjustment rewrites: a load with no mask, a store with an alignment's, a
+/// store through a copy of the pointer, a copy from the tile into a function variable, a matrix loaded from it and
+/// stored to it with their stride - and a load of the function variable, which stays private.
+fn assembleWorkgroupAccesses(gpa: Allocator, defect: WorkgroupAccessDefect) Error![]u32 {
+    const ids = WorkgroupAccessModule;
+    var assembler: Assembler = try .init(gpa, ids.bound);
+    errdefer assembler.deinit(gpa);
+    const workgroup: u32 = @backingInt(StorageClass.Workgroup);
+    const function_class: u32 = @backingInt(StorageClass.Function);
+    try assembler.add(gpa, .Capability, &.{@backingInt(Capability.Shader)});
+    try assembler.add(gpa, .MemoryModel, &.{ 0, memory_model_glsl450 });
+    if (defect == .coherent_tile) {
+        try assembler.add(gpa, .Decorate, &.{ ids.tile, @backingInt(Decoration.Coherent) });
+    }
+    try assembler.add(gpa, .TypeInt, &.{ ids.uint32_type, 32, 0 });
+    try assembler.add(gpa, .TypeFloat, &.{ ids.float32_type, 32 });
+    try assembler.add(gpa, .Constant, &.{ ids.uint32_type, ids.left_length, 0xC0_1010 });
+    try assembler.add(gpa, .TypeArray, &.{ ids.left, ids.float32_type, ids.left_length });
+    try assembler.add(gpa, .Constant, &.{ ids.uint32_type, ids.layout, 0 });
+    try assembler.add(gpa, .Constant, &.{ ids.uint32_type, ids.stride, 8 });
+    try assembler.add(gpa, .TypePointer, &.{ ids.workgroup_pointer_type, workgroup, ids.uint32_type });
+    try assembler.add(gpa, .TypePointer, &.{ ids.function_pointer_type, function_class, ids.uint32_type });
+    try assembler.add(gpa, .Variable, &.{ ids.workgroup_pointer_type, ids.tile, workgroup });
+    const function_type_op: Op = @fromBackingInt(33);
+    const label_op: Op = @fromBackingInt(248);
+    const return_op: Op = @fromBackingInt(253);
+    const function_end_op: Op = @fromBackingInt(56);
+    try assembler.add(gpa, .TypeVoid, &.{ids.void_type});
+    try assembler.add(gpa, function_type_op, &.{ ids.function_type, ids.void_type });
+    try assembler.add(gpa, .Function, &.{ ids.void_type, ids.function, 0, ids.function_type });
+    try assembler.add(gpa, label_op, &.{ids.label});
+    try assembler.add(gpa, .Variable, &.{ ids.function_pointer_type, ids.local, function_class });
+    try assembler.add(gpa, .Load, &.{ ids.uint32_type, ids.loaded, ids.tile });
+    try assembler.add(gpa, .Store, &.{ ids.tile, ids.loaded, MemoryAccess.aligned, 4 });
+    try assembler.add(gpa, .CopyObject, &.{ ids.workgroup_pointer_type, ids.copied, ids.tile });
+    try assembler.add(gpa, .Store, &.{ ids.copied, ids.loaded });
+    try assembler.add(gpa, .Load, &.{ ids.uint32_type, ids.local_value, ids.local });
+    try assembler.add(gpa, .CopyMemory, &.{ ids.local, ids.tile });
+    const loads_without_stride: bool = defect == .matrix_load_without_stride;
+    const matrix_load: []const u32 = if (loads_without_stride)
+        &.{ ids.left, ids.matrix_value, ids.tile, ids.layout }
+    else
+        &.{ ids.left, ids.matrix_value, ids.tile, ids.layout, ids.stride };
+    try assembler.add(gpa, .CooperativeMatrixLoadKHR, matrix_load);
+    try assembler.add(gpa, .CooperativeMatrixStoreKHR, &.{ ids.tile, ids.matrix_value, ids.layout, ids.stride });
+    try assembler.add(gpa, return_op, &.{});
+    try assembler.add(gpa, function_end_op, &.{});
+    return assembler.words.toOwnedSlice(gpa);
+}
+
+test "spv_vulkan: beside cooperative matrices, the Vulkan memory model - every workgroup access made non-private" {
+    const gpa: Allocator = testing_allocator;
+    const ids = WorkgroupAccessModule;
+    const module_words: []u32 = try assembleWorkgroupAccesses(gpa, .none);
+    defer gpa.free(module_words);
+    const legal: []u32 = try legalize(gpa, module_words, .{ .matrix_halves = .bfloat16 });
+    defer gpa.free(legal);
+    // The memory model Vulkan's; its capability and its device scope's declared once each; at SPIR-V 1.5 no extension
+    // of its own.
+    const memory_model: Instruction = (try findInstruction(legal, .MemoryModel, 0, 0)).?;
+    try expectEqual(memory_model_vulkan, memory_model.operands[1]);
+    try expectEqual(@as(usize, 1), try countCapability(legal, .VulkanMemoryModel));
+    try expectEqual(@as(usize, 1), try countCapability(legal, .VulkanMemoryModelDeviceScope));
+    try expectExtensions(legal, &.{ "SPV_KHR_cooperative_matrix", "SPV_KHR_bfloat16" });
+    const non_private: u32 = MemoryAccess.non_private_pointer;
+    // A load with no mask: a mask of its own.
+    const load: Instruction = (try findInstruction(legal, .Load, 1, ids.loaded)).?;
+    try expectEqualSlices(u32, &.{ ids.uint32_type, ids.loaded, ids.tile, non_private }, load.operands);
+    // A store with an alignment's mask: the bit beside it, the alignment's literal after it as it was.
+    const aligned_store: Instruction = (try findInstruction(legal, .Store, 0, ids.tile)).?;
+    const aligned_and_non_private: u32 = MemoryAccess.aligned | non_private;
+    try expectEqualSlices(u32, &.{ ids.tile, ids.loaded, aligned_and_non_private, 4 }, aligned_store.operands);
+    // A store through a copy of the pointer.
+    const copied_store: Instruction = (try findInstruction(legal, .Store, 0, ids.copied)).?;
+    try expectEqualSlices(u32, &.{ ids.copied, ids.loaded, non_private }, copied_store.operands);
+    // The function variable's load stays private, as written.
+    const local_load: Instruction = (try findInstruction(legal, .Load, 1, ids.local_value)).?;
+    try expectEqualSlices(u32, &.{ ids.uint32_type, ids.local_value, ids.local }, local_load.operands);
+    // A copy from the tile: one mask, which holds for both sides.
+    const copy: Instruction = (try findInstruction(legal, .CopyMemory, 0, ids.local)).?;
+    try expectEqualSlices(u32, &.{ ids.local, ids.tile, non_private }, copy.operands);
+    // The matrix's load and store: the mask after the stride.
+    const matrix_load: Instruction = (try findInstruction(legal, .CooperativeMatrixLoadKHR, 1, ids.matrix_value)).?;
+    const load_operands = [_]u32{ ids.left, ids.matrix_value, ids.tile, ids.layout, ids.stride, non_private };
+    try expectEqualSlices(u32, &load_operands, matrix_load.operands);
+    const matrix_store: Instruction = (try findInstruction(legal, .CooperativeMatrixStoreKHR, 0, ids.tile)).?;
+    const store_operands = [_]u32{ ids.tile, ids.matrix_value, ids.layout, ids.stride, non_private };
+    try expectEqualSlices(u32, &store_operands, matrix_store.operands);
+    // Refused, by name: a `Coherent` decoration beside the matrices; a matrix loaded from the tile without a stride.
+    const coherent_words: []u32 = try assembleWorkgroupAccesses(gpa, .coherent_tile);
+    defer gpa.free(coherent_words);
+    try expectError(Error.MemoryModelUnsupported, legalize(gpa, coherent_words, .{ .matrix_halves = .bfloat16 }));
+    const strideless_words: []u32 = try assembleWorkgroupAccesses(gpa, .matrix_load_without_stride);
+    defer gpa.free(strideless_words);
+    const strideless_legal: Error![]u32 = legalize(gpa, strideless_words, .{ .matrix_halves = .bfloat16 });
+    try expectError(Error.MatrixAccessWithoutStride, strideless_legal);
 }
 
 test "spv_vulkan: a subgroup built-in declares GroupNonUniform; a module without placeholders keeps its words" {

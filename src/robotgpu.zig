@@ -8370,17 +8370,11 @@ pub fn explore_actions(invocation: u32) void {
     }
 }
 
-/// ONE NUMBER OF A DECISION's ACTION AS IT IS GIVEN (`filter_decision`): the choice `chosen_raw` - made zero where
-/// it is not finite, never into the physics - blended into the number given at the decision before (`previous`) at
-/// `share` (`robot.filteredActionNumber`); at a share of 1 the choice itself, copied - a blend would turn a negative
-/// zero positive.
+/// ONE NUMBER OF A DECISION's ACTION AS IT IS GIVEN (`filter_decision`): robot.zig's rule (`robot.givenAtDecision`),
+/// the one the CPU fleet's recorded decision gives by - the choice made zero where it is not finite, blended into
+/// the number given before at `share`, copied at a share of 1.
 fn givenAtDecision(chosen_raw: f32, previous: f32, share: f32) f32 {
-    const usable: bool = isFinite(chosen_raw);
-    const chosen: f32 = if (usable) chosen_raw else 0.0;
-    if (share == 1.0) {
-        return chosen;
-    }
-    return robot.filteredActionNumber(share, chosen, previous);
+    return robot.givenAtDecision(chosen_raw, previous, share);
 }
 
 /// THE ACTION FILTER AT EACH DECISION (the trainer's `giveAction`), one world per invocation: the policy's explored

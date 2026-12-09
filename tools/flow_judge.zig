@@ -19,16 +19,25 @@
 //! turned over, since the flow learned the mirror images too - is a point of the database; every `stride`-th frame of
 //! a rollout finds its nearest point by the plain Euclidean distance, and takes that point's category.
 //!
-//! WHAT IT SAYS, per rollout and in all, each test against its bar (the plan's, PROVISIONAL):
-//!   T3 floor   no rollout's lowest hips under -0.02 m; five in six stand at some moment (hips over 0.85 m)
-//!   T3 drift   five in six keep the hips' mean height within 0.15 m, and the standing share (hips over 0.75 m)
-//!              within 20 points, from their first third to their last
+//! EACH ROLLOUT HAS A PAIRED CONTROL: the takes from its own start - the database point nearest its first frame -
+//! played on as the actors played them, for as long (`pairedControl`). What a flow moving as the takes do would score
+//! from the same starts is said beside each verdict, and T4's shares are read against it (Dec 8: judged against bars
+//! of their own, windows of the takes failed four tests - a bar must be one the motion capture passes).
+//!
+//! WHAT IT SAYS, per rollout and in all, each test against its bar (the plan's, PROVISIONAL, set again Dec 8):
+//!   T3 floor   no rollout's lowest hips under -0.02 m; five in six stand at some moment (hips over 0.75 m, the
+//!              standing line - a walk's hips hold 0.81 m)
+//!   T3 drift   as many keep the hips' mean height within 0.15 m, and the standing share (hips over 0.75 m) within
+//!              20 points, from their first third to their last, as their paired controls - less two
 //!   T3 slip    the rollouts' raw foot slip and jitter as multiples of the takes' (`flow_measures.csv`): USABLE at
 //!              most 5 and 2, GOOD at most 2 and 2
-//!   T4         each category's share of the rollouts' frames within 10 points of the takes'; the standing share too
+//!   T4         each category's share of the rollouts' frames within 10 points of their paired controls'; the
+//!              standing share too
 //!   T5         at least one change of category a minute (the labels held by a majority over a second, a change
-//!              counted only into a category then held 2 s); the longest stretch that follows one take frame after
-//!              frame under 4 s
+//!              counted only into a category then held 2 s) - a goal past the takes, whose every take is one
+//!              category; the longest stretch that follows one take frame after frame under 4 s
+//!   T5 moving  the still share within 10 points of the paired controls'; the longest still stretch at most a tenth
+//!              past the takes' own
 //! and how far the rollouts' poses are from the nearest pose an actor held.
 const std = @import("std");
 
@@ -44,6 +53,7 @@ const indexOfPos = std.mem.indexOfPos;
 const tokenizeAny = std.mem.tokenizeAny;
 const splitScalar = std.mem.splitScalar;
 const trimEnd = std.mem.trimEnd;
+const stringToEnum = std.meta.stringToEnum;
 const sortSlice = std.mem.sort;
 const ascending = std.sort.asc;
 const parseInt = std.fmt.parseInt;
@@ -72,10 +82,16 @@ const velocity_seconds: f32 = 0.25;
 const velocity_reach: usize = 2;
 const beyond_any: f32 = 3.0e38;
 
-/// THE BARS (the plan's section 0.1, provisional).
+/// THE BARS (the plan's section 0.1, provisional; set again Dec 8 from the takes judged as rollouts, which failed
+/// four of their own tests).
 const floor_hips_m: f32 = -0.02;
-const stood_hips_m: f32 = 0.85;
+/// Standing at some moment: the hips over the standing share's line. It was 0.85 m - a jump's height: walk1's hips
+/// hold 0.81 m and reach 0.86 once in the take, and 6 of 24 windows of the takes never passed it.
+const stood_hips_m: f32 = 0.75;
 const standing_hips_m: f32 = 0.75;
+/// The longest still stretch may pass the takes' own by this share: stillness counted on another phase of the same
+/// stride finds a stretch a point or two longer - a window of the takes failed the bar it set, at 12.9 s against 12.9.
+const longest_still_margin: f32 = 1.1;
 const drift_height_m: f32 = 0.15;
 const drift_share: f32 = 0.20;
 const share_points: f32 = 0.10;
@@ -87,11 +103,29 @@ const usable_jitter_times: f32 = 2.0;
 const good_jitter_times: f32 = 2.0;
 /// Five in six of the rollouts must pass a per-rollout test.
 const passing_share: f32 = 5.0 / 6.0;
+/// T3's drift against the paired controls: the rollouts that keep their height may fall short of the controls' count
+/// by this many - a draw's noise. Five in six was the bar until Dec 8, and from the ninth night's own starts the takes
+/// kept their height in 17 of 24 (A's) and 16 (B's): a minute of a get-up take rises.
+const drift_allowance: usize = 2;
 /// A category label is held by the majority over this many seconds around it.
 const label_window_seconds: f32 = 1.0;
 /// A change of category counts only into a category held this long: a shorter stretch is the one before it, lingering
 /// - LT6's lying rollouts flickered between get-up and walk on crouched poses, 8.9 "changes" a minute of no change.
 const least_segment_seconds: f32 = 2.0;
+/// THE TOES PLANTED BY THEIR HEIGHT (Dec 8; `ToeSlip`): a toe at its motion's floor is planted, less so as it rises,
+/// and not at all this high - the weight 2 - 2^(h/H), kept within 0 and 1 (Ling et al.'s foot-skating rule, the one
+/// the literature's tables use).
+const planted_height_cm: f32 = 2.5;
+/// THE STATES ASKED (robotgpu_plan.md KL4; the trainer's `flow_states.csv`): a body is UPRIGHT where its head is over
+/// this height, DOWN where it is under the lower one - an actor's head stands about 1.55 m, kneels about 1.1, is on
+/// hands and knees about 0.6 and lies about 0.2. Provisional, Dec 8.
+const upright_head_m: f32 = 1.3;
+const down_head_m: f32 = 0.8;
+/// A stretch asked a state reaches it within this many seconds of its start - an actor rises from lying in 4 s, the
+/// takes' median - and holds it at this share of its points from then on; a dance stretch is dancing (its points'
+/// nearest take a dance) at the share.
+const reach_seconds: f32 = 6.0;
+const held_share_bar: f32 = 0.7;
 
 /// `count` as a float.
 fn floatOf(count: usize) f32 {
@@ -356,6 +390,10 @@ const feature_joint_names = [_][]const u8{
 };
 /// The places in `feature_joint_names` of the left joints; each one's right twin is the next.
 const left_places = [_]usize{ 2, 4, 6, 8, 10 };
+/// The left toe's place in `feature_joint_names`, the last left joint's; the right toe's is the next.
+const left_toe_place: usize = left_places[left_places.len - 1];
+/// The head's height in a pose vector: its joint's up number - the head is `feature_joint_names`' second.
+const head_height_place: usize = 3 * 1 + 1;
 const feature_joint_count: usize = feature_joint_names.len;
 /// Three numbers a joint, then the hips' height, then their velocity: sideways, up, forward.
 const feature_width: usize = 3 * feature_joint_count + 4;
@@ -503,6 +541,103 @@ fn mirrorVector(features: []const f32, out_mirrored: []f32) void {
 }
 
 /// One cut of a take, as a recipe names it.
+/// THE TOES' SLIP BY THEIR HEIGHT over some toe-frames (`toeSlipPrefix`): each toe's step across the floor since the
+/// frame before, weighted by how planted it stands (`planted_height_cm`), summed - and the weights summed. It reads no
+/// contact flag, where `flow_measures.csv`'s slip does: a rollout's flags are the flow's own guesses - planted in 0.7
+/// to 0.8 of a rollout's toe-frames, against 0.58 of the takes' - and a swing flagged planted is a slip there.
+const ToeSlip = struct {
+    toe_frames: usize = 0,
+    weighted_steps_cm: f64 = 0.0,
+    planted_weight: f64 = 0.0,
+
+    fn plus(tally: ToeSlip, other: ToeSlip) ToeSlip {
+        return .{
+            .toe_frames = tally.toe_frames + other.toe_frames,
+            .weighted_steps_cm = tally.weighted_steps_cm + other.weighted_steps_cm,
+            .planted_weight = tally.planted_weight + other.planted_weight,
+        };
+    }
+
+    /// What a running tally gathered after `earlier`, its own value at an earlier frame.
+    fn since(tally: ToeSlip, earlier: ToeSlip) ToeSlip {
+        return .{
+            .toe_frames = tally.toe_frames - earlier.toe_frames,
+            .weighted_steps_cm = tally.weighted_steps_cm - earlier.weighted_steps_cm,
+            .planted_weight = tally.planted_weight - earlier.planted_weight,
+        };
+    }
+
+    /// The slip a toe-frame, centimetres: every toe-frame counted, planted or not, as the literature's tables count.
+    fn centimetresAFrame(tally: ToeSlip) f64 {
+        const toe_frames: f64 = @floatFromInt(@max(tally.toe_frames, 1));
+        return tally.weighted_steps_cm / toe_frames;
+    }
+
+    /// The share of the toe-frames planted, by their weights.
+    fn plantedShare(tally: ToeSlip) f64 {
+        const toe_frames: f64 = @floatFromInt(@max(tally.toe_frames, 1));
+        return tally.planted_weight / toe_frames;
+    }
+};
+
+/// THE RUNNING TALLY OF THE TOES' SLIP (`ToeSlip`) from frame `first` of `capture` to before `last`: its place i holds
+/// the tally of frames first + 1 to first + i, so the last place holds the whole and a stretch's slip is the difference
+/// of two places (`ToeSlip.since`). The floor is the motion's own: the median of its lower toe's height over the frames
+/// - a walk or a run keeps a foot down most of the time, a body lying keeps its toes on the floor - so a motion whose
+/// floor stands higher or lower than another's is read against its own. Into `out_allocator`; scratch in `scratch`.
+fn toeSlipPrefix(
+    out_allocator: Allocator,
+    scratch: Allocator,
+    capture: Capture,
+    keys: KeyJoints,
+    first: usize,
+    last: usize,
+) ![]ToeSlip {
+    const has_frames: bool = last > first;
+    if (!has_frames) {
+        return error.NoFramesForTheToes;
+    }
+    const frame_count: usize = last - first;
+    const places: []Vec3 = try scratch.alloc(Vec3, capture.joints.len);
+    const turns: []Quat = try scratch.alloc(Quat, capture.joints.len);
+    const left_toes: []Vec3 = try scratch.alloc(Vec3, frame_count);
+    const right_toes: []Vec3 = try scratch.alloc(Vec3, frame_count);
+    const lower_heights: []f32 = try scratch.alloc(f32, frame_count);
+    const left_toe: usize = keys.features[left_toe_place];
+    const right_toe: usize = keys.features[left_toe_place + 1];
+    for (0..frame_count) |within| {
+        placeJoints(capture, first + within, places, turns);
+        left_toes[within] = places[left_toe];
+        right_toes[within] = places[right_toe];
+        lower_heights[within] = @min(places[left_toe][1], places[right_toe][1]);
+    }
+    sortSlice(f32, lower_heights, {}, ascending(f32));
+    const floor_cm: f32 = lower_heights[frame_count / 2];
+    const both_toes = [_][]const Vec3{ left_toes, right_toes };
+    const prefix: []ToeSlip = try out_allocator.alloc(ToeSlip, frame_count);
+    var running: ToeSlip = .{};
+    for (prefix, 0..) |*place, within| {
+        const has_previous: bool = within > 0;
+        if (has_previous) {
+            for (both_toes) |toe_places| {
+                const now: Vec3 = toe_places[within];
+                const step: Vec3 = now - toe_places[within - 1];
+                const across_floor_cm: f32 = @sqrt(step[0] * step[0] + step[2] * step[2]);
+                const height_cm: f32 = now[1] - floor_cm;
+                const is_on_floor: bool = height_cm <= 0.0;
+                const is_past_bar: bool = height_cm >= planted_height_cm;
+                const weight_between: f32 = 2.0 - @exp2(height_cm / planted_height_cm);
+                const weight: f32 = if (is_on_floor) 1.0 else if (is_past_bar) 0.0 else weight_between;
+                running.toe_frames += 1;
+                running.weighted_steps_cm += weight * across_floor_cm;
+                running.planted_weight += weight;
+            }
+        }
+        place.* = running;
+    }
+    return prefix;
+}
+
 const TakeCut = struct {
     name: []const u8,
     first: usize,
@@ -569,6 +704,11 @@ const Database = struct {
     /// The takes' own stillness: their still points (`isStill`, unmirrored), and their longest still stretch, seconds.
     still_points: usize = 0,
     longest_still_seconds: f32 = 0.0,
+    /// Each take's running tally of its toes' slip from its cut's first frame (`toeSlipPrefix`), and that frame; and
+    /// the takes' slip in all - unmirrored, a mirror image slipping as its take does.
+    take_slips: ArrayList([]const ToeSlip) = .empty,
+    take_first_frames: ArrayList(usize) = .empty,
+    toe_slip: ToeSlip = .{},
 
     fn rowOf(database: *const Database, index: usize) []const f32 {
         return database.rows.items[index * feature_width ..][0..feature_width];
@@ -639,6 +779,10 @@ fn fillDatabase(
         const last: usize = @min(cut.first + cut.count, capture.frame_count);
         const name_copy: []const u8 = try gpa.dupe(u8, cut.name);
         try database.take_names.append(gpa, name_copy);
+        const take_slips: []const ToeSlip = try toeSlipPrefix(gpa, arena, capture, keys, cut.first, last);
+        try database.take_slips.append(gpa, take_slips);
+        try database.take_first_frames.append(gpa, cut.first);
+        database.toe_slip = database.toe_slip.plus(take_slips[take_slips.len - 1]);
         var frame: usize = cut.first;
         var sampled: usize = 0;
         const point_seconds: f32 = capture.frame_seconds * floatOf(stride);
@@ -738,6 +882,16 @@ const RolloutJudgement = struct {
     /// Its still points (`isStill`), and its longest stretch of them, seconds.
     still_points: usize,
     longest_still_seconds: f32,
+    /// The database point nearest its first point: where it began among the takes (`pairedControl`).
+    start_index: usize,
+    /// Its toes' slip by their height (`ToeSlip`).
+    toe_slip: ToeSlip,
+    /// Each point's head height (metres) and held category: what a stretch asked a state is read on (`judgeStretch`).
+    /// In the judging arena; none for a paired control.
+    head_heights: []const f32 = &.{},
+    held_labels: []const Category = &.{},
+    /// Each point still or not (`isStill`): a stretch asked a state must move as the takes do.
+    still_flags: []const bool = &.{},
 
     fn keepsItsHeight(judgement: RolloutJudgement) bool {
         const height_moved: f32 = @abs(judgement.last_third_hips_m - judgement.first_third_hips_m);
@@ -832,6 +986,8 @@ fn judgeRollout(
     const point_seconds: f32 = capture.frame_seconds * floatOf(stride);
     const labels: []Category = try arena.alloc(Category, point_count);
     const heights: []f32 = try arena.alloc(f32, point_count);
+    const head_heights: []f32 = try arena.alloc(f32, point_count);
+    const still_flags: []bool = try arena.alloc(bool, point_count);
     const distances: []f32 = try arena.alloc(f32, point_count);
     const nearest_entries: []Entry = try arena.alloc(Entry, point_count);
     var row: [feature_width]f32 = undefined;
@@ -841,16 +997,22 @@ fn judgeRollout(
     var longest_still: usize = 0;
     const rounded_points_a_second: usize = @round(1.0 / point_seconds);
     const points_a_second: usize = @max(rounded_points_a_second, 1);
+    var start_index: usize = 0;
     for (0..point_count) |point| {
         const frame: usize = point * stride;
         poseVector(capture, keys, frame, places, turns, &row);
         const nearest: Nearest = nearestPoint(database, &row);
+        const is_first_point: bool = point == 0;
+        if (is_first_point) {
+            start_index = nearest.index;
+        }
         const entry: Entry = database.entries.items[nearest.index];
         const distance: f32 = @sqrt(nearest.squared / floatOf(feature_width));
         const is_nowhere: bool = distance > nowhere_distance_m;
         labels[point] = if (is_nowhere) .nowhere else entry.category;
         nearest_entries[point] = entry;
         heights[point] = row[hips_height_place];
+        head_heights[point] = row[head_height_place];
         distances[point] = distance;
         const has_previous: bool = point > 0;
         const speeds: Speeds = if (has_previous) speedsOf(&previous_row, &row, point_seconds) else .{
@@ -858,6 +1020,7 @@ fn judgeRollout(
             .hips = 0.0,
         };
         const is_still: bool = has_previous and isStill(&previous_row, &row, point_seconds);
+        still_flags[point] = is_still;
         still_run = if (is_still) still_run + 1 else 0;
         if (is_still) {
             still_points += 1;
@@ -889,6 +1052,7 @@ fn judgeRollout(
     const window: usize = @max(rounded_window, 1);
     const held: []Category = try arena.alloc(Category, point_count);
     holdLabels(labels, window, held);
+    const rollout_slips: []const ToeSlip = try toeSlipPrefix(arena, arena, capture, keys, 0, capture.frame_count);
     var judgement: RolloutJudgement = .{
         .seconds = floatOf(capture.frame_count) * capture.frame_seconds,
         .lowest_hips_m = lowest,
@@ -905,6 +1069,11 @@ fn judgeRollout(
         .median_distance_m = 0.0,
         .still_points = still_points,
         .longest_still_seconds = floatOf(longest_still) * point_seconds,
+        .start_index = start_index,
+        .toe_slip = rollout_slips[rollout_slips.len - 1],
+        .head_heights = head_heights,
+        .held_labels = held,
+        .still_flags = still_flags,
     };
     for (held, heights) |label, height| {
         judgement.points_by_category[label.place()] += 1;
@@ -943,6 +1112,241 @@ fn judgeRollout(
     judgement.median_distance_m = distances[point_count / 2];
     return judgement;
 }
+
+/// THE PAIRED CONTROL of a rollout: the takes from the rollout's own start (`start_index`, the database point nearest
+/// its first point) played on as the actors played them - the same take, mirrored alike, point after point - for the
+/// rollout's `most_points` or until the take's cut ends; judged as a rollout is, `point_seconds` apart. What a flow
+/// that moved as the takes do would be judged from the same starts - the bar T3's and T4's verdicts are read against
+/// (the plan's section 0.1, Dec 8: judged against bars of their own, the takes failed four of their tests). A take is
+/// one category by its name, so the control's every point is its take's, and it changes category never. Scratch with
+/// `arena`.
+fn pairedControl(
+    arena: Allocator,
+    database: *const Database,
+    start_index: usize,
+    most_points: usize,
+    point_seconds: f32,
+) !RolloutJudgement {
+    const start: Entry = database.entries.items[start_index];
+    const heights: []f32 = try arena.alloc(f32, most_points);
+    var control: RolloutJudgement = .{
+        .seconds = 0.0,
+        .lowest_hips_m = beyond_any,
+        .highest_hips_m = -beyond_any,
+        .first_third_hips_m = 0.0,
+        .last_third_hips_m = 0.0,
+        .first_third_standing = 0.0,
+        .last_third_standing = 0.0,
+        .points_by_category = @splat(0),
+        .standing_points = 0,
+        .point_count = 0,
+        .switches = 0,
+        .longest_copy_seconds = 0.0,
+        .median_distance_m = 0.0,
+        .still_points = 0,
+        .longest_still_seconds = 0.0,
+        .start_index = start_index,
+        .toe_slip = .{},
+    };
+    // A take's points lie in order, each beside its mirror image (`fillDatabase`): the next of the same is two on.
+    const entries_apart: usize = 2;
+    var still_run: usize = 0;
+    var last_frame: usize = start.frame;
+    var index: usize = start_index;
+    while (control.point_count < most_points and index < database.entries.items.len) : (index += entries_apart) {
+        const entry: Entry = database.entries.items[index];
+        const is_its_take: bool = entry.take == start.take and entry.mirrored == start.mirrored;
+        if (!is_its_take) {
+            break;
+        }
+        last_frame = entry.frame;
+        const row: []const f32 = database.rowOf(index);
+        const height: f32 = row[hips_height_place];
+        heights[control.point_count] = height;
+        control.lowest_hips_m = @min(control.lowest_hips_m, height);
+        control.highest_hips_m = @max(control.highest_hips_m, height);
+        control.points_by_category[entry.category.place()] += 1;
+        const stands: bool = height > standing_hips_m;
+        if (stands) {
+            control.standing_points += 1;
+        }
+        const has_previous: bool = control.point_count > 0;
+        const is_still: bool = has_previous and isStill(database.rowOf(index - entries_apart), row, point_seconds);
+        still_run = if (is_still) still_run + 1 else 0;
+        if (is_still) {
+            control.still_points += 1;
+        }
+        control.longest_still_seconds = @max(control.longest_still_seconds, floatOf(still_run) * point_seconds);
+        control.point_count += 1;
+    }
+    const count: usize = control.point_count;
+    control.seconds = floatOf(count) * point_seconds;
+    const third: usize = @max(count / 3, 1);
+    const first_third: []const f32 = heights[0..third];
+    const last_third: []const f32 = heights[count - third .. count];
+    control.first_third_hips_m = meanOf(first_third);
+    control.last_third_hips_m = meanOf(last_third);
+    control.first_third_standing = shareAbove(first_third, standing_hips_m);
+    control.last_third_standing = shareAbove(last_third, standing_hips_m);
+    // Its toes' slip: its take's running tally over the frames it played (`toeSlipPrefix`).
+    const take_slips: []const ToeSlip = database.take_slips.items[start.take];
+    const take_first_frame: usize = database.take_first_frames.items[start.take];
+    const at_start: ToeSlip = take_slips[start.frame - take_first_frame];
+    control.toe_slip = take_slips[last_frame - take_first_frame].since(at_start);
+    return control;
+}
+
+/// WHAT A STRETCH OF A ROLLOUT WAS ASKED (the trainer's `flow_states.csv`; robotgpu_plan.md KL3): nothing - the free
+/// flow - or a state.
+const AskedState = enum {
+    free,
+    normal,
+    ground,
+    dance,
+};
+
+/// A STRETCH OF A ROLLOUT ASKED ONE STATE: its rollout, its frames from `first_frame` to before `end_frame`, the state.
+const AskedStretch = struct {
+    rollout: usize,
+    first_frame: usize,
+    end_frame: usize,
+    state: AskedState,
+};
+
+/// The stretches of a run's `flow_states.csv` - a header, then rollout,first_frame,end_frame,state a line - into
+/// `arena`.
+fn readAskedStretches(arena: Allocator, csv: []const u8) ![]AskedStretch {
+    var stretches: ArrayList(AskedStretch) = .empty;
+    var lines = splitScalar(u8, csv, '\n');
+    const header: []const u8 = lines.next() orelse return error.NoStatesHeader;
+    const is_states_header: bool = startsWith(u8, header, "rollout,first_frame,end_frame,state");
+    if (!is_states_header) {
+        return error.NotStatesHeader;
+    }
+    while (lines.next()) |raw_line| {
+        const line: []const u8 = trimEnd(u8, raw_line, "\r");
+        const is_blank: bool = line.len == 0;
+        if (is_blank) {
+            continue;
+        }
+        var fields = splitScalar(u8, line, ',');
+        const rollout: usize = try parseInt(usize, fields.next() orelse return error.StretchCut, 10);
+        const first_frame: usize = try parseInt(usize, fields.next() orelse return error.StretchCut, 10);
+        const end_frame: usize = try parseInt(usize, fields.next() orelse return error.StretchCut, 10);
+        const state_name: []const u8 = fields.next() orelse return error.StretchCut;
+        const state: AskedState = stringToEnum(AskedState, state_name) orelse return error.UnknownAskedState;
+        try stretches.append(arena, .{
+            .rollout = rollout,
+            .first_frame = first_frame,
+            .end_frame = end_frame,
+            .state = state,
+        });
+    }
+    return stretches.toOwnedSlice(arena);
+}
+
+/// The kinds of stretch KL4 counts apart: normal from a rollout's start, dance, the ground, and normal again after the
+/// ground - a rise asked.
+const StretchKind = enum {
+    normal_from_start,
+    dance,
+    ground,
+    normal_again,
+
+    const count: usize = 4;
+
+    fn of(stretch: AskedStretch) ?StretchKind {
+        return switch (stretch.state) {
+            .free => null,
+            .normal => if (stretch.first_frame == 0) .normal_from_start else .normal_again,
+            .ground => .ground,
+            .dance => .dance,
+        };
+    }
+
+    fn says(kind: StretchKind) []const u8 {
+        return switch (kind) {
+            .normal_from_start => "asked normal from the start",
+            .dance => "asked to dance",
+            .ground => "asked the ground",
+            .normal_again => "asked normal again after it",
+        };
+    }
+};
+
+/// HOW A STRETCH KEPT ITS STATE (KL4): the seconds from its start to its first point in the state - null where it
+/// never was - the share of its points from there on in it, and its longest still spell from there on (`isStill`).
+const StretchJudgement = struct {
+    reached_seconds: ?f32,
+    held_share: f32,
+    longest_still_seconds: f32,
+
+    /// Reached in time, held, and never still longer than `longest_still_bar` seconds - the takes' own longest still
+    /// spell, a tenth past it (`longest_still_margin`): a pose standing frozen keeps its state and is no motion.
+    fn passes(judgement: StretchJudgement, longest_still_bar: f32) bool {
+        const seconds: f32 = judgement.reached_seconds orelse return false;
+        const is_held: bool = seconds <= reach_seconds and judgement.held_share >= held_share_bar;
+        return is_held and judgement.longest_still_seconds <= longest_still_bar;
+    }
+};
+
+/// Whether point `point` of `judgement` is in `state`: upright, down, or dancing - its held category a dance's.
+fn isInState(judgement: RolloutJudgement, point: usize, state: AskedState) bool {
+    const head_m: f32 = judgement.head_heights[point];
+    return switch (state) {
+        .free => true,
+        .normal => head_m > upright_head_m,
+        .ground => head_m < down_head_m,
+        .dance => judgement.held_labels[point] == .dance,
+    };
+}
+
+/// A STRETCH's STATE READ (KL4) on `judgement`'s points, `stride` frames and `point_seconds` apart: when it was first
+/// in its state, and how much of the stretch from there on it held it.
+fn judgeStretch(
+    judgement: RolloutJudgement,
+    stretch: AskedStretch,
+    stride: usize,
+    point_seconds: f32,
+) StretchJudgement {
+    const point_count: usize = judgement.head_heights.len;
+    const first_point: usize = @min((stretch.first_frame + stride - 1) / stride, point_count);
+    const end_point: usize = @min((stretch.end_frame + stride - 1) / stride, point_count);
+    var reached: ?usize = null;
+    var held_points: usize = 0;
+    var still_run: usize = 0;
+    var longest_still: usize = 0;
+    for (first_point..end_point) |point| {
+        const is_in: bool = isInState(judgement, point, stretch.state);
+        const is_first_in: bool = is_in and reached == null;
+        if (is_first_in) {
+            reached = point;
+        }
+        if (is_in) {
+            held_points += 1;
+        }
+        const is_counted_still: bool = reached != null and judgement.still_flags[point];
+        still_run = if (is_counted_still) still_run + 1 else 0;
+        longest_still = @max(longest_still, still_run);
+    }
+    const reached_point: usize = reached orelse return .{
+        .reached_seconds = null,
+        .held_share = 0.0,
+        .longest_still_seconds = 0.0,
+    };
+    const points_after: usize = end_point - reached_point;
+    return .{
+        .reached_seconds = floatOf(reached_point - first_point) * point_seconds,
+        .held_share = floatOf(held_points) / floatOf(@max(points_after, 1)),
+        .longest_still_seconds = floatOf(longest_still) * point_seconds,
+    };
+}
+
+/// The stretches of one kind asked, and how many of them passed (`StretchJudgement.passes`).
+const StretchTally = struct {
+    asked: usize = 0,
+    passed: usize = 0,
+};
 
 /// The takes' and the rollouts' raw foot slip and jitter, from a run's `flow_measures.csv`: rows `takes` and
 /// `rollouts` with no smoothing, columns 4 (slip, cm a frame) and 6 (jitter, cm).
@@ -1098,8 +1502,19 @@ pub fn main(init: std.process.Init) !void {
         database.entries.items.len,
     });
 
-    // The rollouts, each judged in an arena of its own.
+    // The states each rollout was asked, where its run asked them (`flow_states.csv`; robotgpu_plan.md KL4).
+    const states_path: []const u8 = try pathJoin(arena, &.{ request.run_folder, "flow_states.csv" });
+    const stretches: []const AskedStretch = if (cwd.readFileAlloc(io, states_path, arena, .unlimited)) |csv|
+        try readAskedStretches(arena, csv)
+    else |err| switch (err) {
+        error.FileNotFound => &.{},
+        else => return err,
+    };
+    var stretch_tallies: [StretchKind.count]StretchTally = @splat(.{});
+
+    // The rollouts, each judged in an arena of its own - and its paired control beside it (`pairedControl`).
     var judgements: ArrayList(RolloutJudgement) = .empty;
+    var controls: ArrayList(RolloutJudgement) = .empty;
     for (0..100) |index| {
         var rollout_arena: ArenaAllocator = .init(page_allocator);
         defer rollout_arena.deinit();
@@ -1118,11 +1533,20 @@ pub fn main(init: std.process.Init) !void {
         const trace_out: ?*Io.Writer = if (is_traced) out else null;
         const judgement: RolloutJudgement = try judgeRollout(scratch, &database, capture, request.stride, trace_out);
         try judgements.append(arena, judgement);
+        const point_seconds: f32 = capture.frame_seconds * floatOf(request.stride);
+        const control: RolloutJudgement =
+            try pairedControl(scratch, &database, judgement.start_index, judgement.point_count, point_seconds);
+        try controls.append(arena, control);
+        const start: Entry = database.entries.items[judgement.start_index];
         const points: f32 = floatOf(judgement.point_count);
-        try out.print("rollout {d:0>2}: {d:.0} s, hips {d:.2} to {d:.2} m, thirds {d:.2} -> {d:.2} m and {d:.0}% -> " ++
-            "{d:.0}% standing ({s}); walk {d:.0}% run {d:.0}% dance {d:.0}% get-up {d:.0}% nowhere {d:.0}%; " ++
-            "{d} changes; longest copy {d:.1} s; median distance {d:.3} m; still {d:.0}%, longest {d:.1} s\n", .{
+        try out.print("rollout {d:0>2}: from {s}{s} frame {d}; {d:.0} s, hips {d:.2} to {d:.2} m, thirds {d:.2} -> " ++
+            "{d:.2} m and {d:.0}% -> {d:.0}% standing ({s}); walk {d:.0}% run {d:.0}% dance {d:.0}% get-up {d:.0}% " ++
+            "nowhere {d:.0}%; {d} changes; longest copy {d:.1} s; median distance {d:.3} m; still {d:.0}%, " ++
+            "longest {d:.1} s; toes' slip {d:.3} cm a frame, {d:.0}% planted (its takes {d:.3}, {d:.0}%)\n", .{
             index,
+            database.take_names.items[start.take],
+            if (start.mirrored) " (mirrored)" else "",
+            start.frame,
             judgement.seconds,
             judgement.lowest_hips_m,
             judgement.highest_hips_m,
@@ -1141,7 +1565,44 @@ pub fn main(init: std.process.Init) !void {
             judgement.median_distance_m,
             100.0 * floatOf(judgement.still_points) / points,
             judgement.longest_still_seconds,
+            judgement.toe_slip.centimetresAFrame(),
+            100.0 * judgement.toe_slip.plantedShare(),
+            control.toe_slip.centimetresAFrame(),
+            100.0 * control.toe_slip.plantedShare(),
         });
+        // Each stretch it was asked a state, read (KL4).
+        for (stretches) |stretch| {
+            const is_its_stretch: bool = stretch.rollout == index;
+            if (!is_its_stretch) {
+                continue;
+            }
+            const kind: StretchKind = StretchKind.of(stretch) orelse continue;
+            const stretch_judgement: StretchJudgement = judgeStretch(judgement, stretch, request.stride, point_seconds);
+            const passes: bool = stretch_judgement.passes(longest_still_margin * database.longest_still_seconds);
+            const tally: *StretchTally = &stretch_tallies[@backingInt(kind)];
+            tally.asked += 1;
+            tally.passed += @intFromBool(passes);
+            const first_seconds: f32 = floatOf(stretch.first_frame) * capture.frame_seconds;
+            const end_seconds: f32 = floatOf(stretch.end_frame) * capture.frame_seconds;
+            if (stretch_judgement.reached_seconds) |seconds| {
+                try out.print("  {s}, {d:.0} to {d:.0} s: there after {d:.1} s, held {d:.0}% after, still {d:.1} s " ++
+                    "at most - {s}\n", .{
+                    kind.says(),
+                    first_seconds,
+                    end_seconds,
+                    seconds,
+                    100.0 * stretch_judgement.held_share,
+                    stretch_judgement.longest_still_seconds,
+                    verdict(passes),
+                });
+            } else {
+                try out.print("  {s}, {d:.0} to {d:.0} s: never there - FAIL\n", .{
+                    kind.says(),
+                    first_seconds,
+                    end_seconds,
+                });
+            }
+        }
         try out.flush();
     }
     const rollout_count: usize = judgements.items.len;
@@ -1151,20 +1612,32 @@ pub fn main(init: std.process.Init) !void {
         return error.NoRollouts;
     }
 
-    // In all.
+    // In all - the rollouts', and beside them their paired controls' (`pairedControl`): the takes from the same
+    // starts, the bar each of T3's and T4's verdicts is read against.
     var floor_holds: bool = true;
     var stood: usize = 0;
+    var control_stood: usize = 0;
     var kept_height: usize = 0;
+    var control_kept_height: usize = 0;
     var points_by_category: [Category.count]usize = @splat(0);
+    var control_points_by_category: [Category.count]usize = @splat(0);
     var standing_points: usize = 0;
+    var control_standing_points: usize = 0;
     var point_count: usize = 0;
+    var control_point_count: usize = 0;
     var switches: usize = 0;
     var seconds: f32 = 0.0;
     var longest_copy: f32 = 0.0;
     var still_points: usize = 0;
+    var control_still_points: usize = 0;
     var longest_still: f32 = 0.0;
-    for (judgements.items) |judgement| {
+    var toe_slip: ToeSlip = .{};
+    var control_toe_slip: ToeSlip = .{};
+    for (judgements.items, controls.items) |judgement, control| {
+        toe_slip = toe_slip.plus(judgement.toe_slip);
+        control_toe_slip = control_toe_slip.plus(control.toe_slip);
         still_points += judgement.still_points;
+        control_still_points += control.still_points;
         longest_still = @max(longest_still, judgement.longest_still_seconds);
         const sinks: bool = judgement.lowest_hips_m < floor_hips_m;
         if (sinks) {
@@ -1174,31 +1647,47 @@ pub fn main(init: std.process.Init) !void {
         if (stands_up) {
             stood += 1;
         }
+        const control_stands_up: bool = control.highest_hips_m > stood_hips_m;
+        if (control_stands_up) {
+            control_stood += 1;
+        }
         if (judgement.keepsItsHeight()) {
             kept_height += 1;
+        }
+        if (control.keepsItsHeight()) {
+            control_kept_height += 1;
         }
         for (&points_by_category, judgement.points_by_category) |*total, count| {
             total.* += count;
         }
+        for (&control_points_by_category, control.points_by_category) |*total, count| {
+            total.* += count;
+        }
         standing_points += judgement.standing_points;
+        control_standing_points += control.standing_points;
         point_count += judgement.point_count;
+        control_point_count += control.point_count;
         switches += judgement.switches;
         seconds += judgement.seconds;
         longest_copy = @max(longest_copy, judgement.longest_copy_seconds);
     }
     const needed: f32 = passing_share * floatOf(rollout_count);
     const enough_stood: bool = floatOf(stood) >= needed;
-    const enough_kept: bool = floatOf(kept_height) >= needed;
-    try out.print("\nT3 floor: lowest hips {s} -0.02 m in every rollout; " ++
-        "{d} of {d} stand (hips over 0.85 m) - {s}\n", .{
+    const enough_kept: bool = kept_height + drift_allowance >= control_kept_height;
+    try out.print("\nT3 floor: lowest hips {s} -0.02 m in every rollout; {d} of {d} stand at some moment (hips over " ++
+        "{d:.2} m; the takes from the same starts: {d}) - {s}\n", .{
         if (floor_holds) "above" else "NOT above",
         stood,
         rollout_count,
+        stood_hips_m,
+        control_stood,
         verdict(floor_holds and enough_stood),
     });
-    try out.print("T3 drift: {d} of {d} keep their height from their first third to their last - {s}\n", .{
+    try out.print("T3 drift: {d} of {d} keep their height from their first third to their last (the takes from the " ++
+        "same starts: {d}) - {s}\n", .{
         kept_height,
         rollout_count,
+        control_kept_height,
         verdict(enough_kept),
     });
     const measures_path: []const u8 = try pathJoin(arena, &.{ request.run_folder, "flow_measures.csv" });
@@ -1219,27 +1708,54 @@ pub fn main(init: std.process.Init) !void {
     if (!has_measures) {
         try out.print("T3 slip: no flow_measures.csv with takes and rollouts rows in {s}\n", .{request.run_folder});
     }
+    // The toes' slip by their height, no contact flag read (`ToeSlip`), against the takes from the same starts.
+    const control_toes_cm: f64 = control_toe_slip.centimetresAFrame();
+    const toes_times: f64 = toe_slip.centimetresAFrame() / @max(control_toes_cm, 1.0e-9);
+    const toes_usable: bool = toes_times <= @as(f64, usable_slip_times);
+    const toes_good: bool = toes_times <= @as(f64, good_slip_times);
+    try out.print("T3 slip by height (no contact flag): the rollouts' toes {d:.3} cm a frame, {d:.0}% planted; the " ++
+        "takes from the same starts {d:.3}, {d:.0}%; all the takes {d:.3}, {d:.0}% - {d:.1} x the same starts' - " ++
+        "USABLE {s}, GOOD {s}\n", .{
+        toe_slip.centimetresAFrame(),
+        100.0 * toe_slip.plantedShare(),
+        control_toes_cm,
+        100.0 * control_toe_slip.plantedShare(),
+        database.toe_slip.centimetresAFrame(),
+        100.0 * database.toe_slip.plantedShare(),
+        toes_times,
+        verdict(toes_usable),
+        verdict(toes_good),
+    });
     var shares_hold: bool = true;
     const points: f32 = floatOf(point_count);
-    try out.print("T4 shares, rollouts against takes:", .{});
+    const control_points: f32 = floatOf(control_point_count);
+    try out.print("T4 shares, the rollouts / the takes from the same starts (all the takes):", .{});
     for (all_categories) |category| {
         const rollout_share: f32 = floatOf(points_by_category[category.place()]) / points;
+        const control_share: f32 = floatOf(control_points_by_category[category.place()]) / control_points;
         const takes_share: f32 = floatOf(database.points_by_category[category.place()]) / own_points;
-        const is_present: bool = rollout_share > 0.0 or takes_share > 0.0;
+        const is_present: bool = rollout_share > 0.0 or control_share > 0.0 or takes_share > 0.0;
         if (!is_present) {
             continue;
         }
-        const share_holds: bool = @abs(rollout_share - takes_share) <= share_points;
+        const share_holds: bool = @abs(rollout_share - control_share) <= share_points;
         if (!share_holds) {
             shares_hold = false;
         }
-        try out.print(" {s} {d:.0}% / {d:.0}%;", .{ @tagName(category), 100.0 * rollout_share, 100.0 * takes_share });
+        try out.print(" {s} {d:.0}% / {d:.0}% ({d:.0}%);", .{
+            @tagName(category),
+            100.0 * rollout_share,
+            100.0 * control_share,
+            100.0 * takes_share,
+        });
     }
     const rollouts_standing: f32 = floatOf(standing_points) / points;
+    const control_standing: f32 = floatOf(control_standing_points) / control_points;
     const takes_standing: f32 = floatOf(database.standing_points) / own_points;
-    const standing_holds: bool = @abs(rollouts_standing - takes_standing) <= share_points;
-    try out.print(" standing {d:.0}% / {d:.0}% - {s}\n", .{
+    const standing_holds: bool = @abs(rollouts_standing - control_standing) <= share_points;
+    try out.print(" standing {d:.0}% / {d:.0}% ({d:.0}%) - {s}\n", .{
         100.0 * rollouts_standing,
+        100.0 * control_standing,
         100.0 * takes_standing,
         verdict(shares_hold and standing_holds),
     });
@@ -1247,23 +1763,43 @@ pub fn main(init: std.process.Init) !void {
     const switches_a_minute: f32 = floatOf(switches) / minutes;
     const changes_enough: bool = switches_a_minute >= least_switches_a_minute;
     const copies_short: bool = longest_copy < longest_copy_seconds;
-    try out.print("T5: {d:.1} changes of category a minute; longest copy of one take {d:.1} s - {s}\n", .{
+    try out.print("T5: {d:.1} changes of category a minute (a goal past the takes: from the same starts they change " ++
+        "none - a take is one category); longest copy of one take {d:.1} s - {s}\n", .{
         switches_a_minute,
         longest_copy,
         verdict(changes_enough and copies_short),
     });
     const rollouts_still: f32 = floatOf(still_points) / points;
-    const takes_still: f32 = floatOf(database.still_points) / own_points;
-    const still_share_holds: bool = @abs(rollouts_still - takes_still) <= share_points;
-    const still_stretch_holds: bool = longest_still <= database.longest_still_seconds;
-    try out.print("T5 moving: still {d:.0}% of the time, the takes {d:.0}%; the longest still stretch {d:.1} s, " ++
-        "the takes' {d:.1} s - {s}\n", .{
+    const control_still: f32 = floatOf(control_still_points) / control_points;
+    const still_share_holds: bool = @abs(rollouts_still - control_still) <= share_points;
+    const longest_still_bar: f32 = longest_still_margin * database.longest_still_seconds;
+    const still_stretch_holds: bool = longest_still <= longest_still_bar;
+    try out.print("T5 moving: still {d:.0}% of the time, the takes from the same starts {d:.0}%; the longest still " ++
+        "stretch {d:.1} s, the takes' {d:.1} s - {s}\n", .{
         100.0 * rollouts_still,
-        100.0 * takes_still,
+        100.0 * control_still,
         longest_still,
         database.longest_still_seconds,
         verdict(still_share_holds and still_stretch_holds),
     });
+    const has_stretches: bool = stretches.len > 0;
+    if (has_stretches) {
+        try out.print("KL4 the states asked (upright: the head over {d:.1} m; down: under {d:.1} m; dancing: " ++
+            "nearest a dance; there within {d:.0} s, held at {d:.0}% of the points after, never still longer than " ++
+            "{d:.1} s):", .{
+            upright_head_m,
+            down_head_m,
+            reach_seconds,
+            100.0 * held_share_bar,
+            longest_still_margin * database.longest_still_seconds,
+        });
+        const kinds = [StretchKind.count]StretchKind{ .normal_from_start, .dance, .ground, .normal_again };
+        for (kinds) |kind| {
+            const tally: StretchTally = stretch_tallies[@backingInt(kind)];
+            try out.print(" {s} {d} of {d};", .{ kind.says(), tally.passed, tally.asked });
+        }
+        try out.print("\n", .{});
+    }
     try sayTrainerLines(io, arena, out, request.run_folder);
     try out.flush();
 }

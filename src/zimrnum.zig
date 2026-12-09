@@ -10366,6 +10366,34 @@ pub fn conditionNumber(
     return values[0] / smallest;
 }
 
+/// Two rows turned by the rotation (c, s), number by number: `first`'s x becomes c x - s y, and
+/// `second`'s y becomes s x + c y. `eigh`'s update, on its matrix's rows and its rotations'.
+fn rotateRows(
+    comptime T: type,
+    first: []T,
+    second: []T,
+    c: T,
+    s: T,
+) void {
+    for (first, second) |*first_number, *second_number| {
+        const x: T = first_number.*;
+        const y: T = second_number.*;
+        first_number.* = c * x - s * y;
+        second_number.* = s * x + c * y;
+    }
+}
+
+/// The dense `n` x `n` matrix `numbers`, row-major, turned into its transpose where it lies.
+fn transposeSquare(comptime T: type, numbers: []T, n: usize) void {
+    for (0..n) |i| {
+        for (i + 1..n) |j| {
+            const upper: T = numbers[i * n + j];
+            numbers[i * n + j] = numbers[j * n + i];
+            numbers[j * n + i] = upper;
+        }
+    }
+}
+
 /// Eigenvalues and eigenvectors of a symmetric matrix, by cyclic Jacobi rotations.
 ///
 /// `a` is `(n, n)` and symmetric, and is OVERWRITTEN - it becomes the diagonal matrix. `values`
@@ -10388,12 +10416,17 @@ pub fn conditionNumber(
 /// working precision in well under ten sweeps for any matrix this will see; returning an
 /// unconverged answer silently is the failure this avoids.
 ///
-/// EVERY ELEMENT THROUGH `at2` / `setAt2`: the rank and the shapes are checked once, below, and
-/// the generic `at(&.{ i, j })` checked them again at every touch - the rank, each axis's bound,
-/// an error to `try` - where a rotation touches 12n elements and a sweep is n^2/2 rotations.
-/// The weighted PCA test's two solves, over a pose's 300-odd moving numbers, make some three
-/// billion such touches: 131 s in Debug on Dec 6, 41.8 s through `at2`. Same arithmetic, same
-/// order, same result.
+/// DENSE ROW-MAJOR `a` AND `vectors`, as `alloc` and `fromSlice` make them - a strided view is
+/// `UnsupportedShape` - because the rotations walk their storage directly. A rotation of the pair
+/// (p, q) rewrites columns p and q of `a`, then its rows p and q, then columns p and q of the
+/// rotations so far: 12n touches, and a sweep is n^2/2 rotations. The rows are slices; the columns
+/// are read and written in place, a row apart; and the rotations so far are kept as ROWS - the
+/// transpose of `vectors`, turned back once at the end - so their update is two rows as well. The
+/// weighted PCA test's two solves, over a pose's 300-odd moving numbers, make some three billion
+/// such touches: 131 s in Debug on Dec 6 through the generic `at(&.{ i, j })`, which checks the
+/// rank and every bound at each touch; 41.8 s through `at2`, a call a touch; on Dec 9, the test
+/// alone, 29 s through `at2` and 2 s so. Same arithmetic, same order, same result - seen bit for
+/// bit against the `at2` version, its matrix, vectors and values, at n = 1, 2, 7, 40 and 150.
 pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     if (a.rank != 2 or vectors.rank != 2) {
@@ -10406,74 +10439,70 @@ pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Err
     if (n == 0) {
         return Error.DomainError;
     }
+    if (!a.isContiguous() or !vectors.isContiguous()) {
+        return Error.UnsupportedShape;
+    }
+    const matrix: []T = a.data[a.base..][0 .. n * n];
+    // The rotations so far, row k holding what ends as column k of `vectors`.
+    const rotations: []T = vectors.data[vectors.base..][0 .. n * n];
 
     // The scale every later comparison is relative to, taken once from the input.
     var frobenius: CompensatedSum(T) = .{};
-    for (0..n) |i| {
-        for (0..n) |j| {
-            const x: T = a.at2(i, j);
-            frobenius.add(x * x);
-        }
+    for (matrix) |x| {
+        frobenius.add(x * x);
     }
     const frobenius_norm: T = @sqrt(frobenius.value());
     // An all-zero matrix is already diagonal, and its eigenvalues are zero.
     const threshold: T = frobenius_norm * @as(T, @floatCast(1.0e-15));
 
-    vectors.fill(0);
+    @memset(rotations, 0);
     for (0..n) |i| {
-        vectors.setAt2(i, i, 1);
+        rotations[i * n + i] = 1;
     }
 
     const max_sweeps: usize = 60;
     var sweep: usize = 0;
     while (sweep < max_sweeps) : (sweep += 1) {
+        // What remains above the diagonal, row by row.
         var off: CompensatedSum(T) = .{};
         for (0..n) |p| {
-            for (p + 1..n) |q| {
-                const x: T = a.at2(p, q);
+            const above_diagonal: []const T = matrix[p * n ..][p + 1 .. n];
+            for (above_diagonal) |x| {
                 off.add(x * x);
             }
         }
         if (@sqrt(off.value()) <= threshold) {
-            for (0..n) |i| {
-                values[i] = a.at2(i, i);
+            for (values, 0..) |*value, i| {
+                value.* = matrix[i * n + i];
             }
+            transposeSquare(T, rotations, n);
             return;
         }
 
         for (0..n) |p| {
             for (p + 1..n) |q| {
-                const apq: T = a.at2(p, q);
+                const apq: T = matrix[p * n + q];
                 if (apq == 0) {
                     continue;
                 }
                 // The rotation that zeroes a[p][q]. `t` is the SMALLER root, taken in the form
                 // that avoids subtracting nearby numbers when theta is large.
-                const theta: T = (a.at2(q, q) - a.at2(p, p)) / (2 * apq);
+                const theta: T = (matrix[q * n + q] - matrix[p * n + p]) / (2 * apq);
                 const magnitude: T = @abs(theta) + @sqrt(theta * theta + 1);
                 const t: T = if (theta >= 0) 1 / magnitude else -1 / magnitude;
                 const c: T = 1 / @sqrt(t * t + 1);
                 const sn: T = t * c;
 
-                // Columns p and q of `a`, then rows p and q, then the accumulated rotations.
+                // Columns p and q of `a`, a row apart; then its rows p and q; then the rotations'.
                 for (0..n) |k| {
-                    const kp: T = a.at2(k, p);
-                    const kq: T = a.at2(k, q);
-                    a.setAt2(k, p, c * kp - sn * kq);
-                    a.setAt2(k, q, sn * kp + c * kq);
+                    const row_start: usize = k * n;
+                    const kp: T = matrix[row_start + p];
+                    const kq: T = matrix[row_start + q];
+                    matrix[row_start + p] = c * kp - sn * kq;
+                    matrix[row_start + q] = sn * kp + c * kq;
                 }
-                for (0..n) |k| {
-                    const pk: T = a.at2(p, k);
-                    const qk: T = a.at2(q, k);
-                    a.setAt2(p, k, c * pk - sn * qk);
-                    a.setAt2(q, k, sn * pk + c * qk);
-                }
-                for (0..n) |k| {
-                    const kp: T = vectors.at2(k, p);
-                    const kq: T = vectors.at2(k, q);
-                    vectors.setAt2(k, p, c * kp - sn * kq);
-                    vectors.setAt2(k, q, sn * kp + c * kq);
-                }
+                rotateRows(T, matrix[p * n ..][0..n], matrix[q * n ..][0..n], c, sn);
+                rotateRows(T, rotations[p * n ..][0..n], rotations[q * n ..][0..n], c, sn);
             }
         }
     }

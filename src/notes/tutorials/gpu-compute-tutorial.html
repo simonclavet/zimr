@@ -1550,12 +1550,14 @@ pub const ComputeCapabilities = struct {
 
     /// Why a device's kernels may not use its tensor cores (`matrix_halves` `.none`), or that they may (`.offered`):
     /// the kit's tensor-core products need cooperative matrices with bfloat16 factors and f32 sums at 16 x 16 x 16, a
-    /// subgroup's, and subgroups of 32.
+    /// subgroup's; the Vulkan memory model with its device scope, which a module declaring cooperative matrices runs
+    /// under (`spv_vulkan.legalize`'s seventh adjustment); and subgroups of 32.
     pub const TensorProducts = enum {
         offered,
         no_cooperative_matrices,
         no_bfloat16_matrices,
         no_bfloat16_tile,
+        no_vulkan_memory_model,
         subgroups_not_32,
     };
 

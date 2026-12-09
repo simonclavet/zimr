@@ -1,0 +1,779 @@
+//! robot_track_gradient - THE SIMULATOR's GRADIENT AS A TEACHER, ON THE CPU's FLEET (`nablamimic_plan.md`, N4a).
+//!
+//! NablaMimic's update with the simulator the CPU's. One update, in the order it happens:
+//!
+//!     the window      every character takes `Options.decisions` decisions in lockstep, each kept as the fleet steps
+//!                     (`robot_track.StepRecording`): its physics steps' starts and aims, and at its end SuperMimic's
+//!                     tracking and soft termination with their gradients. An episode that ends restarts as always;
+//!                     the window goes on with the new one
+//!     the objective   of each stretch of a character's decisions inside one episode (a PIECE): the tracking after
+//!                     each decision, discounted from the piece's first, counted as far as the character lived to
+//!                     earn it, and a constant value for a character still alive at the piece's end - SuperMimic's
+//!                     equation 1 (`rbt.survivalOver`)
+//!     the backward    each piece walked back through its decisions by the simulator's own adjoint
+//!                     (`robot_track.Fleet.windowBackward`), on the fleet's threads: the objective's exact gradient in
+//!                     each choice the policy made
+//!     the clip        NablaPO's per-sample clip: at each decision, a choice's gradient past `clip_ratio` times the
+//!                     median norm of that decision's choices is brought back onto it (`clipRowsToMedian`)
+//!     the targets     PODS's, taken from the policy alone: the action the policy gave before its exploration,
+//!                     moved a small step up the gradient measured at its choice (`Window.makeTargets`) - what the
+//!                     policy is then regressed onto, by the resident learner's label step
+//!
+//! The gradient is the OPEN LOOP's: how a choice would change the policy's later choices is not followed. That is
+//! PODS's own form - the actions improved as they were taken, the policy fit to them afterwards - and it needs no
+//! backward of the policy or of its observation.
+//!
+//! THE EXPLORATION IS WHERE THE GRADIENT IS MEASURED, NEVER WHAT THE POLICY IS FIT TO. A choice is the policy's own
+//! action plus its exploration (`Choice`). The window is rolled on the choices, so the gradients are measured where
+//! the characters went; a target is taken from the policy alone, so that the policy fit to its targets moves by the
+//! step and by nothing else. Taken from the choice, a target holds the exploration too, and a regression fits
+//! whatever its labels hold: at the learner's spread of 0.1 a number the exploration is ten times the step, and the
+//! first hour's labels' loss stood at the exploration's variance from its first round to its last (Dec 9, 7.8e-4;
+//! the step's part of it 0.7%).
+//!
+//! Nothing here touches a device: the window is rolled, walked back and turned into targets on the CPU. The device's
+//! adjoint (N3) replaces the rolling and the walk; the clip and the targets stay as they are written here.
+
+const std = @import("std");
+const zm = @import("zm");
+const rbt = @import("robot");
+const track = @import("robot_track.zig");
+
+const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const Io = std.Io;
+const float = zm.float;
+const float64 = zm.float64;
+const nan = zm.nan;
+const pow = zm.pow;
+const isFinite = zm.isFinite;
+const assertf = zm.assertf;
+const assertUnreachable = zm.assertUnreachable;
+const sortSlice = std.mem.sort;
+const expectEqual = std.testing.expectEqual;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
+
+/// THE TEACHER's SETTINGS (this file's head).
+pub const Options = struct {
+    /// A window's decisions, each character's.
+    decisions: u32 = 16,
+    /// The objective's discount a decision (the resident learner's `policy_discount`).
+    discount: f32 = 0.983,
+    /// NablaPO's per-sample clip (`clipRowsToMedian`): how many times its decision's median norm a choice's gradient
+    /// may be.
+    clip_ratio: f32 = 3.0,
+    /// PODS's step (`Window.makeTargets`): the root mean square, over the window's choices, of how far a target lies
+    /// from the policy's own action, in the raw action's units. NablaMimic's 0.03 rad is the G1's, 29 joints at a
+    /// radian a unit;
+    /// Geno's action has 75 numbers at 0.6 rad a unit, so the same change a joint is 0.03 x sqrt(75 / 29) / 0.6 =
+    /// 0.08.
+    target_step: f32 = 0.08,
+    /// Whether the objective counts survival (SuperMimic's equation 1): each decision's tracking weighted by how far
+    /// the character lived to earn it, and a character alive at a piece's end credited the window's mean tracking for
+    /// ever after (`Window.aliveValue`) - what a fall loses. Off, the objective is the discounted tracking alone, as
+    /// the gradient probe measured it (N2).
+    counts_survival: bool = true,
+};
+
+/// A WINDOW's SIZES (`Window.init`): its characters, the fleet's; the action's numbers; what the policy read at a
+/// decision, in numbers (its goal, then its state); a decision's physics steps; and the tasks its backward is split
+/// into - at most the fleet's physics tasks, each walking back in that task's drive scratch.
+pub const Sizes = struct {
+    characters: usize,
+    action_width: usize,
+    condition_width: usize,
+    physics_steps: u32,
+    tasks: usize,
+};
+
+/// A sorted slice read as a row (`zm.requireRowAccess`), for zimrmath's one quantile.
+const SortedRow = struct {
+    values: []const f32,
+
+    pub fn at(row: SortedRow, index: usize) f32 {
+        return row.values[index];
+    }
+};
+
+/// WHAT A DECISION's CLIP FOUND (`clipRowsToMedian`): the median norm of its rows, how many rows were brought back
+/// onto the clip, and how many held a number that was not finite and were zeroed.
+pub const ClipResult = struct {
+    median_norm: f32,
+    clipped: u32,
+    nonfinite: u32,
+};
+
+/// NABLAPO's PER-SAMPLE CLIP, ONE DECISION's CHOICES (`clip_rows_to_median`). `gradients` holds a row of `width`
+/// numbers a character - each choice's gradient at this decision. A row with a number that is not finite is zeroed:
+/// no target is made from it. Then each row whose norm is past `clip_ratio` times the rows' median norm is scaled
+/// back onto that bound, its direction kept - unless the median is zero, more than half the rows being zero: the
+/// bulk then says nothing of the gradients' size, and nothing is clipped. `norms` and `sorted` are scratch, a
+/// number a row.
+///
+/// Why per sample, against the median: the gradients' norms have a heavy tail - a contact made or lost inside the
+/// window multiplies a row's gradient by tens (N2 measured 20% of the choices past 3 medians at 64 decisions) - and a
+/// clip of the batch's total norm would let those few rows set every row's step. The median is what the bulk looks
+/// like; no row may count for more than `clip_ratio` of it.
+///
+/// Worked: rows of norms 1, 2, 3, 40 have a median of 2.5; at a ratio of 3 the last is scaled to 7.5 and the others
+/// stay.
+pub fn clipRowsToMedian(
+    gradients: []f32,
+    width: usize,
+    clip_ratio: f32,
+    norms: []f32,
+    sorted: []f32,
+) ClipResult {
+    const row_count: usize = norms.len;
+    const sizes_match: bool = gradients.len == row_count * width and sorted.len == row_count and row_count > 0;
+    assertf(sizes_match, @src(), "a clip of {d} rows of {d}: {d} numbers", .{ row_count, width, gradients.len });
+    var nonfinite: u32 = 0;
+    for (norms, 0..) |*norm, row_index| {
+        const row: []f32 = gradients[row_index * width ..][0..width];
+        var squares: f32 = 0;
+        for (row) |number| {
+            squares += number * number;
+        }
+        if (!isFinite(squares)) {
+            @memset(row, 0);
+            squares = 0;
+            nonfinite += 1;
+        }
+        norm.* = @sqrt(squares);
+    }
+    @memcpy(sorted, norms);
+    sortSlice(f32, sorted, {}, std.sort.asc(f32));
+    const sorted_row: SortedRow = .{ .values = sorted };
+    const median_norm: f32 = zm.quantileOfSorted(f32, SortedRow, sorted_row, row_count, 0.5);
+    const bound: f32 = clip_ratio * median_norm;
+    var clipped: u32 = 0;
+    for (norms, 0..) |norm, row_index| {
+        if (median_norm == 0 or norm <= bound) {
+            continue;
+        }
+        const scale: f32 = bound / norm;
+        for (gradients[row_index * width ..][0..width]) |*number| {
+            number.* *= scale;
+        }
+        clipped += 1;
+    }
+    const result: ClipResult = .{ .median_norm = median_norm, .clipped = clipped, .nonfinite = nonfinite };
+    return result;
+}
+
+/// WHAT `rbt.survivalOver` READS AND WRITES OF ONE PIECE (`rbt.requireSurvivalSteps`): its decisions' discounted
+/// tracking and soft terminations, read; each one's survival and its termination's gradient, written.
+const PieceSteps = struct {
+    discounted: []const f32,
+    terminations: []const f32,
+    survivals: []f32,
+    termination_gradients: []f32,
+
+    pub fn count(steps: PieceSteps) u32 {
+        return @intCast(steps.discounted.len);
+    }
+
+    pub fn discountedReward(steps: PieceSteps, state: u32) f32 {
+        return steps.discounted[state];
+    }
+
+    pub fn softTermination(steps: PieceSteps, state: u32) f32 {
+        return steps.terminations[state];
+    }
+
+    pub fn survival(steps: PieceSteps, state: u32) f32 {
+        return steps.survivals[state];
+    }
+
+    pub fn setSurvival(steps: PieceSteps, state: u32, alive: f32) void {
+        steps.survivals[state] = alive;
+    }
+
+    pub fn setTerminationGradient(steps: PieceSteps, state: u32, gradient: f32) void {
+        steps.termination_gradients[state] = gradient;
+    }
+};
+
+/// ONE TASK OF THE BACKWARD (`Window.backward`), its scratch: the window's adjoint scratch, working in this task's
+/// drive scratch of the fleet's; where the character it walks back stood, to put it back; a piece's records, one
+/// after another, and its decisions' weights and end cotangents; the piece's gradient in its choices and at its start.
+const BackwardTask = struct {
+    adjoint: track.WindowAdjointScratch,
+    stood: rbt.State,
+    records: []track.DecisionRecord,
+    discounted: []f32,
+    terminations: []f32,
+    survivals: []f32,
+    termination_gradients: []f32,
+    end_positions: []f32,
+    end_velocities: []f32,
+    choices: []f32,
+    start_positions: []f32,
+    start_velocities: []f32,
+    start_given: []f32,
+    start_applied: []f32,
+    /// A piece of this task's whose backward failed (the floor's contacts refused): the window's backward reports it.
+    failed: bool = false,
+};
+
+/// WHAT A WINDOW's BACKWARD AND TARGETS FOUND, for the log: the window's mean tracking and soft termination a
+/// decision; the episodes that ended in it; the constant value a character alive at a piece's end was credited; the
+/// mean, over the decisions, of each decision's median gradient norm, and the largest of them; the choices the clip
+/// brought back and those zeroed for a number not finite; and PODS's rate - the step over the gradients' root mean
+/// square - with that root mean square.
+pub const Statistics = struct {
+    mean_tracking: f32 = 0,
+    mean_termination: f32 = 0,
+    episodes_ended: u32 = 0,
+    alive_value: f32 = 0,
+    median_norm: f32 = 0,
+    largest_median_norm: f32 = 0,
+    clipped: u32 = 0,
+    nonfinite: u32 = 0,
+    target_rate: f32 = 0,
+    gradient_rms: f32 = 0,
+};
+
+/// A WINDOW OF EVERY CHARACTER's DECISIONS, KEPT, WALKED BACK AND TURNED INTO TARGETS (this file's head). Every
+/// number is laid [decision][character]: decision k's rows are one block, which is what the fleet's step fills
+/// (`recordingOf`) and what a decision's clip reads.
+///
+/// A learner drives it, one update:
+///
+///     begin()                          a new window
+///     for each decision k:
+///         keepChoice(k, c, choice)     each character's choice, the policy alone, the action given before it,
+///                                      what the policy read
+///         fleet.recording = recordingOf(k);  fleet.step(given actions);  fleet.recording = null
+///         keepEnds(k, fleet.dones)     whose episode ended there
+///     backward(fleet, shares)          each choice's gradient
+///     makeTargets()                    the clip, then each choice's target
+///
+/// and then reads `conditions`, `targets` and each record's `given_before` for its regression.
+pub const Window = struct {
+    options: Options,
+    sizes: Sizes,
+    dof_count: usize,
+    /// Each decision's record: its physics steps as the fleet took them, the choice and the actions around it.
+    records: []track.DecisionRecord,
+    /// SuperMimic's tracking total and soft termination where each decision ended, and whether its character's
+    /// episode ended there.
+    tracking: []f32,
+    termination: []f32,
+    ended: []bool,
+    /// Their gradients in the character's positions, along their tangents, and velocities: nv numbers each.
+    tracking_positions: []f32,
+    tracking_velocities: []f32,
+    termination_positions: []f32,
+    termination_velocities: []f32,
+    /// What the policy read at each decision: `Sizes.condition_width` numbers.
+    conditions: []f32,
+    /// The policy alone at each decision - its raw action before the exploration its choice carries
+    /// (`Choice.policy_alone`): the action's width. The targets are taken from it.
+    policy_alone: []f32,
+    /// The objective's gradient in each choice (`backward`, then clipped by `makeTargets`), and each choice's target:
+    /// the action's width each.
+    gradients: []f32,
+    targets: []f32,
+    /// The measuring loop's scratch (`track.StepRecording.scratch`), and the clip's, a number a character each.
+    end_scratch: track.TrackingAdjointScratch,
+    norms: []f32,
+    sorted_norms: []f32,
+    tasks: []BackwardTask,
+    /// The decisions kept since `begin`.
+    kept: u32 = 0,
+    /// Where everything above lives: freed together (`deinit`).
+    arena_state: ArenaAllocator,
+
+    /// ONE CHARACTER's CHOICE AT ONE DECISION, as a learner hands it over (`keepChoice`): the policy alone - its raw
+    /// action before any exploration - the choice the fleet is given, which is that plus the exploration; the action
+    /// given at the decision before, which the choice is blended into; and what the policy read - its goal, then its
+    /// state.
+    pub const Choice = struct {
+        policy_alone: []const f32,
+        chosen: []const f32,
+        given_before: []const f32,
+        goal: []const f32,
+        state: []const f32,
+    };
+
+    /// A window for model `m`. Memory: `gpa`'s, freed by `deinit`.
+    pub fn init(
+        gpa: Allocator,
+        m: *const rbt.Model,
+        sizes: Sizes,
+        options: Options,
+    ) !Window {
+        const sizes_usable: bool = sizes.characters > 0 and sizes.tasks > 0 and options.decisions > 0;
+        assertf(sizes_usable, @src(), "a window of {d} characters, {d} decisions, {d} tasks", .{
+            sizes.characters,
+            options.decisions,
+            sizes.tasks,
+        });
+        var arena_state: ArenaAllocator = .init(gpa);
+        errdefer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        const decisions: usize = options.decisions;
+        const row_count: usize = decisions * sizes.characters;
+        const dof_count: usize = m.dof_count;
+        const width: usize = sizes.action_width;
+        const records: []track.DecisionRecord = try arena.alloc(track.DecisionRecord, row_count);
+        for (records) |*record| {
+            record.* = try track.DecisionRecord.init(arena, m, width, sizes.physics_steps);
+        }
+        const tasks: []BackwardTask = try arena.alloc(BackwardTask, sizes.tasks);
+        for (tasks, 0..) |*task, task_index| {
+            var adjoint: track.WindowAdjointScratch = try .init(arena, m, width);
+            adjoint.decision.task = task_index;
+            task.* = .{
+                .adjoint = adjoint,
+                .stood = try rbt.State.init(arena, m),
+                .records = try arena.alloc(track.DecisionRecord, decisions),
+                .discounted = try arena.alloc(f32, decisions),
+                .terminations = try arena.alloc(f32, decisions),
+                .survivals = try arena.alloc(f32, decisions),
+                .termination_gradients = try arena.alloc(f32, decisions),
+                .end_positions = try arena.alloc(f32, decisions * dof_count),
+                .end_velocities = try arena.alloc(f32, decisions * dof_count),
+                .choices = try arena.alloc(f32, decisions * width),
+                .start_positions = try arena.alloc(f32, dof_count),
+                .start_velocities = try arena.alloc(f32, dof_count),
+                .start_given = try arena.alloc(f32, width),
+                .start_applied = try arena.alloc(f32, width),
+            };
+        }
+        const window: Window = .{
+            .options = options,
+            .sizes = sizes,
+            .dof_count = dof_count,
+            .records = records,
+            .tracking = try arena.alloc(f32, row_count),
+            .termination = try arena.alloc(f32, row_count),
+            .ended = try arena.alloc(bool, row_count),
+            .tracking_positions = try arena.alloc(f32, row_count * dof_count),
+            .tracking_velocities = try arena.alloc(f32, row_count * dof_count),
+            .termination_positions = try arena.alloc(f32, row_count * dof_count),
+            .termination_velocities = try arena.alloc(f32, row_count * dof_count),
+            .conditions = try arena.alloc(f32, row_count * sizes.condition_width),
+            .policy_alone = try arena.alloc(f32, row_count * width),
+            .gradients = try arena.alloc(f32, row_count * width),
+            .targets = try arena.alloc(f32, row_count * width),
+            .end_scratch = try track.TrackingAdjointScratch.init(arena, m),
+            .norms = try arena.alloc(f32, sizes.characters),
+            .sorted_norms = try arena.alloc(f32, sizes.characters),
+            .tasks = tasks,
+            .arena_state = arena_state,
+        };
+        return window;
+    }
+
+    pub fn deinit(window: *Window) void {
+        window.arena_state.deinit();
+        window.* = undefined;
+    }
+
+    /// Where decision `decision` of character `character` is among the window's rows.
+    pub fn rowOf(window: *const Window, decision: usize, character: usize) usize {
+        return decision * window.sizes.characters + character;
+    }
+
+    /// How many rows the window holds: its decisions' characters.
+    pub fn rowCount(window: *const Window) usize {
+        return window.records.len;
+    }
+
+    /// Row `row`'s numbers of `values`, `width` a row.
+    fn rowNumbers(values: []f32, row: usize, width: usize) []f32 {
+        return values[row * width ..][0..width];
+    }
+
+    /// A new window: no decision kept.
+    pub fn begin(window: *Window) void {
+        window.kept = 0;
+    }
+
+    /// WHERE THE FLEET's STEP KEEPS DECISION `decision` (`track.Fleet.recording`): the decision's block of every
+    /// list, a row a character.
+    pub fn recordingOf(window: *Window, decision: usize) track.StepRecording {
+        const characters: usize = window.sizes.characters;
+        const first: usize = window.rowOf(decision, 0);
+        const dof_count: usize = window.dof_count;
+        const numbers_first: usize = first * dof_count;
+        const numbers: usize = characters * dof_count;
+        const recording: track.StepRecording = .{
+            .records = window.records[first..][0..characters],
+            .tracking = window.tracking[first..][0..characters],
+            .termination = window.termination[first..][0..characters],
+            .tracking_positions = window.tracking_positions[numbers_first..][0..numbers],
+            .tracking_velocities = window.tracking_velocities[numbers_first..][0..numbers],
+            .termination_positions = window.termination_positions[numbers_first..][0..numbers],
+            .termination_velocities = window.termination_velocities[numbers_first..][0..numbers],
+            .scratch = &window.end_scratch,
+        };
+        return recording;
+    }
+
+    /// CHARACTER `character`'s CHOICE AT DECISION `decision` (`Choice`), kept before the fleet steps. A number of the
+    /// choice that is not finite is kept as zero, as it is given (`rbt.givenAtDecision`), and so is one of the policy
+    /// alone.
+    pub fn keepChoice(
+        window: *Window,
+        decision: usize,
+        character: usize,
+        choice: Choice,
+    ) void {
+        const row: usize = window.rowOf(decision, character);
+        const record: *track.DecisionRecord = &window.records[row];
+        for (record.chosen, choice.chosen) |*kept, number| {
+            kept.* = if (isFinite(number)) number else 0;
+        }
+        const policy_alone: []f32 = rowNumbers(window.policy_alone, row, window.sizes.action_width);
+        for (policy_alone, choice.policy_alone) |*kept, number| {
+            kept.* = if (isFinite(number)) number else 0;
+        }
+        @memcpy(record.given_before, choice.given_before);
+        const goal: []const f32 = choice.goal;
+        const state: []const f32 = choice.state;
+        const condition: []f32 = rowNumbers(window.conditions, row, window.sizes.condition_width);
+        const condition_fits: bool = goal.len + state.len == condition.len;
+        assertf(condition_fits, @src(), "a goal of {d} and a state of {d} for a condition of {d}", .{
+            goal.len,
+            state.len,
+            condition.len,
+        });
+        @memcpy(condition[0..goal.len], goal);
+        @memcpy(condition[goal.len..], state);
+    }
+
+    /// DECISION `decision` TAKEN: whose episode ended at it (`track.Fleet.dones`), kept - and the decision counted.
+    /// Decisions are kept in order, each once.
+    pub fn keepEnds(
+        window: *Window,
+        decision: usize,
+        ended: []const bool,
+    ) void {
+        assertf(decision == window.kept, @src(), "decision {d} kept after {d} decisions", .{ decision, window.kept });
+        const first: usize = window.rowOf(decision, 0);
+        @memcpy(window.ended[first..][0..window.sizes.characters], ended);
+        window.kept += 1;
+    }
+
+    /// Whether the window holds all its decisions.
+    pub fn isFull(window: *const Window) bool {
+        return window.kept == window.options.decisions;
+    }
+
+    /// The mean of `values` over the window's rows.
+    fn meanOf(values: []const f32) f32 {
+        var sum: f64 = 0;
+        for (values) |value| {
+            sum += value;
+        }
+        const mean: f64 = sum / float64(values.len);
+        return @floatCast(mean);
+    }
+
+    /// THE VALUE A CHARACTER ALIVE AT A PIECE's END IS CREDITED, before the piece's discount (`backwardPiece`): the
+    /// window's mean tracking a decision, earned for ever after at the objective's discount - mean / (1 - discount).
+    /// A constant in place of a critic: it says only that being alive is worth what the characters now earn, which is
+    /// what a fall loses. Zero where the objective does not count survival.
+    pub fn aliveValue(window: *const Window) f32 {
+        if (!window.options.counts_survival) {
+            return 0;
+        }
+        return meanOf(window.tracking) / (1.0 - window.options.discount);
+    }
+
+    /// ONE PIECE's BACKWARD: character `character`'s decisions [`first`, `first + count`), all of one episode, in
+    /// task `task`'s scratch. In order:
+    ///
+    ///     the weights      each decision's tracking discounted from the piece's first, and SuperMimic's equation 1
+    ///                      over them (`rbt.survivalOver`): each decision's survival, and the gradient of the
+    ///                      piece's objective in its soft termination - what a fall there would lose, the value of
+    ///                      being alive at the piece's end with it (`alive_value`, discounted to the piece's first)
+    ///     the ends         each decision's end cotangents: its tracking's gradient at its discount and survival,
+    ///                      plus its termination's gradient at that weight
+    ///     the walk back    `track.Fleet.windowBackward` over the piece's records, the ends already weighted - so
+    ///                      at no further discount - into the window's gradients, a row a decision
+    ///
+    /// Without survival the terminations are read as zero and their gradients take no weight: every survival is 1,
+    /// nothing is lost by a fall, and the piece's objective is its discounted tracking alone.
+    fn backwardPiece(
+        window: *Window,
+        fleet: *track.Fleet,
+        character: usize,
+        first: usize,
+        count: usize,
+        alive_value: f32,
+        shares: track.DecisionShares,
+        task: *BackwardTask,
+    ) !void {
+        const dof_count: usize = window.dof_count;
+        const width: usize = window.sizes.action_width;
+        const discount: f32 = window.options.discount;
+        for (0..count) |step| {
+            const row: usize = window.rowOf(first + step, character);
+            task.records[step] = window.records[row];
+            task.discounted[step] = pow(discount, float(step)) * window.tracking[row];
+            task.terminations[step] = if (window.options.counts_survival) window.termination[row] else 0;
+        }
+        const steps: PieceSteps = .{
+            .discounted = task.discounted[0..count],
+            .terminations = task.terminations[0..count],
+            .survivals = task.survivals[0..count],
+            .termination_gradients = task.termination_gradients[0..count],
+        };
+        const value_at_end: f32 = pow(discount, float(count)) * alive_value;
+        _ = rbt.survivalOver(PieceSteps, steps, value_at_end);
+        for (0..count) |step| {
+            const row: usize = window.rowOf(first + step, character);
+            const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
+            const counts_survival: bool = window.options.counts_survival;
+            const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
+            const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
+            const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
+            const termination_positions: []const f32 = rowNumbers(window.termination_positions, row, dof_count);
+            const termination_velocities: []const f32 = rowNumbers(window.termination_velocities, row, dof_count);
+            const end_positions: []f32 = rowNumbers(task.end_positions, step, dof_count);
+            const end_velocities: []f32 = rowNumbers(task.end_velocities, step, dof_count);
+            for (end_positions, tracking_positions, termination_positions) |*end, tracked, terminated| {
+                end.* = tracking_weight * tracked + termination_weight * terminated;
+            }
+            for (end_velocities, tracking_velocities, termination_velocities) |*end, tracked, terminated| {
+                end.* = tracking_weight * tracked + termination_weight * terminated;
+            }
+        }
+        // The ends carry their weights already: the walk back adds none.
+        const no_further_discount: f32 = 1.0;
+        try fleet.windowBackward(
+            character,
+            task.records[0..count],
+            task.end_positions[0 .. count * dof_count],
+            task.end_velocities[0 .. count * dof_count],
+            no_further_discount,
+            shares,
+            &task.adjoint,
+            task.choices[0 .. count * width],
+            .{
+                .positions = task.start_positions,
+                .velocities = task.start_velocities,
+                .given_before = task.start_given,
+                .applied_before = task.start_applied,
+            },
+        );
+        for (0..count) |step| {
+            const row: usize = window.rowOf(first + step, character);
+            @memcpy(rowNumbers(window.gradients, row, width), rowNumbers(task.choices, step, width));
+        }
+    }
+
+    /// ONE CHARACTER's BACKWARD, in task `task`'s scratch: its window cut into pieces where its episodes ended - a
+    /// piece ends with the decision its episode ended at, or with the window - each walked back (`backwardPiece`).
+    /// The walk leaves the character at a piece's start, so where it stood is kept first and it is put back after,
+    /// forward-current as a decision leaves it (`track.Fleet.driveOnce`'s last four stages).
+    fn backwardCharacter(
+        window: *Window,
+        fleet: *track.Fleet,
+        character: usize,
+        alive_value: f32,
+        shares: track.DecisionShares,
+        task: *BackwardTask,
+    ) !void {
+        const m: *const rbt.Model = fleet.m;
+        const d: *rbt.Data = &fleet.data[character];
+        task.stood.save(d);
+        defer {
+            task.stood.restore(d);
+            rbt.kinematics(m, d);
+            rbt.comPos(m, d);
+            rbt.crb(m, d);
+            rbt.comVel(m, d);
+        }
+        const decisions: usize = window.kept;
+        var first: usize = 0;
+        while (first < decisions) {
+            var last: usize = first;
+            while (last + 1 < decisions and !window.ended[window.rowOf(last, character)]) {
+                last += 1;
+            }
+            const count: usize = last + 1 - first;
+            try window.backwardPiece(fleet, character, first, count, alive_value, shares, task);
+            first = last + 1;
+        }
+    }
+
+    /// Characters [`first`, `end`)'s backwards, in task `task_index`'s scratch - one of `backward`'s tasks. A
+    /// character whose walk back fails has its gradients zeroed - no target moves its choices - and the task flagged.
+    fn backwardCharacters(
+        window: *Window,
+        fleet: *track.Fleet,
+        first: usize,
+        end: usize,
+        alive_value: f32,
+        shares: track.DecisionShares,
+        task_index: usize,
+    ) void {
+        const task: *BackwardTask = &window.tasks[task_index];
+        const width: usize = window.sizes.action_width;
+        for (first..end) |character| {
+            window.backwardCharacter(fleet, character, alive_value, shares, task) catch {
+                task.failed = true;
+                for (0..window.kept) |decision| {
+                    @memset(rowNumbers(window.gradients, window.rowOf(decision, character), width), 0);
+                }
+            };
+        }
+    }
+
+    /// THE WINDOW's BACKWARD: the objective's gradient in every choice, into `gradients`. The characters split among
+    /// the window's tasks, on the fleet's threads (`track.Fleet.physics_io`) and waited for - or, without threads,
+    /// one loop here: a character's walk back touches its own data and its task's scratches alone
+    /// (`track.Fleet.decisionBackward`). `shares` are the decision's blend's, as the learner gave the actions. Every
+    /// character is left where it stood. `error.BackwardFailed` when a character's walk back failed - its gradients
+    /// are zero, the others' whole.
+    pub fn backward(
+        window: *Window,
+        fleet: *track.Fleet,
+        shares: track.DecisionShares,
+    ) !void {
+        assertf(window.isFull(), @src(), "a window's backward after {d} of its decisions", .{window.kept});
+        const characters: usize = window.sizes.characters;
+        const task_count: usize = window.tasks.len;
+        const tasks_fit: bool = task_count <= fleet.drive_scratches.len and characters == fleet.options.envs;
+        assertf(tasks_fit, @src(), "{d} tasks for a fleet of {d} drive scratches; {d} characters for {d}", .{
+            task_count,
+            fleet.drive_scratches.len,
+            characters,
+            fleet.options.envs,
+        });
+        const alive_value: f32 = window.aliveValue();
+        for (window.tasks) |*task| {
+            task.failed = false;
+        }
+        const threads: ?Io = if (task_count > 1) fleet.physics_io else null;
+        if (threads) |io| {
+            var group: Io.Group = .init;
+            for (0..task_count) |task_index| {
+                const first: usize = task_index * characters / task_count;
+                const end: usize = (task_index + 1) * characters / task_count;
+                group.async(io, backwardCharacters, .{ window, fleet, first, end, alive_value, shares, task_index });
+            }
+            group.await(io) catch |err| {
+                assertUnreachable(@src(), "the backward's tasks were canceled: {s}", .{@errorName(err)});
+            };
+        } else {
+            backwardCharacters(window, fleet, 0, characters, alive_value, shares, 0);
+        }
+        for (window.tasks) |task| {
+            if (task.failed) {
+                return error.BackwardFailed;
+            }
+        }
+    }
+
+    /// THE CLIP, THEN PODS's ACTION TARGETS, into `targets`: each decision's gradients clipped against that decision's
+    /// median (`clipRowsToMedian`), then the policy alone moved up the gradient measured at its choice,
+    ///
+    ///     target = policy alone + rate x gradient          rate = target_step / rms
+    ///
+    /// rms the root mean square of the clipped rows' norms over the whole window - so the targets lie, in root mean
+    /// square, `target_step` from the policy's own actions whatever the gradients' scale, and none further than
+    /// sqrt(2) x clip_ratio x target_step (a row is at most clip_ratio medians, and the root mean square at least the
+    /// median over sqrt(2)). Where every gradient is zero the targets are the policy's own actions: it is fit to what
+    /// it already gives. The exploration is in no target (this file's head). Returns what the log reads.
+    pub fn makeTargets(window: *Window) Statistics {
+        assertf(window.isFull(), @src(), "a window's targets after {d} of its decisions", .{window.kept});
+        const characters: usize = window.sizes.characters;
+        const width: usize = window.sizes.action_width;
+        const decisions: usize = window.options.decisions;
+        var statistics: Statistics = .{
+            .mean_tracking = meanOf(window.tracking),
+            .mean_termination = meanOf(window.termination),
+            .alive_value = window.aliveValue(),
+        };
+        for (window.ended) |ended| {
+            statistics.episodes_ended += @intFromBool(ended);
+        }
+        var squares: f64 = 0;
+        var median_sum: f64 = 0;
+        for (0..decisions) |decision| {
+            const first: usize = window.rowOf(decision, 0);
+            const rows: []f32 = window.gradients[first * width ..][0 .. characters * width];
+            const clip: ClipResult =
+                clipRowsToMedian(rows, width, window.options.clip_ratio, window.norms, window.sorted_norms);
+            statistics.clipped += clip.clipped;
+            statistics.nonfinite += clip.nonfinite;
+            statistics.largest_median_norm = @max(statistics.largest_median_norm, clip.median_norm);
+            median_sum += clip.median_norm;
+            for (rows) |number| {
+                squares += @as(f64, number) * number;
+            }
+        }
+        statistics.median_norm = @floatCast(median_sum / float64(decisions));
+        const rms: f64 = @sqrt(squares / float64(window.rowCount()));
+        statistics.gradient_rms = @floatCast(rms);
+        const rate: f32 = if (rms > 0) @floatCast(window.options.target_step / rms) else 0;
+        statistics.target_rate = rate;
+        for (0..window.rowCount()) |row| {
+            const gradient: []const f32 = rowNumbers(window.gradients, row, width);
+            const policy_alone: []const f32 = rowNumbers(window.policy_alone, row, width);
+            const target: []f32 = rowNumbers(window.targets, row, width);
+            for (target, policy_alone, gradient) |*number, alone, slope| {
+                number.* = alone + rate * slope;
+            }
+        }
+        return statistics;
+    }
+};
+
+test "robot_track_gradient: the per-sample clip - a row past three medians brought back onto them, the rest kept" {
+    // The doc's rows, of norms 1, 2, 3 and 40 along different numbers: the median is 2.5 (between 2 and 3), the bound
+    // 7.5; the last row is scaled onto it, its direction kept, the others are not touched. A row with a NaN is zeroed
+    // and counted, and counts as a zero in the median.
+    const width: usize = 2;
+    var gradients: [8]f32 = .{ 1, 0, 0, 2, 3, 0, 24, 32 };
+    var norms: [4]f32 = undefined;
+    var sorted: [4]f32 = undefined;
+    const clip: ClipResult = clipRowsToMedian(&gradients, width, 3.0, &norms, &sorted);
+    try expectEqual(@as(f32, 2.5), clip.median_norm);
+    try expectEqual(@as(u32, 1), clip.clipped);
+    try expectEqual(@as(u32, 0), clip.nonfinite);
+    try expectEqual(@as(f32, 1), gradients[0]);
+    try expectEqual(@as(f32, 2), gradients[3]);
+    try expectEqual(@as(f32, 3), gradients[4]);
+    try expectApproxEqRel(@as(f32, 4.5), gradients[6], 1.0e-6);
+    try expectApproxEqRel(@as(f32, 6.0), gradients[7], 1.0e-6);
+    var broken: [8]f32 = .{ 1, 0, nan(f32), 2, 3, 0, 5, 0 };
+    const broken_clip: ClipResult = clipRowsToMedian(&broken, width, 3.0, &norms, &sorted);
+    try expectEqual(@as(u32, 1), broken_clip.nonfinite);
+    try expectEqual(@as(f32, 0), broken[2]);
+    try expectEqual(@as(f32, 0), broken[3]);
+    // Norms 1, 0, 3, 5: the median 2, the bound 6 - none past it.
+    try expectEqual(@as(f32, 2), broken_clip.median_norm);
+    try expectEqual(@as(u32, 0), broken_clip.clipped);
+}
+
+test "robot_track_gradient: a piece's weights - SuperMimic's survival over discounted tracking, by hand" {
+    // `rbt.survivalOver`'s worked example read through a piece's steps: rewards 1, 2, 3 (already discounted),
+    // terminations 0.1, 0.5, 0.2 and a value of 4 at the end give survivals 1, 0.9, 0.45 and termination gradients
+    // -5.1, -5.58, -1.8; the survival at the end 0.36.
+    const discounted: [3]f32 = .{ 1, 2, 3 };
+    const terminations: [3]f32 = .{ 0.1, 0.5, 0.2 };
+    var survivals: [3]f32 = undefined;
+    var termination_gradients: [3]f32 = undefined;
+    const steps: PieceSteps = .{
+        .discounted = &discounted,
+        .terminations = &terminations,
+        .survivals = &survivals,
+        .termination_gradients = &termination_gradients,
+    };
+    const alive: f32 = rbt.survivalOver(PieceSteps, steps, 4.0);
+    try expectApproxEqAbs(@as(f32, 0.36), alive, 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 1.0), survivals[0], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.9), survivals[1], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.45), survivals[2], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, -5.1), termination_gradients[0], 1.0e-5);
+    try expectApproxEqAbs(@as(f32, -5.58), termination_gradients[1], 1.0e-5);
+    try expectApproxEqAbs(@as(f32, -1.8), termination_gradients[2], 1.0e-5);
+}

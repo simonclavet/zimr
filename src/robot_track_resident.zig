@@ -18,7 +18,7 @@
 //!                                                                              TRAINING's PHASES
 //!     every option of a learner             PlanningSettings, RateBoost,       THE LEARNER's OPTIONS
 //!                                           WorldModelForm, Options
-//!     the options a state file keeps        SavedOptions, StateHeader          THE STATE FILE's OPTIONS AND HEADER
+//!     the options a state file keeps        StateHeader, writeSavedOptions     THE STATE FILE's OPTIONS AND HEADER
 //!     the policy acting on the host         supertrackFeaturesInto,            THE POLICY ON THE HOST
 //!                                           HostPolicy, StudentGaps
 //!     the teachers' examples                FlowExamples, CandidateRecording   THE TEACHERS' EXAMPLES AND THE
@@ -41,13 +41,13 @@
 //! own parts in robot_track_resident_tests and robot_latent_kit_tests.
 
 const std = @import("std");
-const zeroes = std.mem.zeroes;
 const Io = std.Io;
 const zm = @import("zm");
 const floatMax = zm.floatMax;
 const maxInt = zm.maxInt;
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
+const gradient = @import("robot_track_gradient.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
 const kit_mod = @import("robot_latent_kit.zig");
@@ -67,13 +67,13 @@ const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const eql = std.mem.eql;
 const readInt = std.mem.readInt;
+const writeInt = std.mem.writeInt;
 const Wyhash = std.hash.Wyhash;
 const float = zm.float;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const metaEql = std.meta.eql;
 const ArenaAllocator = std.heap.ArenaAllocator;
-const startsWith = std.mem.startsWith;
 const isFinite = zm.isFinite;
 const isNan = zm.isNan;
 const float64 = zm.float64;
@@ -382,6 +382,31 @@ pub const LabelTarget = enum(u8) {
     flow_mode = 1,
 };
 
+/// THE SIMULATOR's GRADIENT AS THE POLICY's TEACHER (`robot_track_gradient`; `nablamimic_plan.md`, N4a): NablaMimic's
+/// update on the CPU's fleet. With it on, a round is
+///
+///     acting      the fleet's `Options.collect` decisions are one window, every character's kept as the fleet steps
+///                 (`Resident.act`)
+///     training    the window walked back through the simulator, each choice's gradient clipped against its
+///                 decision's median, PODS's targets made, and the policy regressed onto them - `regression_steps`
+///                 label steps, each on `Options.rows` of the window's choices drawn afresh
+///                 (`Resident.trainOnSimulatorGradient`)
+///
+/// and nothing else trains: the world model is not updated and gives the policy nothing. The characters act on the
+/// CPU's fleet - a device's simulator has no backward yet (N3). The objective's discount is the policy's
+/// (`Options.policy_discount`); the decision's blend is the learner's filters'.
+pub const SimulatorGradient = struct {
+    enabled: bool = false,
+    /// NablaPO's per-sample clip (`robot_track_gradient.Options.clip_ratio`).
+    clip_ratio: f32 = 3.0,
+    /// PODS's step, in the raw action's units (`robot_track_gradient.Options.target_step`).
+    target_step: f32 = 0.08,
+    /// Whether the objective counts survival (`robot_track_gradient.Options.counts_survival`).
+    counts_survival: bool = true,
+    /// The regression's steps a round: NablaMimic's 8.
+    regression_steps: u32 = 8,
+};
+
 /// THE TRAINING's TWO PHASES - the teacher alone first, the world model's gradient once the world model is good:
 ///
 ///     phase 1   from the start         every policy update a label update: the policy distilled from the planners
@@ -399,15 +424,16 @@ pub const LabelTarget = enum(u8) {
 /// Early in training the world model's answer to an action is poor, and its gradient would move the policy in
 /// directions no physics backs, against a teacher right from the first minute; so the policy learns from the teacher
 /// until the world model is trusted. Off (`enabled` false), every policy update is a rollout's through the world
-/// model, as it always was. A fixed-width struct, so a learner's state file can hold it.
-pub const Phases = extern struct {
+/// model, as it always was. A learner's state file holds it field by field (`writeSavedOptions`).
+pub const Phases = struct {
     enabled: bool = false,
     /// What a label update teaches the policy in each phase (`LabelTarget`): in phase 1 the recorded actions start
     /// it fastest - the flow, learning the plans in the same updates, has no modes yet - and from phase 2 the flow's
     /// main mode can take over, once the flow has learned the plans' ways.
     phase_one_labels: LabelTarget = .recorded_actions,
     phase_two_labels: LabelTarget = .recorded_actions,
-    /// The byte after them, written as zero: the settings are saved byte for byte (`hasNoPadding`).
+    /// A byte that is no setting: every run file written so far names it (`robot_lab.GenoRun.write` writes each
+    /// field), so it stays, a zero, until they are rewritten.
     padding_after_labels: u8 = 0,
     /// Phase 1's bound, in rounds of training: past it phase 2 begins whatever the world model's gate says.
     phase_one_iterations: u32 = 200,
@@ -446,14 +472,15 @@ pub fn labelUpdateShare(phases: Phases, iterations_into_phase_two: ?u64) f32 {
 /// How SuperTrack's learner plans for characters in danger (`PlanningFlags`, `robot_latent_kit.TrackingPlanner`):
 /// whether it does, which characters and when (the flags' settings), and the search for each - its candidates, the
 /// plans' horizon in steps, its rounds and elites, how many of the candidates are the flow's own plans, and the
-/// temperature, read relative to the elites' own spread. A fixed-width struct, so a learner's state file can hold it.
+/// temperature, read relative to the elites' own spread. A learner's state file holds it field by field
+/// (`writeSavedOptions`).
 ///
 /// The defaults fit beside SuperTrack's own training in the kit's buffers: the planner's kits are world-model kits
 /// of slots x candidates rows over the horizon, and the layout refuses, by its numbers, a planner the buffers cannot
 /// hold (2 slots x 16 candidates x 4 steps needs about a sixth of what 8 x 64 x 8 does).
-pub const PlanningSettings = extern struct {
+pub const PlanningSettings = struct {
     enabled: bool = false,
-    /// The three bytes after a bool, written as zeros: the settings are saved byte for byte (`hasNoPadding`).
+    /// Bytes that are no setting, as `Phases.padding_after_labels` is: run files written so far name them.
     padding_after_enabled: [3]u8 = @splat(0),
     flags: PlanningFlags.Settings = .{},
     /// How many steps ahead a rising hazard is projected before the flags read it (`projectedHazard`): a fall in
@@ -465,7 +492,7 @@ pub const PlanningSettings = extern struct {
     /// steps, at its end, jump the skip head's decisions - the search screens each candidate further ahead for the
     /// same steps. 0: every step one decision. Needs the skip head (`Options.skip_steps`).
     skip_steps: u32 = 0,
-    /// Four bytes written as zeros, so the settings stay a whole number of eight-byte words in a state file.
+    /// Bytes that are no setting, as `padding_after_enabled` are.
     padding_after_skip_steps: [4]u8 = @splat(0),
     rounds: u32 = 2,
     elites: u32 = 4,
@@ -577,6 +604,8 @@ pub const RateBoost = extern struct {
 /// that a state file saves it as it saves every option.
 pub const WorldModelForm = enum(u32) {
     /// SuperTrack's: two hidden layers of tanh (`robot_latent_kit.WorldForm.dense_tanh`) - the skip head's trunk.
+    /// As the world model's own form, DORMANT: no night since the fifth has used it (robotgpu_plan.md 2.10, C6) -
+    /// kept until Simon decides.
     dense_tanh,
     /// SuperMimic's, the foundation's: hidden layers each linear, layer norm and SiLU
     /// (`robot_latent_kit.WorldForm.normed_silu`).
@@ -679,7 +708,9 @@ pub const WorldStatistics = extern struct {
 pub const PolicyObjective = enum(u32) {
     /// SuperTrack's: each rolled state's squared distance from its goal in the normaliser's units, a mean over the
     /// rows and features summed over the window - with the action's price and smoothness beside it (`w_action`,
-    /// `w_smooth`), and the root's drift where the policy reads the root target (`root_cost`).
+    /// `w_smooth`), and the root's drift where the policy reads the root target (`root_cost`). The default here; the
+    /// foundation (`lab.SuperTrackLearner`) scores by `super_mimic_reward`. DORMANT: no night since the fifth has
+    /// used it (robotgpu_plan.md 2.10, C6) - kept until Simon decides.
     supertrack_distance = 0,
     /// SuperMimic's: minus the discounted reward of the rolled states (`policy_discount`), each its tracking terms
     /// and the action rate (the task's `action_rate_weight` on the raw action's squared change) times a decision's
@@ -958,6 +989,9 @@ pub const Options = struct {
     policy_average_decay: f32 = 0,
     /// The training's two phases (`Phases`): off, every policy update is a rollout's through the world model.
     phases: Phases = .{},
+    /// The simulator's gradient as the policy's teacher (`SimulatorGradient`): off, the policy learns through the
+    /// world model.
+    simulator_gradient: SimulatorGradient = .{},
     /// One round: this many simulation steps, then this many updates of each network.
     collect: u32 = 32,
     world_updates: u32 = 1,
@@ -1000,127 +1034,240 @@ pub const Options = struct {
     }
 };
 
+/// THE SIMULATOR's GRADIENT's TEACHER IN THE RESIDENT LEARNER (`SimulatorGradient`): the window, the decision of it
+/// the acting is at, one regression batch as the kit's label step reads it, and what the last round found.
+pub const SimulatorTeacher = struct {
+    window: gradient.Window,
+    /// The window's decision the acting is at, or null between windows: a judged step keeps nothing.
+    decision: ?usize = null,
+    /// THE POLICY ALONE AT THE STEP BEING ACTED, a row a character: its raw action before the exploration, written by
+    /// each character's own phase 2 (`Resident.exploringActionFrom`) and handed to the window with the choice
+    /// (`Resident.writeAction`) - what the window's targets are taken from.
+    acting_policy_alone: []f32,
+    /// A REGRESSION BATCH (`Resident.trainPolicyOnTargets`): every row's wide row - its condition first, its label in
+    /// its action columns, zeros between - then every row's action given before; and one target, scratch.
+    wide_rows: []f32,
+    applied_before: []f32,
+    target: []f32,
+    /// What the last round's window found, for the log; what it says of the policy and of its labels (`Measures`);
+    /// and the rounds a character's walk back failed in.
+    statistics: gradient.Statistics = .{},
+    measures: Measures = .{},
+    failed_backwards: u64 = 0,
+
+    /// THE BATCH's SIZES (`init`): the kit's rows, a wide row's numbers, an action's.
+    pub const Batch = struct {
+        rows: usize,
+        row_width: usize,
+        action_width: usize,
+    };
+
+    /// WHAT A ROUND's WINDOW SAYS OF THE POLICY AND OF ITS LABELS, for the log (`Resident.measureSimulatorRound`).
+    ///
+    /// The root mean square of the policy's own actions over the window - its joints' offsets, then its limbs'
+    /// stiffnesses, in the raw action's units: how far the policy stands from asking for the reference's pose at
+    /// the servo's own stiffness, which is what zeros ask for. A number that grows round after round while the
+    /// tracking does not is the policy drifting.
+    ///
+    /// And the labels' distance at the round's start: the mean square, over every number of every choice, of the
+    /// label less the action the policy gives, both as given (the learner's filters) - the loss the kit's label step
+    /// would read before any of the round's steps. The device's own loss at the round's last step is read against
+    /// it: well under it, the regression reached its targets; near it, the steps barely moved the policy; over it,
+    /// they threw it past them.
+    pub const Measures = struct {
+        offsets_rms: f32 = 0,
+        stiffnesses_rms: f32 = 0,
+        labels_distance: f32 = 0,
+    };
+
+    /// A teacher for `fleet`, its window sized by `sizes` and `options`. Refused by name where the fleet's physics
+    /// has no backward: contacts not the robot's floor, or rows whose inertia moves with the pose
+    /// (`rbt.contactRowsBackward`). Memory: `gpa`'s, freed by `deinit`.
+    pub fn init(
+        gpa: Allocator,
+        fleet: *const track.Fleet,
+        sizes: gradient.Sizes,
+        options: gradient.Options,
+        batch: Batch,
+    ) !*SimulatorTeacher {
+        const has_backward: bool = fleet.options.task.contacts == .robot_floor and
+            fleet.m.opt.constraint_inertia == .reference_pose and fleet.options.command == .tracker;
+        assertf(has_backward, @src(), "the simulator's gradient: a tracker on the robot's floor, each row's inertia " ++
+            "the reference pose's", .{});
+        const teacher: *SimulatorTeacher = try gpa.create(SimulatorTeacher);
+        errdefer gpa.destroy(teacher);
+        var window: gradient.Window = try .init(gpa, fleet.m, sizes, options);
+        errdefer window.deinit();
+        const acting_policy_alone: []f32 = try gpa.alloc(f32, sizes.characters * sizes.action_width);
+        errdefer gpa.free(acting_policy_alone);
+        @memset(acting_policy_alone, 0);
+        const wide_rows: []f32 = try gpa.alloc(f32, batch.rows * batch.row_width);
+        errdefer gpa.free(wide_rows);
+        @memset(wide_rows, 0);
+        const applied_before: []f32 = try gpa.alloc(f32, batch.rows * batch.action_width);
+        errdefer gpa.free(applied_before);
+        const target: []f32 = try gpa.alloc(f32, batch.action_width);
+        teacher.* = .{
+            .window = window,
+            .acting_policy_alone = acting_policy_alone,
+            .wide_rows = wide_rows,
+            .applied_before = applied_before,
+            .target = target,
+        };
+        return teacher;
+    }
+
+    pub fn deinit(teacher: *SimulatorTeacher, gpa: Allocator) void {
+        gpa.free(teacher.target);
+        gpa.free(teacher.applied_before);
+        gpa.free(teacher.wide_rows);
+        gpa.free(teacher.acting_policy_alone);
+        teacher.window.deinit();
+        gpa.destroy(teacher);
+    }
+
+    /// Character `character`'s row of `acting_policy_alone`.
+    pub fn policyAloneOf(teacher: *const SimulatorTeacher, character: usize) []f32 {
+        const width: usize = teacher.window.sizes.action_width;
+        return teacher.acting_policy_alone[character * width ..][0..width];
+    }
+};
+
 /// The first bytes of a SuperTrack state file (`Resident.exportState`). The digit is the layout's version: it changes
 /// whenever the layout below changes, so that a file of an older layout is refused rather than read as this one.
-const state_file_magic: [8]u8 = "ZSTSTA33".*;
+const state_file_magic: [8]u8 = "ZSTSTA35".*;
 
 // ============================================================================================================
 // THE STATE FILE's OPTIONS AND HEADER
 // ============================================================================================================
 
-/// `Options` as a state file holds them: the same fields, with the same names and types, in an `extern struct`, so
-/// that their bytes have one fixed layout on every machine. The check below keeps the two in step: an option added to
-/// `Options` and forgotten here fails the build, instead of going unsaved and unchecked on resume.
-pub const SavedOptions = extern struct {
-    rows: u32,
-    window: u32,
-    policy_window: u32,
-    return_window_share: f32,
-    return_cost_cap: f32,
-    return_distance_weight: f32,
-    return_distance_scale: f32,
-    hidden: u32,
-    policy_hidden: u32,
-    world_form: WorldModelForm,
-    world_hidden_layers: u32,
-    /// What the world model's output is, and the four bytes after it, which keep every later option where its
-    /// 8-byte alignment has it.
-    world_output: WorldOutput,
-    padding_after_world_output: [4]u8,
-    world_alone_updates: u32,
-    skip_steps: u32,
-    policy_skip_steps: u32,
-    /// The word that keeps the options a multiple of the seed's 8-byte alignment.
-    world_rate: f32,
-    policy_rate: f32,
-    policy_gradient_clip: f32,
-    world_gradient_clip: f32,
-    skip_span: u32,
-    /// Eight words.
-    world_statistics: WorldStatistics,
-    policy_element_clip: f32,
-    policy_beta2: f32,
-    rate_decay_updates: u32,
-    /// A word, which keeps every later field where it is aligned.
-    policy_objective: PolicyObjective,
-    rate_floor_share: f32,
-    sigma: f32,
-    filter: f32,
-    // The two filter shares, eight bytes together: every later field stays where it is aligned.
-    stiffness_filter: f32,
-    w_action: f32,
-    w_smooth: f32,
-    barrier: kit_mod.FailureBarrier,
-    train_critic: bool,
-    sees_applied: bool,
-    policy_muon: bool,
-    /// The fourth bool, which fills the bools' word.
-    root_target: bool,
-    root_cost: track.RootCostShares,
-    critic: kit_mod.CriticOptions,
-    value_tail: f32,
-    value_tail_ramp_updates: u32,
-    value_tail_pessimism: f32,
-    actor: kit_mod.PolicyActor,
-    flow: kit_mod.FlowSettings,
-    planning: PlanningSettings,
-    collect: u32,
-    world_updates: u32,
-    policy_updates: u32,
-    /// The word before the seed, which brings it to its 8-byte alignment.
-    projection_steps: u32,
-    seed: u64,
-    candidate_batch_share: f32,
-    label_weight: f32,
-    policy_average_decay: f32,
-    skip_batch_share: f32,
-    skip_consistency_share: f32,
-    /// The word that keeps the options a multiple of the seed's 8-byte alignment.
-    world_average_decay: f32,
-    phases: Phases,
-    warmup_decisions: u32,
-    /// The word after the warm-up's, which keeps the options a multiple of the seed's 8-byte alignment.
-    policy_discount: f32,
-    rollout_sigma: f32,
-    exploration_filter: f32,
-    exploration_trouble: f32,
-    trouble_scale: f32,
-    /// Three words, then the critic's bool and the three bytes after it, which keep the options a multiple of 8 bytes.
-    policy_rate_boost: RateBoost,
-    policy_bootstrap: bool,
-    padding_after_bootstrap: [3]u8,
-    /// A word, and the word after it, which keeps the options a multiple of 8 bytes.
-    policy_horizon_share: f32,
-    padding_after_horizon_share: [4]u8,
-};
+/// THE BYTES AN OPTION's VALUE TAKES IN A STATE FILE (`writeOptionBytes`): a number's own size, a byte for a bool, an
+/// enum's tag's size, a struct's fields' and an array's elements' added up - no byte between them. A type a state file
+/// cannot hold fails the build by name.
+fn optionByteCount(comptime T: type) usize {
+    return switch (@typeInfo(T)) {
+        .int, .float => @sizeOf(T),
+        .bool => 1,
+        .@"enum" => |enum_info| @sizeOf(enum_info.tag_type),
+        .@"struct" => |struct_info| struct_bytes: {
+            var byte_count: usize = 0;
+            for (struct_info.field_names) |field_name| {
+                byte_count += optionByteCount(@FieldType(T, field_name));
+            }
+            break :struct_bytes byte_count;
+        },
+        .array => |array_info| array_info.len * optionByteCount(array_info.child),
+        else => @compileError("a state file holds no " ++ @typeName(T)),
+    };
+}
 
-// Every option is saved, with its own type, and nothing is saved that is not an option.
-comptime {
-    for (@typeInfo(Options).@"struct".field_names) |field_name| {
-        if (!@hasField(SavedOptions, field_name)) {
-            @compileError("robot_track_resident.Options." ++ field_name ++ " is no field of SavedOptions");
-        }
-        if (@FieldType(SavedOptions, field_name) != @FieldType(Options, field_name)) {
-            @compileError("SavedOptions." ++ field_name ++ " has another type than the option it saves");
-        }
-    }
-    for (@typeInfo(SavedOptions).@"struct".field_names) |field_name| {
-        // A padding word saves no option: it is there so the saved bytes are all written (`hasNoPadding`).
-        const is_padding: bool = startsWith(u8, field_name, "padding_");
-        if (!is_padding and !@hasField(Options, field_name)) {
-            @compileError("SavedOptions." ++ field_name ++ " saves no option of the learner");
-        }
+/// `value` written at the start of `out` as a state file holds it (`optionByteCount`): numbers little-endian, a bool
+/// 0 or 1, an enum its tag, a struct's fields in the order it declares them, an array's elements in order. The bytes
+/// written returned.
+fn writeOptionBytes(comptime T: type, value: T, out: []u8) usize {
+    switch (@typeInfo(T)) {
+        .int => {
+            writeInt(T, out[0..@sizeOf(T)], value, .little);
+            return @sizeOf(T);
+        },
+        .float => {
+            const Bits: type = @Int(.unsigned, @bitSizeOf(T));
+            writeInt(Bits, out[0..@sizeOf(T)], @bitCast(value), .little);
+            return @sizeOf(T);
+        },
+        .bool => {
+            out[0] = @intFromBool(value);
+            return 1;
+        },
+        .@"enum" => |enum_info| return writeOptionBytes(enum_info.tag_type, @backingInt(value), out),
+        .@"struct" => |struct_info| {
+            var written: usize = 0;
+            inline for (struct_info.field_names) |field_name| {
+                written += writeOptionBytes(@FieldType(T, field_name), @field(value, field_name), out[written..]);
+            }
+            return written;
+        },
+        .array => |array_info| {
+            var written: usize = 0;
+            for (value) |element| {
+                written += writeOptionBytes(array_info.child, element, out[written..]);
+            }
+            return written;
+        },
+        else => @compileError("a state file holds no " ++ @typeName(T)),
     }
 }
 
-/// Everything a state file holds before its numbers.
+/// The value of `T` a state file holds at the start of `bytes` (`writeOptionBytes`), into `out`, and the bytes read -
+/// or null where the bytes can be no such value: a bool's other than 0 or 1, an enum's tag that names none of its
+/// values (a value outside an exhaustive enum is no value at all, and must never be made one).
+fn readOptionBytes(comptime T: type, bytes: []const u8, out: *T) ?usize {
+    switch (@typeInfo(T)) {
+        .int => {
+            out.* = readInt(T, bytes[0..@sizeOf(T)], .little);
+            return @sizeOf(T);
+        },
+        .float => {
+            const Bits: type = @Int(.unsigned, @bitSizeOf(T));
+            out.* = @bitCast(readInt(Bits, bytes[0..@sizeOf(T)], .little));
+            return @sizeOf(T);
+        },
+        .bool => {
+            const is_bool: bool = bytes[0] <= 1;
+            if (!is_bool) {
+                return null;
+            }
+            out.* = bytes[0] == 1;
+            return 1;
+        },
+        .@"enum" => |enum_info| {
+            var tag: enum_info.tag_type = undefined;
+            const tag_bytes: usize = readOptionBytes(enum_info.tag_type, bytes, &tag).?;
+            const names_a_value: bool = names_value: {
+                if (enum_info.mode == .nonexhaustive) {
+                    break :names_value true;
+                }
+                inline for (enum_info.field_values) |field_value| {
+                    if (tag == field_value) {
+                        break :names_value true;
+                    }
+                }
+                break :names_value false;
+            };
+            if (!names_a_value) {
+                return null;
+            }
+            out.* = @fromBackingInt(tag);
+            return tag_bytes;
+        },
+        .@"struct" => |struct_info| {
+            var read: usize = 0;
+            inline for (struct_info.field_names) |field_name| {
+                read += readOptionBytes(@FieldType(T, field_name), bytes[read..], &@field(out.*, field_name)) orelse
+                    return null;
+            }
+            return read;
+        },
+        .array => |array_info| {
+            var read: usize = 0;
+            for (out) |*element| {
+                read += readOptionBytes(array_info.child, bytes[read..], element) orelse return null;
+            }
+            return read;
+        },
+        else => @compileError("a state file holds no " ++ @typeName(T)),
+    }
+}
+
+/// A state file's first bytes: everything it holds before its options and its numbers.
 ///
 /// THE SHAPE comes first - how many features, references and actions the networks were built for, and how many
 /// parameters each network has - so that a file from a differently built learner is refused by name instead of
-/// loaded as the first N numbers of something else. THE OPTIONS the learner was trained with follow, then THE
-/// COUNTERS, which are what makes a resumed learner the same learner rather than a new one holding old weights:
-/// the update counters are also Adam's step counts, and the random stream's state decides every window drawn and
-/// every exploration draw from here on.
+/// loaded as the first N numbers of something else. THE COUNTERS follow, which are what makes a resumed learner the
+/// same learner rather than a new one holding old weights: the update counters are also Adam's step counts, and the
+/// random stream's state decides every window drawn and every exploration draw from here on. THE OPTIONS the learner
+/// was trained with come straight after the header, field by field (`writeSavedOptions`), so that no byte is padding
+/// and none is placed by hand.
 ///
 /// Why Adam's step count matters: Adam divides its first moment by `1 - beta1^t` and its second by `1 - beta2^t`,
 /// to undo their start at zero. With the kit's betas (0.9 and 0.999), after 1000 updates those divisors are about 1
@@ -1129,7 +1276,7 @@ comptime {
 /// ratio, the second under a square root - `10 / sqrt(632)`, about 0.4 times what it should be, recovering only
 /// over the next few thousand updates.
 ///
-/// Numbers follow the header, every one an f32, in this order: the parameters of both networks (the world model's
+/// Numbers follow the options, every one an f32, in this order: the parameters of both networks (the world model's
 /// then the policy's, as the kit packs them), Adam's first moments, Adam's second moments (each laid out like the
 /// parameters), then the feature normaliser's means and spreads.
 pub const StateHeader = extern struct {
@@ -1152,7 +1299,6 @@ pub const StateHeader = extern struct {
     /// The policy's slow average (`Options.policy_average_decay`), saved straight after the policy's own weights - 0
     /// without one.
     policy_average_count: u32,
-    options: SavedOptions,
     world_updates: u32,
     policy_updates: u32,
     /// The critic's updates - its Adam step count - and a word that keeps the counters after it 8-byte aligned.
@@ -1224,6 +1370,32 @@ comptime {
     }
 }
 
+/// WHERE A STATE FILE's OPTIONS ARE: straight after its header, every field of `Options` in the order it declares
+/// them (`optionByteCount`); its numbers straight after them.
+pub const saved_options_at: usize = @sizeOf(StateHeader);
+pub const saved_options_bytes: usize = optionByteCount(Options);
+pub const saved_numbers_at: usize = saved_options_at + saved_options_bytes;
+
+/// `options` written as a state file holds them, into `out` - `saved_options_bytes` long.
+pub fn writeSavedOptions(options: Options, out: []u8) void {
+    assertf(out.len == saved_options_bytes, @src(), "the options take {d} bytes, given {d}", .{
+        saved_options_bytes,
+        out.len,
+    });
+    _ = writeOptionBytes(Options, options, out);
+}
+
+/// The options a state file holds in `bytes` - `saved_options_bytes` of them, after its header - or null where they
+/// can be no options (`readOptionBytes`).
+pub fn readSavedOptions(bytes: []const u8) ?Options {
+    if (bytes.len != saved_options_bytes) {
+        return null;
+    }
+    var options: Options = undefined;
+    _ = readOptionBytes(Options, bytes, &options) orelse return null;
+    return options;
+}
+
 /// Whether every f32 in `number_bytes` (little-endian, as a state file holds them, with no alignment owed) is finite,
 /// and, with `must_be_positive`, above zero. Read one at a time, so a file's numbers are checked before any is copied.
 fn numbersAreUsable(number_bytes: []const u8, must_be_positive: bool) bool {
@@ -1255,23 +1427,13 @@ fn noNumberIsNegative(number_bytes: []const u8) bool {
     return true;
 }
 
-/// `options` in the form a state file holds them, copied field by field.
-fn savedOptionsOf(options: Options) SavedOptions {
-    // Zeros first: the bytes no option names - the padding words - are saved as zeros, not as whatever was there.
-    var saved_options: SavedOptions = zeroes(SavedOptions);
-    inline for (@typeInfo(Options).@"struct".field_names) |field_name| {
-        @field(saved_options, field_name) = @field(options, field_name);
-    }
-    return saved_options;
-}
-
 /// The path of the first option a saved learner was trained with that differs from `wanted_options` - for example
 /// `"options.policy_rate"` - or null when every option agrees.
 ///
 /// Every option must agree, the step sizes and the noise included, and not only the ones that shape the networks. A
 /// resumed run is meant to be the SAME run carried on, so its curves can be read as one; a run continued under
 /// another setting is a different experiment, and is started as a run of its own.
-fn optionsProblem(saved_options: SavedOptions, wanted_options: Options) ?[]const u8 {
+fn optionsProblem(saved_options: Options, wanted_options: Options) ?[]const u8 {
     inline for (@typeInfo(Options).@"struct".field_names) |field_name| {
         const saved_value: @FieldType(Options, field_name) = @field(saved_options, field_name);
         const wanted_value: @FieldType(Options, field_name) = @field(wanted_options, field_name);
@@ -2441,6 +2603,9 @@ pub fn Resident(comptime M: type) type {
         acting_planned: []?[]const f32 = &.{},
         /// One scratch per task phase 2 is split into (`computeEveryAction`) - as many as the fleet's physics tasks.
         acting_scratches: []ActingScratch(M) = &.{},
+        /// The simulator's gradient's teacher (`SimulatorGradient`), or null: the policy learns through the world
+        /// model. One of `init`'s late parts.
+        simulator_teacher: ?*SimulatorTeacher = null,
         starts: []kit_mod.Start,
         /// A pose student's own starts, a row of its batch each, or null where none could be drawn
         /// (`drawStudentStarts`); empty without a student.
@@ -3023,6 +3188,31 @@ pub fn Resident(comptime M: type) type {
                 scratches_made += 1;
             }
             self.acting_scratches = scratches;
+            // The simulator's gradient's teacher, where the options ask for one: a window of the round's decisions,
+            // its backward split as the fleet's physics is, and a regression batch of the kit's rows.
+            const teaching: SimulatorGradient = options.simulator_gradient;
+            if (teaching.enabled) {
+                const window_sizes: gradient.Sizes = .{
+                    .characters = acting_characters,
+                    .action_width = acting_action_count,
+                    .condition_width = acting_goal_width + acting_feature_count,
+                    .physics_steps = fleet.options.decide_every,
+                    .tasks = fleet.drive_scratches.len,
+                };
+                const window_options: gradient.Options = .{
+                    .decisions = options.collect,
+                    .discount = options.policy_discount,
+                    .clip_ratio = teaching.clip_ratio,
+                    .target_step = teaching.target_step,
+                    .counts_survival = teaching.counts_survival,
+                };
+                const batch: SimulatorTeacher.Batch = .{
+                    .rows = self.kit.rows,
+                    .row_width = self.kit.width,
+                    .action_width = acting_action_count,
+                };
+                self.simulator_teacher = try SimulatorTeacher.init(gpa, fleet, window_sizes, window_options, batch);
+            }
             return self;
         }
 
@@ -3413,6 +3603,9 @@ pub fn Resident(comptime M: type) type {
                 scratch.deinit(gpa);
             }
             gpa.free(self.acting_scratches);
+            if (self.simulator_teacher) |teacher| {
+                teacher.deinit(gpa);
+            }
             if (self.planning_flags) |flags| {
                 flags.deinit(gpa);
             }
@@ -3745,6 +3938,11 @@ pub fn Resident(comptime M: type) type {
             } else {
                 host.policyRow();
             }
+            // The policy alone, before its exploration, kept in the character's own row for the simulator's gradient:
+            // its targets are taken from it (`SimulatorTeacher.acting_policy_alone`).
+            if (self.simulator_teacher) |teacher| {
+                @memcpy(teacher.policyAloneOf(env), host.raw);
+            }
             const spread: f32 = noise_scale * self.options.sigma;
             if (spread == 0.0) {
                 return;
@@ -3762,6 +3960,19 @@ pub fn Resident(comptime M: type) type {
             const chosen: []f32 = self.host.raw;
             const given: []f32 = self.actions[env * action_width ..][0..action_width];
             const offset_count: usize = track.actionSize(self.fleet.m);
+            // The choice kept for the simulator's gradient, while a window is rolled (`SimulatorTeacher`): before the
+            // blend, the slot still holding the action given at the decision before.
+            if (self.simulator_teacher) |teacher| {
+                if (teacher.decision) |decision| {
+                    teacher.window.keepChoice(decision, env, .{
+                        .policy_alone = teacher.policyAloneOf(env),
+                        .chosen = chosen,
+                        .given_before = given,
+                        .goal = self.host.goal,
+                        .state = self.host.z,
+                    });
+                }
+            }
             const nonfinite_count: usize = giveAction(self.options, offset_count, chosen, given);
             self.nonfinite_actions += nonfinite_count;
         }
@@ -3895,8 +4106,27 @@ pub fn Resident(comptime M: type) type {
             if (acts_from_plans) {
                 self.waitForReadback();
             }
+            // THE SIMULATOR's GRADIENT's WINDOW (`SimulatorTeacher`): an exploring call's steps are its decisions, each
+            // kept as it is taken - the choice as it is written (`writeAction`), the physics and the decision's end
+            // by the fleet's own step (`track.Fleet.recording`), whose episode ended after it. A judged call keeps
+            // nothing.
+            const rolling: ?*SimulatorTeacher = if (noise_scale != 0.0) self.simulator_teacher else null;
+            if (rolling) |teacher| {
+                const window_decisions: u32 = teacher.window.options.decisions;
+                assertf(steps == window_decisions, @src(), "a window of {d} decisions, {d} steps acted", .{
+                    window_decisions,
+                    steps,
+                });
+                teacher.window.begin();
+            }
+            defer if (rolling) |teacher| {
+                teacher.decision = null;
+            };
             for (0..steps) |step_index| {
                 const is_last_step: bool = step_index + 1 == steps;
+                if (rolling) |teacher| {
+                    teacher.decision = step_index;
+                }
                 // The newest plans the readback has brought, before anyone acts.
                 if (self.planner != null) {
                     self.refreshMailbox();
@@ -3920,7 +4150,14 @@ pub fn Resident(comptime M: type) type {
                 }
                 // The CPU fleet's step is the round's physics, with the judgement and the resets it holds.
                 self.enterPhase(.physics);
+                if (rolling) |teacher| {
+                    self.fleet.recording = teacher.window.recordingOf(step_index);
+                }
                 _ = self.fleet.step(self.actions);
+                if (rolling) |teacher| {
+                    self.fleet.recording = null;
+                    teacher.window.keepEnds(step_index, self.fleet.dones);
+                }
                 self.enterPhase(.acting);
                 self.acting_steps += 1;
                 self.forgetEndedEpisodes();
@@ -5483,6 +5720,121 @@ pub fn Resident(comptime M: type) type {
             self.train();
         }
 
+        /// ONE REGRESSION STEP ONTO THE SIMULATOR's TARGETS (`SimulatorTeacher`, `trainOnSimulatorGradient`). A batch
+        /// of the window's choices, drawn uniformly with replacement, is staged straight into the kit's label rows
+        /// (`LatentKit.labelRows`): each row's condition as the policy read it, the action given before it, and its
+        /// label - the choice's target given as the fleet would be given it, blended into the action before at the
+        /// learner's filters (`giveAction`), since the label step compares actions as given. Then the kit's label step
+        /// (`LatentKit.policyLabelTrainStep`) at the policy's rate on its schedule, and the policy's average after
+        /// it. Each step is a recording of its own: an upload made while one is open lands before all of it, and each
+        /// step's batch is its own.
+        fn trainPolicyOnTargets(self: *Self, teacher: *SimulatorTeacher) void {
+            const window: *const gradient.Window = &teacher.window;
+            const rows: usize = self.kit.rows;
+            const row_width: usize = self.kit.width;
+            const action_width: usize = self.kit.actions;
+            const condition_width: usize = self.kit.lead + self.kit.features;
+            const label_rows: Kit.LabelRows = self.kit.labelRows();
+            const label_at: usize = label_rows.labels_at - label_rows.conditions_at;
+            const offset_count: usize = track.actionSize(self.fleet.m);
+            const random: Random = self.rng.random();
+            for (0..rows) |row| {
+                const drawn: usize = random.uintLessThan(usize, window.rowCount());
+                const given_before: []const f32 = window.records[drawn].given_before;
+                const wide: []f32 = teacher.wide_rows[row * row_width ..][0..row_width];
+                @memcpy(wide[0..condition_width], window.conditions[drawn * condition_width ..][0..condition_width]);
+                const label: []f32 = wide[label_at..][0..action_width];
+                @memcpy(label, given_before);
+                @memcpy(teacher.target, window.targets[drawn * action_width ..][0..action_width]);
+                _ = giveAction(self.options, offset_count, teacher.target, label);
+                @memcpy(teacher.applied_before[row * action_width ..][0..action_width], given_before);
+            }
+            self.kit.pipe.uploadAt(.acts, label_rows.conditions_at, teacher.wide_rows);
+            self.kit.pipe.uploadAt(.acts, label_rows.applied_at, teacher.applied_before);
+            self.kit.pipe.beginRecording();
+            self.kit.seed = self.policy_updates;
+            self.policy_updates += 1;
+            self.label_updates += 1;
+            const policy_share: f32 = self.rateShare(self.policy_updates);
+            const label_rate: f32 = self.policyRate(policy_share);
+            self.kit.policyLabelTrainStep(label_rate, self.policy_updates, self.options.label_weight);
+            self.followPolicyAverage();
+            self.kit.pipe.submitRecording();
+        }
+
+        /// WHAT THE ROUND's WINDOW SAYS OF THE POLICY AND OF ITS LABELS (`SimulatorTeacher.Measures`), once its
+        /// targets are made. A label less the policy's given action is the target less the policy alone, times the
+        /// number's share of the filter: both are blended into the same action given before, which cancels.
+        fn measureSimulatorRound(self: *const Self, teacher: *const SimulatorTeacher) SimulatorTeacher.Measures {
+            const window: *const gradient.Window = &teacher.window;
+            const width: usize = window.sizes.action_width;
+            const offset_count: usize = track.actionSize(self.fleet.m);
+            const stiffness_count: usize = width - offset_count;
+            const row_count: usize = window.rowCount();
+            var offset_squares: f64 = 0;
+            var stiffness_squares: f64 = 0;
+            var label_squares: f64 = 0;
+            for (0..row_count) |row| {
+                const policy_alone: []const f32 = window.policy_alone[row * width ..][0..width];
+                const target: []const f32 = window.targets[row * width ..][0..width];
+                for (policy_alone, target, 0..) |alone, aimed, number| {
+                    const is_offset: bool = number < offset_count;
+                    const share: f32 = if (is_offset) self.options.filter else self.options.stiffness_filter;
+                    const given_gap: f64 = share * (aimed - alone);
+                    label_squares += given_gap * given_gap;
+                    const square: f64 = @as(f64, alone) * alone;
+                    if (is_offset) {
+                        offset_squares += square;
+                    } else {
+                        stiffness_squares += square;
+                    }
+                }
+            }
+            const offset_numbers: f64 = float64(@max(row_count * offset_count, 1));
+            const stiffness_numbers: f64 = float64(@max(row_count * stiffness_count, 1));
+            const label_numbers: f64 = float64(@max(row_count * width, 1));
+            const measures: SimulatorTeacher.Measures = .{
+                .offsets_rms = @floatCast(@sqrt(offset_squares / offset_numbers)),
+                .stiffnesses_rms = @floatCast(@sqrt(stiffness_squares / stiffness_numbers)),
+                .labels_distance = @floatCast(label_squares / label_numbers),
+            };
+            return measures;
+        }
+
+        /// ONE ROUND's TRAINING BY THE SIMULATOR's GRADIENT (`SimulatorGradient`; `train`'s whole round with it on):
+        /// the window the round's acting kept (`act`) walked back through the simulator on the fleet's threads
+        /// (`robot_track_gradient.Window.backward`) - a character whose walk back fails is counted, its targets the
+        /// policy's own actions - the clip and PODS's targets (`makeTargets`), what they say of the policy and its
+        /// labels (`measureSimulatorRound`), then the regression's steps (`trainPolicyOnTargets`). The round counts
+        /// as one of training. The next window acts on the policy these steps made: the readback is waited for and
+        /// the mirror taken from it.
+        fn trainOnSimulatorGradient(self: *Self, teacher: *SimulatorTeacher) void {
+            const kept: u32 = teacher.window.kept;
+            assertf(teacher.window.isFull(), @src(), "the simulator's gradient trains on a whole window: {d} kept", .{
+                kept,
+            });
+            // The walk back is the host's, on the fleet's threads: the round's physics, taken again.
+            self.enterPhase(.physics);
+            const shares: track.DecisionShares = .{
+                .offsets = self.options.filter,
+                .stiffnesses = self.options.stiffness_filter,
+            };
+            teacher.window.backward(self.fleet, shares) catch {
+                teacher.failed_backwards += 1;
+            };
+            teacher.statistics = teacher.window.makeTargets();
+            teacher.measures = self.measureSimulatorRound(teacher);
+            self.enterPhase(.policy);
+            for (0..self.options.simulator_gradient.regression_steps) |_| {
+                self.trainPolicyOnTargets(teacher);
+            }
+            self.training_rounds += 1;
+            self.enterPhase(.other);
+            self.waitForReadback();
+            self.syncMirror();
+            self.refreshDeviceStats();
+        }
+
         /// The round's training, after its acting (`simulateAndTrain`, which a caller timing the two halves apart
         /// may replace by `act` and this): the training's phase advanced, the teachers' batches uploaded, the round's
         /// updates recorded and submitted - the world model's, then the policy's, each of its kind
@@ -5490,6 +5842,11 @@ pub fn Resident(comptime M: type) type {
         /// warm-up (`warmingUp`) the round measures and updates nothing: the world model's running statistics fold
         /// the round's records, and that is all.
         pub fn train(self: *Self) void {
+            // The simulator's gradient teaches alone (`SimulatorGradient`): its round is all the training there is.
+            if (self.simulator_teacher) |teacher| {
+                self.trainOnSimulatorGradient(teacher);
+                return;
+            }
             const warming_up: bool = self.warmingUp();
             // The training's phase, at the rounds trained so far: phase 1's bound may have passed.
             self.advancePhase();
@@ -5881,6 +6238,8 @@ pub fn Resident(comptime M: type) type {
             const characters: usize = self.fleet.options.envs;
             assertf(worlds == characters, @src(), "{d} worlds for {d} characters", .{ worlds, characters });
             assertf(self.device_acting == null, @src(), "the learner already acts through a simulator", .{});
+            const walks_back: bool = self.simulator_teacher != null;
+            assertf(!walks_back, @src(), "the simulator's gradient walks back the CPU's fleet: no device acting", .{});
             // The rows go after everything the learner already uses: its buffers as `init` left them, extended.
             var layout_with_rows: kit_mlp.KitLayout = self.buffers_used;
             const policy_rows: Kit.PolicyRows =
@@ -6718,10 +7077,11 @@ pub fn Resident(comptime M: type) type {
             const parameter_float_count: usize = 3 * self.parameterCount();
             const normalizer_float_count: usize = self.norm.mean.len + self.norm.spread.len;
             const float_count: usize = parameter_float_count + normalizer_float_count + self.flow_noise.len;
-            return @sizeOf(StateHeader) + float_count * @sizeOf(f32);
+            return saved_numbers_at + float_count * @sizeOf(f32);
         }
 
-        /// The header this learner would write now: its shape, its options and every counter.
+        /// The header this learner would write now: its shape and every counter (its options follow it,
+        /// `writeSavedOptions`).
         fn stateHeader(self: *const Self) StateHeader {
             return .{
                 .magic = state_file_magic,
@@ -6736,7 +7096,6 @@ pub fn Resident(comptime M: type) type {
                 .skip_parameter_count = self.skip_parameter_count,
                 .policy_average_count = self.policy_average_count,
                 .world_average_count = self.world_average_count,
-                .options = savedOptionsOf(self.options),
                 .world_updates = self.world_updates,
                 .policy_updates = self.policy_updates,
                 .critic_updates = self.critic_updates,
@@ -6831,9 +7190,10 @@ pub fn Resident(comptime M: type) type {
             }
         }
 
-        /// The learner's whole state as a file's worth of bytes: its shape, options and counters (`StateHeader`),
-        /// then both networks' parameters, Adam's two moments and the feature normaliser. Enough to carry training on
-        /// exactly; the replay is not kept - a resumed learner refills it by acting before its first update.
+        /// The learner's whole state as a file's worth of bytes: its shape and counters (`StateHeader`), its options
+        /// (`writeSavedOptions`), then both networks' parameters, Adam's two moments and the feature normaliser.
+        /// Enough to carry training on exactly; the replay is not kept - a resumed learner refills it by acting before
+        /// its first update.
         ///
         /// The parameters and moments come from the latest readback, so call `waitForReadback` first in a program
         /// that has no frames. Memory: the bytes are allocated with `gpa` and become the caller's to free.
@@ -6851,6 +7211,7 @@ pub fn Resident(comptime M: type) type {
             const header: StateHeader = self.stateHeader();
             const state_bytes: []u8 = try gpa.alloc(u8, self.stateByteCount());
             @memcpy(state_bytes[0..@sizeOf(StateHeader)], asBytes(&header));
+            writeSavedOptions(self.options, state_bytes[saved_options_at..][0..saved_options_bytes]);
             // The numbers in the order `StateHeader` documents, each section's bytes straight after the last.
             const sections: [6][]const f32 = .{
                 parameters[0..parameter_count],
@@ -6860,7 +7221,7 @@ pub fn Resident(comptime M: type) type {
                 self.norm.spread,
                 self.flow_noise,
             };
-            var write_offset: usize = @sizeOf(StateHeader);
+            var write_offset: usize = saved_numbers_at;
             for (sections) |section| {
                 const section_bytes: []const u8 = sliceAsBytes(section);
                 @memcpy(state_bytes[write_offset..][0..section_bytes.len], section_bytes);
@@ -6879,8 +7240,8 @@ pub fn Resident(comptime M: type) type {
         /// is checked: finite, Adam's second moments not below zero, the normaliser's spreads above zero.
         pub fn stateProblem(self: *const Self, state_bytes: []const u8) ?[]const u8 {
             const header_size: usize = @sizeOf(StateHeader);
-            if (state_bytes.len < header_size) {
-                return "not a SuperTrack state file: shorter than its header";
+            if (state_bytes.len < saved_numbers_at) {
+                return "not a SuperTrack state file: shorter than its header and options";
             }
             const saved: StateHeader = std.mem.bytesToValue(StateHeader, state_bytes[0..header_size]);
             if (!eql(u8, &saved.magic, &state_file_magic)) {
@@ -6911,7 +7272,10 @@ pub fn Resident(comptime M: type) type {
             if (saved.flow_noise_count != own.flow_noise_count) {
                 return "shape.flow_noise: another number of characters";
             }
-            if (optionsProblem(saved.options, self.options)) |differing_option| {
+            const saved_options: Options =
+                readSavedOptions(state_bytes[saved_options_at..][0..saved_options_bytes]) orelse
+                return "options: a bool or a choice no option can hold";
+            if (optionsProblem(saved_options, self.options)) |differing_option| {
                 return differing_option;
             }
             if (state_bytes.len != self.stateByteCount()) {
@@ -6936,7 +7300,7 @@ pub fn Resident(comptime M: type) type {
             const float_size: usize = @sizeOf(f32);
             const parameter_bytes: usize = self.parameterCount() * float_size;
             const feature_bytes: usize = self.norm.mean.len * float_size;
-            const parameters_at: usize = header_size;
+            const parameters_at: usize = saved_numbers_at;
             const first_moments_at: usize = parameters_at + parameter_bytes;
             const second_moments_at: usize = first_moments_at + parameter_bytes;
             const means_at: usize = second_moments_at + parameter_bytes;
@@ -6984,7 +7348,7 @@ pub fn Resident(comptime M: type) type {
             }
             const header_size: usize = @sizeOf(StateHeader);
             const saved: StateHeader = std.mem.bytesToValue(StateHeader, state_bytes[0..header_size]);
-            const number_bytes: []const u8 = state_bytes[header_size..];
+            const number_bytes: []const u8 = state_bytes[saved_numbers_at..];
             const saved_numbers: []f32 = try gpa.alloc(f32, number_bytes.len / @sizeOf(f32));
             defer gpa.free(saved_numbers);
             @memcpy(sliceAsBytes(saved_numbers), number_bytes);

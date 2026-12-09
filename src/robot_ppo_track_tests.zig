@@ -1474,13 +1474,20 @@ test "track.judge: its falls, and the reference lost by the task's own limits be
     @memset(episodes, .{});
     const fall_episodes: []FirstEpisode = episodes[0..starts.len];
     const loss_episodes: []FirstEpisode = episodes[starts.len..];
-    // Every start's first episode ends within the clip's length (the judge caps nothing before it).
+    // Every start's first episode ends within the clip's length (the judge caps nothing before it), and the two
+    // fleets are stepped until every one has, as the judge steps its own (`Judging.advance`) - nothing after is read.
+    // T2b (Dec 9): stepped the clip's 300 decisions whatever, the test took 17 s alone in Debug.
     for (0..setup.clip.frame_count) |_| {
         _ = falling.step(actions);
         _ = own.step(actions);
+        var have_all_ended: bool = true;
         for (fall_episodes, loss_episodes, 0..) |*fall_episode, *loss_episode, env| {
             fall_episode.note(falling, env);
             loss_episode.note(own, env);
+            have_all_ended = have_all_ended and fall_episode.has_ended and loss_episode.has_ended;
+        }
+        if (have_all_ended) {
+            break;
         }
     }
     var falls: usize = 0;

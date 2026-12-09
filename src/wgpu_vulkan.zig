@@ -386,12 +386,14 @@ pub const ComputeCapabilities = struct {
 
     /// Why a device's kernels may not use its tensor cores (`matrix_halves` `.none`), or that they may (`.offered`):
     /// the kit's tensor-core products need cooperative matrices with bfloat16 factors and f32 sums at 16 x 16 x 16, a
-    /// subgroup's, and subgroups of 32.
+    /// subgroup's; the Vulkan memory model with its device scope, which a module declaring cooperative matrices runs
+    /// under (`spv_vulkan.legalize`'s seventh adjustment); and subgroups of 32.
     pub const TensorProducts = enum {
         offered,
         no_cooperative_matrices,
         no_bfloat16_matrices,
         no_bfloat16_tile,
+        no_vulkan_memory_model,
         subgroups_not_32,
     };
 
@@ -1125,6 +1127,13 @@ fn computeCapabilities(
         var features_query: vk.PhysicalDeviceFeatures2 = .{ .p_next = &matrix_features };
         self.instance_dispatch.getPhysicalDeviceFeatures2(physical_device, &features_query);
     }
+    // The Vulkan memory model, which a module declaring cooperative matrices runs under (`spv_vulkan.legalize`'s
+    // seventh adjustment), and its device scope - kompute's atomics are at Device scope: Vulkan 1.2's features.
+    var vulkan_12_features: vk.PhysicalDeviceVulkan12Features = .{};
+    var vulkan_12_query: vk.PhysicalDeviceFeatures2 = .{ .p_next = &vulkan_12_features };
+    self.instance_dispatch.getPhysicalDeviceFeatures2(physical_device, &vulkan_12_query);
+    const has_vulkan_memory_model: bool = vulkan_12_features.vulkan_memory_model == vk.bool_true and
+        vulkan_12_features.vulkan_memory_model_device_scope == vk.bool_true;
     // The kit's tensor-core products are written for subgroups of 32 (`zn_mlp`'s `tensor_subgroups`).
     const tensor_subgroup_size: u32 = 32;
     const has_matrices: bool = offers_cooperative_matrix and matrix_features.cooperative_matrix == vk.bool_true;
@@ -1137,6 +1146,8 @@ fn computeCapabilities(
         .no_bfloat16_matrices
     else if (!offers_bfloat16_tile)
         .no_bfloat16_tile
+    else if (!has_vulkan_memory_model)
+        .no_vulkan_memory_model
     else if (vulkan_11_properties.subgroup_size != tensor_subgroup_size)
         .subgroups_not_32
     else
@@ -1281,6 +1292,8 @@ fn logTensorProducts(compute: ComputeCapabilities) void {
         .no_cooperative_matrices => "off - the device offers no cooperative matrices",
         .no_bfloat16_matrices => "off - the device's cooperative matrices take no bfloat16 (VK_KHR_shader_bfloat16)",
         .no_bfloat16_tile => "off - no bfloat16 product of 16 x 16 x 16 into f32 among the device's shapes",
+        .no_vulkan_memory_model => "off - no Vulkan memory model with its device scope, which cooperative matrices " ++
+            "run under",
         .subgroups_not_32 => "off - the device's subgroups are not of 32",
     };
     log.info("compute: the tensor-core products: {s}", .{answer});
@@ -1380,8 +1393,8 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
 /// one queue from the chosen family, enables exactly the features the host stands on - a feature the GPU merely
 /// offers is not on until it is enabled here - and, with a window, the swapchain extension; maintenance5 too, where
 /// the GPU offers it, and the tensor cores' cooperative matrices of bfloat16 where the kit's tensor-core products may
-/// run (`ComputeCapabilities.tensor_products`). The device's dispatch tables are loaded once it exists, and its queue
-/// is fetched.
+/// run (`ComputeCapabilities.tensor_products`), with the Vulkan memory model their modules run under. The device's
+/// dispatch tables are loaded once it exists, and its queue is fetched.
 fn createDevice(self: *Host) BringUpError!void {
     // One queue, at the highest priority (priorities only rank a device's queues against each other).
     const priority: f32 = 1.0;
@@ -1426,6 +1439,12 @@ fn createDevice(self: *Host) BringUpError!void {
         .shader_b_float_16_cooperative_matrix = vk.bool_true,
     };
     const tensor_chain: ?*anyopaque = if (enables_tensor_products) &bfloat16_features else null;
+    // The Vulkan memory model their modules run under (`spv_vulkan.legalize`'s seventh adjustment), its device scope
+    // with it: Vulkan 1.2's features, beside the timeline semaphores.
+    if (enables_tensor_products) {
+        vulkan_12.vulkan_memory_model = vk.bool_true;
+        vulkan_12.vulkan_memory_model_device_scope = vk.bool_true;
+    }
     maintenance_5.p_next = tensor_chain;
     vulkan_13.p_next = if (enables_maintenance_5) &maintenance_5 else tensor_chain;
     // WebGPU bounds-checks every buffer access; robust buffer access keeps out-of-bounds behaviour alike. Vertex

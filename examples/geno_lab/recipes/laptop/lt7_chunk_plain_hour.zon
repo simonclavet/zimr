@@ -1,0 +1,59 @@
+// THE MEAN FLOW's HOUR, RUN 1 OF 3 - THE PLAIN CHUNK FLOW (Dec 9; Simon: "you can run hour long tests to see if our new
+// code for mean flow and nablamimic works"). The ninth night's B trained the improved mean flow with everything else
+// on (the tracker, live get-ups, the student), and its reading could not be told apart from theirs. Here the chunk
+// code's flow alone, from nothing (robotgpu_plan.md V64), on the fourteen LAFAN1 takes beside the minute's and their
+// mirror images, with the funnel on a quarter of the windows as B had it - three runs alike but for the flow's
+// network:
+//     1  the plain flow, sampled in 4 Euler steps a chunk                               the control
+//     2  the improved mean flow (KM2), sampled in one jump a chunk
+//     3  run 2 with the goal's gain as a column (KM3), asked at 2.5 in one pass           B's network
+// THIS RUN: the plain flow - `KinematicFlowSettings`' own network, 4 Euler steps a chunk.
+// THE QUESTION: does the mean flow, in one jump, make motion as the plain flow does in four steps, at the same
+// updates?
+// THE NUMBERS: each run's 24 rollouts of 60 s by the flow plan's T3 (flow_measures.csv: none non-finite, how many
+// leave the takes, a planted toe's slip against the takes', the jitter, the lowest hips, how many stand), its curve
+// every quarter hour, and its get-ups' probes - run 2 beside run 1, run 3 beside run 2.
+// THE BAR: none to pass - an A/B at equal updates. The mean flow works if run 2's T3 is within run 1's by its
+// own spread; the gain earns its column if run 3's get-ups rise more often than run 2's.
+// ITS LENGTH BY COUNT: 40,000 updates of the chunk autoencoder, then 40,000 of the flow - about an hour (the ninth
+// night's B: 14 ms and 75 ms an update; the plain flow's some 61 ms) - so that a build beside a run changes how
+// long it takes and not how much it trains; its hours, 2, are a guard. The three are compared at equal updates.
+// A flow alone names no learner (B700). The takes in lafan\, two folders up from this run's.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 2,
+                .updates = 40000,
+                .curve_minutes = 15,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .funnel = .{ .share = 0.25 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+}

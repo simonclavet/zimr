@@ -10743,6 +10743,34 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     }
 }
 
+test "gpu learn: a flow file's shape - its counts in the file's order, each the setting it is named for (B694)" {
+    // A flow's file keeps its shape as counts (`kit_mlp.NetworkFile`), and the shape's fields are their order: a
+    // field moved would read every file written before as another shape. Each shape's counts, by place, against the
+    // settings each field is named for - set here to numbers that differ.
+    const flow_shape: character_flow_kit.KinematicFlowShape = .{
+        .frame_width = 11,
+        .goal_width = 5,
+        .hidden_width = 64,
+        .depth = 3,
+        .chunk_frames = 6,
+        .projection_frames = 2,
+        .path_scaling = 1,
+    };
+    try expectEqual([7]u32{ 11, 5, 64, 3, 6, 2, 1 }, flow_shape.counts());
+    const code_shape: character_flow_kit.CodeFlowShape = .{
+        .code_width = 128,
+        .pose_width = 329,
+        .goal_width = 5,
+        .hidden_width = 1024,
+        .depth = 10,
+        .path_scaling = 1,
+        .shortcut_levels = 4,
+        .mean_flow = 0,
+        .goal_gain_column = 1,
+    };
+    try expectEqual([9]u32{ 128, 329, 5, 1024, 10, 1, 4, 0, 1 }, code_shape.counts());
+}
+
 test "gpu learn: a flow from before the states, widened, computes what it did whatever state it is asked (KL6)" {
     // A small flow - frames of six numbers, chunks of two, two layers of eight - and its network as a file from before
     // Dec 8 kept it: the goal the rise goal's two numbers alone (`statelessWeightShape`). Its drawn weights widened
@@ -10772,9 +10800,9 @@ test "gpu learn: a flow from before the states, widened, computes what it did wh
     const wide: SkipNetwork = .reserve(&wide_layout, wide_shape, 1);
     try expectEqual(narrow.parameter_count, kinematic_flow.statelessWeightCount());
     // The file's shape: the flow's own, the goal's width the rise goal's.
-    var file_shape: [7]u32 = kinematic_flow.weightShape();
-    try expectEqual(@as(u32, 5), file_shape[1]);
-    file_shape[1] = character_flow.RiseGoal.width;
+    var file_shape: character_flow_kit.KinematicFlowShape = kinematic_flow.weightShape();
+    try expectEqual(@as(u32, 5), file_shape.goal_width);
+    file_shape.goal_width = character_flow.RiseGoal.width;
     try expectEqual(file_shape, kinematic_flow.statelessWeightShape());
     const narrow_params: []f32 = try gpa.alloc(f32, narrow.parameter_count);
     defer gpa.free(narrow_params);
