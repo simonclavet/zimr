@@ -11520,6 +11520,25 @@ pub fn build(b: *std.Build) void {
     );
     flow_pack_step.dependOn(&flow_pack_install.step);
 
+    // ---- `zig build flow-judge` -- a flow run's rollouts judged against its takes: the tests T3-T5 of
+    // flowmatching_kinematic_character_plan.md, section 0.1 (tools/flow_judge.zig). Installed, as flow_pack is:
+    //
+    //     zig-out\bin\flow_judge --run=<run folder> [--takes-zon=<another run's run.zon>]
+    const flow_judge_exe: *Compile = b.addExecutable(.{
+        .name = "flow_judge",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/flow_judge.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    const flow_judge_install: *Step.InstallArtifact = b.addInstallArtifact(flow_judge_exe, .{});
+    const flow_judge_step: *Step = steps.build(
+        "flow-judge",
+        "Build the rollouts' judge into zig-out/bin (then: flow_judge --run=<run folder>)",
+    );
+    flow_judge_step.dependOn(&flow_judge_install.step);
+
     // ---- `zig build publish -Dmode=release` -- dist, then force-push prebuilt/ to `pages`.
     // Replaces release.bat / release.sh (`buildaux publish-pages`).  main stays
     // source-only: the CONTENTS of prebuilt/ become a single parentless commit
