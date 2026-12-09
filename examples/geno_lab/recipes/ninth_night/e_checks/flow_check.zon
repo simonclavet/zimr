@@ -1,0 +1,52 @@
+// E9, E10 AND E14's CHECK (Dec 8; robotgpu_plan.md, Track E): the ninth night's A for six minutes by the phase's
+// clock (`hours` 0.1, no `updates`) - a day's check, minutes long - four rollouts of 10 s, a curve point of 10 s every 2
+// minutes, a checkpoint and a progress line every minute. Copied three times, each run used by a hand:
+//   e10_on_time    left alone - E10: its phase ends within a progress line of its six minutes (the trainer before:
+//                  its count fixed by its first timing alone);
+//   e14_stopped    its stop file made in its flow's third minute - E14: the stop line, the rollouts written, the
+//                  record's schedule done (the trainer before: the stop ignored, the whole six minutes trained);
+//   e9_resumed     its trainer ended by the hand after its second checkpoint and started again by its queue - E9:
+//                  "goes on from update", its `flow_log.csv` rate one curve (the trainer before: the rate at its peak
+//                  again).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 0.1,
+                .then = .stop,
+                .rollouts = 4,
+                .rollout_seconds = 10,
+                .curve_minutes = 2,
+                .curve_seconds = 10,
+                .checkpoint_minutes = 1,
+                .progress_minutes = 1,
+                .noise = .{ .lock_release = 0.2 },
+                .timescale_spread = 0,
+                .fall_takes = .{ .count = 0 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

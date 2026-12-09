@@ -1,0 +1,53 @@
+// THE NINTH NIGHT's TWO RUNS - B's TIMING CHECK (Dec 6): `02_everything.zon` at a check's length - its flow (the
+// chunk code as an improved mean flow, one jump a sample, its goal's gain a column, the funnel, the falls) some 12
+// minutes by the clock, its rollouts 20 s, its curve every 5 minutes; then the tracker from nothing - the planners,
+// live get-ups from the flow kept beside it, a student on a sixteenth of the characters - some 7 minutes. Times both
+// phases on this laptop, so that B is sized, and runs every path of it at full size.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 0.2,
+                .then = .track_mocap,
+                .rollouts = 24,
+                .rollout_seconds = 20,
+                .curve_minutes = 5,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .network = .{ .mean_flow = true, .euler_steps = 1, .goal_gain_column = true, .goal_guidance = 2.5 },
+                .funnel = .{ .share = 0.25 },
+                .live_getups = .{ .batch = 64, .slots = 64, .seconds = 8 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            .characters = 1024,
+            .physics = .device,
+            .flow = .{ .student = true, .fpo_rows = 0, .lane_share = 0.0625 },
+        },
+    },
+    .controls = .{ .stop_after_hours = 0.12 },
+}

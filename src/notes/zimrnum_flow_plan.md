@@ -8,6 +8,12 @@ Every build and test is his to run. Every claim about the code was read and is c
 has another writer (the robot's Track K edits zn_mlp.zig and kit_mlp.zig daily), so the names are the anchors and the
 line numbers drift.
 
+REVISION 1 AGREED (Dec 8, section 8; Simon: "Agree. Proceed"): THE PAPERS' PICTURE, on Simon's ask - time to the
+right, the drawing at t = 0 on the left growing leftward, the noise at t = 1 on the right, the convention MeanFlow's and
+iMF's; and the velocity curves of his explainer on the board, the probe and the sampler's paths both. D13 and D15 his,
+D14 Claude's. Being implemented on his go: R1 (the convention) and R2a (the board turned) written and checked Dec 8,
+R2b next; S2c waits behind its stages, R2b, R3a and R3b.
+
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
 from the normal, to the distribution, by moving through the velocity field, and go accumulate in bins that will show
@@ -86,77 +92,80 @@ procedure, its rules on checks and its frame rule ("NEVER DO A WHOLE UNIT OF WOR
 
 ## 1. The mathematics the page shows
 
-The kit's convention throughout (zn_mlp.zig:8383-8385): t = 0 the noise, t = 1 the data. x0 ~ N(0, 1), x1 ~ p_1 (the
-drawing), independent unless a pairing says otherwise (section 3, C2); the straight path x_t = (1 - t) x0 + t x1, and
-its velocity x1 - x0.
+THE PAPERS' CONVENTION throughout since Revision 1 (section 8, D14) - MeanFlow's, iMF's and the page's code: x ~ p_data
+(the drawing), e ~ N(0, 1), independent unless a pairing says otherwise (section 3, C2); the straight path
+z_t = (1 - t) x + t e - the data at t = 0, the noise at t = 1 - and its velocity e - x; the sampler runs from t = 1
+down to 0. The kit keeps its own (zn_mlp.zig:8383-8385): s = 0 the noise, s = 1 the data, the velocity x - e - the
+same flow relabelled, s = 1 - t and every velocity the negative; network.zig crosses between them, and 1.6 is written
+in the kit's.
 
 ### 1.1 Flow matching - and why counting proves it
 
-The loss L(v) = E (v(x_t, t) - (x1 - x0))^2, t uniform on [0, 1]. Its minimiser is the conditional mean, the MARGINAL
-velocity v*(x, t) = E[x1 - x0 | x_t = x], and following dx/dt = v* from x0 ~ N(0, 1) gives x(t) the law of x_t at
-every t - at t = 1, the drawing (Lipman, Chen, Ben-Hamu, Nickel and Le 2023; Liu, Gong and Liu, rectified flow, 2023;
-Albergo and Vanden-Eijnden 2023).
+The loss L(v) = E (v(z_t, t) - (e - x))^2, t uniform on [0, 1]. Its minimiser is the conditional mean, the MARGINAL
+velocity v*(z, t) = E[e - x | z_t = z], and following dz/dt = v* from z_1 = e ~ N(0, 1) back to t = 0 gives z(t) the
+law of z_t at every t - at t = 0, the drawing (Lipman, Chen, Ben-Hamu, Nickel and Le 2023; Liu, Gong and Liu,
+rectified flow, 2023; Albergo and Vanden-Eijnden 2023).
 
 THE PROOF IN ONE LINE, which the counting mode draws. Each straight segment carries its mass at its own constant
 velocity, so it satisfies the continuity equation on its own; the equation is LINEAR in the density and the flux, so
-the sum of all the segments - density p_t, flux J_t - satisfies it too: d_t p_t + d_x J_t = 0. The averaged velocity
+the sum of all the segments - density p_t, flux J_t - satisfies it too: d_t p_t + d_z J_t = 0. The averaged velocity
 v* = J_t / p_t therefore carries p_t exactly as the segments do - while its paths, unlike the segments, never cross.
 Counting measures p_t (C, the mass in each cell) and J_t (S, the velocities summed in each cell), and S / C is v*.
 
 ### 1.2 In one dimension the flow is the quantile map - and the quantile map is optimal transport
 
-Integrating the continuity equation from minus infinity (no mass there): d_t F_t(x) + p_t(x) v(x, t) = 0, F_t the CDF
-of x_t. Three consequences:
+Integrating the continuity equation from minus infinity (no mass there): d_t F_t(z) + p_t(z) v(z, t) = 0, F_t the CDF
+of z_t. Three consequences:
   - v = -d_t F_t / p_t. In 1-D a path of densities has ONE velocity field (no flux at infinity): whatever gets p_t
     right gets v right.
-  - Along a trajectory, d/dt F_t(x(t)) = d_t F_t + p_t v = 0: every particle keeps its rank. The trajectories are the
-    iso-quantile lines x(t) = F_t^-1(q), q = Phi(x0), and no two cross.
-  - The landing map is T(x0) = F_1^-1(Phi(x0)), the monotone rearrangement - in 1-D the optimal transport map for
-    every convex cost of x1 - x0 (Santambrogio, "Optimal Transport for Applied Mathematicians", 2015, chapter 2).
+  - Along a trajectory, d/dt F_t(z(t)) = d_t F_t + p_t v = 0: every particle keeps its rank. The trajectories are the
+    iso-quantile lines z(t) = F_t^-1(q), q = Phi(e), and no two cross.
+  - The landing map is T(e) = F_0^-1(Phi(e)), the monotone rearrangement - in 1-D the optimal transport map for
+    every convex cost of x - e (Santambrogio, "Optimal Transport for Applied Mathematicians", 2015, chapter 2).
 BUT THE ROAD IS NOT OPTIMAL TRANSPORT's. OT's displacement interpolation moves each particle straight at constant
-speed, x_t = (1 - t) x0 + t T(x0); flow matching's particles curve, along the iso-quantile lines of another path of
-densities. Same map, another road. A pairing that gives each noise its own landing in training, x1 = T(x0) (C2),
+speed, z_t = (1 - t) T(e) + t e; flow matching's particles curve, along the iso-quantile lines of another path of
+densities. Same map, another road. A pairing that gives each noise its own landing in training, x = T(e) (C2),
 straightens the road too - and then a single Euler step is exact.
-THE GOTCHA the Gaussian preset shows: with the target the noise itself, the particles still move. x_t's variance is
-(1 - t)^2 + t^2 - a half at t = 1/2 - so the cloud contracts and re-expands. The map is the identity; the road is not.
+THE GOTCHA the Gaussian preset shows: with the target the noise itself, the particles still move. z_t's variance is
+t^2 + (1 - t)^2 - a half at t = 1/2 - so the cloud contracts and re-expands. The map is the identity; the road is not.
 
 ### 1.3 The exact answer for a drawing
 
 The page makes the drawing a mixture of narrow Gaussians: an atom at each of the drawing's grid points mu_a, its weight
 w_a its height over all the heights, its width sigma_d one grid spacing - the drawn curve, smoothed by one sample. Given
-an atom, (x0, x1) is jointly Gaussian, so x_t | a ~ N(t mu_a, S_t^2) with S_t^2 = (1 - t)^2 + t^2 sigma_d^2, and
+an atom, (x, e) is jointly Gaussian, so z_t | a ~ N((1 - t) mu_a, S_t^2) with S_t^2 = t^2 + (1 - t)^2 sigma_d^2, and
 everything is closed form:
 
-    p_t(x) = sum_a w_a N(x; t mu_a, S_t^2)                 F_t(x) = sum_a w_a Phi((x - t mu_a) / S_t)
-    v(x, t) = sum_a r_a(x) [mu_a + (t sigma_d^2 - (1 - t)) (x - t mu_a) / S_t^2]
-    r_a(x)  = w_a N(x; t mu_a, S_t^2) / p_t(x)                    each atom's share of the mass at x
+    p_t(z) = sum_a w_a N(z; (1 - t) mu_a, S_t^2)           F_t(z) = sum_a w_a Phi((z - (1 - t) mu_a) / S_t)
+    v(z, t) = sum_a r_a(z) [(t - (1 - t) sigma_d^2) (z - (1 - t) mu_a) / S_t^2 - mu_a]
+    r_a(z)  = w_a N(z; (1 - t) mu_a, S_t^2) / p_t(z)              each atom's share of the mass at z
 
-The bracket is E[x1 - x0 | x_t = x, a]: Cov(x1 - x0, x_t | a) = t sigma_d^2 - (1 - t), over Var(x_t | a) = S_t^2. With
-sigma_d = 0 it is (mu_a - x) / (1 - t); at t = 0 it is mu_a - x, so v(x, 0) = E[x1] - x; at t = 1, v(x, 1) = x (the
-noise is independent of where it lands, and its mean is 0). Smooth at every t, the last included (S_1 = sigma_d). From F
+The bracket is E[e - x | z_t = z, a]: Cov(e - x, z_t | a) = t - (1 - t) sigma_d^2, over Var(z_t | a) = S_t^2. With
+sigma_d = 0 it is (z - mu_a) / t; at t = 1 it is z - mu_a, so v(z, 1) = z - E[x]; at t = 0, v(z, 0) = -z (the noise
+is independent of where it lands, and its mean is 0). Smooth at every t, the last included (S_0 = sigma_d). From F
 come the iso-quantile lines, T, and the exact average velocity over a jump (1.5). The posterior form above and
 -d_t F / p (1.2) are two derivations of one field: their agreement is a check (4.11), not a choice.
 
 ### 1.4 Counting is flow matching with a table
 
-A grid of 64 time rows by 256 columns. Each pair (x0, x1) visits every row t_j; its point there, x_tj, splits between
-the two nearest columns (weights 1 - f and f): C += weight, S += weight (x1 - x0). The table's velocity S / C is a
-kernel regression of x1 - x0 on x_t, converging to v* as the pairs grow and the cells shrink; C, normalised, is p_t.
+A grid of 64 time rows by 256 columns. Each pair (e, x) visits every row t_j; its point there, z_tj, splits between
+the two nearest columns (weights 1 - f and f): C += weight, S += weight (e - x). The table's velocity S / C is a
+kernel regression of e - x on z_t, converging to v* as the pairs grow and the cells shrink; C, normalised, is p_t.
 With a memory - C and S times lambda < 1 every frame - it is a running mean, and a running mean is SGD on the flow
 matching loss for a table with one weight per cell, at a rate of one over the cell's count: THE SAME LOSS AS THE
 NETWORK's, ANOTHER FUNCTION CLASS. The two modes sit side by side on the page to say exactly that.
 
 ### 1.5 One step, one jump
 
-Euler with K steps reads v at t_k = k / K: x_(k+1) = x_k + v(x_k, t_k) / K. At K = 1, x1 = x0 + (E[x1] - x0) = E[x1]
+Euler with K steps reads v at t_k = 1 - k / K: z_(k+1) = z_k - v(z_k, t_k) / K. At K = 1, z = e - (e - E[x]) = E[x]
 for every particle: the whole cloud lands on the mean - for two bumps, in the gap between them. The AVERAGE velocity
-over a jump h from t, along the true path, is
+over a jump from t back to r = t - h, along the true path, is MeanFlow's u:
 
-    u(x, t, h) = (X_(t->t+h)(x) - x) / h,          in 1-D   X_(t->t+h)(x) = F_(t+h)^-1(F_t(x))
+    u(z, r, t) = (z - Z_(t->r)(z)) / (t - r),          in 1-D   Z_(t->r)(z) = F_r^-1(F_t(z))
 
-the slope of the CHORD of the curved trajectory. A sampler of K jumps, x_(k+1) = x_k + u(x_k, t_k, 1/K) / K, lands
-exactly at every K; at K = 1, u(x, 0, 1) = T(x) - x. The exact mode shows both samplers, so the reason for mean flows is
-on the page before any network learns one: Euler along the tangent collapses, the chord does not.
+the slope of the CHORD of the curved trajectory. A sampler of K jumps, z_(k+1) = z_k - u(z_k, t_k - 1/K, t_k) / K,
+lands exactly at every K; at K = 1, u(e, 0, 1) = e - T(e). The exact mode shows both samplers, so the reason for mean
+flows is on the page before any network learns one: Euler along the tangent collapses, the chord does not.
 
 ### 1.6 Improved Mean Flows, in the kit's convention - and a prediction
 
@@ -180,10 +189,10 @@ chunk code is 32 numbers, in between. Worth knowing before KM4 judges the mean f
 
 ### 1.7 The loss floor
 
-Flow matching's loss never reaches zero: L(v*) = E (x1 - x0)^2 - E_t E_(x ~ p_t) v*(x, t)^2 = E Var(x1 - x0 | x_t), the
-spread of the targets the field averages. With x0 independent and of mean 0, E (x1 - x0)^2 = 1 + E x1^2; the second term
+Flow matching's loss never reaches zero: L(v*) = E (e - x)^2 - E_t E_(z ~ p_t) v*(z, t)^2 = E Var(e - x | z_t), the
+spread of the targets the field averages. With e independent and of mean 0, E (e - x)^2 = 1 + E x^2; the second term
 is the time average of sum p_t v^2 over the exact tables. The loss chart draws the floor; what learning removes is the
-excess over it.
+excess over it. The same number in the kit's convention: every target and every velocity there is the negative.
 
 
 ## 2. What exists - verified in the code
@@ -257,7 +266,8 @@ CORE: in the stage named. ASK: a decision of section 6. LATER: section 7, each o
 
 THE PICTURE
   V1  time downward, a Galton board: the noise on top, the bins at the bottom under the drawing - CORE S1 (D3, Simon)
-  V2  time to the right, the papers' figure: the densities as sideways profiles at both ends - NO (D3, Simon)
+  V2  time to the right, the papers' figure: the densities as sideways profiles at both ends - NO (D3, Simon); CORE R2
+      since Dec 8, with the papers' convention (D13, Simon)
   V3  time upward, bubbles rising - NO: the bins would hang from the top
   V4  one line of particles animated in time, no space-time plane - NO: it hides the paths, which are the story
   V5  a 3-D surface of p_t over (x, t), with plot3d - LATER
@@ -594,6 +604,9 @@ kernels are small and elementwise.
 | D10 | iMF's knobs               | the jump share and the floor c                                               | Simon  |
 | D11 | the readouts              | W1 and its floor, the map's gap, the field's gap, loss and floor, frames     | Claude |
 | D12 | the sampler               | Euler and jumps, K from 64 to 1 in powers of two                             | Claude |
+| D13 | the picture, revised      | time to the right, the papers' convention, the drawing growing leftward      | Simon  |
+| D14 | the convention in code    | the page's math in the papers' form, the kit's behind network.zig            | Claude |
+| D15 | the velocity curves       | both: the probe (Figures 1, 2) and the sampler's paths (Figure 3)            | Simon  |
 
 THE QUESTIONS, in the order they are asked (each also in the dialog):
 
@@ -603,7 +616,8 @@ D3 THE PICTURE.
       time to the right, so a reader of them turns the picture in their head. RECOMMENDED.
   (b) TIME TO THE RIGHT - the papers' figure (rectified flow's, MeanFlow's), both densities as profiles at the ends.
       But the drawing becomes a sideways profile, drawn by dragging up and down, and the bins stand on their side.
-  DECIDED (Simon, Dec 6): (a), time downward.
+  DECIDED (Simon, Dec 6): (a), time downward. REVISED (Simon, Dec 8): (b), with the papers' convention - section 8,
+  D13.
 
 D7 THE SORTED PAIRING IN S1.
   (a) INDEPENDENT ONLY, sorted later: the smallest S1. But "achieving optimal transport" is then the map's alone; the
@@ -666,7 +680,114 @@ again for this page's header and result; folding the two into one module means r
 so it waits for its own go.
 
 
-## 8. Journal
+## 8. Revision 1 - the papers' picture (Dec 8, AGREED: "Agree. Proceed" - R1 and R2a written and checked, R2b next)
+
+THE ASK (Simon, Dec 8): "To get in the normal math form with noise at t = 1 on the right side and data on the left, i
+am thinking we should draw the distribution on the left in such a way that the distribution increases towards the
+left side. And we should debug draw maybe the velocity curves? Like in this explainer. I want this to really help
+explaining the maths" - the explainer his artifact "Improved Mean Flows explained": an exact 1-D toy flow in the
+(t, z) plane. Its Figure 1 the curved paths and, at a dragged point, the tangent v and the chord u; Figure 2 the
+straight pairs through a point and their average slope; Figure 3 Euler's paths at 1 to 32 steps.
+
+WHY THE PICTURE TURNS. With time across, a path's slope on the board is its velocity, dz/dt: v is the tangent of the
+drawn curve and the mean flow's u its chord - the explainer's picture and iMF's argument, read off the board. Time
+downward shows v as a lean away from the vertical. And the convention becomes the papers' - MeanFlow's, iMF's, the
+explainer's ("data at t = 0, noise at t = 1"): z_t = (1 - t) x + t e, v(z, t) = E[e - x | z_t = z], sampling from
+t = 1 down to 0. D3's cost - the drawing sideways, the bars on their side - is Simon's choice now: the drawing grows
+leftward.
+
+THE CONVENTION, AND WHAT STAYS. The papers' time is the kit's run backward, t = 1 - t_kit, and every velocity is the
+kit's negative: e - x against the kit's x1 - x0 = x - e. Row j of every table sits at t = 1 - j / 64 - row 0 the
+noise, row 64 the data, the rows' order as today. So the tables hold today's densities and cumulatives and minus
+today's velocities; a step x - v / K moves a dot where x + v_kit / K did; the counts split the same points; the
+network sees the same inputs. EVERY NUMBER THE PAGE SHOWS STAYS - the landings, W1, the map's gap, the field's gap,
+the loss and its floor - and the checks, rewritten in the papers' form, show it.
+
+D13 THE PICTURE (Simon's, Dec 8): time to the right; the drawing at t = 0 on the left, its density growing leftward
+and drawn there; the noise at t = 1 on the right. D3 revised from (a) to (b), V2 from NO to CORE.
+
+D14 WHERE THE CONVENTION LIVES IN THE CODE (Claude's).
+  (a) THE DRAWING ONLY: the files keep the kit's time, and the board draws 1 - t and -v - about 40 lines past the
+      picture's. But the page then says one thing and its code another: exact.zig would still read
+      x_t = (1 - t) x0 + t x1 with t = 0 the noise, and a reader translates at every formula.
+  (b) THE PAGE's MATH IN THE PAPERS' FORM, THE KIT's BEHIND ONE DOOR: exact.zig, counting.zig, falling.zig, their
+      checks, the guide and this plan's section 1 in the papers' convention; the network and its kernels keep the
+      kit's - the robot's - and network.zig alone converts, twice: the time it lays in the grid's inputs (1 - t) and
+      the velocity it reads back (minus the network's output). About 150 lines of checked code touched, and every
+      check passes with the numbers it had. PROPOSED - the code is part of the lesson (G10), and it then reads as the
+      page does.
+  (c) EVERYTHING, THE ROWS KERNEL TOO: NO - S3 runs the robot's three mean flow kernels (D9), which jump forward in
+      the kit's time; a network in the papers' time would need them mirrored.
+
+D15 THE VELOCITY CURVES (Simon's, Dec 8: "Both" - (c)). The page draws the explainer's grey curves already - the
+exact paths, 21 iso-quantile lines, on by default - and turned they read as its Figure 1.
+  (a) THE PROBE - Figures 1 and 2 on the board: a point dragged across it, and through the point: its path (the exact
+      flow's line through it); the tangent v of the field the dots read - exact, counted or learned, so a learned v
+      is seen against the exact path - drawn on to t = 0, where one Euler step from the point lands; the chord u to
+      where the path reaches t = 0, where one jump lands; and the pairs through the point - 13 straight lines from
+      the drawing to the noise at the posterior's quantiles, one line under the sorted pairing - whose average slope
+      is v: flow matching's definition on the screen. Its readout: v, the exact v, u. At its default, t = 1 on the
+      noise, the tangent runs to the drawing's mean in the gap and the chord into a bump: the explainer's opening
+      picture. About 150 lines. RECOMMENDED - the two pictures that explain v and u.
+  (b) THE SAMPLER's PATHS - Figure 3: from 21 of the noise's quantiles, the polylines K steps make through the field
+      the dots read, beside the exact paths - Euler cutting corners, one step collapsing onto the mean, a learned
+      field's flow, held still. About 30 lines. But the dots draw the same paths, moving.
+  (c) BOTH. CHOSEN.
+  BOTH ON ONE BOARD (Claude's):
+  - "Behind the dots" gains two boxes beside "exact paths" and "the pairs": "the probe", ticked at the start, and
+    "the sampler's paths", not ticked - at 64 steps they lie on the exact paths and only hide them; the guide says
+    to tick it and drop the steps to 1.
+  - THE SAMPLER's PATHS start from the exact paths' 21 noise ranks, so each has its exact path beside it and the gap
+    between the two is the sampler's error: thin lines in the ranks' colours under the dots, the exact paths staying
+    grey. Vertex k of a path sits at t = 1 - k / K, and the path takes the dots' own step - one function of
+    particles.zig, which `advance` calls too, so the drawn path is the road the dots take. They follow the sampler's
+    choice and the field's source: under Euler at 1 step the 21 meet at the drawing's mean; under jumps their
+    vertices sit on the exact paths at every K - chords of the curves.
+  - THE PROBE follows the field's source: its tangent is v of the source the dots read - exact, counted or learned -
+    the Euler line, whichever way the sampler steps; its chord u is the exact flow's until S3's network learns its
+    own. Under the sorted pairing its 13 pairs fall into one line, the path itself, and the tangent, the chord and
+    the path are one. Its default point: t = 1, x = 0.5 - the explainer's opening picture on the two bumps: the
+    tangent almost flat, into the gap at the drawing's mean, 0.51; the chord up into the upper bump, at the drawing's
+    69th percentile.
+
+THE PICTURE (R2):
+  - ONE PLOT FOR THE BOARD, as the explainer's one figure: time across from 0 to 1, x up from -4 to 4. Left of t = 0
+    a strip, a fifth of the board's width (a quarter on a phone, for a finger), holding the drawing: its curve and the
+    landings' 64 bars, both growing leftward, the bars in their mean rank's colour as now. Right of t = 1 a narrower
+    strip: the noise, N(0, 1), growing rightward, filled in its ranks' colours - where each colour starts. Ticks 0,
+    1/4, 1/2, 3/4, 1 (plot_ui takes them: `x_tick_values`); "your drawing" under t = 0, "the noise" under t = 1.
+  - A PRESS IN THE LEFT STRIP DRAWS: the pointer's height on the board is x, its distance left of t = 0 the density.
+    A press between t = 0 and 1 moves the probe (R3a). One press, one role, kept to its release.
+  - THE DOTS TURNED: they start at the right on their noise e and run left to t = 0; the background's cells, the
+    exact paths and the counted pairs (straight from (0, x) to (1, e)) turned with them; the velocity background warm
+    where v > 0 - the paths rising to the right - and cool where they fall.
+  - THE WORDS: the guide in the papers' words; "fall" and "down" gone from the page and the code (falling.zig
+    becomes particles.zig); the map plot's axes e and x; and the loss readout averaged over the last batches - one
+    batch's loss scatters by 0.08 and read under its floor (the journal, Dec 8).
+
+THE STAGES - before S2c, each on Simon's go:
+  R1 THE CONVENTION (D14): the page's math in the papers' form, and its checks in it - the one-atom path
+     z(t) = (1 - t) mu + sigma_t e with sigma_t^2 = t^2 + (1 - t)^2 s^2; the floor's integrand
+     1 + s^2 - (t - (1 - t) s^2)^2 / sigma_t^2; one Euler step from t = 1 landing on E[x]. Every number as before,
+     the learning check's 0.129 included. Seen to fail: the step's sign put back (x + v / K).
+  R2 THE PICTURE: run headless under validation and in the browser pane; Simon looks, on his screen and his phone.
+     In two turns (Dec 8): R2a THE BOARD TURNED - one plot, the strips, the dots, the background, the paths, the pairs,
+     the drawing by a press in its strip, and every word the page shows that describes the picture; R2b THE CODE's
+     WORDS - "fall" and "down" out of the code (falling.zig becomes particles.zig) - and the loss readout averaged.
+  R3a THE PROBE (D15 (a), Figures 1 and 2, about 150 lines). Its checks: a thousand pairs through a point average to
+     the exact v there within 1e-3 - the pairs' slopes against the posterior's closed form; the chord's landing
+     against RK4 through v.
+  R3b THE SAMPLER's PATHS (D15 (b), Figure 3, about 30 lines). Its checks: under the exact Euler field at 1 step
+     every path ends on the drawing's mean, E[x] - a closed form; under jumps at 4 steps every vertex sits on its
+     exact path - the quantile tables' - within the field grid's resolution. Seen to fail: the vertices' times one
+     step off.
+
+LEFT OUT: Figure 4 (v along the path against time, its area the chord's rectangle); the chord's start r dragged apart
+from t = 0; the MeanFlow identity's readout row (S3); Figure 7's stretch; the counted pairs near the probe in place of
+the posterior's.
+
+
+## 9. Journal
 
 - Dec 6 - v1 draft, after what section "WHAT WAS READ" lists. Found: the kit already has iMF (Track K's KM2, its
   kernels and recording) and the tangent pass for the skip network (KM1); the tangent for the dense MLP was deferred
@@ -1066,12 +1187,209 @@ so it waits for its own go.
   `reserveActs` pads nothing). Why curved and coarse: on a straight table every pair of knots, extended, is the same
   line, so a device reading the wrong pair would pass; on the curve the wrong pair is off by the second difference,
   6 c h^2 - at 1,025 knots at most 2e-5, twice the bar, so first written that way the check barely saw it; at 65
-  knots (h = 1/32) up to 6e-3, hundreds of times the bar; `runLineFlowRowsCheck` - the device and the twin, at random and
-  sorted, `latent_kit.largestRelativeGap` over every number laid, each pairing's gap printed; the test "zimrnum_flow's
-  rows kernel lays on the device the rows it lays on the twin, at random and sorted", passing within `kitMatches`'
-  bar, 1e-5 - the draws' logarithm and cosine, and the sorted pairing's erf, may round differently in a device's last
-  bit; through the table's slope, at most 7, that is about 1e-6. fmt, ast-check, zimrlint (60 rules) clean. TO SEE IT:
+  knots (h = 1/32) up to 6e-3, hundreds of times the bar; `runLineFlowRowsCheck` - the device and the twin, at
+  random and sorted, `latent_kit.largestRelativeGap` over every number laid, each pairing's gap printed; the test
+  "zimrnum_flow's rows kernel lays on the device the rows it lays on the twin, at random and sorted", passing within
+  `kitMatches`' bar, 1e-5 - the draws' logarithm and cosine, and the sorted pairing's erf, may round differently in a
+  device's last bit; through the table's slope, at most 7, that is about 1e-6. fmt, ast-check, zimrlint (60 rules)
+  clean. TO SEE IT:
   `zig build vk-host-test -Dtest-filter="rows kernel"` on a GPU; a mutation: the twin's run given another seed (the gap
   past the bar). S2a WRITTEN WHOLE. Next: S2b, the network on the GPU - the page's trainer (the table uploaded, each
   step's rows then the step in one recording, the field read back in chunks, the loss and its floor); build.zig's
   zimrnum_flow entry needs the kit's kernels then, and build.zig is another session's (changed 20:03).
+- Dec 6 - Simon: "Go on with S2b". S2b SPLIT IN FOUR, a turn each on Simon's go: S2b-i THE TRAINER, network.zig,
+  one set of calls for both machines; S2b-ii ITS CHECKS ON THE TWIN - a test root built as `test-zimrnum-fit`'s is
+  (`JobKernelModules`), and its step in build.zig; S2b-iii THE PAGE ON THE GPU - build.zig's entry given the kit's
+  kernels (the dense path, the loss, both optimisers, `line_flow_rows`), the pipe made in the background, batches
+  steered as zimrnum_fit's, each batch's chunk into the page's copy of the field, the field source "network"; S2b-iv
+  THE PANEL's NETWORK ROWS, the loss chart and its floor, the readouts (G6). build.zig, which S2b-ii and S2b-iii
+  touch, is quiet since 20:03 (21:21 now). S2b-i WRITTEN (NOT BUILT): examples/zimrnum_flow/network.zig, new (244
+  lines, half of them comments) - `Settings` (an extern struct, so S2c's job header carries it whole; 3 x 64 tanh,
+  Adam at 3e-3, SGD's momentum, the seed); `networkSpec` (inputs [x_t, t, h], one output, 1,024 pairs a step, the
+  grid rows a batch reads as `field_rows`, the quantile table's 1,025 floats as `table_floats`); `fieldChunkRows`
+  (4,096 halved until `KitMlp.fits` says yes, down to one step row, 256, which fits or names its buffer; 1 to 4
+  hidden layers offered); `mostStepsPerBatch` (a step dispatches 4 L + 4 kernels - the pairs one more than
+  zimrnum_fit's step - and the grid's read L more, within the recording's 2,048 slots: 102 steps at 3 x 64);
+  `Trainer` - `init` (a fresh network, its chunk as large as fits), `setTable` (the table in f32 at `table_offset`,
+  its drawing's version kept, before a recording), `recordBatch` (the next chunk's inputs laid on the host - grid row
+  g at step row g / 256, column g mod 256, h = 0 - and uploaded, then ONE RECORDING: K times [`line_flow_rows` into
+  the batch's own regions, `KitMlp.recordStep`], then `recordFieldForward`; returns the chunk read), `requestLoss`.
+  The pairs' seed is `latStepSeed(seed, adam_step)`, the step's number, which a training state carries
+  (`TrainingState.step_count`): a network handed to the other machine draws on as it would have - what S2c's
+  hand-over check compares. fmt, ast-check, zimrlint (60 rules) clean. Nothing imports it yet, so nothing compiles
+  it: its first compile is S2b-ii's checks. Next: S2b-ii, the trainer's checks on the twin.
+- Dec 6, 21:23 - THE NIGHT's LIMITS, relayed by Simon's coordinating session ("1, 2, 1, 2."), his choice there:
+  S2b goes on tonight WRITTEN AND CHECKED ON THE CPU TWIN ONLY; EVERY GPU CHECK WAITS FOR THE MORNING, after the
+  night's two four-hour runs (23:00 to about 07:00) - S2a-iii's `zig build vk-host-test -Dtest-filter="rows kernel"`
+  and S2b's runs of the page on the GPU; no big build before 22:10, light ones after (RAM is tight: the night's trainer
+  takes up to 4.5 GB). S2b-ii's twin check compiles the engine with no host and the kit, in Debug, as
+  `test-zimrnum-fit` does - not a small compile: for the morning if RAM is short. build.zig: committed in ccdfb2ba
+  with the night's flow_player and flow-pack lines (S1 and S2a with it - only network.zig is uncommitted now);
+  zimrnum_flow's own lines only. S2b-ii waits for Simon's go here.
+- Dec 6, 22:57 - Simon, here: "You can continue working on the program provided you dont disrupt too much the
+  current training run" - S2b-ii and on, written tonight with light checks; the 22:45 window for a heavy compile had
+  passed by the time it was written, so S2b-ii's first compile and run are the morning's. S2b-ii WRITTEN (NOT BUILT):
+  network.zig gains `fieldGap` (the grid against the exact tables, density-weighted RMS, as counting's gap - the
+  page's readout at S2b-iv) and a public `input_count`. examples/zimrnum_flow/network_tests.zig, new: (1) "each batch
+  reads the grid's next chunk, and the chunks cover the grid once" - batches of no steps, each row's (x, t) inverted
+  back to its cell, every cell read exactly once, h = 0, the round starting again at chunk 0; (2) "learning the
+  Gaussian, its field nears c(t) x and its loss the floor, pi / 2" - 2 x 16 tanh, Adam at 1e-2, 32 batches of 16
+  steps on the Gaussian preset: the field's density-weighted gap to the closed form v = (t s^2 - (1 - t)) x /
+  ((1 - t)^2 + t^2 s^2) (s^2 the mixture's own variance, a little under 1) under a quarter of the untrained network's
+  and under 0.2 (PROVISIONAL - the first run sets it); the last 16 batches' mean loss within 0.06 (three standard
+  errors: a batch's loss scatters by 0.07) of pi / 2 + gap^2 - FOUND WHILE WRITING IT: for N(0, 1) to N(0, 1) the
+  floor is exactly pi / 2, since E v^2 = integral of (2t - 1)^2 / ((1 - t)^2 + t^2) dt = 2 - pi / 2, and the loss's
+  excess over it is the field's error squared, E (u - y)^2 = E Var(y | x_t) + E (u - v)^2; and `fieldGap` from the
+  exact tables within 2e-3 of the closed form's gap. Their answers come from outside the trainer: the cells by
+  inverting the inputs, the field and the floor in closed form. build.zig, zimrnum_flow's own lines only: the step
+  `test-zimrnum-flow-network` after `test-zimrnum-flow`, built as `test-zimrnum-fit` is (`JobKernelModules`, Debug,
+  the quick tier - one more Debug compile of the engine in `zig build test`, as test-zimrnum-fit's is). fmt,
+  ast-check, zimrlint (60 rules) clean on the three files. FOR THE MORNING: `zig build test-zimrnum-flow-network`;
+  then the learned gap's bar set from that run (its value printed by forcing the bar to 0 once).
+- Dec 6, 23:05 - S2b-iii and S2b-iv WRITTEN (NOT BUILT), on Simon's "continue working", light checks only.
+  S2b-iii, THE PAGE TRAINS THE NETWORK ON THE GPU: build.zig's zimrnum_flow entry gets `.compute_kernels` - zn_mlp,
+  `wants_robot`, nine entries: zimrnum_fit's dense path, loss and optimisers, and `line_flow_rows` (its own lines
+  only; nothing else of build.zig moved since ccdfb2ba). network.zig gains `eulerFieldFromGrid` (step k reads the
+  grid's step row k (64 / K), as counting's field does; Euler alone until S3). The page: `gpu_kernel_names` and their
+  embedded translations; the pipe made in the background in `initState` (`initGpuInBackground`; none, and no
+  network, where the device makes none); `FieldSource.network`; `Batch` (its chunk, its two readbacks, steps, time);
+  `trainTheNetwork` each frame after counting - `collectBatch` (the chunk straight into `network_grid`, the loss
+  beside it), the trainer made once the pipelines are, `submitBatch` (the quantile table re-put when the drawing's
+  version moved, the fall's pairing, then `recordBatch` and the two requests) - always under way, as counting is;
+  `steerStepsPerBatch` (zimrnum_fit's: halved on a late frame or a slow return, grown natively while frames stay
+  under 12.5 ms, in a browser while a batch comes back within two frames, capped by `mostStepsPerBatch`); the
+  network's field remade every frame while it is the source, its gap to the exact field read with the landings
+  (`network.fieldGap`), the background's density the exact one (a network learns no density); the panel's "network
+  (learned)" offered once every chunk has landed, a status line under it (kernels being made, no GPU, step and loss,
+  or the error that stopped it); jumps stay the exact field's. S2b-iv, THE NETWORK's SECTION (a collapsing header,
+  open): Train / Pause, "Start afresh" (made once no batch is in flight: trainer released, grid emptied, steps, chart
+  and batch steering reset); hidden layers (1-4), width (4-256), relu / tanh, Adam / SGD - any change a fresh network,
+  if `fieldChunkRows` says the kit holds it, else refused by the buffer's name; the rate on a log10 slider and SGD's
+  momentum, taken up before each batch (`Trainer.takeLiveSettings`); the readout - "loss L, its floor F" (pairs at
+  random: the exact tables' floor once every row is fresh; sorted: 0), steps a second and a batch's steps - and the
+  loss chart (zimrnum_fit's: a log axis, a point per kept batch, the stride doubling when the 1,024 points are full)
+  with the floor's line across it (none when sorted: 0 is off a log axis). The guide's flow matching paragraph now
+  names the network. fmt, ast-check, zimrlint (60 rules) clean; every State field set in `initState` (checked by
+  script). S2b WRITTEN WHOLE. FOR THE MORNING, in order: (1) `zig build test-zimrnum-flow-network` (S2b-ii; set its
+  bar); (2) `zig build run-zimrnum-flow -Dmode=release`, natively (S2b-iii/iv: the network trains, its loss falls
+  to the floor, "network (learned)" offered, the bins fill under it - G6), then in a browser (`zig build
+  zimrnum-flow -Dplatform=web -Dmode=release`); (3) `zig build vk-host-test -Dtest-filter="rows kernel"` (S2a-iii).
+  Next after them: S2c, the CPU's job and the toggle.
+- Dec 8, 08:35 - Simon: "Yes, run them" - the morning's checks, run here (no training run up; two orphaned `node`
+  processes spinning on c2js's `float_format_u128` case since Dec 6, 17:41, their builds gone - not stopped: Simon's
+  call). (1) `zig build test-zimrnum-flow-network`: COMPILED AND PASSED ON ITS FIRST BUILD (11 s, Debug, Zig's own
+  backend; 21 s of tests). The learning check's numbers, printed once by a temporary line (gone): the untrained
+  field's gap 0.781, the learned 0.129 - a sixth; the last 16 batches' loss 1.5876 against pi / 2 + 0.129^2 = 1.5876,
+  agreeing to 6e-5 by luck - the batches ran 1.41 to 1.72, a scatter of 0.08 against the 0.07 worked out; the page's
+  readout from the exact tables 0.1290 against the closed form's 0.1295. THREE CHANGES: the learned gap's bar 0.2 ->
+  0.16 (the first run's 0.129 and a quarter; the twin is seeded, every run the same); the grid's check also asserts
+  each row's place - inverted from its inputs - is where the page puts its velocity (`collectBatch`: the chunk's
+  start plus the row), since a trainer laying a chunk's rows in another order still covers every cell once and
+  passed the old check (renamed "... row by row in the grid's order, once a round"); and the learning check moved to
+  the slow tier, as 4.11 has it - 13 s of the twin in Debug is past a quick test's second (test plan, 9c): build.zig
+  makes two steps of the one file, each filtered to its check by name - `test-zimrnum-flow-network` (the grid's,
+  0.27 s, quick) and `test-zimrnum-flow-learning` (`test-everything`). SEEN TO FAIL, each by its own line: the
+  chunk's rows laid one column off (the new place line, "expected 0, found 1" - the cover-once count alone passed
+  it); the pairs drawn sorted where the fall asks for random (the share bar: 0.837 - a field learned from the wrong
+  pairs keeps most of its untrained gap); the same pairs drawn at every step (the learned gap's bar: 0.172 against
+  0.16 - the old 0.2 passed it; with the bar at 0.2 for one run, the loss line fails instead: 1.503 against
+  pi / 2 + 0.172^2 = 1.600, the network memorising its one batch); the readout without its density weights (the
+  readout line: 0.510 against 0.129) - a first try of that one did not compile (an unused capture) and counted for
+  nothing. `zig build lint-check` green.
+  (2) THE PAGE. `zig build zimrnum-flow -Dmode=release` (natively): green, 233 steps, a minute. The windowed run is
+  Simon's (G1's frames, G6's "within ten seconds" - only his screen times them); here it ran headless on the RTX
+  5060 (`zig build zimrnum-flow-headless -Dmode=release -Dscript=<file>`, two scripts of 3,600 frames, pictures in
+  zig-out/headless/zimrnum_flow/): validation 0 errors, 0 warnings both times. The network trains from the first
+  frames ("step 119, loss 1.940" at frame 120); "network (learned)" offered once the chunks are in, and chosen by a
+  click - the dots fall through its field into bins that fill the two bumps, its gap to the exact field 0.144 at
+  step 1197 and 0.108 at step 3592; the network's section whole (shape, tanh, Adam, the rate at 1e-2.523 = 0.003,
+  momentum greyed under Adam), "loss 1.832, its floor 1.907", the chart's loss falling onto the floor in its first
+  few hundred steps. Training is deterministic: step 3592 read loss 2.096 in both runs, whichever field the fall
+  read. Headless, a batch stays at one step (196 steps a second): the script's clock makes every frame 16.7 ms, over
+  `quick_frame_ms`, so the native steering never grows it - a windowed frame is the real one. NOTED: a batch's loss
+  scatters by about 0.08, so the readout can read under its floor (1.832 against 1.907) while the tooltip says no
+  field gets under it - the readout and the chart show one batch's loss. `zig build zimrnum-flow -Dplatform=web
+  -Dmode=release`: green, 359 steps; the wasm 1.5 -> 2.4 MB (the nine kernels' WGSL embedded), the single-file page
+  4.8 MB. Served from zig-out/web (`.claude/launch.json`, git-ignored: the dev server on 8080) and opened in the
+  desktop app's browser pane (Chromium, WebGPU): "preparing the GPU's kernels 8/9", then training - all nine
+  kernels' WGSL compiled by the browser - "network (learned)" chosen, its gap 0.257 at step 293, the bins taking the
+  drawing's shape; no error from the page in the console. The pane was a background page (the session open in no
+  window), so its speed says nothing.
+  (3) `zig build vk-host-test "-Dtest-filter=rows kernel"` (S2a-iii): passed, 6.2 s - on the RTX 5060 the rows
+  kernel lays the rows its twin lays within 9.02e-7 at random and 8.94e-7 sorted, against the bar's 1e-5. S2b
+  BUILT AND CHECKED (G6 on the page: its loss to its floor and its gap falling, seen; its "within ten seconds" timed
+  only in Simon's window, as G1's frames). Next: S2c, the CPU's job and the toggle - on Simon's go.
+- Dec 8, 19:18 - REVISION 1 PROPOSED, on Simon's ask: the papers' picture - noise at t = 1 on the right, the drawing
+  at t = 0 on the left growing leftward - and the velocity curves of his explainer ("Improved Mean Flows explained").
+  READ: the explainer whole - its toy (three Gaussians, the closed-form velocity, RK4 paths), Figures 1-4, 7 and 10;
+  the page's drawing (`pageLayout`, `drawFall`, `drawFallBackground`, `drawExactPaths`, `drawPairs`, `drawBins`,
+  `drawWithThePointer`, the plots' ranges in `initState`); exact.zig's `computeRow`; falling.zig's sampler
+  (`advance`, the Euler and jump fields); the rows kernel (zn_mlp.zig, `line_flow_rows`); plot_ui's custom ticks
+  (`x_tick_values`, plot_ui.zig:401). FOUND: the flip is a relabelling - t = 1 - t_kit, v = -v_kit, row j at
+  t = 1 - j / 64 - so every table keeps its densities and cumulatives, every step moves a dot where it moved, and
+  every number the page shows stays: the convention can move into the page's code at no risk to a number, the
+  checks proving it (D14). The kit stays in its own time: S3's mean flow kernels jump forward in it (D9). WROTE
+  section 8 (D13-D15, the picture, stages R1-R3 before S2c, what is left out) and D13-D15 in section 6's table; D3
+  and V2 marked revised; the journal renumbered 9. The loss readout's average (this morning's finding) folded into
+  R2. D15 asked: which velocity curves - the probe (Figures 1 and 2), the sampler's paths (Figure 3), or both.
+- Dec 8, 21:10 - D15 ANSWERED, Simon: "Both". WROTE into section 8: (c) chosen, and how the two share the board
+  (Claude's) - two boxes in "Behind the dots", the probe ticked at the start and the sampler's paths not (at 64
+  steps they lie on the exact paths and hide them); the sampler's paths from the exact paths' 21 noise ranks, in the
+  ranks' colours under the dots, taking the dots' own step (one function of particles.zig, `advance` calling it too);
+  the probe at t = 1, x = 0.5 by default - on the two bumps (target.zig: 0.3 at -1.8, 0.7 at 1.5, mean 0.51) its
+  tangent lands almost flat in the gap and its chord in the upper bump. R3 split in two turns: R3a the probe (about
+  150 lines), R3b the sampler's paths (about 30), each with its checks; section 6's D15 marked Simon's. D13-D15
+  listed back for Simon's agreement. Nothing implemented.
+- Dec 8, 21:45 - REVISION 1 AGREED (Simon: "Agree. Proceed") and R1 THE CONVENTION WRITTEN: the page's files in the
+  papers' convention. exact.zig - `rowTime` 1 - j / 64 (row 0 the noise, row 64 the data, the rows' order kept),
+  `pathSpread` sqrt(t^2 + ((1 - t) sigma_d)^2), `computeRow`'s bracket c_t (z - (1 - t) mu_a) - mu_a with
+  c_t = (t - (1 - t) sigma_d^2) / S_t^2, the sorted lines z_t = e - (1 - t) v with v = e - T(e). falling.zig -
+  `StepField.stepEnd`, z - v / K, the one place a step is taken (`launch` and `advance` call it, and R3b's paths
+  will); a particle's time 1 - progress; the jump field (z - landing) K. counting.zig - z_t = (1 - t) x + t e and
+  S += share (e - x). network.zig, THE DOOR - `kitTime` (1 - t, laid in the grid's inputs) and `collectChunk` (a
+  chunk collected and negated: the page's velocity e - x); the page and the checks collect through it. The page -
+  `fallHeight` (y = t - 1: the picture unchanged until R2), the velocity's colour warm where v < 0 (a step down the
+  board moves right there), the time ticks relabelled 1 at the top, the words' letters (e, x, z_t) and times;
+  target.zig's three doc lines; this plan's section 1 in the papers' convention (1.6 stays in the kit's). Every
+  velocity is the old one's exact negative - the same products, a - b = -(b - a), 1 - (1 - j / 64) = j / 64 exactly
+  - so the tables' densities and cumulatives are bit for bit as before, every step lands where it did and the
+  network sees the inputs it saw. CHECKED: `zig build lint-check test-zimrnum-flow test-zimrnum-flow-network
+  test-zimrnum-flow-learning`, 23 of 23, the checks in the papers' form (the noise's row at t = 1 with v = z - E[x];
+  the Gaussian's path (1 - t) mu + sigma_t e, sigma_t^2 = t^2 + (1 - t)^2 s^2; the floor's integrand
+  1 + s^2 - (t - (1 - t) s^2)^2 / sigma_t^2; RK4 from t = 1 down to 0; the sorted field (1 - s) e - mu); the learning
+  check's gaps, printed once and the print taken out: 0.7806 untrained, 0.1295 learned - S2b's 0.781 and 0.129. SEEN
+  TO FAIL: the step's sign put back, z + v / K - "one Euler step of the exact field lands every particle on E[x]"
+  and "one exact jump lands every particle on the transport map" failed, 19 of 21. The page headless on the RTX 5060
+  under validation, S2b's two scripts (captures r1_*.png): 0 errors, 0 warnings both runs; the board as S2b's, the
+  time read 1 at the top; the network's field chosen, "network vs exact: 0.1189" at step 3599 (S2b's 0.1084 at step
+  3592), "its floor 1.907" as S2b's. Not frame for frame: the exact rows are refreshed within a time budget and the
+  network's steps counted as their readbacks land, so the dots and the step at a frame vary from session to session
+  (3590 and 3599 tonight, 3592 twice this morning). `zig build lint-check zimrnum-flow -Dplatform=web -Dmode=release`:
+  green, the wasm 2.4 MB as before (a first try stopped at lint on src/robot.zig, another writer's two lines, gone a
+  minute later; the page's eight files lint clean alone). Next: R2, the picture - on Simon's go.
+- Dec 8, 22:15 - Simon: "Continue" - R2's go. R2 split in two turns (section 8's stages): R2a THE BOARD TURNED, then
+  R2b the code's words and the loss readout's average. R2a WRITTEN (zimrnum_flow.zig alone): ONE PLOT for the board,
+  `drawBoardPlot` - time across, z up; its time range set each frame from the strips (`boardStrips`: the drawing's a
+  fifth of the board, a quarter on a phone, the noise's a tenth, the middle one unit of time); ticks 0 to 1 between
+  the strips, "your drawing" and "the noise" as text overlays at the strips' feet. THE DRAWING's STRIP: its curve a
+  series at (-height / tallest x the strip's width, z), the landings' bars reaching left from t = 0
+  (`drawLandingBars`), both through `boardRectangle`. THE NOISE's STRIP (`drawNoiseStrip`): N(0, 1) a bar a bin in
+  its ranks' colours, the peak 85% of the strip, bars under a pixel left out (the tails drew a hairline along t = 1).
+  THE POINTER (`drawWithThePointer`): a press takes the role of the place it starts in to its release - in the strip
+  it draws (the pointer's height the place, its reach left of t = 0 the density); elsewhere nothing yet (R3a's
+  probe). The background's cells, the exact paths, the pairs and the dots turned (time the plot's x); the velocity's
+  colour warm where v > 0, the paths rising to the right, its legend "v > 0: paths rise", "v < 0: paths sink". The
+  words the page shows of the picture: the guide's first two paragraphs, the board's label, the drawing's hint, the
+  velocity's tooltip. Gone: the bins' plot and `fall_share`, `fallHeight`. CHECKED: `zig build lint-check
+  zimrnum-flow -Dmode=release` green; headless on the RTX 5060 under validation, 0 errors, 0 warnings in four runs
+  (r2a_*.png): the dots start in the noise's strip at frame 120 and land in the drawing's bars by 600; a press
+  between t = 0 and 1 dragged across the board left the drawing as it was; a stroke in the strip drew - the curve
+  took its new stretch, the exact paths and the landings followed within frames; the velocity's colours read warm
+  above the top bump and in the lower middle, where the paths rise to the right, cool between. The web build: first
+  stopped by src/robot.zig, another writer's edit in progress at 22:11 (an unused constant at 9836, a long line at
+  17436), green a minute later once they had finished. THE PHONE, in the browser pane at 375 x 812: the board on top,
+  the drawing's strip a quarter of it, the noise's strip and the ticks as on the screen; the long axis label was cut
+  at both ends, so a phone gets "time t - drag in the left strip to draw" - seen to fit. The pane was hidden, so its
+  page ran as a background page and its dots never started there: the dots on a phone are Simon's to see. R2a's
+  native run again after the label: 0 errors, 0 warnings. Next: R2b, the code's words and the loss readout - on
+  Simon's go.

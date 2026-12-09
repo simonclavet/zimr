@@ -1,7 +1,9 @@
 //! examples/zimrnum_flow/falling.zig - THE FALL (`src/notes/zimrnum_flow_plan.md`, 4.6): particles drawn from the
-//! noise and carried down the board in K steps of 1/K - each step along the instant's velocity (Euler) or along the
-//! average velocity over the step (a jump), as the field says - and their landings kept, each beside the noise it
-//! started from, for the bins, the map and the readouts. Pure: the page says what time it is, and which field.
+//! noise at t = 1 and carried down the board to the drawing at t = 0 in K steps of 1/K - each along the instant's
+//! velocity (Euler) or along the average velocity over the step (a jump), as the field says - and their landings
+//! kept, each beside the noise it started from, for the bins, the map and the readouts. Pure: the page says what time
+//! it is, and which field. In the papers' convention (exact.zig's header): a step back in time from t to t - 1/K takes
+//! z to z - v / K.
 
 const std = @import("std");
 const zm = @import("zm");
@@ -51,7 +53,8 @@ fn readColumns(values: *const [exact.columns]f64, x: f64) f64 {
 }
 
 /// THE FIELD THE SAMPLER READS, one row of velocities a step over the exact tables' columns: for Euler, the instant's
-/// velocity at the step's start time; for jumps, the average velocity over the step. Rows 0 to `step_count` - 1.
+/// velocity at the step's start time, t_k = 1 - k / K; for jumps, the average velocity over the step - the slope of
+/// the chord from the path at t_k to the path at t_k - 1/K. Rows 0 to `step_count` - 1.
 pub const StepField = struct {
     step_count: usize,
     velocities: [exact.step_rows][exact.columns]f64,
@@ -60,15 +63,22 @@ pub const StepField = struct {
     pub fn velocityAt(field: *const StepField, step_index: usize, x: f64) f64 {
         return readColumns(&field.velocities[step_index], x);
     }
+
+    /// WHERE STEP `step_index` TAKES A PARTICLE STARTING AT `start_x`: a step of 1/K back in time, from t_k to
+    /// t_k - 1/K, takes z to z - v / K - the velocity is dz/dt, and the time runs down.
+    pub fn stepEnd(field: *const StepField, step_index: usize, start_x: f64) f64 {
+        const step_velocity: f64 = field.velocityAt(step_index, start_x);
+        return start_x - step_velocity / float64(field.step_count);
+    }
 };
 
-/// A place on the board, for drawing: how far down - the time - and where across.
+/// A place on the board, for drawing: its time - 1 at the noise, 0 at the drawing - and where across.
 pub const BoardPoint = struct {
     time: f64,
     x: f64,
 };
 
-/// ONE PARTICLE: the noise it started from, its rank there, Phi(x0) - its colour - when it started, and the step it is
+/// ONE PARTICLE: the noise it started from, its rank there, Phi(e) - its colour - when it started, and the step it is
 /// in, from where to where.
 pub const Particle = struct {
     noise: f64,
@@ -78,8 +88,9 @@ pub const Particle = struct {
     step_start_x: f64,
     step_end_x: f64,
 
-    /// WHERE the particle IS at `now_seconds`, for drawing - null before it starts. Between two steps it is on the
-    /// straight line from one to the next: at 64 steps a curve, at one a single straight jump.
+    /// WHERE the particle IS at `now_seconds`, for drawing - null before it starts - its time running from 1 at its
+    /// start down to 0 at its landing. Between two steps it is on the straight line from one to the next: at 64 steps
+    /// a curve, at one a single straight jump.
     pub fn boardPoint(
         particle: *const Particle,
         step_count: usize,
@@ -93,7 +104,7 @@ pub const Particle = struct {
         const steps_taken: f64 = progress * float64(step_count) - float64(particle.step_index);
         const step_progress: f64 = clamp(steps_taken, 0.0, 1.0);
         const x: f64 = particle.step_start_x + (particle.step_end_x - particle.step_start_x) * step_progress;
-        return .{ .time = @min(progress, 1.0), .x = x };
+        return .{ .time = 1.0 - @min(progress, 1.0), .x = x };
     }
 };
 
@@ -131,7 +142,7 @@ fn launch(
         .start_seconds = start_seconds,
         .step_index = 0,
         .step_start_x = noise,
-        .step_end_x = noise + field.velocityAt(0, noise) / float64(field.step_count),
+        .step_end_x = field.stepEnd(0, noise),
     };
 }
 
@@ -185,14 +196,14 @@ pub const Fall = struct {
                     launch(particle, field, random, particle.start_seconds + fall_seconds);
                     continue;
                 }
-                const step_velocity: f64 = field.velocityAt(particle.step_index, particle.step_start_x);
-                particle.step_end_x = particle.step_start_x + step_velocity / step_count;
+                particle.step_end_x = field.stepEnd(particle.step_index, particle.step_start_x);
             }
         }
     }
 };
 
-/// THE EXACT FIELD FOR K EULER STEPS: step k reads the instant's velocity at t = k / K - row k (64 / K) of the tables.
+/// THE EXACT FIELD FOR K EULER STEPS: step k reads the instant's velocity at t = 1 - k / K - row k (64 / K) of the
+/// tables.
 fn eulerFieldFromExact(
     tables: *const exact.Tables,
     steps: Steps,
@@ -206,8 +217,9 @@ fn eulerFieldFromExact(
     }
 }
 
-/// THE EXACT FIELD FOR K JUMPS: step k's average velocity at each column, (landing - x) K, the landing the exact jump
-/// F_(t_(k+1))^-1(F_(t_k)(x)) - the chord of the true path over the step (the plan's 1.5).
+/// THE EXACT FIELD FOR K JUMPS: step k's average velocity at each column, (z - landing) K, the landing the exact jump
+/// F_(t_(k+1))^-1(F_(t_k)(z)) from t_k down to t_(k+1) = t_k - 1/K - the slope of the chord of the true path over
+/// the step (the plan's 1.5), so that `StepField.stepEnd` lands on the path.
 fn jumpFieldFromExact(
     tables: *const exact.Tables,
     steps: Steps,
@@ -220,14 +232,14 @@ fn jumpFieldFromExact(
         const from_row: usize = step_index * rows_per_step;
         for (&out_field.velocities[step_index], 0..) |*average_velocity, column_index| {
             const landing: f64 = tables.jumpLanding(from_row, from_row + rows_per_step, column_index);
-            average_velocity.* = (landing - exact.columnX(column_index)) * float64(step_count);
+            average_velocity.* = (exact.columnX(column_index) - landing) * float64(step_count);
         }
     }
 }
 
 /// HOW A STEP IS TAKEN (the plan's 4.6): along the instant's velocity at the step's start - Euler, which at one step
-/// lands every particle on E[x1] - or along the average velocity over the whole step, a jump: the chord of the true
-/// path, which lands where the path does at any K.
+/// lands every particle on E[x], since v(z, 1) = z - E[x] - or along the average velocity over the whole step, a jump:
+/// the chord of the true path, which lands where the path does at any K.
 pub const Along = enum {
     velocity,
     average_velocity,
@@ -258,7 +270,7 @@ pub fn binOf(x: f64) usize {
 
 /// THE LANDINGS READ (the plan's 4.7): each bin's count and its landings' summed rank - their mean is the colour the
 /// bin is drawn in - the landings' distance to the drawing, W1, and the map's gap in rank, the RMS of
-/// F_1(x1) - Phi(x0): x1 = T(x0) says exactly that a landing's share of the drawing below it is its noise's rank.
+/// F_0(x) - Phi(e): x = T(e) says exactly that a landing's share of the drawing below it is its noise's rank.
 pub const Readout = struct {
     bin_counts: [bin_count]u32,
     bin_rank_sums: [bin_count]f64,
@@ -267,7 +279,7 @@ pub const Readout = struct {
 };
 
 /// W1 BETWEEN `sorted_xs` AND THE DRAWING: in one dimension, the mean distance between the i-th smallest and the
-/// drawing's quantile at (i + 1/2) / n - the exact t = 1 row's, `end_row`.
+/// drawing's quantile at (i + 1/2) / n - the exact t = 0 row's, `end_row`.
 fn distanceToDrawing(sorted_xs: []const f64, end_row: *const exact.Row) f64 {
     var distance_sum: f64 = 0.0;
     const count: f64 = float64(sorted_xs.len);
@@ -278,12 +290,12 @@ fn distanceToDrawing(sorted_xs: []const f64, end_row: *const exact.Row) f64 {
     return distance_sum / count;
 }
 
-/// READ THE LANDINGS against the exact answer, into `out_readout`: the drawing's quantiles and its cumulative F_1 are
-/// the exact t = 1 row's, and each noise's rank is Phi in closed form. The map's gap is taken in rank, not in x: where
+/// READ THE LANDINGS against the exact answer, into `out_readout`: the drawing's quantiles and its cumulative F_0 are
+/// the exact t = 0 row's, and each noise's rank is Phi in closed form. The map's gap is taken in rank, not in x: where
 /// the drawing has an empty stretch, T jumps across it, and a landing just past the jump - a noise a hair from where
 /// the jump falls - is off by the whole stretch in x but by almost nothing in rank. (Read in x with T straight between
 /// columns, the one column across two bumps' gap alone gives a perfect fall a gap of about 0.08, worked out by hand.)
-/// `scratch` holds the landings sorted. Only the t = 1 row is read: it must be fresh.
+/// `scratch` holds the landings sorted. Only the t = 0 row is read: it must be fresh.
 pub fn readLandings(
     landings: *const Landings,
     tables: *const exact.Tables,
@@ -319,7 +331,7 @@ pub fn readLandings(
 }
 
 /// THE NOISE FLOOR OF W1 (the plan's 4.7): the distance to the drawing of `landing_capacity` true draws of it, each the
-/// exact t = 1 row's quantile at a uniform share - what a perfect fall reads, give or take: one set of draws strays
+/// exact t = 0 row's quantile at a uniform share - what a perfect fall reads, give or take: one set of draws strays
 /// from another by tens of percent. `scratch` holds the draws sorted.
 pub fn noiseFloor(
     tables: *const exact.Tables,
@@ -334,7 +346,7 @@ pub fn noiseFloor(
     return distanceToDrawing(scratch, end_row);
 }
 
-/// THE TRANSPORT MAP's LINE, for the map plot: T(x0) (`exact.Tables.transportMap`) at each column's x0. Where the
+/// THE TRANSPORT MAP's LINE, for the map plot: T(e) (`exact.Tables.transportMap`) at each column's e. Where the
 /// drawing has an empty stretch, T jumps across it between two columns.
 pub fn mapLine(tables: *const exact.Tables, out_landed_xs: *[exact.columns]f64) void {
     for (out_landed_xs, 0..) |*landed_x, column_index| {

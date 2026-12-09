@@ -42,10 +42,22 @@ N8's 01 dry run it held 3 of 24 fall get-ups. The laptop's digits are kept again
 `kept\01_chunk_flow_after_e8`: a test run's fixture rewrite (14:02) moved the old ones. K3 DONE (19:45) - every frame
 the chunk chain decodes clipped into the takes' range, as the frame flow's are; red, then green; in the dry run the
 training's tables the same, the rollouts' all moved, no rollout left the takes (`kept\01_chunk_flow_after_k3`). THE
-NINTH NIGHT ON THE LAPTOP (Simon, Dec 6 evening, through another session): the chunk flow alone on LAFAN1's walks,
-runs, dances and get-ups, eight hours (`recipes/ninth_night/`). NEXT: its reading; E9 to E13, each with its test; then
-batch 7's second part - E7, A3, E6, the rest of E5. `C` RESUMES at the first batch of section 4 not marked DONE; the
-journal (section 10) says what the last turn did.
+NINTH NIGHT ON THE LAPTOP (Simon, Dec 6 evening), remade at 21:05 and LAUNCHED AT 22:36: two runs from scratch on
+LAFAN1's walks, runs, dances and get-ups (`recipes/ninth_night/two_runs/`) - A, the frame latent's plain flow, the
+proof's attempt; B, everything - the mean flow, then the tracker from nothing with the planners, live get-ups and the
+student; E11 BUILT for it (the journal, Dec 6 22:36). READ Dec 8 (the flow plan's journal, Dec 8): NEITHER MAKES THE
+PROOF (T7, Simon: "Hard to say. Not really good.") - and A was not the reference's flow: it ran our chunked form and
+the rise goal, the defaults its recipe never named; B's contacts never change inside a rollout, so its slip is no
+measure. THE DAY AFTER (Dec 8; Simon: "Lets avoid doing long tests during the day"): the reference's form is not the
+fix (the A/B at equal time), nor is the products' precision; the slip was the flow's own contact flags - by the toes'
+height A slides 3.0 x the takes, the paper's 2.7 x; what A gets wrong is its distribution, going down from walks and
+runs. E9, E10, E12, E14 and E15 BUILT AND CHECKED on the laptop. KL WRITTEN, TESTED AND DRY-RUN (Simon: "Yes activity
+label ... a drop down for dancing or being on the ground and normal"): the flow asked a state - normal, the ground,
+dance. KL5 CHOSEN LIVE on the phone; KL5.1 (the lab's flow asked any goal, continued) and KL5.2 (the page's file, the
+weights in bfloat16) WRITTEN AND CHECKED. NEXT: the tenth night, KL from scratch (`recipes/tenth_night/01_states.zon`),
+launched when Simon says; its reading by the judge's KL4 beside T5 moving (a frozen upright rollout passes KL4's
+normal); KL5.3, the page with the drop-down; E13; then batch 7's second part - E7, A3, E6, the rest of E5.
+`C` RESUMES at the first batch of section 4 not marked DONE; the journal (section 10) says what the last turn did.
 
 HOW TO READ THIS FILE
   1  the goal, the method in six lines, the proof's links, what the nights have shown     why we do what we do
@@ -275,8 +287,11 @@ Read from the code on Dec 5. Every name below exists; a name in backticks is sea
                    autoencoder, where the chunked frame flow has 32 M), from noise to a code,
                    given the frame before and a rise goal (a countdown to the head up, dropped a fifth of the rows);
                    four Euler steps; optional: guidance on the goal, the shortcut's one step, the funnel's pushes
-  THE FRAME LATENT `PoseAutoencoder` + `KinematicFlow`: the reference's own form (a latent of 256, a frame at a
-                   time, chunks of 6 with a projection of a third a frame). Kept as the reference; N8's 04.
+  THE FRAME LATENT `PoseAutoencoder` + `KinematicFlow`: the reference's networks (a latent of 256, the skip network)
+                   in OUR form by default - chunks of 6 frames, each a third of the way to its projection, the path
+                   scaled, the rise goal beside the frame before (`KinematicFlowSettings`). The reference's own form
+                   is 1, 1, off and no goal (`goal_drop_share` 1), set only by a recipe - corrected Dec 8: this line
+                   called the chunked form the reference's, and the ninth night's A ran it. N8's 04, the ninth's A.
   DORMANT ON THE KIT: 2.10.
 
 2.7 THE GET-UPS' PATH
@@ -1160,6 +1175,52 @@ K3 THE CHUNK CHAIN HELD (F13). Its frame before clipped into the takes' own rang
    CHECKED: the kit's kernel test with bounds met below, above and not at all, and a rollout started 1000 units past
    the takes' hips - each red on the unfixed kernel, green after; N8's 01 dry run against `kept\01_chunk_flow_after_e8`:
    the logs and the latent fit the same, the twelve rollout tables apart, no "left the takes" line.
+KL THE STATE LABEL (Simon, Dec 8: "Yes activity label. Lets go with a drop down for dancing or being on the ground
+   and normal. Eventually we will have a desired velocity, but for now i want to control and choose to be in one of
+   these 3 states"). WHY: the ninth night's A goes down from walks and runs - one frame before cannot tell a walk
+   take's walking from a get-up take's walking before its fall (the flow plan's journal, Dec 8). THE DESIGN:
+   KL1 THE GOAL ROW WIDENED: [countdown, mask, normal, ground, dance] - the rise goal's two numbers, then the state,
+       one-hot (`zn_mlp.flow_goal_width` 5); dropped with the rise goal on `network.goal_drop_share` of the rows, so the
+       one network roams free unasked and holds a state asked. The kernels that read the goal by place - the
+       timescaled goals, the sampled rows' two writers - carry the state as it is.
+   KL2 EACH FRAME's STATE: a dance take's every frame dance; any other take's (walks, runs, get-ups, the minute's other
+       clips, simulated falls) by where its head goes - settled up where it stays over the standing line for the rise
+       goal's hold, settled down where it stays under - each frame the first settled state `lead_seconds` (1 s) on:
+       normal up, ground down. So a fall's last second is already ground and a rise's last seconds already normal:
+       asked normal while lying, the flow has seen lying frames asked normal - the ones a rise begins from.
+   KL3 THE ROLLOUTS ASKED: in fours - free, normal held, dance held, and normal then ground then normal (20 s each):
+       the state each chunk is asked written beside each rollout (`flow_states.csv`), the switch between chunks.
+   KL4 THE JUDGE BY STATE: each asked stretch's share of frames in its state by pose - normal: standing and nearest a
+       walk or a run; ground: hips under the lying line; dance: nearest a dance - and after a switch, the seconds to
+       get down, and to get up.
+   KL5 THE PAGE: Geno with a drop-down of the three states, the flow sampled in the page - after a night has trained
+       a labelled flow to sample. ITS COST, MEASURED Dec 8: the flow 32,213,504 weights and the autoencoder 600,649;
+       a sample a chunk of six frames, 4 Euler steps - 40 passes of the flow a second at 60 frames, about 2.6 GFLOP/s,
+       within a phone's GPU; the weights 129 MB in f32, 65 MB in 16 bits (the laptop's products already round them
+       to bfloat16), 33 MB in 8. THE WAYS (Simon's to choose):
+         LIVE      the page samples the flow on WebGPU from the frame before, in the state the drop-down asks - every
+                   change heard within a chunk; the weights a file of their own (65 MB, bfloat16), picked once from
+                   the phone's downloads (the page itself a few MB). The kit's kernels are WGSL already (zimrnum_fit
+                   trains in a page); `flow_player` has Geno, skinned. About a day.
+         LIBRARY   the trainer samples a library of rollouts switching states at random; the page plays it and, at a
+                   change asked, jumps to a branch from a pose near the current one in the state asked - a light page,
+                   but a change waits for a branch, and the library repeats.
+         SMALL     a second, small flow trained for the page (about 4 million weights, 8 MB): live and light, its
+                   own night, its motion coarser.
+       RECOMMENDED: LIVE - the control asked for, the night's own flow, the phone's download once. CHOSEN (Simon, Dec 8:
+       "Live on the phone"). THE STEPS:
+       KL5.1 THE LAB's LIVE FLOW ASKED ANY GOAL, AND CONTINUED: `LiveFlow` samples from a goal row a rollout (a state,
+             or the rise the get-ups ask through it), and goes on from where its last chunk ended - the frame latent's
+             last latent kept, never decoded and encoded again. CHECK: on the CPU twin, a rollout continued chunk by
+             chunk the same as one sampled whole under the same noise.
+       KL5.2 THE PAGE's FILE: a run's kept flow (`--keep-flow`) and its networks in one file, the weights in bfloat16
+             (65 MB) - read back into the networks the trainer kept, each weight within bfloat16's rounding.
+       KL5.3 THE PAGE: `flow_player`'s Geno playing a live rollout - the file picked once from the phone, the flow on
+             WebGPU (a kit's sizes for one rollout: the flow's 33 million weights, 131 MB in f32, under WebGPU's
+             128 MiB binding limit by 3 MB), a chunk sampled ahead of the playback, the drop-down's state asked from
+             the next chunk on.
+   CHECK: the kernels' tests with the wider goal (red on the two-number writers, green after); the labels of a
+   hand-made range (a stand, a fall, a lie, a rise); a dry run; then the night, from scratch, judged by KL4.
 
 BANK K
   QUALITY, most promising first
@@ -1532,19 +1593,48 @@ E8 A ROLLOUT NEVER ENDS A RUN (F14). The phase keeps its rollouts raw (`writeFlo
    same to the digit.
 E9 THE RESUME CONTINUES ITS SCHEDULE (F15): a resumed phase's rate where the cosine stood at its last checkpoint, and
    no update at all when no time is left. CHECK: a short flow stopped and started again - its `flow_log.csv` rate
-   one curve.
+   one curve. WRITTEN Dec 8, NOT YET BUILT: the checkpoint's record keeps the flow's update and its count
+   (`lab.FlowResume.updates`, `planned`; an older record reads as a schedule begun again); a start after one ended
+   goes on from that update - to the record's count where the recipe counts, else as many more as the time left holds
+   (`resumedFlowUpdates`) - and the phase's last checkpoint marks the schedule done, so a start after it trains
+   nothing; its test: the record's text read back, an older record, two refused. CHECKED Dec 8 on the laptop
+   (`e9_check`): the trainer ended by hand after its second checkpoint (update 1500), the queue started it again,
+   "the flow goes on from update 1500 of 2895 - its rate where its schedule stood": the rate 5.3e-4 there, then 3.1e-4,
+   1.4e-4 - one curve; the phase ended with its six minutes. The loss rose 0.50 to 0.57 after the start and came back
+   (0.51): the optimiser's moments are not in the checkpoint - smaller than F15's, and a lead for later.
 E10 THE HOURS SHARED BY MEASURED TIME (F16): each phase's update timed after its first few, or the autoencoder's time
-   left handed to the flow. CHECK: a short flow's phases end within a minute of its hours.
+   left handed to the flow. CHECK: a short flow's phases end within a minute of its hours. WRITTEN Dec 8, NOT YET
+   BUILT: a phase given hours sets the flow's count again at every progress line - the updates taken and as many more
+   as the phase's time left holds at the mean time its own updates have taken, curve points and checkpoints included
+   (`plannedFlowUpdates`); the rate's schedule follows the count. CHECKED Dec 8: the count planned again 3184, 2890,
+   2847 as the updates' own time grew; the flow 5.3 minutes, the phase its six.
 E11 THE QUEUE TELLS AN ASSERT FROM THE MACHINE (F14): a panic's exit is not a machine's failure, and is not started
    again three times.
 E12 A DRY RUN ROLLS THE NIGHT's SECONDS (F17): the rollouts at the recipe's length, the networks at their smallest.
    CHECK: N8's 01 dry run then says whether the small chain diverges too. SEEN ALREADY (Dec 6, E8's dry run): at
-   the dry run's 2 s, 3 of 24 get-ups from the simulated falls leave the takes, the first at 1.65 s.
+   the dry run's 2 s, 3 of 24 get-ups from the simulated falls leave the takes, the first at 1.65 s. WRITTEN Dec 8,
+   NOT YET BUILT: `FlowReference.dryRun` keeps the recipe's `rollout_seconds` (it set 2); its test: a night's 24
+   rollouts of 60 s kept by its dry run, the networks small, the night's sizes laid out again from it (E15). CHECKED
+   Dec 8: red on the two-second line ("expected 60, found 2"), green after; the laptop's dry run rolls 10 s.
 E13 THE TENSOR CORES' SPIR-V MADE VALID (F18, found on the laptop Dec 6): where the legaliser plans cooperative
    matrices it also declares VulkanMemoryModel, sets the module's memory model to Vulkan, and the device is made with
    the `vulkanMemoryModel` feature - after reading what the Vulkan model asks of the kernels themselves (no
    `Coherent` or `Volatile`, a barrier's semantics). CHECK: the laptop's dry run with the validation layer on - no
    `spirv-val` error; the products still within their bar.
+E14 THE FLOW's PHASES READ THE STOP FILE (found Dec 6, the ninth night's first run: a stop never ended it): at each
+   log line the autoencoder and the flow look for the run's stop file and end there; the phase then keeps both
+   networks and samples, measures and probes what they learned - a person's stop, or the queue's deadline, ends a
+   flow run with something to read. CHECK: a short flow-alone run given a stop mid-flow - its console's stop line, its
+   rollouts and measures written, its record's schedule done; the same run under the trainer before, the stop
+   ignored. WRITTEN Dec 8 (`isStopAsked`; a run of the flow alone deletes a stop left by an earlier start, as a
+   tracker's run does). CHECKED Dec 8 on the laptop: the stop made at the first checkpoint (update 1000), "the flow
+   stopped by its stop file - update 1500 of 2857", its networks kept, its four rollouts and measures written, the
+   record "1500 of 1500"; the trainer before ignored the ninth night's stop (Dec 6).
+E15 A DRY RUN LAYS OUT THE NIGHT's SIZES (found Dec 8, the form's A/B: the reference's batch of 2,048 failed at its
+   first start - `KitActivationsTooSmall` - and its dry run had passed, at 64 rows). The dry run checks the recipe's
+   own networks and batches against the kit's buffers (`KitLayout.checkFitsKit`) before it shrinks them. WRITTEN AND
+   SEEN Dec 8: the laptop's dry run says "the night's own sizes fit the kit's buffers - 396537594 floats of
+   activations of 469762048" (`FlowReference.night_sizes`, `atNightSizes`).
 BANK E (the round's speed, on evidence from `time.csv`): B580 the round in fewer submissions | B637 the filter inside
   the targets' kernel | B501 a sampler's weights outside the optimiser's buffers | B539 activations in bfloat16 |
   B453 the rule's rise search on a grid | B477 a baked get-up's true length in the layout | B455, B456 two small
@@ -1742,6 +1832,13 @@ as you go"):
   V62 THE DORMANT PATHS (Q14, decided for Simon): marked dormant in their own docs now (C6), removed once L5 and
       L3 are read - never one of the five first-class citizens (section 1), whatever a night says.
   V63 A WORLD COMMANDED BY POSE FOLLOWS NO PLAN (S1.1): held where a plan's following is set, not by a ranking.
+AGREED Dec 6 (Simon, through the other session: "Note that we will always try to start the night from scratch. Using
+old pretrained networks is too complicated and hurts reproductivity"):
+  V64 EVERY NIGHT STARTS FROM SCRATCH: no `start_from` - neither a flow's nor a tracker's - and no file of another run
+      in a night's recipe. A night is reproduced from its recipes and the takes alone. It retires the night plans
+      that began from an earlier night's file (N8's 02 from 01's flow and the seventh's tracker; the ninth night's
+      proposed 02 from N8's tracker; `ninth_night/02_lafan_flow_more.zon`, obsolete); a flow and a tracker that
+      need hours share one night's slot between them, each from nothing.
 SUPERSEDED, their reasons in v6: V29 (the annex stays an annex: section 9), V32 to V35, V37, V38, V43 (H2's second
   layout, by V52), V44 (now N2), V47 (the order: section 4).
 
@@ -2298,3 +2395,217 @@ THE OLDER PLANS: `archive/robotgpu_plan_v1.md` to `_v6.md`; `archive/rl_track_pl
     `more\more_console.txt`. Expected end 06:00 to 06:50.
   - UN-CHAINED (20:55; Simon, typed in the other session: "actually lets finish this run and study what happened"):
     the waiter stopped, the night untouched; the recipe and `run_more.bat` kept, started by hand only on his decision.
+
+- Dec 6 (21:05, Simon in the other session: "actually I would like to stop the test now ... 2 big 4hour runs during
+  the night. One that is as simple as possible, and one that has everything"): THE NINTH NIGHT's FIRST RUN STOPPED.
+  - At 21:05:27, its autoencoder at update 154,500 of 240,000 (the loss 0.375); nothing saved - the autoencoder's
+    phase writes no checkpoint. The stop file the other session made would never have ended it: NO FLOW PHASE READS
+    THE STOP FILE (only the tracker's loops do), and the trainer killed alone would have been started again by the
+    queue (a machine's failure) and the queue by `run_ninth.bat`. Stopped top down: the bat, the queue, the trainer.
+  - FOUND - E14 THE FLOW's PHASES READ THE STOP FILE: at each progress line, the autoencoder and the flow check it; a
+    stop saves both networks (the flow's checkpoint) and still writes the rollouts at their count so far - so a
+    person's stop and the queue's deadline end a flow run with something to read. Until then a night's flow is sized
+    by count to end inside its slot.
+  - The two runs' content is Simon's to choose (the other session asks him, one question at a time). Sent it the
+    pieces: built, their real-GPU history and memory; the simple run's options (frame latent - the reference's, N8's
+    04 the one long real-GPU run - recommended as the control, funnel, falls and random speeds off); one queue of
+    4 h + 4 h with dry runs first, each flow phase sized by count; and the caveat that no trained tracker is on this
+    laptop - a tracker tonight starts from nothing.
+- Dec 6, 21:30 to 22:36 (the session that ran the evening's night, on Simon's word: "You should do the work
+  yourself"): THE NINTH NIGHT's TWO RUNS LAUNCHED AT 22:35:53. Simon's choice: "Go as proposed" - A the simple one,
+  B everything; and V64, every night from scratch.
+  - E11 BUILT: a panic's exit (3 on Windows) is its own verdict, `panicked`, and the queue goes to the next run
+    (`StartVerdict.panicked`, `startVerdict`; `QueueOutcome.panicked`). RED by a mutation - the abort branch removed,
+    both startVerdict tests fail on their own assertions ("expected .panicked, found .failed_machine"); GREEN
+    restored, 2 of 2. A trainer the queue ends (silence, a stop unheeded) has no exit code and stays the machine's.
+  - FOUND BY A's TIMING CHECK, FIXED: the frame latent's fit searched the nearest take frame of every rebuilt frame
+    among all 351,822 - O(N^2) on one core, the device idle - a quarter hour to two hours before A's first flow
+    update. Now 2,048 frames evenly spread (`latent_fit_novelty_frames`), as the chunk fit samples its windows.
+  - FOUND BY B's TIMING CHECK, FIXED: `failed: RolloutWithoutPose` at the tracker's 29th round. A live get-up begins
+    at the body's own lie, and a tracker from nothing falls into poses outside the takes' range: E8's decoder had no
+    first pose to hold. `GetUpMaker.decodeRollout` now reads such a get-up as not risen - the body rises by the
+    motion capture's - and other errors still end the run. B's RE-CHECK with it (3,000 flow updates, then 9 minutes
+    of tracker): past round 29 to round 114, judged at its end, exit 0, every phase's files written.
+  - THE SPEEDS ON THE 5060: A's autoencoder 5.4 ms an update (timed 11.0), its flow 61 ms by the trainer's timing
+    (not yet measured); B's autoencoder 14.1 ms (timed 20.6), the mean flow 75 ms between curve points - 145 ms with
+    a curve point every 5 minutes, each ~3 minutes of the host's nearest-take searches; a tracker round 4.9 s, the
+    device 79% busy (the 5070's 2.0 s), 5.1 GB of the device.
+  - THE QUEUE `zig-out\windows\ninth\night2` (`run_two.bat`, `--hours=10`; the trainer of 21:53 - E8, K3, E11 and both
+    fixes - the 19:42 one kept beside it as `geno_trainer_1942.exe`): 01_simple, the frame latent with the
+    reference's defaults, 120,000 updates each - some 3 to 3.5 h; 02_everything, the chunk code as an improved mean
+    flow with the gain column at 2.5, the funnel, the falls and the rise goal, 60,000 updates each - some 1.9 h with
+    its start, curve and end - then the tracker from nothing with the planners, live get-ups and a student, 2.0 h
+    (`stop_after_hours` counts the tracker's own hours). The recipes, filled, in
+    `examples/geno_lab/recipes/ninth_night/two_runs/`. Dry runs at 22:29 with this trainer: both finished. Expected
+    end about 06:30 to 07:00.
+  - TO READ IN THE MORNING: `examples/flow_player/morning_report.ps1 -Runs <01_simple>,<02_everything>` (branch
+    `flow-player`) - each run's curve, `tools/flow_judge.zig`'s verdict (flowmatching_kinematic_character_plan.md,
+    0.1) and its page on Geno for the phone; B's tracker by its judgements and round log.
+- Dec 8 (Simon, from his phone: "Can i get the web demos", then "Hard to say. Not really good. Continue with the
+  plan"): THE NINTH NIGHT READ. The flow's half in full: the flow plan's journal, Dec 8 - neither run makes the
+  proof; A ran our chunked form and the rise goal (`KinematicFlowSettings`' defaults; its recipe named none), so the
+  reference's plain flow was not tried; the paper's own Table 1 puts its flow's raw foot sliding at 2.7 x its ground
+  truth's; B's contacts never change inside a rollout, so its slip is no measure. Section 2.6's line corrected.
+  - B's TRACKER, FROM NOTHING, 126.5 minutes, 1,467 rounds, exit 0. At its last judgement (iteration 1,442): falls
+    every 2.53 s on the walk, 4.00 s on the run, 3.59 s on the get-up; the dance whole fell (return 0.072). The
+    student alone falls every 1.2 to 1.9 s, one Euler step as five. Judging and probing took 388 s on its own thread.
+    The loop ran end to end - planners, live get-ups, the student - and a tracker of two hours tracks nothing yet.
+  - THE PAGES: `morning_report.ps1` needed two fixes - `-Runs a,b` arrives as one string (split on commas; branch
+    `flow-player`, b5ef733f) and the worktree had been checked out with CRLF (lint's zig-fmt and line length; checked
+    out again in LF). Each page plays the display's motion (smoothing 0.75, the feet locked, released at 20 cm) - the
+    BVH the trainer writes - not the raw rollouts the measures read first.
+  - FOUND: two orphaned node processes (a c2js case, `float_format_u128`, from Dec 6's builds at 17:41 and 17:47) at
+    13 GB each through the whole night - 52 of 62 GB committed, 2.4 GB of RAM available at 09:53. Stopping them is
+    Simon's to allow.
+  - NEXT: the reference's form against A's at equal time on the laptop (the flow plan's NEXT), then a night; E9, E10,
+    E12, E13, E14.
+  - 10:45 to 10:55, THE FORM's A/B LAUNCHED (`recipes/ninth_night/form_ab/`, the bench's `form_ab\`): the orphans
+    stopped on Simon's word; both dry runs clean (10:48 to 10:52); the queue at 10:52. FOUND AT ITS FIRST START: the
+    reference's batch of 2,048 frames does not fit - `KitActivationsTooSmall`, twice, 33 s each - and its dry run had
+    passed: A DRY RUN NEVER LAYS OUT THE NIGHT's SIZES (64 rows, a network of 2 x 64: `FlowReference.dryRun`), so a
+    batch past the kit's buffers is first seen at the night's start. The bench's recipe set to 1,024 frames before the
+    queue's third start (10:55). The fix, E15 (Track E): the dry run checks the recipe's own sizes against the kit's
+    buffers (`KitLayout.checkFitsKit`) before it shrinks them.
+  - E14 WRITTEN, NOT YET BUILT (the trainer holds 6 GB while the A/B runs; a build waits for it): the autoencoder's and
+    the flow's updates look for the run's stop file at every log line (`isStopAsked`) and end there - the flow's
+    curve point taken, then the phase's own end: both networks kept, the rollouts sampled and measured; a run of the
+    flow alone deletes a stop left by an earlier start, as a tracker's run does.
+  - 11:00 to 11:20, WRITTEN BESIDE IT, NOT YET BUILT (the A/B holds the laptop's memory; lint clean on both trees):
+    E9 (the record keeps the schedule; a start after one ended goes on from it), E10 (a timed phase re-plans its
+    count at each progress line from its own updates' time), E15 (a dry run lays out and checks the night's own sizes,
+    `FlowReference.night_sizes`), and the record's test in robot_lab. Their checks on the GPU after the A/B:
+    `recipes/ninth_night/e_checks/flow_check.zon` (nine minutes, three copies - left alone, stopped, ended and started
+    again - each first under the trainer before, red). THE JUDGE RECALIBRATED (branch `flow-player`, the flow plan's
+    journal): the takes judged as rollouts failed four of its tests; each verdict now reads against a paired control
+    - the takes from the same starts.
+  - AFTERNOON (Simon: "Lets avoid doing long tests during the day" - from here long runs go into the night's queue and
+    a day's check takes minutes). The A/B ended at 13:42 (the reference's form 1.45 h with its three starts, A's 1.33
+    h): THE REFERENCE's FORM IS NOT THE FIX - at equal time it drifts as A's does, shakes more and freezes. THE
+    PRECISION's TEST (`ninth/precision/`, a file sampled, no training): f32 products score as bfloat16's on every
+    test - the rounding is not the noise. THE SLIP WAS THE FLAGS: the trainer's slip counts a toe's step where the
+    motion's contact is on, and a rollout's contacts are the flow's own guesses, on far more than the takes'; the
+    judge now measures the toes' slip by their height (`ToeSlip`): A 3.0 x the takes from the same starts, the paper's
+    2.7 x. The flow plan's journal has the numbers. What A gets wrong is its distribution - it goes down from walks and
+    runs - and its jitter (2.6 x, the paper's 2.0 x).
+  - E12 WRITTEN, NOT YET BUILT: a dry run's rollouts keep the recipe's count and length (`FlowReference.dryRun`), the
+    networks small; its test beside E9's in robot_lab ("a flow's dry run: small networks, its rollouts the night's in
+    count and length, the night's sizes kept (E12)"), which E15's sizes share. Lint clean.
+  - 14:50 THE TRAINER BUILT with E9, E10, E12, E14 and E15 (`geno-trainer-windows`, 43 minutes; the bench's old one kept
+    as `geno_trainer_dec6.exe`). CHECKED, each in minutes on the laptop (`recipes/ninth_night/e_checks/flow_check.zon`,
+    six minutes of the ninth night's A, its curve rollouts 10 s - the first copy was refused at once for its curve's 20
+    s against its rollouts' 10, which no dry run had read): E12's test red on the two-second line ("expected 60, found
+    2"), green after; the queue's dry run says E15's line ("the night's own sizes fit the kit's buffers - 396537594
+    floats of activations of 469762048") and rolls the recipe's 10 s; E10 - the count planned again as the updates'
+    own time grew (3184, 2890, 2847), the flow 5.3 minutes and the phase its six; E14 - the stop file made at the
+    first checkpoint (update 1000), the flow "stopped by its stop file - update 1500 of 2857", its networks kept, its
+    four rollouts written, the record's schedule done (1500 of 1500). The trainer before failed both on real nights
+    (F16: 64 minutes for 60 on the A/B's second run this morning; E14: Dec 6), so they were not run again on it.
+  - KL WRITTEN (Simon: "Yes activity label"; section 5, Track K, KL): the goal row widened to [countdown, mask, normal,
+    ground, dance] (`zn_mlp.flow_goal_width` 5, the three kernels that write the goal by place carrying the state -
+    `copyFlowGoalState`); the states (`character_flow.BodyState`, `FlowGoal`, `writeBodyStates` - a dance take's every
+    frame dance, any other's the state its head next settles in a second on) and their test; the rollouts' goals with
+    their state changes, written to the device again before a chunk whose state changes (`RolloutGoals.state_changes`,
+    `startsAt`, `ChunkGoals`), the host's guided step dropping the whole goal; the recipe's `body_states`
+    (`lab.BodyStates`: on, `lead_seconds`; the rollouts in fours - free, normal, dance, normal then the ground then
+    normal); the trainer's goals (`takesFlowGoals`, `writeTakesStates`, `FlowTakes.isDance`), the rollouts asked
+    (`AskedRollouts`, `flow_states.csv`), the get-up probes asked normal; the judge's KL4 (`flow_judge`: each asked
+    stretch reached within 6 s and held at 70%). With the states on, no rise goal is written: one control, the state.
+    A FILE FROM BEFORE (a goal of two numbers) IS REFUSED for now - its shape differs; a warm start that widens it, as
+    the goalless one does, is KL6 when one is needed. Every flow's digits move (three more inputs at zero): the kept
+    digits are kept again after the next dry run. The tenth night's recipe: `recipes/tenth_night/01_states.zon`.
+  - 15:21 E9 CHECKED on the laptop (`e9_check`, Track E): the trainer ended by hand after its second checkpoint, the
+    queue's second start went on from update 1500 at the rate its schedule had reached, and ended with the phase's six
+    minutes. E9, E10, E12, E14 and E15 all checked; NEXT: KL's tests and build, then the tenth night's dry run.
+  - 15:25 KL's TESTS (Track K, KL): `test-character_flow` and `test-robot_lab` green (Zig's backend); the body states'
+    test red when a ground frame is written normal ("slices differ. first difference occurs at index 1"), green after.
+    `test-gpu_learn_tests` (LLVM): six red at first - two pinned parameter counts, now 32,178,176 + 3 x (10 x 1,024 +
+    6 x 256) and 15,133,696 + 3 x (10 x 1,024 + 256), the state's three inputs into each hidden layer and the output,
+    as found to the unit; and four tests whose hand-made goal tables were two numbers a row, now five, each frame with
+    a state the rows must carry (the timescaled goals keep a frame's state past the cap). Their training rows had
+    copied goal column c in the thread of frame number c, so a frame narrower than the goal - three numbers in the
+    tests; the kit asserts frames at least as wide - left the state unwritten: THE ROW's FIRST THREAD NOW WRITES THE
+    WHOLE GOAL (`writeTrainingGoal`), in both spaces' training rows. All 205 green after. The walk's rollouts against
+    the host's (rollout 0 free, then dance from frame 4; rollout 1 the ground): red without the sampler's state copy
+    ("actual -1.6123174, not within absolute tolerance 0.0001 of expected -1.6149752"), red without the goals written
+    again between chunks, green with both. The trainer built with KL at 15:32.
+  - 15:40 THE TENTH NIGHT's DRY RUN on the laptop (the trainer of 15:32 in the bench; the 14:51 one kept as
+    `geno_trainer_e9.exe`): 7.3 minutes, green. "the night's own sizes fit the kit's buffers - 468317559 floats of
+    activations of 469762048" - 99.7%, the goals' three more numbers a frame taken: a night of more frames or longer
+    rollouts would not fit (E15 would say so at its dry run). "the takes' states - 200182 frames normal, 69074 on the
+    ground, 82566 dancing" (57, 20 and 23%). The rollouts asked in fours, `flow_states.csv` written; the judge reads its
+    30 stretches (the dry run's numbers mean nothing - an untrained flow stands still, and a still upright rollout
+    passes KL4's normal: read T5 moving beside it). The night waits for Simon's word.
+  - 15:45 TO 16:30, WAITING FOR SIMON's "GO" (Simon: "When i say go. Lets make our code better and more complete in
+    the meantime"), THREE PIECES, each red then green:
+    THE JUDGE's KL4 READS STILLNESS (`flow_judge`, branch flow-player): an asked stretch passes only if it is never
+    still longer than the takes' longest still spell, a tenth past it - a frozen upright pose kept "normal" before.
+    Seen on the tenth night's dry run: its untrained flow never stands still, it jitters about a mean upright pose - so
+    KL4 reads the state asked, not the motion's quality; T3 to T5 and the distance to the nearest take read that.
+    THE TRAINER's SLIP BY THE TOES' HEIGHT (`character_flow.MotionMeasures`: `height_slip_metres`, `plantedWeight`,
+    the judge's rule - each motion's floor the median of its lower toe's height, a toe's step weighed 1 on it and 0 at
+    2.5 cm): `flow_measures.csv` two columns more at the end (`height_slip_cm`, `height_planted_share`) and a console
+    line ("the toes' slip by their height"); the contact-flag slip stays beside it. The takes' contacts are their
+    toes' slowness (under 0.15 m/s, voted over 6 frames), so the same rule on a rollout would hide a slide rather than
+    measure it - its height is the measure. Its test: the walk's, a still pose's 0, a held pose carried a centimetre
+    a frame 0.5 to 1 cm a toe-frame; red with every toe weighed 0.
+    KL6 THE WARM START FROM A FILE BEFORE THE STATES (`KinematicFlow.widenStatelessWeights`,
+    `uploadStatelessWeights`; the trainer's `uploadFlowFromFile` tries it before the goalless one): a flow whose goal
+    was the rise goal's two numbers, widened by the state's three at zero after them, of any form. Its test: on the
+    host, the wide network writes the narrow one's output to the bit whatever state is asked; red with the state
+    inserted before the rise goal. The chunk code's files are still refused (no night asks for one).
+  - KL5 CHOSEN LIVE (Simon: "Live on the phone (Recommended)"); KL5.1 WRITTEN AND CHECKED: `LiveFlow` split into
+    `spaceStartsOf` (a pose encoded once into the flow's space), `drawNoise` and `sampleFromSpace` (any goal - a state,
+    or the rise the get-ups ask - and each rollout's last frame in the flow's space handed back, `out_last_starts`);
+    `sampleGetUpsUnder` goes through them, its draws in the same order. Its check, in the kit: a small flow sampled
+    whole (a start and two chunks) against its twin sampled a chunk at a time, the second from the first's last frame,
+    under the same weights, noise and state - the same numbers to the bit; red when every chunk reads the rollout's
+    first frame instead of the frame before. The CPU roots, the device tests' root and `geno-trainer-layout` green
+    after it. The bench's trainer (17:31) has KL, KL6 and the slip by height; the refactor waits for the next build
+    (the night does not use `LiveFlow`). NEXT: KL5.2, the page's file; KL5.3, the page.
+  - KL5.2 WRITTEN AND CHECKED (Dec 8, evening; Simon: "C"): THE NETWORK FILE IN BFLOAT16 - `kit_mlp.NetworkFile`
+    gains a second magic, "ZNETB001", its numbers the top half of each f32 rounded to the nearest (`zm.floatToBfloat16`),
+    two bytes a number (`NumberFormat`, `encodeAs`); every reader takes either, a bfloat16 file's numbers widened back
+    (`readBlock`). THE PAGE's FILE (`robot_lab.PageFlowFile`, `RunFile.page_flow`, "flow_page.zflow"): "ZFLOWPG1", a
+    ZON head - the run's flow as its recipe set it (`FlowReference`) and the kept flow's record (`KeptFlow.fileRecord`,
+    split out of `encodeFile`; `KeptFlow.ofRecord` split out of `decode`) - the bind capture's BVH, then the networks as
+    a bfloat16 network file to the end (`LiveFlow.encodeNetworks`, `readNetworks`' inverse; both lay the networks for
+    their shapes at a batch of at least one, `layForShapes` - a recipe without live get-ups has a batch of none).
+    `geno_trainer --keep-flow` writes it beside the kept flow, after reading it back as a page reads it and checking
+    every weight within half a bfloat16 step of the kept one's (`writePageFlow`, `largestHalfSteps`; refused with
+    `error.PageFlowUnfaithful` otherwise). Its checks: the network file's (hand-worked roundings - pi down, 1 + 3/512
+    up, 1 + 1/256 a tie to the even - and 600 numbers from a millionth to a million within 2^-8 of themselves); the
+    page's, in the device tests' root (KL5.2: a kept flow made from a hand-made record, both spaces' networks at a dry
+    run's widths - the flow and the record back field for field, every weight within 2^-8 of itself and some moved,
+    two bytes a weight, another file's bytes and the other space's networks refused). Seen red: the writer truncating
+    in place of rounding (the bound); the head's flow replaced by a default one (the reader refuses its shapes), and
+    by one keeping only the networks' settings ("Field hours incorrect"); the network file's test by the same
+    truncation ("slices differ", 1 + 3/512 read back as 1). ON THE LAPTOP (19:26, the trainer built at 19:25 - the
+    bench's copy untouched): `--keep-flow` on a copy of the tenth night's dry run (`ninth/page_check/dry_flow`, outside
+    the night's queue) wrote flow_page.zflow, 1.7 MB - its 59,513 weights each at most 0.996 of a half step from the
+    trainer's - in 18 s. The night's will be about 67 MB: 65.6 of networks, the head 1.5 (the kept flow's ZON).
+    KL5.3's FIRST FINDING: a page reads the GPU
+    back a frame later at best (`RangeRequest.collect`; `wait` is native only), and `sampleRollouts`, `encodePoses` and
+    `decodeRows` each end in a `wait` - the page's sampler records them without it (dispatch a chunk, its decoding and
+    the copy of its last latent to the next chunk's start, all on the device; collect the poses frames later) and
+    decodes on the host frame by frame (`startPoseFrame`, `advancePoseFrame`), a chunk or two sampled ahead. ITS
+    SECOND: the kit lays five buffers at the parameters' length (`zn_mlp.Buffers`: the parameters, their gradients,
+    both moments, the loss) - at the lab's sizes 5 x 128 MB on the device; a page samples with the parameters alone,
+    so its sizes give the other four their own small lengths (a sizes file's new counts, the others' defaulting to
+    the parameters').
+  - ∇MIMIC STUDIED (Dec 8, evening; Simon: "i think we should investigate nablamimic, maybe we dont need to learn a world
+    model after all? Look at what is missing from our physics engine to reproduce this"): `nablamimic_study.md`. The
+    paper (arXiv 2610.41654 v1, read whole) trains SuperMimic's tracker on the G1 from the SIMULATOR's exact gradients -
+    per-sample median-relative clipping, PODS action targets, a critic - on NablaEngine (MuJoCo's dynamics and their
+    hand-written adjoint, the constraint solve by the implicit function theorem): SuperMimic's 0.82 in 20 min against
+    its stated 1.2 h, 0.874 at 1.8 h; v2's recipe 0.93. Our engine: the whole forward on the device (Geno's 75 dofs,
+    floor contacts, Newton), no adjoint anywhere - the soft constraints and `constraintResidual` already chosen for it
+    (robot_port_plan.md 4d). Missing: a pure step, a tape or recomputation, every stage's adjoint, the learner's
+    clipping, targets and critic; NablaEngine's two rules for unbounded derivatives are not needed - both come from
+    body-body contact, which our device has not. RECOMMENDED, for Simon to decide: A, the CPU adjoint and the paper's
+    gradient measurements on our own task, with B (real rollouts through the world model's backward) beside it; C, the
+    device's adjoint and the learner, if A measures what the paper did. Nothing implemented.
+  - ∇MIMIC's PLAN DRAFTED (Dec 8, later; Simon: "Plan the whole route"): `nablamimic_plan.md` - the tracker's policy
+    gradient from Geno's own step backwards (an analytic adjoint, the solve by the implicit function theorem), stages
+    N0-N6 with gates G1 (the CPU adjoint's measurement on our task), G2 (the device's twin) and G3 (a night against the
+    world model). D1-D6 answered one at a time; FINAL (Simon: "Agree, plan final"), not started. This plan's
+    tracks unchanged meanwhile.

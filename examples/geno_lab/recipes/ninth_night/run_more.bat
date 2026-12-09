@@ -1,4 +1,5 @@
 @echo off
+rem OBSOLETE (Dec 6, Simon: every night starts from scratch - no start_from; robotgpu_plan.md V64).
 rem THE NINTH NIGHT's CONTINUATION (Dec 6): waits for the night to be over - run_ninth.bat's last line, "The ninth
 rem night is over", in runs\queue_console.txt - then, if the night left its flow (runs\01_lafan_flow\flow.znet), runs
 rem the continuation's dry run, and the continuation itself if the dry run finished: more\02_lafan_flow_more, by a

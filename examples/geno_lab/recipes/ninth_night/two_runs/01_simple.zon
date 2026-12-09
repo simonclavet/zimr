@@ -1,0 +1,54 @@
+// THE NINTH NIGHT, RUN A - THE SIMPLE ONE (Dec 6; Simon: "one that is as simple as possible ... a simple
+// flowmatching setup"). Flow matching as the reference does it: the Control Operators paper's frame-latent flow with
+// its own defaults - a pose autoencoder, a flow over each frame's latent of 256, every generated frame clipped into the
+// data's range - on the fourteen LAFAN1 takes beside the minute's (walks 12.3 minutes, runs and a sprint 12.4, dances
+// 11.1, get-ups 12.0) and their mirror images. Nothing of ours added: no funnel, no simulated falls, no random speeds.
+// From nothing (robotgpu_plan.md V64).
+// THE QUESTION: does plain flow matching, on 48 minutes of motion capture, make a minute of human motion?
+// THE NUMBERS: the flow plan's tests on its 24 rollouts of 60 s (flowmatching_kinematic_character_plan.md, 0.1): T3,
+// a minute holds (flow_measures.csv raw: none non-finite, at most 2 of 24 leave the takes; a planted toe's slip at
+// most 5 x the takes', the jitter at most 2 x; no rollout's hips under -0.02 m, 20 of 24 standing at some moment; no
+// drift between a rollout's first and last 20 s); T4, the categories' shares of its frames each within 10 points of
+// the takes'; T5, a change of category every minute and no copy of a take longer than 4 s; T7, Simon's eye on the
+// phone.
+// THE BAR: the proof - T3 at USABLE, T4, T5 and T7 on one night. GOOD adds T3 at G2's bars and T6, the get-ups.
+// ITS LENGTH BY COUNT (F16: the clock's split runs long, and the queue's deadline ends a flow phase before it writes a
+// rollout): 120,000 updates each for the autoencoder and the flow (the autoencoder 5.4 ms an update, measured here; the flow 61 ms by the trainer's own timing, which matched B's flow, 75 ms, to the millisecond) - some 2.2 to 2.9 h of training, then 8 curve points of ~3 min and the rollouts, inside the 4 h slot (sized Dec 6, 21:58).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 4,
+                .updates = 120000,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .timescale_spread = 0,
+                .fall_takes = .{ .count = 0 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

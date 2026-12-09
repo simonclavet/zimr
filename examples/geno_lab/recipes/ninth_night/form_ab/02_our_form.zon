@@ -1,0 +1,45 @@
+// THE FORM's A/B, RUN 2 - OUR FORM, THE NINTH NIGHT's A FOR AN HOUR (Dec 8): `KinematicFlowSettings`' defaults -
+// chunks of 6 frames, each a third of the way to its projection, the path's point scaled, the rise goal beside the
+// frame before, dropped from a fifth of the rows; 1,024 rows a batch. The same takes as run 1, from nothing (V64), one
+// hour by the phase's own clock.
+// THE QUESTION AND THE NUMBERS: run 1's (`01_reference_form`), at the same minutes.
+// THE BAR: none to pass - the control of run 1. The night's A, this recipe at 120,000 updates: slip 1.17 cm a frame
+// at 61 minutes, 0.92 at the end (3.6 h).
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 1,
+                .curve_minutes = 15,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .timescale_spread = 0,
+                .fall_takes = .{ .count = 0 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

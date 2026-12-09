@@ -5399,7 +5399,7 @@ test "robot_track_resident: a projected state's statistics - a third for every f
     //     the blocks       share x shift, share / scale, 1 - share
     //
     // At their own pace the features do not all take one share. Then the model learns through it, as it does with
-    // its output the change: over 96 updates on the trainer's own ring, at a step of 2e-3, the mean loss of its last
+    // its output the change: over 64 updates on the trainer's own ring, at a step of 2e-3, the mean loss of its last
     // 16 batches is under that of its first 16 - a batch's loss alone says little, the batches being 8 windows drawn
     // afresh - and every number stays finite.
     const gpa: Allocator = testing_allocator;
@@ -5454,12 +5454,26 @@ test "robot_track_resident: a projected state's statistics - a third for every f
                 try expect(most_share > 2.0 * least_share);
             }
         }
-        // THE MODEL LEARNS THROUGH IT: the mean loss of its last batches under that of its first.
-        const update_count: usize = 96;
+        // THE MODEL LEARNS THROUGH IT: the mean loss of its last batches under that of its first. T2b (Dec 6): 96
+        // updates, 16 averaged, took 87.8 s on Zig's own backend in Debug, all of it in these updates (the kit twin's
+        // dense kernels, sampled) - three outputs, 288 updates; 64 take 33 s. Measured, the mean of every 8 updates:
+        //     change                  0.471 0.609 0.431 0.493 0.435 0.442 0.413 0.411
+        //     projected_state         0.367 0.479 0.376 0.384 0.377 0.360 0.363 0.325
+        //     projected_at_own_pace   0.351 0.439 0.321 0.327 0.288 0.280 0.300 0.270
+        // Every output rises over updates 8 to 15 and comes down slowly. 64 is where all three end below where they
+        // began - at 48 the projected state's last 16 are 0.369 - so fewer would pass on the rise alone; at 32 of 8
+        // the check failed (0.4712, then 0.4927). `-Dtest-report` prints the curve.
+        const update_count: usize = 64;
         const averaged_count: usize = 16;
+        const curve_block: usize = 8;
         var first_losses: f64 = 0;
         var last_losses: f64 = 0;
+        var block_losses: f64 = 0;
         const start_slot: u32 = 0;
+        report.print("  the world model's loss ({s}), a mean of every {d} updates:", .{
+            @tagName(world_output),
+            curve_block,
+        });
         for (0..update_count) |update| {
             learner.kit.pipe.beginRecording();
             learner.trainWorld(start_slot);
@@ -5474,7 +5488,14 @@ test "robot_track_resident: a projected state's statistics - a third for every f
             if (update >= update_count - averaged_count) {
                 last_losses += loss;
             }
+            block_losses += loss;
+            const block_ends: bool = (update + 1) % curve_block == 0;
+            if (block_ends) {
+                report.print(" {d:.4}", .{block_losses / float64(curve_block)});
+                block_losses = 0;
+            }
         }
+        report.print("\n", .{});
         const first_mean: f64 = first_losses / float64(averaged_count);
         const last_mean: f64 = last_losses / float64(averaged_count);
         report.print("  the world model's loss ({s}): its first {d} batches {d:.4}, its last {d} {d:.4}\n", .{

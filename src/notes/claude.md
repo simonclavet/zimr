@@ -3713,9 +3713,11 @@ column holds the translation, which was the assumption that produced the wrong a
 
 ## ★ THE TEST SUITE BUILDS ReleaseSafe, AND THAT IS A DELIBERATE CHOICE
 
-(The engine's binary, `src/tests.zig`. Since Dec 6 the fast tier's roots build Debug by default, on Zig's own
-backend on x86-64 Windows: there the compile was the cost - the robot union 10 s against 5 to 11 minutes - and the
-slow builds stay ReleaseSafe. D11 in `test_build_everything_plan.md`.)
+(HISTORY since Dec 8. Every quick test binary - the fast roots since Dec 6, the engine's `src/tests.zig` since Dec 8 -
+builds Debug by default, on Zig's own backend on x86-64 Windows: there the compile was the cost - the robot union
+10 s against 5 to 11 minutes, the engine's binary 11 s against 233 s - and the slow builds stay ReleaseSafe. D11 in
+`test_build_everything_plan.md`. What follows is why the engine's binary was ReleaseSafe in one process, before
+T2a spread it over the cores.)
 
 Debug and ReleaseSafe both keep every safety check — bounds, overflow, undefined reads — which
 is the part that matters. What differs is speed, and the speed is not a luxury:

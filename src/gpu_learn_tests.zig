@@ -55,6 +55,7 @@ const ArrayList = std.ArrayList;
 const sortSlice = std.mem.sort;
 const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
+const expectEqualDeep = std.testing.expectEqualDeep;
 
 /// The learner on the kit as this file imports it.
 const GpuPpo = gym.GpuPpoOn(zn_mlp);
@@ -6964,8 +6965,14 @@ test "gpu learn: the Control Operators flow's training rows and loss gradient - 
     const frames = [12]f32{ 0.1, 0.0, -0.3, 1.1, 0.0, -1.3, 2.1, 0.0, -2.3, 3.1, 0.0, -3.3 };
     const spreads = [3]f32{ 0.5, 0, 2 };
     const previous_table = [3]f32{ 2, 0, 1 };
-    // Each frame's goal: counting down to a rise, then up (0, 1).
-    const goals = [8]f32{ 0.75, 1, 0.5, 1, 0.25, 1, 0, 1 };
+    // Each frame's goal: counting down to a rise, then up (0, 1); and a state each - normal, the ground, dance, none -
+    // carried into the rows as the rise goal is (KL1).
+    const goals = [4 * goal_width]f32{
+        0.75, 1, 1, 0, 0,
+        0.5,  1, 0, 1, 0,
+        0.25, 1, 0, 0, 1,
+        0,    1, 0, 0, 0,
+    };
     const velocities = [9]f32{ 0.4, -1, 0.2, -0.7, 3, 0.1, 1.5, 2, -0.6 };
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
@@ -7096,7 +7103,14 @@ test "gpu learn: the flow in chunks - rows projected and scaled, the delta term'
     const frames = [10]f32{ 0.1, -0.2, 0.4, -0.1, 0.9, 0.3, 1.5, 0.2, 2.2, -0.4 };
     const spreads = [2]f32{ 0.5, 1.5 };
     const previous_table = [2]f32{ 0, 2 };
-    const goals = [10]f32{ 0.5, 1, 0.4, 1, 0.3, 1, 0.2, 1, 0.1, 1 };
+    // Each frame's goal a rise goal and a state (KL1): normal, the ground, dance, none, normal.
+    const goals = [5 * goal_width]f32{
+        0.5, 1, 1, 0, 0,
+        0.4, 1, 0, 1, 0,
+        0.3, 1, 0, 0, 1,
+        0.2, 1, 0, 0, 0,
+        0.1, 1, 1, 0, 0,
+    };
     const velocities = [8]f32{ 0.4, -1, 0.2, 0.7, -0.3, 0.9, 1.5, -0.6 };
     // The chunks' points after their Euler steps, [frame of the chunk][row][number]; each row's frame before; the clip.
     const points = [8]f32{ 0.6, -0.5, 2.0, 0.1, 0.9, 4.0, 2.4, -0.2 };
@@ -7845,15 +7859,22 @@ test "gpu learn: the data at another speed - frames between frames, velocities a
         .{ .first_row = 1, .speed = 0.5 },
         .{ .first_row = 0, .speed = 1.5 },
     };
-    // The goals: frame 2 a rise 0.6 caps away, frame 3 up and staying up; frames 0 and 1 a rise 0.95 away.
-    const goals = [8]f32{ 0.95, 1, 0.95, 1, 0.6, 1, 0, 1 };
+    // The goals: frame 2 a rise 0.6 caps away, frame 3 up and staying up; frames 0 and 1 a rise 0.95 away. And a
+    // state each (KL1) - normal, the ground, dance, none - which a speed never changes.
+    const goal_width: u32 = zn_mlp.flow_goal_width;
+    const goals = [4 * goal_width]f32{
+        0.95, 1, 1, 0, 0,
+        0.95, 1, 0, 1, 0,
+        0.6,  1, 0, 0, 1,
+        0,    1, 0, 0, 0,
+    };
     const table_at: u32 = 0;
     const readings_at: u32 = 16;
     const offsets_at: u32 = 20;
     const windows_at: u32 = 24;
     const goals_at: u32 = 40;
-    const rows_at: u32 = 48;
-    const sped_goals_at: u32 = 88;
+    const rows_at: u32 = 64;
+    const sped_goals_at: u32 = 104;
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
     defer pipe.deinit();
     pipe.element_count = 128;
@@ -7884,7 +7905,7 @@ test "gpu learn: the data at another speed - frames between frames, velocities a
     var rows_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
         try pipe.requestRange(gpa, .acts, rows_at, rows.len);
     rows_request.wait(&rows);
-    var sped_goals: [6]f32 = undefined;
+    var sped_goals: [3 * goal_width]f32 = undefined;
     var goals_request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
         try pipe.requestRange(gpa, .acts, sped_goals_at, sped_goals.len);
     goals_request.wait(&sped_goals);
@@ -7913,8 +7934,13 @@ test "gpu learn: the data at another speed - frames between frames, velocities a
         try expectApproxEqAbs(host_row[index % width], number, 1.0e-6);
     }
     // The goals at frame 1: at the data's speed, table frame 1's own; half as fast, the nearer of frames 1 and 2 -
-    // frame 2's 0.6 twice as far, past the cap, none; one and a half times as fast, frame 2's 0.6 at 0.4.
-    const expected_goals = [6]f32{ 0.95, 1, 0, 0, 0.4, 1 };
+    // frame 2's 0.6 twice as far, past the cap, no rise goal, but its state, dance, kept; one and a half times as
+    // fast, frame 2's 0.6 at 0.4, and its state.
+    const expected_goals = [3 * goal_width]f32{
+        0.95, 1, 0, 1, 0,
+        0,    0, 0, 0, 1,
+        0.4,  1, 0, 0, 1,
+    };
     for (expected_goals, sped_goals) |expected_goal, goal| {
         try expectApproxEqAbs(expected_goal, goal, 1.0e-6);
     }
@@ -8086,7 +8112,8 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
     const decoder_input_gradient = [10]f32{ 0.1, 0.2, 0.3, -0.04, 0.06, 0.5, 0.6, 0.7, 0.02, -0.08 };
     const codes = [4]f32{ 0.3, -0.7, 0, 1.2 };
     const code_spreads = [2]f32{ 0.8, 1.3 };
-    const row_goals = [4]f32{ 0.5, 1, 0, 0 };
+    // Each window's goal: a rise half the cap away and normal; none, and dance (KL1).
+    const row_goals = [2 * zn_mlp.flow_goal_width]f32{ 0.5, 1, 1, 0, 0, 0, 0, 0, 0, 1 };
     const sample_noise = [4]f32{ 0.2, -1.1, 0.9, 0.4 };
     // The network's velocities for the Euler step, a code's two numbers a rollout.
     const sample_velocities = [4]f32{ 0.5, -0.25, 1, 2 };
@@ -8407,6 +8434,11 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
         const countdown: f32 = @max(row_goals[row * goal_width] - 0.1, 0) * row_goals[row * goal_width + 1];
         try expectApproxEqAbs(countdown, sampled[row_at + code_width + width], 1.0e-6);
         try expectEqual(row_goals[row * goal_width + 1], sampled[row_at + code_width + width + 1]);
+        // The state asked, carried as it is (KL1, `copyFlowGoalState`).
+        for (zn_mlp.flow_goal_state_column..goal_width) |state_column| {
+            const asked: f32 = row_goals[row * goal_width + state_column];
+            try expectEqual(asked, sampled[row_at + code_width + width + state_column]);
+        }
         try expectEqual(step_share, sampled[row_at + code_width + width + goal_width]);
     }
     // The clip met on both sides, and numbers it leaves as they were decoded.
@@ -9384,7 +9416,7 @@ test "gpu learn: the pose autoencoder learns the walk, and a flow over its laten
     const lowest: []const f32 = latent_statistics.lowest;
     const highest: []const f32 = latent_statistics.highest;
     // No frame of a walk is asked to rise: every goal none, as a free flow's.
-    const flow_goals: []f32 = try arena.alloc(f32, frame_count * character_flow.RiseGoal.width);
+    const flow_goals: []f32 = try arena.alloc(f32, frame_count * character_flow.FlowGoal.width);
     @memset(flow_goals, 0);
     try kinematic_flow.upload(gpa, &pipe, flow_frames, flow_goals, flow_spreads, lowest, highest);
     const flow_rows: usize = flow_settings.batch_rows;
@@ -9503,7 +9535,7 @@ test "gpu learn: the pose autoencoder learns the walk, and a flow over its laten
     const rollout_noise: character_flow_kit.RolloutNoise = .{};
     kinematic_flow.drawRolloutNoise(rollout_noise, random, noise);
     const latent_frames: []f32 = try arena.alloc(f32, kinematic_flow.rolloutFramesFloats());
-    const free_goals: []f32 = try arena.alloc(f32, rollout_shape.rollouts * character_flow.RiseGoal.width);
+    const free_goals: []f32 = try arena.alloc(f32, rollout_shape.rollouts * character_flow.FlowGoal.width);
     @memset(free_goals, 0);
     const rollout_goals: character_flow_kit.RolloutGoals = .{ .starts = free_goals };
     try kinematic_flow.sampleRollouts(gpa, &pipe, starts, rollout_goals, noise, latent_frames);
@@ -9516,7 +9548,7 @@ test "gpu learn: the pose autoencoder learns the walk, and a flow over its laten
     const chunk_noise: []f32 = try arena.alloc(f32, chunk_width);
     const host_chunk: []f32 = try arena.alloc(f32, chunk_width);
     const block_floats: usize = rollout_shape.rollouts * latent_width;
-    const free_goal: [character_flow.RiseGoal.width]f32 = character_flow.RiseGoal.none;
+    const free_goal: [character_flow.FlowGoal.width]f32 = character_flow.FlowGoal.none;
     for (0..rollout_shape.rollouts) |rollout| {
         const rollout_at: usize = rollout * latent_width;
         for (0..3) |chunk| {
@@ -9729,7 +9761,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     defer code_statistics.deinit(gpa);
     try autoencoder.uploadCodeStatistics(gpa, &pipe, code_statistics.scales, code_statistics.offsets);
     // A small flow over the normalised codes. No frame of a walk is asked to rise: every goal none, as a free flow's.
-    const flow_goals: []f32 = try arena.alloc(f32, frame_count * character_flow.RiseGoal.width);
+    const flow_goals: []f32 = try arena.alloc(f32, frame_count * character_flow.FlowGoal.width);
     @memset(flow_goals, 0);
     const code_spreads: []const f32 = code_statistics.spreads;
     try code_flow.upload(gpa, &pipe, flow_goals, code_spreads, code_statistics.lowest, code_statistics.highest);
@@ -9783,7 +9815,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     const rollout_noise: character_flow_kit.RolloutNoise = .{};
     code_flow.drawRolloutNoise(rollout_noise, random, noise);
     const poses: []f32 = try arena.alloc(f32, code_flow.rolloutFramesFloats());
-    const free_goals: []f32 = try arena.alloc(f32, rollout_shape.rollouts * character_flow.RiseGoal.width);
+    const free_goals: []f32 = try arena.alloc(f32, rollout_shape.rollouts * character_flow.FlowGoal.width);
     @memset(free_goals, 0);
     const rollout_goals: character_flow_kit.RolloutGoals = .{ .starts = free_goals };
     try code_flow.sampleRollouts(gpa, &pipe, &autoencoder, starts, rollout_goals, noise, poses);
@@ -9799,7 +9831,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     const host_chunk: []f32 = try arena.alloc(f32, code_settings.chunkWidth(pose_width));
     const pose_block_floats: usize = rollout_shape.rollouts * pose_width;
     const code_block_floats: usize = rollout_shape.rollouts * code_width;
-    const free_goal: [character_flow.RiseGoal.width]f32 = character_flow.RiseGoal.none;
+    const free_goal: [character_flow.FlowGoal.width]f32 = character_flow.FlowGoal.none;
     for (0..rollout_shape.rollouts) |rollout| {
         for (0..3) |chunk| {
             const first_frame: usize = 1 + chunk * chunk_frames;
@@ -9876,8 +9908,8 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     // (`goal_guidance` 2.5: two passes a step, the rows and their free twins side by side): each guided rollout's first
     // chunk against the host's guided steps from the same noise and goal, and apart from the unguided chunk.
     const rise_goal: character_flow.RiseGoal = .{};
-    const rise_numbers: [character_flow.RiseGoal.width]f32 = rise_goal.ofSeconds(1);
-    const goal_numbers: usize = character_flow.RiseGoal.width;
+    const rise_numbers: [character_flow.FlowGoal.width]f32 = character_flow.FlowGoal.ofRise(rise_goal.ofSeconds(1));
+    const goal_numbers: usize = character_flow.FlowGoal.width;
     const rise_starts: []f32 = try arena.alloc(f32, rollout_shape.rollouts * goal_numbers);
     for (0..rollout_shape.rollouts) |rollout| {
         @memcpy(rise_starts[rollout * goal_numbers ..][0..goal_numbers], &rise_numbers);
@@ -9895,7 +9927,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     for (0..rollout_shape.rollouts) |rollout| {
         const frame_before: []const f32 = starts[rollout * pose_width ..][0..pose_width];
         const chunk_noise: []const f32 = noise[rollout * code_width ..][0..code_width];
-        const chunk_goal: [character_flow.RiseGoal.width]f32 = asked_goals.goalAt(rollout, 1);
+        const chunk_goal: [character_flow.FlowGoal.width]f32 = asked_goals.goalAt(rollout, 1);
         code_flow.sampleChunkHost(
             autoencoder,
             host_params,
@@ -9936,7 +9968,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     for (0..rollout_shape.rollouts) |rollout| {
         const frame_before: []const f32 = starts[rollout * pose_width ..][0..pose_width];
         const chunk_noise: []const f32 = noise[rollout * code_width ..][0..code_width];
-        const chunk_goal: [character_flow.RiseGoal.width]f32 = asked_goals.goalAt(rollout, 1);
+        const chunk_goal: [character_flow.FlowGoal.width]f32 = asked_goals.goalAt(rollout, 1);
         code_flow.sampleChunkHost(
             autoencoder,
             host_params,
@@ -10104,7 +10136,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     for (0..rollout_shape.rollouts) |rollout| {
         const frame_before: []const f32 = starts[rollout * pose_width ..][0..pose_width];
         const chunk_noise: []const f32 = noise[rollout * code_width ..][0..code_width];
-        const chunk_goal: [character_flow.RiseGoal.width]f32 = asked_goals.goalAt(rollout, 1);
+        const chunk_goal: [character_flow.FlowGoal.width]f32 = asked_goals.goalAt(rollout, 1);
         mean_flow.sampleChunkHost(
             autoencoder,
             host_params,
@@ -10294,7 +10326,8 @@ test "gpu learn: the reference's autoencoder and flow fit the trainer's buffers,
     const kinematic_flow: KinematicFlow = .init(&layout, frame_count, latent_width, reference_form, rollout_shape);
     const autoencoder_parameters: u32 = autoencoder.decoder.paramsEnd() - autoencoder.encoder.paramsStart();
     try expectEqual(@as(u32, 600_649), autoencoder_parameters);
-    try expectEqual(@as(u32, 15_112_704 + 20_992), kinematic_flow.network.parameter_count);
+    // The state's three inputs (KL1) feed each of the ten hidden layers of 1,024 and the output's one frame of 256.
+    try expectEqual(@as(u32, 15_112_704 + 20_992 + 3 * (10 * 1_024 + 256)), kinematic_flow.network.parameter_count);
     try expect(layout.params_floats <= trainer_sizes.params_len);
     try expect(layout.acts_floats <= trainer_sizes.acts_len);
     try expect(layout.dacts_floats <= trainer_sizes.dacts_len);
@@ -10304,7 +10337,8 @@ test "gpu learn: the reference's autoencoder and flow fit the trainer's buffers,
     try expectEqual(latent_width, chunked_autoencoder.settings.latent_width);
     const chunked_flow: KinematicFlow = .init(&chunked_layout, frame_count, latent_width, .{}, rollout_shape);
     try expectEqual(@as(u32, 6), chunked_flow.settings.chunk_frames);
-    try expectEqual(@as(u32, 32_178_176), chunked_flow.network.parameter_count);
+    // The state's three inputs (KL1) feed each of the ten hidden layers of 1,024 and the output's six frames of 256.
+    try expectEqual(@as(u32, 32_178_176 + 3 * (10 * 1_024 + 6 * 256)), chunked_flow.network.parameter_count);
     try expect(chunked_layout.params_floats <= trainer_sizes.params_len);
     try expect(chunked_layout.acts_floats <= trainer_sizes.acts_len);
     try expect(chunked_layout.dacts_floats <= trainer_sizes.dacts_len);
@@ -10473,7 +10507,8 @@ test "gpu learn: both spaces' flows fit the trainer's buffers on a night's takes
     const autoencoder: PoseAutoencoder = try .init(arena, &latent_layout, frame_count, pose_width, .{}, decoded_rows);
     const latent_width: u32 = autoencoder.settings.latent_width;
     const frame_flow: KinematicFlow = .init(&latent_layout, frame_count, latent_width, .{}, rollout_shape);
-    try expectEqual(@as(u32, 32_178_176), frame_flow.network.parameter_count);
+    // The state's three inputs (KL1) feed each of the ten hidden layers of 1,024 and the output's six frames of 256.
+    try expectEqual(@as(u32, 32_178_176 + 3 * (10 * 1_024 + 6 * 256)), frame_flow.network.parameter_count);
     try expect(latent_layout.params_floats <= trainer_sizes.params_len);
     try expect(latent_layout.acts_floats <= trainer_sizes.acts_len);
     try expect(latent_layout.dacts_floats <= trainer_sizes.dacts_len);
@@ -10536,7 +10571,7 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     const heights: []f32 = try arena.alloc(f32, frame_count);
     try character_flow.rangesHeadHeights(gpa, &ranges, head, heights);
     const standing_head: f32 = try character_flow.standingHeadHeight(gpa, heights);
-    const goals: []f32 = try arena.alloc(f32, frame_count * character_flow.RiseGoal.width);
+    const goals: []f32 = try arena.alloc(f32, frame_count * character_flow.FlowGoal.width);
     const range_counts = [1]usize{frame_count};
     const rise_goal: character_flow.RiseGoal = .{};
     const goal_counts: character_flow.RiseGoalCounts =
@@ -10597,20 +10632,27 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     const noise: []f32 = try arena.alloc(f32, kinematic_flow.rolloutNoiseFloats());
     kinematic_flow.drawRolloutNoise(rollout_noise, random, noise);
     const frames: []f32 = try arena.alloc(f32, kinematic_flow.rolloutFramesFloats());
-    // The first rollout free; the second asked to rise in 2 s, the third in a twentieth of a second - whose countdown
-    // reaches zero by its fourth frame and holds there.
-    const rollout_goal_starts = [3][character_flow.RiseGoal.width]f32{
-        character_flow.RiseGoal.none,
-        rise_goal.ofSeconds(2),
-        rise_goal.ofSeconds(0.05),
+    // The first rollout free, then asked to dance from its fourth frame (`state_changes`: the goals written again
+    // before that chunk); the second asked to rise in 2 s and to be on the ground (KL1); the third to rise in a
+    // twentieth of a second - whose countdown reaches zero by its fourth frame and holds there.
+    const rollout_goal_starts = [3][character_flow.FlowGoal.width]f32{
+        character_flow.FlowGoal.none,
+        character_flow.FlowGoal.of(rise_goal.ofSeconds(2), .ground),
+        character_flow.FlowGoal.ofRise(rise_goal.ofSeconds(0.05)),
     };
+    const dance_change = [_]character_flow_kit.RolloutGoals.StateChange{.{ .rollout = 0, .frame = 4, .state = .dance }};
     const rollout_goals: character_flow_kit.RolloutGoals = .{
         .starts = @ptrCast(&rollout_goal_starts),
         .countdown_step = rise_goal.countdownStep(1.0 / 60.0),
+        .state_changes = &dance_change,
     };
-    try expectEqual([2]f32{ 0, 0 }, rollout_goals.goalAt(0, 5));
-    try expectApproxEqAbs(@as(f32, 0.5 - 5.0 / 240.0), rollout_goals.goalAt(1, 5)[0], 1.0e-6);
-    try expectEqual([2]f32{ 0, 1 }, rollout_goals.goalAt(2, 5));
+    try expectEqual(character_flow.FlowGoal.none, rollout_goals.goalAt(0, 3));
+    try expectEqual(character_flow.FlowGoal.ofState(.dance), rollout_goals.goalAt(0, 5));
+    const asked_ground: [character_flow.FlowGoal.width]f32 = rollout_goals.goalAt(1, 5);
+    try expectApproxEqAbs(@as(f32, 0.5 - 5.0 / 240.0), asked_ground[0], 1.0e-6);
+    const ground_numbers: [character_flow.BodyState.count]f32 = character_flow.BodyState.ground.oneHot();
+    try expectEqualSlices(f32, &ground_numbers, asked_ground[character_flow.FlowGoal.state_column..]);
+    try expectEqual(character_flow.FlowGoal.ofRise(.{ 0, 1 }), rollout_goals.goalAt(2, 5));
     try kinematic_flow.sampleRollouts(gpa, &pipe, starts, rollout_goals, noise, frames);
     // Their first frames against the host's sampler, each from the device's frame before and its goal at that frame.
     const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
@@ -10624,7 +10666,7 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
         for (1..compared_frames) |frame| {
             const previous: []const f32 = frames[(frame - 1) * block_floats + rollout * pose_width ..][0..pose_width];
             const frame_noise: []const f32 = noise[(frame - 1) * block_floats + rollout * pose_width ..][0..pose_width];
-            const frame_goal: [character_flow.RiseGoal.width]f32 = rollout_goals.goalAt(rollout, @intCast(frame));
+            const frame_goal: [character_flow.FlowGoal.width]f32 = rollout_goals.goalAt(rollout, @intCast(frame));
             const spreads: []const f32 = statistics.spreads;
             kinematic_flow.sampleHost(
                 host_params,
@@ -10699,6 +10741,134 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
         try expect(zm.isFinite(hips[0]) and zm.isFinite(hips[2]));
         try expect(hips[1] > 0 and hips[1] < 2);
     }
+}
+
+test "gpu learn: a flow from before the states, widened, computes what it did whatever state it is asked (KL6)" {
+    // A small flow - frames of six numbers, chunks of two, two layers of eight - and its network as a file from before
+    // Dec 8 kept it: the goal the rise goal's two numbers alone (`statelessWeightShape`). Its drawn weights widened
+    // (`widenStatelessWeights`): on the host, the wide network given the narrow one's input row with any state in the
+    // three inserted columns, after the rise goal's, writes exactly the narrow one's output.
+    const gpa: Allocator = testing_allocator;
+    const SkipNetwork = kit_mlp.KitSkipNetwork;
+    const KinematicFlow: type = character_flow_kit.KinematicFlow(zn_mlp);
+    const frame_width: u32 = 6;
+    const settings: character_flow_kit.KinematicFlowSettings = .{
+        .hidden_width = 8,
+        .depth = 2,
+        .chunk_frames = 2,
+        .projection_frames = 1,
+    };
+    const rollout_shape: character_flow_kit.RolloutShape = .{ .rollouts = 1, .frames = 5 };
+    var flow_layout: kit_mlp.KitLayout = .{};
+    const kinematic_flow: KinematicFlow = .init(&flow_layout, 10, frame_width, settings, rollout_shape);
+    const wide_shape: SkipNetwork.Shape = kinematic_flow.network.shape;
+    // The input row: the chunk's two frames, the frame before, the goal's five numbers, the time.
+    try expectEqual(@as(u32, 3 * frame_width + 5 + 1), wide_shape.input_width);
+    var narrow_shape: SkipNetwork.Shape = wide_shape;
+    narrow_shape.input_width -= character_flow.BodyState.count;
+    var narrow_layout: kit_mlp.KitLayout = .{};
+    const narrow: SkipNetwork = .reserve(&narrow_layout, narrow_shape, 1);
+    var wide_layout: kit_mlp.KitLayout = .{};
+    const wide: SkipNetwork = .reserve(&wide_layout, wide_shape, 1);
+    try expectEqual(narrow.parameter_count, kinematic_flow.statelessWeightCount());
+    // The file's shape: the flow's own, the goal's width the rise goal's.
+    var file_shape: [7]u32 = kinematic_flow.weightShape();
+    try expectEqual(@as(u32, 5), file_shape[1]);
+    file_shape[1] = character_flow.RiseGoal.width;
+    try expectEqual(file_shape, kinematic_flow.statelessWeightShape());
+    const narrow_params: []f32 = try gpa.alloc(f32, narrow.parameter_count);
+    defer gpa.free(narrow_params);
+    var generator: Random.DefaultPrng = .init(41);
+    const random: Random = generator.random();
+    for (narrow_params) |*number| {
+        number.* = random.floatNorm(f32) * 0.5;
+    }
+    const wide_params: []f32 = try gpa.alloc(f32, wide.parameter_count);
+    defer gpa.free(wide_params);
+    kinematic_flow.widenStatelessWeights(narrow_params, wide_params);
+    var narrow_scratch: SkipNetwork.HostScratch = try .init(gpa, narrow_shape);
+    defer narrow_scratch.deinit(gpa);
+    var wide_scratch: SkipNetwork.HostScratch = try .init(gpa, wide_shape);
+    defer wide_scratch.deinit(gpa);
+    // The narrow row: 18 numbers of frames, the rise goal (a rise a quarter of the cap away), the time.
+    var narrow_input: [3 * frame_width + 2 + 1]f32 = undefined;
+    for (&narrow_input, 0..) |*number, column| {
+        number.* = 0.1 * float(column) - 0.7;
+    }
+    narrow_input[3 * frame_width] = 0.25;
+    narrow_input[3 * frame_width + 1] = 1;
+    const narrow_output: []f32 = try gpa.alloc(f32, narrow_shape.output_width);
+    defer gpa.free(narrow_output);
+    narrow.forwardHost(narrow_params, &narrow_input, narrow_scratch, narrow_output);
+    const wide_output: []f32 = try gpa.alloc(f32, wide_shape.output_width);
+    defer gpa.free(wide_output);
+    const asked_states = [4]?character_flow.BodyState{ null, .normal, .ground, .dance };
+    for (asked_states) |asked| {
+        // The wide row: the narrow one's frames and rise goal, the state asked, the time.
+        var wide_input: [3 * frame_width + 5 + 1]f32 = undefined;
+        @memcpy(wide_input[0 .. 3 * frame_width + 2], narrow_input[0 .. 3 * frame_width + 2]);
+        const goal: [character_flow.FlowGoal.width]f32 = character_flow.FlowGoal.of(.{ 0.25, 1 }, asked);
+        @memcpy(wide_input[3 * frame_width ..][0..character_flow.FlowGoal.width], &goal);
+        wide_input[3 * frame_width + 5] = narrow_input[3 * frame_width + 2];
+        wide.forwardHost(wide_params, &wide_input, wide_scratch, wide_output);
+        try expectEqualSlices(f32, narrow_output, wide_output);
+    }
+}
+
+test "gpu learn: a rollout sampled a chunk at a time, each from the last one's end, is the one sampled whole (KL5.1)" {
+    // The page's live rollout (robotgpu_plan.md KL5.1): a small flow sampled whole - a start and two chunks of two
+    // frames - and its twin laid for one chunk, sampled twice, the second from the first's last frame, both under the
+    // same weights, the same noise in two halves, and asked the same state. On the CPU twin, frame for frame the same
+    // numbers: a rollout goes on from where its last chunk ended as if it had never stopped.
+    const gpa: Allocator = testing_allocator;
+    const KinematicFlow: type = character_flow_kit.KinematicFlow(zn_mlp);
+    const frame_width: u32 = 6;
+    const settings: character_flow_kit.KinematicFlowSettings = .{
+        .hidden_width = 8,
+        .depth = 2,
+        .chunk_frames = 2,
+        .projection_frames = 1,
+    };
+    var layout: kit_mlp.KitLayout = .{};
+    const whole: KinematicFlow = .initSampler(&layout, frame_width, settings, .{ .rollouts = 1, .frames = 5 });
+    const chunked: KinematicFlow = .initSampler(&layout, frame_width, settings, .{ .rollouts = 1, .frames = 3 });
+    try layout.checkFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    // One set of weights for both, drawn; every spread 1, the bounds far.
+    const weights: []f32 = try gpa.alloc(f32, whole.network.parameter_count);
+    defer gpa.free(weights);
+    var generator: Random.DefaultPrng = .init(59);
+    const random: Random = generator.random();
+    for (weights) |*number| {
+        number.* = random.floatNorm(f32) * 0.3;
+    }
+    const spreads: [frame_width]f32 = @splat(1);
+    const lowest: [frame_width]f32 = @splat(-10);
+    const highest: [frame_width]f32 = @splat(10);
+    for ([2]KinematicFlow{ whole, chunked }) |flow| {
+        flow.uploadWeights(&pipe, weights);
+        flow.uploadSampling(&pipe, &spreads, &lowest, &highest);
+    }
+    const start = [frame_width]f32{ 0.1, -0.2, 0.3, 0, 0.5, -0.4 };
+    const dance_goal: [character_flow.FlowGoal.width]f32 = character_flow.FlowGoal.ofState(.dance);
+    const goals: character_flow_kit.RolloutGoals = .{ .starts = &dance_goal };
+    // The whole rollout's noise, a frame's block after another: the first half the first chunk's, the second the
+    // second's.
+    var noise: [4 * frame_width]f32 = undefined;
+    for (&noise) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    var whole_frames: [5 * frame_width]f32 = undefined;
+    try whole.sampleRollouts(gpa, &pipe, &start, goals, &noise, &whole_frames);
+    var first_frames: [3 * frame_width]f32 = undefined;
+    try chunked.sampleRollouts(gpa, &pipe, &start, goals, noise[0 .. 2 * frame_width], &first_frames);
+    var second_frames: [3 * frame_width]f32 = undefined;
+    const second_start: []const f32 = first_frames[2 * frame_width ..][0..frame_width];
+    try chunked.sampleRollouts(gpa, &pipe, second_start, goals, noise[2 * frame_width ..], &second_frames);
+    try expectEqualSlices(f32, whole_frames[frame_width .. 3 * frame_width], first_frames[frame_width..]);
+    try expectEqualSlices(f32, whole_frames[3 * frame_width ..], second_frames[frame_width..]);
 }
 
 test "decodePoseRollout: a rollout that leaves the takes is decoded to its last pose and held there (E8)" {
@@ -10846,4 +11016,175 @@ test "decodePoseRollout: a rollout that leaves the takes is decoded to its last 
         raw,
         &never,
     ));
+}
+
+/// `count` numbers from `first`, each a little past the one before: no two alike.
+fn pageTestNumbers(arena: Allocator, count: usize, first: f32) ![]const f32 {
+    const numbers: []f32 = try arena.alloc(f32, count);
+    for (numbers, 0..) |*number, place| {
+        number.* = first + 0.0103 * float(place);
+    }
+    return numbers;
+}
+
+/// A KEPT FLOW's RECORD MADE BY HAND for the page's file (`lab.KeptFlowFile`), its lists in `arena`: two joints read as
+/// taken and three prepared, the simulation bone first - so a pose three bones wide - beside a bind capture of the two
+/// (`page_test_bind`); a space of `space_width`; two trial lies; a projection onto two axes holding two risen lies.
+fn pageTestRecord(arena: Allocator, space_width: usize) !lab.KeptFlowFile {
+    const pose_layout: character_flow.PoseLayout = .{ .bone_count = 3 };
+    const pose_width: usize = pose_layout.width();
+    const axis_count: usize = 2;
+    const record: lab.KeptFlowFile = .{
+        .take_skeleton = .{
+            .names = &.{ "Hips", "Head" },
+            .parents = &.{ -1, 0 },
+            .offsets = &.{ .{ 0, 1, 0 }, .{ 0, 0.6, 0 } },
+        },
+        .prepared_skeleton = .{
+            .names = &.{ character_flow.simulation_bone_name, "Hips", "Head" },
+            .parents = &.{ -1, 0, 1 },
+            .offsets = &.{ .{ 0, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0.6, 0 } },
+        },
+        .pose = .{
+            .frame_seconds = 1.0 / 60.0,
+            .offsets = try pageTestNumbers(arena, pose_width, 0.25),
+            .scales = try pageTestNumbers(arena, pose_width, 0.5),
+            .spreads = try pageTestNumbers(arena, pose_width, 0.75),
+            .lowest = try pageTestNumbers(arena, pose_width, -1.5),
+            .highest = try pageTestNumbers(arena, pose_width, 1.25),
+            .reference_positions = &.{ .{ 0, 0.9, -0.2 }, .{ 0.1, 0.9, -0.2 }, .{ 0.2, 0.9, -0.2 } },
+        },
+        .space = .{
+            .width = space_width,
+            .frame_count = 9,
+            .offsets = try pageTestNumbers(arena, space_width, -1.5),
+            .scales = try pageTestNumbers(arena, space_width, 0.5),
+            .spreads = try pageTestNumbers(arena, space_width, 0.625),
+            .lowest = try pageTestNumbers(arena, space_width, -3.25),
+            .highest = try pageTestNumbers(arena, space_width, 3.5),
+        },
+        .standing_head = 1.62,
+        .trial_poses = try pageTestNumbers(arena, 2 * pose_width, 0.5),
+        .trial_rises = &.{ 3.5, 6 },
+        .rise_lies = .{
+            .axis_count = axis_count,
+            .projection = try pageTestNumbers(arena, axis_count * pose_width, -0.1),
+            .offsets = &.{ 0.3, -0.4 },
+            .mean_step = 0.75,
+            .points = &.{ 1, 2, -3, 1 },
+            .readings = &.{
+                .{ .start_share = 0.2, .has_risen = true, .rise_seconds = 2.5, .highest_share = 0.97 },
+                .{ .start_share = 0.15, .has_risen = true, .rise_seconds = 4.25, .highest_share = 0.99 },
+            },
+        },
+        .audit = .{ .slip_speed = 0.125, .jump = 0.5, .range_share = 0.0625 },
+    };
+    return record;
+}
+
+/// The bind capture of `pageTestRecord`'s two joints, a BVH file's text.
+const page_test_bind: []const u8 =
+    \\HIERARCHY
+    \\ROOT Hips
+    \\{
+    \\  OFFSET 0 1 0
+    \\  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+    \\  JOINT Head
+    \\  {
+    \\    OFFSET 0 0.6 0
+    \\    CHANNELS 3 Zrotation Xrotation Yrotation
+    \\    End Site
+    \\    {
+    \\      OFFSET 0 0.1 0
+    \\    }
+    \\  }
+    \\}
+    \\MOTION
+    \\Frames: 1
+    \\Frame Time: 0.0166667
+    \\0 0.9 0 0 0 0 0 0 0
+    \\
+;
+
+test "gpu learn: the page's file - the flow, the kept flow and its networks read back as a page reads them (KL5.2)" {
+    // A kept flow made from a record by hand (`pageTestRecord`), its two networks at a dry run's widths in each space,
+    // their weights drawn from a millionth to a million of each sign; written as the page's file
+    // (`LiveFlow.encodeNetworks` in bfloat16, `PageFlowFile.encode`) and read back as the page reads it
+    // (`PageFlowFile.decode`, `LiveFlow.readNetworks`): the flow as the recipe set it and the kept flow's record,
+    // field for field; every weight within half a bfloat16 step of its own - 2^-8 of its size - and some moved; the
+    // networks two bytes a weight where the run's flow file has four. Bytes of another file, or of the other space's
+    // networks, refused by name.
+    const gpa: Allocator = testing_allocator;
+    const Sampler: type = lab.LiveFlow(zn_mlp);
+    const spaces = [_]character_flow_kit.FlowSpace{ .frame_latent, .chunk_code };
+    for (spaces) |space| {
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        var asked: lab.FlowReference = .{ .space = space, .rollout_seed = 11 };
+        asked.body_states.on = true;
+        const flow: lab.FlowReference = asked.dryRun();
+        const space_width: usize = switch (space) {
+            .frame_latent => flow.autoencoder.latent_width,
+            .chunk_code => flow.chunk_code.code_width,
+        };
+        const record: lab.KeptFlowFile = try pageTestRecord(arena, space_width);
+        var kept: lab.KeptFlow = try .ofRecord(gpa, record, page_test_bind);
+        defer kept.deinit(gpa);
+        // The networks' weights as many as the layout's, of every size.
+        var layout: kit_mlp.KitLayout = .{};
+        const frame_seconds: f32 = kept.pose_statistics.frame_seconds;
+        const pose_width: u32 = @intCast(kept.pose_statistics.layout.width());
+        var shaped: lab.FlowReference = flow;
+        shaped.live_getups.batch = 1;
+        const laid: Sampler.Layout = try .lay(arena, &layout, pose_width, frame_seconds, shaped);
+        const counts: [2]usize = laid.weightCounts();
+        gpa.free(kept.networks.autoencoder_weights);
+        kept.networks.autoencoder_weights = try gpa.alloc(f32, counts[0]);
+        gpa.free(kept.networks.flow_weights);
+        kept.networks.flow_weights = try gpa.alloc(f32, counts[1]);
+        var prng: Random.DefaultPrng = .init(23);
+        const random: Random = prng.random();
+        const kept_weights = [2][]f32{ kept.networks.autoencoder_weights, kept.networks.flow_weights };
+        for (kept_weights) |weights| {
+            for (weights, 0..) |*weight, place| {
+                const power: f32 = float(place % 13) - 6;
+                const sign: f32 = if (place % 2 == 0) 1 else -1;
+                weight.* = sign * (1 + 9 * random.float(f32)) * pow(@as(f32, 10), power);
+            }
+        }
+        const network_bytes: []u8 = try Sampler.encodeNetworks(gpa, &kept, flow, .bfloat16);
+        defer gpa.free(network_bytes);
+        const page_bytes: []u8 = try lab.PageFlowFile.encode(gpa, flow, &kept, network_bytes);
+        defer gpa.free(page_bytes);
+        var failure: lab.KeptFlow.ParseFailure = .{ .description = "" };
+        var read: lab.PageFlowFile.Read = try lab.PageFlowFile.decode(gpa, arena, page_bytes, &failure);
+        defer read.kept.deinit(gpa);
+        try Sampler.readNetworks(gpa, &read.kept, read.flow, read.network_bytes);
+        // The flow as the recipe set it, and the kept flow's record: field for field.
+        try expectEqualDeep(flow, read.flow);
+        try expectEqualDeep(record, try read.kept.fileRecord(arena));
+        // Every weight within half a bfloat16 step of its own; and some moved - bfloat16, not f32 under another name.
+        const read_weights = [2][]const f32{ read.kept.networks.autoencoder_weights, read.kept.networks.flow_weights };
+        var largest_share: f32 = 0;
+        for (kept_weights, read_weights) |written, read_back| {
+            try expectEqual(written.len, read_back.len);
+            for (written, read_back) |written_weight, read_weight| {
+                const share: f32 = @abs(read_weight - written_weight) / @abs(written_weight);
+                largest_share = @max(largest_share, share);
+            }
+        }
+        try expect(largest_share <= 1.0 / 256.0);
+        try expect(largest_share > 0);
+        // Two bytes a weight where the f32 file has four, the names, shapes and counts the same.
+        const whole_bytes: []u8 = try Sampler.encodeNetworks(gpa, &kept, flow, .float32);
+        defer gpa.free(whole_bytes);
+        try expectEqual(whole_bytes.len - 2 * (counts[0] + counts[1]), network_bytes.len);
+        // Refused by name: a network file is no page's; a page cut inside its head; the other space's networks.
+        try expectError(error.NotAPageFlowFile, lab.PageFlowFile.decode(gpa, arena, network_bytes, &failure));
+        try expectError(error.NotAPageFlowFile, lab.PageFlowFile.decode(gpa, arena, page_bytes[0..20], &failure));
+        var other_space: lab.FlowReference = flow;
+        other_space.space = if (space == .frame_latent) .chunk_code else .frame_latent;
+        try expectError(error.BlockMissing, Sampler.readNetworks(gpa, &read.kept, other_space, read.network_bytes));
+    }
 }

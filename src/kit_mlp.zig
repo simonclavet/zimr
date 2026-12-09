@@ -3900,8 +3900,66 @@ pub fn KitFlow(comptime M: type) type {
 /// Every count and every shape number is a u32, every number an f32, little-endian. A block's numbers are whatever its
 /// writer lays out under its name - a kit network's parameters in the kit's own order (`KitNetwork.paramsStart` to
 /// `paramsEnd`), say. The file knows names, shapes and counts, and nothing of networks.
+///
+/// THE SAME FILE IN BFLOAT16 ("ZNETB001", `NumberFormat.bfloat16`): every number the top half of its f32, rounded to
+/// the nearest (`zm.floatToBfloat16`) - half the bytes, each number within 2^-8 of itself, for networks sent where
+/// bytes cost (a page's flow, `robot_lab.PageFlowFile`). It is read as the f32 file is, each number widened back to
+/// an f32 (`zm.bfloat16ToFloat`): every reader takes either.
 pub const NetworkFile = struct {
     pub const magic: *const [8]u8 = "ZNETS001";
+    pub const bfloat16_magic: *const [8]u8 = "ZNETB001";
+
+    /// HOW A FILE's NUMBERS ARE WRITTEN: whole, as f32; or as bfloat16, the top half of each f32 rounded to the nearest
+    /// - two bytes a number in place of four.
+    pub const NumberFormat = enum {
+        float32,
+        bfloat16,
+
+        /// The file's first bytes, which say its format.
+        fn magicOf(format: NumberFormat) *const [8]u8 {
+            return switch (format) {
+                .float32 => magic,
+                .bfloat16 => bfloat16_magic,
+            };
+        }
+
+        /// The bytes of one number.
+        fn numberBytes(format: NumberFormat) usize {
+            return switch (format) {
+                .float32 => @sizeOf(u32),
+                .bfloat16 => @sizeOf(u16),
+            };
+        }
+
+        /// Number `index` of a block's numbers' bytes, as an f32.
+        fn readNumber(format: NumberFormat, number_bytes: []const u8, index: usize) f32 {
+            switch (format) {
+                .float32 => {
+                    const bits: u32 = readInt(u32, number_bytes[index * @sizeOf(u32) ..][0..4], .little);
+                    return @bitCast(bits);
+                },
+                .bfloat16 => {
+                    const bits: u16 = readInt(u16, number_bytes[index * @sizeOf(u16) ..][0..2], .little);
+                    return zm.bfloat16ToFloat(bits);
+                },
+            }
+        }
+
+        /// `number` written at `at`, in the format; where the next thing goes.
+        fn writeNumber(format: NumberFormat, bytes: []u8, at: usize, number: f32) usize {
+            switch (format) {
+                .float32 => {
+                    const bits: u32 = @bitCast(number);
+                    writeInt(u32, bytes[at..][0..4], bits, .little);
+                },
+                .bfloat16 => {
+                    const bits: u16 = zm.floatToBfloat16(number);
+                    writeInt(u16, bytes[at..][0..2], bits, .little);
+                },
+            }
+            return at + format.numberBytes();
+        }
+    };
 
     /// One block as a writer hands it over: its name, its shape and its numbers - slices of the caller's.
     pub const Block = struct {
@@ -3940,28 +3998,33 @@ pub const NetworkFile = struct {
         }
     };
 
-    /// One block as it lies in a file's bytes: its name, and its shape's and its numbers' bytes - four a number, at
-    /// whatever address the file's bytes put them.
+    /// One block as it lies in a file's bytes: its name, its shape's bytes - four a number - and its numbers' bytes in
+    /// the file's format, at whatever address the file's bytes put them.
     const StoredBlock = struct {
         name: []const u8,
         shape_bytes: []const u8,
         number_bytes: []const u8,
+        format: NumberFormat,
     };
 
-    /// THE BLOCKS OF A FILE's BYTES, one after another: `open` reads the head, `next` each block - null after the
-    /// last, which must end the bytes.
+    /// THE BLOCKS OF A FILE's BYTES, one after another: `open` reads the head - the magic says the numbers' format -
+    /// `next` each block - null after the last, which must end the bytes.
     const StoredBlocks = struct {
         reader: Reader,
         blocks_left: u32,
+        format: NumberFormat,
 
         fn open(bytes: []const u8) ReadError!StoredBlocks {
             var reader: Reader = .{ .bytes = bytes };
             const head: []const u8 = reader.takeRun(magic.len) orelse return error.NotANetworkFile;
-            if (!eql(u8, head, magic)) {
+            const is_float32: bool = eql(u8, head, magic);
+            const is_bfloat16: bool = eql(u8, head, bfloat16_magic);
+            if (!is_float32 and !is_bfloat16) {
                 return error.NotANetworkFile;
             }
+            const format: NumberFormat = if (is_bfloat16) .bfloat16 else .float32;
             const block_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
-            const blocks: StoredBlocks = .{ .reader = reader, .blocks_left = block_count };
+            const blocks: StoredBlocks = .{ .reader = reader, .blocks_left = block_count, .format = format };
             return blocks;
         }
 
@@ -3973,16 +4036,21 @@ pub const NetworkFile = struct {
                 return if (ends_the_bytes) null else error.NotANetworkFile;
             }
             blocks.blocks_left -= 1;
-            const number_bytes: usize = @sizeOf(u32);
+            const count_bytes: usize = @sizeOf(u32);
             const name_length: u32 = reader.takeCount() orelse return error.NotANetworkFile;
             const name: []const u8 = reader.takeRun(name_length) orelse return error.NotANetworkFile;
             const shape_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
             const shape_bytes: []const u8 =
-                reader.takeRun(@as(usize, shape_count) * number_bytes) orelse return error.NotANetworkFile;
+                reader.takeRun(@as(usize, shape_count) * count_bytes) orelse return error.NotANetworkFile;
             const number_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
-            const numbers: []const u8 =
-                reader.takeRun(@as(usize, number_count) * number_bytes) orelse return error.NotANetworkFile;
-            const stored: StoredBlock = .{ .name = name, .shape_bytes = shape_bytes, .number_bytes = numbers };
+            const numbers_length: usize = @as(usize, number_count) * blocks.format.numberBytes();
+            const numbers: []const u8 = reader.takeRun(numbers_length) orelse return error.NotANetworkFile;
+            const stored: StoredBlock = .{
+                .name = name,
+                .shape_bytes = shape_bytes,
+                .number_bytes = numbers,
+                .format = blocks.format,
+            };
             return stored;
         }
 
@@ -4000,18 +4068,26 @@ pub const NetworkFile = struct {
         }
     };
 
-    /// The bytes of a file holding `blocks`, in their order. Memory: with `gpa`, the caller's.
+    /// The bytes of a file holding `blocks`, in their order, every number an f32. Memory: with `gpa`, the caller's.
     pub fn encode(gpa: Allocator, blocks: []const Block) ![]u8 {
+        return encodeAs(gpa, blocks, .float32);
+    }
+
+    /// The bytes of a file holding `blocks`, in their order, its numbers in `format` - in bfloat16, each the nearest
+    /// to the block's own (`zm.floatToBfloat16`). Memory: with `gpa`, the caller's.
+    pub fn encodeAs(gpa: Allocator, blocks: []const Block, format: NumberFormat) ![]u8 {
         const count_bytes: usize = @sizeOf(u32);
-        var byte_count: usize = magic.len + count_bytes;
+        const number_bytes: usize = format.numberBytes();
+        const file_magic: *const [8]u8 = format.magicOf();
+        var byte_count: usize = file_magic.len + count_bytes;
         for (blocks) |block| {
             byte_count += count_bytes + block.name.len;
             byte_count += count_bytes + count_bytes * block.shape.len;
-            byte_count += count_bytes + count_bytes * block.numbers.len;
+            byte_count += count_bytes + number_bytes * block.numbers.len;
         }
         const bytes: []u8 = try gpa.alloc(u8, byte_count);
-        @memcpy(bytes[0..magic.len], magic);
-        var at: usize = magic.len;
+        @memcpy(bytes[0..file_magic.len], file_magic);
+        var at: usize = file_magic.len;
         at = writeCount(bytes, at, blocks.len);
         for (blocks) |block| {
             at = writeCount(bytes, at, block.name.len);
@@ -4023,8 +4099,7 @@ pub const NetworkFile = struct {
             }
             at = writeCount(bytes, at, block.numbers.len);
             for (block.numbers) |number| {
-                const number_bits: u32 = @bitCast(number);
-                at = writeCount(bytes, at, number_bits);
+                at = format.writeNumber(bytes, at, number);
             }
         }
         assertf(at == bytes.len, @src(), "a network file of {d} bytes, {d} written", .{ bytes.len, at });
@@ -4098,12 +4173,12 @@ pub const NetworkFile = struct {
         shape: []const u32,
     ) ReadError!usize {
         const stored: StoredBlock = try storedOfShape(bytes, name, shape);
-        return stored.number_bytes.len / @sizeOf(u32);
+        return stored.number_bytes.len / stored.format.numberBytes();
     }
 
     /// BLOCK `name`'s NUMBERS, copied into `out_numbers` - where the file holds a block of that name whose shape is
-    /// `shape`, number for number, and whose numbers are as many as `out_numbers`. Otherwise nothing is written, and
-    /// the error says which of the three failed (`ReadError`).
+    /// `shape`, number for number, and whose numbers are as many as `out_numbers` - each an f32, a bfloat16 file's
+    /// widened. Otherwise nothing is written, and the error says which of the three failed (`ReadError`).
     pub fn readBlock(
         bytes: []const u8,
         name: []const u8,
@@ -4111,13 +4186,12 @@ pub const NetworkFile = struct {
         out_numbers: []f32,
     ) ReadError!void {
         const stored: StoredBlock = try storedOfShape(bytes, name, shape);
-        const number_bytes: usize = @sizeOf(u32);
-        if (stored.number_bytes.len != out_numbers.len * number_bytes) {
+        const format: NumberFormat = stored.format;
+        if (stored.number_bytes.len != out_numbers.len * format.numberBytes()) {
             return error.BlockShapeDiffers;
         }
         for (out_numbers, 0..) |*number, index| {
-            const number_bits: u32 = readInt(u32, stored.number_bytes[index * number_bytes ..][0..4], .little);
-            number.* = @bitCast(number_bits);
+            number.* = format.readNumber(stored.number_bytes, index);
         }
     }
 };

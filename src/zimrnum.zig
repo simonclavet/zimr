@@ -10392,7 +10392,8 @@ pub fn conditionNumber(
 /// the generic `at(&.{ i, j })` checked them again at every touch - the rank, each axis's bound,
 /// an error to `try` - where a rotation touches 12n elements and a sweep is n^2/2 rotations.
 /// The weighted PCA test's two solves, over a pose's 300-odd moving numbers, make some three
-/// billion such touches (131 s in Debug on Dec 6). Same arithmetic, same order, same result.
+/// billion such touches: 131 s in Debug on Dec 6, 41.8 s through `at2`. Same arithmetic, same
+/// order, same result.
 pub fn eigh(comptime T: type, values: []T, vectors: Tensor(T), a: Tensor(T)) Error!void {
     comptime requireFloat(T);
     if (a.rank != 2 or vectors.rank != 2) {

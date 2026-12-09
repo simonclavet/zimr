@@ -494,9 +494,9 @@ v11 (Dec 3): the time stages T1-T4 (section 9d) come between S4 and S5.
   of the slow tests - `-Dslow-tests`, `test-everything`'s slow twins - stays ReleaseSafe through LLVM, the quick
   tests' second opinion. Measured (journal, Dec 6, 18:20 to 19:57), robot_tests: ReleaseSafe through LLVM
   compiled 310-680 s, then 19 s a shard; Debug through LLVM 63 s, then 195 s; Debug on the own backend 10 s,
-  then 266 s, its tests a quarter slower than LLVM Debug's. Debug wants T2b's trims: five tests over 40 s, 9-16
-  times their ReleaseSafe time. The engine's binary stays ReleaseSafe (`test_mod`, 235-438 s a compile) -
-  measured next.
+  then 266 s, its tests a quarter slower than LLVM Debug's. Debug wants T2b's trims. EXTENDED Dec 8 (Simon: "Yes,
+  try it") to the engine's binary: 11 s to compile where ReleaseSafe took 233 s; it has no slow twin, so no
+  ReleaseSafe compile of its tests is left by default.
 
 ## 8. Final review (Nov 22) - AGREED by Simon, Nov 22: "Agreed, all of it"
 
@@ -1267,3 +1267,58 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   physics (`solveNewton`, `choleskyFactor`, `solveLdl`); `track.judge`, the physics too, and a quarter of its
   samples in setup - `loadClip`, `retargetClip`, `ikStep`, each clip retargeted afresh. Real work, slow in Debug:
   no second accessor. The levers there are T2b's sizes, and perhaps a retargeted clip kept for a process's tests.
+- Dec 6, 21:07: **`eigh` through `at2`, seen green and timed** (Simon: "It passed"; the times from the cache):
+  the weighted PCA 130.9 s to 41.8 s, 3.1 times, as reckoned; zimrnum's 245 tests 17.9 s. In `eigh`'s doc now.
+  Still over the 30 s a shard - its next lever, the rows as slices, is for later. Next in T2b: the resident's
+  projected statistics (87.8 s).
+- Dec 6, 21:08: **T2b, the resident's projected statistics** (87.8 s in Debug on the own backend): for each of the
+  world model's three outputs it folds the statistics (cheap) and trains 96 updates, the last 16 batches' mean
+  loss under the first 16's - 288 updates, every sample of the profile in them. Now 32 updates, 8 averaged, a
+  third of the work; the shared `handKeptOptions` untouched. The check is the same - `last_mean < first_mean` -
+  and `-Dtest-report` already prints both means. fmt, ast-check, the 60 rules clean. To see: `zig build
+  test-robot_track_resident_tests -Dtest-filter="a projected state's statistics" -Dtest-report --summary all`.
+- Dec 6, 21:12: **32 updates were too few** (Simon's run, failed as it should): the change's world-model loss
+  0.4712 over its first 8 batches, 0.4927 over its last - no learning yet at a step of 2e-3, the batches' noise
+  alone. The check stands; the count goes by measurement. The run's times: the change alone, init and 32 updates,
+  5.4 s - so the two projected outputs, rolled 3 decisions on, are most of the 87.8 s. `handKeptOptions`' model is
+  already small (hidden 32, 8 windows of 8): each update is the twin's kernels' real work, some 10 M multiply-adds.
+  Now 64 updates, 16 averaged - two thirds - and under `-Dtest-report` the loss curve, the mean of every 8 updates,
+  for each output: where learning begins says how many the check needs.
+- Dec 6, 21:21: **T2b, the five over 60 s done - 607 s to 137 s**, each run here (Simon, 21:15: "you can now
+  always run them" - claude runs the builds from now on; memory `no-compiling` rewritten). (3) The resident's
+  projected statistics: 64 updates of 16 pass, 33 s (87.8). Its curves, the mean of every 8 updates - the change
+  0.471 0.609 0.431 0.493 0.435 0.442 0.413 0.411; the projected state 0.367 0.479 0.376 0.384 0.377 0.360 0.363
+  0.325; at its own pace 0.351 0.439 0.321 0.327 0.288 0.280 0.300 0.270 - all rise over updates 8-15 and come down
+  slowly; 64 is where all three end below where they began (at 48 the projected state's last 16 are 0.369), so
+  fewer would pass on the rise alone. In the comment, and `-Dtest-report` keeps printing the curve. (4) The dance
+  agent's parts: 2 planned decisions where 8 were - every update outside pretraining trains the policy
+  (robot_bmpc.zig), so two policy updates still - 16 s (80.9); robot_bmpc_dance has no `test-` step of its own,
+  run through `test-robot_tests`. (5) The recovery probe's returns: its band table under `-Dtest-report` showed one
+  return in 144 pushes, at 2 m/s pushed left, none at 3 or 4 m/s - those two speeds dropped, 48 pushes, the same
+  return (rate 2.3999522, jerk 379.5532): 19 s (71.0). fmt, ast-check, the 60 rules clean on each.
+- Dec 6, 21:26: **The quick tier after T2b's five** (`zig build test test-times`, run here, 21:21:47 to 21:26:00):
+  4,365 tests passed but one, 243 skipped. The one: robot_lab's `startVerdict: a trainer that aborts ... (E11)`,
+  failed in robot_lab's run and in the engine's binary (its `refAllDecls` reaches it) - another session's work in
+  progress: robot_lab.zig written at 21:22:32, during the run, 25 lines uncommitted; that plan writes a step's
+  test red first. So `test-times` printed nothing (its runs' failure); the table from the times files: robot_tests
+  848 tests, 755.9 s (1,399.3 before), its longest shard 88.1 s (259.8); codecs 50.3 s in one process, sound 33.2,
+  robotgpu_tests 25.4, zimrnum 23.1, the engine's binary 19.9 s over 16 - every core busy, so each a little above
+  its solo time. The slowest tests now: the resident's statistics 43.2 s, the weighted PCA 37.6, the two-hand mixer
+  session 27.8, the chunk code 27.8, `track.judge` 26.5, the recovery probe 25.9, the kinematic flow 24.8. The
+  robot union done at 21:24:29; the last to finish, at 21:26:00, the engine's binary - ReleaseSafe through LLVM,
+  recompiled because a file it reaches changed: the quick tier's long pole now, D11's "measured next".
+- Dec 8, 08:39: **The engine's binary on the own backend too** (Simon: "Yes, try it"). build.zig: where its
+  binary is made, `test_mod.optimize = fast_tests_optimize` - before `addTest`, which names the step by it - and
+  `t.use_llvm = fastTestsLlvm(...)`; its module is made before the fast tier's options are read, so set there (the
+  old "ReleaseSafe, NOT Debug" comment kept, marked as history). Checked in the std source first: `Module.optimize`
+  and `Compile.use_llvm` are plain fields, and `Compile.create` reads the mode for the step's name. fmt, ast-check,
+  the 60 rules clean. `zig build test test-times`, run here (08:35:36 to 08:38:10, beside another session's
+  `flow-judge -j2`): GREEN, 4,970 tests (the E11 test green by then). The engine's binary compiled in 11 s (233 s
+  ReleaseSafe), robot_tests in 15 s; the engine's 2,528 tests 194.6 s in Debug over 16 shards, the longest 40.0 s
+  (19.9 s and 5.4 s ReleaseSafe). The whole tier about 2.5 minutes where the last took 4 min 13 s. Its longest:
+  robot_tests' shard 92.3 s, codecs 50.3 s in one process, the engine's 40.0 s, sound 33.2 s. Over the 1 s budget
+  193 tests, 1,046 s between them. The engine's slowest are other roots' tests it reaches by `refAllDecls` and runs
+  again: the mixer's two-hand session 27.9 s (and 27.9 s in sound's binary), the FBX test 16.8 s (17.8 s in
+  codecs'), vorbis 8.4 s - leaving out `sound.` and `codecs.` lost 53 tests on Dec 6, so a dedup needs the owners
+  to reach those tests first. Also: Simon committed the Dec 6 work at 18:33 and 21:06 (`fastTestsLlvm`, D11 in
+  HEAD); uncommitted since: `eigh`, T2b's tests, this.

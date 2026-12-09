@@ -26,6 +26,7 @@ const Spec = kit_mlp.Spec;
 const erfc = zm.erfc;
 const float = zm.float;
 const sqrt1_2 = zm.sqrt1_2;
+const pow = zm.pow;
 const expect = std.testing.expect;
 
 // -- The checks. A trainer is only worth building on if it computes what it claims. --
@@ -962,4 +963,61 @@ test "kit_mlp: networks as a file - a block comes back by its name and shape, an
     try expectError(error.NotANetworkFile, NetworkFile.readBlock(longer, "policy", &first_shape, &read_first));
     longer[0] = 'X';
     try expectError(error.NotANetworkFile, NetworkFile.hasBlock(longer[0..bytes.len], "policy"));
+}
+
+test "kit_mlp: networks as a file in bfloat16 - half the numbers' bytes, each read back its nearest bfloat16" {
+    // Numbers whose nearest bfloat16 is worked out by hand, each f32's top half rounded to the nearest and ties to the
+    // even: 1 and -2.5 exact; pi (0x40490FDB) down to 3.140625 (0x4049); 1 + 3/512 (0x3F80C000) up to 1 + 1/128
+    // (0x3F81); 1 + 1/256 (0x3F808000) a tie, to the even 1 (0x3F80); 0 itself.
+    const NetworkFile = kit_mlp.NetworkFile;
+    const numbers = [6]f32{ 1, -2.5, 3.14159274, 1.005859375, 1.00390625, 0 };
+    const nearest = [6]f32{ 1, -2.5, 3.140625, 1.0078125, 1, 0 };
+    const shape = [2]u32{ 2, 3 };
+    const blocks = [1]NetworkFile.Block{.{ .name = "flow", .shape = &shape, .numbers = &numbers }};
+    const whole: []u8 = try NetworkFile.encode(testing_allocator, &blocks);
+    defer testing_allocator.free(whole);
+    const halved: []u8 = try NetworkFile.encodeAs(testing_allocator, &blocks, .bfloat16);
+    defer testing_allocator.free(halved);
+    // Two bytes a number in place of four; the names, shapes and counts as they were.
+    try expectEqual(whole.len - 2 * numbers.len, halved.len);
+    var read: [6]f32 = undefined;
+    try NetworkFile.readBlock(halved, "flow", &shape, &read);
+    try expectEqualSlices(f32, &nearest, &read);
+    try expectEqual(@as(usize, 6), try NetworkFile.blockNumberCount(halved, "flow", &shape));
+    try expect(try NetworkFile.hasBlock(halved, "flow"));
+
+    // Numbers of every size from a millionth to a million, each read back within half a bfloat16 step of itself:
+    // 2^-8 of its size, bfloat16 keeping 8 bits of an f32's 24.
+    var many: [600]f32 = undefined;
+    var prng: Random.DefaultPrng = .init(5);
+    const random: Random = prng.random();
+    for (&many, 0..) |*number, place| {
+        const power: f32 = float(place % 13) - 6;
+        const sign: f32 = if (place % 2 == 0) 1 else -1;
+        number.* = sign * (1 + 9 * random.float(f32)) * pow(@as(f32, 10), power);
+    }
+    const many_shape = [1]u32{many.len};
+    const many_blocks = [1]NetworkFile.Block{.{ .name = "weights", .shape = &many_shape, .numbers = &many }};
+    const many_halved: []u8 = try NetworkFile.encodeAs(testing_allocator, &many_blocks, .bfloat16);
+    defer testing_allocator.free(many_halved);
+    var many_read: [600]f32 = undefined;
+    try NetworkFile.readBlock(many_halved, "weights", &many_shape, &many_read);
+    const half_step_share: f32 = 1.0 / 256.0;
+    var largest_share: f32 = 0;
+    for (many, many_read) |written, read_number| {
+        const share: f32 = @abs(read_number - written) / @abs(written);
+        largest_share = @max(largest_share, share);
+    }
+    try expect(largest_share <= half_step_share);
+    // Bfloat16 indeed, not the f32 under another name: some number moved.
+    try expect(largest_share > 0);
+
+    // Refused as an f32 file is: another shape, another count of numbers, bytes cut short.
+    var untouched = [6]f32{ 11, 12, 13, 14, 15, 16 };
+    const other_shape = [2]u32{ 3, 2 };
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(halved, "flow", &other_shape, &untouched));
+    try expectError(error.BlockShapeDiffers, NetworkFile.readBlock(halved, "flow", &shape, untouched[0..5]));
+    const cut_short: []const u8 = halved[0 .. halved.len - 1];
+    try expectError(error.NotANetworkFile, NetworkFile.readBlock(cut_short, "flow", &shape, &untouched));
+    try expectEqualSlices(f32, &.{ 11, 12, 13, 14, 15, 16 }, &untouched);
 }

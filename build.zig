@@ -8524,9 +8524,30 @@ pub fn build(b: *std.Build) void {
         .{
             // Draw a density and watch the noise flow into it: the exact flow matching field in closed form, then
             // counting, then the GPU learning kit's flow matching and mean flow (src/notes/zimrnum_flow_plan.md).
-            // Today the page's first stage (S1): no kernels until S2.
+            // Since S2b the network trains on the GPU; the CPU's job comes at S2c, the mean flow at S3.
             .name = "zimrnum_flow",
             .title = "zimr - zimrnum flow",
+            .compute_kernels = &.{
+                .{
+                    .basename = "zn_mlp",
+                    .source_path = "src/gpu/zn_mlp.zig",
+                    // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
+                    .wants_robot = true,
+                    // The kernels the page's GPU runs - its `gpu_kernel_names`, which embeds each one's translation:
+                    // zimrnum_fit's dense path, loss and both optimisers, and the pairs' kernel, `line_flow_rows`.
+                    .entries = &.{
+                        "dense_fwd_tiled",
+                        "act_bwd",
+                        "dense_bwd_w_tiled",
+                        "dense_bwd_x_tiled",
+                        "mse_bwd",
+                        "mse_value",
+                        "adam",
+                        "sgd",
+                        "line_flow_rows",
+                    },
+                },
+            },
         },
         .{
             // The zimrnum GPU spike: one elementwise kernel, checked in-page against the CPU
@@ -10012,6 +10033,59 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
+    // test-zimrnum-flow-network and test-zimrnum-flow-learning: zimrnum_flow's trainer
+    // (`examples/zimrnum_flow/network.zig`) on the GPU learning kit's CPU twin
+    // (`examples/zimrnum_flow/network_tests.zig`; src/notes/zimrnum_flow_plan.md, S2b-ii) - the grid's chunks, a
+    // quick check, and the network learning the Gaussian preset's field and loss floor, some 15 s of the twin in
+    // Debug: past a quick test's second (test_build_everything_plan.md, 9c), so in the slow tier,
+    // `test-everything`. One file, a compile each, filtered to its check by name (`-Dtest-filter`, given, stands in
+    // for both names). Built as test-zimrnum-fit is, from the modules a job's kernel wasm is built from
+    // (`JobKernelModules`), so that the trainer runs on the twin as the page's CPU job will (S2c). Debug: the
+    // networks are small, so the compile is most of a quick check's wait.
+    {
+        const flow_network_modules: JobKernelModules = .create(
+            b,
+            native_target,
+            .Debug,
+            build_opts_kernel,
+            build_opts_zm,
+        );
+        const flow_network_test_mod: *Module = flow_network_modules.kernelsModule(
+            b,
+            b.path("examples/zimrnum_flow/network_tests.zig"),
+        );
+        const FlowNetworkCheck = struct {
+            step_name: []const u8,
+            description: []const u8,
+            /// A part of the name of the test the step runs.
+            test_name_part: []const u8,
+            tier: CheckTier,
+        };
+        const flow_network_checks = [_]FlowNetworkCheck{
+            .{
+                .step_name = "test-zimrnum-flow-network",
+                .description = "zimrnum_flow's trainer on the GPU learning kit's CPU twin: the grid's chunks",
+                .test_name_part = "each batch reads the grid's next chunk",
+                .tier = .quick_tests,
+            },
+            .{
+                .step_name = "test-zimrnum-flow-learning",
+                .description = "zimrnum_flow's network learning the Gaussian's field and loss floor on the kit's twin",
+                .test_name_part = "learning the Gaussian",
+                .tier = .everything,
+            },
+        };
+        for (flow_network_checks) |check| {
+            const flow_network_test: *Compile = b.addTest(.{ .root_module = flow_network_test_mod });
+            const name_part: []const u8 = test_filter orelse check.test_name_part;
+            flow_network_test.filters = b.allocator.dupe([]const u8, &.{name_part}) catch @panic("OOM");
+            const flow_network_test_run: *Run = b.addRunArtifact(flow_network_test);
+            const check_place: CheckPlace = .{ .tier = check.tier };
+            const flow_network_test_step: *Step = steps.check(check.step_name, check.description, check_place);
+            flow_network_test_step.dependOn(&flow_network_test_run.step);
+        }
+    }
+
     // goban-arena: two settings of goban's computer opponent play each other - the `arena:` tests at the end of
     // `examples/goban/goban.zig` - and the score is printed. ReleaseFast, since a match is a hundred games of searches;
     // on demand, like bmpc-cartpole, since a match takes minutes.
@@ -10709,7 +10783,8 @@ pub fn build(b: *std.Build) void {
         const test_mod: *Module = b.createModule(.{
             .root_source_file = b.path(tf),
             .target = native_target,
-            // -- ** ReleaseSafe, NOT Debug --
+            // -- ** ReleaseSafe, NOT Debug - until Dec 8: its mode is set again where its binary is made, the fast
+            // tier's (D11). Why it was ReleaseSafe, in one process, before T2a spread it over the cores: --
             //
             // Both keep every safety check - bounds, overflow, undefined reads - which is what
             // matters: the `deriv_cdof_dot` overflow that a ReleaseFast probe wrote straight
@@ -11076,12 +11151,19 @@ pub fn build(b: *std.Build) void {
         // tests spread over them; `-Dtest-filter` chosen when the binary runs, so a new filter costs no compile; and
         // every process's times written for `test-times`. The tests are the same; only who runs them changed.
         const engine_stem: []const u8 = std.fs.path.stem(tf);
+        // ITS BUILD IS THE FAST ROOTS' (D11; the engine's binary too since Dec 8): Debug by default, on Zig's own
+        // backend where it is verified (`fastTestsLlvm`); ReleaseSafe under `-Dslow-tests`; `-Dtest-optimize` and
+        // `-Dtest-llvm` win. Its module was made above, before the fast tier's options are read, so its mode is set
+        // here - before `addTest`, which names the step by it. ReleaseSafe, it recompiled in 233 s whenever a file it
+        // reaches changed: the quick tier's long pole once the fast roots compiled in seconds (Dec 6, 21:26).
+        test_mod.optimize = fast_tests_optimize;
         const t: *Compile = b.addTest(.{
             // Named for its root, as the fast roots' binaries are, so the build's progress says which is compiling.
             .name = engine_stem,
             .root_module = test_mod,
             .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
         });
+        t.use_llvm = fastTestsLlvm(llvm_option, fast_tests_optimize, native_target);
         const engine_shards: u32 = if (train_chunk) 1 else @max(1, test_shards);
         const engine_run_wiring: FastRunWiring = .{
             .shards = engine_shards,

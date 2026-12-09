@@ -1,3 +1,4 @@
+// OBSOLETE (Dec 6, Simon: every night starts from scratch - no start_from; robotgpu_plan.md V64). Kept as a record.
 // THE NINTH NIGHT's CONTINUATION (Dec 6; Simon, through another session): the night's flow (`01_lafan_flow.zon`)
 // trained on for some two and a half hours, so that the morning compares the flow at eight hours with the flow at ten
 // and a half. Its autoencoder taken as it is and trained no further (`start_from`); its flow from the night's weights,

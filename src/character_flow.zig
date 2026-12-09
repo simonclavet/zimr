@@ -2757,6 +2757,19 @@ pub fn addTransitions(
     }
 }
 
+/// HOW HIGH A PLANTED TOE MAY STAND over its motion's floor, metres (`plantedWeight`): Ling et al.'s foot-skating
+/// rule, the one the literature's tables use - and the judge's (`flow_judge.planted_height_cm`).
+const toe_planted_height: f32 = 0.025;
+
+/// HOW PLANTED A TOE IS at `height` metres over its motion's floor: 1 on the floor or under it, 0 at
+/// `toe_planted_height` and over, and 2 - 2^(h/H) between.
+fn plantedWeight(height: f32) f32 {
+    const is_on_floor: bool = height <= 0;
+    const is_past_bar: bool = height >= toe_planted_height;
+    const weight_between: f32 = 2 - @exp2(height / toe_planted_height);
+    return if (is_on_floor) 1 else if (is_past_bar) 0 else weight_between;
+}
+
 /// A MOTION's MEASURES - those the Control Operators paper reads off a model's raw output (its Table 1) - summed over
 /// the frames of one motion or several (`addMotion`), read as means:
 ///
@@ -2767,10 +2780,15 @@ pub fn addTransitions(
 ///                     averaged over the joints and the frames: the shake a smooth motion has little of
 ///                     (`jitterCentimetres`)
 ///     the hips        their lowest and highest height, in metres: a fall, or a float
+///     slip by height  a toe's horizontal displacement a frame weighted by how near its motion's floor it stands, in
+///                     centimetres a toe-frame (`heightSlipCentimetres`), and the planted share it weighs
+///                     (`heightPlantedShare`): the literature's foot skating, no contact flag read
 ///
 /// A motion's contacts are its own - a generated pose's contact numbers above one half, as the paper takes its
-/// predicted labels - so the slip is counted on the frames the motion itself says a toe is planted. The same sums
-/// over the data's own motion (`Motion.ofRange`) are what a generated motion's are read against.
+/// predicted labels - so the foot slip is counted on the frames the motion itself says a toe is planted, and a
+/// rollout whose flags are wrong is read wrong by it (Dec 8: the ninth night's A, 26 times the takes' by its flags, 3
+/// by its toes' height); the slip by height reads the toes alone. The same sums over the data's own motion
+/// (`Motion.ofRange`) are what a generated motion's are read against.
 pub const MotionMeasures = struct {
     /// The toes' horizontal displacements summed over their contact frames, in metres; those frames; and every toe's
     /// frames, contact or not - each from a motion's second frame on, the first having no displacement.
@@ -2782,6 +2800,13 @@ pub const MotionMeasures = struct {
     acceleration_terms: u64 = 0,
     lowest_hips: f32 = inf_f32,
     highest_hips: f32 = -inf_f32,
+    /// THE TOES' SLIP BY THEIR HEIGHT (`plantedWeight`; the judge's `ToeSlip`): each toe's step across the floor
+    /// weighted by how near its motion's floor it stands, summed in metres; the weights summed; and the toe-frames
+    /// read. No contact flag is read: a rollout's are the flow's own guesses, and a swing flagged planted is a slip in
+    /// `slip_metres` (Dec 8, the flow plan's journal: A's 26 times the takes' by its flags, 3 by its toes' height).
+    height_slip_metres: f64 = 0,
+    height_planted_weight: f64 = 0,
+    height_toe_frames: u64 = 0,
 
     /// `motion`'s frames added to the sums: each frame's bones placed in the world by forward kinematics over
     /// `parents` (its prepared skeleton's), each toe's displacement from the frame before read at `toe_bones`
@@ -2822,6 +2847,9 @@ pub const MotionMeasures = struct {
         // Three frames' global positions, the oldest overwritten by the newest: a second difference reads all three.
         const positions: []Vec = try gpa.alloc(Vec, 3 * bone_count);
         defer gpa.free(positions);
+        // Every frame's two toes, for their slip by their height once the motion's floor is known (`addToesByHeight`).
+        const toe_places: []Vec = try gpa.alloc(Vec, 2 * motion.frame_count);
+        defer gpa.free(toe_places);
         const rotations: []Quat = try gpa.alloc(Quat, bone_count);
         defer gpa.free(rotations);
         const hips: usize = 1;
@@ -2831,6 +2859,8 @@ pub const MotionMeasures = struct {
             const local_rotations: []const Quat = motion.local_rotations[first..][0..bone_count];
             const current: []Vec = positions[(frame % 3) * bone_count ..][0..bone_count];
             forwardKinematics(parents, local_positions, local_rotations, current, rotations);
+            toe_places[2 * frame] = current[toe_bones[0]];
+            toe_places[2 * frame + 1] = current[toe_bones[1]];
             const is_counted: bool = if (counted) |counted_frames| counted_frames[frame] else true;
             if (!is_counted) {
                 continue;
@@ -2864,6 +2894,45 @@ pub const MotionMeasures = struct {
                 measures.acceleration_terms += 1;
             }
         }
+        try measures.addToesByHeight(gpa, toe_places, counted);
+    }
+
+    /// THE TOES' SLIP BY THEIR HEIGHT over a motion whose toes stood at `toe_places` ([frame][left, right]): its floor
+    /// the median of its lower toe's height over every frame - a walk or a run keeps a foot down most of the time, a
+    /// body lying keeps its toes on the floor - and each counted frame's toe steps from the frame before weighted by
+    /// how planted they stand (`plantedWeight`). Scratch from `gpa`, freed before the return.
+    fn addToesByHeight(
+        measures: *MotionMeasures,
+        gpa: Allocator,
+        toe_places: []const Vec,
+        counted: ?[]const bool,
+    ) !void {
+        const frame_count: usize = toe_places.len / 2;
+        if (frame_count < 2) {
+            return;
+        }
+        const lower_heights: []f32 = try gpa.alloc(f32, frame_count);
+        defer gpa.free(lower_heights);
+        for (lower_heights, 0..) |*height, frame| {
+            height.* = @min(toe_places[2 * frame][1], toe_places[2 * frame + 1][1]);
+        }
+        sort(f32, lower_heights, {}, ascending(f32));
+        const floor_height: f32 = lower_heights[frame_count / 2];
+        for (1..frame_count) |frame| {
+            const is_counted: bool = if (counted) |counted_frames| counted_frames[frame] else true;
+            if (!is_counted) {
+                continue;
+            }
+            for (0..2) |side| {
+                const now: Vec = toe_places[2 * frame + side];
+                const step: Vec = now - toe_places[2 * (frame - 1) + side];
+                const step_across: f32 = @sqrt(step[0] * step[0] + step[2] * step[2]);
+                const weight: f32 = plantedWeight(now[1] - floor_height);
+                measures.height_slip_metres += weight * step_across;
+                measures.height_planted_weight += weight;
+                measures.height_toe_frames += 1;
+            }
+        }
     }
 
     /// `other`'s sums added to these: the measures of every motion either was given.
@@ -2875,6 +2944,27 @@ pub const MotionMeasures = struct {
         measures.acceleration_terms += other.acceleration_terms;
         measures.lowest_hips = @min(measures.lowest_hips, other.lowest_hips);
         measures.highest_hips = @max(measures.highest_hips, other.highest_hips);
+        measures.height_slip_metres += other.height_slip_metres;
+        measures.height_planted_weight += other.height_planted_weight;
+        measures.height_toe_frames += other.height_toe_frames;
+    }
+
+    /// The toes' slip by their height (`height_slip_metres`), centimetres a toe-frame - every toe-frame counted,
+    /// planted or not, as the literature's tables count it; 0 where none was read.
+    pub fn heightSlipCentimetres(measures: MotionMeasures) f64 {
+        if (measures.height_toe_frames == 0) {
+            return 0;
+        }
+        const slip_centimetres: f64 = measures.height_slip_metres * centimetres_per_metre;
+        return slip_centimetres / float64(measures.height_toe_frames);
+    }
+
+    /// The share of the toe-frames planted by their height, by their weights (`plantedWeight`).
+    pub fn heightPlantedShare(measures: MotionMeasures) f64 {
+        if (measures.height_toe_frames == 0) {
+            return 0;
+        }
+        return measures.height_planted_weight / float64(measures.height_toe_frames);
     }
 
     /// A planted toe's mean slip a frame, in centimetres; 0 where no toe was ever planted.
@@ -3211,6 +3301,58 @@ pub const RiseGoal = struct {
     }
 };
 
+/// THE STATE A FLOW IS ASKED TO HOLD (Simon, Dec 8: "a drop down for dancing or being on the ground and normal";
+/// robotgpu_plan.md KL): upright - standing, walking, running, rising; on the ground - falling, lying, crawling; or
+/// dancing. One-hot in the flow's goal row after the rise goal (`FlowGoal`); each frame of the takes is given its own
+/// (`writeBodyStates`).
+pub const BodyState = enum(u8) {
+    normal,
+    ground,
+    dance,
+
+    /// How many states there are: the one-hot's numbers.
+    pub const count: usize = @typeInfo(BodyState).@"enum".field_names.len;
+
+    /// The state as the goal row holds it: 1 at its own place, 0 at the others'.
+    pub fn oneHot(state: BodyState) [count]f32 {
+        var numbers: [count]f32 = @splat(0);
+        numbers[@backingInt(state)] = 1;
+        return numbers;
+    }
+};
+
+/// THE FLOW's GOAL ROW (`zn_mlp.flow_goal_width`): the rise goal's numbers (`RiseGoal`), then the state asked, one-hot
+/// (`BodyState`). All zero: the free flow, as a training row whose goal was dropped.
+pub const FlowGoal = struct {
+    /// The goal's numbers.
+    pub const width: usize = RiseGoal.width + BodyState.count;
+    /// Where the state begins in the row.
+    pub const state_column: usize = RiseGoal.width;
+    /// No goal: the free flow.
+    pub const none: [width]f32 = @splat(0);
+
+    /// The goal of a rollout asked to rise as `rise` says (`RiseGoal.ofSeconds`; `RiseGoal.none`, not to) and to hold
+    /// `state` (null, none).
+    pub fn of(rise: [RiseGoal.width]f32, state: ?BodyState) [width]f32 {
+        var numbers: [width]f32 = none;
+        numbers[0..RiseGoal.width].* = rise;
+        if (state) |asked| {
+            numbers[state_column..][0..BodyState.count].* = asked.oneHot();
+        }
+        return numbers;
+    }
+
+    /// The goal of a rollout asked to hold `state`, with no countdown to a rise.
+    pub fn ofState(state: BodyState) [width]f32 {
+        return of(RiseGoal.none, state);
+    }
+
+    /// The goal of a rollout asked to rise as `rise` says (`RiseGoal.ofSeconds`), with no state asked.
+    pub fn ofRise(rise: [RiseGoal.width]f32) [width]f32 {
+        return of(rise, null);
+    }
+};
+
 /// HOW A TABLE's FRAMES WERE GIVEN THEIR GOALS (`writeRiseGoals`): counting down to a rise, already up and staying up,
 /// or none.
 pub const RiseGoalCounts = struct {
@@ -3221,7 +3363,8 @@ pub const RiseGoalCounts = struct {
 
 /// THE RISE GOALS OF A FLOW's TABLE (`RiseGoal`): for frames whose heads are `heights` - the ranges' frames one after
 /// another (`rangesHeadHeights`), each range `range_counts` frames long, `frame_seconds` apart - each frame's goal
-/// into `out_goals` ([frame][goal]), read within its own range: a range's frames after its last are not the take's
+/// into `out_goals` ([frame][goal], `FlowGoal`'s whole rows: the rise goal, no state asked - `writeBodyStates` gives
+/// the states), read within its own range: a range's frames after its last are not the take's
 /// to give, so a rise the range does not show held to its end is no goal. Each range is walked backwards with two
 /// things carried: how many frames from here on the head stays up without a break, and the nearest frame from here on
 /// that is up and stays up for the hold - the steady rise each frame counts down to.
@@ -3234,7 +3377,7 @@ pub fn writeRiseGoals(
     frame_seconds: f32,
     out_goals: []f32,
 ) RiseGoalCounts {
-    const width: usize = RiseGoal.width;
+    const width: usize = FlowGoal.width;
     assertf(out_goals.len == heights.len * width, @src(), "{d} numbers for the goals of {d} frames", .{
         out_goals.len,
         heights.len,
@@ -3256,24 +3399,127 @@ pub fn writeRiseGoals(
             if (up_run > hold_frames) {
                 steady_rise = row;
             }
-            const goal_numbers: *[RiseGoal.width]f32 = out_goals[row * width ..][0..width];
+            const goal_numbers: *[FlowGoal.width]f32 = out_goals[row * width ..][0..width];
             const rise_row: usize = steady_rise orelse {
-                goal_numbers.* = RiseGoal.none;
+                goal_numbers.* = FlowGoal.none;
                 counts.none += 1;
                 continue;
             };
             const seconds: f32 = float(rise_row - row) * frame_seconds;
             if (seconds > goal.cap_seconds) {
-                goal_numbers.* = RiseGoal.none;
+                goal_numbers.* = FlowGoal.none;
                 counts.none += 1;
                 continue;
             }
-            goal_numbers.* = .{ seconds / goal.cap_seconds, 1 };
+            goal_numbers.* = FlowGoal.ofRise(.{ seconds / goal.cap_seconds, 1 });
             if (rise_row == row) {
                 counts.up += 1;
             } else {
                 counts.rising += 1;
             }
+        }
+        range_first = range_end;
+    }
+    assertf(range_first == heights.len, @src(), "{d} heights for the ranges' {d} frames", .{
+        heights.len,
+        range_first,
+    });
+    return counts;
+}
+
+/// HOW A TABLE's FRAMES WERE GIVEN THEIR STATES (`writeBodyStates`): the frames of each state, in `BodyState`'s order.
+pub const BodyStateCounts = struct {
+    frames: [BodyState.count]usize = @splat(0),
+};
+
+/// One range's states (`writeBodyStates`), its heads at `heights`, into `out_states`: walked backwards, carrying the
+/// state settled at or after each frame, and writing it `lead_frames` back.
+fn writeRangeStates(
+    heights: []const f32,
+    risen_height: f32,
+    hold_frames: usize,
+    lead_frames: usize,
+    out_states: []BodyState,
+) void {
+    var up_run: usize = 0;
+    var down_run: usize = 0;
+    var settled: ?BodyState = null;
+    var last_settled: ?BodyState = null;
+    var last_settled_row: usize = 0;
+    var row: usize = heights.len;
+    while (row > 0) {
+        row -= 1;
+        const is_up: bool = heights[row] >= risen_height;
+        up_run = if (is_up) up_run + 1 else 0;
+        down_run = if (is_up) 0 else down_run + 1;
+        // Up, or down, for this frame and the hold's frames after it: settled.
+        const settles_up: bool = up_run > hold_frames;
+        const settles_down: bool = down_run > hold_frames;
+        const settles: bool = settles_up or settles_down;
+        if (settles) {
+            const state: BodyState = if (settles_up) .normal else .ground;
+            settled = state;
+            if (last_settled == null) {
+                last_settled = state;
+                last_settled_row = row;
+            }
+        }
+        const has_frame_back: bool = row >= lead_frames;
+        if (settled) |state| {
+            if (has_frame_back) {
+                out_states[row - lead_frames] = state;
+            }
+        }
+    }
+    // The frames whose look reaches past the last settled frame - a range never settled, every frame - take its state.
+    const tail_state: BodyState = last_settled orelse .normal;
+    const tail_first: usize = if (last_settled == null) 0 else (last_settled_row + 1) -| lead_frames;
+    @memset(out_states[tail_first..], tail_state);
+}
+
+/// THE STATES OF A FLOW's TABLE (`BodyState`; robotgpu_plan.md KL2): for frames whose heads are `heights` - the ranges'
+/// frames one after another (`rangesHeadHeights`), each range `range_counts` frames long, `frame_seconds` apart - each
+/// frame's state into `out_states`. A dance range's every frame is dance (`range_is_dance`). Any other range's frame
+/// takes the state its head next SETTLES in, looked for from `lead_seconds` after it: settled up where the head stays
+/// at the rise's height (`GetUpProbe.rise_share` of `standing_head`, as the rise goal reads it) for that frame and
+/// `hold_seconds` after it, settled down where it stays under it as long - up normal, down ground. So a fall's frames
+/// are ground from a little before the head goes down, and a rise's normal from a little before it is up: a lying
+/// frame is asked normal where its actor is about to rise, and asked normal, a lying body has seen how a rise begins.
+/// The frames whose look reaches past the range's last settled frame take its state; a range never settled is normal.
+pub fn writeBodyStates(
+    heights: []const f32,
+    range_counts: []const usize,
+    range_is_dance: []const bool,
+    standing_head: f32,
+    probe: GetUpProbe,
+    hold_seconds: f32,
+    lead_seconds: f32,
+    frame_seconds: f32,
+    out_states: []BodyState,
+) BodyStateCounts {
+    const sizes_agree: bool = out_states.len == heights.len and range_is_dance.len == range_counts.len;
+    assertf(sizes_agree, @src(), "{d} states for {d} frames, {d} dance flags for {d} ranges", .{
+        out_states.len,
+        heights.len,
+        range_is_dance.len,
+        range_counts.len,
+    });
+    const risen_height: f32 = probe.rise_share * standing_head;
+    const hold_frames: usize = @round(hold_seconds / frame_seconds);
+    const lead_frames: usize = @round(lead_seconds / frame_seconds);
+    var counts: BodyStateCounts = .{};
+    var range_first: usize = 0;
+    for (range_counts, range_is_dance) |range_count, is_dance| {
+        const range_end: usize = range_first + range_count;
+        const range_states: []BodyState = out_states[range_first..range_end];
+        if (is_dance) {
+            @memset(range_states, .dance);
+        } else {
+            const range_heights: []const f32 = heights[range_first..range_end];
+            writeRangeStates(range_heights, risen_height, hold_frames, lead_frames, range_states);
+        }
+        for (range_states) |state| {
+            counts.frames[@backingInt(state)] += 1;
         }
         range_first = range_end;
     }
@@ -3731,7 +3977,7 @@ test "rise goals: a countdown to the steady rise, up once there, none past the c
     for (heights[third_first..], 0..) |*height, frame| {
         height.* = if (frame >= 30 and frame < 40) 0.5 else standing_head;
     }
-    var goals: [heights.len * RiseGoal.width]f32 = undefined;
+    var goals: [heights.len * FlowGoal.width]f32 = undefined;
     const counts: RiseGoalCounts =
         writeRiseGoals(&heights, &range_counts, standing_head, probe, goal, frame_seconds, &goals);
     const Expected = struct { row: usize, countdown: f32, mask: f32 };
@@ -3754,9 +4000,12 @@ test "rise goals: a countdown to the steady rise, up once there, none past the c
         .{ .row = third_first + 40, .countdown = 0, .mask = 1 },
     };
     for (expected) |row_goal| {
-        const numbers: []const f32 = goals[row_goal.row * RiseGoal.width ..][0..RiseGoal.width];
+        const numbers: []const f32 = goals[row_goal.row * FlowGoal.width ..][0..FlowGoal.width];
         try expectApproxEqAbs(row_goal.countdown, numbers[0], 1.0e-5);
         try expectEqual(row_goal.mask, numbers[1]);
+        // No state asked: the rise goal's rows leave it to `writeBodyStates`.
+        const no_state: [BodyState.count]f32 = @splat(0);
+        try expectEqualSlices(f32, &no_state, numbers[FlowGoal.state_column..]);
     }
     // Every frame counted once: range 1 has 83 rising, 67 up, 60 none at its end; range 2 has 60 none from the cap,
     // 240 rising, 60 up, 60 none at its end; range 3 has 30 up-but-stumbling and 10 down rising, 60 up, 60 none.
@@ -3768,6 +4017,34 @@ test "rise goals: a countdown to the steady rise, up once there, none past the c
     try expectEqual([2]f32{ 0.5, 1 }, goal.ofSeconds(2));
     try expectEqual([2]f32{ 1, 1 }, goal.ofSeconds(9));
     try expectApproxEqAbs(@as(f32, 1.0 / 240.0), goal.countdownStep(frame_seconds), 1.0e-9);
+}
+
+test "body states: a fall ground before the head goes down, a rise normal before it is up, a dance all dance (KL2)" {
+    // Ten frames a second, a hold of three frames and a look two frames on; the head risen at 0.8 of a standing 1.
+    // One range stands six frames, falls (frame 6 already under the risen height), lies six, rises at frame 13 and
+    // stands six; a dance range; a range too short to settle.
+    const frame_seconds: f32 = 0.1;
+    const probe: GetUpProbe = .{ .rise_share = 0.8 };
+    const stand = [_]f32{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    const fall_and_lie = [_]f32{ 0.5, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2 };
+    const rise = [_]f32{0.6};
+    const heights = stand ++ fall_and_lie ++ rise ++ stand ++ [_]f32{ 0.3, 0.3, 0.3 } ++ [_]f32{ 0.1, 0.1 };
+    const range_counts = [_]usize{ 20, 3, 2 };
+    const range_is_dance = [_]bool{ false, true, false };
+    var states: [heights.len]BodyState = undefined;
+    const counts: BodyStateCounts =
+        writeBodyStates(&heights, &range_counts, &range_is_dance, 1.0, probe, 0.3, 0.2, frame_seconds, &states);
+    // Frames 3 to 5 stand but fall within the hold: they settle with the lying frames, and the look takes ground two
+    // frames further back - from frame 1. Frames 11 to 13 lie but rise within the hold: normal from frame 9. The
+    // standing frames past the last settled one (frame 16) take its state.
+    const first_range = [_]BodyState{.normal} ++ @as([8]BodyState, @splat(.ground)) ++
+        @as([11]BodyState, @splat(.normal));
+    const expected = first_range ++ @as([3]BodyState, @splat(.dance)) ++ @as([2]BodyState, @splat(.normal));
+    try expectEqualSlices(BodyState, &expected, &states);
+    try expectEqual([BodyState.count]usize{ 14, 8, 3 }, counts.frames);
+    // The goal row: the rise goal's two numbers, then the state one-hot.
+    try expectEqual([FlowGoal.width]f32{ 0, 0, 0, 1, 0 }, FlowGoal.ofState(.ground));
+    try expectEqual([FlowGoal.width]f32{ 0.5, 1, 0, 0, 0 }, FlowGoal.ofRise(.{ 0.5, 1 }));
 }
 
 test "carryIntoTake: the follow placed where the lead ends, the lead's last pose fading into it" {
@@ -4601,10 +4878,17 @@ test "MotionMeasures: the walk's own, a motion standing still, and a planted toe
     const jitter: f64 = walk_measures.jitterCentimetres();
     try expect(jitter > 0.01 and jitter < 0.2);
     try expect(walk_measures.lowest_hips > 0.7 and walk_measures.highest_hips < 0.9);
+    // By the toes' height, no flag read: the walk's steps weighed by how near the floor its toes stand - little
+    // slides (the night's takes, all of them: 0.142 cm a toe-frame by the judge's same rule), and some of its
+    // toe-frames planted, not all.
+    try expect(walk_measures.heightSlipCentimetres() < 0.5);
+    const planted_share: f64 = walk_measures.heightPlantedShare();
+    try expect(planted_share > 0.1 and planted_share < 1);
     // Added twice, the same means.
     var doubled: MotionMeasures = walk_measures;
     doubled.addMeasures(walk_measures);
     try expectApproxEqAbs(walk_measures.footSlipCentimetres(), doubled.footSlipCentimetres(), 1.0e-9);
+    try expectApproxEqAbs(walk_measures.heightSlipCentimetres(), doubled.heightSlipCentimetres(), 1.0e-9);
     try expectEqual(2 * walk_measures.contact_frames, doubled.contact_frames);
     // The first frame held: nothing slides, nothing shakes, the hips at one height.
     const bone_count: usize = motion.bone_count;
@@ -4619,6 +4903,7 @@ test "MotionMeasures: the walk's own, a motion standing still, and a planted toe
     try expectEqual(@as(f64, 0), still_measures.footSlipCentimetres());
     try expectEqual(@as(f64, 0), still_measures.jitterCentimetres());
     try expectEqual(@as(f64, 1), still_measures.contactShare());
+    try expectEqual(@as(f64, 0), still_measures.heightSlipCentimetres());
     try expectEqual(still_measures.lowest_hips, still_measures.highest_hips);
     // The held pose carried along x a centimetre a frame, both toes planted: a centimetre of slip a frame, and at a
     // steady pace no jitter.
@@ -4631,6 +4916,10 @@ test "MotionMeasures: the walk's own, a motion standing still, and a planted toe
     try sliding_measures.addMotion(gpa, motion, skeleton.parents, toe_bones);
     try expectApproxEqAbs(@as(f64, 1), sliding_measures.footSlipCentimetres(), 1.0e-3);
     try expect(sliding_measures.jitterCentimetres() < 1.0e-3);
+    // By the toes' height: the lower toe stands on the held pose's floor - wholly planted, a centimetre a frame - and
+    // the other as near as it stands, so between half a centimetre a toe-frame and one.
+    const sliding_by_height: f64 = sliding_measures.heightSlipCentimetres();
+    try expect(sliding_by_height > 0.5 - 1.0e-3 and sliding_by_height < 1 + 1.0e-3);
 }
 
 /// Geno's bind pose as a capture: the floor's heights for the feet (`FeetRig.ofSkeleton`).

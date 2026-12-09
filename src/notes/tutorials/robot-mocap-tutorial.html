@@ -12388,6 +12388,10 @@ with 3 - which is why the kernels' refusal is 4.</p>
 /// trainer never gives is the machine's fault, as is a failure whose status does not name the run's own.
 pub fn startVerdict(exit_code: ?u8, state_after: ?RunState) StartVerdict {
     const code: u8 = exit_code orelse return .failed_machine;
+    const has_aborted: bool = code == TrainerExit.aborted_code;
+    if (has_aborted) {
+        return .panicked;
+    }
     const exit: TrainerExit = TrainerExit.fromCode(code) orelse return .failed_machine;
     return switch (exit) {
         .finished =&gt; if (state_after == .stopped) .stopped else .finished,
@@ -25013,9 +25017,10 @@ pub const Params = extern struct {
     // -- THE FORWARD ALONG A DIRECTION (`dense_fwd_tiled`, `dense_fwd_tensor`; `forwardInput`, `blockedStart`): 1
     // where the blocked forward computes its linear part's move along its inputs' move - no bias, each input's move
     // times the input affine's scale alone - its activation then linear (`act`, the caller's); 0, the forward itself.
-    // The simple `dense_fwd` does not read it. Then three words. 16 bytes.
+    // The simple `dense_fwd` does not read it. Then THE LINE FLOW's PAIRING (`line_flow_rows`): 1 where a noise is
+    // paired with its own landing, 0 where with a draw of its own. Then two words. 16 bytes.
     dense_along_direction: u32 = 0,
-    _p44: u32 = 0,
+    line_flow_sorted: u32 = 0,
     _p45: u32 = 0,
     _p46: u32 = 0,
     // -- THE MEAN FLOW (`code_flow_rows`, `mean_flow_boundary`, `mean_flow_tangent_rows`, `mean_flow_gradient`,
@@ -26469,6 +26474,13 @@ pub const Spec = struct {
     act: DenseActivation = .relu,
     /// Examples per step. Every buffer is sized for this, so it is fixed for the network's life.
     rows: u32 = 256,
+    /// Rows of a FORWARD-ONLY application beside the training one (`setFieldInputs`, `recordFieldForward`,
+    /// `requestFieldOutputs`): the network read on inputs of the caller's choosing - zimrnum_flow's grid of the field
+    /// it has learned - in the same submission as the training, the batch untouched. 0, the default, reserves nothing.
+    field_rows: u32 = 0,
+    /// Floats of acts kept for a table of the caller's own (`KitMlp.table_offset`), which its own kernels read -
+    /// zimrnum_flow's quantile table, through which its rows' kernel draws. 0, the default, reserves nothing.
+    table_floats: u32 = 0,
     /// How large the OUTPUT layer starts, as a uniform range around zero. One leaves it alone.
     ///
     /// A residual policy wants this tiny. Its job is to correct an open-loop controller that is
@@ -30797,8 +30809,66 @@ none.</p>
 /// Every count and every shape number is a u32, every number an f32, little-endian. A block's numbers are whatever its
 /// writer lays out under its name - a kit network's parameters in the kit's own order (`KitNetwork.paramsStart` to
 /// `paramsEnd`), say. The file knows names, shapes and counts, and nothing of networks.
+///
+/// THE SAME FILE IN BFLOAT16 ("ZNETB001", `NumberFormat.bfloat16`): every number the top half of its f32, rounded to
+/// the nearest (`zm.floatToBfloat16`) - half the bytes, each number within 2^-8 of itself, for networks sent where
+/// bytes cost (a page's flow, `robot_lab.PageFlowFile`). It is read as the f32 file is, each number widened back to
+/// an f32 (`zm.bfloat16ToFloat`): every reader takes either.
 pub const NetworkFile = struct {
     pub const magic: *const [8]u8 = "ZNETS001";
+    pub const bfloat16_magic: *const [8]u8 = "ZNETB001";
+
+    /// HOW A FILE's NUMBERS ARE WRITTEN: whole, as f32; or as bfloat16, the top half of each f32 rounded to the nearest
+    /// - two bytes a number in place of four.
+    pub const NumberFormat = enum {
+        float32,
+        bfloat16,
+
+        /// The file's first bytes, which say its format.
+        fn magicOf(format: NumberFormat) *const [8]u8 {
+            return switch (format) {
+                .float32 =&gt; magic,
+                .bfloat16 =&gt; bfloat16_magic,
+            };
+        }
+
+        /// The bytes of one number.
+        fn numberBytes(format: NumberFormat) usize {
+            return switch (format) {
+                .float32 =&gt; @sizeOf(u32),
+                .bfloat16 =&gt; @sizeOf(u16),
+            };
+        }
+
+        /// Number `index` of a block's numbers' bytes, as an f32.
+        fn readNumber(format: NumberFormat, number_bytes: []const u8, index: usize) f32 {
+            switch (format) {
+                .float32 =&gt; {
+                    const bits: u32 = readInt(u32, number_bytes[index * @sizeOf(u32) ..][0..4], .little);
+                    return @bitCast(bits);
+                },
+                .bfloat16 =&gt; {
+                    const bits: u16 = readInt(u16, number_bytes[index * @sizeOf(u16) ..][0..2], .little);
+                    return zm.bfloat16ToFloat(bits);
+                },
+            }
+        }
+
+        /// `number` written at `at`, in the format; where the next thing goes.
+        fn writeNumber(format: NumberFormat, bytes: []u8, at: usize, number: f32) usize {
+            switch (format) {
+                .float32 =&gt; {
+                    const bits: u32 = @bitCast(number);
+                    writeInt(u32, bytes[at..][0..4], bits, .little);
+                },
+                .bfloat16 =&gt; {
+                    const bits: u16 = zm.floatToBfloat16(number);
+                    writeInt(u16, bytes[at..][0..2], bits, .little);
+                },
+            }
+            return at + format.numberBytes();
+        }
+    };
 
     /// One block as a writer hands it over: its name, its shape and its numbers - slices of the caller's.
     pub const Block = struct {
@@ -30837,28 +30907,33 @@ pub const NetworkFile = struct {
         }
     };
 
-    /// One block as it lies in a file's bytes: its name, and its shape's and its numbers' bytes - four a number, at
-    /// whatever address the file's bytes put them.
+    /// One block as it lies in a file's bytes: its name, its shape's bytes - four a number - and its numbers' bytes in
+    /// the file's format, at whatever address the file's bytes put them.
     const StoredBlock = struct {
         name: []const u8,
         shape_bytes: []const u8,
         number_bytes: []const u8,
+        format: NumberFormat,
     };
 
-    /// THE BLOCKS OF A FILE's BYTES, one after another: `open` reads the head, `next` each block - null after the
-    /// last, which must end the bytes.
+    /// THE BLOCKS OF A FILE's BYTES, one after another: `open` reads the head - the magic says the numbers' format -
+    /// `next` each block - null after the last, which must end the bytes.
     const StoredBlocks = struct {
         reader: Reader,
         blocks_left: u32,
+        format: NumberFormat,
 
         fn open(bytes: []const u8) ReadError!StoredBlocks {
             var reader: Reader = .{ .bytes = bytes };
             const head: []const u8 = reader.takeRun(magic.len) orelse return error.NotANetworkFile;
-            if (!eql(u8, head, magic)) {
+            const is_float32: bool = eql(u8, head, magic);
+            const is_bfloat16: bool = eql(u8, head, bfloat16_magic);
+            if (!is_float32 and !is_bfloat16) {
                 return error.NotANetworkFile;
             }
+            const format: NumberFormat = if (is_bfloat16) .bfloat16 else .float32;
             const block_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
-            const blocks: StoredBlocks = .{ .reader = reader, .blocks_left = block_count };
+            const blocks: StoredBlocks = .{ .reader = reader, .blocks_left = block_count, .format = format };
             return blocks;
         }
 
@@ -30870,16 +30945,21 @@ pub const NetworkFile = struct {
                 return if (ends_the_bytes) null else error.NotANetworkFile;
             }
             blocks.blocks_left -= 1;
-            const number_bytes: usize = @sizeOf(u32);
+            const count_bytes: usize = @sizeOf(u32);
             const name_length: u32 = reader.takeCount() orelse return error.NotANetworkFile;
             const name: []const u8 = reader.takeRun(name_length) orelse return error.NotANetworkFile;
             const shape_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
             const shape_bytes: []const u8 =
-                reader.takeRun(@as(usize, shape_count) * number_bytes) orelse return error.NotANetworkFile;
+                reader.takeRun(@as(usize, shape_count) * count_bytes) orelse return error.NotANetworkFile;
             const number_count: u32 = reader.takeCount() orelse return error.NotANetworkFile;
-            const numbers: []const u8 =
-                reader.takeRun(@as(usize, number_count) * number_bytes) orelse return error.NotANetworkFile;
-            const stored: StoredBlock = .{ .name = name, .shape_bytes = shape_bytes, .number_bytes = numbers };
+            const numbers_length: usize = @as(usize, number_count) * blocks.format.numberBytes();
+            const numbers: []const u8 = reader.takeRun(numbers_length) orelse return error.NotANetworkFile;
+            const stored: StoredBlock = .{
+                .name = name,
+                .shape_bytes = shape_bytes,
+                .number_bytes = numbers,
+                .format = blocks.format,
+            };
             return stored;
         }
 
@@ -30897,18 +30977,26 @@ pub const NetworkFile = struct {
         }
     };
 
-    /// The bytes of a file holding `blocks`, in their order. Memory: with `gpa`, the caller's.
+    /// The bytes of a file holding `blocks`, in their order, every number an f32. Memory: with `gpa`, the caller's.
     pub fn encode(gpa: Allocator, blocks: []const Block) ![]u8 {
+        return encodeAs(gpa, blocks, .float32);
+    }
+
+    /// The bytes of a file holding `blocks`, in their order, its numbers in `format` - in bfloat16, each the nearest
+    /// to the block's own (`zm.floatToBfloat16`). Memory: with `gpa`, the caller's.
+    pub fn encodeAs(gpa: Allocator, blocks: []const Block, format: NumberFormat) ![]u8 {
         const count_bytes: usize = @sizeOf(u32);
-        var byte_count: usize = magic.len + count_bytes;
+        const number_bytes: usize = format.numberBytes();
+        const file_magic: *const [8]u8 = format.magicOf();
+        var byte_count: usize = file_magic.len + count_bytes;
         for (blocks) |block| {
             byte_count += count_bytes + block.name.len;
             byte_count += count_bytes + count_bytes * block.shape.len;
-            byte_count += count_bytes + count_bytes * block.numbers.len;
+            byte_count += count_bytes + number_bytes * block.numbers.len;
         }
         const bytes: []u8 = try gpa.alloc(u8, byte_count);
-        @memcpy(bytes[0..magic.len], magic);
-        var at: usize = magic.len;
+        @memcpy(bytes[0..file_magic.len], file_magic);
+        var at: usize = file_magic.len;
         at = writeCount(bytes, at, blocks.len);
         for (blocks) |block| {
             at = writeCount(bytes, at, block.name.len);
@@ -30920,8 +31008,7 @@ pub const NetworkFile = struct {
             }
             at = writeCount(bytes, at, block.numbers.len);
             for (block.numbers) |number| {
-                const number_bits: u32 = @bitCast(number);
-                at = writeCount(bytes, at, number_bits);
+                at = format.writeNumber(bytes, at, number);
             }
         }
         assertf(at == bytes.len, @src(), "a network file of {d} bytes, {d} written", .{ bytes.len, at });
@@ -30995,12 +31082,12 @@ pub const NetworkFile = struct {
         shape: []const u32,
     ) ReadError!usize {
         const stored: StoredBlock = try storedOfShape(bytes, name, shape);
-        return stored.number_bytes.len / @sizeOf(u32);
+        return stored.number_bytes.len / stored.format.numberBytes();
     }
 
     /// BLOCK `name`'s NUMBERS, copied into `out_numbers` - where the file holds a block of that name whose shape is
-    /// `shape`, number for number, and whose numbers are as many as `out_numbers`. Otherwise nothing is written, and
-    /// the error says which of the three failed (`ReadError`).
+    /// `shape`, number for number, and whose numbers are as many as `out_numbers` - each an f32, a bfloat16 file's
+    /// widened. Otherwise nothing is written, and the error says which of the three failed (`ReadError`).
     pub fn readBlock(
         bytes: []const u8,
         name: []const u8,
@@ -31008,13 +31095,12 @@ pub const NetworkFile = struct {
         out_numbers: []f32,
     ) ReadError!void {
         const stored: StoredBlock = try storedOfShape(bytes, name, shape);
-        const number_bytes: usize = @sizeOf(u32);
-        if (stored.number_bytes.len != out_numbers.len * number_bytes) {
+        const format: NumberFormat = stored.format;
+        if (stored.number_bytes.len != out_numbers.len * format.numberBytes()) {
             return error.BlockShapeDiffers;
         }
         for (out_numbers, 0..) |*number, index| {
-            const number_bits: u32 = readInt(u32, stored.number_bytes[index * number_bytes ..][0..4], .little);
-            number.* = @bitCast(number_bits);
+            number.* = format.readNumber(stored.number_bytes, index);
         }
     }
 };</code></pre></details>
@@ -32789,7 +32875,8 @@ fn recordSampleVelocity(
 }</code></pre></details>
 <details class="src-fold" data-src="src/character_flow.zig" data-decl="pub fn writeRiseGoals("><summary><code>writeRiseGoals</code></summary><pre><code class="zig">/// THE RISE GOALS OF A FLOW's TABLE (`RiseGoal`): for frames whose heads are `heights` - the ranges' frames one after
 /// another (`rangesHeadHeights`), each range `range_counts` frames long, `frame_seconds` apart - each frame's goal
-/// into `out_goals` ([frame][goal]), read within its own range: a range's frames after its last are not the take's
+/// into `out_goals` ([frame][goal], `FlowGoal`'s whole rows: the rise goal, no state asked - `writeBodyStates` gives
+/// the states), read within its own range: a range's frames after its last are not the take's
 /// to give, so a rise the range does not show held to its end is no goal. Each range is walked backwards with two
 /// things carried: how many frames from here on the head stays up without a break, and the nearest frame from here on
 /// that is up and stays up for the hold - the steady rise each frame counts down to.
@@ -32802,7 +32889,7 @@ pub fn writeRiseGoals(
     frame_seconds: f32,
     out_goals: []f32,
 ) RiseGoalCounts {
-    const width: usize = RiseGoal.width;
+    const width: usize = FlowGoal.width;
     assertf(out_goals.len == heights.len * width, @src(), "{d} numbers for the goals of {d} frames", .{
         out_goals.len,
         heights.len,
@@ -32824,19 +32911,19 @@ pub fn writeRiseGoals(
             if (up_run &gt; hold_frames) {
                 steady_rise = row;
             }
-            const goal_numbers: *[RiseGoal.width]f32 = out_goals[row * width ..][0..width];
+            const goal_numbers: *[FlowGoal.width]f32 = out_goals[row * width ..][0..width];
             const rise_row: usize = steady_rise orelse {
-                goal_numbers.* = RiseGoal.none;
+                goal_numbers.* = FlowGoal.none;
                 counts.none += 1;
                 continue;
             };
             const seconds: f32 = float(rise_row - row) * frame_seconds;
             if (seconds &gt; goal.cap_seconds) {
-                goal_numbers.* = RiseGoal.none;
+                goal_numbers.* = FlowGoal.none;
                 counts.none += 1;
                 continue;
             }
-            goal_numbers.* = .{ seconds / goal.cap_seconds, 1 };
+            goal_numbers.* = FlowGoal.ofRise(.{ seconds / goal.cap_seconds, 1 });
             if (rise_row == row) {
                 counts.up += 1;
             } else {
@@ -34738,12 +34825,18 @@ pub fn sampleRollouts(
     });
     pipe.uploadAt(.acts, kinematic_flow.rollout_noise_at, noise);
     pipe.uploadAt(.acts, kinematic_flow.rollout_frames_at, starts);
-    pipe.uploadAt(.acts, kinematic_flow.rollout_goals_at, goals.starts);
     // Chunk after chunk, a recording each, each from the frame before its first; the last may make frames
-    // past the asked (`rolloutChunks`).
-    const chunk_count: u32 = rolloutChunks(@intCast(frame_count), kinematic_flow.settings.chunk_frames);
+    // past the asked (`rolloutChunks`). The goals written before the first, and again before any chunk whose
+    // first frame asks a rollout another state (`RolloutGoals.startsAt`).
+    var chunk_goals: ChunkGoals = try .init(gpa, goal_floats);
+    defer chunk_goals.deinit(gpa);
+    const chunk_frames: u32 = kinematic_flow.settings.chunk_frames;
+    const chunk_count: u32 = rolloutChunks(@intCast(frame_count), chunk_frames);
     for (0..chunk_count) |chunk_index| {
         const chunk: u32 = @intCast(chunk_index);
+        if (chunk_goals.changedFor(goals, 1 + chunk * chunk_frames)) |changed| {
+            pipe.uploadAt(.acts, kinematic_flow.rollout_goals_at, changed);
+        }
         pipe.beginRecording();
         kinematic_flow.recordChunk(pipe, goals, chunk);
         pipe.submitRecording();
@@ -35725,12 +35818,18 @@ pub fn sampleRollouts(
     });
     pipe.uploadAt(.acts, code_flow.rollout_noise_at, noise);
     pipe.uploadAt(.acts, code_flow.rollout_frames_at, starts);
-    pipe.uploadAt(.acts, code_flow.rollout_goals_at, goals.starts);
     // Chunk after chunk, a recording each, each after the frame before its first; the last may make frames
-    // past the asked (`rolloutChunks`).
+    // past the asked (`rolloutChunks`). The goals written before the first, and again before any chunk whose
+    // first frame asks a rollout another state (`RolloutGoals.startsAt`).
+    const goal_floats: usize = goals.starts.len;
+    var chunk_goals: ChunkGoals = try .init(gpa, goal_floats);
+    defer chunk_goals.deinit(gpa);
     const chunk_count: u32 = rolloutChunks(@intCast(frame_count), code_flow.chunk_frames);
     for (0..chunk_count) |chunk_index| {
         const chunk: u32 = @intCast(chunk_index);
+        if (chunk_goals.changedFor(goals, 1 + chunk * code_flow.chunk_frames)) |changed| {
+            pipe.uploadAt(.acts, code_flow.rollout_goals_at, changed);
+        }
         pipe.beginRecording();
         code_flow.recordChunk(pipe, autoencoder, goals, chunk);
         pipe.submitRecording();
@@ -39064,6 +39163,25 @@ const FlowTakes = struct {
         return self.takeOf(range_index) &gt;= actor_count;
     }
 
+    /// Whether range `range_index` is a dance's (`lab.BodyStates`), or its mirror image's: an actor's take whose name
+    /// says so - the minute's by its capture's path, `database`'s by its name; a fall's never.
+    fn isDance(
+        self: *const FlowTakes,
+        range_index: usize,
+        database: lab.GetUpDatabase,
+    ) bool {
+        if (self.isFall(range_index)) {
+            return false;
+        }
+        const take: usize = self.takeOf(range_index);
+        const is_minute_take: bool = take &lt; minute_count;
+        const name: []const u8 = if (is_minute_take)
+            geno.minute_cuts[take].path
+        else
+            database.takes[take - minute_count].name;
+        return indexOf(u8, name, "dance") != null;
+    }
+
     /// Where row `row` of the flow's table lies: the ranges' frames one after another (`FlowExamples`).
     fn rowPlace(self: *const FlowTakes, row: usize) RowPlace {
         var place: RowPlace = .{ .range_index = 0, .range_start = 0 };
@@ -39719,7 +39837,8 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>copy_columns</code></td><td>A run of columns copied from one strided row layout to another, ONE THREAD PER VALUE: <code>count</code> columns of each of <code>rows</code> rows, read at acts <code>x_off</code> + row x <code>stride</code> + <code>col</code> + column, written at acts <code>y_off</code> + row x <code>destination_stride</code> + <code>destination_column</code> + column.</td></tr>
 <tr><td><code>copy_columns_from_gradients</code></td><td><code>copy_columns</code> from the GRADIENT buffer: the same run of columns read from dacts, written into acts - a gradient a backward left (an action's, for one) handed on as data to a step that reads it from acts (FlowDPG's cost gradient).</td></tr>
 <tr><td><code>hashed_uniforms</code></td><td>HASHED UNIFORM NUMBERS, ONE THREAD PER ROW: each row's number drawn uniformly from [0, 1) (<code>latUniform</code> under <code>lat_seed</code>), into acts at <code>y_off</code> + row.</td></tr>
-<tr><td><code>flow_goal_width</code></td><td>THE RISE GOAL's NUMBERS in the kinematic flow's input row (<code>character_flow.RiseGoal</code>): the countdown - the seconds left until the head is up and stays up, in the goal's cap - then its mask, 1 where the frame has that goal and 0 where it has none.</td></tr>
+<tr><td><code>flow_goal_width</code></td><td>THE GOAL's NUMBERS in the kinematic flow's input row (<code>character_flow.FlowGoal</code>): the rise goal's two (<code>character_flow.RiseGoal</code>) - the countdown, the seconds left until the head is up and stays up, in the goal's cap, then its mask, 1 where the frame has that goal and 0 where it has none - then the state asked, one-hot (<code>character_flow.BodyState</code>: normal, ground, dance; robotgpu_plan.md KL1).</td></tr>
+<tr><td><code>flow_goal_state_column</code></td><td>Where the state asked begins in the goal (<code>flow_goal_width</code>): after the rise goal's countdown and mask.</td></tr>
 <tr><td><code>flow_reference_rows</code></td><td>THE CONTROL OPERATORS FLOW's TRAINING ROWS, ONE THREAD PER (row, number of the chunk) - the reference's step before its network (train.py:917-940), for <code>rows</code> training rows, each a frame and the chunk of C frames after it (<code>flowChunkFrames</code>), frames of <code>in_dim</code> numbers.</td></tr>
 <tr><td><code>TimescaleColumn</code></td><td>HOW THE DATA AT ANOTHER SPEED READS A NUMBER OF A POSE (<code>timescale_rows</code>), held in acts as a float of its value:</td></tr>
 <tr><td><code>timescale_window_floats</code></td><td>A WINDOW OF FRAMES AT ANOTHER SPEED, as the host lays it (<code>character_flow_kit.TimescaledWindow</code>): its first frame's row of the table, the speed, its push - the row of the frame it is pushed toward, and the share of the way (0: not pushed) - and the row of the noise table its chunk was sampled under (-1: none, <code>flowSourceDraw</code>).</td></tr>
@@ -39746,8 +39865,10 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>goal_gain_free_target</code></td><td>THE GOAL's GAIN, THE FREE VELOCITY's SHARE OF THE TARGET, ONE THREAD PER (row, number of the code): the guided target ("Improved Mean Flows", 2025) of a row of gain w is</td></tr>
 <tr><td><code>mean_flow_tangent_rows</code></td><td>THE MEAN FLOW's DIRECTION, ONE THREAD PER (jump row, number of its input row): how each jump row's input moves as its start moves along the path with its landing held - the direction the network's derivative is taken in (<code>kit_mlp.KitSkipNetwork.tangent</code>), d/dt of [c(t) z_t | condition | goal | t | h] with t + h fixed:</td></tr>
 <tr><td><code>mean_flow_gradient</code></td><td>THE MEAN FLOW's LOSS GRADIENT, ONE THREAD PER ROW ("Improved Mean Flows", Geng, Lu, Wu, Shechtman, Kolter and He, 2025).</td></tr>
+<tr><td><code>line_flow_row_width</code></td><td>The line flow's rows are the network's inputs [x_t | t | h]: three numbers a row (<code>line_flow_rows</code>).</td></tr>
+<tr><td><code>line_flow_rows</code></td><td>THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8), ONE THREAD PER TRAINING ROW: flow matching's pairs of the noise and a one-dimensional drawing, laid on the device so that a step needs no upload.</td></tr>
 <tr><td><code>chunk_decoder_inputs</code></td><td>THE CHUNK DECODER's INPUTS FOR SAMPLED CODES, ONE THREAD PER (row, number of the input): for <code>rows</code> rollouts, the decoder's input rows [x_0 | code] at acts <code>y_off</code>, packed - x_0 each rollout's frame before (packed rows of <code>flow_condition_width</code> at acts <code>z_off</code>), the code its point after the last Euler step (acts <code>u_off</code>, <code>in_dim</code> a row) clipped into the codes' own range (the lowest at acts <code>l_off</code> + number, the highest <code>in_dim</code> after) and un-normalised, z scale + offset (the scales at acts <code>x_off</code>, the offsets at acts <code>t_off</code>): the code as the encoder wrote it, which the decoder learned from.</td></tr>
-<tr><td><code>chunk_decode_frames</code></td><td>A DECODED CHUNK's FRAMES INTO THE ROLLOUTS' ROOM, ONE THREAD PER (row, number of the chunk): frame k of each of <code>rows</code> rollouts' chunks, x'_k = x_0 + s d_k - the frame before at acts <code>z_off</code> (packed rows of <code>in_dim</code>), the decoder's outputs at acts <code>x_off</code> (C frames a row, <code>flowChunkFrames</code>), the spreads at acts <code>l_off</code> - written into the room at acts <code>u_off</code>, a block of <code>rows</code> x <code>in_dim</code> a frame from the chunk's first ([frame][rollout][number], as the rollouts' room lies).</td></tr>
+<tr><td><code>chunk_decode_frames</code></td><td>A DECODED CHUNK's FRAMES INTO THE ROLLOUTS' ROOM, ONE THREAD PER (row, number of the chunk): frame k of each of <code>rows</code> rollouts' chunks, x'_k = x_0 + s d_k - the frame before at acts <code>z_off</code> (packed rows of <code>in_dim</code>), the decoder's outputs at acts <code>x_off</code> (C frames a row, <code>flowChunkFrames</code>), the spreads at acts <code>l_off</code> - clipped into the pose's own range (its lowest at acts <code>t_off</code> + number, its highest <code>in_dim</code> after), as the frame flow's frames are (<code>flow_sample_end</code>), and written into the room at acts <code>u_off</code>, a block of <code>rows</code> x <code>in_dim</code> a frame from the chunk's first ([frame][rollout][number], as the rollouts' room lies).</td></tr>
 <tr><td><code>flow_dpg_bwd</code></td><td>FLOWDPG'S GRADIENT at the velocity, ONE THREAD PER ROW.</td></tr>
 <tr><td><code>plan_gather</code></td><td>THE TRACKING PLANNER'S GATHER, ONE THREAD PER NUMBER WRITTEN over <code>rows x (lat_steps + 1) x width</code>: a planner kit's rows - [state][candidate], <code>plan_candidates</code> rows per state - filled from each state's start and the reference table, in <code>lat_gather</code>'s conventions, so a planned rollout sees what a training window would: * GOAL columns (the first <code>lat_lead</code>), step k &gt;= 1: the reference where step k - 1 is going - table row (start + k), normalised - into wide row k - 1's goal columns and goal block G_k: the flow's condition at step k - 1, and the cost's goal for the state that step produces; past the features, the root target's slots: zeros (<code>latGoalPastFeatures</code>), or with the root target on (<code>lat_root_target</code>) the first row's the state's own * THE ROOT's BLOCKS, with the root target on - the first <code>lat_root_pose_numbers</code> goal columns' threads of every step (<code>planGatherRootPose</code>): step 0 the character's root, step k &gt;= 1 the reference's root at row k - 1's goal, both in the frame of the character's root * STATE columns, step 0: the state's start, already normalised * REFERENCE columns, step k &lt; <code>lat_steps</code>: table row (start + k)'s encoded targets - a table row is [goal | encoded targets] and the world model's slice [state | reference | action], so the reference sits at the same offset in both * ACTION columns: left alone - the search's and the flow's to write The table rows run on from the state's start row and hold at its clip's last row, as the training records do.</td></tr>
 <tr><td><code>flow_draw_losses</code></td><td>EACH EXAMPLE'S FLOW MATCHING LOSS, AVERAGED OVER ITS DRAWS, ONE THREAD PER EXAMPLE - FPO's stand-in for an action's negative log-likelihood (<code>zimrrl.FlowPolicy.drawLosses</code>, whose arithmetic this is).</td></tr>

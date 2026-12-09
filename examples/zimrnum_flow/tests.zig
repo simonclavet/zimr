@@ -2,7 +2,8 @@
 //! by `zig build test-zimrnum-flow`: built for the build's machine from the example's own files with `zm` alone, as
 //! test-goban is, so nothing of the engine compiles. Each check's expected value comes from outside the code it checks
 //! - a closed form, a number worked out by hand, or a second way of computing the same thing (claude.md, "A CHECK MUST
-//! NOT TAKE ITS ANSWER FROM THE VALUE IT CHECKS").
+//! NOT TAKE ITS ANSWER FROM THE VALUE IT CHECKS"). In the papers' convention, as the files are (exact.zig's header): x
+//! the data, e the noise, z_t = (1 - t) x + t e, the noise at t = 1 and the data at t = 0, the velocity e - x.
 
 const std = @import("std");
 const zm = @import("zm");
@@ -50,11 +51,11 @@ fn gaussianSpread() f64 {
     return sqrt(drawn_spread * drawn_spread + Mixture.atom_width * Mixture.atom_width);
 }
 
-/// The Gaussian target's path spread, x_t ~ N(t mu, sigma_t^2) with sigma_t = sqrt((1 - t)^2 + t^2 s^2): the noise's
-/// share and the target's, added as independent Gaussians - written here, apart from exact.zig.
+/// The Gaussian target's path spread, z_t ~ N((1 - t) mu, sigma_t^2) with sigma_t = sqrt(t^2 + (1 - t)^2 s^2): the
+/// noise's share and the target's, added as independent Gaussians - written here, apart from exact.zig.
 fn gaussianPathSpread(time: f64) f64 {
     const spread: f64 = gaussianSpread();
-    return sqrt((1.0 - time) * (1.0 - time) + time * time * spread * spread);
+    return sqrt(time * time + (1.0 - time) * (1.0 - time) * spread * spread);
 }
 
 /// The exact tables of `mixture`, every row fresh, on the heap: 400 KB, more than a test's stack should hold.
@@ -75,13 +76,13 @@ fn tableVelocity(tables: *const exact.Tables, row_index: usize, x: f64) f64 {
     return velocities[left_column] + (velocities[left_column + 1] - velocities[left_column]) * along;
 }
 
-/// Exact tables with their first and last rows alone, t = 0 and 1 - all that one step, one jump and the readout read -
-/// on the heap.
+/// Exact tables with their first and last rows alone, the noise's t = 1 and the data's t = 0 - all that one step, one
+/// jump and the readout read - on the heap.
 fn endRowsTables(mixture: Mixture) !*exact.Tables {
     const tables: *exact.Tables = try testing_allocator.create(exact.Tables);
     tables.* = .{ .rows = undefined, .row_versions = @splat(null), .next_row = 0 };
-    exact.computeRow(mixture, 0.0, &tables.rows[0]);
-    exact.computeRow(mixture, 1.0, &tables.rows[exact.step_rows]);
+    exact.computeRow(mixture, 1.0, &tables.rows[0]);
+    exact.computeRow(mixture, 0.0, &tables.rows[exact.step_rows]);
     return tables;
 }
 
@@ -96,18 +97,18 @@ fn fallTwice(field: *const falling.StepField) !*falling.Fall {
     return fall;
 }
 
-/// Where a particle starting at `start_x` lands, carried by the table's velocity by RK4 - each step two rows long, so
-/// that its middle is a row of its own.
+/// Where a particle starting at `start_x` lands, carried by the table's velocity, dz/dt = v, by RK4 from t = 1 down to
+/// 0 - each step two rows long, so that its middle is a row of its own, and negative: the time runs down.
 fn landingByRk4(tables: *const exact.Tables, start_x: f64) f64 {
-    const step: f64 = 2.0 / float64(exact.step_rows);
+    const time_step: f64 = -2.0 / float64(exact.step_rows);
     var x: f64 = start_x;
     var row_index: usize = 0;
     while (row_index < exact.step_rows) : (row_index += 2) {
         const start_slope: f64 = tableVelocity(tables, row_index, x);
-        const middle_slope: f64 = tableVelocity(tables, row_index + 1, x + 0.5 * step * start_slope);
-        const middle_slope_again: f64 = tableVelocity(tables, row_index + 1, x + 0.5 * step * middle_slope);
-        const end_slope: f64 = tableVelocity(tables, row_index + 2, x + step * middle_slope_again);
-        x += step * (start_slope + 2.0 * middle_slope + 2.0 * middle_slope_again + end_slope) / 6.0;
+        const middle_slope: f64 = tableVelocity(tables, row_index + 1, x + 0.5 * time_step * start_slope);
+        const middle_slope_again: f64 = tableVelocity(tables, row_index + 1, x + 0.5 * time_step * middle_slope);
+        const end_slope: f64 = tableVelocity(tables, row_index + 2, x + time_step * middle_slope_again);
+        x += time_step * (start_slope + 2.0 * middle_slope + 2.0 * middle_slope_again + end_slope) / 6.0;
     }
     return x;
 }
@@ -195,11 +196,12 @@ test "a stroke sets the samples between its ends on its straight line, clamped t
     try expect(drawing.version != two_bumps.version);
 }
 
-test "at t = 0 the exact row is the noise's own, and its velocity E[x1] - x - one Euler step lands on the mean" {
+test "at t = 1 the exact row is the noise's own, and its velocity z - E[x] - one Euler step lands on the mean" {
     const mixture: Mixture = try twoBumpsMixture();
     var row: exact.Row = undefined;
-    exact.computeRow(mixture, 0.0, &row);
-    // E[x1], summed here from the weights rather than read from the row.
+    exact.computeRow(mixture, 1.0, &row);
+    // E[x], summed here from the weights rather than read from the row. z_1 is the noise itself, which knows nothing
+    // of the data, so E[e - x | z_1 = z] = z - E[x]: one step back to t = 0, z - v, lands on E[x].
     var mean_by_hand: f64 = 0.0;
     for (mixture.weights, 0..) |weight, atom_index| {
         mean_by_hand += weight * target.sampleX(atom_index);
@@ -208,13 +210,13 @@ test "at t = 0 the exact row is the noise's own, and its velocity E[x1] - x - on
         const x: f64 = exact.columnX(column_index);
         try expect(@abs(row.densities[column_index] - target.normalDensity(x)) < 1.0e-12);
         try expect(@abs(row.cumulatives[column_index] - target.normalCumulative(x)) < 1.0e-12);
-        try expect(@abs(row.velocities[column_index] - (mean_by_hand - x)) < 1.0e-9);
+        try expect(@abs(row.velocities[column_index] - (x - mean_by_hand)) < 1.0e-9);
     }
 }
 
 test "the exact velocity is -d_t F / p by central differences in t, wherever the path has mass" {
-    // Why: the mass left of x changes only by what crosses x, p v a unit of time, so d_t F_t(x) = -p_t(x) v(x, t) -
-    // the continuity equation, integrated up to x. A second road to v, apart from `computeRow`'s posterior mean.
+    // Why: the mass left of z changes only by what crosses z, p v a unit of time, so d_t F_t(z) = -p_t(z) v(z, t) -
+    // the continuity equation, integrated up to z. A second road to v, apart from `computeRow`'s posterior mean.
     const mixture: Mixture = try twoBumpsMixture();
     // The step's own error is under 1e-5 here. zimrmath's erfc is good to 1.2e-7 and smooth in its argument, which
     // moves the difference by about 2e-4 at most where the density is 0.05.
@@ -244,19 +246,21 @@ test "a Gaussian target's exact paths, jumps and velocity follow its closed form
     const tables: *exact.Tables = try freshTables(mixture);
     defer testing_allocator.destroy(tables);
     const spread: f64 = gaussianSpread();
-    // The iso-quantile line of the noise z is t mu + sigma_t z at every row: its rank kept (the plan's 1.2). The
+    // The iso-quantile line of the noise e is (1 - t) mu + sigma_t e at every row: its rank kept (the plan's 1.2). The
     // columns' straight lines between them cost up to 1e-3 where the path is narrowest.
     for ([_]f64{ -1.5, -0.5, 0.0, 0.7, 1.2 }) |noise| {
         const share: f64 = target.normalCumulative(noise);
         for (&tables.rows, 0..) |*row, row_index| {
             const time: f64 = exact.rowTime(row_index);
-            const expected_x: f64 = time * gaussian_mean + gaussianPathSpread(time) * noise;
+            const expected_x: f64 = (1.0 - time) * gaussian_mean + gaussianPathSpread(time) * noise;
             try expect(@abs(exact.quantileOfRow(row, share) - expected_x) < 2.0e-3);
         }
-        // Carried by the velocity alone, the same noise lands on the transport map T(z) = mu + s z.
+        // Carried by the velocity alone, the same noise lands on the transport map T(e) = mu + s e.
         try expect(@abs(landingByRk4(tables, noise) - (gaussian_mean + spread * noise)) < 1.0e-3);
     }
-    // One jump from t = 0 to 1 lands on T; one from t = 1/4 to 3/4 keeps its standardised place.
+    // One jump from t = 1 to 0 lands on T; one from row 16, t = 3/4, to row 48, t = 1/4, keeps its standardised place.
+    const half_jump_start: f64 = 0.75;
+    const half_jump_end: f64 = 0.25;
     for (0..exact.columns) |column_index| {
         const x: f64 = exact.columnX(column_index);
         const is_in_bulk: bool = @abs(x) <= 2.0;
@@ -264,11 +268,13 @@ test "a Gaussian target's exact paths, jumps and velocity follow its closed form
             const whole_jump: f64 = tables.jumpLanding(0, exact.step_rows, column_index);
             try expect(@abs(whole_jump - (gaussian_mean + spread * x)) < 2.0e-3);
         }
-        const standardised: f64 = (x - 0.25 * gaussian_mean) / gaussianPathSpread(0.25);
-        const is_in_quarter_bulk: bool = @abs(standardised) <= 2.0;
-        if (is_in_quarter_bulk) {
+        const start_center: f64 = (1.0 - half_jump_start) * gaussian_mean;
+        const standardised: f64 = (x - start_center) / gaussianPathSpread(half_jump_start);
+        const is_in_start_bulk: bool = @abs(standardised) <= 2.0;
+        if (is_in_start_bulk) {
             const half_jump: f64 = tables.jumpLanding(16, 48, column_index);
-            const expected_landing: f64 = 0.75 * gaussian_mean + gaussianPathSpread(0.75) * standardised;
+            const end_center: f64 = (1.0 - half_jump_end) * gaussian_mean;
+            const expected_landing: f64 = end_center + gaussianPathSpread(half_jump_end) * standardised;
             try expect(@abs(half_jump - expected_landing) < 2.0e-3);
         }
     }
@@ -279,14 +285,14 @@ test "a Gaussian target's loss floor is the integral over t of its conditional v
     const tables: *exact.Tables = try freshTables(mixture);
     defer testing_allocator.destroy(tables);
     const spread: f64 = gaussianSpread();
-    // Var(x1 - x0 | x_t) = 1 + s^2 - (t s^2 - (1 - t))^2 / sigma_t^2 for a Gaussian target, integrated by Simpson's
+    // Var(e - x | z_t) = 1 + s^2 - (t - (1 - t) s^2)^2 / sigma_t^2 for a Gaussian target, integrated by Simpson's
     // rule over 1,000 steps. The tables' trapezoid over 64 rows, and the noise's tails past the board, which they
     // leave out, keep the two about 2e-4 apart.
     const step_count: usize = 1000;
     var simpson_sum: f64 = 0.0;
     for (0..step_count + 1) |step_index| {
         const time: f64 = float64(step_index) / float64(step_count);
-        const covariance: f64 = time * spread * spread - (1.0 - time);
+        const covariance: f64 = time - (1.0 - time) * spread * spread;
         const path_spread: f64 = gaussianPathSpread(time);
         const conditional_variance: f64 = 1.0 + spread * spread - covariance * covariance / (path_spread * path_spread);
         const is_end: bool = step_index == 0 or step_index == step_count;
@@ -298,7 +304,7 @@ test "a Gaussian target's loss floor is the integral over t of its conditional v
     try expect(@abs(tables.lossFloor(mixture) - integral) < 1.0e-3);
 }
 
-test "one Euler step of the exact field lands every particle on E[x1]: a spike, W1 from the drawing as E|X - E[x1]|" {
+test "one Euler step of the exact field lands every particle on E[x]: a spike, W1 from the drawing as E|X - E[x]|" {
     const mixture: Mixture = try twoBumpsMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
@@ -308,7 +314,7 @@ test "one Euler step of the exact field lands every particle on E[x1]: a spike, 
     falling.fieldFromExact(tables, .one, .velocity, field);
     const fall: *falling.Fall = try fallTwice(field);
     defer testing_allocator.destroy(fall);
-    // E[x1], and the spike's distance to the drawing, E|X - E[x1]|, summed here from the atoms: no atom sits within a
+    // E[x], and the spike's distance to the drawing, E|X - E[x]|, summed here from the atoms: no atom sits within a
     // width of the gap, so each one's own spread changes it by nothing worth counting.
     var mean_by_hand: f64 = 0.0;
     for (mixture.weights, 0..) |weight, atom_index| {
@@ -370,7 +376,7 @@ test "one exact jump lands every particle on the transport map, the landings' ra
     falling.fieldFromExact(tables, .one, .average_velocity, field);
     const fall: *falling.Fall = try fallTwice(field);
     defer testing_allocator.destroy(fall);
-    // The chord of every path, taken whole, ends on T(z) = mu + s z - the Gaussian's map in closed form.
+    // The chord of every path, taken whole, ends on T(e) = mu + s e - the Gaussian's map in closed form.
     const spread: f64 = gaussianSpread();
     const landings: *const falling.Landings = &fall.landings;
     for (landings.noises[0..landings.count], landings.landed_xs[0..landings.count]) |noise, landed_x| {
@@ -394,7 +400,7 @@ test "one exact jump lands every particle on the transport map, the landings' ra
         try expect(mean_rank > previous_mean_rank);
         previous_mean_rank = mean_rank;
     }
-    // The readout's map gap agrees, in rank: F_1 from the exact t = 1 row, each rank Phi in closed form - neither the
+    // The readout's map gap agrees, in rank: F_0 from the exact t = 0 row, each rank Phi in closed form - neither the
     // jump the field was made from. And two thousand true draws of the target sit a few thousandths from it in W1.
     try expect(readout.map_rank_gap < 2.0e-3);
     try expect(readout.distance_to_drawing < 0.02);
@@ -433,7 +439,7 @@ test "the noise floor of W1 is the binomial's mean distance from F, summed acros
     try expect(@abs(floor_mean - expected_floor) < 0.15 * expected_floor);
 }
 
-test "the map's line is the Gaussian's transport map in closed form, mu + s x0" {
+test "the map's line is the Gaussian's transport map in closed form, mu + s e" {
     const mixture: Mixture = try gaussianMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
@@ -461,20 +467,21 @@ fn emptyCountingTable() !*counting.Table {
     return table;
 }
 
-test "a pair splats into the two columns around its point at each row's time, its shares times x1 - x0 into the sums" {
+test "a pair splats into the two columns around its point at each row's time, its shares times e - x into the sums" {
     const table: *counting.Table = try emptyCountingTable();
     defer testing_allocator.destroy(table);
-    // The noise a quarter of a spacing past column 100, the data on column 140: at t = 0 the point is the noise -
-    // three quarters to column 100, a quarter to 101 - and at t = 1/2, row 32, it is at column 120 and an eighth.
+    // The noise a quarter of a spacing past column 100, the data on column 140: at row 0, t = 1, the point is the
+    // noise - three quarters to column 100, a quarter to 101 - and at t = 1/2, row 32, it is at column 120 and an
+    // eighth.
     const noise_x: f64 = exact.columnX(100) + 0.25 * exact.column_spacing;
     const data_x: f64 = exact.columnX(140);
-    const displacement: f64 = data_x - noise_x;
+    const pair_velocity: f64 = noise_x - data_x;
     table.splatPair(noise_x, data_x);
     try expect(@abs(table.counts[0][100] - 0.75) < 1.0e-6);
     try expect(@abs(table.counts[0][101] - 0.25) < 1.0e-6);
     try expect(@abs(table.counts[32][120] - 0.875) < 1.0e-6);
     try expect(@abs(table.counts[32][121] - 0.125) < 1.0e-6);
-    // Every row counts the one pair whole, and sums its displacement whole.
+    // Every row counts the one pair whole, and sums its velocity whole.
     for (table.counts, table.sums) |count_row, sum_row| {
         var row_count: f64 = 0.0;
         var row_sum: f64 = 0.0;
@@ -483,7 +490,7 @@ test "a pair splats into the two columns around its point at each row's time, it
             row_sum += @as(f64, sum);
         }
         try expect(@abs(row_count - 1.0) < 1.0e-6);
-        try expect(@abs(row_sum - displacement) < 1.0e-5);
+        try expect(@abs(row_sum - pair_velocity) < 1.0e-5);
     }
 }
 
@@ -525,8 +532,8 @@ test "counting a million pairs of two bumps finds the exact field, within the no
     for (0..pair_count) |_| {
         table.splatPair(random.floatNorm(f64), quantile_table.draw(random.float(f64)));
     }
-    // The gap is the cells' sampling noise: a cell's mean of x1 - x0 strays by Var(x1 - x0 | x_t) over its count,
-    // about N p h, so a row's density-weighted mean square is the sum of Var over its cells, over N. At t = 0 that is
+    // The gap is the cells' sampling noise: a cell's mean of e - x strays by Var(e - x | z_t) over its count, about
+    // N p h, so a row's density-weighted mean square is the sum of Var over its cells, over N. At t = 1 that is
     // the drawing's own variance, 2.4, on 256 cells: 6e-4; later rows hold fewer cells, and only the stretch where the
     // flow decides between the bumps runs higher. Worked through, about 5e-4 a row, an RMS of 0.022: the bar is 0.05.
     try expect(counting.fieldGap(table, tables) < 0.05);
@@ -572,7 +579,7 @@ test "a hundred thousand draws through the quantile table follow the drawing's c
     try expect(largest_distance < 1.949 / sqrt(draw_count) + knot_share);
 }
 
-/// The sorted pairing's tables, made from `independent`'s t = 1 row, on the heap: 400 KB.
+/// The sorted pairing's tables, made from `independent`'s t = 0 row, on the heap: 400 KB.
 fn sortedTablesOf(independent: *const exact.Tables) !*exact.Tables {
     const sorted: *exact.Tables = try testing_allocator.create(exact.Tables);
     sorted.* = .{ .rows = undefined, .row_versions = @splat(null), .next_row = 0 };
@@ -580,28 +587,29 @@ fn sortedTablesOf(independent: *const exact.Tables) !*exact.Tables {
     return sorted;
 }
 
-test "sorted pairs go straight: a Gaussian target's sorted field is its affine map's own, mu + (s - 1) x0" {
+test "sorted pairs go straight: a Gaussian target's sorted field is its affine map's own, (1 - s) e - mu" {
     const mixture: Mixture = try gaussianMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
     const sorted: *exact.Tables = try sortedTablesOf(tables);
     defer testing_allocator.destroy(sorted);
-    // Paired with its own landing T(x0) = mu + s x0, a noise's line is x = t mu + ((1 - t) + t s) x0: straight, its
-    // spread going straight from 1 to s - the independent pairing's goes as sqrt((1 - t)^2 + t^2 s^2) - and its slope
-    // mu + (s - 1) x0. T read from the t = 1 row is good to about 1e-3 at 2.5 spreads, and the velocity's error is that
-    // over the path's spread, (1 - t) + t s - at t = 1, over s: the bar is 4e-3, and 2e-3 for the rank.
+    // Paired with its own landing T(e) = mu + s e, a noise's line is z = (1 - t) mu + (t + (1 - t) s) e: straight, its
+    // spread going straight from s to 1 - the independent pairing's goes as sqrt(t^2 + (1 - t)^2 s^2) - and its
+    // velocity e - T(e) = (1 - s) e - mu. T read from the t = 0 row is good to about 1e-3 at 2.5 spreads, and the
+    // velocity's error is that over the path's spread, t + (1 - t) s - at t = 0, over s: the bar is 4e-3, and 2e-3 for
+    // the rank.
     const spread: f64 = gaussianSpread();
     for ([_]usize{ 0, 16, 32, 48, 64 }) |row_index| {
         const time: f64 = exact.rowTime(row_index);
-        const path_spread: f64 = (1.0 - time) + time * spread;
+        const path_spread: f64 = time + (1.0 - time) * spread;
         const row: *const exact.Row = &sorted.rows[row_index];
         for (row.velocities, row.cumulatives, 0..) |velocity, cumulative, column_index| {
-            const noise_x: f64 = (exact.columnX(column_index) - time * gaussian_mean) / path_spread;
+            const noise_x: f64 = (exact.columnX(column_index) - (1.0 - time) * gaussian_mean) / path_spread;
             const is_in_bulk: bool = @abs(noise_x) <= 2.5;
             if (!is_in_bulk) {
                 continue;
             }
-            try expect(@abs(velocity - (gaussian_mean + (spread - 1.0) * noise_x)) < 4.0e-3);
+            try expect(@abs(velocity - ((1.0 - spread) * noise_x - gaussian_mean)) < 4.0e-3);
             try expect(@abs(cumulative - target.normalCumulative(noise_x)) < 2.0e-3);
         }
     }

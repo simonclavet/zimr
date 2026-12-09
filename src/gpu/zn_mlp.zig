@@ -7558,11 +7558,36 @@ pub fn hashed_uniforms(id: u32) void {
     b_acts[params.y_off + id] = latUniform(params.lat_seed, id);
 }
 
-/// THE RISE GOAL's NUMBERS in the kinematic flow's input row (`character_flow.RiseGoal`): the countdown - the seconds
-/// left until the head is up and stays up, in the goal's cap - then its mask, 1 where the frame has that goal and 0
-/// where it has none. A frame with no goal has both at 0, and so does a training row whose goal was dropped: the same
-/// network samples with a goal and without.
-pub const flow_goal_width: u32 = 2;
+/// THE GOAL's NUMBERS in the kinematic flow's input row (`character_flow.FlowGoal`): the rise goal's two
+/// (`character_flow.RiseGoal`) - the countdown, the seconds left until the head is up and stays up, in the goal's cap,
+/// then its mask, 1 where the frame has that goal and 0 where it has none - then the state asked, one-hot
+/// (`character_flow.BodyState`: normal, ground, dance; robotgpu_plan.md KL1). A frame with no goal has every number
+/// at 0, and so does a training row whose goal was dropped: the same network samples with a goal and without.
+pub const flow_goal_width: u32 = 5;
+
+/// Where the state asked begins in the goal (`flow_goal_width`): after the rise goal's countdown and mask.
+pub const flow_goal_state_column: u32 = 2;
+
+/// A TRAINING ROW's GOAL (`flow_goal_width` numbers) from a goal at acts `goal_at` to the row's at `row_goal_at` -
+/// every number zero where the row's goal is dropped (`is_dropped`). Written by the row's first thread alone, whatever
+/// the width of a frame: a goal of five numbers is wider than some test's frame.
+inline fn writeTrainingGoal(goal_at: u32, row_goal_at: u32, is_dropped: bool) void {
+    comptime var column: u32 = 0;
+    inline while (column < flow_goal_width) : (column += 1) {
+        const goal: f32 = b_acts[goal_at + column];
+        b_acts[row_goal_at + column] = if (is_dropped) 0.0 else goal;
+    }
+}
+
+/// THE STATE ASKED CARRIED AS IT IS (`flow_goal_width`'s numbers from `flow_goal_state_column` on), from a goal at acts
+/// `goal_at` to a row's goal at acts `row_goal_at`: a state, unlike the countdown, runs on with nothing and is the same
+/// at every speed.
+inline fn copyFlowGoalState(goal_at: u32, row_goal_at: u32) void {
+    comptime var column: u32 = flow_goal_state_column;
+    inline while (column < flow_goal_width) : (column += 1) {
+        b_acts[row_goal_at + column] = b_acts[goal_at + column];
+    }
+}
 
 /// THE WIDTH OF THE FLOW's CONDITION in its input row (`flow_condition_width`): the frame before, `width` numbers as
 /// the path's own frames are - or, for a flow whose path is a chunk's code (`code_flow_rows`), the pose the chunk
@@ -7758,13 +7783,9 @@ pub fn flow_reference_rows(id: u32) void {
     const condition_noise: f32 = spread * latGaussian(condition_seed, row, column);
     const condition: f32 = before_value + condition_share * condition_noise;
     b_acts[row_at + chunk_width + column] = condition;
-    if (column < flow_goal_width) {
-        const is_dropped: bool = flowGoalDropped(row);
-        const table_goal: f32 = b_acts[params.flow_goal_off + frame_row * flow_goal_width + column];
-        const goal: f32 = if (is_dropped) 0.0 else table_goal;
-        b_acts[row_at + chunk_width + width + column] = goal;
-    }
     if (column == 0) {
+        const table_goal_at: u32 = params.flow_goal_off + frame_row * flow_goal_width;
+        writeTrainingGoal(table_goal_at, row_at + chunk_width + width, flowGoalDropped(row));
         b_acts[row_at + flowTimeColumn(width, chunk_frames)] = time;
     }
 }
@@ -7897,7 +7918,8 @@ pub fn timescale_rows(id: u32) void {
 /// its countdown divided by the speed: a rise c caps away at the data's speed is c / s of them away at s times as fast,
 /// and past the cap, above 1, no goal at all. A frame up, its countdown 0, stays up; a frame with no goal stays
 /// without - one whose rise lies just past the cap is not given the countdown a faster motion would bring within it, a
-/// row as a dropped goal's. Written packed at acts `y_off`, a window's goal after another.
+/// row as a dropped goal's. The state asked is carried as it is, past the cap too (`copyFlowGoalState`). Written
+/// packed at acts `y_off`, a window's goal after another.
 pub fn timescale_goals(id: u32) void {
     if (id >= params.rows) {
         return;
@@ -7915,6 +7937,7 @@ pub fn timescale_goals(id: u32) void {
     const written_at: u32 = params.y_off + id * flow_goal_width;
     b_acts[written_at] = if (is_past_cap) 0.0 else sped_countdown;
     b_acts[written_at + 1] = if (is_past_cap) 0.0 else mask;
+    copyFlowGoalState(goal_at, written_at);
 }
 
 /// THE CONTROL OPERATORS FLOW's LOSS GRADIENT, ONE THREAD PER (row, number of the chunk) - the reference's loss
@@ -7989,7 +8012,9 @@ pub fn flow_chunk_delta_gradient(id: u32) void {
 /// THE COUNTDOWN: each rollout's goal at its start sits at acts `flow_goal_off`, [rollout][goal] - the seconds to its
 /// rise in the cap's units, and its mask - and a frame `flow_goal_elapsed` of those units after the start asks for the
 /// rise that much sooner, never sooner than now: max(start - elapsed, 0). Once it reaches 0 the goal holds there - be
-/// up, and stay up. A rollout with no goal (mask 0) is given none at every frame, (0, 0): the free flow.
+/// up, and stay up. A rollout with no goal (mask 0) is given none at every frame, (0, 0): the free flow. THE STATE
+/// asked follows, as the rollout's goal holds it now (`copyFlowGoalState`): the host writes the goals again between
+/// chunks where a rollout's state changes; none asked, all zero.
 pub fn flow_sample_begin(id: u32) void {
     const width: u32 = params.in_dim;
     const chunk_frames: u32 = flowChunkFrames();
@@ -8020,6 +8045,7 @@ pub fn flow_sample_begin(id: u32) void {
         const countdown: f32 = @max(start_countdown - params.flow_goal_elapsed, 0.0) * mask;
         b_acts[row_at + chunk_width + width] = countdown;
         b_acts[row_at + chunk_width + width + 1] = mask;
+        copyFlowGoalState(goal_at, row_at + chunk_width + width);
         b_acts[row_at + flowTimeColumn(width, chunk_frames)] = params.flow_time;
     }
 }
@@ -8491,14 +8517,11 @@ pub fn code_flow_rows(id: u32) void {
     const condition_noise: f32 = frame_spread * latGaussian(condition_seed, row, column);
     const first_value: f32 = b_acts[params.z_off + row * params.count + column];
     b_acts[row_at + width + column] = first_value + condition_share * condition_noise;
-    if (column < flow_goal_width) {
-        const is_dropped: bool = flowGoalDropped(row);
-        const row_goal: f32 = b_acts[params.flow_goal_off + row * flow_goal_width + column];
-        b_acts[row_at + width + condition_width + column] = if (is_dropped) 0.0 else row_goal;
-    }
     if (column != 0) {
         return;
     }
+    const row_goal_at: u32 = params.flow_goal_off + row * flow_goal_width;
+    writeTrainingGoal(row_goal_at, row_at + width + condition_width, flowGoalDropped(row));
     const time_column: u32 = flowTimeColumn(width, 1);
     b_acts[row_at + time_column] = time;
     if (is_shortcut) {
@@ -8550,6 +8573,7 @@ pub fn code_sample_begin(id: u32) void {
     const countdown: f32 = @max(start_countdown - params.flow_goal_elapsed, 0.0) * mask;
     b_acts[row_at + width + condition_width] = countdown;
     b_acts[row_at + width + condition_width + 1] = mask;
+    copyFlowGoalState(goal_at, row_at + width + condition_width);
     const time_column: u32 = flowTimeColumn(width, 1);
     b_acts[row_at + time_column] = params.flow_time;
     if (flowShortcutLevels() > 0) {

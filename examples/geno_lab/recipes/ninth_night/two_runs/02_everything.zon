@@ -1,0 +1,65 @@
+// THE NINTH NIGHT, RUN B - EVERYTHING (Dec 6; Simon: "everything we want, all together, with the tracking of the
+// result of the flow, the planners, the improvedmeanflow ... everything we have"). From nothing (robotgpu_plan.md V64),
+// on the same takes as A: the chunk code's flow with every lever built - the improved mean flow (KM2, one jump a
+// sample), the goal's gain as a column (KM3, asked at 2.5), the funnel (a quarter of the windows), the 32 simulated
+// falls carried into rises, the rise goal, the chain held in the takes' range (K3) and a rollout that leaves them never
+// a crash (E8); then the tracker from nothing on the minute's clips - every night's control (SuperMimic's reward, the
+// planners, the pushes, the returns lived to 6 s) - with live get-ups (the flow kept beside it: a body down and still
+// offered a get-up sampled from where it lies, 64 slots of 8 s) and a pose student on a sixteenth of the characters.
+// The database is not tracked: N8's tracker held five of its takes in 86% of its activations, and fourteen would not
+// fit.
+// THE QUESTION: does the whole loop run end to end on this laptop - and what do the improved mean flow, live get-ups
+// and the student measure on a real GPU, for the first time?
+// THE NUMBERS: the flow's T3 and T6 at one jump (flowmatching_kinematic_character_plan.md, 0.1), beside A's at its
+// own steps; the round log's live get-ups - given, refused, risen; the student's loss and its gaps to its teacher; the
+// tracker's judgement at its end, and its returns.
+// THE BAR: it ends whole - no assert, every phase's files written, the tracker judged at its end. No number of the
+// tracker's is a bar tonight: from nothing, in some two and a half hours.
+// ITS LENGTH: the flow's phase 60,000 updates each (the autoencoder 14 ms an update, the mean flow 75 ms between curve points, measured in B's check) - some 1.5 h of training, 1.9 h with its start, curve and end; then the tracker 2.0 h (stop_after_hours counts the tracker's own hours, geno_trainer.zig:13354), at ~4.9 s a round: about 3.9 h in all.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 1.5,
+                .updates = 60000,
+                .then = .track_mocap,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .network = .{ .mean_flow = true, .euler_steps = 1, .goal_gain_column = true, .goal_guidance = 2.5 },
+                .funnel = .{ .share = 0.25 },
+                .live_getups = .{ .batch = 64, .slots = 64, .seconds = 8 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            .characters = 1024,
+            .physics = .device,
+            .flow = .{ .student = true, .fpo_rows = 0, .lane_share = 0.0625 },
+        },
+    },
+    .controls = .{ .stop_after_hours = 2.0 },
+}

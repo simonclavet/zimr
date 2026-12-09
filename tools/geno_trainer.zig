@@ -133,6 +133,7 @@ const concat = std.mem.concat;
 const allocPrint = std.fmt.allocPrint;
 const lastIndexOfScalar = std.mem.lastIndexOfScalar;
 const indexOfScalar = std.mem.indexOfScalar;
+const indexOf = std.mem.indexOf;
 const z = @import("zimr");
 const zm = @import("zm");
 const maxInt = zm.maxInt;
@@ -542,6 +543,14 @@ fn saveCheckpoint(
     const policy_name: []const u8 = RunFile.policyCheckpointName(trainer.iterations, &policy_name_buffer);
     try savePolicy(arena, io, folder, trainer, policy_name);
     progress.checkpointed_at_iteration = trainer.iterations;
+}
+
+/// Whether `folder`'s stop file is there (`RunFile.stop`): a person's, or the queue's at its deadline. Memory: scratch
+/// with `gpa`, freed before the return.
+fn isStopAsked(gpa: Allocator, io: Io, folder: []const u8) !bool {
+    const stop_path: []const u8 = try runFilePath(gpa, folder, .stop);
+    defer gpa.free(stop_path);
+    return fileExists(io, stop_path);
 }
 
 /// Whether the run must end now, and how: its folder's `stop` file, or its limits.
@@ -1635,8 +1644,9 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         },
         .@"--keep-flow" = .{
             .description = "write beside a run's kinematic flow what the lab samples get-ups from (flow_kept.zon, " ++
-                "flow_bind.bvh): its takes read, its networks from flow.znet, the space measured on the device; " ++
-                "nothing trained - for a run whose trainer did not keep its flow beside a tracker",
+                "flow_bind.bvh) and what a page samples the flow from on a phone (flow_page.zflow: the flow, the " ++
+                "kept flow and both networks in bfloat16, read back and checked): its takes read, its networks " ++
+                "from flow.znet, the space measured on the device; nothing trained",
         },
         .@"--compare" = .{
             .description = "compare this run folder's tables of numbers with those of the run folder given by " ++
@@ -2813,12 +2823,30 @@ fn uploadFlowFromFile(
         kinematic_flow.uploadWeights(pipe, weights);
         return;
     } else |err| {
-        // A missing block, or no file of networks at all, is said as every refusal of a start file is - and so is
-        // a goalless file for a flow of another form than the reference's, which no warm start serves.
-        const is_warm_startable: bool = err == error.BlockShapeDiffers and kinematic_flow.isReferenceForm();
-        if (!is_warm_startable) {
+        // A missing block, or no file of networks at all, is said as every refusal of a start file is.
+        const is_other_shape: bool = err == error.BlockShapeDiffers;
+        if (!is_other_shape) {
             return readStartBlock(io, file_bytes, path, names.flow, &shape, weights);
         }
+    }
+    // A flow trained before the states (KL6): its goal the rise goal's two numbers, widened by the state's at zero.
+    const stateless_weights: []f32 = try gpa.alloc(f32, kinematic_flow.statelessWeightCount());
+    defer gpa.free(stateless_weights);
+    const stateless_shape: FlowWeightShape = kinematic_flow.statelessWeightShape();
+    if (NetworkFile.readBlock(file_bytes, names.flow, &stateless_shape, stateless_weights)) {
+        try kinematic_flow.uploadStatelessWeights(gpa, pipe, stateless_weights);
+        say(io, "geno_trainer: the file's flow was trained before the states - its {d} weights taken with the " ++
+            "state's inputs at zero, so it rolls out as it did whatever state it is asked, until training teaches " ++
+            "it the states ({s})", .{
+            stateless_weights.len,
+            path,
+        });
+        return;
+    } else |_| {}
+    // A goalless file is said as the refusal it is for a flow of another form than the reference's, which no warm
+    // start serves.
+    if (!kinematic_flow.isReferenceForm()) {
+        return readStartBlock(io, file_bytes, path, names.flow, &shape, weights);
     }
     const goalless_weights: []f32 = try gpa.alloc(f32, kinematic_flow.goallessWeightCount());
     defer gpa.free(goalless_weights);
@@ -3219,6 +3247,25 @@ const FlowTakes = struct {
         return self.takeOf(range_index) >= actor_count;
     }
 
+    /// Whether range `range_index` is a dance's (`lab.BodyStates`), or its mirror image's: an actor's take whose name
+    /// says so - the minute's by its capture's path, `database`'s by its name; a fall's never.
+    fn isDance(
+        self: *const FlowTakes,
+        range_index: usize,
+        database: lab.GetUpDatabase,
+    ) bool {
+        if (self.isFall(range_index)) {
+            return false;
+        }
+        const take: usize = self.takeOf(range_index);
+        const is_minute_take: bool = take < minute_count;
+        const name: []const u8 = if (is_minute_take)
+            geno.minute_cuts[take].path
+        else
+            database.takes[take - minute_count].name;
+        return indexOf(u8, name, "dance") != null;
+    }
+
     /// Where row `row` of the flow's table lies: the ranges' frames one after another (`FlowExamples`).
     fn rowPlace(self: *const FlowTakes, row: usize) RowPlace {
         var place: RowPlace = .{ .range_index = 0, .range_start = 0 };
@@ -3479,28 +3526,83 @@ fn makeKeptRiseClips(
     return made;
 }
 
-/// EVERY ROLLOUT FREE (`character_flow.RiseGoal.none`): the goals of `rollout_count` rollouts where none is asked to
-/// rise - the phase's own rollouts and its curve's, which roam the takes as the flow does unasked. Memory: with `gpa`,
+/// EVERY ROLLOUT FREE (`character_flow.FlowGoal.none`): the goals of `rollout_count` rollouts where none is asked to
+/// rise or to hold a state - the curve's rollouts, which roam the takes as the flow does unasked. Memory: with `gpa`,
 /// the caller's.
 fn freeRolloutGoals(gpa: Allocator, rollout_count: u32) ![]f32 {
-    const goal_floats: usize = @as(usize, rollout_count) * z.character_flow.RiseGoal.width;
+    const goal_floats: usize = @as(usize, rollout_count) * z.character_flow.FlowGoal.width;
     const goals: []f32 = try gpa.alloc(f32, goal_floats);
     @memset(goals, 0);
     return goals;
 }
 
-/// THE TAKES' RISE GOALS (`character_flow.writeRiseGoals`): every frame of the flow's table - `frame_count` of them,
-/// the takes' ranges one after another, then the chosen takes' (`chosen_ranges`, `ChosenSet`) - given its goal from
-/// where its head goes next in its own range: the heads by forward kinematics (`rangesHeadHeights`), the standing head
-/// the actors' own (`FlowTakes.standingHead`), a head up as the get-up probe reads it
-/// (`lab.FlowReference.getup_probe`), the countdown capped and held as the recipe says (`rise_goal`); the counts
-/// said. A skeleton with no Head gives every frame none: the free flow. Memory: the goals with `gpa`, the caller's;
-/// the heights freed before the return.
-fn takesRiseGoals(
+/// THE TAKES' STATES IN THEIR GOALS (`takesFlowGoals`, `lab.BodyStates`): each frame of the flow's table - the
+/// takes' ranges, then the chosen takes', their heads at `heights`, each range `range_counts` long - given the state
+/// its body is in (`character_flow.writeBodyStates`: a dance take's every frame dance, `FlowTakes.isDance`; the chosen
+/// takes' never) and no rise goal, into `out_goals` ([frame][goal]); the counts said. Scratch with `gpa`, freed before
+/// the return.
+fn writeTakesStates(
+    gpa: Allocator,
+    io: Io,
+    takes: *const FlowTakes,
+    database: lab.GetUpDatabase,
+    flow: lab.FlowReference,
+    heights: []const f32,
+    range_counts: []const usize,
+    standing_head: f32,
+    frame_seconds: f32,
+    out_goals: []f32,
+) !void {
+    const range_is_dance: []bool = try gpa.alloc(bool, range_counts.len);
+    defer gpa.free(range_is_dance);
+    @memset(range_is_dance, false);
+    for (range_is_dance[0..takes.ranges.len], 0..) |*is_dance, range_index| {
+        is_dance.* = takes.isDance(range_index, database);
+    }
+    const states: []z.character_flow.BodyState = try gpa.alloc(z.character_flow.BodyState, heights.len);
+    defer gpa.free(states);
+    const counts: z.character_flow.BodyStateCounts = z.character_flow.writeBodyStates(
+        heights,
+        range_counts,
+        range_is_dance,
+        standing_head,
+        flow.getup_probe,
+        flow.rise_goal.hold_seconds,
+        flow.body_states.lead_seconds,
+        frame_seconds,
+        states,
+    );
+    const row_width: usize = z.character_flow.FlowGoal.width;
+    for (states, 0..) |state, row| {
+        out_goals[row * row_width ..][0..row_width].* = z.character_flow.FlowGoal.ofState(state);
+    }
+    const by_state: [z.character_flow.BodyState.count]usize = counts.frames;
+    say(io, "geno_trainer: the takes' states - {d} frames normal, {d} on the ground, {d} dancing, each the state " ++
+        "its head next settles in from {d:.1} s on; no rise goal written, the goal dropped from a share {d:.2} of " ++
+        "each batch's rows", .{
+        by_state[@backingInt(z.character_flow.BodyState.normal)],
+        by_state[@backingInt(z.character_flow.BodyState.ground)],
+        by_state[@backingInt(z.character_flow.BodyState.dance)],
+        flow.body_states.lead_seconds,
+        flow.network.goal_drop_share,
+    });
+}
+
+/// THE TAKES' GOALS (`character_flow.FlowGoal`): every frame of the flow's table - `frame_count` of them, the takes'
+/// ranges one after another, then the chosen takes' (`chosen_ranges`, `ChosenSet`) - given its goal from where its
+/// head goes next in its own range: the heads by forward kinematics (`rangesHeadHeights`), the standing head the
+/// actors' own (`FlowTakes.standingHead`), a head up as the get-up probe reads it (`lab.FlowReference.getup_probe`).
+/// Where the recipe asks states (`lab.BodyStates`), each frame's state (`character_flow.writeBodyStates`: a dance
+/// take's every frame dance, `FlowTakes.isDance`) and no rise goal; else the rise goal's countdown, capped and held as
+/// the recipe says (`rise_goal`) - `character_flow.writeRiseGoals` - and no state. The counts said. A skeleton with no
+/// Head gives every frame none: the free flow. Memory: the goals with `gpa`, the caller's; the heights freed before the
+/// return.
+fn takesFlowGoals(
     gpa: Allocator,
     io: Io,
     takes: *const FlowTakes,
     chosen_ranges: []const z.character_flow.TakeRange,
+    database: lab.GetUpDatabase,
     flow: lab.FlowReference,
     frame_seconds: f32,
     frame_count: usize,
@@ -3534,6 +3636,21 @@ fn takesRiseGoals(
     }
     const rise_goal: z.character_flow.RiseGoal = flow.rise_goal;
     const probe: z.character_flow.GetUpProbe = flow.getup_probe;
+    if (flow.body_states.on) {
+        try writeTakesStates(
+            gpa,
+            io,
+            takes,
+            database,
+            flow,
+            heights,
+            range_counts,
+            standing_head,
+            frame_seconds,
+            goals,
+        );
+        return goals;
+    }
     const counts: z.character_flow.RiseGoalCounts =
         z.character_flow.writeRiseGoals(heights, range_counts, standing_head, probe, rise_goal, frame_seconds, goals);
     say(io, "geno_trainer: the takes' rise goals - {d} frames counting down to a rise within {d:.0} s, {d} up and " ++
@@ -3546,6 +3663,100 @@ fn takesRiseGoals(
         flow.network.goal_drop_share,
     });
     return goals;
+}
+
+/// THE PHASE's ROLLOUTS AS ASKED (`sampleFlowRollouts`, `lab.BodyStates`): free where the states are off; where they
+/// are on, each rollout's state at its start (`BodyStates.stateOfRollout`) - the ground, then normal again, for every
+/// fourth (`BodyStates.switchFrames`). Memory: the goals and the changes with `gpa` (`deinit`).
+const AskedRollouts = struct {
+    starts: []f32,
+    changes: []z.character_flow_kit.RolloutGoals.StateChange,
+
+    fn init(gpa: Allocator, flow: lab.FlowReference, rollout_frames: u32) !AskedRollouts {
+        const row_width: usize = z.character_flow.FlowGoal.width;
+        const starts: []f32 = try gpa.alloc(f32, @as(usize, flow.rollouts) * row_width);
+        errdefer gpa.free(starts);
+        @memset(starts, 0);
+        var switching: usize = 0;
+        for (0..flow.rollouts) |rollout| {
+            switching += @intFromBool(lab.BodyStates.switchesState(rollout));
+        }
+        const is_asked: bool = flow.body_states.on;
+        const change_count: usize = if (is_asked) 2 * switching else 0;
+        const changes: []z.character_flow_kit.RolloutGoals.StateChange =
+            try gpa.alloc(z.character_flow_kit.RolloutGoals.StateChange, change_count);
+        if (!is_asked) {
+            return .{ .starts = starts, .changes = changes };
+        }
+        const switch_frames: [2]u32 = lab.BodyStates.switchFrames(rollout_frames);
+        var made: usize = 0;
+        for (0..flow.rollouts) |rollout| {
+            // A free rollout keeps its row of zeros, and never switches.
+            const state: ?z.character_flow.BodyState = lab.BodyStates.stateOfRollout(rollout);
+            starts[rollout * row_width ..][0..row_width].* = z.character_flow.FlowGoal.ofState(state orelse continue);
+            if (!lab.BodyStates.switchesState(rollout)) {
+                continue;
+            }
+            const rollout_index: u32 = @intCast(rollout);
+            changes[made] = .{ .rollout = rollout_index, .frame = switch_frames[0], .state = .ground };
+            changes[made + 1] = .{ .rollout = rollout_index, .frame = switch_frames[1], .state = .normal };
+            made += 2;
+        }
+        return .{ .starts = starts, .changes = changes };
+    }
+
+    fn deinit(asked: *AskedRollouts, gpa: Allocator) void {
+        gpa.free(asked.changes);
+        gpa.free(asked.starts);
+    }
+
+    fn goals(asked: AskedRollouts) z.character_flow_kit.RolloutGoals {
+        return .{ .starts = asked.starts, .state_changes = asked.changes };
+    }
+};
+
+/// One stretch's line of `writeAskedStates`.
+fn appendAskedState(
+    gpa: Allocator,
+    lines: *ArrayList(u8),
+    rollout: usize,
+    first_frame: u32,
+    end_frame: u32,
+    state: ?z.character_flow.BodyState,
+) !void {
+    const state_name: []const u8 = if (state) |asked| @tagName(asked) else "free";
+    const line: []u8 = try allocPrint(gpa, "{d},{d},{d},{s}\n", .{ rollout, first_frame, end_frame, state_name });
+    defer gpa.free(line);
+    try lines.appendSlice(gpa, line);
+}
+
+/// THE STATES THE PHASE's ROLLOUTS WERE ASKED (`lab.RunFile.flow_states`, `AskedRollouts`): a line a stretch - the
+/// rollout, its first frame and the frame it ended before, the state ("free" where none) - for the judge to read each
+/// stretch against. Scratch with `gpa`, freed before the return.
+fn writeAskedStates(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    flow: lab.FlowReference,
+    rollout_frames: u32,
+) !void {
+    var lines: ArrayList(u8) = .empty;
+    defer lines.deinit(gpa);
+    try lines.appendSlice(gpa, "rollout,first_frame,end_frame,state\n");
+    const switch_frames: [2]u32 = lab.BodyStates.switchFrames(rollout_frames);
+    for (0..flow.rollouts) |rollout| {
+        if (lab.BodyStates.switchesState(rollout)) {
+            try appendAskedState(gpa, &lines, rollout, 0, switch_frames[0], .normal);
+            try appendAskedState(gpa, &lines, rollout, switch_frames[0], switch_frames[1], .ground);
+            try appendAskedState(gpa, &lines, rollout, switch_frames[1], rollout_frames, .normal);
+        } else {
+            const state: ?z.character_flow.BodyState = lab.BodyStates.stateOfRollout(rollout);
+            try appendAskedState(gpa, &lines, rollout, 0, rollout_frames, state);
+        }
+    }
+    const path: []const u8 = try runFilePath(gpa, folder, .flow_states);
+    defer gpa.free(path);
+    try writeWhole(gpa, io, path, lines.items);
 }
 
 /// The flow's rollouts read back from `folder` - every one of the `count` the phase writes (`flow_rollout_NN.zclip`)
@@ -3751,11 +3962,18 @@ const ProgressLines = struct {
     }
 };
 
+/// THE REBUILT FRAMES WHOSE NOVELTY THE LATENT's FIT MEASURES (`measureLatentFit`), evenly spread over the takes: each
+/// is a search of every take frame, so that every frame was the takes' count squared - LAFAN1's 352,000 frames held one
+/// core for a quarter hour and more while the device waited (the ninth night's check, Dec 6). The chunk code's fit
+/// samples its windows the same way (`measureChunkFit`).
+const latent_fit_novelty_frames: usize = 2048;
+
 /// HOW WELL THE LATENT REBUILDS THE TAKES (`lab.LatentFitLog`, the annex's bar: under 1 cm a joint): every frame of
 /// the takes - the examples' table - its latent normalised (`latent_statistics`) decoded back on the device a room's
 /// rows at a time (`PoseAutoencoder.decodeRows`), and every joint's gap from the frame itself
-/// (`character_flow.jointGap`). And the rebuilt frames' novelty - each one's distance from the nearest take frame in
-/// `projection`, in the takes' steps: what a rollout that only copied the takes would read, every decoded pose
+/// (`character_flow.jointGap`). And the novelty of `latent_fit_novelty_frames` of the rebuilt frames, evenly spread -
+/// each one's distance from the nearest take frame in `projection`, in the takes' steps: what a rollout that only
+/// copied the takes would read, every decoded pose
 /// carrying the latent's own error - the floor a rollout's novelty is read against. Written into `folder` and said.
 /// Memory: scratch with `gpa`, freed before the return.
 fn measureLatentFit(
@@ -3787,16 +4005,22 @@ fn measureLatentFit(
     const takes_frames: []const f32 = examples.normalised;
     const gap: z.character_flow.JointGap =
         try z.character_flow.jointGap(gpa, statistics, parents, takes_frames, rebuilt);
-    // The rebuilt takes' novelty.
+    // The rebuilt takes' novelty, over `latent_fit_novelty_frames` of them evenly spread - each a search of every take
+    // frame (`TakeProjection.nearestTake`).
     const scratch: []f32 = try gpa.alloc(f32, projection.axis_count);
     defer gpa.free(scratch);
+    const novelty_frames: usize = @min(frame_count, latent_fit_novelty_frames);
+    const novelty_stride: usize = @max(frame_count / @max(novelty_frames, 1), 1);
     var rebuilt_steps_sum: f64 = 0;
-    for (0..frame_count) |frame| {
+    var measured_frames: usize = 0;
+    var frame: usize = 0;
+    while (frame < frame_count and measured_frames < novelty_frames) : (frame += novelty_stride) {
         const rebuilt_pose: []const f32 = rebuilt[frame * pose_width ..][0..pose_width];
         const nearest: z.character_flow_kit.TakeProjection.Nearest = projection.nearestTake(rebuilt_pose, scratch);
         rebuilt_steps_sum += nearest.steps;
+        measured_frames += 1;
     }
-    const rebuilt_novelty: f64 = rebuilt_steps_sum / float64(@max(frame_count, 1));
+    const rebuilt_novelty: f64 = rebuilt_steps_sum / float64(@max(measured_frames, 1));
     const settings: z.character_flow_kit.AutoencoderSettings = autoencoder.settings;
     var kept_buffer: [16]u8 = undefined;
     const kept_text: []const u8 = switch (settings.kind) {
@@ -4187,18 +4411,18 @@ const FrameLatentNetworks = struct {
         try measureLatentFit(gpa, io, folder, pipe, autoencoder, kept, examples, statistics, parents, projection);
     }
 
-    /// THE FLOW STARTED OVER on its own frames (`KinematicFlow.upload`): every frame's latent, normalised, and its rise
-    /// goal (`rise_goals`); the latents' spreads and bounds. After `makeSpace`.
+    /// THE FLOW STARTED OVER on its own frames (`KinematicFlow.upload`): every frame's latent, normalised, and its goal
+    /// (`flow_goals`); the latents' spreads and bounds. After `makeSpace`.
     fn uploadFlow(
         networks: *FrameLatentNetworks,
         gpa: Allocator,
         pipe: *z.Compute(zn_mlp),
-        rise_goals: []const f32,
+        flow_goals: []const f32,
     ) !void {
         const latents: LatentStatistics = networks.latent_statistics.?;
         const normalised: []const f32 = latents.normalised;
         const spreads: []const f32 = latents.spreads;
-        try networks.kinematic_flow.upload(gpa, pipe, normalised, rise_goals, spreads, latents.lowest, latents.highest);
+        try networks.kinematic_flow.upload(gpa, pipe, normalised, flow_goals, spreads, latents.lowest, latents.highest);
     }
 
     /// The flow of another run's file in place of the untrained one (`uploadFlowFromFile`: widened to the rise goal
@@ -4575,16 +4799,16 @@ const ChunkCodeNetworks = struct {
         );
     }
 
-    /// THE FLOW STARTED OVER (`ChunkCodeFlow.upload`): every frame's rise goal (`rise_goals`), the codes' spreads and
+    /// THE FLOW STARTED OVER (`ChunkCodeFlow.upload`): every frame's goal (`flow_goals`), the codes' spreads and
     /// bounds. After `makeSpace`.
     fn uploadFlow(
         networks: *ChunkCodeNetworks,
         gpa: Allocator,
         pipe: *z.Compute(zn_mlp),
-        rise_goals: []const f32,
+        flow_goals: []const f32,
     ) !void {
         const codes: LatentStatistics = networks.code_statistics.?;
-        try networks.code_flow.upload(gpa, pipe, rise_goals, codes.spreads, codes.lowest, codes.highest);
+        try networks.code_flow.upload(gpa, pipe, flow_goals, codes.spreads, codes.lowest, codes.highest);
     }
 
     /// THE FLOW OF ANOTHER RUN's FILE in place of the untrained one: its block as this flow lays it out and reads it
@@ -4940,10 +5164,10 @@ const FlowNetworks = union(z.character_flow_kit.FlowSpace) {
         networks: *FlowNetworks,
         gpa: Allocator,
         pipe: *z.Compute(zn_mlp),
-        rise_goals: []const f32,
+        flow_goals: []const f32,
     ) !void {
         switch (networks.*) {
-            inline else => |*space| try space.uploadFlow(gpa, pipe, rise_goals),
+            inline else => |*space| try space.uploadFlow(gpa, pipe, flow_goals),
         }
     }
 
@@ -5042,28 +5266,85 @@ fn timeFlowUpdate(
 }
 
 /// A CHECKPOINT OF THE FLOW's TRAINING (`lab.FlowReference.checkpoint_minutes`): both networks kept as at the phase's
-/// end (`FlowNetworks.writeNetworks`), then the phase's minutes recorded beside them (`lab.FlowResume`,
-/// `lab.RunFile.flow_resume`) - in that order, each file written whole, so a record always has its networks. What a
-/// start after this one ended resumes from (`readFlowResume`). Memory: scratch with `gpa`, freed before the return.
+/// end (`FlowNetworks.writeNetworks`), then `record` beside them - the phase's minutes and where the flow's schedule
+/// stands (`lab.FlowResume`, `lab.RunFile.flow_resume`) - in that order, each file written whole, so a record always
+/// has its networks. What a start after this one ended resumes from (`readFlowResume`). Memory: scratch with `gpa`,
+/// freed before the return.
 fn writeFlowCheckpoint(
     gpa: Allocator,
     io: Io,
     folder: []const u8,
     pipe: *z.Compute(zn_mlp),
     networks: *const FlowNetworks,
-    phase_minutes: f32,
+    record: lab.FlowResume,
 ) !void {
     try networks.writeNetworks(gpa, io, folder, pipe);
-    const record: lab.FlowResume = .{ .minutes = phase_minutes };
-    var text_buffer: [64]u8 = undefined;
+    var text_buffer: [128]u8 = undefined;
     const text: []const u8 = record.text(&text_buffer);
     const path: []const u8 = try runFilePath(gpa, folder, .flow_resume);
     defer gpa.free(path);
     try writeWhole(gpa, io, path, text);
-    say(io, "geno_trainer: the flow's checkpoint at {d:.0} minutes into the phase ({s})", .{
-        phase_minutes,
+    say(io, "geno_trainer: the flow's checkpoint at {d:.0} minutes into the phase, update {d} of {d} ({s})", .{
+        record.minutes,
+        record.updates,
+        record.planned,
         lab.RunFile.flow_resume.fileName(),
     });
+}
+
+/// THE FLOW's UPDATES PLANNED FROM THEIR TIME (E10, robotgpu_plan.md F16): the `update` updates taken, and as many more
+/// as the phase's time left holds - `budget_ms` from `phase_started_ms`, at `now_ms` - at `update_ms` each; the updates
+/// taken alone once no time is left. A phase given hours, not a count, fixes its count from updates timed before
+/// anything trains (`timeFlowUpdate`, `trainAutoencoderForBudget`), and that time is not the training's - the ninth
+/// night's flow was timed at 61 ms and ran at 94, its curve points and checkpoints beside it; the eighth night's
+/// autoencoders at 2 to 2.7 times their cost - so the flow sets its count again at each progress line, `update_ms` the
+/// mean time its own updates have taken (`trainFlowUpdates`).
+fn plannedFlowUpdates(
+    update: u32,
+    update_ms: f64,
+    phase_started_ms: f64,
+    budget_ms: f64,
+    now_ms: f64,
+) u32 {
+    const remaining_ms: f64 = @max(budget_ms - (now_ms - phase_started_ms), 0);
+    // At most a billion: the count stays a u32 whatever the budget.
+    const more_share: f64 = @min(remaining_ms / @max(update_ms, 1.0e-3), 1.0e9);
+    const more_updates: u32 = @floor(more_share);
+    return update + more_updates;
+}
+
+/// THE FLOW's UPDATES FOR A START AFTER ONE ENDED, ITS SCHEDULE KEPT (E9; `lab.FlowResume.hasSchedule`): the count its
+/// rate falls to zero over - the record's update alone where its schedule was done (the phase's last checkpoint, at
+/// its count or at a stop); the record's own count where the recipe counts its updates (`lab.FlowReference.updates`);
+/// else the record's updates and as many more as the phase's time left holds at `flow_update_ms` each (the phase begun
+/// at `phase_started_ms`, the starts before this one included) - none more once no time is left. The flow goes on
+/// from the record's update (`trainFlowUpdates`), so its rate is where its schedule stood, not at its peak again
+/// (robotgpu_plan.md F15).
+fn resumedFlowUpdates(
+    io: Io,
+    flow: lab.FlowReference,
+    resumed: lab.FlowResume,
+    flow_update_ms: f64,
+    phase_started_ms: f64,
+) u32 {
+    const is_done: bool = resumed.updates >= resumed.planned;
+    if (is_done) {
+        say(io, "geno_trainer: the flow's schedule was done before this start - update {d}; none more", .{
+            resumed.updates,
+        });
+        return resumed.updates;
+    }
+    const is_counted: bool = flow.updates > 0;
+    const budget_ms: f64 = 3600.0 * 1000.0 * flow.hours;
+    const planned: u32 = if (is_counted)
+        resumed.planned
+    else
+        plannedFlowUpdates(resumed.updates, flow_update_ms, phase_started_ms, budget_ms, wgpu.nowMs());
+    say(io, "geno_trainer: the flow goes on from update {d} of {d} - its rate where its schedule stood", .{
+        resumed.updates,
+        planned,
+    });
+    return planned;
 }
 
 /// THE AUTOENCODER TRAINED FOR ITS SHARE OF THE PHASE (`lab.FlowReference.hours`, the phase begun at
@@ -5077,7 +5358,8 @@ fn writeFlowCheckpoint(
 /// count, timed for nothing. The rate's schedule is linear to zero over N. A line of the autoencoder's log
 /// every `log_every_updates` (`RunFile.autoencoder_log`), and its progress on the console every `progress_minutes`
 /// (`ProgressLines`). The autoencoder is the space's (`FlowNetworks`): the pose autoencoder on pairs, or the chunk
-/// autoencoder on windows of a chunk. Returns N. Memory: scratch with `gpa`, freed before the return.
+/// autoencoder on windows of a chunk. Returns N - or, where the run's stop file (`RunFile.stop`) appeared at a log
+/// line, the updates taken until then (E14). Memory: scratch with `gpa`, freed before the return.
 fn trainAutoencoderForBudget(
     gpa: Allocator,
     io: Io,
@@ -5149,6 +5431,17 @@ fn trainAutoencoderForBudget(
                 loss,
             });
         }
+        // A STOP ASKED (`RunFile.stop`, E14) ends the autoencoder at this update; the flow then takes as many, the
+        // phase's rule, and ends at its own first look at the stop.
+        const is_stop_asked: bool = is_log_line and try isStopAsked(gpa, io, folder);
+        if (is_stop_asked) {
+            say(io, "geno_trainer: the autoencoder stopped by its stop file - update {d} of {d}", .{
+                update,
+                planned_updates,
+            });
+            planned_updates = update;
+            break;
+        }
     }
     const total_minutes: f64 = (wgpu.nowMs() - started_ms) / 60000.0;
     say(io, "geno_trainer: the autoencoder trained - {d} updates in {d:.1} minutes", .{ update, total_minutes });
@@ -5194,7 +5487,7 @@ fn appendMeasuresLine(
     measures: z.character_flow.MotionMeasures,
 ) !void {
     const feet_locked: u32 = @intFromBool(display.feet != null);
-    const line: []u8 = try allocPrint(gpa, "{s},{d:.2},{d},{d},{d:.4},{d:.3},{d:.4},{d:.3},{d:.3}\n", .{
+    const line: []u8 = try allocPrint(gpa, "{s},{d:.2},{d},{d},{d:.4},{d:.3},{d:.4},{d:.3},{d:.3},{d:.4},{d:.3}\n", .{
         motion_name,
         display.smoothing,
         feet_locked,
@@ -5204,6 +5497,8 @@ fn appendMeasuresLine(
         measures.jitterCentimetres(),
         measures.lowest_hips,
         measures.highest_hips,
+        measures.heightSlipCentimetres(),
+        measures.heightPlantedShare(),
     });
     defer gpa.free(line);
     try lines.appendSlice(gpa, line);
@@ -5437,13 +5732,16 @@ const FlowCurve = struct {
     }
 };
 
-/// THE FLOW TRAINED, the flow's `training_steps` updates on `pipe` (`FlowNetworks.flowSteps`) - the count the
-/// autoencoder's timing fixed (`trainAutoencoderForBudget`) - each batch drawn on the host under the network's seed,
-/// the rate linear to zero over them. A line of the flow's log every `log_every_updates` (`RunFile.flow_log`), the
+/// THE FLOW TRAINED, from update `first_update` - 0, or where a start before this one left its schedule (E9,
+/// `resumedFlowUpdates`) - to the flow's `training_steps` on `pipe` (`FlowNetworks.flowSteps`): the count the
+/// autoencoder's timing fixed (`trainAutoencoderForBudget`), set again at every progress line where the phase was
+/// given hours (`plannedFlowUpdates`, E10). Each batch drawn on the host under the network's seed, the rate linear to
+/// zero over the count. A line of the flow's log every `log_every_updates` (`RunFile.flow_log`), the
 /// phase's minutes from `phase_started_ms` - its lines from the starts before kept where `keeps_logs`; at those lines,
 /// once its period has passed and at the last update, a point of the quality curve where there is one (`curve`), the
 /// progress on the console (`ProgressLines`), and both networks written as a checkpoint every `checkpoint_minutes`
-/// (`writeFlowCheckpoint`). Memory: scratch with `gpa`, freed before the return.
+/// (`writeFlowCheckpoint`). The run's stop file (`RunFile.stop`) is looked for at every log line, and ends the updates
+/// there (E14). Returns the update reached. Memory: scratch with `gpa`, freed before the return.
 fn trainFlowUpdates(
     gpa: Allocator,
     io: Io,
@@ -5455,16 +5753,20 @@ fn trainFlowUpdates(
     phase_started_ms: f64,
     curve: ?*FlowCurve,
     keeps_logs: bool,
-) !void {
+    first_update: u32,
+) !u32 {
     const started_ms: f64 = wgpu.nowMs();
     var batches: FlowBatches = try .init(gpa, table, networks.flowBatch());
     defer batches.deinit(gpa);
     var log_file: FlowLogFile = try .init(gpa, io, folder, .flow_log, lab.FlowLog.header, keeps_logs);
     defer log_file.deinit(gpa);
-    const planned_updates: u32 = networks.flowSteps();
+    var planned_updates: u32 = networks.flowSteps();
+    // A phase given hours, not a count (`lab.FlowReference.updates`), re-plans its count as it goes (E10).
+    const is_timed: bool = flow.updates == 0;
+    const budget_ms: f64 = 3600.0 * 1000.0 * flow.hours;
     var progress: ProgressLines = .init(flow.progress_minutes, started_ms);
     var checkpoints: ProgressLines = .init(flow.checkpoint_minutes, started_ms);
-    var update: u32 = 0;
+    var update: u32 = first_update;
     while (update < planned_updates) {
         batches.draw(flow);
         networks.trainFlowStep(pipe, batches.windows);
@@ -5478,8 +5780,15 @@ fn trainFlowUpdates(
         const now_ms: f64 = wgpu.nowMs();
         const elapsed_ms: f64 = now_ms - phase_started_ms;
         try log_file.addLine(gpa, io, update, elapsed_ms, loss, rate);
-        // The progress on the console, that a queue watching the trainer hears it at work.
+        // The progress on the console, that a queue watching the trainer hears it at work - and a timed phase's count
+        // set again from the time its updates have taken (`plannedFlowUpdates`), the rate's schedule with it.
         if (progress.isDue(now_ms)) {
+            if (is_timed) {
+                const taken_here: u32 = update - first_update;
+                const update_ms: f64 = (now_ms - started_ms) / float64(@max(taken_here, 1));
+                planned_updates = plannedFlowUpdates(update, update_ms, phase_started_ms, budget_ms, now_ms);
+                networks.setFlowSteps(planned_updates);
+            }
             say(io, "geno_trainer: the flow - update {d} of {d}, {d:.0} minutes into the phase, the loss {d:.5}", .{
                 update,
                 planned_updates,
@@ -5487,20 +5796,36 @@ fn trainFlowUpdates(
                 loss,
             });
         }
+        // A STOP ASKED (`RunFile.stop`: a person's, or the queue's at its deadline) ends the training at this update,
+        // its curve's last point taken: the phase then keeps both networks and samples what they learned (E14).
+        const is_stop_asked: bool = try isStopAsked(gpa, io, folder);
+        const is_last: bool = update == planned_updates or is_stop_asked;
         // A checkpoint, that a start after this one ends resumes from it.
-        if (checkpoints.isDue(now_ms) and update < planned_updates) {
+        if (checkpoints.isDue(now_ms) and !is_last) {
             const phase_minutes: f32 = @floatCast(elapsed_ms / 60000.0);
-            try writeFlowCheckpoint(gpa, io, folder, pipe, networks, phase_minutes);
+            const record: lab.FlowResume = .{ .minutes = phase_minutes, .updates = update, .planned = planned_updates };
+            try writeFlowCheckpoint(gpa, io, folder, pipe, networks, record);
         }
         // The quality curve's point, when one is due: the device is idle, the loss just read.
-        const flow_curve: *FlowCurve = curve orelse continue;
-        const is_last: bool = update == planned_updates;
-        if (flow_curve.isDue(elapsed_ms, is_last)) {
-            try flow_curve.measure(gpa, io, pipe, networks, update, elapsed_ms);
+        if (curve) |flow_curve| {
+            if (flow_curve.isDue(elapsed_ms, is_last)) {
+                try flow_curve.measure(gpa, io, pipe, networks, update, elapsed_ms);
+            }
+        }
+        if (is_stop_asked) {
+            say(io, "geno_trainer: the flow stopped by its stop file - update {d} of {d}, {d:.0} minutes into the " ++
+                "phase; its networks kept and sampled as they are", .{
+                update,
+                planned_updates,
+                elapsed_ms / 60000.0,
+            });
+            break;
         }
     }
     const total_minutes: f64 = (wgpu.nowMs() - started_ms) / 60000.0;
-    say(io, "geno_trainer: the flow trained - {d} updates in {d:.1} minutes", .{ update, total_minutes });
+    const updates_here: u32 = update - first_update;
+    say(io, "geno_trainer: the flow trained - {d} updates in {d:.1} minutes", .{ updates_here, total_minutes });
+    return update;
 }
 
 // ---- The flow's views and its clips' audit ----
@@ -7290,23 +7615,26 @@ fn readFlowGetUps(
     const noise: []f32 = try gpa.alloc(f32, networks.rolloutNoiseFloatsFor(rollout_frames));
     defer gpa.free(noise);
     networks.drawRolloutNoise(flow.noise, random, noise);
-    // Each rollout's goal: asked to rise as its bar rose - a bar that never rose asks for the cap - or free.
+    // Each rollout's goal: asked to rise as its bar rose - a bar that never rose asks for the cap - or free. Where the
+    // recipe asks states (`lab.BodyStates`), a rise is asked as normal: no rise goal was written.
     const rise_goal: z.character_flow.RiseGoal = flow.rise_goal;
-    const goal_width: usize = z.character_flow.RiseGoal.width;
+    const goal_width: usize = z.character_flow.FlowGoal.width;
     const goal_starts: []f32 = try gpa.alloc(f32, rollout_count * goal_width);
     defer gpa.free(goal_starts);
     const asked_seconds: []f32 = try gpa.alloc(f32, rollout_count);
     defer gpa.free(asked_seconds);
     for (starts.bars, asked_seconds, 0..) |bar, *asked, rollout| {
-        const goal_numbers: *[2]f32 = goal_starts[rollout * goal_width ..][0..goal_width];
+        const goal_numbers: *[goal_width]f32 = goal_starts[rollout * goal_width ..][0..goal_width];
         if (!source.asks_rise) {
             asked.* = 0;
-            goal_numbers.* = z.character_flow.RiseGoal.none;
+            goal_numbers.* = z.character_flow.FlowGoal.none;
             continue;
         }
         const bar_seconds: f32 = if (bar.has_risen) bar.rise_seconds else rise_goal.cap_seconds;
         asked.* = @min(bar_seconds, rise_goal.cap_seconds);
-        goal_numbers.* = rise_goal.ofSeconds(bar_seconds);
+        const rise_asked: [goal_width]f32 = z.character_flow.FlowGoal.ofRise(rise_goal.ofSeconds(bar_seconds));
+        const normal_asked: [goal_width]f32 = z.character_flow.FlowGoal.ofState(.normal);
+        goal_numbers.* = if (flow.body_states.on) normal_asked else rise_asked;
     }
     const goals: z.character_flow_kit.RolloutGoals = .{
         .starts = goal_starts,
@@ -7610,8 +7938,9 @@ fn probeFlowGetUps(
 
 /// THE PHASE's ROLLOUTS SAMPLED (`runFlowPhase`): `flow.rollouts` starts drawn from `examples`' frames under the
 /// rollout seed - their normalised poses, their rows into `start_rows` - and the rollouts' noise drawn after them, on
-/// the host; then the rollouts sampled free on the device, the flow roaming the takes unasked as the views read it,
-/// and read back as poses (`FlowNetworks.samplePoses`) into `poses`: `rollout_frames` frames of `flow.rollouts`
+/// the host; then the rollouts sampled on the device - free, the flow roaming the takes unasked as the views read it,
+/// or where the recipe asks states, asked them in fours (`AskedRollouts`) - and read back as poses
+/// (`FlowNetworks.samplePoses`) into `poses`: `rollout_frames` frames of `flow.rollouts`
 /// rollouts side by side. Scratch from `gpa`, freed before the return.
 fn sampleFlowRollouts(
     gpa: Allocator,
@@ -7637,16 +7966,19 @@ fn sampleFlowRollouts(
     defer gpa.free(noise);
     networks.drawRolloutNoise(flow.noise, rollout_random, noise);
     const sampling_started_ms: f64 = wgpu.nowMs();
-    const free_goals: []f32 = try freeRolloutGoals(gpa, flow.rollouts);
-    defer gpa.free(free_goals);
-    const goals: z.character_flow_kit.RolloutGoals = .{ .starts = free_goals };
-    try networks.samplePoses(gpa, pipe, starts, goals, noise, poses);
+    var asked: AskedRollouts = try .init(gpa, flow, rollout_frames);
+    defer asked.deinit(gpa);
+    try networks.samplePoses(gpa, pipe, starts, asked.goals(), noise, poses);
     const sampling_seconds: f64 = (wgpu.nowMs() - sampling_started_ms) / 1000.0;
     say(io, "geno_trainer: the flow's {d} rollouts of {d} frames sampled and decoded on the device in {d:.1} s", .{
         flow.rollouts,
         rollout_frames,
         sampling_seconds,
     });
+    if (flow.body_states.on) {
+        say(io, "geno_trainer: the rollouts asked in fours - free; normal held; dance held; normal, the ground " ++
+            "from a third of the way, normal again from two thirds (flow_states.csv)", .{});
+    }
 }
 
 /// THE PHASE's ROLLOUTS MADE CLIPS ON GENO (`runFlowPhase`): each rollout of `poses` (`flow.rollouts` of
@@ -7767,6 +8099,15 @@ fn writeRolloutClips(
         takes_measures.jitterCentimetres(),
         lab.RunFile.flow_measures.fileName(),
     });
+    // The same feet read by their height alone, no contact flag: the rollouts' flags are the flow's own guesses.
+    say(io, "geno_trainer: the toes' slip by their height - {d:.3} cm a toe-frame raw, {d:.3} shown, the takes' " ++
+        "{d:.3}; planted {d:.0}% raw, the takes' {d:.0}%", .{
+        raw_rollouts_measures.heightSlipCentimetres(),
+        shown_rollouts_measures.heightSlipCentimetres(),
+        takes_measures.heightSlipCentimetres(),
+        100.0 * raw_rollouts_measures.heightPlantedShare(),
+        100.0 * takes_measures.heightPlantedShare(),
+    });
     return flow_clips;
 }
 
@@ -7885,12 +8226,15 @@ fn runFlowPhase(
     // hours (the phase counted from that many minutes ago), the logs of the starts before kept.
     var flow: lab.FlowReference = recipe_flow;
     var resumed_minutes: f32 = 0;
+    // Where the start before left the flow's schedule (E9): none to go on from without a record that says.
+    var resumed_schedule: lab.FlowResume = .{ .minutes = 0 };
     const own_networks_path: []const u8 = try runFilePath(gpa, folder, .flow_networks);
     defer gpa.free(own_networks_path);
     if (try readFlowResume(gpa, io, folder)) |record| {
         if (fileExists(io, own_networks_path)) {
             flow.start_from = own_networks_path;
             resumed_minutes = record.minutes;
+            resumed_schedule = record;
             say(io, "geno_trainer: the flow resumes from its own checkpoint - {d:.0} of its {d:.0} minutes trained " ++
                 "before this start ({s})", .{ resumed_minutes, 60 * flow.hours, own_networks_path });
         }
@@ -7997,6 +8341,31 @@ fn runFlowPhase(
         networks.reservePairedNoise(&layout, @intCast(pairs.windows.len));
     }
     try layout.checkFitsKit(zn_mlp);
+    // A DRY RUN's NIGHT, LAID OUT (E15): the networks and the rollouts at the recipe's own sizes, beside the dry run's
+    // small ones, against the kit's buffers - so that the dry run refuses what the night's first start would (the
+    // form's A/B, Dec 8: a batch of 2,048 frames passed its dry run and failed at its start).
+    const is_dry_run: bool = flow.night_sizes != null;
+    if (is_dry_run) {
+        const night: lab.FlowReference = flow.atNightSizes();
+        const night_rollout_frames: u32 = @round(night.rollout_seconds / frame_seconds);
+        const night_shape: z.character_flow_kit.RolloutShape = .{
+            .rollouts = night.rollouts,
+            .frames = night_rollout_frames,
+        };
+        var night_layout: z.kit_mlp.KitLayout = .{};
+        var night_networks: FlowNetworks =
+            try .init(arena, &night_layout, frame_count, pose_width, night, night_shape);
+        defer night_networks.deinit(gpa);
+        night_layout.checkFitsKit(zn_mlp) catch |err| {
+            say(io, "geno_trainer: the night's own sizes do not fit the kit's buffers - {s}: {d} floats of " ++
+                "activations against {d} (E15)", .{ @errorName(err), night_layout.acts_floats, zn_mlp.acts_len });
+            return err;
+        };
+        say(io, "geno_trainer: the night's own sizes fit the kit's buffers - {d} floats of activations of {d}", .{
+            night_layout.acts_floats,
+            zn_mlp.acts_len,
+        });
+    }
     try networks.uploadStart(gpa, pipe, training_examples, statistics, weights);
     if (has_pairs) {
         networks.uploadPairedNoise(pipe, pairs.noises);
@@ -8043,15 +8412,21 @@ fn runFlowPhase(
         try networks.readAutoencoderFile(gpa, io, pipe, start_bytes, start_path);
         say(io, "geno_trainer: the flow starts from {s} - its autoencoder as the file has it", .{start_path});
     }
-    // The updates the flow takes: none where a file's flow is only sampled; the whole budget where no autoencoder
-    // trains before it; else as many as the autoencoder, which trains first.
+    // The updates the flow takes: none where a file's flow is only sampled; where a start before this one ended,
+    // from where it left the schedule (E9); the whole budget where no autoencoder trains before it; else as many as
+    // the autoencoder, which trains first.
     const trains_the_flow: bool = flow.hours > 0;
     const trains_the_autoencoder: bool = !starts_from_a_file and networks.trainsAutoencoder();
+    const goes_on_from_its_schedule: bool = resumed_schedule.hasSchedule();
     var updates: u32 = 0;
+    var first_update: u32 = 0;
     if (trains_the_flow) {
         const flow_update_ms: f64 = try timeFlowUpdate(gpa, pipe, &networks, table, flow);
-        updates = if (trains_the_autoencoder)
-            try trainAutoencoderForBudget(
+        if (goes_on_from_its_schedule) {
+            first_update = resumed_schedule.updates;
+            updates = resumedFlowUpdates(io, flow, resumed_schedule, flow_update_ms, phase_started_ms);
+        } else if (trains_the_autoencoder) {
+            updates = try trainAutoencoderForBudget(
                 gpa,
                 io,
                 folder,
@@ -8061,9 +8436,10 @@ fn runFlowPhase(
                 flow,
                 flow_update_ms,
                 phase_started_ms,
-            )
-        else
-            flowUpdatesForBudget(io, flow, flow_update_ms, phase_started_ms);
+            );
+        } else {
+            updates = flowUpdatesForBudget(io, flow, flow_update_ms, phase_started_ms);
+        }
     }
     // The space made - every frame (or window) encoded, the statistics normalising it - and how well it rebuilds the
     // takes measured, before the flow learns it (`FlowNetworks.makeSpace`).
@@ -8072,18 +8448,19 @@ fn runFlowPhase(
     const toe_bones: [2]usize = try z.character_flow.contactBones(skeleton, .{});
     const projection: *const z.character_flow_kit.TakeProjection = &take_projection;
     try networks.makeSpace(gpa, io, folder, pipe, examples, statistics, parents, projection);
-    // Every frame's rise goal beside it (`takesRiseGoals`): what the flow learns a countdown asks for. The flow
-    // started over in the space made.
-    const rise_goals: []f32 = try takesRiseGoals(gpa, io, &takes, chosen.ranges, flow, frame_seconds, frame_count);
-    defer gpa.free(rise_goals);
-    try networks.uploadFlow(gpa, pipe, rise_goals);
+    // Every frame's goal beside it (`takesFlowGoals`): what the flow learns a countdown, or a state, asks for. The
+    // flow started over in the space made.
+    const flow_goals: []f32 =
+        try takesFlowGoals(gpa, io, &takes, chosen.ranges, database, flow, frame_seconds, frame_count);
+    defer gpa.free(flow_goals);
+    try networks.uploadFlow(gpa, pipe, flow_goals);
     networks.setFlowSteps(updates);
     // The file's flow in place of the untrained one.
     if (starts_from_a_file) {
         try networks.readFlowFile(gpa, io, pipe, start_bytes, start_path);
         say(io, "geno_trainer: the flow's {d} weights from the file; {d} updates more", .{
             networks.flowParameterCount(),
-            updates,
+            updates - first_update,
         });
     }
     // The flow trained, its quality curve drawn as it goes.
@@ -8097,19 +8474,40 @@ fn runFlowPhase(
     var maybe_curve: ?FlowCurve = try .init(gpa, io, folder, flow, &networks, examples, instruments, keeps_logs);
     defer if (maybe_curve) |*curve| curve.deinit(gpa);
     const curve: ?*FlowCurve = if (maybe_curve) |*flow_curve| flow_curve else null;
+    var final_record: lab.FlowResume = .{ .minutes = 0 };
     if (trains_the_flow) {
-        try trainFlowUpdates(gpa, io, folder, pipe, &networks, table, flow, phase_started_ms, curve, keeps_logs);
+        const update_reached: u32 = try trainFlowUpdates(
+            gpa,
+            io,
+            folder,
+            pipe,
+            &networks,
+            table,
+            flow,
+            phase_started_ms,
+            curve,
+            keeps_logs,
+            first_update,
+        );
+        // The schedule done, at its count or at a stop (E14): the record's update its count.
+        final_record.updates = update_reached;
+        final_record.planned = update_reached;
     }
     // Both networks kept before anything is sampled from them, as a last checkpoint: what the phase learned outlives
-    // whatever follows, and a start after one ended from here on trains no more than an update before it samples.
-    const trained_minutes: f32 = @floatCast((wgpu.nowMs() - phase_started_ms) / 60000.0);
-    try writeFlowCheckpoint(gpa, io, folder, pipe, &networks, trained_minutes);
-    // The rollouts: their starts drawn from the takes and sampled free on the device, read back as poses.
+    // whatever follows, and a start after one ended from here on - its schedule done - trains no more before it
+    // samples (E9).
+    final_record.minutes = @floatCast((wgpu.nowMs() - phase_started_ms) / 60000.0);
+    try writeFlowCheckpoint(gpa, io, folder, pipe, &networks, final_record);
+    // The rollouts: their starts drawn from the takes and sampled on the device - free, or asked the states in fours
+    // (`AskedRollouts`, written beside them) - read back as poses.
     const start_rows: []usize = try gpa.alloc(usize, flow.rollouts);
     defer gpa.free(start_rows);
     const poses: []f32 = try gpa.alloc(f32, @as(usize, decoded_rows) * pose_width);
     defer gpa.free(poses);
     try sampleFlowRollouts(gpa, io, pipe, &networks, examples, flow, rollout_frames, start_rows, poses);
+    if (flow.body_states.on) {
+        try writeAskedStates(gpa, io, folder, flow, rollout_frames);
+    }
     // How the tracker's motion is shown: the reference controller's smoothing, and its feet locked on Geno's floor,
     // released where the recipe says (`RolloutNoise.lock_release`).
     const shown_locking: z.character_flow.FootLocking = .{ .release_distance = flow.noise.lock_release };
@@ -8520,11 +8918,83 @@ fn writeKeptFlow(
     });
 }
 
-/// THE FLOW KEPT FOR THE LAB, OF A RUN THAT HAS ITS FLOW ALREADY (`--keep-flow`): the run's recipe read, the GPU set up
-/// without a window, the flow kept as a run that keeps it beside its tracker keeps it - its takes read, its networks
-/// from the run's flow file, the space measured (`keptFlowOf`) - and written beside it (`writeKeptFlow`): the files the
-/// lab samples get-ups from, for a run whose trainer did not write them. Nothing trained. Memory: scratch with `gpa`
-/// and `arena`, freed before the return.
+/// THE LARGEST GAP between each of `kept_weights` and its twin in `read_weights`, in half steps of bfloat16 at the
+/// kept weight - 2^-8 of its size, of the smallest normal f32's below it: at most 1 where every weight read is its
+/// kept one's nearest bfloat16.
+fn largestHalfSteps(kept_weights: []const f32, read_weights: []const f32) f32 {
+    const half_step_share: f32 = 1.0 / 256.0;
+    const smallest_normal: f32 = zm.floatMin(f32);
+    var largest: f32 = 0;
+    for (kept_weights, read_weights) |kept_weight, read_weight| {
+        const half_step: f32 = half_step_share * @max(@abs(kept_weight), smallest_normal);
+        const half_steps: f32 = @abs(read_weight - kept_weight) / half_step;
+        largest = @max(largest, half_steps);
+    }
+    return largest;
+}
+
+/// THE PAGE's FILE, WRITTEN BESIDE THE KEPT FLOW (`lab.RunFile.page_flow`, `lab.PageFlowFile`): the run's flow, the
+/// kept flow and both networks in bfloat16 (`LiveFlow.encodeNetworks`) - what a page samples the flow from on the
+/// phone's own GPU. Before it is written, it is read back as the page reads it (`lab.PageFlowFile.decode`,
+/// `LiveFlow.readNetworks`), and every weight checked against the kept's own: within half a bfloat16 step of it
+/// (`largestHalfSteps`), or nothing is written and the run refused with `error.PageFlowUnfaithful` - a file that
+/// would sample another flow is never left for the phone. Said. Memory: scratch from `gpa`, freed before the return.
+fn writePageFlow(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    kept: *const FlowKept,
+    flow: lab.FlowReference,
+) !void {
+    const network_bytes: []u8 = try LiveFlow.encodeNetworks(gpa, kept, flow, .bfloat16);
+    defer gpa.free(network_bytes);
+    const page_bytes: []u8 = try lab.PageFlowFile.encode(gpa, flow, kept, network_bytes);
+    defer gpa.free(page_bytes);
+    // Read back as the page reads it, every weight against the kept's own.
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var failure: FlowKept.ParseFailure = .{ .description = "" };
+    var read: lab.PageFlowFile.Read = lab.PageFlowFile.decode(gpa, arena, page_bytes, &failure) catch |err| {
+        say(io, "geno_trainer: the page's file not read back - {s}", .{failure.description});
+        return err;
+    };
+    defer read.kept.deinit(gpa);
+    try LiveFlow.readNetworks(gpa, &read.kept, read.flow, read.network_bytes);
+    const networks: *const lab.KeptNetworks = &kept.networks;
+    const read_networks: *const lab.KeptNetworks = &read.kept.networks;
+    const autoencoder_steps: f32 =
+        largestHalfSteps(networks.autoencoder_weights, read_networks.autoencoder_weights);
+    const flow_steps: f32 = largestHalfSteps(networks.flow_weights, read_networks.flow_weights);
+    const largest_steps: f32 = @max(autoencoder_steps, flow_steps);
+    const is_faithful: bool = largest_steps <= 1;
+    if (!is_faithful) {
+        say(io, "geno_trainer: refused: the page's file read back {d:.3} half steps of bfloat16 from the kept " ++
+            "weights (the autoencoder's {d:.3}, the flow's {d:.3}) - nothing written", .{
+            largest_steps,
+            autoencoder_steps,
+            flow_steps,
+        });
+        return error.PageFlowUnfaithful;
+    }
+    const page_path: []const u8 = try runFilePath(gpa, folder, .page_flow);
+    defer gpa.free(page_path);
+    try writeWhole(gpa, io, page_path, page_bytes);
+    const weight_count: usize = networks.autoencoder_weights.len + networks.flow_weights.len;
+    say(io, "geno_trainer: the flow for the page written beside it ({s}, {d:.1} MB) - {d} weights in bfloat16, " ++
+        "read back as the page reads them, each at most {d:.3} of a half step from the kept one's", .{
+        lab.RunFile.page_flow.fileName(),
+        float(page_bytes.len) / 1.0e6,
+        weight_count,
+        largest_steps,
+    });
+}
+
+/// THE FLOW KEPT FOR THE LAB AND THE PAGE, OF A RUN THAT HAS ITS FLOW ALREADY (`--keep-flow`): the run's recipe read,
+/// the GPU set up without a window, the flow kept as a run that keeps it beside its tracker keeps it - its takes read,
+/// its networks from the run's flow file, the space measured (`keptFlowOf`) - and written beside it: the files the lab
+/// samples get-ups from (`writeKeptFlow`), and the one a page samples the flow from (`writePageFlow`). Nothing
+/// trained. Memory: scratch with `gpa` and `arena`, freed before the return.
 fn runKeepFlow(gpa: Allocator, arena: Allocator, io: Io, folder: []const u8) !Exit {
     const recipe: lab.GenoRun = try readRunParameters(gpa, arena, io, folder) orelse return .refused;
     const reference: lab.ReferenceMotion = recipe.task.reference;
@@ -8547,6 +9017,7 @@ fn runKeepFlow(gpa: Allocator, arena: Allocator, io: Io, folder: []const u8) !Ex
     var kept: FlowKept = try keptFlowOf(gpa, io, folder, &pipe, &body, reference.flow, database);
     defer kept.deinit(gpa);
     try writeKeptFlow(gpa, io, folder, &kept);
+    try writePageFlow(gpa, io, folder, &kept, reference.flow);
     return .finished;
 }
 
@@ -9582,6 +10053,10 @@ fn runFlowAlone(
     machine_share: *z.MachineShare,
     kernel_check: KernelCheckAtStart,
 ) !Exit {
+    // A stop left by an earlier start is not this one's: the flow's phase reads the stop file (E14).
+    const stale_stop_path: []const u8 = try runFilePath(gpa, folder, .stop);
+    defer gpa.free(stale_stop_path);
+    try native_os.deleteFileIfPresent(io, stale_stop_path);
     const screen_side: u32 = 64;
     try vulkan_host.startHeadlessWithScreen(screen_side, screen_side);
     defer _ = vulkan_host.shutdown();
@@ -13522,6 +13997,8 @@ const QueueOutcome = enum {
     stopped_by_its_file,
     refused,
     failed_itself,
+    /// Aborted by a panic - its trace in its console - and never started again (`lab.StartVerdict.panicked`, E11).
+    panicked,
     /// Failed for the machine's sake, as many times as a run is started again.
     given_up,
     /// Failed for the machine's sake as the deadline came - ended by the queue, or waiting to start again.
@@ -13537,6 +14014,7 @@ const QueueOutcome = enum {
             .stopped_by_its_file => "stopped by its stop file",
             .refused => "refused - its reason in its console",
             .failed_itself => "failed of its own - its status names why",
+            .panicked => "aborted by a panic - its trace in its console, never started again",
             .given_up => "given up after failing as often as a run starts again",
             .failed_at_deadline => "failed as the deadline came",
             .not_reached => "not reached before the deadline",
@@ -13810,6 +14288,7 @@ fn verdictText(verdict: lab.StartVerdict, was_asked_to_stop: bool) []const u8 {
         .refused => "refused - its reason in its console",
         .kernels_differ => "refused - the device's kernels differ from their CPU twin",
         .failed_itself => "failed of its own - its status names why",
+        .panicked => "aborted - a panic, its trace in its console",
         .failed_machine => "failed for the machine's sake",
     };
 }
@@ -13921,6 +14400,8 @@ fn trainQueuedRun(
             .stopped => if (trainer_end.was_asked_to_stop) .stopped_at_deadline else .stopped_by_its_file,
             .refused => .refused,
             .failed_itself => .failed_itself,
+            // A panic meets itself again from the state the run saved: the next run (E11).
+            .panicked => .panicked,
             // Once: a start without the check is never refused for it.
             .kernels_differ => if (skips_kernel_check) .refused else {
                 skips_kernel_check = true;

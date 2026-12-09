@@ -101,6 +101,7 @@
 
 const std = @import("std");
 const sortSlice = std.mem.sort;
+const eql = std.mem.eql;
 const zm = @import("zm");
 const zn = @import("zn");
 const kit_mlp = @import("kit_mlp.zig");
@@ -2135,8 +2136,8 @@ fn sampleVelocityHost(
     if (!is_guided) {
         return;
     }
-    const goal: []f32 = input[goal_column..][0..character_flow.RiseGoal.width];
-    var kept_goal: [character_flow.RiseGoal.width]f32 = undefined;
+    const goal: []f32 = input[goal_column..][0..character_flow.FlowGoal.width];
+    var kept_goal: [character_flow.FlowGoal.width]f32 = undefined;
     @memcpy(&kept_goal, goal);
     @memset(goal, 0);
     network.forwardHost(host_params, input, network_scratch, free_velocity);
@@ -2146,15 +2147,25 @@ fn sampleVelocityHost(
     }
 }
 
-/// THE GOALS OF ROLLOUTS SAMPLED SIDE BY SIDE (`KinematicFlow.sampleRollouts`, `character_flow.RiseGoal`): each
+/// THE GOALS OF ROLLOUTS SAMPLED SIDE BY SIDE (`KinematicFlow.sampleRollouts`, `character_flow.FlowGoal`): each
 /// rollout's goal at its start, [rollout][goal] - its countdown to the rise in the cap's units and its mask
-/// (`RiseGoal.ofSeconds`; `RiseGoal.none` for a rollout left free) - and how far a countdown runs in a frame, in the
-/// same units (`RiseGoal.countdownStep`). A free rollout's goal stays none whatever the step.
+/// (`RiseGoal.ofSeconds`; none for a rollout left free), then the state it is asked to hold (`BodyState`, one-hot; all
+/// zero, none) - how far a countdown runs in a frame, in the same units (`RiseGoal.countdownStep`), and the states
+/// asked along the way (`state_changes`): from its frame on, a change's rollout is asked its state - the latest change
+/// at or before a frame holds, the start's state before any. A free rollout's goal stays none whatever the step.
 pub const RolloutGoals = struct {
     starts: []const f32,
     countdown_step: f32 = 0,
+    state_changes: []const StateChange = &.{},
 
-    const width: usize = character_flow.RiseGoal.width;
+    const width: usize = character_flow.FlowGoal.width;
+
+    /// A rollout asked another state from a frame on (`state_changes`): null, none - the free flow's.
+    pub const StateChange = struct {
+        rollout: u32,
+        frame: u32,
+        state: ?character_flow.BodyState,
+    };
 
     /// How far every countdown has run at frame `frame` of the rollouts, the start's frame 0 - what the device is
     /// given for that frame (`flow_goal_elapsed`).
@@ -2163,12 +2174,96 @@ pub const RolloutGoals = struct {
     }
 
     /// Rollout `rollout`'s goal at frame `frame`, as the device writes it (`flow_sample_begin`): the countdown run on,
-    /// never below zero, and its mask - for the host's sampler (`KinematicFlow.sampleHost`).
+    /// never below zero, its mask, and the state asked at that frame - for the host's sampler
+    /// (`KinematicFlow.sampleHost`).
     pub fn goalAt(goals: RolloutGoals, rollout: usize, frame: u32) [width]f32 {
-        const start: []const f32 = goals.starts[rollout * width ..][0..width];
-        const mask: f32 = start[1];
-        const countdown: f32 = @max(start[0] - goals.elapsedAt(frame), 0) * mask;
-        return .{ countdown, mask };
+        var goal: [width]f32 = goals.starts[rollout * width ..][0..width].*;
+        const mask: f32 = goal[1];
+        goal[0] = @max(goal[0] - goals.elapsedAt(frame), 0) * mask;
+        goals.writeStateAt(rollout, frame, &goal);
+        return goal;
+    }
+
+    /// EVERY ROLLOUT's GOAL AS THE DEVICE IS GIVEN IT for a chunk whose first frame is `frame`: its start's, with the
+    /// state asked at that frame - the countdown the device runs on itself (`flow_goal_elapsed`). Into `out_goals`,
+    /// [rollout][goal] as `starts` lies.
+    pub fn startsAt(goals: RolloutGoals, frame: u32, out_goals: []f32) void {
+        assertf(out_goals.len == goals.starts.len, @src(), "{d} numbers for goals of {d}", .{
+            out_goals.len,
+            goals.starts.len,
+        });
+        @memcpy(out_goals, goals.starts);
+        const rollout_count: usize = goals.starts.len / width;
+        for (0..rollout_count) |rollout| {
+            goals.writeStateAt(rollout, frame, out_goals[rollout * width ..][0..width]);
+        }
+    }
+
+    /// The state asked of rollout `rollout` at frame `frame` written into its goal `goal`, where a change has asked
+    /// one by then (`state_changes`); left as the start's where none has.
+    fn writeStateAt(
+        goals: RolloutGoals,
+        rollout: usize,
+        frame: u32,
+        goal: *[width]f32,
+    ) void {
+        var has_change: bool = false;
+        var latest_frame: u32 = 0;
+        var latest_state: ?character_flow.BodyState = null;
+        for (goals.state_changes) |change| {
+            const is_its_change: bool = change.rollout == rollout and change.frame <= frame;
+            const is_latest: bool = !has_change or change.frame >= latest_frame;
+            const is_latest_of_its: bool = is_its_change and is_latest;
+            if (is_latest_of_its) {
+                has_change = true;
+                latest_frame = change.frame;
+                latest_state = change.state;
+            }
+        }
+        if (!has_change) {
+            return;
+        }
+        const state_numbers: *[character_flow.BodyState.count]f32 =
+            goal[character_flow.FlowGoal.state_column..][0..character_flow.BodyState.count];
+        state_numbers.* = if (latest_state) |state| state.oneHot() else @splat(0);
+    }
+};
+
+/// THE GOALS THE DEVICE HOLDS WHILE ROLLOUTS ARE SAMPLED (`KinematicFlow.sampleRollouts`,
+/// `ChunkCodeFlow.sampleRollouts`): the block last written, and room for the next - so that a chunk's goals are written
+/// only where they differ from the last chunk's, as the states asked change between chunks (`RolloutGoals.startsAt`).
+const ChunkGoals = struct {
+    written: []f32,
+    next: []f32,
+    has_written: bool = false,
+
+    fn init(gpa: Allocator, goal_floats: usize) !ChunkGoals {
+        const written: []f32 = try gpa.alloc(f32, goal_floats);
+        errdefer gpa.free(written);
+        const next: []f32 = try gpa.alloc(f32, goal_floats);
+        return .{ .written = written, .next = next };
+    }
+
+    fn deinit(chunk_goals: *ChunkGoals, gpa: Allocator) void {
+        gpa.free(chunk_goals.next);
+        gpa.free(chunk_goals.written);
+    }
+
+    /// The goals for a chunk whose first frame is `first_frame` (`RolloutGoals.startsAt`) - or null where they are the
+    /// last written: what the device must be given before the chunk.
+    fn changedFor(
+        chunk_goals: *ChunkGoals,
+        goals: RolloutGoals,
+        first_frame: u32,
+    ) ?[]const f32 {
+        goals.startsAt(first_frame, chunk_goals.next);
+        const is_same: bool = chunk_goals.has_written and eql(f32, chunk_goals.next, chunk_goals.written);
+        if (is_same) {
+            return null;
+        }
+        @memcpy(chunk_goals.written, chunk_goals.next);
+        chunk_goals.has_written = true;
+        return chunk_goals.written;
     }
 };
 
@@ -2295,11 +2390,15 @@ pub fn KinematicFlow(comptime M: type) type {
         /// Updates taken so far.
         updates: u32 = 0,
 
-        /// The rise goal's numbers in a row (`character_flow.RiseGoal`), as the kernels lay them (`flow_goal_width`).
+        /// The goal's numbers in a row (`character_flow.FlowGoal`: the rise goal's, then the state asked), as the
+        /// kernels lay them (`flow_goal_width`).
         pub const goal_width: u32 = M.flow_goal_width;
         comptime {
-            if (goal_width != character_flow.RiseGoal.width) {
-                @compileError("the kernels' rise goal and the host's are of different widths");
+            if (goal_width != character_flow.FlowGoal.width) {
+                @compileError("the kernels' goal and the host's are of different widths");
+            }
+            if (M.flow_goal_state_column != character_flow.FlowGoal.state_column) {
+                @compileError("the kernels' goal and the host's hold the state asked at different places");
             }
         }
 
@@ -2840,6 +2939,66 @@ pub fn KinematicFlow(comptime M: type) type {
             kinematic_flow.uploadWeights(pipe, widened);
         }
 
+        /// THE NETWORK A FLOW WAS BEFORE IT WAS ASKED STATES (robotgpu_plan.md KL6): this one with the rise goal's two
+        /// numbers alone in its goal - the shape of a file's flow trained before Dec 8.
+        fn statelessShape(kinematic_flow: Self) kit_mlp.KitSkipNetwork.Shape {
+            var shape: kit_mlp.KitSkipNetwork.Shape = kinematic_flow.network.shape;
+            shape.input_width -= character_flow.BodyState.count;
+            return shape;
+        }
+
+        /// WHAT A STATELESS FLOW's WEIGHTS ARE LAID OUT FOR, as a file kept them: `weightShape` with the rise goal's
+        /// width for the goal's.
+        pub fn statelessWeightShape(kinematic_flow: Self) [7]u32 {
+            var shape: [7]u32 = kinematic_flow.weightShape();
+            shape[1] = character_flow.RiseGoal.width;
+            return shape;
+        }
+
+        /// The weights of the stateless network (`statelessShape`): the state's three inputs fewer in every layer.
+        pub fn statelessWeightCount(kinematic_flow: Self) u32 {
+            return kit_mlp.KitSkipNetwork.parameterCountOf(kinematic_flow.statelessShape());
+        }
+
+        /// Where the state's inputs sit in the input row [z_bar | condition | goal | t]: after the chunk's frames, the
+        /// frame before, and the rise goal's two numbers (`character_flow.FlowGoal.state_column`).
+        fn stateInputColumn(kinematic_flow: Self) u32 {
+            const goal_column: u32 = (kinematic_flow.settings.chunk_frames + 1) * kinematic_flow.frame_width;
+            const state_in_goal: u32 = character_flow.FlowGoal.state_column;
+            return goal_column + state_in_goal;
+        }
+
+        /// A STATELESS FLOW's WEIGHTS WIDENED (KL6): `stateless_weights` (`statelessWeightCount` of them, as a file of
+        /// a flow trained before the states kept them) into `out_weights`, this flow's - the state's three inputs
+        /// inserted after the rise goal's, their weights zero (`kit_mlp.KitSkipNetwork.widenInputs`). The flow then
+        /// computes what the file's did whatever state it is asked, until training teaches it to read one.
+        pub fn widenStatelessWeights(
+            kinematic_flow: Self,
+            stateless_weights: []const f32,
+            out_weights: []f32,
+        ) void {
+            const stateless_shape: kit_mlp.KitSkipNetwork.Shape = kinematic_flow.statelessShape();
+            const state_column: u32 = kinematic_flow.stateInputColumn();
+            const state_count: u32 = character_flow.BodyState.count;
+            const old_weights: []const f32 = stateless_weights;
+            kit_mlp.KitSkipNetwork.widenInputs(stateless_shape, state_column, state_count, old_weights, out_weights);
+        }
+
+        /// THE WARM START FROM A FLOW TRAINED BEFORE THE STATES (KL6): `stateless_weights` widened
+        /// (`widenStatelessWeights`) in place of the start's, as `uploadWeights`. Of any form: the inserted inputs
+        /// change nothing the file's flow computed. Scratch from `gpa`, freed before the return.
+        pub fn uploadStatelessWeights(
+            kinematic_flow: Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            stateless_weights: []const f32,
+        ) !void {
+            const widened: []f32 = try gpa.alloc(f32, kinematic_flow.network.parameter_count);
+            defer gpa.free(widened);
+            kinematic_flow.widenStatelessWeights(stateless_weights, widened);
+            kinematic_flow.uploadWeights(pipe, widened);
+        }
+
         /// The floats of the rollouts' noise for every frame of the shape (`rolloutNoiseFloatsFor`).
         pub fn rolloutNoiseFloats(kinematic_flow: Self) usize {
             return kinematic_flow.rolloutNoiseFloatsFor(kinematic_flow.rollout_shape.frames);
@@ -3033,12 +3192,18 @@ pub fn KinematicFlow(comptime M: type) type {
             });
             pipe.uploadAt(.acts, kinematic_flow.rollout_noise_at, noise);
             pipe.uploadAt(.acts, kinematic_flow.rollout_frames_at, starts);
-            pipe.uploadAt(.acts, kinematic_flow.rollout_goals_at, goals.starts);
             // Chunk after chunk, a recording each, each from the frame before its first; the last may make frames
-            // past the asked (`rolloutChunks`).
-            const chunk_count: u32 = rolloutChunks(@intCast(frame_count), kinematic_flow.settings.chunk_frames);
+            // past the asked (`rolloutChunks`). The goals written before the first, and again before any chunk whose
+            // first frame asks a rollout another state (`RolloutGoals.startsAt`).
+            var chunk_goals: ChunkGoals = try .init(gpa, goal_floats);
+            defer chunk_goals.deinit(gpa);
+            const chunk_frames: u32 = kinematic_flow.settings.chunk_frames;
+            const chunk_count: u32 = rolloutChunks(@intCast(frame_count), chunk_frames);
             for (0..chunk_count) |chunk_index| {
                 const chunk: u32 = @intCast(chunk_index);
+                if (chunk_goals.changedFor(goals, 1 + chunk * chunk_frames)) |changed| {
+                    pipe.uploadAt(.acts, kinematic_flow.rollout_goals_at, changed);
+                }
                 pipe.beginRecording();
                 kinematic_flow.recordChunk(pipe, goals, chunk);
                 pipe.submitRecording();
@@ -3970,7 +4135,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         /// Updates taken so far.
         updates: u32 = 0,
 
-        /// The rise goal's numbers in a row (`character_flow.RiseGoal`), as the kernels lay them (`flow_goal_width`).
+        /// The goal's numbers in a row (`character_flow.FlowGoal`), as the kernels lay them (`flow_goal_width`).
         pub const goal_width: u32 = M.flow_goal_width;
 
         /// The network's input width: z_bar, a code; the condition, a pose; the rise goal; the time; and, as `settings`
@@ -4866,12 +5031,18 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             });
             pipe.uploadAt(.acts, code_flow.rollout_noise_at, noise);
             pipe.uploadAt(.acts, code_flow.rollout_frames_at, starts);
-            pipe.uploadAt(.acts, code_flow.rollout_goals_at, goals.starts);
             // Chunk after chunk, a recording each, each after the frame before its first; the last may make frames
-            // past the asked (`rolloutChunks`).
+            // past the asked (`rolloutChunks`). The goals written before the first, and again before any chunk whose
+            // first frame asks a rollout another state (`RolloutGoals.startsAt`).
+            const goal_floats: usize = goals.starts.len;
+            var chunk_goals: ChunkGoals = try .init(gpa, goal_floats);
+            defer chunk_goals.deinit(gpa);
             const chunk_count: u32 = rolloutChunks(@intCast(frame_count), code_flow.chunk_frames);
             for (0..chunk_count) |chunk_index| {
                 const chunk: u32 = @intCast(chunk_index);
+                if (chunk_goals.changedFor(goals, 1 + chunk * code_flow.chunk_frames)) |changed| {
+                    pipe.uploadAt(.acts, code_flow.rollout_goals_at, changed);
+                }
                 pipe.beginRecording();
                 code_flow.recordChunk(pipe, autoencoder, goals, chunk);
                 pipe.submitRecording();

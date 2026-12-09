@@ -1,9 +1,14 @@
 //! examples/zimrnum_flow/exact.zig - THE EXACT ANSWER (`src/notes/zimrnum_flow_plan.md`, 1.2, 1.3, 1.7 and 4.4): for
 //! the drawing's mixture, on a grid of times and places, the path of densities p_t, its cumulative F_t and the velocity
-//! v(x, t) = E[x1 - x0 | x_t = x], each in closed form - what moves the particles in the exact mode, and what counting
+//! v(z, t) = E[e - x | z_t = z], each in closed form - what moves the particles in the exact mode, and what counting
 //! and the networks are measured against. In f64. A row costs milliseconds, so the page refreshes the stalest rows a
 //! few a frame (`Tables.refreshStalestRow`), never the whole grid at once. The sorted pairing's rows
 //! (`computeSortedRows`) cost little: they follow from its straight lines alone.
+//!
+//! THE PAPERS' CONVENTION - MeanFlow's and iMF's (the plan's section 8, D14): x a draw of the drawing - the data - and
+//! e a draw of the noise, N(0, 1); z_t = (1 - t) x + t e the point at time t on their straight line, the data at t = 0
+//! and the noise at t = 1; its velocity dz_t/dt = e - x. The sampler runs from t = 1 down to 0. The board's place - z
+//! in the formulas - is `x` in the code, the plots' axis: at t = 0 it holds the data's x, at t = 1 the noise's e.
 
 const zm = @import("zm");
 const target = @import("target.zig");
@@ -14,8 +19,8 @@ const sqrt = zm.sqrt;
 
 const Mixture = target.Mixture;
 
-/// The grid's times, t_j = j / 64 for j from 0 to 64: the sampler's step times - every K it offers divides 64 - then
-/// t = 1, the data's own.
+/// The grid's times, t_j = 1 - j / 64 for j from 0 to 64: the sampler's step times from the noise's own, t = 1 -
+/// every K it offers divides 64 - then t = 0, the data's own.
 pub const step_rows: usize = 64;
 pub const time_rows: usize = step_rows + 1;
 /// The grid's places: x evenly over the board, both ends included.
@@ -25,18 +30,18 @@ pub const column_spacing: f64 = (target.highest_x - target.lowest_x) / float64(c
 const reach_in_spreads: f64 = 8.0;
 
 pub fn rowTime(row_index: usize) f64 {
-    return float64(row_index) / float64(step_rows);
+    return 1.0 - float64(row_index) / float64(step_rows);
 }
 
 pub fn columnX(column_index: usize) f64 {
     return target.lowest_x + column_spacing * float64(column_index);
 }
 
-/// THE PATH's SPREAD GIVEN AN ATOM, S_t = sqrt((1 - t)^2 + t^2 sigma_d^2): the noise's share shrinking as the atom's
-/// own width grows in (the plan's 1.3) - 1 at t = 0, sigma_d at t = 1, never 0.
+/// THE PATH's SPREAD GIVEN AN ATOM, S_t = sqrt(t^2 + (1 - t)^2 sigma_d^2): the noise's share, t, shrinking as the
+/// atom's own width grows in (the plan's 1.3) - 1 at t = 1, sigma_d at t = 0, never 0.
 pub fn pathSpread(time: f64) f64 {
-    const noise_share: f64 = 1.0 - time;
-    const atom_share: f64 = time * Mixture.atom_width;
+    const noise_share: f64 = time;
+    const atom_share: f64 = (1.0 - time) * Mixture.atom_width;
     return sqrt(noise_share * noise_share + atom_share * atom_share);
 }
 
@@ -47,23 +52,25 @@ pub const Row = struct {
     velocities: [columns]f64,
 };
 
-/// THE ROW AT `time` for `mixture` (the plan's 1.3). At each column x, over the atoms a, with z_a = (x - t mu_a) / S_t:
+/// THE ROW AT `time` for `mixture` (the plan's 1.3). At each column's place z, over the atoms a, with
+/// u_a = (z - (1 - t) mu_a) / S_t:
 ///
-///     p_t(x)  = sum_a w_a phi(z_a) / S_t
-///     F_t(x)  = sum_a w_a Phi(z_a)
-///     v(x, t) = sum_a w_a phi(z_a) [mu_a + c_t (x - t mu_a)] / sum_a w_a phi(z_a)
-///     c_t     = (t sigma_d^2 - (1 - t)) / S_t^2
+///     p_t(z)  = sum_a w_a phi(u_a) / S_t
+///     F_t(z)  = sum_a w_a Phi(u_a)
+///     v(z, t) = sum_a w_a phi(u_a) [c_t (z - (1 - t) mu_a) - mu_a] / sum_a w_a phi(u_a)
+///     c_t     = (t - (1 - t) sigma_d^2) / S_t^2
 ///
-/// WHY: given the atom, x0 ~ N(0, 1) and x1 ~ N(mu_a, sigma_d^2) are independent Gaussians, so x1 - x0 and
-/// x_t = (1 - t) x0 + t x1 are jointly Gaussian - and the mean of one given the other is a straight line in it: the
-/// bracket, E[x1 - x0 | x_t = x, a], whose slope c_t is their covariance over x_t's variance, t sigma_d^2 - (1 - t)
-/// over S_t^2. The velocity averages the brackets, each atom weighted by how likely it is to have put the particle at
-/// x - its share of the density there. An atom past `reach_in_spreads` counts whole in the cumulative when below x,
-/// not at all when above, and nothing in the density. Where no atom is in reach, the velocity is the nearest atom's
-/// bracket: the posterior's limit there.
+/// WHY: given the atom, x ~ N(mu_a, sigma_d^2) and e ~ N(0, 1) are independent Gaussians, so e - x and
+/// z_t = (1 - t) x + t e are jointly Gaussian - and the mean of one given the other is a straight line in it: the
+/// bracket, E[e - x | z_t = z, a], through their means, -mu_a and (1 - t) mu_a, its slope c_t their covariance over
+/// z_t's variance, t - (1 - t) sigma_d^2 over S_t^2. The velocity averages the brackets, each atom weighted by how
+/// likely it is to have put the particle at z - its share of the density there. An atom past `reach_in_spreads` counts
+/// whole in the cumulative when below z, not at all when above, and nothing in the density. Where no atom is in reach,
+/// the velocity is the nearest atom's bracket: the posterior's limit there.
 pub fn computeRow(mixture: Mixture, time: f64, out_row: *Row) void {
     const spread: f64 = pathSpread(time);
-    const regression_slope: f64 = (time * Mixture.atom_width * Mixture.atom_width - (1.0 - time)) / (spread * spread);
+    const data_share: f64 = 1.0 - time;
+    const regression_slope: f64 = (time - data_share * Mixture.atom_width * Mixture.atom_width) / (spread * spread);
     for (0..columns) |column_index| {
         const x: f64 = columnX(column_index);
         var weighted_density: f64 = 0.0;
@@ -77,9 +84,9 @@ pub fn computeRow(mixture: Mixture, time: f64, out_row: *Row) void {
                 continue;
             }
             const atom_x: f64 = target.sampleX(atom_index);
-            const path_center: f64 = time * atom_x;
+            const path_center: f64 = data_share * atom_x;
             const standardised: f64 = (x - path_center) / spread;
-            const bracket: f64 = atom_x + regression_slope * (x - path_center);
+            const bracket: f64 = regression_slope * (x - path_center) - atom_x;
             const distance_in_spreads: f64 = @abs(standardised);
             if (distance_in_spreads < nearest_in_spreads) {
                 nearest_in_spreads = distance_in_spreads;
@@ -105,11 +112,11 @@ pub fn computeRow(mixture: Mixture, time: f64, out_row: *Row) void {
     }
 }
 
-/// THE QUANTILE OF A ROW: the x whose rank in the row - the share of the mass to its left, F_t(x) - is `rank`, on the
+/// THE QUANTILE OF A ROW: the z whose rank in the row - the share of the mass to its left, F_t(z) - is `rank`, on the
 /// straight line between the two columns around it. In one dimension paths cannot cross, so the mass to a particle's
-/// left never changes: a particle keeps its rank all the way down, and the quantiles of one rank, row after row, are
-/// its path - an iso-quantile line (the plan's 1.2). A rank at or below the first column's cumulative answers the
-/// board's left end, one above the last column's its right end.
+/// left never changes: a particle keeps its rank from the noise to the data, and the quantiles of one rank, row after
+/// row, are its path - an iso-quantile line (the plan's 1.2). A rank at or below the first column's cumulative answers
+/// the board's left end, one above the last column's its right end.
 pub fn quantileOfRow(row: *const Row, rank: f64) f64 {
     const is_below_board: bool = rank <= row.cumulatives[0];
     if (is_below_board) {
@@ -177,8 +184,8 @@ pub const Tables = struct {
     }
 
     /// THE EXACT JUMP from column `column_index` of row `from_row` to row `to_row` (the plan's 1.5): a particle keeps
-    /// its rank (`quantileOfRow`), so the one standing there lands where the later row's cumulative reaches the
-    /// earlier row's at x - F_to^-1(F_from(x)), the end of the chord across its curved path.
+    /// its rank (`quantileOfRow`), so the one standing there lands where the row it jumps to reaches the cumulative
+    /// its own row has at z - F_to^-1(F_from(z)), the end of the chord across its curved path.
     pub fn jumpLanding(
         tables: *const Tables,
         from_row: usize,
@@ -189,15 +196,15 @@ pub const Tables = struct {
         return quantileOfRow(&tables.rows[to_row], rank);
     }
 
-    /// THE OPTIMAL TRANSPORT MAP T (the plan's 1.2): a noise x0 carried to the drawing's x of the same rank,
-    /// T(x0) = F_1^-1(Phi(x0)) - the one increasing map that turns the noise into the drawing, and in one dimension
-    /// the optimal one for any convex cost. The exact flow lands every particle there.
+    /// THE OPTIMAL TRANSPORT MAP T (the plan's 1.2): a noise e carried to the drawing's x of the same rank,
+    /// T(e) = F_0^-1(Phi(e)) - the one increasing map that turns the noise into the drawing, and in one dimension
+    /// the optimal one for any convex cost. The exact flow lands every particle there. F_0 is the last row's.
     pub fn transportMap(tables: *const Tables, noise_x: f64) f64 {
         return quantileOfRow(&tables.rows[step_rows], target.normalCumulative(noise_x));
     }
 
-    /// THE FLOW MATCHING LOSS's FLOOR (the plan's 1.7), E (x1 - x0)^2 - E_t E_(x ~ p_t) v^2: 1 + E x1^2, less the time
-    /// average of each row's sum of p v^2 over the columns - the rows from t = 0 to 1 by the trapezoid rule, the
+    /// THE FLOW MATCHING LOSS's FLOOR (the plan's 1.7), E (e - x)^2 - E_t E_(z ~ p_t) v^2: 1 + E x^2, less the time
+    /// average of each row's sum of p v^2 over the columns - the rows from t = 1 to 0 by the trapezoid rule, the
     /// columns a column's width each. What the board's ends cut off of the noise's tails is left out (about 1e-4 of
     /// the floor). Meaningful once every row is fresh.
     pub fn lossFloor(tables: *const Tables, mixture: Mixture) f64 {
@@ -220,66 +227,68 @@ pub const Tables = struct {
     }
 };
 
-/// THE SORTED PAIRING's LINES: this many noises x0 evenly over the board - eight to a column's spacing - each with
-/// its rank Phi(x0) and its line's slope T(x0) - x0.
+/// THE SORTED PAIRING's LINES: this many noises e evenly over the board - eight to a column's spacing - each with
+/// its rank Phi(e) and its line's velocity, e - T(e).
 const sorted_line_count: usize = 8 * (columns - 1) + 1;
 
-/// ONE ROW OF THE SORTED PAIRING at `time` (`computeSortedRows`). The lines' points there, x0 + t (T(x0) - x0), rise
-/// with x0, so one walk up the columns and the lines together finds the two lines around each column: the column
-/// takes their rank and their slope, straight between them, and its density is the mass between them over the room
-/// between them. A column below every line or above it holds no mass, and takes the nearest line's slope.
+/// ONE ROW OF THE SORTED PAIRING at `time` (`computeSortedRows`). The lines' points there, z_t = e - (1 - t) v with
+/// v = e - T(e) - the noise, carried back from t = 1 by its line's velocity - rise with e, so one walk up the columns
+/// and the lines together finds the two lines around each column: the column takes their rank and their velocity,
+/// straight between them, and its density is the mass between them over the room between them. A column below every
+/// line or above it holds no mass, and takes the nearest line's velocity.
 fn sortedRow(
     time: f64,
     noise_xs: *const [sorted_line_count]f64,
     ranks: *const [sorted_line_count]f64,
-    slopes: *const [sorted_line_count]f64,
+    velocities: *const [sorted_line_count]f64,
     out_row: *Row,
 ) void {
+    const data_share: f64 = 1.0 - time;
     const last_line: usize = sorted_line_count - 1;
     var line_index: usize = 0;
     for (0..columns) |column_index| {
         const x: f64 = columnX(column_index);
-        while (line_index < last_line and noise_xs[line_index + 1] + time * slopes[line_index + 1] <= x) {
+        while (line_index < last_line and noise_xs[line_index + 1] - data_share * velocities[line_index + 1] <= x) {
             line_index += 1;
         }
-        const lower_point: f64 = noise_xs[line_index] + time * slopes[line_index];
+        const lower_point: f64 = noise_xs[line_index] - data_share * velocities[line_index];
         const is_below_every_line: bool = x < lower_point;
         const is_above_every_line: bool = line_index == last_line;
         if (is_below_every_line or is_above_every_line) {
             out_row.densities[column_index] = 0.0;
             out_row.cumulatives[column_index] = ranks[line_index];
-            out_row.velocities[column_index] = slopes[line_index];
+            out_row.velocities[column_index] = velocities[line_index];
             continue;
         }
-        const upper_point: f64 = noise_xs[line_index + 1] + time * slopes[line_index + 1];
+        const upper_point: f64 = noise_xs[line_index + 1] - data_share * velocities[line_index + 1];
         const room: f64 = upper_point - lower_point;
         const along: f64 = (x - lower_point) / room;
         const rank_gap: f64 = ranks[line_index + 1] - ranks[line_index];
-        const slope_gap: f64 = slopes[line_index + 1] - slopes[line_index];
+        const velocity_gap: f64 = velocities[line_index + 1] - velocities[line_index];
         out_row.densities[column_index] = rank_gap / room;
         out_row.cumulatives[column_index] = ranks[line_index] + rank_gap * along;
-        out_row.velocities[column_index] = slopes[line_index] + slope_gap * along;
+        out_row.velocities[column_index] = velocities[line_index] + velocity_gap * along;
     }
 }
 
-/// THE SORTED PAIRING's EXACT ANSWER (the plan's 4.4, D7): every noise x0 paired with its own landing T(x0), not with
-/// a random draw - minibatch optimal transport, which in one dimension is a sort. T is increasing, so the pairs'
-/// straight lines x_t = x0 + t (T(x0) - x0) never cross: each point of the board at each time lies on one line, its
-/// slope there the velocity - no average needed - and its rank Phi(x0) the cumulative. The lines are the paths, and
-/// straight: one Euler step lands exactly. T comes from `independent`'s t = 1 row, which must be computed; every row
+/// THE SORTED PAIRING's EXACT ANSWER (the plan's 4.4, D7): every noise e paired with its own landing T(e), not with a
+/// random draw - minibatch optimal transport, which in one dimension is a sort. T is increasing, so the pairs' straight
+/// lines z_t = (1 - t) T(e) + t e never cross: each point of the board at each time lies on one line, its velocity
+/// e - T(e) the field's there - no average needed - and its rank Phi(e) the cumulative. The lines are the paths, and
+/// straight: one Euler step lands exactly. T comes from `independent`'s t = 0 row, which must be computed; every row
 /// of `out_sorted` is made, and stamped with that row's version.
 pub fn computeSortedRows(independent: *const Tables, out_sorted: *Tables) void {
     var noise_xs: [sorted_line_count]f64 = undefined;
     var ranks: [sorted_line_count]f64 = undefined;
-    var slopes: [sorted_line_count]f64 = undefined;
+    var velocities: [sorted_line_count]f64 = undefined;
     const line_spacing: f64 = (target.highest_x - target.lowest_x) / float64(sorted_line_count - 1);
-    for (&noise_xs, &ranks, &slopes, 0..) |*noise_x, *rank, *slope, line_index| {
+    for (&noise_xs, &ranks, &velocities, 0..) |*noise_x, *rank, *velocity, line_index| {
         noise_x.* = target.lowest_x + line_spacing * float64(line_index);
         rank.* = target.normalCumulative(noise_x.*);
-        slope.* = independent.transportMap(noise_x.*) - noise_x.*;
+        velocity.* = noise_x.* - independent.transportMap(noise_x.*);
     }
     for (&out_sorted.rows, 0..) |*row, row_index| {
-        sortedRow(rowTime(row_index), &noise_xs, &ranks, &slopes, row);
+        sortedRow(rowTime(row_index), &noise_xs, &ranks, &velocities, row);
     }
     out_sorted.row_versions = @splat(independent.row_versions[step_rows]);
     out_sorted.next_row = 0;

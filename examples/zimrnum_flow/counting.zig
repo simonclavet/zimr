@@ -1,12 +1,12 @@
 //! examples/zimrnum_flow/counting.zig - COUNTING (`src/notes/zimrnum_flow_plan.md`, 1.4 and 4.5): flow matching with a
-//! table for a network. Each pair - a noise x0 and a draw x1 of the drawing - visits every step row's time t; its
-//! point there, x_t = (1 - t) x0 + t x1, is split between the two columns around it, the count C taking each share and
-//! the sum S each share times x1 - x0, the velocity of the pair's straight path.
+//! table for a network. Each pair - a noise e and a draw x of the drawing - visits every step row's time t; its point
+//! there, z_t = (1 - t) x + t e, is split between the two columns around it, the count C taking each share and the sum
+//! S each share times e - x, the velocity of the pair's straight path (exact.zig's header: the papers' convention).
 //!
-//! WHY THIS IS FLOW MATCHING: the loss is the sum of (v - (x1 - x0))^2 over the pairs, and a table holds one v per
-//! cell. The v that minimises a cell's part, the sum of share (v - (x1 - x0))^2, is the weighted mean S / C: the loss
-//! solved exactly, cell by cell, where a network (S2) takes gradient steps on the same sum. As the pairs grow and the
-//! cells shrink, S / C tends to E[x1 - x0 | x_t], the exact field; C, normalised, is the density. Faded every frame,
+//! WHY THIS IS FLOW MATCHING: the loss is the sum of (v - (e - x))^2 over the pairs, and a table holds one v per cell.
+//! The v that minimises a cell's part, the sum of share (v - (e - x))^2, is the weighted mean S / C: the loss solved
+//! exactly, cell by cell, where a network (S2) takes gradient steps on the same sum. As the pairs grow and the cells
+//! shrink, S / C tends to E[e - x | z_t], the exact field; C, normalised, is the density. Faded every frame,
 //! both become running means, so a new stroke is counted in within seconds. Pure: the page draws the pairs and says
 //! when to fade.
 
@@ -51,15 +51,15 @@ pub const Table = struct {
         }
     }
 
-    /// ONE PAIR SPLATTED into every step row (1.4): at row j's time t its point x_t = (1 - t) x0 + t x1, split between
-    /// the two columns around it - each share added to the count, and the share times x1 - x0 to the sum. A point
-    /// past the board is not counted.
+    /// ONE PAIR SPLATTED into every step row (1.4): at row j's time t its point z_t = (1 - t) x + t e, split between
+    /// the two columns around it - each share added to the count, and the share times e - x to the sum. A point past
+    /// the board is not counted.
     pub fn splatPair(table: *Table, noise_x: f64, data_x: f64) void {
-        const straight_path_velocity: f64 = data_x - noise_x;
+        const straight_path_velocity: f64 = noise_x - data_x;
         const last_column: f64 = float64(exact.columns - 1);
         for (&table.counts, &table.sums, 0..) |*count_row, *sum_row, row_index| {
             const time: f64 = exact.rowTime(row_index);
-            const point: f64 = (1.0 - time) * noise_x + time * data_x;
+            const point: f64 = (1.0 - time) * data_x + time * noise_x;
             const position: f64 = (point - exact.columnX(0)) / exact.column_spacing;
             const is_on_board: bool = position >= 0.0 and position <= last_column;
             if (!is_on_board) {

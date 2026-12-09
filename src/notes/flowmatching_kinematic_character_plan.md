@@ -110,18 +110,26 @@ claim; GOOD is section 0's G2. Bars are PROVISIONAL until the first night's numb
      - none non-finite; at most 2 of 24 leave the takes (E8's "left the takes" line);
      - USABLE: foot slip at most 5 x the takes', jitter at most 2 x; GOOD: both at most 2 x (G2);
      - the floor: no rollout's lowest hips under -0.02 m; at least 20 of 24 stand at some moment (highest hips over
-       0.85 m - LT6: 0 of 24);
+       0.75 m, the standing line - SET AGAIN Dec 8: it was 0.85, a jump's height, which a walk take's hips reach
+       once; LT6: 0 of 24 at either);
      - NEW, no drift: per rollout, the hips' mean height and its standing share (hips over 0.75 m) in its last 20 s
-       within 0.15 m and 20 points of its first 20 s, in at least 20 of 24. LT5's failure was exactly this - the
-       hips' height falling in 22 of 24 (F13) - and a 20 s rollout hides most of it.
-  T4 THE DISTRIBUTION IS THE TAKES' (NEW). Every rollout frame labelled with the category of its nearest take frame,
-     by the autoencoder's weighted pose distance (`FallMaker.nearestRisen`'s metric, over all the takes): each
-     category's share of the rollouts' frames within 10 points of the takes' (25% each by construction); the
-     standing share within 10 points of the takes'. A flow that only walks, or lies, fails here and nowhere else.
+       within 0.15 m and 20 points of its first 20 s, in as many rollouts as their PAIRED CONTROLS less two (SET
+       AGAIN Dec 8: it was 20 of 24, and from the ninth night's starts the takes themselves hold 17 and 16). LT5's
+       failure was exactly this - the hips' height falling in 22 of 24 (F13) - and a 20 s rollout hides most of it.
+     THE PAIRED CONTROL (Dec 8, the journal): each rollout's own start - the take point nearest its first frame -
+     played on in its take for the rollout's length: what the takes do from the same starts, judged as a rollout is.
+     A bar is one the motion capture passes: windows of the takes failed four of these tests before it.
+  T4 THE DISTRIBUTION IS THE TAKES' (NEW). Every rollout frame labelled with the category of its nearest take frame
+     (the judge's pose vector, `tools/flow_judge.zig`): each category's share of the rollouts' frames within 10
+     points of their paired controls' (SET AGAIN Dec 8: it was the takes' overall shares, from which 24 one-minute
+     windows of the takes stray 9 points by chance); the standing share too. A flow that only walks, or lies, fails
+     here and nowhere else.
   T5 IT CHANGES, AND IT DOES NOT COPY. `flow_curve.csv`'s switches a minute, by CATEGORY (NEW - today's count is by
-     the minute's four clips): at least 1 a minute over the 24 minutes; the longest stretch that follows one take
+     the minute's four clips): at least 1 a minute over the 24 minutes - A GOAL PAST THE TAKES (Dec 8): each LAFAN1
+     take is one category, so from the same starts the actors change none; the longest stretch that follows one take
      frame after frame (`novelty_steps`, `flow_transitions.csv`'s closest steps) under 4 s - beyond it the flow is
-     replaying, which T3 and T4 would pass.
+     replaying, which T3 and T4 would pass. Its moving half: the still share within 10 points of the paired
+     controls', the longest still stretch at most a tenth past the takes' own.
   T6 IT GETS UP (the probes, unchanged). `flow_getups.csv`, from the takes' lying frames: USABLE 12 of 24 rise as
      their bars ask (`GetUpVerdict`); GOOD 20 of 24. N8's dry run: 3 of 24.
   T7 THE EYE. examples/flow_player on the phone - a single-file page built from the night's rollouts and sent in
@@ -1089,4 +1097,157 @@ T6 TRACKABLE BY CONSTRUCTION (2.U, FlowDPG (c)): once a tracker's world model ex
   is not its motion (walk3 ends seated, and T4 called a seated glide "walk"); and a height is not stillness (I called
   the glide "motionless" from the hips' and the head's heights - the speeds said otherwise). FOR THE NIGHT: the curve's
   foot slip every 30 minutes is the measure of the glide; the hips' highest and the standing share, of the going
-  down. NEXT: the night's page, its judge and its T1 and T6 lines; T7 on the phone.
+  down.
+  THE NIGHT STOPPED AND REMADE (21:05, Simon: "stop the test now ... 2 big 4hour runs during the night. One that is
+  as simple as possible, and one that has everything"). The chunk flow's night was stopped in its autoencoder phase,
+  nothing saved - the flow's phases read no stop file and the autoencoder keeps no checkpoint, so a flow phase is
+  sized by its updates and never meets a queue's deadline. FROM 23:00, ONE QUEUE: A, the simple one - flow matching
+  in the frame latent with the reference's defaults (N8's 04 the only flow that ever worked), the same 14 takes, no
+  funnel, falls or random speeds - THE PROOF's attempt, judged by 0.1; then B, everything - the chunk flow with K3,
+  E8, the funnel, the falls, the rise goal, the Improved Mean Flow and its gain column, then the tracker FROM SCRATCH
+  with the planners, live get-ups and the student - the whole loop's first run end to end (no tracker file is on the
+  laptop; 2.5 h will not make one that tracks well). STANDING RULE (Simon): "we will always try to start the night
+  from scratch. Using old pretrained networks is too complicated and hurts reproductivity" - no `start_from` in a
+  night. NEXT: A's page and judge, B's rollouts judged the same way and its tracker's lines; T7 on the phone.
+- Dec 8 (THE NINTH NIGHT READ; T7). Both runs ran whole - A 22:36 to 02:25, B to 07:01 (its tracker 1,467 rounds,
+  exit 0) - and `morning_report.ps1` judged both and built their pages, sent in the chat. T7, Simon: "Hard to say. Not
+  really good." NEITHER MAKES THE PROOF.
+  A, the frame latent, 120,000 updates: T2 0.095 cm; T3's floor 16 of 24 stand (the bar 20), its drift 9 of 24 hold,
+  slip 26.7 x the takes', jitter 2.6 x; T4 walk 32% / 26, run 14 / 26, dance 4 / 23, get-up 49 / 25, standing 52 /
+  65; T5 2.8 changes a minute, the longest copy 0.5 s, moving 0% still (the takes 8) - its one green; T6 2 of 24. Its
+  standing rollouts' hips top at 0.82 to 0.87 m.
+  B, the chunk code as an improved mean flow at one jump, the gain at 2.5, the funnel, falls and the rise goal, 60,000
+  updates: T2 0.55 cm; 12 of 24 stand, 10 of 24 hold; jitter 0.8 x; T4 get-up 82%, standing 7%; T5 0.9 changes a
+  minute; moving 12% still; T6 1 of 24.
+  FOUND IN THE READING:
+  1. A WAS NOT THE REFERENCE's FLOW. Its console: "6 frames a sample, each 1/3 of the way from the frame before to
+     its projection, the path's point read at one size at every time", and the rise goal beside the frame before,
+     dropped from a fifth of the rows. `KinematicFlowSettings`' defaults are our form (its doc: "each the reference's
+     at 1, 1 and off"), and A's recipe named none of them - so plain flow matching, the proof's attempt, was not
+     tried; and A's rollouts, which run free, sampled a field trained free on a fifth of its rows. (The current
+     plan's 2.6 called the chunked form "the reference's own"; corrected.)
+  2. THE PAPER's OWN NUMBERS (Table 1, read today: "Measurements are taken without procedural adjustments applied";
+     100 starts, 20 rollouts of 20 s each): its flow's foot sliding 0.249 cm a frame against its ground truth's
+     0.091 - 2.7 x - and its jitter 2.0 x (0.330 against 0.167 cm/s^2); Table 2, 0.250 at four Euler steps. So G2's
+     2 x on the slip is stricter than the paper's own result, and T3's USABLE 5 x is what the paper's flow passes.
+     A's 0.913 cm a frame is 3.7 times the paper's flow in centimetres - the contact rules differ (the paper's: a toe
+     under 20 cm/s and 20 cm high; ours the reference code's, under 15 cm/s then a median of 6 frames; our takes'
+     slip 0.034, the paper's ground truth 0.091), so the comparison is rough, the gap not.
+  3. B's SLIP IS NO MEASURE: its contacts never change inside a rollout - every rollout's contact share is 0, 0.5 or
+     1 exactly, and its curve's 0.458 at all five points (A's: 0.66 to 0.89, and moving). A foot read planted at the
+     start is read planted for the minute, by the measure and by the page's foot locks alike. READ IN ITS RAW
+     ROLLOUTS (`flow_rollouts.bin`): each contact number sits at one end of its range the whole minute - the takes'
+     two values, +0.847 (down) and -1.181 (up), normalised - moving 0.002 to 0.04 (its spread over the rollout),
+     never toward the other end; A's swing across theirs (0.72 to 0.94). The chunk decoder's changes from the frame
+     before (`chunk_decode_frames`: x_0 + s d_k, clipped into the pose's range) never carry a flip - a change of 2.03
+     in a number the loss weighs 1 of 329. The ways out, none chosen: the contacts read from the decoded motion (the
+     reference's own rule, a toe under 0.15 m/s), their weight raised in the chunk autoencoder's loss, or decoded as
+     values rather than changes.
+  4. THE BUDGET: A's 120,000 updates of 1,024 rows (chunks of 6) against the reference's 500,000 of 2,048 frames.
+     Its update took 94 ms by its log (3,500 in 5.5 minutes), not the 61 timed at its start; a curve point about 2.5
+     minutes. Its curve's slip 1.67, 1.17, 1.07, 1.01, 0.95, 0.96, 0.91, 0.92 cm a frame - flat over its last 40,000
+     updates as the rate fell to zero; its loss 0.45 to 0.24.
+  5. THE MACHINE WAS NOT FREE: two orphaned node processes - a c2js case (`float_format_u128`) left by builds of Dec 6,
+     17:41 and 17:47 - ran through the night, 13 GB each: 52 of 62 GB committed, 2.4 GB of RAM available at 09:53.
+     The night's host work (the curve, the measures) ran beside them. Stopped on Simon's word (10:45): 5.9 GB
+     available, 22 GB committed.
+  NEXT: the proof asked as the reference asks it - A's recipe with `chunk_frames` 1, `projection_frames` 1,
+  `path_scaling` false and `goal_drop_share` 1 (every row free: the kernel's draw is u < 1, and without the gain
+  column the lab refuses no share up to 1), its batch 2,048 frames. First an A/B on the laptop against A's form at
+  equal time (`recipes/ninth_night/form_ab/`, LAUNCHED 10:52: an hour each by the phase's clock, the curve every 15
+  minutes, then the judge), then the night.
+- Dec 8 (11:00, THE JUDGE's GREEN SIDE, never checked until today): THE TAKES FAIL FOUR OF THEIR OWN TESTS. Every
+  test had been seen to fail (LT6, R1); none had been seen to PASS on the motion capture itself. 24 windows of 60 s
+  cut from the takes at random frames (seed 1, each take weighed by its length; `ninth\judge_control\takes_windows`),
+  judged as rollouts by `flow_judge`:
+    T3 floor   18 of 24 "stand" (hips over 0.85 m) - FAIL. The bar is a jump's height, not a stand's: walk1's hips
+               median 0.809 m, highest 0.856 for the whole take; A's walking rollouts 07, 11, 21 hold 0.81 to 0.82 -
+               the takes' own height, counted as never standing.
+    T3 drift   21 of 24 hold - PASS (the bar 20: at its edge).
+    T4         walk 33% / 26, run 12 / 26, dance 33 / 23, get-up 21 / 25, standing 71 / 65 - FAIL: each window is one
+               take's, so 24 of them swing a share by 9 points (one deviation) with no error at all.
+    T5         0.0 changes a minute - FAIL: a LAFAN1 take is one category by its name, so the actors never change
+               category inside a minute; the bar of one a minute asks the flow for what no take shows. A's 2.8 a
+               minute is labels moving between categories through poses they share (standing, crouching), or new
+               motion - not the takes' behaviour either way. (Its copy half fails too, by construction: these are
+               copies.)
+    T5 moving  still 6% (the takes 8), the longest still stretch 12.9 s, the takes' 12.9 - FAIL at equality.
+  SO A's READING CHANGES: every one of A's rollouts stands at some moment at the takes' own height (highest hips 0.82
+  m at the least); its T4 fail is part noise; its T5 pass means nothing. What stays red: the slip (27 x), the jitter
+  (2.6 x), the get-up share (49% against 25) with dance's (4% against 23), the drift (9 of 24), T6 - and the eye.
+  THE BARS SET AGAIN FROM THIS MEASUREMENT (R5), proposed: T3's stand at the standing share's line (hips over 0.75
+  m); T4 and T5 read against a PAIRED CONTROL - each rollout's own start (the nearest take point to its first frame)
+  played on in its take for the rollout's length - so that a share is compared with the shares of the categories the
+  rollouts began in, and a change with the takes' own from the same starts; T5 moving's longest stillness at most
+  the takes' (not under it).
+  BUILT (11:10, branch `flow-player`, not yet committed; compiled alone - `zig build-exe`, std only - the build and its
+  lint wait for the A/B's end): THE PAIRED CONTROL in `tools/flow_judge.zig` (`pairedControl`: each rollout's start,
+  the database point nearest its first frame, its take played on in the database's order for the rollout's points),
+  said beside every verdict; T3's stand at 0.75 m; T3's drift as many as the paired controls less two
+  (`drift_allowance`) - from A's starts the takes themselves hold 17 of 24, from B's 16, under five in six; T4 against
+  the paired controls' shares; T5 moving's still share against theirs, its longest stretch within a tenth of the
+  takes' (`longest_still_margin`); T5's changes kept as a goal and said to be one. CHECKED: the take windows pass
+  every test but T5 (24 of 24 stand, 21 hold against 21, every share equal to its control's to the point) - and T5
+  fails them, as it must for copies.
+  THE NINTH NIGHT JUDGED AGAIN (the same rollouts):
+    A  T3 floor PASS (24 of 24; controls 24); drift FAIL (9 of 24 hold, controls 17); slip 26.7 x, jitter 2.6 x;
+       T4 FAIL - walk 32% / 28 (controls), run 14 / 28, dance 4 / 17, get-up 49 / 27, standing 52 / 67; T5 2.8 a
+       minute, copies 0.5 s; T5 moving PASS; T6 2 of 24.
+    B  T3 floor PASS (22 of 24; controls 24); drift FAIL (10 of 24, controls 16); T4 FAIL - get-up 82% / 26,
+       standing 7 / 66; T5 0.9 a minute; T5 moving PASS (still 12%, controls 5); T6 1 of 24.
+  WHAT A's FLOW GETS WRONG, MEASURED: it goes down - from the same starts the takes stand 67% of the time and A 52%,
+  get-up poses 27% and A 49% - and stays down (its median rise from a lying take frame 15.3 s, the takes' 4.1); it
+  runs half as much and dances a quarter as much as the takes from the same starts; its planted feet slide 27 times
+  the takes'. What it gets right: its height when it stands (the walks' 0.81 m), its stillness, no copies.
+  WHY A GOES DOWN, READ BY ITS STARTS (11:20, the recalibrated judge's start lines): of its 8 rollouts begun in a
+  walk take, 3 end lying (walk2's 0.80 -> 0.10 m and 0.68 -> 0.17 by their thirds, walk3's 0.82 -> 0.41); of its 6
+  begun in a run or a sprint, 5 sink (run1's 0.81 -> 0.17, run2's 0.79 -> 0.17); of its 4 in a dance, 2 sink part of
+  the way. A walk or a run take never goes to the ground - from the same starts the takes keep their height in 17 of
+  24. HYPOTHESIS: the flow reads one frame before, and a standing or walking frame of a walk take is a standing or
+  walking frame of a get-up take - whose actors walk, then fall: the get-up takes' falls are learned as every walk's.
+  Its rise is slow for the same reason (a lying frame does not say how long its actor lay). THE LEVERS, to ask:
+  (a) more of the past in the condition (frames further back, the reference's form kept); (b) THE ACTIVITY AS A
+  CONTROL - the paper's own (section 6.2.3, a one-hot style beside the trajectory): every training frame given its
+  take's category (walk, run, dance, get-up), dropped from a share of rows as the goal is, so that one network both
+  roams free and holds an activity when asked - and "random things according to the distribution" becomes a random
+  schedule of activities, the changes between them through the poses they share. (b) also tells (a)'s question: a
+  walk given its label should never fall.
+- Dec 8, afternoon (Simon: "Lets avoid doing long tests during the day" - long runs go to the night's queue, the day's
+  checks stay within minutes). THREE READINGS, each changing what the morning said:
+  THE FORM's A/B, READ (`ninth/form_ab/`, each from scratch, one hour of the flow's phase each): the reference's
+  form (a frame a sample, no projection, no goal; batch 1,024 rows - 2,048 overflowed the kit, E15) against A's (chunks
+  of 6, projection 3, path scaling, the rise goal), the same takes. At the hour's curve point - the reference's form
+  51,900 updates, A's 33,900; flag slip 0.90 / 1.14 cm a frame; jitter 1.00 / 0.63 cm. Judged on their 24 rollouts
+  of 60 s: floor FAIL / FAIL (lowest hips -0.03 / -0.21 m); drift 8 / 9 of 24 hold (controls 17); toes' slip by height
+  (below) 3.3 x / 3.6 x the same starts'; jitter 4.3 x / 2.9 x; T4 get-up 37% / 53% against the controls' 27, dance
+  9 / 6 against 17; still 19% / 0% against 8 - two of the reference form's rollouts stand frozen 70 and 80% of their
+  minute; T6 5 / 12 of 24. THE REFERENCE's FORM IS NOT THE FIX: at equal time it drifts as A's does, shakes more and
+  freezes; its one gain is 50% more updates an hour. A's form stays the default.
+  THE PRECISION's TEST (`ninth/precision/01_a_in_f32`): the ninth night's A, its file trained no further, sampled
+  with the dense products in f32 against the night's bfloat16. Every rollout's flag slip 0.85 to 0.93 against 0.87
+  to 0.95; toes' slip 3.1 x against 3.0 x; jitter 2.6 x both; drift 8 of 24 against 9; T4 the same to a few points.
+  THE TENSOR CORES' ROUNDING IS NOT THE NOISE: bfloat16 stays.
+  THE SLIP WAS THE FLOW's OWN CONTACT FLAGS (13:55): `MotionMeasures` counts a toe's step where the motion's contact
+  is on (character_flow.zig, `motion.contacts[frame]`) - for the takes their labels, for a rollout the flow's own
+  two numbers, on in 0.7 to 0.8 of its toe-frames against the takes' 0.58: a swing flagged planted is counted as a
+  slide. BUILT in the judge (`flow_judge.zig`, `ToeSlip`, `toeSlipPrefix`): the toes' slip BY THEIR HEIGHT, no flag
+  read - a toe at its motion's floor (the median of its lower toe's height) weighted 1, at 2.5 cm 0 (2 - 2^(h/H), Ling
+  et al.'s rule, the literature's tables'), its step across the floor summed, a toe-frame each; the paired controls'
+  from each take's running tally. CHECKED: the take windows read 1.0 x their controls; a window slid 1 cm a frame
+  reads 0.697 against its 0.062 (66% planted: 0.062 + 0.66, as it should); Geno's legs are LAFAN's to the micron, so
+  a rollout copied onto Geno is judged as a take is. READ: the ninth night's A 3.0 x the takes from the same starts
+  (0.425 cm a toe-frame against 0.143), the form A/B's 3.3 x and 3.6 x, the f32 run 3.1 x - against the paper's 2.7 x
+  (Table 1, LAFM 0.249 against the data's 0.091). THE FEET SLIDE ABOUT AS THE REFERENCE's DO. "27 times the takes'"
+  above is withdrawn: what is wrong is the flags, and everything that reads them - `flow_measures.csv`'s slip, the
+  shown rollouts' feet locks (a swing locked), the tracker's clips' contacts.
+  SO WHAT A's FLOW GETS WRONG is its distribution, not its feet: it goes down from walks and runs and stays down
+  (drift 9 of 24 against the controls' 17; get-up poses 49% against 27; dance 4% against 17), rises slowly (T6 2 of
+  24), and jitters 2.6 x (the paper's 2.0 x). The levers are the morning's: (b) the activity as a control first.
+- Dec 8, 14:00, THE LEVER CHOSEN (Simon: "Yes activity label. Lets go with a drop down for dancing or being on the
+  ground and normal. Eventually we will have a desired velocity, but for now i want to control and choose to be in one
+  of these 3 states"): three states, not four categories - normal (standing, walking, running, rising), the ground
+  (falling, lying, crawling), dancing - each frame given the state its body is in rather than its take's name, so that
+  a get-up take's walking is normal and its lying the ground, and a frame lying just before a rise is already normal:
+  asked normal, a lying body rises. DESIGNED AND WRITTEN as the current plan's KL (robotgpu_plan.md, Track K): the
+  goal row widened to the rise goal's two numbers and the state's three; the phase's rollouts asked in fours; the
+  judge's KL4. The page with the drop-down (KL5) waits for a night's labelled flow to sample.

@@ -114,6 +114,7 @@ const ascending = std.sort.asc;
 const indexOf = std.mem.indexOf;
 const startsWith = std.mem.startsWith;
 const zeroes = std.mem.zeroes;
+const Random = std.Random;
 
 const zm = @import("zm");
 const float = zm.float;
@@ -155,6 +156,7 @@ const maxInt = zm.maxInt;
 const cosTurns = zm.cosTurns;
 const pi = zm.pi;
 const assertf = zm.assertf;
+const assertUnreachable = zm.assertUnreachable;
 
 // =============================================================================
 // Spatial algebra
@@ -669,6 +671,32 @@ pub const Impedance = struct {
             break :blk 1.0 - b * powf(1.0 - x, self.power);
         };
         return self.min + y * (self.max - self.min);
+    }
+
+    /// `at`'s slope in the residual, d(impedance) / d(residual): zero where `at` is flat - an impedance that never
+    /// changes, a residual at or past `width`, or none at all - and elsewhere the two-piece power curve's slope, signed
+    /// with the residual, whose size is all `at` reads. A row's weight and its stiffness term both follow the
+    /// impedance, so the step's backward needs it (`contactRowsBackward`).
+    pub fn slopeAt(self: Impedance, residual: f32) f32 {
+        if (self.min == self.max or self.width <= 1.0e-15) {
+            return 0;
+        }
+        const x: f32 = @abs(residual / self.width);
+        const is_flat: bool = x >= 1.0 or x <= 0.0;
+        if (is_flat) {
+            return 0;
+        }
+        const curve_slope: f32 = if (self.power == 1.0)
+            1.0
+        else if (x <= self.midpoint) blk: {
+            const a: f32 = 1.0 / powf(self.midpoint, self.power - 1.0);
+            break :blk a * self.power * powf(x, self.power - 1.0);
+        } else blk: {
+            const b: f32 = 1.0 / powf(1.0 - self.midpoint, self.power - 1.0);
+            break :blk b * self.power * powf(1.0 - x, self.power - 1.0);
+        };
+        const residual_sign: f32 = if (residual < 0) -1.0 else 1.0;
+        return (self.max - self.min) * curve_slope * residual_sign / self.width;
     }
 };
 
@@ -5204,6 +5232,691 @@ pub fn inverseDynamics(m: *const Model, d: *Data, acc: []const f32, out: []f32) 
     }
 }
 
+// =============================================================================
+// THE TREE's DYNAMICS BACKWARDS (nablamimic_plan.md, N1a)
+//
+// The gradient of a scalar paired with the tree's inverse dynamics, lambda' ID(q, v, a), with respect to the positions
+// and the velocities: the building block every channel of the step's adjoint is made of - the constraint solve's
+// multipliers, the integrator's mass term, the servo's root solve (the plan's 3.2). Each forward operation of the
+// dynamics (`crossMotion`, `crossForce`, `Inertia.mul`, a body's Newton-Euler force, its inertia and its dofs' axes
+// placed in the tree's frame) has its exact reverse here, and three sweeps carry them: RNE backwards, the velocity
+// pass backwards, and the geometry back to the coordinates.
+//
+// THE FRAME's ORIGIN IS HELD. Every spatial quantity is expressed about the tree's centre of mass, which moves with q;
+// but inverse dynamics does not depend on the point it is expressed about, so its derivative through that point is
+// zero, and holding the point fixed gives the exact gradient with none of its terms.
+// =============================================================================
+
+/// The cotangents of `crossMotion(first, second)`'s two inputs, each a force: the dual of the motion it pairs with.
+const CrossMotionCotangents = struct {
+    first: Force,
+    second: Force,
+};
+
+/// THE REVERSE OF `crossMotion(first, second)`, given the cotangent of its result - from r'(a x b) = a'(b x r) =
+/// b'(r x a), spelled per half:
+///
+///     first.ang  = second.ang x r.ang + second.lin x r.lin      first.lin  = second.ang x r.lin
+///     second.ang = r.ang x first.ang + r.lin x first.lin        second.lin = r.lin x first.ang
+fn crossMotionBackward(
+    first: Motion,
+    second: Motion,
+    result_cotangent: Force,
+) CrossMotionCotangents {
+    const result: Force = result_cotangent;
+    const cotangents: CrossMotionCotangents = .{
+        .first = .{
+            .ang = cross(second.ang, result.ang) + cross(second.lin, result.lin),
+            .lin = cross(second.ang, result.lin),
+        },
+        .second = .{
+            .ang = cross(result.ang, first.ang) + cross(result.lin, first.lin),
+            .lin = cross(result.lin, first.ang),
+        },
+    };
+    return cotangents;
+}
+
+/// The cotangents of `crossForce(velocity, force)`'s two inputs: the velocity's a force, the force's a motion.
+const CrossForceCotangents = struct {
+    velocity: Force,
+    force: Motion,
+};
+
+/// THE REVERSE OF `crossForce(velocity, force)`, given the cotangent of its result (a motion, the dual of the force it
+/// returns):
+///
+///     velocity.ang = force.ang x r.ang + force.lin x r.lin      velocity.lin = force.lin x r.ang
+///     force.ang    = r.ang x velocity.ang                       force.lin    = r.ang x velocity.lin +
+///                                                                              r.lin x velocity.ang
+fn crossForceBackward(
+    velocity: Motion,
+    force: Force,
+    result_cotangent: Motion,
+) CrossForceCotangents {
+    const result: Motion = result_cotangent;
+    const cotangents: CrossForceCotangents = .{
+        .velocity = .{
+            .ang = cross(force.ang, result.ang) + cross(force.lin, result.lin),
+            .lin = cross(force.lin, result.ang),
+        },
+        .force = .{
+            .ang = cross(result.ang, velocity.ang),
+            .lin = cross(result.ang, velocity.lin) + cross(result.lin, velocity.ang),
+        },
+    };
+    return cotangents;
+}
+
+/// The cotangents of `inertia.mul(motion)`'s two inputs: the motion's a force, the inertia's its ten numbers.
+const InertiaProductCotangents = struct {
+    motion: Force,
+    inertia: Inertia,
+};
+
+/// THE REVERSE OF `inertia.mul(motion)`, given the cotangent of the force it returns (a motion): the motion's is the
+/// inertia applied to that cotangent - the 6 x 6 is symmetric - and the inertia's ten numbers' are the tensor's
+/// r.ang (x) motion.ang symmetrised, h's motion.lin x r.ang + r.lin x motion.ang, and the mass's r.lin . motion.lin.
+fn inertiaProductBackward(
+    inertia: Inertia,
+    motion: Motion,
+    result_cotangent: Motion,
+) InertiaProductCotangents {
+    const result: Motion = result_cotangent;
+    const angular: Vec = motion.ang;
+    const result_angular: Vec = result.ang;
+    const cotangents: InertiaProductCotangents = .{
+        .motion = inertia.mul(result),
+        .inertia = .{
+            .diag = result_angular * angular,
+            .off = vec(
+                result_angular[0] * angular[1] + result_angular[1] * angular[0],
+                result_angular[0] * angular[2] + result_angular[2] * angular[0],
+                result_angular[1] * angular[2] + result_angular[2] * angular[1],
+            ),
+            .h = cross(motion.lin, result.ang) + cross(result.lin, motion.ang),
+            .mass = dot3(result.lin, motion.lin),
+        },
+    };
+    return cotangents;
+}
+
+/// The cotangents of one body's Newton-Euler force (`bodyNewtonEulerForce`): its acceleration's and its velocity's
+/// (forces), and its inertia's.
+const BodyForceCotangents = struct {
+    acceleration: Force,
+    velocity: Force,
+    inertia: Inertia,
+};
+
+/// THE REVERSE OF `bodyNewtonEulerForce(inertia, acceleration, velocity)`, f = I a + v x* (I v), given the cotangent of
+/// f (a motion): through I a, and through v x* p with p = I v - the velocity reached by both of its paths.
+fn bodyForceBackward(
+    inertia: Inertia,
+    acceleration: Motion,
+    velocity: Motion,
+    force_cotangent: Motion,
+) BodyForceCotangents {
+    const through_acceleration: InertiaProductCotangents =
+        inertiaProductBackward(inertia, acceleration, force_cotangent);
+    const momentum: Force = inertia.mul(velocity);
+    const through_cross: CrossForceCotangents = crossForceBackward(velocity, momentum, force_cotangent);
+    const through_momentum: InertiaProductCotangents = inertiaProductBackward(inertia, velocity, through_cross.force);
+    const cotangents: BodyForceCotangents = .{
+        .acceleration = through_acceleration.motion,
+        .velocity = through_cross.velocity.add(through_momentum.motion),
+        .inertia = through_acceleration.inertia.add(through_momentum.inertia),
+    };
+    return cotangents;
+}
+
+/// The 3 x 3 symmetric tensor of an inertia's six numbers (`Inertia.diag`, `Inertia.off`: xy, xz, yz), row by row.
+fn tensorRows(diag: Vec, off: Vec) [3][3]f32 {
+    const rows: [3][3]f32 = .{
+        .{ diag[0], off[0], off[1] },
+        .{ off[0], diag[1], off[2] },
+        .{ off[1], off[2], diag[2] },
+    };
+    return rows;
+}
+
+/// THE TORQUE A SYMMETRIC TENSOR's COTANGENT LEAVES ON THE BODY IT TURNS WITH: for T' = R T R', a turn dtheta moves it
+/// by [dtheta]x T' - T' [dtheta]x, so a cotangent S (symmetric) pairs with dtheta through 2 psi(T' S), where
+/// psi(X) = (X_12 - X_21, X_20 - X_02, X_01 - X_10) is the vector with tr(X [w]x) = w . psi(X).
+fn turnedTensorTorque(tensor: [3][3]f32, cotangent: [3][3]f32) Vec {
+    var product: [3][3]f32 = undefined;
+    for (0..3) |row| {
+        for (0..3) |column| {
+            var sum: f32 = 0;
+            for (0..3) |inner| {
+                sum += tensor[row][inner] * cotangent[inner][column];
+            }
+            product[row][column] = sum;
+        }
+    }
+    const psi: Vec = vec(
+        product[1][2] - product[2][1],
+        product[2][0] - product[0][2],
+        product[0][1] - product[1][0],
+    );
+    return psi * splat(2.0);
+}
+
+/// What a body's placed inertia's cotangent leaves on the body: a torque (its orientation turned) and a force at its
+/// centre of mass (the centre moved, the frame's origin held).
+const BodyInertiaPlacement = struct {
+    torque: Vec,
+    centre_force: Vec,
+};
+
+/// THE REVERSE OF A BODY's INERTIA PLACED IN ITS TREE's FRAME (`comPos`: `local_inertia.rotated(orientation)
+/// .translate(offset)`, `offset` its centre of mass less the frame's origin), given the cotangent of the placed
+/// inertia's ten numbers:
+///
+///     rotated      T' = R T R',  h' = R h
+///     translated   diag_k += m (|d|^2 - d_k^2) + 2 (h'.d - h'_k d_k)
+///                  off_ij -= m d_i d_j + h'_i d_j + d_i h'_j
+///                  h'' = h' + m d
+///
+/// The tensor's cotangent passes the translation unchanged and turns the body (`turnedTensorTorque`, S_kk = diag-bar_k
+/// and S_ij = off-bar_ij / 2, an off-diagonal number standing for two entries); h' turns with the body, adding
+/// h' x h'-bar; d is the centre of mass's move. The mass is the body's own, and takes nothing.
+fn bodyInertiaBackward(
+    local_inertia: Inertia,
+    orientation: Quat,
+    offset: Vec,
+    cotangent: Inertia,
+) BodyInertiaPlacement {
+    const rotated: Inertia = local_inertia.rotated(orientation);
+    const mass: f32 = rotated.mass;
+    const moment: Vec = rotated.h;
+    const displacement: Vec = offset;
+    const diag_bar: Vec = cotangent.diag;
+    const off_bar: Vec = cotangent.off;
+    const diag_bar_sum: f32 = diag_bar[0] + diag_bar[1] + diag_bar[2];
+    // The diagonal's two terms, each read back to the offset and the turned first moment: d/dd of
+    // sum_k diag-bar_k (m (|d|^2 - d_k^2) + 2 (h'.d - h'_k d_k)), and d/dh' of the same.
+    const diagonal_reach_of_offset: Vec = splat(diag_bar_sum) * displacement - diag_bar * displacement;
+    const diagonal_reach_of_moment: Vec = splat(diag_bar_sum) * moment - diag_bar * moment;
+    var offset_bar: Vec = splat(2.0 * mass) * diagonal_reach_of_offset + splat(2.0) * diagonal_reach_of_moment;
+    var moment_bar: Vec = splat(2.0) * diagonal_reach_of_offset;
+    // The off-diagonal's: off_xy -= m d_x d_y + h'_x d_y + d_x h'_y, and so for xz and yz.
+    const pairs = [3][2]usize{ .{ 0, 1 }, .{ 0, 2 }, .{ 1, 2 } };
+    // Unrolled: a vector's lane is named at compile time.
+    inline for (pairs, 0..) |pair, slot| {
+        const first: usize = pair[0];
+        const second: usize = pair[1];
+        const weight: f32 = off_bar[slot];
+        offset_bar[first] -= weight * (mass * displacement[second] + moment[second]);
+        offset_bar[second] -= weight * (mass * displacement[first] + moment[first]);
+        moment_bar[first] -= weight * displacement[second];
+        moment_bar[second] -= weight * displacement[first];
+    }
+    // The translated first moment, h'' = h' + m d.
+    offset_bar += splat(mass) * cotangent.h;
+    moment_bar += cotangent.h;
+    const tensor_cotangent: [3][3]f32 = tensorRows(diag_bar, off_bar * splat(0.5));
+    const tensor: [3][3]f32 = tensorRows(rotated.diag, rotated.off);
+    const torque: Vec = turnedTensorTorque(tensor, tensor_cotangent) + cross(moment, moment_bar);
+    const placement: BodyInertiaPlacement = .{ .torque = torque, .centre_force = offset_bar };
+    return placement;
+}
+
+/// What one joint's dof axes' cotangents leave on its body: a torque (the axes it turns with) and a force at its anchor
+/// (the offset from the frame's origin, `origin - anchor`, moved with the anchor).
+const JointAxesPlacement = struct {
+    torque: Vec,
+    anchor_force: Vec,
+};
+
+/// THE REVERSE OF A JOINT's DOF AXES IN ITS TREE's FRAME (`dofMotionAxis`), given each of its dofs' axis cotangents (a
+/// force each, `axis_cotangents`, the joint's dofs in order):
+///
+///     about an axis u through the anchor   S = (u, u x offset):  u-bar = S-bar.ang + offset x S-bar.lin,
+///                                                                 anchor-bar = u x S-bar.lin
+///     along an axis u                      S = (0, u):           u-bar = S-bar.lin
+///
+/// each u turning with the body, u x u-bar. A hinge's and a slide's u is the joint's axis; a ball's, and a free joint's
+/// three rotations', the body's own axes; a free joint's translations are the world's, which nothing moves.
+fn jointAxesBackward(
+    joint_type: JointType,
+    joint_axis: Vec,
+    body_orientation: Quat,
+    offset: Vec,
+    axis_cotangents: []const Force,
+) JointAxesPlacement {
+    var placement: JointAxesPlacement = .{ .torque = vec_zero, .anchor_force = vec_zero };
+    for (axis_cotangents, 0..) |axis_cotangent, index| {
+        const index_in_joint: u32 = @intCast(index);
+        const is_translation: bool = joint_type == .slide or (joint_type == .free and index_in_joint < 3);
+        if (joint_type == .free and is_translation) {
+            continue;
+        }
+        const turning_axis: Vec = switch (joint_type) {
+            .slide, .hinge => joint_axis,
+            .ball => rotate(body_orientation, worldAxisAt(index_in_joint)),
+            .free => rotate(body_orientation, worldAxisAt(index_in_joint - 3)),
+        };
+        if (is_translation) {
+            placement.torque += cross(turning_axis, axis_cotangent.lin);
+            continue;
+        }
+        const axis_bar: Vec = axis_cotangent.ang + cross(offset, axis_cotangent.lin);
+        placement.torque += cross(turning_axis, axis_bar);
+        placement.anchor_force += cross(turning_axis, axis_cotangent.lin);
+    }
+    return placement;
+}
+
+/// THE TREE's ADJOINT SCRATCH (`inverseDynamicsBackward`): per body the channel's acceleration and accumulated force,
+/// and the cotangents the reverse sweeps carry - of its force, its acceleration, its velocity, its inertia, and the
+/// wrench the geometry leaves on it; per dof the cotangents of its motion axis and of its axis's rate. Allocated once
+/// for a model from `gpa`, freed by `deinit`.
+pub const TreeAdjointScratch = struct {
+    accelerations: []Motion,
+    forces: []Force,
+    force_cotangents: []Motion,
+    acceleration_cotangents: []Force,
+    velocity_cotangents: []Force,
+    inertia_cotangents: []Inertia,
+    wrenches: []Force,
+    axis_cotangents: []Force,
+    axis_rate_cotangents: []Force,
+
+    pub fn init(gpa: Allocator, m: *const Model) !TreeAdjointScratch {
+        const bodies: usize = m.body_count;
+        const dofs: usize = m.dof_count;
+        const accelerations: []Motion = try gpa.alloc(Motion, bodies);
+        errdefer gpa.free(accelerations);
+        const forces: []Force = try gpa.alloc(Force, bodies);
+        errdefer gpa.free(forces);
+        const force_cotangents: []Motion = try gpa.alloc(Motion, bodies);
+        errdefer gpa.free(force_cotangents);
+        const acceleration_cotangents: []Force = try gpa.alloc(Force, bodies);
+        errdefer gpa.free(acceleration_cotangents);
+        const velocity_cotangents: []Force = try gpa.alloc(Force, bodies);
+        errdefer gpa.free(velocity_cotangents);
+        const inertia_cotangents: []Inertia = try gpa.alloc(Inertia, bodies);
+        errdefer gpa.free(inertia_cotangents);
+        const wrenches: []Force = try gpa.alloc(Force, bodies);
+        errdefer gpa.free(wrenches);
+        const axis_cotangents: []Force = try gpa.alloc(Force, dofs);
+        errdefer gpa.free(axis_cotangents);
+        const axis_rate_cotangents: []Force = try gpa.alloc(Force, dofs);
+        const scratch: TreeAdjointScratch = .{
+            .accelerations = accelerations,
+            .forces = forces,
+            .force_cotangents = force_cotangents,
+            .acceleration_cotangents = acceleration_cotangents,
+            .velocity_cotangents = velocity_cotangents,
+            .inertia_cotangents = inertia_cotangents,
+            .wrenches = wrenches,
+            .axis_cotangents = axis_cotangents,
+            .axis_rate_cotangents = axis_rate_cotangents,
+        };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *TreeAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.axis_rate_cotangents);
+        gpa.free(scratch.axis_cotangents);
+        gpa.free(scratch.wrenches);
+        gpa.free(scratch.inertia_cotangents);
+        gpa.free(scratch.velocity_cotangents);
+        gpa.free(scratch.acceleration_cotangents);
+        gpa.free(scratch.force_cotangents);
+        gpa.free(scratch.forces);
+        gpa.free(scratch.accelerations);
+        scratch.* = undefined;
+    }
+};
+
+/// THE VELOCITY PASS BACKWARDS FOR ONE BODY's JOINT (`velocityThroughJoint`), given the cotangent of the body's
+/// velocity after the joint and its dofs' axis rates' cotangents: each dof's rate's and axis's cotangents added, and
+/// the cotangent of the velocity before the joint returned - the parent's, which the joint's own motion and every
+/// axis's drag reach. The forward's order of `rotationTriple` kept: a ball's three axes dragged by one snapshot, a free
+/// joint's after its translations.
+fn velocityThroughJointBackward(
+    m: *const Model,
+    d: *const Data,
+    joint: u32,
+    velocity_before: Motion,
+    velocity_cotangent: Force,
+    scratch: *TreeAdjointScratch,
+    out_velocity_cotangent: []f32,
+) Force {
+    const first_dof: u32 = m.joint_first_dof[joint];
+    const dof_count: u32 = m.joint_type[joint].dofCount();
+    // The dofs whose axes are dragged, against which velocity: a free joint's rotations see its translations'.
+    const is_free: bool = m.joint_type[joint] == .free;
+    const translations: u32 = if (is_free) 3 else 0;
+    var dragging_velocity: Motion = velocity_before;
+    for (first_dof..first_dof + translations) |dof| {
+        dragging_velocity = dragging_velocity.add(d.dof_axes[dof].scale(d.joint_velocities[dof]));
+    }
+    // The joint's own motion, velocity += S v, read back for every dof.
+    for (first_dof..first_dof + dof_count) |dof| {
+        const axis: Motion = d.dof_axes[dof];
+        out_velocity_cotangent[dof] += dot6(axis, velocity_cotangent);
+        const own_motion_reach: Force = velocity_cotangent.scale(d.joint_velocities[dof]);
+        scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(own_motion_reach);
+    }
+    // Each dragged axis's rate, dragging_velocity x S: its cotangent to the dragging velocity and to the axis.
+    var dragging_cotangent: Force = velocity_cotangent;
+    for (first_dof + translations..first_dof + dof_count) |dof| {
+        const reversed: CrossMotionCotangents =
+            crossMotionBackward(dragging_velocity, d.dof_axes[dof], scratch.axis_rate_cotangents[dof]);
+        dragging_cotangent = dragging_cotangent.add(reversed.first);
+        scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(reversed.second);
+    }
+    // A free joint's translations: their motion's reach back to the velocity before them; their rates are zero.
+    if (is_free) {
+        for (first_dof..first_dof + translations) |dof| {
+            const axis: Motion = d.dof_axes[dof];
+            out_velocity_cotangent[dof] += dot6(axis, dragging_cotangent) - dot6(axis, velocity_cotangent);
+            const translation_part: Force = dragging_cotangent.add(velocity_cotangent.scale(-1.0));
+            scratch.axis_cotangents[dof] =
+                scratch.axis_cotangents[dof].add(translation_part.scale(d.joint_velocities[dof]));
+        }
+    }
+    return dragging_cotangent;
+}
+
+/// THE TREE's GEOMETRY BACKWARDS: every dof axis's cotangent (`TreeAdjointScratch.axis_cotangents`) and every body's
+/// placed inertia's (`inertia_cotangents`) left on its body as a torque and forces at points (`jointAxesBackward`,
+/// `bodyInertiaBackward`), added to the wrenches the scratch already holds about the frame's origin (`wrenches`: other
+/// cotangents carried to the bodies - a contact's point, its frame), summed up the tree, each dof reading its own:
+/// dq-bar_i = S_i . W_subtree(i), into `out_position_cotangent` (overwritten). The positions' half of
+/// `inverseDynamicsBackward`, and of every other cotangent that reaches q through the tree's geometry.
+pub fn treeGeometryBackward(
+    m: *const Model,
+    d: *const Data,
+    scratch: *TreeAdjointScratch,
+    out_position_cotangent: []f32,
+) void {
+    const body_count: u32 = m.body_count;
+    const dof_count: u32 = m.dof_count;
+    // ---- the geometry backwards: each body's axes and inertia left on it as a wrench about the frame's origin ----
+    for (1..body_count) |body| {
+        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+        const orientation: Quat = d.body_orientations[body];
+        var torque: Vec = vec_zero;
+        var force: Vec = vec_zero;
+        if (m.body_joint_count[body] == 1) {
+            const joint: u32 = m.body_first_joint[body];
+            const anchor: Vec = d.joint_anchors[joint];
+            const first_dof: u32 = m.joint_first_dof[joint];
+            const joint_dofs: u32 = m.joint_type[joint].dofCount();
+            const axes: JointAxesPlacement = jointAxesBackward(
+                m.joint_type[joint],
+                d.joint_axes[joint],
+                orientation,
+                origin - anchor,
+                scratch.axis_cotangents[first_dof..][0..joint_dofs],
+            );
+            torque += axes.torque + cross(anchor - origin, axes.anchor_force);
+            force += axes.anchor_force;
+        }
+        const centre: Vec = d.body_centres_of_mass[body];
+        const inertia: BodyInertiaPlacement = bodyInertiaBackward(
+            m.body_local_inertia[body],
+            orientation,
+            centre - origin,
+            scratch.inertia_cotangents[body],
+        );
+        torque += inertia.torque + cross(centre - origin, inertia.centre_force);
+        force += inertia.centre_force;
+        const placed: Force = .{ .ang = torque, .lin = force };
+        scratch.wrenches[body] = scratch.wrenches[body].add(placed);
+    }
+    var leaf: u32 = body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        if (parent != world_body) {
+            scratch.wrenches[parent] = scratch.wrenches[parent].add(scratch.wrenches[leaf]);
+        }
+    }
+    for (0..dof_count) |dof| {
+        out_position_cotangent[dof] = dot6(d.dof_axes[dof], scratch.wrenches[m.dof_body[dof]]);
+    }
+}
+
+/// WHAT A CHANNEL OF THE TREE's ADJOINT MOVES WITH (`inverseDynamicsBackward`): the bodies' velocities and gravity, for
+/// lambda' ID(q, v, a) - the constraint solve's channel; or neither, for y' M(q) a - the mass matrix's, the tree's RNE
+/// at rest and weightless being M's product.
+pub const DynamicsChannel = struct {
+    velocities: bool = true,
+    gravity: bool = true,
+
+    pub const inverse_dynamics: DynamicsChannel = .{};
+    pub const mass_product: DynamicsChannel = .{ .velocities = false, .gravity = false };
+};
+
+/// THE GRADIENT OF lambda' ID(q, v, a) - the tree's inverse dynamics, gravity in and armature out (`inverseDynamics`
+/// less the armature, which depends on neither q nor v) - with respect to the positions, along q (+) delta as
+/// `integratePos` moves them (each dof its own tangent: a ball's and a free joint's rotations on the body's side), and
+/// to the velocities, into `out_position_cotangent` and `out_velocity_cotangent` (nv each, overwritten). `d` is
+/// forward-current at (q, v): its poses, its tree frames' dof axes and inertias, its velocities and axis rates
+/// (`kinematics`, `comPos`, `comVel`). A body may hold one joint at most - Geno's and most models' - which this
+/// asserts: a body of several would need each joint's anchor and axis placed in its own partial pose.
+///
+///     forward    A_b = A_parent + sum (rate_i v_i + S_i a_i),  A_world = -g;  f_b = I_b A_b + V_b x* (I_b V_b);
+///                F_b = f_b + sum F_child;  ID_i = S_i . F_body(i)
+///     backward   S-bar_i = lambda_i F_body(i), F-bar_body(i) += lambda_i S_i; F-bar down the tree; each body's force
+///                reversed (`bodyForceBackward`); A-bar up the tree into the rates, the axes and v; the velocity pass
+///                reversed (`velocityThroughJointBackward`); every axis's and inertia's cotangent left on its body as a
+///                torque and forces at points (`jointAxesBackward`, `bodyInertiaBackward`), summed up the tree as
+///                wrenches about the frame's origin, each dof reading its own: dq-bar_i = S_i . W_subtree(i)
+///
+/// A `channel` without velocities or gravity reads the tree at rest and weightless - y' M(q) a, its velocities'
+/// cotangent zero (`DynamicsChannel.mass_product`).
+pub fn inverseDynamicsBackward(
+    m: *const Model,
+    d: *const Data,
+    channel: DynamicsChannel,
+    acceleration: []const f32,
+    cotangent: []const f32,
+    scratch: *TreeAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+) void {
+    const body_count: u32 = m.body_count;
+    const dof_count: u32 = m.dof_count;
+    assertf(acceleration.len == dof_count and cotangent.len == dof_count, @src(), "{d} accelerations and {d} " ++
+        "cotangents for {d} dofs", .{ acceleration.len, cotangent.len, dof_count });
+    for (1..body_count) |body| {
+        assertf(m.body_joint_count[body] <= 1, @src(), "body {d} holds {d} joints: one at most", .{
+            body,
+            m.body_joint_count[body],
+        });
+    }
+    @memset(out_position_cotangent, 0);
+    @memset(out_velocity_cotangent, 0);
+    // ---- the channel forward: each body's acceleration and force, then the forces summed up the tree ----
+    const world_acceleration: Vec = if (channel.gravity) -m.opt.gravity else vec_zero;
+    scratch.accelerations[world_body] = .{ .ang = vec_zero, .lin = world_acceleration };
+    scratch.forces[world_body] = .zero;
+    for (1..body_count) |body| {
+        var body_acceleration: Motion = scratch.accelerations[m.body_parent[body]];
+        const first_dof: u32 = m.body_first_dof[body];
+        for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
+            if (channel.velocities) {
+                body_acceleration = body_acceleration.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
+            }
+            body_acceleration = body_acceleration.add(d.dof_axes[dof].scale(acceleration[dof]));
+        }
+        scratch.accelerations[body] = body_acceleration;
+        const body_velocity: Motion = if (channel.velocities) d.body_velocities[body] else .zero;
+        scratch.forces[body] = bodyNewtonEulerForce(d.body_inertias[body], body_acceleration, body_velocity);
+    }
+    var leaf: u32 = body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        if (parent != world_body) {
+            scratch.forces[parent] = scratch.forces[parent].add(scratch.forces[leaf]);
+        }
+    }
+    // ---- the projection backwards: each dof's axis and its body's summed force ----
+    @memset(scratch.force_cotangents, .zero);
+    @memset(scratch.acceleration_cotangents, .zero);
+    @memset(scratch.velocity_cotangents, .zero);
+    @memset(scratch.wrenches, .zero);
+    @memset(scratch.axis_rate_cotangents, .zero);
+    for (0..dof_count) |dof| {
+        const body: u32 = m.dof_body[dof];
+        scratch.axis_cotangents[dof] = scratch.forces[body].scale(cotangent[dof]);
+        scratch.force_cotangents[body] = scratch.force_cotangents[body].add(d.dof_axes[dof].scale(cotangent[dof]));
+    }
+    // ---- the sum up the tree backwards: a child's summed force reads its parent's cotangent ----
+    for (1..body_count) |body| {
+        const parent: u32 = m.body_parent[body];
+        if (parent != world_body) {
+            scratch.force_cotangents[body] = scratch.force_cotangents[body].add(scratch.force_cotangents[parent]);
+        }
+    }
+    // ---- each body's force backwards ----
+    for (1..body_count) |body| {
+        const body_velocity: Motion = if (channel.velocities) d.body_velocities[body] else .zero;
+        const reversed: BodyForceCotangents = bodyForceBackward(
+            d.body_inertias[body],
+            scratch.accelerations[body],
+            body_velocity,
+            scratch.force_cotangents[body],
+        );
+        scratch.acceleration_cotangents[body] = reversed.acceleration;
+        scratch.velocity_cotangents[body] = reversed.velocity;
+        scratch.inertia_cotangents[body] = reversed.inertia;
+    }
+    // ---- the accelerations backwards, leaf to root: into each dof's rate, axis and velocity, and the parent ----
+    leaf = body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const body_cotangent: Force = scratch.acceleration_cotangents[leaf];
+        const first_dof: u32 = m.body_first_dof[leaf];
+        for (first_dof..first_dof + m.body_dof_count[leaf]) |dof| {
+            if (channel.velocities) {
+                const rate_reach: Force = body_cotangent.scale(d.joint_velocities[dof]);
+                scratch.axis_rate_cotangents[dof] = scratch.axis_rate_cotangents[dof].add(rate_reach);
+                out_velocity_cotangent[dof] += dot6(d.dof_axis_rates[dof], body_cotangent);
+            }
+            scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(body_cotangent.scale(acceleration[dof]));
+        }
+        const parent: u32 = m.body_parent[leaf];
+        if (parent != world_body) {
+            const carried: Force = scratch.acceleration_cotangents[parent].add(body_cotangent);
+            scratch.acceleration_cotangents[parent] = carried;
+        }
+    }
+    // ---- the velocity pass backwards, leaf to root: none at rest ----
+    leaf = if (channel.velocities) body_count else 1;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        var before_cotangent: Force = scratch.velocity_cotangents[leaf];
+        if (m.body_joint_count[leaf] == 1) {
+            const joint: u32 = m.body_first_joint[leaf];
+            const velocity_before: Motion = d.body_velocities[parent];
+            before_cotangent = velocityThroughJointBackward(
+                m,
+                d,
+                joint,
+                velocity_before,
+                scratch.velocity_cotangents[leaf],
+                scratch,
+                out_velocity_cotangent,
+            );
+        }
+        if (parent != world_body) {
+            scratch.velocity_cotangents[parent] = scratch.velocity_cotangents[parent].add(before_cotangent);
+        }
+    }
+    treeGeometryBackward(m, d, scratch, out_position_cotangent);
+}
+
+/// THE RIGHT JACOBIAN OF SO(3)'s EXPONENTIAL, TRANSPOSED, applied to `vector` - exp(phi + dphi) = exp(phi) exp(J_r(phi)
+/// dphi), so a turn's cotangent reads back through the rotation vector it was made from as J_r(phi)' x:
+///
+///     J_r(phi)' x = x + a phi x x + b phi x (phi x x),   a = (1 - cos t) / t^2,  b = (t - sin t) / t^3,  t = |phi|
+///
+/// each weight by its series below a tenth of a radian, where f32 loses the difference to rounding.
+fn rightJacobianTransposed(phi: Vec, vector: Vec) Vec {
+    const angle_squared: f32 = dot3(phi, phi);
+    const angle: f32 = @sqrt(angle_squared);
+    const is_small: bool = angle < 0.1;
+    const angle_fourth: f32 = angle_squared * angle_squared;
+    const first_series: f32 = 0.5 - angle_squared / 24.0 + angle_fourth / 720.0;
+    const second_series: f32 = 1.0 / 6.0 - angle_squared / 120.0 + angle_fourth / 5040.0;
+    const first_weight: f32 = if (is_small) first_series else (1.0 - @cos(angle)) / angle_squared;
+    const second_weight: f32 = if (is_small) second_series else (angle - @sin(angle)) / (angle_squared * angle);
+    const once: Vec = cross(phi, vector);
+    const twice: Vec = cross(phi, once);
+    return vector + splat(first_weight) * once + splat(second_weight) * twice;
+}
+
+/// `vector` turned by exp(`phi`) - the rotation `rotateQuatByAngularVel` composes for a velocity phi / dt over dt; none
+/// for a phi too small to have an axis, as there.
+fn turnedByRotationVector(phi: Vec, vector: Vec) Vec {
+    const angle: f32 = length3(phi);
+    if (angle < 1.0e-12) {
+        return vector;
+    }
+    const turn: Quat = zm.quatFromNormAxisAngle(phi / splat(angle), angle);
+    return rotate(turn, vector);
+}
+
+/// THE POSITIONS' STEP BACKWARDS (`integratePos` over `dt` with `velocities`, the step's new ones), given the cotangent
+/// of the new positions along their tangents: the old positions' into `out_position_cotangent` (overwritten), the
+/// velocities' added into `velocity_cotangent`:
+///
+///     slide, hinge; a free joint's translation   q' = q + dt v       q-bar = q'-bar,          v-bar += dt q'-bar
+///     ball; a free joint's rotation              q' = q exp(dt w)    q-bar = R(dt w) q'-bar,
+///                                                                     w-bar += dt J_r(dt w)' q'-bar
+///
+/// the turn's tangent on the body's side, as `integratePos` composes it: exp(-phi) exp(delta) exp(phi) = exp(R(phi)'
+/// delta) carries an old tangent to the new one, and the rotation vector's change reaches it through J_r
+/// (`rightJacobianTransposed`).
+pub fn positionStepBackward(
+    m: *const Model,
+    velocities: []const f32,
+    dt: f32,
+    next_position_cotangent: []const f32,
+    out_position_cotangent: []f32,
+    velocity_cotangent: []f32,
+) void {
+    for (0..m.joint_count) |joint| {
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const joint_type: JointType = m.joint_type[joint];
+        const translations: u32 = switch (joint_type) {
+            .slide, .hinge => 1,
+            .ball => 0,
+            .free => 3,
+        };
+        for (first_dof..first_dof + translations) |dof| {
+            out_position_cotangent[dof] = next_position_cotangent[dof];
+            velocity_cotangent[dof] += dt * next_position_cotangent[dof];
+        }
+        const turns: bool = joint_type == .ball or joint_type == .free;
+        if (turns) {
+            const first: u32 = first_dof + translations;
+            const angular: Vec = vec(velocities[first], velocities[first + 1], velocities[first + 2]);
+            const phi: Vec = angular * splat(dt);
+            const next_tangent: Vec = vec(
+                next_position_cotangent[first],
+                next_position_cotangent[first + 1],
+                next_position_cotangent[first + 2],
+            );
+            const old_tangent: Vec = turnedByRotationVector(phi, next_tangent);
+            const angular_reach: Vec = rightJacobianTransposed(phi, next_tangent) * splat(dt);
+            inline for (0..3) |axis| {
+                out_position_cotangent[first + axis] = old_tangent[axis];
+                velocity_cotangent[first + axis] += angular_reach[axis];
+            }
+        }
+    }
+}
+
 /// THE IMPLICIT SPRING: the acceleration a critically damped (for `damping` 1) spring of `frequency` Hz asks of one
 /// joint over a step of `dt`, evaluated IMPLICITLY - at the end of the step - and damped toward a target moving at
 /// `target_velocity`.
@@ -5898,6 +6611,12 @@ fn constraintKey(kind: ConstraintKind, source: u64, discriminator: usize) u64 {
         @as(u64, @intCast(discriminator));
 }
 
+/// The discriminator a key carries in its low byte (`constraintKey`): for a contact's row, its edge of the pyramid -
+/// twice the tangent's index, plus one for the edge on the tangent's negative side (`addContactRows`).
+fn keyDiscriminator(key: u64) u64 {
+    return key & 0xff;
+}
+
 /// Where an anchor currently sits in the world.
 ///
 /// * ONE DEFINITION, TWO CALLERS. The row builder and the diagnostic both need this, and two
@@ -6466,6 +7185,43 @@ pub const max_impedance: f32 = 0.9999;
 /// Floors, so a degenerate row cannot produce an infinite or negative regularizer.
 pub const min_regularizer: f32 = 1.0e-10;
 
+/// A ROW's REFERENCE GAINS: the stiffness k and the damping b of its reference acceleration, aref = -b J v - k imp x
+/// (`projectConstraints`), derived from the response its softness asks for rather than specified directly. The forward
+/// makes aref with them and the step's backward differentiates it (`contactRowsBackward`): one formula for both.
+pub const ReferenceGains = struct {
+    stiffness: f32,
+    damping: f32,
+};
+
+/// `ReferenceGains` for a row of `softness` and `impedance` at a step of `timestep`. `d_max`, the impedance's largest,
+/// appears in both because the gains are defined against a fully-engaged constraint.
+pub fn referenceGains(
+    timestep: f32,
+    softness: Softness,
+    impedance: Impedance,
+) ReferenceGains {
+    const d_max: f32 = @max(impedance.max, min_impedance);
+    // *** REFSAFE: NO TIME CONSTANT BELOW TWO TIMESTEPS. A soft constraint asked to settle
+    // faster than the step can represent does not settle faster - it overshoots, and
+    // every step it overshoots by more. MuJoCo clamps `timeconst` to 2*timestep for exactly
+    // this (its `refsafe` flag, on by default); this file said so in `Softness` and did not
+    // do it. Measured: MuJoCo's humanoid, limp, dropped at 60 Hz, its contacts asking for
+    // 0.015 s against a 0.033 s floor, fell THROUGH the floor to -58 m at the velocity cap.
+    // At 500 Hz the floor is 0.004 s and every constraint in that model is above it.
+    const tc: f32 = @max(softness.time_const_s, 2.0 * timestep);
+    const k: f32 = 1.0 / @max(min_impedance, d_max * d_max * tc * tc *
+        softness.damp_ratio * softness.damp_ratio);
+    const b: f32 = 2.0 / @max(min_impedance, d_max * tc);
+    const gains: ReferenceGains = .{ .stiffness = k, .damping = b };
+    return gains;
+}
+
+/// The most a contact's stiffness term may ask, in m/s^2: `max_recovery_velocity` of separation per step - the bound
+/// `projectConstraints` explains, and the step's backward holds (`contactRowsBackward`).
+fn contactRecoveryCap(m: *const Model) f32 {
+    return m.opt.solver.max_recovery_velocity / @max(m.opt.timestep, 1.0e-9);
+}
+
 /// Fill in `A_hat`, `R`, `J*v` and `aref` for the rows `makeConstraints` produced.
 ///
 /// * THE EXACT DIAGONAL. `A_hat_ii = (J M^-1 J^T)_ii` is the inertia the constraint actually
@@ -6548,20 +7304,10 @@ pub fn projectConstraints(m: *const Model, d: *Data) void {
         d.constraint_regularizer[row] = @max(min_regularizer, (1.0 - impedance) / impedance * inertia);
 
         // Stiffness and damping of the reference spring, derived from the response the
-        // model asked for rather than specified directly. `d_max` appears in both because
-        // the gains are defined against a fully-engaged constraint.
-        const d_max: f32 = @max(imp.max, min_impedance);
-        // *** REFSAFE: NO TIME CONSTANT BELOW TWO TIMESTEPS. A soft constraint asked to settle
-        // faster than the step can represent does not settle faster - it overshoots, and
-        // every step it overshoots by more. MuJoCo clamps `timeconst` to 2*timestep for exactly
-        // this (its `refsafe` flag, on by default); this file said so in `Softness` and did not
-        // do it. Measured: MuJoCo's humanoid, limp, dropped at 60 Hz, its contacts asking for
-        // 0.015 s against a 0.033 s floor, fell THROUGH the floor to -58 m at the velocity cap.
-        // At 500 Hz the floor is 0.004 s and every constraint in that model is above it.
-        const tc: f32 = @max(soft.time_const_s, 2.0 * m.opt.timestep);
-        const k: f32 = 1.0 / @max(min_impedance, d_max * d_max * tc * tc *
-            soft.damp_ratio * soft.damp_ratio);
-        const b: f32 = 2.0 / @max(min_impedance, d_max * tc);
+        // model asked for rather than specified directly (`referenceGains`).
+        const gains: ReferenceGains = referenceGains(m.opt.timestep, soft, imp);
+        const k: f32 = gains.stiffness;
+        const b: f32 = gains.damping;
 
         // aref = -b*(Jv) - k*d*r.
         //
@@ -6604,7 +7350,7 @@ pub fn projectConstraints(m: *const Model, d: *Data) void {
         // rows that need the bound.
         const raw_stiffness: f32 = -k * impedance * d.constraint_violation[row];
         const stiffness_term: f32 = if (d.constraint_kind[row] == .contact) blk: {
-            const cap: f32 = m.opt.solver.max_recovery_velocity / @max(m.opt.timestep, 1.0e-9);
+            const cap: f32 = contactRecoveryCap(m);
             break :blk clamp(raw_stiffness, -cap, cap);
         } else raw_stiffness;
         d.constraint_target_acc[row] = damping_term + stiffness_term;
@@ -7169,6 +7915,44 @@ const NewtonRound = struct {
     decrement: f32,
 };
 
+/// NEWTON's HESSIAN, H = M + J_A' D_A J_A, dense into `out_hessian` (nv x nv, overwritten): the mass matrix's stored
+/// half mirrored, then each active row's weight times its Jacobian's outer product - the rows active as `newton_active`
+/// holds them, decided at the last iterate a round looked at. Newton's rounds assemble it (`newtonDerivatives`), and
+/// the step's backward again from the same state (`stepBackward`): one arithmetic for both, so the backward's factor
+/// is the forward's to the bit.
+fn assembleNewtonHessian(m: *const Model, d: *const Data, out_hessian: []f32) void {
+    const nv: usize = m.dof_count;
+    const rows: usize = d.constraint_count;
+    @memset(out_hessian, 0);
+    for (0..nv) |i| {
+        const row_start: u32 = m.mass_row_start[i];
+        for (0..m.mass_row_entry_count[i]) |k| {
+            const j: u32 = m.mass_entry_column[row_start + k];
+            const value: f32 = d.mass_matrix[row_start + k];
+            out_hessian[i * nv + j] += value;
+            if (j != i) {
+                out_hessian[j * nv + i] += value; // only half of M is stored
+            }
+        }
+    }
+    for (0..rows) |row| {
+        if (!d.newton_active[row]) {
+            continue;
+        }
+        const weight: f32 = d.newton_row_weight[row];
+        const jac: []const f32 = d.constraint_jacobian[row * nv ..][0..nv];
+        for (0..nv) |i| {
+            if (jac[i] == 0) {
+                continue;
+            }
+            const weighted: f32 = jac[i] * weight;
+            for (0..nv) |j| {
+                out_hessian[i * nv + j] += weighted * jac[j];
+            }
+        }
+    }
+}
+
 /// Newton's derivatives at the current accelerations, from the two products kept between rounds - each row's residual
 /// r = J a - aref (`newton_residual`) and the inertia's gradient M (a - a_free) (`newton_inertia_gradient`) - so that
 /// a round multiplies by neither J nor M to find them (MuJoCo Warp's `Jaref` and `Ma`):
@@ -7204,34 +7988,7 @@ fn newtonDerivatives(m: *const Model, d: *Data) NewtonRound {
         d.newton_gradient[i] = d.newton_inertia_gradient[i] - d.constraint_joint_forces[i];
     }
     const hessian: []f32 = d.newton_hessian;
-    @memset(hessian, 0);
-    for (0..nv) |i| {
-        const row_start: u32 = m.mass_row_start[i];
-        for (0..m.mass_row_entry_count[i]) |k| {
-            const j: u32 = m.mass_entry_column[row_start + k];
-            const value: f32 = d.mass_matrix[row_start + k];
-            hessian[i * nv + j] += value;
-            if (j != i) {
-                hessian[j * nv + i] += value; // only half of M is stored
-            }
-        }
-    }
-    for (0..rows) |row| {
-        if (!d.newton_active[row]) {
-            continue;
-        }
-        const weight: f32 = d.newton_row_weight[row];
-        const jac: []const f32 = d.constraint_jacobian[row * nv ..][0..nv];
-        for (0..nv) |i| {
-            if (jac[i] == 0) {
-                continue;
-            }
-            const weighted: f32 = jac[i] * weight;
-            for (0..nv) |j| {
-                hessian[i * nv + j] += weighted * jac[j];
-            }
-        }
-    }
+    assembleNewtonHessian(m, d, hessian);
     const factored: bool = choleskyFactor(hessian, nv);
     for (0..nv) |i| {
         d.newton_step[i] = -d.newton_gradient[i];
@@ -7864,6 +8621,496 @@ pub fn constraintConverged(m: *const Model, d: *const Data) bool {
 }
 
 // =============================================================================
+// THE FLOOR's ROWS AND NEWTON, BACKWARDS - the step's adjoint with its contacts (N1c of `nablamimic_plan.md`): the
+// rows' Jacobians, references and weights through the floor's geometry, and a* back through Newton's optimum by the
+// implicit function theorem. Below the solver, whose Hessian the backward rebuilds (`assembleNewtonHessian`).
+// =============================================================================
+
+/// THE FLOOR's ROWS' ADJOINT SCRATCH (`contactRowsBackward`): per contact the cotangents of its point, its two tangents
+/// and its distance, as many as `Data` holds contacts, and per dof the vector a row's Jacobian is reached through.
+/// Allocated once for a model from `gpa`, freed by `deinit`.
+pub const ContactAdjointScratch = struct {
+    point_cotangents: []Vec,
+    tangent_cotangents: [][2]Vec,
+    distance_cotangents: []f32,
+    row_reach: []f32,
+
+    pub fn init(gpa: Allocator, m: *const Model) !ContactAdjointScratch {
+        // `Data.init`'s own capacity for contacts.
+        const contact_capacity: usize = m.opt.max_contacts + m.geom_count;
+        const point_cotangents: []Vec = try gpa.alloc(Vec, contact_capacity);
+        errdefer gpa.free(point_cotangents);
+        const tangent_cotangents: [][2]Vec = try gpa.alloc([2]Vec, contact_capacity);
+        errdefer gpa.free(tangent_cotangents);
+        const distance_cotangents: []f32 = try gpa.alloc(f32, contact_capacity);
+        errdefer gpa.free(distance_cotangents);
+        const row_reach: []f32 = try gpa.alloc(f32, m.dof_count);
+        const scratch: ContactAdjointScratch = .{
+            .point_cotangents = point_cotangents,
+            .tangent_cotangents = tangent_cotangents,
+            .distance_cotangents = distance_cotangents,
+            .row_reach = row_reach,
+        };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *ContactAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.row_reach);
+        gpa.free(scratch.distance_cotangents);
+        gpa.free(scratch.tangent_cotangents);
+        gpa.free(scratch.point_cotangents);
+        scratch.* = undefined;
+    }
+};
+
+/// A CONTACT FRAME TURNED TO AN AXIS, BACKWARDS (`contactFrame` with a hint, as a capsule's contacts take its axis):
+/// given the cotangents of the frame's two tangents, the torque that turning the axis's body reaches them with - the
+/// world-side turn omega moves the axis by omega x a, so the torque is a x a-bar:
+///
+///     forward    t1 = (a - (n . a) n) / |a - (n . a) n|,  t2 = n x t1      (n the frame's unit normal, held)
+///     backward   t1-bar += t2-bar x n; across-bar = (t1-bar - (t1 . t1-bar) t1) / |a - (n . a) n|;
+///                a-bar = across-bar - (n . across-bar) n; torque = a x a-bar
+///
+/// The axis is a unit vector off the normal (`contactFrame` takes a hint of a squared length of at least 1/4).
+fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
+    const first_tangent_bar: Vec = tangent_cotangents[0] + cross(tangent_cotangents[1], normal);
+    const across: Vec = axis - splat(dot3(normal, axis)) * normal;
+    const across_length: f32 = length3(across);
+    const first_tangent: Vec = across / splat(across_length);
+    const along_first: f32 = dot3(first_tangent, first_tangent_bar);
+    const across_bar: Vec = (first_tangent_bar - splat(along_first) * first_tangent) / splat(across_length);
+    const axis_bar: Vec = across_bar - splat(dot3(normal, across_bar)) * normal;
+    return cross(axis, axis_bar);
+}
+
+/// THE FLOOR's ROWS BACKWARDS, their share of the step's implicit function theorem (`stepBackward`): with
+/// lambda = H^-1 a*-bar, minus the gradient of the rows' term of lambda' G(a*, theta) - G the gradient of Newton's
+/// objective, a* held at the iterate Newton returned - in the positions (along their tangents) and the velocities,
+/// into `out_position_cotangent` and `out_velocity_cotangent` (nv each, overwritten). The rows active at a* stay
+/// active (a row turning on or off is a jump, with no derivative); an inactive row adds nothing. Each active row i -
+/// its Jacobian J_i = e_i' J_p(p), the pyramid's edge e_i = n +- mu t_k at the contact's point p on its body, its
+/// weight D_i = 1 / R_i, its residual r_i = J_i a* - aref_i and its force f_i = -D_i r_i:
+///
+///     the term     sum D_i (J_i lambda) r_i,   aref_i = -b J_i v - k imp(x_i) x_i,  x_i the contact's distance
+///     backward     u_i = J_i lambda; J_i's own dependence reached through w_i = f_i lambda - D_i u_i (a* + b v):
+///                  each dof above the body its axis's cotangent w_dof (r x e_i, e_i) (r = p - the frame's origin),
+///                  the point's e_i x omega_w and the tangent's s mu v_p(w) - omega_w and v_p(w) the body's turn and
+///                  the point's velocity were the joints to move at w; v-bar -= D_i u_i b J_i;
+///                  x-bar_i = -D_i u_i dr_i/dx - u_i r_i dD_i/dx, with dr/dx = k (imp + x imp') and
+///                  dD/dx = D^2 inertia imp' / imp^2 (imp' = `Impedance.slopeAt`)
+///     geometry     a contact's point p = c - (x / 2 + radius) n, c the sphere's centre, the capsule's end or the
+///                  box's corner - a point fixed in its body: c-bar = p-bar - (n . p-bar) n / 2 + x-bar n, a force at
+///                  c; a capsule's frame turned to its axis, the tangents' cotangents back to the axis as a torque;
+///                  every body's forces and torques summed up the tree (`treeGeometryBackward`)
+///
+/// Held constant, and the backward with them: the floor, each row's friction, b and k (`referenceGains`), the
+/// reference-pose inertia (`ConstraintInertia.reference_pose`: the exact one moves with q, a channel this does not
+/// have, so it is refused), a stiffness term at its recovery cap, an impedance or a regularizer at its bound. Only the
+/// floor's contacts (`pushFloorContacts`: spheres, capsules, boxes) - a cylinder's rim point slides round its rim, not
+/// a point fixed in the body, and is refused. `d` is forward-current at the step's start, its accelerations Newton's
+/// iterate.
+pub fn contactRowsBackward(
+    m: *const Model,
+    d: *const Data,
+    multipliers: []const f32,
+    scratch: *ContactAdjointScratch,
+    tree: *TreeAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+) void {
+    const dof_count: usize = m.dof_count;
+    const contact_count: usize = d.contact_count;
+    assertf(m.opt.constraint_inertia == .reference_pose, @src(), "the rows' backward holds each row's inertia: the " ++
+        "reference pose's, not the exact one, which moves with q", .{});
+    assertf(contact_count <= scratch.point_cotangents.len, @src(), "{d} contacts for a scratch of {d}", .{
+        contact_count,
+        scratch.point_cotangents.len,
+    });
+    const point_bars: []Vec = scratch.point_cotangents[0..contact_count];
+    const tangent_bars: [][2]Vec = scratch.tangent_cotangents[0..contact_count];
+    const distance_bars: []f32 = scratch.distance_cotangents[0..contact_count];
+    @memset(point_bars, vec_zero);
+    @memset(tangent_bars, .{ vec_zero, vec_zero });
+    @memset(distance_bars, 0);
+    @memset(tree.axis_cotangents, .zero);
+    @memset(tree.inertia_cotangents, .zero);
+    @memset(tree.wrenches, .zero);
+    @memset(out_velocity_cotangent, 0);
+    const reach: []f32 = scratch.row_reach;
+    const recovery_cap: f32 = contactRecoveryCap(m);
+    // ---- each active row: its Jacobian's, its reference's and its weight's dependence ----
+    for (0..d.constraint_count) |row| {
+        const kind: ConstraintKind = d.constraint_kind[row];
+        assertf(kind == .contact, @src(), "row {d} is a {t} row: the floor's contacts only", .{ row, kind });
+        if (!d.newton_active[row]) {
+            continue;
+        }
+        const contact_index: u32 = d.constraint_source[row];
+        const contact: Contact = d.contacts[contact_index];
+        assertf(contact.body_a == world_body, @src(), "contact {d} is not against the floor", .{contact_index});
+        const body: u32 = contact.body_b;
+        const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
+        // The row's edge of the pyramid, from its key (`addContactRows`): n + mu t_k, then n - mu t_k.
+        const edge: u64 = keyDiscriminator(d.constraint_key[row]);
+        const tangent_index: usize = @intCast(edge / 2);
+        const edge_sign: f32 = if (edge % 2 == 0) 1.0 else -1.0;
+        const edge_friction: f32 = edge_sign * contact.friction[tangent_index];
+        const edge_direction: Vec = contact.normal + splat(edge_friction) * contact.tangent[tangent_index];
+        // u = J lambda, and the row's weight D, force f and residual r = J a* - aref at Newton's iterate.
+        var multiplier_along: f32 = 0;
+        for (jacobian, multipliers) |entry, multiplier| {
+            multiplier_along += entry * multiplier;
+        }
+        const weight: f32 = d.newton_row_weight[row];
+        const force: f32 = d.constraint_force[row];
+        const residual: f32 = d.newton_residual[row];
+        // The row's softness as `projectConstraints` read it, and each piece's slope in the distance x - zero where
+        // the piece sits at its bound.
+        const curve: Impedance = d.constraint_impedance[row];
+        const gains: ReferenceGains = referenceGains(m.opt.timestep, d.constraint_softness[row], curve);
+        const violation: f32 = d.constraint_violation[row];
+        const unbounded_impedance: f32 = curve.at(violation);
+        const impedance: f32 = clamp(unbounded_impedance, min_impedance, max_impedance);
+        const impedance_is_free: bool = unbounded_impedance > min_impedance and unbounded_impedance < max_impedance;
+        const impedance_slope: f32 = if (impedance_is_free) curve.slopeAt(violation) else 0;
+        const inertia: f32 = d.constraint_inertia[row];
+        const unbounded_regularizer: f32 = (1.0 - impedance) / impedance * inertia;
+        const regularizer_is_free: bool = unbounded_regularizer > min_regularizer;
+        // D = imp / ((1 - imp) inertia): dD/dimp = D^2 inertia / imp^2.
+        const weight_slope: f32 = if (regularizer_is_free)
+            weight * weight * inertia / (impedance * impedance) * impedance_slope
+        else
+            0;
+        const unbounded_stiffness: f32 = -gains.stiffness * impedance * violation;
+        const stiffness_is_free: bool = unbounded_stiffness > -recovery_cap and unbounded_stiffness < recovery_cap;
+        // r = J a* + b J v + k imp(x) x: dr/dx = k (imp + x imp').
+        const residual_slope: f32 = if (stiffness_is_free)
+            gains.stiffness * (impedance + violation * impedance_slope)
+        else
+            0;
+        const through_reference: f32 = weight * multiplier_along * residual_slope;
+        const through_weight: f32 = multiplier_along * residual * weight_slope;
+        distance_bars[contact_index] -= through_reference + through_weight;
+        // aref's damping, -b J v: v-bar -= D u b J.
+        const velocity_reach: f32 = weight * multiplier_along * gains.damping;
+        for (out_velocity_cotangent, jacobian) |*bar, entry| {
+            bar.* -= velocity_reach * entry;
+        }
+        // J's own dependence on q, reached through w = f lambda - D u (a* + b v), on the dofs above the body.
+        for (reach, multipliers, d.joint_accelerations, d.joint_velocities) |
+            *reached,
+            multiplier,
+            acceleration,
+            velocity,
+        | {
+            reached.* = force * multiplier - weight * multiplier_along * (acceleration + gains.damping * velocity);
+        }
+        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+        const lever: Vec = contact.position - origin;
+        const edge_wrench: Force = .{ .ang = cross(lever, edge_direction), .lin = edge_direction };
+        var reached_motion: Motion = .zero;
+        var dof: u32 = lastDofOf(m, body);
+        while (dof != no_dof) : (dof = m.dof_parent[dof]) {
+            tree.axis_cotangents[dof] = tree.axis_cotangents[dof].add(edge_wrench.scale(reach[dof]));
+            reached_motion = reached_motion.add(d.dof_axes[dof].scale(reach[dof]));
+        }
+        const point_velocity: Vec = reached_motion.lin + cross(reached_motion.ang, lever);
+        point_bars[contact_index] += cross(edge_direction, reached_motion.ang);
+        tangent_bars[contact_index][tangent_index] += splat(edge_friction) * point_velocity;
+    }
+    // ---- each contact's geometry: its point and distance back to the point fixed in its body, a capsule's frame ----
+    for (d.contacts[0..contact_count], point_bars, tangent_bars, distance_bars, 0..) |
+        contact,
+        point_bar,
+        tangent_bar,
+        distance_bar,
+        contact_index,
+    | {
+        const body: u32 = contact.body_b;
+        // The contact's geom, from its key (`pushFloorContacts`: the geom above three bits of slot).
+        const geom: u32 = @intCast(contact.id >> 3);
+        const shape: GeomShape = m.geom_shape[geom];
+        const is_fixed_point: bool = shape == .sphere or shape == .capsule or shape == .box;
+        assertf(is_fixed_point and m.geom_body[geom] == body, @src(), "contact {d}: geom {d}'s contacts are not " ++
+            "points fixed in body {d}", .{ contact_index, geom, body });
+        const radius: f32 = switch (shape) {
+            .sphere => |sphere| sphere.radius,
+            .capsule => |capsule| capsule.radius,
+            else => 0,
+        };
+        const normal: Vec = contact.normal;
+        // p = c - (x / 2 + radius) n with x = n . (c - plane) - radius: dp = dc - (n . dc) n / 2, dx = n . dc.
+        const centre: Vec = contact.position + splat(contact.distance / 2.0 + radius) * normal;
+        const half_along: f32 = 0.5 * dot3(normal, point_bar);
+        const centre_bar: Vec = point_bar - splat(half_along) * normal + splat(distance_bar) * normal;
+        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+        var torque: Vec = cross(centre - origin, centre_bar);
+        if (shape == .capsule) {
+            // The frame turned to the capsule's axis, its cotangent back to the body as a torque.
+            const body_pose: Pose = .{ .pos = d.body_positions[body], .rot = d.body_orientations[body] };
+            const offset_from_body: Pose = .{ .pos = m.geom_local_position[geom], .rot = m.geom_local_rotation[geom] };
+            const axis: Vec = rotate(body_pose.compose(offset_from_body).rot, vec(0, 1, 0));
+            torque += turnedFrameBackward(normal, axis, tangent_bar);
+        }
+        const placed: Force = .{ .ang = torque, .lin = centre_bar };
+        tree.wrenches[body] = tree.wrenches[body].add(placed);
+    }
+    treeGeometryBackward(m, d, tree, out_position_cotangent);
+}
+
+/// THE STEP's ADJOINT SCRATCH (`stepBackward`): the tree's (`TreeAdjointScratch`), the floor's rows'
+/// (`ContactAdjointScratch`), Newton's Hessian rebuilt and factored (nv x nv), and per dof the step's velocity change
+/// and its new velocities, their cotangent, the two solves' results (y through the damped matrix, lambda through the
+/// Hessian - the mass matrix, without rows), the acceleration's cotangent, the mass channel's acceleration, and one
+/// channel's outputs. Allocated once for a model from `gpa`, freed by `deinit`.
+pub const StepAdjointScratch = struct {
+    tree: TreeAdjointScratch,
+    contacts: ContactAdjointScratch,
+    hessian: []f32,
+    velocity_change: []f32,
+    next_velocities: []f32,
+    next_velocity_cotangent: []f32,
+    damped_solution: []f32,
+    multipliers: []f32,
+    acceleration_cotangent: []f32,
+    mass_acceleration: []f32,
+    channel_positions: []f32,
+    channel_velocities: []f32,
+
+    pub fn init(gpa: Allocator, m: *const Model) !StepAdjointScratch {
+        const dofs: usize = m.dof_count;
+        var tree: TreeAdjointScratch = try .init(gpa, m);
+        errdefer tree.deinit(gpa);
+        var contacts: ContactAdjointScratch = try .init(gpa, m);
+        errdefer contacts.deinit(gpa);
+        const hessian: []f32 = try gpa.alloc(f32, dofs * dofs);
+        errdefer gpa.free(hessian);
+        var vectors: [9][]f32 = undefined;
+        var made: usize = 0;
+        errdefer {
+            for (vectors[0..made]) |vector| {
+                gpa.free(vector);
+            }
+        }
+        for (&vectors) |*vector| {
+            vector.* = try gpa.alloc(f32, dofs);
+            made += 1;
+        }
+        const scratch: StepAdjointScratch = .{
+            .tree = tree,
+            .contacts = contacts,
+            .hessian = hessian,
+            .velocity_change = vectors[0],
+            .next_velocities = vectors[1],
+            .next_velocity_cotangent = vectors[2],
+            .damped_solution = vectors[3],
+            .multipliers = vectors[4],
+            .acceleration_cotangent = vectors[5],
+            .mass_acceleration = vectors[6],
+            .channel_positions = vectors[7],
+            .channel_velocities = vectors[8],
+        };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *StepAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.channel_velocities);
+        gpa.free(scratch.channel_positions);
+        gpa.free(scratch.mass_acceleration);
+        gpa.free(scratch.acceleration_cotangent);
+        gpa.free(scratch.multipliers);
+        gpa.free(scratch.damped_solution);
+        gpa.free(scratch.next_velocity_cotangent);
+        gpa.free(scratch.next_velocities);
+        gpa.free(scratch.velocity_change);
+        gpa.free(scratch.hessian);
+        scratch.contacts.deinit(gpa);
+        scratch.tree.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+/// A STEP BACKWARDS (`step` with Euler; no actuator, tendon or activation; rows only the floor's contacts, solved by
+/// Newton): given the cotangents of the new positions (along their tangents, as `integratePos` steps them) and the new
+/// velocities, those of the old positions and velocities and of the applied forces, each overwritten. `d` is
+/// forward-current at the step's start (`forward`), its accelerations Newton's iterate - the free ones, without rows;
+/// its mass factor is borrowed for the damped solves and restored. The forward, and backwards from its end:
+///
+///     a* minimises Newton's objective: its         lambda = H^-1 a*-bar, H = M + J_A' D_A J_A at the iterate Newton
+///       gradient G = M a* + c - tau - passive(q,v)   returned, its active rows held (M alone without rows);
+///       + J_A' D_A (J_A a* - aref_A) = 0 at the    tau-bar = lambda; (q, v)-bar -= grad[lambda' ID(q, v, a*)];
+///       optimum, A its active rows                 v-bar -= B lambda; a hinge's or slide's spring: q-bar -= K lambda;
+///                                                  the rows' own term (`contactRowsBackward`)
+///     (M + hB) dv = h M a*  (Euler, damping implicit) y = (M + hB)^-1 h dv-bar; a*-bar = M y = h dv-bar - h B y;
+///                                                     q-bar += grad[y' M(q) (a* - dv / h)]
+///                                                     (`DynamicsChannel.mass_product`)
+///     v' = bound(v + dv)                              a bounded velocity's cotangent stops; v-bar = dv-bar = v'-bar
+///     q' = q (+) h v'                                 `positionStepBackward`
+///
+/// Without damping dv = h a*, and a*-bar = h dv-bar. The implicit function theorem holds at a minimum: at the iterate a
+/// capped Newton returns (Geno's 3 rounds) it is the converged step's gradient as far as the iterate has converged -
+/// measured, within 0.1% of the capped step's own differences from a warm start near the answer, and nothing like
+/// them from a cold start while sliding, where 3 rounds leave a* two thirds of its size off (`nablamimic_plan.md`,
+/// N1c).
+pub fn stepBackward(
+    m: *const Model,
+    d: *Data,
+    next_position_cotangent: []const f32,
+    next_velocity_cotangent: []const f32,
+    scratch: *StepAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+    out_applied_force_cotangent: []f32,
+) void {
+    const has_rows: bool = d.constraint_count > 0;
+    const is_supported: bool = m.opt.integrator == .euler and m.actuator_count == 0 and m.tendon_count == 0 and
+        m.activation_count == 0 and (!has_rows or m.opt.solver.algorithm == .newton);
+    assertf(is_supported, @src(), "a step backwards: Euler, Newton for its {d} rows, no actuators ({d}), tendons " ++
+        "({d}) or activations", .{ d.constraint_count, m.actuator_count, m.tendon_count });
+    const dof_count: usize = m.dof_count;
+    const timestep: f32 = m.opt.timestep;
+    const bound: f32 = m.opt.max_velocity;
+    // ---- the step's own velocity change, as `dampedVelocityStep` makes it, and the new velocities bounded ----
+    const velocity_change: []f32 = scratch.velocity_change;
+    if (m.has_dof_damping) {
+        mulM(m, d, d.joint_accelerations, velocity_change);
+        for (velocity_change) |*change| {
+            change.* *= timestep;
+        }
+        factorMDamped(m, d, timestep);
+        solveM(m, d, velocity_change);
+        factorM(m, d);
+    } else {
+        for (velocity_change, d.joint_accelerations) |*change, acceleration| {
+            change.* = timestep * acceleration;
+        }
+    }
+    for (scratch.next_velocities, d.joint_velocities, velocity_change) |*next, velocity, change| {
+        const unbounded: f32 = velocity + change;
+        next.* = if (isFinite(unbounded)) clamp(unbounded, -bound, bound) else 0;
+    }
+    // ---- the positions' step backwards, then the bound's: a bounded velocity's cotangent stops there ----
+    const next_velocity_bar: []f32 = scratch.next_velocity_cotangent;
+    @memcpy(next_velocity_bar, next_velocity_cotangent);
+    positionStepBackward(
+        m,
+        scratch.next_velocities,
+        timestep,
+        next_position_cotangent,
+        out_position_cotangent,
+        next_velocity_bar,
+    );
+    for (next_velocity_bar, d.joint_velocities, velocity_change) |*bar, velocity, change| {
+        const unbounded: f32 = velocity + change;
+        const is_bounded: bool = !isFinite(unbounded) or @abs(unbounded) > bound;
+        if (is_bounded) {
+            bar.* = 0;
+        }
+    }
+    // ---- v' = v + dv ----
+    @memcpy(out_velocity_cotangent, next_velocity_bar);
+    // ---- the damped solve backwards: a*'s cotangent, and M's dependence on q in its mass channel ----
+    const acceleration_bar: []f32 = scratch.acceleration_cotangent;
+    if (m.has_dof_damping) {
+        const damped: []f32 = scratch.damped_solution;
+        for (damped, next_velocity_bar) |*solution, bar| {
+            solution.* = timestep * bar;
+        }
+        factorMDamped(m, d, timestep);
+        solveM(m, d, damped);
+        factorM(m, d);
+        for (0..dof_count) |dof| {
+            const damping: f32 = m.joint_damping[m.dof_joint[dof]];
+            acceleration_bar[dof] = timestep * next_velocity_bar[dof] - timestep * damping * damped[dof];
+            scratch.mass_acceleration[dof] = d.joint_accelerations[dof] - velocity_change[dof] / timestep;
+        }
+        inverseDynamicsBackward(
+            m,
+            d,
+            .mass_product,
+            scratch.mass_acceleration,
+            damped,
+            &scratch.tree,
+            scratch.channel_positions,
+            scratch.channel_velocities,
+        );
+        for (out_position_cotangent, scratch.channel_positions) |*bar, reach| {
+            bar.* += reach;
+        }
+    } else {
+        for (acceleration_bar, next_velocity_bar) |*bar, velocity_bar| {
+            bar.* = timestep * velocity_bar;
+        }
+    }
+    // ---- the acceleration backwards, by the implicit function theorem at Newton's optimum: lambda = H^-1 a*-bar ----
+    const multipliers: []f32 = scratch.multipliers;
+    @memcpy(multipliers, acceleration_bar);
+    if (has_rows) {
+        assembleNewtonHessian(m, d, scratch.hessian);
+        const factored: bool = choleskyFactor(scratch.hessian, dof_count);
+        assertf(factored, @src(), "Newton's Hessian at the step's iterate did not factor", .{});
+        choleskySolve(scratch.hessian, dof_count, multipliers);
+    } else {
+        solveM(m, d, multipliers);
+    }
+    @memcpy(out_applied_force_cotangent, multipliers);
+    inverseDynamicsBackward(
+        m,
+        d,
+        .inverse_dynamics,
+        d.joint_accelerations,
+        multipliers,
+        &scratch.tree,
+        scratch.channel_positions,
+        scratch.channel_velocities,
+    );
+    for (out_position_cotangent, out_velocity_cotangent, scratch.channel_positions, scratch.channel_velocities) |
+        *position_bar,
+        *velocity_bar,
+        position_reach,
+        velocity_reach,
+    | {
+        position_bar.* -= position_reach;
+        velocity_bar.* -= velocity_reach;
+    }
+    // The passive forces' own reach: the damping's -B v, a hinge's or a slide's spring's -K (q - reference).
+    for (0..m.joint_count) |joint| {
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const joint_dofs: u32 = m.joint_type[joint].dofCount();
+        const damping: f32 = m.joint_damping[joint];
+        for (first_dof..first_dof + joint_dofs) |dof| {
+            out_velocity_cotangent[dof] -= damping * multipliers[dof];
+        }
+        const has_spring: bool = m.joint_stiffness[joint] != 0 and
+            (m.joint_type[joint] == .hinge or m.joint_type[joint] == .slide);
+        if (has_spring) {
+            out_position_cotangent[first_dof] -= m.joint_stiffness[joint] * multipliers[first_dof];
+        }
+    }
+    // ---- the floor's rows: their Jacobians', references' and weights' own dependence on q and v ----
+    if (has_rows) {
+        contactRowsBackward(
+            m,
+            d,
+            multipliers,
+            &scratch.contacts,
+            &scratch.tree,
+            scratch.channel_positions,
+            scratch.channel_velocities,
+        );
+        for (out_position_cotangent, out_velocity_cotangent, scratch.channel_positions, scratch.channel_velocities) |
+            *position_bar,
+            *velocity_bar,
+            position_reach,
+            velocity_reach,
+        | {
+            position_bar.* += position_reach;
+            velocity_bar.* += velocity_reach;
+        }
+    }
+}
+
+// =============================================================================
 // Sensors - phase 9
 //
 // * WHY SENSORS ARE PART OF THE ENGINE AND NOT OF THE APPLICATION.
@@ -8210,6 +9457,297 @@ pub fn servoTorques(
     torquesForAccelerations(m, d, accel_scratch, dense, full, out);
 }
 
+// =============================================================================
+// THE SERVO BACKWARDS (nablamimic_plan.md, N1b): from the torques' cotangent to the pose's, the velocities', the
+// targets', their velocities' and the limbs' stiffness's.
+// =============================================================================
+
+/// THE WEIGHT OF [e]x^2 IN SO(3)'s INVERSE JACOBIANS, c = 1/t^2 - (1 + cos t) / (2 t sin t), t = |e| - by its series
+/// below a tenth of a radian, where f32 loses the difference to rounding. (Singular at t = pi, where the log map is.)
+fn logJacobianWeight(angle: f32) f32 {
+    const angle_squared: f32 = angle * angle;
+    const is_small: bool = angle < 0.1;
+    if (is_small) {
+        return 1.0 / 12.0 + angle_squared / 720.0 + angle_squared * angle_squared / 30240.0;
+    }
+    return 1.0 / angle_squared - (1.0 + @cos(angle)) / (2.0 * angle * @sin(angle));
+}
+
+/// The cotangents a ball's error's leaves on the pose's tangent and on the target's (`ballErrorBackward`).
+const ErrorCotangents = struct {
+    pose: Vec,
+    target: Vec,
+};
+
+/// THE REVERSE OF A BALL's ERROR e = log(q^-1 t) (`angularVelBetween`, on the body's side as `integratePos` steps):
+/// with q (+) delta = q exp(delta), de = J_r(e)^-1 dt - J_l(e)^-1 dq, so
+///
+///     q-bar = -J_l(e)^-T e-bar = -J_r(e)^-1 e-bar = -(e-bar + e x e-bar / 2 + c e x (e x e-bar))
+///     t-bar =  J_r(e)^-T e-bar =  J_l(e)^-1 e-bar =   e-bar - e x e-bar / 2 + c e x (e x e-bar)
+///
+/// J_l being J_r's transpose (`logJacobianWeight` for c).
+fn ballErrorBackward(error_vector: Vec, error_cotangent: Vec) ErrorCotangents {
+    const weight: f32 = logJacobianWeight(length3(error_vector));
+    const once: Vec = cross(error_vector, error_cotangent);
+    const twice: Vec = cross(error_vector, once);
+    const half_once: Vec = once * splat(0.5);
+    const curved: Vec = twice * splat(weight);
+    const cotangents: ErrorCotangents = .{
+        .pose = -(error_cotangent + half_once + curved),
+        .target = error_cotangent - half_once + curved,
+    };
+    return cotangents;
+}
+
+/// THE SERVO's ADJOINT SCRATCH (`servoTorquesBackward`): the tree's, the dense mass matrix, and per dof the position
+/// errors, the law's requests and whether each was clamped, the acceleration with the root's solved, the floating
+/// base's cotangent nu and M nu, and a channel's outputs. Allocated once for a model from `gpa`, freed by `deinit`.
+pub const ServoAdjointScratch = struct {
+    tree: TreeAdjointScratch,
+    dense: []f32,
+    errors: []f32,
+    requests: []f32,
+    error_cotangents: []f32,
+    clamped: []bool,
+    full: []f32,
+    nu: []f32,
+    mass_nu: []f32,
+    channel_positions: []f32,
+    channel_velocities: []f32,
+
+    pub fn init(gpa: Allocator, m: *const Model) !ServoAdjointScratch {
+        const dofs: usize = m.dof_count;
+        var tree: TreeAdjointScratch = try .init(gpa, m);
+        errdefer tree.deinit(gpa);
+        const dense: []f32 = try gpa.alloc(f32, dofs * dofs);
+        errdefer gpa.free(dense);
+        const clamped: []bool = try gpa.alloc(bool, dofs);
+        errdefer gpa.free(clamped);
+        var vectors: [8][]f32 = undefined;
+        var made: usize = 0;
+        errdefer {
+            for (vectors[0..made]) |vector| {
+                gpa.free(vector);
+            }
+        }
+        for (&vectors) |*vector| {
+            vector.* = try gpa.alloc(f32, dofs);
+            made += 1;
+        }
+        const scratch: ServoAdjointScratch = .{
+            .tree = tree,
+            .dense = dense,
+            .errors = vectors[0],
+            .requests = vectors[1],
+            .error_cotangents = vectors[7],
+            .clamped = clamped,
+            .full = vectors[2],
+            .nu = vectors[3],
+            .mass_nu = vectors[4],
+            .channel_positions = vectors[5],
+            .channel_velocities = vectors[6],
+        };
+        return scratch;
+    }
+
+    pub fn deinit(scratch: *ServoAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.channel_velocities);
+        gpa.free(scratch.channel_positions);
+        gpa.free(scratch.mass_nu);
+        gpa.free(scratch.nu);
+        gpa.free(scratch.full);
+        gpa.free(scratch.clamped);
+        gpa.free(scratch.error_cotangents);
+        gpa.free(scratch.requests);
+        gpa.free(scratch.errors);
+        gpa.free(scratch.dense);
+        scratch.tree.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+/// The servo's backward's outputs (`servoTorquesBackward`), each overwritten: the cotangents of the pose (along its
+/// tangents, nv), the velocities (nv), the target pose (along its tangents, nv; the root's zero), the targets'
+/// velocities (nv; the root's zero) and each limb's stiffness (as many as the limbs; empty without them).
+pub const ServoCotangents = struct {
+    positions: []f32,
+    velocities: []f32,
+    target: []f32,
+    target_velocity: []f32,
+    stiffness: []f32,
+};
+
+/// THE SERVO BACKWARDS (`servoTorques`), given the cotangent of its torques - the applied forces'
+/// (`stepBackward`'s `out_applied_force_cotangent`); a free root's six take none, its torques being zero.
+/// `d` forward-current at the servo's (q, v), as `servoTorques` reads it. The forward, and backwards from its end:
+///
+///     e = log(q^-1 target) per joint             e's reach to q and the target (`ballErrorBackward`; a hinge's -1, +1)
+///     a_k = clamp(spring(e_k, v_k, vt_k, w_k))   a clamped dof stops; else d/de, d/dv, d/dvt, and d/dw on to the
+///                                                 limb's stiffness, w = 2 pi f 3^(s/4)
+///     a_root: M_rr a_r = -(c_r + M_rj a_j)       the implicit function theorem: M_rr mu = -M_rj tau-bar_j,
+///     tau = (M a + c)_joints                     nu = [mu; tau-bar_j]; (q, v)-bar = grad[nu' ID(q, v, a)];
+///                                                 a-bar_j = (M nu)_j
+///
+/// A fixed base's torques are the inverse dynamics itself: nu is tau-bar.
+pub fn servoTorquesBackward(
+    m: *const Model,
+    d: *Data,
+    target: []const f32,
+    target_velocity: ?[]const f32,
+    law: ServoLaw,
+    limbs: ?LimbStiffness,
+    dt: f32,
+    torque_cotangent: []const f32,
+    scratch: *ServoAdjointScratch,
+    out: ServoCotangents,
+) void {
+    const dof_count: usize = m.dof_count;
+    const root: u32 = rootDofCount(m);
+    // ---- the forward again: errors, the law's requests (clamped or not), the root's acceleration ----
+    differentiatePos(m, scratch.errors, d.joint_positions, target, 1.0);
+    @memset(scratch.full[0..root], 0.0);
+    for (root..dof_count) |dof| {
+        const moving_target: f32 = if (target_velocity) |moving| moving[dof] else 0.0;
+        const frequency: f32 = if (limbs) |limb_stiffness|
+            limb_stiffness.dofFrequency(law.frequency, dof)
+        else
+            law.frequency;
+        const request: f32 = stableSpringAccelToward(
+            scratch.errors[dof],
+            d.joint_velocities[dof],
+            moving_target,
+            frequency,
+            law.damping,
+            dt,
+        );
+        scratch.requests[dof] = request;
+        scratch.clamped[dof] = @abs(request) > law.max_acceleration;
+        scratch.full[dof] = clamp(request, -law.max_acceleration, law.max_acceleration);
+    }
+    massMatrixDense(m, d, scratch.dense);
+    const dense: []const f32 = scratch.dense;
+    const has_free_root: bool = root == 6;
+    if (has_free_root) {
+        var block: [6][7]f32 = undefined;
+        for (0..6) |row| {
+            var right_side: f32 = -d.bias_joint_forces[row];
+            for (6..dof_count) |column| {
+                right_side -= dense[row * dof_count + column] * scratch.full[column];
+            }
+            for (0..6) |column| {
+                block[row][column] = dense[row * dof_count + column];
+            }
+            block[row][6] = right_side;
+        }
+        const root_acceleration: [6]f32 = rootBlockAcceleration(block);
+        @memcpy(scratch.full[0..6], &root_acceleration);
+    }
+    // ---- the floating base backwards: nu = [mu; tau-bar_j], M_rr mu = -M_rj tau-bar_j ----
+    @memcpy(scratch.nu, torque_cotangent);
+    if (has_free_root) {
+        var block: [6][7]f32 = undefined;
+        for (0..6) |row| {
+            var right_side: f32 = 0;
+            for (6..dof_count) |column| {
+                right_side -= dense[row * dof_count + column] * torque_cotangent[column];
+            }
+            for (0..6) |column| {
+                block[row][column] = dense[row * dof_count + column];
+            }
+            block[row][6] = right_side;
+        }
+        const root_multipliers: [6]f32 = rootBlockAcceleration(block);
+        @memcpy(scratch.nu[0..6], &root_multipliers);
+    }
+    inverseDynamicsBackward(
+        m,
+        d,
+        .inverse_dynamics,
+        scratch.full,
+        scratch.nu,
+        &scratch.tree,
+        out.positions,
+        out.velocities,
+    );
+    mulM(m, d, scratch.nu, scratch.mass_nu);
+    // ---- the law backwards, dof by dof ----
+    @memset(out.target, 0);
+    @memset(out.target_velocity, 0);
+    @memset(out.stiffness, 0);
+    const error_cotangents: []f32 = scratch.error_cotangents;
+    @memset(error_cotangents, 0);
+    const radians_per_turn: f32 = 2.0 * pi;
+    const log_three_quarter: f32 = @log(@as(f32, 3.0)) / 4.0;
+    for (root..dof_count) |dof| {
+        if (scratch.clamped[dof]) {
+            continue;
+        }
+        const acceleration_bar: f32 = scratch.mass_nu[dof];
+        const moving_target: f32 = if (target_velocity) |moving| moving[dof] else 0.0;
+        const frequency: f32 = if (limbs) |limb_stiffness|
+            limb_stiffness.dofFrequency(law.frequency, dof)
+        else
+            law.frequency;
+        const angular_frequency: f32 = radians_per_turn * frequency;
+        const zeta: f32 = law.damping;
+        const velocity: f32 = d.joint_velocities[dof];
+        const error_at_end: f32 = scratch.errors[dof] - dt * velocity;
+        const relative_velocity: f32 = velocity - moving_target;
+        const phase_per_step: f32 = angular_frequency * dt;
+        const divisor: f32 = 1.0 + 2.0 * zeta * phase_per_step + phase_per_step * phase_per_step;
+        const numerator: f32 = angular_frequency * angular_frequency * error_at_end -
+            2.0 * zeta * angular_frequency * relative_velocity;
+        error_cotangents[dof] = acceleration_bar * angular_frequency * angular_frequency / divisor;
+        const velocity_slope: f32 = -angular_frequency * angular_frequency * dt - 2.0 * zeta * angular_frequency;
+        out.velocities[dof] += acceleration_bar * velocity_slope / divisor;
+        out.target_velocity[dof] = acceleration_bar * 2.0 * zeta * angular_frequency / divisor;
+        if (limbs) |limb_stiffness| {
+            const limb: u32 = limb_stiffness.limb_of_dof[dof];
+            if (limb != no_limb) {
+                const numerator_slope: f32 = 2.0 * angular_frequency * error_at_end - 2.0 * zeta * relative_velocity;
+                const divisor_slope: f32 = 2.0 * zeta * dt + 2.0 * dt * dt * angular_frequency;
+                const quotient_slope: f32 = numerator_slope * divisor - numerator * divisor_slope;
+                const frequency_slope: f32 = quotient_slope / (divisor * divisor);
+                // w = 2 pi f, f = f0 3^(s/4): dw/ds = 2 pi f ln(3) / 4.
+                const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * log_three_quarter;
+                out.stiffness[limb] += acceleration_bar * stiffness_slope;
+            }
+        }
+    }
+    // ---- the errors backwards, joint by joint: to the pose's tangent and the target's ----
+    for (0..m.joint_count) |joint| {
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const is_root: bool = first_dof < root;
+        if (is_root) {
+            continue;
+        }
+        switch (m.joint_type[joint]) {
+            .slide, .hinge => {
+                out.positions[first_dof] -= error_cotangents[first_dof];
+                out.target[first_dof] = error_cotangents[first_dof];
+            },
+            .ball => {
+                const error_vector: Vec = vec(
+                    scratch.errors[first_dof],
+                    scratch.errors[first_dof + 1],
+                    scratch.errors[first_dof + 2],
+                );
+                const error_bar: Vec = vec(
+                    error_cotangents[first_dof],
+                    error_cotangents[first_dof + 1],
+                    error_cotangents[first_dof + 2],
+                );
+                const reached: ErrorCotangents = ballErrorBackward(error_vector, error_bar);
+                inline for (0..3) |axis| {
+                    out.positions[first_dof + axis] += reached.pose[axis];
+                    out.target[first_dof + axis] = reached.target[axis];
+                }
+            },
+            .free => unreachable, // a free joint is the root, or refused by the servo
+        }
+    }
+}
+
 /// How many TARGET OFFSETS a policy's action has: one per actuated degree of freedom - every dof but the free root's
 /// six, so 35 for humanoid_flex2, one per hinge and three per ball. The action's joints' part: a fleet whose limbs'
 /// stiffness is on adds a number per limb after them (`robot_track.actionWidth`).
@@ -8256,6 +9794,59 @@ pub fn applyAction(
         @memcpy(out, reference_pose);
     }
     integratePos(m, out, scratch, 1.0);
+}
+
+/// A TRACKER's OFFSETS INTO ITS TARGETS, BACKWARDS (`applyAction`: target = reference (+) scale x action, the root's
+/// six numbers left alone): given the cotangent of each target's tangent (`integratePos`'s - a ball's on its body's
+/// side), that of the action, into `out_action_cotangent` (`actionSize`, overwritten). A hinge's or a slide's offset is
+/// added, so its cotangent is the target's times `scale`. A ball's offset phi = scale x a is composed on the right,
+/// reference exp(phi): a change of phi turns the target by J_r(phi) of it, so a-bar = scale J_r(phi)' target-bar
+/// (`rightJacobianTransposed`).
+pub fn applyActionBackward(
+    m: *const Model,
+    action: []const f32,
+    scale: f32,
+    target_cotangent: []const f32,
+    out_action_cotangent: []f32,
+) void {
+    const root: usize = rootDofCount(m);
+    const sizes_match: bool = action.len == actionSize(m) and out_action_cotangent.len == actionSize(m) and
+        target_cotangent.len == m.dof_count;
+    assertf(sizes_match, @src(), "action {d} and its cotangent {d} (want {d}), the targets' cotangent {d} " ++
+        "(wants {d})", .{
+        action.len,
+        out_action_cotangent.len,
+        actionSize(m),
+        target_cotangent.len,
+        m.dof_count,
+    });
+    for (0..m.joint_count) |joint| {
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const is_root: bool = first_dof < root;
+        if (is_root) {
+            continue;
+        }
+        const first_number: usize = first_dof - root;
+        switch (m.joint_type[joint]) {
+            .hinge, .slide => {
+                out_action_cotangent[first_number] = scale * target_cotangent[first_dof];
+            },
+            .ball => {
+                const numbers: []const f32 = action[first_number..][0..3];
+                const offset: Vec = vec(scale * numbers[0], scale * numbers[1], scale * numbers[2]);
+                const turn_bar: Vec = vec(
+                    target_cotangent[first_dof],
+                    target_cotangent[first_dof + 1],
+                    target_cotangent[first_dof + 2],
+                );
+                const reached: Vec = rightJacobianTransposed(offset, turn_bar) * splat(scale);
+                inline for (0..3) |axis| {
+                    out_action_cotangent[first_number + axis] = reached[axis];
+                }
+            },
+            .free => assertUnreachable(@src(), "joint {d} is free and not the root: no action reaches it", .{joint}),
+        }
+    }
 }
 
 /// THE ACTION's MIRROR: what an action becomes when the body is mirrored left for right - the linear map M for which
@@ -10064,6 +11655,30 @@ pub fn ballTargetInBox(rotation: Quat, box: RotationBox) Quat {
         return rotation;
     }
     return qmul(box.center, rotationOfVector(clamped));
+}
+
+/// ONE BALL's TARGET IN ITS BOX, BACKWARDS (`ballTargetInBox`): given the cotangent of the target's tangent (on its
+/// body's side, as `integratePos` turns a ball), that of the rotation it was made from. Inside its box the target is
+/// the rotation itself, and so is the cotangent; outside, the target is c exp(clamp(e)), e = log(c^-1 R), and the
+/// cotangent goes back through exp's right Jacobian, the clamp - a lane held at its bound stops - and the log:
+///
+///     clamped-bar = J_r(clamped)' target-bar;  e-bar = clamped-bar on the free lanes, 0 on the held;
+///     R-bar = J_l(e)^-1 e-bar   (the log's inverse Jacobian: `ballErrorBackward`'s target side, e = log(c^-1 R))
+pub fn ballTargetInBoxBackward(
+    rotation: Quat,
+    box: RotationBox,
+    target_cotangent: Vec,
+) Vec {
+    const rotation_vector: Vec = rotationVectorInBox(rotation, box);
+    const clamped: Vec = clamp(rotation_vector, box.low, box.high);
+    const inside: bool = @reduce(.And, clamped == rotation_vector);
+    if (inside) {
+        return target_cotangent;
+    }
+    const clamped_bar: Vec = rightJacobianTransposed(clamped, target_cotangent);
+    const lane_is_free: @Vector(4, bool) = clamped == rotation_vector;
+    const vector_bar: Vec = @select(f32, lane_is_free, clamped_bar, splat(0.0));
+    return ballErrorBackward(rotation_vector, vector_bar).target;
 }
 
 /// EVERY BALL's TARGET CLAMPED INTO ITS BOX, as `clampHinges` clamps a hinge's: a target outside has its rotation
@@ -14876,6 +16491,1560 @@ const expectApproxEqRel = std.testing.expectApproxEqRel;
 
 const reference_fixtures = @import("tests/fixtures/robot/reference.zig");
 
+/// THE TREE FOR THE ADJOINT's TESTS: every joint type the backward reads - a free root, a ball, a hinge about a slanted
+/// axis, a slide - each body's centre of mass off its origin and its inertia a full tensor, each joint's anchor off its
+/// body's origin; gravity along -z.
+const AdjointTestChain = Spec(.{
+    .bodies = &.{
+        .{
+            .name = "pelvis",
+            .pos = vec(0, 0, 1),
+            .joints = &.{.{ .name = "root", .kind = .free }},
+            .inertial = .{
+                .mass = 8,
+                .pos = vec(0.02, -0.01, 0.03),
+                .full_inertia = .{ 0.12, 0.10, 0.08, 0.01, -0.005, 0.002 },
+            },
+        },
+        .{
+            .name = "chest",
+            .parent = "pelvis",
+            .pos = vec(0, 0.02, 0.3),
+            .joints = &.{.{ .name = "spine", .kind = .ball, .pos = vec(0, 0.01, -0.05) }},
+            .inertial = .{
+                .mass = 5,
+                .pos = vec(-0.01, 0.02, 0.12),
+                .full_inertia = .{ 0.09, 0.07, 0.05, -0.004, 0.003, 0.006 },
+            },
+        },
+        .{
+            .name = "arm",
+            .parent = "chest",
+            .pos = vec(0.2, 0, 0.1),
+            .joints = &.{.{ .name = "elbow", .kind = .hinge, .axis = vec(0.3, 0.8, 0.52), .pos = vec(-0.03, 0, 0) }},
+            .inertial = .{
+                .mass = 1.5,
+                .pos = vec(0.12, 0.01, -0.02),
+                .full_inertia = .{ 0.004, 0.012, 0.011, 0.0007, -0.0003, 0.0002 },
+            },
+        },
+        .{
+            .name = "piston",
+            .parent = "arm",
+            .pos = vec(0.25, 0, 0),
+            .joints = &.{.{ .name = "slide", .kind = .slide, .axis = vec(0.9, 0.2, -0.38) }},
+            .inertial = .{
+                .mass = 0.7,
+                .pos = vec(0.04, -0.02, 0.01),
+                .full_inertia = .{ 0.001, 0.002, 0.0015, 0.0001, 0.0002, -0.0001 },
+            },
+        },
+    },
+    .options = .{ .gravity = vec(0, 0, -9.81) },
+});
+
+/// lambda' ID(q, v, a) with robot.zig's own passes, `d` left forward-current at (q, v): what the backward's gradient is
+/// a gradient of (`inverseDynamicsBackward`), each finite difference of it.
+fn pairedInverseDynamics(
+    m: *const Model,
+    d: *Data,
+    positions: []const f32,
+    velocities: []const f32,
+    acceleration: []const f32,
+    cotangent: []const f32,
+    out_forces: []f32,
+) f32 {
+    @memcpy(d.joint_positions, positions);
+    @memcpy(d.joint_velocities, velocities);
+    kinematics(m, d);
+    comPos(m, d);
+    crb(m, d);
+    comVel(m, d);
+    biasForce(m, d);
+    inverseDynamics(m, d, acceleration, out_forces);
+    var paired: f32 = 0;
+    for (cotangent, out_forces) |weight, force| {
+        paired += weight * force;
+    }
+    return paired;
+}
+
+test "the tree's dynamics backwards: lambda' ID's gradient in q and v is its central finite difference (N1a)" {
+    // The free root, a ball, a hinge and a slide, posed and moving at random under gravity: the backward's gradient
+    // of lambda' ID(q, v, a) against central differences of robot.zig's own `inverseDynamics`, q stepped along each
+    // dof's tangent as `integratePos` steps it. f32 differences are good to about 1e-3 of the gradient's size; the
+    // gradient itself is well away from zero, so a dropped term cannot pass as rounding.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var scratch: TreeAdjointScratch = try .init(gpa, &model);
+    defer scratch.deinit(gpa);
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    try expectEqual(@as(usize, 6 + 3 + 1 + 1), dof_count);
+    var prng: Random.DefaultPrng = .init(41);
+    const random: Random = prng.random();
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    const displacement: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(displacement);
+    const velocities: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(velocities);
+    const acceleration: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(acceleration);
+    const cotangent: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(cotangent);
+    for (displacement, velocities, acceleration, cotangent) |*moved, *velocity, *accel, *weight| {
+        moved.* = 1.4 * random.float(f32) - 0.7;
+        velocity.* = 4.0 * random.float(f32) - 2.0;
+        accel.* = 6.0 * random.float(f32) - 3.0;
+        weight.* = 2.0 * random.float(f32) - 1.0;
+    }
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    const forces: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(forces);
+    _ = pairedInverseDynamics(&model, &data, positions, velocities, acceleration, cotangent, forces);
+    const position_cotangent: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(position_cotangent);
+    const velocity_cotangent: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(velocity_cotangent);
+    const channel: DynamicsChannel = .inverse_dynamics;
+    inverseDynamicsBackward(
+        &model,
+        &data,
+        channel,
+        acceleration,
+        cotangent,
+        &scratch,
+        position_cotangent,
+        velocity_cotangent,
+    );
+    // Central differences, a dof at a time.
+    const step_size: f32 = 3.0e-3;
+    const stepped: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(stepped);
+    const direction: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(direction);
+    const stepped_velocities: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(stepped_velocities);
+    const position_difference: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(position_difference);
+    const velocity_difference: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(velocity_difference);
+    for (0..dof_count) |dof| {
+        @memset(direction, 0);
+        direction[dof] = 1;
+        var sides: [2]f32 = undefined;
+        for (&sides, [2]f32{ step_size, -step_size }) |*side, signed_step| {
+            @memcpy(stepped, positions);
+            integratePos(&model, stepped, direction, signed_step);
+            side.* = pairedInverseDynamics(&model, &data, stepped, velocities, acceleration, cotangent, forces);
+        }
+        position_difference[dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+        for (&sides, [2]f32{ step_size, -step_size }) |*side, signed_step| {
+            @memcpy(stepped_velocities, velocities);
+            stepped_velocities[dof] += signed_step;
+            side.* = pairedInverseDynamics(
+                &model,
+                &data,
+                positions,
+                stepped_velocities,
+                acceleration,
+                cotangent,
+                forces,
+            );
+        }
+        velocity_difference[dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+    }
+    const compared = [2][2][]const f32{
+        .{ position_cotangent, position_difference },
+        .{ velocity_cotangent, velocity_difference },
+    };
+    for (compared) |pair| {
+        const backward: []const f32 = pair[0];
+        const difference: []const f32 = pair[1];
+        var largest: f32 = 0;
+        for (difference) |value| {
+            largest = @max(largest, @abs(value));
+        }
+        // The gradient is well away from zero: a dropped term moves it by more than the bar.
+        try expect(largest > 1.0);
+        for (backward, difference) |exact, differenced| {
+            try expectApproxEqAbs(differenced, exact, 2.0e-3 * largest);
+        }
+    }
+}
+
+/// THE TREE OF `AdjointTestChain` DAMPED AND SPRUNG, at Geno's step: every joint damped (its share implicit in the
+/// Euler step), the hinge a spring, 1/60 s.
+const AdjointTestChainDamped = Spec(.{
+    .bodies = &.{
+        .{
+            .name = "pelvis",
+            .pos = vec(0, 0, 1),
+            .joints = &.{.{ .name = "root", .kind = .free, .damping = 0.4 }},
+            .inertial = .{
+                .mass = 8,
+                .pos = vec(0.02, -0.01, 0.03),
+                .full_inertia = .{ 0.12, 0.10, 0.08, 0.01, -0.005, 0.002 },
+            },
+        },
+        .{
+            .name = "chest",
+            .parent = "pelvis",
+            .pos = vec(0, 0.02, 0.3),
+            .joints = &.{.{ .name = "spine", .kind = .ball, .pos = vec(0, 0.01, -0.05), .damping = 0.6 }},
+            .inertial = .{
+                .mass = 5,
+                .pos = vec(-0.01, 0.02, 0.12),
+                .full_inertia = .{ 0.09, 0.07, 0.05, -0.004, 0.003, 0.006 },
+            },
+        },
+        .{
+            .name = "arm",
+            .parent = "chest",
+            .pos = vec(0.2, 0, 0.1),
+            .joints = &.{.{
+                .name = "elbow",
+                .kind = .hinge,
+                .axis = vec(0.3, 0.8, 0.52),
+                .pos = vec(-0.03, 0, 0),
+                .damping = 0.3,
+                .stiffness = 4.0,
+            }},
+            .inertial = .{
+                .mass = 1.5,
+                .pos = vec(0.12, 0.01, -0.02),
+                .full_inertia = .{ 0.004, 0.012, 0.011, 0.0007, -0.0003, 0.0002 },
+            },
+        },
+        .{
+            .name = "piston",
+            .parent = "arm",
+            .pos = vec(0.25, 0, 0),
+            .joints = &.{.{ .name = "slide", .kind = .slide, .axis = vec(0.9, 0.2, -0.38), .damping = 0.5 }},
+            .inertial = .{
+                .mass = 0.7,
+                .pos = vec(0.04, -0.02, 0.01),
+                .full_inertia = .{ 0.001, 0.002, 0.0015, 0.0001, 0.0002, -0.0001 },
+            },
+        },
+    },
+    .options = .{ .timestep = 1.0 / 60.0, .gravity = vec(0, 0, -9.81) },
+});
+
+/// The paired next state of one smooth step from (q, v, tau) - `next_position_cotangent` along the tangent from
+/// `reference_next` to the step's new positions, plus `next_velocity_cotangent` with its new velocities: what the
+/// backward's cotangents are a gradient of (`stepBackward`). `d`'s state is overwritten.
+fn pairedSmoothStep(
+    m: *const Model,
+    d: *Data,
+    positions: []const f32,
+    velocities: []const f32,
+    applied: []const f32,
+    reference_next: []const f32,
+    next_position_cotangent: []const f32,
+    next_velocity_cotangent: []const f32,
+    tangent_scratch: []f32,
+) f32 {
+    @memcpy(d.joint_positions, positions);
+    @memcpy(d.joint_velocities, velocities);
+    @memcpy(d.applied_joint_forces, applied);
+    step(m, d);
+    differentiatePos(m, tangent_scratch, reference_next, d.joint_positions, 1.0);
+    var paired: f32 = 0;
+    for (next_position_cotangent, tangent_scratch) |weight, moved| {
+        paired += weight * moved;
+    }
+    for (next_velocity_cotangent, d.joint_velocities) |weight, velocity| {
+        paired += weight * velocity;
+    }
+    return paired;
+}
+
+test "a smooth step backwards: the new state's cotangents to the old state's and the applied forces' (N1a)" {
+    // The damped, sprung tree at Geno's step, in flight - posed, moving and pushed at random: the backward's cotangents
+    // of q, v and the applied forces against central differences of robot.zig's own `step`, the new positions read
+    // along their tangents from the unperturbed step's (`differentiatePos`). The paired scalar mixes the positions'
+    // direct path with the dynamics' - a*, its implicit damping, M's and c's dependence on q - each of which the
+    // mutations of the tree's own test leave measurable here too.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChainDamped.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var scratch: StepAdjointScratch = try .init(gpa, &model);
+    defer scratch.deinit(gpa);
+    try expect(model.has_dof_damping);
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    var prng: Random.DefaultPrng = .init(43);
+    const random: Random = prng.random();
+    const vectors_needed: usize = 12;
+    var vectors: [vectors_needed][]f32 = undefined;
+    var made: usize = 0;
+    defer {
+        for (vectors[0..made]) |vector| {
+            gpa.free(vector);
+        }
+    }
+    for (&vectors) |*vector| {
+        vector.* = try gpa.alloc(f32, dof_count);
+        made += 1;
+    }
+    const displacement: []f32 = vectors[0];
+    const velocities: []f32 = vectors[1];
+    const applied: []f32 = vectors[2];
+    const next_position_bar: []f32 = vectors[3];
+    const next_velocity_bar: []f32 = vectors[4];
+    const position_bar: []f32 = vectors[5];
+    const velocity_bar: []f32 = vectors[6];
+    const applied_bar: []f32 = vectors[7];
+    const tangent_scratch: []f32 = vectors[8];
+    const direction: []f32 = vectors[9];
+    const stepped_velocities: []f32 = vectors[10];
+    const stepped_applied: []f32 = vectors[11];
+    for (displacement, velocities, applied) |*moved, *velocity, *force| {
+        moved.* = 1.4 * random.float(f32) - 0.7;
+        velocity.* = 4.0 * random.float(f32) - 2.0;
+        force.* = 20.0 * random.float(f32) - 10.0;
+    }
+    for (next_position_bar, next_velocity_bar) |*position_weight, *velocity_weight| {
+        position_weight.* = 2.0 * random.float(f32) - 1.0;
+        velocity_weight.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    // Two cases: both cotangents at random, then the positions' silent - where q's gradient is the dynamics' alone
+    // and v's the identity and the dynamics', so a dropped dynamics term cannot hide behind the positions' direct
+    // path, which dwarfs every term scaled by the step.
+    for ([2]bool{ false, true }) |positions_silent| {
+        if (positions_silent) {
+            @memset(next_position_bar, 0);
+        }
+        // The unperturbed step's new positions: where every perturbed step's are read from.
+        const reference_next: []f32 = try gpa.alloc(f32, coordinate_count);
+        defer gpa.free(reference_next);
+        @memcpy(data.joint_positions, positions);
+        @memcpy(data.joint_velocities, velocities);
+        @memcpy(data.applied_joint_forces, applied);
+        step(&model, &data);
+        @memcpy(reference_next, data.joint_positions);
+        // The backward, from the step's start made forward-current.
+        @memcpy(data.joint_positions, positions);
+        @memcpy(data.joint_velocities, velocities);
+        @memcpy(data.applied_joint_forces, applied);
+        forward(&model, &data);
+        try expectEqual(@as(u32, 0), data.constraint_count);
+        stepBackward(
+            &model,
+            &data,
+            next_position_bar,
+            next_velocity_bar,
+            &scratch,
+            position_bar,
+            velocity_bar,
+            applied_bar,
+        );
+        // Central differences, a dof at a time, in q, v and the applied forces.
+        const step_size: f32 = 3.0e-3;
+        const force_step: f32 = 3.0e-2;
+        const stepped: []f32 = try gpa.alloc(f32, coordinate_count);
+        defer gpa.free(stepped);
+        const differences: [3][]f32 = .{
+            try gpa.alloc(f32, dof_count),
+            try gpa.alloc(f32, dof_count),
+            try gpa.alloc(f32, dof_count),
+        };
+        defer {
+            for (differences) |difference| {
+                gpa.free(difference);
+            }
+        }
+        for (0..dof_count) |dof| {
+            @memset(direction, 0);
+            direction[dof] = 1;
+            var sides: [2]f32 = undefined;
+            for (&sides, [2]f32{ step_size, -step_size }) |*side, signed_step| {
+                @memcpy(stepped, positions);
+                integratePos(&model, stepped, direction, signed_step);
+                side.* = pairedSmoothStep(
+                    &model,
+                    &data,
+                    stepped,
+                    velocities,
+                    applied,
+                    reference_next,
+                    next_position_bar,
+                    next_velocity_bar,
+                    tangent_scratch,
+                );
+            }
+            differences[0][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+            for (&sides, [2]f32{ step_size, -step_size }) |*side, signed_step| {
+                @memcpy(stepped_velocities, velocities);
+                stepped_velocities[dof] += signed_step;
+                side.* = pairedSmoothStep(
+                    &model,
+                    &data,
+                    positions,
+                    stepped_velocities,
+                    applied,
+                    reference_next,
+                    next_position_bar,
+                    next_velocity_bar,
+                    tangent_scratch,
+                );
+            }
+            differences[1][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+            for (&sides, [2]f32{ force_step, -force_step }) |*side, signed_step| {
+                @memcpy(stepped_applied, applied);
+                stepped_applied[dof] += signed_step;
+                side.* = pairedSmoothStep(
+                    &model,
+                    &data,
+                    positions,
+                    velocities,
+                    stepped_applied,
+                    reference_next,
+                    next_position_bar,
+                    next_velocity_bar,
+                    tangent_scratch,
+                );
+            }
+            differences[2][dof] = (sides[0] - sides[1]) / (2.0 * force_step);
+        }
+        const backwards = [3][]const f32{ position_bar, velocity_bar, applied_bar };
+        for (backwards, differences) |backward, difference| {
+            var largest: f32 = 0;
+            for (difference) |value| {
+                largest = @max(largest, @abs(value));
+            }
+            try expect(largest > 1.0e-3);
+            for (backward, difference) |exact, differenced| {
+                try expectApproxEqAbs(differenced, exact, 2.0e-3 * largest);
+            }
+        }
+    }
+}
+
+test "the positions' step backwards: through integratePos's exponential map, against its differences (N1a)" {
+    // The positions' step alone, every joint type, fast: angular velocities to 25 rad/s, so a ball's and a free joint's
+    // rotation vector reaches 0.4 rad over 1/60 s and its right Jacobian departs from the identity by a fifth - the
+    // velocities' cotangent dt J_r(phi)' q'-bar is then the whole signal, and the old tangent's turn R(phi) q'-bar is
+    // a turn of 0.4 rad, neither hidden by anything larger.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    const dt: f32 = 1.0 / 60.0;
+    var prng: Random.DefaultPrng = .init(47);
+    const random: Random = prng.random();
+    const vectors_needed: usize = 8;
+    var vectors: [vectors_needed][]f32 = undefined;
+    var made: usize = 0;
+    defer {
+        for (vectors[0..made]) |vector| {
+            gpa.free(vector);
+        }
+    }
+    for (&vectors) |*vector| {
+        vector.* = try gpa.alloc(f32, dof_count);
+        made += 1;
+    }
+    const displacement: []f32 = vectors[0];
+    const velocities: []f32 = vectors[1];
+    const next_position_bar: []f32 = vectors[2];
+    const position_bar: []f32 = vectors[3];
+    const velocity_bar: []f32 = vectors[4];
+    const tangent: []f32 = vectors[5];
+    const direction: []f32 = vectors[6];
+    const stepped_velocities: []f32 = vectors[7];
+    for (displacement, velocities, next_position_bar) |*moved, *velocity, *weight| {
+        moved.* = 1.4 * random.float(f32) - 0.7;
+        velocity.* = 50.0 * random.float(f32) - 25.0;
+        weight.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    const reference_next: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(reference_next);
+    @memcpy(reference_next, positions);
+    integratePos(&model, reference_next, velocities, dt);
+    @memset(velocity_bar, 0);
+    positionStepBackward(&model, velocities, dt, next_position_bar, position_bar, velocity_bar);
+    const Paired = struct {
+        /// q'-bar . (q' from the reference's), q' = q (+) dt v.
+        fn of(
+            m: *const Model,
+            start: []const f32,
+            moving: []const f32,
+            step_seconds: f32,
+            reference: []const f32,
+            weights: []const f32,
+            scratch_positions: []f32,
+            scratch_tangent: []f32,
+        ) f32 {
+            @memcpy(scratch_positions, start);
+            integratePos(m, scratch_positions, moving, step_seconds);
+            differentiatePos(m, scratch_tangent, reference, scratch_positions, 1.0);
+            var paired: f32 = 0;
+            for (weights, scratch_tangent) |weight, moved| {
+                paired += weight * moved;
+            }
+            return paired;
+        }
+    };
+    const stepped: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(stepped);
+    const after: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(after);
+    const differences: [2][]f32 = .{ try gpa.alloc(f32, dof_count), try gpa.alloc(f32, dof_count) };
+    defer {
+        for (differences) |difference| {
+            gpa.free(difference);
+        }
+    }
+    // A velocity's step moves the turn by dt times as much: a larger one keeps its difference above f32's rounding.
+    const step_size: f32 = 1.0e-3;
+    const velocity_step: f32 = 5.0e-2;
+    for (0..dof_count) |dof| {
+        @memset(direction, 0);
+        direction[dof] = 1;
+        var sides: [2]f32 = undefined;
+        for (&sides, [2]f32{ step_size, -step_size }) |*side, signed_step| {
+            @memcpy(stepped, positions);
+            integratePos(&model, stepped, direction, signed_step);
+            side.* = Paired.of(&model, stepped, velocities, dt, reference_next, next_position_bar, after, tangent);
+        }
+        differences[0][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+        for (&sides, [2]f32{ velocity_step, -velocity_step }) |*side, signed_step| {
+            @memcpy(stepped_velocities, velocities);
+            stepped_velocities[dof] += signed_step;
+            side.* = Paired.of(
+                &model,
+                positions,
+                stepped_velocities,
+                dt,
+                reference_next,
+                next_position_bar,
+                after,
+                tangent,
+            );
+        }
+        differences[1][dof] = (sides[0] - sides[1]) / (2.0 * velocity_step);
+    }
+    const backwards = [2][]const f32{ position_bar, velocity_bar };
+    for (backwards, differences) |backward, difference| {
+        var largest: f32 = 0;
+        for (difference) |value| {
+            largest = @max(largest, @abs(value));
+        }
+        try expect(largest > 1.0e-3);
+        for (backward, difference) |exact, differenced| {
+            try expectApproxEqAbs(differenced, exact, 2.0e-3 * largest);
+        }
+    }
+}
+
+test "a ball's error backwards: log(q^-1 t)'s cotangent to q's and t's tangents, large errors (N1b)" {
+    // Pairs of orientations whose relative turn is 0.5 to 2.8 rad - where the inverse Jacobians' curved term c e x
+    // (e x e-bar) weighs as much as the rest, c growing toward pi - against central differences of
+    // `angularVelBetween` (the servo's error, through `differentiatePos`), each orientation stepped along its tangent
+    // on the body's side as `integratePos` steps it (`rotateQuatByAngularVel`).
+    const Draw = struct {
+        /// A direction drawn at random.
+        fn axis(random: Random) Vec {
+            const raw: Vec = vec(random.float(f32) - 0.5, random.float(f32) - 0.5, random.float(f32) - 0.5);
+            return raw / splat(length3(raw));
+        }
+
+        /// e-bar . log(from^-1 to).
+        fn pairedError(error_bar: Vec, from: Quat, to: Quat) f32 {
+            return dot3(error_bar, angularVelBetween(from, to, 1.0));
+        }
+    };
+    var prng: Random.DefaultPrng = .init(59);
+    const random: Random = prng.random();
+    const step_size: f32 = 1.0e-3;
+    for (0..24) |_| {
+        const pose: Quat = zm.quatFromNormAxisAngle(Draw.axis(random), 3.0 * random.float(f32));
+        const turn_angle: f32 = 0.5 + 2.3 * random.float(f32);
+        const target: Quat = rotateQuatByAngularVel(pose, Draw.axis(random) * splat(turn_angle), 1.0);
+        const error_vector: Vec = angularVelBetween(pose, target, 1.0);
+        const error_bar: Vec = vec(random.float(f32) - 0.5, random.float(f32) - 0.5, random.float(f32) - 0.5);
+        const reached: ErrorCotangents = ballErrorBackward(error_vector, error_bar);
+        inline for (0..3) |axis| {
+            const forward_turn: Vec = worldAxis(axis) * splat(step_size);
+            const back_turn: Vec = -forward_turn;
+            const pose_plus: f32 = Draw.pairedError(error_bar, rotateQuatByAngularVel(pose, forward_turn, 1.0), target);
+            const pose_minus: f32 = Draw.pairedError(error_bar, rotateQuatByAngularVel(pose, back_turn, 1.0), target);
+            const target_forward: Quat = rotateQuatByAngularVel(target, forward_turn, 1.0);
+            const target_plus: f32 = Draw.pairedError(error_bar, pose, target_forward);
+            const target_back: Quat = rotateQuatByAngularVel(target, back_turn, 1.0);
+            const target_minus: f32 = Draw.pairedError(error_bar, pose, target_back);
+            const pose_difference: f32 = (pose_plus - pose_minus) / (2.0 * step_size);
+            const target_difference: f32 = (target_plus - target_minus) / (2.0 * step_size);
+            try expectApproxEqAbs(pose_difference, reached.pose[axis], 2.0e-3);
+            try expectApproxEqAbs(target_difference, reached.target[axis], 2.0e-3);
+        }
+    }
+}
+
+/// The servo's scratches, as `servoTorques` takes them, for its paired scalar (`pairedServo`).
+const ServoForwardScratch = struct {
+    accelerations: []f32,
+    errors: []f32,
+    dense: []f32,
+    full: []f32,
+    torques: []f32,
+};
+
+/// tau-bar' servoTorques(q, v, target, target velocity, the limbs' stiffness) with robot.zig's own servo, `d` made
+/// forward-current at (q, v) first: what the servo's backward's cotangents are a gradient of (`servoTorquesBackward`).
+fn pairedServo(
+    m: *const Model,
+    d: *Data,
+    positions: []const f32,
+    velocities: []const f32,
+    target: []const f32,
+    target_velocity: []const f32,
+    limbs: LimbStiffness,
+    law: ServoLaw,
+    dt: f32,
+    torque_cotangent: []const f32,
+    scratch: ServoForwardScratch,
+) f32 {
+    @memcpy(d.joint_positions, positions);
+    @memcpy(d.joint_velocities, velocities);
+    kinematics(m, d);
+    comPos(m, d);
+    crb(m, d);
+    comVel(m, d);
+    biasForce(m, d);
+    servoTorques(
+        m,
+        d,
+        target,
+        target_velocity,
+        law,
+        limbs,
+        dt,
+        scratch.accelerations,
+        scratch.errors,
+        scratch.dense,
+        scratch.full,
+        scratch.torques,
+    );
+    var paired: f32 = 0;
+    for (torque_cotangent, scratch.torques) |weight, torque| {
+        paired += weight * torque;
+    }
+    return paired;
+}
+
+test "the servo backwards: the torques' cotangent to the pose's, the velocities', the targets' and the limbs' (N1b)" {
+    // The tree (a free root, a ball, a hinge, a slide), posed and moving at random, its servo pulling toward a target
+    // pose that moves at its own velocities, each limb at its own stiffness - the ball one limb, the hinge and the
+    // slide another: the backward's cotangents against central differences of robot.zig's own `servoTorques`, the pose
+    // and the target stepped along their tangents. The law's bound is high enough that no dof is clamped here.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var scratch: ServoAdjointScratch = try .init(gpa, &model);
+    defer scratch.deinit(gpa);
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    const law: ServoLaw = .{ .frequency = 20.0, .damping = 1.0, .max_acceleration = 1.0e6 };
+    const dt: f32 = 1.0 / 60.0;
+    const limb_of_dof = [_]u32{ no_limb, no_limb, no_limb, no_limb, no_limb, no_limb, 0, 0, 0, 1, 1 };
+    try expectEqual(limb_of_dof.len, dof_count);
+    var stiffness = [2]f32{ 0.4, -0.6 };
+    var prng: Random.DefaultPrng = .init(53);
+    const random: Random = prng.random();
+    const vectors_needed: usize = 15;
+    var vectors: [vectors_needed][]f32 = undefined;
+    var made: usize = 0;
+    defer {
+        for (vectors[0..made]) |vector| {
+            gpa.free(vector);
+        }
+    }
+    for (&vectors) |*vector| {
+        vector.* = try gpa.alloc(f32, dof_count);
+        made += 1;
+    }
+    const displacement: []f32 = vectors[0];
+    const target_displacement: []f32 = vectors[1];
+    const velocities: []f32 = vectors[2];
+    const target_velocity: []f32 = vectors[3];
+    const torque_bar: []f32 = vectors[4];
+    const direction: []f32 = vectors[5];
+    const stepped_velocities: []f32 = vectors[6];
+    const out_positions: []f32 = vectors[7];
+    const out_velocities: []f32 = vectors[8];
+    const out_target: []f32 = vectors[9];
+    const out_target_velocity: []f32 = vectors[10];
+    const forward_scratch: ServoForwardScratch = .{
+        .accelerations = vectors[11],
+        .errors = vectors[12],
+        .dense = try gpa.alloc(f32, dof_count * dof_count),
+        .full = vectors[13],
+        .torques = vectors[14],
+    };
+    defer gpa.free(forward_scratch.dense);
+    for (displacement, target_displacement, velocities, target_velocity, torque_bar) |
+        *moved,
+        *target_moved,
+        *velocity,
+        *moving_target,
+        *weight,
+    | {
+        moved.* = 1.4 * random.float(f32) - 0.7;
+        target_moved.* = 0.6 * random.float(f32) - 0.3;
+        velocity.* = 4.0 * random.float(f32) - 2.0;
+        moving_target.* = 4.0 * random.float(f32) - 2.0;
+        weight.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    // The target: the pose moved a little more, so every joint's error is a fraction of a radian.
+    const target: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(target);
+    @memcpy(target, positions);
+    integratePos(&model, target, target_displacement, 1.0);
+    // The backward, at (q, v) made forward-current.
+    @memcpy(data.joint_positions, positions);
+    @memcpy(data.joint_velocities, velocities);
+    kinematics(&model, &data);
+    comPos(&model, &data);
+    crb(&model, &data);
+    comVel(&model, &data);
+    biasForce(&model, &data);
+    var stiffness_bar: [2]f32 = undefined;
+    const limbs: LimbStiffness = .{ .limb_of_dof = &limb_of_dof, .stiffness = &stiffness };
+    servoTorquesBackward(&model, &data, target, target_velocity, law, limbs, dt, torque_bar, &scratch, .{
+        .positions = out_positions,
+        .velocities = out_velocities,
+        .target = out_target,
+        .target_velocity = out_target_velocity,
+        .stiffness = &stiffness_bar,
+    });
+    for (scratch.clamped[6..dof_count]) |was_clamped| {
+        try expect(!was_clamped);
+    }
+    // Central differences: the pose, the velocities, the target, the target's velocities, the limbs' stiffness.
+    const step_size: f32 = 3.0e-3;
+    const stepped: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(stepped);
+    const block_count: usize = 4;
+    var differences: [block_count][]f32 = undefined;
+    var differences_made: usize = 0;
+    defer {
+        for (differences[0..differences_made]) |difference| {
+            gpa.free(difference);
+        }
+    }
+    for (&differences) |*difference| {
+        difference.* = try gpa.alloc(f32, dof_count);
+        differences_made += 1;
+    }
+    const stepped_target_velocity: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(stepped_target_velocity);
+    const signed_steps = [2]f32{ step_size, -step_size };
+    const Fixed = struct {
+        model: *const Model,
+        data: *Data,
+        limbs: LimbStiffness,
+        law: ServoLaw,
+        dt: f32,
+        torque_cotangent: []const f32,
+        scratch: ServoForwardScratch,
+
+        /// `pairedServo` with everything but the state and the targets held.
+        fn paired(
+            fixed: @This(),
+            at_positions: []const f32,
+            at_velocities: []const f32,
+            at_target: []const f32,
+            at_target_velocity: []const f32,
+        ) f32 {
+            return pairedServo(
+                fixed.model,
+                fixed.data,
+                at_positions,
+                at_velocities,
+                at_target,
+                at_target_velocity,
+                fixed.limbs,
+                fixed.law,
+                fixed.dt,
+                fixed.torque_cotangent,
+                fixed.scratch,
+            );
+        }
+    };
+    const fixed: Fixed = .{
+        .model = &model,
+        .data = &data,
+        .limbs = limbs,
+        .law = law,
+        .dt = dt,
+        .torque_cotangent = torque_bar,
+        .scratch = forward_scratch,
+    };
+    for (0..dof_count) |dof| {
+        @memset(direction, 0);
+        direction[dof] = 1;
+        var sides: [2]f32 = undefined;
+        for (&sides, signed_steps) |*side, signed_step| {
+            @memcpy(stepped, positions);
+            integratePos(&model, stepped, direction, signed_step);
+            side.* = fixed.paired(stepped, velocities, target, target_velocity);
+        }
+        differences[0][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+        for (&sides, signed_steps) |*side, signed_step| {
+            @memcpy(stepped_velocities, velocities);
+            stepped_velocities[dof] += signed_step;
+            side.* = fixed.paired(positions, stepped_velocities, target, target_velocity);
+        }
+        differences[1][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+        for (&sides, signed_steps) |*side, signed_step| {
+            @memcpy(stepped, target);
+            integratePos(&model, stepped, direction, signed_step);
+            side.* = fixed.paired(positions, velocities, stepped, target_velocity);
+        }
+        differences[2][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+        for (&sides, signed_steps) |*side, signed_step| {
+            @memcpy(stepped_target_velocity, target_velocity);
+            stepped_target_velocity[dof] += signed_step;
+            side.* = fixed.paired(positions, velocities, target, stepped_target_velocity);
+        }
+        differences[3][dof] = (sides[0] - sides[1]) / (2.0 * step_size);
+    }
+    var stiffness_differences: [2]f32 = undefined;
+    for (&stiffness_differences, 0..) |*difference, limb| {
+        var sides: [2]f32 = undefined;
+        for (&sides, signed_steps) |*side, signed_step| {
+            const kept: f32 = stiffness[limb];
+            stiffness[limb] = kept + signed_step;
+            side.* = fixed.paired(positions, velocities, target, target_velocity);
+            stiffness[limb] = kept;
+        }
+        difference.* = (sides[0] - sides[1]) / (2.0 * step_size);
+    }
+    const backwards = [5][]const f32{ out_positions, out_velocities, out_target, out_target_velocity, &stiffness_bar };
+    const differenced = [5][]const f32{
+        differences[0],
+        differences[1],
+        differences[2],
+        differences[3],
+        &stiffness_differences,
+    };
+    for (backwards, differenced) |backward, difference| {
+        var largest: f32 = 0;
+        for (difference) |value| {
+            largest = @max(largest, @abs(value));
+        }
+        try expect(largest > 1.0);
+        for (backward, difference) |exact, differenced_value| {
+            try expectApproxEqAbs(differenced_value, exact, 2.0e-3 * largest);
+        }
+    }
+}
+
+test "a tracker's offsets into its targets backwards: through each ball's exponential map, against differences (N1d)" {
+    // The chain's free root, ball, hinge and slide, posed at random, offset by actions at random at 0.3 rad a unit -
+    // a ball's offset to half a radian, where its right Jacobian departs from the identity by a few percent - the
+    // backward's action cotangent against central differences of `applyAction` itself, the targets read along their
+    // tangents from the unperturbed one's (`differentiatePos`).
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    const action_count: usize = actionSize(&model);
+    var prng: Random.DefaultPrng = .init(73);
+    const random: Random = prng.random();
+    const scale: f32 = 0.3;
+    const step_size: f32 = 1.0e-3;
+    const displacement: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(displacement);
+    const scratch: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(scratch);
+    const target_bar: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(target_bar);
+    const moved: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(moved);
+    const action: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(action);
+    const stepped_action: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(stepped_action);
+    const action_bar: []f32 = try gpa.alloc(f32, action_count);
+    defer gpa.free(action_bar);
+    const reference: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(reference);
+    const target: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(target);
+    const stepped_target: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(stepped_target);
+    for (0..8) |_| {
+        for (displacement) |*moved_by| {
+            moved_by.* = 1.4 * random.float(f32) - 0.7;
+        }
+        @memcpy(reference, model.reference_joint_positions);
+        integratePos(&model, reference, displacement, 1.0);
+        for (action) |*number| {
+            number.* = 2.0 * random.float(f32) - 1.0;
+        }
+        for (target_bar) |*weight| {
+            weight.* = 2.0 * random.float(f32) - 1.0;
+        }
+        applyAction(&model, reference, action, scale, scratch, target);
+        applyActionBackward(&model, action, scale, target_bar, action_bar);
+        for (0..action_count) |number| {
+            var sides: [2]f32 = undefined;
+            for (&sides, [2]f32{ step_size, -step_size }) |*side, signed_step| {
+                @memcpy(stepped_action, action);
+                stepped_action[number] += signed_step;
+                applyAction(&model, reference, stepped_action, scale, scratch, stepped_target);
+                differentiatePos(&model, moved, target, stepped_target, 1.0);
+                var paired: f32 = 0;
+                for (target_bar, moved) |weight, moved_by| {
+                    paired += weight * moved_by;
+                }
+                side.* = paired;
+            }
+            const difference: f32 = (sides[0] - sides[1]) / (2.0 * step_size);
+            try expectApproxEqAbs(difference, action_bar[number], 2.0e-3);
+        }
+    }
+}
+
+test "a ball's target in its box backwards: the clamp's held lanes stop and its free ones pass, by differences (N1d)" {
+    // A box about a turned center, its lanes 0.2 to 0.4 rad either way; rotations drawn to 0.6 rad from the center in
+    // each lane, so most fall outside with some lanes held and some free, a few inside - each turned along its body's
+    // side as `integratePos` turns a ball, against central differences of `ballTargetInBox` itself, the targets read
+    // as turns from the unperturbed one's. A lane within 0.01 rad of its bound is drawn again: a difference across it
+    // straddles the clamp's kink.
+    var prng: Random.DefaultPrng = .init(79);
+    const random: Random = prng.random();
+    const center: Quat = zm.quatFromNormAxisAngle(normalize3(vec(0.3, -0.5, 0.8)), 0.7);
+    const box: RotationBox = .{ .center = center, .low = vec(-0.3, -0.2, -0.4), .high = vec(0.25, 0.35, 0.3) };
+    const step_size: f32 = 1.0e-3;
+    var outside_count: u32 = 0;
+    var drawn: u32 = 0;
+    while (drawn < 24) {
+        var lanes: Vec = vec_zero;
+        var is_near_bound: bool = false;
+        inline for (0..3) |lane| {
+            lanes[lane] = 1.2 * random.float(f32) - 0.6;
+            const to_bound: f32 = @min(@abs(lanes[lane] - box.low[lane]), @abs(lanes[lane] - box.high[lane]));
+            is_near_bound = is_near_bound or to_bound < 0.01;
+        }
+        if (is_near_bound) {
+            continue;
+        }
+        drawn += 1;
+        const rotation: Quat = qmul(center, rotationOfVector(lanes));
+        const target: Quat = ballTargetInBox(rotation, box);
+        const is_inside: bool = @reduce(.And, clamp(lanes, box.low, box.high) == lanes);
+        outside_count += @intFromBool(!is_inside);
+        const target_bar: Vec = vec(random.float(f32) - 0.5, random.float(f32) - 0.5, random.float(f32) - 0.5);
+        const reached: Vec = ballTargetInBoxBackward(rotation, box, target_bar);
+        inline for (0..3) |axis| {
+            const turn: Vec = worldAxis(axis) * splat(step_size);
+            const plus: Quat = ballTargetInBox(rotateQuatByAngularVel(rotation, turn, 1.0), box);
+            const minus: Quat = ballTargetInBox(rotateQuatByAngularVel(rotation, -turn, 1.0), box);
+            const plus_paired: f32 = dot3(target_bar, angularVelBetween(target, plus, 1.0));
+            const minus_paired: f32 = dot3(target_bar, angularVelBetween(target, minus, 1.0));
+            const difference: f32 = (plus_paired - minus_paired) / (2.0 * step_size);
+            try expectApproxEqAbs(difference, reached[axis], 2.0e-3);
+        }
+    }
+    try expect(outside_count >= 12);
+}
+
+/// THE TREE ON THE FLOOR (N1c): the damped chain's joints - a free root, a ball, a hinge, a slide - each body's geom a
+/// kind the floor's rows reach: a box under the pelvis (its four lower corners), a capsule along the chest (an end each
+/// side, its frame turned to its axis), a sphere under the piston at the chain's end. Their heights are set by the
+/// model: in the reference pose, the pelvis 0.1 m up, every lowest point is at the floor's height, the box and the
+/// capsule each tilted 0.01 rad about its x - two corners 2 mm below the other two, one end 2.4 mm below the other -
+/// and the sphere 3.25 mm above the floor. Newton converges here (a hundred rounds at most, a tolerance below f32's
+/// reach): the implicit function theorem is checked where it holds.
+const AdjointTestFloorChain = Spec(.{
+    .bodies = &.{
+        .{
+            .name = "pelvis",
+            .pos = vec(0, 0, 0.1),
+            .joints = &.{.{ .name = "root", .kind = .free, .damping = 0.4 }},
+            .inertial = .{
+                .mass = 8,
+                .pos = vec(0.02, -0.01, 0.03),
+                .full_inertia = .{ 0.12, 0.10, 0.08, 0.01, -0.005, 0.002 },
+            },
+            .geoms = &.{.{
+                .shape = .{ .box = .{ .half_extent = vec(0.15, 0.1, 0.05) } },
+                .pos = vec(0, 0, -0.05),
+                .rot = zm.quatFromNormAxisAngle(vec(1, 0, 0), 0.01),
+                .friction = 0.9,
+            }},
+        },
+        .{
+            .name = "chest",
+            .parent = "pelvis",
+            .pos = vec(0.32, 0, 0),
+            .joints = &.{.{ .name = "spine", .kind = .ball, .pos = vec(-0.05, 0.01, 0), .damping = 0.6 }},
+            .inertial = .{
+                .mass = 5,
+                .pos = vec(-0.01, 0.02, -0.02),
+                .full_inertia = .{ 0.09, 0.07, 0.05, -0.004, 0.003, 0.006 },
+            },
+            .geoms = &.{.{
+                .shape = .{ .capsule = .{ .half_height = 0.12, .radius = 0.04 } },
+                .pos = vec(0, 0, -0.06),
+                .rot = zm.quatFromNormAxisAngle(vec(1, 0, 0), 0.01),
+                .friction = 0.8,
+            }},
+        },
+        .{
+            .name = "arm",
+            .parent = "chest",
+            .pos = vec(0, 0.25, 0),
+            .joints = &.{.{
+                .name = "elbow",
+                .kind = .hinge,
+                .axis = vec(0.3, 0.8, 0.52),
+                .pos = vec(-0.03, 0, 0),
+                .damping = 0.3,
+                .stiffness = 4.0,
+            }},
+            .inertial = .{
+                .mass = 1.5,
+                .pos = vec(0.05, 0.01, -0.02),
+                .full_inertia = .{ 0.004, 0.012, 0.011, 0.0007, -0.0003, 0.0002 },
+            },
+        },
+        .{
+            .name = "piston",
+            .parent = "arm",
+            .pos = vec(0.1, 0.05, 0),
+            .joints = &.{.{ .name = "slide", .kind = .slide, .axis = vec(0.9, 0.2, -0.38), .damping = 0.5 }},
+            .inertial = .{
+                .mass = 0.7,
+                .pos = vec(0, 0, -0.03),
+                .full_inertia = .{ 0.001, 0.002, 0.0015, 0.0001, 0.0002, -0.0001 },
+            },
+            .geoms = &.{.{
+                .shape = .{ .sphere = .{ .radius = 0.05 } },
+                .pos = vec(0, 0, -0.04675),
+                .friction = 1.1,
+            }},
+        },
+    },
+    .options = .{
+        .timestep = 1.0 / 60.0,
+        .gravity = vec(0, 0, -9.81),
+        .solver = .{ .algorithm = .newton, .max_iterations = 100, .tolerance = 1.0e-10 },
+        .constraint_inertia = .reference_pose,
+    },
+});
+
+/// A step on the floor's inputs (`startFloorStep`): the state, the applied forces, and the warm start its solve begins
+/// from.
+const FloorStepInputs = struct {
+    positions: []const f32,
+    velocities: []const f32,
+    applied: []const f32,
+    warm: []const f32,
+};
+
+/// What a step on the floor's new state is paired with (`pairedFloorStep`): the floor, the unperturbed step's new
+/// positions - where each new one is read from - the two cotangents, a tangent's scratch, and the rows Newton left
+/// active in the unperturbed step, which every difference must leave active too: one that turns a row on or off
+/// straddles a jump, which no derivative describes.
+const FloorStepPairing = struct {
+    ground: Floor,
+    reference_next: []const f32,
+    next_position_cotangent: []const f32,
+    next_velocity_cotangent: []const f32,
+    tangent_scratch: []f32,
+    active: []const bool,
+};
+
+/// A step on the floor's start, as Geno's step makes it (`robot_geno.ServoRun`): the inputs written, the bodies posed,
+/// the floor's contacts pushed from that pose.
+fn startFloorStep(
+    m: *const Model,
+    d: *Data,
+    inputs: FloorStepInputs,
+    ground: Floor,
+) !void {
+    @memcpy(d.joint_positions, inputs.positions);
+    @memcpy(d.joint_velocities, inputs.velocities);
+    @memcpy(d.applied_joint_forces, inputs.applied);
+    @memcpy(d.warmstart_accelerations, inputs.warm);
+    kinematics(m, d);
+    d.clearContacts();
+    try pushFloorContacts(m, d, ground);
+}
+
+/// The paired new state of one step on the floor, as `pairedSmoothStep` pairs a smooth one: what `stepBackward`'s
+/// cotangents are a gradient of - refused when the rows Newton left active are not the unperturbed step's.
+fn pairedFloorStep(
+    m: *const Model,
+    d: *Data,
+    inputs: FloorStepInputs,
+    pairing: FloorStepPairing,
+) !f32 {
+    try startFloorStep(m, d, inputs, pairing.ground);
+    step(m, d);
+    const rows: usize = d.constraint_count;
+    try expectEqual(pairing.active.len, rows);
+    try expect(eql(bool, pairing.active, d.newton_active[0..rows]));
+    differentiatePos(m, pairing.tangent_scratch, pairing.reference_next, d.joint_positions, 1.0);
+    var paired: f32 = 0;
+    for (pairing.next_position_cotangent, pairing.tangent_scratch) |weight, moved| {
+        paired += weight * moved;
+    }
+    for (pairing.next_velocity_cotangent, d.joint_velocities) |weight, velocity| {
+        paired += weight * velocity;
+    }
+    return paired;
+}
+
+test "a contact frame turned to an axis backwards: its tangents' cotangent to the axis's turn, tilted far (N1c)" {
+    // Axes tilted 0.1 to 1.2 rad off the floor, turned any way about it - where the frame's normalisation and the
+    // normal's part of the axis weigh their full share - against central differences of `contactFrame` itself, the
+    // axis turned on the world's side as its body turns it.
+    const Draw = struct {
+        /// A direction drawn at random.
+        fn direction(random: Random) Vec {
+            const raw: Vec = vec(random.float(f32) - 0.5, random.float(f32) - 0.5, random.float(f32) - 0.5);
+            return raw / splat(length3(raw));
+        }
+
+        /// The frame's tangents paired with their cotangents.
+        fn pairedFrame(normal: Vec, axis: Vec, tangent_bars: [2]Vec) f32 {
+            const tangents: [2]Vec = contactFrame(normal, axis);
+            return dot3(tangent_bars[0], tangents[0]) + dot3(tangent_bars[1], tangents[1]);
+        }
+    };
+    var prng: Random.DefaultPrng = .init(71);
+    const random: Random = prng.random();
+    const normal: Vec = vec(0, 0, 1);
+    const step_size: f32 = 1.0e-3;
+    for (0..24) |_| {
+        const heading: f32 = 2.0 * pi * random.float(f32);
+        const tilt: f32 = 0.1 + 1.1 * random.float(f32);
+        const axis: Vec = vec(@cos(tilt) * @cos(heading), @cos(tilt) * @sin(heading), @sin(tilt));
+        const tangent_bars: [2]Vec = .{ Draw.direction(random), Draw.direction(random) };
+        const torque: Vec = turnedFrameBackward(normal, axis, tangent_bars);
+        inline for (0..3) |turn_axis| {
+            const turn: Vec = worldAxis(turn_axis) * splat(step_size);
+            const turned_forward: Vec = axis + cross(turn, axis);
+            const turned_back: Vec = axis - cross(turn, axis);
+            const forward_axis: Vec = turned_forward / splat(length3(turned_forward));
+            const back_axis: Vec = turned_back / splat(length3(turned_back));
+            const plus: f32 = Draw.pairedFrame(normal, forward_axis, tangent_bars);
+            const minus: f32 = Draw.pairedFrame(normal, back_axis, tangent_bars);
+            const difference: f32 = (plus - minus) / (2.0 * step_size);
+            try expectApproxEqAbs(difference, torque[turn_axis], 2.0e-3);
+        }
+    }
+}
+
+/// The rows' term of Newton's optimality at a held a* and lambda, the rows made by robot.zig's own forward from (q, v)
+/// (`forward` as far as `projectConstraints`): the sum over the rows `active` holds of D_i (J_i lambda) (J_i a* -
+/// aref_i) - minus the gradient of which is what `contactRowsBackward` returns. `d`'s state is overwritten.
+fn pairedFloorRows(
+    m: *const Model,
+    d: *Data,
+    inputs: FloorStepInputs,
+    ground: Floor,
+    accelerations: []const f32,
+    multipliers: []const f32,
+    active: []const bool,
+) !f32 {
+    try startFloorStep(m, d, inputs, ground);
+    comPos(m, d);
+    crb(m, d);
+    factorM(m, d);
+    comVel(m, d);
+    makeConstraints(m, d);
+    projectConstraints(m, d);
+    const rows: usize = d.constraint_count;
+    try expectEqual(active.len, rows);
+    const dof_count: usize = m.dof_count;
+    var paired: f32 = 0;
+    for (0..rows) |row| {
+        if (!active[row]) {
+            continue;
+        }
+        const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
+        var multiplier_along: f32 = 0;
+        var acceleration_along: f32 = 0;
+        for (jacobian, multipliers, accelerations) |entry, multiplier, acceleration| {
+            multiplier_along += entry * multiplier;
+            acceleration_along += entry * acceleration;
+        }
+        const weight: f32 = 1.0 / d.constraint_regularizer[row];
+        paired += weight * multiplier_along * (acceleration_along - d.constraint_target_acc[row]);
+    }
+    return paired;
+}
+
+test "the floor's rows backwards: their Jacobians, references and weights, against the rows' own differences (N1c)" {
+    // The step's test's tree, pose and two motions, the solve taken out: a* held, lambda drawn at random, the rows
+    // Newton left active held - the rows' term against central differences of robot.zig's rows themselves, remade at
+    // each (q, v). Without the solve's f32 rounding in the differences, the bar is the tree's: the box's corners, the
+    // capsule's ends and its frame turned to its axis, the sphere on the impedance's ramp. a* is held twice: at
+    // Newton's answer, where each row's residual is small and its term through J a* leads; and at zero, the
+    // residuals and forces remade there, where the forces are the references' own D aref and the term through
+    // f lambda leads - the tangents' and the capsule's frame with it.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestFloorChain.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var contacts: ContactAdjointScratch = try .init(gpa, &model);
+    defer contacts.deinit(gpa);
+    var tree: TreeAdjointScratch = try .init(gpa, &model);
+    defer tree.deinit(gpa);
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    const ground: Floor = .{ .friction = 0.6 };
+    var prng: Random.DefaultPrng = .init(67);
+    const random: Random = prng.random();
+    const vectors_needed: usize = 11;
+    var vectors: [vectors_needed][]f32 = undefined;
+    var made: usize = 0;
+    defer {
+        for (vectors[0..made]) |vector| {
+            gpa.free(vector);
+        }
+    }
+    for (&vectors) |*vector| {
+        vector.* = try gpa.alloc(f32, dof_count);
+        made += 1;
+    }
+    const displacement: []f32 = vectors[0];
+    const velocities: []f32 = vectors[1];
+    const applied: []f32 = vectors[2];
+    const warm: []f32 = vectors[3];
+    const multipliers: []f32 = vectors[4];
+    const accelerations: []f32 = vectors[5];
+    const position_bar: []f32 = vectors[6];
+    const velocity_bar: []f32 = vectors[7];
+    const direction: []f32 = vectors[8];
+    const stepped_velocities: []f32 = vectors[9];
+    const differences: []f32 = vectors[10];
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    const stepped: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(stepped);
+    // The step's test's pose: across the floor, turned about the vertical, lowered to 0.096 m.
+    @memset(displacement, 0);
+    displacement[0] = 0.05;
+    displacement[1] = -0.03;
+    displacement[5] = 0.3;
+    displacement[8] = 0.2;
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    positions[2] = 0.096;
+    @memset(warm, 0);
+    for (applied) |*force| {
+        force.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const step_size: f32 = 3.0e-5;
+    const velocity_step: f32 = 1.0e-3;
+    const signed_steps = [2]f32{ 1.0, -1.0 };
+    for ([2]bool{ false, true }) |is_sliding| {
+        for (velocities, multipliers) |*velocity, *multiplier| {
+            velocity.* = 0.04 * random.float(f32) - 0.02;
+            multiplier.* = 2.0 * random.float(f32) - 1.0;
+        }
+        if (is_sliding) {
+            velocities[0] += 0.5;
+        }
+        const inputs: FloorStepInputs = .{
+            .positions = positions,
+            .velocities = velocities,
+            .applied = applied,
+            .warm = warm,
+        };
+        for ([2]bool{ false, true }) |is_held_at_zero| {
+            // The backward at the forward's answer, or at zero with the residuals and forces remade there: its
+            // accelerations and active rows are what the differences hold.
+            try startFloorStep(&model, &data, inputs, ground);
+            forward(&model, &data);
+            const rows: usize = data.constraint_count;
+            try expectEqual(@as(usize, 28), rows);
+            const active: []bool = try gpa.dupe(bool, data.newton_active[0..rows]);
+            defer gpa.free(active);
+            if (is_held_at_zero) {
+                @memset(data.joint_accelerations, 0);
+                for (0..rows) |row| {
+                    const residual: f32 = -data.constraint_target_acc[row];
+                    data.newton_residual[row] = residual;
+                    data.constraint_force[row] = if (active[row]) -data.newton_row_weight[row] * residual else 0;
+                }
+            }
+            @memcpy(accelerations, data.joint_accelerations);
+            contactRowsBackward(&model, &data, multipliers, &contacts, &tree, position_bar, velocity_bar);
+            // Central differences of the rows' term, a dof at a time - the backward is minus its gradient.
+            const backwards = [2][]const f32{ position_bar, velocity_bar };
+            for (backwards, [2]bool{ true, false }) |backward, along_positions| {
+                for (0..dof_count) |dof| {
+                    var sides: [2]f32 = undefined;
+                    for (&sides, signed_steps) |*side, sign| {
+                        var moved: FloorStepInputs = inputs;
+                        if (along_positions) {
+                            @memset(direction, 0);
+                            direction[dof] = 1;
+                            @memcpy(stepped, positions);
+                            integratePos(&model, stepped, direction, sign * step_size);
+                            moved.positions = stepped;
+                        } else {
+                            @memcpy(stepped_velocities, velocities);
+                            stepped_velocities[dof] += sign * velocity_step;
+                            moved.velocities = stepped_velocities;
+                        }
+                        side.* = try pairedFloorRows(&model, &data, moved, ground, accelerations, multipliers, active);
+                    }
+                    const size: f32 = if (along_positions) step_size else velocity_step;
+                    differences[dof] = -(sides[0] - sides[1]) / (2.0 * size);
+                }
+                var largest: f32 = 0;
+                for (differences) |value| {
+                    largest = @max(largest, @abs(value));
+                }
+                try expect(largest > 1.0);
+                for (backward, differences) |exact, differenced| {
+                    try expectApproxEqAbs(differenced, exact, 2.0e-3 * largest);
+                }
+            }
+        }
+    }
+}
+
+test "a step on the floor backwards: the contact rows and Newton's optimum, against the step's differences (N1c)" {
+    // The tree on the floor, turned about the vertical - the pelvis 0.3 rad, the chest's ball 0.2 - and lowered to
+    // 0.096 m: the box's corners 3 and 5 mm into the floor, the capsule's ends 2.8 and 5.2 mm, the sphere 0.75 mm - on
+    // the impedance's ramp, its upper piece, where the rows' weights and stiffness move with the distance. Two motions:
+    // RESTING, every velocity within 0.02, every row pushing; SLIDING, the pelvis 0.5 m/s across the floor besides,
+    // the pyramid's edges facing the slide slack - no force, no derivative. Each against central differences of
+    // robot.zig's own step (bodies posed, contacts pushed, Newton from the same warm start) in q, v and the applied
+    // forces, the next positions' cotangent at random and then silent; no difference may turn a row on or off
+    // (`pairedFloorStep`). And the backward's factor of Newton's Hessian is the forward's to the bit (D2's premise).
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestFloorChain.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var scratch: StepAdjointScratch = try .init(gpa, &model);
+    defer scratch.deinit(gpa);
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    const ground: Floor = .{ .friction = 0.6 };
+    var prng: Random.DefaultPrng = .init(61);
+    const random: Random = prng.random();
+    const vectors_needed: usize = 15;
+    var vectors: [vectors_needed][]f32 = undefined;
+    var made: usize = 0;
+    defer {
+        for (vectors[0..made]) |vector| {
+            gpa.free(vector);
+        }
+    }
+    for (&vectors) |*vector| {
+        vector.* = try gpa.alloc(f32, dof_count);
+        made += 1;
+    }
+    const displacement: []f32 = vectors[0];
+    const velocities: []f32 = vectors[1];
+    const applied: []f32 = vectors[2];
+    const warm: []f32 = vectors[3];
+    const next_position_bar: []f32 = vectors[4];
+    const next_velocity_bar: []f32 = vectors[5];
+    const position_bar: []f32 = vectors[6];
+    const velocity_bar: []f32 = vectors[7];
+    const applied_bar: []f32 = vectors[8];
+    const tangent_scratch: []f32 = vectors[9];
+    const direction: []f32 = vectors[10];
+    const stepped_velocities: []f32 = vectors[11];
+    const stepped_applied: []f32 = vectors[12];
+    const position_differences: []f32 = vectors[13];
+    const velocity_differences: []f32 = vectors[14];
+    const applied_differences: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(applied_differences);
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    const reference_next: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(reference_next);
+    const stepped: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(stepped);
+    // The pose: the pelvis moved across the floor and turned 0.3 rad about the vertical, the chest's ball 0.2 rad about
+    // its own vertical, the hinge and the slide at their references - no height changes - then the pelvis lowered.
+    @memset(displacement, 0);
+    displacement[0] = 0.05;
+    displacement[1] = -0.03;
+    displacement[5] = 0.3;
+    displacement[8] = 0.2;
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    positions[2] = 0.096;
+    @memset(warm, 0);
+    for (applied) |*force| {
+        force.* = 2.0 * random.float(f32) - 1.0;
+    }
+    // The contacts the pose makes: seven, each as deep as the model set it.
+    @memset(velocities, 0);
+    const posing: FloorStepInputs = .{
+        .positions = positions,
+        .velocities = velocities,
+        .applied = applied,
+        .warm = warm,
+    };
+    try startFloorStep(&model, &data, posing, ground);
+    try expectEqual(@as(u32, 7), data.contact_count);
+    // The box's lower corners in planeBox's order (x's sign the fastest), y's negative side the deeper; the
+    // capsule's end along its axis first, tipped up; the sphere.
+    const expected_depths = [7]f32{ -0.005, -0.005, -0.003, -0.003, -0.0028, -0.0052, -0.00075 };
+    for (data.contacts[0..7], expected_depths) |contact, depth| {
+        try expectApproxEqAbs(depth, contact.distance, 2.0e-5);
+    }
+    // The contacts' stiffness curves the step in q: a central difference at 1e-4 is 0.3% from its limit, and at 3e-5
+    // Newton's f32 rounding shows instead. So q's is extrapolated from steps of h and 3h - (9 D(h) - D(3h)) / 8
+    // cancels the curvature's h^2 term (Richardson) - where v's and the forces' central differences are good alone.
+    const step_size: f32 = 1.0e-4;
+    const velocity_step: f32 = 1.0e-3;
+    const force_step: f32 = 3.0e-2;
+    const signed_steps = [2]f32{ 1.0, -1.0 };
+    for ([2]bool{ false, true }) |is_sliding| {
+        for (velocities) |*velocity| {
+            velocity.* = 0.04 * random.float(f32) - 0.02;
+        }
+        if (is_sliding) {
+            velocities[0] += 0.5;
+        }
+        const inputs: FloorStepInputs = .{
+            .positions = positions,
+            .velocities = velocities,
+            .applied = applied,
+            .warm = warm,
+        };
+        // The unperturbed step: its new positions, and the rows Newton left active.
+        try startFloorStep(&model, &data, inputs, ground);
+        step(&model, &data);
+        @memcpy(reference_next, data.joint_positions);
+        const rows: usize = data.constraint_count;
+        try expectEqual(@as(usize, 28), rows);
+        const active: []bool = try gpa.dupe(bool, data.newton_active[0..rows]);
+        defer gpa.free(active);
+        var slack_rows: usize = 0;
+        for (active) |is_active| {
+            slack_rows += @intFromBool(!is_active);
+        }
+        if (is_sliding) {
+            try expect(slack_rows > 0);
+        } else {
+            try expectEqual(@as(usize, 0), slack_rows);
+        }
+        for ([2]bool{ false, true }) |positions_silent| {
+            for (next_position_bar, next_velocity_bar) |*position_weight, *velocity_weight| {
+                position_weight.* = if (positions_silent) 0 else 2.0 * random.float(f32) - 1.0;
+                velocity_weight.* = 2.0 * random.float(f32) - 1.0;
+            }
+            // The backward, from the step's start made forward-current.
+            try startFloorStep(&model, &data, inputs, ground);
+            forward(&model, &data);
+            stepBackward(
+                &model,
+                &data,
+                next_position_bar,
+                next_velocity_bar,
+                &scratch,
+                position_bar,
+                velocity_bar,
+                applied_bar,
+            );
+            try expect(eql(f32, data.newton_hessian, scratch.hessian));
+            const pairing: FloorStepPairing = .{
+                .ground = ground,
+                .reference_next = reference_next,
+                .next_position_cotangent = next_position_bar,
+                .next_velocity_cotangent = next_velocity_bar,
+                .tangent_scratch = tangent_scratch,
+                .active = active,
+            };
+            // Central differences, a dof at a time, in q, v and the applied forces.
+            for (0..dof_count) |dof| {
+                @memset(direction, 0);
+                direction[dof] = 1;
+                var sides: [2]f32 = undefined;
+                var central: [2]f32 = undefined;
+                for (&central, [2]f32{ step_size, 3.0 * step_size }) |*difference, size| {
+                    for (&sides, signed_steps) |*side, sign| {
+                        @memcpy(stepped, positions);
+                        integratePos(&model, stepped, direction, sign * size);
+                        var moved: FloorStepInputs = inputs;
+                        moved.positions = stepped;
+                        side.* = try pairedFloorStep(&model, &data, moved, pairing);
+                    }
+                    difference.* = (sides[0] - sides[1]) / (2.0 * size);
+                }
+                position_differences[dof] = (9.0 * central[0] - central[1]) / 8.0;
+                for (&sides, signed_steps) |*side, sign| {
+                    @memcpy(stepped_velocities, velocities);
+                    stepped_velocities[dof] += sign * velocity_step;
+                    var moved: FloorStepInputs = inputs;
+                    moved.velocities = stepped_velocities;
+                    side.* = try pairedFloorStep(&model, &data, moved, pairing);
+                }
+                velocity_differences[dof] = (sides[0] - sides[1]) / (2.0 * velocity_step);
+                for (&sides, signed_steps) |*side, sign| {
+                    @memcpy(stepped_applied, applied);
+                    stepped_applied[dof] += sign * force_step;
+                    var moved: FloorStepInputs = inputs;
+                    moved.applied = stepped_applied;
+                    side.* = try pairedFloorStep(&model, &data, moved, pairing);
+                }
+                applied_differences[dof] = (sides[0] - sides[1]) / (2.0 * force_step);
+            }
+            // q's bar is Newton's own: its f32 rounding moves a* by some 2.5e-4 m/s^2 from one difference's side to the
+            // other, and q's differences carry that as 0.2 to 0.3% of their largest - measured, the backward the
+            // limit that steps of 3e-5, 1e-4 and 3e-4 approach. The rows' own term is checked without the solve, to
+            // 2e-3 (`contactRowsBackward`'s test).
+            const backwards = [3][]const f32{ position_bar, velocity_bar, applied_bar };
+            const differences = [3][]const f32{ position_differences, velocity_differences, applied_differences };
+            const bars = [3]f32{ 5.0e-3, 2.0e-3, 2.0e-3 };
+            for (backwards, differences, bars) |backward, difference, bar| {
+                var largest: f32 = 0;
+                for (difference) |value| {
+                    largest = @max(largest, @abs(value));
+                }
+                try expect(largest > 1.0e-3);
+                for (backward, difference) |exact, differenced| {
+                    try expectApproxEqAbs(differenced, exact, bar * largest);
+                }
+            }
+        }
+    }
+}
+
 /// The double pendulum from the plan's phase-3 demo, and from the oracle fixtures.
 const DoublePendulum = Spec(.{
     .bodies = &.{
@@ -19136,6 +22305,11 @@ pub const State = struct {
     // being measured. MuJoCo saves `mjSTATE_WARMSTART` in its restore spec for this reason.
     warm_key: []u64,
     warm_count: u32,
+    /// NEWTON's WARM START (`Data.warmstart_accelerations`): the last step's accelerations, where Newton starts when
+    /// they cost no more than the free ones. A solve capped short of the optimum (Geno's three rounds,
+    /// `robot_geno.physicsOptions`) answers differently from another start, so the start is part of the state: without
+    /// it a restored step is not the step it replays (`state: a saved state replays bit-for-bit under Geno's solver`).
+    warm_accelerations: []f32,
     gpa: Allocator,
 
     pub fn init(gpa: Allocator, m: *const Model) !State {
@@ -19146,11 +22320,13 @@ pub const State = struct {
             .warm_force = try gpa.alloc(f32, m.constraint_capacity),
             .warm_key = try gpa.alloc(u64, m.constraint_capacity),
             .warm_count = 0,
+            .warm_accelerations = try gpa.alloc(f32, m.dof_count),
             .gpa = gpa,
         };
     }
 
     pub fn deinit(self: *State) void {
+        self.gpa.free(self.warm_accelerations);
         self.gpa.free(self.warm_key);
         self.gpa.free(self.warm_force);
         self.gpa.free(self.act);
@@ -19166,6 +22342,7 @@ pub const State = struct {
         @memcpy(self.warm_force, d.warm_force);
         @memcpy(self.warm_key, d.warm_key);
         self.warm_count = d.warm_count;
+        @memcpy(self.warm_accelerations, d.warmstart_accelerations);
     }
 
     /// Put it back.
@@ -19181,6 +22358,7 @@ pub const State = struct {
         @memcpy(d.warm_force, self.warm_force);
         @memcpy(d.warm_key, self.warm_key);
         d.warm_count = self.warm_count;
+        @memcpy(d.warmstart_accelerations, self.warm_accelerations);
         d.stage = .stale;
         // * A RESTORE IS A TELEPORT. Replaying from a snapshot moves every body at once, which
         // is exactly the case a swept contact must not try to interpolate.
@@ -19335,6 +22513,76 @@ test "* state: a saved state replays bit-for-bit" {
     try expectEqual(first_pos[1], data.joint_positions[1]);
     try expectEqual(first_vel[0], data.joint_velocities[0]);
     try expectEqual(first_vel[1], data.joint_velocities[1]);
+}
+
+test "* state: a saved state replays bit-for-bit under Geno's solver, Newton capped and warm-started (N0)" {
+    // THE STEP A GRADIENT IS TAKEN OF MUST BE A FUNCTION OF WHAT IT IS GIVEN (nablamimic_plan.md, N0). Geno's solver
+    // is Newton capped at three rounds, started from the last step's accelerations when they cost no more than the
+    // free ones (`Data.warmstart_accelerations`, `robot_geno.physicsOptions`): a capped solve stops short of the
+    // optimum, so where it starts is part of the state. The replay above runs Gauss-Seidel, whose answer on its scene
+    // the warm start does not change. This one runs Geno's solver at Geno's step on a box pushed along the floor -
+    // four corners, four pyramid rows each - snapshots it mid-slide, runs on, rewinds, and requires the two
+    // continuations to be the same to the bit.
+    const gpa: Allocator = testing_allocator;
+    const Sliding = Spec(.{
+        .bodies = &.{.{
+            .name = "box",
+            .pos = vec(0, 0, 0.019),
+            .joints = &.{.{ .name = "root", .kind = .free }},
+            .geoms = &.{.{ .shape = .{ .box = .{ .half_extent = vec(0.1, 0.05, 0.02) } } }},
+        }},
+        .options = .{
+            .timestep = 1.0 / 60.0,
+            .max_contacts = 8,
+            .gravity = vec(0, 0, -9.81),
+            .solver = .{ .algorithm = .newton, .max_iterations = 3, .line_search_iterations = 5 },
+        },
+    });
+    var model: Model = try Sliding.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var snapshot: State = try .init(gpa, &model);
+    defer snapshot.deinit();
+    const ground: Floor = .{ .friction = 0.6 };
+    const settle_steps: usize = 90;
+    const replayed_steps: usize = 60;
+    const Push = struct {
+        /// A push along the floor that rises and falls, so the friction rows keep changing between sticking and
+        /// sliding and no step is the one before.
+        fn at(step_index: usize) f32 {
+            const phase: f32 = float(step_index % 23) / 23.0;
+            return 2.0 + 6.0 * phase;
+        }
+
+        fn stepOnce(m: *const Model, d: *Data, floor: Floor, step_index: usize) !void {
+            kinematics(m, d);
+            d.clearContacts();
+            try pushFloorContacts(m, d, floor);
+            d.applied_joint_forces[0] = at(step_index);
+            step(m, d);
+        }
+    };
+    for (0..settle_steps) |step_index| {
+        try Push.stepOnce(&model, &data, ground, step_index);
+    }
+    try expect(data.constraint_count > 0);
+    snapshot.save(&data);
+    for (settle_steps..settle_steps + replayed_steps) |step_index| {
+        try Push.stepOnce(&model, &data, ground, step_index);
+    }
+    var first_pos: [7]f32 = undefined;
+    @memcpy(&first_pos, data.joint_positions[0..7]);
+    var first_vel: [6]f32 = undefined;
+    @memcpy(&first_vel, data.joint_velocities[0..6]);
+    // The box has slid: the continuation is no state at rest, where any start gives the same answer.
+    try expect(first_pos[0] > 0.01);
+    snapshot.restore(&data);
+    for (settle_steps..settle_steps + replayed_steps) |step_index| {
+        try Push.stepOnce(&model, &data, ground, step_index);
+    }
+    try expectEqualSlices(f32, &first_pos, data.joint_positions[0..7]);
+    try expectEqualSlices(f32, &first_vel, data.joint_velocities[0..6]);
 }
 
 test "state: what a snapshot must carry, and what it need not" {

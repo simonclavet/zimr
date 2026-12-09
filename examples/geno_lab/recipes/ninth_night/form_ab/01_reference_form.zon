@@ -1,0 +1,58 @@
+// THE FORM's A/B, RUN 1 - THE REFERENCE's OWN FORM (Dec 8; the ninth night's reading, flowmatching plan's journal:
+// its run A was not the reference's flow - it ran our chunked form and the rise goal, `KinematicFlowSettings`'
+// defaults). The Control Operators reference as its code trains it: a frame a sample (`chunk_frames` 1), the frame
+// itself the target (`projection_frames` 1), the path's point as it is (`path_scaling` false), no goal (every row's
+// dropped, `goal_drop_share` 1), 1,024 frames a batch (the reference's 2,048 does not fit the kit's activations:
+// `KitActivationsTooSmall` at its first start, 10:54 - the dry run's 64 rows could not see it). The same fourteen
+// takes and mirrors as the night's A, from nothing (V64), one hour by the phase's own clock (the count fixed from
+// its first updates' time; no `updates`).
+// THE QUESTION: at equal time, does the reference's form slide its feet less and stand more than ours?
+// THE NUMBERS: the curve every 15 minutes (`flow_curve.csv`: slip, jitter, hips), then the judge on the 24 rollouts
+// of 60 s (flowmatching_kinematic_character_plan.md, 0.1: T3 to T6).
+// THE BAR: none to pass - a comparison with run 2 (`02_our_form`) at the same minutes. The paper's own flow slides
+// 0.249 cm a frame raw (Table 1); the night's A, 0.92 after 3.6 h.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 1,
+                .curve_minutes = 15,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .timescale_spread = 0,
+                .fall_takes = .{ .count = 0 },
+                .network = .{
+                    .batch_rows = 1024,
+                    .chunk_frames = 1,
+                    .projection_frames = 1,
+                    .path_scaling = false,
+                    .goal_drop_share = 1,
+                },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

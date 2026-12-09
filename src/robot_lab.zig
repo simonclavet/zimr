@@ -952,6 +952,64 @@ pub fn goalGainProblem(network: character_flow_kit.KinematicFlowSettings) ?[]con
     return null;
 }
 
+/// THE STATES ASKED (robotgpu_plan.md KL; Simon, Dec 8: "a drop down for dancing or being on the ground and normal"):
+/// each frame of the takes given the state its body is in - normal, on the ground, dancing
+/// (`character_flow.writeBodyStates`, `lead_seconds` its look ahead) - in the flow's goal row, dropped with it
+/// (`network.goal_drop_share`), so that the one network roams free unasked and holds a state asked. The phase's
+/// rollouts are then asked in fours (`stateOfRollout`): free; normal held; dance held; and normal, the ground, then
+/// normal again, a third of the minute each (`switchFrames`). With the states on the rise goal is not written: the
+/// state alone asks a lying body up - normal - and the get-up probes asked to rise are asked normal. Off: no state
+/// written, every row's zero, the flow the free one it was.
+pub const BodyStates = struct {
+    on: bool = false,
+    lead_seconds: f32 = 1,
+
+    /// The longest look ahead taken: longer, and a frame is given the state of a later motion than its own.
+    pub const most_lead_seconds: f32 = 5;
+
+    /// The state rollout `rollout` is asked at its start: in fours, free, normal, dance, and normal (its switches
+    /// after, `switchFrames`). Null: free.
+    pub fn stateOfRollout(rollout: usize) ?character_flow.BodyState {
+        return switch (rollout % 4) {
+            0 => null,
+            1, 3 => .normal,
+            else => .dance,
+        };
+    }
+
+    /// Whether rollout `rollout` is asked the ground then normal again (`switchFrames`): every fourth, from the
+    /// fourth.
+    pub fn switchesState(rollout: usize) bool {
+        return rollout % 4 == 3;
+    }
+
+    /// The frames a switching rollout of `frame_count` frames is asked the ground, then normal again: at a third of
+    /// it and at two thirds.
+    pub fn switchFrames(frame_count: u32) [2]u32 {
+        return .{ frame_count / 3, 2 * (frame_count / 3) };
+    }
+
+    /// What makes the states impossible, naming their field - or null.
+    pub fn problem(states: BodyStates) ?[]const u8 {
+        const lead_is_valid: bool = isFinite(states.lead_seconds) and states.lead_seconds >= 0 and
+            states.lead_seconds <= most_lead_seconds;
+        if (!lead_is_valid) {
+            return comptimePrint("task.reference.flow.body_states.lead_seconds: 0 to {d}", .{most_lead_seconds});
+        }
+        return null;
+    }
+};
+
+/// A FLOW PHASE's SIZES (`FlowReference.night_sizes`): what lays its networks and its rollouts out in the kit's
+/// buffers - the settings a dry run makes small (`FlowReference.dryRun`).
+pub const FlowSizes = struct {
+    autoencoder: character_flow_kit.AutoencoderSettings,
+    chunk_code: character_flow_kit.ChunkCodeSettings,
+    network: character_flow_kit.KinematicFlowSettings,
+    rollouts: u32,
+    rollout_seconds: f32,
+};
+
 /// THE KINEMATIC FLOW's PHASE of a run whose reference is a flow's (`ReferenceMotion`):
 ///
 ///     the budget    `hours` of training on the device, for the autoencoder then the flow, each as many updates as
@@ -1013,6 +1071,10 @@ pub const FlowReference = struct {
     autoencoder: character_flow_kit.AutoencoderSettings = .{},
     chunk_code: character_flow_kit.ChunkCodeSettings = .{},
     network: character_flow_kit.KinematicFlowSettings = .{},
+    /// THE NIGHT's OWN SIZES, in a dry run's phase alone (`dryRun`; null in a recipe): its networks and rollouts as the
+    /// recipe set them before the dry run made them small - laid out beside the dry run's and checked against the
+    /// kit's buffers, so that the dry run refuses what the night's first start would (E15).
+    night_sizes: ?FlowSizes = null,
     /// THE DATA AT RANDOM SPEEDS: every window of frames both networks learn from - the autoencoder's pairs, the flow's
     /// frame before and its chunk - at every update, read as the motion played s times as fast - s = 1 + this spread
     /// times a standard normal kept within two of its deviations (`character_flow_kit.drawSpeed`): each later frame
@@ -1071,6 +1133,9 @@ pub const FlowReference = struct {
     /// rollouts and its curve's are free; the get-up probes' asked sets count down from each one's bar. A flow file
     /// trained before the goal (`start_from`) is read with the goal's inputs at zero, the goal learned from there.
     rise_goal: character_flow.RiseGoal = .{},
+    /// THE STATES ASKED (`BodyStates`): normal, on the ground, dancing - each frame's beside it in the goal row, the
+    /// phase's rollouts asked in fours. Off by default.
+    body_states: BodyStates = .{},
     /// THE FLOW KEPT BESIDE THE TRACKER for get-ups sampled from its own falls (`LiveGetUps`); none by default.
     live_getups: LiveGetUps = .{},
     /// THE GET-UPS BAKED AS WAYS: each rollout of the simulated falls asked to rise (`rise_goal`) that began lying and
@@ -1092,13 +1157,22 @@ pub const FlowReference = struct {
     pub const most_rollouts: u32 = 24;
 
     /// The phase at a dry run's size (`GenoRun.dryRun`): a few seconds of two small networks - the flow of two
-    /// layers, so that a layer's norm and its joined row are taken too - and the recipe's rollouts, two seconds each:
-    /// every step of the phase taken, at no cost, and a tracker after it given as many clips as the night's.
+    /// layers, so that a layer's norm and its joined row are taken too - and the recipe's rollouts at the recipe's own
+    /// length (E12): every step of the phase taken, at little cost, each rollout's chain as long as the night's - a
+    /// chain that leaves the takes after its fifteenth chunk is seen, where two seconds held fifteen (F17) - and a
+    /// tracker after it given the night's clips.
     pub fn dryRun(flow: FlowReference) FlowReference {
         var dry: FlowReference = flow;
-        // A phase that only samples a file's flow stays one.
+        // The night's own sizes kept, to be laid out beside the dry run's (E15).
+        dry.night_sizes = .{
+            .autoencoder = flow.autoencoder,
+            .chunk_code = flow.chunk_code,
+            .network = flow.network,
+            .rollouts = flow.rollouts,
+            .rollout_seconds = flow.rollout_seconds,
+        };
+        // A phase that only samples a file's flow stays one. Its rollouts keep the recipe's length (E12).
         dry.hours = if (flow.hours > 0) 0.002 else 0;
-        dry.rollout_seconds = 2;
         dry.autoencoder.hidden_width = @min(flow.autoencoder.hidden_width, 32);
         dry.autoencoder.latent_width = @min(flow.autoencoder.latent_width, 16);
         dry.autoencoder.batch_pairs = @min(flow.autoencoder.batch_pairs, 32);
@@ -1147,6 +1221,20 @@ pub const FlowReference = struct {
             dry.live_getups.still_turning_speed = 1.0e6;
         }
         return dry;
+    }
+
+    /// The phase at its night's own sizes (`night_sizes`) in place of a dry run's small ones - itself where it has
+    /// none: what a dry run lays out beside its own to know the night fits the kit's buffers (E15).
+    pub fn atNightSizes(flow: FlowReference) FlowReference {
+        const sizes: FlowSizes = flow.night_sizes orelse return flow;
+        var night: FlowReference = flow;
+        night.autoencoder = sizes.autoencoder;
+        night.chunk_code = sizes.chunk_code;
+        night.network = sizes.network;
+        night.rollouts = sizes.rollouts;
+        night.rollout_seconds = sizes.rollout_seconds;
+        night.night_sizes = null;
+        return night;
     }
 
     /// What makes this phase impossible, naming its field - or null.
@@ -1211,6 +1299,9 @@ pub const FlowReference = struct {
             return "task.reference.flow.timescale_spread: 0 (the data's speed alone) to 0.25";
         }
         if (flow.fall_takes.problem()) |why| {
+            return why;
+        }
+        if (flow.body_states.problem()) |why| {
             return why;
         }
         // The chosen takes: in the chunk code's space alone, whose statistics are measured on the takes' windows
@@ -1332,11 +1423,12 @@ pub const FlowLog = struct {
 /// (`rollout_NN`): its motion as the flow made it, raw (smoothing 0, the feet free), and as the tracker gets it (the
 /// rollouts' smoothing, the feet locked if they are); then the same two over every rollout (`rollouts`). Each line:
 /// the smoothing and whether the feet were locked; the frames measured; a planted toe's slip a frame and the share of
-/// the toes' frames planted; the joints' change of velocity a frame (the jitter); the hips' lowest and highest. The
-/// paper's measures are the raw motion's.
+/// the toes' frames planted; the joints' change of velocity a frame (the jitter); the hips' lowest and highest; then,
+/// since Dec 8, the toes' slip by their height a toe-frame and the share they stand planted by it - no contact flag
+/// read (`MotionMeasures.heightSlipCentimetres`). The paper's measures are the raw motion's.
 pub const FlowMeasuresLog = struct {
-    pub const header: []const u8 =
-        "motion,smoothing,feet_locked,frames,foot_slip_cm,contact_share,jitter_cm,lowest_hips_m,highest_hips_m\n";
+    pub const header: []const u8 = "motion,smoothing,feet_locked,frames,foot_slip_cm,contact_share,jitter_cm," ++
+        "lowest_hips_m,highest_hips_m,height_slip_cm,height_planted_share\n";
 };
 
 /// THE FLOW's GET-UPS (`RunFile.flow_getups` from the takes' lying frames, `RunFile.flow_fall_getups` from simulated
@@ -1363,16 +1455,29 @@ pub const FlowGetUpsLog = struct {
 };
 
 /// THE FLOW's CHECKPOINT RECORD (`RunFile.flow_resume`, `FlowReference.checkpoint_minutes`): the phase's minutes - its
-/// starts' together - when both networks were last written while the flow trained. Written after the networks, so a
-/// record always has its networks beside it.
+/// starts' together - when both networks were last written while the flow trained, and where its schedule stood: the
+/// flow's updates taken (`updates`) and the count its rate fell to zero over (`planned`), so that a start after one
+/// ended goes on from that update, its rate where it stood - and takes none once they are equal (E9; robotgpu_plan.md
+/// F15: the eighth night's resumes began the schedule again at its peak). A record written before E9 has neither, 0:
+/// its schedule is begun again, as it was. Written after the networks, so a record always has its networks beside it.
 pub const FlowResume = struct {
     minutes: f32,
+    updates: u32 = 0,
+    planned: u32 = 0,
 
-    /// The record's text, `.{ .minutes = ... }`, into `buffer`.
+    /// The record's text, `.{ .minutes = ..., .updates = ..., .planned = ... }`, into `buffer`.
     pub fn text(record: FlowResume, buffer: []u8) []const u8 {
-        // Cannot fail: a number's line is short.
-        return bufPrint(buffer, ".{{ .minutes = {d:.3} }}\n", .{record.minutes}) catch
-            panicf(@src(), "a checkpoint's record too long", .{});
+        // Cannot fail: three numbers' line is short.
+        return bufPrint(buffer, ".{{ .minutes = {d:.3}, .updates = {d}, .planned = {d} }}\n", .{
+            record.minutes,
+            record.updates,
+            record.planned,
+        }) catch panicf(@src(), "a checkpoint's record too long", .{});
+    }
+
+    /// Whether the record says where the schedule stood (written since E9): a count planned, the updates within it.
+    pub fn hasSchedule(record: FlowResume) bool {
+        return record.planned > 0 and record.updates <= record.planned;
     }
 
     /// A record from its file's text; null when the text is not one. `gpa` is the parser's working memory, freed
@@ -1386,7 +1491,9 @@ pub const FlowResume = struct {
             .diagnostics = &diagnostics,
         };
         const record: FlowResume = std.zon.parse.fromSlice(FlowResume, options) catch return null;
-        const is_valid: bool = isFinite(record.minutes) and record.minutes > 0;
+        const has_minutes: bool = isFinite(record.minutes) and record.minutes > 0;
+        const has_no_schedule: bool = record.planned == 0 and record.updates == 0;
+        const is_valid: bool = has_minutes and (has_no_schedule or record.hasSchedule());
         return if (is_valid) record else null;
     }
 };
@@ -5842,6 +5949,9 @@ pub const RunFile = enum {
     autoencoder_log,
     /// The flow's rollouts measured beside the takes it learned, once they are made (`FlowMeasuresLog`).
     flow_measures,
+    /// The states the phase's rollouts were asked, stretch by stretch (`BodyStates`): rollout, first frame, end
+    /// frame, state - where the states are on.
+    flow_states,
     /// The flow's quality curve as it trains (`FlowCurveLog`).
     flow_curve,
     /// How well the flow's latent rebuilds the takes (`LatentFitLog`).
@@ -5895,6 +6005,9 @@ pub const RunFile = enum {
     /// THE KEPT FLOW's BIND CAPTURE (`KeptFlow.encodeBind`): the takes' first frame on their own skeleton, through
     /// which a body's pose is read (`robot_geno.flowPoseOfRagdoll`).
     kept_flow_bind,
+    /// THE PAGE's FILE (`PageFlowFile`): the run's flow, its kept flow and both networks in bfloat16, in one file -
+    /// what a page samples the flow from on the phone's own GPU. Written by `geno_trainer --keep-flow`.
+    page_flow,
 
     /// The largest run file a reader takes in: a log of a few weeks of batches, weights many times over.
     pub const most_bytes: usize = 64 << 20;
@@ -5923,6 +6036,7 @@ pub const RunFile = enum {
             .flow_log => "flow_log.csv",
             .autoencoder_log => "autoencoder_log.csv",
             .flow_measures => "flow_measures.csv",
+            .flow_states => "flow_states.csv",
             .flow_curve => "flow_curve.csv",
             .latent_fit => "latent_fit.csv",
             .flow_display => "flow_display.csv",
@@ -5942,6 +6056,7 @@ pub const RunFile = enum {
             .chosen_getups => "chosen_getups",
             .kept_flow => "flow_kept.zon",
             .kept_flow_bind => "flow_bind.bvh",
+            .page_flow => "flow_page.zflow",
         };
     }
 
@@ -5960,6 +6075,7 @@ pub const RunFile = enum {
             .flow_log,
             .autoencoder_log,
             .flow_measures,
+            .flow_states,
             .flow_curve,
             .latent_fit,
             .flow_display,
@@ -5988,6 +6104,7 @@ pub const RunFile = enum {
             .chosen_getups,
             .kept_flow,
             .kept_flow_bind,
+            .page_flow,
             => false,
         };
     }
@@ -6190,6 +6307,10 @@ pub const TrainerExit = enum(u8) {
     /// each is on the console.
     digits_apart = 5,
 
+    /// The code a program that aborts ends with on Windows (`std.process.abort`): the trainer's panics - an assert, an
+    /// unreachable, a bound broken - end so, their trace on the console. None of the trainer's own exits.
+    pub const aborted_code: u8 = 3;
+
     pub fn code(exit: TrainerExit) u8 {
         return @backingInt(exit);
     }
@@ -6234,6 +6355,10 @@ pub const StartVerdict = enum {
     /// Exit 2, the status naming the run's own failure - a number no longer finite, a tripwire. Started again it
     /// would fail again from the state it saved: the next run.
     failed_itself,
+    /// Exit 3 (`TrainerExit.aborted_code`): the trainer aborted - a panic, its trace in its console - whatever its
+    /// status still says. The run's own fault, met again from the state it saved: the next run, never started again
+    /// (robotgpu_plan.md E11; the eighth night's 01 was started again three times, F14).
+    panicked,
     /// Any other end - exit 2 with the status still training (the device lost, a file that could not be written),
     /// a crash, a signal, a trainer ended by the queue for its silence: the machine's fault rather than the run's.
     /// The same run again after a wait, a few times at most.
@@ -6245,6 +6370,10 @@ pub const StartVerdict = enum {
 /// trainer never gives is the machine's fault, as is a failure whose status does not name the run's own.
 pub fn startVerdict(exit_code: ?u8, state_after: ?RunState) StartVerdict {
     const code: u8 = exit_code orelse return .failed_machine;
+    const has_aborted: bool = code == TrainerExit.aborted_code;
+    if (has_aborted) {
+        return .panicked;
+    }
     const exit: TrainerExit = TrainerExit.fromCode(code) orelse return .failed_machine;
     return switch (exit) {
         .finished => if (state_after == .stopped) .stopped else .finished,
@@ -8003,14 +8132,70 @@ test "startVerdict: each exit with the state after it - a run's own failure kept
         // The device lost while training: the status still says it trains.
         .{ .exit_code = 2, .state_after = .training, .verdict = .failed_machine },
         .{ .exit_code = 2, .state_after = null, .verdict = .failed_machine },
-        // An abort on Windows, an access violation's low byte, a signal or the queue's own ending.
-        .{ .exit_code = 3, .state_after = .training, .verdict = .failed_machine },
+        // An abort on Windows - a panic, the run's own (E11) - whatever its status still says.
+        .{ .exit_code = 3, .state_after = .training, .verdict = .panicked },
+        .{ .exit_code = 3, .state_after = null, .verdict = .panicked },
+        // An access violation's low byte, a signal or the queue's own ending.
         .{ .exit_code = 5, .state_after = .training, .verdict = .failed_machine },
         .{ .exit_code = null, .state_after = .training, .verdict = .failed_machine },
     };
     for (cases) |case| {
         try expectEqual(case.verdict, startVerdict(case.exit_code, case.state_after));
     }
+}
+
+test "startVerdict: a trainer that aborts is never the machine's fault - a panic is not started again (E11)" {
+    // THE EIGHTH NIGHT's 01 asserted (`normalize3` of no length, robotgpu_plan.md F14), and its queue read the abort's
+    // exit - 3, on Windows - as the machine's: it started the run again three times more, each start meeting the
+    // assert again from the state the run had saved, and the night's hours after it went with them. A panic is the
+    // run's own, whatever its status still says.
+    try expect(startVerdict(3, .training) != .failed_machine);
+    try expect(startVerdict(3, null) != .failed_machine);
+}
+
+test "FlowResume: the record keeps where the schedule stood, and an older one reads as a schedule begun again (E9)" {
+    // THE EIGHTH NIGHT's RESUMES began the flow's schedule again at its peak (robotgpu_plan.md F15): the record held
+    // the phase's minutes alone. Its text now carries the update and the count, and reads back to the same three.
+    var buffer: [96]u8 = undefined;
+    const written: FlowResume = .{ .minutes = 95.5, .updates = 52_000, .planned = 120_000 };
+    const source: [:0]u8 = try testing_allocator.dupeSentinel(u8, written.text(&buffer), 0);
+    defer testing_allocator.free(source);
+    const read: FlowResume = FlowResume.parse(testing_allocator, source) orelse return error.TestUnexpectedResult;
+    try expectEqual(written.updates, read.updates);
+    try expectEqual(written.planned, read.planned);
+    try expect(read.hasSchedule());
+    // A record from before: minutes alone - read, no schedule in it.
+    const old: FlowResume = FlowResume.parse(testing_allocator, ".{ .minutes = 33.0 }\n") orelse
+        return error.TestUnexpectedResult;
+    try expect(!old.hasSchedule());
+    // Past its own count, or a count of none beside updates: not a record.
+    try expect(FlowResume.parse(testing_allocator, ".{ .minutes = 3.0, .updates = 9, .planned = 8 }\n") == null);
+    try expect(FlowResume.parse(testing_allocator, ".{ .minutes = 3.0, .updates = 9 }\n") == null);
+}
+
+test "a flow's dry run: small networks, its rollouts the night's in count and length, the night's sizes kept (E12)" {
+    // A DRY RUN ROLLED TWO SECONDS (robotgpu_plan.md F17): fifteen chunks of a chain the night rolls for 150, so a
+    // chain that left the takes after its fifteenth was never seen. Its rollouts now keep the recipe's count and length
+    // (E12) while its networks come down, and it keeps the night's own sizes to lay out beside its own (E15).
+    const night: FlowReference = .{ .rollouts = 24, .rollout_seconds = 60 };
+    const dry: FlowReference = night.dryRun();
+    try expectEqual(night.rollouts, dry.rollouts);
+    try expectEqual(night.rollout_seconds, dry.rollout_seconds);
+    const dry_flow_is_small: bool = dry.network.hidden_width <= 64 and dry.network.depth <= 2 and
+        dry.network.batch_rows <= 64;
+    try expect(dry_flow_is_small);
+    try expectEqual(@as(?[]const u8, null), dry.problem());
+    // The night's sizes kept by the dry run, and laid out again from it (E15); a recipe's phase has none, and is its
+    // own night.
+    const sizes: FlowSizes = dry.night_sizes orelse return error.TestUnexpectedResult;
+    try expectEqual(night.network.batch_rows, sizes.network.batch_rows);
+    const night_again: FlowReference = dry.atNightSizes();
+    try expectEqual(night.network.hidden_width, night_again.network.hidden_width);
+    try expectEqual(night.network.depth, night_again.network.depth);
+    try expectEqual(night.network.batch_rows, night_again.network.batch_rows);
+    try expect(night_again.night_sizes == null);
+    try expect(night.night_sizes == null);
+    try expectEqual(night.network.hidden_width, night.atNightSizes().network.hidden_width);
 }
 
 test "Tripwire: a run learning as it should fires none; each miss fires its own, in the table's order" {
@@ -16777,15 +16962,24 @@ pub const KeptFlow = struct {
         return kept.risen_readings[nearest.place].rise_seconds;
     }
 
-    /// THE KEPT FLOW AS ITS FILE's TEXT (`KeptFlowFile`, `RunFile.kept_flow`): every number but the networks' weights,
-    /// which the run's flow file holds (`RunFile.flow_networks`), and the bind capture, a capture of its own
-    /// (`encodeBind`). Of the takes in their leading axes, the risen rows' points alone, in the risen rows' order: all
-    /// that a live start's asked rise is read from. Memory: the text with `gpa`, the caller's; scratch freed before the
-    /// return.
+    /// THE KEPT FLOW AS ITS FILE's TEXT (`KeptFlowFile`, `RunFile.kept_flow`): its record (`fileRecord`) as ZON.
+    /// Memory: the text with `gpa`, the caller's; scratch freed before the return.
     pub fn encodeFile(kept: *const KeptFlow, gpa: Allocator) ![]u8 {
         var arena_state: ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
-        const arena: Allocator = arena_state.allocator();
+        const file: KeptFlowFile = try kept.fileRecord(arena_state.allocator());
+        var text: Io.Writer.Allocating = .init(gpa);
+        errdefer text.deinit();
+        try std.zon.stringify.serialize(file, .{}, &text.writer);
+        return text.toOwnedSlice();
+    }
+
+    /// THE KEPT FLOW AS ITS FILE's RECORD (`KeptFlowFile`): every number but the networks' weights, which the run's
+    /// flow file holds (`RunFile.flow_networks`), and the bind capture, a capture of its own (`encodeBind`). Of the
+    /// takes in their leading axes, the risen rows' points alone, in the risen rows' order: all that a live start's
+    /// asked rise is read from. What the kept flow's file writes (`encodeFile`), and the page's file holds
+    /// (`PageFlowFile`). Memory: its lists the kept's own, or in `arena`.
+    pub fn fileRecord(kept: *const KeptFlow, arena: Allocator) !KeptFlowFile {
         const axis_count: usize = kept.projection.axis_count;
         const risen_points: []f32 = try arena.alloc(f32, kept.risen_rows.len * axis_count);
         for (kept.risen_rows, 0..) |row, place| {
@@ -16828,10 +17022,7 @@ pub const KeptFlow = struct {
             },
             .audit = kept.audit,
         };
-        var text: Io.Writer.Allocating = .init(gpa);
-        errdefer text.deinit();
-        try std.zon.stringify.serialize(file, .{}, &text.writer);
-        return text.toOwnedSlice();
+        return file;
     }
 
     /// The bind capture as a BVH file's text (`RunFile.kept_flow_bind`), the caller's.
@@ -16844,12 +17035,10 @@ pub const KeptFlow = struct {
         description: []const u8,
     };
 
-    /// A KEPT FLOW READ BACK from its file's text (`encodeFile`) and its bind capture's (`encodeBind`): the pose
-    /// statistics' layout and the pose weights made again from the prepared skeleton, as the trainer made them; the
-    /// projection holding the risen rows' points alone, the risen rows numbered in order; the networks' weights empty -
-    /// the caller's to read from the run's flow file, laid out as its sampler lays them (`LiveFlow`). A text that is
-    /// not a kept flow's fails with `error.ParseZon`, the parser's description in `failure`. Memory: the kept with
-    /// `gpa`, freed by `deinit`; `arena` holds the parser's slices and a failure's description, the caller's.
+    /// A KEPT FLOW READ BACK from its file's text (`encodeFile`) and its bind capture's (`encodeBind`), as its record
+    /// makes it (`ofRecord`). A text that is not a kept flow's fails with `error.ParseZon`, the parser's description in
+    /// `failure`. Memory: the kept with `gpa`, freed by `deinit`; `arena` holds the parser's slices and a failure's
+    /// description, the caller's.
     pub fn decode(
         gpa: Allocator,
         arena: Allocator,
@@ -16870,6 +17059,19 @@ pub const KeptFlow = struct {
             }
             return err;
         };
+        return ofRecord(gpa, file, bind_source);
+    }
+
+    /// A KEPT FLOW MADE FROM ITS RECORD (`fileRecord`) and its bind capture's text (`encodeBind`): the pose
+    /// statistics' layout and the pose weights made again from the prepared skeleton, as the trainer made them; the
+    /// projection holding the risen rows' points alone, the risen rows numbered in order; the networks' weights empty -
+    /// the caller's to read from the run's flow file, or the page's (`PageFlowFile`), laid out as its sampler lays them
+    /// (`LiveFlow.readNetworks`). Memory: the kept with `gpa`, freed by `deinit`; nothing of `file` kept.
+    pub fn ofRecord(
+        gpa: Allocator,
+        file: KeptFlowFile,
+        bind_source: []const u8,
+    ) !KeptFlow {
         var take_skeleton: character_flow.Skeleton = try file.take_skeleton.toSkeleton(gpa);
         errdefer take_skeleton.deinit(gpa);
         var prepared_skeleton: character_flow.Skeleton = try file.prepared_skeleton.toSkeleton(gpa);
@@ -16922,6 +17124,134 @@ pub const KeptFlow = struct {
             .audit = file.audit,
         };
         return kept;
+    }
+};
+
+/// THE PAGE's FILE (KL5.2, `RunFile.page_flow`): a run's flow for a page that samples it on the phone's own GPU - one
+/// file, picked once from the phone's downloads, which `geno_trainer --keep-flow` writes beside the kept flow:
+///
+///     the file       "ZFLOWPG1" | the head's length, the head | the bind's length, the bind | the networks
+///     the head       ZON (`Head`): the run's flow as its recipe set it (`FlowReference`: the space, the networks'
+///                    shapes, the noise, the goal) and its kept flow's record (`KeptFlowFile`, `KeptFlow.fileRecord`)
+///     the bind       the kept flow's bind capture, a BVH file's text (`KeptFlow.encodeBind`)
+///     the networks   the kept flow's two networks as a network file in bfloat16 (`kit_mlp.NetworkFile`,
+///                    `LiveFlow.encodeNetworks`): the blocks `LiveFlow.readNetworks` reads, to the file's end
+///
+/// Every length a u32, little-endian. The frame latent's reference networks are 65 MB so, where the run's flow file
+/// holds 131 MB: each weight the nearest bfloat16 to the trainer's, within 2^-8 of itself.
+pub const PageFlowFile = struct {
+    pub const magic: *const [8]u8 = "ZFLOWPG1";
+
+    /// The head: the run's flow and its kept flow's record.
+    pub const Head = struct {
+        flow: FlowReference,
+        kept: KeptFlowFile,
+    };
+
+    /// A page's file read (`decode`): the run's flow, its slices in the arena `decode` was given; the kept flow, its
+    /// networks' weights empty - the caller's to read from `network_bytes` (`LiveFlow.readNetworks`), a slice of the
+    /// file's bytes.
+    pub const Read = struct {
+        flow: FlowReference,
+        kept: KeptFlow,
+        network_bytes: []const u8,
+    };
+
+    /// THE FILE's BYTES for `flow` and `kept`, the networks' file after them as it is (`network_bytes`,
+    /// `LiveFlow.encodeNetworks`). Memory: with `gpa`, the caller's; scratch freed before the return.
+    pub fn encode(
+        gpa: Allocator,
+        flow: FlowReference,
+        kept: *const KeptFlow,
+        network_bytes: []const u8,
+    ) ![]u8 {
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        const head: Head = .{ .flow = flow, .kept = try kept.fileRecord(arena) };
+        var head_text: Io.Writer.Allocating = .init(arena);
+        // The serializer checks at compile time that every field can be written, walking the flow's settings through
+        // their nested structs - more than the default thousand branches, as a run's (`GenoRun.write`).
+        @setEvalBranchQuota(10_000);
+        try std.zon.stringify.serialize(head, .{}, &head_text.writer);
+        const head_bytes: []const u8 = try head_text.toOwnedSlice();
+        const bind_bytes: []const u8 = try kept.encodeBind(arena);
+        const length_bytes: usize = @sizeOf(u32);
+        const lengths_and_magic: usize = magic.len + 2 * length_bytes;
+        const byte_count: usize = lengths_and_magic + head_bytes.len + bind_bytes.len + network_bytes.len;
+        const bytes: []u8 = try gpa.alloc(u8, byte_count);
+        @memcpy(bytes[0..magic.len], magic);
+        var at: usize = magic.len;
+        at = writeRun(bytes, at, head_bytes);
+        at = writeRun(bytes, at, bind_bytes);
+        @memcpy(bytes[at..][0..network_bytes.len], network_bytes);
+        return bytes;
+    }
+
+    /// `run`'s length, then `run`, written at `at`; where the next thing goes.
+    fn writeRun(bytes: []u8, at: usize, run: []const u8) usize {
+        const run_length: u32 = @intCast(run.len);
+        writeInt(u32, bytes[at..][0..4], run_length, .little);
+        const run_at: usize = at + @sizeOf(u32);
+        @memcpy(bytes[run_at..][0..run.len], run);
+        return run_at + run.len;
+    }
+
+    /// The run of `bytes` at `at.*` - its length, then itself - and `at.*` moved past it; null where it runs past the
+    /// end.
+    fn takeRun(bytes: []const u8, at: *usize) ?[]const u8 {
+        const length_bytes: usize = @sizeOf(u32);
+        const has_length: bool = bytes.len - at.* >= length_bytes;
+        if (!has_length) {
+            return null;
+        }
+        const run_length: usize = readInt(u32, bytes[at.*..][0..4], .little);
+        const run_at: usize = at.* + length_bytes;
+        const has_run: bool = bytes.len - run_at >= run_length;
+        if (!has_run) {
+            return null;
+        }
+        at.* = run_at + run_length;
+        return bytes[run_at..][0..run_length];
+    }
+
+    /// A PAGE's FILE READ BACK (`encode`): its head parsed - a head that is not a page's fails with `error.ParseZon`,
+    /// the parser's description in `failure` - and the kept flow made from its record and its bind
+    /// (`KeptFlow.ofRecord`). Bytes not of this layout fail with `error.NotAPageFlowFile`; the networks are the
+    /// caller's to read, laid out as its sampler lays them (`LiveFlow.readNetworks`), which refuses any but a network
+    /// file running to the end. Memory: the kept with `gpa`, freed by its `deinit`; the flow's slices, the parser's
+    /// and a failure's description in `arena`.
+    pub fn decode(
+        gpa: Allocator,
+        arena: Allocator,
+        bytes: []const u8,
+        failure: *KeptFlow.ParseFailure,
+    ) !Read {
+        const has_magic: bool = bytes.len >= magic.len and eql(u8, bytes[0..magic.len], magic);
+        if (!has_magic) {
+            return error.NotAPageFlowFile;
+        }
+        var at: usize = magic.len;
+        const head_bytes: []const u8 = takeRun(bytes, &at) orelse return error.NotAPageFlowFile;
+        const bind_bytes: []const u8 = takeRun(bytes, &at) orelse return error.NotAPageFlowFile;
+        const network_bytes: []const u8 = bytes[at..];
+        const head_source: [:0]const u8 = try arena.dupeSentinel(u8, head_bytes, 0);
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        const head: Head = std.zon.parse.fromSlice(Head, .{
+            .gpa = gpa,
+            .arena = arena,
+            .source = head_source,
+            .diagnostics = &diagnostics,
+        }) catch |err| {
+            if (err == error.ParseZon) {
+                const described: std.zon.parse.Diagnostics.Formatter = diagnostics.fmt("the page file's head");
+                failure.description = allocPrint(arena, "{f}", .{described}) catch "unreadable";
+            }
+            return err;
+        };
+        const kept: KeptFlow = try .ofRecord(gpa, head.kept, bind_bytes);
+        const read: Read = .{ .flow = head.flow, .kept = kept, .network_bytes = network_bytes };
+        return read;
     }
 };
 
@@ -17105,9 +17435,27 @@ pub fn LiveFlow(comptime M: type) type {
             live_flow.* = undefined;
         }
 
-        /// THE KEPT FLOW's NETWORKS READ from the bytes of the run's flow file (`RunFile.flow_networks`) into `kept`,
-        /// whose weights were empty (`KeptFlow.decode`): each block by its name in the recipe's space
-        /// (`FlowBlockNames`), laid out as this sampler lays its networks for `flow`. A file that is not one of
+        /// THE TWO NETWORKS LAID OUT FOR THEIR SHAPES alone (`readNetworks`, `encodeNetworks`), on a layout of their
+        /// own, as the recipe's `flow` lays them for `kept`'s pose - at least one get-up side by side: a recipe that
+        /// keeps no live get-ups has a batch of none, and a network's weights are shaped alike at any batch
+        /// (`Layout.weightCounts`). Memory: the networks' layer lists in `arena`.
+        fn layForShapes(
+            arena: Allocator,
+            kept: *const KeptFlow,
+            flow: FlowReference,
+        ) !Layout {
+            var layout: kit_mlp.KitLayout = .{};
+            var shaped: FlowReference = flow;
+            shaped.live_getups.batch = @max(flow.live_getups.batch, 1);
+            const frame_seconds: f32 = kept.pose_statistics.frame_seconds;
+            const pose_width: u32 = @intCast(kept.pose_statistics.layout.width());
+            return .lay(arena, &layout, pose_width, frame_seconds, shaped);
+        }
+
+        /// THE KEPT FLOW's NETWORKS READ from the bytes of the run's flow file (`RunFile.flow_networks`), or of the
+        /// page's (`PageFlowFile`, in bfloat16 - each weight widened), into `kept`, whose weights were empty
+        /// (`KeptFlow.decode`, `KeptFlow.ofRecord`): each block by its name in the recipe's space (`FlowBlockNames`),
+        /// laid out as this sampler lays its networks for `flow` (`layForShapes`). A file that is not one of
         /// networks, or holds no block of the name, or one shaped otherwise, fails with `kit_mlp.NetworkFile`'s error:
         /// a file is never poured into networks shaped otherwise. Memory: the weights with `gpa`, the kept's, freed by
         /// its `deinit`; the empty ones it held freed; the layout's scratch freed before the return.
@@ -17119,10 +17467,7 @@ pub fn LiveFlow(comptime M: type) type {
         ) !void {
             var arena_state: ArenaAllocator = .init(gpa);
             defer arena_state.deinit();
-            var layout: kit_mlp.KitLayout = .{};
-            const frame_seconds: f32 = kept.pose_statistics.frame_seconds;
-            const pose_width: u32 = @intCast(kept.pose_statistics.layout.width());
-            const laid: Layout = try .lay(arena_state.allocator(), &layout, pose_width, frame_seconds, flow);
+            const laid: Layout = try layForShapes(arena_state.allocator(), kept, flow);
             const counts: [2]usize = laid.weightCounts();
             const autoencoder_weights: []f32 = try gpa.alloc(f32, counts[0]);
             errdefer gpa.free(autoencoder_weights);
@@ -17149,6 +17494,56 @@ pub fn LiveFlow(comptime M: type) type {
             gpa.free(kept.networks.flow_weights);
             kept.networks.autoencoder_weights = autoencoder_weights;
             kept.networks.flow_weights = flow_weights;
+        }
+
+        /// THE KEPT FLOW's NETWORKS AS A FILE (`kit_mlp.NetworkFile`), its numbers in `format`: what `readNetworks`
+        /// reads - each network's weights a block by its name in the recipe's space (`FlowBlockNames`), shaped as this
+        /// sampler lays it out for `flow`. Weights of another count than the layout's are refused with
+        /// `error.BlockShapeDiffers`, as a file of them would be. Memory: the bytes with `gpa`, the caller's; the
+        /// layout's scratch freed before the return.
+        pub fn encodeNetworks(
+            gpa: Allocator,
+            kept: *const KeptFlow,
+            flow: FlowReference,
+            format: kit_mlp.NetworkFile.NumberFormat,
+        ) ![]u8 {
+            var arena_state: ArenaAllocator = .init(gpa);
+            defer arena_state.deinit();
+            const laid: Layout = try layForShapes(arena_state.allocator(), kept, flow);
+            const counts: [2]usize = laid.weightCounts();
+            const autoencoder_weights: []const f32 = kept.networks.autoencoder_weights;
+            const flow_weights: []const f32 = kept.networks.flow_weights;
+            const counts_fit: bool = autoencoder_weights.len == counts[0] and flow_weights.len == counts[1];
+            if (!counts_fit) {
+                return error.BlockShapeDiffers;
+            }
+            const names: FlowBlockNames = .{};
+            const NetworkFile = kit_mlp.NetworkFile;
+            switch (laid) {
+                .frame_latent => |sampler| {
+                    const autoencoder_shape: [4]u32 = sampler.autoencoder.weightShape();
+                    const flow_shape: [7]u32 = sampler.kinematic_flow.weightShape();
+                    const blocks = [2]NetworkFile.Block{
+                        .{ .name = names.autoencoder, .shape = &autoencoder_shape, .numbers = autoencoder_weights },
+                        .{ .name = names.flow, .shape = &flow_shape, .numbers = flow_weights },
+                    };
+                    return NetworkFile.encodeAs(gpa, &blocks, format);
+                },
+                .chunk_code => |sampler| {
+                    const autoencoder_shape: [5]u32 = sampler.autoencoder.weightShape();
+                    const flow_shape: [9]u32 = sampler.code_flow.weightShape();
+                    const autoencoder_block: NetworkFile.Block = .{
+                        .name = names.chunk_autoencoder,
+                        .shape = &autoencoder_shape,
+                        .numbers = autoencoder_weights,
+                    };
+                    const blocks = [2]NetworkFile.Block{
+                        autoencoder_block,
+                        .{ .name = names.code_flow, .shape = &flow_shape, .numbers = flow_weights },
+                    };
+                    return NetworkFile.encodeAs(gpa, &blocks, format);
+                },
+            }
         }
 
         /// The frames of each get-up: the start's and `seconds` of them after it.
@@ -17195,13 +17590,11 @@ pub fn LiveFlow(comptime M: type) type {
         /// vectors (a body's read into the flow's space, `robot_geno.flowPoseOfRagdoll`) - each asked to rise in its
         /// `rise_seconds` (`character_flow.RiseGoal.ofSeconds`, counted down a frame's time each frame), sampled side
         /// by side under fresh noise drawn from `random` and read back into `out_poses` ([frame][rollout][number],
-        /// `frameCount` frames of the batch), as the probes' rollouts are. In the frame latent each pose is encoded and
-        /// normalised into its start, and the latents drawn are decoded after; in the chunk code each pose is its start
-        /// as it is - the get-up's first frame the body's own pose exactly - and each chunk's code is decoded as it is
-        /// drawn. A caller with a stream of its own - the trainer's live probe, which samples on another thread's
-        /// behalf, a seed an ask - draws under it, and leaves the sampler's stream as the live get-ups left it. With
-        /// `out_noise` (`noiseFloats`), the noise the batch was drawn under is kept there: the trainer keeps each
-        /// chosen get-up's beside it (`ChosenNoise`). Memory: scratch from `gpa`, freed before the return.
+        /// `frameCount` frames of the batch), as the probes' rollouts are (`spaceStartsOf`, `sampleFromSpace`). A
+        /// caller with a stream of its own - the trainer's live probe, which samples on another thread's behalf, a
+        /// seed an ask - draws under it, and leaves the sampler's stream as the live get-ups left it. With `out_noise`
+        /// (`noiseFloats`), the noise the batch was drawn under is kept there: the trainer keeps each chosen get-up's
+        /// beside it (`ChosenNoise`). Memory: scratch from `gpa`, freed before the return.
         pub fn sampleGetUpsUnder(
             live_flow: *Self,
             gpa: Allocator,
@@ -17223,44 +17616,109 @@ pub fn LiveFlow(comptime M: type) type {
             const goal_starts: []f32 = try gpa.alloc(f32, batch * goal_width);
             defer gpa.free(goal_starts);
             for (rise_seconds, 0..) |seconds, rollout| {
-                const goal_numbers: *[character_flow.RiseGoal.width]f32 =
-                    goal_starts[rollout * goal_width ..][0..character_flow.RiseGoal.width];
-                goal_numbers.* = rise_goal.ofSeconds(seconds);
+                const goal_numbers: *[character_flow.FlowGoal.width]f32 =
+                    goal_starts[rollout * goal_width ..][0..character_flow.FlowGoal.width];
+                goal_numbers.* = character_flow.FlowGoal.ofRise(rise_goal.ofSeconds(seconds));
             }
             const frame_seconds: f32 = live_flow.kept.pose_statistics.frame_seconds;
             const goals: character_flow_kit.RolloutGoals = .{
                 .starts = goal_starts,
                 .countdown_step = rise_goal.countdownStep(frame_seconds),
             };
+            const starts: []f32 = try gpa.alloc(f32, batch * live_flow.spaceWidth());
+            defer gpa.free(starts);
+            try live_flow.spaceStartsOf(gpa, pipe, start_poses, starts);
+            const noise: []f32 = try gpa.alloc(f32, live_flow.noiseFloats());
+            defer gpa.free(noise);
+            live_flow.drawNoise(random, noise);
+            try live_flow.sampleFromSpace(gpa, pipe, starts, goals, noise, out_poses, null);
+            keepNoise(noise, out_noise);
+        }
+
+        /// The numbers of a rollout's start in the flow's space (`spaceStartsOf`): a latent's in the frame latent, a
+        /// pose's in the chunk code.
+        pub fn spaceWidth(live_flow: *const Self) usize {
+            return switch (live_flow.laid) {
+                .frame_latent => |sampler| sampler.kinematic_flow.frame_width,
+                .chunk_code => live_flow.kept.pose_statistics.layout.width(),
+            };
+        }
+
+        /// THE STARTS IN THE FLOW's SPACE, one for each of `start_poses` (a batch's worth of normalised poses), into
+        /// `out_starts` (`spaceWidth` numbers a rollout): in the frame latent each pose encoded and its latent
+        /// normalised; in the chunk code each pose as it is - the rollout's first frame the pose itself. Memory:
+        /// scratch from `gpa`, freed before the return.
+        pub fn spaceStartsOf(
+            live_flow: *Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            start_poses: []const f32,
+            out_starts: []f32,
+        ) !void {
+            switch (live_flow.laid) {
+                .frame_latent => |*sampler| {
+                    const raw_latents: []f32 = try gpa.alloc(f32, out_starts.len);
+                    defer gpa.free(raw_latents);
+                    try sampler.autoencoder.encodePoses(gpa, pipe, start_poses, raw_latents);
+                    live_flow.kept.networks.space_statistics.normaliseLatents(raw_latents, out_starts);
+                },
+                .chunk_code => @memcpy(out_starts, start_poses),
+            }
+        }
+
+        /// A batch's noise drawn from `random` into `out_noise` (`noiseFloats`), as the space's flow draws it
+        /// (`drawRolloutNoise`, the recipe's `noise`).
+        pub fn drawNoise(live_flow: *const Self, random: Random, out_noise: []f32) void {
+            const rollout_noise: character_flow_kit.RolloutNoise = live_flow.flow.noise;
+            switch (live_flow.laid) {
+                .frame_latent => |sampler| sampler.kinematic_flow.drawRolloutNoise(rollout_noise, random, out_noise),
+                .chunk_code => |sampler| sampler.code_flow.drawRolloutNoise(rollout_noise, random, out_noise),
+            }
+        }
+
+        /// ROLLOUTS SAMPLED FROM STARTS IN THE FLOW's SPACE (`spaceStartsOf`, `spaceWidth` numbers a rollout), each
+        /// asked as `goals` say (`character_flow_kit.RolloutGoals`: a rise, a state, or nothing), under `noise`
+        /// (`drawNoise`), read back as poses into `out_poses` ([frame][rollout][number], `frameCount` frames of the
+        /// batch) - in the frame latent the latents drawn decoded after, in the chunk code each chunk's code decoded as
+        /// it is drawn. Where `out_last_starts` is given, each rollout's last frame in the flow's space there: the
+        /// starts a next call goes on from, so a rollout sampled a chunk at a time is the one sampled whole (KL5.1) -
+        /// the frame latent's last latent kept as the flow drew it, never decoded and encoded again. Memory: scratch
+        /// from `gpa`, freed before the return.
+        pub fn sampleFromSpace(
+            live_flow: *Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            space_starts: []const f32,
+            goals: character_flow_kit.RolloutGoals,
+            noise: []const f32,
+            out_poses: []f32,
+            out_last_starts: ?[]f32,
+        ) !void {
+            const shape: character_flow_kit.RolloutShape = live_flow.laid.rolloutShape();
+            const batch: usize = shape.rollouts;
+            const last_frame: usize = shape.frames - 1;
             switch (live_flow.laid) {
                 .frame_latent => |*sampler| {
                     const kinematic_flow: *const KinematicFlow = &sampler.kinematic_flow;
-                    const latent_width: usize = kinematic_flow.frame_width;
-                    // The starts in the flow's space: each pose encoded, its latent normalised.
-                    const raw_latents: []f32 = try gpa.alloc(f32, batch * latent_width);
-                    defer gpa.free(raw_latents);
-                    try sampler.autoencoder.encodePoses(gpa, pipe, start_poses, raw_latents);
-                    const starts: []f32 = try gpa.alloc(f32, batch * latent_width);
-                    defer gpa.free(starts);
-                    live_flow.kept.networks.space_statistics.normaliseLatents(raw_latents, starts);
-                    const noise: []f32 = try gpa.alloc(f32, kinematic_flow.rolloutNoiseFloats());
-                    defer gpa.free(noise);
-                    kinematic_flow.drawRolloutNoise(live_flow.flow.noise, random, noise);
                     const latent_frames: []f32 = try gpa.alloc(f32, kinematic_flow.rolloutFramesFloats());
                     defer gpa.free(latent_frames);
-                    try kinematic_flow.sampleRollouts(gpa, pipe, starts, goals, noise, latent_frames);
+                    try kinematic_flow.sampleRollouts(gpa, pipe, space_starts, goals, noise, latent_frames);
                     const decoded_rows: u32 = @intCast(batch * shape.frames);
                     const latents_at: u32 = kinematic_flow.rollout_frames_at;
                     try sampler.autoencoder.decodeRows(gpa, pipe, latents_at, decoded_rows, out_poses);
-                    keepNoise(noise, out_noise);
+                    if (out_last_starts) |last_starts| {
+                        const block_floats: usize = batch * kinematic_flow.frame_width;
+                        @memcpy(last_starts, latent_frames[last_frame * block_floats ..][0..block_floats]);
+                    }
                 },
                 .chunk_code => |*sampler| {
                     const code_flow: *const ChunkCodeFlow = &sampler.code_flow;
-                    const noise: []f32 = try gpa.alloc(f32, code_flow.rolloutNoiseFloats());
-                    defer gpa.free(noise);
-                    code_flow.drawRolloutNoise(live_flow.flow.noise, random, noise);
-                    try code_flow.sampleRollouts(gpa, pipe, &sampler.autoencoder, start_poses, goals, noise, out_poses);
-                    keepNoise(noise, out_noise);
+                    const autoencoder: *const ChunkAutoencoder = &sampler.autoencoder;
+                    try code_flow.sampleRollouts(gpa, pipe, autoencoder, space_starts, goals, noise, out_poses);
+                    if (out_last_starts) |last_starts| {
+                        const block_floats: usize = batch * live_flow.kept.pose_statistics.layout.width();
+                        @memcpy(last_starts, out_poses[last_frame * block_floats ..][0..block_floats]);
+                    }
                 },
             }
         }
@@ -17604,8 +18062,18 @@ pub const GetUpMaker = struct {
         const display: character_flow_kit.PoseDisplay = self.baking.display;
         // A get-up that left the takes is decoded to where it left and held there (robotgpu_plan.md E8): read from its
         // head it rose there or never did, and a clip of it goes to the audit, which refuses the jump it holds - never
-        // a crash in a tracker's round.
-        _ = try character_flow_kit.decodePoseRollout(gpa, statistics, poses, batch, rollout, display, motion);
+        // a crash in a tracker's round. Nor is a get-up whose FIRST frame holds no pose of the takes': its start is
+        // the body's own lie, and a tracker trained from nothing falls into poses no actor held - the ninth night's
+        // check ended on one at its 29th round (`error.RolloutWithoutPose`). It is not risen: its caller gives up on
+        // it, `motion` unread, and the body rises by the motion capture's get-ups.
+        _ = character_flow_kit.decodePoseRollout(gpa, statistics, poses, batch, rollout, display, motion) catch |err| {
+            const starts_without_pose: bool = err == error.RolloutWithoutPose;
+            if (starts_without_pose) {
+                const not_risen: character_flow.GetUpReading = .{};
+                return not_risen;
+            }
+            return err;
+        };
         const parents: []const i32 = kept.prepared_skeleton.parents;
         try character_flow.headHeights(gpa, motion.*, parents, self.head, self.heights);
         const probe: character_flow.GetUpProbe = self.flow.getup_probe;

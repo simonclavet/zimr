@@ -10465,12 +10465,14 @@ test "the recovery probe's returns: how they moved - the action's rate as given,
     const m: *rbt.Model = &setup.imported.model;
     var flipping: FlippingActor = .{ .size = 0.02 };
     const flipping_actor: track.Actor = .{ .context = &flipping, .act = FlippingActor.act };
-    // A start every twelfth of a second through the clip's first second, pushed at three speeds in the four
-    // directions: 144 pushes, every one lost, of which the servo comes back from a few - returns are rare where the
-    // servo cannot walk back to its reference's place.
+    // A start every twelfth of a second through the clip's first second, pushed at 2 m/s in the four directions: 48
+    // pushes, every one lost, of which the servo comes back from one (pushed left, Dec 6) - returns are rare where
+    // the servo cannot walk back to its reference's place. T2b (Dec 6): at 3 and 4 m/s too, 144 pushes took 71.0 s
+    // on Zig's own backend in Debug - their physics followed two seconds each - and none of the 96 faster ones
+    // was returned from (`-Dtest-report` prints every band).
     const starts = [_]usize{ 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60 };
-    const probe: track.RecoveryProbe = .{ .speeds = &.{ 2.0, 3.0, 4.0 }, .return_seconds = 2, .settle_seconds = 0.25 };
-    var bands: [3 * track.PushDirection.count]track.RecoveryBand = undefined;
+    const probe: track.RecoveryProbe = .{ .speeds = &.{2.0}, .return_seconds = 2, .settle_seconds = 0.25 };
+    var bands: [track.PushDirection.count]track.RecoveryBand = undefined;
     const options: track.Fleet.Options = .{};
     try track.probeRecovery(gpa, m, &setup.clip, options, &starts, flipping_actor, probe, &bands);
     var checks: report.Checks = .{};
