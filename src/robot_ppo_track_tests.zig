@@ -65,14 +65,14 @@ fn readAll(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
     return bytes;
 }
 
-/// A clip retargeted onto this model and filtered.
+/// The capture's first `frame_count` frames (all it has, if fewer), retargeted onto this model and filtered.
 fn loadClip(
     gpa: Allocator,
     io: Io,
     m: *rbt.Model,
     names: []const []const u8,
     path: []const u8,
-    seconds: f32,
+    frame_count: usize,
 ) !dance.Clip {
     const capture_bytes: []u8 = try readAll(gpa, io, path);
     defer gpa.free(capture_bytes);
@@ -82,6 +82,8 @@ fn loadClip(
     defer capture.deinit();
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
     defer rest.deinit();
+    // The retarget counts in seconds and rounds down: half a frame more lands it on `frame_count` exactly.
+    const seconds: f32 = (float(frame_count) + 0.5) * capture.frame_time;
     var raw: dance.Clip = try dance.retargetClip(gpa, m, names, &capture, &rest, .{ .seconds = seconds });
     defer raw.deinit();
     return raw.smoothed(m, 5.0);
@@ -117,7 +119,12 @@ const Setup = struct {
         setup.imported = try robot_mjcf.build(gpa, &setup.robot, options);
         errdefer setup.imported.deinit();
         const m: *rbt.Model = &setup.imported.model;
-        var whole: dance.Clip = try loadClip(gpa, io, m, setup.imported.names, path, 18.0);
+        // The capture retargeted up to the window's end and sixty frames past it - more than the 5 Hz smoothing reads
+        // past a frame (six) - and no further: the IK solves every frame it is given, and 18 s of it, 1,080 frames,
+        // was most of each test's 6.4 s in Debug (T2b, Dec 9). The clip stands on the median of its frames' lowest
+        // foot points (`dance.RetargetOptions.ground`), so the window now stands on those of the frames up to it.
+        const retargeted_frames: usize = first + window_frames + 60;
+        var whole: dance.Clip = try loadClip(gpa, io, m, setup.imported.names, path, retargeted_frames);
         defer whole.deinit();
         setup.clip = try whole.window(first, window_frames);
         errdefer setup.clip.deinit();

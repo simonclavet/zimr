@@ -1,0 +1,56 @@
+// THE ELEVENTH NIGHT, LANE C, RUN 2 - THE SIMULATOR's GRADIENT UNDER PUSHES.
+// Simon, Dec 9: "At 22h we will launch a big 30 hour training run, that you can use to learn as much as
+// possible about what works and what does not work".
+// The second gradient hour's recipe (laptop/lt10_gradient_hour.zon, its targets from the policy alone) with the
+// foundation's pushes. From nothing (robotgpu_plan.md V64).
+// THE QUESTION: does the simulator's gradient teach a policy to stay up when pushed - and does its tracking hold
+// over seven hours?
+// THE NUMBERS: the judge's rows (the four clips; the whole clips' normalised return); its recovery probe at 1 to
+// 5 m/s (recovery.csv: stayed up, pose back within 10 cm, place back within 0.5 m) beside the world-model
+// tracker's on the same minute (lane G's 02_tracker_minute) and the fifth run's 92% back at 2 m/s; the console's
+// two gradient lines - the policy's own offsets and stiffnesses, the labels' distance.
+// THE BAR: none - what the gradient can do. It works if the judged clips stay completed while the pushes open and
+// the probe's share that stays up at 2 m/s rises well above the untrained policy's; it fails if the tracking
+// falls as the pushes open, or the stiffnesses run to their limit.
+// ITS LENGTH: seven hours, saved every ten minutes.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone (Dec 9, 16:18).
+            .simulator_gradient = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the CPU's fleet, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the 16 threads: lane G's trainer runs beside this one.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide (its forward is the host's at every decision); the world model unused, at its
+            // smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // THE FOUNDATION's PUSHES (no `.pushes` here): a push every 2 s on average, its top speed
+            // opening from 0.5 to 5 m/s over an hour and a half, held by the brake where the characters stop
+            // staying up. No blend, no fallen start, no life after a loss: an episode that falls ends.
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 7.0, .save_minutes = 10 },
+}

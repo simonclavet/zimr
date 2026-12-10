@@ -13026,6 +13026,13 @@ window's value within 3% over one decision, yet its gradient's median cosine wit
 the policy's horizon of twenty: the robot-mocap tutorial's <a href="robot-mocap-tutorial.html#exactgrad">The world
 model's gradient beside the simulator's</a> has the measurement and how it is checked.</p>
 
+<p>And a learner can be built on this gradient alone. Every character takes a window of decisions on the CPU's fleet;
+the window is walked back for each choice's gradient, clipped per choice, and the policy is fit to its own actions
+moved a small step up the gradients - no world model in the loop. On the minute it completed every judged clip from
+its first frame after 17 minutes of training: the robot-mocap tutorial's <a
+href="robot-mocap-tutorial.html#gradteacher">Learning from the simulator's gradient</a> has the learner, its first
+hour's mistake, and how each part is checked.</p>
+
 
 <p class="foot">
 Source: <code>src/robot.zig</code> (dynamics), <code>src/robotgpu.zig</code> and <code>src/robotgpu_host.zig</code> (many worlds on the GPU) and <code>src/robot_mpc.zig</code> (derivatives, planning, gait, balancing, crane, control). Showcase plan: <code>src/notes/mpc_showcase_plan.md</code>. Plan and decisions: <code>src/notes/robot_port_plan.md</code>. Concepts and the MuJoCo background: <code>src/notes/tutorials/mujoco-tutorial.html</code>. Reference values: <code>scripts/robot_oracle.py</code> → <code>src/tests/fixtures/robot/reference.zig</code>.

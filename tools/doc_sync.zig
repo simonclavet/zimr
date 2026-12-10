@@ -108,6 +108,8 @@ const pairs = [_]Pair{
             // The quaternion helpers robot.zig re-exports (`rotateQuatByAngularVel`, `twoAxis`, `fromTwoAxis`).
             "src/zimrmath.zig",
             "tools/geno_trainer.zig",
+            // The simulator's gradient as a teacher on the CPU's fleet (11.18): its window, clip and targets.
+            "src/robot_track_gradient.zig",
             // What a run left alone for hours asks of the computer (`optOutOfPowerThrottling`, the console's mode).
             "src/native_os.zig",
             // The kinematic flow: the pose and its statistics, the flow on the kit.

@@ -3496,6 +3496,12 @@ pub const GenoRun = struct {
                     return "learner.supertrack.simulator_gradient: regression_steps, clip_ratio and target_step " ++
                         "above 0";
                 }
+                // Survival's value is the window's mean tracking over (1 - discount): infinite at a discount of 1.
+                const discount_usable: bool = !teaching.counts_survival or settings.policy_discount < 1;
+                if (!discount_usable) {
+                    return "learner.supertrack.policy_discount: below 1 where the simulator's gradient counts " ++
+                        "survival";
+                }
             }
             // A device's worlds carry a stiffness per limb in every action and record (`robotgpu.Counts.action_count`).
             if (settings.physics == .device and !settings.limb_stiffness) {

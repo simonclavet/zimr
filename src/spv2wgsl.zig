@@ -12731,3 +12731,10 @@ pub const wgsl_check = struct {
         try testing.expectEqual(@as(u32, 0), s.phi_overwrite_after_if);
     }
 };
+
+// `wgsl_check`'s tests in this file's own binary (`zig build test-spv2wgsl`), as the submodules' are pulled in above:
+// until Dec 9 nothing here referred to it, and its 13 tests ran in the engine's binary alone (build.zig,
+// `owned_stems`).
+test {
+    _ = wgsl_check;
+}

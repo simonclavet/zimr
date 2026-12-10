@@ -45,8 +45,10 @@ const Io = std.Io;
 const float = zm.float;
 const float64 = zm.float64;
 const nan = zm.nan;
+const inf = zm.inf;
 const pow = zm.pow;
 const isFinite = zm.isFinite;
+const floatMax = zm.floatMax;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const sortSlice = std.mem.sort;
@@ -235,6 +237,96 @@ pub const Statistics = struct {
     gradient_rms: f32 = 0,
 };
 
+/// ONE CHARACTER's VALUE WHERE ITS PIECE ENDS WITH THE WINDOW (`EndValues.of`, `Window.backwardPiece`): the value, and
+/// its gradient in the end state's positions, along their tangents, and velocities.
+const PieceEnd = struct {
+    value: f32,
+    positions: []const f32,
+    velocities: []const f32,
+};
+
+/// WHAT BEING ALIVE WHERE THE WINDOW ENDS IS WORTH, A CHARACTER AT A TIME (`Window.backward`): a critic's value of each
+/// character's state where the window ends, V(s_L), and V's gradient in that state - its positions along their tangents
+/// and its velocities, nv numbers a character each, [character][nv]. A character's piece that ends with the window,
+/// its episode going on, is credited its own value in place of the constant (`Window.aliveValue`), and the value's
+/// gradient flows back through the piece from its last decision's end, counted as the value is: at the survival past
+/// the last decision and the discount past it. A piece whose episode ended inside the window keeps the constant.
+pub const EndValues = struct {
+    values: []const f32,
+    positions: []const f32,
+    velocities: []const f32,
+
+    /// Character `character`'s value and gradient (`PieceEnd`).
+    fn of(end_values: EndValues, character: usize) PieceEnd {
+        const dof_count: usize = end_values.positions.len / end_values.values.len;
+        const piece_end: PieceEnd = .{
+            .value = end_values.values[character],
+            .positions = end_values.positions[character * dof_count ..][0..dof_count],
+            .velocities = end_values.velocities[character * dof_count ..][0..dof_count],
+        };
+        return piece_end;
+    }
+};
+
+/// THE MEAN OF `values` OVER ITS FINITE NUMBERS, 0 where none is (`Window.aliveValue`, the log's means): a number that
+/// is not finite - a character whose physics broke in that decision - is left out rather than let through.
+pub fn finiteMeanOf(values: []const f32) f32 {
+    var sum: f64 = 0;
+    var count: usize = 0;
+    for (values) |value| {
+        if (isFinite(value)) {
+            sum += value;
+            count += 1;
+        }
+    }
+    if (count == 0) {
+        return 0;
+    }
+    const mean: f64 = sum / float64(count);
+    return @floatCast(mean);
+}
+
+/// THE CRITIC's TARGETS OVER ONE PIECE (`Window.valueTargets`): each decision's lambda-return, from the piece's end
+/// back,
+///
+///     G_k = T_k + discount (1 - d_k) ((1 - lambda) V_(k+1) + lambda G_(k+1))        G past the last: `end_value`
+///
+/// T_k the tracking after decision k, d_k its soft termination, V_(k+1) a critic's value of the state the decision
+/// left (`values_after`: the next decision's start, `end_value` for the last). The tracking is counted at the survival
+/// up to it, as the objective counts it (SuperMimic's equation 1): what a state is worth is what the objective would
+/// credit a window begun there. At a lambda of 0 a target is one step and the critic's next value; at 1, the piece's
+/// whole discounted tracking and the end's value.
+///
+/// Worked, the piece's weights' test's piece (tracking 1, 2, 3; terminations 0.1, 0.5, 0.2) at a discount of 0.9 and
+/// a lambda of a half, the values after 20, 30 and an end of 40: G_2 = 3 + 0.72 x 40 = 31.8, G_1 = 2 + 0.45 x
+/// (15 + 15.9) = 15.905, G_0 = 1 + 0.81 x (10 + 7.9525) = 15.5415.
+pub fn pieceValueTargets(
+    tracking: []const f32,
+    terminations: []const f32,
+    values_after: []const f32,
+    end_value: f32,
+    discount: f32,
+    lambda: f32,
+    targets: []f32,
+) void {
+    const count: usize = tracking.len;
+    const sized: bool = terminations.len == count and values_after.len == count and targets.len == count;
+    assertf(sized, @src(), "a piece of {d} decisions, its other numbers {d}, {d} and {d}", .{
+        count,
+        terminations.len,
+        values_after.len,
+        targets.len,
+    });
+    var return_after: f32 = end_value;
+    var step: usize = count;
+    while (step > 0) {
+        step -= 1;
+        const looked_ahead: f32 = (1.0 - lambda) * values_after[step] + lambda * return_after;
+        targets[step] = tracking[step] + discount * (1.0 - terminations[step]) * looked_ahead;
+        return_after = targets[step];
+    }
+}
+
 /// A WINDOW OF EVERY CHARACTER's DECISIONS, KEPT, WALKED BACK AND TURNED INTO TARGETS (this file's head). Every
 /// number is laid [decision][character]: decision k's rows are one block, which is what the fleet's step fills
 /// (`recordingOf`) and what a decision's clip reads.
@@ -280,6 +372,9 @@ pub const Window = struct {
     end_scratch: track.TrackingAdjointScratch,
     norms: []f32,
     sorted_norms: []f32,
+    /// The critic's targets' scratch (`valueTargets`): one piece's tracking, terminations, values after each of its
+    /// decisions and targets, `Options.decisions` numbers each.
+    piece_numbers: []f32,
     tasks: []BackwardTask,
     /// The decisions kept since `begin`.
     kept: u32 = 0,
@@ -306,6 +401,12 @@ pub const Window = struct {
         options: Options,
     ) !Window {
         const sizes_usable: bool = sizes.characters > 0 and sizes.tasks > 0 and options.decisions > 0;
+        // A survival's value is the mean tracking over (1 - discount): at a discount of 1 it is infinite.
+        const discount_usable: bool = options.discount >= 0 and
+            (options.discount < 1 or !options.counts_survival);
+        assertf(discount_usable, @src(), "a window's discount of {d} with survival counted: below 1", .{
+            options.discount,
+        });
         assertf(sizes_usable, @src(), "a window of {d} characters, {d} decisions, {d} tasks", .{
             sizes.characters,
             options.decisions,
@@ -362,6 +463,7 @@ pub const Window = struct {
             .end_scratch = try track.TrackingAdjointScratch.init(arena, m),
             .norms = try arena.alloc(f32, sizes.characters),
             .sorted_norms = try arena.alloc(f32, sizes.characters),
+            .piece_numbers = try arena.alloc(f32, 4 * decisions),
             .tasks = tasks,
             .arena_state = arena_state,
         };
@@ -464,25 +566,17 @@ pub const Window = struct {
         return window.kept == window.options.decisions;
     }
 
-    /// The mean of `values` over the window's rows.
-    fn meanOf(values: []const f32) f32 {
-        var sum: f64 = 0;
-        for (values) |value| {
-            sum += value;
-        }
-        const mean: f64 = sum / float64(values.len);
-        return @floatCast(mean);
-    }
-
     /// THE VALUE A CHARACTER ALIVE AT A PIECE's END IS CREDITED, before the piece's discount (`backwardPiece`): the
     /// window's mean tracking a decision, earned for ever after at the objective's discount - mean / (1 - discount).
     /// A constant in place of a critic: it says only that being alive is worth what the characters now earn, which is
-    /// what a fall loses. Zero where the objective does not count survival.
+    /// what a fall loses. Zero where the objective does not count survival. The mean is over the finite rows alone
+    /// (`finiteMeanOf`): a character whose physics broke leaves its decision's tracking not finite, and that one row
+    /// must not make every piece of every character's value - and so every gradient of the round - not finite.
     pub fn aliveValue(window: *const Window) f32 {
         if (!window.options.counts_survival) {
             return 0;
         }
-        return meanOf(window.tracking) / (1.0 - window.options.discount);
+        return finiteMeanOf(window.tracking) / (1.0 - window.options.discount);
     }
 
     /// ONE PIECE's BACKWARD: character `character`'s decisions [`first`, `first + count`), all of one episode, in
@@ -491,9 +585,12 @@ pub const Window = struct {
     ///     the weights      each decision's tracking discounted from the piece's first, and SuperMimic's equation 1
     ///                      over them (`rbt.survivalOver`): each decision's survival, and the gradient of the
     ///                      piece's objective in its soft termination - what a fall there would lose, the value of
-    ///                      being alive at the piece's end with it (`alive_value`, discounted to the piece's first)
+    ///                      being alive at the piece's end with it (`alive_value`, or `piece_end`'s own where the
+    ///                      piece ends with the window and a critic values it; discounted to the piece's first)
     ///     the ends         each decision's end cotangents: its tracking's gradient at its discount and survival,
-    ///                      plus its termination's gradient at that weight
+    ///                      plus its termination's gradient at that weight - and at the last decision, where a critic
+    ///                      values the end, the value's own gradient at the discount past the last decision and the
+    ///                      survival past it, which is what the value is counted at
     ///     the walk back    `track.Fleet.windowBackward` over the piece's records, the ends already weighted - so
     ///                      at no further discount - into the window's gradients, a row a decision
     ///
@@ -506,6 +603,7 @@ pub const Window = struct {
         first: usize,
         count: usize,
         alive_value: f32,
+        piece_end: ?PieceEnd,
         shares: track.DecisionShares,
         task: *BackwardTask,
     ) !void {
@@ -524,7 +622,9 @@ pub const Window = struct {
             .survivals = task.survivals[0..count],
             .termination_gradients = task.termination_gradients[0..count],
         };
-        const value_at_end: f32 = pow(discount, float(count)) * alive_value;
+        const end_value: f32 = if (piece_end) |end| end.value else alive_value;
+        const discount_past_end: f32 = pow(discount, float(count));
+        const value_at_end: f32 = discount_past_end * end_value;
         _ = rbt.survivalOver(PieceSteps, steps, value_at_end);
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
@@ -542,6 +642,21 @@ pub const Window = struct {
             }
             for (end_velocities, tracking_velocities, termination_velocities) |*end, tracked, terminated| {
                 end.* = tracking_weight * tracked + termination_weight * terminated;
+            }
+        }
+        // A critic's value where the piece ends with the window: counted at the survival past the last decision and
+        // the discount past it, and so is its gradient in the state the last decision ended in.
+        if (piece_end) |end| {
+            const last: usize = count - 1;
+            const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
+            const value_weight: f32 = alive_past_end * discount_past_end;
+            const last_positions: []f32 = rowNumbers(task.end_positions, last, dof_count);
+            const last_velocities: []f32 = rowNumbers(task.end_velocities, last, dof_count);
+            for (last_positions, end.positions) |*bar, slope| {
+                bar.* += value_weight * slope;
+            }
+            for (last_velocities, end.velocities) |*bar, slope| {
+                bar.* += value_weight * slope;
             }
         }
         // The ends carry their weights already: the walk back adds none.
@@ -570,13 +685,16 @@ pub const Window = struct {
 
     /// ONE CHARACTER's BACKWARD, in task `task`'s scratch: its window cut into pieces where its episodes ended - a
     /// piece ends with the decision its episode ended at, or with the window - each walked back (`backwardPiece`).
-    /// The walk leaves the character at a piece's start, so where it stood is kept first and it is put back after,
-    /// forward-current as a decision leaves it (`track.Fleet.driveOnce`'s last four stages).
+    /// The piece that ends with the window, its episode going on, is valued by `end_values` where given; a piece
+    /// whose episode ended - by a fall, the cap or the clip - by the constant. The walk leaves the character at a
+    /// piece's start, so where it stood is kept first and it is put back after, forward-current as a decision leaves it
+    /// (`track.Fleet.driveOnce`'s last four stages).
     fn backwardCharacter(
         window: *Window,
         fleet: *track.Fleet,
         character: usize,
         alive_value: f32,
+        end_values: ?EndValues,
         shares: track.DecisionShares,
         task: *BackwardTask,
     ) !void {
@@ -598,7 +716,14 @@ pub const Window = struct {
                 last += 1;
             }
             const count: usize = last + 1 - first;
-            try window.backwardPiece(fleet, character, first, count, alive_value, shares, task);
+            const ends_with_window: bool = last + 1 == decisions and !window.ended[window.rowOf(last, character)];
+            var piece_end: ?PieceEnd = null;
+            if (end_values) |values| {
+                if (ends_with_window) {
+                    piece_end = values.of(character);
+                }
+            }
+            try window.backwardPiece(fleet, character, first, count, alive_value, piece_end, shares, task);
             first = last + 1;
         }
     }
@@ -611,13 +736,14 @@ pub const Window = struct {
         first: usize,
         end: usize,
         alive_value: f32,
+        end_values: ?EndValues,
         shares: track.DecisionShares,
         task_index: usize,
     ) void {
         const task: *BackwardTask = &window.tasks[task_index];
         const width: usize = window.sizes.action_width;
         for (first..end) |character| {
-            window.backwardCharacter(fleet, character, alive_value, shares, task) catch {
+            window.backwardCharacter(fleet, character, alive_value, end_values, shares, task) catch {
                 task.failed = true;
                 for (0..window.kept) |decision| {
                     @memset(rowNumbers(window.gradients, window.rowOf(decision, character), width), 0);
@@ -629,16 +755,27 @@ pub const Window = struct {
     /// THE WINDOW's BACKWARD: the objective's gradient in every choice, into `gradients`. The characters split among
     /// the window's tasks, on the fleet's threads (`track.Fleet.physics_io`) and waited for - or, without threads,
     /// one loop here: a character's walk back touches its own data and its task's scratches alone
-    /// (`track.Fleet.decisionBackward`). `shares` are the decision's blend's, as the learner gave the actions. Every
-    /// character is left where it stood. `error.BackwardFailed` when a character's walk back failed - its gradients
-    /// are zero, the others' whole.
+    /// (`track.Fleet.decisionBackward`). `shares` are the decision's blend's, as the learner gave the actions.
+    /// `end_values`, a critic's (`EndValues`), value each character's piece that ends with the window; null, the
+    /// constant values every piece (`aliveValue`). Every character is left where it stood. `error.BackwardFailed`
+    /// when a character's walk back failed - its gradients are zero, the others' whole.
     pub fn backward(
         window: *Window,
         fleet: *track.Fleet,
         shares: track.DecisionShares,
+        end_values: ?EndValues,
     ) !void {
         assertf(window.isFull(), @src(), "a window's backward after {d} of its decisions", .{window.kept});
         const characters: usize = window.sizes.characters;
+        if (end_values) |values| {
+            const numbers: usize = characters * window.dof_count;
+            const sized: bool = values.values.len == characters and values.positions.len == numbers and
+                values.velocities.len == numbers;
+            assertf(sized, @src(), "end values for {d} characters of {d} numbers each", .{
+                characters,
+                window.dof_count,
+            });
+        }
         const task_count: usize = window.tasks.len;
         const tasks_fit: bool = task_count <= fleet.drive_scratches.len and characters == fleet.options.envs;
         assertf(tasks_fit, @src(), "{d} tasks for a fleet of {d} drive scratches; {d} characters for {d}", .{
@@ -657,13 +794,22 @@ pub const Window = struct {
             for (0..task_count) |task_index| {
                 const first: usize = task_index * characters / task_count;
                 const end: usize = (task_index + 1) * characters / task_count;
-                group.async(io, backwardCharacters, .{ window, fleet, first, end, alive_value, shares, task_index });
+                group.async(io, backwardCharacters, .{
+                    window,
+                    fleet,
+                    first,
+                    end,
+                    alive_value,
+                    end_values,
+                    shares,
+                    task_index,
+                });
             }
             group.await(io) catch |err| {
                 assertUnreachable(@src(), "the backward's tasks were canceled: {s}", .{@errorName(err)});
             };
         } else {
-            backwardCharacters(window, fleet, 0, characters, alive_value, shares, 0);
+            backwardCharacters(window, fleet, 0, characters, alive_value, end_values, shares, 0);
         }
         for (window.tasks) |task| {
             if (task.failed) {
@@ -678,18 +824,21 @@ pub const Window = struct {
     ///     target = policy alone + rate x gradient          rate = target_step / rms
     ///
     /// rms the root mean square of the clipped rows' norms over the whole window - so the targets lie, in root mean
-    /// square, `target_step` from the policy's own actions whatever the gradients' scale, and none further than
-    /// sqrt(2) x clip_ratio x target_step (a row is at most clip_ratio medians, and the root mean square at least the
-    /// median over sqrt(2)). Where every gradient is zero the targets are the policy's own actions: it is fit to what
-    /// it already gives. The exploration is in no target (this file's head). Returns what the log reads.
+    /// square, `target_step` from the policy's own actions whatever the gradients' scale. And none further than
+    /// sqrt(2 x decisions) x clip_ratio x target_step: a row is at most clip_ratio of its own decision's median, and
+    /// that decision's rows - half of them at the median or above - alone hold the window's mean square at
+    /// median^2 / (2 x decisions) or more. Early decisions carry the window's whole future, their medians the largest:
+    /// their targets lie further than the late ones'. Where every gradient is zero the targets are the policy's own
+    /// actions: it is fit to what it already gives; so too where the rate would not be finite (a mean square of
+    /// denormals). The exploration is in no target (this file's head). Returns what the log reads.
     pub fn makeTargets(window: *Window) Statistics {
         assertf(window.isFull(), @src(), "a window's targets after {d} of its decisions", .{window.kept});
         const characters: usize = window.sizes.characters;
         const width: usize = window.sizes.action_width;
         const decisions: usize = window.options.decisions;
         var statistics: Statistics = .{
-            .mean_tracking = meanOf(window.tracking),
-            .mean_termination = meanOf(window.termination),
+            .mean_tracking = finiteMeanOf(window.tracking),
+            .mean_termination = finiteMeanOf(window.termination),
             .alive_value = window.aliveValue(),
         };
         for (window.ended) |ended| {
@@ -713,7 +862,10 @@ pub const Window = struct {
         statistics.median_norm = @floatCast(median_sum / float64(decisions));
         const rms: f64 = @sqrt(squares / float64(window.rowCount()));
         statistics.gradient_rms = @floatCast(rms);
-        const rate: f32 = if (rms > 0) @floatCast(window.options.target_step / rms) else 0;
+        const rate_wanted: f64 = if (rms > 0) window.options.target_step / rms else 0;
+        // Not finite, or past f32's reach (a mean square of denormals): no step at all. A NaN compares false.
+        const rate_fits: bool = rate_wanted <= floatMax(f32);
+        const rate: f32 = if (rate_fits) @floatCast(rate_wanted) else 0;
         statistics.target_rate = rate;
         for (0..window.rowCount()) |row| {
             const gradient: []const f32 = rowNumbers(window.gradients, row, width);
@@ -724,6 +876,77 @@ pub const Window = struct {
             }
         }
         return statistics;
+    }
+
+    /// THE CRITIC's TARGETS (nablamimic_plan.md D6, step 2), into `targets`, [decision][character]: each decision's
+    /// lambda-return over its piece (`pieceValueTargets`), from the window's own tracking and soft terminations - the
+    /// numbers the objective weighs - and a critic's values: `start_values` of each decision's start state,
+    /// [decision][character], and `end_values` of each character's state where the window ends (null: the constant,
+    /// `aliveValue`). A piece whose episode ended inside the window ends on the constant, as the objective's does;
+    /// without survival the terminations are read as zero.
+    pub fn valueTargets(
+        window: *Window,
+        start_values: []const f32,
+        end_values: ?[]const f32,
+        lambda: f32,
+        targets: []f32,
+    ) void {
+        assertf(window.isFull(), @src(), "a window's value targets after {d} of its decisions", .{window.kept});
+        const characters: usize = window.sizes.characters;
+        const sized: bool = start_values.len == window.rowCount() and targets.len == window.rowCount();
+        assertf(sized, @src(), "{d} start values and {d} targets for {d} decisions", .{
+            start_values.len,
+            targets.len,
+            window.rowCount(),
+        });
+        const decisions: usize = window.kept;
+        const alive_value: f32 = window.aliveValue();
+        const counts_survival: bool = window.options.counts_survival;
+        const piece_tracking: []f32 = window.piece_numbers[0..decisions];
+        const piece_terminations: []f32 = window.piece_numbers[decisions..][0..decisions];
+        const piece_values_after: []f32 = window.piece_numbers[2 * decisions ..][0..decisions];
+        const piece_targets: []f32 = window.piece_numbers[3 * decisions ..][0..decisions];
+        for (0..characters) |character| {
+            var first: usize = 0;
+            while (first < decisions) {
+                var last: usize = first;
+                while (last + 1 < decisions and !window.ended[window.rowOf(last, character)]) {
+                    last += 1;
+                }
+                const count: usize = last + 1 - first;
+                const ends_with_window: bool = last + 1 == decisions and !window.ended[window.rowOf(last, character)];
+                var end_value: f32 = alive_value;
+                if (end_values) |values| {
+                    if (ends_with_window) {
+                        end_value = values[character];
+                    }
+                }
+                for (0..count) |step| {
+                    const row: usize = window.rowOf(first + step, character);
+                    piece_tracking[step] = window.tracking[row];
+                    piece_terminations[step] = if (counts_survival) window.termination[row] else 0;
+                    const is_last: bool = step + 1 == count;
+                    if (is_last) {
+                        piece_values_after[step] = end_value;
+                    } else {
+                        piece_values_after[step] = start_values[window.rowOf(first + step + 1, character)];
+                    }
+                }
+                pieceValueTargets(
+                    piece_tracking[0..count],
+                    piece_terminations[0..count],
+                    piece_values_after[0..count],
+                    end_value,
+                    window.options.discount,
+                    lambda,
+                    piece_targets[0..count],
+                );
+                for (0..count) |step| {
+                    targets[window.rowOf(first + step, character)] = piece_targets[step];
+                }
+                first = last + 1;
+            }
+        }
     }
 };
 
@@ -776,4 +999,35 @@ test "robot_track_gradient: a piece's weights - SuperMimic's survival over disco
     try expectApproxEqAbs(@as(f32, -5.1), termination_gradients[0], 1.0e-5);
     try expectApproxEqAbs(@as(f32, -5.58), termination_gradients[1], 1.0e-5);
     try expectApproxEqAbs(@as(f32, -1.8), termination_gradients[2], 1.0e-5);
+}
+
+test "robot_track_gradient: the finite mean - a broken character's decision left out, not let through" {
+    // A window's tracking with one character's decision broken (NaN) and one gone to infinity: the mean is the other
+    // three's, 2; with none finite it is 0. A plain mean would be NaN, and so would every piece's value and gradient.
+    const tracking: [5]f32 = .{ 1, nan(f32), 2, inf(f32), 3 };
+    try expectEqual(@as(f32, 2), finiteMeanOf(&tracking));
+    const broken: [2]f32 = .{ nan(f32), nan(f32) };
+    try expectEqual(@as(f32, 0), finiteMeanOf(&broken));
+}
+
+test "robot_track_gradient: a piece's value targets - lambda-returns over tracking and survival, by hand" {
+    // The piece's weights' test's piece - tracking 1, 2, 3, terminations 0.1, 0.5, 0.2 - at a discount of 0.9, the
+    // critic's values after each decision 20, 30 and an end of 40 (`pieceValueTargets`' worked example), at three
+    // lambdas: a half (the example), 0 (one step and the critic's next value: 17.2, 15.5, 31.8) and 1 (the piece's
+    // discounted tracking at its survival, and the end's value: 14.2111, 16.31, 31.8).
+    const tracking: [3]f32 = .{ 1, 2, 3 };
+    const terminations: [3]f32 = .{ 0.1, 0.5, 0.2 };
+    const values_after: [3]f32 = .{ 20, 30, 40 };
+    var targets: [3]f32 = undefined;
+    const expected = [3][3]f32{
+        .{ 15.541525, 15.905, 31.8 },
+        .{ 17.2, 15.5, 31.8 },
+        .{ 14.2111, 16.31, 31.8 },
+    };
+    for ([3]f32{ 0.5, 0.0, 1.0 }, expected) |lambda, wanted| {
+        pieceValueTargets(&tracking, &terminations, &values_after, 40, 0.9, lambda, &targets);
+        for (wanted, targets) |want, got| {
+            try expectApproxEqAbs(want, got, 1.0e-4);
+        }
+    }
 }

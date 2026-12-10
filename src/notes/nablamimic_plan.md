@@ -8,8 +8,12 @@ world model predicts a window's tracking within 3% at one decision and 21% at tw
 with the exact one is 0.59 at one decision and 0.15 at twenty, the bulk as far off as the tail. N4a BUILT Dec 9 -
 the learner's core on the CPU's fleet, behind `simulator_gradient` (section 7's journal). Its FIRST HOUR READ, Dec 9
 16:00: the characters fell less (every 2.1 s to every 7.0 s) and tracked worse, the judge's best at 13 to 28 minutes -
-its targets held the policy's exploration, which the regression fit; FIXED (the targets taken from the policy alone),
-the SECOND HOUR running (16:18 to about 17:20). N3, the device's adjoint, after the two are read.
+its targets held the policy's exploration, which the regression fit; FIXED (the targets taken from the policy alone).
+The SECOND HOUR READ, 17:30: SUPERMIMIC's SUCCESS on the four judged clips - every whole clip completed from its first
+frame, their normalised return 0.97, 0.96, 0.99, 0.99 (the bar 0.82), 1 fall from 60 starts, the joints 1.7 to 3.3
+degrees - reached at 17 minutes, on 256 characters on the CPU. Next: the eleventh night (30 h, from Dec 9 22:00)
+asks what it does under pushes, over hours, on the fourteen takes, and which of its settings matter; then the
+critic (D6) and N3, the device's adjoint.
 Simon, Dec 8: "i think we should investigate nablamimic, maybe we dont need to learn a world model after all? Look
 at what is missing from our physics engine to reproduce this"; then, of the study's three ways:
 "Plan the whole route (Recommended)". The study behind it: `nablamimic_study.md` (the paper read whole, the archive,
@@ -641,3 +645,113 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   4.7 s - not understood yet.
   THE SECOND HOUR (`gradient_dec9/02_policy_alone`, the same recipe, the fixed trainer): started 16:18:21. Its first
   rounds: the policy's own offsets 0.019 to 0.049 in two minutes, the labels' distance 5.34e-6 as asked.
+- Dec 9, 17:30: N4a's SECOND HOUR READ - SUPERMIMIC's SUCCESS IN 17 MINUTES. The hour
+  (`zig-out/windows/ninth/gradient_dec9/02_policy_alone`, the lt10 recipe, the trainer with the targets from the policy
+  alone; from 16:26 to 16:42 the publish build shared the CPU with it): 1,139 rounds against the first hour's 1,264.
+  | at 60 minutes                                   the first hour (targets from the choice)   the second hour  |
+  | the whole clips completed from their first frame   0 of 4                                     4 of 4          |
+  | their normalised return, mean (the bar: 0.82)      0.18                                        0.98            |
+  | the judge's falls from its 60 starts               45                                          1               |
+  | the joints' error                                  11 to 16 degrees                            1.7 to 3.3      |
+  | the training's falls, every                         7 s                                         129 s           |
+  | the window's tracking a decision (of 5)            2.2, falling                                4.5, rising     |
+  Each clip at round 1,139: the dance 0.967, the get-up 0.964, the walk 0.994, the run 0.990; the bodies 1.2 to 4.0
+  cm. All four completed first at round 288 (17 minutes, their mean 0.944); at round 601 the get-up fell once (0.736),
+  then held. The policy's own actions grew - the offsets' root mean square 0.06 to 0.14 (settled from 35 minutes), the
+  stiffnesses' 0.009 to 0.17 (still growing at the end); the labels' distance at the round's last step stayed near its
+  start's (5.3e-6 to 5.5e-6): each round's targets are new ground. NOT YET KNOWN: the recipe has no pushes and no
+  fallen starts, and the policy came back from 4% of the returns' probe's drifted starts; four clips and one seed. The
+  diagnosis of the first hour stands: its targets held the exploration. The eleventh night asks the rest
+  (`recipes/eleventh_night`, lane C).
+- Dec 9, 18:45: D6's FIRST TWO PIECES - A CRITIC's ROAD TO THE JOINTS. A critic reads what the policy reads; for
+  its value at a window's end to steer the window's gradient (the objective's gamma^L V(s_L), 3.4), its gradient in
+  that reading must reach the joints. Built:
+  `rbt.localBodyBackward` (robot.zig, beside `localBody`): one body's features - its offset from the root, its two
+  axes, its velocity and angular velocity, each R x for a world vector x with R the root's rotation undone, and its
+  height - taken back: x takes R^T g, the root's turn (R^T g) x x, an axis's own body's turn a x (R^T g).
+  `track.localBackward` (robot_track.zig, beside `local`): the whole layout taken back into a gradient sink, the world's
+  up seen from the root its rotation's alone. `resident.supertrackConditionBackward` (beside `supertrackFeaturesInto`):
+  the policy's goal and state - the state's numbers over their spreads, then `localBackward`; of the goal only the root
+  target's slots, the reference's root seen from the character's (`poseSeenFrom`), the character's root their viewer.
+  The sink is the tracking gradient's (`rbt.BodyStateCotangents`), read back to the joints by B5.
+  CHECKED: robot_track, "the features' backward": five random bodies, the weighted features' slope by central
+  differences in every body's position, velocity, angular velocity and turn - the largest gradient 10.0, the worst
+  difference 1.3e-4; MUTATED (the world's up dropped from the root's turn): 0.84, red. robot_track_resident, "the
+  condition's backward": Geno on the dance, a random normaliser, the root target on, through B5 to the joints - along
+  random directions in the positions and the velocities the worst difference 4.3e-4 of the slope; MUTATED (the root
+  target's turn dropped): 0.15, red. Lint green. Not in the night's trainers, built before.
+  D6's BUILD ORDER FROM HERE (read against the code, 18:50):
+    1 THE CRITIC's NETWORK. The kit holds XMimic's critic already (`LatentKit.ImaginedRoot.RewardCritic`: its 256-128
+      network, its running normaliser, its TD(lambda) fit over epochs and minibatches with an optimiser of its own,
+      and its bootstrap's gradient taken back to its inputs) - built for imagined rollouts, its input each state's
+      features, goal and view of its tracking (`zn_mlp.latCriticWidth`). Either its inputs made on the host from the
+      window's real states, laid as the device lays them, or a critic of the policy's condition alone, whose input's
+      gradient is exactly what `supertrackConditionBackward` takes. The second is less code and one less layout;
+      the first keeps one critic for both learners, as D6 asked. To choose with Simon.
+    2 ITS TARGETS: TD(lambda) over each piece from the window's own tracking and soft terminations - the numbers the
+      objective weighs (`Window.tracking`, `.termination`) - bootstrapped by V where the window ends; fit after each
+      round's walk back.
+    3 ITS USE: at each piece's end still alive at the window's end, V(s_L) in place of `Window.aliveValue`, and V's
+      gradient in its input taken to the joints (`supertrackConditionBackward`, then B5) added to the last decision's
+      end cotangents at the piece's survival and discount.
+    4 ITS CHECKS: the fit reaching its targets on a fixed window; V's input gradient against differences; the window's
+      objective with V - its slope in the choices against its gradient, as N4a's survival test with V for the
+      constant; then an hour on the minute beside tonight's runs, and one under pushes.
+- Dec 9, 19:10: D6's STEP 3's PLUMBING BUILT - THE WINDOW TAKES A CRITIC's VALUE AT ITS END
+  (`robot_track_gradient.EndValues`, `Window.backward`'s new last argument). For each character, a value of its state
+  where the window ends and the value's gradient in that state (positions along their tangents, velocities): the
+  character's piece that ends with the window, its episode going on, is credited its own value in place of the
+  constant (`aliveValue`), and the value's gradient joins the last decision's end cotangents at the survival past it
+  and the discount past it - the weight the value is counted at. A piece whose episode ended inside the window keeps
+  the constant (its end state is gone with the restart). The learner passes none yet (`no_critic`): nothing in a run
+  moves. CHECKED: robot_geno's survival test, a second phase - the same in-flight window valued at its end by a value
+  linear in the end state, written down (`LinearEndValue`): exact 0.15085 and -0.10841, differences 0.15051 and
+  -0.10807; the constant phase's numbers unchanged by the refactor (the comparison now `SurvivalSlopes`); MUTATED (the
+  value's gradient zeroed): 0.22526 against 0.15051, red. Lint, the quick tier (1 min 42 s), doc-sync green; the
+  tutorial's `backwardPiece` fold refilled. What D6 still needs: the critic (step 1, a choice for Simon) and its
+  targets (step 2).
+- Dec 9, 19:05: D6's STEP 2 BUILT - THE CRITIC's TARGETS (`robot_track_gradient.pieceValueTargets`,
+  `Window.valueTargets`). Each decision's lambda-return over its piece, G_k = T_k + discount (1 - d_k) ((1 - lambda)
+  V_(k+1) + lambda G_(k+1)), from the window's own tracking and soft terminations - the objective's numbers, so a
+  state is worth what the objective would credit a window begun there - and a critic's values of each decision's
+  start and of the window's end; a piece whose episode ended inside the window ends on the constant, as the
+  objective's does. CHECKED: by hand at lambdas 0, a half and 1 (the piece's weights' test's piece); MUTATED (lambda's
+  two shares swapped): 14.2111 against 17.2, red. On Geno's window (three characters, a piece of three ended by its
+  episode and one of one ending with the window): every target the piece's own, to the bit, the window's end on the
+  character's value; MUTATED (the end values ignored): 4.38 against 53.53, red. Lint, doc-sync, the quick tier green.
+  D6 NOW WAITS ON STEP 1, the critic's network - the kit's XMimic critic with its own inputs, or one reading the
+  policy's condition (above) - a question for Simon.
+- Dec 9, 19:35: A FRESH REVIEW OF THE GRADIENT LEARNER BEFORE THE NIGHT LEANS ON IT, AND ITS FIXES. A subagent read
+  the code alone (nothing built or run). The main flow it found correct: the pieces cut where episodes ended, the state
+  each decision's record starts from (a push's included, its Jacobian the identity), the objective's weights, the
+  policy alone and the action before captured in each character's own row before the noise, no race in the walk back,
+  every character put back. FIXED:
+  (1) ONE NON-FINITE TRACKING WASTED A WHOLE ROUND: the constant alive value was the mean of every row, so one
+  character whose physics broke (its decision's tracking recorded before the restart) made it NaN, and with it every
+  piece of every character and every gradient - all zeroed by the clip, the round's targets the policy itself. Now the
+  mean over the finite rows (`finiteMeanOf`, by hand: NaN and infinity left out, none finite gives 0); and a discount
+  of 1 with survival counted is refused, by the window and by the lab (the value would be infinite).
+  (2) The targets' rate is guarded: past f32's reach (a mean square of denormals), no step at all.
+  (3) A FALSE BOUND: the doc said no target lies further than sqrt(2) x 3 steps from the policy alone; the true bound
+  is sqrt(2 x decisions) x 3 steps - a row is held to its own decision's median, and the early decisions' medians are
+  the largest (they carry the window's future). The doc, the Geno test's bound and the tutorial's sentence corrected;
+  the journal above (N4a's entry) states the old bound as it was then checked.
+  (4) The learner itself refuses planning or a flow actor beside the teacher, as the lab did.
+  NOT ACTED ON, for after the night: (a) the clip's median is dragged low where more than half of a decision's
+  characters are fallen but still in their episode (an aftermath, fallen starts, the grace) - none of tonight's
+  recipes; the median over rows whose survival is not negligible would mend it. (b) THE LABEL LOSS IS IN GIVEN SPACE,
+  so it weighs each number by its share of the filter squared: per unit of distance in chosen space a joint's offset
+  learns 4 times more weakly than a limb's stiffness (1/16 against 1/4). A candidate for the stiffnesses growing
+  while the offsets settled; a regression in chosen space for the simulator's targets would weigh them alike.
+  Checked: lint, the gradient file's tests, the N4a tests (unchanged numbers), the learner's, the quick tier, doc-sync.
+  THE NIGHT's TRAINERS REBUILT with the fixes (19:28 and 19:32; the earlier builds kept beside them,
+  `*_built1748.exe` and `*_built1752.exe`) and both lanes dry-run again.
+- Dec 9, 19:45: THE REGRESSION IN THE CHOICE's OWN SPACE, AN OPTION (`SimulatorGradient.chosen_space_labels`, off
+  by default; the review's finding (b) above). On, the kit's filter shares are 1 - its label step is all the kit runs
+  beside this teacher - and each label is the target itself: the policy's raw choice is pulled to its target every
+  number alike, as PODS regresses its actions; the round's labels' distance is then measured in the same space. The
+  state file's layout is ZSTSTA36 (one option more). CHECKED: robot_track_resident, "regressing in the choice's
+  space": the kit's shares 1, every label read back from the kit's rows its choice's target to the bit, the distance
+  the plain mean square; MUTATED (the option's labels path dead, the blend kept): red on that test's own line. Lint,
+  the quick tier (1 min 19 s), doc-sync green. Tonight's lane C runs it as its run 9 (1.5 h), the small trainer
+  rebuilt with it (19:41; the 19:28 build kept as `*_built1928.exe`); lane G's full trainer (19:32) does not need it.

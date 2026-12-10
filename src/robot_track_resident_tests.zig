@@ -37,6 +37,7 @@ const robot_policy = @import("robot_policy.zig");
 const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const Io = std.Io;
+const floatMax = zm.floatMax;
 const expect = std.testing.expect;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
@@ -6599,4 +6600,238 @@ test "robot_track_resident: the simulator's gradient - a round's window walked b
         exploration_spread,
         labels_distance,
     });
+}
+
+test "robot_track_resident: the simulator's gradient regressing in the choice's space - each label its target" {
+    // The round test's learner (four of Geno on the dance, windows of four decisions, three regression steps) with
+    // `chosen_space_labels` on. Checked: the kit's label step compares the raw choice itself - its filter shares at
+    // 1 - every label read back from the kit's rows is the drawn choice's target exactly, not blended into the action
+    // before; and the round's labels' distance is the plain mean square of target less policy alone over the window.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    const fleet: *track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 4,
+        .capacity = 32,
+        .decide_every = 2,
+        .limb_stiffness = true,
+    });
+    defer fleet.deinit();
+    const feature_count: usize = track.localSize(fleet.m.body_count);
+    const normaliser_numbers: []f32 = try gpa.alloc(f32, 2 * feature_count);
+    defer gpa.free(normaliser_numbers);
+    const mean: []f32 = normaliser_numbers[0..feature_count];
+    const spread: []f32 = normaliser_numbers[feature_count..];
+    @memset(mean, 0.0);
+    @memset(spread, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+        .rows = 8,
+        .window = 2,
+        .hidden = 16,
+        .policy_hidden = 32,
+        .collect = 4,
+        .simulator_gradient = .{ .enabled = true, .regression_steps = 3, .chosen_space_labels = true },
+    });
+    defer learner.deinit();
+    host.element_count = @max(learner.data.end, learner.kit.param_count + learner.kit.policy_count);
+    try expectEqual(@as(f32, 1.0), learner.kit.filter);
+    try expectEqual(@as(f32, 1.0), learner.kit.stiffness_filter);
+    learner.simulateAndTrain();
+    const teacher: *const resident.SimulatorTeacher = learner.simulator_teacher orelse return error.NoTeacher;
+    const window: *const @FieldType(resident.SimulatorTeacher, "window") = &teacher.window;
+    const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
+    const label_rows: @TypeOf(learner.kit).LabelRows = learner.kit.labelRows();
+    const row_width: usize = learner.kit.width;
+    const action_width: usize = learner.kit.actions;
+    const condition_width: usize = learner.kit.lead + learner.kit.features;
+    for (0..learner.kit.rows) |row| {
+        const condition: []const f32 = acts[label_rows.conditions_at + row * row_width ..][0..condition_width];
+        const label: []const f32 = acts[label_rows.labels_at + row * row_width ..][0..action_width];
+        const drawn: usize = for (0..window.rowCount()) |window_row| {
+            const kept: []const f32 = window.conditions[window_row * condition_width ..][0..condition_width];
+            if (eql(f32, kept, condition)) {
+                break window_row;
+            }
+        } else return error.RowOfNoChoice;
+        try expect(eql(f32, window.targets[drawn * action_width ..][0..action_width], label));
+    }
+    var step_squares: f64 = 0;
+    for (window.policy_alone, window.targets) |alone, target| {
+        const step: f64 = target - alone;
+        step_squares += step * step;
+    }
+    const window_numbers: f64 = @floatFromInt(window.rowCount() * action_width);
+    const labels_distance: f32 = @floatCast(step_squares / window_numbers);
+    try expect(labels_distance > 0);
+    try expectApproxEqRel(labels_distance, teacher.measures.labels_distance, 1.0e-4);
+}
+
+/// What `supertrackConditionBackward`'s test differentiates: the weighted sum of every number of the policy's goal and
+/// state for character 0 (`supertrackFeaturesInto`), in f64. `goal` and `state` are scratch.
+const WeightedCondition = struct {
+    fleet: *track.Fleet,
+    rule: resident.FeatureRule,
+    scratch: resident.FeatureScratch,
+    goal_weights: []const f32,
+    state_weights: []const f32,
+    goal: []f32,
+    state: []f32,
+
+    fn total(self: WeightedCondition) f64 {
+        resident.supertrackFeaturesInto(self.fleet, 0, self.rule, self.scratch, self.goal, self.state);
+        var sum: f64 = 0;
+        for (self.goal_weights, self.goal) |weight, number| {
+            sum += @as(f64, weight) * number;
+        }
+        for (self.state_weights, self.state) |weight, number| {
+            sum += @as(f64, weight) * number;
+        }
+        return sum;
+    }
+};
+
+test "robot_track_resident: the condition's backward - the goal and state, back to the joints, against differences" {
+    // Geno on the dance, 2 s into its stretch and moving; random weights on every number of the goal and the state the
+    // policy reads (`supertrackFeaturesInto`: a random normaliser, the root target on), W their weighted sum.
+    // `supertrackConditionBackward` writes W's gradient into the bodies' cotangents, read back through the tree
+    // (`rbt.bodyStatesBackward`) into the positions, along their tangents, and the velocities - against central
+    // differences of W along random directions in each. W is linear in the velocities, smooth in the positions; the
+    // features are f32, so the bar is a thousandth of the slope.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const fleet: *track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const feature_count: usize = track.localSize(m.body_count);
+    const goal_width: usize = resident.supertrackGoalWidth(feature_count);
+    const dof_count: usize = m.dof_count;
+    const floats: []f32 = try gpa.alloc(f32, 5 * feature_count + 2 * goal_width + 5 * dof_count + m.coordinate_count);
+    defer gpa.free(floats);
+    var rest: []f32 = floats;
+    const mean: []f32 = rest[0..feature_count];
+    const spread: []f32 = rest[feature_count..][0..feature_count];
+    const state_weights: []f32 = rest[2 * feature_count ..][0..feature_count];
+    const state: []f32 = rest[3 * feature_count ..][0..feature_count];
+    const raw: []f32 = rest[4 * feature_count ..][0..feature_count];
+    rest = rest[5 * feature_count ..];
+    const goal_weights: []f32 = rest[0..goal_width];
+    const goal: []f32 = rest[goal_width..][0..goal_width];
+    rest = rest[2 * goal_width ..];
+    const position_bar: []f32 = rest[0..dof_count];
+    const velocity_bar: []f32 = rest[dof_count..][0..dof_count];
+    const position_direction: []f32 = rest[2 * dof_count ..][0..dof_count];
+    const velocity_direction: []f32 = rest[3 * dof_count ..][0..dof_count];
+    const kept_velocities: []f32 = rest[4 * dof_count ..][0..dof_count];
+    const kept_positions: []f32 = rest[5 * dof_count ..][0..m.coordinate_count];
+    var prng: Random.DefaultPrng = .init(53);
+    const random: Random = prng.random();
+    for (mean, spread) |*middle, *width| {
+        middle.* = 0.1 * random.floatNorm(f32);
+        width.* = 0.5 + random.float(f32);
+    }
+    for (goal_weights) |*weight| {
+        weight.* = random.floatNorm(f32);
+    }
+    for (state_weights) |*weight| {
+        weight.* = random.floatNorm(f32);
+    }
+    var simulated: track.State = try .init(gpa, m.body_count);
+    defer simulated.deinit(gpa);
+    var reference: track.ReferenceScratch = try .init(gpa, m);
+    defer reference.deinit(gpa);
+    const scratch: resident.FeatureScratch = .{ .simulated = &simulated, .reference = &reference, .raw_features = raw };
+    const rule: resident.FeatureRule = .{
+        .normalizer = .{ .mean = mean, .spread = spread },
+        .root_target = true,
+        .decision_steps = 2,
+    };
+    const weighted: WeightedCondition = .{
+        .fleet = fleet,
+        .rule = rule,
+        .scratch = scratch,
+        .goal_weights = goal_weights,
+        .state_weights = state_weights,
+        .goal = goal,
+        .state = state,
+    };
+    // The exact gradient, through the bodies and the tree.
+    var adjoint: track.TrackingAdjointScratch = try .init(gpa, m);
+    defer adjoint.deinit(gpa);
+    adjoint.bodies.clear();
+    resident.supertrackConditionBackward(
+        rbt.BodyStateCotangents,
+        fleet,
+        0,
+        rule,
+        scratch,
+        goal_weights,
+        state_weights,
+        adjoint.bodies,
+    );
+    rbt.bodyStatesBackward(m, d, adjoint.bodies, &adjoint.tree, position_bar, velocity_bar);
+    // Central differences along random directions.
+    @memcpy(kept_positions, d.joint_positions);
+    @memcpy(kept_velocities, d.joint_velocities);
+    const step: f32 = 1.0e-3;
+    var worst_share: f64 = 0;
+    var smallest_slope: f64 = floatMax(f64);
+    for (0..3) |_| {
+        for (position_direction, velocity_direction) |*along_positions, *along_velocities| {
+            along_positions.* = random.floatNorm(f32);
+            along_velocities.* = random.floatNorm(f32);
+        }
+        var exact_positions: f64 = 0;
+        var exact_velocities: f64 = 0;
+        for (position_bar, velocity_bar, position_direction, velocity_direction) |p_bar, v_bar, p_along, v_along| {
+            exact_positions += @as(f64, p_bar) * p_along;
+            exact_velocities += @as(f64, v_bar) * v_along;
+        }
+        var totals: [4]f64 = undefined;
+        for ([_]f32{ step, -step }, 0..) |signed_step, side| {
+            rbt.integratePos(m, d.joint_positions, position_direction, signed_step);
+            d.stage = .stale;
+            rbt.forward(m, d);
+            totals[side] = weighted.total();
+            @memcpy(d.joint_positions, kept_positions);
+            for (d.joint_velocities, kept_velocities, velocity_direction) |*velocity, kept, along| {
+                velocity.* = kept + signed_step * along;
+            }
+            d.stage = .stale;
+            rbt.forward(m, d);
+            totals[2 + side] = weighted.total();
+            @memcpy(d.joint_velocities, kept_velocities);
+        }
+        d.stage = .stale;
+        rbt.forward(m, d);
+        const positions_slope: f64 = (totals[0] - totals[1]) / (2.0 * step);
+        const velocities_slope: f64 = (totals[2] - totals[3]) / (2.0 * step);
+        for ([_][2]f64{ .{ positions_slope, exact_positions }, .{ velocities_slope, exact_velocities } }) |pair| {
+            const scale: f64 = @max(@abs(pair[0]), @abs(pair[1]));
+            smallest_slope = @min(smallest_slope, scale);
+            worst_share = @max(worst_share, @abs(pair[0] - pair[1]) / scale);
+        }
+    }
+    report.print("\n  the condition's backward: the smallest slope {d:.3}, the worst difference {e:.2} of it\n", .{
+        smallest_slope,
+        worst_share,
+    });
+    try expect(smallest_slope > 0.1);
+    try expect(worst_share < 1.0e-3);
 }

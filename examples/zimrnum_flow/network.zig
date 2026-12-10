@@ -9,7 +9,7 @@
 //!     through each point and the network gives one answer there: the answer that errs least is their average - the
 //!     velocity field, the average counting takes cell by cell.
 //!   * EACH BATCH ENDS BY READING THE NETWORK on the board's grid - the exact tables' 64 step rows by 256 columns, at
-//!     h = 0 - one chunk of it a batch, in turn, for the field the particles fall through.
+//!     h = 0 - one chunk of it a batch, in turn, for the field the particles cross.
 //!
 //! THE DOOR BETWEEN TWO CONVENTIONS (the plan's D14). The page runs in the papers' (exact.zig's header): the noise at
 //! t = 1, the data at t = 0, the velocity e - x. The kit - the robot's kernels, this network's - runs in its own: the
@@ -24,7 +24,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const zn_mlp = @import("zn_mlp");
 const exact = @import("exact.zig");
-const falling = @import("falling.zig");
+const particles = @import("particles.zig");
 const target = @import("target.zig");
 
 const Allocator = std.mem.Allocator;
@@ -45,8 +45,8 @@ pub const rows_per_step: u32 = 1024;
 /// exact one meet cell for cell - grid row g is step row g / columns, at column g mod columns.
 pub const grid_rows: u32 = exact.step_rows * exact.columns;
 /// A CHUNK of the grid, what a batch reads: a power of two of whole step rows, so that the chunks tile the grid - at
-/// most 4,096 grid rows (the plan's 4.8), at least one step row.
-const most_chunk_rows: u32 = 4096;
+/// most 4,096 grid rows (the plan's 4.8; the room a job's result keeps, kernels.zig), at least one step row.
+pub const most_chunk_rows: u32 = 4096;
 const fewest_chunk_rows: u32 = exact.columns;
 /// The most hidden layers the panel offers.
 pub const most_hidden_layers: u32 = 4;
@@ -101,7 +101,7 @@ pub fn networkSpec(
 }
 
 /// THE GRID ROWS A BATCH READS for `settings`' network: the most the kit's buffers hold beside its training - 4,096 at
-/// the default size, fewer for a wider network (`KitMlp.fits`) - down to one step row, which fits or names the buffer
+/// the default size, fewer for a wider network (`KitMlp.fits`) - as few as one step row, which fits or names the buffer
 /// it overflows. A shape the panel does not offer is refused.
 pub fn fieldChunkRows(gpa: Allocator, settings: Settings) !u32 {
     const layers_are_offered: bool = settings.hidden_layer_count >= 1 and
@@ -176,8 +176,8 @@ pub fn fieldGap(grid_velocities: []const f32, tables: *const exact.Tables) f64 {
 /// learns, and this network is read at h = 0.
 pub fn eulerFieldFromGrid(
     grid_velocities: []const f32,
-    steps: falling.Steps,
-    out_field: *falling.StepField,
+    steps: particles.Steps,
+    out_field: *particles.StepField,
 ) void {
     const step_count: usize = steps.count();
     const row_stride: usize = exact.step_rows / step_count;

@@ -1,0 +1,18 @@
+// THE TWELFTH NIGHT (48 HOURS), LANE G, RUN 2 - THE WORLD-MODEL TRACKER ON THE MINUTE.
+// Simon, Dec 9, 20:50: "Make a run that will last 48 hours. Make as many small ablations as you think will be
+// interesting to look at... Have some runs that you think will need more time take more time." - the
+// eleventh night's recipes, its long runs made longer and four ablations added (twelfth_night/README).
+// Simon, Dec 9: "At 22h we will launch a big 30 hour training run, that you can use to learn as much as
+// possible about what works and what does not work".
+// The foundation as it stands (robot_lab's learner defaults: N8's control) - 1,024 of Geno on the device, the
+// world model's gradient, the teacher's planners, the phases, pushes opening to 5 m/s, blends, fallen starts,
+// life after a loss - on the minute and its mirror images. From nothing.
+// THE QUESTION: what our best tracker reaches on the laptop in six hours - the bar lane C's simulator's gradient
+// under pushes is read against (02_gradient_pushes: the judged tracking and the recovery probe).
+// THE NUMBERS: the judge's rows and its recovery probe (judge.csv, recovery.csv), its returns' probes.
+// THE BAR: none - the control.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{ .supertrack = .{} },
+    .controls = .{ .stop_after_hours = 6.0, .save_minutes = 10 },
+}

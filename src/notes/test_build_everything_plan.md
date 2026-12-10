@@ -1386,3 +1386,52 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   returns 15.0 s, the FBX test 14.7 s in the engine's binary, `judgePolicy`'s zero weights 14.4 s - all under the
   machine's full load; alone each is about two thirds of that. Next in T2b: the dance agent's planner sizes, the
   physics tests' starts, the retargeted walk kept for a process's tests, and I3's proposal.
+- Dec 9, 17:45: **Shards and the engine's duplicates** (Simon: "Duplicates and shards"), all run here.
+  (1) SHARDS: codecs, sound, robotgpu_tests and zimrnum run as `-Dtest-shards` processes now (`long_in_debug`,
+  beside the robot family and the lab): measured Dec 8 in one process, 50.3, 33.2, 25.4 and 23.1 s; spread, their
+  longest process 15.7, 18.1, 19.5 and 7.7 s - each its slowest test (codecs' FBX, sound's two-hand session,
+  robotgpu's world commanded by pose). (2) THE ENGINE's DUPLICATES: from every binary's last run, 923 of the
+  engine's 2,543 tests ran elsewhere too, 149.8 s in Debug (robot_geno 36.4 s, robot_latent 22.9, sound 22.4,
+  codecs 43.5 ...); only codecs and spv2wgsl had tests nothing else ran - the Dec 6 53: codecs' nested `png`,
+  `gif`, `jpeg`, `rectpack`, `code_point`, `obj` (40) and spv2wgsl's `wgsl_check` (13). A namespace's tests run
+  only where something refers to it: codecs.zig ends with `test { refAllDecls(@This()); }` (its `std.testing`
+  alias beside the others), spv2wgsl.zig `test { _ = wgsl_check; }` after `wgsl_check`, as its submodules' are
+  pulled in; and the engine's runs leave out every owned stem as every fast run does (`engine_skip_prefixes`,
+  build.zig). `zig build test test-times` (17:42:33 to 17:44:54, nothing else running): GREEN; the engine's binary
+  1,703 tests, 5.0 s in all, its longest shard 0.9 s (2,543, 154.5 s, 27.4 s); codecs' 222 (181), spv2wgsl's 83
+  (69). NONE LOST: every binary's distinct test names from the times files, 3,821 before, 3,823 after - the two new
+  the `test {}` blocks themselves (`codecs.test_0`, `spv2wgsl.test_1`). The tier 2 min 21 s; its longest process
+  robot_tests' shard, 50.7 s. claude.md's "Other roots' tests rode along" says so, with the namespace rule.
+- Dec 9, 20:50: **T2b continued - five more, one not cut** (Simon: "Yes, continue"), all run here before the night's
+  training run (no build or test from 21:45). Times alone unless said; "under load" is the 17:42 tier's.
+  (1) THE PPO TESTS' WALK (robot_ppo_track_tests' `Setup`): it retargeted 18 s of the walk, 1,080 frames, an IK solve
+  each, for a window of frames 60 to 360 - 6.4 s of each of nine quick tests. Now up to the window's end and sixty
+  frames past it, 420 (the 5 Hz smoothing reads six past a frame): the lost character 6.4 s to 3.4, `judgePolicy`'s
+  zero weights 10.8 to 7.1, `track.judge` 9.3 to 6.2 - some 3 s off each of the nine. The clip stands on the median
+  of the frames retargeted, so the window stands on those up to it; the judge's report the same as at 11:14 (10
+  starts, 8 fell, 2 reached the end, 9 lost the reference, all before falling), the file's 124 tests green. The
+  get-up's training chunk (`trainChunk`, `getup_first`) retargets 900 frames now, not 1,080 - its clip's grounding
+  moves a little the same way. The walk KEPT PER PROCESS (11:39's idea) would save nothing while the tier shards:
+  every Nth test to a process puts the file's tests in different processes.
+  (2) THE DANCE AGENT's PARTS (robot_bmpc_dance): one planned decision, 13 frames - one policy update still, frame 12
+  the first planned (`Schedule.at`): 19.0 s under load, 7.7 s alone.
+  (3) THE FBX TEST (codecs, "the FBX of the same capture"): resampled at 2 frames a second, not 60 - the skeleton and
+  frame 0 are all it compares: 15.5 s under load, 1.4 s.
+  (4) THE RECOVERY PROBE (robot_latent_kit_tests): its counts from 4 starts, not 7 - the unpushed bands still keep 2
+  of 4, the 3 m/s bands fall 4 of 4: 15.5 s under load, 6.1 s. Its returns from 6 starts, not 12: the one return
+  (pushed left, 20 decisions, the action rate 2.4 = 0.04 x 60 as given) is at one of 10, 20 ... 60 - the other six,
+  5, 15 ... 55, return none (run, then the half swapped): 22.1 s under load, 7.0 s. Not narrowed to the one start:
+  six keep some room for another backend's rounding.
+  (5) NOT CUT: robotgpu's world commanded by pose at 20 decisions failed its floor order - the ramp's bodies 9.08 mm
+  from the tracker's, a held mean's 7.41; joints 2.4 degrees, 2.0 (at 40: 8.1 and 8.7 mm, 1.7 and 1.9 degrees). Back
+  to 40, the reason in its comment.
+  The five files: the 60 rules clean (a planted untyped local caught first), `zig fmt --check` clean.
+  THE TIER: `zig build test test-times` (20:46:30 to 20:48:05, nothing else running): GREEN, 4,240 tests, 1 min
+  35 s (2 min 21 s at 17:42). Its tests 558.4 s in all (688.3); robot_tests 437.6 s (553.6), its longest shard
+  44.9 s (50.7); over the 1 s budget 136 tests, 474.7 s (604.4). The slowest now, under the machine's full load:
+  robotgpu's world commanded by pose 16.6 s, the mixer's soak 15.7, the projected statistics 11.7, the dance agent
+  11.3, the ways back from the clips 10.6, `judgePolicy`'s zero weights, `PolicyShow` and the returns 10.2 each.
+  WHERE THE WALL IS NOW - the job slots, not one test (each run's times files, scratchpad `shard_schedule.py`):
+  robot_tests' 16 shards start in waves behind the other binaries' processes - at 17:42, 9 at 17:43:14, 3 at
+  17:43:44, 3 at 17:44:03, the last 50.7 s long and alone on the machine for its last 20 s (the tests' 688 s over 15
+  slots is 46 s; the tier ran them in 113 s); at 20:46, 12 at 20:46:51 and 4 at 20:47:20, the last ending at 20:47:45.

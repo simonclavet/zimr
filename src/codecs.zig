@@ -21,6 +21,7 @@ const Io = std.Io;
 const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
+const refAllDecls = std.testing.refAllDecls;
 const indexOf = std.mem.indexOf;
 const indexOfPos = std.mem.indexOfPos;
 const indexOfScalarPos = std.mem.indexOfScalarPos;
@@ -18842,7 +18843,10 @@ test "bvh fromFbx: the FBX of the same capture yields the BVH's own skeleton and
     const hint: ?f32 = bvh.fbxFrameTimeHint(&scene);
     try bvh_expectApproxEqAbs(@as(f32, 1.0 / 60.0), hint.?, 1.0e-6);
 
-    var data: bvh.Data = try bvh.fromFbx(gpa, &scene, .{ .fps = 60.0 });
+    // Two frames a second: the skeleton and frame 0 - all that is compared below - are the same at any rate. At 60 the
+    // whole capture was resampled, and the test took 15.5 s in Debug under the quick tier's load; at 2, 1.4 s alone
+    // (T2b, Dec 9).
+    var data: bvh.Data = try bvh.fromFbx(gpa, &scene, .{ .fps = 2.0 });
     defer data.deinit();
 
     // * 75 real joints - the container Model above the hips is skipped - plus one End Site per
@@ -19544,4 +19548,12 @@ test "fbx skin: the joint map is the SAME numbering the skeleton uses" {
         );
     }
     try fbx_expectEqual(@as(usize, 75), mapped);
+}
+
+// EVERY NAMESPACE's TESTS IN THIS FILE's OWN BINARY (`zig build test-codecs`). A namespace's tests run only where
+// something refers to it, and until Dec 9 nothing here did: `png`, `gif`, `jpeg`, `rectpack`, `code_point` and `obj`
+// ran in the engine's binary alone, through its `refAllDecls` - 40 tests, which is why it could not leave codecs'
+// tests to this binary (build.zig, `owned_stems`) and ran 131 of them a second time.
+test {
+    refAllDecls(@This());
 }

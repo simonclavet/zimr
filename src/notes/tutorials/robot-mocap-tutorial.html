@@ -145,6 +145,7 @@ trained on the GPU. This document covers the code as it exists in <code>src/robo
   <li><a href="#learning">How you know it is learning</a></li>
   <li><a href="#supertrackx">Example</a></li>
   <li><a href="#exactgrad">The world model's gradient beside the simulator's</a></li>
+  <li><a href="#gradteacher">Learning from the simulator's gradient</a></li>
   </ol></li>
 <li><a href="#kit">The GPU training kit</a>
   <ol>
@@ -25176,6 +25177,382 @@ measurement the plan's first gate asked for, and it passes it: the exact gradien
 is not it. One caution belongs beside the numbers: this world model trained for two hours, and a longer-trained one
 may agree better - the probe is worth running on every night's tracker.</p>
 
+<h3 id="gradteacher">11.18 Learning from the simulator's gradient<a class="anchor" href="#gradteacher">#</a></h3>
+<p>The measurement above says the exact gradient is there and the world model's is not it. So the next question is
+whether a policy can be taught by the exact one alone - no world model in the loop at all. This is &nabla;Mimic's
+learner, and its first form here runs where the simulator's backward already exists: on the CPU's fleet. The device's
+backward comes later; what the learner does with a gradient does not change when it does.</p>
+
+<p><strong>One round.</strong> Every character takes a window of decisions in lockstep, the policy acting with its
+usual exploration. Then the window is walked back, and the policy is fit to slightly better actions than the ones it
+took.</p>
+<pre class="sketch"><code>   the window      32 decisions of every character, each kept as the fleet steps
+   the objective   the tracking after each decision, discounted, counted as far as the character lived
+   the walk back   the simulator's adjoint over the kept decisions: dJ/da for every choice made
+   the clip        a choice's gradient past 3x its decision's median norm is brought back onto it
+   the targets     target = the policy's own action + rate x the gradient measured at the choice,
+                   a small fixed distance from the policy's actions on average
+   the fit         8 regression steps: the policy's action at each state pulled to that state's target</code></pre>
+<p>Nothing else trains. The world model is never updated and gives the policy nothing.</p>
+
+<p><strong>Keeping a decision as the fleet steps.</strong> The gate's probe recorded one character at a time. A learner
+needs every character's decision, taken by the fleet's own step - on its threads, with its judging and its restarts.
+So the step itself keeps what the backward reads, where it is given somewhere to keep it: each physics step's start
+and aim, and at the decision's end - before an ended episode restarts and replaces the state - the tracking and how
+far the character has fallen, each with its gradient in the character's positions and velocities.</p>
+<details class="src-fold" data-src="src/robot_track.zig" data-decl="pub const StepRecording = struct {"><summary><code>StepRecording</code></summary><pre><code class="zig">/// EVERY CHARACTER's DECISION KEPT FOR ITS BACKWARD, AS THE FLEET STEPS (`Fleet.recording`, `Fleet.step`): what
+/// `Fleet.decideRecorded` keeps of one character's decision, kept of every character's by the fleet's own step - on
+/// its threads, with its judging and its restarts - and with it what a window's objective reads where each decision
+/// ends, measured before an ended episode restarts:
+///
+///     records        a record a character: its physics steps' starts and aims, the action given and the frame time.
+///                    The choice and the action given before are the caller's to write: the fleet is given actions
+///                    already blended
+///     tracking       SuperMimic's tracking total at the decision's end, a number a character
+///     termination    SuperMimic's soft termination there (`rbt.superMimicSoftTermination`), a number a character
+///     gradients      each one's gradient in the character's positions, along their tangents, and in its velocities -
+///                    nv numbers a character each (`Fleet.keepDecisionEnd`)
+///
+/// The slices are the caller's, each character's numbers at its place; `scratch` is the measuring loop's, one thread's.
+pub const StepRecording = struct {
+    records: []DecisionRecord,
+    tracking: []f32,
+    termination: []f32,
+    tracking_positions: []f32,
+    tracking_velocities: []f32,
+    termination_positions: []f32,
+    termination_velocities: []f32,
+    scratch: *TrackingAdjointScratch,
+};</code></pre></details>
+
+<p><strong>The objective, with survival.</strong> A window is cut into <em>pieces</em> where a character's episodes
+ended: a piece is one stretch of one episode, and nothing flows across a restart. A piece's objective is SuperMimic's:
+each decision's tracking is counted only as far as the character lived to earn it. "Lived" is soft - a number from 0
+to 1 that rises smoothly as the root drops or tilts toward the fall's limits - so the objective has a slope before the
+fall happens, and the slope says: do not go there.</p>
+<pre class="sketch"><code>   J = sum over k of  c_k  gamma^k  T_k   +   alive  gamma^L  V
+
+   d_k     the soft termination after decision k, 0 to 1
+   c_k     the survival up to k: the product of (1 - d_i) over the decisions before it
+   alive   the survival past the last decision
+   V       what being alive is worth from there on</code></pre>
+<p>&nabla;Mimic's V is a critic's value. This first form has no critic, and uses a constant in its place: the window's
+mean tracking, earned for ever after at the objective's discount. It claims only that being alive is worth what the
+characters now earn - which is what a fall loses, and enough to make a fall near a window's end cost something.</p>
+<details class="src-fold" data-src="src/robot_track_gradient.zig" data-decl="fn backwardPiece("><summary><code>backwardPiece</code></summary><pre><code class="zig">/// ONE PIECE's BACKWARD: character `character`'s decisions [`first`, `first + count`), all of one episode, in
+/// task `task`'s scratch. In order:
+///
+///     the weights      each decision's tracking discounted from the piece's first, and SuperMimic's equation 1
+///                      over them (`rbt.survivalOver`): each decision's survival, and the gradient of the
+///                      piece's objective in its soft termination - what a fall there would lose, the value of
+///                      being alive at the piece's end with it (`alive_value`, or `piece_end`'s own where the
+///                      piece ends with the window and a critic values it; discounted to the piece's first)
+///     the ends         each decision's end cotangents: its tracking's gradient at its discount and survival,
+///                      plus its termination's gradient at that weight - and at the last decision, where a critic
+///                      values the end, the value's own gradient at the discount past the last decision and the
+///                      survival past it, which is what the value is counted at
+///     the walk back    `track.Fleet.windowBackward` over the piece's records, the ends already weighted - so
+///                      at no further discount - into the window's gradients, a row a decision
+///
+/// Without survival the terminations are read as zero and their gradients take no weight: every survival is 1,
+/// nothing is lost by a fall, and the piece's objective is its discounted tracking alone.
+fn backwardPiece(
+    window: *Window,
+    fleet: *track.Fleet,
+    character: usize,
+    first: usize,
+    count: usize,
+    alive_value: f32,
+    piece_end: ?PieceEnd,
+    shares: track.DecisionShares,
+    task: *BackwardTask,
+) !void {
+    const dof_count: usize = window.dof_count;
+    const width: usize = window.sizes.action_width;
+    const discount: f32 = window.options.discount;
+    for (0..count) |step| {
+        const row: usize = window.rowOf(first + step, character);
+        task.records[step] = window.records[row];
+        task.discounted[step] = pow(discount, float(step)) * window.tracking[row];
+        task.terminations[step] = if (window.options.counts_survival) window.termination[row] else 0;
+    }
+    const steps: PieceSteps = .{
+        .discounted = task.discounted[0..count],
+        .terminations = task.terminations[0..count],
+        .survivals = task.survivals[0..count],
+        .termination_gradients = task.termination_gradients[0..count],
+    };
+    const end_value: f32 = if (piece_end) |end| end.value else alive_value;
+    const discount_past_end: f32 = pow(discount, float(count));
+    const value_at_end: f32 = discount_past_end * end_value;
+    _ = rbt.survivalOver(PieceSteps, steps, value_at_end);
+    for (0..count) |step| {
+        const row: usize = window.rowOf(first + step, character);
+        const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
+        const counts_survival: bool = window.options.counts_survival;
+        const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
+        const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
+        const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
+        const termination_positions: []const f32 = rowNumbers(window.termination_positions, row, dof_count);
+        const termination_velocities: []const f32 = rowNumbers(window.termination_velocities, row, dof_count);
+        const end_positions: []f32 = rowNumbers(task.end_positions, step, dof_count);
+        const end_velocities: []f32 = rowNumbers(task.end_velocities, step, dof_count);
+        for (end_positions, tracking_positions, termination_positions) |*end, tracked, terminated| {
+            end.* = tracking_weight * tracked + termination_weight * terminated;
+        }
+        for (end_velocities, tracking_velocities, termination_velocities) |*end, tracked, terminated| {
+            end.* = tracking_weight * tracked + termination_weight * terminated;
+        }
+    }
+    // A critic's value where the piece ends with the window: counted at the survival past the last decision and
+    // the discount past it, and so is its gradient in the state the last decision ended in.
+    if (piece_end) |end| {
+        const last: usize = count - 1;
+        const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
+        const value_weight: f32 = alive_past_end * discount_past_end;
+        const last_positions: []f32 = rowNumbers(task.end_positions, last, dof_count);
+        const last_velocities: []f32 = rowNumbers(task.end_velocities, last, dof_count);
+        for (last_positions, end.positions) |*bar, slope| {
+            bar.* += value_weight * slope;
+        }
+        for (last_velocities, end.velocities) |*bar, slope| {
+            bar.* += value_weight * slope;
+        }
+    }
+    // The ends carry their weights already: the walk back adds none.
+    const no_further_discount: f32 = 1.0;
+    try fleet.windowBackward(
+        character,
+        task.records[0..count],
+        task.end_positions[0 .. count * dof_count],
+        task.end_velocities[0 .. count * dof_count],
+        no_further_discount,
+        shares,
+        &amp;task.adjoint,
+        task.choices[0 .. count * width],
+        .{
+            .positions = task.start_positions,
+            .velocities = task.start_velocities,
+            .given_before = task.start_given,
+            .applied_before = task.start_applied,
+        },
+    );
+    for (0..count) |step| {
+        const row: usize = window.rowOf(first + step, character);
+        @memcpy(rowNumbers(window.gradients, row, width), rowNumbers(task.choices, step, width));
+    }
+}</code></pre></details>
+
+<p>The walk back itself is the gate's function, unchanged (<a href="robots.html#backwards-window">From a step to a
+window of decisions</a>): a piece's records in reverse, each decision's end weighed as above. The characters are split
+among the fleet's threads, and since the walk leaves a character at its piece's start, each is put back where it stood
+afterwards - to the bit, which a test holds by stepping a twin fleet that never walked back.</p>
+
+<p><strong>The gradient is the open loop's.</strong> It answers "how would the window's tracking change if this one
+choice had been different, the later choices held as they were?" - not "...and the policy then reacted". That is the
+form the targets want: the actions are improved as they were taken, and the policy is fit to them afterwards. It also
+means no backward through the policy or its observation is needed.</p>
+
+<p><strong>The clip.</strong> The gate measured a heavy tail: a contact made or lost inside a window multiplies a
+choice's gradient by tens, and a fifth of the choices sit past three medians at sixty-four decisions. A clip of the
+batch's total norm would let those few choices set everyone's step. So the clip is per choice, against the median
+norm of the same decision's choices - the median is what the bulk looks like, and no choice may count for more than
+three of it.</p>
+<details class="src-fold" data-src="src/robot_track_gradient.zig" data-decl="pub fn clipRowsToMedian("><summary><code>clipRowsToMedian</code></summary><pre><code class="zig">/// NABLAPO's PER-SAMPLE CLIP, ONE DECISION's CHOICES (`clip_rows_to_median`). `gradients` holds a row of `width`
+/// numbers a character - each choice's gradient at this decision. A row with a number that is not finite is zeroed:
+/// no target is made from it. Then each row whose norm is past `clip_ratio` times the rows' median norm is scaled
+/// back onto that bound, its direction kept - unless the median is zero, more than half the rows being zero: the
+/// bulk then says nothing of the gradients' size, and nothing is clipped. `norms` and `sorted` are scratch, a
+/// number a row.
+///
+/// Why per sample, against the median: the gradients' norms have a heavy tail - a contact made or lost inside the
+/// window multiplies a row's gradient by tens (N2 measured 20% of the choices past 3 medians at 64 decisions) - and a
+/// clip of the batch's total norm would let those few rows set every row's step. The median is what the bulk looks
+/// like; no row may count for more than `clip_ratio` of it.
+///
+/// Worked: rows of norms 1, 2, 3, 40 have a median of 2.5; at a ratio of 3 the last is scaled to 7.5 and the others
+/// stay.
+pub fn clipRowsToMedian(
+    gradients: []f32,
+    width: usize,
+    clip_ratio: f32,
+    norms: []f32,
+    sorted: []f32,
+) ClipResult {
+    const row_count: usize = norms.len;
+    const sizes_match: bool = gradients.len == row_count * width and sorted.len == row_count and row_count &gt; 0;
+    assertf(sizes_match, @src(), "a clip of {d} rows of {d}: {d} numbers", .{ row_count, width, gradients.len });
+    var nonfinite: u32 = 0;
+    for (norms, 0..) |*norm, row_index| {
+        const row: []f32 = gradients[row_index * width ..][0..width];
+        var squares: f32 = 0;
+        for (row) |number| {
+            squares += number * number;
+        }
+        if (!isFinite(squares)) {
+            @memset(row, 0);
+            squares = 0;
+            nonfinite += 1;
+        }
+        norm.* = @sqrt(squares);
+    }
+    @memcpy(sorted, norms);
+    sortSlice(f32, sorted, {}, std.sort.asc(f32));
+    const sorted_row: SortedRow = .{ .values = sorted };
+    const median_norm: f32 = zm.quantileOfSorted(f32, SortedRow, sorted_row, row_count, 0.5);
+    const bound: f32 = clip_ratio * median_norm;
+    var clipped: u32 = 0;
+    for (norms, 0..) |norm, row_index| {
+        if (median_norm == 0 or norm &lt;= bound) {
+            continue;
+        }
+        const scale: f32 = bound / norm;
+        for (gradients[row_index * width ..][0..width]) |*number| {
+            number.* *= scale;
+        }
+        clipped += 1;
+    }
+    const result: ClipResult = .{ .median_norm = median_norm, .clipped = clipped, .nonfinite = nonfinite };
+    return result;
+}</code></pre></details>
+
+<p><strong>The targets.</strong> A gradient's size means little from one window to the next - it grows thirtyfold
+with the window's length. So the step is not a learning rate times the gradient. Each action is moved up its gradient
+by a rate chosen so that, over the whole window, the targets lie a fixed root mean square distance from where they
+start. With the clip, no target moves further than three times the median move of its own decision - the early
+decisions, which carry the window's whole future, move furthest - whatever the gradients' scale.</p>
+<p><strong>Where a target starts: the policy's own action, not the choice.</strong> A choice is the policy's action
+plus its exploration, and the window is rolled on the choices - so the gradient is measured where the characters
+really went. But the target must start from what the policy itself gave. The first hour started it from the choice,
+and the regression then fit the exploration as if it were the lesson: at the exploration's spread, 99.3% of what the
+policy was asked to fit was noise. Its mean is zero, yet Adam normalises every step, so a gradient of noise moves the
+weights as far as one of signal. The characters learned to stay up - they fell every 7 s instead of every 2 - while
+their tracking fell from minute 30 on, the joints' error growing at every judgement. So the window keeps the policy's
+action before its exploration beside each choice, and the targets start from it.</p>
+<details class="src-fold" data-src="src/robot_track_gradient.zig" data-decl="pub fn makeTargets("><summary><code>makeTargets</code></summary><pre><code class="zig">/// THE CLIP, THEN PODS's ACTION TARGETS, into `targets`: each decision's gradients clipped against that decision's
+/// median (`clipRowsToMedian`), then the policy alone moved up the gradient measured at its choice,
+///
+///     target = policy alone + rate x gradient          rate = target_step / rms
+///
+/// rms the root mean square of the clipped rows' norms over the whole window - so the targets lie, in root mean
+/// square, `target_step` from the policy's own actions whatever the gradients' scale. And none further than
+/// sqrt(2 x decisions) x clip_ratio x target_step: a row is at most clip_ratio of its own decision's median, and
+/// that decision's rows - half of them at the median or above - alone hold the window's mean square at
+/// median^2 / (2 x decisions) or more. Early decisions carry the window's whole future, their medians the largest:
+/// their targets lie further than the late ones'. Where every gradient is zero the targets are the policy's own
+/// actions: it is fit to what it already gives; so too where the rate would not be finite (a mean square of
+/// denormals). The exploration is in no target (this file's head). Returns what the log reads.
+pub fn makeTargets(window: *Window) Statistics {
+    assertf(window.isFull(), @src(), "a window's targets after {d} of its decisions", .{window.kept});
+    const characters: usize = window.sizes.characters;
+    const width: usize = window.sizes.action_width;
+    const decisions: usize = window.options.decisions;
+    var statistics: Statistics = .{
+        .mean_tracking = finiteMeanOf(window.tracking),
+        .mean_termination = finiteMeanOf(window.termination),
+        .alive_value = window.aliveValue(),
+    };
+    for (window.ended) |ended| {
+        statistics.episodes_ended += @intFromBool(ended);
+    }
+    var squares: f64 = 0;
+    var median_sum: f64 = 0;
+    for (0..decisions) |decision| {
+        const first: usize = window.rowOf(decision, 0);
+        const rows: []f32 = window.gradients[first * width ..][0 .. characters * width];
+        const clip: ClipResult =
+            clipRowsToMedian(rows, width, window.options.clip_ratio, window.norms, window.sorted_norms);
+        statistics.clipped += clip.clipped;
+        statistics.nonfinite += clip.nonfinite;
+        statistics.largest_median_norm = @max(statistics.largest_median_norm, clip.median_norm);
+        median_sum += clip.median_norm;
+        for (rows) |number| {
+            squares += @as(f64, number) * number;
+        }
+    }
+    statistics.median_norm = @floatCast(median_sum / float64(decisions));
+    const rms: f64 = @sqrt(squares / float64(window.rowCount()));
+    statistics.gradient_rms = @floatCast(rms);
+    const rate_wanted: f64 = if (rms &gt; 0) window.options.target_step / rms else 0;
+    // Not finite, or past f32's reach (a mean square of denormals): no step at all. A NaN compares false.
+    const rate_fits: bool = rate_wanted &lt;= floatMax(f32);
+    const rate: f32 = if (rate_fits) @floatCast(rate_wanted) else 0;
+    statistics.target_rate = rate;
+    for (0..window.rowCount()) |row| {
+        const gradient: []const f32 = rowNumbers(window.gradients, row, width);
+        const policy_alone: []const f32 = rowNumbers(window.policy_alone, row, width);
+        const target: []f32 = rowNumbers(window.targets, row, width);
+        for (target, policy_alone, gradient) |*number, alone, slope| {
+            number.* = alone + rate * slope;
+        }
+    }
+    return statistics;
+}</code></pre></details>
+
+<p><strong>The fit.</strong> The policy is then regressed onto the targets by the label step the teacher's
+distillation already uses (<a href="#stpolicy">11.11</a>): a batch of the window's choices is staged straight into
+the kit's label rows - each row what the policy read, the action given before it, and the target as the fleet would
+have been given it - and the policy's action there is pulled toward it. Eight steps a round, each on a fresh batch.</p>
+<details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="fn trainOnSimulatorGradient("><summary><code>trainOnSimulatorGradient</code></summary><pre><code class="zig">/// ONE ROUND's TRAINING BY THE SIMULATOR's GRADIENT (`SimulatorGradient`; `train`'s whole round with it on):
+/// the window the round's acting kept (`act`) walked back through the simulator on the fleet's threads
+/// (`robot_track_gradient.Window.backward`) - a character whose walk back fails is counted, its targets the
+/// policy's own actions - the clip and PODS's targets (`makeTargets`), what they say of the policy and its
+/// labels (`measureSimulatorRound`), then the regression's steps (`trainPolicyOnTargets`). The round counts
+/// as one of training. The next window acts on the policy these steps made: the readback is waited for and
+/// the mirror taken from it.
+fn trainOnSimulatorGradient(self: *Self, teacher: *SimulatorTeacher) void {
+    const kept: u32 = teacher.window.kept;
+    assertf(teacher.window.isFull(), @src(), "the simulator's gradient trains on a whole window: {d} kept", .{
+        kept,
+    });
+    // The walk back is the host's, on the fleet's threads: the round's physics, taken again.
+    self.enterPhase(.physics);
+    const shares: track.DecisionShares = .{
+        .offsets = self.options.filter,
+        .stiffnesses = self.options.stiffness_filter,
+    };
+    // No critic yet (nablamimic_plan.md, D6): every piece is valued by the window's constant.
+    const no_critic: ?gradient.EndValues = null;
+    teacher.window.backward(self.fleet, shares, no_critic) catch {
+        teacher.failed_backwards += 1;
+    };
+    teacher.statistics = teacher.window.makeTargets();
+    teacher.measures = self.measureSimulatorRound(teacher);
+    self.enterPhase(.policy);
+    for (0..self.options.simulator_gradient.regression_steps) |_| {
+        self.trainPolicyOnTargets(teacher);
+    }
+    self.training_rounds += 1;
+    self.enterPhase(.other);
+    self.waitForReadback();
+    self.syncMirror();
+    self.refreshDeviceStats();
+}</code></pre></details>
+
+<p><strong>What holds it up.</strong> Four tests, each of one claim. The fleet's step keeps what the single-character
+recorder keeps, and each piece's gradient is the gate's function's, to the bit. The objective with survival has the
+slope its gradient says: Geno lifted off the floor, falling through the fall's limit over three decisions, the
+objective's slope along random directions against the gradient - 0.0894 and 0.2877 by differences, 0.0895 and 0.2873
+exact. The clip and a piece's weights by hand. And a round on the resident learner: every target is the policy's own
+action moved up its gradient, the choices stand the exploration's spread away from it, the batch read back from the
+kit's rows is the window's choices with their targets blended as the fleet would be given them, the policy's weights
+move and the world model's do not. Started from the choice again, the targets turn both target tests red.</p>
+<p><strong>What it did in an hour.</strong> 256 of Geno on the minute and its mirror images, on the laptop's CPU:
+a window of 32 decisions a round, about 2.7 s a round, no pushes. The same hour twice - the targets started from the
+choice, then from the policy's own action:</p>
+<table>
+<tr><th>at 60 minutes</th><th>targets from the choice</th><th>targets from the policy</th></tr>
+<tr><td>the whole clips completed from their first frame</td><td>0 of 4</td><td>4 of 4</td></tr>
+<tr><td>their normalised return, mean (SuperMimic's bar: 0.82)</td><td>0.18</td><td>0.98</td></tr>
+<tr><td>the judge's falls from its 60 starts</td><td>45</td><td>1</td></tr>
+<tr><td>the joints' error</td><td>11 to 16 degrees</td><td>1.7 to 3.3 degrees</td></tr>
+<tr><td>the training's falls, every</td><td>7 s</td><td>129 s</td></tr>
+<tr><td>the window's tracking a decision (of 5)</td><td>2.2, falling</td><td>4.5, rising</td></tr>
+</table>
+<p>With its targets from the policy, every judged clip was completed from its first frame after 17 minutes of
+training. That is the first hour of one seed on four clips, with no push - the next questions are the pushes, the
+longer database, and how it compares with the world model's learner given the same hours.</p>
+
 <h2 id="kit">12. The GPU training kit<a class="anchor" href="#kit">#</a></h2>
 <p>Training on the CPU is fine for a cartpole and slow for a humanoid. The GPU training kit moves the
 learners' updates onto the GPU without changing what they compute: the same networks, the same
@@ -40212,6 +40589,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>rootCostWeights</code></td><td>THE ROOT's COST's WEIGHTS (robot_latent_kit's <code>ImaginedRoot</code>): the weight on the squared distance between the imagined root and the reference's (per m^2), and on the squared change of the root's two axes (<code>zm.poseSeenFrom</code>'s last six numbers), set so that the root weighs against the bodies in the policy's loss as SuperMimic's reward weighs its root against its bodies (<code>RootCostShares</code>).</td></tr>
 <tr><td><code>twoAxis</code></td><td>A rotation as two axes (<code>zm.twoAxis</code>, where the device's observation and the kit's kernels share it).</td></tr>
 <tr><td><code>local</code></td><td>The state as a network sees it: everything in the root's frame, heights and up kept in world - each body's features by <code>rbt.localBody</code>, laid out by kind, every body's position first, then every body's rotation, velocity, angular velocity and height, and last the world's up seen from the root:</td></tr>
+<tr><td><code>localBackward</code></td><td>THE STATE's FEATURES' GRADIENT TAKEN BACK (<code>local</code>, backward): the road from a network that reads the state - a critic's value - to the bodies, as <code>rbt.superMimicTrackingBackward</code> is the reward's.</td></tr>
 <tr><td><code>fromTwoAxis</code></td><td>Two axes back to a rotation (<code>zm.fromTwoAxis</code>): one definition for the learners and the device.</td></tr>
 <tr><td><code>integrate</code></td><td>Move a state forward by <code>dt</code> under per-body accelerations, in world axes.</td></tr>
 <tr><td><code>accelerationsBetween</code></td><td>The accelerations that carry <code>from</code> to <code>to</code> over <code>dt</code> - the velocity differences, in world axes.</td></tr>
@@ -40494,6 +40872,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>FeatureRule</code></td><td>HOW SuperTrack's FEATURES ARE MADE for one policy (<code>supertrackFeaturesInto</code>): the normaliser every feature goes through, whether the goal's slots hold the root target, and the physics steps each of the policy's decisions holds its action for - the goal is the reference where they end.</td></tr>
 <tr><td><code>supertrackGoalWidth</code></td><td>HOW WIDE SuperTrack's GOAL IS for <code>feature_count</code> features (<code>supertrackFeaturesInto</code>): the reference's features, then the root target's slots (<code>rbt.root_target_size</code>).</td></tr>
 <tr><td><code>supertrackFeaturesInto</code></td><td>SuperTrack's two feature vectors for character <code>character</code> of <code>fleet</code>, made by <code>rule</code>: the STATE - the character's simulated bodies in its root's frame (<code>robot_track.local</code>) - into <code>out_state</code>, and the GOAL - the reference where this decision's physics steps will have brought it, in its own root's frame - into <code>out_goal</code>.</td></tr>
+<tr><td><code>supertrackConditionBackward</code></td><td>THE POLICY's CONDITION's GRADIENT TAKEN BACK TO THE CHARACTER (<code>supertrackFeaturesInto</code>, backward): the road from a network that reads what the policy reads - a critic's value - to character <code>character</code>'s bodies.</td></tr>
 <tr><td><code>FlowPolicyParts</code></td><td>THE FLOW CORRECTING A POLICY, as its policy file takes it (<code>robot_lab.PolicyFlow</code>): its network's layers - their shapes, kinds and offsets - and the CPU's copy of the parameters they are addressed in, its sampler's steps and time frequencies, and the synergies its coefficients are decoded through, [coefficient][action].</td></tr>
 <tr><td><code>PolicyParts</code></td><td>What a SuperTrack policy file is made of (<code>robot_lab.policyOfSuperTrack</code>), as the learner holds it: the policy's weights as acting uses them (the mirror, packed as <code>LatentKit.packPolicy</code> packs them - the first layer reading the goal then the state as one input, then the two later layers, each its weights then its biases), the network's widths, and the feature normaliser.</td></tr>
 <tr><td><code>HostPolicy</code></td><td>THE POLICY AS THE CPU ACTS WITH IT: the policy's weights as the CPU last saw them, the flow's and the synergies' when the learner has a flow, and the rows inference works in - everything choosing an action needs, and nothing of the GPU's kit.</td></tr>

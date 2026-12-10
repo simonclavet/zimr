@@ -439,7 +439,7 @@ test "TrackCharacter: the same seeds run the same dance, bit for bit" {
 
 test "the agent's parts train on the dance: a few updates, every loss finite" {
     // The quick form of the test below, run by default: the same small agent and characters, 12 decisions of random
-    // actions, one pretraining update, then the planner with one update after each of 2 decisions - 3 updates.
+    // actions, one pretraining update, then the planner with one update after its decision - 2 updates.
     // The claim kept is that every part, assembled on Geno, trains: each world-model loss and each policy loss finite,
     // and the policy updated once pretraining is over. Whether the world model's loss FALLS takes the long run.
     const gpa: Allocator = testing_allocator;
@@ -457,8 +457,9 @@ test "the agent's parts train on the dance: a few updates, every loss finite" {
     const quick_schedule: Agent.Schedule = .{ .seed_frames = 12, .burst_updates = 1, .updates_per_frame = 1 };
     var trainer: DanceTrainer = try trainerWithSchedule(arena, characters, learner, quick_schedule);
     // T2b (Dec 6): 8 planned decisions took 80.9 s on Zig's own backend in Debug, 13 of 14 samples in the planner
-    // (`plan`, `score`); 2 still make two policy updates - every update outside pretraining trains the policy.
-    const frames: usize = 14;
+    // (`plan`, `score`); 2 took 19 s under the quick tier's load (Dec 9). One still makes a policy update - every
+    // update outside pretraining trains the policy (`Schedule.at`: frame 12 is the first planned).
+    const frames: usize = 13;
     var policy_updates: usize = 0;
     for (0..frames) |_| {
         const frame_plan: Agent.Schedule.Frame = try trainer.runFrame();

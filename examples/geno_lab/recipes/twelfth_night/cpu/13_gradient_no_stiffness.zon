@@ -1,0 +1,49 @@
+// THE TWELFTH NIGHT (48 HOURS), LANE C, RUN 13 - ONE CHANGE: NO STIFFNESS IN THE ACTION.
+// Simon, Dec 9, 20:50: "Make a run that will last 48 hours. Make as many small ablations as you think will be
+// interesting to look at... Have some runs that you think will need more time take more time." - the
+// eleventh night's recipes, its long runs made longer and four ablations added (twelfth_night/README).
+// The second gradient hour's recipe with `limb_stiffness` off: the policy chooses its targets alone, at the servo's
+// fixed gains (at the second hour's end its stiffnesses were still growing).
+// THE QUESTION: how much of the second hour's tracking came from the policy choosing its own stiffness?
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone (Dec 9, 16:18).
+            .simulator_gradient = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the CPU's fleet, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the 16 threads: lane G's trainer runs beside this one.
+            .physics_threads = 14,
+            .limb_stiffness = false,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide (its forward is the host's at every decision); the world model unused, at its
+            // smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference,
+            // drawn toward the stretches failing now; no push, no blend, no fallen start, no life after a
+            // loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 2.0, .save_minutes = 10 },
+}

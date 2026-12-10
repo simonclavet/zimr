@@ -59,6 +59,10 @@ LAUNCHED Dec 8, 23:14 (Simon: "Start the night run. Set it up so we learn as muc
 THE CLAUDE APP's OWN UPDATE (the journal, Dec 9) - to be run again from scratch, launched outside the app; its reading
 by the judge's KL4 beside T5 moving (a frozen upright rollout passes KL4's
 normal); KL5.3, the page with the drop-down; E13; then batch 7's second part - E7, A3, E6, the rest of E5.
+THE ELEVENTH NIGHT (Dec 9, prepared and dry-run by 18:55; to start at 22:00 on Simon's go, 30 hours, two lanes):
+the tenth night's KL run again, the foundation on the minute, the mean flow six times longer, and the simulator's
+gradient - beside the world model's on one CPU fleet (D5), under pushes, at 512 characters, five settings changed
+one at a time, on the fourteen takes (the journal, Dec 9 18:00; `recipes/eleventh_night`).
 `C` RESUMES at the first batch of section 4 not marked DONE; the journal (section 10) says what the last turn did.
 
 HOW TO READ THIS FILE
@@ -2792,3 +2796,55 @@ THE OLDER PLANS: `archive/robotgpu_plan_v1.md` to `_v6.md`; `archive/rl_track_pl
   network: the plain chunk flow at 4 Euler steps, the improved mean flow at one jump, the mean flow with the goal's
   gain a column (`recipes/laptop/lt7`, `lt8`, `lt9`; `ninth/meanflow_dec9/`) - the first flow-alone recipes that name
   no learner (B700). The queue's dry run first; a doubled brace in the generated recipes was refused by it at once.
+- Dec 9, 17:30: THE MEAN FLOW's THREE HOURS READ (`zig-out/windows/ninth/meanflow_dec9`, the lt7, lt8 and lt9
+  recipes; ended 17:29). At equal updates - 40,000 of the chunk autoencoder, then 40,000 of the flow - each run's 24
+  rollouts of 60 s and its get-ups' probes:
+  | the flow's network                               plain, 4 steps   mean flow, 1 jump   mean flow + gain column |
+  | 24 rollouts sampled in                           13.4 s           3.7 s               3.9 s                   |
+  | a planted toe's slip, cm a frame raw (takes 0.036)  0.98          0.77                0.78                    |
+  | the toes' slip by their height (takes 0.149)     0.59             0.43                0.48                    |
+  | the jitter, cm raw (takes 0.21)                  0.22             0.13                0.12                    |
+  | on Geno: the feet slipping, cm/s (clips 11.5)     58               45                  41                      |
+  | asked get-ups risen on time, from lying          22 of 24         18 of 24            22 of 24                |
+  | ...from simulated falls                          13 of 24         14 of 24            15 of 24                |
+  | ...from the window's edge                        21 of 24         17 of 24            22 of 24                |
+  THE READING: the mean flow samples 3.5 times faster than the plain flow at four steps and moves at least as well;
+  the gain column gives back the asked get-ups the one jump lost. By the toes' height the gain run slides 3.2 times
+  the takes (the paper's own flow 2.7 times; the ninth night's A, the frame latent's, 3.0). Its jitter is below the
+  takes' own: smoothed, perhaps too much. From simulated falls, 15 of 24 rise as asked - L5 asks 18. The training
+  minutes (31.9, 53.1, 74.7) cannot be compared: runs 2 and 3 shared the machine with the gradient's hours and the
+  publish build.
+  RECOMMENDED (to Simon): the mean flow with the gain column as the flows' default; the eleventh night trains it six
+  times longer (lane G, 04_mean_flow_long).
+- Dec 9, 18:00: THE ELEVENTH NIGHT PREPARED - 30 HOURS, TWO LANES (Simon, 17:35: "Continue working as much as possible
+  until 22h ... At 22h we will launch a big 30 hour training run, that you can use to learn as much as possible about
+  what works and what does not work"). `recipes/eleventh_night` (each recipe says its question, numbers and bar),
+  launched by `run_eleventh.bat` from `zig-out/windows/ninth`, which starts lane C's `run_eleventh_cpu.bat` beside
+  itself and the GPU's logger:
+  LANE G, the full-size trainer (4.1 GB of the GPU): 00_world_model_cpu - the world model's gradient on the CPU's
+  fleet, 256 characters, the minute, 3 h, beside lane C's run 1, the CPU shared half and half, 8 physics threads each
+  (nablamimic_plan.md D5: the same fleet, task and policy, the gradient's source the only difference); 01_states - the
+  tenth night again (KL from nothing, cut at 03:28 by the app's update), then its flow kept for the page;
+  02_tracker_minute - the foundation on the minute, 6 h; 03_mean_flow_long - lt9 at 240,000 updates; 04_gradient_
+  database - the simulator's gradient on the minute and the fourteen takes, tracked, to the night's 30th hour.
+  LANE C, the portable trainer (0.4 GB): the simulator's gradient - 01 plain, 3 h (beside lane G's run 0); 02 under the
+  foundation's pushes, 7 h; 03 with 512 characters and 16 regression steps, 8 h; 04 to 09 one setting changed each,
+  1.5 h (no survival term; 32 regression steps; the step doubled; windows of 64; half the exploration; the regression
+  in the choice's own space - added at 19:45 after the fresh review) - the light ones last, beside lane G's last run,
+  whose trainer holds 6.4 GB with the takes tracked (measured in its dry run).
+  WHAT PREPARING IT FOUND: (1) a database reaches a tracker only `tracked` (`GetUpDatabase.tracked`) - untracked, its
+  takes are a flow's alone, and the first dry runs said "0 of the get-up database". (2) Tracked, the fourteen takes'
+  36 clips (351,822 frames) take the kit's activations past every build for the device's tracker (356 million floats
+  plus about 187 for the clips, the full-size build holds 470) - the world-model tracker on them is out; the simulator's
+  gradient on them needs 203 million, the full-size trainer's alone. (3) The world model's learner on the CPU's fleet
+  needs 345 million: the full-size trainer, hence lane G's run 0. (4) 1,024 characters on the CPU held 2.5 GB of RAM
+  (three rounds of 9.6 s, measured): beside lane G's 5 to 6 GB the laptop's 15 GB keeps no margin - hence 512. (5) The
+  laptop with no trainer: 7.2 GB free; with both lanes' trainers some 2 GB. The dry runs: every run's, both lanes.
+- Dec 9, 21:20: THE TWELFTH NIGHT PREPARED - 48 HOURS, IN PLACE OF THE ELEVENTH's 30 (Simon, 20:50: "Make a run
+  that will last 48 hours. Make as many small ablations as you think will be interesting... don't interfere with this
+  run after it is started... We will look at the results together when I come back"; then "lets go faster").
+  `examples/geno_lab/recipes/twelfth_night` (its README is the layout and the reading guide): the eleventh night's
+  recipes, three runs made long - the exact gradient on the fourteen takes 18 h (lane G), under pushes 16 h (lane C),
+  the mean flow 480,000 updates (lane G) - and four ablations added (the control's second seed, the step halved,
+  windows of 16, no stiffness), every ablation 2 h. Same trainers (19:32, 19:44); launched by
+  `zig-out/windows/ninth/run_twelfth.bat`. Every queue dry-run before the launch. Nothing touched once it runs.

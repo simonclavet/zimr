@@ -1,0 +1,78 @@
+// THE ELEVENTH NIGHT, LANE G, RUN 4 - THE SIMULATOR's GRADIENT ON THE FOURTEEN TAKES.
+// Simon, Dec 9: "At 22h we will launch a big 30 hour training run, that you can use to learn as much as
+// possible about what works and what does not work".
+// The second gradient hour's recipe on the minute and the fourteen LAFAN1 takes beside it, tracked (walks, runs,
+// a sprint, dances, falls and get-ups: 95.7 minutes with their mirror images), 256 characters, no pushes. On the
+// full-size trainer: the takes' clips need 203 million floats of the kit's activations, the portable build holds
+// 33.5. It runs last in lane G, its first hours beside lane C's last runs, its rest alone. From nothing.
+// THE QUESTION: does the simulator's gradient track a database a hundred times the minute with the same 256
+// characters - and how much of its minute does it keep when the minute is a twelfth of what it trains on?
+// THE NUMBERS: the judge's rows (the minute's four clips, as every night's) beside lane C's runs on the minute
+// alone; the window's tracking and its episodes.
+// THE BAR: none - a reading. Seven hours at most: lane G's queue stops at the night's thirtieth hour.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            // Tracked: each take and its mirror image trained beside the minute's clips, never judged.
+            .tracked = true,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone (Dec 9, 16:18).
+            .simulator_gradient = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the CPU's fleet, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the 16 threads: lane G's trainer runs beside this one.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide (its forward is the host's at every decision); the world model unused, at its
+            // smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference,
+            // drawn toward the stretches failing now; no push, no blend, no fallen start, no life after a
+            // loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 7.0, .save_minutes = 10 },
+}

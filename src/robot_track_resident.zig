@@ -78,6 +78,9 @@ const isFinite = zm.isFinite;
 const isNan = zm.isNan;
 const float64 = zm.float64;
 const poseSeenFrom = zm.poseSeenFrom;
+const vec = zm.vec;
+const vec_zero = zm.vec_zero;
+const conjugate = zm.conjugate;
 
 // ============================================================================================================
 // PLANNING FOR CHARACTERS IN DANGER
@@ -405,6 +408,14 @@ pub const SimulatorGradient = struct {
     counts_survival: bool = true,
     /// The regression's steps a round: NablaMimic's 8.
     regression_steps: u32 = 8,
+    /// WHERE THE REGRESSION COMPARES THE POLICY WITH ITS TARGETS. Off: as given - the kit's label step compares the
+    /// action the fleet would be given (the choice blended into the action before at the filter's shares) with the
+    /// target blended the same way, so each number weighs as its share squared: a joint's offset (0.25) a sixteenth, a
+    /// limb's stiffness (0.5) a quarter - per unit of distance in the choice, the offsets learn four times more weakly
+    /// (the fresh review of Dec 9, 19:30). On: in the choice's own space - the kit's filter shares at 1 for the label
+    /// step, which is all the kit runs beside this teacher, and each label the target itself - every number alike, as
+    /// PODS regresses its actions.
+    chosen_space_labels: bool = false,
 };
 
 /// THE TRAINING's TWO PHASES - the teacher alone first, the world model's gradient once the world model is good:
@@ -1070,8 +1081,9 @@ pub const SimulatorTeacher = struct {
     /// tracking does not is the policy drifting.
     ///
     /// And the labels' distance at the round's start: the mean square, over every number of every choice, of the
-    /// label less the action the policy gives, both as given (the learner's filters) - the loss the kit's label step
-    /// would read before any of the round's steps. The device's own loss at the round's last step is read against
+    /// label less the action the policy gives, both as given (the learner's filters), or both as chosen where the
+    /// regression is in the choice's own space (`SimulatorGradient.chosen_space_labels`) - the loss the kit's label
+    /// step would read before any of the round's steps. The device's own loss at the round's last step is read against
     /// it: well under it, the regression reached its targets; near it, the steps barely moved the policy; over it,
     /// they threw it past them.
     pub const Measures = struct {
@@ -1135,7 +1147,7 @@ pub const SimulatorTeacher = struct {
 
 /// The first bytes of a SuperTrack state file (`Resident.exportState`). The digit is the layout's version: it changes
 /// whenever the layout below changes, so that a file of an older layout is refused rather than read as this one.
-const state_file_magic: [8]u8 = "ZSTSTA35".*;
+const state_file_magic: [8]u8 = "ZSTSTA36".*;
 
 // ============================================================================================================
 // THE STATE FILE's OPTIONS AND HEADER
@@ -1539,6 +1551,73 @@ pub fn supertrackFeaturesInto(
         .rot = goal_reference.rotations[fleet.root],
     };
     root_target_slots.* = poseSeenFrom(character_root, reference_root);
+}
+
+/// THE POLICY's CONDITION's GRADIENT TAKEN BACK TO THE CHARACTER (`supertrackFeaturesInto`, backward): the road from a
+/// network that reads what the policy reads - a critic's value - to character `character`'s bodies. `goal_gradient`
+/// and `state_gradient` hold the gradient of something with respect to each number of the goal and of the state, laid
+/// as `supertrackFeaturesInto` lays them; its gradient with respect to the character's bodies is written to `sink`
+/// (`rbt.requireTrackingGradientSink`), from where `rbt.bodyStatesBackward` takes it to the joints.
+///
+///     the state         each number's gradient over its spread (the normaliser's (x - mean) / spread), then the
+///                       features' own backward (`track.localBackward`)
+///     the goal          the reference's features are the reference's alone, held still: nothing. The root target's
+///                       slots, read as they are, are the reference's root seen from the character's (`poseSeenFrom`):
+///                       the character's root is their viewer, and owes them what a body's position and axes owe the
+///                       root (`rbt.localBodyBackward`, the reference's root as the body, its own share dropped)
+///
+/// The character must be forward-current, as acting leaves it; `scratch` as `supertrackFeaturesInto`'s, its raw
+/// features overwritten with the state's raw gradient.
+pub fn supertrackConditionBackward(
+    comptime Sink: type,
+    fleet: *track.Fleet,
+    character: usize,
+    rule: FeatureRule,
+    scratch: FeatureScratch,
+    goal_gradient: []const f32,
+    state_gradient: []const f32,
+    sink: Sink,
+) void {
+    comptime rbt.requireTrackingGradientSink(Sink);
+    const feature_count: usize = state_gradient.len;
+    const goal_fits: bool = goal_gradient.len == supertrackGoalWidth(feature_count);
+    assertf(goal_fits, @src(), "supertrackConditionBackward: a goal of {d} for {d} features", .{
+        goal_gradient.len,
+        feature_count,
+    });
+    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+    const raw_gradient: []f32 = scratch.raw_features;
+    for (raw_gradient, state_gradient, rule.normalizer.spread) |*raw, normal, spread| {
+        raw.* = normal / spread;
+    }
+    track.localBackward(Sink, scratch.simulated.*, fleet.root, raw_gradient, sink);
+    if (!rule.root_target) {
+        return;
+    }
+    const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
+    const goal_clock: rbt.ReferenceClock = fleet.clockAhead(character, rule.decision_steps);
+    fleet.referenceOfClock(clip, goal_clock, scratch.reference);
+    const goal_reference: track.State = scratch.reference.state;
+    const root: usize = fleet.root;
+    const slots: []const f32 = goal_gradient[feature_count..][0..rbt.root_target_size];
+    const seen_gradient: rbt.LocalBody = .{
+        .position = vec(slots[0], slots[1], slots[2]),
+        .rotation = slots[3..9].*,
+        .velocity = vec_zero,
+        .angular = vec_zero,
+        .height = 0,
+    };
+    const viewer_owes: rbt.LocalBodyGradient = rbt.localBodyBackward(
+        conjugate(scratch.simulated.rotations[root]),
+        scratch.simulated.positions[root],
+        goal_reference.positions[root],
+        goal_reference.rotations[root],
+        vec_zero,
+        vec_zero,
+        seen_gradient,
+    );
+    sink.addPosition(root, viewer_owes.root_position);
+    sink.addRotation(root, viewer_owes.root_rotation);
 }
 
 /// THE FLOW CORRECTING A POLICY, as its policy file takes it (`robot_lab.PolicyFlow`): its network's layers - their
@@ -2795,9 +2874,13 @@ pub fn Resident(comptime M: type) type {
             self.kit.w_action = if (charges_action_prices) options.w_action else 0;
             self.kit.w_smooth = if (charges_action_prices) options.w_smooth else 0;
             // The action filter as this trainer applies it when acting (`writeAction`), so the rollouts blend the same
-            // way: the offsets at `filter`, the limbs' stiffnesses after them at `stiffness_filter`.
-            self.kit.filter = options.filter;
-            self.kit.stiffness_filter = options.stiffness_filter;
+            // way: the offsets at `filter`, the limbs' stiffnesses after them at `stiffness_filter`. Where the
+            // simulator's gradient regresses in the choice's own space (`SimulatorGradient.chosen_space_labels`) the
+            // kit's label step - the only kit work beside that teacher - compares the raw choice itself: shares of 1.
+            const labels_in_choice_space: bool = options.simulator_gradient.enabled and
+                options.simulator_gradient.chosen_space_labels;
+            self.kit.filter = if (labels_in_choice_space) 1.0 else options.filter;
+            self.kit.stiffness_filter = if (labels_in_choice_space) 1.0 else options.stiffness_filter;
             self.kit.stiffness_count = stiffness_count;
             self.kit.sees_applied = options.sees_applied;
             // The failure barrier reads two features of the rolled state: the head's world height, and the world's up
@@ -3192,6 +3275,11 @@ pub fn Resident(comptime M: type) type {
             // its backward split as the fleet's physics is, and a regression batch of the kit's rows.
             const teaching: SimulatorGradient = options.simulator_gradient;
             if (teaching.enabled) {
+                // Its targets start from the policy alone, kept as each character's action is made without a plan
+                // and without a flow's correction (`exploringActionFrom`): a character acting from a plan never
+                // writes its row, and a flow's correction would be in it. The lab refuses both by name; so does this.
+                const acts_alone: bool = !options.planning.enabled and options.actor == .gaussian;
+                assertf(acts_alone, @src(), "the simulator's gradient: no planning, a gaussian actor", .{});
                 const window_sizes: gradient.Sizes = .{
                     .characters = acting_characters,
                     .action_width = acting_action_count,
@@ -5744,9 +5832,14 @@ pub fn Resident(comptime M: type) type {
                 const wide: []f32 = teacher.wide_rows[row * row_width ..][0..row_width];
                 @memcpy(wide[0..condition_width], window.conditions[drawn * condition_width ..][0..condition_width]);
                 const label: []f32 = wide[label_at..][0..action_width];
-                @memcpy(label, given_before);
-                @memcpy(teacher.target, window.targets[drawn * action_width ..][0..action_width]);
-                _ = giveAction(self.options, offset_count, teacher.target, label);
+                const target: []const f32 = window.targets[drawn * action_width ..][0..action_width];
+                if (self.options.simulator_gradient.chosen_space_labels) {
+                    @memcpy(label, target);
+                } else {
+                    @memcpy(label, given_before);
+                    @memcpy(teacher.target, target);
+                    _ = giveAction(self.options, offset_count, teacher.target, label);
+                }
                 @memcpy(teacher.applied_before[row * action_width ..][0..action_width], given_before);
             }
             self.kit.pipe.uploadAt(.acts, label_rows.conditions_at, teacher.wide_rows);
@@ -5771,6 +5864,7 @@ pub fn Resident(comptime M: type) type {
             const offset_count: usize = track.actionSize(self.fleet.m);
             const stiffness_count: usize = width - offset_count;
             const row_count: usize = window.rowCount();
+            const labels_in_choice_space: bool = self.options.simulator_gradient.chosen_space_labels;
             var offset_squares: f64 = 0;
             var stiffness_squares: f64 = 0;
             var label_squares: f64 = 0;
@@ -5779,7 +5873,8 @@ pub fn Resident(comptime M: type) type {
                 const target: []const f32 = window.targets[row * width ..][0..width];
                 for (policy_alone, target, 0..) |alone, aimed, number| {
                     const is_offset: bool = number < offset_count;
-                    const share: f32 = if (is_offset) self.options.filter else self.options.stiffness_filter;
+                    const filter_share: f32 = if (is_offset) self.options.filter else self.options.stiffness_filter;
+                    const share: f32 = if (labels_in_choice_space) 1.0 else filter_share;
                     const given_gap: f64 = share * (aimed - alone);
                     label_squares += given_gap * given_gap;
                     const square: f64 = @as(f64, alone) * alone;
@@ -5819,7 +5914,9 @@ pub fn Resident(comptime M: type) type {
                 .offsets = self.options.filter,
                 .stiffnesses = self.options.stiffness_filter,
             };
-            teacher.window.backward(self.fleet, shares) catch {
+            // No critic yet (nablamimic_plan.md, D6): every piece is valued by the window's constant.
+            const no_critic: ?gradient.EndValues = null;
+            teacher.window.backward(self.fleet, shares, no_critic) catch {
                 teacher.failed_backwards += 1;
             };
             teacher.statistics = teacher.window.makeTargets();

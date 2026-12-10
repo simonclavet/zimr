@@ -1,0 +1,44 @@
+// THE ELEVENTH NIGHT, LANE G, RUN 0 - THE WORLD MODEL's GRADIENT ON THE CPU's FLEET.
+// Simon, Dec 9: "At 22h we will launch a big 30 hour training run, that you can use to learn as much as
+// possible about what works and what does not work".
+// nablamimic_plan.md D5 (the gradient's source behind a switch): the second gradient hour's task and fleet - 256
+// of Geno on the CPU, the minute, no pushes, the policy 512 wide - with the world model's learner in place of the
+// simulator's gradient: the foundation's world model, windows and replay, trained as the nights train them; no
+// planner and no phase, which need the device. On the full-size trainer (its kit needs 345 million floats of
+// activations; the portable build holds 33.5). From nothing.
+// IT RUNS BESIDE lane C's 01_gradient_long_plain - the same fleet, task and policy taught by the simulator's
+// gradient - the two starting together and sharing the CPU half and half, 8 physics threads each.
+// THE QUESTION: on the same fleet, task, policy and machine, which gradient teaches faster by the clock - the world
+// model's or the simulator's?
+// THE NUMBERS: both runs' judge rows at equal minutes (judge.csv), their training's falls (log.csv); this one's
+// world model's loss.
+// THE BAR: none - a comparison, D5's first reading.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the world model's gradient - the foundation's world model, windows, replay and warm-up.
+            .teacher = .{},
+            .phases = .{},
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 8 of the 16 threads: for the night's first three hours lane G's 00_world_model_cpu and lane C's
+            // 01_gradient_long_plain share the CPU half and half.
+            .physics_threads = 8,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The policy 512 wide, as lane C's.
+            .policy_hidden = 512,
+            // The task plain, as lane C's.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 3.0, .save_minutes = 10 },
+}

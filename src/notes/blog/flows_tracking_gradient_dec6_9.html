@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flows, tracking and gradients</title>
+<meta name="claude:search" content="A long engineering blog post with about twenty hand-drawn diagrams and charts on four days of work on a simulated humanoid: motion flows trained on motion capture, a judge for generated motion, and a tracker trained from its physics simulator's exact gradient. White page, serif text, thin-line figures in black, red and slate, numbered captions and tables. Reads like a research group's lab notes or a technical report.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<style>
+/* VOICE: an engineer's notebook made public; plain, dated, numbers first, no adjectives where a figure will do.
+   IDEA: a lab's technical report: numbered figures, thin ink lines, captions that state what the figure shows.
+   PICTURE: the system drawing at the top; every later figure in the same ink, red for the simulator's exact gradient, slate for the world model, grey for the takes.
+   COLOUR and TYPE: white paper, near-black ink, vermilion and slate; Source Serif 4 to read, IBM Plex Sans for figures, tables and captions.
+   LAYOUT: one reading column of 680px; figures step out to 880px; a row of section links under the title. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#141617);--ink:light-dark(#1b1c1d,#e7e5e2);--mut:light-dark(#5f6367,#a3a7ab);
+--rule:light-dark(#e2e2de,#2e3235);--soft:light-dark(#f4f4f0,#1d2022);
+--acc:light-dark(#c4391d,#ff7c5f);--sec:light-dark(#2f6b8f,#86b8d6);--gry:light-dark(#9b9b96,#7d8185)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.62 "Source Serif 4",Georgia,serif;overflow-x:clip}
+.post{display:grid;grid-template-columns:minmax(16px,1fr) minmax(0,680px) minmax(16px,1fr);padding-bottom:64px}
+.post>*{grid-column:2}
+.post>.wide{grid-column:1/-1;width:min(880px,calc(100% - 32px));justify-self:center}
+.kick{font:500 14px/1.4 "IBM Plex Sans",system-ui,sans-serif;color:var(--mut);margin:48px 0 0}
+h1{font-weight:600;font-size:clamp(32px,5.4vw,48px);line-height:1.06;letter-spacing:-.01em;text-wrap:balance;margin:.3em 0 .3em}
+.dek{font-size:20px;line-height:1.45;color:var(--mut);margin:0 0 .5em;text-wrap:pretty}
+.meta{font:14px/1.4 "IBM Plex Sans",system-ui,sans-serif;color:var(--mut);margin:0 0 20px}
+nav.toc{display:flex;gap:6px 20px;overflow-x:auto;white-space:nowrap;font:14px/1.3 "IBM Plex Sans",system-ui,sans-serif;border-block:1px solid var(--rule);padding:11px 0;background:var(--bg);z-index:3}
+nav.toc a{flex:none;color:var(--ink);text-decoration:none;padding:4px 0}
+nav.toc a:hover,nav.toc a:focus-visible{color:var(--acc)}
+@media(min-width:900px){nav.toc{position:sticky;top:0}}
+h2{font-size:28px;line-height:1.15;font-weight:600;margin:2.1em 0 .4em;text-wrap:balance}
+h3{font:600 17px/1.3 "IBM Plex Sans",system-ui,sans-serif;margin:2em 0 .3em}
+p{margin:.85em 0;text-wrap:pretty}
+a{color:inherit;text-decoration-color:var(--acc);text-underline-offset:3px}
+a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+ul{padding-left:1.2em}li{margin:.35em 0}
+sub,sup{line-height:0}
+.eq{font-size:19px;text-align:center;margin:1.1em 0;font-style:italic}
+figure{margin:2em 0 2.2em}
+figcaption{font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;color:var(--mut);margin-top:10px;max-width:680px}
+figcaption b{color:var(--ink);font-weight:600}
+.wide figcaption{margin-inline:auto}
+.sc,.scroll{overflow-x:auto}
+.dia{display:block;width:100%;height:auto;color:var(--ink)}
+@media(max-width:640px){.dia{min-width:600px}}
+.dia text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:13px;fill:currentColor}
+.dia .h{font-size:14px;font-weight:600}
+.dia .sm{font-size:12px}
+.dia .m{fill:var(--mut)}
+.dia .tr{fill:var(--acc)}.dia .ts{fill:var(--sec)}.dia .tg{fill:var(--gry)}
+.dia .inv{fill:var(--bg);font-weight:500}
+.k,.r,.s,.g{fill:none;stroke-width:1.4}
+.k{stroke:currentColor}.r{stroke:var(--acc)}.s{stroke:var(--sec)}.g{stroke:var(--gry)}
+.w2{stroke-width:2.2}.dash{stroke-dasharray:6 5}.thin{stroke-width:1}
+.fk{fill:currentColor}.fr{fill:var(--acc)}.fs{fill:var(--sec)}.fg{fill:var(--gry)}.fbg{fill:var(--bg)}
+.bx rect{fill:var(--soft);stroke:currentColor;stroke-width:1.2}
+.gl2 line{stroke:var(--rule);stroke-width:1}
+.cell{stroke:var(--rule);stroke-width:24;stroke-dasharray:30 6}
+.fig-stick{fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.bk-r{fill:color-mix(in srgb,var(--acc) 15%,transparent);stroke:var(--acc);stroke-width:1.2}
+.bk-s{fill:color-mix(in srgb,var(--sec) 15%,transparent);stroke:var(--sec);stroke-width:1.2}
+.bk-g{fill:color-mix(in srgb,var(--gry) 18%,transparent);stroke:var(--gry);stroke-width:1.2}
+.band-soft{fill:var(--soft);stroke:var(--rule);stroke-width:1}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 28px}
+@media(max-width:600px){.pair{grid-template-columns:minmax(0,1fr)}}
+.ch{font:500 14px/1.35 "IBM Plex Sans",system-ui,sans-serif;margin:0 0 4px}
+.chart{position:relative;height:240px}
+.chart.tall{height:280px}
+.chart svg{position:absolute;inset:0;display:block}
+.chart text{font:12px "IBM Plex Sans",system-ui,sans-serif}
+.tk{fill:var(--mut)}
+.gl{stroke:var(--rule);stroke-width:1}
+.ax{stroke:var(--mut);stroke-width:1}
+.ref{stroke:var(--ink);stroke-width:1;stroke-dasharray:5 4}
+.ln{fill:none;stroke-width:2.2;stroke-linejoin:round}
+.ln.acc{stroke:var(--acc)}.ln.sec{stroke:var(--sec)}.ln.gry{stroke:var(--gry)}
+.dt.acc{fill:var(--acc)}.dt.sec{fill:var(--sec)}.dt.gry{fill:var(--gry)}
+.lb.acc{fill:var(--acc)}.lb.sec{fill:var(--sec)}.lb.gry{fill:var(--gry)}
+.band.sec{fill:var(--sec);opacity:.16}
+.bars{font:14px/1.35 "IBM Plex Sans",system-ui,sans-serif}
+.key{display:flex;flex-wrap:wrap;gap:6px 20px;margin:0 0 8px;color:var(--mut);font-size:13px}
+.key i{display:inline-block;width:14px;height:8px;margin-right:7px;vertical-align:1px}
+.grp{font-weight:600;padding:14px 0 6px}
+.row{display:grid;grid-template-columns:minmax(0,16em) minmax(0,1fr) 5.4em;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--rule)}
+.tr{display:grid;gap:3px}
+.tr i{display:block;height:8px;min-width:2px}
+.v{display:grid;text-align:right;font-variant-numeric:tabular-nums;font-size:13px;line-height:11px;white-space:nowrap}
+.b-r{background:var(--acc)}.b-g{background:var(--gry)}.b-s{background:var(--sec)}.b-k{background:var(--ink)}
+@media(max-width:600px){.row{grid-template-columns:minmax(0,1fr) 4.8em}.row .lb{grid-column:1/-1}}
+table{width:100%;border-collapse:collapse;font:14px/1.4 "IBM Plex Sans",system-ui,sans-serif}
+th,td{padding:7px 12px 7px 0;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+thead th{border-bottom:1.5px solid var(--ink);font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.n:last-child,th.n:last-child{padding-right:0}
+.refs{font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;color:var(--mut);padding-left:1.2em}
+.refs li{margin:.5em 0}
+footer{grid-column:2;font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;color:var(--mut);border-top:1px solid var(--rule);padding-top:14px;margin-top:40px}
+code{font:15px "IBM Plex Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+@media(max-width:600px){body{font-size:16.5px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
+</style>
+</head>
+<body>
+<main class="post">
+
+<p class="kick">zimr lab notes</p>
+<h1>Flows, tracking, and the simulator's own gradient</h1>
+<p class="dek">What we built and measured on Geno between 6 and 9 December 2026: motion flows that drift, a judge that needed judging, and a tracker trained from the exact gradient of its own physics.</p>
+<p class="meta">9 December 2026 · about 20 minutes to read</p>
+
+<nav class="toc" aria-label="Sections"><a href="#flows">Flows</a><a href="#judge">The judge</a><a href="#slip">Foot slip</a><a href="#mean">Mean flow</a><a href="#labels">Activity labels</a><a href="#gradient">The simulator's gradient</a><a href="#learner">The learner</a><a href="#tonight">Tonight</a><a href="#open">Open questions</a></nav>
+
+<figure class="wide" id="fig1">
+<div class="sc"><svg class="dia" viewBox="0 0 860 336" role="img" aria-label="Motion capture trains the kinematic flow. The flow's motion, or the takes themselves, go to the tracker. The tracker sends actions to the simulator and reads back the state. A world model learned from recorded steps gave an approximate gradient until 8 December; the simulator's own backward pass gives the exact gradient from 9 December.">
+<defs>
+<marker id="a1k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
+<marker id="a1r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fr"/></marker>
+<marker id="a1s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fs"/></marker>
+</defs>
+<g class="bx">
+<rect x="20" y="70" width="170" height="76" rx="3"/>
+<rect x="290" y="70" width="180" height="76" rx="3"/>
+<rect x="580" y="70" width="200" height="76" rx="3"/>
+<rect x="290" y="236" width="180" height="80" rx="3"/>
+<rect x="580" y="236" width="200" height="80" rx="3"/>
+</g>
+<g text-anchor="middle">
+<text x="105" y="98" class="h">Motion capture</text>
+<text x="105" y="117" class="sm m">14 LAFAN1 takes</text>
+<text x="105" y="134" class="sm m">172,311 frames</text>
+<text x="380" y="98" class="h">Kinematic flow</text>
+<text x="380" y="117" class="sm m">generates new motion</text>
+<text x="380" y="134" class="sm m">trained on the GPU</text>
+<text x="680" y="98" class="h">Tracker</text>
+<text x="680" y="117" class="sm m">a policy that follows</text>
+<text x="680" y="134" class="sm m">the motion, 30 Hz</text>
+<text x="380" y="266" class="h">World model</text>
+<text x="380" y="285" class="sm m">a network that predicts</text>
+<text x="380" y="302" class="sm m">the next state</text>
+<text x="680" y="266" class="h">Simulator</text>
+<text x="680" y="285" class="sm m">Geno, 75 degrees of freedom</text>
+<text x="680" y="302" class="sm m">Newton contact solver</text>
+</g>
+<path d="M190,108H286" class="k" marker-end="url(#a1k)"/>
+<text x="238" y="100" text-anchor="middle" class="sm m">trains</text>
+<path d="M470,108H576" class="k" marker-end="url(#a1k)"/>
+<text x="523" y="100" text-anchor="middle" class="sm m">motion to follow</text>
+<path d="M105,70C105,26 680,26 680,66" class="k dash thin" marker-end="url(#a1k)"/>
+<text x="392" y="24" text-anchor="middle" class="sm m">or the takes themselves</text>
+<path d="M612,146V232" class="k" marker-end="url(#a1k)"/>
+<text x="604" y="194" text-anchor="end" class="sm m">actions</text>
+<path d="M652,236V150" class="k" marker-end="url(#a1k)"/>
+<text x="660" y="194" class="sm m">state</text>
+<path d="M748,236V150" class="r w2" marker-end="url(#a1r)"/>
+<text x="756" y="186" class="tr">exact gradient</text>
+<text x="756" y="203" class="sm tr">from 9 Dec</text>
+<path d="M580,290H474" class="k" marker-end="url(#a1k)"/>
+<text x="527" y="282" text-anchor="middle" class="sm m">recorded steps</text>
+<path d="M470,246L584,150" class="s w2 dash" marker-end="url(#a1s)"/>
+<text x="512" y="184" text-anchor="end" class="ts">approximate gradient</text>
+<text x="512" y="200" text-anchor="end" class="sm ts">until 8 Dec</text>
+</svg></div>
+<figcaption><b>Figure 1.</b> How the parts connect. The flow, trained on motion capture, produces motion, and the tracker makes the simulated body follow it. Until 8 December the tracker's training gradient came through a learned world model (dashed). From 9 December it can come from the simulator itself (red).</figcaption>
+</figure>
+
+<p>Geno is a simulated humanoid with 75 degrees of freedom. The project has two halves. A kinematic model trained on motion capture generates motion: walking, running, dancing, falling and getting up. A tracker, a policy running inside a physics simulator, makes Geno's body follow that motion by choosing joint targets and stiffnesses 30 times a second. All of it trains on one laptop with an 8 GB GPU and 16 CPU threads.</p>
+
+<p>On 6 December the goal for the flows was set very concretely: a flow trained on walks, runs, dance and get-ups, playing on Geno, watchable on a phone the next morning. On 8 December a second line of work started, after we read a paper that trains trackers from the exact gradient of the simulator. These notes cover both, ordered by subject rather than by the clock. Figure 2 has the clock.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 860 300" role="img" aria-label="Timeline of 6 to 9 December in three lanes: flow work, simulator work, and overnight runs. The ninth night ran from 22:36 on 6 December to 07:01 on 7 December; the tenth from 23:14 on 8 December until an app update cut it at 03:28; the eleventh starts on the evening of 9 December and lasts 30 hours.">
+<g class="gl2">
+<line x1="0" y1="34" x2="860" y2="34"/><line x1="0" y1="122" x2="860" y2="122"/><line x1="0" y1="214" x2="860" y2="214"/>
+<line x1="305" y1="34" x2="305" y2="300"/><line x1="490" y1="34" x2="490" y2="300"/><line x1="675" y1="34" x2="675" y2="300"/>
+</g>
+<text x="128" y="24" class="h">6 Dec</text><text x="313" y="24" class="h">7 Dec</text><text x="498" y="24" class="h">8 Dec</text><text x="683" y="24" class="h">9 Dec</text>
+<text x="0" y="58" class="h">Flows</text><text x="0" y="148" class="h">Simulator</text><text x="0" y="238" class="h">Overnight</text>
+<g class="sm">
+<text x="128" y="58">Funnel tested: drift held</text>
+<text x="128" y="76">Decoded poses clipped</text>
+<text x="128" y="94">Judge and phone page built</text>
+<text x="313" y="58" class="m">No entries in the notes;</text>
+<text x="313" y="76" class="m">the ninth night ran</text>
+<text x="498" y="58">Ninth night read</text>
+<text x="498" y="76">Judge run on the takes</text>
+<text x="498" y="94">Slip measured by toe height</text>
+<text x="498" y="112">Activity labels chosen</text>
+<text x="683" y="58">Mean flow against plain</text>
+<text x="683" y="76">flow, an hour each</text>
+<text x="498" y="148">Plan from the ∇Mimic study</text>
+<text x="498" y="166">Backward: dynamics, servos,</text>
+<text x="498" y="184">floor contacts, Newton</text>
+<text x="683" y="148">Backward through a decision</text>
+<text x="683" y="166">World model against exact</text>
+<text x="683" y="184">Learner: two one-hour runs</text>
+<text x="683" y="202">Critic's gradient path</text>
+</g>
+<rect x="294" y="230" width="65" height="14" class="fg"/>
+<rect x="669" y="230" width="33" height="14" class="fg"/>
+<rect x="845" y="230" width="15" height="14" class="fr"/>
+<text x="294" y="266" class="sm">ninth night: two flows</text>
+<text x="702" y="266" class="sm" text-anchor="end">tenth: cut at 03:28 by an app update</text>
+<text x="852" y="286" class="sm tr" text-anchor="end">eleventh: 30 hours from tonight</text>
+</svg></div>
+<figcaption><b>Figure 2.</b> The four days. Overnight runs are drawn to scale in time; daytime entries are listed in the order they happened.</figcaption>
+</figure>
+
+<h2 id="flows">Motion flows</h2>
+
+<h3>The ninth night</h3>
+
+<p>Two flows trained overnight on 6 December, on 14 LAFAN1 takes retargeted to Geno's skeleton: 172,311 frames, or 375,514 with the falls and mirror images added in training. Run A used a latent code per frame. Run B used a code per chunk of six frames, sampled as a mean flow in a single jump, with the additions from the week before: a guidance gain on the goal, the funnel described below, and falls carried into get-ups. B's run also trained a tracker. Neither flow passed the tests written for it, and on the phone neither looked right.</p>
+
+<p>A was the more informative failure. Played from 24 starting frames for a minute each, its rollouts drift out of the activity they begin in. Of eight that began in a walk, three ended lying down; of six that began in a run, five sank. The takes never do that. Figure 3 compares A with the takes themselves, played on from the same 24 starting frames.</p>
+
+<figure>
+<div class="bars">
+<div class="key"><span><i class="b-r"></i>Run A</span><span><i class="b-g"></i>The takes, from the same starts</span></div>
+<div class="row"><span class="lb">Frames walking</span><span class="tr"><i class="b-r" style="width:32%"></i><i class="b-g" style="width:28%"></i></span><span class="v"><span>32%</span><span>28%</span></span></div>
+<div class="row"><span class="lb">Frames running</span><span class="tr"><i class="b-r" style="width:14%"></i><i class="b-g" style="width:28%"></i></span><span class="v"><span>14%</span><span>28%</span></span></div>
+<div class="row"><span class="lb">Frames dancing</span><span class="tr"><i class="b-r" style="width:4%"></i><i class="b-g" style="width:17%"></i></span><span class="v"><span>4%</span><span>17%</span></span></div>
+<div class="row"><span class="lb">Frames in get-up poses</span><span class="tr"><i class="b-r" style="width:49%"></i><i class="b-g" style="width:27%"></i></span><span class="v"><span>49%</span><span>27%</span></span></div>
+<div class="row"><span class="lb">Time standing</span><span class="tr"><i class="b-r" style="width:52%"></i><i class="b-g" style="width:67%"></i></span><span class="v"><span>52%</span><span>67%</span></span></div>
+<div class="row"><span class="lb">Rollouts that keep their activity</span><span class="tr"><i class="b-r" style="width:37.5%"></i><i class="b-g" style="width:70.8%"></i></span><span class="v"><span>9 of 24</span><span>17 of 24</span></span></div>
+</div>
+<figcaption><b>Figure 3.</b> Ninth night, run A, against the takes played on from the same starting frames. A spends half its time in get-up poses, runs half as much and dances a quarter as much. Only 9 of its 24 rollouts keep their starting activity for the minute; the takes keep it in 17.</figcaption>
+</figure>
+
+<p>Our reading is that the flow sees too little of the past. It conditions on the previous frame, and a walking frame from a walk take looks the same as a walking frame from a get-up take, where the actor walks and then falls. The falls in the get-up takes get learned as something any walk can do. The same cause would explain the slow rise: a lying frame does not say how long the actor has been lying. A's median time to rise from a lying frame was 15.3 s; in the takes it is 4.1 s. This is still a hypothesis. The activity labels below are the test of it, since a walk that is told it is a walk should not fall.</p>
+
+<p>Reading A's console output also showed that A was not the flow we meant to run. The trainer's defaults are our modified form: chunks of six frames, each pulled a third of the way toward a projection, and a rise goal that is dropped from a fifth of the rows. The recipe did not override them, so the plain flow matching of the paper we follow had never actually been tried. We ran that comparison on the afternoon of 8 December, one hour each from scratch. The paper's form made 50% more updates in the hour, but drifted as much, jittered more, and two of its 24 rollouts stood frozen for most of their minute. We kept our form. A third check sampled A's trained network with float32 matrix products instead of bfloat16. Every measure came out about the same, so the reduced precision of the tensor cores is not where the noise comes from.</p>
+
+<h3>The funnel, and a clip on every decoded frame</h3>
+
+<p>A flow that generates motion a chunk at a time feeds on its own output. Small errors accumulate, and nothing in plain training pulls a rollout back toward poses that occur in the data. The eighth night showed the extreme case: the decoded hips went to −10<sup>7</sup> m and further, at every point of the training curve.</p>
+
+<p>The funnel changes training. A quarter of the training windows start from a pose pushed away from the take, and the target eases back onto the take over the window, so the model sees what returning to the data looks like (Figure 4). We tested it on 6 December with two quarter-hour runs on the laptop that differed only in the funnel (Table 1). Without it the hips sank below anything in the takes and the motion went nearly still. With it the jitter matched the takes and all 24 lying poses got up when asked.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 760 250" role="img" aria-label="Schematic of the funnel: a band of poses that occur in the takes; most training windows start on the band; a quarter start from a pose pushed off it and their target returns to the band; a free rollout trained without such windows drifts out of the band.">
+<defs><marker id="a4r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fr"/></marker>
+<marker id="a4s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fs"/></marker></defs>
+<path class="band-soft" d="M40,130C200,112 320,146 480,128C580,117 660,124 720,128L720,166C660,162 580,155 480,166C320,184 200,150 40,168Z"/>
+<text x="610" y="148" text-anchor="middle" class="sm m">poses that occur in the takes</text>
+<path d="M80,150L160,143" class="k w2"/><path d="M200,146L280,151" class="k w2"/>
+<text x="80" y="104" class="sm">most windows start on a take</text>
+<path d="M120,108L125,138" class="k thin"/>
+<circle cx="300" cy="48" r="5" class="fr"/>
+<path d="M300,48C360,52 420,120 466,138" class="r w2" marker-end="url(#a4r)"/>
+<text x="312" y="40" class="sm tr">a quarter start pushed off the take</text>
+<text x="420" y="92" class="sm tr">and their target eases back</text>
+<path d="M110,150C250,170 330,200 420,232" class="s w2 dash" marker-end="url(#a4s)"/>
+<text x="40" y="224" class="sm ts">free rollout, no funnel: drifts out</text>
+</svg></div>
+<figcaption><b>Figure 4.</b> The funnel, schematically. Most training windows start on a take. A quarter start from a pose pushed off it, and their target returns to the take. Without such examples a free rollout has nothing that pulls it back.</figcaption>
+</figure>
+
+<figure>
+<div class="scroll"><table>
+<thead><tr><th></th><th class="n">Without the funnel</th><th class="n">With the funnel</th></tr></thead>
+<tbody>
+<tr><td>Lowest hips at any curve point</td><td class="n">−0.39 to −0.76 m</td><td class="n">−0.04 to −0.08 m</td></tr>
+<tr><td>Hips at 20 s, normalised</td><td class="n">−1.0 to −5.4</td><td class="n">−1.6 to −2.4</td></tr>
+<tr><td>Jitter (the takes: 0.158)</td><td class="n">0.050</td><td class="n">0.163</td></tr>
+<tr><td>Lying poses that rose when asked</td><td class="n">0 of 24</td><td class="n">24 of 24</td></tr>
+<tr><td>Falls that rose in time, and at all</td><td class="n">4 and 11 of 24</td><td class="n">8 and 23 of 24</td></tr>
+</tbody></table></div>
+<figcaption><b>Table 1.</b> Two quarter-hour runs on 6 December, identical except for the funnel. Without it the hips at 20 s are past every take; with it they sit at the takes' lying height.</figcaption>
+</figure>
+
+<p>The same evening we added a guard at sampling time as well: every decoded frame is clipped into the range of poses seen in the data. The funnel is what keeps rollouts near the data. The clip only makes sure that a divergence like the eighth night's cannot run away.</p>
+
+<h2 id="judge">The judge</h2>
+
+<p>Flows are graded by a separate program, the judge. It plays 24 rollouts of a minute each and tests, among other things, whether the character stands, whether it stays in its activity, how its time splits between activities, how often it changes activity, whether it copies the data and how fast it gets up when asked. The last test, T7, is whether it looks right on the phone. Until 8 December every test had been seen to fail on generated motion. None had been checked on the motion capture itself.</p>
+
+<p>So we cut 24 one-minute windows from the takes at random frames and graded them as if they were rollouts. The takes failed four of their own tests (Table 2).</p>
+
+<figure>
+<table class="stack">
+<thead><tr><th>Test</th><th>Bar</th><th>The takes</th><th>Why they fail</th></tr></thead>
+<tbody>
+<tr><td data-l="Test">Standing (T3)</td><td data-l="Bar">20 of 24 with hips over 0.85&nbsp;m</td><td data-l="The takes">18 of 24</td><td data-l="Why">0.85 m is about the highest the hips get in the whole walking take</td></tr>
+<tr><td data-l="Test">Activity shares (T4)</td><td data-l="Bar">near the data's: walk 26%, run 26%, dance 23%, get-up 25%</td><td data-l="The takes">33%, 12%, 33%, 21%</td><td data-l="Why">each window is one take, so 24 windows swing a share by about 9 points with no error at all</td></tr>
+<tr><td data-l="Test">Changes a minute (T5)</td><td data-l="Bar">at least 1</td><td data-l="The takes">0.0</td><td data-l="Why">each LAFAN1 take is a single activity</td></tr>
+<tr><td data-l="Test">Stillness (T5)</td><td data-l="Bar">longest still stretch under the data's</td><td data-l="The takes">12.9&nbsp;s against 12.9&nbsp;s</td><td data-l="Why">a strict inequality fails on the data itself</td></tr>
+<tr><td data-l="Test">Keeping the activity (T3)</td><td data-l="Bar">20 of 24</td><td data-l="The takes">21 of 24</td><td data-l="Why">passes, at the edge</td></tr>
+</tbody></table>
+<figcaption><b>Table 2.</b> The judge applied to 24 one-minute windows of the motion capture.</figcaption>
+</figure>
+
+<p>The standing test is the clearest case (Figure 5). Its bar sat at about the highest point the hips reach in the walking take, so a normal walk barely counted as standing, and A's walking rollouts, at the takes' own height, were scored as never standing.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 760 252" role="img" aria-label="Hip heights: the old standing bar at 0.85 metres, the new bar at 0.75 metres; the walking take's hips have a median of 0.809 and a maximum of 0.856 metres; run A's walking rollouts sit at 0.81 to 0.82 metres.">
+<path d="M90,30V220" class="k thin"/>
+<g class="sm m" text-anchor="end">
+<text x="82" y="224">0.70 m</text><text x="82" y="176.5">0.75 m</text><text x="82" y="129">0.80 m</text><text x="82" y="81.5">0.85 m</text><text x="82" y="34">0.90 m</text>
+</g>
+<g class="gl2"><line x1="90" x2="560" y1="125" y2="125"/><line x1="90" x2="560" y1="220" y2="220"/><line x1="90" x2="560" y1="30" y2="30"/></g>
+<path d="M90,77.5H560" class="r dash"/>
+<text x="570" y="81.5" class="tr">old bar, 0.85 m</text>
+<path d="M90,172.5H560" class="k dash thin"/>
+<text x="570" y="176.5">new bar, 0.75 m</text>
+<path d="M250,116.4V71.8" class="k"/><path d="M244,71.8H256" class="k"/>
+<circle cx="250" cy="116.4" r="5" class="fk"/>
+<text x="262" y="120.4" class="sm">median 0.809</text>
+<text x="262" y="64" class="sm">highest 0.856</text>
+<rect x="414" y="106" width="12" height="9.5" class="fr"/>
+<text x="434" y="114" class="sm tr">0.81 to 0.82</text>
+<text x="250" y="244" text-anchor="middle" class="sm m">the walking take's hips</text>
+<text x="420" y="244" text-anchor="middle" class="sm m">A's walking rollouts</text>
+</svg></div>
+<figcaption><b>Figure 5.</b> Hip heights against the standing test's bar. The walking take's hips have a median of 0.809 m and reach 0.856 m once. A's walking rollouts sat at 0.81 to 0.82 m, the takes' own height. The bar was moved to 0.75 m.</figcaption>
+</figure>
+
+<p>The fix for the other tests was a paired control. Each rollout begins at some frame of some take; its control plays that take on from the same frame for the same length. Shares, drift counts and stillness are now compared with the controls from the same starts instead of with fixed numbers. After the change the take windows pass every test except changes per minute, which stays in the report as a goal rather than a test: copies of the takes fail it by construction.</p>
+
+<p>Re-judged, A passes the standing test (24 of 24, the same as its controls) and still fails on drift (9 of 24 keep their activity against 17 for the controls) and on the shares in Figure 3. B fails the same two, with 82% of its frames in get-up poses.</p>
+
+<h3 id="slip">Foot slip, measured twice</h3>
+
+<p>The judge measured foot slip as the distance a toe travels while it is marked as in contact. For the takes the contact marks are labels. For a rollout they are two of the flow's own outputs, and the flow marks a toe as planted in 70 to 80% of toe-frames, against 58% in the takes. A foot in swing that is marked as planted is counted as sliding. By that measure A's feet slid 26.7 times as much as the takes'.</p>
+
+<p>We replaced it with a measure that reads no flags. Each toe-frame is weighted by the toe's height above its motion's floor, with weight 1 on the floor falling to 0 at 2.5 cm (Figure 6), the rule from Ling et al. that most papers' tables use. Horizontal travel is summed with these weights. Two checks: the take windows score 1.0 times their controls, and a take window slid artificially by 1 cm a frame scores 0.697 against its original 0.062, which is what a toe planted 66% of the time should give.</p>
+
+<figure>
+<div class="chart" id="c-weight"></div>
+<figcaption><b>Figure 6.</b> The weight given to a toe's horizontal travel, by its height above the floor: w(h) = 2 − 2<sup>h/H</sup> with H = 2.5 cm, and zero above that.</figcaption>
+</figure>
+
+<p>By toe height, A slides 3.0 times as much as the takes from the same starts (Figure 7). The paper we follow reports 2.7 times its ground truth for its own flow, with a different contact rule, so that comparison is rough. The feet are not the main problem. The distribution is: what the flows drift into, and how slowly they get up.</p>
+
+<figure>
+<div class="bars">
+<div class="key"><span><i class="b-g"></i>Contact flags (old)</span><span><i class="b-r"></i>Toe height (new)</span><span><i class="b-k"></i>The takes</span></div>
+<div class="row"><span class="lb">Ninth night A, by flags</span><span class="tr"><i class="b-g" style="width:98.9%"></i></span><span class="v"><span>26.7×</span></span></div>
+<div class="row"><span class="lb">Ninth night A</span><span class="tr"><i class="b-r" style="width:11.1%"></i></span><span class="v"><span>3.0×</span></span></div>
+<div class="row"><span class="lb">A sampled in float32</span><span class="tr"><i class="b-r" style="width:11.5%"></i></span><span class="v"><span>3.1×</span></span></div>
+<div class="row"><span class="lb">The paper's form, 1 h</span><span class="tr"><i class="b-r" style="width:12.2%"></i></span><span class="v"><span>3.3×</span></span></div>
+<div class="row"><span class="lb">Our form, 1 h</span><span class="tr"><i class="b-r" style="width:13.3%"></i></span><span class="v"><span>3.6×</span></span></div>
+<div class="row"><span class="lb">Plain flow, 4 steps (9 Dec)</span><span class="tr"><i class="b-r" style="width:14.7%"></i></span><span class="v"><span>4.0×</span></span></div>
+<div class="row"><span class="lb">Mean flow, 1 jump (9 Dec)</span><span class="tr"><i class="b-r" style="width:10.7%"></i></span><span class="v"><span>2.9×</span></span></div>
+<div class="row"><span class="lb">Mean flow, gain column (9 Dec)</span><span class="tr"><i class="b-r" style="width:11.9%"></i></span><span class="v"><span>3.2×</span></span></div>
+<div class="row"><span class="lb">The paper's flow, its own rule</span><span class="tr"><i class="b-r" style="width:10%"></i></span><span class="v"><span>2.7×</span></span></div>
+<div class="row"><span class="lb">The takes</span><span class="tr"><i class="b-k" style="width:3.7%"></i></span><span class="v"><span>1.0×</span></span></div>
+</div>
+<figcaption><b>Figure 7.</b> Foot slip as a multiple of the takes'. The first bar is the old measure on run A; every other bar uses the height weight. The runs marked 1 h are the form comparison of 8 December; the three from 9 December are in the next section.</figcaption>
+</figure>
+
+<h2 id="mean">Plain flow or mean flow</h2>
+
+<p>A flow model generates a sample by moving noise along a learned velocity field from time 0 to time 1. The plain way is to integrate: take a few Euler steps, each in the field's local direction. A mean flow is trained to predict the average velocity over an interval, so one network evaluation can cover the whole interval (Figure 8). The small flow page we are building draws the same picture live for a one-dimensional density.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 820 300" role="img" aria-label="Illustration on a curved path from noise at time 0 to motion at time 1: four Euler steps along the local direction end short of the path's end; one straight jump along the average direction lands on it.">
+<defs><marker id="a8r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fr"/></marker></defs>
+<path d="M60,22H90" class="k w2"/><text x="98" y="26" class="sm">the path the field defines</text>
+<path d="M60,44H90" class="s w2"/><text x="98" y="48" class="sm ts">plain flow: four Euler steps</text>
+<path d="M60,66H90" class="r w2"/><text x="98" y="70" class="sm tr">mean flow: one jump</text>
+<path d="M60,270H660" class="k thin"/>
+<path d="M60,270V276M210,270V276M360,270V276M510,270V276M660,270V276" class="k thin"/>
+<text x="60" y="292" class="sm m">t = 0, noise</text>
+<text x="660" y="292" class="sm m" text-anchor="end">t = 1, motion</text>
+<path d="M60,235.8Q360,235.8 660,54.2" class="k w2"/>
+<polyline points="60,235.8 210,235.8 360,213.1 510,167.7 660,99.6" class="s w2"/>
+<g class="fs"><circle cx="210" cy="235.8" r="3.5"/><circle cx="360" cy="213.1" r="3.5"/><circle cx="510" cy="167.7" r="3.5"/><circle cx="660" cy="99.6" r="4.5"/></g>
+<path d="M60,235.8L654,56" class="r w2" marker-end="url(#a8r)"/>
+<circle cx="60" cy="235.8" r="4.5" class="fk"/>
+<text x="672" y="52" class="sm">the path's end;</text>
+<text x="672" y="68" class="sm tr">the jump lands here</text>
+<text x="672" y="104" class="sm ts">four steps</text>
+<text x="672" y="120" class="sm ts">end here</text>
+</svg></div>
+<figcaption><b>Figure 8.</b> Four Euler steps against one jump, on a deliberately curved path. Euler steps follow the local direction and fall short when the path bends; a mean flow predicts the average direction over the interval and can land in one step. Illustration, not data.</figcaption>
+</figure>
+
+<p>We built an improved mean flow into the trainer on 5 and 6 December. On 9 December we compared three networks on the same takes, one hour each at equal updates: the plain chunk flow at four Euler steps, the mean flow at one jump, and the mean flow with the goal's guidance gain as an extra input column.</p>
+
+<p>The mean flow sampled 3.5 times faster than the plain flow and moved at least as well (Figure 9, Table 3). On its own it lost some of the get-ups that were asked of it, and the gain column gave them back. Its jitter is below the takes' own, which may mean it smooths too much. From simulated falls, 15 of 24 rose in time, where our bar is 18. The mean flow with the gain column is now the default, and tonight's run trains it six times longer.</p>
+
+<figure>
+<div class="bars">
+<div class="key"><span><i class="b-g"></i>Plain flow, 4 steps</span><span><i class="b-s"></i>Mean flow, 1 jump</span><span><i class="b-r"></i>Mean flow with the gain column</span></div>
+<div class="grp">Seconds to sample 24 one-minute rollouts</div>
+<div class="row"><span class="lb">Plain flow</span><span class="tr"><i class="b-g" style="width:95.7%"></i></span><span class="v"><span>13.4 s</span></span></div>
+<div class="row"><span class="lb">Mean flow</span><span class="tr"><i class="b-s" style="width:26.4%"></i></span><span class="v"><span>3.7 s</span></span></div>
+<div class="row"><span class="lb">Mean flow, gain column</span><span class="tr"><i class="b-r" style="width:27.9%"></i></span><span class="v"><span>3.9 s</span></span></div>
+<div class="grp">Toes' slip by height, as a multiple of the takes'</div>
+<div class="row"><span class="lb">Plain flow</span><span class="tr"><i class="b-g" style="width:88%"></i></span><span class="v"><span>4.0×</span></span></div>
+<div class="row"><span class="lb">Mean flow</span><span class="tr"><i class="b-s" style="width:64.2%"></i></span><span class="v"><span>2.9×</span></span></div>
+<div class="row"><span class="lb">Mean flow, gain column</span><span class="tr"><i class="b-r" style="width:71.6%"></i></span><span class="v"><span>3.2×</span></span></div>
+<div class="grp">Get-ups from simulated falls risen in time (bar: 18 of 24)</div>
+<div class="row"><span class="lb">Plain flow</span><span class="tr"><i class="b-g" style="width:54.2%"></i></span><span class="v"><span>13 of 24</span></span></div>
+<div class="row"><span class="lb">Mean flow</span><span class="tr"><i class="b-s" style="width:58.3%"></i></span><span class="v"><span>14 of 24</span></span></div>
+<div class="row"><span class="lb">Mean flow, gain column</span><span class="tr"><i class="b-r" style="width:62.5%"></i></span><span class="v"><span>15 of 24</span></span></div>
+</div>
+<figcaption><b>Figure 9.</b> The three networks after one hour each at equal updates: 40,000 for the chunk autoencoder, then 40,000 for the flow.</figcaption>
+</figure>
+
+<figure>
+<div class="scroll"><table>
+<thead><tr><th></th><th class="n">Plain, 4 steps</th><th class="n">Mean, 1 jump</th><th class="n">Mean + gain</th></tr></thead>
+<tbody>
+<tr><td>24 rollouts of 60 s sampled in</td><td class="n">13.4 s</td><td class="n">3.7 s</td><td class="n">3.9 s</td></tr>
+<tr><td>Toes' slip by height, cm (takes 0.149)</td><td class="n">0.59</td><td class="n">0.43</td><td class="n">0.48</td></tr>
+<tr><td>Jitter, cm (takes 0.21)</td><td class="n">0.22</td><td class="n">0.13</td><td class="n">0.12</td></tr>
+<tr><td>Feet slipping on Geno, cm/s (clips 11.5)</td><td class="n">58</td><td class="n">45</td><td class="n">41</td></tr>
+<tr><td>Get-ups risen in time, from lying</td><td class="n">22 of 24</td><td class="n">18 of 24</td><td class="n">22 of 24</td></tr>
+<tr><td>… from simulated falls</td><td class="n">13 of 24</td><td class="n">14 of 24</td><td class="n">15 of 24</td></tr>
+<tr><td>… from the window's edge</td><td class="n">21 of 24</td><td class="n">17 of 24</td><td class="n">22 of 24</td></tr>
+</tbody></table></div>
+<figcaption><b>Table 3.</b> All measures from the same comparison. "On Geno" means the generated motion played on Geno's skeleton and compared with the reference clips.</figcaption>
+</figure>
+
+<h2 id="labels">Activity labels</h2>
+
+<p>The judge's reading of run A pointed at the flow's conditioning: the flow needs to be told what it is supposed to be doing. On 8 December we settled on three states, to be chosen from a drop-down: normal (standing, walking, running, getting up), ground (falling, lying, crawling) and dancing. Each frame gets the state its body is in, not the name of its take, so a get-up take's walking is normal and its lying is ground. A lying frame just before the rise is already labelled normal, which means that asking a lying body for normal is asking it to get up (Figure 10). Training rows carry the state as three numbers next to the two numbers of the rise goal. A desired velocity will come later; for now the three states are the control.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 820 250" role="img" aria-label="One get-up take drawn as four poses: lying, kneeling, standing, walking. Before 8 December the whole take was labelled get-up. Now the frames are labelled ground until shortly before the rise and normal from there on.">
+<path d="M60,118H780" class="g thin"/>
+<g class="fig-stick">
+<circle cx="100" cy="108" r="7"/><path d="M107,110L150,111M118,110L132,116M150,111L186,112M150,111L184,105"/>
+<circle cx="360" cy="56" r="7"/><path d="M360,63L362,92M360,70L374,88M362,92L380,94L382,117M362,92L356,117L338,117"/>
+<circle cx="506" cy="44" r="7"/><path d="M506,51L506,84M506,57L498,80M506,57L514,80M506,84L500,117M506,84L512,117"/>
+<circle cx="672" cy="44" r="7"/><path d="M672,51L674,84M673,57L662,77M673,57L686,74M674,84L662,117M674,84L690,115"/>
+</g>
+<path d="M276,38V218" class="k dash thin"/>
+<text x="284" y="30" class="sm m">the label switches to normal here, just before the rise</text>
+<text x="60" y="140" class="sm m">label by take name, before 8 December</text>
+<rect x="60" y="146" width="720" height="18" class="bk-g"/>
+<text x="420" y="159" text-anchor="middle" class="sm">get-up: the whole take</text>
+<text x="60" y="190" class="sm m">label by body state, from 8 December</text>
+<rect x="60" y="196" width="216" height="18" class="fs"/>
+<rect x="276" y="196" width="504" height="18" class="fg"/>
+<text x="168" y="209" text-anchor="middle" class="sm inv">ground</text>
+<text x="528" y="209" text-anchor="middle" class="sm inv">normal</text>
+<text x="780" y="240" text-anchor="end" class="sm m">time in the take</text>
+</svg></div>
+<figcaption><b>Figure 10.</b> Labels for one get-up take. Before 8 December the whole take was "get-up". Now each frame carries its body's state, and the switch to normal sits just before the rise starts. The third state, dancing, does not occur in this take.</figcaption>
+</figure>
+
+<h3>The tenth night</h3>
+
+<p>The labelled flow started training from scratch on the evening of 8 December, from a shell inside the desktop app we use for this work. At 03:28 an automatic update of the app closed the app and everything started from it, the training run included, 251 minutes into 420. Until then the curve looked healthy (loss 0.645 to 0.25, jitter 2.13 to 0.58 cm), but the run never reached its rollouts or the judge. Windows Update would also have restarted the machine at 04:26. The next runs are launched outside the app.</p>
+
+<p>The GPU log from that night had a second finding. In 42 of its 51 samples the card was held by a software power cap at about 24 W and 1.5 to 1.7 GHz, against a limit of 95 W. For twelve minutes around 02:50 the cap lifted, the card ran at 63.7 W, and the flow's updates took 57.6 ms instead of 90.0 ms (Figure 11). That is 1.56 times the work in the same time. We do not know yet what sets the cap; the laptop's power mode is the first thing to check.</p>
+
+<figure>
+<div class="bars">
+<div class="row"><span class="lb">Minutes run before the update</span><span class="tr"><i class="b-k" style="width:59.8%"></i></span><span class="v"><span>251 of 420</span></span></div>
+<div class="row"><span class="lb">Flow update, capped at 24&nbsp;W</span><span class="tr"><i class="b-g" style="width:100%"></i></span><span class="v"><span>90.0 ms</span></span></div>
+<div class="row"><span class="lb">Flow update, uncapped, 63.7&nbsp;W</span><span class="tr"><i class="b-r" style="width:64%"></i></span><span class="v"><span>57.6 ms</span></span></div>
+</div>
+<figcaption><b>Figure 11.</b> The tenth night in three numbers. Update times are the median over the night (capped) and over the twelve minutes without the cap.</figcaption>
+</figure>
+
+<h2 id="gradient">The simulator's gradient</h2>
+
+<h3>Why differentiate the simulator</h3>
+
+<p>The tracker has been trained the SuperTrack way. A world model, a network fitted to recorded simulator steps, predicts the next state from the current state and an action. Because the network is differentiable, the policy can be improved by backpropagating a tracking objective through a window of predicted steps. The tracker trained this way on the ninth night, two hours from scratch, still fell every 2.5 s on the walk, 4.0 s on the run and 3.6 s on the get-up, and could not get through the dance at all.</p>
+
+<p>The ∇Mimic paper, which we studied on 8 December, does something else. It differentiates the simulator itself, using an engine built for that purpose (NablaEngine), and reports reaching SuperMimic's success bar, a mean normalised return of 0.82, in 20 minutes on all 40 LAFAN1 clips with a Unitree G1 robot on one RTX PRO 6000. NablaEngine runs on CUDA and JAX under Linux and models a robot with one hinge per body. Geno has ball joints and runs in our own simulator, written in Zig. So the work was to write the backward pass of our own physics step.</p>
+
+<h3 id="backwards">One decision, backwards</h3>
+
+<p>One decision of the tracker passes through a chain of functions (Figure 12): the policy's output plus exploration noise, a filter that smooths targets at the physics rate, servos that turn targets into torques, and a few physics substeps, each a rigid-body dynamics evaluation with floor contacts resolved by a Newton solve of three rounds. The tracking reward and a soft fall term are computed from the resulting state. The backward pass is the same chain in reverse, one piece per stage. For the Newton solve we do not unroll the rounds; the implicit function theorem gives the derivative of the solution at the solver's final iterate.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 860 236" role="img" aria-label="One decision forward: policy, choice, filter, servos, physics substep repeated, state, tracking. Backward, in red, the same chain in reverse with the pieces named: tracking gradient, body states to joint coordinates, dynamics, floor and Newton, servos, decision, and finally the policy's target.">
+<defs><marker id="a12k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
+<marker id="a12r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fr"/></marker></defs>
+<g class="bx">
+<rect x="10" y="40" width="90" height="56" rx="3"/><rect x="116" y="40" width="110" height="56" rx="3"/><rect x="242" y="40" width="100" height="56" rx="3"/>
+<rect x="358" y="40" width="114" height="56" rx="3"/><rect x="488" y="40" width="156" height="56" rx="3"/><rect x="660" y="40" width="80" height="56" rx="3"/><rect x="756" y="40" width="94" height="56" rx="3"/>
+</g>
+<g text-anchor="middle">
+<text x="55" y="63" class="h">Policy</text><text x="55" y="81" class="sm m">network</text>
+<text x="171" y="63" class="h">Choice</text><text x="171" y="81" class="sm m">action + noise</text>
+<text x="292" y="63" class="h">Filter</text><text x="292" y="81" class="sm m">at physics rate</text>
+<text x="415" y="63" class="h">Servos</text><text x="415" y="81" class="sm m">targets to torques</text>
+<text x="566" y="63" class="h">Physics substep</text><text x="566" y="81" class="sm m">dynamics, floor, Newton</text>
+<text x="700" y="63" class="h">State</text><text x="700" y="81" class="sm m">q and v</text>
+<text x="803" y="63" class="h">Tracking</text><text x="803" y="81" class="sm m">reward, fall risk</text>
+</g>
+<path d="M100,68H114" class="k" marker-end="url(#a12k)"/><path d="M226,68H240" class="k" marker-end="url(#a12k)"/><path d="M342,68H356" class="k" marker-end="url(#a12k)"/>
+<path d="M472,68H486" class="k" marker-end="url(#a12k)"/><path d="M644,68H658" class="k" marker-end="url(#a12k)"/><path d="M740,68H754" class="k" marker-end="url(#a12k)"/>
+<path d="M543,40C543,22 589,22 589,36" class="k thin" marker-end="url(#a12k)"/>
+<text x="566" y="15" text-anchor="middle" class="sm m">repeated each substep</text>
+<path d="M850,128H16" class="r w2" marker-end="url(#a12r)"/>
+<g text-anchor="middle" class="sm tr">
+<text x="803" y="152">tracking</text><text x="803" y="168">gradient</text>
+<text x="700" y="152">body states</text><text x="700" y="168">to q, v (B5)</text>
+<text x="566" y="152">dynamics (N1a),</text><text x="566" y="168">floor, Newton (N1c)</text>
+<text x="415" y="152">servos (N1b)</text>
+<text x="232" y="152">decision (N1d)</text>
+<text x="55" y="152">target for</text><text x="55" y="168">the policy</text>
+</g>
+<path d="M14,210H44" class="k" marker-end="url(#a12k)"/><text x="54" y="214" class="sm">forward, every decision</text>
+<path d="M240,210H270" class="r w2" marker-end="url(#a12r)"/><text x="280" y="214" class="sm tr">backward, written on 8 and 9 December</text>
+</svg></div>
+<figcaption><b>Figure 12.</b> A decision forward (black) and backward (red). The red labels name the pieces of the backward pass by their step in the plan.</figcaption>
+</figure>
+
+<p>Each piece was written with its own test against central finite differences, and each test was then made to fail on purpose by planting a bug (dropping a term, a carry, or the discount) to confirm that the test can see it. A window of three decisions on Geno, with random choices and the filter on, matched finite differences within 0.5% of the largest component for the choices, the starting state and the action already applied; the filter's own state, whose derivatives are about five times smaller, matched within 5%. Recorded decisions replay to the bit, which matters here, since the backward pass is evaluated at exactly the states the forward pass visited. The work took an evening and a morning, from 21:10 on 8 December to about 09:20 the next day.</p>
+
+<h3>What the world model's gradient gets wrong</h3>
+
+<p>With the exact gradient available, the first question was how far the world model's gradient is from it. We took the ninth night's tracker and its world model, ran 32 characters for 128 decisions in the simulator, and for windows of 1, 8, 20 and 64 decisions computed both gradients of the same objective with respect to the same actions (Figure 13).</p>
+
+<figure class="wide">
+<div class="pair">
+<div><p class="ch">Gap in the window's value</p><div class="chart" id="c-gap"></div></div>
+<div><p class="ch">Cosine between the two gradients</p><div class="chart" id="c-cos"></div></div>
+</div>
+<figcaption><b>Figure 13.</b> The world model's gradient against the simulator's, on the same states and actions, by window length in decisions. Left: the median relative gap in the objective's value. Right: the cosine between the two gradients; the line is the median and the shaded band the middle half of the windows.</figcaption>
+</figure>
+
+<p>The world model predicts the window's value well, within 3% over one decision and 7% over eight. Its gradient points somewhere else. Over a single decision, where nothing has had time to compound, the median cosine between the two gradients is 0.59, and a quarter of the windows are below 0.42. Over twenty decisions, the policy's own horizon, the median is 0.15 and a quarter of the windows point away from the exact gradient. Over sixty-four nothing is left. The lengths of the gradients are about right, 0.8 to 1.1 times the exact ones up to twenty decisions. The direction is what is wrong, and it is wrong in the bulk of the samples, not just in the tail.</p>
+
+<p>The ∇Mimic paper found its world model's gradient much closer to the exact one, with a median cosine of 0.90. Ours was trained for two hours, and a longer-trained model may do better. The comparison that matters more is whether a policy learns faster from one than from the other, and that is the first run of tonight's GPU lane.</p>
+
+<p>The exact gradient has its own problem: it grows with the window (Figure 14). The median norm for the first action rises from 0.43 over one decision to 13.1 over sixty-four, and the share of samples more than three times the median rises from 0.3% to 20%. This is why the learner clips each sample's gradient and keeps its windows short.</p>
+
+<figure class="wide">
+<div class="pair">
+<div><p class="ch">Median norm, first action (log scale)</p><div class="chart" id="c-norm"></div></div>
+<div><p class="ch">Share of samples above 3× the median</p><div class="chart" id="c-tail"></div></div>
+</div>
+<figcaption><b>Figure 14.</b> The exact gradient for the first action of a window, by window length in decisions.</figcaption>
+</figure>
+
+<h2 id="learner">The learner</h2>
+
+<h3>The objective over a window</h3>
+
+<p>The learner runs 256 characters on the CPU, each following its own part of the reference motion, and keeps a window of 32 decisions (1.07 s) for every character. Characters fall and restart within a window, so each character's window is cut into pieces at episode ends (Figure 15). A piece's objective is the sum of the tracking rewards after each decision, discounted, and weighted by the probability s<sub>k</sub> that the character is still up, which comes from the soft fall term:</p>
+
+<p class="eq">J = Σ<sub>k</sub> γ<sup>k</sup> s<sub>k</sub> T<sub>k</sub> + s<sub>L</sub> γ<sup>L</sup> V</p>
+
+<p>The last term credits a character that is still up at the end of its piece with a value V for everything that follows. For now V is a constant, the window's mean tracking reward divided by (1 − γ). It is what a fall loses.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 760 292" role="img" aria-label="A grid of six characters by sixteen decisions. Three characters fall during the window, at decisions 10, 5 and 14; their windows are cut into two pieces each. Every character's last piece is credited with a value V at the end.">
+<text x="90" y="30" text-anchor="end" class="sm m">character</text>
+<text x="100" y="30" class="sm m">decision 1</text>
+<text x="670" y="30" text-anchor="end" class="sm m">16</text>
+<g class="sm m" text-anchor="end"><text x="90" y="62">1</text><text x="90" y="96">2</text><text x="90" y="130">3</text><text x="90" y="164">4</text><text x="90" y="198">5</text><text x="90" y="232">6</text></g>
+<g class="cell">
+<line x1="100" x2="670" y1="58" y2="58"/><line x1="100" x2="670" y1="92" y2="92"/><line x1="100" x2="670" y1="126" y2="126"/>
+<line x1="100" x2="670" y1="160" y2="160"/><line x1="100" x2="670" y1="194" y2="194"/><line x1="100" x2="670" y1="228" y2="228"/>
+</g>
+<g class="k">
+<rect x="97" y="43" width="576" height="30" rx="4"/>
+<rect x="97" y="77" width="360" height="30" rx="4"/><rect x="457" y="77" width="216" height="30" rx="4"/>
+<rect x="97" y="111" width="576" height="30" rx="4"/>
+<rect x="97" y="145" width="180" height="30" rx="4"/><rect x="277" y="145" width="396" height="30" rx="4"/>
+<rect x="97" y="179" width="504" height="30" rx="4"/><rect x="601" y="179" width="72" height="30" rx="4"/>
+<rect x="97" y="213" width="576" height="30" rx="4"/>
+</g>
+<path d="M433,86L445,98M445,86L433,98M253,154L265,166M265,154L253,166M577,188L589,200M589,188L577,200" class="r w2"/>
+<g class="tr"><text x="684" y="63">+ V</text><text x="684" y="97">+ V</text><text x="684" y="131">+ V</text><text x="684" y="165">+ V</text><text x="684" y="199">+ V</text><text x="684" y="233">+ V</text></g>
+<path d="M100,264L112,276M112,264L100,276" class="r w2"/>
+<text x="122" y="275" class="sm">a fall ends the episode; the character restarts</text>
+<text x="430" y="275" class="tr">+ V</text>
+<text x="458" y="275" class="sm">value credited for what comes after</text>
+</svg></div>
+<figcaption><b>Figure 15.</b> A window, cut into pieces. Six characters and sixteen decisions are drawn; the real window has 256 characters and 32 decisions. Each outlined piece is walked back separately.</figcaption>
+</figure>
+
+<h3 id="round">One round</h3>
+
+<p>In each round (Figure 16) the fleet acts for one window and records what the backward pass needs. Every piece is walked back through the simulator's adjoint, spread across the fleet's threads. Each choice's gradient is clipped at three times the median for its decision, as in ∇Mimic. Targets are formed as in PODS: the policy's action moved along its gradient by a fixed root-mean-square step. The policy is then regressed onto the targets for eight steps on the GPU. A round takes about 2.8 s. In an hour that is about 10,000 policy updates from 11 million decisions, roughly 1% of the decisions in ∇Mimic's 20 minutes.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 860 200" role="img" aria-label="One round of the learner: act with 256 characters for 32 decisions; walk back through the simulator's adjoint; clip each choice's gradient at three times the median; form targets as the policy's action plus a step along the gradient; fit the policy with eight regression steps on the GPU; repeat about every 2.8 seconds.">
+<defs><marker id="a16k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<g class="bx"><rect x="10" y="20" width="150" height="92" rx="3"/><rect x="184" y="20" width="150" height="92" rx="3"/><rect x="358" y="20" width="150" height="92" rx="3"/><rect x="532" y="20" width="150" height="92" rx="3"/><rect x="706" y="20" width="150" height="92" rx="3"/></g>
+<g text-anchor="middle">
+<text x="85" y="45" class="h">Act</text><text x="85" y="66" class="sm m">256 characters, CPU</text><text x="85" y="83" class="sm m">32 decisions each</text><text x="85" y="100" class="sm m">8,192 choices</text>
+<text x="259" y="45" class="h">Walk back</text><text x="259" y="66" class="sm m">the simulator's adjoint,</text><text x="259" y="83" class="sm m">piece by piece, on</text><text x="259" y="100" class="sm m">the fleet's threads</text>
+<text x="433" y="45" class="h">Clip</text><text x="433" y="66" class="sm m">each choice's gradient</text><text x="433" y="83" class="sm m">to 3× the median</text><text x="433" y="100" class="sm m">of its decision</text>
+<text x="607" y="45" class="h">Targets</text><text x="607" y="66" class="sm m">the policy's action</text><text x="607" y="83" class="sm m">+ rate × gradient</text><text x="607" y="100" class="sm m">(PODS)</text>
+<text x="781" y="45" class="h">Fit</text><text x="781" y="66" class="sm m">8 regression steps</text><text x="781" y="83" class="sm m">of the policy</text><text x="781" y="100" class="sm m">on the GPU</text>
+</g>
+<path d="M160,66H180" class="k" marker-end="url(#a16k)"/><path d="M334,66H354" class="k" marker-end="url(#a16k)"/>
+<path d="M508,66H528" class="k" marker-end="url(#a16k)"/><path d="M682,66H702" class="k" marker-end="url(#a16k)"/>
+<path d="M781,112V150H85V116" class="k" marker-end="url(#a16k)"/>
+<text x="433" y="172" text-anchor="middle" class="sm m">next round, about every 2.8 s</text>
+</svg></div>
+<figcaption><b>Figure 16.</b> One round of the learner.</figcaption>
+</figure>
+
+<h3 id="first-hour">The first hour, and the mistake in it</h3>
+
+<p>The first hour ran on 9 December on the portable trainer. In training the characters learned to stay up: they fell every 2.9 s in the first five minutes and every 7.1 s in the last. But they tracked worse as the hour went on. The window's tracking reward fell from 3.5 to 2.3 (out of 5), and the judge, which plays the policy without exploration, saw its best results between minutes 13 and 28 and worse ones after. On the dance, the joints' error grew at every evaluation, from 0.10 rad at five minutes to 0.28 rad at sixty.</p>
+
+<p>The regression loss explained it. It stayed between 7.7 and 7.8 × 10<sup>−4</sup> from the first round to the last, which is exactly the variance of the exploration noise: (69 × (0.1 × 0.25)<sup>2</sup> + 6 × (0.1 × 0.5)<sup>2</sup>) / 75 = 7.75 × 10<sup>−4</sup>. The targets had been built from the choice, the action plus its noise, moved along the gradient. The gradient step accounted for 5.3 × 10<sup>−6</sup> of the loss, 0.7%. The remaining 99.3% of what the regression was asked to fit was the noise (Figure 17). The noise has zero mean, but Adam normalises each step, so a gradient made of noise moves the weights as far as one made of signal, and the policy wandered away from the reference.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 680 300" role="img" aria-label="The policy's action, the choice made from it by adding exploration noise, and two targets: the first hour's, a small gradient step from the choice, and the second hour's, the same step from the policy's action. A bar shows that 99.3 percent of what the first hour's regression fitted was exploration and 0.7 percent the gradient step.">
+<defs><marker id="a17s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fs"/></marker>
+<marker id="a17r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fr"/></marker>
+<marker id="a17g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fg"/></marker></defs>
+<path d="M150,215L462,98" class="s w2" marker-end="url(#a17s)"/>
+<path d="M470,95L482,74.5" class="g w2" marker-end="url(#a17g)"/>
+<path d="M150,215L162,194.5" class="r w2" marker-end="url(#a17r)"/>
+<circle cx="150" cy="215" r="5" class="fk"/>
+<circle cx="470" cy="95" r="5" class="fs"/>
+<circle cx="485" cy="69" r="4.5" class="g w2"/>
+<circle cx="165" cy="189" r="4.5" class="fr"/>
+<text x="150" y="240" text-anchor="middle">the policy's action</text>
+<text x="482" y="114">the choice:</text>
+<text x="482" y="132" class="m">action + exploration</text>
+<text x="300" y="150" text-anchor="end" class="ts">exploration noise</text>
+<text x="496" y="64" class="tg">target, first hour</text>
+<text x="154" y="180" text-anchor="end" class="tr">target, second hour</text>
+<text x="40" y="258" class="sm m">what the first hour's regression was asked to fit</text>
+<rect x="40" y="264" width="596" height="12" class="fs" opacity=".35"/>
+<rect x="636" y="264" width="4" height="12" class="fr"/>
+<text x="40" y="294" class="sm ts">exploration, 99.3%</text>
+<text x="640" y="294" text-anchor="end" class="sm tr">gradient step, 0.7%</text>
+</svg></div>
+<figcaption><b>Figure 17.</b> Where the targets came from. The exploration is about twelve times longer than the gradient step, so a target built from the choice is mostly noise. Lengths are to scale for the root-mean-square values; directions are illustrative.</figcaption>
+</figure>
+
+<p>The fix is what PODS describes: keep the policy's own action next to each choice, and build the target from that action, moved along the gradient measured at the choice. The gradient is still taken where the characters actually went. Both affected tests were changed so that they fail on the old form, and we checked that they do.</p>
+
+<h3 id="second-hour">The second hour</h3>
+
+<p>The second hour used the same recipe with the corrected targets, from 16:18. At 17 minutes (round 288) all four clips of the one-minute reference were completed from their first frame for the first time, with a mean normalised return of 0.944, above SuperMimic's bar of 0.82. At sixty minutes the mean was 0.98, and the characters fell in training once every 129 s on average (Figures 18 and 19, Table 4).</p>
+
+<figure class="wide">
+<div class="chart tall" id="c-falls"></div>
+<figcaption><b>Figure 18.</b> Seconds between falls during training, averaged over five-minute bins, on a log scale.</figcaption>
+</figure>
+
+<figure class="wide">
+<div class="chart tall" id="c-judge"></div>
+<figcaption><b>Figure 19.</b> The judge's mean normalised return over the four clips, playing the policy without exploration. The dashed line is SuperMimic's success bar.</figcaption>
+</figure>
+
+<figure>
+<div class="scroll"><table>
+<thead><tr><th>At sixty minutes</th><th class="n">First hour</th><th class="n">Second hour</th></tr></thead>
+<tbody>
+<tr><td>Whole clips completed from the first frame</td><td class="n">0 of 4</td><td class="n">4 of 4</td></tr>
+<tr><td>Mean normalised return (bar 0.82)</td><td class="n">0.18</td><td class="n">0.98</td></tr>
+<tr><td>Falls in the judge's 60 starts</td><td class="n">45</td><td class="n">1</td></tr>
+<tr><td>Joints' error</td><td class="n">11 to 16°</td><td class="n">1.7 to 3.3°</td></tr>
+<tr><td>Training falls, one every</td><td class="n">7 s</td><td class="n">129 s</td></tr>
+<tr><td>Window's tracking a decision (of 5)</td><td class="n">2.2, falling</td><td class="n">4.5, rising</td></tr>
+</tbody></table></div>
+<figcaption><b>Table 4.</b> The two hours compared at sixty minutes. The only difference is where the regression targets come from.</figcaption>
+</figure>
+
+<p>Per clip at the end of the hour: dance 0.967, get-up 0.964, walk 0.994, run 0.990, with the bodies within 1.2 to 4.0 cm of the reference. The task is much smaller than ∇Mimic's: one minute of motion in four clips against 40 clips, no pushes, no fallen starts, and one seed. Whether the result holds under those conditions is the main question for tonight.</p>
+
+<h3 id="critic">A critic, built but not yet used</h3>
+
+<p>The constant V treats every character that is still up as if it were tracking at the window's average, including one that has drifted far from its reference. A learned value function, a critic, would value the drifted state lower. For its value to steer the gradient, the critic's gradient with respect to its input has to reach the joints. That path was built and checked on the evening of 9 December (Figure 20): from the critic's input, which is the same as the policy's, back through the normalisation and the root target, through each body's features in the root's frame, to each body's position, rotation and velocities, and from there to the joint coordinates. Against finite differences along random directions the worst error was 4.3 × 10<sup>−4</sup> of the slope.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 860 140" role="img" aria-label="The critic's gradient path: its value at the window's end, back to the policy's inputs, to body features in the root's frame, to body states, to the joint coordinates q and v.">
+<defs><marker id="a20r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="fr"/></marker></defs>
+<g class="bx"><rect x="10" y="20" width="150" height="66" rx="3"/><rect x="184" y="20" width="150" height="66" rx="3"/><rect x="358" y="20" width="150" height="66" rx="3"/><rect x="532" y="20" width="150" height="66" rx="3"/><rect x="706" y="20" width="150" height="66" rx="3"/></g>
+<g text-anchor="middle">
+<text x="85" y="47" class="h">Critic's value</text><text x="85" y="68" class="sm m">V at the window's end</text>
+<text x="259" y="47" class="h">Policy's inputs</text><text x="259" y="68" class="sm m">features, root target</text>
+<text x="433" y="47" class="h">Body features</text><text x="433" y="68" class="sm m">in the root's frame</text>
+<text x="607" y="47" class="h">Body states</text><text x="607" y="68" class="sm m">positions, turns, speeds</text>
+<text x="781" y="47" class="h">Joints</text><text x="781" y="68" class="sm m">q and v</text>
+</g>
+<path d="M160,53H178" class="r w2" marker-end="url(#a20r)"/><path d="M334,53H352" class="r w2" marker-end="url(#a20r)"/>
+<path d="M508,53H526" class="r w2" marker-end="url(#a20r)"/><path d="M682,53H700" class="r w2" marker-end="url(#a20r)"/>
+<text x="433" y="120" text-anchor="middle" class="sm m">then added to the last decision's gradient</text>
+</svg></div>
+<figcaption><b>Figure 20.</b> The path of the critic's gradient, from its value at the end of a window to the joints. The result is added to the last decision's gradient, weighted by the chance of still being up and by the discount.</figcaption>
+</figure>
+
+<p>The critic's TD(λ) targets and the window's use of its value at the end of each piece were built the same evening. What is left is the critic network itself. There are two candidates: the critic that already exists in the GPU kit, with its own inputs, or a new one that reads only what the policy reads. We have not chosen yet.</p>
+
+<p>Before the night we also had the gradient learner reviewed with fresh eyes. The review found a few edge cases: an overflow when the target step is huge relative to a tiny gradient, a mean that could take in a non-finite value, and a missing check that the discount is below one when survival is counted. They are fixed. It also suggested a second form of the regression, which is now an option and one of tonight's runs.</p>
+
+<h2 id="tonight">Tonight: thirty hours, two lanes</h2>
+
+<p>The laptop's GPU has 8 GB. The full trainer takes 4.1 GB of it; the portable build takes 0.4 GB and runs the CPU learner. So tonight's run is two queues side by side for 30 hours (Figure 21). The GPU lane runs the flows, the world-model tracker and the largest exact-gradient run. The CPU lane runs the exact-gradient learner, first in long runs and then with one setting changed at a time. For the first three hours both lanes run CPU fleets and split the 16 threads, eight each, so that the world model's gradient and the exact gradient train the same fleet on the same task under the same conditions.</p>
+
+<figure class="wide">
+<div class="sc"><svg class="dia" viewBox="0 0 860 244" role="img" aria-label="Two queues over 30 hours. GPU lane: world model's gradient on the CPU fleet for 3 hours, activity labels for about 7.5, the world-model tracker for 6, the mean flow six times longer for 5 to 6, and the exact gradient on the 14 takes to hour 30. CPU lane: exact gradient plain for 3 hours, under pushes for 7, with 512 characters for 8, then six runs of 1.5 hours that each change one setting.">
+<text x="0" y="58" class="h">GPU lane</text><text x="0" y="76" class="sm m">full trainer, 4.1 GB</text>
+<text x="0" y="138" class="h">CPU lane</text><text x="0" y="156" class="sm m">portable, 0.4 GB</text>
+<rect x="150" y="44" width="70" height="34" class="bk-s"/><text x="185" y="66" text-anchor="middle" class="sm">00</text>
+<rect x="220" y="44" width="175" height="34" class="bk-g"/><text x="228" y="66" class="sm">01 activity labels</text>
+<rect x="395" y="44" width="140" height="34" class="bk-s"/><text x="403" y="66" class="sm">02 tracker, minute</text>
+<rect x="535" y="44" width="140" height="34" class="bk-g"/><text x="543" y="66" class="sm">03 mean flow ×6</text>
+<rect x="675" y="44" width="175" height="34" class="bk-r"/><text x="683" y="66" class="sm">04 exact, 14 takes</text>
+<rect x="150" y="124" width="70" height="34" class="bk-r"/><text x="185" y="146" text-anchor="middle" class="sm">01</text>
+<rect x="220" y="124" width="163.3" height="34" class="bk-r"/><text x="228" y="146" class="sm">02 under pushes</text>
+<rect x="383.3" y="124" width="186.7" height="34" class="bk-r"/><text x="391" y="146" class="sm">03 512 characters</text>
+<g class="bk-r"><rect x="570" y="124" width="35" height="34"/><rect x="605" y="124" width="35" height="34"/><rect x="640" y="124" width="35" height="34"/><rect x="675" y="124" width="35" height="34"/><rect x="710" y="124" width="35" height="34"/><rect x="745" y="124" width="35" height="34"/></g>
+<g class="sm" text-anchor="middle"><text x="587.5" y="146">04</text><text x="622.5" y="146">05</text><text x="657.5" y="146">06</text><text x="692.5" y="146">07</text><text x="727.5" y="146">08</text><text x="762.5" y="146">09</text></g>
+<path d="M150,92H220" class="k thin"/><path d="M150,88V96M220,88V96" class="k thin"/>
+<text x="150" y="112" class="sm m">CPU shared, 8 + 8 threads</text>
+<path d="M150,184H850" class="k thin"/>
+<path d="M150,184V190M290,184V190M430,184V190M570,184V190M710,184V190M850,184V190" class="k thin"/>
+<g class="sm m" text-anchor="middle"><text x="150" y="204">0 h</text><text x="290" y="204">6</text><text x="430" y="204">12</text><text x="570" y="204">18</text><text x="710" y="204">24</text><text x="850" y="204" text-anchor="end">30 h</text></g>
+<rect x="150" y="222" width="14" height="10" class="bk-r"/><text x="172" y="231" class="sm">exact gradient</text>
+<rect x="290" y="222" width="14" height="10" class="bk-s"/><text x="312" y="231" class="sm">world model</text>
+<rect x="420" y="222" width="14" height="10" class="bk-g"/><text x="442" y="231" class="sm">flows</text>
+</svg></div>
+<figcaption><b>Figure 21.</b> Tonight's two queues, in hours from the start. The ends of GPU runs 01 and 03 are estimates; the GPU lane stops at hour 30 whatever is running.</figcaption>
+</figure>
+
+<figure>
+<table class="stack">
+<thead><tr><th>Lane</th><th>Run</th><th class="n">Hours</th><th>What it asks</th></tr></thead>
+<tbody>
+<tr><td data-l="Lane">GPU</td><td data-l="Run">00 World model's gradient, CPU fleet</td><td data-l="Hours" class="n">3</td><td data-l="Asks">Same fleet, task and policy as CPU 01. Does a policy learn as well from the world model's gradient?</td></tr>
+<tr><td data-l="Lane">GPU</td><td data-l="Run">01 Activity labels, from scratch</td><td data-l="Hours" class="n">about 7.5</td><td data-l="Asks">The tenth night again, to the end. Does a labelled walk stay up?</td></tr>
+<tr><td data-l="Lane">GPU</td><td data-l="Run">02 World-model tracker, one minute</td><td data-l="Hours" class="n">6</td><td data-l="Asks">What our existing tracker reaches in six hours: the bar for the exact gradient.</td></tr>
+<tr><td data-l="Lane">GPU</td><td data-l="Run">03 Mean flow, six times longer</td><td data-l="Hours" class="n">5 to 6</td><td data-l="Asks">Does the default flow pass the drift and share tests with more training?</td></tr>
+<tr><td data-l="Lane">GPU</td><td data-l="Run">04 Exact gradient, all 14 takes</td><td data-l="Hours" class="n">up to 7</td><td data-l="Asks">Does it scale from one minute to 95.7 minutes of motion?</td></tr>
+<tr><td data-l="Lane">CPU</td><td data-l="Run">01 Exact gradient, plain</td><td data-l="Hours" class="n">3</td><td data-l="Asks">The second hour, run longer.</td></tr>
+<tr><td data-l="Lane">CPU</td><td data-l="Run">02 Under pushes</td><td data-l="Hours" class="n">7</td><td data-l="Asks">Does it hold when the character is pushed?</td></tr>
+<tr><td data-l="Lane">CPU</td><td data-l="Run">03 512 characters, 16 regression steps</td><td data-l="Hours" class="n">8</td><td data-l="Asks">More samples and more fitting per round.</td></tr>
+<tr><td data-l="Lane">CPU</td><td data-l="Run">04 to 09, one change each</td><td data-l="Hours" class="n">1.5 each</td><td data-l="Asks">No survival term; 32 regression steps; the step doubled; windows of 64; half the exploration; the second form of the regression.</td></tr>
+</tbody></table>
+<figcaption><b>Table 5.</b> What each run is for.</figcaption>
+</figure>
+
+<p>Memory decided several of these choices. With all fourteen takes tracked, the GPU tracker's activations exceed what any of our builds can hold, so the world-model tracker cannot train on them tonight; the exact-gradient learner needs less and can. A test with 1,024 characters on the CPU used 2.5 GB of RAM, which next to the GPU lane's 5 to 6 GB leaves no margin on this laptop, so the large CPU run uses 512.</p>
+
+<h2>Smaller things</h2>
+
+<ul>
+<li>The judge now has the paired control and the height-weighted slip described above.</li>
+<li>A phone page plays rollouts on Geno's skinned mesh. Six rollouts of 20 s pack into 1.46 MB.</li>
+<li>A small web page shows a one-dimensional flow: particles leave a standard normal and follow the field to a target density, and a probe draws the Euler tangent and the mean-flow chord between two times. The network runs in a Web Worker, on the GPU or the CPU. It is still in progress.</li>
+<li>The quick test tier, about 5,000 tests, runs in under two minutes.</li>
+</ul>
+
+<h2 id="open">What we don't know yet</h2>
+
+<ul>
+<li>Whether the exact-gradient tracker holds under pushes, from fallen starts and with other seeds.</li>
+<li>Whether it scales from one minute of motion to all fourteen takes.</li>
+<li>Whether a policy learns as well from the world model's gradient on the same fleet.</li>
+<li>Whether a critic does better than the constant end value, and which critic.</li>
+<li>Whether activity labels keep a walk from falling.</li>
+<li>Whether the mean flow, trained six times longer, passes the drift and share tests.</li>
+<li>What holds the GPU at 24 W.</li>
+</ul>
+
+<p>The night's results will be in the next notes.</p>
+
+<h3>References</h3>
+<ol class="refs">
+<li>Fussell, Bergamin, Holden. SuperTrack: motion tracking for physically simulated characters using supervised learning. ACM Transactions on Graphics, 2021.</li>
+<li>Mora, Peychev, Ha, Vechev, Coros. PODS: policy optimization via differentiable simulation. ICML 2021.</li>
+<li>Harvey, Yurick, Nowrouzezahrai, Pal. Robust motion in-betweening (the LAFAN1 dataset). ACM Transactions on Graphics, 2020.</li>
+<li>Ling, Zinno, Cheng, van de Panne. Character controllers using motion VAEs. ACM Transactions on Graphics, 2020.</li>
+<li>Lipman, Chen, Ben-Hamu, Nickel, Le. Flow matching for generative modeling. ICLR 2023.</li>
+<li>Geng, Deng, Bai, Kolter, He. Mean flows for one-step generative modeling. 2025.</li>
+<li>∇Mimic and NablaEngine; SuperMimic. Cited as summarised in our study notes.</li>
+</ol>
+
+<footer>Written on 9 December 2026 from the project's notes. Every number above is copied from a run's log or from the notes written while reading it.</footer>
+</main>
+
+<script>
+{
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const observers=[];
+const plot=(id,o)=>{
+  const el=document.getElementById(id);
+  if(!el) return;
+  const draw=()=>{
+    const W=el.clientWidth,H=el.clientHeight;
+    if(W<60||H<60) return;
+    const narrow=W<420;
+    const m={l:narrow?40:50,r:narrow?10:18,t:22,b:40};
+    const pw=W-m.l-m.r,ph=H-m.t-m.b;
+    const fx=o.xlog?Math.log:(v=>v),fy=o.ylog?Math.log:(v=>v);
+    const x0=fx(o.x[0]),x1=fx(o.x[1]),y0=fy(o.y[0]),y1=fy(o.y[1]);
+    const X=v=>m.l+(fx(v)-x0)/(x1-x0)*pw;
+    const Y=v=>m.t+ph-(fy(v)-y0)/(y1-y0)*ph;
+    const f=v=>v.toFixed(1);
+    let s='';
+    for(const t of o.yt){
+      s+=`<line class="gl" x1="${m.l}" x2="${f(W-m.r)}" y1="${f(Y(t))}" y2="${f(Y(t))}"/>`;
+      s+=`<text class="tk" x="${m.l-6}" y="${f(Y(t)+4)}" text-anchor="end">${esc(o.yf?o.yf(t):t)}</text>`;
+    }
+    s+=`<line class="ax" x1="${m.l}" x2="${f(W-m.r)}" y1="${f(m.t+ph)}" y2="${f(m.t+ph)}"/>`;
+    for(const t of (narrow&&o.xtn)||o.xt){
+      s+=`<line class="ax" x1="${f(X(t))}" x2="${f(X(t))}" y1="${f(m.t+ph)}" y2="${f(m.t+ph+4)}"/>`;
+      s+=`<text class="tk" x="${f(X(t))}" y="${f(m.t+ph+17)}" text-anchor="middle">${esc(o.xf?o.xf(t):t)}</text>`;
+    }
+    if(o.xl) s+=`<text class="tk" x="${f(W-m.r)}" y="${H-5}" text-anchor="end">${esc(o.xl)}</text>`;
+    for(const r of o.refs||[]){
+      s+=`<line class="ref" x1="${m.l}" x2="${f(W-m.r)}" y1="${f(Y(r.y))}" y2="${f(Y(r.y))}"/>`;
+      const ref_x=r.left?m.l+4:W-m.r;
+      if(r.label) s+=`<text class="tk" x="${f(ref_x)}" y="${f(Y(r.y)+(r.dy||15))}" text-anchor="${r.left?'start':'end'}">${esc(r.label)}</text>`;
+    }
+    for(const b of o.bands||[]){
+      const top=b.xs.map((x,i)=>`${f(X(x))},${f(Y(b.hi[i]))}`);
+      const bot=b.xs.map((x,i)=>`${f(X(x))},${f(Y(b.lo[i]))}`).reverse();
+      s+=`<polygon class="band ${b.c}" points="${top.concat(bot).join(' ')}"/>`;
+    }
+    for(const se of o.s){
+      const pts=se.xs.map((x,i)=>`${f(X(x))},${f(Y(se.ys[i]))}`).join(' ');
+      s+=`<polyline class="ln ${se.c}" points="${pts}"/>`;
+      if(se.dots) for(let i=0;i<se.xs.length;i++) s+=`<circle class="dt ${se.c}" cx="${f(X(se.xs[i]))}" cy="${f(Y(se.ys[i]))}" r="3.2"/>`;
+      for(const L of se.labels||[]){
+        const at_point=L.i!==undefined;
+        const label_x=X(at_point?se.xs[L.i]:L.x)+(L.dx||0);
+        const label_y=Y(at_point?se.ys[L.i]:L.y)+(L.dy||0);
+        const label_text=narrow&&L.tn?L.tn:L.t;
+        s+=`<text class="lb ${se.c}" x="${f(label_x)}" y="${f(label_y)}" text-anchor="${L.a||'start'}">${esc(label_text)}</text>`;
+      }
+    }
+    el.innerHTML=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.aria)}">${s}</svg>`;
+  };
+  const ro=new ResizeObserver(draw);
+  ro.observe(el);
+  observers.push(ro);
+};
+
+const hs=[];
+for(let i=0;i<=70;i++) hs.push(i*0.05);
+plot('c-weight',{
+  aria:'The weight is 1 for a toe on the floor and falls to 0 at 2.5 centimetres, slowly at first and faster near the top.',
+  x:[0,3.5],y:[0,1],xt:[0,0.5,1,1.5,2,2.5,3,3.5],xtn:[0,1,2,3],yt:[0,0.5,1],
+  xl:'toe height above its floor, cm',
+  s:[{c:'acc',xs:hs,ys:hs.map(h=>h<2.5?2-Math.pow(2,h/2.5):0),
+      labels:[{i:0,dx:6,dy:-8,t:'weight 1 on the floor'},{i:50,dx:6,dy:-8,t:'0 from 2.5 cm up',tn:'0 from 2.5 cm'}]}]
+});
+
+const win=[1,8,20,64];
+plot('c-gap',{
+  aria:'The world model’s error in the window’s value is 3.1 percent over 1 decision, 7.4 over 8, 21 over 20 and 46 over 64.',
+  x:[1,64],xlog:true,y:[0,50],xt:win,yt:[0,10,20,30,40,50],yf:v=>v+'%',xl:'window, decisions',
+  s:[{c:'sec',dots:true,xs:win,ys:[3.1,7.4,21.0,46.3],labels:[{i:0,dx:8,dy:-6,t:'3.1%'},{i:1,dx:8,dy:14,t:'7.4%'},{i:3,dx:-8,dy:4,a:'end',t:'46%'}]}]
+});
+plot('c-cos',{
+  aria:'The median cosine between the gradients is 0.59 over 1 decision, 0.35 over 8, 0.15 over 20 and 0.02 over 64; the middle half of the windows spans 0.42 to 0.73 at 1 decision and -0.06 to 0.16 at 64.',
+  x:[1,64],xlog:true,y:[-0.1,0.8],xt:win,yt:[0,0.2,0.4,0.6,0.8],xl:'window, decisions',
+  refs:[{y:0,label:'no agreement',dy:14,left:true}],
+  bands:[{c:'sec',xs:win,lo:[0.418,0.216,0.002,-0.057],hi:[0.727,0.476,0.274,0.164]}],
+  s:[{c:'sec',dots:true,xs:win,ys:[0.587,0.354,0.145,0.022],labels:[{x:1,y:0.74,dx:6,dy:-4,t:'median 0.59'}]}]
+});
+plot('c-norm',{
+  aria:'The median norm of the exact gradient for the first action is 0.43 over 1 decision, 1.22 over 8, 2.37 over 20 and 13.1 over 64.',
+  x:[1,64],xlog:true,y:[0.2,20],ylog:true,xt:win,yt:[0.5,1,2,5,10,20],xl:'window, decisions',
+  s:[{c:'acc',dots:true,xs:win,ys:[0.429,1.22,2.37,13.1],labels:[{i:0,dx:8,dy:16,t:'0.43'},{i:3,dx:-8,dy:4,a:'end',t:'13.1'}]}]
+});
+plot('c-tail',{
+  aria:'The share of samples above three times the median is 0.34 percent over 1 decision, 2.3 over 8, 6.2 over 20 and 20 over 64.',
+  x:[1,64],xlog:true,y:[0,25],xt:win,yt:[0,5,10,15,20,25],yf:v=>v+'%',xl:'window, decisions',
+  s:[{c:'acc',dots:true,xs:win,ys:[0.34,2.29,6.22,20.2],labels:[{i:3,dx:-8,dy:4,a:'end',t:'20%'}]}]
+});
+
+const bins=[2.5,7.5,12.5,17.5,22.5,27.5,32.5,37.5,42.5,47.5,52.5,57.5];
+plot('c-falls',{
+  aria:'Seconds between falls in training. First hour: 2.9 seconds in the first five minutes, rising to 7.1. Second hour: 4.7 seconds, rising to 129.',
+  x:[0,60],y:[2,200],ylog:true,xt:[0,10,20,30,40,50,60],yt:[2,5,10,20,50,100,200],yf:v=>v+' s',xl:'minutes of training',
+  s:[{c:'sec',dots:true,xs:bins,ys:[2.93,4.17,4.68,4.90,5.10,5.55,5.36,5.42,5.61,6.20,6.60,7.09],labels:[{i:11,dx:-6,dy:30,a:'end',t:'first hour: targets from the choice',tn:'first hour'}]},
+     {c:'acc',dots:true,xs:bins,ys:[4.66,12.35,19.43,23.41,30.65,38.21,49.65,61.98,80.85,100.19,111.81,128.57],labels:[{i:5,dx:-10,dy:-10,a:'end',t:'second hour: targets from the policy alone',tn:'second hour'}]}]
+});
+plot('c-judge',{
+  aria:'The judge’s mean normalised return. First hour: 0.28 at 5 minutes, best 0.52 at 20, then down to 0.18 at 60. Second hour: 0.65 at 5 minutes, 0.94 at 17, 0.98 at 60. The success bar is 0.82.',
+  x:[0,62],y:[0,1],xt:[0,10,20,30,40,50,60],yt:[0,0.2,0.4,0.6,0.8,1],xl:'minutes of training',
+  refs:[{y:0.82,label:'success bar, 0.82',dy:16}],
+  s:[{c:'sec',dots:true,xs:[4.6,13.2,20.5,27.7,47.7,60],ys:[0.28,0.43,0.52,0.45,0.21,0.18],labels:[{i:2,dx:0,dy:-12,a:'middle',t:'first hour'}]},
+     {c:'acc',dots:true,xs:[4.6,17.0,26.4,34.0,53.4,60.6],ys:[0.65,0.94,0.96,0.92,0.98,0.98],labels:[{i:1,dx:0,dy:-10,a:'middle',t:'second hour'}]}]
+});
+}
+</script>
+</body>
+</html>

@@ -9,7 +9,7 @@ const std = @import("std");
 const zm = @import("zm");
 const counting = @import("counting.zig");
 const exact = @import("exact.zig");
-const falling = @import("falling.zig");
+const particles = @import("particles.zig");
 const target = @import("target.zig");
 
 const Random = std.Random;
@@ -18,6 +18,7 @@ const expect = std.testing.expect;
 const testing_allocator = std.testing.allocator;
 const clamp = zm.clamp;
 const float64 = zm.float64;
+const inf = zm.inf;
 const pi = zm.pi;
 const sqrt = zm.sqrt;
 
@@ -86,23 +87,29 @@ fn endRowsTables(mixture: Mixture) !*exact.Tables {
     return tables;
 }
 
-/// THE FALL ON `field` FOR TWO FALLS, every particle landed at least once - on the heap: 160 KB.
-fn fallTwice(field: *const falling.StepField) !*falling.Fall {
-    const fall: *falling.Fall = try testing_allocator.create(falling.Fall);
-    const no_landings: falling.Landings = .{ .noises = undefined, .landed_xs = undefined, .count = 0, .next_index = 0 };
-    fall.* = .{ .particles = undefined, .landings = no_landings };
+/// THE CLOUD ON `field` FOR TWO CROSSINGS, every particle landed at least once - on the heap: 160 KB.
+fn crossTwice(field: *const particles.StepField) !*particles.Cloud {
+    const cloud: *particles.Cloud = try testing_allocator.create(particles.Cloud);
+    const no_landings: particles.Landings = .{
+        .noises = undefined,
+        .landed_xs = undefined,
+        .count = 0,
+        .next_index = 0,
+    };
+    cloud.* = .{ .particles = undefined, .landings = no_landings };
     var generator: Random.DefaultPrng = .init(7);
-    fall.restart(field, generator.random(), 0.0);
-    fall.advance(field, generator.random(), 2.0 * falling.fall_seconds);
-    return fall;
+    cloud.restart(field, generator.random(), 0.0);
+    cloud.advance(field, generator.random(), 2.0 * particles.crossing_seconds);
+    return cloud;
 }
 
-/// Where a particle starting at `start_x` lands, carried by the table's velocity, dz/dt = v, by RK4 from t = 1 down to
-/// 0 - each step two rows long, so that its middle is a row of its own, and negative: the time runs down.
-fn landingByRk4(tables: *const exact.Tables, start_x: f64) f64 {
+/// Where a particle at `start_x` on row `first_row` (an even one) lands, carried by the table's velocity, dz/dt = v, by
+/// RK4 from that row's time back to 0 - each step two rows long, so that its middle is a row of its own, and negative:
+/// the time runs back.
+fn landingByRk4From(tables: *const exact.Tables, first_row: usize, start_x: f64) f64 {
     const time_step: f64 = -2.0 / float64(exact.step_rows);
     var x: f64 = start_x;
-    var row_index: usize = 0;
+    var row_index: usize = first_row;
     while (row_index < exact.step_rows) : (row_index += 2) {
         const start_slope: f64 = tableVelocity(tables, row_index, x);
         const middle_slope: f64 = tableVelocity(tables, row_index + 1, x + 0.5 * time_step * start_slope);
@@ -256,7 +263,7 @@ test "a Gaussian target's exact paths, jumps and velocity follow its closed form
             try expect(@abs(exact.quantileOfRow(row, share) - expected_x) < 2.0e-3);
         }
         // Carried by the velocity alone, the same noise lands on the transport map T(e) = mu + s e.
-        try expect(@abs(landingByRk4(tables, noise) - (gaussian_mean + spread * noise)) < 1.0e-3);
+        try expect(@abs(landingByRk4From(tables, 0, noise) - (gaussian_mean + spread * noise)) < 1.0e-3);
     }
     // One jump from t = 1 to 0 lands on T; one from row 16, t = 3/4, to row 48, t = 1/4, keeps its standardised place.
     const half_jump_start: f64 = 0.75;
@@ -308,12 +315,12 @@ test "one Euler step of the exact field lands every particle on E[x]: a spike, W
     const mixture: Mixture = try twoBumpsMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
-    const field: *falling.StepField = try testing_allocator.create(falling.StepField);
+    const field: *particles.StepField = try testing_allocator.create(particles.StepField);
     defer testing_allocator.destroy(field);
     field.* = .{ .step_count = 0, .velocities = undefined };
-    falling.fieldFromExact(tables, .one, .velocity, field);
-    const fall: *falling.Fall = try fallTwice(field);
-    defer testing_allocator.destroy(fall);
+    particles.fieldFromExact(tables, .one, .velocity, field);
+    const cloud: *particles.Cloud = try crossTwice(field);
+    defer testing_allocator.destroy(cloud);
     // E[x], and the spike's distance to the drawing, E|X - E[x]|, summed here from the atoms: no atom sits within a
     // width of the gap, so each one's own spread changes it by nothing worth counting.
     var mean_by_hand: f64 = 0.0;
@@ -326,7 +333,7 @@ test "one Euler step of the exact field lands every particle on E[x]: a spike, W
     }
     // A noise past the board reads the board's edge column, so only those inside are held to the spike.
     var inside_count: u32 = 0;
-    const landings: *const falling.Landings = &fall.landings;
+    const landings: *const particles.Landings = &cloud.landings;
     for (landings.noises[0..landings.count], landings.landed_xs[0..landings.count]) |noise, landed_x| {
         const is_inside: bool = @abs(noise) < target.highest_x;
         if (is_inside) {
@@ -335,11 +342,11 @@ test "one Euler step of the exact field lands every particle on E[x]: a spike, W
         }
     }
     try expect(inside_count > 1900);
-    const scratch: []f64 = try testing_allocator.alloc(f64, falling.landing_capacity);
+    const scratch: []f64 = try testing_allocator.alloc(f64, particles.landing_capacity);
     defer testing_allocator.free(scratch);
-    var readout: falling.Readout = undefined;
-    falling.readLandings(landings, tables, scratch[0..falling.landing_capacity], &readout);
-    try expect(readout.bin_counts[falling.binOf(mean_by_hand)] >= inside_count);
+    var readout: particles.Readout = undefined;
+    particles.readLandings(landings, tables, scratch[0..particles.landing_capacity], &readout);
+    try expect(readout.bin_counts[particles.binOf(mean_by_hand)] >= inside_count);
     try expect(@abs(readout.distance_to_drawing - spike_distance) < 3.0e-3);
 }
 
@@ -347,48 +354,49 @@ test "particles far behind the clock start again at their old places in the stre
     const mixture: Mixture = try gaussianMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
-    const field: *falling.StepField = try testing_allocator.create(falling.StepField);
+    const field: *particles.StepField = try testing_allocator.create(particles.StepField);
     defer testing_allocator.destroy(field);
     field.* = .{ .step_count = 0, .velocities = undefined };
-    falling.fieldFromExact(tables, .one, .average_velocity, field);
-    const fall: *falling.Fall = try fallTwice(field);
-    defer testing_allocator.destroy(fall);
-    // Ten seconds unseen - four falls, a hidden tab - then one advance: every particle is far behind.
+    particles.fieldFromExact(tables, .one, .average_velocity, field);
+    const cloud: *particles.Cloud = try crossTwice(field);
+    defer testing_allocator.destroy(cloud);
+    // Ten seconds unseen - four crossings, a hidden tab - then one advance: every particle is far behind.
     var generator: Random.DefaultPrng = .init(19);
-    fall.advance(field, generator.random(), 2.0 * falling.fall_seconds + 10.0);
-    // The starts still spread over a whole fall, as `restart` spread them; all at once they would not spread at all.
-    var earliest_start: f64 = fall.particles[0].start_seconds;
+    cloud.advance(field, generator.random(), 2.0 * particles.crossing_seconds + 10.0);
+    // The starts still spread over a whole crossing, as `restart` spread them; all at once they would not spread at
+    // all.
+    var earliest_start: f64 = cloud.particles[0].start_seconds;
     var latest_start: f64 = earliest_start;
-    for (fall.particles) |particle| {
+    for (cloud.particles) |particle| {
         earliest_start = @min(earliest_start, particle.start_seconds);
         latest_start = @max(latest_start, particle.start_seconds);
     }
-    try expect(latest_start - earliest_start > 0.9 * falling.fall_seconds);
+    try expect(latest_start - earliest_start > 0.9 * particles.crossing_seconds);
 }
 
 test "one exact jump lands every particle on the transport map, the landings' ranks in order across the bins" {
     const mixture: Mixture = try gaussianMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
-    const field: *falling.StepField = try testing_allocator.create(falling.StepField);
+    const field: *particles.StepField = try testing_allocator.create(particles.StepField);
     defer testing_allocator.destroy(field);
     field.* = .{ .step_count = 0, .velocities = undefined };
-    falling.fieldFromExact(tables, .one, .average_velocity, field);
-    const fall: *falling.Fall = try fallTwice(field);
-    defer testing_allocator.destroy(fall);
+    particles.fieldFromExact(tables, .one, .average_velocity, field);
+    const cloud: *particles.Cloud = try crossTwice(field);
+    defer testing_allocator.destroy(cloud);
     // The chord of every path, taken whole, ends on T(e) = mu + s e - the Gaussian's map in closed form.
     const spread: f64 = gaussianSpread();
-    const landings: *const falling.Landings = &fall.landings;
+    const landings: *const particles.Landings = &cloud.landings;
     for (landings.noises[0..landings.count], landings.landed_xs[0..landings.count]) |noise, landed_x| {
         const is_in_bulk: bool = @abs(noise) <= 2.5;
         if (is_in_bulk) {
             try expect(@abs(landed_x - (gaussian_mean + spread * noise)) < 2.0e-3);
         }
     }
-    const scratch: []f64 = try testing_allocator.alloc(f64, falling.landing_capacity);
+    const scratch: []f64 = try testing_allocator.alloc(f64, particles.landing_capacity);
     defer testing_allocator.free(scratch);
-    var readout: falling.Readout = undefined;
-    falling.readLandings(landings, tables, scratch[0..falling.landing_capacity], &readout);
+    var readout: particles.Readout = undefined;
+    particles.readLandings(landings, tables, scratch[0..particles.landing_capacity], &readout);
     // No landing passes another, so each bin's ranks all lie above the bin before's: their means rise.
     var previous_mean_rank: f64 = -1.0;
     for (readout.bin_counts, readout.bin_rank_sums) |landed_in_bin, rank_sum| {
@@ -410,13 +418,13 @@ test "the noise floor of W1 is the binomial's mean distance from F, summed acros
     const mixture: Mixture = try gaussianMixture();
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
-    const scratch: *[falling.landing_capacity]f64 = try testing_allocator.create([falling.landing_capacity]f64);
+    const scratch: *[particles.landing_capacity]f64 = try testing_allocator.create([particles.landing_capacity]f64);
     defer testing_allocator.destroy(scratch);
     var generator: Random.DefaultPrng = .init(11);
     const floor_draw_count: usize = 100;
     var floor_sum: f64 = 0.0;
     for (0..floor_draw_count) |_| {
-        floor_sum += falling.noiseFloor(tables, generator.random(), scratch);
+        floor_sum += particles.noiseFloor(tables, generator.random(), scratch);
     }
     const floor_mean: f64 = floor_sum / float64(floor_draw_count);
     // Of n true draws, the share below x is Binomial(n, F(x)) / n, whose mean distance from F(x) is
@@ -434,7 +442,7 @@ test "the noise floor of W1 is the binomial's mean distance from F, summed acros
         simpson_sum += simpson_weight * sqrt(share_below * (1.0 - share_below));
     }
     const standard_integral: f64 = simpson_sum * step / 3.0;
-    const draw_count: f64 = float64(falling.landing_capacity);
+    const draw_count: f64 = float64(particles.landing_capacity);
     const expected_floor: f64 = sqrt(2.0 / (pi * draw_count)) * gaussianSpread() * standard_integral;
     try expect(@abs(floor_mean - expected_floor) < 0.15 * expected_floor);
 }
@@ -444,7 +452,7 @@ test "the map's line is the Gaussian's transport map in closed form, mu + s e" {
     const tables: *exact.Tables = try endRowsTables(mixture);
     defer testing_allocator.destroy(tables);
     var map_line: [exact.columns]f64 = undefined;
-    falling.mapLine(tables, &map_line);
+    particles.mapLine(tables, &map_line);
     for (map_line, 0..) |landed_x, column_index| {
         const noise: f64 = exact.columnX(column_index);
         const is_in_bulk: bool = @abs(noise) <= 2.5;
@@ -632,6 +640,113 @@ test "sorted pairs leave the noise where it is: with N(0, 1) drawn, nothing move
             if (is_in_bulk) {
                 try expect(@abs(velocity) < 2.0e-3);
             }
+        }
+    }
+}
+
+test "the pairs through a point average to its velocity: the posterior's means against the regression's brackets" {
+    const mixture: Mixture = try twoBumpsMixture();
+    const pairs: *exact.PairsThrough = try testing_allocator.create(exact.PairsThrough);
+    defer testing_allocator.destroy(pairs);
+    // From the noise's end to a row from the data's, in the bumps, the gap and past the path's mass - where the
+    // nearest atom answers alone: each pair's slope (z - x_a) / t averaged by its share, against `answerAt`'s
+    // brackets averaged by their atoms' densities - one quantity, two roads.
+    for ([_]f64{ 1.0, 0.75, 0.5, 0.25, 1.0 / 64.0 }) |time| {
+        for ([_]f64{ -3.0, -1.8, 0.0, 0.51, 1.5, 3.5 }) |place| {
+            exact.pairsThrough(mixture, time, place, pairs);
+            const exact_velocity: f64 = exact.answerAt(mixture, time, place).velocity;
+            try expect(@abs(pairs.averageSlope() - exact_velocity) < 1.0e-9);
+        }
+    }
+}
+
+test "at t = 1 the pairs through a point run from the drawing's quantiles, and theirs rise with the share" {
+    const mixture: Mixture = try twoBumpsMixture();
+    const quantile_table: QuantileTable = .of(mixture);
+    const pairs: *exact.PairsThrough = try testing_allocator.create(exact.PairsThrough);
+    defer testing_allocator.destroy(pairs);
+    // At t = 1 the point is the noise itself, which knows nothing of the data: every x pairs with it, as likely as it
+    // is drawn. So the pairs' data ends at a share are the drawing's quantiles - within an atom's width and the step
+    // of one atom's weight, against the table's smooth inverse. Away from the bumps' gap, where the quantile jumps.
+    exact.pairsThrough(mixture, 1.0, 0.5, pairs);
+    for ([_]f64{ 0.1, 0.2, 0.5, 0.7, 0.9 }) |share_below| {
+        try expect(@abs(pairs.quantileDataX(share_below) - quantile_table.draw(share_below)) < 0.03);
+    }
+    // At any time, a higher share's data end lies no lower.
+    exact.pairsThrough(mixture, 0.4, 0.2, pairs);
+    var previous_x: f64 = -inf(f64);
+    for (0..13) |pair_index| {
+        const share_below: f64 = (float64(pair_index) + 0.5) / 13.0;
+        const data_x: f64 = pairs.quantileDataX(share_below);
+        try expect(data_x >= previous_x);
+        previous_x = data_x;
+    }
+}
+
+test "a probe's chord lands where its path does: its rank's landing against RK4 run back from the point" {
+    const mixture: Mixture = try gaussianMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    // The chord ends where the point's rank reaches t = 0 (`Tables.landingOfRank`); the path, followed through the
+    // field from the point back to t = 0 by RK4, must end there too - at the noise's row and two later ones, in the
+    // Gaussian's bulk.
+    for ([_]usize{ 0, 16, 32 }) |start_row| {
+        const time: f64 = exact.rowTime(start_row);
+        for ([_]f64{ -1.0, 0.2, 1.1 }) |place| {
+            const rank: f64 = exact.answerAt(mixture, time, place).cumulative;
+            const chord_landing: f64 = tables.landingOfRank(rank);
+            try expect(@abs(landingByRk4From(tables, start_row, place) - chord_landing) < 1.0e-3);
+        }
+    }
+}
+
+/// An empty step field, on the heap: 128 KB.
+fn emptyStepField() !*particles.StepField {
+    const field: *particles.StepField = try testing_allocator.create(particles.StepField);
+    field.* = .{ .step_count = 0, .velocities = undefined };
+    return field;
+}
+
+test "the sampler's path at one Euler step runs from its start at t = 1 straight to the drawing's mean at t = 0" {
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try endRowsTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .one, .velocity, field);
+    // E[x], summed here from the atoms: one step from the noise's row, z - (z - E[x]), lands there from anywhere.
+    var mean_by_hand: f64 = 0.0;
+    for (mixture.weights, 0..) |weight, atom_index| {
+        mean_by_hand += weight * target.sampleX(atom_index);
+    }
+    var vertices: [2]particles.BoardPoint = undefined;
+    for ([_]f64{ -2.5, -1.0, 0.0, 0.7, 2.2 }) |start_x| {
+        particles.samplerPath(field, start_x, &vertices);
+        try expect(vertices[0].time == 1.0 and vertices[0].x == start_x);
+        try expect(vertices[1].time == 0.0);
+        try expect(@abs(vertices[1].x - mean_by_hand) < 1.0e-9);
+    }
+}
+
+test "the sampler's path under jumps puts every vertex on the exact path of its rank, at its step's time" {
+    const mixture: Mixture = try gaussianMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .four, .average_velocity, field);
+    // Four jumps from the noise: vertex k at t = 1 - k / 4, row 16 k, where the exact path of the start's rank is the
+    // row's quantile at that rank - each landing read between two columns of the jump field, the Gaussian's smooth
+    // map's, good to the 2e-3 of the one-jump check.
+    const rows_per_step: usize = exact.step_rows / 4;
+    var vertices: [5]particles.BoardPoint = undefined;
+    for ([_]f64{ -1.5, -0.5, 0.0, 0.7, 1.2 }) |noise| {
+        const rank: f64 = target.normalCumulative(noise);
+        particles.samplerPath(field, noise, &vertices);
+        for (vertices, 0..) |vertex, vertex_index| {
+            const row_index: usize = vertex_index * rows_per_step;
+            try expect(vertex.time == exact.rowTime(row_index));
+            try expect(@abs(vertex.x - exact.quantileOfRow(&tables.rows[row_index], rank)) < 2.0e-3);
         }
     }
 }

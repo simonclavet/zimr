@@ -1,0 +1,173 @@
+//! examples/zimrnum_flow/kernels.zig - THE PAGE's JOB (`src/notes/zimrnum_flow_plan.md`, 4.8, S2c): the network's
+//! training on the GPU learning kit's own kernels, run by their CPU twin, off the frame's thread - zimrnum_fit's job
+//! (examples/zimrnum_fit/kernels.zig) around the flow's trainer (`network.Trainer`).
+//!
+//! Compiled TWICE, as every example's `kernels.zig` is: into the app, which takes its registry and its types, and into
+//! the kernel wasm a Web Worker instantiates - a wasm that imports nothing, which the build asserts. A job is
+//! STATELESS - a worker keeps nothing from one job to the next - so the page holds the training's state between jobs
+//! and ships it in and out with each. A breakpoint in any kernel it runs - `line_flow_rows`, `dense_fwd_tiled`,
+//! `adam`, in src/gpu/zn_mlp.zig - stops inside this job: on the job's thread, natively (the plan's G10).
+
+const std = @import("std");
+const z = @import("zimr");
+const zn_mlp = @import("zn_mlp");
+const network = @import("network.zig");
+const target = @import("target.zig");
+
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const asBytes = std.mem.asBytes;
+const sliceAsBytes = std.mem.sliceAsBytes;
+const jobs = z.jobs;
+const kit_mlp = z.kit_mlp;
+
+/// The most weights the kit holds - each of its parameter buffers is this long - so the most a state carries: three
+/// buffers of them, what the page keeps room for.
+const most_parameters: usize = zn_mlp.config.max;
+pub const most_state_floats: usize = 3 * most_parameters;
+
+/// WHAT A TRAINING JOB IS ASKED TO DO - numbers alone, as a header must be (`jobs`): no pointer crosses into a worker.
+pub const TrainHeader = extern struct {
+    /// Steps to take, at least one.
+    step_count: u32,
+    /// The network and how it learns, as the panel sets them; its seed draws a fresh start's weights and every
+    /// step's pairs.
+    settings: network.Settings,
+    /// Whether the job starts the network afresh - the first job, a fresh start, a new shape - or goes on from the
+    /// state at the head of the payload.
+    starts_fresh: bool,
+    /// The steps the state has taken: Adam's corrections read them, and each step's pairs are drawn under its own
+    /// number (`network.Trainer.recordPairs`) - so a network handed between machines draws on as it would have.
+    steps_taken: u32,
+    /// Whether each noise is paired with its own landing - the sorted pairing - rather than with a draw of its own.
+    pairs_are_sorted: bool,
+    /// The chunk of the grid the network is read on after the steps.
+    chunk: u32,
+};
+
+/// WHAT A TRAINING JOB SENDS BACK before its numbers: the steps its state has taken now, how many parameters each of
+/// the state's three buffers holds, the chunk it read and that chunk's rows, and the loss of its last step's pairs.
+pub const TrainResultHead = extern struct {
+    steps_taken: u32,
+    parameter_count: u32,
+    chunk: u32,
+    chunk_rows: u32,
+    loss: f32,
+};
+
+/// The floats of a job's payload: the state - unless the job starts fresh - then the drawing's quantile table.
+pub fn payloadFloatCount(parameter_count: usize, starts_fresh: bool) usize {
+    const state_floats: usize = if (starts_fresh) 0 else 3 * parameter_count;
+    return state_floats + target.quantile_knot_count;
+}
+
+/// The floats after a result's head: the weights, the first and the second moments, then the chunk's velocities - the
+/// page's, e - x, through network.zig's door (`network.collectChunk`).
+pub fn resultFloatCount(parameter_count: usize, chunk_rows: usize) usize {
+    return 3 * parameter_count + chunk_rows;
+}
+
+/// THE JOB: `step_count` steps of the network on the drawing's pairs, then the network read on one chunk of the grid -
+/// the page's own trainer (`network.Trainer.recordBatch`) on a `.cpu` pipe, the kit's twin.
+///
+///     payload   the state - weights | first moments | second moments - unless the job starts fresh; then the
+///               quantile table's knots
+///     out       a `TrainResultHead`, the state after the steps, and the chunk's velocities
+///
+/// In a browser the twin's buffers are the worker's own; natively they are the program's, lent to this one job
+/// (`registry`). A shape the page does not offer, or one too big for the kit, is refused by name: inside a worker an
+/// assert is a bare trap.
+pub fn trainSteps(
+    gpa: Allocator,
+    header: TrainHeader,
+    payload: []const u8,
+    out: *Io.Writer,
+) !void {
+    const has_steps: bool = header.step_count >= 1;
+    if (!has_steps) {
+        return error.NoSteps;
+    }
+    _ = try network.fieldChunkRows(gpa, header.settings);
+    var pipe: network.Pipe = .initCpu();
+    var trainer: network.Trainer = try .init(gpa, &pipe, header.settings);
+    defer trainer.deinit();
+    const chunk_is_on_the_grid: bool = header.chunk < trainer.chunkCount();
+    if (!chunk_is_on_the_grid) {
+        return error.ChunkOffTheGrid;
+    }
+    const parameter_count: usize = trainer.network.param_count;
+    const payload_float_count: usize = payloadFloatCount(parameter_count, header.starts_fresh);
+    const payload_fits: bool = payload.len == payload_float_count * @sizeOf(f32);
+    if (!payload_fits) {
+        return error.PayloadDoesNotFitTheNetwork;
+    }
+    // The payload's numbers, copied out: its bytes carry no alignment.
+    const payload_floats: []f32 = try gpa.alloc(f32, payload_float_count);
+    defer gpa.free(payload_floats);
+    @memcpy(sliceAsBytes(payload_floats), payload);
+    const state_float_count: usize = payload_float_count - target.quantile_knot_count;
+    if (!header.starts_fresh) {
+        trainer.network.putState(.{
+            .weights = payload_floats[0..parameter_count],
+            .first_moments = payload_floats[parameter_count..][0..parameter_count],
+            .second_moments = payload_floats[2 * parameter_count ..][0..parameter_count],
+            .step_count = header.steps_taken,
+        });
+    }
+    // The knots, f32 on the way in as on the pipe: widened here, narrowed back exactly by `setTable`.
+    var table: target.QuantileTable = .{ .knots = undefined, .version = 0 };
+    for (&table.knots, payload_floats[state_float_count..]) |*knot, payload_knot| {
+        knot.* = payload_knot;
+    }
+    trainer.setTable(&table);
+    trainer.pairs_are_sorted = header.pairs_are_sorted;
+    trainer.next_chunk = header.chunk;
+    const chunk_read: u32 = trainer.recordBatch(header.step_count);
+
+    // Back: the state after the steps, the chunk and the loss - on the twin every request lands at once.
+    const chunk_rows: usize = trainer.chunk_rows;
+    const result_floats: []f32 = try gpa.alloc(f32, resultFloatCount(parameter_count, chunk_rows));
+    defer gpa.free(result_floats);
+    var state: kit_mlp.TrainingState = .{
+        .weights = result_floats[0..parameter_count],
+        .first_moments = result_floats[parameter_count..][0..parameter_count],
+        .second_moments = result_floats[2 * parameter_count ..][0..parameter_count],
+        .step_count = 0,
+    };
+    var state_request: network.Network.StateRequest = try trainer.network.requestState(gpa);
+    const state_has_landed: bool = state_request.collect(&state);
+    var chunk_request: network.Pipe.RangeRequest(.acts) = try trainer.network.requestFieldOutputs(gpa);
+    const chunk_has_landed: bool = network.collectChunk(&chunk_request, result_floats[3 * parameter_count ..]);
+    var loss_request: network.Pipe.RangeRequest(.loss) = try trainer.requestLoss(gpa);
+    var loss: [1]f32 = undefined;
+    const loss_has_landed: bool = loss_request.collect(&loss);
+    const readbacks_have_landed: bool = state_has_landed and chunk_has_landed and loss_has_landed;
+    if (!readbacks_have_landed) {
+        return error.ReadbackDidNotLand;
+    }
+    const head: TrainResultHead = .{
+        .steps_taken = state.step_count,
+        .parameter_count = @intCast(parameter_count),
+        .chunk = chunk_read,
+        .chunk_rows = @intCast(chunk_rows),
+        .loss = loss[0],
+    };
+    try out.writeAll(asBytes(&head));
+    try out.writeAll(sliceAsBytes(result_floats));
+}
+
+/// The kernel table, exposed as every example's is, so that a page bundling several (the launcher) can merge them.
+pub const job_kernels = .{
+    .{ "trainSteps", trainSteps },
+};
+
+/// THE PAGE's REGISTRY. Its jobs work in the kit's CPU-twin buffers - the kernel module's globals - and the page LENDS
+/// them: its frame never dispatches on a CPU pipe of the kit while a job runs, and its GPU pipe writes only the
+/// device's buffers. So natively its jobs run on a thread, one at a time (`jobs.Globals.lent_to_one_job`); in a
+/// browser each worker has buffers of its own. Its bounds: the largest state the kit holds and the table in, the
+/// largest state and the largest chunk out.
+pub const registry = jobs.Registry(job_kernels, .{
+    .max_input = @sizeOf(TrainHeader) + (most_state_floats + target.quantile_knot_count) * @sizeOf(f32),
+    .max_output = @sizeOf(TrainResultHead) + resultFloatCount(most_parameters, network.most_chunk_rows) * @sizeOf(f32),
+    .globals = .lent_to_one_job,
+});

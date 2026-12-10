@@ -12,7 +12,7 @@
 
 const zm = @import("zm");
 const exact = @import("exact.zig");
-const falling = @import("falling.zig");
+const particles = @import("particles.zig");
 
 const float64 = zm.float64;
 const sqrt = zm.sqrt;
@@ -159,8 +159,8 @@ pub fn rowDensities(
 /// average velocity over a step follows the field's curved paths, which no pair's straight segment knows.
 pub fn eulerFieldFromCounts(
     table: *const Table,
-    steps: falling.Steps,
-    out_field: *falling.StepField,
+    steps: particles.Steps,
+    out_field: *particles.StepField,
 ) void {
     const step_count: usize = steps.count();
     const rows_per_step: usize = exact.step_rows / step_count;

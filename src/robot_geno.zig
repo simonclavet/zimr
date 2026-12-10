@@ -12591,7 +12591,7 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
     //     the targets     PODS's, taken from the policy alone - here half of each choice, the other half standing for
     //                     its exploration: each is the policy alone moved up its choice's gradient at the rate, their
     //                     root mean square distance from the policy alone is the step asked, none further than
-    //                     sqrt(2) x 3 steps
+    //                     sqrt(2 x decisions) x 3 steps (`Window.makeTargets`)
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -12724,7 +12724,7 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
         @memcpy(stood_velocities[2 * character * dof_count ..][0..dof_count], d.joint_velocities);
         @memcpy(stood_velocities[(2 * character + 1) * dof_count ..][0..dof_count], d.warmstart_accelerations);
     }
-    try window.backward(fleet, shares);
+    try window.backward(fleet, shares, null);
     try expectEqual(@as(f32, 0), window.aliveValue());
     for (0..character_count) |character| {
         const d: *const rbt.Data = &fleet.data[character];
@@ -12832,7 +12832,7 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
         try expect(fallen < 0.01);
     }
     // The targets: the policy alone - half the choice the fleet took - moved up the choice's gradient at the rate; a
-    // root mean square of the step from the policy alone, none further than sqrt(2) x 3 steps.
+    // root mean square of the step from the policy alone, none further than sqrt(2 x decisions) x 3 steps.
     const statistics: gradient.Statistics = window.makeTargets();
     try expect(statistics.target_rate > 0);
     try expectEqual(@as(u32, character_count), statistics.episodes_ended);
@@ -12855,14 +12855,85 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
     const root_mean_square: f32 = @floatCast(@sqrt(distance_squares / row_count));
     const step_asked: f32 = window_options.target_step;
     try expectApproxEqRel(step_asked, root_mean_square, 1.0e-4);
-    try expect(furthest <= @sqrt(2.0) * window_options.clip_ratio * step_asked * 1.0001);
+    const furthest_bound: f32 = @sqrt(2.0 * float(decision_count)) * window_options.clip_ratio * step_asked;
+    try expect(furthest <= furthest_bound * 1.0001);
     report.print("\n  N4a window: {d} choices clipped of {d}, their targets at most {d:.4} away (step {d:.3})", .{
         statistics.clipped,
         window.rowCount(),
         furthest,
         step_asked,
     });
+    // D6's TARGETS FOR A CRITIC (`gradient.Window.valueTargets`): each character's window is a piece of three
+    // decisions that ended with its episode, then a piece of one that ends with the window. With made-up values of
+    // every decision's start and of each character's state where the window ends, each piece's targets are
+    // `pieceValueTargets`' over that piece's own numbers - the first ending on the constant (`aliveValue`: 0 here,
+    // the objective without survival), the second on the character's value at the window's end.
+    const lambda: f32 = 0.7;
+    const value_numbers: []f32 = try gpa.alloc(f32, 2 * window.rowCount() + character_count + 3 * decision_count);
+    defer gpa.free(value_numbers);
+    const start_values: []f32 = value_numbers[0..window.rowCount()];
+    const value_targets: []f32 = value_numbers[window.rowCount()..][0..window.rowCount()];
+    const end_values: []f32 = value_numbers[2 * window.rowCount() ..][0..character_count];
+    const value_piece_numbers: []f32 = value_numbers[2 * window.rowCount() + character_count ..];
+    for (start_values, 0..) |*value, row| {
+        value.* = 10.0 + float(row);
+    }
+    for (end_values, 0..) |*value, character| {
+        value.* = 50.0 + float(character);
+    }
+    window.valueTargets(start_values, end_values, lambda, value_targets);
+    const constant_end: f32 = window.aliveValue();
+    const piece_tracking: []f32 = value_piece_numbers[0..decision_count];
+    const piece_after: []f32 = value_piece_numbers[decision_count..][0..decision_count];
+    const piece_expected: []f32 = value_piece_numbers[2 * decision_count ..][0..decision_count];
+    const no_terminations: [decision_count]f32 = @splat(0);
+    for (0..character_count) |character| {
+        for (0..episode_cap) |decision| {
+            piece_tracking[decision] = window.tracking[window.rowOf(decision, character)];
+            const is_last: bool = decision + 1 == episode_cap;
+            piece_after[decision] = if (is_last) constant_end else start_values[window.rowOf(decision + 1, character)];
+        }
+        gradient.pieceValueTargets(
+            piece_tracking[0..episode_cap],
+            no_terminations[0..episode_cap],
+            piece_after[0..episode_cap],
+            constant_end,
+            discount,
+            lambda,
+            piece_expected[0..episode_cap],
+        );
+        for (0..episode_cap) |decision| {
+            try expectEqual(piece_expected[decision], value_targets[window.rowOf(decision, character)]);
+        }
+        const last_row: usize = window.rowOf(decision_count - 1, character);
+        const last_piece_target: f32 = window.tracking[last_row] + discount * end_values[character];
+        try expectApproxEqRel(last_piece_target, value_targets[last_row], 1.0e-6);
+    }
 }
+
+/// A VALUE LINEAR IN THE WINDOW's END STATE (D6's check of `gradient.EndValues`): `value` where the positions are
+/// `reference_positions` and the velocities zero, moving by `position_slopes` along the positions' tangents away from
+/// them and by `velocity_slopes` with the velocities - a critic a test can write down, its gradient known exactly.
+/// `tangent` is scratch, nv.
+const LinearEndValue = struct {
+    value: f32,
+    reference_positions: []const f32,
+    position_slopes: []const f32,
+    velocity_slopes: []const f32,
+    tangent: []f32,
+
+    fn at(end: LinearEndValue, m: *const rbt.Model, d: *const rbt.Data) f32 {
+        rbt.differentiatePos(m, end.tangent, end.reference_positions, d.joint_positions, 1.0);
+        var total: f32 = end.value;
+        for (end.position_slopes, end.tangent) |slope, moved| {
+            total += slope * moved;
+        }
+        for (end.velocity_slopes, d.joint_velocities) |slope, velocity| {
+            total += slope * velocity;
+        }
+        return total;
+    }
+};
 
 /// A WINDOW's OBJECTIVE WITH SURVIVAL, PAIRED (N4a's check of `gradient.Window.backward`): character 0 put back where
 /// the window began, its decisions taken again from the choices asked (`decideRecorded`), each on a record of the
@@ -12882,6 +12953,8 @@ const SurvivalProbe = struct {
     tracking: *robot_track.TrackingAdjointScratch,
     position_scratch: []f32,
     velocity_scratch: []f32,
+    /// A critic's value at the window's end in place of `alive_value`, where given (`LinearEndValue`).
+    end_value: ?LinearEndValue = null,
 
     fn objective(probe: *const SurvivalProbe, choices: []const f32) !f32 {
         const fleet: *robot_track.Fleet = probe.fleet;
@@ -12907,8 +12980,53 @@ const SurvivalProbe = struct {
             alive *= 1.0 - fallen;
             given_last = record.given;
         }
-        total += alive * pow(probe.discount, float(probe.records.len)) * probe.alive_value;
+        const value: f32 = if (probe.end_value) |end| end.at(fleet.m, &fleet.data[0]) else probe.alive_value;
+        total += alive * pow(probe.discount, float(probe.records.len)) * value;
         return total;
+    }
+};
+
+/// THE SLOPES OF A WINDOW's OBJECTIVE ALONG RANDOM DIRECTIONS IN EVERY CHOICE AT ONCE (N4a's survival test, and D6's
+/// value at the end): each direction a unit one drawn from `random`; the gradients' slope along it, and the objective's
+/// central differences along it (`SurvivalProbe`), extrapolated from h and 3h as N2's.
+const SurvivalSlopes = struct {
+    choices: []const f32,
+    direction: []f32,
+    moved_choices: []f32,
+    step_size: f32,
+
+    fn measure(
+        slopes: SurvivalSlopes,
+        probe: *const SurvivalProbe,
+        gradients: []const f32,
+        random: Random,
+        exacts: []f32,
+        differences: []f32,
+    ) !void {
+        for (exacts, differences) |*exact, *difference| {
+            var square_sum: f32 = 0;
+            for (slopes.direction) |*component| {
+                component.* = random.floatNorm(f32);
+                square_sum += component.* * component.*;
+            }
+            exact.* = 0;
+            for (slopes.direction, gradients) |*component, slope| {
+                component.* /= @sqrt(square_sum);
+                exact.* += component.* * slope;
+            }
+            var central: [2]f32 = undefined;
+            for (&central, [2]f32{ slopes.step_size, 3.0 * slopes.step_size }) |*one, size| {
+                var sides: [2]f32 = undefined;
+                for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
+                    for (slopes.moved_choices, slopes.choices, slopes.direction) |*moved, choice, component| {
+                        moved.* = choice + sign * size * component;
+                    }
+                    side.* = try probe.objective(slopes.moved_choices);
+                }
+                one.* = (sides[0] - sides[1]) / (2.0 * size);
+            }
+            difference.* = (9.0 * central[0] - central[1]) / 8.0;
+        }
     }
 };
 
@@ -13030,7 +13148,7 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     }
     // The fall is at work at two decisions or more: the test is not of a character that tracks.
     try expect(terminations_at_work >= 2);
-    try window.backward(fleet, shares);
+    try window.backward(fleet, shares, null);
     const alive_value: f32 = window.aliveValue();
     try expect(alive_value > 0);
     unperturbed_objective += alive * pow(discount, float(decision_count)) * alive_value;
@@ -13070,30 +13188,13 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     const step_size: f32 = 1.0e-1;
     var exacts: [directions_each]f32 = undefined;
     var differences: [directions_each]f32 = undefined;
-    for (&exacts, &differences) |*exact, *difference| {
-        var square_sum: f32 = 0;
-        for (direction) |*component| {
-            component.* = random.floatNorm(f32);
-            square_sum += component.* * component.*;
-        }
-        exact.* = 0;
-        for (direction, window.gradients) |*component, slope| {
-            component.* /= @sqrt(square_sum);
-            exact.* += component.* * slope;
-        }
-        var central: [2]f32 = undefined;
-        for (&central, [2]f32{ step_size, 3.0 * step_size }) |*one, size| {
-            var sides: [2]f32 = undefined;
-            for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
-                for (moved_choices, choices, direction) |*moved, choice, component| {
-                    moved.* = choice + sign * size * component;
-                }
-                side.* = try probe.objective(moved_choices);
-            }
-            one.* = (sides[0] - sides[1]) / (2.0 * size);
-        }
-        difference.* = (9.0 * central[0] - central[1]) / 8.0;
-    }
+    const slopes: SurvivalSlopes = .{
+        .choices = choices,
+        .direction = direction,
+        .moved_choices = moved_choices,
+        .step_size = step_size,
+    };
+    try slopes.measure(&probe, window.gradients, random, &exacts, &differences);
     var largest: f32 = 0;
     for (differences) |value| {
         largest = @max(largest, @abs(value));
@@ -13110,6 +13211,57 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     try expect(largest > 1.0e-3);
     for (exacts, differences) |exact, difference| {
         try expect(@abs(difference - exact) <= bar * largest);
+    }
+    // D6: A CRITIC's VALUE AT THE END. The same window valued where it ends by a value linear in the end state
+    // (`LinearEndValue`), its gradient handed to the backward with it (`gradient.EndValues`) - against the objective
+    // taken again with that value: the value's own gradient flows back through the three decisions from the last
+    // one's end, counted at the survival past it. The slopes are sized so the value's share of the objective's slope
+    // is of the tracking's order.
+    _ = try probe.objective(choices);
+    const end_data: *const rbt.Data = &fleet.data[0];
+    const end_numbers: []f32 = try gpa.alloc(f32, 3 * dof_count + m.coordinate_count);
+    defer gpa.free(end_numbers);
+    const position_slopes: []f32 = end_numbers[0..dof_count];
+    const velocity_slopes: []f32 = end_numbers[dof_count..][0..dof_count];
+    const end_tangent: []f32 = end_numbers[2 * dof_count ..][0..dof_count];
+    const end_positions: []f32 = end_numbers[3 * dof_count ..][0..m.coordinate_count];
+    @memcpy(end_positions, end_data.joint_positions);
+    for (position_slopes, velocity_slopes) |*position_slope, *velocity_slope| {
+        position_slope.* = 20.0 * random.floatNorm(f32);
+        velocity_slope.* = 2.0 * random.floatNorm(f32);
+    }
+    const linear: LinearEndValue = .{
+        .value = alive_value,
+        .reference_positions = end_positions,
+        .position_slopes = position_slopes,
+        .velocity_slopes = velocity_slopes,
+        .tangent = end_tangent,
+    };
+    const end_value = [1]f32{linear.at(m, end_data)};
+    try window.backward(fleet, shares, .{
+        .values = &end_value,
+        .positions = position_slopes,
+        .velocities = velocity_slopes,
+    });
+    var valued_probe: SurvivalProbe = probe;
+    valued_probe.end_value = linear;
+    var valued_exacts: [directions_each]f32 = undefined;
+    var valued_differences: [directions_each]f32 = undefined;
+    try slopes.measure(&valued_probe, window.gradients, random, &valued_exacts, &valued_differences);
+    var valued_largest: f32 = 0;
+    for (valued_differences) |value| {
+        valued_largest = @max(valued_largest, @abs(value));
+    }
+    report.print("\n  D6 a value at the end: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}; the value {d:.3}\n", .{
+        valued_exacts[0],
+        valued_exacts[1],
+        valued_differences[0],
+        valued_differences[1],
+        end_value[0],
+    });
+    try expect(valued_largest > 1.0e-3);
+    for (valued_exacts, valued_differences) |exact, difference| {
+        try expect(@abs(difference - exact) <= bar * valued_largest);
     }
 }
 

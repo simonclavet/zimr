@@ -1,0 +1,57 @@
+// THE ELEVENTH NIGHT, LANE C, RUN 9 - ONE CHANGE: THE REGRESSION IN THE CHOICE's OWN SPACE.
+// Simon, Dec 9: "At 22h we will launch a big 30 hour training run, that you can use to learn as much as
+// possible about what works and what does not work".
+// The second gradient hour's recipe with `chosen_space_labels` on: the kit's label step compares the policy's
+// raw choice with its target, every number alike, where as given it weighs each by its filter share squared -
+// a joint's offset a sixteenth, a limb's stiffness a quarter: per unit of distance the offsets learn four times
+// more weakly (the fresh review of Dec 9, 19:30; nablamimic_plan.md's journal).
+// THE QUESTION: does weighing every number alike teach the offsets faster - and do the stiffnesses still grow
+// as they did at the second hour's end?
+// THE CONTROLS: the second gradient hour (zig-out/windows/ninth/gradient_dec9/02_policy_alone, Dec 9 16:18-17:25: all
+// four judged clips completed at 17 minutes, their normalised return 0.98 at 60) and tonight's 01_gradient_long_plain
+// - read at equal rounds.
+// THE BAR: none - a reading. The change matters if the judge's whole clips or the window's tracking part from the
+// controls' by more than their own spread between neighbouring judgements.
+// ITS LENGTH: an hour and a half - the control's hour, and half an hour more to see the change settle.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone (Dec 9, 16:18).
+            .simulator_gradient = .{ .enabled = true, .chosen_space_labels = true },
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the CPU's fleet, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the 16 threads: lane G's trainer runs beside this one.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide (its forward is the host's at every decision); the world model unused, at its
+            // smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference,
+            // drawn toward the stretches failing now; no push, no blend, no fallen start, no life after a
+            // loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 1.5, .save_minutes = 10 },
+}

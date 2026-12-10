@@ -11,8 +11,12 @@ line numbers drift.
 REVISION 1 AGREED (Dec 8, section 8; Simon: "Agree. Proceed"): THE PAPERS' PICTURE, on Simon's ask - time to the
 right, the drawing at t = 0 on the left growing leftward, the noise at t = 1 on the right, the convention MeanFlow's and
 iMF's; and the velocity curves of his explainer on the board, the probe and the sampler's paths both. D13 and D15 his,
-D14 Claude's. Being implemented on his go: R1 (the convention) and R2a (the board turned) written and checked Dec 8,
-R2b next; S2c waits behind its stages, R2b, R3a and R3b.
+D14 Claude's. DONE Dec 8-9, every stage written and checked: R1 (the convention), R2 (R2a the board turned, R2b the
+code's words and the averaged loss), R3a (the probe), R3b (the sampler's paths). S2c, THE CPU's JOB AND THE TOGGLE,
+written and checked Dec 9: the job (kernels.zig, its checks, build.zig's two lines; the journal, 19:15) and S2c-ii,
+the page's CPU machine and the seamless toggle - the page starts on the CPU (the journal, 19:35). G10, a breakpoint
+in a kernel on the job's thread, is Simon's to try. Next: S3, the mean flow - Simon's go given Dec 9 ("Yes, S3
+next"); it starts once the 30-hour run from 22:00 has freed the laptop (section 5, S3 AS IT STANDS).
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -352,6 +356,11 @@ BEYOND
 
 ## 4. The design
 
+SINCE REVISION 1 (section 8, done Dec 9) the board is turned and the math is the papers': time across, the noise at
+t = 1 on the right, the drawing's strip left of t = 0, one plot for the board where 4.2 has the fall over the bins, and
+falling.zig is particles.zig (`Cloud` where it says the fall). What follows is the design as it was written on Dec 6,
+kept for its reasons; section 8 and the code say what the page is now.
+
 ### 4.1 Files
 
     examples/zimrnum_flow/zimrnum_flow.zig   the page: layout, the board, the bins, the map, the panel, the frame
@@ -579,6 +588,43 @@ mean flow step equal to the trainer's on the twin, bit for bit.
   S3  THE MEAN FLOW (4.9), on both machines: S3a the dense tangent, `act_tangent`, `flow_time_column`, with their
       checks; S3b the jump share, the jumps' grid, D10's knobs, in the trainer and so in the job - and 1.6's
       prediction looked at (G5).
+      S3 AS IT STANDS (read against the code Dec 9, 20:40; Simon, the same evening: "Yes, S3 next"). It starts once
+      the 30-hour run that begins at 22:00 has freed the laptop - and its kit edits wait for that too: the run is
+      built from this tree. Since 4.9 was written Track K built the robot's tangent (`KitSkipNetwork.tangent`,
+      kit_mlp.zig:2921): a layer along a direction is `dense_fwd_tiled` with `dense_along_direction = 1`
+      (kit_mlp.zig:2988), and GELU's and the norm's tangents are kernels (`gelu_tangent`, `norm_tangent`). So S3a
+      needs one new kernel, not two:
+      S3a-i THE KIT's PIECES (zn_mlp.zig, zn_mlp_kernels.zig, kit_mlp.zig - at a quiet moment, by the files'
+        times): `act_tangent`, at the end of zn_mlp_kernels.zig - a tangent times the activation's slope at the
+        forward's kept outputs y, in acts (relu: y > 0; tanh: 1 - y^2; linear: 1), the arithmetic `act_bwd` applies
+        to a gradient in dacts; `flow_time_column`, a new `Params` word - 0, the default, the robot's layout bit for
+        bit - for `flowTimeColumn` (zn_mlp.zig:7631) in the three mean flow kernels, so that they read the page's
+        [x | t | h]; `line_flow_rows` (zn_mlp.zig:8923) laying a jump row's start and jump; `recordOptimizerStep`
+        public (kit_mlp.zig:1746). Checks: `act_tangent` on the twin against a central difference of a layer's
+        forward along a direction (relu away from its kink; tanh); the robot's mean flow checks unchanged with
+        `flow_time_column` 0 ("gpu learn: the chunk code's mean flow ...", gpu_learn_tests.zig:8704, and the goal
+        gain's, 8931); the three kernels on the page's layout against the same closed forms.
+      S3a-ii THE PAGE's TANGENT (network.zig): `KitMlp`'s layers along a direction - each `dense_fwd_tiled` with
+        `dense_along_direction`, then `act_tangent` - into regions of the page's. Check: u' against a central
+        difference of the network's forward, on the twin.
+      S3b THE MEAN FLOW STEP (network.zig, kernels.zig, the page): `recordMeanFlowGradient`'s recipe
+        (character_flow_kit.zig:4598) on the page's rows - the boundary, the direction, the pass, the tangent, the
+        gradient (V = u - h u' against x1 - x0, each row weighted 1 / (|e|^2 + c)), the backward, the optimiser's
+        step; the jump share and c in `Settings`, so in the job's header (both machines); the jumps' grid read back
+        beside the velocities; D10's knobs on the panel; the sampler's jumps from the network's grid; 1.6's
+        prediction looked at (G5). ITS FIRST QUESTION (to ask when it starts): the rows' times - S2's rows draw t
+        uniform on [0, 1) (`line_flow_rows`, its sub-seed 9), the robot's from iMF's logit-normal (`meanFlowRow`,
+        zn_mlp.zig:8441). Proposed: a jump row takes `meanFlowRow`'s start and jump, a row of flow matching keeps
+        S2's uniform time - so a share of 0 is S2 bit for bit and the loss floor (1.7, over a uniform t) still holds.
+        Checks: a share of 0 against S2's step, bit for bit; the job against the trainer on the twin with the share
+        on (kernels_tests.zig's two); the learned jumps against the exact ones (exact.zig's tables) within a bar set
+        from a run; the toggle with the share on (G9).
+      THE GATE: `zbuild --complete lint-check test-zimrnum-flow test-zimrnum-flow-network test-zimrnum-flow-learning
+        test-zimrnum-flow-job zimrnum-flow -Dmode=release`; the kit's, for what S3a reaches: `zbuild
+        test-gpu_learn_tests -Dtest-optimize=Debug -Dtest-llvm=true` (unfiltered, in a command of its own - a filter
+        can hide compile errors) and `zbuild robotgpu-wgsl` (the new kernel through spv2wgsl); on the device, `zbuild
+        vk-host-test`, filtered to the kit's check (its name looked up when S3 starts, not guessed); the web build,
+        `zbuild zimrnum-flow -Dplatform=web -Dmode=release`.
   S4  POLISH: the phone (G7), the card's text, the catalog row, the readme, the launcher.
 
 The commands of each stage's gate are written into the stage when it starts (zimrnum_fit's rule), filtered to what
@@ -680,7 +726,7 @@ again for this page's header and result; folding the two into one module means r
 so it waits for its own go.
 
 
-## 8. Revision 1 - the papers' picture (Dec 8, AGREED: "Agree. Proceed" - R1 and R2a written and checked, R2b next)
+## 8. Revision 1 - the papers' picture (Dec 8, AGREED: "Agree. Proceed" - DONE Dec 9: R1, R2a, R2b, R3a, R3b)
 
 THE ASK (Simon, Dec 8): "To get in the normal math form with noise at t = 1 on the right side and data on the left, i
 am thinking we should draw the distribution on the left in such a way that the distribution increases towards the
@@ -1393,3 +1439,143 @@ the posterior's.
   page ran as a background page and its dots never started there: the dots on a phone are Simon's to see. R2a's
   native run again after the label: 0 errors, 0 warnings. Next: R2b, the code's words and the loss readout - on
   Simon's go.
+- Dec 9, 17:40 - Simon: "Go on with R2b". R2b WRITTEN. THE CODE's WORDS: falling.zig moved to particles.zig (a plain
+  move: git sees falling.zig deleted and particles.zig new until Simon stages it); `Fall` is `Cloud` - the dots on
+  the board, the guide's own word ("the cloud narrows and widens") - `fall_seconds` `crossing_seconds`,
+  `falls_behind_to_skip` `crossings_behind_to_skip`, `fall_has_started` `cloud_has_started`, `runTheFall`
+  `runTheCloud`, `guide_the_fall` `guide_the_dots`, tests.zig's `fallTwice` `crossTwice`; every doc and string that
+  said fall or down says what the turned board shows (across, back in time, crossings, landings, "the dots go
+  straight across until it fills again"). Left: "carried up or down by a velocity field" - z's up and down on the
+  turned board, the picture's own. THE LOSS READOUT AVERAGED: a ring of the last 16 batches' losses (`keepLoss`,
+  `averageLoss`, emptied with a fresh network); both readouts show their mean, the chart each batch's, and the
+  tooltip says why. CHECKED: `zig build lint-check test-zimrnum-flow test-zimrnum-flow-network zimrnum-flow
+  -Dmode=release` green; headless on the RTX 5060 under validation, 0 errors, 0 warnings, the network's field chosen:
+  "loss 1.910, its floor 1.907" at step 3598, its gap 0.1153 - against floor + gap^2 = 1.920 within the mean's
+  scatter of 0.02, where one batch's read anywhere from 1.766 to 2.096 (Dec 8). The web build's wasm compiled
+  (17:38); its lint gate first stopped on build.zig's lines 11078-11081, another writer's comment being edited at
+  17:38:06 (today's day plan works in a loop beside this page), and a retry at 17:38:38 was green. R2 DONE: R2a and
+  R2b written and checked. Next: R3a, the probe - on Simon's go.
+- Dec 9, 18:00 - GO RELAYED: session "1, 2, 1, 2." (the day plan's, which Simon put this session under) passed on
+  Simon's "Continue working as much as possible until 22h. You can also continue working on the flow visualization by
+  telling the other chat to continue": go on stage after stage without waiting, stop clean by 21:45 (a 30-hour
+  training run takes the laptop at 22:00: no builds after 21:45), keep to this page's files, no commit. Taken as his
+  go for R3a and R3b, the agreed plan's next stages. A slip on the way: a global `zig build lint-fix` also regenerated
+  five code folds of robot-mocap-tutorial.html (the other session's sources had moved); told that session; this page's
+  files are formatted alone from now on (`zig fmt` and zimrlint `--fix` on examples/zimrnum_flow).
+  R3a THE PROBE WRITTEN. exact.zig: `answerAt` - the exact answer at one point, `computeRow`'s column body moved out
+  (the tables bit for bit: the same arithmetic per column); `PairsThrough` and `pairsThrough` - the posterior of x
+  given z_t = z atom by atom, each atom's share (its weight times its path's density at z) and its posterior mean
+  x_a = mu_a + (1 - t) sigma_d^2 (z - (1 - t) mu_a) / S_t^2, the noise end (z - (1 - t) x) / t, the shares' average
+  slope, the quantile data end; `Tables.landingOfRank` (transportMap reads it). The page: `PressRole` (draws, moves
+  the probe, nothing - one press, one role, to its release); the probe's state (t = 1, z = 0.5 at the start, shown);
+  `readTheProbe` - the rank and the exact velocity from the pairing's tables straight between the rows around t
+  (`tablesAnswerAt`), v of the field the dots read the same way (`sourceVelocityAt`, the last step row standing alone
+  on the last stretch, as for the dots), the landing of its rank and u = (z - landing) / t; `drawProbe` - 13 violet
+  pairs at the posterior's quantiles (none apart under the sorted pairing: the path is the pair), the white path, the
+  pink chord to the landing, the green tangent to t = 0 over it, the jump's marker ringing the step's; lines cut to
+  the board's places (`drawBoardLine`); "the probe" box in "Behind the dots" and its readout under it; the guide's
+  what-to-try names the probe. CHECKED: `zig build lint-check test-zimrnum-flow zimrnum-flow -Dmode=release` and the
+  web build green; 24 of 24 checks, three new - the pairs' average slope against `answerAt`'s velocity within 1e-9 at
+  30 points from t = 1 to 1/64, in the bumps, the gap and past the mass (the posterior's means against the
+  regression's brackets: one quantity, two roads); at t = 1 the pairs' quantile data ends at the drawing's quantiles
+  within 0.03, and rising with the share; a probe's chord landing where RK4 carries its point back from rows 0, 16
+  and 32 within 1e-3. SEEN TO FAIL: the posterior gain on t instead of 1 - t - the pairs' check failed, 23 of 24.
+  Headless on the RTX 5060 under validation, 0 errors, 0 warnings (r3a_*.png): at the start the explainer's opening
+  picture - the green tangent flat into the gap at the mean, the pink chord up into the upper bump along the white
+  path, the violet pairs fanning to both bumps; dragged to t = 0.48, z = 0.80 the readout says v -1.463 (exact
+  -1.463), u -1.485, and the chord's slope from the picture, (0.80 - 1.51) / 0.48, agrees.
+- Dec 9, 18:05 - R3b THE SAMPLER's PATHS WRITTEN. particles.zig: `samplerPath` - from a start at t = 1, the vertices
+  the dots' own steps (`StepField.stepEnd`) reach, vertex k at t = 1 - k / K. The page: "the sampler's paths" box in
+  "Behind the dots", not ticked at the start; `drawSamplerPaths` - from the exact paths' 21 ranks on the noise, thin,
+  in the ranks' colours, under the dots; the guide's what-to-try says to tick it with the steps at 1. CHECKED: lint,
+  26 of 26 checks, the native and the web builds green; two new checks - one Euler step runs every path from its
+  start at t = 1 straight to the drawing's mean at t = 0 (within 1e-9 of the atoms' own mean), and under four jumps
+  every vertex sits on the exact path of its rank, at its step's time (the Gaussian, within 2e-3). SEEN TO FAIL: the
+  vertices' times one step late - both new checks failed, 24 of 26. Headless under validation, 0 errors, 0 warnings
+  (r3b_*.png): at 1 Euler step the 21 paths run straight from their ranks to one point, the mean in the gap, while
+  the grey exact paths curve into the bumps - the explainer's Figure 3; under jumps at 1 step each is the chord from
+  its rank to its exact path's end. (A script's click needs a frame between its release and the next move: a release
+  read after the move lands outside the button, and the first jumps click was lost that way.) REVISION 1 DONE: R1,
+  R2a, R2b, R3a, R3b. Next: S2c, the CPU's job and the toggle.
+- Dec 9, 18:10 - S2c LOOKED AT, NOT STARTED. Its first lines are build.zig's: zimrnum_flow's entry needs
+  `.job_kernels = true` (the job's kernel wasm, as zimrnum_fit's entry has it), and the job's checks a test step of
+  their own (zimrnum_fit's `test-zimrnum-fit` is the shape). Today another session ("Zimr test and build commands")
+  edits build.zig in the same checkout, and the relayed instruction keeps this page to its own files: S2c waits for
+  build.zig to be free, or for Simon to say otherwise - and nothing of it is written, so nothing is half done. The
+  closing gate at 18:06: `zig build lint-check test-zimrnum-flow test-zimrnum-flow-network test-zimrnum-flow-learning`
+  green, the native and the web builds green at 18:05. Section 4 now opens with a note that the board has turned.
+- Dec 9, 19:15 - S2c's FIRST HALF, THE JOB, WRITTEN on the parent session's go (relayed: build.zig's other editor idle
+  since 17:44, the two lines allowed - build.zig read again right before the edit, zimrnum_flow's own lines alone).
+  kernels.zig (new): `trainSteps` - zimrnum_fit's job around the flow's own trainer on a `.cpu` pipe: its header the
+  steps, the panel's `Settings` whole, a fresh start or the steps taken, the pairing, the chunk to read; its payload
+  the state (unless fresh) and the quantile table's knots in f32; its result a head (steps taken, parameter count, the
+  chunk and its rows, the loss), the state and the chunk's velocities through network.zig's door (`collectChunk`:
+  the page's e - x); `registry` (`.lent_to_one_job`; its room the kit's largest state and `most_chunk_rows`, now pub).
+  build.zig: zimrnum_flow's entry `.job_kernels = true` (its kernel wasm), and `test-zimrnum-flow-job` beside the
+  network's two steps, from the same `JobKernelModules`. kernels_tests.zig (new): the job against the trainer run
+  straight on the twin, bit for bit (steps taken, parameters, chunk, rows, loss, state, velocities), and one job of
+  four steps against four chained jobs of one - each check over Adam/tanh at random and SGD/relu sorted, the twin's
+  buffers poisoned with NaN before every run, copies compared. CHECKED: lint, `test-zimrnum-flow-job` 2 of 2 (510 ms),
+  `test-zimrnum-flow` 26, `test-zimrnum-flow-network`, the native page; the web build green with the kernel wasm
+  inlined (index.html 312 to 596 KB, so it imports nothing). SEEN TO FAIL: the steps taken dropped from the state
+  put back (step count 0) - the chained check failed, 1 of 2. STOPPED HERE, a clean point: THE SECOND HALF, S2c-ii,
+  is the page's CPU machine and the toggle together - two machines need the hand-over from their first frame - about
+  250 lines: the page's `Machine` (cpu, gpu) and its radio; the job's buffers (payload, result, the state between
+  jobs, `kernels.most_state_floats`); `submitJob` (the header from the settings, the steps taken, the pairing and the
+  next chunk; the payload the state and the knots; `registry.submit`, or run here without workers) and its collection
+  (the head checked, the state kept, the chunk into `network_grid` at its place, the loss through `keepLoss`);
+  `steerStepsPerJob` (about two frames a job); `switchMachines` (CPU to GPU once the job in flight has landed: the GPU
+  trainer takes the page's state with `putState`; GPU to CPU once the batch has landed: `requestState` for the next
+  job; nothing submitted while a switch is pending); the page starting on the CPU and offering the GPU once its
+  pipelines are made. Its checks: G9 - the loss chart shows no jump at a flip (the same kernels, the same sums); a
+  headless run flipping both ways. Next: S2c-ii - on Simon's go (or the parent session's, as today).
+- Dec 9, 19:35 - S2c-ii, THE PAGE's CPU MACHINE AND THE TOGGLE, WRITTEN on the parent session's go (relayed, 19:16:
+  "keep going on S2c's second half, in steps that each end green"), in two steps, each built and run before the next.
+  STEP 1, THE CPU MACHINE (zimrnum_flow.zig): `Machine` (cpu, gpu); the state - the machine and the one the panel
+  wants, the job (`jobs.Job`), its steps and its time, the CPU's network between jobs (`cpu_state`, room for
+  `kernels.most_state_floats`; its parameter count, none for a fresh start; its steps taken; its next chunk), the
+  job's payload and result owned once (`registry.max_input`, `max_output`), a buffer for a job's error name, and
+  `field_chunk_rows` (the rows the last chunk to land had: `networkFieldIsWhole` no longer needs the GPU's trainer).
+  `submitJob` (the header from the panel's settings, the steps taken, the dots' pairing and the next chunk; the
+  payload the state, unless fresh, and the knots in f32), `collectJob` (polled every frame; a failure's own name kept),
+  `takeJobResult` (the head checked against the page's room; the state kept, the chunk into `network_grid` at its
+  place, the loss through `keepLoss`, the chart, the speed), `steerStepsPerJob` (zimrnum_fit's: about two frames, at
+  most 4,096 steps - a CPU pipe records nothing, so no submission bounds it); `releaseTheNetwork` empties the CPU's
+  network too; `trainTheNetwork` collects both machines' work, then - nothing in flight - a fresh start, a switch,
+  the next job or batch (`submitToTheGpu`: the GPU's old path). The panel: the machine's radio in the network section
+  (`drawMachine`: the GPU offered once its pipelines are made, where the network trains, a switch waiting), the status
+  line names the machine, the readout "N a batch" or "N a job". THE PAGE STARTS ON THE CPU, as 4.10's panel has it.
+  CHECKED: lint, the native page; headless (s2c2_cpu_2400.png), the network trained on the CPU from the first frame,
+  in jobs on a thread: 343 steps, 23 steps a second at one step a job, the loss 2.000 against its floor 1.907.
+  STEP 2, THE HAND-OVER (G9): `takeTheGpu` (once the job has landed and the GPU is ready: the trainer made if there is
+  none, `putState` with the CPU's state and steps taken, the GPU reading on from the CPU's next chunk; before any job
+  has landed, a fresh start, as the CPU's would be), `takeTheCpu` (once the batch has landed: `requestState`, collected
+  over frames into the CPU's state, the steps taken and the next chunk the GPU's), `switchMachines` (a toggle turned
+  back gives a pending request up), nothing submitted while a switch is pending, `releaseTheNetwork` giving a pending
+  request up first; the loss chart coloured by machine (zimrnum_fit's: a line each, the point before a flip on both),
+  its legend in one row along the top so that the newest points stay in view. CHECKED headless, flipping CPU, GPU,
+  CPU (s2c2_flip_*.png): step 194 on the CPU at loss 2.076 (the mean of the last 16); 60 frames after the flip, step
+  251 on the GPU at 2.039; step 851 at 1.894 (129 steps a second); 60 frames after the flip back, step 863 on the CPU
+  at 1.947; step 1,002 at 1.950 - the chart orange, violet, orange at one level, no jump at either flip (G9).
+  SEEN TO FAIL: both hand-overs mutated into fresh starts (the GPU without `putState`, the CPU's parameter count 0),
+  the same script (s2c2_mut_*.png) - the chart's line spikes to the untrained loss at each flip, and 60 frames after
+  the flip back the CPU reads 2.647 where the hand-over read 1.947. Restored, checked by grep. THE CLOSING GATE, 19:34,
+  green: lint, `test-zimrnum-flow`, `test-zimrnum-flow-network`, `test-zimrnum-flow-learning`, `test-zimrnum-flow-job`,
+  the native page, the flip run again on the restored code (60 frames after the flip, step 257 on the GPU at 2.029;
+  at the end, step 1,004 on the CPU at 1.937; validation 0 errors) and the web build (the page's wasm 2,394,720 to
+  2,409,471 bytes; index.html, which carries the worker's kernel, unchanged). In the browser pane the page trains on
+  the CPU "in a Web Worker, in jobs" and flips both ways: step 112 on the CPU at 2.060, 131 on the GPU at 2.065, 192
+  on the CPU at 2.086 (the pane hidden, its frames throttled to about one a second). Left for later: the CPU's chunks
+  smaller than the GPU's (4.8 - each job reads a 4,096-row chunk besides its step, so the twin trains at one step a
+  job); G10, a breakpoint in a kernel on the job's thread under LLDB, Simon's to try. Next: S3, the mean flow - on
+  Simon's go.
+- Dec 9, 20:45 - SIMON: "Yes, S3 next" (to "go on with S3, the mean flow, once the laptop is free after the 30-hour
+  run, or hold?"). S3 starts once that run has freed the laptop; nothing of it is written tonight, and no file of the
+  kit is touched - the run, from 22:00, is built from this tree. READ AGAINST TODAY's CODE and written into section 5
+  (S3 AS IT STANDS): Track K has built the robot's tangent since 4.9 (`KitSkipNetwork.tangent`; a layer along a
+  direction is `dense_fwd_tiled` with `dense_along_direction`; `gelu_tangent`, `norm_tangent`), so S3a needs one
+  new kernel, `act_tangent` for relu and tanh, besides `flow_time_column`, `line_flow_rows`' jump rows and
+  `recordOptimizerStep` made public; the page's tangent over `KitMlp`'s layers is the page's own (network.zig).
+  S3b's first question written down for when it starts - the rows' times: S2's uniform t or `meanFlowRow`'s
+  logit-normal (proposed: the jump rows the latter, the flow rows S2's, so a share of 0 is S2 bit for bit). The gate
+  written into the stage. Next: S3a-i, on the free laptop.

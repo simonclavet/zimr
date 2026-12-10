@@ -7,12 +7,13 @@
 //!
 //! THE PAPERS' CONVENTION - MeanFlow's and iMF's (the plan's section 8, D14): x a draw of the drawing - the data - and
 //! e a draw of the noise, N(0, 1); z_t = (1 - t) x + t e the point at time t on their straight line, the data at t = 0
-//! and the noise at t = 1; its velocity dz_t/dt = e - x. The sampler runs from t = 1 down to 0. The board's place - z
+//! and the noise at t = 1; its velocity dz_t/dt = e - x. The sampler runs back from t = 1 to 0. The board's place - z
 //! in the formulas - is `x` in the code, the plots' axis: at t = 0 it holds the data's x, at t = 1 the noise's e.
 
 const zm = @import("zm");
 const target = @import("target.zig");
 
+const assertf = zm.assertf;
 const float64 = zm.float64;
 const inf = zm.inf;
 const sqrt = zm.sqrt;
@@ -52,7 +53,15 @@ pub const Row = struct {
     velocities: [columns]f64,
 };
 
-/// THE ROW AT `time` for `mixture` (the plan's 1.3). At each column's place z, over the atoms a, with
+/// THE EXACT ANSWER AT ONE POINT of the board: p_t(z), F_t(z) and v(z, t) - a column of `computeRow`'s, or the probe's
+/// point.
+pub const PointAnswer = struct {
+    density: f64,
+    cumulative: f64,
+    velocity: f64,
+};
+
+/// THE ANSWER AT `place` z AND `time` t for `mixture` (the plan's 1.3). Over the atoms a, with
 /// u_a = (z - (1 - t) mu_a) / S_t:
 ///
 ///     p_t(z)  = sum_a w_a phi(u_a) / S_t
@@ -67,48 +76,157 @@ pub const Row = struct {
 /// likely it is to have put the particle at z - its share of the density there. An atom past `reach_in_spreads` counts
 /// whole in the cumulative when below z, not at all when above, and nothing in the density. Where no atom is in reach,
 /// the velocity is the nearest atom's bracket: the posterior's limit there.
-pub fn computeRow(mixture: Mixture, time: f64, out_row: *Row) void {
+pub fn answerAt(mixture: Mixture, time: f64, place: f64) PointAnswer {
     const spread: f64 = pathSpread(time);
     const data_share: f64 = 1.0 - time;
     const regression_slope: f64 = (time - data_share * Mixture.atom_width * Mixture.atom_width) / (spread * spread);
-    for (0..columns) |column_index| {
-        const x: f64 = columnX(column_index);
-        var weighted_density: f64 = 0.0;
-        var cumulative: f64 = 0.0;
-        var weighted_velocity: f64 = 0.0;
-        var nearest_in_spreads: f64 = inf(f64);
-        var nearest_bracket: f64 = 0.0;
-        for (mixture.weights, 0..) |weight, atom_index| {
-            const has_weight: bool = weight > 0.0;
-            if (!has_weight) {
-                continue;
-            }
-            const atom_x: f64 = target.sampleX(atom_index);
-            const path_center: f64 = data_share * atom_x;
-            const standardised: f64 = (x - path_center) / spread;
-            const bracket: f64 = regression_slope * (x - path_center) - atom_x;
-            const distance_in_spreads: f64 = @abs(standardised);
-            if (distance_in_spreads < nearest_in_spreads) {
-                nearest_in_spreads = distance_in_spreads;
-                nearest_bracket = bracket;
-            }
-            const is_in_reach: bool = distance_in_spreads <= reach_in_spreads;
-            if (!is_in_reach) {
-                const lies_below_x: bool = standardised > 0.0;
-                if (lies_below_x) {
-                    cumulative += weight;
-                }
-                continue;
-            }
-            const atom_density: f64 = weight * target.normalDensity(standardised);
-            weighted_density += atom_density;
-            cumulative += weight * target.normalCumulative(standardised);
-            weighted_velocity += atom_density * bracket;
+    var weighted_density: f64 = 0.0;
+    var cumulative: f64 = 0.0;
+    var weighted_velocity: f64 = 0.0;
+    var nearest_in_spreads: f64 = inf(f64);
+    var nearest_bracket: f64 = 0.0;
+    for (mixture.weights, 0..) |weight, atom_index| {
+        const has_weight: bool = weight > 0.0;
+        if (!has_weight) {
+            continue;
         }
-        const has_density: bool = weighted_density > 0.0;
-        out_row.densities[column_index] = weighted_density / spread;
-        out_row.cumulatives[column_index] = cumulative;
-        out_row.velocities[column_index] = if (has_density) weighted_velocity / weighted_density else nearest_bracket;
+        const atom_x: f64 = target.sampleX(atom_index);
+        const path_center: f64 = data_share * atom_x;
+        const standardised: f64 = (place - path_center) / spread;
+        const bracket: f64 = regression_slope * (place - path_center) - atom_x;
+        const distance_in_spreads: f64 = @abs(standardised);
+        if (distance_in_spreads < nearest_in_spreads) {
+            nearest_in_spreads = distance_in_spreads;
+            nearest_bracket = bracket;
+        }
+        const is_in_reach: bool = distance_in_spreads <= reach_in_spreads;
+        if (!is_in_reach) {
+            const lies_below_place: bool = standardised > 0.0;
+            if (lies_below_place) {
+                cumulative += weight;
+            }
+            continue;
+        }
+        const atom_density: f64 = weight * target.normalDensity(standardised);
+        weighted_density += atom_density;
+        cumulative += weight * target.normalCumulative(standardised);
+        weighted_velocity += atom_density * bracket;
+    }
+    const has_density: bool = weighted_density > 0.0;
+    const answer: PointAnswer = .{
+        .density = weighted_density / spread,
+        .cumulative = cumulative,
+        .velocity = if (has_density) weighted_velocity / weighted_density else nearest_bracket,
+    };
+    return answer;
+}
+
+/// THE ROW AT `time` for `mixture`: the exact answer at every column's place (`answerAt`).
+pub fn computeRow(mixture: Mixture, time: f64, out_row: *Row) void {
+    for (0..columns) |column_index| {
+        const answer: PointAnswer = answerAt(mixture, time, columnX(column_index));
+        out_row.densities[column_index] = answer.density;
+        out_row.cumulatives[column_index] = answer.cumulative;
+        out_row.velocities[column_index] = answer.velocity;
+    }
+}
+
+/// THE PAIRS THROUGH A POINT (the plan's section 8, R3a; the explainer's Figure 2): every pair (x, e) whose straight
+/// line passes through (t, z) - (1 - t) x + t e = z - weighed by how likely it is to pass there: the posterior of x
+/// given z_t = z. Atom by atom, its share r_a - its weight times its path's density at z, as `answerAt` weighs the
+/// atoms, over their sum - and its data end, the atom's posterior mean,
+///
+///     x_a = mu_a + (1 - t) sigma_d^2 (z - (1 - t) mu_a) / S_t^2
+///
+/// its noise end e_a = (z - (1 - t) x_a) / t, its slope e_a - x_a = (z - x_a) / t. The slope is straight in x, so
+/// the shares' average of the slopes is the posterior's: E[e - x | z_t = z] = v(z, t), flow matching's definition
+/// pair by pair - a second road to `answerAt`'s velocity. The atoms stay in their order, and so do their data ends:
+/// x_a rises with mu_a, at t^2 / S_t^2. Where no atom is in reach, the nearest one alone. The time must be past 0: at
+/// t = 0 every noise passes through z, and its pairs say nothing.
+pub const PairsThrough = struct {
+    time: f64,
+    place: f64,
+    shares: [target.sample_count]f64,
+    data_xs: [target.sample_count]f64,
+
+    /// The noise end of the pair through the point from `data_x`.
+    pub fn noiseEnd(pairs: *const PairsThrough, data_x: f64) f64 {
+        return (pairs.place - (1.0 - pairs.time) * data_x) / pairs.time;
+    }
+
+    /// The pairs' average slope, e - x, each by its share: the velocity at the point.
+    pub fn averageSlope(pairs: *const PairsThrough) f64 {
+        var slope_sum: f64 = 0.0;
+        for (pairs.shares, pairs.data_xs) |share, data_x| {
+            slope_sum += share * (pairs.noiseEnd(data_x) - data_x);
+        }
+        return slope_sum;
+    }
+
+    /// THE DATA END AT A SHARE of the pairs from below, `share_below` in (0, 1): the first atom whose cumulative share
+    /// reaches it - the posterior's quantile, for the lines the probe draws.
+    pub fn quantileDataX(pairs: *const PairsThrough, share_below: f64) f64 {
+        var cumulative_share: f64 = 0.0;
+        var last_with_share: usize = 0;
+        for (pairs.shares, 0..) |share, atom_index| {
+            const has_share: bool = share > 0.0;
+            if (!has_share) {
+                continue;
+            }
+            last_with_share = atom_index;
+            cumulative_share += share;
+            const reaches_share: bool = cumulative_share >= share_below;
+            if (reaches_share) {
+                return pairs.data_xs[atom_index];
+            }
+        }
+        return pairs.data_xs[last_with_share];
+    }
+};
+
+/// THE PAIRS THROUGH (`time`, `place`) for `mixture`, into `out_pairs` (`PairsThrough`).
+pub fn pairsThrough(
+    mixture: Mixture,
+    time: f64,
+    place: f64,
+    out_pairs: *PairsThrough,
+) void {
+    const time_is_past_zero: bool = time > 0.0;
+    assertf(time_is_past_zero, @src(), "the pairs through a point at t = {d}: every noise passes there", .{time});
+    out_pairs.* = .{ .time = time, .place = place, .shares = @splat(0.0), .data_xs = @splat(0.0) };
+    const spread: f64 = pathSpread(time);
+    const data_share: f64 = 1.0 - time;
+    const posterior_gain: f64 = data_share * Mixture.atom_width * Mixture.atom_width / (spread * spread);
+    var share_sum: f64 = 0.0;
+    var nearest_in_spreads: f64 = inf(f64);
+    var nearest_atom: usize = 0;
+    for (mixture.weights, &out_pairs.shares, &out_pairs.data_xs, 0..) |weight, *share, *data_x, atom_index| {
+        const atom_x: f64 = target.sampleX(atom_index);
+        const path_center: f64 = data_share * atom_x;
+        data_x.* = atom_x + posterior_gain * (place - path_center);
+        const has_weight: bool = weight > 0.0;
+        if (!has_weight) {
+            continue;
+        }
+        const standardised: f64 = (place - path_center) / spread;
+        const distance_in_spreads: f64 = @abs(standardised);
+        if (distance_in_spreads < nearest_in_spreads) {
+            nearest_in_spreads = distance_in_spreads;
+            nearest_atom = atom_index;
+        }
+        const is_in_reach: bool = distance_in_spreads <= reach_in_spreads;
+        if (is_in_reach) {
+            share.* = weight * target.normalDensity(standardised);
+            share_sum += share.*;
+        }
+    }
+    const has_shares: bool = share_sum > 0.0;
+    if (!has_shares) {
+        out_pairs.shares[nearest_atom] = 1.0;
+        return;
+    }
+    for (&out_pairs.shares) |*share| {
+        share.* /= share_sum;
     }
 }
 
@@ -200,7 +318,13 @@ pub const Tables = struct {
     /// T(e) = F_0^-1(Phi(e)) - the one increasing map that turns the noise into the drawing, and in one dimension
     /// the optimal one for any convex cost. The exact flow lands every particle there. F_0 is the last row's.
     pub fn transportMap(tables: *const Tables, noise_x: f64) f64 {
-        return quantileOfRow(&tables.rows[step_rows], target.normalCumulative(noise_x));
+        return tables.landingOfRank(target.normalCumulative(noise_x));
+    }
+
+    /// WHERE A PARTICLE OF `rank` LANDS: the t = 0 row's quantile there - the end of its path, wherever on it it
+    /// stands (the probe's chord, `transportMap` from the noise).
+    pub fn landingOfRank(tables: *const Tables, rank: f64) f64 {
+        return quantileOfRow(&tables.rows[step_rows], rank);
     }
 
     /// THE FLOW MATCHING LOSS's FLOOR (the plan's 1.7), E (e - x)^2 - E_t E_(z ~ p_t) v^2: 1 + E x^2, less the time

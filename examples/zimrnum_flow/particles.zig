@@ -1,5 +1,5 @@
-//! examples/zimrnum_flow/falling.zig - THE FALL (`src/notes/zimrnum_flow_plan.md`, 4.6): particles drawn from the
-//! noise at t = 1 and carried down the board to the drawing at t = 0 in K steps of 1/K - each along the instant's
+//! examples/zimrnum_flow/particles.zig - THE CLOUD (`src/notes/zimrnum_flow_plan.md`, 4.6): particles drawn from the
+//! noise at t = 1 and carried across the board to the drawing at t = 0 in K steps of 1/K - each along the instant's
 //! velocity (Euler) or along the average velocity over the step (a jump), as the field says - and their landings
 //! kept, each beside the noise it started from, for the bins, the map and the readouts. Pure: the page says what time
 //! it is, and which field. In the papers' convention (exact.zig's header): a step back in time from t to t - 1/K takes
@@ -12,19 +12,20 @@ const target = @import("target.zig");
 
 const Random = std.Random;
 const sortSlice = std.mem.sort;
+const assertf = zm.assertf;
 const clamp = zm.clamp;
 const float64 = zm.float64;
 const sqrt = zm.sqrt;
 
-/// Particles in the air at once: a steady stream, each falling for `fall_seconds`.
+/// Particles in the air at once: a steady stream, each crossing the board in `crossing_seconds`.
 pub const particle_count: usize = 2000;
-pub const fall_seconds: f64 = 2.5;
+pub const crossing_seconds: f64 = 2.5;
 /// Landings kept: the newest `landing_capacity`, each new one over the oldest.
 pub const landing_capacity: usize = 4096;
-/// A particle more than this many falls behind the clock - the page paused, a tab hidden - starts afresh rather than
-/// taking every step it missed: from fresh noise, but at its old place in the stream, so that the particles still
-/// fall one after another rather than all at once.
-const falls_behind_to_skip: f64 = 2.0;
+/// A particle more than this many crossings behind the clock - the page paused, a tab hidden - starts afresh rather
+/// than taking every step it missed: from fresh noise, but at its old place in the stream, so that the particles still
+/// start one after another rather than all at once.
+const crossings_behind_to_skip: f64 = 2.0;
 
 /// THE SAMPLER's STEP COUNTS, K: the powers of two from 1 to 64 - each divides the tables' 64 step rows, so every
 /// step starts on a row.
@@ -44,7 +45,7 @@ pub const Steps = enum(u3) {
 
 /// A ROW OF VALUES OVER THE EXACT TABLES' COLUMNS READ AT x, straight between the two columns around it - past the
 /// board, its edge column's.
-fn readColumns(values: *const [exact.columns]f64, x: f64) f64 {
+pub fn readColumns(values: *const [exact.columns]f64, x: f64) f64 {
     const last_column: f64 = float64(exact.columns - 1);
     const position: f64 = clamp((x - exact.columnX(0)) / exact.column_spacing, 0.0, last_column);
     const left_column: usize = @min(zm.floori(usize, position), exact.columns - 2);
@@ -65,7 +66,7 @@ pub const StepField = struct {
     }
 
     /// WHERE STEP `step_index` TAKES A PARTICLE STARTING AT `start_x`: a step of 1/K back in time, from t_k to
-    /// t_k - 1/K, takes z to z - v / K - the velocity is dz/dt, and the time runs down.
+    /// t_k - 1/K, takes z to z - v / K - the velocity is dz/dt, and the time runs back.
     pub fn stepEnd(field: *const StepField, step_index: usize, start_x: f64) f64 {
         const step_velocity: f64 = field.velocityAt(step_index, start_x);
         return start_x - step_velocity / float64(field.step_count);
@@ -89,14 +90,14 @@ pub const Particle = struct {
     step_end_x: f64,
 
     /// WHERE the particle IS at `now_seconds`, for drawing - null before it starts - its time running from 1 at its
-    /// start down to 0 at its landing. Between two steps it is on the straight line from one to the next: at 64 steps
+    /// start to 0 at its landing. Between two steps it is on the straight line from one to the next: at 64 steps
     /// a curve, at one a single straight jump.
     pub fn boardPoint(
         particle: *const Particle,
         step_count: usize,
         now_seconds: f64,
     ) ?BoardPoint {
-        const progress: f64 = (now_seconds - particle.start_seconds) / fall_seconds;
+        const progress: f64 = (now_seconds - particle.start_seconds) / crossing_seconds;
         const has_started: bool = progress >= 0.0;
         if (!has_started) {
             return null;
@@ -146,44 +147,64 @@ fn launch(
     };
 }
 
-/// THE FALL: the particles and their landings.
-pub const Fall = struct {
+/// THE SAMPLER's PATH FROM `start_x` (the plan's section 8, R3b; the explainer's Figure 3): where the dots' own steps
+/// (`StepField.stepEnd`) take a particle that starts there at t = 1, into `out_vertices` - K + 1 of them, the start
+/// first, vertex k at t = 1 - k / K. Under Euler at one step the path runs straight to the drawing's mean; under jumps
+/// its vertices sit on the exact path of its rank at every K.
+pub fn samplerPath(
+    field: *const StepField,
+    start_x: f64,
+    out_vertices: []BoardPoint,
+) void {
+    const step_count: usize = field.step_count;
+    const has_room: bool = out_vertices.len == step_count + 1;
+    assertf(has_room, @src(), "a path of {d} steps into room for {d} vertices", .{ step_count, out_vertices.len });
+    out_vertices[0] = .{ .time = 1.0, .x = start_x };
+    for (0..step_count) |step_index| {
+        const step_end_time: f64 = 1.0 - float64(step_index + 1) / float64(step_count);
+        const step_end_x: f64 = field.stepEnd(step_index, out_vertices[step_index].x);
+        out_vertices[step_index + 1] = .{ .time = step_end_time, .x = step_end_x };
+    }
+}
+
+/// THE CLOUD: the particles and their landings - the dots on the board.
+pub const Cloud = struct {
     particles: [particle_count]Particle,
     landings: Landings,
 
-    /// START AFRESH: every particle's start spread over the next fall, so the stream is steady from its first second,
-    /// and the landings emptied - they belong to another field, or to another K.
+    /// START AFRESH: every particle's start spread over the next crossing, so the stream is steady from its first
+    /// second, and the landings emptied - they belong to another field, or to another K.
     pub fn restart(
-        fall: *Fall,
+        cloud: *Cloud,
         field: *const StepField,
         random: Random,
         now_seconds: f64,
     ) void {
-        for (&fall.particles, 0..) |*particle, particle_index| {
-            const stagger: f64 = fall_seconds * float64(particle_index) / float64(particle_count);
+        for (&cloud.particles, 0..) |*particle, particle_index| {
+            const stagger: f64 = crossing_seconds * float64(particle_index) / float64(particle_count);
             launch(particle, field, random, now_seconds + stagger);
         }
-        fall.landings.clear();
+        cloud.landings.clear();
     }
 
     /// ADVANCE TO `now_seconds`: each particle takes every step it has reached, its next step's end read from `field`;
-    /// past its last step it lands - its noise and landing kept - and starts again from new noise one fall later.
+    /// past its last step it lands - its noise and landing kept - and starts again from new noise one crossing later.
     pub fn advance(
-        fall: *Fall,
+        cloud: *Cloud,
         field: *const StepField,
         random: Random,
         now_seconds: f64,
     ) void {
         const step_count: f64 = float64(field.step_count);
-        for (&fall.particles) |*particle| {
-            const falls_behind: f64 = (now_seconds - particle.start_seconds) / fall_seconds;
-            const is_far_behind: bool = falls_behind > falls_behind_to_skip;
+        for (&cloud.particles) |*particle| {
+            const crossings_behind: f64 = (now_seconds - particle.start_seconds) / crossing_seconds;
+            const is_far_behind: bool = crossings_behind > crossings_behind_to_skip;
             if (is_far_behind) {
-                const skipped_falls: f64 = @floor(falls_behind);
-                launch(particle, field, random, particle.start_seconds + fall_seconds * skipped_falls);
+                const skipped_crossings: f64 = @floor(crossings_behind);
+                launch(particle, field, random, particle.start_seconds + crossing_seconds * skipped_crossings);
             }
             while (true) {
-                const reached_step: f64 = step_count * (now_seconds - particle.start_seconds) / fall_seconds;
+                const reached_step: f64 = step_count * (now_seconds - particle.start_seconds) / crossing_seconds;
                 const has_finished_step: bool = reached_step >= float64(particle.step_index + 1);
                 if (!has_finished_step) {
                     break;
@@ -192,8 +213,8 @@ pub const Fall = struct {
                 particle.step_start_x = particle.step_end_x;
                 const has_landed: bool = particle.step_index >= field.step_count;
                 if (has_landed) {
-                    fall.landings.add(particle.noise, particle.step_start_x);
-                    launch(particle, field, random, particle.start_seconds + fall_seconds);
+                    cloud.landings.add(particle.noise, particle.step_start_x);
+                    launch(particle, field, random, particle.start_seconds + crossing_seconds);
                     continue;
                 }
                 particle.step_end_x = field.stepEnd(particle.step_index, particle.step_start_x);
@@ -218,7 +239,7 @@ fn eulerFieldFromExact(
 }
 
 /// THE EXACT FIELD FOR K JUMPS: step k's average velocity at each column, (z - landing) K, the landing the exact jump
-/// F_(t_(k+1))^-1(F_(t_k)(z)) from t_k down to t_(k+1) = t_k - 1/K - the slope of the chord of the true path over
+/// F_(t_(k+1))^-1(F_(t_k)(z)) from t_k back to t_(k+1) = t_k - 1/K - the slope of the chord of the true path over
 /// the step (the plan's 1.5), so that `StepField.stepEnd` lands on the path.
 fn jumpFieldFromExact(
     tables: *const exact.Tables,
@@ -293,8 +314,8 @@ fn distanceToDrawing(sorted_xs: []const f64, end_row: *const exact.Row) f64 {
 /// READ THE LANDINGS against the exact answer, into `out_readout`: the drawing's quantiles and its cumulative F_0 are
 /// the exact t = 0 row's, and each noise's rank is Phi in closed form. The map's gap is taken in rank, not in x: where
 /// the drawing has an empty stretch, T jumps across it, and a landing just past the jump - a noise a hair from where
-/// the jump falls - is off by the whole stretch in x but by almost nothing in rank. (Read in x with T straight between
-/// columns, the one column across two bumps' gap alone gives a perfect fall a gap of about 0.08, worked out by hand.)
+/// the jump lands - is off by the whole stretch in x but by almost nothing in rank. (Read in x with T straight between
+/// columns, the one column across two bumps' gap alone gives perfect landings a gap of about 0.08, worked out by hand.)
 /// `scratch` holds the landings sorted. Only the t = 0 row is read: it must be fresh.
 pub fn readLandings(
     landings: *const Landings,
@@ -331,7 +352,7 @@ pub fn readLandings(
 }
 
 /// THE NOISE FLOOR OF W1 (the plan's 4.7): the distance to the drawing of `landing_capacity` true draws of it, each the
-/// exact t = 0 row's quantile at a uniform share - what a perfect fall reads, give or take: one set of draws strays
+/// exact t = 0 row's quantile at a uniform share - what perfect landings read, give or take: one set of draws strays
 /// from another by tens of percent. `scratch` holds the draws sorted.
 pub fn noiseFloor(
     tables: *const exact.Tables,

@@ -1,0 +1,55 @@
+// THE TWELFTH NIGHT (48 HOURS), LANE G, RUN 3 - THE MEAN FLOW WITH THE GOAL's GAIN, TWELVE TIMES LONGER.
+// Simon, Dec 9, 20:50: "Make a run that will last 48 hours. Make as many small ablations as you think will be
+// interesting to look at... Have some runs that you think will need more time take more time." - the
+// eleventh night's recipes, its long runs made longer and four ablations added (twelfth_night/README).
+// Simon, Dec 9: "At 22h we will launch a big 30 hour training run, that you can use to learn as much as
+// possible about what works and what does not work".
+// The mean flow's third hour (laptop/lt9_chunk_mean_flow_gain_hour.zon: one jump a chunk, the goal's gain a
+// column, the funnel on a quarter of the windows) at 480,000 updates in place of 40,000. From nothing.
+// THE QUESTION: the hour left the mean flow 3.5 times faster to sample than the plain flow and no worse - does
+// more training bring its slip toward the takes' (0.78 cm a frame raw against their 0.036; by the toes' height 3.2
+// times theirs) and its get-ups from simulated falls past 18 of 24 (L5's bar; the hour's 15)?
+// THE NUMBERS: its curve every half hour, its 24 rollouts by T3, its get-ups' probes - beside the hour's
+// (meanflow_dec9/03_mean_flow_gain).
+// THE BAR: L5's kinematic half - 18 of 24 rise as their bars ask from simulated falls.
+// ITS LENGTH BY COUNT: 240,000 updates of the chunk autoencoder, then 240,000 of the flow - five to six hours
+// on the GPU alone; its hours, 8, a guard.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 13,
+                .updates = 480000,
+                .curve_minutes = 30,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .space = .chunk_code,
+                .network = .{ .mean_flow = true, .euler_steps = 1, .goal_gain_column = true, .goal_guidance = 2.5 },
+                .funnel = .{ .share = 0.25 },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+}

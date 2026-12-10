@@ -3244,6 +3244,8 @@ test "robotgpu: a world commanded by pose, given a tracker's decisions re-expres
     defer geno.deinit();
     var model: robot.Model = geno.model;
     model.opt.solver.algorithm = .newton;
+    // Forty decisions, though they take 19 s in Debug under the quick tier's load: at 20 (T2b, Dec 9) the floor's
+    // order turned - the ramp's bodies 9.08 mm from the tracker's, a held mean's 7.41; its joints 2.4 degrees, 2.0.
     const decision_count: u32 = 40;
     const physics_steps: u32 = 2;
     const frame_count: u32 = (decision_count + 1) * physics_steps + 1;

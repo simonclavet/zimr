@@ -8524,9 +8524,11 @@ pub fn build(b: *std.Build) void {
         .{
             // Draw a density and watch the noise flow into it: the exact flow matching field in closed form, then
             // counting, then the GPU learning kit's flow matching and mean flow (src/notes/zimrnum_flow_plan.md).
-            // Since S2b the network trains on the GPU; the CPU's job comes at S2c, the mean flow at S3.
+            // Since S2b the network trains on the GPU; since S2c its job - the same training on the kit's CPU twin,
+            // `examples/zimrnum_flow/kernels.zig` - is built into a kernel wasm for the workers. The mean flow at S3.
             .name = "zimrnum_flow",
             .title = "zimr - zimrnum flow",
+            .job_kernels = true,
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -10084,6 +10086,24 @@ pub fn build(b: *std.Build) void {
             const flow_network_test_step: *Step = steps.check(check.step_name, check.description, check_place);
             flow_network_test_step.dependOn(&flow_network_test_run.step);
         }
+        // test-zimrnum-flow-job: the page's job (`examples/zimrnum_flow/kernels.zig`, S2c) against its trainer on the
+        // kit's twin, bit for bit, and chained against one long job (`examples/zimrnum_flow/kernels_tests.zig`) -
+        // from the same modules, as test-zimrnum-fit is.
+        const flow_job_test_mod: *Module = flow_network_modules.kernelsModule(
+            b,
+            b.path("examples/zimrnum_flow/kernels_tests.zig"),
+        );
+        const flow_job_test: *Compile = b.addTest(.{ .root_module = flow_job_test_mod });
+        if (test_filter) |filter| {
+            flow_job_test.filters = b.allocator.dupe([]const u8, &.{filter}) catch @panic("OOM");
+        }
+        const flow_job_test_run: *Run = b.addRunArtifact(flow_job_test);
+        const flow_job_test_step: *Step = steps.check(
+            "test-zimrnum-flow-job",
+            "zimrnum_flow's job against its trainer on the GPU learning kit's CPU twin, bit for bit",
+            .{ .tier = .quick_tests },
+        );
+        flow_job_test_step.dependOn(&flow_job_test_run.step);
     }
 
     // goban-arena: two settings of goban's computer opponent play each other - the `arena:` tests at the end of
@@ -11074,9 +11094,21 @@ pub fn build(b: *std.Build) void {
             //
             // * The lab's root is spread the same way: it runs on its own, outside the family's binary, and as long -
             // 495 tests, a minute in Debug in one process (Dec 3, `test-times`).
+            //
+            // * And the roots that run long since the quick tier builds Debug (D11), measured Dec 8 in one process
+            // each: codecs 50.3 s, sound 33.2 s, robotgpu_tests 25.4 s, zimrnum 23.1 s - spread, each as long as its
+            // slowest test.
             const is_lab: bool = eql(u8, root, "src/robot_lab.zig");
+            const long_in_debug = [_][]const u8{
+                "src/codecs.zig",
+                "src/sound.zig",
+                "src/robotgpu_tests.zig",
+                "src/zimrnum.zig",
+            };
+            const runs_long_in_debug: bool = isListed(&long_in_debug, root);
             const robot_family: bool = aggregated_elsewhere or eql(u8, root, "src/robot_tests.zig") or is_lab;
-            const shards: u32 = if (train_chunk or !robot_family) 1 else @max(1, test_shards);
+            const spread: bool = robot_family or runs_long_in_debug;
+            const shards: u32 = if (train_chunk or !spread) 1 else @max(1, test_shards);
             // Every test runs in its own file's root (`owned_stems`): this binary leaves out every other owned file's
             // tests - the union keeps its members'.
             const is_union: bool = eql(u8, root, "src/robot_tests.zig");
@@ -11166,15 +11198,21 @@ pub fn build(b: *std.Build) void {
         });
         t.use_llvm = fastTestsLlvm(llvm_option, fast_tests_optimize, native_target);
         const engine_shards: u32 = if (train_chunk) 1 else @max(1, test_shards);
+        // Every owned file's tests left to its own root's binary (`owned_stems`), as every fast run leaves them. Until
+        // Dec 9 the engine's binary left nothing out: its `refAllDecls` reached tests no owner's binary had - leaving
+        // out `codecs.` and `spv2wgsl.` dropped 53 tests on Dec 6 (`codecs.png`, `.rectpack`, `.code_point`, `.jpeg`,
+        // `.obj`, `.gif`; `spv2wgsl.wgsl_check`), so it ran 923 of its 2,543 tests a second time, 149.8 s of them in
+        // Debug. Those two files' own binaries reach their namespaces' tests now (their `test {}` blocks).
+        var engine_skip_prefixes: ArrayList([]const u8) = .empty;
+        for (owned_stems.items) |owned_stem| {
+            engine_skip_prefixes.append(b.allocator, b.fmt("{s}.", .{owned_stem})) catch @panic("OOM");
+        }
         const engine_run_wiring: FastRunWiring = .{
             .shards = engine_shards,
             .timing = test_timing,
             .filter = test_filter,
             .train_chunk = false,
-            // Nothing left out: `src/tests.zig`'s `refAllDecls` reaches tests the owning roots' binaries never include
-            // - leaving out `codecs.` and `spv2wgsl.` here dropped 53 tests on Dec 6 (`codecs.png`, `.rectpack`,
-            // `.code_point`, `.jpeg`, `.obj`, `.gif`; `spv2wgsl.wgsl_check`) that ran nowhere else.
-            .skip_prefixes = &.{},
+            .skip_prefixes = engine_skip_prefixes.items,
             // The engine's binary reads no `slow_tests`: its runs are the same with them on.
             .slow = false,
         };

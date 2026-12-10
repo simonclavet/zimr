@@ -480,8 +480,13 @@ tests by default since Oct 31 - one learning test took 167 of its 204 s and is a
   family ran 131 of codecs' tests (27 s), all of which `test-codecs` runs. Since Dec 6 every test runs in ONE fast
   binary, its own file's root (the robot union for the union's members): build.zig's `owned_stems` gives every other
   fast run a `--skip-prefix=<stem>.` for it - `test-times` had found 1,740 of 5,518 test runs repeating another
-  binary's. NOT the engine's binary (`src/tests.zig`): its `refAllDecls` reaches tests the owning roots never include,
-  and leaving out `codecs.` and `spv2wgsl.` there dropped 53 tests that ran nowhere else.
+  binary's. The engine's binary (`src/tests.zig`) too since Dec 9: its `refAllDecls` had reached tests the owning
+  roots never included - codecs' nested namespaces (`png`, `gif`, `jpeg`...) and spv2wgsl's `wgsl_check`, 53 tests
+  that ran nowhere else when it first left them out (Dec 6) - so it ran 923 of its 2,543 tests a second time. Those
+  roots reach them now (a `test {}` block in each file). ★ A NAMESPACE's TESTS RUN ONLY WHERE SOMETHING REFERS TO IT:
+  a root file holding `pub const x = struct { test ... }` refers to `x` from a `test {}` block, or its tests run in no
+  binary once the engine leaves that file's prefix out. Checked by comparing every binary's test names before and
+  after (`test-times`' files): 3,821 then 3,823, none lost.
 * **One suite holds the others - until Dec 6.** `test-robot_track_resident_tests` held every test of robot_lab,
   robot_latent_kit_tests, robot_latent and the files they reach (634 tests), and running `test-robot_lab` and
   `test-robot_latent_kit_tests` beside it ran 195 s of tests a second time. Now each `test-<stem>` runs its own file's

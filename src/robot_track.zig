@@ -493,6 +493,63 @@ pub fn local(state: State, root: usize, out: []f32) void {
     writeVecAt(out, up_at, rotate(to_local, vec(0, 0, 1)));
 }
 
+/// THE STATE's FEATURES' GRADIENT TAKEN BACK (`local`, backward): the road from a network that reads the state - a
+/// critic's value - to the bodies, as `rbt.superMimicTrackingBackward` is the reward's. `features_gradient` holds the
+/// gradient of something with respect to each number `local` writes, laid as `local` lays them (`localSize`); its
+/// gradient with respect to every body's state is written to `sink` (`rbt.requireTrackingGradientSink`), from where
+/// `rbt.bodyStatesBackward` takes it to the joints: positions, velocities and angular velocities in the world's axes,
+/// rotations as turns on the left. Each body's features by `rbt.localBodyBackward`; the root takes besides what every
+/// body's features owe its pose, and what the world's up seen from it owes its rotation - (R^T g) x z, the up being
+/// R z with R the root's rotation undone.
+pub fn localBackward(
+    comptime Sink: type,
+    state: State,
+    root: usize,
+    features_gradient: []const f32,
+    sink: Sink,
+) void {
+    comptime rbt.requireTrackingGradientSink(Sink);
+    assertf(features_gradient.len == localSize(state.bodies()), @src(), "localBackward wants {d} numbers, got {d}", .{
+        localSize(state.bodies()),
+        features_gradient.len,
+    });
+    assertf(root > 0 and root < state.bodies(), @src(), "root body {d} is not a character body", .{root});
+    const to_local: Quat = conjugate(state.rotations[root]);
+    const origin: Vec = state.positions[root];
+    const layout: rbt.LocalLayout = .of(@intCast(state.bodies()));
+    var root_position: Vec = vec_zero;
+    var root_rotation: Vec = vec_zero;
+    for (1..state.bodies()) |b| {
+        const index: usize = b - 1;
+        const gradient: rbt.LocalBody = .{
+            .position = readVecAt(features_gradient, 3 * index),
+            .rotation = features_gradient[layout.rotations_at + 6 * index ..][0..6].*,
+            .velocity = readVecAt(features_gradient, layout.velocities_at + 3 * index),
+            .angular = readVecAt(features_gradient, layout.angular_at + 3 * index),
+            .height = features_gradient[layout.heights_at + index],
+        };
+        const taken: rbt.LocalBodyGradient = rbt.localBodyBackward(
+            to_local,
+            origin,
+            state.positions[b],
+            state.rotations[b],
+            state.velocities[b],
+            state.angular[b],
+            gradient,
+        );
+        sink.addPosition(b, taken.position);
+        sink.addRotation(b, taken.rotation);
+        sink.addVelocity(b, taken.velocity);
+        sink.addAngular(b, taken.angular);
+        root_position += taken.root_position;
+        root_rotation += taken.root_rotation;
+    }
+    const up_gradient: Vec = rotate(state.rotations[root], readVecAt(features_gradient, layout.up_at));
+    root_rotation += cross(up_gradient, vec(0, 0, 1));
+    sink.addPosition(root, root_position);
+    sink.addRotation(root, root_rotation);
+}
+
 /// Two axes back to a rotation (`zm.fromTwoAxis`): one definition for the learners and the device.
 pub const fromTwoAxis = zm.fromTwoAxis;
 
@@ -11254,6 +11311,128 @@ test "robot_track: local is blind to where you stand and which way you face - an
     });
     try expect(worst_invariant < 1.0e-5);
     try expect(weakest_control > 0.1);
+}
+
+/// A gradient sink for a test (`rbt.requireTrackingGradientSink`): each body's gradients added up, in the world's axes.
+const BodyGradients = struct {
+    positions: []Vec,
+    rotations: []Vec,
+    velocities: []Vec,
+    angular: []Vec,
+
+    pub fn addPosition(self: *BodyGradients, body: usize, v: Vec) void {
+        self.positions[body] += v;
+    }
+
+    pub fn addRotation(self: *BodyGradients, body: usize, v: Vec) void {
+        self.rotations[body] += v;
+    }
+
+    pub fn addVelocity(self: *BodyGradients, body: usize, v: Vec) void {
+        self.velocities[body] += v;
+    }
+
+    pub fn addAngular(self: *BodyGradients, body: usize, v: Vec) void {
+        self.angular[body] += v;
+    }
+};
+
+/// The weighted sum of a state's features, `weights . local(state)`, in f64 - what `localBackward`'s test
+/// differentiates.
+fn weightedFeatures(
+    state: State,
+    root: usize,
+    weights: []const f32,
+    features: []f32,
+) f64 {
+    local(state, root, features);
+    var total: f64 = 0;
+    for (weights, features) |weight, feature| {
+        total += @as(f64, weight) * feature;
+    }
+    return total;
+}
+
+test "robot_track: the features' backward - each body's and the root's gradient against central differences" {
+    // Five bodies - the world, a root, three more - in random poses and motion, the root among them turned and moved
+    // anywhere; random weights g on every feature. L = g . local(state) is differentiated by `localBackward` and by
+    // central differences in every body's position, velocity and angular velocity, and in a turn of its rotation on
+    // the left about each axis of the world - the root's too, which moves every other body's features. L is linear in
+    // the positions and the velocities (their differences exact but for rounding) and smooth in the rotations: a step
+    // of 1e-2 leaves the turns' differences some 1e-4 off, f32's rounding some 1e-5.
+    const gpa: Allocator = testing_allocator;
+    const body_count: usize = 5;
+    const root: usize = 1;
+    var state: State = try .init(gpa, body_count);
+    defer state.deinit(gpa);
+    var rng: Random.DefaultPrng = .init(37);
+    const random: Random = rng.random();
+    for (0..body_count) |b| {
+        const axis: Vec = normalize3(vec(random.floatNorm(f32), random.floatNorm(f32), random.floatNorm(f32)));
+        state.rotations[b] = quatFromNormAxisAngle(axis, 3.0 * random.float(f32));
+        state.positions[b] = vec(random.floatNorm(f32), random.floatNorm(f32), 1.0 + 0.3 * random.floatNorm(f32));
+        state.velocities[b] = vec(random.floatNorm(f32), random.floatNorm(f32), random.floatNorm(f32));
+        state.angular[b] = splat(2.0) * vec(random.floatNorm(f32), random.floatNorm(f32), random.floatNorm(f32));
+    }
+    const count: usize = localSize(body_count);
+    const weights: []f32 = try gpa.alloc(f32, 2 * count);
+    defer gpa.free(weights);
+    const features: []f32 = weights[count..];
+    for (weights[0..count]) |*weight| {
+        weight.* = random.floatNorm(f32);
+    }
+    const numbers: []Vec = try gpa.alloc(Vec, 4 * body_count);
+    defer gpa.free(numbers);
+    @memset(numbers, vec_zero);
+    var exact: BodyGradients = .{
+        .positions = numbers[0..body_count],
+        .rotations = numbers[body_count..][0..body_count],
+        .velocities = numbers[2 * body_count ..][0..body_count],
+        .angular = numbers[3 * body_count ..][0..body_count],
+    };
+    localBackward(*BodyGradients, state, root, weights[0..count], &exact);
+    const step: f32 = 1.0e-2;
+    var largest: f32 = 0;
+    var worst: f32 = 0;
+    for (1..body_count) |b| {
+        // An inline loop: a vector's lane is named at compile time.
+        inline for (0..3) |axis| {
+            var unit: Vec = vec_zero;
+            unit[axis] = 1.0;
+            const vector_kinds = [_]struct { values: []Vec, exact: []Vec }{
+                .{ .values = state.positions, .exact = exact.positions },
+                .{ .values = state.velocities, .exact = exact.velocities },
+                .{ .values = state.angular, .exact = exact.angular },
+            };
+            for (vector_kinds) |kind| {
+                const kept: Vec = kind.values[b];
+                kind.values[b] = kept + splat(step) * unit;
+                const above: f64 = weightedFeatures(state, root, weights[0..count], features);
+                kind.values[b] = kept - splat(step) * unit;
+                const below: f64 = weightedFeatures(state, root, weights[0..count], features);
+                kind.values[b] = kept;
+                const difference: f32 = @floatCast((above - below) / (2.0 * step));
+                largest = @max(largest, @abs(kind.exact[b][axis]));
+                worst = @max(worst, @abs(difference - kind.exact[b][axis]));
+            }
+            // A turn of the rotation on the left about the world's axis.
+            const kept_rotation: Quat = state.rotations[b];
+            state.rotations[b] = qmul(quatFromNormAxisAngle(unit, step), kept_rotation);
+            const turned_up: f64 = weightedFeatures(state, root, weights[0..count], features);
+            state.rotations[b] = qmul(quatFromNormAxisAngle(unit, -step), kept_rotation);
+            const turned_down: f64 = weightedFeatures(state, root, weights[0..count], features);
+            state.rotations[b] = kept_rotation;
+            const turn_difference: f32 = @floatCast((turned_up - turned_down) / (2.0 * step));
+            largest = @max(largest, @abs(exact.rotations[b][axis]));
+            worst = @max(worst, @abs(turn_difference - exact.rotations[b][axis]));
+        }
+    }
+    report.print("\n  localBackward: the largest gradient {d:.3}, the worst difference from it {e:.2}\n", .{
+        largest,
+        worst,
+    });
+    try expect(largest > 1.0);
+    try expect(worst < 2.0e-3 * largest);
 }
 
 test "robot_track: the integrator reproduces the simulator's next state" {

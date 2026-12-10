@@ -341,3 +341,38 @@ D7 THE DAY's ORDER - DECIDED (Simon, Dec 9: "Keep this order"): section 4's, A t
 - 16:25: SIMON: "Take a break. Put the system in a stable shape and push. And after that, do a zig build publish
   -Dmode=release". The tutorials' folds refilled and checked, everything committed to main and pushed, then the
   publish. The second gradient hour and the mean flow's run 3 run on by themselves, each ending near 17:20.
+- 17:25 to 17:35: THE SECOND GRADIENT HOUR AND THE MEAN FLOW's THREE HOURS READ (`nablamimic_plan.md` and
+  `robotgpu_plan.md`, their journals): the simulator's gradient reached SuperMimic's success on the four judged clips
+  at 17 minutes (0.98 at 60); the mean flow samples 3.5 times faster than the plain flow and moves as well.
+- 17:35: SIMON: "Continue working as much as possible until 22h. You can also continue working on the flow
+  visualization by telling the other chat to continue. I have put it under you. ... At 22h we will launch a big 30
+  hour training run, that you can use to learn as much as possible about what works and what does not work." The
+  flow visualization's chat told to go on through its plan's steps until 21:45 (a message queued for it, his words
+  quoted). The eleventh night prepared: `recipes/eleventh_night`, two lanes (`robotgpu_plan.md`'s journal, 18:00).
+- 18:00 to 18:45: THE ELEVENTH NIGHT MADE AND DRY-RUN (`robotgpu_plan.md`'s journal, 18:00, says the layout and what
+  preparing it found): two lanes, thirteen runs, every dry run green. The flow chat and the test chat told the night's
+  hours; both stop builds by 21:45. Beside it, D6's first two pieces - a critic's gradient to the joints - built,
+  tested, each mutation red (`nablamimic_plan.md`, 18:45).
+- THE ELEVENTH NIGHT's READING, for the morning (from `zig-out/windows/ninth`; no device, nothing trained):
+    `geno_trainer_night11_portable.exe --report=night11_cpu --control=01_gradient_long_plain` - lane C's eight runs
+        against its plain run at equal rounds: the training by iteration, the judge, the recovery probe (02's pushes)
+    `geno_trainer_night11.exe --report=night11_gpu_b --control=02_tracker_minute` - the foundation, the mean flow's
+        rollouts, the simulator's gradient on the takes
+    D5 (lane G's 00_world_model_cpu against lane C's 01_gradient_long_plain, started together, the CPU half and half):
+        their judge.csv rows at equal minutes - the scratchpad's `gradient_compare.py` reads two runs' consoles and
+        judges side by side
+    the tenth night's flow again (night11_gpu_a/01_states): `flow_judge --run=...` for KL4, its flow_page.zflow for
+        the phone
+    the GPU's log (night11_gpu_log.csv): the power cap's share of the samples
+- 18:45 to 19:10: D6, THE CRITIC FOR THE SIMULATOR's GRADIENT - EVERYTHING BUT ITS NETWORK (`nablamimic_plan.md`,
+  18:45, 19:10, 19:05): the condition's gradient to the joints (`localBackward`, `supertrackConditionBackward`); the
+  window valued at its end by a critic (`EndValues`); the critic's lambda-return targets (`valueTargets`). Each
+  checked against differences or by hand, each mutation red; lint, doc-sync, the quick tier green. The network
+  itself waits on Simon's choice. Not in the night's trainers (built at 17:48 and 17:52).
+- 19:10: A FRESH REVIEW OF THE GRADIENT LEARNER's CODE asked of a subagent before the night leans on it for 25 of
+  its run-hours (read only).
+- 19:10 to 19:50: THE FRESH REVIEW READ AND ACTED ON (`nablamimic_plan.md`, 19:35 and 19:45): a round wasted by one
+  broken character's NaN - fixed; the targets' rate guarded; a false bound corrected in the doc, the test and the
+  tutorial; the learner refuses planning and a flow actor beside the teacher; the regression in the choice's own
+  space added as an option and as lane C's run 9. Both trainers rebuilt (19:32 full, 19:41 portable) and both lanes
+  dry-run again.

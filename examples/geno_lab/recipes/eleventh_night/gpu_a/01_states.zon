@@ -1,0 +1,59 @@
+// THE TENTH NIGHT - THE STATES ASKED (Dec 8; Simon: "Yes activity label. Lets go with a drop down for dancing or being
+// on the ground and normal. Eventually we will have a desired velocity, but for now i want to control and choose to be
+// in one of these 3 states"; robotgpu_plan.md KL). The ninth night's A - the frame latent's flow in our form, on the
+// fourteen LAFAN1 takes beside the minute's and their mirror images, nothing else of ours - with every frame given the
+// state its body is in, in the flow's goal row: normal, on the ground, dancing (`body_states`; a dance take's every
+// frame dance, any other's the state its head next settles in from a second on). The goal is dropped from a fifth of
+// each batch's rows, so the one network roams free unasked and holds a state asked. From nothing (robotgpu_plan.md
+// V64).
+// WHY: A goes down from walks and runs - one frame before cannot tell a walk take's walking from a get-up take's
+// walking before its fall (the flow plan's journal, Dec 8: 49% of its frames in get-up poses against the takes' 27
+// from the same starts, drift in 9 of 24 against their 17).
+// THE QUESTION: asked a state, does the flow hold it - and go down when asked the ground, and get up when asked normal
+// again?
+// THE NUMBERS: its 24 rollouts of 60 s asked in fours (`flow_states.csv`): free; normal held; dance held; normal, then
+// the ground from 20 s, then normal from 40 s. The judge's KL4 (`flow_judge`): each asked stretch reached within 6 s
+// and held at 70% of its points - upright, the head over 1.3 m; down, under 0.8 m; dancing, nearest a dance take. And
+// T3 to T5 as the ninth night's, the free rollouts against its A.
+// THE BAR: KL4 - the normal rollouts never down, the dance ones dancing, the switching ones down and up again; then
+// T7, Simon's eye on the phone.
+// ITS LENGTH BY THE CLOCK (E10 since Dec 8: the count planned again at every progress line from the updates' own
+// time, so the phase ends with its hours): 7 h of training, then the rollouts and the get-up probes - some 7.5 h.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true, .speed_range = 0.2 },
+        .reference = .{
+            .source = .kinematic_flow,
+            .flow = .{
+                .hours = 7,
+                .then = .stop,
+                .rollouts = 24,
+                .noise = .{ .lock_release = 0.2 },
+                .timescale_spread = 0,
+                .fall_takes = .{ .count = 0 },
+                .body_states = .{ .on = true },
+            },
+        },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+        },
+    },
+    .learner = .{ .supertrack = .{ .characters = 1024, .physics = .device } },
+}

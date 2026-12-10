@@ -10653,6 +10653,67 @@ pub fn localBody(
     return local_body;
 }
 
+/// WHAT ONE BODY's FEATURES OWE ITS STATE AND THE ROOT's POSE (`localBodyBackward`): the gradients of the body's
+/// position, velocity and angular velocity, in the world's axes; of its rotation, as the change per radian of a turn
+/// applied on the left, in the world's axes; and of the root's position and rotation, alike.
+pub const LocalBodyGradient = struct {
+    position: Vec,
+    rotation: Vec,
+    velocity: Vec,
+    angular: Vec,
+    root_position: Vec,
+    root_rotation: Vec,
+};
+
+/// ONE BODY's FEATURES' GRADIENT TAKEN BACK (`localBody`, backward). `gradient` holds the gradient of something with
+/// respect to each of the body's features, laid as the features are (`LocalBody`); the rest are `localBody`'s
+/// arguments. With R the root's rotation undone (`to_local`), every feature but the height is R x for a vector x in
+/// the world - the body's offset from the root, its x and y axes (the two columns of `twoAxis`), its velocity, its
+/// angular velocity - and for each
+///
+///     x takes                 R^T g               (R^T undoes R)
+///     a turn d of the root    (R^T g) x x         (as the root turns by d, R x moves by R (x x d))
+///
+/// The offset is the position less the root's: the root's position takes minus what the body's takes. An axis a of
+/// the body moves with a turn d of the body itself as d x a: the body's turn takes a x (R^T g). The height is the
+/// position's own z.
+///
+/// Worked, the root itself: its offset is zero and its two axes are R's own columns' undoing, the identity's - its
+/// position takes g and gives back -g, its turn takes a x (R^T g) as the body and (R^T g) x a as the root: nothing
+/// is owed by features that never move.
+pub fn localBodyBackward(
+    to_local: Quat,
+    origin: Vec,
+    position: Vec,
+    rotation: Quat,
+    velocity: Vec,
+    angular: Vec,
+    gradient: LocalBody,
+) LocalBodyGradient {
+    const to_world: Quat = conjugate(to_local);
+    const offset: Vec = position - origin;
+    const x_axis: Vec = rotate(rotation, vec(1, 0, 0));
+    const y_axis: Vec = rotate(rotation, vec(0, 1, 0));
+    const offset_gradient: Vec = rotate(to_world, gradient.position);
+    const axes: [6]f32 = gradient.rotation;
+    const x_axis_gradient: Vec = rotate(to_world, vec(axes[0], axes[1], axes[2]));
+    const y_axis_gradient: Vec = rotate(to_world, vec(axes[3], axes[4], axes[5]));
+    const velocity_gradient: Vec = rotate(to_world, gradient.velocity);
+    const angular_gradient: Vec = rotate(to_world, gradient.angular);
+    const root_turn_by_offset: Vec = cross(offset_gradient, offset);
+    const root_turn_by_axes: Vec = cross(x_axis_gradient, x_axis) + cross(y_axis_gradient, y_axis);
+    const root_turn_by_motion: Vec = cross(velocity_gradient, velocity) + cross(angular_gradient, angular);
+    const taken: LocalBodyGradient = .{
+        .position = offset_gradient + vec(0, 0, gradient.height),
+        .rotation = cross(x_axis, x_axis_gradient) + cross(y_axis, y_axis_gradient),
+        .velocity = velocity_gradient,
+        .angular = angular_gradient,
+        .root_position = -offset_gradient,
+        .root_rotation = root_turn_by_offset + root_turn_by_axes + root_turn_by_motion,
+    };
+    return taken;
+}
+
 /// How many numbers robot_track's `local` writes for a model of `bodies` bodies: per body but the world, 3 position
 /// + 6 rotation + 3 velocity + 3 angular + 1 height, and 3 more for the world's up, in the root's frame.
 ///
@@ -11346,7 +11407,7 @@ fn headingGradient(rotation: Quat) Vec {
 /// What a type receiving SuperMimic's tracking gradient must offer (`superMimicTrackingBackward`): a function for
 /// each kind of a body's gradient, by name, each taking the body and a vector in the world's axes - checked where the
 /// gradient is taken, so a missing one is named. A pointer to a struct offers its struct's public functions.
-fn requireTrackingGradientSink(comptime Sink: type) void {
+pub fn requireTrackingGradientSink(comptime Sink: type) void {
     const Target: type = switch (@typeInfo(Sink)) {
         .pointer => |pointer| pointer.child,
         else => Sink,
