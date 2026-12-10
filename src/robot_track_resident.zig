@@ -1140,8 +1140,8 @@ pub const SimulatorTeacher = struct {
 
     /// Character `character`'s row of `acting_policy_alone`.
     pub fn policyAloneOf(teacher: *const SimulatorTeacher, character: usize) []f32 {
-        const width: usize = teacher.window.sizes.action_width;
-        return teacher.acting_policy_alone[character * width ..][0..width];
+        const action_width: usize = teacher.window.sizes.action_width;
+        return teacher.acting_policy_alone[character * action_width ..][0..action_width];
     }
 };
 
@@ -1587,8 +1587,8 @@ pub fn supertrackConditionBackward(
     });
     track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
     const raw_gradient: []f32 = scratch.raw_features;
-    for (raw_gradient, state_gradient, rule.normalizer.spread) |*raw, normal, spread| {
-        raw.* = normal / spread;
+    for (raw_gradient, state_gradient, rule.normalizer.spread) |*raw_entry, normalised_gradient, feature_spread| {
+        raw_entry.* = normalised_gradient / feature_spread;
     }
     track.localBackward(Sink, scratch.simulated.*, fleet.root, raw_gradient, sink);
     if (!rule.root_target) {
@@ -1599,15 +1599,15 @@ pub fn supertrackConditionBackward(
     fleet.referenceOfClock(clip, goal_clock, scratch.reference);
     const goal_reference: track.State = scratch.reference.state;
     const root: usize = fleet.root;
-    const slots: []const f32 = goal_gradient[feature_count..][0..rbt.root_target_size];
+    const root_target_gradient: []const f32 = goal_gradient[feature_count..][0..rbt.root_target_size];
     const seen_gradient: rbt.LocalBody = .{
-        .position = vec(slots[0], slots[1], slots[2]),
-        .rotation = slots[3..9].*,
+        .position = vec(root_target_gradient[0], root_target_gradient[1], root_target_gradient[2]),
+        .rotation = root_target_gradient[3..9].*,
         .velocity = vec_zero,
         .angular = vec_zero,
         .height = 0,
     };
-    const viewer_owes: rbt.LocalBodyGradient = rbt.localBodyBackward(
+    const root_viewer_gradient: rbt.LocalBodyGradient = rbt.localBodyBackward(
         conjugate(scratch.simulated.rotations[root]),
         scratch.simulated.positions[root],
         goal_reference.positions[root],
@@ -1616,8 +1616,8 @@ pub fn supertrackConditionBackward(
         vec_zero,
         seen_gradient,
     );
-    sink.addPosition(root, viewer_owes.root_position);
-    sink.addRotation(root, viewer_owes.root_rotation);
+    sink.addPosition(root, root_viewer_gradient.root_position);
+    sink.addRotation(root, root_viewer_gradient.root_rotation);
 }
 
 /// THE FLOW CORRECTING A POLICY, as its policy file takes it (`robot_lab.PolicyFlow`): its network's layers - their
@@ -5826,14 +5826,18 @@ pub fn Resident(comptime M: type) type {
             const label_at: usize = label_rows.labels_at - label_rows.conditions_at;
             const offset_count: usize = track.actionSize(self.fleet.m);
             const random: Random = self.rng.random();
+            const labels_in_choice_space: bool = self.options.simulator_gradient.chosen_space_labels;
             for (0..rows) |row| {
-                const drawn: usize = random.uintLessThan(usize, window.rowCount());
-                const given_before: []const f32 = window.records[drawn].given_before;
-                const wide: []f32 = teacher.wide_rows[row * row_width ..][0..row_width];
-                @memcpy(wide[0..condition_width], window.conditions[drawn * condition_width ..][0..condition_width]);
-                const label: []f32 = wide[label_at..][0..action_width];
-                const target: []const f32 = window.targets[drawn * action_width ..][0..action_width];
-                if (self.options.simulator_gradient.chosen_space_labels) {
+                const drawn_choice: usize = random.uintLessThan(usize, window.rowCount());
+                const given_before: []const f32 = window.records[drawn_choice].given_before;
+                const wide_row: []f32 = teacher.wide_rows[row * row_width ..][0..row_width];
+                @memcpy(
+                    wide_row[0..condition_width],
+                    window.conditions[drawn_choice * condition_width ..][0..condition_width],
+                );
+                const label: []f32 = wide_row[label_at..][0..action_width];
+                const target: []const f32 = window.targets[drawn_choice * action_width ..][0..action_width];
+                if (labels_in_choice_space) {
                     @memcpy(label, target);
                 } else {
                     @memcpy(label, given_before);
@@ -5860,49 +5864,48 @@ pub fn Resident(comptime M: type) type {
         /// number's share of the filter: both are blended into the same action given before, which cancels.
         fn measureSimulatorRound(self: *const Self, teacher: *const SimulatorTeacher) SimulatorTeacher.Measures {
             const window: *const gradient.Window = &teacher.window;
-            const width: usize = window.sizes.action_width;
+            const action_width: usize = window.sizes.action_width;
             const offset_count: usize = track.actionSize(self.fleet.m);
-            const stiffness_count: usize = width - offset_count;
+            const stiffness_count: usize = action_width - offset_count;
             const row_count: usize = window.rowCount();
             const labels_in_choice_space: bool = self.options.simulator_gradient.chosen_space_labels;
             var offset_squares: f64 = 0;
             var stiffness_squares: f64 = 0;
             var label_squares: f64 = 0;
             for (0..row_count) |row| {
-                const policy_alone: []const f32 = window.policy_alone[row * width ..][0..width];
-                const target: []const f32 = window.targets[row * width ..][0..width];
-                for (policy_alone, target, 0..) |alone, aimed, number| {
-                    const is_offset: bool = number < offset_count;
+                const policy_alone: []const f32 = window.policy_alone[row * action_width ..][0..action_width];
+                const target: []const f32 = window.targets[row * action_width ..][0..action_width];
+                for (policy_alone, target, 0..) |alone_number, aimed_number, number_index| {
+                    const is_offset: bool = number_index < offset_count;
                     const filter_share: f32 = if (is_offset) self.options.filter else self.options.stiffness_filter;
                     const share: f32 = if (labels_in_choice_space) 1.0 else filter_share;
-                    const given_gap: f64 = share * (aimed - alone);
+                    const given_gap: f64 = share * (aimed_number - alone_number);
                     label_squares += given_gap * given_gap;
-                    const square: f64 = @as(f64, alone) * alone;
+                    const alone_square: f64 = @as(f64, alone_number) * alone_number;
                     if (is_offset) {
-                        offset_squares += square;
+                        offset_squares += alone_square;
                     } else {
-                        stiffness_squares += square;
+                        stiffness_squares += alone_square;
                     }
                 }
             }
             const offset_numbers: f64 = float64(@max(row_count * offset_count, 1));
             const stiffness_numbers: f64 = float64(@max(row_count * stiffness_count, 1));
-            const label_numbers: f64 = float64(@max(row_count * width, 1));
-            const measures: SimulatorTeacher.Measures = .{
+            const label_numbers: f64 = float64(@max(row_count * action_width, 1));
+            return .{
                 .offsets_rms = @floatCast(@sqrt(offset_squares / offset_numbers)),
                 .stiffnesses_rms = @floatCast(@sqrt(stiffness_squares / stiffness_numbers)),
                 .labels_distance = @floatCast(label_squares / label_numbers),
             };
-            return measures;
         }
 
         /// ONE ROUND's TRAINING BY THE SIMULATOR's GRADIENT (`SimulatorGradient`; `train`'s whole round with it on):
         /// the window the round's acting kept (`act`) walked back through the simulator on the fleet's threads
-        /// (`robot_track_gradient.Window.backward`) - a character whose walk back fails is counted, its targets the
-        /// policy's own actions - the clip and PODS's targets (`makeTargets`), what they say of the policy and its
-        /// labels (`measureSimulatorRound`), then the regression's steps (`trainPolicyOnTargets`). The round counts
-        /// as one of training. The next window acts on the policy these steps made: the readback is waited for and
-        /// the mirror taken from it.
+        /// (`robot_track_gradient.Window.backward`) - a round in which a character's walk back fails is counted
+        /// (`SimulatorTeacher.failed_backwards`), that character's gradients zero - the clip and PODS's targets
+        /// (`makeTargets`), what they say of the policy and its labels (`measureSimulatorRound`), then the regression's
+        /// steps (`trainPolicyOnTargets`). The round counts as one of training. The next window acts on the policy
+        /// these steps made: the readback is waited for and the mirror taken from it.
         fn trainOnSimulatorGradient(self: *Self, teacher: *SimulatorTeacher) void {
             const kept: u32 = teacher.window.kept;
             assertf(teacher.window.isFull(), @src(), "the simulator's gradient trains on a whole window: {d} kept", .{

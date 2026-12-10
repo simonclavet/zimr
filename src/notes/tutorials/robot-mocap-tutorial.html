@@ -25497,11 +25497,11 @@ the kit's label rows - each row what the policy read, the action given before it
 have been given it - and the policy's action there is pulled toward it. Eight steps a round, each on a fresh batch.</p>
 <details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="fn trainOnSimulatorGradient("><summary><code>trainOnSimulatorGradient</code></summary><pre><code class="zig">/// ONE ROUND's TRAINING BY THE SIMULATOR's GRADIENT (`SimulatorGradient`; `train`'s whole round with it on):
 /// the window the round's acting kept (`act`) walked back through the simulator on the fleet's threads
-/// (`robot_track_gradient.Window.backward`) - a character whose walk back fails is counted, its targets the
-/// policy's own actions - the clip and PODS's targets (`makeTargets`), what they say of the policy and its
-/// labels (`measureSimulatorRound`), then the regression's steps (`trainPolicyOnTargets`). The round counts
-/// as one of training. The next window acts on the policy these steps made: the readback is waited for and
-/// the mirror taken from it.
+/// (`robot_track_gradient.Window.backward`) - a round in which a character's walk back fails is counted
+/// (`SimulatorTeacher.failed_backwards`), that character's gradients zero - the clip and PODS's targets
+/// (`makeTargets`), what they say of the policy and its labels (`measureSimulatorRound`), then the regression's
+/// steps (`trainPolicyOnTargets`). The round counts as one of training. The next window acts on the policy
+/// these steps made: the readback is waited for and the mirror taken from it.
 fn trainOnSimulatorGradient(self: *Self, teacher: *SimulatorTeacher) void {
     const kept: u32 = teacher.window.kept;
     assertf(teacher.window.isFull(), @src(), "the simulator's gradient trains on a whole window: {d} kept", .{
