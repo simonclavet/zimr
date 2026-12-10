@@ -78,7 +78,7 @@ procedure, its rules on checks and its frame rule ("NEVER DO A WHOLE UNIT OF WOR
      pairs come in, to a floor the grid and the memory set; the counted density matches p_t.
   G5 ONE STEP IS THE MEAN, ONE JUMP IS THE DATA. At one Euler step every particle lands in the bin of E[x1]; at one
      exact jump the map's gap stays under G3's bar. The network's mean flow at one jump: its W1 measured beside flow
-     matching's at one and at 64 steps - measured, not promised.
+     matching's at every K from 1 to 64 (R8, S3c's chart) - measured, not promised.
   G6 THE NETWORK LEARNS THE FIELD (S2). Its flow matching loss falls to within a bar of its floor (1.7), its field's
      gap falls, and the bins fill the drawing within ten seconds on the GPU at the default size (bars at S2); on the
      CPU it learns the same, slower, and the readout says how much slower.
@@ -319,8 +319,8 @@ READOUTS
   R5  the frames line (zimrnum_fit's) - CORE S1
   R6  rank inversions: one long Euler step can make particles pass each other (1 + h d_x v < 0) - LATER
   R7  a probe line: the particles' histogram at any t against p_t - LATER
-  R8  error against steps: W1 at K = 1 to 64, flow matching against the mean flow - LATER (strong: the one-step story
-      in one chart)
+  R8  error against steps: W1 at K = 1 to 64, flow matching against the mean flow - S3c (Simon, Dec 9: "Add R8 to
+      S3"; the one-step story in one chart)
   R9  the continuity equation's residual as a heatmap - NO (R7 says the same, legibly)
   R10 the loss by time: where in t the network struggles - LATER
 
@@ -587,7 +587,7 @@ mean flow step equal to the trainer's on the twin, bit for bit.
       its batches and field chunks, the loss chart and its floor (G6); S2c the CPU's job and the toggle (G9, G10).
   S3  THE MEAN FLOW (4.9), on both machines: S3a the dense tangent, `act_tangent`, `flow_time_column`, with their
       checks; S3b the jump share, the jumps' grid, D10's knobs, in the trainer and so in the job - and 1.6's
-      prediction looked at (G5).
+      prediction looked at (G5); S3c R8, W1 against the steps, flow matching against the mean flow (D16).
       S3 AS IT STANDS (read against the code Dec 9, 20:40; Simon, the same evening: "Yes, S3 next"). It starts once
       the 30-hour run that begins at 22:00 has freed the laptop - and its kit edits wait for that too: the run is
       built from this tree. Since 4.9 was written Track K built the robot's tangent (`KitSkipNetwork.tangent`,
@@ -619,6 +619,22 @@ mean flow step equal to the trainer's on the twin, bit for bit.
         Checks: a share of 0 against S2's step, bit for bit; the job against the trainer on the twin with the share
         on (kernels_tests.zig's two); the learned jumps against the exact ones (exact.zig's tables) within a bar set
         from a run; the toggle with the share on (G9).
+      S3c R8, THE ONE-STEP STORY IN ONE CHART (D16; particles.zig, the page): W1 against the sampler's steps,
+        K = 1, 2 .. 64, a line a field - Euler on the exact v (the best a flow matching network can do at K steps),
+        Euler on the network's v (S2's grid), jumps on the network's mean flow (S3b's jumps' grid). The exact jumps
+        land on the drawing's quantiles at every K (R3b's check): the measure's zero, so not drawn. THE MEASURE,
+        deterministic - no ring, no wall clock: n = 512 starts at the noise's own quantiles, Phi^-1((i - 1/2) / n)
+        (by bisection on `target.normalCumulative`, once), each carried K steps (`StepField.stepEnd`), sorted, then
+        4.7's W1 (`distanceToDrawing`) - so a point moves only when its field does. A refresh is 127 steps a start
+        (1 + 2 + .. + 64) for 512 starts and three fields, about 195,000 steps: when a field changes, at most twice a
+        second, spread over frames if a frame would pass G1's 21 ms. THE CHART: log W1 against K on a log2 axis,
+        in the sampler's section, the panel's K marked. ITS CHECKS: at K = 1 on the exact v every start lands on
+        E[x] (R1's check), so W1 is the drawing's mean absolute deviation, E|x - E[x]| - worked out from the
+        mixture's closed form, sum of w_a (2 s_a phi(d_a) + (m_a - E[x]) (2 Phi(d_a) - 1)) with d_a = (m_a - E[x]) /
+        s_a, a second derivation; the exact jumps' W1 at every K within the grid's resolution (R3b's bar); Euler on
+        the exact v falling from K = 1 to 64 on the two bumps (its numbers measured once, a bar). Seen to fail: the
+        field's rows one step off. Its two flow matching lines need nothing of S3a or S3b, so S3c may go first if
+        wanted; its mean flow line waits for S3b's grid.
       THE GATE: `zbuild --complete lint-check test-zimrnum-flow test-zimrnum-flow-network test-zimrnum-flow-learning
         test-zimrnum-flow-job zimrnum-flow -Dmode=release`; the kit's, for what S3a reaches: `zbuild
         test-gpu_learn_tests -Dtest-optimize=Debug -Dtest-llvm=true` (unfiltered, in a command of its own - a filter
@@ -653,6 +669,7 @@ kernels are small and elementwise.
 | D13 | the picture, revised      | time to the right, the papers' convention, the drawing growing leftward      | Simon  |
 | D14 | the convention in code    | the page's math in the papers' form, the kit's behind network.zig            | Claude |
 | D15 | the velocity curves       | both: the probe (Figures 1, 2) and the sampler's paths (Figure 3)            | Simon  |
+| D16 | R8, steps against error   | in S3 (S3c): W1 against K, Euler on the exact and the network's v, its jumps | Simon  |
 
 THE QUESTIONS, in the order they are asked (each also in the dialog):
 
@@ -713,9 +730,9 @@ D10 iMF's KNOBS (S3).
 
 ## 7. Left out on purpose
 
-Every LATER of section 3, the strongest first: R8 (W1 against the steps, flow matching against the mean flow - the
-one-step story in one chart); X1 (memorisation); S4 (the stochastic sampler: the colours mix, the distribution holds);
-C3 (minibatch OT's batch size); X3 (guidance); F7 (the shortcut beside the mean flow); X2 (the 2-D page). Also: the
+Every LATER of section 3, the strongest first (R8 went into S3 as S3c, Dec 9): X1 (memorisation); S4 (the stochastic
+sampler: the colours mix, the distribution holds); C3 (minibatch OT's batch size); X3 (guidance); F7 (the shortcut
+beside the mean flow); X2 (the 2-D page). Also: the
 fall's speed and the particles' count as sliders, more presets, drawing the noise, the probe line, Heun and RK4, other
 paths, u's heatmap at a chosen h, the times' law, the exact tables in a job rather than within a frame budget, and a
 texture for the heatmap (only if the phone needs it). From D10: the tangent's direction, iMF's or MeanFlow's (M3 -
@@ -1579,3 +1596,11 @@ the posterior's.
   S3b's first question written down for when it starts - the rows' times: S2's uniform t or `meanFlowRow`'s
   logit-normal (proposed: the jump rows the latter, the flow rows S2's, so a share of 0 is S2 bit for bit). The gate
   written into the stage. Next: S3a-i, on the free laptop.
+- Dec 9, 21:05 - D16, SIMON: "Add R8 to S3" (to "add R8, the steps-against-error chart, to S3?", after his question
+  what remains and whether to work more on the mean flow - answered: S3 is that work, with 1.6's prediction its
+  sharpest test, and R8 the strongest of section 7's mean flow extras). R8 becomes S3c: W1 against K = 1 to 64 for
+  Euler on the exact v, Euler on the network's v and jumps on the network's mean flow, measured deterministically
+  from 512 noise quantiles through each field - written into section 5 with its checks (K = 1 against the drawing's
+  mean absolute deviation in closed form; the exact jumps at the grid's resolution). Revised: G5, R8 in section 3,
+  S3's stage line and S3 AS IT STANDS, D16 in section 6, section 7's list. Nothing written in code: S3 starts once
+  the 30-hour run has freed the laptop; S3c's flow matching lines need neither S3a nor S3b, so it may go first.

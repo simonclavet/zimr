@@ -67,9 +67,8 @@ pub const Options = struct {
     clip_ratio: f32 = 3.0,
     /// PODS's step (`Window.makeTargets`): the root mean square, over the window's choices, of how far a target lies
     /// from the policy's own action, in the raw action's units. NablaMimic's 0.03 rad is the G1's, 29 joints at a
-    /// radian a unit;
-    /// Geno's action has 75 numbers at 0.6 rad a unit, so the same change a joint is 0.03 x sqrt(75 / 29) / 0.6 =
-    /// 0.08.
+    /// radian a unit; Geno's action has 75 numbers at 0.6 rad a unit, so the same change a joint is
+    /// 0.03 x sqrt(75 / 29) / 0.6 = 0.08.
     target_step: f32 = 0.08,
     /// Whether the objective counts survival (SuperMimic's equation 1): each decision's tracking weighted by how far
     /// the character lived to earn it, and a character alive at a piece's end credited the window's mean tracking for
@@ -151,7 +150,8 @@ pub fn clipRowsToMedian(
     const bound: f32 = clip_ratio * median_norm;
     var clipped: u32 = 0;
     for (norms, 0..) |norm, row_index| {
-        if (median_norm == 0 or norm <= bound) {
+        const row_needs_no_clip: bool = median_norm == 0 or norm <= bound;
+        if (row_needs_no_clip) {
             continue;
         }
         const scale: f32 = bound / norm;
@@ -393,10 +393,10 @@ pub const Window = struct {
         state: []const f32,
     };
 
-    /// A window for model `m`. Memory: `gpa`'s, freed by `deinit`.
+    /// A window for `model`. Memory: `gpa`'s, freed by `deinit`.
     pub fn init(
         gpa: Allocator,
-        m: *const rbt.Model,
+        model: *const rbt.Model,
         sizes: Sizes,
         options: Options,
     ) !Window {
@@ -417,19 +417,19 @@ pub const Window = struct {
         const arena: Allocator = arena_state.allocator();
         const decisions: usize = options.decisions;
         const row_count: usize = decisions * sizes.characters;
-        const dof_count: usize = m.dof_count;
+        const dof_count: usize = model.dof_count;
         const width: usize = sizes.action_width;
         const records: []track.DecisionRecord = try arena.alloc(track.DecisionRecord, row_count);
         for (records) |*record| {
-            record.* = try track.DecisionRecord.init(arena, m, width, sizes.physics_steps);
+            record.* = try track.DecisionRecord.init(arena, model, width, sizes.physics_steps);
         }
         const tasks: []BackwardTask = try arena.alloc(BackwardTask, sizes.tasks);
         for (tasks, 0..) |*task, task_index| {
-            var adjoint: track.WindowAdjointScratch = try .init(arena, m, width);
+            var adjoint: track.WindowAdjointScratch = try .init(arena, model, width);
             adjoint.decision.task = task_index;
             task.* = .{
                 .adjoint = adjoint,
-                .stood = try rbt.State.init(arena, m),
+                .stood = try rbt.State.init(arena, model),
                 .records = try arena.alloc(track.DecisionRecord, decisions),
                 .discounted = try arena.alloc(f32, decisions),
                 .terminations = try arena.alloc(f32, decisions),
@@ -460,7 +460,7 @@ pub const Window = struct {
             .policy_alone = try arena.alloc(f32, row_count * width),
             .gradients = try arena.alloc(f32, row_count * width),
             .targets = try arena.alloc(f32, row_count * width),
-            .end_scratch = try track.TrackingAdjointScratch.init(arena, m),
+            .end_scratch = try track.TrackingAdjointScratch.init(arena, model),
             .norms = try arena.alloc(f32, sizes.characters),
             .sorted_norms = try arena.alloc(f32, sizes.characters),
             .piece_numbers = try arena.alloc(f32, 4 * decisions),
@@ -527,12 +527,12 @@ pub const Window = struct {
     ) void {
         const row: usize = window.rowOf(decision, character);
         const record: *track.DecisionRecord = &window.records[row];
-        for (record.chosen, choice.chosen) |*kept, number| {
-            kept.* = if (isFinite(number)) number else 0;
+        for (record.chosen, choice.chosen) |*kept_number, number| {
+            kept_number.* = if (isFinite(number)) number else 0;
         }
         const policy_alone: []f32 = rowNumbers(window.policy_alone, row, window.sizes.action_width);
-        for (policy_alone, choice.policy_alone) |*kept, number| {
-            kept.* = if (isFinite(number)) number else 0;
+        for (policy_alone, choice.policy_alone) |*kept_number, number| {
+            kept_number.* = if (isFinite(number)) number else 0;
         }
         @memcpy(record.given_before, choice.given_before);
         const goal: []const f32 = choice.goal;
@@ -579,6 +579,23 @@ pub const Window = struct {
         return finiteMeanOf(window.tracking) / (1.0 - window.options.discount);
     }
 
+    /// The last decision of the piece that begins at decision `first` of character `character`: the decision its
+    /// episode ended at, or the last the window holds.
+    fn pieceLast(window: *const Window, character: usize, first: usize) usize {
+        var last: usize = first;
+        while (last + 1 < window.kept and !window.ended[window.rowOf(last, character)]) {
+            last += 1;
+        }
+        return last;
+    }
+
+    /// Whether the piece that stops at decision `last` of character `character` stops there because the window does,
+    /// its episode going on.
+    fn pieceEndsWithWindow(window: *const Window, character: usize, last: usize) bool {
+        const ends_with_window: bool = last + 1 == window.kept and !window.ended[window.rowOf(last, character)];
+        return ends_with_window;
+    }
+
     /// ONE PIECE's BACKWARD: character `character`'s decisions [`first`, `first + count`), all of one episode, in
     /// task `task`'s scratch. In order:
     ///
@@ -610,11 +627,12 @@ pub const Window = struct {
         const dof_count: usize = window.dof_count;
         const width: usize = window.sizes.action_width;
         const discount: f32 = window.options.discount;
+        const counts_survival: bool = window.options.counts_survival;
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
             task.records[step] = window.records[row];
             task.discounted[step] = pow(discount, float(step)) * window.tracking[row];
-            task.terminations[step] = if (window.options.counts_survival) window.termination[row] else 0;
+            task.terminations[step] = if (counts_survival) window.termination[row] else 0;
         }
         const steps: PieceSteps = .{
             .discounted = task.discounted[0..count],
@@ -622,14 +640,13 @@ pub const Window = struct {
             .survivals = task.survivals[0..count],
             .termination_gradients = task.termination_gradients[0..count],
         };
-        const end_value: f32 = if (piece_end) |end| end.value else alive_value;
+        const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
         const discount_past_end: f32 = pow(discount, float(count));
         const value_at_end: f32 = discount_past_end * end_value;
         _ = rbt.survivalOver(PieceSteps, steps, value_at_end);
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
             const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
-            const counts_survival: bool = window.options.counts_survival;
             const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
             const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
             const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
@@ -646,16 +663,16 @@ pub const Window = struct {
         }
         // A critic's value where the piece ends with the window: counted at the survival past the last decision and
         // the discount past it, and so is its gradient in the state the last decision ended in.
-        if (piece_end) |end| {
+        if (piece_end) |valued_end| {
             const last: usize = count - 1;
             const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
             const value_weight: f32 = alive_past_end * discount_past_end;
             const last_positions: []f32 = rowNumbers(task.end_positions, last, dof_count);
             const last_velocities: []f32 = rowNumbers(task.end_velocities, last, dof_count);
-            for (last_positions, end.positions) |*bar, slope| {
+            for (last_positions, valued_end.positions) |*bar, slope| {
                 bar.* += value_weight * slope;
             }
-            for (last_velocities, end.velocities) |*bar, slope| {
+            for (last_velocities, valued_end.velocities) |*bar, slope| {
                 bar.* += value_weight * slope;
             }
         }
@@ -698,25 +715,22 @@ pub const Window = struct {
         shares: track.DecisionShares,
         task: *BackwardTask,
     ) !void {
-        const m: *const rbt.Model = fleet.m;
-        const d: *rbt.Data = &fleet.data[character];
-        task.stood.save(d);
+        const model: *const rbt.Model = fleet.m;
+        const data: *rbt.Data = &fleet.data[character];
+        task.stood.save(data);
         defer {
-            task.stood.restore(d);
-            rbt.kinematics(m, d);
-            rbt.comPos(m, d);
-            rbt.crb(m, d);
-            rbt.comVel(m, d);
+            task.stood.restore(data);
+            rbt.kinematics(model, data);
+            rbt.comPos(model, data);
+            rbt.crb(model, data);
+            rbt.comVel(model, data);
         }
         const decisions: usize = window.kept;
         var first: usize = 0;
         while (first < decisions) {
-            var last: usize = first;
-            while (last + 1 < decisions and !window.ended[window.rowOf(last, character)]) {
-                last += 1;
-            }
+            const last: usize = window.pieceLast(character, first);
             const count: usize = last + 1 - first;
-            const ends_with_window: bool = last + 1 == decisions and !window.ended[window.rowOf(last, character)];
+            const ends_with_window: bool = window.pieceEndsWithWindow(character, last);
             var piece_end: ?PieceEnd = null;
             if (end_values) |values| {
                 if (ends_with_window) {
@@ -862,7 +876,8 @@ pub const Window = struct {
         statistics.median_norm = @floatCast(median_sum / float64(decisions));
         const rms: f64 = @sqrt(squares / float64(window.rowCount()));
         statistics.gradient_rms = @floatCast(rms);
-        const rate_wanted: f64 = if (rms > 0) window.options.target_step / rms else 0;
+        const gradients_nonzero: bool = rms > 0;
+        const rate_wanted: f64 = if (gradients_nonzero) window.options.target_step / rms else 0;
         // Not finite, or past f32's reach (a mean square of denormals): no step at all. A NaN compares false.
         const rate_fits: bool = rate_wanted <= floatMax(f32);
         const rate: f32 = if (rate_fits) @floatCast(rate_wanted) else 0;
@@ -909,12 +924,9 @@ pub const Window = struct {
         for (0..characters) |character| {
             var first: usize = 0;
             while (first < decisions) {
-                var last: usize = first;
-                while (last + 1 < decisions and !window.ended[window.rowOf(last, character)]) {
-                    last += 1;
-                }
+                const last: usize = window.pieceLast(character, first);
                 const count: usize = last + 1 - first;
-                const ends_with_window: bool = last + 1 == decisions and !window.ended[window.rowOf(last, character)];
+                const ends_with_window: bool = window.pieceEndsWithWindow(character, last);
                 var end_value: f32 = alive_value;
                 if (end_values) |values| {
                     if (ends_with_window) {

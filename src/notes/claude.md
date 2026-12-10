@@ -573,6 +573,13 @@ marked done; its journal says what the last turn did. v6 is `archive/robotgpu_pl
 nights' readings and the full text of every idea B217 to B659. Every other plan here, active or paused, resumes only
 when Simon names it.
 
+- `examples/geno_lab/recipes/twelfth_night/README.md` - **THE 48-HOUR RUN (the twelfth night, launched by Simon on Dec
+  9 around 22:00, before his vacation).** Its layout, each run's question, and how to read it. Simon: "don't interfere
+  with this run after it is started... We will look at the results together when I come back" - so a session that
+  finds it running touches nothing (no build, no test: the two trainers leave about 2 GB of RAM), and its results are
+  read WITH Simon, not before. Open decisions waiting for him: D6's critic network (`nablamimic_plan.md`, D6's build
+  order, step 1) and the flow page's S3 (`zimrnum_flow_plan.md`, section 5, "S3 AS IT STANDS": its first question).
+
 - `day_plan_dec9.md` - **TODAY's PLAN (Dec 9, FINAL, under way; Simon: "Work in a loop independently").** Blocks A to
   I in order: ∇Mimic's N1d and N2's first half (`nablamimic_plan.md`), E13, C5, C6, robot.zig's map, robots.html's
   chapter 39, E5's three readings, robot-mocap's three sections, the test plan's T2b. No training runs; dry runs

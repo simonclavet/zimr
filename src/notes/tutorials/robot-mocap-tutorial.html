@@ -25270,11 +25270,12 @@ fn backwardPiece(
     const dof_count: usize = window.dof_count;
     const width: usize = window.sizes.action_width;
     const discount: f32 = window.options.discount;
+    const counts_survival: bool = window.options.counts_survival;
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
         task.records[step] = window.records[row];
         task.discounted[step] = pow(discount, float(step)) * window.tracking[row];
-        task.terminations[step] = if (window.options.counts_survival) window.termination[row] else 0;
+        task.terminations[step] = if (counts_survival) window.termination[row] else 0;
     }
     const steps: PieceSteps = .{
         .discounted = task.discounted[0..count],
@@ -25282,14 +25283,13 @@ fn backwardPiece(
         .survivals = task.survivals[0..count],
         .termination_gradients = task.termination_gradients[0..count],
     };
-    const end_value: f32 = if (piece_end) |end| end.value else alive_value;
+    const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
     const discount_past_end: f32 = pow(discount, float(count));
     const value_at_end: f32 = discount_past_end * end_value;
     _ = rbt.survivalOver(PieceSteps, steps, value_at_end);
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
         const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
-        const counts_survival: bool = window.options.counts_survival;
         const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
         const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
         const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
@@ -25306,16 +25306,16 @@ fn backwardPiece(
     }
     // A critic's value where the piece ends with the window: counted at the survival past the last decision and
     // the discount past it, and so is its gradient in the state the last decision ended in.
-    if (piece_end) |end| {
+    if (piece_end) |valued_end| {
         const last: usize = count - 1;
         const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
         const value_weight: f32 = alive_past_end * discount_past_end;
         const last_positions: []f32 = rowNumbers(task.end_positions, last, dof_count);
         const last_velocities: []f32 = rowNumbers(task.end_velocities, last, dof_count);
-        for (last_positions, end.positions) |*bar, slope| {
+        for (last_positions, valued_end.positions) |*bar, slope| {
             bar.* += value_weight * slope;
         }
-        for (last_velocities, end.velocities) |*bar, slope| {
+        for (last_velocities, valued_end.velocities) |*bar, slope| {
             bar.* += value_weight * slope;
         }
     }
@@ -25403,7 +25403,8 @@ pub fn clipRowsToMedian(
     const bound: f32 = clip_ratio * median_norm;
     var clipped: u32 = 0;
     for (norms, 0..) |norm, row_index| {
-        if (median_norm == 0 or norm &lt;= bound) {
+        const row_needs_no_clip: bool = median_norm == 0 or norm &lt;= bound;
+        if (row_needs_no_clip) {
             continue;
         }
         const scale: f32 = bound / norm;
@@ -25473,7 +25474,8 @@ pub fn makeTargets(window: *Window) Statistics {
     statistics.median_norm = @floatCast(median_sum / float64(decisions));
     const rms: f64 = @sqrt(squares / float64(window.rowCount()));
     statistics.gradient_rms = @floatCast(rms);
-    const rate_wanted: f64 = if (rms &gt; 0) window.options.target_step / rms else 0;
+    const gradients_nonzero: bool = rms &gt; 0;
+    const rate_wanted: f64 = if (gradients_nonzero) window.options.target_step / rms else 0;
     // Not finite, or past f32's reach (a mean square of denormals): no step at all. A NaN compares false.
     const rate_fits: bool = rate_wanted &lt;= floatMax(f32);
     const rate: f32 = if (rate_fits) @floatCast(rate_wanted) else 0;

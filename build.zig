@@ -6015,6 +6015,10 @@ pub fn build(b: *std.Build) void {
         "test-shards",
         "Processes the robot family's test binary is split across (default: one per CPU)",
     ) orelse @intCast(default_test_shards);
+    // A ROOT WHOSE TESTS ARE SHORT IN ALL runs as four processes at most (Dec 9): the engine's binary and the roots
+    // long only in Debug (`long_in_debug`). One per CPU each, their 80-odd processes took the build runner's job slots
+    // before the robot union's shards, which then started in waves - the last of them a minute after the first.
+    const few_test_shards: u32 = @min(4, test_shards);
     // `-Dtest-timing`: every fast-tier test process lists its tests of a second or more (and is silent with none).
     const test_timing: bool = b.option(
         bool,
@@ -11092,13 +11096,13 @@ pub fn build(b: *std.Build) void {
             // and sixteen processes of those would only fill the progress tree. A training chunk
             // stays one process: it is one long job writing to `train/`, not a suite to split.
             //
-            // * The lab's root is spread the same way: it runs on its own, outside the family's binary, and as long -
-            // 495 tests, a minute in Debug in one process (Dec 3, `test-times`).
+            // * The lab's root was spread the same way until Dec 9 (495 tests, a minute in Debug in one process, Dec 3):
+            // its own binary runs its own tests alone since Dec 6, 183 in 0.3 s, and sixteen processes of them only
+            // took job slots.
             //
             // * And the roots that run long since the quick tier builds Debug (D11), measured Dec 8 in one process
-            // each: codecs 50.3 s, sound 33.2 s, robotgpu_tests 25.4 s, zimrnum 23.1 s - spread, each as long as its
-            // slowest test.
-            const is_lab: bool = eql(u8, root, "src/robot_lab.zig");
+            // each: codecs 50.3 s, sound 33.2 s, robotgpu_tests 25.4 s, zimrnum 23.1 s - spread over a few processes
+            // (`few_test_shards`), each about as long as its slowest test.
             const long_in_debug = [_][]const u8{
                 "src/codecs.zig",
                 "src/sound.zig",
@@ -11106,9 +11110,10 @@ pub fn build(b: *std.Build) void {
                 "src/zimrnum.zig",
             };
             const runs_long_in_debug: bool = isListed(&long_in_debug, root);
-            const robot_family: bool = aggregated_elsewhere or eql(u8, root, "src/robot_tests.zig") or is_lab;
+            const robot_family: bool = aggregated_elsewhere or eql(u8, root, "src/robot_tests.zig");
             const spread: bool = robot_family or runs_long_in_debug;
-            const shards: u32 = if (train_chunk or !spread) 1 else @max(1, test_shards);
+            const root_shards: u32 = if (runs_long_in_debug) few_test_shards else test_shards;
+            const shards: u32 = if (train_chunk or !spread) 1 else @max(1, root_shards);
             // Every test runs in its own file's root (`owned_stems`): this binary leaves out every other owned file's
             // tests - the union keeps its members'.
             const is_union: bool = eql(u8, root, "src/robot_tests.zig");
@@ -11180,9 +11185,10 @@ pub fn build(b: *std.Build) void {
         //
         // `src/tests.zig` is one binary, and std's runner ran its tests one after another in one process: 235 s
         // ReleaseSafe, while the other cores sat idle. On zimr's runner (`src/test_runner.zig`) it is run as the
-        // robot family is: `test_shards` processes, each every `test_shards`th test, interleaved so one file's slow
-        // tests spread over them; `-Dtest-filter` chosen when the binary runs, so a new filter costs no compile; and
-        // every process's times written for `test-times`. The tests are the same; only who runs them changed.
+        // robot family is, in processes each running every Nth test - since Dec 9 `few_test_shards` of them, its own
+        // tests now 6 s in all - interleaved so one file's slow tests spread over them; `-Dtest-filter` chosen when the
+        // binary runs, so a new filter costs no compile; and every process's times written for `test-times`. The
+        // tests are the same; only who runs them changed.
         const engine_stem: []const u8 = std.fs.path.stem(tf);
         // ITS BUILD IS THE FAST ROOTS' (D11; the engine's binary too since Dec 8): Debug by default, on Zig's own
         // backend where it is verified (`fastTestsLlvm`); ReleaseSafe under `-Dslow-tests`; `-Dtest-optimize` and
@@ -11197,7 +11203,7 @@ pub fn build(b: *std.Build) void {
             .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
         });
         t.use_llvm = fastTestsLlvm(llvm_option, fast_tests_optimize, native_target);
-        const engine_shards: u32 = if (train_chunk) 1 else @max(1, test_shards);
+        const engine_shards: u32 = if (train_chunk) 1 else @max(1, few_test_shards);
         // Every owned file's tests left to its own root's binary (`owned_stems`), as every fast run leaves them. Until
         // Dec 9 the engine's binary left nothing out: its `refAllDecls` reached tests no owner's binary had - leaving
         // out `codecs.` and `spv2wgsl.` dropped 53 tests on Dec 6 (`codecs.png`, `.rectpack`, `.code_point`, `.jpeg`,
