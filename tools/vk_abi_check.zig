@@ -15,8 +15,9 @@
 //!                             the return type's size
 //!
 //! Fields are compared by POSITION, not name: `vk.zig` renames them (`sType` is `s_type`), and the layout is what the
-//! driver reads. Run: `zig build vk-abi-check -Dvulkan-headers=<the headers' include directory>` (or with
-//! `VULKAN_SDK` set). The headers are a development-time oracle; nothing else in the build needs them.
+//! driver reads. Run: `zig build vk-abi-check`, which fails since Zig 0.18.0-dev removed translate-c, the source of
+//! `vk_c`: see the comment above that step in build.zig. The headers are a development-time oracle; nothing else in
+//! the build needs them.
 
 const std = @import("std");
 const vk = @import("vk");

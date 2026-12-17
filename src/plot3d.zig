@@ -1128,7 +1128,7 @@ pub fn Pool(comptime T: type) type {
     return struct {
         const Self = @This();
         items: ArrayList(*T) = .empty,
-        map: AutoHashMapUnmanaged(Im.ID, usize) = .{},
+        map: AutoHashMapUnmanaged(Im.ID, usize) = .empty,
         gpa: Allocator,
 
         pub fn init(gpa: Allocator) Self {

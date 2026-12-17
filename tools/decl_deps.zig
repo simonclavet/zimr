@@ -64,8 +64,8 @@ pub fn main(init: std.process.Init) !void {
     const ftok: []u32 = try arena.alloc(u32, n);
     const ltok: []u32 = try arena.alloc(u32, n);
 
-    var name2idx: StringHashMap(usize) = .init(arena);
-    defer name2idx.deinit();
+    var name2idx: StringHashMap(usize) = .empty;
+    defer name2idx.deinit(arena);
 
     for (roots, 0..) |node, idx| {
         ftok[idx] = ast.firstToken(node);
@@ -73,7 +73,7 @@ pub fn main(init: std.process.Init) !void {
         if (declNameToken(&ast, node)) |t| {
             const nm: []const u8 = ast.tokenSlice(t);
             names[idx] = nm;
-            const gop: StringHashMap(usize).GetOrPutResult = try name2idx.getOrPut(nm);
+            const gop: StringHashMap(usize).GetOrPutResult = try name2idx.getOrPut(arena, nm);
             if (!gop.found_existing) {
                 gop.value_ptr.* = idx;
             }
@@ -84,7 +84,7 @@ pub fn main(init: std.process.Init) !void {
 
     const edges: []std.AutoHashMap(usize, void) = try arena.alloc(std.AutoHashMap(usize, void), n);
     for (0..n) |k| {
-        edges[k] = std.AutoHashMap(usize, void).init(arena);
+        edges[k] = std.AutoHashMap(usize, void).empty;
     }
 
     // One pass over identifier nodes; attribute each to its enclosing root by
@@ -123,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
         if (enc == used) {
             continue;
         }
-        try edges[enc].put(used, {});
+        try edges[enc].put(arena, used, {});
     }
 
     var out_buf: [1 << 16]u8 = undefined;

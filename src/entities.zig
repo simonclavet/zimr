@@ -1001,7 +1001,7 @@ pub const HandleTab = SlotMap(Entity.Location, .{ .Generation = u8 });
 // ============================================================================
 
 /// Map from archetype (a bitset of CompFlags) to its `ChunkList`.
-/// Backed by an `ArrayHashMapUnmanaged` with pointers locked - once
+/// Backed by a `std.array_hash_map.Custom` with pointers locked - once
 /// you've fetched a `*ChunkList`, it stays valid until the next
 /// resize-driving operation, which only happens through the
 /// controlled `getOrPut` / `clear` paths below.
@@ -1010,7 +1010,7 @@ pub const HandleTab = SlotMap(Entity.Location, .{ .Generation = u8 });
 /// share storage layout and live in the same chunk list.
 pub const Arches = struct {
     capacity: u32,
-    map: std.ArrayHashMapUnmanaged(
+    map: std.array_hash_map.Custom(
         CompFlag.Set,
         // Arches stores ChunkLists, and ChunkList threads back to its Arches (getOrPut,
         // archetype transitions) - one archetype-storage SCC with Chunk/ChunkPool/Registry.
@@ -1039,7 +1039,7 @@ pub const Arches = struct {
     /// tentative insert into the spare slot, then either keep
     /// it or `swapRemove` on the error path.
     pub fn init(gpa: Allocator, capacity: u32) Allocator.Error!@This() {
-        var map: @FieldType(@This(), "map") = .{};
+        var map: @FieldType(@This(), "map") = .empty;
         errdefer map.deinit(gpa);
         try map.ensureTotalCapacity(gpa, @as(u32, capacity) + 1);
         map.lockPointers();
@@ -1151,7 +1151,7 @@ pub const Arches = struct {
                 .require = .{},
                 .skip = .{},
                 .all = b: {
-                    const map: @FieldType(Arches, "map") = .{};
+                    const map: @FieldType(Arches, "map") = .empty;
                     break :b map.iterator();
                 },
                 .pointer_lock = es.pointer_generation.lock(),
@@ -4015,7 +4015,7 @@ pub const Registry = struct {
     /// `Registry` instances in the same process register
     /// independently - flag-7 in world A might be a different
     /// component than flag-7 in world B.
-    flag_table: AutoHashMapUnmanaged(TypeId, CompFlag) = .{},
+    flag_table: AutoHashMapUnmanaged(TypeId, CompFlag) = .empty,
     /// Reverse lookup `CompFlag -> TypeId`.  Used by introspection
     /// / debug-print paths and by chunk-layout code that has a
     /// flag and needs to recover the type's size + alignment.

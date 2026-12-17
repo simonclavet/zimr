@@ -10,8 +10,9 @@
 //!     render    the listed declarations become Zig, spliced between `vk.zig`'s hand-written parts
 //!
 //! Run it with `zig build vk-gen -Dvulkan-registry=path/to/vk.xml`, which rewrites `src/vk.zig`; then check the
-//! result with `zig build vk-abi-check -Dvulkan-headers=...`. To declare one more command: add it to `command_levels`,
-//! and any structure or enumeration it needs to `structures` or `enumerations`, then regenerate and check.
+//! result with `zig build vk-abi-check` - which cannot run since Zig removed translate-c (see build.zig, above that
+//! step). To declare one more command: add it to `command_levels`, and any structure or enumeration it needs to
+//! `structures` or `enumerations`, then regenerate and check.
 //!
 //! Values come from the registry alone, as Vulkan defines them: an enumerant gives its value directly, or as a bit
 //! position, or - when an extension adds it - as an offset within the block of numbers that extension owns. The

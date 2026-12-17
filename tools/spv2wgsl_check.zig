@@ -832,7 +832,9 @@ fn listOurCorpus(arena: Allocator, io: Io) ![][]const u8 {
     // Walk .zig-cache/o/<hash>/ for shader.opt.spv, shader.spv, or compute.spv.
     // `compute.spv` is the kompute compute-kernel output (addCompute) - without
     // it the kernels' WGSL was never reached by this gate, so the fluid_sort
-    // struct-dedup failure had no build-time tripwire at all.
+    // struct-dedup failure had no build-time tripwire at all. A native-only
+    // kernel module (`addNativeComputeOutput`: cooperative matrices, subgroup
+    // operations) is `native.spv` and is not walked: the web never translates it.
     var out: ArrayList([]const u8) = .empty;
     var dir: Io.Dir = Io.Dir.cwd().openDir(io, cache_dir, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return out.toOwnedSlice(arena),

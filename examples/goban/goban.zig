@@ -14255,7 +14255,7 @@ test "arena: how many of a search's nodes are transpositions - a position the tr
         const record: *const Record = &game.record;
         const tree: SearchTree = try continueSearch(arena, record, null, node_buffer, iteration_count, 1, .{});
         // Every node's position, by a depth-first walk from the root: its fingerprint counted.
-        var seen: std.AutoHashMap(u64, u32) = .init(arena);
+        var seen: std.AutoHashMap(u64, u32) = .empty;
         const Frame = struct { node: u32, position: Position };
         var stack: ArrayList(Frame) = .empty;
         try stack.append(arena, .{ .node = 0, .position = game.position });
@@ -14268,7 +14268,7 @@ test "arena: how many of a search's nodes are transpositions - a position the tr
             node_count += 1;
             visits_total += node.visits;
             const fingerprint: u64 = positionFingerprint(&frame.position);
-            const entry: std.AutoHashMap(u64, u32).GetOrPutResult = try seen.getOrPut(fingerprint);
+            const entry: std.AutoHashMap(u64, u32).GetOrPutResult = try seen.getOrPut(arena, fingerprint);
             if (entry.found_existing) {
                 repeated_nodes += 1;
                 visits_in_repeats += node.visits;

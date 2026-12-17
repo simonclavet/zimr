@@ -6299,7 +6299,7 @@ pub fn Map(comptime K: type, comptime V: type) type {
 pub fn OrderedMap(comptime K: type, comptime V: type) type {
     return struct {
         const Self = @This();
-        pub const Hm = std.AutoArrayHashMapUnmanaged(K, V);
+        pub const Hm = std.array_hash_map.Auto(K, V);
         pub const GetOrPutResult = Hm.GetOrPutResult;
         hm: Hm = .empty,
 

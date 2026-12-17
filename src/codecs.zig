@@ -11516,7 +11516,7 @@ pub const gltf = struct {
                                 const prims = aalloc.alloc(Primitive, p_arr.items.len) catch return Error.OutOfMemory;
                                 for (p_arr.items, 0..) |p_item, j| {
                                     var prim: Primitive = .{
-                                        .attributes = std_mod.StringHashMap(u32).init(aalloc),
+                                        .attributes = std_mod.StringHashMap(u32).empty,
                                     };
                                     if (p_item == .object) {
                                         const p_obj: std_mod.json.ObjectMap = p_item.object;
@@ -11530,6 +11530,7 @@ pub const gltf = struct {
                                                             entry.key_ptr.*,
                                                         ) catch return Error.OutOfMemory;
                                                         prim.attributes.put(
+                                                            aalloc,
                                                             key_dup,
                                                             @intCast(entry.value_ptr.*.integer),
                                                         ) catch return Error.OutOfMemory;
@@ -12588,10 +12589,10 @@ pub const gltf = struct {
         defer d.arena.deinit();
 
         var prim: Primitive = .{
-            .attributes = std_mod.StringHashMap(u32).init(aalloc),
+            .attributes = std_mod.StringHashMap(u32).empty,
             .indices = 1,
         };
-        try prim.attributes.put("POSITION", 0);
+        try prim.attributes.put(aalloc, "POSITION", 0);
 
         const mesh: types_mod.Mesh = try meshFromPrimitive(ta, d, prim);
         // Manual cleanup since we don't have unloadMesh in scope.

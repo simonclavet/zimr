@@ -139,7 +139,7 @@ fn directPathImports(
     importer: []const u8,
 ) []const []const u8 {
     const io: Io = b.graph.io;
-    const root_directory: Io.Dir = b.root.root_dir.handle;
+    const root_directory: Io.Dir = b.package.root.root_dir.handle;
     const text: []u8 = root_directory.readFileAlloc(io, importer, scratch, .limited(64 << 20)) catch return &.{};
     defer scratch.free(text);
     const directory: []const u8 = dirname(importer) orelse "";
@@ -792,11 +792,13 @@ pub const ShaderPipeline = struct {
     }
 
     /// Compile a kernel file to SPIR-V, with the modules it imports (`KernelModules`): Zig's SPIR-V backend, the
-    /// same flags as the fragment path. Returns the module's SPIR-V.
+    /// same flags as the fragment path. Returns the module's SPIR-V, named `file_name` in its cache directory:
+    /// `compute.spv` for a kernel the web translates, `native.spv` for a native-only one (`addNativeComputeOutput`).
     fn compileKernelSpirv(
         self: *ShaderPipeline,
         source: LazyPath,
         modules: KernelModules,
+        file_name: []const u8,
     ) LazyPath {
         const b: *Build = self.b;
         const compile: *Run = b.addSystemCommand(&.{
@@ -812,7 +814,7 @@ pub const ShaderPipeline = struct {
             "ReleaseFast",
             "-ofmt=spirv",
         });
-        const raw_spv: LazyPath = compile.addPrefixedOutputFileArg("-femit-bin=", "compute.spv");
+        const raw_spv: LazyPath = compile.addPrefixedOutputFileArg("-femit-bin=", file_name);
         compile.addArg("--dep");
         compile.addArg("zm");
         compile.addArg("--dep");
@@ -884,14 +886,16 @@ pub const ShaderPipeline = struct {
     }
 
     /// A NATIVE-ONLY kernel: its SPIR-V alone, which the Vulkan host runs - no WGSL is made, so no web build can try to
-    /// translate it. For kernels that use what WebGPU does not have, such as subgroup operations and push constants:
-    /// the robotgpu probe's, and robotgpu's native build.
+    /// translate it. For kernels that use what WebGPU does not have, such as subgroup operations, push constants and
+    /// cooperative matrices: the robotgpu probe's, robotgpu's native build, and zn_mlp's tensor-core products. Named
+    /// `native.spv`, not `compute.spv`, so `spv2wgsl_check`'s walk of the cache, which translates every `compute.spv`,
+    /// does not count a module the web never sees as a translation failure.
     pub fn addNativeComputeOutput(
         self: *ShaderPipeline,
         source: LazyPath,
         modules: KernelModules,
     ) LazyPath {
-        return self.compileKernelSpirv(source, modules);
+        return self.compileKernelSpirv(source, modules, "native.spv");
     }
 
     /// Compile a kernel file to SPIR-V and translate `entry` of it to WGSL, recording both (`compute_outputs`).
@@ -921,7 +925,7 @@ pub const ShaderPipeline = struct {
     ) ComputeOutput {
         const b: *Build = self.b;
         // Stage 1: Zig -> SPIR-V.
-        const raw_spv: LazyPath = self.compileKernelSpirv(source, modules);
+        const raw_spv: LazyPath = self.compileKernelSpirv(source, modules, "compute.spv");
         // Stage 1b, with `-Dspirv-opt`: the SPIR-V optimized - for Vulkan by each function's SSA rewrite, then the -O
         // pipeline, then its ids compacted (`spirvopt_vulkan_passes`), for the web by the web's passes
         // (`spirvopt_web_passes`). A robotgpu kernel keeps its functions on Vulkan too, with the web's passes:

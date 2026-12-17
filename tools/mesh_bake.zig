@@ -141,7 +141,7 @@ fn bakeBaseColor(
 }
 
 const Decimated = struct {
-    clusters: std.AutoArrayHashMapUnmanaged(u32, Cluster),
+    clusters: std.array_hash_map.Auto(u32, Cluster),
     out_indices: ArrayList(u16),
 };
 
@@ -175,7 +175,7 @@ fn decimate(
     // ---- pass 2: snap each vertex to its lattice cell, accumulate ----
     const grid_f: f32 = @floatFromInt(grid);
     const cell_of_vertex: []u32 = try gpa.alloc(u32, vertex_count);
-    var clusters: std.AutoArrayHashMapUnmanaged(u32, Cluster) = .empty;
+    var clusters: std.array_hash_map.Auto(u32, Cluster) = .empty;
     vi = 0;
     while (vi < vertex_count) : (vi += 1) {
         var cell: [3]u32 = .{ 0, 0, 0 };
@@ -235,7 +235,7 @@ fn decimate(
 /// `indices`.  The glTF path emits `uvs` + the base-color texture after this.
 fn emitProxyGeometry(
     w: *Io.Writer,
-    clusters: std.AutoArrayHashMapUnmanaged(u32, Cluster),
+    clusters: std.array_hash_map.Auto(u32, Cluster),
     out_indices: []const u16,
 ) !void {
     const cluster_count: usize = clusters.count();

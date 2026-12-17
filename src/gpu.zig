@@ -82,7 +82,7 @@ const KeyContext = struct {
 
 pub const PipelineCache = struct {
     device: wgpu.DeviceHandle = .invalid,
-    entries: std.HashMapUnmanaged(CacheKey, wgpu.RenderPipelineHandle, KeyContext, 80) = .{},
+    entries: std.HashMapUnmanaged(CacheKey, wgpu.RenderPipelineHandle, KeyContext, 80) = .empty,
     gpa: Allocator,
 
     pub fn init(gpa: Allocator, device: wgpu.DeviceHandle) PipelineCache {
