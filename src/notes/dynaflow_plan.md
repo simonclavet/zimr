@@ -553,7 +553,13 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       l_aux, survival, every chunk's gradient (D6), clip, PODS targets, the regression's chunk rows. CHECK: the
       window's objective's slope in random directions of every choice against its gradient on Geno (N4a's survival
       test, its form); each aux term alone against differences; mutations: the shared t unshared, a chunk's seam
-      rate dropped, the survival weight dropped - each red on its line.
+      rate dropped, the survival weight dropped - each red on its line. THE OBJECTIVE's HOOK BUILT Dec 17 (night):
+      `track.StepRecording.tracking_measure` (a `track.DecisionMeasure`, null by default) - the fleet's step measures
+      a learner's own term where it measures SuperMimic's tracking, at the decision's end before any restart - and
+      `robot_dynaflow.ChunkTerms`, T = beta - l against each character's chunk at its own place (a restart starts a
+      fresh chunk). CHECK GREEN on Geno in flight: each row beta - l to the bit; the window's walk back against
+      differences of the objective rolled again through the step, 5e-4 of the slope (bar 5e-3). MUTATED: the term's
+      gradient not negated - red. The aux terms, the chunked learner and its mutations wait for the learner.
   DF5 THE CRITIC (D8; nablamimic's D6 step 1 with it). The network, its TD(lambda) fit, `EndValues` fed. CHECK
       (D6's step 4 list): the fit reaches its targets on a fixed window; V's input gradient against differences;
       the window's objective with V, its slope against its gradient. BUILT Dec 17 (night), OFF BY DEFAULT
@@ -1123,3 +1129,19 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   bit; blocks at flow times 0, 1/2 and 1 are the noise, their mean and X_1, to the bit; the noise's moments and its
   correlations (a character's two chunks; two characters) within four deviations. Mutated: every block at the first
   block's time - red. Next: DF4's foundation - the chunked window, its terms where N4a's tracking reward sits.
+- Dec 17, night: DF4's FOUNDATION - THE OBJECTIVE WHERE THE STEP MEASURES. The window keeps each decision's tracking
+  and its gradient at the decision's end, measured by the fleet's own step before an ended episode restarts
+  (`Fleet.keepDecisionEnd`) - so the DynaFlow term cannot be written after the step: a fallen character is already
+  somewhere else. THE HOOK: `track.StepRecording.tracking_measure`, an optional `track.DecisionMeasure` (a context
+  and a function: a value, and its gradient in the positions along their tangents and in the velocities), which the
+  step calls in SuperMimic's place; null leaves every night as it was (an addition to robot_track.zig, beside its
+  journal note in nablamimic_plan.md). THE TERMS: `robot_dynaflow.ChunkTerms` holds each character's X_1, viewer and
+  PLACE in its chunk - places per character, so a character restarted mid-chunk starts a fresh chunk at its next
+  decision, its old chunk meaning nothing to the new episode - and measures T = beta - l, gradient -dl. N4a's
+  survival, discount, end value, clip and targets then walk DynaFlow+'s objective unchanged. Checked on Geno lifted
+  10 cm (in flight, three decisions, one chunk): each row is beta - l to the bit; the window's gradient against
+  differences of the objective rolled again through the step, 0.013648 against 0.013654 and -0.000665 against
+  -0.000672 (5e-4 of the slope; bar 5e-3) - beta 0 and no survival there, since in f32 a beta of 4.5 rounds the
+  differences of l away (the survival's gradient is N4a's own check). Mutated: the gradient not negated - red.
+  Next: the chunk policy as a `kit_mlp.KitMlp` - the kit's own MLP, its rows the chunk's, no edit to LatentKit - and
+  the chunked learner that acts it and regresses it.

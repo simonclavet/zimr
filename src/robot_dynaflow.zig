@@ -16,6 +16,9 @@
 //!                                     a flow time a decision and the step size (`flowTimesInto`), the condition, the
 //!                                     state and the action before - and what a window draws for each character: its
 //!                                     flow time, its mask and each chunk's noise (`WindowDraw`)
+//!     THE CHUNK's TERMS (5.5, DF4)    T = beta - l at each decision's end, measured by the fleet's own step in the
+//!                                     place of SuperMimic's tracking (`ChunkTerms`), so N4a's window walks back
+//!                                     DynaFlow+'s objective unchanged
 //!
 //! A CHUNK, BLOCK BY BLOCK. The policy chooses H decisions at once, at the chunk's first. Block j of X_1 is the goal
 //! the policy reads today for the decision j decisions on - the reference's features where its clock will be, and
@@ -53,6 +56,7 @@ const track = @import("robot_track.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
 
+const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const assertf = zm.assertf;
 const poseSeenFrom = zm.poseSeenFrom;
@@ -690,5 +694,150 @@ pub const WindowDraw = struct {
             const counter: u32 = chunk * chunk_width + @as(u32, @intCast(offset));
             number.* = character_rng.normal(f32, counter);
         }
+    }
+};
+
+// =============================================================================
+// THE CHUNK's TERMS IN THE WINDOW (5.5, DF4): T = beta - l at each decision's end, as the fleet's step measures it
+// =============================================================================
+
+/// THE CHUNK's TERMS, AS THE FLEET's STEP MEASURES THEM (5.5, DF4). At each decision's end, in the place of
+/// SuperMimic's tracking (`track.StepRecording.tracking_measure`): T = beta - l, l the squared term of the character
+/// against its chunk's X_1 block for that decision (`squaredTermOfState`), and its gradient, -dl. N4a's window then
+/// walks back DynaFlow+'s objective with nothing else changed - the survival, the discount, the end's value, the clip
+/// and the targets as they are (`robot_track_gradient.Window`); the most a state can earn is beta / (1 - gamma) (5.7).
+///
+/// EACH CHARACTER's CHUNK IS ITS OWN: its X_1 (`targetChunk`, made at the chunk's first decision), the viewer its
+/// blocks are seen from (the character's root there), and its PLACE in it - the decision the next step measures, 0 to
+/// H - 1. The learner starts a character's chunk where the character begins one (`startChunk`: at a window's start,
+/// and at the decision after a restart, where the old chunk means nothing), and moves every place on after each step
+/// (`advance`).
+pub const ChunkTerms = struct {
+    fleet: *const track.Fleet,
+    rule: BlockRule,
+    scratch: TermScratch,
+    /// Each number's weight in a block (`SpaceWeights.perNumber`).
+    number_weights: []const f32,
+    /// beta: what a decision earns at no distance (5.5) - about what SuperMimic's total earns a tracked decision, so
+    /// that a fall's price is what it was.
+    beta: f32,
+    /// H: the decisions of a chunk.
+    decisions: usize,
+    /// Each character's X_1 (`decisions` blocks), the viewer its blocks are seen from, and its place in its chunk.
+    targets: []f32,
+    viewers: []rbt.Pose,
+    places: []u32,
+
+    /// Terms for every character of `fleet`, chunks of `decisions`, weighted by `weights`. Memory: `arena`'s.
+    pub fn init(
+        arena: Allocator,
+        fleet: *const track.Fleet,
+        rule: BlockRule,
+        weights: SpaceWeights,
+        beta: f32,
+        decisions: usize,
+    ) !ChunkTerms {
+        const m: *const rbt.Model = fleet.m;
+        const characters: usize = fleet.options.envs;
+        const feature_count: usize = track.localSize(m.body_count);
+        const block_width: usize = blockWidth(feature_count);
+        const number_weights: []f32 = try arena.alloc(f32, block_width);
+        weights.perNumber(@intCast(m.body_count), number_weights);
+        const simulated: *track.State = try arena.create(track.State);
+        simulated.* = try track.State.init(arena, m.body_count);
+        const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
+        reference.* = try track.ReferenceScratch.init(arena, m);
+        const adjoint: *track.TrackingAdjointScratch = try arena.create(track.TrackingAdjointScratch);
+        adjoint.* = try track.TrackingAdjointScratch.init(arena, m);
+        const scratch: TermScratch = .{
+            .block = .{
+                .simulated = simulated,
+                .reference = reference,
+                .raw_features = try arena.alloc(f32, feature_count),
+            },
+            .adjoint = adjoint,
+            .rolled = try arena.alloc(f32, block_width),
+            .rolled_gradient = try arena.alloc(f32, block_width),
+        };
+        const places: []u32 = try arena.alloc(u32, characters);
+        @memset(places, 0);
+        const terms: ChunkTerms = .{
+            .fleet = fleet,
+            .rule = rule,
+            .scratch = scratch,
+            .number_weights = number_weights,
+            .beta = beta,
+            .decisions = decisions,
+            .targets = try arena.alloc(f32, characters * decisions * block_width),
+            .viewers = try arena.alloc(rbt.Pose, characters),
+            .places = places,
+        };
+        return terms;
+    }
+
+    /// Character `character`'s X_1: `decisions` blocks.
+    pub fn chunkOf(terms: *const ChunkTerms, character: usize) []f32 {
+        const chunk_width: usize = terms.decisions * terms.number_weights.len;
+        return terms.targets[character * chunk_width ..][0..chunk_width];
+    }
+
+    /// CHARACTER `character` BEGINS A CHUNK where it stands: its viewer its root, its X_1 made from there
+    /// (`targetChunk`), its place the chunk's first decision. The character must be forward-current.
+    pub fn startChunk(terms: *ChunkTerms, character: usize) void {
+        const fleet: *const track.Fleet = terms.fleet;
+        track.stateOf(fleet.m, &fleet.data[character], terms.scratch.block.simulated);
+        const viewer: rbt.Pose = bodyPose(terms.scratch.block.simulated.*, fleet.root);
+        terms.viewers[character] = viewer;
+        terms.places[character] = 0;
+        targetChunk(fleet, character, terms.rule, terms.scratch.block, viewer, terms.chunkOf(character));
+    }
+
+    /// A decision taken: every character's place moved on.
+    pub fn advance(terms: *ChunkTerms) void {
+        for (terms.places) |*place| {
+            place.* += 1;
+        }
+    }
+
+    /// The measure the fleet's step calls at each character's decision's end (`track.StepRecording.tracking_measure`).
+    pub fn measure(terms: *ChunkTerms) track.DecisionMeasure {
+        const own_measure: track.DecisionMeasure = .{ .context = terms, .measureFn = measureOf };
+        return own_measure;
+    }
+
+    /// T = beta - l for character `env` at its place in its chunk, and -dl into the two gradients.
+    fn measureOf(
+        context: *anyopaque,
+        env: usize,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const terms: *ChunkTerms = @ptrCast(@alignCast(context));
+        const place: u32 = terms.places[env];
+        assertf(place < terms.decisions, @src(), "ChunkTerms: character {d} at place {d} of a chunk of {d}", .{
+            env,
+            place,
+            terms.decisions,
+        });
+        const block_width: usize = terms.number_weights.len;
+        const target: []const f32 = terms.chunkOf(env)[place * block_width ..][0..block_width];
+        const distance: f32 = squaredTermOfState(
+            terms.fleet,
+            env,
+            terms.rule,
+            terms.scratch,
+            terms.viewers[env],
+            terms.number_weights,
+            target,
+            out_positions,
+            out_velocities,
+        );
+        for (out_positions) |*number| {
+            number.* = -number.*;
+        }
+        for (out_velocities) |*number| {
+            number.* = -number.*;
+        }
+        return terms.beta - distance;
     }
 };

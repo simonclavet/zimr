@@ -2985,6 +2985,33 @@ pub const WindowAdjointScratch = struct {
     }
 };
 
+/// A DECISION's OWN MEASURE, IN THE PLACE OF SuperMimic's TRACKING (`StepRecording.tracking_measure`): a learner whose
+/// objective is not SuperMimic's tracking - DynaFlow+'s, beta less a squared distance in a chunk's space
+/// (dynaflow_plan.md 5.5, `robot_dynaflow.ChunkTerms`) - hands the step its own, measured where SuperMimic's is: at the
+/// decision's end, before any restart (`Fleet.keepDecisionEnd`). `measureFn` returns character `env`'s value and
+/// writes its gradient in the character's positions, along their tangents, and in its velocities - nv numbers each,
+/// overwritten - as `Fleet.trackingGradient` does. `context` is the learner's: whatever the measure reads, its fleet
+/// among it.
+pub const DecisionMeasure = struct {
+    context: *anyopaque,
+    measureFn: *const fn (
+        context: *anyopaque,
+        env: usize,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32,
+
+    /// Character `env`'s measure at its decision's end, and its gradient.
+    pub fn measure(
+        own: DecisionMeasure,
+        env: usize,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        return own.measureFn(own.context, env, out_positions, out_velocities);
+    }
+};
+
 /// EVERY CHARACTER's DECISION KEPT FOR ITS BACKWARD, AS THE FLEET STEPS (`Fleet.recording`, `Fleet.step`): what
 /// `Fleet.decideRecorded` keeps of one character's decision, kept of every character's by the fleet's own step - on
 /// its threads, with its judging and its restarts - and with it what a window's objective reads where each decision
@@ -3008,6 +3035,9 @@ pub const StepRecording = struct {
     termination_positions: []f32,
     termination_velocities: []f32,
     scratch: *TrackingAdjointScratch,
+    /// A LEARNER's OWN MEASURE in the tracking's place (`DecisionMeasure`): null - SuperMimic's tracking total, as
+    /// always - unless a learner's objective is another (dynaflow_plan.md 5.5, DF4).
+    tracking_measure: ?DecisionMeasure = null,
 };
 
 /// A fleet of characters tracking clips, stepping together and filling a `Replay`.
@@ -5503,7 +5533,8 @@ pub const Fleet = struct {
     /// its reference advanced and evaluated where its playhead stands (`referenceAt`), before any restart:
     /// SuperMimic's tracking total and soft termination of its state against that reference, and each one's gradient
     /// in its positions, along their tangents, and in its velocities (`trackingGradientOfState`,
-    /// `softTerminationGradientOfState`).
+    /// `softTerminationGradientOfState`). A learner's own measure takes the tracking's place where the recording
+    /// gives one (`StepRecording.tracking_measure`).
     fn keepDecisionEnd(
         self: *const Fleet,
         env: usize,
@@ -5517,7 +5548,12 @@ pub const Fleet = struct {
         const tracking_velocities: []f32 = recording.tracking_velocities[env * dof_count ..][0..dof_count];
         const termination_positions: []f32 = recording.termination_positions[env * dof_count ..][0..dof_count];
         const termination_velocities: []f32 = recording.termination_velocities[env * dof_count ..][0..dof_count];
-        recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+        // A learner's own measure where it gives one (`StepRecording.tracking_measure`), SuperMimic's tracking else.
+        if (recording.tracking_measure) |own_measure| {
+            recording.tracking[env] = own_measure.measure(env, tracking_positions, tracking_velocities);
+        } else {
+            recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+        }
         recording.termination[env] =
             self.softTerminationGradientOfState(d, scratch, termination_positions, termination_velocities);
     }

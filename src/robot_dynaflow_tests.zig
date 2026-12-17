@@ -12,6 +12,7 @@ const track = @import("robot_track.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const gradient = @import("robot_track_gradient.zig");
 const zn = @import("zn");
 
 const Allocator = std.mem.Allocator;
@@ -448,4 +449,206 @@ test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal a
     try expect(@abs(variance - 1) < 4 * @sqrt(2 / (2 * pairs)));
     try expect(@abs(chunks_products / pairs) < 4 / @sqrt(pairs));
     try expect(@abs(neighbours_products / pairs) < 4 / @sqrt(pairs));
+}
+
+/// ONE CHUNK ROLLED THROUGH THE FLEET's OWN STEP with the chunk's terms measuring each decision's end
+/// (`dynaflow.ChunkTerms`, `track.StepRecording.tracking_measure`), from a saved start: the choices blended into the
+/// action before at `shares` (`rbt.givenAtDecision`), each decision's term kept in `window`'s row. Returns the
+/// objective, the terms discounted from the chunk's first decision - no survival - in f64.
+const ChunkRoll = struct {
+    fleet: *track.Fleet,
+    terms: *dynaflow.ChunkTerms,
+    window: *gradient.Window,
+    start: *const rbt.State,
+    start_clock: rbt.ReferenceClock,
+    start_applied: []const f32,
+    shares: track.DecisionShares,
+    discount: f32,
+    given: []f32,
+
+    fn objective(roll: ChunkRoll, choices: []const f32) !f64 {
+        const fleet: *track.Fleet = roll.fleet;
+        const width: usize = fleet.action_width;
+        const joint_numbers: usize = rbt.actionSize(fleet.m);
+        const d: *rbt.Data = &fleet.data[0];
+        roll.start.restore(d);
+        d.stage = .stale;
+        rbt.forward(fleet.m, d);
+        @memcpy(fleet.applied_actions[0..width], roll.start_applied);
+        fleet.placePlayhead(0, roll.start_clock.head);
+        fleet.placements[0] = roll.start_clock.placement;
+        fleet.blends[0] = roll.start_clock.blend;
+        @memset(roll.given, 0);
+        roll.window.begin();
+        roll.terms.startChunk(0);
+        var total: f64 = 0;
+        var weight: f64 = 1;
+        for (0..roll.terms.decisions) |decision| {
+            const chosen: []const f32 = choices[decision * width ..][0..width];
+            roll.window.keepChoice(decision, 0, .{
+                .policy_alone = chosen,
+                .chosen = chosen,
+                .given_before = roll.given,
+                .goal = &.{},
+                .state = &.{},
+            });
+            for (roll.given, chosen, 0..) |*given, choice, number| {
+                given.* = rbt.givenAtDecision(choice, given.*, roll.shares.of(number, joint_numbers));
+            }
+            var recording: track.StepRecording = roll.window.recordingOf(decision);
+            recording.tracking_measure = roll.terms.measure();
+            fleet.recording = recording;
+            _ = fleet.step(roll.given);
+            fleet.recording = null;
+            roll.terms.advance();
+            try expect(!fleet.dones[0]);
+            roll.window.keepEnds(decision, fleet.dones);
+            total += weight * roll.window.tracking[roll.window.rowOf(decision, 0)];
+            weight *= roll.discount;
+        }
+        return total;
+    }
+};
+
+test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, its slope in the choices (DF4)" {
+    // Geno lifted 10 cm off the dance's floor - in flight for the chunk's three decisions, so no contact row appears or
+    // leaves and the differences are of a smooth function, and under SuperMimic's fall height, so nothing ends. One
+    // chunk of random choices rolled through the fleet's own step with the chunk's terms measuring (`ChunkRoll`).
+    // THE PLUMBING, to the bit: each decision's row holds beta - l, l the squared term of the character where the step
+    // left it, against its X_1 block for that decision, seen from the chunk's viewer. THE GRADIENT: the window's walk
+    // back (`Window.backward`) against central differences of the objective rolled again, along random directions in
+    // every choice at once, extrapolated from h and 3h - beta 0 and no survival there, so the objective is the terms
+    // alone, -sum gamma^k l_k, which f32 resolves (beta 4.5 would round the differences away).
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
+        return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    d.joint_positions[2] += 0.1;
+    d.stage = .stale;
+    rbt.forward(m, d);
+    var prng: Random.DefaultPrng = .init(103);
+    const random: Random = prng.random();
+    const feature_count: usize = track.localSize(m.body_count);
+    const mean: []f32 = try arena.alloc(f32, feature_count);
+    const spread: []f32 = try arena.alloc(f32, feature_count);
+    for (mean, spread) |*middle, *width| {
+        middle.* = 0.1 * random.floatNorm(f32);
+        width.* = 0.5 + random.float(f32);
+    }
+    const rule: dynaflow.BlockRule = .{
+        .normalizer = .{ .mean = mean, .spread = spread },
+        .root_target = true,
+        .decision_steps = 2,
+    };
+    const decisions: usize = 3;
+    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, .{ .root_position = 2 }, 4.5, decisions);
+    const width: usize = fleet.action_width;
+    const window_sizes: gradient.Sizes = .{
+        .characters = 1,
+        .action_width = width,
+        .condition_width = 0,
+        .physics_steps = fleet.options.decide_every,
+        .tasks = 1,
+    };
+    const discount: f32 = 0.983;
+    const window_options: gradient.Options = .{
+        .decisions = decisions,
+        .discount = discount,
+        .counts_survival = false,
+    };
+    var window: gradient.Window = try .init(arena, m, window_sizes, window_options);
+    defer window.deinit();
+    var start: rbt.State = try .init(arena, m);
+    start.save(d);
+    const roll: ChunkRoll = .{
+        .fleet = fleet,
+        .terms = &terms,
+        .window = &window,
+        .start = &start,
+        .start_clock = fleet.clockOf(0),
+        .start_applied = try arena.dupe(f32, fleet.applied_actions[0..width]),
+        .shares = .{ .offsets = 0.25, .stiffnesses = 0.5 },
+        .discount = discount,
+        .given = try arena.alloc(f32, width),
+    };
+    const choice_count: usize = decisions * width;
+    const choices: []f32 = try arena.alloc(f32, choice_count);
+    for (choices, 0..) |*number, index| {
+        const is_offset: bool = index % width < rbt.actionSize(m);
+        number.* = (if (is_offset) @as(f32, 0.5) else 0.3) * random.floatNorm(f32);
+    }
+    // The plumbing: each row against its term measured again where the step left the character - the last decision's
+    // here, the earlier ones' in the roll's own checks below.
+    _ = try roll.objective(choices);
+    const block_width: usize = dynaflow.blockWidth(feature_count);
+    const rolled: []f32 = try arena.alloc(f32, block_width);
+    const slope: []f32 = try arena.alloc(f32, block_width);
+    const last_target: []const f32 = terms.chunkOf(0)[(decisions - 1) * block_width ..][0..block_width];
+    dynaflow.rolledBlock(fleet, 0, rule, terms.scratch.block, terms.viewers[0], rolled);
+    const last_term: f32 = dynaflow.squaredTerm(terms.number_weights, rolled, last_target, slope);
+    try expect(window.tracking[window.rowOf(decisions - 1, 0)] == 4.5 - last_term);
+    try expect(last_term > 0);
+    // The gradient, beta at 0.
+    terms.beta = 0;
+    const unperturbed: f64 = try roll.objective(choices);
+    try window.backward(fleet, roll.shares, null);
+    const exact_gradient: []f32 = try arena.dupe(f32, window.gradients);
+    const direction: []f32 = try arena.alloc(f32, choice_count);
+    const moved: []f32 = try arena.alloc(f32, choice_count);
+    const step_size: f32 = 1.0e-2;
+    var worst_gap: f64 = 0;
+    var largest_slope: f64 = 0;
+    for (0..2) |_| {
+        var square_sum: f64 = 0;
+        for (direction) |*component| {
+            component.* = random.floatNorm(f32);
+            square_sum += component.* * component.*;
+        }
+        var exact: f64 = 0;
+        for (direction, exact_gradient) |*component, gradient_number| {
+            component.* /= @floatCast(@sqrt(square_sum));
+            exact += component.* * gradient_number;
+        }
+        var central: [2]f64 = undefined;
+        for (&central, [2]f32{ step_size, 3 * step_size }) |*one, size| {
+            for (moved, choices, direction) |*number, choice, component| {
+                number.* = choice + size * component;
+            }
+            const ahead: f64 = try roll.objective(moved);
+            for (moved, choices, direction) |*number, choice, component| {
+                number.* = choice - size * component;
+            }
+            const behind: f64 = try roll.objective(moved);
+            one.* = (ahead - behind) / (2 * size);
+        }
+        const difference: f64 = (9 * central[0] - central[1]) / 8;
+        worst_gap = @max(worst_gap, @abs(difference - exact));
+        largest_slope = @max(largest_slope, @abs(difference));
+        report.print("\n  DF4: exact {d:.6}, difference {d:.6}; objective {d:.6}", .{ exact, difference, unperturbed });
+    }
+    try expect(largest_slope > 1.0e-5);
+    try expect(worst_gap <= 5.0e-3 * largest_slope);
 }

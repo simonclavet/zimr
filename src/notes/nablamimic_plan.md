@@ -784,3 +784,9 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   `stepStartRemade` now call the fleet's form (`commandTargetsBackward`, `commandTargets`) where they called the
   tracker's; with a tracker they run the same code, and N1d's test is green unchanged. For N3: the adjoint to port
   is this one, both forms - the pose command's map is a few lines per joint, `rightJacobianTransposed` for a ball.
+- Dec 17, night (from dynaflow_plan.md, DF4): `track.StepRecording` GAINED AN OPTIONAL MEASURE. `tracking_measure:
+  ?DecisionMeasure = null` - a learner's own value and gradient, called by `Fleet.keepDecisionEnd` in the place of
+  SuperMimic's tracking (`trackingGradientOfState`) when it is set; null, every recording as before. Two additions
+  (the type `DecisionMeasure` before `StepRecording`, the field) and one branch in `keepDecisionEnd`. N4a's window
+  needs nothing else to walk back another objective; N3's device step, when it keeps decision ends, can offer the same
+  hook.
