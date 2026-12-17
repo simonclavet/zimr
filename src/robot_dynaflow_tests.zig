@@ -9,6 +9,7 @@ const zm = @import("zm");
 const rbt = @import("robot");
 const report = @import("test_report.zig");
 const track = @import("robot_track.zig");
+const dance = @import("robot_dance.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
@@ -1371,7 +1372,7 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
         number.* = 0.1 * random.floatNorm(f32);
     }
     const chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
-    try tracking.chunkFor(&policy, policy.mirror, 0, noise, condition, given, chunk);
+    try tracking.chunkFor(fleet, &policy, policy.mirror, 0, noise, condition, given, chunk);
     try expect(tracking.look_aheads == 0);
     // Today's row: the learner's, at t = 0.99 every decision.
     track.stateOf(m, &fleet.data[0], scratch.simulated);
@@ -1387,7 +1388,7 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
     try expectEqualSlices(f32, expected, chunk);
     // Generation: four look-aheads, the character untouched.
     const positions_before: []f32 = try arena.dupe(f32, fleet.data[0].joint_positions);
-    try generation.chunkFor(&policy, policy.mirror, 0, noise, condition, given, chunk);
+    try generation.chunkFor(fleet, &policy, policy.mirror, 0, noise, condition, given, chunk);
     try expect(generation.look_aheads == 4);
     try expectEqualSlices(f32, positions_before, fleet.data[0].joint_positions);
     var largest: f32 = 0;
@@ -1398,6 +1399,160 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
     report.print("\n  DF7 sampler: tracking equals today's row's to the bit; generation's largest choice {d:.4}", .{
         largest,
     });
+}
+
+/// WHAT A CHUNK ACTOR PLAYS AT A CHUNK's FIRST DECISION, made apart: character `character`'s chunk number `chunk` -
+/// the sampler on its noise (window 0, its own stream) and its condition under every site - and the first choice
+/// blended into `given_before` by the actor's filter, into `out_given`. The whole chunk into `out_chunk`.
+fn chunkActorFirstChoice(
+    arena: Allocator,
+    sampler: *learner.ChunkSampler(zn_mlp),
+    fleet: *track.Fleet,
+    played: learner.ChunkActor(zn_mlp).Played,
+    settings: learner.ActorSettings,
+    character: usize,
+    chunk: u32,
+    given_before: []const f32,
+    out_chunk: []f32,
+    out_given: []f32,
+) !void {
+    const layout: dynaflow.ChunkLayout = played.layout;
+    const noise: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    const rng: zn.Rng = .init(settings.seed);
+    dynaflow.WindowDraw.noiseInto(rng, 0, @intCast(character), chunk, noise);
+    const masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
+    @memset(masks, dynaflow.every_site);
+    const condition: []f32 = try arena.alloc(f32, layout.condition_width);
+    const scratch: dynaflow.BlockScratch = sampler.scratch;
+    const times_ahead: []const u32 = settings.times_ahead;
+    dynaflow.conditionInto(fleet, character, played.rule, played.sites, scratch, times_ahead, masks, condition);
+    try sampler.chunkFor(fleet, played.policy, played.weights, character, noise, condition, given_before, out_chunk);
+    const joint_numbers: usize = rbt.actionSize(fleet.m);
+    const shares: track.DecisionShares = settings.sampler.shares;
+    for (out_given, out_chunk[0..layout.action_width], given_before, 0..) |*given, choice, before, number| {
+        given.* = rbt.givenAtDecision(choice, before, shares.of(number, joint_numbers));
+    }
+}
+
+test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the filter, judged (DF8)" {
+    // THE JUDGE's OWN FLEET, two characters, the actor playing (`ChunkActor`), each decision by the judging's own
+    // step (`track.Judging.advance`). Its first actions: the sampler's chunk's first choice - the sampler called here,
+    // apart, on the same noise and condition - through the decision's filter from a zero action, to the bit. Its
+    // (H + 1)-th: each character's second chunk's first choice, from the action it gave last. Character 0's episode
+    // begun again: its third chunk's first choice from a zero action, character 1 playing on in its second chunk.
+    // Then a whole judgement (`ChunkActor.judge`) from two starts near the clip's end: every start's episode ended.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(139);
+    const random: Random = prng.random();
+    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer sampling.deinit();
+    const m: *rbt.Model = &sampling.task.imported.model;
+    const clip: *const dance.Clip = &sampling.task.clip;
+    const options: track.Fleet.Options = sampling.fleet.options;
+    const times_ahead = [_]u32{4};
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 3,
+        .feature_count = track.localSize(m.body_count),
+        .condition_width = dynaflow.conditionWidth(&times_ahead),
+        .action_width = sampling.fleet.action_width,
+    };
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const Actor: type = learner.ChunkActor(zn_mlp);
+    const Sampler: type = learner.ChunkSampler(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var policy: Policy = try .init(testing_allocator, &pipe, layout, .{ .hidden = 16, .rows = 8 });
+    defer policy.deinit();
+    const weights: []f32 = try arena.alloc(f32, policy.mirror.len);
+    for (weights) |*number| {
+        number.* = 0.05 * random.floatNorm(f32);
+    }
+    policy.setWeights(weights);
+    const played: Actor.Played = .{
+        .policy = &policy,
+        .weights = policy.mirror,
+        .rule = sampling.rule,
+        .layout = layout,
+        .sites = sampling.sites,
+    };
+    const settings: learner.ActorSettings = .{ .times_ahead = &times_ahead };
+    const starts = [_]usize{ 120, 200 };
+    var judging: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
+    defer judging.deinit();
+    const fleet: *track.Fleet = judging.fleet;
+    var chunk_actor: Actor = try .init(arena, fleet, played, settings);
+    var sampler: Sampler = try .init(arena, fleet, sampling.rule, layout, settings.sampler);
+    const width: usize = layout.action_width;
+    const chunk_decisions: u32 = @intCast(layout.decisions);
+    const zeros: []f32 = try arena.alloc(f32, width);
+    @memset(zeros, 0);
+    const expected: []f32 = try arena.alloc(f32, starts.len * width);
+    const chunks: []f32 = try arena.alloc(f32, starts.len * layout.outputWidth());
+    const given_last: []f32 = try arena.alloc(f32, starts.len * width);
+    // The first decision: each character's first chunk, from a zero action.
+    for (0..starts.len) |character| {
+        const chunk: []f32 = chunks[character * layout.outputWidth() ..][0..layout.outputWidth()];
+        const given: []f32 = expected[character * width ..][0..width];
+        try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, character, 0, zeros, chunk, given);
+    }
+    try expect(!judging.advance(chunk_actor.actor(), 1));
+    try expectEqualSlices(f32, expected, judging.actions);
+    var largest_first: f32 = 0;
+    for (expected) |number| {
+        largest_first = @max(largest_first, @abs(number));
+    }
+    try expect(largest_first > 1.0e-3);
+    // The chunk's other decisions, then the (H + 1)-th: each character's second chunk, from the action it gave last.
+    try expect(!judging.advance(chunk_actor.actor(), chunk_decisions - 1));
+    @memcpy(given_last, judging.actions);
+    for (0..starts.len) |character| {
+        try expect(fleet.steps[character] == layout.decisions);
+        try expect(chunk_actor.chunks_drawn[character] == 1);
+        const chunk: []f32 = chunks[character * layout.outputWidth() ..][0..layout.outputWidth()];
+        const before: []const f32 = given_last[character * width ..][0..width];
+        const given: []f32 = expected[character * width ..][0..width];
+        try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, character, 1, before, chunk, given);
+    }
+    try expect(!judging.advance(chunk_actor.actor(), 1));
+    try expectEqualSlices(f32, expected, judging.actions);
+    // Character 0's episode begun again: its third chunk from a zero action; character 1 plays its second chunk's
+    // second choice, blended into its last action.
+    @memcpy(given_last, judging.actions);
+    fleet.startAt(0, 0, 160);
+    const restarted_chunk: []f32 = chunks[0..layout.outputWidth()];
+    const restarted_given: []f32 = expected[0..width];
+    try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, 0, 2, zeros, restarted_chunk, restarted_given);
+    const playing_chunk: []const f32 = chunks[layout.outputWidth()..][0..layout.outputWidth()];
+    const joint_numbers: usize = rbt.actionSize(m);
+    const playing_given: []f32 = expected[width..][0..width];
+    const playing_before: []const f32 = given_last[width..][0..width];
+    for (playing_given, playing_chunk[width..][0..width], playing_before, 0..) |*given, choice, before, number| {
+        given.* = rbt.givenAtDecision(choice, before, settings.sampler.shares.of(number, joint_numbers));
+    }
+    try expect(!judging.advance(chunk_actor.actor(), 1));
+    try expectEqualSlices(f32, expected, judging.actions);
+    try expect(chunk_actor.chunks_drawn[0] == 3 and chunk_actor.chunks_drawn[1] == 2);
+    try expect(chunk_actor.failed_chunks == 0);
+    // A whole judgement, from two starts near the clip's end.
+    const end_starts = [_]usize{ clip.frame_count - 41, clip.frame_count - 25 };
+    const judgement: track.Judgement = try Actor.judge(
+        testing_allocator,
+        arena,
+        m,
+        clip,
+        options,
+        &end_starts,
+        played,
+        settings,
+    );
+    try expect(judgement.starts == end_starts.len);
+    try expect(judgement.failures + judgement.reached_end == end_starts.len);
+    try expect(judgement.watched_steps > 0);
+    report.print("\n  DF8 actor: the sampler's chunks to the bit, {d:.4} at most; judged: {d} of {d} at the end, " ++
+        "{d} steps", .{ largest_first, judgement.reached_end, judgement.starts, judgement.watched_steps });
 }
 
 test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {

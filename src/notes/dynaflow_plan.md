@@ -81,9 +81,11 @@ THE PROOF, IN GATES. Each has its bar written before its run.
      model's gradient (D2).
   G1 THE TRACKING REGIME COSTS NOTHING (after DF8). Judged at t0 = 0.99 with every keypoint on, the DynaFlow+
      policy reaches SuperMimic's success on the minute's four clips - every whole clip completed from its first
-     frame, normalised return at least 0.82 - in no more than 1.5 times the DECISIONS N4a needed (its 17 minutes,
-     about 3.1 million; the bar about 4.6 million), on the same 256 characters and seeds, N4a's control run again
-     on the same machine (D13). Its judged joints' error is within 1.5 times N4a's 1.7 to 3.3 degrees.
+     frame, normalised return at least 0.82 - in no more than 1.5 times the DECISIONS N4a needed (its 17 minutes
+     were 288 rounds of 8,192 decisions, 2.36 million; the bar 432 rounds, 3.54 million - first written 3.1 and
+     4.6 million, from the hour's pace; the rounds are the count, 12.4), on the same 256 characters and seeds,
+     N4a's control run again on the same machine (D13). Its judged joints' error is within 1.5 times N4a's 1.7 to
+     3.3 degrees.
   G2 IT GENERATES, AND STAYS UP (after DF9). From standing, unconditioned (no keypoint, t0 = 0, K = 5 Euler steps):
      at least 90% of 200 rollouts of 20 s never fall. Its poses' coverage against the takes' (Naeem et al., 12
      bodies in the heading frame, section 5.9) is at least twice the one-step sampler's: diversity is there, and it
@@ -396,9 +398,10 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   through the bodies' states (built); the rate's on the choices directly. (Dec 17, built - the journal's DF4 aux
   entry.) Starting weights: the world positions 1, the slip 0.1, the rate 0.1 on a MEAN over the action's numbers -
   SuperMimic's own rate is 0.1 x 1/30 s on their sum over 75, the same order. The torques wait: their value is the
-  servo's at every physics step, their gradient a cotangent at every step inside `decisionBackward`. SuperMimic's total is kept in the judge
-  and enters no loss (D5). THE TARGET IS A PARAMETER (F3, D11): x_ref_k comes from the reference's chunk X_1 by
-  default, from any chunk given in its place otherwise - the shortcut's bootstrapped target (11.2a, DF13).
+  servo's at every physics step, their gradient a cotangent at every step inside `decisionBackward`. SuperMimic's
+  total is kept in the judge and enters no loss (D5). THE TARGET IS A PARAMETER (F3, D11): x_ref_k comes from the
+  reference's chunk X_1 by default, from any chunk given in its place otherwise - the shortcut's bootstrapped
+  target (11.2a, DF13).
 
 5.6 THE GRADIENT AND THE UPDATE. `Window.backward` walks each piece back as now. Each chunk's H choices get their
   gradient; per-sample clip at 3 medians, at each decision; PODS targets from the policy alone, the step's root mean
@@ -624,6 +627,13 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       one thing: (1) N4a's learner with the pose command as its action and nothing else changed - what the action's
       form costs the tracker; (2) the DynaFlow+ learner at H = 1 - what the noised goal, t and the keypoints cost;
       (3) H = 3 - what the chunk costs. Each judged at t0 = 0.99. GATE G1 on rung (3).
+      THE PROBE RUN AND THE JUDGE's ACTOR BUILT Dec 17, night: the pace useful (12.4: about 1,170 decisions a
+      second, G1's bar some 50 minutes of training here); N4a's control run begun; `ChunkActor` - the chunk
+      policy as a `track.Actor`, so the judge every policy gets judges it (`ChunkActor.judge`), the sampler now
+      on any fleet of the model. CHECKED: on the judge's own fleet, two characters, the first action, the
+      chunk's seam and an episode begun again, each the sampler's chunk through the filter to the bit; a whole
+      judgement from two starts. MUTATED, red: the fresh episode's reset dropped. Left: the trainer's learner
+      kind for rungs (2) and (3) (the journal's DF8 entry), and rung (1)'s recipe.
   DF9 THE NIGHT (G2, G3, G4). From scratch on the minute, 8 hours: the run, and its ablations at equal rounds -
       no value tail, no continuation, the first chunk alone (the paper's), the update straight through the network
       (the paper's), H = 5. Read: generation from standing, the push at 3 m/s, the sparse points. GATES G2 to G4.
@@ -648,7 +658,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   ON THE CPU FLEET (DF8, DF9): the window's forward and backward are N4a's, per decision; the chunk changes the
   number of policy calls (a third at H = 3) and widens the rows (about 1,716 inputs against 858: the policy's first
   layer about 1.17 million weights against 0.58). The look-ahead is not in training. N4a's hour ran about 3,000
-  decisions a second: G1's bar (1.5 x 17 minutes) is about 4.6 million decisions.
+  decisions a second, and its success came at round 288 - 2.36 million decisions: G1's bar (1.5 x 288 rounds) is
+  3.54 million. Here (12.4) the same recipe runs about 1,170 decisions a second: the bar is some 50 minutes of
+  acting and walking back, its judgements beside.
   THE CRITIC: 256-128 over 1,700 inputs - small; its fit after each round's walk, on the kit.
   ON A PAGE: one Geno, K = 5: 4 look-aheads of 3 decisions, 24 physics steps a chunk on top of the chunk's own 6 -
   five times the physics of tracking, for one character.
@@ -713,7 +725,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      anything until the GPU is back); DynaFlow+ only here, N3 left to the main plan's session.
   D13 RUNS IN THIS CONTAINER BEFORE G0 (12.4) - DECIDED (Simon, Dec 17: "Run DF8 here"): G0 gates DF9 and after;
      DF8's rungs run here, G1 counted in decisions, N4a's control run again here - after a ten-minute probe of the
-     pace. Not chosen: DF8 waiting for the twelfth night's reading; DF8 on the laptop only.
+     pace (RUN Dec 17: about 1,170 decisions a second, useful - 12.4). Not chosen: DF8 waiting for the twelfth
+     night's reading; DF8 on the laptop only.
   Decided in the design unless Simon objects (listed back with the rest): the six sites at 4 decisions ahead and
   their drops (4.10); t ~ U(0, 1) and t0 = 0.99 (4.11); N4a's exploration (4.12); the data ladder - the minute,
   then the eight takes in assets/lafan1, then the 14 with one held out (dance2 as the "unseen" clip, the paper's
@@ -944,11 +957,24 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 12.4 THE RUNS HERE BEFORE THE TWELFTH NIGHT IS READ (D13, DECIDED). As written, G0 gates DF8 on the twelfth night, which
   waits for the laptop. But G0 asks whether the exact gradient SCALES (the 14 takes) and HOLDS under pushes - DF9's
   questions, not those of an hour on the minute, where N4a already reached SuperMimic's success. Decided: G0 gates DF9
-  and after; DF8's rungs run here, G1's bar counted in DECISIONS - N4a's 17 minutes were about 3.1 million, so the bar
-  is about 4.6 million - with N4a's control run again here on the same seeds, so both share a machine. Minutes are not
+  and after; DF8's rungs run here, G1's bar counted in DECISIONS - N4a's 17 minutes were 288 rounds of 8,192, 2.36
+  million, so the bar is 432 rounds, 3.54 million (first written 3.1 and 4.6 million, from the hour's pace; the
+  rounds are the count) - with N4a's control run again here on the same seeds, so both share a machine. Minutes are not
   compared (a build beside a run moves them). First a ten-minute probe: does N4a's learner run here at a useful pace
   (the policy's forward on the host, the regression on the kit - lavapipe here)? If not, DF8 waits for the laptop, and
   the order loses only that.
+  THE PROBE, RUN (Dec 17, night) - THE PACE IS USEFUL. The lt10 recipe on 4 physics threads, from the portable
+  trainer (`zbuild geno-trainer -Dtrainer-portable=true`: the other asks for a 1.8 GB binding, and llvmpipe binds
+  128 MB at most); the device's kernels checked against their twin first on lavapipe (23 sequences, the largest gap
+  1.07e-6). 66 rounds in 10.4 training minutes. Rounds undisturbed took 6.8 to 7.3 s - about 1,170 decisions a
+  second, 0.39 of the laptop's 3,000 - and 10 s with a build beside, 14 s with the fast tier: minutes here are not
+  a measure. Lavapipe busy a fifth to a quarter of a round, the regression on the kit 2.9 to 4 s of it. It learns
+  as the laptop's did: falls every 2.10 s at round 1, 3.65 s at round 66, none of its gradients not finite. Its
+  judgement at round 66: the run completed (normalised return 0.954); the dance, the get-up and the walk not yet
+  (0.48, 0.47, 0.17) - and the judgement took 7.3 minutes on its own thread. G1's bar is some 50 minutes of
+  training here; a rung with its judgements, one to two hours. N4a's control run began at once, Dec 17 21:16
+  (600 rounds at most, judged every 48 - at 288 and 432 among them; outside the repository, in the container's
+  geno_runs/df8/01_n4a_control; its rows are copied into the journal).
 
 ## 13. Journal
 
@@ -1265,3 +1291,26 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   l 0.0549; the gap to the labels 0.0768 to 0.0369). Mutated, each red: the slip's gradient with the vertical speed
   (1.66 of the slope off); the rate's gradient without its survival weight (0.21956 against 0.16772); a chunk's seam
   rate dropped (0.17342 against 0.16910); a t drawn per chunk.
+
+- Dec 17, night: DF8's PROBE RUN, AND THE JUDGE's ACTOR. THE PROBE (12.4): the lt10 recipe on this container's 4
+  cores, ten minutes - 66 rounds, about 1,170 decisions a second undisturbed, 0.39 of the laptop's pace; the
+  regression on lavapipe works from the portable trainer (the other's 1.8 GB binding is past llvmpipe's 128 MB). At
+  its judgement (round 66) the run completed (0.954), the dance, the get-up and the walk not yet (0.48, 0.47, 0.17);
+  the judgement took 7.3 minutes on its own thread. THE PACE IS USEFUL: DF8 runs here. G1's BAR CORRECTED: N4a's
+  success came at round 288 of 8,192 decisions - 2.36 million, not the 3.1 the hour's pace gave - so the bar is
+  432 rounds, 3.54 million (section 1, 7, 12.4 and D13 corrected). N4a's CONTROL RUN began at 21:16: the lt10
+  recipe, 4 physics threads, 600 rounds at most, judged every 48 (geno_runs/df8/01_n4a_control, outside the
+  repository; its judgements are copied here when it ends). THE JUDGE's ACTOR (`ChunkActor`, robot_dynaflow_
+  learner.zig): the chunk policy as a `track.Actor`, so G1's judgement is the one every policy gets
+  (`track.Judging`): each character's chunk drawn by the sampler at its chunk's first decision under every site
+  (the noise from its own counter, chunk by chunk), its H choices played through the learner's decision filter,
+  a fresh chunk from a zero action where the fleet begins an episode (its `steps` at 0) - as the learner zeroes
+  the action at an episode's end; a chunk whose sampling failed played as zeros and counted. `ChunkActor.judge` is
+  `track.judge` with it. For it the sampler takes its fleet per call (`chunkFor`, `lookAhead`): one sampler serves
+  the learner's fleet, the judge's and the lab's (DF10). CHECKED on the judge's own fleet (robot_dynaflow_tests.zig,
+  each decision by `Judging.advance`): the first actions, the (H + 1)-th - each character's second chunk from the
+  action it gave last - and, with character 0's episode begun again, its third chunk from a zero action while
+  character 1 plays on in its second, each against the sampler called apart on the same noise and condition, to
+  the bit; then a whole judgement from two starts near the clip's end, both reaching it. MUTATED, red: the fresh
+  episode's reset dropped (the restart's actions differ). Next: DF8's rungs need the DynaFlow+ learner in the
+  trainer, beside the resident learner N4a is a mode of.

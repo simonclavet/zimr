@@ -10,6 +10,9 @@
 //!     THE SAMPLER (5.8, F4, DF7)     `ChunkSampler`: a chunk's choices by K Euler steps of the flow from t0, each
 //!                                    but the last a look-ahead on a copy of the character - tracking at t0 = 0.99
 //!                                    in one step, generation from the noise in five
+//!     THE ACTOR (5.8, DF8)           `ChunkActor`: the chunk policy as a `track.Actor` - each character's chunk
+//!                                    drawn by the sampler at its first decision and played through the decision's
+//!                                    filter - and its judgement, the judge's own (`ChunkActor.judge`)
 //!
 //! ONE ROUND OF THE LEARNER, in the order it happens:
 //!
@@ -47,6 +50,7 @@ const compute_host = @import("compute_host.zig");
 const track = @import("robot_track.zig");
 const gradient = @import("robot_track_gradient.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const dance = @import("robot_dance.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -702,13 +706,14 @@ pub const SamplerSettings = struct {
 /// blocks seen from the character's root now, as X_1's are - and moves X toward it, number by number
 /// `zn.xPredictionStep`: X <- X + (t_(i+1) - t_i) / (1 - t_i) (X1-hat - X). The last step's chunk is the one played.
 /// The last X1-hat is kept (`rolled`) for warm starts and surprise (DF14). A look-ahead whose physics broke - a number
-/// of X1-hat not finite - ends the steps: the chunk last written is played. Borrowed: the fleet. Memory: the arena's.
+/// of X1-hat not finite - ends the steps: the chunk last written is played. ANY FLEET OF THE MODEL: the fleet is the
+/// call's (`chunkFor`), so one sampler serves the learner's fleet, the judge's and the lab's alike; the one it is made
+/// with only sizes its copy. Memory: the arena's.
 pub fn ChunkSampler(comptime M: type) type {
     return struct {
         const Self = @This();
         const Policy = ChunkPolicy(M);
 
-        fleet: *track.Fleet,
         rule: dynaflow.BlockRule,
         layout: dynaflow.ChunkLayout,
         settings: SamplerSettings,
@@ -749,7 +754,6 @@ pub fn ChunkSampler(comptime M: type) type {
             };
             const apart: track.CharacterApart = try .init(arena, fleet);
             const sampler: Self = .{
-                .fleet = fleet,
                 .rule = rule,
                 .layout = layout,
                 .settings = settings,
@@ -773,12 +777,13 @@ pub fn ChunkSampler(comptime M: type) type {
             return start + (1 - start) * share;
         }
 
-        /// THE CHUNK FOR CHARACTER `character` (this type's head), from `noise` - X_0, `ChunkLayout.chunkWidth`
-        /// numbers - under `condition`, the action given at the character's decision before `given_before`: the
-        /// policy acting with `weights` (its mirror, or its slow average where it is judged). The H choices into
-        /// `out_choices` (`ChunkLayout.outputWidth`). The character must be forward-current.
+        /// THE CHUNK FOR CHARACTER `character` of `fleet` (this type's head), from `noise` - X_0,
+        /// `ChunkLayout.chunkWidth` numbers - under `condition`, the action given at the character's decision before
+        /// `given_before`: the policy acting with `weights` (its mirror, or its slow average where it is judged). The H
+        /// choices into `out_choices` (`ChunkLayout.outputWidth`). The character must be forward-current.
         pub fn chunkFor(
             sampler: *Self,
+            fleet: *track.Fleet,
             policy: *const Policy,
             weights: []const f32,
             character: usize,
@@ -787,7 +792,6 @@ pub fn ChunkSampler(comptime M: type) type {
             given_before: []const f32,
             out_choices: []f32,
         ) !void {
-            const fleet: *track.Fleet = sampler.fleet;
             const layout: dynaflow.ChunkLayout = sampler.layout;
             assertf(out_choices.len == layout.outputWidth(), @src(), "a chunk of {d} choices' numbers, want {d}", .{
                 out_choices.len,
@@ -820,7 +824,7 @@ pub fn ChunkSampler(comptime M: type) type {
                 if (step + 1 == steps) {
                     break;
                 }
-                const rolled_finite: bool = try sampler.lookAhead(character, given_before, viewer);
+                const rolled_finite: bool = try sampler.lookAhead(fleet, character, given_before, viewer);
                 if (!rolled_finite) {
                     break;
                 }
@@ -837,11 +841,11 @@ pub fn ChunkSampler(comptime M: type) type {
         /// from `viewer`, into `rolled`. Returns whether every number of it is finite.
         fn lookAhead(
             sampler: *Self,
+            fleet: *track.Fleet,
             character: usize,
             given_before: []const f32,
             viewer: rbt.Pose,
         ) !bool {
-            const fleet: *track.Fleet = sampler.fleet;
             const layout: dynaflow.ChunkLayout = sampler.layout;
             const width: usize = layout.action_width;
             const block_width: usize = dynaflow.blockWidth(layout.feature_count);
@@ -861,6 +865,194 @@ pub fn ChunkSampler(comptime M: type) type {
                 }
             }
             return true;
+        }
+    };
+}
+
+// =============================================================================
+// THE CHUNK POLICY AS AN ACTOR (5.8, DF8): what the judge runs, and the lab will
+// =============================================================================
+
+/// HOW AN ACTOR PLAYS (`ChunkActor`): its sampler - tracking's t0 = 0.99 in one step by default, and the decision's
+/// filter its choices are blended through, the learner's - the condition's times ahead, every site given, and the
+/// seed its chunks' noise is drawn from.
+pub const ActorSettings = struct {
+    sampler: SamplerSettings = .{},
+    times_ahead: []const u32 = &.{4},
+    seed: u32 = 2612,
+};
+
+/// THE CHUNK POLICY AS A `track.Actor` - what the judge runs (`judge`: `track.Judging`, the same judgement as every
+/// policy's), and the lab will (DF10): each character's chunk chosen at its first decision by the sampler
+/// (`ChunkSampler.chunkFor`) under every site, its H choices then played one a decision through the decision's filter
+/// - the given action blended as the learner blends it - and a fresh chunk, from a zero action, wherever a character's
+/// episode begins (its fleet's `steps` at 0). A chunk whose sampling failed is played as zeros - the servo alone - and
+/// counted (`failed_chunks`). Each character's noise is drawn from its own counter, chunk by chunk: a judgement is the
+/// same whatever else runs. Borrowed: the policy and its weights. Memory: the arena's.
+pub fn ChunkActor(comptime M: type) type {
+    return struct {
+        const Self = @This();
+        const Policy = ChunkPolicy(M);
+        const Sampler = ChunkSampler(M);
+
+        /// WHAT AN ACTOR PLAYS: the policy and the weights it acts with - its slow average where it is judged (5.6) -
+        /// and how its rows are made: the block rule, the layout and the condition's sites.
+        pub const Played = struct {
+            policy: *const Policy,
+            weights: []const f32,
+            rule: dynaflow.BlockRule,
+            layout: dynaflow.ChunkLayout,
+            sites: dynaflow.ConditionSites,
+        };
+
+        played: Played,
+        settings: ActorSettings,
+        sampler: Sampler,
+        rng: zn.Rng,
+        /// Each character's chunk (`ChunkLayout.outputWidth`), its place in it - H when a new one is due - the action
+        /// given at its last decision, and the chunks drawn for it.
+        chunks: []f32,
+        places: []u32,
+        given: []f32,
+        chunks_drawn: []u32,
+        /// One chunk's noise, one condition, and every time ahead's mask: every site.
+        noise: []f32,
+        condition: []f32,
+        time_masks: []dynaflow.SiteMask,
+        /// The chunks whose sampling failed, played as zeros.
+        failed_chunks: u32 = 0,
+
+        /// An actor for the characters of `fleet` - the fleet it will be handed, or one of the same model and
+        /// characters.
+        pub fn init(
+            arena: Allocator,
+            fleet: *track.Fleet,
+            played: Played,
+            settings: ActorSettings,
+        ) !Self {
+            const characters: usize = fleet.options.envs;
+            const layout: dynaflow.ChunkLayout = played.layout;
+            assertf(fleet.action_width == layout.action_width, @src(), "an actor of {d} choices for a fleet of {d}", .{
+                layout.action_width,
+                fleet.action_width,
+            });
+            const sampler: Sampler = try .init(arena, fleet, played.rule, layout, settings.sampler);
+            const places: []u32 = try arena.alloc(u32, characters);
+            @memset(places, @intCast(layout.decisions));
+            const given: []f32 = try arena.alloc(f32, characters * layout.action_width);
+            @memset(given, 0);
+            const chunks_drawn: []u32 = try arena.alloc(u32, characters);
+            @memset(chunks_drawn, 0);
+            const time_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
+            @memset(time_masks, dynaflow.every_site);
+            const chunk_actor: Self = .{
+                .played = played,
+                .settings = settings,
+                .sampler = sampler,
+                .rng = zn.Rng.init(settings.seed),
+                .chunks = try arena.alloc(f32, characters * layout.outputWidth()),
+                .places = places,
+                .given = given,
+                .chunks_drawn = chunks_drawn,
+                .noise = try arena.alloc(f32, layout.chunkWidth()),
+                .condition = try arena.alloc(f32, dynaflow.conditionWidth(settings.times_ahead)),
+                .time_masks = time_masks,
+            };
+            return chunk_actor;
+        }
+
+        /// The actor as the judge takes it.
+        pub fn actor(self: *Self) track.Actor {
+            const own_actor: track.Actor = .{ .context = self, .act = actOf };
+            return own_actor;
+        }
+
+        /// Character `character`'s row of `numbers`, `width` a character.
+        fn rowOf(numbers: []f32, character: usize, width: usize) []f32 {
+            return numbers[character * width ..][0..width];
+        }
+
+        /// EVERY CHARACTER's ACTION FOR THE DECISION `fleet` TAKES NEXT, into `actions` (this type's head).
+        fn actOf(context: *anyopaque, fleet: *track.Fleet, actions: []f32) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            const layout: dynaflow.ChunkLayout = self.played.layout;
+            const width: usize = layout.action_width;
+            const chunk_decisions: u32 = @intCast(layout.decisions);
+            const joint_numbers: usize = rbt.actionSize(fleet.m);
+            const shares: track.DecisionShares = self.settings.sampler.shares;
+            for (0..fleet.options.envs) |character| {
+                const given: []f32 = rowOf(self.given, character, width);
+                // A fresh episode: no action before it, and a chunk of its own.
+                if (fleet.steps[character] == 0) {
+                    @memset(given, 0);
+                    self.places[character] = chunk_decisions;
+                }
+                if (self.places[character] == chunk_decisions) {
+                    self.drawChunk(fleet, character);
+                    self.places[character] = 0;
+                }
+                const chunk: []f32 = rowOf(self.chunks, character, layout.outputWidth());
+                const chosen: []const f32 = chunk[self.places[character] * width ..][0..width];
+                for (given, chosen, 0..) |*given_number, choice, number| {
+                    given_number.* = rbt.givenAtDecision(choice, given_number.*, shares.of(number, joint_numbers));
+                }
+                @memcpy(rowOf(actions, character, width), given);
+                self.places[character] += 1;
+            }
+        }
+
+        /// Character `character`'s next chunk: its noise, the condition under every site, the sampler's choices.
+        fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
+            const played: Played = self.played;
+            const width: usize = played.layout.action_width;
+            const drawn: u32 = @intCast(character);
+            dynaflow.WindowDraw.noiseInto(self.rng, 0, drawn, self.chunks_drawn[character], self.noise);
+            self.chunks_drawn[character] += 1;
+            dynaflow.conditionInto(
+                fleet,
+                character,
+                played.rule,
+                played.sites,
+                self.sampler.scratch,
+                self.settings.times_ahead,
+                self.time_masks,
+                self.condition,
+            );
+            const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());
+            self.sampler.chunkFor(
+                fleet,
+                played.policy,
+                played.weights,
+                character,
+                self.noise,
+                self.condition,
+                rowOf(self.given, character, width),
+                chunk,
+            ) catch {
+                self.failed_chunks += 1;
+                @memset(chunk, 0);
+            };
+        }
+
+        /// THE JUDGEMENT OF A CHUNK POLICY on `clip` from `starts` (frames), start to finish: `track.Judging` - the
+        /// judgement every policy gets (`track.judge`) - with this actor playing. Memory: the judging's in `gpa`,
+        /// freed; the actor's in `arena`.
+        pub fn judge(
+            gpa: Allocator,
+            arena: Allocator,
+            m: *rbt.Model,
+            clip: *const dance.Clip,
+            options: track.Fleet.Options,
+            starts: []const usize,
+            played: Played,
+            settings: ActorSettings,
+        ) !track.Judgement {
+            var judging: track.Judging = try .init(gpa, m, clip, options, starts);
+            defer judging.deinit();
+            var chunk_actor: Self = try .init(arena, judging.fleet, played, settings);
+            const done: bool = judging.advance(chunk_actor.actor(), clip.frame_count);
+            assertf(done, @src(), "a chunk policy's judgement unfinished after {d} steps", .{clip.frame_count});
+            return judging.result;
         }
     };
 }
