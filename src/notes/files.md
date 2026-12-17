@@ -2146,6 +2146,14 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 **Deps:** —  
 **Dependents:** —
 
+### `src/notes/dynaflow_plan.md`
+
+Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v1 (Dec 17)
+
+*537 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `src/notes/engine_compatibility_plan.md`
 
 Note: Making `zimrphysics` (3D / Jolt) and `zimrphysics2d` (2D / Box2D) feel like one family

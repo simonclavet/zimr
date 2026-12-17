@@ -1,0 +1,536 @@
+# DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v1 (Dec 17)
+
+STATUS: DRAFT, NOT STARTED. Written on Simon's ask (Dec 17: "Study this paper and zimrnum, zimrrl, our existing robot
+mocap system. Make a plan for implementing dynaflow+ within zimr"). The procedure is claude.md's "MAKE A PLAN": the
+decisions D1 to D10 (section 8) are asked one at a time, the plan revised after each, then all listed back for
+Simon's agreement - and nothing is built before Simon's go. The current plan stays `robotgpu_plan.md` v7, and
+`nablamimic_plan.md` stays under way; what this plan does to them is D1.
+NOT READ HERE: the twelfth night's results. They are on the laptop and are read with Simon. This plan names what it
+needs from them (G0, section 1) and does not guess them.
+
+HOW TO READ THIS FILE
+  1  the goal, and what counts as proof: the gates G0 to G5                             why
+  2  the two papers, read: what DynaFlow+ does, what DynaFlow adds, what neither says     the method
+  3  what we start from: each part of the method against the code as it stands           where everything is
+  4  every way considered, axis by axis, the pick and why                                the brainstorm
+  5  the design: the picks assembled                                                     what we build
+  6  the stages, each ending in a check that can come out red                            in what order
+  7  cost and room                                                                        what it takes
+  8  decisions, asked one at a time, recommendation first                                what Simon decides
+  9  risks;  10 not in this plan;  11 the journal
+
+NAMES. Stages are DF0 to DF12, gates G0 to G5, decisions D1 to D10. A B-number is `robotgpu_plan.md`'s (v6's text in
+`archive/robotgpu_plan_v6.md`), N-numbers and D6-of-nablamimic are `nablamimic_plan.md`'s. Flow time follows the
+paper and the kit (`zn_mlp.flow_path_points`): NOISE AT t = 0, DATA AT t = 1, x_t = (1 - t) x_0 + t x_1. The
+zimrnum_flow page runs the other way (MeanFlow's convention, `examples/zimrnum_flow/exact.zig`); nothing here uses it.
+
+## 1. The goal, and what counts as proof
+
+THE GOAL. One network on Geno - the policy - that reads the body's state, a NOISY REFERENCE (a chunk of future
+reference states mixed with noise), the flow time t and a MASKED KEYPOINT CONDITION, and writes a chunk of actions:
+PD targets and limb stiffnesses, through the action filter. Trained in ONE stage through the exact gradient of our
+own simulator (∇Mimic's adjoint, `nablamimic_plan.md`). At deployment, two dials choose what it does:
+  t0 near 1, every keypoint on         it TRACKS a clip (one evaluation a chunk)
+  t0 = 0, some keypoints on            it GENERATES a whole-body motion that meets them (pelvis, head, hands, feet)
+  t0 = 0, no keypoint                  it GENERATES freely: diverse motion of the takes' kind, from noise
+No planner, no tracker under a generator, no teacher network and no student: DynaFlow+'s thesis is that those
+seams ("fragmented learning") cost more than they give. Our current plan builds exactly such seams - Track K's
+kinematic flow, Track H's hand-off, Track S's student. This plan tests the thesis on our own stack.
+
+WHY NOW. Three things the code gained in the last ten days make it cheap:
+  * The simulator's exact gradient on the CPU fleet (N4a, Dec 9) reached SuperMimic's success on the minute's four
+    clips in 17 minutes. DynaFlow+'s differentiable dynamics is that adjoint.
+  * nablamimic's D6 critic plumbing is built (`robot_track_gradient.pieceValueTargets`, `EndValues`). DynaFlow+'s
+    value bootstrapping needs only the critic's network, which is that D6's open question (its step 1).
+  * Simon's brainstorm of Dec 9 (B710 to B719) asked for this shape: chunks of targets (B711), a masked goal (B712),
+    the gradient as the teacher at the student's own states (B716), no kinematic flow first. DynaFlow+ is those three
+    in one network, with no teacher.
+
+THE PROOF, IN GATES. Each has its bar written before its run.
+  G0 THE GROUND HOLDS (read with Simon, before DF8). The twelfth night's gradient runs say whether the exact gradient
+     scales (`gpu_b/04_gradient_database`, all 14 takes) and stays up under pushes (`cpu/02_gradient_pushes`). If it
+     does neither, DynaFlow+ on the CPU fleet waits for N3 (the device's adjoint), or switches to the world model's
+     gradient (D2).
+  G1 THE TRACKING REGIME COSTS NOTHING (after DF8). Judged at t0 = 0.99 with every keypoint on, the DynaFlow+
+     policy reaches SuperMimic's success on the minute's four clips - every whole clip completed from its first
+     frame, normalised return at least 0.82 - in no more than 1.5 times N4a's 17 minutes, on the same 256
+     characters and seeds. Its judged joints' error is within 1.5 times N4a's 1.7 to 3.3 degrees.
+  G2 IT GENERATES, AND STAYS UP (after DF9). From standing, unconditioned (no keypoint, t0 = 0, K = 5 Euler steps):
+     at least 90% of 200 rollouts of 20 s never fall. Its poses' coverage against the takes' (Naeem et al., 12
+     bodies in the heading frame, section 5.9) is at least twice the one-step sampler's: diversity is there, and it
+     comes from the integration. Under a 3 m/s push at 4 s, at least 80% stay up (the paper: 99.8%).
+  G3 SPARSE KEYPOINTS ARE MET (after DF9). With 5, 3 and 1 point(s) taken from held clips (pelvis, head, hands and
+     feet; pelvis and hands; pelvis): success at least 95% on each, and the keypoints' world error (G-MPKPE) at most
+     twice the dense tracker's on the same clips.
+  G4 THE TWO SCALING TRICKS MATTER HERE TOO (after DF9). With the value tail removed, and separately with window
+     continuation removed, the tracking success falls - the paper's Table I in our numbers. If neither matters on the
+     minute, the plan says so, and the next stage keeps whichever costs less.
+  G5 ON THE DEVICE, ON THE TAKES (after N3 and DF11): the 14 takes, 1,024 characters, G1 to G3 again on held clips.
+
+## 2. The two papers, read
+
+### 2.1 DynaFlow+ (arXiv 2612.22298v1, Dec 14 2026; KAIST and Georgia Tech) - the method exactly
+
+  THE ROBOT AND TASK. Unitree G1, 29 DoF; MuJoCo MJX at 200 Hz; PD joint targets at 50 Hz with the robot's own gains.
+  The state s is the base pose, joint positions and their velocities; dynamics s_(k+1) = f(s_k, a_k).
+  THE CHUNK. Every H = 5 control steps (0.1 s), given s and a condition c, the policy generates the next motion
+  S = (s_1 .. s_H): it outputs an action chunk A = (a_0 .. a_(H-1)), and X1-hat = F(s, A), F being the H-step
+  composition of f. Training draws t ~ U(0, 1), X_0 ~ N(0, I), X_t = (1 - t) X_0 + t S_ref, and minimises
+  E || X1-hat - X_1 ||^2_W (x-prediction, Li and He 2026). The velocity is u = (X1-hat - X_t) / (1 - t).
+  TWO REGIMES OF ONE LOSS. t -> 1: X_t is the reference itself, so the loss trains a tracker. t -> 0: X_t is noise, so
+  the policy infers the motion from s and c alone, and integrating u from t = 0 samples multimodal motion. Same
+  supervision at every t, one stage.
+  KEYPOINTS. c = (m * y, m): positions and velocities of pelvis, head, hands and feet, 0.14 s ahead, in the robot's
+  egocentric frame; m a per-site binary mask, each site dropped with probability p_drop in training, so any subset
+  (the empty one included) is a valid condition. This extends classifier-free guidance's condition dropout to sites.
+  VALUE BOOTSTRAPPING. From s-hat_0 = s, n = 4 chunks are rolled, each from its predecessor's last state:
+  (s-hat_(k+1) .. s-hat_(k+H)) = F(s-hat_k, pi(X_t, s-hat_k, c, t)), X_t and c from the matching reference segment,
+  ONE t SHARED by the window. Over the N = nH = 20 states: per-step cost l_k = || s-hat_(k+1) - s_ref ||^2_W + l_aux,
+  l_aux = body-position tracking plus regularisers on torque, foot slip and action smoothness. A value V(s-hat_k,
+  S_ref_k) of the future cost given the upcoming reference; truncated lambda-return G_k = l_k + gamma ((1 - lambda)
+  V_(k+1) + lambda G_(k+1)), G_N = V_N. The policy minimises G_0 through the differentiable dynamics; V fits the
+  lambda-return. THE LATER CHUNKS' ACTIONS ARE DETACHED: their costs and values flow back through the dynamics to the
+  FIRST chunk's actions only - long foresight, short execution, no differentiation through repeated policy calls.
+  WINDOW CONTINUATION. Each rollout's final state is the next rollout's first, the reference window advanced. Resets
+  only on termination, at a clip's end or after a maximum duration; restart points by return-based adaptive sampling
+  (SuperMimic's). So training sees the states the policy itself visits, accumulated deviations included.
+  DEPLOYMENT. Two inputs choose the mode: t0 and m. Tracking: t0 ~ 1, m = 1, keypoints by forward kinematics of
+  S_ref; one evaluation, no dynamics model. Generation: t0 = 0, X_0 ~ N(0, I), the wanted sites in m (m = 0 is
+  unconditional); integrate t0 -> 1 in a few Euler steps, each intermediate X1-hat made by a FORWARD DYNAMICS MODEL
+  (it need not be differentiable), and execute only the last step's actions.
+  TRAINING SCALE. BONES-SEED (264 h), LAFAN1 held out; 2 days on one RTX PRO 6000; one checkpoint for everything.
+  RESULTS WORTH KEEPING AS BARS.
+    Tracking (25% of BONES-SEED, 65.9 h): success 99.85%, MPJPE 14.0 mm, G-MPJPE 30.1 mm. Without the value tail
+      97.58% / 19.0 / 449.7; without continuation 33.90% / 81.6 / 202.5. LAFAN1 unseen: 67.5%, 30.5 mm, 85.2 mm.
+    Failure: base height or tilt more than 0.35 m or 60 degrees from the reference.
+    Unconditional (1,000 rollouts of 20 s from standing, with and without a 3 m/s pelvis push at 4 s): survives 99.8%
+      perturbed; coverage about 0.25 and density about 0.35 at 5 Euler steps; at 1 step coverage near 0, density
+      about 1.1 - one step is the conditional MEAN, the integration is where the diversity comes from.
+    Sparse (10% of BONES-SEED; 5, 3, 1 points): success 99.85, 99.85, 99.78%; MPKPE 33.2 and 29.0 mm; G-MPKPE 38.2,
+      35.8, 25.2 mm - against hierarchical (planner + tracker) and distilled (MaskedMimic BC, DAgger) baselines on
+      the same expert, which lose on the seams (Table II's planning-execution split).
+    Real G1 via VR (6-point teleoperation) at 50 Hz with no fine-tuning; a separate policy with depth for terrain.
+
+### 2.2 DynaFlow (arXiv 2509.19804v3, ICRA 2026) - what DynaFlow+ leaves unsaid
+
+  The differentiable simulator IS MuJoCo MJX under JAX (autodiff through the solver). H = 16. State: generalised
+  coordinates and velocities (37 numbers on the Go1). Action: residual joint targets from a nominal pose, normalised
+  per joint. Network: a 1-D DiT, 3 transformer blocks, 10.3 M weights, sinusoidal positions over the horizon, an MLP
+  time embedding, the task's attributes as its condition. Adam 2e-4, an EMA of 0.995, 25k steps, batch 1,024, about
+  3 h on one RTX 4090. W weighs state dimensions and timesteps. ONE EULER STEP (dt = 1) was enough for control on
+  hardware (velocity commands: the mean is what is wanted); receding horizon at 10 Hz executing the first 5 actions;
+  open-loop chaining of segments for 9 s. Physically infeasible references (a retargeted gallop) come out feasible -
+  the simulator inside the loss projects them. Robustness to pushes beat the state-action-flow baseline.
+
+### 2.3 What neither paper says - each a decision of ours (section 8 or the design's defaults)
+
+  p_drop; the network for a humanoid; W's weights; l_aux's weights and terms; gamma and lambda; t0 for tracking;
+  whether training explores with action noise; how a fall is priced (a cost has no survival in it: dying early
+  ends the cost); the critic's network; the frame X lives in; the forward model the sampler uses.
+
+### 2.4 One property the design must keep: the loss is a SQUARED error
+
+The sampler's velocity u = (X1-hat - X_t) / (1 - t) is the flow's only if X1-hat estimates E[X_1 | X_t, s, c]. For a
+squared error, E || F - X_1 ||^2 = || F - E[X_1 | ...] ||^2 + Var, so the best reachable F is the reachable motion
+NEAREST THE POSTERIOR MEAN - the physics projects the flow's own target, which is DynaFlow's whole idea. An
+exponential reward (SuperMimic's tracking, which N4a maximises) has no such split: at small t it seeks one mode and
+the integrated flow is no longer the data's. So the reconstruction term is a squared error in X's own normalised
+space; SuperMimic's tracking may stay as an auxiliary term and as the judge's measure (D5).
+
+## 3. What we start from (read in the code, Dec 17)
+
+Each part of the method, what we have for it, and what is missing (each name searched for in the file given).
+
+  DIFFERENTIABLE DYNAMICS F. Ours: ∇Mimic's adjoint on the CPU fleet - `Fleet.decideRecorded`,
+    `Fleet.decisionBackward`, `Fleet.windowBackward` (robot_track.zig:5099, 5472); exact to f32 against differences,
+    every first decision replayed to the bit (N1, N2). Missing: the device's adjoint (N3).
+  THE GRADIENT's LEARNER. Ours: `robot_track_gradient.zig` (N4a) - windows of decisions in lockstep, pieces cut at
+    episode ends, survival (SuperMimic's equation 1), NablaPO's per-sample clip at 3 medians, PODS targets from the
+    policy alone; `resident.SimulatorGradient` (robot_track_resident.zig:401) regresses the kit's policy onto them.
+    Missing: chunks, a t a window, a squared reconstruction term.
+  WINDOW CONTINUATION. Ours: N4a's windows continue from the last window's end; restarts only where an episode ends.
+    Missing: nothing.
+  RETURN-BASED ADAPTIVE RESTARTS. Ours: SuperMimic's start bins, a first-class citizen (robotgpu_plan.md 1).
+    Missing: nothing.
+  VALUE BOOTSTRAPPING, THE LAMBDA-RETURN. Ours: `pieceValueTargets` (the lambda-return over a piece) and `EndValues`
+    (a value and its gradient at the window's end), built and checked Dec 9; the kit's XMimic critic (`RewardCritic`,
+    robot_latent_kit.zig:2935), made for imagined rollouts; `supertrackConditionBackward` takes a value's input
+    gradient to the joints (robot_track_resident.zig:1571). Missing: the critic's network (nablamimic's D6, step 1).
+  THE REFERENCE S_ref, H AHEAD. Ours: the reference clock (`rbt.ReferenceClock`, `Fleet.clockAhead`,
+    robot_track.zig:6113) and its features (`referenceFeaturesOfClock`, :4796); the goal a decision ahead in the
+    root's frame with the root target's 9 slots (`supertrackFeaturesInto`, robot_track_resident.zig:1516).
+    Missing: a chunk of them.
+  THE RECONSTRUCTION's GRADIENT. Ours: the features' backward (`track.localBackward`), the bodies' states to the
+    joints (`rbt.bodyStatesBackward`, B5). Missing: the squared term's own gradient.
+  THE NOISY INPUT, THE FLOW TIME. Ours: `KitFlow` (kit_mlp.zig:3450) - wide rows [condition | x | time],
+    `flow_time_features` (sine-cosine pairs), `flow_path_points` (the straight path), an Euler sampler; FlowDPG takes a
+    cost's gradient at each action; the mean flow (iMF) on the chunk flow. Missing: a noised GOAL - here the noise is
+    on the policy's input, not on its action.
+  AN ACTION CHUNK. Ours: the chunk code flow writes 8 frames (`ChunkCodeFlow`); the policy writes one decision.
+    Missing: actions in chunks (B711, unbuilt).
+  KEYPOINTS AND THEIR MASK. Ours: Geno's bodies by name (`robot_geno.body_names`, :904 - Hips, Head, LeftHand,
+    RightHand, LeftFoot, RightFoot, the toes); the rise goal's row dropout and KL's labels as precedents (B712).
+    Missing: the condition.
+  A FORWARD MODEL FOR THE SAMPLER. Ours: `rbt.State.save` and `restore` (robot.zig:22675) - N0 made a decision replay
+    to the bit; `copy_world_state` on the device; the world model (`NormedWorld`). Missing: the sampler.
+  THE NETWORK. Ours: the kit's policy (2 x 680, Muon, slow average 0.995) and its skip network (`KitSkipNetwork`,
+    kit_mlp.zig:2384, the reference's 10 x 1,024); zimrnum's `Attention` (zimrnum.zig:14789) on the CPU, one head.
+    Missing: a DiT - no attention on the kit.
+  THE MEASURES. Ours: the judge (`Judgement`, robot_track.zig:6960 - falls, clips completed, normalised return,
+    BlinkMimic's quality), the push probe (`RecoveryProbe`, :7474, 0.5 to 2 m/s), the returns' probe,
+    `--gradient-probe`. Missing: the paper's failure rule, MPJPE, MPKPE, coverage and density.
+  THE DATA. Ours: the minute (dance, get-up, walk, run) and eight LAFAN1 takes in `assets/lafan1`; the 14 takes (95.7
+    min mirrored) in `../lafan1` on the laptop. Missing: BONES-SEED (264 h), out of reach.
+  A PAGE. Ours: `examples/geno_lab` (a run's policy on Geno, a push by hand, a get-up drawn from his lie).
+    Missing: the modes' dials.
+
+  WHERE THE NUMBERS SIT TODAY: Geno has 24 bodies; a state's features are 387 numbers (`robot_track.local`), the goal
+  387 + 9; an action 75 numbers (69 joint offsets at 0.6 rad a unit, 6 limb stiffnesses); physics at 60 Hz, a
+  decision every 2 steps (30 Hz); filter 0.25 on the offsets and 0.5 on the stiffnesses. N4a's hour (lt10): 256
+  characters, windows of 32 decisions, 8 regression steps, about 3,000 decisions a second on the laptop's cores.
+
+  zimrnum and zimrrl in this: zimrnum holds the generic pieces (tensors, the autograd `Graph`, layers, optimisers,
+  statistics, and the GPU kit's kernels in src/gpu/zn_*); zimrrl holds what is about agents (environments, returns,
+  value targets in R05, `FlowPolicy` - the CPU reference `KitFlow` is checked against). Neither knows Geno. The
+  learner that will run lives where N4a's does (robot_track_gradient, the resident, the kit); the GENERIC parts of
+  DynaFlow+ belong in the libraries (5.11).
+
+## 4. Every way considered
+
+Each axis lists its options, the pick, and why. A pick that is a decision for Simon names it.
+
+4.1 THE DIFFERENTIABLE DYNAMICS (D2)
+  a. The simulator's exact adjoint, CPU fleet now, the device after N3 - PICKED. Exact; its learner already beat the
+     world model's on the minute (17 minutes to success); the paper's F is a differentiable simulator too.
+  b. The world model's gradient - on the device today, 1,024 characters. But N2 measured its direction: median
+     cosine with the exact gradient 0.59 at one decision and 0.15 at twenty. DynaFlow's premise is that the physics
+     projects the flow's target; a model that gets the slope wrong projects onto something else.
+  c. Both behind nablamimic's switch (`gradient = world_model | simulator | world_model_at_real_states`) - kept as
+     a control if G0 fails, not the plan's road.
+  d. A smoothed-contact surrogate - rejected, as in nablamimic's 2b.
+
+4.2 THE FLOW's SPACE X (D3)
+  a. The reference's goal as the policy reads it today, one per decision of the chunk: the 387 local features and the
+     root target's 9 slots, normalised - PICKED. One definition with the tracker's goal; the gradient's road to the
+     joints is built and checked (`localBackward`, B5, `supertrackConditionBackward`'s root target); the root target
+     carries drift, which local features alone hide; N(0, I) noise is meaningful in normalised units.
+  b. Generalised coordinates and velocities (DynaFlow's): 99 + 75 numbers for Geno, but quaternions (sign) and joint
+     angles weigh a toe like a hip.
+  c. Body positions and velocities only (144 + 72): leaner, but loses the axes the tracker's reward reads.
+  d. A learned code of the chunk (our chunk autoencoder's 128): smaller, but the noise then lives in a code whose
+     decoder diverged once (F13), and the squared error would be the code's, not the motion's.
+
+4.3 THE CHUNK H AND THE WINDOW n (D4)
+  a. H = 3 decisions (0.1 s, the paper's span at 30 Hz), n = 4 chunks (12 decisions, 0.4 s, the paper's window) -
+     PICKED as the start; the twelfth night's ablations (windows of 16 and 64 against 32) say how long the gradient
+     window may grow, and n follows them.
+  b. H = 5 decisions (the paper's count, 0.167 s of open loop at 30 Hz).
+  c. H = 1 - no chunk: a tracker reading a noised goal. The cheapest probe of the regimes; kept as DF8's first rung.
+  d. H = 16 (DynaFlow's) - long open loops on a humanoid; rejected by DynaFlow+ itself.
+
+4.4 THE OBJECTIVE (D5)
+  a. Per decision, a squared error in X's normalised space (W per feature block) plus l_aux - the bodies' world
+     positions squared (the paper's "body-position tracking"), the servo's torques, the feet's slip while in contact,
+     the chunk's action rate - written as N4a's survival objective: each decision earns beta - l_k, counted as far as
+     the character lived (`rbt.survivalOver`), the soft termination kept - PICKED. Squared, so 2.4 holds; inside
+     survival, so a fall costs what it loses (the cost-only form would reward dying early).
+  b. SuperMimic's tracking total, as N4a: proven to learn, but an exponential - it breaks 2.4 at small t.
+  c. a plus SuperMimic's total as l_aux's tracking term: allowed by D5's answer, its weight small.
+
+4.5 WHICH CHOICES LEARN (D6)
+  a. Every chunk of the window, each from its own gradient to the window's end and the value there (N4a's form): four
+     times the samples a simulated decision - PICKED to start; later chunks see shorter horizons, which the value
+     tail covers.
+  b. The paper's: only the first chunk learns, the other three give it foresight. A quarter of the samples, every
+     one with the full horizon. An ablation line (DF9).
+  c. Sliding windows advanced a chunk at a time: every chunk with full foresight, four times the simulation.
+
+4.6 THE UPDATE (D7)
+  a. PODS's targets and a regression (N4a's): the chunk's actions moved a step up the clipped gradient, the policy
+     fit to them over 8 steps - PICKED. Measured on our stack; per-sample clipping bounds the tails N2 found.
+  b. The gradient straight into the network (the paper's): the action cotangents into the kit's policy backward, Adam.
+     The kit has the path (the world-model learner's policy backward). An ablation line.
+  c. FlowDPG on a velocity network - rejected: DynaFlow+'s network predicts the endpoint's actions, not a velocity.
+
+4.7 THE CRITIC (D8 - which also answers nablamimic's D6 step 1)
+  a. A critic of the policy's own condition at t = 1: V(s, the clean reference chunk, every keypoint) - the paper's
+     V(s-hat_k, S_ref_k), read as the policy reads; its input gradient to the joints is
+     `supertrackConditionBackward`, built - PICKED.
+  b. The kit's XMimic critic (`RewardCritic`) with its inputs made on the host as the device lays them: one critic
+     for both learners, more layout.
+  c. No critic: the constant alive value (N4a's) - the paper's "without value" line, our baseline.
+
+4.8 THE NETWORK (D9)
+  a. The kit's policy network, its input widened to [X_t | t | keypoints and mask | state | action before] and its
+     output to a chunk - PICKED to start: the least new code; the regression, Muon, the slow average and the file
+     format all exist.
+  b. The kit's skip network (`KitSkipNetwork`), 4 to 10 x 1,024 - the step up if the regimes compete for capacity.
+  c. A DiT (DynaFlow's 3 blocks): attention kernels on the kit, multi-head attention in zimrnum - weeks; only if (b)
+     is shown short.
+
+4.9 THE SAMPLER's FORWARD MODEL (D10)
+  a. The true physics on a saved copy of the character: `rbt.State.save`, the chunk rolled K - 1 times, `restore`
+     (on the device, `copy_world_state`, as the planners' worlds) - PICKED. Exact, and for one Geno on a page a few
+     dozen extra physics steps a chunk.
+  b. The world model: cheap and on the device, but N2's slope errors become position errors over a chunk.
+  c. One Euler step only: no forward model - but that is the conditional mean (2.1's 1-step coverage near 0):
+     fine for tracking and for a "most likely" mode, not for diversity.
+  d. A state head beside the actions (B715's state-action flow): the policy predicts X1-hat itself - fast, but then
+     the sampler's X1-hat is no longer physical; a later option.
+
+4.10 THE CONDITION's SITES AND DROPOUT (decided in the design unless Simon objects: section 8's last paragraph)
+  Six sites - Hips, Head, LeftHand, RightHand, LeftFoot, RightFoot - positions and velocities 4 decisions (0.133 s)
+  ahead, in the character's heading frame (yawed root, world up), plus the mask: 42 numbers. Each site dropped with
+  p = 0.5; with the six independent the empty set comes 1.6% of the time, so a tenth of the windows mask all six
+  (classifier-free guidance's usual share). The paper's 0.14 s is 4.2 decisions; 4 is the nearest.
+
+4.11 THE FLOW TIME's DRAW
+  U(0, 1) (the paper's) - PICKED; tracking at t0 = 0.99 is then in-distribution (1% of draws above it). If G1 is
+  missed with the generative regime learning, a share of windows drawn in [0.95, 1) (a "tracking share") is the
+  first remedy, measured.
+
+4.12 EXPLORATION
+  The flow's noise is the generative regime's randomness; the gradient's measurement points come from the rollouts.
+  N4a still adds its 0.1 exploration; the twelfth night's ablation 08 (half the exploration) says whether it matters.
+  PICKED: N4a's exploration as it is, the night's reading to revise it.
+
+4.13 WHERE IT RUNS FIRST
+  The CPU fleet, as N4a (the device's adjoint is N3, days of work). G5 moves it to the device.
+
+## 5. The design - the picks assembled
+
+5.1 THE FLOW's SPACE. A chunk's target X_1 = [g_1 | g_2 | .. | g_H], g_j = the goal the policy reads today for the
+  decision j decisions on: the reference's local features at `clockAhead(character, j x decision_steps)` and the
+  root target there, both normalised as now (`supertrackFeaturesInto`'s goal, j = 1 being today's). H x 396 numbers
+  (1,188 at H = 3). The policy's rolled outcome X1-hat = [x-hat_1 .. x-hat_H] is the same 396 numbers made from the
+  SIMULATED character after each decision. THE ROOT TARGET's ONE VIEWER: in both, block j's root slots are a root
+  seen from the character's root at the chunk's first decision (`poseSeenFrom`) - the reference's root at j in X_1,
+  the simulated root at j in X1-hat - so their difference is how far the body's path left the reference's within
+  the chunk. (Today's goal is block 1 of X_1 exactly: the viewer is the root the policy acts from.) The noise
+  X_0 ~ N(0, I) in the normalised units; X_t = (1 - t) X_0 + t X_1. W: one weight per block - the bodies' offsets,
+  axes, velocities, angular velocities, heights, the up vector, the root target - and a weight per chunk step; all
+  ones to start, the root target's raised if the characters drift (measured, not guessed).
+
+5.2 THE CONDITION. [the six sites' positions and velocities 4 decisions ahead in the heading frame, each zeroed where
+  masked | the mask]: 42 numbers (4.10). In tracking it is made from the reference by forward kinematics, as the
+  paper does; in the lab from the user's handles or from another clip.
+
+5.3 THE CHUNK POLICY. Input [X_t | 2 x 3 time features | condition | state (387) | action before (75)], 1,698 numbers at
+  H = 3; output H x 75 numbers - the H decisions' choices, each a pose command for the 69 joint numbers and the 6
+  limbs' stiffnesses (the action's form is 5.3a). The chunk plays open loop: decision j takes choice j through the
+  action filter (`rbt.givenAtDecision`), as every decision does - the filter and stiffness-as-action stay
+  first-class. The policy is called once every H decisions, at the chunk's first; the next chunk reads the state the
+  chunk left.
+
+5.3a THE ACTION's FORM - a design point that the paper's G1 never meets. Our tracker's action is an offset on the
+  reference pose a step ahead (`applyAction`), so the servo aims at reference + offset. That needs a reference the
+  servo can read, and the generative regime has none the policy sees: in training the world still plays a clip (the
+  one whose chunk is X_1), but at deployment with m = 0 there is no clip at all. So the servo's targets must not
+  depend on a reference. The papers' actions do not: DynaFlow's are residuals on a fixed nominal pose, DynaFlow+'s
+  are PD targets. Three forms:
+    (i) offsets on the world's reference, as now: training works; unconditional deployment has nothing to add the
+        offsets to - REJECTED for the generative regime.
+    (ii) offsets on the CHARACTER's OWN current pose (a residual on where it stands): defined in every mode, smooth,
+        the filter's blend unchanged. The pose command's range question (B636) does not arise.
+    (iii) the pose command (`rbt.PoseCommandRange`, the student's form, -1 to 1 in each joint's captured range):
+        defined in every mode, already plumbed for the lane and its judge.
+  PICKED: (iii), the student's pose command - it exists, it has a backward at its filter, and it is the form the
+  current plan's student was always to end in. Its adjoint through `decisionBackward` is the one gap: N1d refused
+  "a pose command" by name (nablamimic's journal, Dec 9). DF2 writes it. (ii) is the fallback if the pose
+  command's clamps cut the gradient too often (measured in DF2's probe).
+
+5.4 THE WINDOW. N4a's window, cut into chunks. Each character draws ONE t (U(0, 1)) and one X_0 per chunk for the
+  whole window (the paper's shared t), and its mask for the window. Windows continue from the last window's end; an
+  episode ends at the judge's fall rule, at a clip's end or at the episode cap, and restarts from SuperMimic's
+  bins, as now. A window is n chunks (n = 4 at H = 3, 12 decisions to start).
+
+5.5 THE OBJECTIVE. Per decision k of a piece: T_k = beta - l_k, l_k = || x-hat_k - x_ref_k ||^2_W / |X| + l_aux_k;
+  the piece's objective as N4a's - T_k discounted from the piece's first decision, weighted by survival - with the
+  critic's V at the window's end in place of `aliveValue` (`EndValues`). beta: the value that makes a tracked
+  decision earn what SuperMimic's total earns it today (about 4.5 of 5), so the survival's price is unchanged; set
+  once from the first hour's l_k.
+  l_aux: the bodies' world positions' squared error (weight 1 to start; this is what G-MPJPE measures), the servo's
+  torques squared (a hundredth), the feet's speed while in contact squared (the toes' slip, as the flow's measures
+  define contact), the chunk's choice rate squared (between consecutive decisions, and across a chunk's seam).
+  Their gradients: the bodies' through B5 (built); the torques' through `servoTorquesBackward` (built); the feet's
+  through the bodies' states (built); the rate's on the choices directly. SuperMimic's total is kept in the judge,
+  and in l_aux only if D5 says so.
+
+5.6 THE GRADIENT AND THE UPDATE. `Window.backward` walks each piece back as now. Each chunk's H choices get their
+  gradient; per-sample clip at 3 medians, at each decision; PODS targets from the policy alone, the step's root mean
+  square `target_step` (0.08 raw, N4a's); the regression's rows are [the chunk's input row (X_t, t, condition,
+  state, action before) -> the chunk's H targets], 8 steps a round, in the choice's own space if the twelfth night's
+  ablation 09 says it helps. The policy's slow average is what is judged.
+
+5.7 THE CRITIC. V(state, X_1 clean, every keypoint on, t = 1) - the policy's condition with the noise gone - a
+  256-128 normed SiLU network on the kit (∇Mimic's size, nablamimic's D6) with its own Adam, fit by TD(lambda) on
+  `pieceValueTargets` after each round's walk (lambda 0.95, the objective's discount 0.983). Its value and input
+  gradient at each piece still alive at the window's end feed `EndValues`; the input gradient reaches the joints by
+  `supertrackConditionBackward` (the X_1 part is the reference's own, held still, as the goal is). One critic,
+  whichever t the window drew: the value of a state under the policy is a property of the state and the reference -
+  the paper's V(s, S_ref).
+
+5.8 THE SAMPLER - THE THREE MODES. One function, `DynaFlowSampler.chunk(state, X_or_noise, t0, K, condition)`:
+  TRACKING   t0 = 0.99, X_t0 = 0.99 X_1 + 0.01 X_0, K = 1: one policy call, the chunk played. No forward model.
+  GENERATION t0 = 0, X_0 ~ N(0, I), K Euler steps (K = 5 by default) at t_i = i / K: the policy's chunk rolled on a
+             saved copy of the character (`rbt.State.save`; the filter's state and the warm start with it, N0), its
+             X1-hat read, the copy restored, X <- X + (1 / K) (X1-hat - X) / (1 - t_i); the LAST step's chunk is
+             the one played. The condition says what is wanted (m = 0: nothing).
+  THE NOISE ALONG A MOTION (B718): a fresh X_0 a chunk by default; an option drifts it slowly, chunk to chunk,
+             so a gait chosen is a gait kept - measured in G2's coverage and the lab, not assumed.
+
+5.9 THE MEASURES - beside the judge, never instead of it.
+  * The paper's failure rule (root height or tilt more than 0.35 m or 60 degrees from the reference) as a second
+    success column, so our numbers read beside the paper's;
+  * MPJPE (root-relative, mm) and G-MPJPE (world, mm) over the 24 bodies, beside BlinkMimic's quality;
+  * MPKPE and G-MPKPE over the conditioned sites (pelvis-relative MPKPE undefined at 1 point, as the paper);
+  * coverage and density (Naeem et al. 2020): the generated poses' 12 bodies in the heading frame against the takes',
+    k = 5 nearest neighbours - a generic statistic, so in zimrnum (5.11), brute force over subsamples of 10,000;
+  * the push probe at 3 m/s on the pelvis at 4 s, from standing, generation on.
+
+5.10 THE LAB AND THE PAGE. geno_lab gains the policy's three modes: TRACK a clip; GENERATE with handles on the six
+  sites (drag a hand, the pelvis; each site on or off - the VR teleoperation's analogue); GENERATE FREE with a
+  re-draw of the noise; a push by hand as now. The page's sampler is 5.8's, on the CPU twin of the page's own
+  physics (one Geno). K and t0 as sliders.
+
+5.11 WHERE EACH PIECE LIVES (one definition a rule; zimrnum never imports zimrrl)
+  zimrnum   the x-prediction flow's arithmetic - X_t, u from X1-hat, an Euler step - as pure functions (the kit's
+            `flow_path_points` and `flow_time_features` are the GPU half and already exist); coverage and density
+  zimrrl    a TOY DynaFlow+ on its own environment (R01): a double integrator whose takes are two ways round an
+            obstacle, F differentiated by zimrnum's `Graph` - the reference the robot's learner is checked against
+            (DF0); the lambda-return over pieces and the per-sample clip move here if a second reader appears
+  robot_dynaflow.zig (new)   the chunk's space (5.1), the condition (5.2), the window's draws (5.4), the objective's
+            terms and their gradients (5.5), the sampler (5.8), the measures' robot half (5.9) - pure functions of the
+            fleet's values, called by the learner, the judge and the lab
+  robot_track_gradient / the resident / the kit   the chunked window, the critic, the regression rows - where N4a's are
+  geno_trainer, geno_lab, robot-mocap tutorial    recipes, the page, a chapter (11.19)
+
+5.12 THE FIVE FIRST-CLASS CITIZENS. The action filter: every decision of a chunk passes through it, differentiated
+  through as N1d does. Stiffness as action: in every chunk's choice. SuperMimic's start bins: every restart, as now.
+  Planning: none beside this learner (N4a's teacher already refuses planners); the sampler's look-ahead is not a
+  planner - it chooses nothing, it evaluates the flow. The skip model: parked, untouched.
+
+## 6. The stages, each ending in a check that can come out red
+
+  DF0 THE TOY, IN ZIMRRL. A double integrator on the plane, its "takes" two ways round a disc (left, right), 2 s
+      each; DynaFlow+'s whole loop on zimrnum's `Graph`: chunks of 4, the squared reconstruction, the lambda-return
+      with a small critic, continuation. CHECK: at t0 = 0.99 it tracks either way (error under 2 cm); from noise with
+      K = 5 both ways appear, each in at least 30% of 200 samples; with K = 1 one blurred way through the middle (the
+      mean - shown red against the disc). MUTATIONS: the squared term swapped for exp(-error) - the two ways' shares
+      leave 30-70%; the velocity's (1 - t) dropped - the samples leave the takes.
+  DF1 THE CHUNK's SPACE ON GENO (robot_dynaflow.zig). X_1 from the clock, X1-hat from the simulated states, the squared
+      term and its gradient to the bodies, then the joints (B5). CHECK: X_1's first block equals today's goal to the
+      bit; the term's gradient against central differences on Geno on the dance (D6's test form, 5e-3); a mutation
+      (the root target's block dropped from the gradient) red.
+  DF2 THE POSE COMMAND's ADJOINT (5.3a). `decisionBackward` taught the pose command: its range map and its ramp
+      (`poseRampShare`) backwards. CHECK: N1d's decision test with pose commands, against differences, 5e-3; a
+      probe on a trained student's states of how often a clamp holds a lane.
+  DF3 THE CHUNK POLICY ON THE KIT. The policy's rows widened (5.3), its output a chunk; acting a chunk over H decisions
+      through the filter; the slow average and the file format carried. CHECK on the twin: with H = 1 and t = 1 it
+      acts as today's policy fed the same numbers (the goal in X's place) to the bit; a chunk of H acts as H
+      decisions given the same choices.
+  DF4 THE WINDOW AND THE OBJECTIVE. Chunks, t and noise and masks drawn per character per window, beta - l_k with
+      l_aux, survival, every chunk's gradient (D6), clip, PODS targets, the regression's chunk rows. CHECK: the
+      window's objective's slope in random directions of every choice against its gradient on Geno (N4a's survival
+      test, its form); each aux term alone against differences; mutations: the shared t unshared, a chunk's seam
+      rate dropped, the survival weight dropped - each red on its line.
+  DF5 THE CRITIC (D8; nablamimic's D6 step 1 with it). The network, its TD(lambda) fit, `EndValues` fed. CHECK
+      (D6's step 4 list): the fit reaches its targets on a fixed window; V's input gradient against differences;
+      the window's objective with V, its slope against its gradient.
+  DF6 THE CONDITION. The six sites from the clock by forward kinematics, the heading frame, the masks' draws. CHECK:
+      by hand on a posed Geno; a masked site's numbers are zero and its mask bit is; the empty set's share in 10,000
+      draws within its binomial bounds.
+  DF7 THE SAMPLER AND THE MEASURES. 5.8 and 5.9. CHECK: the look-ahead leaves the character to the bit (save,
+      roll, restore, step = step without the look-ahead); K = 1 at t0 = 0.99 is the acting path; coverage and
+      density on two hand-made pose sets with known answers; MPJPE by hand.
+  DF8 THE HOUR (G1). The lt10 recipe's fleet and minute, an hour each on the laptop, in three rungs that each change
+      one thing: (1) N4a's learner with the pose command as its action and nothing else changed - what the action's
+      form costs the tracker; (2) the DynaFlow+ learner at H = 1 - what the noised goal, t and the keypoints cost;
+      (3) H = 3 - what the chunk costs. Each judged at t0 = 0.99. GATE G1 on rung (3).
+  DF9 THE NIGHT (G2, G3, G4). From scratch on the minute, 8 hours: the run, and its ablations at equal rounds -
+      no value tail, no continuation, the first chunk alone (the paper's), the update straight through the network
+      (the paper's), H = 5. Read: generation from standing, the push at 3 m/s, the sparse points. GATES G2 to G4.
+  DF10 THE LAB AND THE PAGE (5.10). CHECK: the lab's sampler and the judge's give the same chunk for the same
+      inputs, to the bit; Simon drives it.
+  DF11 THE DEVICE (after N3). The window rolled and walked back on the device, the critic and the regression already
+      there. CHECK: device against twin, as every kernel. Then G5: the 14 takes, 1,024 characters, one held out.
+  DF12 THE TUTORIAL. robot-mocap 11.19, "One policy that tracks and generates": the two regimes, the squared error's
+      reason (2.4), the chunk, the window, the sampler's three modes, with the folds `doc_folds` checks.
+
+## 7. Cost and room
+
+  ON THE CPU FLEET (DF8, DF9): the window's forward and backward are N4a's, per decision; the chunk changes the
+  number of policy calls (a third at H = 3) and widens the rows (1,698 inputs against 858: the policy's first layer
+  1.15 million weights against 0.58). The look-ahead is not in training. N4a's hour ran about 3,000 decisions a
+  second: G1's bar (1.5 x 17 minutes) is about 4.6 million decisions.
+  THE CRITIC: 256-128 over 1,700 inputs - small; its fit after each round's walk, on the kit.
+  ON A PAGE: one Geno, K = 5: 4 look-aheads of 3 decisions, 24 physics steps a chunk on top of the chunk's own 6 -
+  five times the physics of tracking, for one character.
+  ON THE DEVICE (G5): N3's record (330 floats a step) and the room's 94% (robotgpu_plan.md 2.11) are the binding
+  numbers; the chunk's rows are the same order as today's.
+
+## 8. Decisions - asked one at a time, recommendation first
+
+  D1 WHERE THIS PLAN STANDS. (a) RECOMMENDED: a plan of its own beside the current one, started after the twelfth
+     night is read, its stages DF0 to DF9 run on the CPU fleet while N3 is built; if G1 to G3 pass, its policy
+     becomes the current plan's STUDENT (Tracks S and N) and Track K and H leave the critical path - B710 to B719's
+     ladder taken in one step. (b) It replaces Tracks K, H and S now. (c) A one-hour probe only (DF8's H = 1 rung on
+     N4a's learner), the plan decided after.
+  D2 THE DIFFERENTIABLE DYNAMICS (4.1): (a) RECOMMENDED the simulator's exact adjoint, CPU first then the device;
+     (b) the world model's; (c) both behind the switch.
+  D3 THE FLOW's SPACE AND THE ACTION's FORM (4.2, 5.3a): (a) RECOMMENDED the goal's 396 numbers a decision, and the
+     pose command as the action (its adjoint is DF2); (b) the goal's numbers with offsets on the character's own
+     pose; (c) generalised coordinates (DynaFlow's).
+  D4 THE CHUNK AND THE WINDOW (4.3): (a) RECOMMENDED H = 3, n = 4 (the paper's 0.1 s and 0.4 s), n revised after the
+     twelfth night's window ablations; (b) H = 5; (c) H = 1 only.
+  D5 THE OBJECTIVE (4.4): (a) RECOMMENDED the squared error plus the paper's aux, inside N4a's survival; (b)
+     SuperMimic's total (N4a's); (c) (a) with SuperMimic's total as an aux term.
+  D6 WHICH CHOICES LEARN (4.5): (a) RECOMMENDED every chunk, the paper's first-chunk-only as DF9's ablation;
+     (b) the first chunk only; (c) sliding windows.
+  D7 THE UPDATE (4.6): (a) RECOMMENDED PODS's targets and a regression; (b) the gradient straight into the network.
+  D8 THE CRITIC (4.7, and nablamimic's D6 step 1): (a) RECOMMENDED a critic of the policy's condition at t = 1 on
+     the kit; (b) the kit's XMimic critic with host-made inputs; (c) none (the constant).
+  D9 THE NETWORK (4.8): (a) RECOMMENDED the kit's policy widened; (b) the skip network; (c) a DiT.
+  D10 THE SAMPLER's FORWARD MODEL (4.9): (a) RECOMMENDED the true physics on a saved copy; (b) the world model;
+     (c) one Euler step only.
+  Decided in the design unless Simon objects (listed back with the rest): the six sites at 4 decisions ahead and
+  their drops (4.10); t ~ U(0, 1) and t0 = 0.99 (4.11); N4a's exploration (4.12); the data ladder - the minute,
+  then the eight takes in assets/lafan1, then the 14 with one held out (dance2 as the "unseen" clip, the paper's
+  LAFAN1).
+
+## 9. Risks
+
+  * THE REGIMES COMPETE. One network learning to track (t near 1) and to generate (t near 0) on a minute of data: the
+    tracker may get worse than N4a's. G1 measures it; the tracking share (4.11) and the skip network (D9) are the
+    remedies, in that order.
+  * THE DATA IS SMALL. The paper's 264 h against our 1 to 96 minutes. Generation from so little may replay the takes
+    (high density, low coverage). Honest reading: G2 asks for diversity relative to the one-step mean, not the
+    paper's numbers.
+  * THE POSE COMMAND's CLAMPS cut the gradient where a joint sits at its range (5.3a). DF2's probe counts them; (ii)
+    is the fallback.
+  * THE SQUARED ERROR UNDER SURVIVAL. beta - l_k turns the cost into a reward; with l_k unbounded a far-off character
+    earns below zero and "living" is worth less than falling. beta and a cap on l_k's share per decision (the
+    paper's failure rule ends such episodes first) are the guard; DF4 tests a far-off character's sign.
+  * THE CPU FLEET's PACE. 3,000 decisions a second; the generative regime may need nights, not hours. N3 is the
+    exit, and DF11 is written for it.
+  * GEN-MODE COST ON THE DEVICE: K look-aheads need world copies (the planners' slots); at 1,024 characters that is a
+    fifth more worlds - judged on the CPU fleet first, so not needed for training.
+  * THE TWELFTH NIGHT MAY SAY THE GRADIENT DOES NOT SCALE. Then G0 fails and D2's (b) or (c) is the road, with
+    N2's warning about the world model's slope written beside it.
+
+## 10. Not in this plan
+
+  Terrain and depth (the paper's PARC policy); the real robot; a DiT (D9's (c), only if shown needed); BONES-SEED;
+  get-ups from lies the takes do not hold (B717's question - DynaFlow+ generates what the data has; the get-up
+  take's lies are all face up, B562); guidance at sampling time (classifier-free guidance's weight on the condition -
+  a cheap later addition, since the condition already drops); the mean flow's one jump for the sampler (B719: the
+  paper's K = 5 first).
+
+## 11. Journal
+
+- Dec 17: written from the two papers (DynaFlow+, arXiv 2612.22298v1, read whole; DynaFlow, arXiv 2509.19804v3, read
+  whole) and the code: nablamimic's plan and journal (N0 to N4a, D6's pieces), robotgpu_plan.md's sections 1 to 3 and
+  its brainstorm B710 to B719, robot_track_gradient.zig, the resident's `SimulatorGradient` and
+  `supertrackFeaturesInto`, robot_track.zig's state, clock, judge and probe, the kit's `KitFlow` and skip network,
+  zimrnum's and zimrrl's maps, the robot-mocap tutorial's chapters, the twelfth night's layout (its results not
+  read). D1 to D10 to be asked one at a time.
