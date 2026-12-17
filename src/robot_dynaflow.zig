@@ -1,0 +1,313 @@
+//! robot_dynaflow - DynaFlow+ ON GENO (src/notes/dynaflow_plan.md): one policy that tracks and generates, trained
+//! through the simulator's own gradient. What a policy's chunk aims at, how far the simulated character landed from
+//! it, and that distance's gradient: pure functions of the fleet's values, called by the learner, the judge and the
+//! lab (the plan's 5.11). The file grows stage by stage. It holds now:
+//!
+//!     THE CHUNK's SPACE (5.1, DF1)    X_1, the reference's goal over a chunk's H decisions, block by block
+//!                                     (`targetBlock`), and X1-hat, the same numbers made from the simulated
+//!                                     character after each decision (`rolledBlock`)
+//!     THE SQUARED TERM (5.5, DF1)     l = || x-hat - x ||^2_W / |X| of one block (`squaredTerm`), and its gradient
+//!                                     back to the character's bodies (`rolledBlockBackward`) and joints
+//!                                     (`squaredTermOfState`)
+//!
+//! A CHUNK, BLOCK BY BLOCK. The policy chooses H decisions at once, at the chunk's first. Block j of X_1 is the goal
+//! the policy reads today for the decision j decisions on - the reference's features where its clock will be, and
+//! its root seen from a viewer. Block j of X1-hat is the same numbers read off the simulated character after the
+//! chunk's decision j:
+//!
+//!     decision    1            2            ..   H
+//!     X_1         g(ref, 1)    g(ref, 2)         g(ref, H)    the reference 1..H decisions on (`Fleet.clockAhead`)
+//!     X1-hat      g(sim, 1)    g(sim, 2)         g(sim, H)    the character after each of the chunk's decisions
+//!     viewer      the character's root at the chunk's first decision: the same for every block of both
+//!
+//! A block is [ features (387 on Geno) | the root target's 9 slots ] (`blockWidth`). The features are each in their
+//! own root's frame and normalised by the policy's normaliser, exactly as the resident makes the policy's goal
+//! (`robot_track_resident.supertrackFeaturesInto`): X_1's first block, seen from the character's own root, IS today's
+//! goal, to the bit (robot_dynaflow_tests.zig). The root slots hold a root seen from the viewer (`poseSeenFrom`), so
+//! X1-hat's and X_1's differ by how far the body's path has left the reference's within the chunk - which the
+//! features, each in its own root's frame, cannot show.
+//!
+//! THE VIEWER OWES THE TERM NOTHING. Seen from one viewer, two poses' positions differ by R_v^-1 (p - p') and their
+//! axes by R_v^-1 (a - a'). A shift of the viewer moves neither difference, and a turn of it turns both alike, so
+//! their squared length - the root slots' share of l, with one weight on the three position numbers and one on the
+//! six axes' (`SpaceWeights`) - is the same from every viewer. The term's gradient therefore reaches only the state
+//! after the block's decision: the slot N4a's tracking reward fills (`Fleet.trackingGradient`), which is what lets
+//! DF4 put T_k = beta - l_k where SuperMimic's total is today.
+//!
+//! BELOW THE RESIDENT. The learner (robot_track_resident.zig) calls this file, so this file does not import it: the
+//! resident's `FeatureRule` and `FeatureScratch` arrive as their fields (`BlockRule`, `BlockScratch`), and the tests
+//! that hold this file against the resident's live in robot_dynaflow_tests.zig.
+
+const zm = @import("zm");
+const rbt = @import("robot");
+const track = @import("robot_track.zig");
+const dance = @import("robot_dance.zig");
+const latent = @import("robot_latent.zig");
+
+const assertf = zm.assertf;
+const poseSeenFrom = zm.poseSeenFrom;
+const vec = zm.vec;
+const vec_zero = zm.vec_zero;
+const conjugate = zm.conjugate;
+
+/// HOW A BLOCK's NUMBERS ARE MADE - the resident's `FeatureRule`, field for field: the policy's normaliser, whether
+/// the block's last slots hold the root target (zeros when they do not), and the physics steps a decision holds its
+/// action for - a block j decisions on is the reference j times that many steps on.
+pub const BlockRule = struct {
+    normalizer: latent.Normalizer,
+    root_target: bool,
+    decision_steps: u32,
+};
+
+/// WHAT A BLOCK IS MADE IN - the resident's `FeatureScratch`, field for field: the character's state, the scratch the
+/// reference is evaluated in (so the fleet's own is never written), and one block's raw features (`track.localSize`
+/// numbers). Borrowed; the caller's.
+pub const BlockScratch = struct {
+    simulated: *track.State,
+    reference: *track.ReferenceScratch,
+    raw_features: []f32,
+};
+
+/// HOW WIDE A BLOCK IS for `feature_count` features: the features, then the root target's slots - the width of the
+/// policy's goal (`robot_track_resident.supertrackGoalWidth`).
+pub fn blockWidth(feature_count: usize) usize {
+    return feature_count + rbt.root_target_size;
+}
+
+/// THE POSE OF BODY `body` in `state`: the root a block's slots see, or see from.
+pub fn bodyPose(state: track.State, body: usize) rbt.Pose {
+    const pose: rbt.Pose = .{ .pos = state.positions[body], .rot = state.rotations[body] };
+    return pose;
+}
+
+/// THE SPACE's WEIGHTS W (5.1): one for each kind of number in a block - the bodies' offsets from the root, their
+/// axes, velocities, angular velocities and heights, the world's up, the root target's position and its axes. All ones
+/// to start; the root target's are raised if the characters drift (measured, not guessed). One weight across each
+/// kind's numbers is what keeps the viewer out of the term (this file's header).
+pub const SpaceWeights = struct {
+    offsets: f32 = 1,
+    axes: f32 = 1,
+    velocities: f32 = 1,
+    angular_velocities: f32 = 1,
+    heights: f32 = 1,
+    up: f32 = 1,
+    root_position: f32 = 1,
+    root_axes: f32 = 1,
+
+    /// Each number's weight in a block of `body_count` bodies' features (`rbt.LocalLayout`), into `out`
+    /// (`blockWidth` numbers).
+    pub fn perNumber(weights: SpaceWeights, body_count: u32, out: []f32) void {
+        const feature_count: usize = track.localSize(body_count);
+        assertf(out.len == blockWidth(feature_count), @src(), "SpaceWeights.perNumber: {d} weights for {d}", .{
+            out.len,
+            blockWidth(feature_count),
+        });
+        const layout: rbt.LocalLayout = .of(body_count);
+        for (out[0..feature_count], 0..) |*weight, feature| {
+            weight.* = switch (layout.kindOf(@intCast(feature))) {
+                .position => weights.offsets,
+                .rotation_axis => weights.axes,
+                .velocity => weights.velocities,
+                .angular_velocity => weights.angular_velocities,
+                .height => weights.heights,
+                .up => weights.up,
+            };
+        }
+        const root_slots: []f32 = out[feature_count..];
+        @memset(root_slots[0..3], weights.root_position);
+        @memset(root_slots[3..], weights.root_axes);
+    }
+};
+
+/// X_1's BLOCK `decisions_ahead` DECISIONS ON, for character `character` of `fleet`: the reference's features where
+/// its clock will be after that many of the character's decisions (`Fleet.clockAhead`, `decisions_ahead` x
+/// `rule.decision_steps` physics steps), normalised, then its root seen from `viewer` - into `out_block`
+/// (`blockWidth`). Made as `supertrackFeaturesInto` makes the goal, call for call: one decision on and seen from the
+/// character's own root, it is the goal.
+pub fn targetBlock(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    viewer: rbt.Pose,
+    decisions_ahead: u32,
+    out_block: []f32,
+) void {
+    const feature_count: usize = scratch.raw_features.len;
+    assertf(out_block.len == blockWidth(feature_count), @src(), "targetBlock: a block of {d} for {d} features", .{
+        out_block.len,
+        feature_count,
+    });
+    const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
+    const clock: rbt.ReferenceClock = fleet.clockAhead(character, decisions_ahead * rule.decision_steps);
+    fleet.referenceFeaturesOfClock(clip, clock, scratch.raw_features, scratch.reference);
+    rule.normalizer.toNormal(scratch.raw_features, out_block[0..feature_count]);
+    const root_slots: *[rbt.root_target_size]f32 = out_block[feature_count..][0..rbt.root_target_size];
+    if (!rule.root_target) {
+        @memset(root_slots, 0);
+        return;
+    }
+    fleet.referenceOfClock(clip, clock, scratch.reference);
+    root_slots.* = poseSeenFrom(viewer, bodyPose(scratch.reference.state, fleet.root));
+}
+
+/// X1-hat's BLOCK: character `character` of `fleet` as it stands, forward-current - its features, normalised, then its
+/// root seen from `viewer` - into `out_block` (`blockWidth`). The features are the state the policy reads
+/// (`supertrackFeaturesInto`'s); the same numbers as X_1's block, made from the simulated character.
+pub fn rolledBlock(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    viewer: rbt.Pose,
+    out_block: []f32,
+) void {
+    const feature_count: usize = scratch.raw_features.len;
+    assertf(out_block.len == blockWidth(feature_count), @src(), "rolledBlock: a block of {d} for {d} features", .{
+        out_block.len,
+        feature_count,
+    });
+    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+    track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
+    rule.normalizer.toNormal(scratch.raw_features, out_block[0..feature_count]);
+    const root_slots: *[rbt.root_target_size]f32 = out_block[feature_count..][0..rbt.root_target_size];
+    if (!rule.root_target) {
+        @memset(root_slots, 0);
+        return;
+    }
+    root_slots.* = poseSeenFrom(viewer, bodyPose(scratch.simulated.*, fleet.root));
+}
+
+/// THE SQUARED TERM OF ONE BLOCK (5.5): l = the sum over the block's numbers of w (x-hat - x)^2, over their count |X|
+/// - a mean, so a block's term does not grow with the body count - and its gradient in x-hat, 2 w (x-hat - x) / |X|,
+/// into `out_rolled_gradient`. `number_weights` are `SpaceWeights.perNumber`'s; the sum is kept in f64.
+pub fn squaredTerm(
+    number_weights: []const f32,
+    rolled: []const f32,
+    target: []const f32,
+    out_rolled_gradient: []f32,
+) f32 {
+    const width: usize = number_weights.len;
+    const sizes_match: bool = rolled.len == width and target.len == width and out_rolled_gradient.len == width;
+    assertf(sizes_match, @src(), "squaredTerm: {d} weights, {d} rolled, {d} target, {d} gradient", .{
+        width,
+        rolled.len,
+        target.len,
+        out_rolled_gradient.len,
+    });
+    const count: f32 = @floatFromInt(width);
+    var total: f64 = 0;
+    for (number_weights, rolled, target, out_rolled_gradient) |weight, rolled_number, target_number, *slope| {
+        const difference: f32 = rolled_number - target_number;
+        total += @as(f64, weight * difference * difference);
+        slope.* = 2.0 * weight * difference / count;
+    }
+    const term: f32 = @floatCast(total / @as(f64, count));
+    return term;
+}
+
+/// THE TERM's GRADIENT TAKEN BACK TO THE CHARACTER (`rolledBlock`, backward): given the gradient in each number of
+/// x-hat's block (`block_gradient`, as `squaredTerm` writes it), that in character `character`'s bodies, added to
+/// `sink` (`rbt.requireTrackingGradientSink`), from where `rbt.bodyStatesBackward` takes it to the joints:
+///
+///     the features     each number's gradient over its spread (the normaliser's (x - mean) / spread), then the
+///                      features' own backward (`track.localBackward`)
+///     the root slots   the character's root seen from `viewer` (`poseSeenFrom`): the root owes them what a body owes
+///                      its features (`rbt.localBodyBackward`, the viewer in the root's place). The viewer's own share
+///                      is dropped: X_1's root slots are seen from the same viewer, and the two shares cancel (this
+///                      file's header)
+///
+/// The character must be forward-current, as acting leaves it; `scratch.raw_features` is overwritten with the
+/// features' raw gradient.
+pub fn rolledBlockBackward(
+    comptime Sink: type,
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    viewer: rbt.Pose,
+    block_gradient: []const f32,
+    sink: Sink,
+) void {
+    comptime rbt.requireTrackingGradientSink(Sink);
+    const feature_count: usize = scratch.raw_features.len;
+    assertf(block_gradient.len == blockWidth(feature_count), @src(), "rolledBlockBackward: {d} for {d} features", .{
+        block_gradient.len,
+        feature_count,
+    });
+    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+    const features_gradient: []const f32 = block_gradient[0..feature_count];
+    for (scratch.raw_features, features_gradient, rule.normalizer.spread) |*raw_entry, normalised, feature_spread| {
+        raw_entry.* = normalised / feature_spread;
+    }
+    track.localBackward(Sink, scratch.simulated.*, fleet.root, scratch.raw_features, sink);
+    if (!rule.root_target) {
+        return;
+    }
+    const root: usize = fleet.root;
+    const root_gradient: []const f32 = block_gradient[feature_count..][0..rbt.root_target_size];
+    const seen_gradient: rbt.LocalBody = .{
+        .position = vec(root_gradient[0], root_gradient[1], root_gradient[2]),
+        .rotation = root_gradient[3..9].*,
+        .velocity = vec_zero,
+        .angular = vec_zero,
+        .height = 0,
+    };
+    const seen: rbt.Pose = bodyPose(scratch.simulated.*, root);
+    const root_owes: rbt.LocalBodyGradient = rbt.localBodyBackward(
+        conjugate(viewer.rot),
+        viewer.pos,
+        seen.pos,
+        seen.rot,
+        vec_zero,
+        vec_zero,
+        seen_gradient,
+    );
+    sink.addPosition(root, root_owes.position);
+    sink.addRotation(root, root_owes.rotation);
+}
+
+/// WHAT `squaredTermOfState` WORKS IN: a block's scratch, the tracking's adjoint scratch
+/// (`track.TrackingAdjointScratch`: the bodies' cotangents and the tree's sweeps), and x-hat's block and its gradient
+/// (`blockWidth` numbers each). Borrowed; the caller's.
+pub const TermScratch = struct {
+    block: BlockScratch,
+    adjoint: *track.TrackingAdjointScratch,
+    rolled: []f32,
+    rolled_gradient: []f32,
+};
+
+/// THE SQUARED TERM AT CHARACTER `character`'s STATE, AND ITS GRADIENT IN ITS JOINTS - what the learner asks at the
+/// end of each of a chunk's decisions, in the slot of N4a's tracking reward (`Fleet.trackingGradient`): x-hat's block
+/// made (`rolledBlock`), its term against `target` (`squaredTerm`), the gradient back to the bodies
+/// (`rolledBlockBackward`) and through the tree (`rbt.bodyStatesBackward`, B5) into `out_positions`, along their
+/// tangents, and `out_velocities` - nv each, overwritten. Returns l. The character must be forward-current.
+pub fn squaredTermOfState(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: TermScratch,
+    viewer: rbt.Pose,
+    number_weights: []const f32,
+    target: []const f32,
+    out_positions: []f32,
+    out_velocities: []f32,
+) f32 {
+    rolledBlock(fleet, character, rule, scratch.block, viewer, scratch.rolled);
+    const term: f32 = squaredTerm(number_weights, scratch.rolled, target, scratch.rolled_gradient);
+    const bodies: rbt.BodyStateCotangents = scratch.adjoint.bodies;
+    bodies.clear();
+    rolledBlockBackward(
+        rbt.BodyStateCotangents,
+        fleet,
+        character,
+        rule,
+        scratch.block,
+        viewer,
+        scratch.rolled_gradient,
+        bodies,
+    );
+    const d: *const rbt.Data = &fleet.data[character];
+    rbt.bodyStatesBackward(fleet.m, d, bodies, &scratch.adjoint.tree, out_positions, out_velocities);
+    return term;
+}

@@ -34,6 +34,10 @@ pub const robot_track = @import("robot_track.zig");
 pub const robot_track_gradient = @import("robot_track_gradient.zig");
 /// The critic of the policy's condition: what a state is worth, valuing the window's end for the simulator's gradient.
 pub const robot_critic = @import("robot_critic.zig");
+/// DynaFlow+ on Geno: the chunk's space, its squared term and the term's gradient; their tests, held against the
+/// resident's own goal, in a file above both.
+pub const robot_dynaflow = @import("robot_dynaflow.zig");
+pub const robot_dynaflow_tests = @import("robot_dynaflow_tests.zig");
 pub const robot_world = @import("robot_world.zig");
 pub const robot_supertrack = @import("robot_supertrack.zig");
 pub const robot_latent = @import("robot_latent.zig");

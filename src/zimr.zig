@@ -473,6 +473,8 @@ pub const robot_track = @import("robot_track.zig");
 pub const robot_track_gradient = @import("robot_track_gradient.zig");
 /// The critic of the policy's condition: what a state is worth, valuing the window's end for the simulator's gradient.
 pub const robot_critic = @import("robot_critic.zig");
+/// DynaFlow+ on Geno (src/notes/dynaflow_plan.md): the chunk's space, its squared term and the term's gradient.
+pub const robot_dynaflow = @import("robot_dynaflow.zig");
 pub const robot_policy = @import("robot_policy.zig");
 pub const robot_ppo_track = @import("robot_ppo_track.zig");
 /// The latent world model and its normaliser - a page needs the normaliser to build a learner.

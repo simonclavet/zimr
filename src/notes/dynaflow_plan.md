@@ -462,7 +462,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
             (DF0); the lambda-return over pieces and the per-sample clip move here if a second reader appears
   robot_dynaflow.zig (new)   the chunk's space (5.1), the condition (5.2), the window's draws (5.4), the objective's
             terms and their gradients (5.5), the sampler (5.8), the measures' robot half (5.9) - pure functions of the
-            fleet's values, called by the learner, the judge and the lab
+            fleet's values, called by the learner, the judge and the lab. Below the resident (which calls it), so it
+            does not import it; its Geno tests, which hold it against the resident's goal, are robot_dynaflow_tests.zig
+            (DF1)
   robot_track_gradient / the resident / the kit   the chunked window, the critic, the regression rows - where N4a's are
   geno_trainer, geno_lab, robot-mocap tutorial    recipes, the page, a chapter (11.19)
 
@@ -515,7 +517,15 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   DF1 THE CHUNK's SPACE ON GENO (robot_dynaflow.zig). X_1 from the clock, X1-hat from the simulated states, the squared
       term and its gradient to the bodies, then the joints (B5). CHECK: X_1's first block equals today's goal to the
       bit; the term's gradient against central differences on Geno on the dance (D6's test form, 5e-3); a mutation
-      (the root target's block dropped from the gradient) red.
+      (the root target's block dropped from the gradient) red. BUILT Dec 17 (night): robot_dynaflow.zig - `BlockRule`
+      and `BlockScratch` (the resident's `FeatureRule` and `FeatureScratch` by their fields: this file is below the
+      resident), `SpaceWeights` (a weight per kind of number), `targetBlock` (X_1's block j), `rolledBlock`
+      (X1-hat's), `squaredTerm`, `rolledBlockBackward` and `squaredTermOfState` (the term and its gradient in the
+      joints, in the slot N4a's tracking reward fills). Its tests in robot_dynaflow_tests.zig (above the resident).
+      CHECKS GREEN: X_1's first block IS the policy's goal and X1-hat's features its state, to the bit; the term's
+      gradient against differences, 1.9e-4 of the slope (bar 1e-3, the condition test's - tighter than 5e-3); the
+      viewer turned 0.7 rad and shifted half a metre - the term unchanged in f32. MUTATED: the root target's block
+      dropped from the gradient - red (2.5e-2).
   DF2 THE POSE COMMAND's ADJOINT (5.3a). `decisionBackward` taught the pose command: its range map and its ramp
       (`poseRampShare`) backwards. CHECK: N1d's decision test with pose commands, against differences, 5e-3; a
       probe on a trained student's states of how often a clamp holds a lane. BUILT Dec 17 (night): the map's backward
@@ -853,7 +863,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        Dec 17, behind its switch.
     3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it. BUILT Dec 17.
   PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
-    4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13).
+    4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13). DF1
+       BUILT Dec 17.
   PHASE 3 - N3 WITHOUT A GPU (here, written while phase 2's runs go)
     5. N3a: the CPU adjoint recast in the device's shapes - per body, per row, per degree of freedom, the way
        robotgpu.zig's forward kernels call robot.zig - with `stepBackward` a loop over the pieces, bit for bit against
@@ -1064,3 +1075,17 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   5e-3; 19 s for both decision tests. Mutations (a late ramp share; the half width dropped) red. The probe's count
   is written (`rbt.poseCommandHeldNumbers`); its reading on a trained student is DF4's report and DF8's night.
   PHASE 1 DONE. Next: phase 2 - DF1, the chunk's space on Geno (robot_dynaflow.zig).
+- Dec 17, night: DF1 BUILT - THE CHUNK's SPACE ON GENO, robot_dynaflow.zig (a new file, below the resident). A block
+  is the goal's 396 numbers: X_1's block j is the reference j decisions on (`targetBlock`), X1-hat's the character
+  after the chunk's decision j (`rolledBlock`), both seen from the character's root at the chunk's first decision.
+  FOUND IN THE BUILDING: THE VIEWER OWES THE TERM NOTHING. Seen from one viewer, two poses differ by R_v^-1 (p - p')
+  and R_v^-1 (a - a'): a shift of the viewer moves neither and a turn turns both alike, so with one weight per kind
+  of number (`SpaceWeights`) the root slots' squared distance is the same from every viewer. The term's gradient
+  reaches only the state after decision j - N4a's tracking reward's slot, at the end of each decision - and nothing
+  carries back to the chunk's start: DF4's window needs no new road for it, only `squaredTermOfState` where
+  `trackingGradient` is called. Checked on Geno: the term unchanged in f32 with the viewer turned 0.7 rad and moved
+  half a metre. THE CHECKS: X_1's first block and the policy's goal, X1-hat's features and its state - equal to the
+  bit; the gradient in the joints against central differences along random directions, 1.9e-4 of the slope at worst
+  (the term is a mean, 3.7e-3 here, its slopes about 1e-3: the bar on the smallest slope is its rounding, not 0.1);
+  the root target's block dropped from the gradient - red, 2.5e-2. 23 s for the file's two tests.
+  Next: DF3 and DF4's foundations - the chunk policy's rows and the chunked window - with F1 to F6.
