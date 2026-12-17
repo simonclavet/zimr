@@ -11426,9 +11426,15 @@ pub fn build(b: *std.Build) void {
         "vulkan-headers",
         "The Vulkan headers' include directory, for vk-abi-check",
     );
+    // The LunarG SDK keeps its headers in `Include` on Windows and in `include` on Linux and macOS, where the file
+    // system tells the two apart.
     const vulkan_sdk: ?[]const u8 = b.graph.environ_map.get("VULKAN_SDK");
+    const sdk_include_directory_name: []const u8 = switch (builtin.os.tag) {
+        .windows => "Include",
+        else => "include",
+    };
     const vulkan_headers: ?[]const u8 = vulkan_headers_option orelse
-        if (vulkan_sdk) |sdk| b.pathJoin(&.{ sdk, "Include" }) else null;
+        if (vulkan_sdk) |sdk| b.pathJoin(&.{ sdk, sdk_include_directory_name }) else null;
     if (vulkan_headers) |headers_directory| {
         // Each target against its own layouts: X11's `Window` is C's `unsigned long`, 4 bytes on Windows and 8 on
         // Linux.
