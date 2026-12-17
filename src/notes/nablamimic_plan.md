@@ -790,3 +790,13 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   (the type `DecisionMeasure` before `StepRecording`, the field) and one branch in `keepDecisionEnd`. N4a's window
   needs nothing else to walk back another objective; N3's device step, when it keeps decision ends, can offer the same
   hook.
+- Dec 17, night (from dynaflow_plan.md, DF7): robot_track.zig GAINED A LOOK-AHEAD's COPY. `track.CharacterApart`
+  (after `Fleet`): one character's physics apart from the fleet - its own data, collision world and bridge, made as
+  `Fleet.init` makes a character's - with `take` (a character's state, Newton's warm start with it, and its filters'
+  states, put into the copy) and `decide` (one decision as the step runs one: the choice blended into the action given,
+  then `Options.decide_every` calls of the fleet's own `driveOnce`, the clock carried a step after each). The fleet's
+  character is never touched. `Fleet.aimAt` (where a servo aims from any clock) is new beside `aimOf`, and `aimOf`
+  now returns `aimAt(clockOf(env))` - the same three reads, the one in-place change. On the robot's floor the copy is
+  the character to the bit (checked over three decisions against the fleet's own step); on the collision world its
+  first step places the bodies rather than sweeping them. A planner or a judge that imagines steps can use it.
+

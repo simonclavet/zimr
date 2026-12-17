@@ -5655,12 +5655,18 @@ pub const Fleet = struct {
         };
     }
 
+    /// WHERE A SERVO AIMS FROM AT `clock` (`ReferenceAim`): the clock's playhead, its blend and the clip the blend
+    /// leaves - a character's own (`aimOf`), or a clock a look-ahead carries (`CharacterApart.decide`).
+    pub fn aimAt(self: *const Fleet, clock: rbt.ReferenceClock) ReferenceAim {
+        const blend: rbt.ReferenceBlend = clock.blend;
+        const leaving_clip: *const dance.Clip = self.clips[blend.leaving_clip];
+        const aim: ReferenceAim = .{ .head = clock.head, .blend = blend, .leaving_clip = leaving_clip };
+        return aim;
+    }
+
     /// Where character `env`'s servo aims from (`ReferenceAim`): its playhead, its blend and the clip it leaves.
     fn aimOf(self: *const Fleet, env: usize) ReferenceAim {
-        const blend: rbt.ReferenceBlend = self.blends[env];
-        const leaving_clip: *const dance.Clip = self.clips[blend.leaving_clip];
-        const aim: ReferenceAim = .{ .head = self.playheads[env], .blend = blend, .leaving_clip = leaving_clip };
-        return aim;
+        return self.aimAt(self.clockOf(env));
     }
 
     /// Characters [`first`, `end`)'s physics steps, in `task`'s scratch - one of `driveEveryCharacter`'s tasks.
@@ -6679,6 +6685,107 @@ pub const Fleet = struct {
         self.restartEnded();
         self.last_reward = reward_total / float(self.options.envs);
         return self.last_reward;
+    }
+};
+
+/// ONE CHARACTER's PHYSICS APART FROM THE FLEET: its data, a collision world and the bridge between them - made as
+/// `Fleet.init` makes each character's - its physics-rate filter's state, the action its decisions are given and its
+/// effort. A LOOK-AHEAD's COPY (src/notes/dynaflow_plan.md 5.8): DynaFlow+'s sampler puts it where a character stands
+/// (`take`), rolls the chunk its policy proposes on it a decision at a time (`decide`) and reads where the chunk led,
+/// the fleet's own character never touched - a look-ahead costs the fleet nothing. On the robot's floor
+/// (`Task.contacts`: contacts made from the pose alone) the copy steps exactly as the character would; on the
+/// collision world its first step places the bodies where the fleet's would sweep them from where they last were
+/// (`robot_physics.Bridge.teleported`). Memory: the arena's; the bridge holds the data and the world by address, so
+/// the copy's parts stay where `init` makes them.
+pub const CharacterApart = struct {
+    data: *rbt.Data,
+    world: *zimrphysics.World,
+    bridge: *robot_physics.Bridge,
+    /// A character's state on its way into the copy (`take`).
+    passing: rbt.State,
+    /// The physics-rate filter's state (`Fleet.applied_actions`'s row), and the action given at the copy's last
+    /// decision (the decision-rate filter's state, which `decide` blends the next choice into).
+    applied: []f32,
+    given: []f32,
+    effort: rbt.EffortSums = .{},
+
+    pub fn init(arena: Allocator, fleet: *const Fleet) !CharacterApart {
+        const m: *const rbt.Model = fleet.m;
+        const data: *rbt.Data = try arena.create(rbt.Data);
+        data.* = try rbt.Data.init(arena, m);
+        const world: *zimrphysics.World = try arena.create(zimrphysics.World);
+        world.* = try Fleet.floorWorld(arena, fleet.options.task.floor_friction);
+        const bridge: *robot_physics.Bridge = try arena.create(robot_physics.Bridge);
+        bridge.* = try robot_physics.Bridge.init(arena, world, m, data, 256);
+        bridge.listen(world);
+        const apart: CharacterApart = .{
+            .data = data,
+            .world = world,
+            .bridge = bridge,
+            .passing = try rbt.State.init(arena, m),
+            .applied = try arena.alloc(f32, fleet.action_width),
+            .given = try arena.alloc(f32, fleet.action_width),
+        };
+        return apart;
+    }
+
+    /// THE COPY PUT WHERE CHARACTER `env` OF `fleet` STANDS: its state (`rbt.State`, Newton's warm start with it), its
+    /// physics-rate filter's state, `given_before` - the action given at its decision before - and its effort at
+    /// nothing. A restore is a teleport: the copy's bodies are placed, not swept from where its last look-ahead left
+    /// them; its first step makes the data current (`applyServo`).
+    pub fn take(
+        apart: *CharacterApart,
+        fleet: *const Fleet,
+        env: usize,
+        given_before: []const f32,
+    ) void {
+        const width: usize = fleet.action_width;
+        apart.passing.save(&fleet.data[env]);
+        apart.passing.restore(apart.data);
+        @memcpy(apart.applied, fleet.applied_actions[env * width ..][0..width]);
+        @memcpy(apart.given, given_before);
+        apart.effort = .{};
+    }
+
+    /// ONE DECISION OF THE COPY, as the fleet's step runs a character's (`Fleet.step`, `Fleet.decideRecorded`):
+    /// `chosen` blended into the action given at the copy's decision before, at the decision's shares
+    /// (`rbt.givenAtDecision`), then the decision's physics steps (`Options.decide_every`), each the fleet's own
+    /// `driveOnce` aimed from `clock`, the clock carried a step after each (`Fleet.clockCarried`) - clip `clip_index`
+    /// the motion it plays. No reward, no episode's end, no push, no hand. Returns the clock where the decision leaves
+    /// it. Uses the fleet's first drive scratch: never while the fleet's physics steps.
+    pub fn decide(
+        apart: *CharacterApart,
+        fleet: *Fleet,
+        clip_index: usize,
+        clock: rbt.ReferenceClock,
+        chosen: []const f32,
+        shares: DecisionShares,
+    ) !rbt.ReferenceClock {
+        const joint_numbers: usize = actionSize(fleet.m);
+        for (apart.given, chosen, 0..) |*given, choice, number| {
+            given.* = rbt.givenAtDecision(choice, given.*, shares.of(number, joint_numbers));
+        }
+        const clip: *const dance.Clip = fleet.clips[clip_index];
+        const drive: *DriveScratch = &fleet.drive_scratches[0];
+        var carried: rbt.ReferenceClock = clock;
+        for (0..fleet.options.decide_every) |physics_step| {
+            const steps_taken: u32 = @intCast(physics_step);
+            try fleet.driveOnce(
+                apart.data,
+                apart.world,
+                apart.bridge,
+                clip,
+                fleet.aimAt(carried),
+                apart.given,
+                apart.applied,
+                steps_taken,
+                &apart.effort,
+                drive,
+                null,
+            );
+            carried = fleet.clockCarried(clip_index, carried, 1);
+        }
+        return carried;
     }
 };
 

@@ -20714,6 +20714,109 @@ pub fn FlowTimeDraw(comptime T: type) type {
 }
 
 // =============================================================================
+// L18  NEAREST-NEIGHBOUR MEASURES - how a generated set covers a real one
+// =============================================================================
+//
+// A generative model is asked two things one number cannot answer at once: are its samples where the data is, and
+// does it reach everywhere the data is? Naeem et al. 2020 ("Reliable Fidelity and Diversity Metrics for Generative
+// Models") answer each with a ball around every REAL sample, reaching its k-th nearest real neighbour - small where
+// the data is dense, large where it is sparse:
+//
+//     density    (1 / (k m)) x the sum over the m generated samples of the real balls holding each - about 1 when the
+//                generated are spread as the real are, above where they crowd the data's dense parts, below where
+//                they stray from it
+//     coverage   the share of the real balls holding at least one generated sample - how much of the data is reached
+//
+// A generated sample far from every real one adds no ball, so neither is fooled by outliers, as precision and recall
+// over the generated samples' own balls are. Brute force over flat rows of `dimension` numbers: n^2 d for the radii,
+// n m d for the counts. DynaFlow+'s generation is measured so (src/notes/dynaflow_plan.md 5.9), on subsamples of the
+// takes' poses.
+
+/// The squared distance between two rows of the same length.
+fn squaredDistance(comptime T: type, a: []const T, b: []const T) T {
+    var sum: T = 0;
+    for (a, b) |a_number, b_number| {
+        const gap: T = a_number - b_number;
+        sum += gap * gap;
+    }
+    return sum;
+}
+
+/// A generated set's DENSITY and COVERAGE against a real one (`coverageDensity`).
+pub const CoverageDensity = struct {
+    density: f64,
+    coverage: f64,
+};
+
+/// THE DENSITY AND COVERAGE of `generated` against `real` (this section's head), each a whole number of rows of
+/// `dimension` numbers: each real sample's ball reaches its `neighbours`-th nearest real neighbour, and a sample counts
+/// as held strictly inside it - as the paper's own code counts. `radii` and `flags` are scratch, a number a real sample
+/// each. Errors: ShapeMismatch for sets not whole rows or scratch of the wrong size; DomainError for a dimension or
+/// `neighbours` of 0, fewer than `neighbours` + 1 real samples, or no generated one.
+pub fn coverageDensity(
+    comptime T: type,
+    real: []const T,
+    generated: []const T,
+    dimension: usize,
+    neighbours: usize,
+    radii: []T,
+    flags: []T,
+) Error!CoverageDensity {
+    comptime requireFloat(T);
+    if (dimension == 0 or neighbours == 0) {
+        return error.DomainError;
+    }
+    if (real.len % dimension != 0 or generated.len % dimension != 0) {
+        return error.ShapeMismatch;
+    }
+    const real_count: usize = real.len / dimension;
+    const generated_count: usize = generated.len / dimension;
+    if (radii.len != real_count or flags.len != real_count) {
+        return error.ShapeMismatch;
+    }
+    if (real_count < neighbours + 1 or generated_count == 0) {
+        return error.DomainError;
+    }
+    // Each real sample's radius, squared: its distances to the others in `flags`, sorted, the k-th of them.
+    for (0..real_count) |sample| {
+        const row: []const T = real[sample * dimension ..][0..dimension];
+        var others: usize = 0;
+        for (0..real_count) |other| {
+            if (other == sample) {
+                continue;
+            }
+            flags[others] = squaredDistance(T, row, real[other * dimension ..][0..dimension]);
+            others += 1;
+        }
+        sortSlice(T, flags[0..others], {}, std.sort.asc(T));
+        radii[sample] = flags[neighbours - 1];
+    }
+    // The balls holding each generated sample; `flags` now says which balls hold any.
+    @memset(flags, 0);
+    var held: f64 = 0;
+    for (0..generated_count) |sample| {
+        const row: []const T = generated[sample * dimension ..][0..dimension];
+        for (0..real_count) |ball| {
+            const inside: bool = squaredDistance(T, row, real[ball * dimension ..][0..dimension]) < radii[ball];
+            if (inside) {
+                held += 1;
+                flags[ball] = 1;
+            }
+        }
+    }
+    var covered: f64 = 0;
+    for (flags) |flag| {
+        covered += flag;
+    }
+    const neighbours_wide: f64 = float64(neighbours);
+    const measures: CoverageDensity = .{
+        .density = held / (neighbours_wide * float64(generated_count)),
+        .coverage = covered / float64(real_count),
+    };
+    return measures;
+}
+
+// =============================================================================
 // THE TUTORIAL GATE
 // =============================================================================
 
@@ -32200,4 +32303,36 @@ test "zn FlowTimeDraw: the uniform's mean, the tracking share's mass near 1, the
     try expectApproxEqAbs(@as(f64, 0.5), logit_below_center / count, 0.01);
     // P(z < -1) for a standard normal.
     try expectApproxEqAbs(@as(f64, 0.1587), logit_below_low / count, 0.01);
+}
+
+test "zn coverageDensity: a line of real points, two generated sets whose answers are counted by hand" {
+    // Ten real points on a line, 0 to 9, one neighbour: every ball reaches 1 (strictly inside: under 1 away).
+    // Generated {0.5, 0.5, 4.2}: 0.5 is inside the balls of 0 and 1, 4.2 inside those of 4 and 5 - six holdings over
+    // three samples, a density of 2; four balls of ten hold something, a coverage of 0.4. The real set itself: each
+    // inside its own ball alone (its neighbours exactly 1 away, not inside), a density of 1 and a coverage of 1.
+    var real: [10]f32 = undefined;
+    for (&real, 0..) |*point, index| {
+        point.* = @floatFromInt(index);
+    }
+    var radii: [10]f32 = undefined;
+    var flags: [10]f32 = undefined;
+    const crowded = [_]f32{ 0.5, 0.5, 4.2 };
+    const crowded_measures: CoverageDensity = try coverageDensity(f32, &real, &crowded, 1, 1, &radii, &flags);
+    try expectEqual(@as(f64, 2.0), crowded_measures.density);
+    try expectEqual(@as(f64, 0.4), crowded_measures.coverage);
+    const itself: CoverageDensity = try coverageDensity(f32, &real, &real, 1, 1, &radii, &flags);
+    try expectEqual(@as(f64, 1.0), itself.density);
+    try expectEqual(@as(f64, 1.0), itself.coverage);
+    // Rows of two numbers: the same line laid along y.
+    var planar: [20]f32 = undefined;
+    for (0..10) |index| {
+        planar[2 * index] = 0;
+        planar[2 * index + 1] = @floatFromInt(index);
+    }
+    const planar_crowded = [_]f32{ 0, 0.5, 0, 0.5, 0, 4.2 };
+    const planar_measures: CoverageDensity = try coverageDensity(f32, &planar, &planar_crowded, 2, 1, &radii, &flags);
+    try expectEqual(crowded_measures.density, planar_measures.density);
+    try expectEqual(crowded_measures.coverage, planar_measures.coverage);
+    const too_few: Error!CoverageDensity = coverageDensity(f32, real[0..1], &crowded, 1, 1, radii[0..1], flags[0..1]);
+    try expectError(error.DomainError, too_few);
 }

@@ -7,6 +7,9 @@
 //!                                    mirror of its weights, with a slow average beside them - what is judged (5.6)
 //!     THE LEARNER (5.4 to 5.6, DF4)  `Learner`: one round is a window acted in chunks, walked back, and regressed
 //!                                    onto - below
+//!     THE SAMPLER (5.8, F4, DF7)     `ChunkSampler`: a chunk's choices by K Euler steps of the flow from t0, each
+//!                                    but the last a look-ahead on a copy of the character - tracking at t0 = 0.99
+//!                                    in one step, generation from the noise in five
 //!
 //! ONE ROUND OF THE LEARNER, in the order it happens:
 //!
@@ -47,6 +50,9 @@ const dynaflow = @import("robot_dynaflow.zig");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const assertf = zm.assertf;
+const isFinite = zm.isFinite;
+const float = zm.float;
+const xPredictionStep = zn.xPredictionStep;
 
 /// HOW THE CHUNK POLICY IS MADE AND TRAINED (`ChunkPolicy`): its hidden layers' width - two of them, as SuperTrack's
 /// policy (N4a's CPU nights: 512) - the regression's rows a step, which are also the most rows the kit's forward reads
@@ -662,6 +668,191 @@ pub fn Learner(comptime M: type) type {
                 );
             }
             return self.policy.regress(self.batch_inputs, self.batch_targets, last);
+        }
+    };
+}
+
+// =============================================================================
+// THE SAMPLER (5.8, F4, DF7): one function, every mode its settings
+// =============================================================================
+
+/// THE SAMPLER's SETTINGS (5.8): the flow time it starts from, the Euler steps that take it to t = 1, and the
+/// decision's filter its look-ahead plays a chunk through. TRACKING, the default: t0 = 0.99 - the reference's chunk
+/// with a hundredth of noise - in one step: one policy call, no look-ahead. GENERATION: t0 = 0 - the noise alone - in
+/// K steps (five, 5.8).
+pub const SamplerSettings = struct {
+    start_time: f32 = 0.99,
+    steps: u32 = 1,
+    /// The learner's filter (`Options.filter`, `Options.stiffness_filter`).
+    shares: track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 },
+};
+
+/// THE SAMPLER (5.8, F4): a character's chunk - its H choices - by K Euler steps of the x-prediction flow from t0 to 1.
+/// Step i reads the flow's point X at t_i = t0 + (1 - t0) i / K in the chunk policy's row (`chunkRowAtPointInto`),
+/// and the policy writes a chunk. Each step but the last rolls that chunk on a copy of the character
+/// (`track.CharacterApart`: the true physics, the fleet's character untouched) and reads where it led - X1-hat, its
+/// blocks seen from the character's root now, as X_1's are - and moves X toward it, number by number
+/// `zn.xPredictionStep`: X <- X + (t_(i+1) - t_i) / (1 - t_i) (X1-hat - X). The last step's chunk is the one played.
+/// The last X1-hat is kept (`rolled`) for warm starts and surprise (DF14). A look-ahead whose physics broke - a number
+/// of X1-hat not finite - ends the steps: the chunk last written is played. Borrowed: the fleet. Memory: the arena's.
+pub fn ChunkSampler(comptime M: type) type {
+    return struct {
+        const Self = @This();
+        const Policy = ChunkPolicy(M);
+
+        fleet: *track.Fleet,
+        rule: dynaflow.BlockRule,
+        layout: dynaflow.ChunkLayout,
+        settings: SamplerSettings,
+        apart: track.CharacterApart,
+        scratch: dynaflow.BlockScratch,
+        /// The reference's chunk X_1, the flow's point X, the last look-ahead's X1-hat (`ChunkLayout.chunkWidth`
+        /// each); the row the policy reads; the chunk it writes; a flow time a decision.
+        clean: []f32,
+        point: []f32,
+        rolled: []f32,
+        row: []f32,
+        chunk: []f32,
+        times: []f32,
+        /// How many look-aheads the last chunk took: `rolled` is the last one's X1-hat where any was.
+        look_aheads: u32 = 0,
+
+        pub fn init(
+            arena: Allocator,
+            fleet: *track.Fleet,
+            rule: dynaflow.BlockRule,
+            layout: dynaflow.ChunkLayout,
+            settings: SamplerSettings,
+        ) !Self {
+            const m: *const rbt.Model = fleet.m;
+            const settings_usable: bool = settings.steps >= 1 and settings.start_time >= 0 and settings.start_time < 1;
+            assertf(settings_usable, @src(), "a sampler of {d} steps from t0 = {d}", .{
+                settings.steps,
+                settings.start_time,
+            });
+            const simulated: *track.State = try arena.create(track.State);
+            simulated.* = try track.State.init(arena, m.body_count);
+            const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
+            reference.* = try track.ReferenceScratch.init(arena, m);
+            const scratch: dynaflow.BlockScratch = .{
+                .simulated = simulated,
+                .reference = reference,
+                .raw_features = try arena.alloc(f32, layout.feature_count),
+            };
+            const apart: track.CharacterApart = try .init(arena, fleet);
+            const sampler: Self = .{
+                .fleet = fleet,
+                .rule = rule,
+                .layout = layout,
+                .settings = settings,
+                .apart = apart,
+                .scratch = scratch,
+                .clean = try arena.alloc(f32, layout.chunkWidth()),
+                .point = try arena.alloc(f32, layout.chunkWidth()),
+                .rolled = try arena.alloc(f32, layout.chunkWidth()),
+                .row = try arena.alloc(f32, layout.inputWidth()),
+                .chunk = try arena.alloc(f32, layout.outputWidth()),
+                .times = try arena.alloc(f32, layout.decisions),
+            };
+            return sampler;
+        }
+
+        /// The flow time after `step` of the sampler's steps: t0 + (1 - t0) step / K - t0 at the first, 1 past the
+        /// last.
+        fn timeAfter(sampler: *const Self, step: usize) f32 {
+            const start: f32 = sampler.settings.start_time;
+            const share: f32 = float(step) / float(sampler.settings.steps);
+            return start + (1 - start) * share;
+        }
+
+        /// THE CHUNK FOR CHARACTER `character` (this type's head), from `noise` - X_0, `ChunkLayout.chunkWidth`
+        /// numbers - under `condition`, the action given at the character's decision before `given_before`: the
+        /// policy acting with `weights` (its mirror, or its slow average where it is judged). The H choices into
+        /// `out_choices` (`ChunkLayout.outputWidth`). The character must be forward-current.
+        pub fn chunkFor(
+            sampler: *Self,
+            policy: *const Policy,
+            weights: []const f32,
+            character: usize,
+            noise: []const f32,
+            condition: []const f32,
+            given_before: []const f32,
+            out_choices: []f32,
+        ) !void {
+            const fleet: *track.Fleet = sampler.fleet;
+            const layout: dynaflow.ChunkLayout = sampler.layout;
+            assertf(out_choices.len == layout.outputWidth(), @src(), "a chunk of {d} choices' numbers, want {d}", .{
+                out_choices.len,
+                layout.outputWidth(),
+            });
+            track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
+            const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
+            dynaflow.targetChunk(fleet, character, sampler.rule, sampler.scratch, viewer, sampler.clean);
+            @memset(sampler.times, sampler.settings.start_time);
+            dynaflow.flowPointInto(noise, sampler.clean, sampler.times, sampler.point);
+            sampler.look_aheads = 0;
+            const steps: u32 = sampler.settings.steps;
+            for (0..steps) |step| {
+                const time_from: f32 = sampler.timeAfter(step);
+                @memset(sampler.times, time_from);
+                dynaflow.chunkRowAtPointInto(
+                    fleet,
+                    character,
+                    sampler.rule,
+                    sampler.scratch,
+                    layout,
+                    sampler.point,
+                    sampler.times,
+                    0,
+                    condition,
+                    given_before,
+                    sampler.row,
+                );
+                policy.act(weights, sampler.row, sampler.chunk);
+                if (step + 1 == steps) {
+                    break;
+                }
+                const rolled_finite: bool = try sampler.lookAhead(character, given_before, viewer);
+                if (!rolled_finite) {
+                    break;
+                }
+                const time_to: f32 = sampler.timeAfter(step + 1);
+                for (sampler.point, sampler.rolled) |*number, rolled_number| {
+                    number.* = xPredictionStep(f32, number.*, rolled_number, time_from, time_to);
+                }
+            }
+            @memcpy(out_choices, sampler.chunk);
+        }
+
+        /// ONE LOOK-AHEAD: the chunk the policy just wrote played on the copy, from where character `character` stands
+        /// - its choices through the decision's filter from `given_before` - and X1-hat read after each decision, seen
+        /// from `viewer`, into `rolled`. Returns whether every number of it is finite.
+        fn lookAhead(
+            sampler: *Self,
+            character: usize,
+            given_before: []const f32,
+            viewer: rbt.Pose,
+        ) !bool {
+            const fleet: *track.Fleet = sampler.fleet;
+            const layout: dynaflow.ChunkLayout = sampler.layout;
+            const width: usize = layout.action_width;
+            const block_width: usize = dynaflow.blockWidth(layout.feature_count);
+            const clip_index: usize = fleet.clip_of[character];
+            var clock: rbt.ReferenceClock = fleet.clockOf(character);
+            sampler.apart.take(fleet, character, given_before);
+            for (0..layout.decisions) |decision| {
+                const chosen: []const f32 = sampler.chunk[decision * width ..][0..width];
+                clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
+                const block: []f32 = sampler.rolled[decision * block_width ..][0..block_width];
+                dynaflow.rolledBlockOfData(fleet, sampler.apart.data, sampler.rule, sampler.scratch, viewer, block);
+            }
+            sampler.look_aheads += 1;
+            for (sampler.rolled) |number| {
+                if (!isFinite(number)) {
+                    return false;
+                }
+            }
+            return true;
         }
     };
 }

@@ -595,7 +595,17 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       and bit zero; the share giving none 0.1137 against 0.1141 (four deviations 0.013), each site's within its bound.
   DF7 THE SAMPLER AND THE MEASURES. 5.8 and 5.9. CHECK: the look-ahead leaves the character to the bit (save,
       roll, restore, step = step without the look-ahead); K = 1 at t0 = 0.99 is the acting path; coverage and
-      density on two hand-made pose sets with known answers; MPJPE by hand.
+      density on two hand-made pose sets with known answers; MPJPE by hand. BUILT Dec 17 (night): the look-ahead on
+      a COPY of the character (`track.CharacterApart`, robot_track.zig by addition) rather than on the character
+      saved and restored - nothing to restore; `robot_dynaflow_learner.ChunkSampler` (5.8's one function: t0 and K
+      its settings; X1-hat kept); `robot_dynaflow.PoseErrors` (MPJPE, G-MPJPE, and over the sites MPKPE, G-MPKPE);
+      `zn.coverageDensity`. CHECKS GREEN: the copy is the character to the bit after each of three decisions of the
+      fleet's own step, and leaves the character, its filter and its clock as they were (it moved 0.106); one step
+      from t0 = 0.99 is the policy on the learner's row at t = 0.99, to the bit; five from the noise take four
+      look-aheads; coverage and density on a line of ten points against two sets counted by hand (2 and 0.4; 1 and
+      1), in one dimension and two; MPJPE 250 mm and G-MPJPE 1059.017 mm by hand, and over one site. MUTATED, each
+      red: the copy's clock carried once a decision; a sample on a ball's edge counted inside; the reference's root
+      not subtracted. Left: the paper's failure rule as a second success column, and the push probe - the judge's.
   DF8 THE HOUR (G1). The lt10 recipe's fleet and minute, in THIS CONTAINER (D13) - first a ten-minute probe of the
       learner's pace here (its regression on lavapipe), DF8 waiting for the laptop if it is too slow; then N4a's
       control run again here on the same seeds; then three rungs, each to G1's bar in decisions, that each change
@@ -896,8 +906,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
     3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it. BUILT Dec 17.
   PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
     4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13). DF1
-       and DF6 BUILT Dec 17; DF3 (the row and the policy) and DF4 (the measure's hook, the terms, the chunked
-       learner - its aux terms not yet) BUILT Dec 17, night.
+       and DF6 BUILT Dec 17; DF3 (the row and the policy), DF4 (the measure's hook, the terms, the chunked
+       learner - its aux terms not yet) and DF7 (the sampler, the copy it looks ahead on, the measures) BUILT Dec 17,
+       night.
   PHASE 3 - N3 WITHOUT A GPU (here, written while phase 2's runs go)
     5. N3a: the CPU adjoint recast in the device's shapes - per body, per row, per degree of freedom, the way
        robotgpu.zig's forward kernels call robot.zig - with `stepBackward` a loop over the pieces, bit for bit against
@@ -1192,3 +1203,29 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   terms (world positions, torques, the feet's slip, the choice's rate), the critic's end values (`EndValues`: null
   here), geno_trainer's learner name and the judge. Next: DF7 - the sampler (F4: tracking from t0 = 0.99 at K = 1,
   generation by K Euler steps on a saved copy) and the measures.
+- Dec 17, night: DF7 - THE SAMPLER, THE COPY IT LOOKS AHEAD ON, AND THE MEASURES. THE COPY: 5.8 said the look-ahead
+  rolls a chunk "on a saved copy of the character", and DF7's check read "save, roll, restore". Built instead: a
+  copy APART from the fleet (`track.CharacterApart`: its own data, collision world and bridge, made as the fleet
+  makes a character's), into which a character's state is put (`take`: `rbt.State`, Newton's warm start with it, and
+  both filters' states) and on which decisions run exactly as the fleet's step runs them (`decide`: the choice
+  blended into the action given, `decide_every` calls of the fleet's own `driveOnce`, the clock carried by
+  `Fleet.clockCarried` a step after each). Nothing of the fleet is written, so nothing needs restoring, and the
+  fleet's bookkeeping - its replay, its counters, its episode's judgement, its pushes - never sees an imagined step.
+  It is exact on the robot's floor (contacts made from the pose alone, the learner's): checked against the fleet's
+  own step after each of three decisions, to the bit, the character having moved 0.106. On the collision world the
+  copy's first step places the bodies where the fleet's own would sweep them from where they were. THE SAMPLER
+  (`ChunkSampler`, F4's one function): K Euler steps from t0, step i reading X at t0 + (1 - t0) i / K in the policy's
+  row - now made from any point (`chunkRowAtPointInto`; `chunkRowInto` is that with X_t made from the noise and
+  X_1) - each but the last rolling its chunk on the copy, X1-hat read from the copy's data (`rolledBlockOfData`,
+  which `rolledBlock` now calls) and X moved by `zn.xPredictionStep`; the last step's chunk played; the last X1-hat
+  kept for DF14. A look-ahead whose physics broke ends the steps, the chunk last written played. Tracking is t0 =
+  0.99 at K = 1 - one policy call, no copy, and checked to be the learner's own row at t = 0.99 to the bit;
+  generation t0 = 0 at K = 5 - four look-aheads, checked to leave the character as it was. THE MEASURES:
+  `PoseErrors` (MPJPE and G-MPJPE over every body but the world's - Geno's 24 - and over any list, the sites' for
+  MPKPE), by hand 250 mm and 1059.017 mm; `zn.coverageDensity` (Naeem et al. 2020, strictly inside as their code
+  counts; brute force), by hand on a line of ten points. Mutated, each red: the copy's clock carried once a decision,
+  not once a physics step; a sample on a ball's edge counted inside (the real set's density 2.8, not 1); the
+  reference's root not subtracted (MPJPE 408, not 250). In robot_track.zig, by addition: `CharacterApart` and
+  `Fleet.aimAt`, with `aimOf` now `aimAt(clockOf(env))` - noted in nablamimic_plan.md's journal. Next: the aux terms
+  of DF4 and its three mutations, then DF8's probe - the learner's pace here.
+

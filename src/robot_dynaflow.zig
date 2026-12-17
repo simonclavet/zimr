@@ -19,6 +19,8 @@
 //!     THE CHUNK's TERMS (5.5, DF4)    T = beta - l at each decision's end, measured by the fleet's own step in the
 //!                                     place of SuperMimic's tracking (`ChunkTerms`), so N4a's window walks back
 //!                                     DynaFlow+'s objective unchanged
+//!     THE POSE ERRORS (5.9, DF7)      MPJPE and G-MPJPE, MPKPE and G-MPKPE, in mm (`PoseErrors`): the paper's
+//!                                     measures, beside BlinkMimic's quality
 //!
 //! A CHUNK, BLOCK BY BLOCK. The policy chooses H decisions at once, at the chunk's first. Block j of X_1 is the goal
 //! the policy reads today for the decision j decisions on - the reference's features where its clock will be, and
@@ -67,6 +69,8 @@ const rotate = zm.rotate;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
+const dot3 = zm.dot3;
+const float64 = zm.float64;
 const flowPathPoint = zn.flowPathPoint;
 const flowTimeFeatures = zn.flowTimeFeatures;
 
@@ -171,10 +175,24 @@ pub fn targetBlock(
     root_slots.* = poseSeenFrom(viewer, bodyPose(scratch.reference.state, fleet.root));
 }
 
-/// THE STATE AS THE POLICY READS IT: character `character` of `fleet`, forward-current - its bodies in its root's
-/// frame (`track.local`), normalised - into `out_features` (`scratch.raw_features.len` numbers), the character's
-/// state left in `scratch.simulated`. `supertrackFeaturesInto`'s state, call for call: X1-hat's blocks
-/// (`rolledBlock`) and the chunk policy's row (`chunkRowInto`) read the character through it.
+/// THE STATE AS THE POLICY READS IT, of a character's data `data` - a fleet's character or a look-ahead's copy
+/// (`track.CharacterApart`), forward-current: its bodies in its root's frame (`track.local`), normalised - into
+/// `out_features` (`scratch.raw_features.len` numbers), the state left in `scratch.simulated`.
+pub fn dataFeaturesInto(
+    fleet: *const track.Fleet,
+    data: *const rbt.Data,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    out_features: []f32,
+) void {
+    track.stateOf(fleet.m, data, scratch.simulated);
+    track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
+    rule.normalizer.toNormal(scratch.raw_features, out_features);
+}
+
+/// THE STATE AS THE POLICY READS IT: character `character` of `fleet` (`dataFeaturesInto`).
+/// `supertrackFeaturesInto`'s state, call for call: X1-hat's blocks (`rolledBlock`) and the chunk policy's row
+/// (`chunkRowInto`) read the character through it.
 pub fn stateFeaturesInto(
     fleet: *const track.Fleet,
     character: usize,
@@ -182,17 +200,15 @@ pub fn stateFeaturesInto(
     scratch: BlockScratch,
     out_features: []f32,
 ) void {
-    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
-    track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
-    rule.normalizer.toNormal(scratch.raw_features, out_features);
+    dataFeaturesInto(fleet, &fleet.data[character], rule, scratch, out_features);
 }
 
-/// X1-hat's BLOCK: character `character` of `fleet` as it stands, forward-current - its features, normalised, then its
-/// root seen from `viewer` - into `out_block` (`blockWidth`). The features are the state the policy reads
-/// (`stateFeaturesInto`); the same numbers as X_1's block, made from the simulated character.
-pub fn rolledBlock(
+/// X1-hat's BLOCK OF A CHARACTER's DATA `data` - a fleet's character or a look-ahead's copy, forward-current: its
+/// features, normalised, then its root seen from `viewer` - into `out_block` (`blockWidth`). The features are the
+/// state the policy reads (`dataFeaturesInto`); the same numbers as X_1's block, made from the simulated character.
+pub fn rolledBlockOfData(
     fleet: *const track.Fleet,
-    character: usize,
+    data: *const rbt.Data,
     rule: BlockRule,
     scratch: BlockScratch,
     viewer: rbt.Pose,
@@ -203,13 +219,25 @@ pub fn rolledBlock(
         out_block.len,
         feature_count,
     });
-    stateFeaturesInto(fleet, character, rule, scratch, out_block[0..feature_count]);
+    dataFeaturesInto(fleet, data, rule, scratch, out_block[0..feature_count]);
     const root_slots: *[rbt.root_target_size]f32 = out_block[feature_count..][0..rbt.root_target_size];
     if (!rule.root_target) {
         @memset(root_slots, 0);
         return;
     }
     root_slots.* = poseSeenFrom(viewer, bodyPose(scratch.simulated.*, fleet.root));
+}
+
+/// X1-hat's BLOCK: character `character` of `fleet` as it stands (`rolledBlockOfData`).
+pub fn rolledBlock(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    viewer: rbt.Pose,
+    out_block: []f32,
+) void {
+    rolledBlockOfData(fleet, &fleet.data[character], rule, scratch, viewer, out_block);
 }
 
 /// THE SQUARED TERM OF ONE BLOCK (5.5): l = the sum over the block's numbers of w (x-hat - x)^2, over their count |X|
@@ -620,6 +648,35 @@ pub const FlowPart = struct {
     jump: f32 = 0,
 };
 
+/// THE ROW's PARTS AFTER X_t (`chunkRowInto`, `chunkRowAtPointInto`): the flow times and the step size, the
+/// condition, the character's state and the action before, into their places in `out_row`.
+fn rowAfterPointInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    layout: ChunkLayout,
+    times: []const f32,
+    jump: f32,
+    condition: []const f32,
+    action_before: []const f32,
+    out_row: []f32,
+) void {
+    const parts_fit: bool = times.len == layout.decisions and condition.len == layout.condition_width and
+        scratch.raw_features.len == layout.feature_count;
+    const row_fits: bool = out_row.len == layout.inputWidth() and action_before.len == layout.action_width;
+    assertf(parts_fit and row_fits, @src(), "a chunk's row of {d} (want {d}), {d} times, a condition of {d}", .{
+        out_row.len,
+        layout.inputWidth(),
+        times.len,
+        condition.len,
+    });
+    flowTimesInto(times, jump, out_row[layout.timesAt()..layout.conditionAt()]);
+    @memcpy(out_row[layout.conditionAt()..layout.stateAt()], condition);
+    stateFeaturesInto(fleet, character, rule, scratch, out_row[layout.stateAt()..layout.actionBeforeAt()]);
+    @memcpy(out_row[layout.actionBeforeAt()..], action_before);
+}
+
 /// THE CHUNK POLICY's ROW (5.3) for character `character` of `fleet` at a chunk's first decision, laid as `layout`
 /// says, into `out_row` (`ChunkLayout.inputWidth`): X_t and the flow times from `flow` (`flowPointInto`,
 /// `flowTimesInto`), the condition given - `conditionInto`'s, made by the caller with the window's mask - the
@@ -637,20 +694,36 @@ pub fn chunkRowInto(
     action_before: []const f32,
     out_row: []f32,
 ) void {
-    const parts_fit: bool = flow.clean.len == layout.chunkWidth() and flow.times.len == layout.decisions and
-        condition.len == layout.condition_width and scratch.raw_features.len == layout.feature_count;
-    const row_fits: bool = out_row.len == layout.inputWidth() and action_before.len == layout.action_width;
-    assertf(parts_fit and row_fits, @src(), "chunkRowInto: a row of {d} (want {d}), {d} clean, {d} times", .{
-        out_row.len,
-        layout.inputWidth(),
+    assertf(flow.clean.len == layout.chunkWidth(), @src(), "chunkRowInto: {d} clean numbers for a chunk of {d}", .{
         flow.clean.len,
-        flow.times.len,
+        layout.chunkWidth(),
     });
     flowPointInto(flow.noise, flow.clean, flow.times, out_row[0..layout.chunkWidth()]);
-    flowTimesInto(flow.times, flow.jump, out_row[layout.timesAt()..layout.conditionAt()]);
-    @memcpy(out_row[layout.conditionAt()..layout.stateAt()], condition);
-    stateFeaturesInto(fleet, character, rule, scratch, out_row[layout.stateAt()..layout.actionBeforeAt()]);
-    @memcpy(out_row[layout.actionBeforeAt()..], action_before);
+    const times: []const f32 = flow.times;
+    rowAfterPointInto(fleet, character, rule, scratch, layout, times, flow.jump, condition, action_before, out_row);
+}
+
+/// THE ROW AT A POINT X_t GIVEN (5.8): `chunkRowInto`'s row with `point` in X_t's place - a point the sampler's Euler
+/// steps have moved off the line between the noise and X_1 - read at flow times `times` and step size `jump`.
+pub fn chunkRowAtPointInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    layout: ChunkLayout,
+    point: []const f32,
+    times: []const f32,
+    jump: f32,
+    condition: []const f32,
+    action_before: []const f32,
+    out_row: []f32,
+) void {
+    assertf(point.len == layout.chunkWidth(), @src(), "chunkRowAtPointInto: a point of {d} for a chunk of {d}", .{
+        point.len,
+        layout.chunkWidth(),
+    });
+    @memcpy(out_row[0..layout.chunkWidth()], point);
+    rowAfterPointInto(fleet, character, rule, scratch, layout, times, jump, condition, action_before, out_row);
 }
 
 /// WHAT A WINDOW DRAWS FOR EACH CHARACTER (5.4): one flow time for the whole window - the paper's shared t, every
@@ -842,3 +915,66 @@ pub const ChunkTerms = struct {
         return terms.beta - distance;
     }
 };
+
+// =============================================================================
+// THE POSE ERRORS (5.9, DF7): the paper's measures, beside BlinkMimic's quality
+// =============================================================================
+
+/// THE PAPER's POSE ERRORS AT ONE MOMENT (5.9), in mm: the mean over some bodies of the distance between each simulated
+/// body and the reference's - RELATIVE, each body taken from its own root (MPJPE over every body, MPKPE over the
+/// condition's sites), and in the WORLD, the root's drift and all (G-MPJPE, G-MPKPE). Read beside BlinkMimic's quality
+/// (`track.QualityStep`), never instead of it: SuperMimic's errors are squared and re-anchored, these are not.
+pub const PoseErrors = struct {
+    relative_mm: f32,
+    world_mm: f32,
+};
+
+/// The pose errors over `bodies` (`PoseErrors`) of two whole-body states: the root among them counts zero relative,
+/// as the paper's code counts it. The sums in f64.
+pub fn poseErrorsOver(
+    simulated: track.State,
+    reference: track.State,
+    root: usize,
+    bodies: []const usize,
+) PoseErrors {
+    assertf(bodies.len > 0, @src(), "pose errors over no body", .{});
+    const simulated_root: Vec = simulated.positions[root];
+    const reference_root: Vec = reference.positions[root];
+    var relative_sum: f64 = 0;
+    var world_sum: f64 = 0;
+    for (bodies) |body| {
+        const world_gap: Vec = simulated.positions[body] - reference.positions[body];
+        const simulated_from_root: Vec = simulated.positions[body] - simulated_root;
+        const reference_from_root: Vec = reference.positions[body] - reference_root;
+        const relative_gap: Vec = simulated_from_root - reference_from_root;
+        const world_distance: f32 = @sqrt(dot3(world_gap, world_gap));
+        const relative_distance: f32 = @sqrt(dot3(relative_gap, relative_gap));
+        world_sum += world_distance;
+        relative_sum += relative_distance;
+    }
+    const count: f64 = float64(bodies.len);
+    const errors: PoseErrors = .{
+        .relative_mm = @floatCast(1000 * relative_sum / count),
+        .world_mm = @floatCast(1000 * world_sum / count),
+    };
+    return errors;
+}
+
+/// MPJPE and G-MPJPE: the pose errors over every body but the world's (body 0) - Geno's 24. `scratch` holds the
+/// bodies' numbers, one a body of the states.
+pub fn poseErrors(
+    simulated: track.State,
+    reference: track.State,
+    root: usize,
+    scratch: []usize,
+) PoseErrors {
+    const body_count: usize = simulated.positions.len;
+    assertf(scratch.len == body_count, @src(), "poseErrors: a scratch of {d} for {d} bodies", .{
+        scratch.len,
+        body_count,
+    });
+    for (scratch[0 .. body_count - 1], 1..) |*body_number, body| {
+        body_number.* = body;
+    }
+    return poseErrorsOver(simulated, reference, root, scratch[0 .. body_count - 1]);
+}

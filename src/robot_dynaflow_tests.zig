@@ -34,6 +34,7 @@ const Quat = zm.Quat;
 const Vec = zm.Vec;
 const dot3 = zm.dot3;
 const float64 = zm.float64;
+const isFinite = zm.isFinite;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -828,4 +829,215 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     report.print("\n  DF4 learner: the gap to the labels {e:.3} -> {e:.3}", .{ gap_before, gap_after });
     try expect(gap_before > 0);
     try expect(gap_after < 0.9 * gap_before);
+}
+
+/// GENO ON THE DANCE FOR THE SAMPLER: one character 2 s into the dance's 5-15 s stretch, two physics steps a decision,
+/// the limbs' stiffness in its action; a normaliser drawn at random, the root target on; the condition's sites.
+/// Memory: the arena's.
+const GenoSampling = struct {
+    task: *robot_geno.GenoTask,
+    fleet: *track.Fleet,
+    rule: dynaflow.BlockRule,
+    sites: dynaflow.ConditionSites,
+
+    fn init(arena: Allocator, io: Io, random: Random) !?GenoSampling {
+        const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, io, .dance_5_15)) orelse return null;
+        const m: *rbt.Model = &task.imported.model;
+        const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse return null;
+        const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+            .envs = 1,
+            .capacity = 16,
+            .decide_every = 2,
+            .limb_stiffness = true,
+        });
+        fleet.startAt(0, 0, 120);
+        const feature_count: usize = track.localSize(m.body_count);
+        const mean: []f32 = try arena.alloc(f32, feature_count);
+        const spread: []f32 = try arena.alloc(f32, feature_count);
+        for (mean, spread) |*middle, *width| {
+            middle.* = 0.1 * random.floatNorm(f32);
+            width.* = 0.5 + random.float(f32);
+        }
+        const sampling: GenoSampling = .{
+            .task = task,
+            .fleet = fleet,
+            .rule = .{ .normalizer = .{ .mean = mean, .spread = spread }, .root_target = true, .decision_steps = 2 },
+            .sites = sites,
+        };
+        return sampling;
+    }
+
+    fn deinit(sampling: *GenoSampling) void {
+        sampling.fleet.deinit();
+        sampling.task.deinit();
+    }
+};
+
+test "robot_track: a look-ahead's copy steps as the character does, and leaves it as it was (DF7)" {
+    // Three decisions of random choices played on a copy of character 0 (`track.CharacterApart`), then the same
+    // choices given to the fleet's own step: on the robot's floor the copy's state after each decision is the
+    // character's, to the bit - the look-ahead is the true physics - and the look-ahead before them left the
+    // character, its filter and its clock as they were, to the bit.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(113);
+    const random: Random = prng.random();
+    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer sampling.deinit();
+    const fleet: *track.Fleet = sampling.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const d: *rbt.Data = &fleet.data[0];
+    const width: usize = fleet.action_width;
+    const decisions: usize = 3;
+    const shares: track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    const chosen: []f32 = try arena.alloc(f32, decisions * width);
+    for (chosen) |*number| {
+        number.* = 0.3 * random.floatNorm(f32);
+    }
+    const given: []f32 = try arena.alloc(f32, width);
+    @memset(given, 0);
+    const positions_before: []f32 = try arena.dupe(f32, d.joint_positions);
+    const velocities_before: []f32 = try arena.dupe(f32, d.joint_velocities);
+    const applied_before: []f32 = try arena.dupe(f32, fleet.applied_actions[0..width]);
+    const clock_before: rbt.ReferenceClock = fleet.clockOf(0);
+    // THE LOOK-AHEAD, each decision's state kept.
+    var apart: track.CharacterApart = try .init(arena, fleet);
+    apart.take(fleet, 0, given);
+    var clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const copy_positions: []f32 = try arena.alloc(f32, decisions * m.coordinate_count);
+    const copy_velocities: []f32 = try arena.alloc(f32, decisions * m.dof_count);
+    for (0..decisions) |decision| {
+        const choice: []const f32 = chosen[decision * width ..][0..width];
+        clock = try apart.decide(fleet, fleet.clip_of[0], clock, choice, shares);
+        @memcpy(copy_positions[decision * m.coordinate_count ..][0..m.coordinate_count], apart.data.joint_positions);
+        @memcpy(copy_velocities[decision * m.dof_count ..][0..m.dof_count], apart.data.joint_velocities);
+    }
+    try expectEqualSlices(f32, positions_before, d.joint_positions);
+    try expectEqualSlices(f32, velocities_before, d.joint_velocities);
+    try expectEqualSlices(f32, applied_before, fleet.applied_actions[0..width]);
+    try expect(std.meta.eql(clock_before, fleet.clockOf(0)));
+    // THE FLEET's OWN STEPS, the same choices through the same filter.
+    const joint_numbers: usize = rbt.actionSize(m);
+    var largest_move: f32 = 0;
+    for (0..decisions) |decision| {
+        const choice: []const f32 = chosen[decision * width ..][0..width];
+        for (given, choice, 0..) |*given_number, choice_number, number| {
+            given_number.* = rbt.givenAtDecision(choice_number, given_number.*, shares.of(number, joint_numbers));
+        }
+        _ = fleet.step(given);
+        try expect(!fleet.dones[0]);
+        const copy_at: []const f32 = copy_positions[decision * m.coordinate_count ..][0..m.coordinate_count];
+        try expectEqualSlices(f32, copy_at, d.joint_positions);
+        try expectEqualSlices(f32, copy_velocities[decision * m.dof_count ..][0..m.dof_count], d.joint_velocities);
+        for (copy_at, positions_before) |now, before| {
+            largest_move = @max(largest_move, @abs(now - before));
+        }
+    }
+    report.print("\n  DF7 look-ahead: the copy is the character to the bit, {d:.4} moved at most", .{largest_move});
+    try expect(largest_move > 1.0e-3);
+}
+
+test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy on today's row; five look ahead (DF7)" {
+    // TRACKING (one step from t0 = 0.99): the sampler's chunk is the policy's output on the row the learner makes -
+    // X_t a hundredth of the way from X_1 to the noise, every decision at t = 0.99 - to the bit. GENERATION (five steps
+    // from the noise): four look-aheads, a finite chunk, and the fleet's character where it was.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(127);
+    const random: Random = prng.random();
+    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer sampling.deinit();
+    const fleet: *track.Fleet = sampling.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const times_ahead = [_]u32{4};
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 3,
+        .feature_count = track.localSize(m.body_count),
+        .condition_width = dynaflow.conditionWidth(&times_ahead),
+        .action_width = fleet.action_width,
+    };
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const Sampler: type = learner.ChunkSampler(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var policy: Policy = try .init(testing_allocator, &pipe, layout, .{ .hidden = 16, .rows = 8 });
+    defer policy.deinit();
+    const weights: []f32 = try arena.alloc(f32, policy.mirror.len);
+    for (weights) |*number| {
+        number.* = 0.05 * random.floatNorm(f32);
+    }
+    policy.setWeights(weights);
+    var tracking: Sampler = try .init(arena, fleet, sampling.rule, layout, .{});
+    var generation: Sampler = try .init(arena, fleet, sampling.rule, layout, .{ .start_time = 0, .steps = 5 });
+    const noise: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    for (noise) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const condition: []f32 = try arena.alloc(f32, layout.condition_width);
+    const masks = [_]dynaflow.SiteMask{dynaflow.every_site};
+    const scratch: dynaflow.BlockScratch = tracking.scratch;
+    dynaflow.conditionInto(fleet, 0, sampling.rule, sampling.sites, scratch, &times_ahead, &masks, condition);
+    const given: []f32 = try arena.alloc(f32, layout.action_width);
+    for (given) |*number| {
+        number.* = 0.1 * random.floatNorm(f32);
+    }
+    const chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
+    try tracking.chunkFor(&policy, policy.mirror, 0, noise, condition, given, chunk);
+    try expect(tracking.look_aheads == 0);
+    // Today's row: the learner's, at t = 0.99 every decision.
+    track.stateOf(m, &fleet.data[0], scratch.simulated);
+    const viewer: rbt.Pose = dynaflow.bodyPose(scratch.simulated.*, fleet.root);
+    const clean: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    dynaflow.targetChunk(fleet, 0, sampling.rule, scratch, viewer, clean);
+    const times = [_]f32{ 0.99, 0.99, 0.99 };
+    const flow: dynaflow.FlowPart = .{ .noise = noise, .clean = clean, .times = &times };
+    const row: []f32 = try arena.alloc(f32, layout.inputWidth());
+    dynaflow.chunkRowInto(fleet, 0, sampling.rule, scratch, layout, flow, condition, given, row);
+    const expected: []f32 = try arena.alloc(f32, layout.outputWidth());
+    policy.act(policy.mirror, row, expected);
+    try expectEqualSlices(f32, expected, chunk);
+    // Generation: four look-aheads, the character untouched.
+    const positions_before: []f32 = try arena.dupe(f32, fleet.data[0].joint_positions);
+    try generation.chunkFor(&policy, policy.mirror, 0, noise, condition, given, chunk);
+    try expect(generation.look_aheads == 4);
+    try expectEqualSlices(f32, positions_before, fleet.data[0].joint_positions);
+    var largest: f32 = 0;
+    for (chunk) |number| {
+        try expect(isFinite(number));
+        largest = @max(largest, @abs(number));
+    }
+    report.print("\n  DF7 sampler: tracking equals today's row's to the bit; generation's largest choice {d:.4}", .{
+        largest,
+    });
+}
+
+test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {
+    // Three bodies: the world's (not counted), the root, one more. The simulated root 1 m along x from the reference's
+    // (0, 0, 0.5); the other body (0, 0, 1) from its root, where the reference's is (0, 0.3, 0.6) from its own. In the
+    // world the gaps are 1 m and |(1, -0.3, 0.4)| = sqrt(1.25) m: G-MPJPE (1 + sqrt(1.25)) / 2 m = 1059.017 mm. From
+    // the roots, 0 and |(0, -0.3, 0.4)| = 0.5 m: MPJPE 250 mm. Over the second body alone, a site: 500 and 1118.034.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const simulated: track.State = try .init(arena, 3);
+    const reference: track.State = try .init(arena, 3);
+    simulated.positions[0] = vec(0, 0, 0);
+    reference.positions[0] = vec(0, 0, 0);
+    simulated.positions[1] = vec(1, 0, 0.5);
+    reference.positions[1] = vec(0, 0, 0.5);
+    simulated.positions[2] = vec(1, 0, 1.5);
+    reference.positions[2] = vec(0, 0.3, 1.1);
+    var scratch: [3]usize = undefined;
+    const errors: dynaflow.PoseErrors = dynaflow.poseErrors(simulated, reference, 1, &scratch);
+    try expect(@abs(errors.relative_mm - 250.0) < 1.0e-2);
+    try expect(@abs(errors.world_mm - 1059.017) < 1.0e-2);
+    const site = [_]usize{2};
+    const site_errors: dynaflow.PoseErrors = dynaflow.poseErrorsOver(simulated, reference, 1, &site);
+    try expect(@abs(site_errors.relative_mm - 500.0) < 1.0e-2);
+    try expect(@abs(site_errors.world_mm - 1118.034) < 1.0e-2);
 }

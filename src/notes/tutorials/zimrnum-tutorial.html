@@ -22358,6 +22358,8 @@ design; for an elementwise or row-wise operation it means a kernel has not been 
 <tr><td><code>flowTimeFeatures</code></td><td><code>flowTimeFeatures(comptime T: type, t: T, out: []T) void</code></td><td><span class="host">host</span></td><td>t as [sin, cos](pi 2^p t) for each pair p - FlowPolicy's time input and the kit's kernel, on the CPU.</td></tr>
 <tr><td><code>FlowTimeDraw</code></td><td><code>FlowTimeDraw(comptime T: type) type</code></td><td><span class="host">host</span></td><td>How a flow time is drawn, by name: uniform, a tracking share near 1, or logit-normal (DynaFlow+'s F6).</td></tr>
 <tr><td><code>draw</code></td><td><code>draw(time_draw: Self, rng: Rng, index: u32) T</code></td><td><span class="host">method</span></td><td>The flow time at an index of an rng's draws: one number in [0, 1].</td></tr>
+<tr><td><code>CoverageDensity</code></td><td><code>CoverageDensity = struct</code></td><td><span class="host">host</span></td><td>A generated set's density and coverage against a real one.</td></tr>
+<tr><td><code>coverageDensity</code></td><td><code>coverageDensity(comptime T: type, real: []const T, generated: []const T, dimension: usize, neighbours: usize, radii: []T, flags: []T) Error!CoverageDensity</code></td><td><span class="host">host</span></td><td>Naeem et al.'s measures: balls round the real samples to their k-th nearest neighbour; density counts the balls holding each generated sample over k, coverage the share of balls holding any. Brute force.</td></tr>
 <tr><td><code>expectReferenceTableMatches</code></td><td><code>expectReferenceTableMatches(html: []const u8, source: []const u8) !void</code></td><td><span class="host">host</span></td><td>Tests a tutorial's table against a source's public names.</td></tr>
 </table>
 
