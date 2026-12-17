@@ -1,32 +1,34 @@
 # DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
-STATUS: DRAFT, NOT STARTED. Written on Simon's ask (Dec 17: "Study this paper and zimrnum, zimrrl, our existing robot
-mocap system. Make a plan for implementing dynaflow+ within zimr"). The procedure is claude.md's "MAKE A PLAN": the
-decisions D1 to D10 (section 8) are asked one at a time, the plan revised after each, then all listed back for
-Simon's agreement - and nothing is built before Simon's go. D1 DECIDED (Simon, Dec 17): A PLAN OF ITS OWN, worked
-BESIDE the current plan - "Another agent might continue working on the main robot plan. But eventually we will
-merge all plans together." So `robotgpu_plan.md` v7 and `nablamimic_plan.md` go on as they are, perhaps in
-another session at the same time, and this plan is built to merge into them later (5.13). D2 DECIDED (Simon, Dec
-17): the simulator's exact adjoint, the CPU fleet first, the device after N3. D3 DECIDED (Simon, Dec 17): the
-flow's space is the tracker's goal a decision (396 numbers), the action the student's pose command. D4 DECIDED
-(Simon, Dec 17): chunks of H = 3 decisions, windows of n = 4 chunks, n revised after the twelfth night. D5 DECIDED
-(Simon, Dec 17): a squared error plus the paper's aux terms, inside N4a's survival objective. D6 DECIDED (Simon,
-Dec 17): every chunk of a window learns; the paper's first chunk alone is DF9's ablation. D7 DECIDED (Simon, Dec
-17): PODS's targets and a regression; the paper's straight backpropagation is DF9's ablation. D8 DECIDED (Simon,
-Dec 17): a critic of the policy's condition at t = 1 - which also answers nablamimic's D6 step 1. D9 DECIDED
-(Simon, Dec 17): the kit's policy network, widened; the skip network if G1 shows the regimes short of room. D10
-DECIDED (Simon, Dec 17): the sampler rolls each Euler step's chunk on the true physics, on a saved copy. ALL TEN
-DECIDED, and listed back. v2 (Dec 17, evening): Simon answered the listing-back with a Gemini conversation on what
-follows DynaFlow+ ("I am thinking we could immediately include some of these ideas in our plan. Maybe some decisions
-we take now will make this future work easier?") and an ask for the best order of all the work, NablaEngine on the
-device (N3) included, with no GPU to test on soon. Read in section 11; the order in section 12; three new decisions,
-D11 to D13 (section 8), asked one at a time. The plan is final only after them and a second listing-back. D11
-DECIDED (Simon, Dec 17): the foundations now - F1 to F6 in the first Geno code (5.2, 5.3, 5.5, 5.8, 4.11), the
-ideas tried on the toy first (DF0b), their Geno stages (DF13, DF14) only after G2. D12 DECIDED (Simon, Dec 17):
-12.3's order - the toy, the critic and DF2; DynaFlow+ on the CPU fleet to G1; N3 and N4 built in THIS session beside
-its runs, checked on lavapipe; the GPU's parts when the GPU is back. D13 DECIDED (Simon, Dec 17): DF8's rungs run
-in this container before the twelfth night is read, G1 counted in decisions; G0 gates DF9 and after. ALL THIRTEEN
-DECIDED; listed back again for Simon's agreement before the plan is final.
+STATUS: FINAL, UNDER WAY (Simon, Dec 17: "Final. But you can tweak the plan as you go as you see fit, and maybe add
+brainstorm ideas as you go. Review as you go, write understandable code. Make sure the whole system fits together
+nicely. Proceed. Make me understand what you are doing as you go."). The work follows 12.3's phases; the journal
+(section 13) says where it is, and each tweak made on the way is journaled with its reason. Written on Simon's ask (Dec
+17: "Study this paper and zimrnum, zimrrl, our existing robot mocap system. Make a plan for implementing dynaflow+
+within zimr"). The procedure is claude.md's "MAKE A PLAN": the decisions D1 to D10 (section 8) are asked one at a time,
+the plan revised after each, then all listed back for Simon's agreement - and nothing is built before Simon's go. D1
+DECIDED (Simon, Dec 17): A PLAN OF ITS OWN, worked BESIDE the current plan - "Another agent might continue working on
+the main robot plan. But eventually we will merge all plans together." So `robotgpu_plan.md` v7 and `nablamimic_plan.md`
+go on as they are, perhaps in another session at the same time, and this plan is built to merge into them later (5.13).
+D2 DECIDED (Simon, Dec 17): the simulator's exact adjoint, the CPU fleet first, the device after N3. D3 DECIDED (Simon,
+Dec 17): the flow's space is the tracker's goal a decision (396 numbers), the action the student's pose command. D4
+DECIDED (Simon, Dec 17): chunks of H = 3 decisions, windows of n = 4 chunks, n revised after the twelfth night. D5
+DECIDED (Simon, Dec 17): a squared error plus the paper's aux terms, inside N4a's survival objective. D6 DECIDED (Simon,
+Dec 17): every chunk of a window learns; the paper's first chunk alone is DF9's ablation. D7 DECIDED (Simon, Dec 17):
+PODS's targets and a regression; the paper's straight backpropagation is DF9's ablation. D8 DECIDED (Simon, Dec 17): a
+critic of the policy's condition at t = 1 - which also answers nablamimic's D6 step 1. D9 DECIDED (Simon, Dec 17): the
+kit's policy network, widened; the skip network if G1 shows the regimes short of room. D10 DECIDED (Simon, Dec 17): the
+sampler rolls each Euler step's chunk on the true physics, on a saved copy. ALL TEN DECIDED, and listed back. v2 (Dec
+17, evening): Simon answered the listing-back with a Gemini conversation on what follows DynaFlow+ ("I am thinking we
+could immediately include some of these ideas in our plan. Maybe some decisions we take now will make this future work
+easier?") and an ask for the best order of all the work, NablaEngine on the device (N3) included, with no GPU to test on
+soon. Read in section 11; the order in section 12; three new decisions, D11 to D13 (section 8), asked one at a time. The
+plan is final only after them and a second listing-back. D11 DECIDED (Simon, Dec 17): the foundations now - F1 to F6 in
+the first Geno code (5.2, 5.3, 5.5, 5.8, 4.11), the ideas tried on the toy first (DF0b), their Geno stages (DF13, DF14)
+only after G2. D12 DECIDED (Simon, Dec 17): 12.3's order - the toy, the critic and DF2; DynaFlow+ on the CPU fleet to
+G1; N3 and N4 built in THIS session beside its runs, checked on lavapipe; the GPU's parts when the GPU is back. D13
+DECIDED (Simon, Dec 17): DF8's rungs run in this container before the twelfth night is read, G1 counted in decisions; G0
+gates DF9 and after. ALL THIRTEEN DECIDED, listed back, and the plan made final (above).
 NOT READ HERE: the twelfth night's results. They are on the laptop and are read with Simon. This plan names what it
 needs from them (G0, section 1) and does not guess them.
 
@@ -845,3 +847,7 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 - Dec 17: D13 ASKED AND DECIDED (Simon: "Run DF8 here"): G0 gates DF9 and after; DF8 runs in this container after
   a pace probe, G1 counted in decisions against N4a's control run again here. All thirteen decided: listed back
   for Simon's agreement before the plan is final.
+- Dec 17, night: FINAL (Simon: "Final. But you can tweak the plan as you go as you see fit, and maybe add brainstorm
+  ideas as you go. Review as you go, write understandable code. Make sure the whole system fits together nicely.
+  Proceed. Make me understand what you are doing as you go."). Named in claude.md's ACTIVE list. Phase 1 begins (12.3):
+  DF0, the toy, in zimrrl.

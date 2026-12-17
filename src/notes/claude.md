@@ -589,6 +589,11 @@ when Simon names it.
   backwards - an analytic adjoint, the constraint solve by the implicit function theorem - beside the world model's,
   behind a switch. N0 to N1c done, N1d's composition next, then N2 (gate G1). Its journal (section 7) is the record.
 
+- `dynaflow_plan.md` - **DYNAFLOW+ (FINAL Dec 17, under way).** One flow policy that tracks a clip and generates
+  motion from noise, its loss taken through Geno's own physics (arXiv 2612.22298), worked beside the current plan and
+  merged into it later. Its order of work (section 12) also holds ∇Mimic's N3 and N4, the adjoint and the learner on
+  the device, built in the session that works it. Its journal (section 13) is the record.
+
 - `robotgpu_plan.md` - **THE CURRENT PLAN (v7, Dec 5).** The flow proposes, the physics chooses, the student keeps.
   A kinematic flow draws get-ups from a fallen body's own pose; the tracker follows them through slots of the clip
   tables; what the body did is kept and the flow refit on it; planners help within a budget; a student action flow
