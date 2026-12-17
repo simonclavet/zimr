@@ -1009,6 +1009,44 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   (600 rounds at most, judged every 48 - at 288 and 432 among them; outside the repository, in the container's
   geno_runs/df8/01_n4a_control; its rows are copied into the journal).
 
+12.5 N3a's MAP, READ IN THE CODE (Dec 17, night - a survey; no N3 code written yet). What the device's adjoint is made
+  of, piece by piece, and the forward kernel each piece copies the shape of - so N3a's first line knows where it goes.
+  THE RECORD IS ALREADY 3.3's RECOMPUTE FORM. The CPU window keeps, per physics step, `track.DecisionRecord.StepRecord`:
+  q, v, Newton's warm start, the filter's state before and the action applied, the reference pose and the velocity fed
+  forward, the rows' count and which of them pushed - 3.3's ALWAYS record but for a*, the contact table and the clamp
+  masks, which the backward remakes by running the forward again from it (`Window.backward` -> `decisionBackward` ->
+  `stepBackward`, `d` forward-current). The device's record: those arrays, world-major, written by two new kernels
+  around the step program (the step's start, after `clear_overflow`; its end, after `newton_solve`) - the forward
+  itself unchanged. 3.3's KEPT form adds the two factors, which the forward's own arrays hold at the step's end (the
+  damped mass factor; Newton's Hessian in its workgroup's scratch).
+  THE BACKWARD, the forward's order reversed (`stepBackward`'s sections, then `decisionBackward`'s), each piece's
+  device shape the shape of the forward kernel it mirrors:
+      the positions' step       `positionStepBackward`, joint by joint     world x joint     `next_positions`
+      the velocity's bound      a bounded dof's cotangent stops            world x dof       `next_velocities`
+      the damped solve          y = (M + hB)^-1 h dv-bar: the factor's     a world           `factor_mass_matrix`
+                                sweeps (`factorMDamped`, `solveM`)
+      M(q)'s channel            `inverseDynamicsBackward(.mass_product)`   world x branch,   `kinematics_branch`,
+                                - a tree pass down, a sum up the tree       then a world      `subtree_bias_forces`
+      Newton's optimum          lambda = H^-1 a*-bar, H factored           a workgroup per   `newton_solve`'s
+                                (`choleskyFactor`)                          world             Cholesky phases
+      the bias forces           `inverseDynamicsBackward` (lambda's)       as M(q)'s
+      the passive forces        damping's -B v, a spring's -K q            world x joint     `passive_joint_forces`
+      the rows                  `contactRowsBackward`, row by row; their   world x row,      `constraint_rows`,
+                                geometry summed up the tree                then a world      the subtree sums
+                                (`treeGeometryBackward`)
+      the servo and the action  `servoTorquesBackward`,                    world x joint     `servo_torques`,
+                                `applyActionBackward`,                                       `filter_actions`
+                                `poseCommandTargetsBackward`
+      the objective's bodies    `bodyStatesBackward`                       as M(q)'s
+  NO NEW SHAPE: the sums up the tree - the one place a backward could race, children adding into a parent - have their
+  forward precedent in `subtree_centres_of_mass` and `subtree_bias_forces`: one invocation per world, in robot.zig's
+  own order (last body first), which keeps the twin robot.zig's to the bit where MuJoCo Warp's depth-first ranges
+  would not; a tree of 25 bodies is little work for one invocation. So "the same pure functions as N1" (N3) holds
+  piece by piece: N3a recasts each backward's loop body as a function of one element - a joint's lanes, a dof, a
+  row, a body's step of a tree pass - which `stepBackward` then calls in its own loops, unchanged to the bit, and a
+  kernel calls once an invocation. N3a's FIRST CODE: `positionStepBackward`'s joint (the shape with nothing shared);
+  then the row (`contactRowsBackward`), the largest; the tree passes last, as the forward's branch and world shapes.
+
 ## 13. Journal
 
 - Dec 17: written from the two papers (DynaFlow+, arXiv 2612.22298v1, read whole; DynaFlow, arXiv 2509.19804v3, read
@@ -1402,3 +1440,27 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   run (completed, whole returns 0.395 and 0.649, against the tracker's 0.107 and 0.093, fallen); after one round
   every take fell (0.01 to 0.07), and stayed so at round 8: the targets now follow the reference's pull with no
   reference under the action. What it costs, and whether it pays back, is the full run's question.
+
+- Dec 17, night: THE CHUNK POLICY's FILE. What a run learned now outlives it: `ChunkPolicy.encodeFile` writes the
+  trained weights (the mirror, as the round's last regression step left them) and their slow average - the judged
+  weights - as two blocks of a `kit_mlp.NetworkFile` ("chunk_policy", "chunk_policy_average"), each kept with the
+  shape it is laid out for: the network's widths (row, hidden, chunk), the layout its rows were read in (H, the
+  state's features, the condition's numbers, a choice's), and what a choice commands (0 a tracker's offsets, 1 a
+  pose - the same widths under the other command would act wrong without a word). `readFile` takes both back where
+  the shape is this policy's, every number checked finite before anything is written; the kit trains on from the
+  trained weights, Adam's moments its own. The trainer writes the file at each judgement of the policy, into the
+  run's folder (`robot_dynaflow_trainer.policy_file_name`, chunk_policy.znet - about 10 MB at rung 3's widths).
+  CHECKED (robot_dynaflow_tests.zig): DF3's small policy after one regression step, written and read by a policy of
+  another seed on its own pipe - the trained weights and the average each the writer's to the bit (2,186 of 2,186
+  averaged numbers apart from the trained, so the two blocks are told apart), the kit's forward from the read
+  weights the host's to the bit; read as a pose's, refused (BlockShapeDiffers); a NaN, refused whole and the reader
+  left as it was. MUTATED, red: the average's block written from the trained weights. AND A RUN STARTS FROM ONE:
+  the recipe's `dynaflow.start_from` (`robot_dynaflow_trainer.Recipe`), a path from the run's folder, settled as N4a's
+  tracker's is (`resolveStartFile`: a dry run reads that run's own dry run's file, or starts from its seed) and read
+  at the run's start (`Run.readPolicy`) - a refusal said and the run refused. CHECKED through the trainer, two dry
+  runs: rung 3's tracker recipe from 06's pose policy - refused, "its policy was laid out for another shape, or
+  commands otherwise"; 07 (geno_runs/df8/07_dynaflow_h3_pose_from_file: 06's recipe from 06's file) - "the chunk
+  policy starts from ...", its round 1 carrying on from 06's eight (T 2.063 and a fall every 1.17 s, against 06's
+  first round's 2.020 and 0.94 s). A cheap resume: a stopped run started again from its own file - its counters, its
+  Adam moments, its judge.csv and its characters' episodes begun anew (no state save yet). Not yet: a player in the
+  lab.

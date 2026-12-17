@@ -14859,6 +14859,41 @@ fn judgeDynaFlow(
     }
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     try writeWhole(arena, io, judgements_path, judgements.items);
+    // The policy it judged, as a file (`robot_dynaflow_trainer.policy_file_name`): what another run starts from.
+    if (!servo) {
+        const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena);
+        const policy_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.policy_file_name);
+        try writeWhole(arena, io, policy_path, policy_bytes);
+    }
+}
+
+/// DYNAFLOW+'s CHUNK POLICY FROM ANOTHER RUN's FILE (`robot_dynaflow_trainer.Recipe.start_from`; `path` as the run's
+/// entry settled it, `resolveStartFile`), at the run's start: read whole (`readStartFile`) and taken
+/// (`robot_dynaflow_trainer.Run.readPolicy`) - its trained weights trained on, its average judged. A file the policy
+/// refuses is said, and the run refused (`error.StartFileRefused`). Memory: the file's bytes in an arena of `gpa`,
+/// freed before the return.
+fn startChunkPolicyFromFile(
+    gpa: Allocator,
+    io: Io,
+    dynaflow_run: *DynaFlowRun,
+    path: []const u8,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const file_bytes: []const u8 = try readStartFile(arena, io, path);
+    dynaflow_run.readPolicy(gpa, file_bytes) catch |err| {
+        const why: []const u8 = switch (err) {
+            error.NotANetworkFile => "it is not a file of networks",
+            error.BlockMissing => "it holds no chunk policy",
+            error.BlockShapeDiffers => "its policy was laid out for another shape, or commands otherwise",
+            error.ChunkPolicyNotFinite => "its policy holds numbers that are not finite",
+            else => return err,
+        };
+        say(io, "geno_trainer: refused: learner.supertrack.dynaflow.start_from: {s}: {s}", .{ path, why });
+        return error.StartFileRefused;
+    };
+    say(io, "geno_trainer: the chunk policy starts from {s} - its trained weights and their slow average", .{path});
 }
 
 /// DYNAFLOW+'s RUN (this section's head), on the fleet `runSuperTrack` made for `run` and the clips' `normalizer`, its
@@ -14926,6 +14961,14 @@ fn runDynaFlow(
         return .refused;
     };
     defer dynaflow_run.deinit();
+    // The chunk policy from another run's file, where the recipe names one (`dynaflow_trainer.Recipe.start_from`).
+    const policy_start: []const u8 = settings.dynaflow.start_from;
+    if (policy_start.len > 0) {
+        startChunkPolicyFromFile(gpa, io, &dynaflow_run, policy_start) catch |err| switch (err) {
+            error.StartFileRefused => return .refused,
+            else => return err,
+        };
+    }
     const options: dynaflow_learner.Options = dynaflow_run.chunk_learner.options;
     say(io, "geno_trainer: DynaFlow+ in SuperTrack's place (dynaflow_plan.md DF8): H = {d}, {d} chunks a window " ++
         "({d} decisions a round), beta {d}, the policy {d} wide on {d} rows, judged at t0 = {d} in {d} step(s)", .{
@@ -16132,6 +16175,16 @@ fn settleRunFiles(
                 say(io, "geno_trainer: the dry run's tracker starts from nothing - no dry run of {s} beside it yet", .{
                     tracker_start,
                 });
+            }
+        }
+        // DynaFlow+'s chunk policy from another run's file (`robot_dynaflow_trainer.Recipe.start_from`), likewise.
+        const chunk_start: []const u8 = written_run.learner.supertrack.dynaflow.start_from;
+        if (chunk_start.len > 0) {
+            const resolved_chunk: ?[]const u8 = try resolveStartFile(lasting, io, folder, chunk_start, is_dry_run);
+            run.learner.supertrack.dynaflow.start_from = resolved_chunk orelse "";
+            if (resolved_chunk == null) {
+                say(io, "geno_trainer: the dry run's chunk policy starts from its seed - no dry run of {s} " ++
+                    "beside it yet", .{chunk_start});
             }
         }
     }

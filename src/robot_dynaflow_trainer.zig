@@ -61,6 +61,12 @@ pub const Recipe = struct {
     times_ahead: []const u32 = (learner.Options{}).times_ahead,
     judge_start_time: f32 = (learner.SamplerSettings{}).start_time,
     judge_steps: u32 = (learner.SamplerSettings{}).steps,
+    /// A CHUNK POLICY FROM ANOTHER RUN's FILE (`policy_file_name`; `Run.readPolicy`): its path from this run's folder
+    /// ("../03_dynaflow_h3/chunk_policy.znet"), read at the run's start - its trained weights trained on, its average
+    /// judged - and refused where it was laid out for another policy or commands otherwise. Empty, the policy starts
+    /// from its seed. A dry run reads that run's own dry run's file, or starts from its seed where there is none
+    /// (geno_trainer's `resolveStartFile`).
+    start_from: []const u8 = "",
 
     /// What makes the switch impossible to train, by its field's name in a recipe - or null.
     pub fn problem(recipe: Recipe) ?[]const u8 {
@@ -177,6 +183,10 @@ pub const ClipJudgement = struct {
 
 /// DYNAFLOW+'s RUN (this file's head). Borrowed: the trainer's fleet, its model and the kit's pipe. Owned: the learner.
 /// Generic over the kit's kernel module.
+/// THE CHUNK POLICY's FILE in a run's folder (`Run.encodePolicy`), written at each judgement of the policy: the
+/// trained weights and their slow average, of the round just judged - what another run starts from.
+pub const policy_file_name: []const u8 = "chunk_policy.znet";
+
 pub fn Run(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -242,6 +252,22 @@ pub fn Run(comptime M: type) type {
         pub fn decisionsARound(self: *const Self) u64 {
             const chunk_learner: *const Learner = self.chunk_learner;
             return chunk_learner.window.options.decisions * chunk_learner.fleet.options.envs;
+        }
+
+        /// THE CHUNK POLICY AS A FILE's BYTES (`robot_dynaflow_learner.ChunkPolicy.encodeFile`), commanding as the
+        /// run's fleet does - what the trainer writes at each judgement (`policy_file_name`). Memory: with `gpa`, the
+        /// caller's.
+        pub fn encodePolicy(self: *const Self, gpa: Allocator) ![]u8 {
+            const chunk_learner: *const Learner = self.chunk_learner;
+            return chunk_learner.policy.encodeFile(gpa, chunk_learner.fleet.options.command);
+        }
+
+        /// START FROM A CHUNK POLICY's FILE (`encodePolicy`'s bytes, of this run or another;
+        /// `robot_dynaflow_learner.ChunkPolicy.readFile`), commanding as the run's fleet does. A refused file leaves
+        /// the policy as it was. Memory: `gpa` holds the file's numbers while they are checked.
+        pub fn readPolicy(self: *Self, gpa: Allocator, bytes: []const u8) !void {
+            const chunk_learner: *Learner = self.chunk_learner;
+            try chunk_learner.policy.readFile(gpa, bytes, chunk_learner.fleet.options.command);
         }
 
         /// ONE ROUND (`robot_dynaflow_learner.Learner.learnRound`), counted.

@@ -829,3 +829,11 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   `superTrackFleetOptions` set the fleet's command from that recipe where DynaFlow+'s switch is on - with it off,
   nothing moves. N4a's teacher still refuses a fleet commanded by pose; lifting that assert (in the resident) is
   rung (1)'s other half, not done.
+
+- Dec 17, night (from dynaflow_plan.md's journal): DynaFlow+'s CHUNK POLICY AS A FILE. tools/geno_trainer.zig, in
+  `judgeDynaFlow` (this plan's own): after judge.csv, the judged policy written to the run's folder as
+  chunk_policy.znet (`robot_dynaflow_trainer.policy_file_name`, a `kit_mlp.NetworkFile` of two blocks); and a run
+  started from one (`robot_dynaflow_trainer.Recipe.start_from`): `settleRunFiles` settles that path beside the
+  tracker's, ten lines by addition inside its SuperTrack branch (`resolveStartFile`, as for `start_from`), and
+  `runDynaFlow` reads it (`startChunkPolicyFromFile`, new). With the switch off, nothing moves; N4a's files and runs
+  untouched.

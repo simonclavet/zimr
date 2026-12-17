@@ -27,6 +27,7 @@ const Io = std.Io;
 const Random = std.Random;
 const expect = std.testing.expect;
 const expectEqualSlices = std.testing.expectEqualSlices;
+const expectError = std.testing.expectError;
 const testing_allocator = std.testing.allocator;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
@@ -38,6 +39,7 @@ const Vec = zm.Vec;
 const dot3 = zm.dot3;
 const float64 = zm.float64;
 const isFinite = zm.isFinite;
+const nan = zm.nan;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -1094,6 +1096,90 @@ test "robot_dynaflow_learner: the chunk policy on the host is the kit's - its fo
             try expect(moved);
         }
     }
+}
+
+test "robot_dynaflow_learner: the chunk policy's file - read back to the bit; another command's, or a NaN, refused" {
+    // DF3's small chunk policy on the kit's CPU twin, its weights moved by one regression step so that its trained
+    // weights and their slow average differ, written as a file (`ChunkPolicy.encodeFile`) and read by a policy of
+    // another seed on a pipe of its own (`readFile`): its trained weights and its average each the writer's, to the
+    // bit, and the kit given the trained ones - its forward the host's from them, to the bit. The same file read as a
+    // pose's policy is refused for its shape; a file with a number that is not finite is refused whole, and the
+    // reader left as it was.
+    const gpa: Allocator = testing_allocator;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 2,
+        .feature_count = 20,
+        .condition_width = 7,
+        .action_width = 5,
+    };
+    const rows: u32 = 8;
+    var writer_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var writer: Policy = try .init(gpa, &writer_pipe, layout, .{ .hidden = 16, .rows = rows });
+    defer writer.deinit();
+    var reader_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var reader: Policy = try .init(gpa, &reader_pipe, layout, .{ .hidden = 16, .rows = rows, .seed = 7 });
+    defer reader.deinit();
+    var prng: Random.DefaultPrng = .init(211);
+    const random: Random = prng.random();
+    const input_width: usize = layout.inputWidth();
+    const output_width: usize = layout.outputWidth();
+    const numbers: []f32 = try gpa.alloc(f32, rows * (input_width + 3 * output_width));
+    defer gpa.free(numbers);
+    for (numbers) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const inputs: []f32 = numbers[0 .. rows * input_width];
+    const targets: []f32 = numbers[rows * input_width ..][0 .. rows * output_width];
+    const host_out: []f32 = numbers[rows * (input_width + output_width) ..][0 .. rows * output_width];
+    const kit_out: []f32 = numbers[rows * (input_width + 2 * output_width) ..][0 .. rows * output_width];
+    // Weights as large as DF3's, so the forward compared is no fresh head's whisper.
+    const weights: []f32 = try gpa.alloc(f32, writer.mirror.len);
+    defer gpa.free(weights);
+    for (weights) |*number| {
+        number.* = 0.3 * random.floatNorm(f32);
+    }
+    writer.setWeights(weights);
+    _ = try writer.regress(inputs, targets, true);
+    const bytes: []u8 = try writer.encodeFile(gpa, .tracker);
+    defer gpa.free(bytes);
+    var reader_was_other: bool = false;
+    for (reader.mirror, writer.mirror) |own, written| {
+        reader_was_other = reader_was_other or own != written;
+    }
+    try expect(reader_was_other);
+    try reader.readFile(gpa, bytes, .tracker);
+    var trained_gaps: u32 = 0;
+    var average_gaps: u32 = 0;
+    var average_apart: u32 = 0;
+    for (reader.mirror, writer.mirror, reader.average, writer.average) |read, written, read_average, written_average| {
+        trained_gaps += @intFromBool(read != written);
+        average_gaps += @intFromBool(read_average != written_average);
+        average_apart += @intFromBool(written_average != written);
+    }
+    reader.act(reader.mirror, inputs, host_out);
+    try reader.network.forward(inputs, kit_out);
+    var worst_gap: f32 = 0;
+    var largest: f32 = 0;
+    for (host_out, kit_out) |host_number, kit_number| {
+        worst_gap = @max(worst_gap, @abs(host_number - kit_number));
+        largest = @max(largest, @abs(kit_number));
+    }
+    report.print("\n  policy file: {d} bytes; {d} of {d} averaged numbers apart from the trained; the kit's forward " ++
+        "{e:.2} from the host's, of {d:.4}", .{ bytes.len, average_apart, writer.average.len, worst_gap, largest });
+    try expect(trained_gaps == 0 and average_gaps == 0);
+    try expect(average_apart > writer.average.len / 2);
+    try expect(largest > 0.1 and worst_gap == 0);
+    // Another command's policy: the same widths, another shape.
+    try expectError(error.BlockShapeDiffers, reader.readFile(gpa, bytes, .pose));
+    // A number not finite: refused whole, the reader's weights and average as they were.
+    writer.average[3] = nan(f32);
+    const spoiled: []u8 = try writer.encodeFile(gpa, .tracker);
+    defer gpa.free(spoiled);
+    const trained_before: f32 = reader.mirror[0];
+    const average_before: f32 = reader.average[3];
+    try expectError(error.ChunkPolicyNotFinite, reader.readFile(gpa, spoiled, .tracker));
+    try expect(reader.mirror[0] == trained_before and reader.average[3] == average_before);
 }
 
 /// GENO's TWO CHARACTERS ON THE DANCE FOR A LEARNER (DF4's test, the critic's, the pose command's): 2 s and 5 s into

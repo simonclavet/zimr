@@ -4,7 +4,8 @@
 //!     THE CHUNK POLICY (5.3, DF3)    `ChunkPolicy`: the network that reads a chunk's row and writes its H choices - a
 //!                                    `kit_mlp.KitMlp` (two tanh layers and a linear head, as SuperTrack's policy),
 //!                                    trained by the kit, on a device or its CPU twin, and acted by the host from a
-//!                                    mirror of its weights, with a slow average beside them - what is judged (5.6)
+//!                                    mirror of its weights, with a slow average beside them - what is judged (5.6);
+//!                                    both kept as a file, which another policy starts from (`encodeFile`, `readFile`)
 //!     THE LEARNER (5.4 to 5.6, DF4)  `Learner`: one round is a window acted in chunks, walked back, and regressed
 //!                                    onto - below
 //!     THE SAMPLER (5.8, F4, DF7)     `ChunkSampler`: a chunk's choices by K Euler steps of the flow from t0, each
@@ -57,6 +58,7 @@ const robot_critic = @import("robot_critic.zig");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Random = std.Random;
+const NetworkFile = kit_mlp.NetworkFile;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
 const float = zm.float;
@@ -86,6 +88,10 @@ pub fn ChunkPolicy(comptime M: type) type {
         const Self = @This();
         const Network = kit_mlp.KitMlp(M);
         const Pipe = compute_host.Compute(M);
+
+        /// The policy's file's two blocks (`encodeFile`): the trained weights, and their slow average.
+        pub const trained_block: []const u8 = "chunk_policy";
+        pub const average_block: []const u8 = "chunk_policy_average";
 
         network: *Network,
         layout: dynaflow.ChunkLayout,
@@ -245,6 +251,72 @@ pub fn ChunkPolicy(comptime M: type) type {
             policy.network.setParameters(weights);
             @memcpy(policy.mirror, weights);
             @memcpy(policy.average, weights);
+        }
+
+        /// WHAT THE WEIGHTS ARE LAID OUT FOR, as the policy's file keeps it beside them (`kit_mlp.NetworkFile`): the
+        /// network - its row's width, its hidden layers', its chunk's - then the layout its rows were read in - H, the
+        /// state's features, the condition's numbers, a choice's - and what a choice commands (`track.CommandForm`:
+        /// 0 a tracker's offsets on the reference, 1 a pose). Weights read under the other command would act wrong
+        /// without a word: their widths are the same.
+        pub fn fileShape(policy: *const Self, command: track.CommandForm) [8]u32 {
+            const layout: dynaflow.ChunkLayout = policy.layout;
+            const shape: [8]u32 = .{
+                policy.widths[0],
+                policy.widths[1],
+                policy.widths[3],
+                @intCast(layout.decisions),
+                @intCast(layout.feature_count),
+                @intCast(layout.condition_width),
+                @intCast(layout.action_width),
+                @backingInt(command),
+            };
+            return shape;
+        }
+
+        /// THE POLICY AS A FILE's BYTES (`kit_mlp.NetworkFile`): the trained weights - the mirror, as the round's last
+        /// regression step left them - and their slow average, what the judge reads, each a block laid out for
+        /// `fileShape`, commanding as `command` (the fleet's). What `readFile` gives another policy. Memory: with
+        /// `gpa`, the caller's.
+        pub fn encodeFile(
+            policy: *const Self,
+            gpa: Allocator,
+            command: track.CommandForm,
+        ) ![]u8 {
+            const shape: [8]u32 = policy.fileShape(command);
+            const blocks: [2]NetworkFile.Block = .{
+                .{ .name = trained_block, .shape = &shape, .numbers = policy.mirror },
+                .{ .name = average_block, .shape = &shape, .numbers = policy.average },
+            };
+            return NetworkFile.encode(gpa, &blocks);
+        }
+
+        /// START FROM A FILE (`encodeFile`'s bytes, of this run or another): the trained weights and their slow
+        /// average, each from its block, where the file holds both laid out as this policy's and commanding as
+        /// `command` (`kit_mlp.NetworkFile.readBlock`). Everything is read and checked - every number finite - before
+        /// anything is written: a refused file (`kit_mlp.NetworkFile.ReadError`, `error.ChunkPolicyNotFinite`)
+        /// leaves the policy as it was. The kit then trains on from the trained weights and the judge reads the
+        /// file's average; Adam's moments stay the network's own. Memory: `gpa` holds the file's numbers while they
+        /// are checked, freed before this returns.
+        pub fn readFile(
+            policy: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            command: track.CommandForm,
+        ) !void {
+            const shape: [8]u32 = policy.fileShape(command);
+            const trained: []f32 = try gpa.alloc(f32, policy.mirror.len);
+            defer gpa.free(trained);
+            const averaged: []f32 = try gpa.alloc(f32, policy.average.len);
+            defer gpa.free(averaged);
+            try NetworkFile.readBlock(bytes, trained_block, &shape, trained);
+            try NetworkFile.readBlock(bytes, average_block, &shape, averaged);
+            const usable: bool = robot_critic.allFinite(trained) and robot_critic.allFinite(averaged);
+            if (!usable) {
+                return error.ChunkPolicyNotFinite;
+            }
+            policy.network.setParameters(trained);
+            @memcpy(policy.mirror, trained);
+            @memcpy(policy.average, averaged);
         }
     };
 }
