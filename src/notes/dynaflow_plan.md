@@ -1564,3 +1564,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   replanning actor's second action is the first choice of a chunk drawn at that decision from the action given first,
   to the bit, and H decisions draw H chunks a character; a recipe's switch reaches the actor. MUTATED, red: the switch
   ignored (the second action the first chunk's second choice).
+
+- Dec 17, night: N3a's FIRST PIECE (12.3's phase 3; 12.5's map, its first row; nablamimic_plan.md's journal says so
+  first). robot.zig: `positionStepBackward`'s loop body is now `positionStepBackwardJoint` - one joint's lanes, the
+  shape a device invocation takes (world x joint, as the forward's `next_positions`) - and `positionStepBackward` that
+  function over every joint, in the model's order: its arithmetic and its order unchanged, so N1's tests stand as the
+  oracle (N1a's, against the exponential map's differences, green). CHECKED (robot.zig, beside N1a's): on the
+  adjoint's test chain, every joint type at fast turns, each joint's call leaves every lane but its own dofs' as it
+  found them, and the joints taken last to first give the step's numbers to the bit. MUTATED, red: every joint but the
+  last writing one lane too many - the race a kernel would have. Next in 12.5's order: the row (`contactRowsBackward`).

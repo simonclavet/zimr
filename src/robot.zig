@@ -6038,6 +6038,48 @@ fn turnedByRotationVector(phi: Vec, vector: Vec) Vec {
     return rotate(turn, vector);
 }
 
+/// ONE JOINT OF THE POSITIONS' STEP BACKWARDS (`positionStepBackward`'s; nablamimic's N3a): joint `joint`'s own lanes
+/// alone - its dofs' cotangents written, its velocities' added into - so the joints may be taken in any order, or one
+/// a device invocation (world x joint, the shape of the forward's `next_positions`).
+pub fn positionStepBackwardJoint(
+    m: *const Model,
+    joint: usize,
+    velocities: []const f32,
+    dt: f32,
+    next_position_cotangent: []const f32,
+    out_position_cotangent: []f32,
+    velocity_cotangent: []f32,
+) void {
+    const first_dof: u32 = m.joint_first_dof[joint];
+    const joint_type: JointType = m.joint_type[joint];
+    const translations: u32 = switch (joint_type) {
+        .slide, .hinge => 1,
+        .ball => 0,
+        .free => 3,
+    };
+    for (first_dof..first_dof + translations) |dof| {
+        out_position_cotangent[dof] = next_position_cotangent[dof];
+        velocity_cotangent[dof] += dt * next_position_cotangent[dof];
+    }
+    const turns: bool = joint_type == .ball or joint_type == .free;
+    if (turns) {
+        const first: u32 = first_dof + translations;
+        const angular: Vec = vec(velocities[first], velocities[first + 1], velocities[first + 2]);
+        const phi: Vec = angular * splat(dt);
+        const next_tangent: Vec = vec(
+            next_position_cotangent[first],
+            next_position_cotangent[first + 1],
+            next_position_cotangent[first + 2],
+        );
+        const old_tangent: Vec = turnedByRotationVector(phi, next_tangent);
+        const angular_reach: Vec = rightJacobianTransposed(phi, next_tangent) * splat(dt);
+        inline for (0..3) |axis| {
+            out_position_cotangent[first + axis] = old_tangent[axis];
+            velocity_cotangent[first + axis] += angular_reach[axis];
+        }
+    }
+}
+
 /// THE POSITIONS' STEP BACKWARDS (`integratePos` over `dt` with `velocities`, the step's new ones), given the cotangent
 /// of the new positions along their tangents: the old positions' into `out_position_cotangent` (overwritten), the
 /// velocities' added into `velocity_cotangent`:
@@ -6048,7 +6090,7 @@ fn turnedByRotationVector(phi: Vec, vector: Vec) Vec {
 ///
 /// the turn's tangent on the body's side, as `integratePos` composes it: exp(-phi) exp(delta) exp(phi) = exp(R(phi)'
 /// delta) carries an old tangent to the new one, and the rotation vector's change reaches it through J_r
-/// (`rightJacobianTransposed`).
+/// (`rightJacobianTransposed`). Joint by joint (`positionStepBackwardJoint`), in the model's order.
 pub fn positionStepBackward(
     m: *const Model,
     velocities: []const f32,
@@ -6058,34 +6100,15 @@ pub fn positionStepBackward(
     velocity_cotangent: []f32,
 ) void {
     for (0..m.joint_count) |joint| {
-        const first_dof: u32 = m.joint_first_dof[joint];
-        const joint_type: JointType = m.joint_type[joint];
-        const translations: u32 = switch (joint_type) {
-            .slide, .hinge => 1,
-            .ball => 0,
-            .free => 3,
-        };
-        for (first_dof..first_dof + translations) |dof| {
-            out_position_cotangent[dof] = next_position_cotangent[dof];
-            velocity_cotangent[dof] += dt * next_position_cotangent[dof];
-        }
-        const turns: bool = joint_type == .ball or joint_type == .free;
-        if (turns) {
-            const first: u32 = first_dof + translations;
-            const angular: Vec = vec(velocities[first], velocities[first + 1], velocities[first + 2]);
-            const phi: Vec = angular * splat(dt);
-            const next_tangent: Vec = vec(
-                next_position_cotangent[first],
-                next_position_cotangent[first + 1],
-                next_position_cotangent[first + 2],
-            );
-            const old_tangent: Vec = turnedByRotationVector(phi, next_tangent);
-            const angular_reach: Vec = rightJacobianTransposed(phi, next_tangent) * splat(dt);
-            inline for (0..3) |axis| {
-                out_position_cotangent[first + axis] = old_tangent[axis];
-                velocity_cotangent[first + axis] += angular_reach[axis];
-            }
-        }
+        positionStepBackwardJoint(
+            m,
+            joint,
+            velocities,
+            dt,
+            next_position_cotangent,
+            out_position_cotangent,
+            velocity_cotangent,
+        );
     }
 }
 
@@ -17546,6 +17569,78 @@ test "the positions' step backwards: through integratePos's exponential map, aga
             try expectApproxEqAbs(differenced, exact, 2.0e-3 * largest);
         }
     }
+}
+
+test "the positions' step backwards, joint by joint: each joint's own lanes alone, so any order is the step's (N3a)" {
+    // `positionStepBackwardJoint` on the adjoint's test chain (every joint type) at a ball's and a free joint's fast
+    // turns: each joint's call, on buffers that hold a sentinel, leaves every lane but its own dofs' as it found them;
+    // and the joints taken last to first give `positionStepBackward`'s numbers to the bit - the cotangents written and
+    // added into, from velocity cotangents already holding numbers. A device invocation a joint may run in any order.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    const dof_count: usize = model.dof_count;
+    const dt: f32 = 1.0 / 60.0;
+    var prng: Random.DefaultPrng = .init(53);
+    const random: Random = prng.random();
+    const numbers: []f32 = try gpa.alloc(f32, 7 * dof_count);
+    defer gpa.free(numbers);
+    const velocities: []f32 = numbers[0..dof_count];
+    const next_position_bar: []f32 = numbers[dof_count..][0..dof_count];
+    const velocity_bar_before: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const whole_position_bar: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    const whole_velocity_bar: []f32 = numbers[4 * dof_count ..][0..dof_count];
+    const jointwise_position_bar: []f32 = numbers[5 * dof_count ..][0..dof_count];
+    const jointwise_velocity_bar: []f32 = numbers[6 * dof_count ..][0..dof_count];
+    for (velocities, next_position_bar, velocity_bar_before) |*velocity, *weight, *held| {
+        velocity.* = 50.0 * random.float(f32) - 25.0;
+        weight.* = 2.0 * random.float(f32) - 1.0;
+        held.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const sentinel: f32 = 1234.5;
+    var lanes_kept: usize = 0;
+    for (0..model.joint_count) |joint| {
+        @memset(jointwise_position_bar, sentinel);
+        @memset(jointwise_velocity_bar, sentinel);
+        positionStepBackwardJoint(
+            &model,
+            joint,
+            velocities,
+            dt,
+            next_position_bar,
+            jointwise_position_bar,
+            jointwise_velocity_bar,
+        );
+        const first_dof: usize = model.joint_first_dof[joint];
+        const own_end: usize = first_dof + model.joint_type[joint].dofCount();
+        for (jointwise_position_bar, jointwise_velocity_bar, 0..) |position_lane, velocity_lane, dof| {
+            const is_own: bool = dof >= first_dof and dof < own_end;
+            if (!is_own) {
+                try expect(position_lane == sentinel and velocity_lane == sentinel);
+                lanes_kept += 1;
+            }
+        }
+    }
+    @memcpy(whole_velocity_bar, velocity_bar_before);
+    positionStepBackward(&model, velocities, dt, next_position_bar, whole_position_bar, whole_velocity_bar);
+    @memset(jointwise_position_bar, sentinel);
+    @memcpy(jointwise_velocity_bar, velocity_bar_before);
+    var joint: usize = model.joint_count;
+    while (joint > 0) {
+        joint -= 1;
+        positionStepBackwardJoint(
+            &model,
+            joint,
+            velocities,
+            dt,
+            next_position_bar,
+            jointwise_position_bar,
+            jointwise_velocity_bar,
+        );
+    }
+    try expect(lanes_kept > 0);
+    try expectEqualSlices(f32, whole_position_bar, jointwise_position_bar);
+    try expectEqualSlices(f32, whole_velocity_bar, jointwise_velocity_bar);
 }
 
 test "a ball's error backwards: log(q^-1 t)'s cotangent to q's and t's tangents, large errors (N1b)" {

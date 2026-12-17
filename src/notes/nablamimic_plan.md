@@ -853,3 +853,11 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   decl-order: a dependency above its dependents). Nothing of N4a's moves.
   (Same night, the same entry's sequel: the chunk policy's average now warms up as N4a's does - `zm.polyakWarmDecay`,
   read as it stands; nothing shared changed.)
+
+- Dec 17, night (dynaflow_plan.md 12.3, phase 3 - written here before its first line, so another session does not
+  build it twice): N3a's FIRST PIECE, BY THIS SESSION. robot.zig (shared): `positionStepBackward`'s loop body becomes
+  `positionStepBackwardJoint` - one joint's lanes, the shape a device invocation takes (world x joint, as the forward's
+  `next_positions`) - and `positionStepBackward` is that function over every joint, its arithmetic and order unchanged
+  (12.5's map, its first row). Checked: the joints taken last to first, each by the new function into buffers of their
+  own, give `positionStepBackward`'s numbers to the bit on the adjoint's test chain (every joint type) - so no joint
+  reads another's lanes, which is what lets a kernel take them in any order.
