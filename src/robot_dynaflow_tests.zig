@@ -1789,8 +1789,36 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     try expect(judgement.starts == end_starts.len);
     try expect(judgement.failures + judgement.reached_end == end_starts.len);
     try expect(judgement.watched_steps > 0);
+    // The recovery probe (`track.probeRecovery`), which makes a fleet of its own for each speed: an actor sized
+    // beforehand for four characters a start (`ChunkActor.initSized`), pushed at 2 m/s from the two starts above -
+    // every start pushed in its four directions, the chunk policy drawing the chunks.
+    const recovery_probe: track.RecoveryProbe = .{ .speeds = &.{2.0}, .settle_seconds = 0.5, .watch_seconds = 1.0 };
+    const probe_characters: usize = track.RecoveryProbe.charactersFor(starts.len);
+    var probe_actor: Actor =
+        try .initSized(testing_allocator, arena, m, clip, options, probe_characters, played, settings);
+    try expect(probe_actor.places.len == probe_characters);
+    const bands: []track.RecoveryBand = try arena.alloc(track.RecoveryBand, recovery_probe.bandCount());
+    try track.probeRecovery(testing_allocator, m, clip, options, &starts, probe_actor.actor(), recovery_probe, bands);
+    var pushes: usize = 0;
+    for (bands) |band| {
+        pushes += band.pushes;
+        try expect(band.kept <= band.pushes and band.recovered <= band.kept);
+    }
+    var probe_chunks: u32 = 0;
+    for (probe_actor.chunks_drawn) |drawn| {
+        probe_chunks += drawn;
+    }
+    try expect(pushes > 0 and probe_chunks > probe_characters);
     report.print("\n  DF8 actor: the sampler's chunks to the bit, {d:.4} at most; judged: {d} of {d} at the end, " ++
-        "{d} steps", .{ largest_first, judgement.reached_end, judgement.starts, judgement.watched_steps });
+        "{d} steps; probed: {d} pushes, {d} kept, {d} chunks drawn", .{
+        largest_first,
+        judgement.reached_end,
+        judgement.starts,
+        judgement.watched_steps,
+        pushes,
+        bands[0].kept + bands[1].kept + bands[2].kept + bands[3].kept,
+        probe_chunks,
+    });
 }
 
 test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a's places (DF8)" {

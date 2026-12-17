@@ -837,3 +837,8 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   tracker's, ten lines by addition inside its SuperTrack branch (`resolveStartFile`, as for `start_from`), and
   `runDynaFlow` reads it (`startChunkPolicyFromFile`, new). With the switch off, nothing moves; N4a's files and runs
   untouched.
+
+- Dec 17, night (from dynaflow_plan.md's journal): DynaFlow+'s CHUNK POLICY PUSHED by N4a's recovery probe.
+  tools/geno_trainer.zig: `judgeDynaFlow` (this plan's own) gains the probe's settings and its lines, and calls
+  `probeAndRecord` as it stands, with the chunk policy as the learner's actor; `runDynaFlow` keeps the lines. No
+  shared code changed.

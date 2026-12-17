@@ -14838,6 +14838,8 @@ fn judgeDynaFlow(
     run_clips: *const RunClips,
     starts_seconds: f32,
     judgements: *ArrayList(u8),
+    probe: track.RecoveryProbe,
+    recoveries: *ArrayList(u8),
     iteration: u64,
     training_minutes: f32,
     servo: bool,
@@ -14856,6 +14858,33 @@ fn judgeDynaFlow(
         else
             try dynaflow_run.judgeClip(gpa, arena, clip, start_spacing);
         try sayDynaFlowJudgement(gpa, io, judgements, iteration, training_minutes, clip_label, judged);
+        // The policy just judged, pushed, where the controls ask for the probe (`lab.GenoControls.probe`): from the
+        // judge's starts, its lines in recovery.csv and said as N4a's are (`probeAndRecord`).
+        if (!servo and probe.speeds.len > 0) {
+            const starts: []usize = try track.evenStarts(arena, clip, start_spacing);
+            const probe_actor: track.Actor = try dynaflow_run.probeActor(gpa, arena, clip, starts.len);
+            const probed: ProbedController = .{
+                .learner_actor = .{ .actor = probe_actor, .fleet_options = dynaflow_run.judge_options },
+            };
+            const probe_starts: lab.PolicyJudgeSettings = .{ .starts = starts };
+            try probeAndRecord(
+                gpa,
+                arena,
+                io,
+                folder,
+                dynaflow_run.model,
+                dynaflow_run.judge_options.body_names,
+                clip,
+                clip_label,
+                probed,
+                probe_starts,
+                probe,
+                recoveries,
+                .recoveries,
+                iteration,
+                training_minutes,
+            );
+        }
     }
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     try writeWhole(arena, io, judgements_path, judgements.items);
@@ -14984,8 +15013,25 @@ fn runDynaFlow(
     var judgements: ArrayList(u8) = .empty;
     defer judgements.deinit(gpa);
     try judgements.appendSlice(gpa, lab.JudgeLog.header);
+    // The recovery probe's lines, as N4a's (`probeAndRecord`): its header with the first.
+    var recoveries: ArrayList(u8) = .empty;
+    defer recoveries.deinit(gpa);
+    const probe: track.RecoveryProbe = controls.probe;
     const starts_seconds: f32 = controls.judge.starts_seconds;
-    try judgeDynaFlow(gpa, io, folder, &dynaflow_run, run_clips, starts_seconds, &judgements, 0, 0, true);
+    try judgeDynaFlow(
+        gpa,
+        io,
+        folder,
+        &dynaflow_run,
+        run_clips,
+        starts_seconds,
+        &judgements,
+        probe,
+        &recoveries,
+        0,
+        0,
+        true,
+    );
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
     const success_bar: lab.JudgeLog.SuccessBar = .{};
@@ -15047,6 +15093,8 @@ fn runDynaFlow(
                 run_clips,
                 starts_seconds,
                 &judgements,
+                probe,
+                &recoveries,
                 iteration,
                 minutes,
                 false,

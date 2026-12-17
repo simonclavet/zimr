@@ -289,15 +289,8 @@ pub fn Run(comptime M: type) type {
             clip: *const dance.Clip,
             start_spacing: usize,
         ) !ClipJudgement {
-            const chunk_learner: *Learner = self.chunk_learner;
-            const played: Actor.Played = .{
-                .policy = &chunk_learner.policy,
-                .weights = chunk_learner.policy.average,
-                .rule = chunk_learner.rule,
-                .layout = chunk_learner.layout,
-                .sites = chunk_learner.sites,
-            };
-            const settings: learner.ActorSettings = actorSettings(self.recipe, chunk_learner.options);
+            const played: Actor.Played = self.playedPolicy();
+            const settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
             const starts: []usize = try track.evenStarts(arena, clip, start_spacing);
             const options: track.Fleet.Options = self.judge_options;
             const from_starts: track.Judgement =
@@ -307,6 +300,47 @@ pub fn Run(comptime M: type) type {
                 try Actor.judge(gpa, arena, self.model, clip, options, &whole_start, played, settings);
             const judged: ClipJudgement = .{ .starts = from_starts, .whole = whole };
             return judged;
+        }
+
+        /// WHAT THE JUDGE PLAYS: the chunk policy's slow average (5.6), read with the learner's rule, layout and
+        /// sites.
+        fn playedPolicy(self: *const Self) Actor.Played {
+            const chunk_learner: *const Learner = self.chunk_learner;
+            const played: Actor.Played = .{
+                .policy = &chunk_learner.policy,
+                .weights = chunk_learner.policy.average,
+                .rule = chunk_learner.rule,
+                .layout = chunk_learner.layout,
+                .sites = chunk_learner.sites,
+            };
+            return played;
+        }
+
+        /// THE CHUNK POLICY's ACTOR FOR THE RECOVERY PROBE on `clip` from `start_count` starts (`track.probeRecovery`,
+        /// which makes its own fleets on the judge's options): its slow average playing as it is judged, the actor
+        /// made for four characters a start (`ChunkActor.initSized`). Memory: the actor in `arena`; its sizing fleet
+        /// in `gpa`, freed.
+        pub fn probeActor(
+            self: *const Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clip: *const dance.Clip,
+            start_count: usize,
+        ) !track.Actor {
+            const settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            const characters: usize = track.RecoveryProbe.charactersFor(start_count);
+            const chunk_actor: *Actor = try arena.create(Actor);
+            chunk_actor.* = try Actor.initSized(
+                gpa,
+                arena,
+                self.model,
+                clip,
+                self.judge_options,
+                characters,
+                self.playedPolicy(),
+                settings,
+            );
+            return chunk_actor.actor();
         }
 
         /// THE SERVO ALONE on `clip`, as `judgeClip` judges the policy: the baseline its judgements are read against.

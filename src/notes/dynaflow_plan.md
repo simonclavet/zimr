@@ -1464,3 +1464,18 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   first round's 2.020 and 0.94 s). A cheap resume: a stopped run started again from its own file - its counters, its
   Adam moments, its judge.csv and its characters' episodes begun anew (no state save yet). Not yet: a player in the
   lab.
+
+- Dec 17, night: THE CHUNK POLICY PUSHED - N4a's RECOVERY PROBE (5.9's push probe; DF9's reading). The probe
+  (`track.probeRecovery`) makes a fleet of its own for each speed, four characters a start, and takes any
+  `track.Actor`: `ChunkActor.initSized` makes the chunk actor for that many characters before the probe's fleets
+  exist, on a fleet of the model made only to size it (the actor keeps no fleet: each act is handed one). The
+  trainer's judgement then pushes the policy it just judged on each clip, from the judge's starts, where the
+  recipe's controls ask for the probe (`lab.GenoControls.probe`: by default 1 to 5 m/s, returns followed 5 s - the
+  control's own) - its lines in recovery.csv and said as N4a's are (geno_trainer's `probeAndRecord`, reused as it
+  stands; `robot_dynaflow_trainer.Run.probeActor`). A recipe turns it off with `.probe = .{ .speeds = .{} }`; DF9
+  asks for 3 m/s. CHECKED (the DF8 actor's test, extended): an actor sized for two starts' eight characters, pushed
+  at 2 m/s - 8 pushes counted, every band's kept and recovered within its pushes, 97 chunks drawn by the policy
+  inside the probe's own fleets. MUTATED, red: the actor sized for half the probe's characters. THROUGH THE
+  TRAINER: the pose recipe's dry run (06) - the probe's lines said and recovery.csv written at both judgements, four
+  clips in four directions each, 0 pushes: that policy falls about once a second, so it has lost the reference
+  before the probe's 1 s settle ends, and such a start is not counted.

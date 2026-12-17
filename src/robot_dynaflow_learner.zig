@@ -1264,6 +1264,28 @@ pub fn ChunkActor(comptime M: type) type {
             return chunk_actor;
         }
 
+        /// AN ACTOR FOR `characters` CHARACTERS of the fleets made with `options` on `clip`, before any is made - the
+        /// recovery probe's, which makes its own fleets (`track.probeRecovery`; four characters a start at most,
+        /// `track.RecoveryProbe.charactersFor`): the actor made on a fleet of that many, made only to size it.
+        /// Memory: the actor's in `arena`; the sizing fleet's in `gpa`, freed before this returns.
+        pub fn initSized(
+            gpa: Allocator,
+            arena: Allocator,
+            m: *rbt.Model,
+            clip: *const dance.Clip,
+            options: track.Fleet.Options,
+            characters: usize,
+            played: Played,
+            settings: ActorSettings,
+        ) !Self {
+            var sizing_options: track.Fleet.Options = options;
+            sizing_options.envs = characters;
+            const clips = [_]*const dance.Clip{clip};
+            const sizing: *track.Fleet = try track.Fleet.init(gpa, m, &clips, sizing_options);
+            defer sizing.deinit();
+            return Self.init(arena, sizing, played, settings);
+        }
+
         /// The actor as the judge takes it.
         pub fn actor(self: *Self) track.Actor {
             const own_actor: track.Actor = .{ .context = self, .act = actOf };
