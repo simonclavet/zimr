@@ -22,7 +22,11 @@ we take now will make this future work easier?") and an ask for the best order o
 device (N3) included, with no GPU to test on soon. Read in section 11; the order in section 12; three new decisions,
 D11 to D13 (section 8), asked one at a time. The plan is final only after them and a second listing-back. D11
 DECIDED (Simon, Dec 17): the foundations now - F1 to F6 in the first Geno code (5.2, 5.3, 5.5, 5.8, 4.11), the
-ideas tried on the toy first (DF0b), their Geno stages (DF13, DF14) only after G2.
+ideas tried on the toy first (DF0b), their Geno stages (DF13, DF14) only after G2. D12 DECIDED (Simon, Dec 17):
+12.3's order - the toy, the critic and DF2; DynaFlow+ on the CPU fleet to G1; N3 and N4 built in THIS session beside
+its runs, checked on lavapipe; the GPU's parts when the GPU is back. D13 DECIDED (Simon, Dec 17): DF8's rungs run
+in this container before the twelfth night is read, G1 counted in decisions; G0 gates DF9 and after. ALL THIRTEEN
+DECIDED; listed back again for Simon's agreement before the plan is final.
 NOT READ HERE: the twelfth night's results. They are on the laptop and are read with Simon. This plan names what it
 needs from them (G0, section 1) and does not guess them.
 
@@ -69,14 +73,15 @@ WHY NOW. Three things the code gained in the last ten days make it cheap:
     in one network, with no teacher.
 
 THE PROOF, IN GATES. Each has its bar written before its run.
-  G0 THE GROUND HOLDS (read with Simon, before DF8). The twelfth night's gradient runs say whether the exact gradient
-     scales (`gpu_b/04_gradient_database`, all 14 takes) and stays up under pushes (`cpu/02_gradient_pushes`). If it
-     does neither, DynaFlow+ on the CPU fleet waits for N3 (the device's adjoint), or switches to the world model's
-     gradient (D2).
+  G0 THE GROUND HOLDS (read with Simon, before DF9 - D13). The twelfth night's gradient runs say whether the exact
+     gradient scales (`gpu_b/04_gradient_database`, all 14 takes) and stays up under pushes (`cpu/02_gradient_pushes`).
+     If it does neither, DynaFlow+ on the CPU fleet waits for N3 (the device's adjoint), or switches to the world
+     model's gradient (D2).
   G1 THE TRACKING REGIME COSTS NOTHING (after DF8). Judged at t0 = 0.99 with every keypoint on, the DynaFlow+
      policy reaches SuperMimic's success on the minute's four clips - every whole clip completed from its first
-     frame, normalised return at least 0.82 - in no more than 1.5 times N4a's 17 minutes, on the same 256
-     characters and seeds. Its judged joints' error is within 1.5 times N4a's 1.7 to 3.3 degrees.
+     frame, normalised return at least 0.82 - in no more than 1.5 times the DECISIONS N4a needed (its 17 minutes,
+     about 3.1 million; the bar about 4.6 million), on the same 256 characters and seeds, N4a's control run again
+     on the same machine (D13). Its judged joints' error is within 1.5 times N4a's 1.7 to 3.3 degrees.
   G2 IT GENERATES, AND STAYS UP (after DF9). From standing, unconditioned (no keypoint, t0 = 0, K = 5 Euler steps):
      at least 90% of 200 rollouts of 20 s never fall. Its poses' coverage against the takes' (Naeem et al., 12
      bodies in the heading frame, section 5.9) is at least twice the one-step sampler's: diversity is there, and it
@@ -493,7 +498,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   DF7 THE SAMPLER AND THE MEASURES. 5.8 and 5.9. CHECK: the look-ahead leaves the character to the bit (save,
       roll, restore, step = step without the look-ahead); K = 1 at t0 = 0.99 is the acting path; coverage and
       density on two hand-made pose sets with known answers; MPJPE by hand.
-  DF8 THE HOUR (G1). The lt10 recipe's fleet and minute, an hour each on the laptop, in three rungs that each change
+  DF8 THE HOUR (G1). The lt10 recipe's fleet and minute, in THIS CONTAINER (D13) - first a ten-minute probe of the
+      learner's pace here (its regression on lavapipe), DF8 waiting for the laptop if it is too slow; then N4a's
+      control run again here on the same seeds; then three rungs, each to G1's bar in decisions, that each change
       one thing: (1) N4a's learner with the pose command as its action and nothing else changed - what the action's
       form costs the tracker; (2) the DynaFlow+ learner at H = 1 - what the noised goal, t and the keypoints cost;
       (3) H = 3 - what the chunk costs. Each judged at t0 = 0.99. GATE G1 on rung (3).
@@ -527,12 +534,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 
 ## 8. Decisions - asked one at a time, recommendation first
 
-  D1 WHERE THIS PLAN STANDS - DECIDED (Simon, Dec 17: "Own plan. Another agent might continue working on the main
-     robot plan. But eventually we will merge all plans together."): a plan of its own, worked beside the current
-     one, possibly at the same time by another agent; built to merge (5.13). G0 still gates the runs (DF8 on), not
-     the building (DF0 to DF7). What a merge would do, if G1 to G3 pass: its policy becomes the current plan's
-     STUDENT (Tracks S and N), and Tracks K and H leave the critical path - B710 to B719's ladder in one step. Not
-     chosen: replacing Tracks K, H and S now; a one-hour probe first with the plan decided after.
+  D1 WHERE THIS PLAN STANDS - DECIDED (Simon, Dec 17: "Own plan. Another agent might continue working on the main robot
+     plan. But eventually we will merge all plans together."): a plan of its own, worked beside the current one,
+     possibly at the same time by another agent; built to merge (5.13). G0 gates the night's runs (DF9 on, D13), not the
+     building (DF0 to DF7) nor DF8's hours. What a merge would do, if G1 to G3 pass: its policy becomes the current
+     plan's STUDENT (Tracks S and N), and Tracks K and H leave the critical path - B710 to B719's ladder in one step.
+     Not chosen: replacing Tracks K, H and S now; a one-hour probe first with the plan decided after.
   D2 THE DIFFERENTIABLE DYNAMICS (4.1) - DECIDED (Simon, Dec 17: "Exact adjoint"): the simulator's exact adjoint,
      N4a's on the CPU fleet first, the device's once N3 exists. Not chosen: the world model's gradient; both behind
      nablamimic's switch. If G0 says the exact gradient does not scale, the question comes back to Simon.
@@ -575,14 +582,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      the toy first (DF0b); their Geno stages (DF13, DF14) after G2. Not chosen: the ideas noted only, section 5 as
      v1 wrote it (each idea would later cost a new file format and a policy retrained from nothing); the shortcut
      in the design from the start (untried even on the toy, and a second unknown beside G1's).
-  D12 THE ORDER, AND WHO BUILDS N3 (12.3) - OPEN. Recommended: (a) 12.3's phases - the toy, the critic and DF2;
-     DynaFlow+ on the CPU fleet to G1; N3 and N4 written here while its runs go, checked on lavapipe; the GPU's
-     parts when the GPU is back - with N3 and N4 built in this session and said so in nablamimic_plan.md first.
-     Not recommended: (b) N3 first, then DynaFlow+ - the foundation sooner, but no evidence of anything until the
-     GPU is back; (c) DynaFlow+ only here, N3 left to the main plan's session.
-  D13 RUNS IN THIS CONTAINER BEFORE G0 (12.4) - OPEN. Recommended: (a) G0 gates DF9 and after; DF8's rungs run here,
-     G1 counted in decisions, N4a's control rerun here - after a ten-minute probe of the pace. Not recommended: (b)
-     as written, DF8 waits for the twelfth night's reading; (c) DF8 on the laptop when it is back, nothing run here.
+  D12 THE ORDER, AND WHO BUILDS N3 (12.3) - DECIDED (Simon, Dec 17: "DynaFlow+ to G1, N3 beside"): 12.3's phases -
+     the toy, the critic and DF2; DynaFlow+ on the CPU fleet to G1; N3 and N4 written in this session while its
+     runs go, checked on lavapipe; the GPU's parts when the GPU is back. Before N3's first line, nablamimic_plan.md's
+     journal says this session builds N3 and N4, so another session does not. Not chosen: N3 first (no evidence of
+     anything until the GPU is back); DynaFlow+ only here, N3 left to the main plan's session.
+  D13 RUNS IN THIS CONTAINER BEFORE G0 (12.4) - DECIDED (Simon, Dec 17: "Run DF8 here"): G0 gates DF9 and after;
+     DF8's rungs run here, G1 counted in decisions, N4a's control run again here - after a ten-minute probe of the
+     pace. Not chosen: DF8 waiting for the twelfth night's reading; DF8 on the laptop only.
   Decided in the design unless Simon objects (listed back with the rest): the six sites at 4 decisions ahead and
   their drops (4.10); t ~ U(0, 1) and t0 = 0.99 (4.11); N4a's exploration (4.12); the data ladder - the minute,
   then the eight takes in assets/lafan1, then the 14 with one held out (dance2 as the "unseen" clip, the paper's
@@ -746,7 +753,7 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   * Every idea of section 11 needs G2 first (generation working at K = 5) - except its slots (F1 to F6), which go in
     as DF1 to DF7 are written, and its trials on the toy (DF0b).
 
-12.3 THE ORDER PROPOSED (D12): evidence as soon as it can come; the device's foundation laid while the CPU runs;
+12.3 THE ORDER (D12, DECIDED): evidence as soon as it can come; the device's foundation laid while the CPU runs;
   nothing waiting on the GPU that need not.
   PHASE 1 - THE REFERENCES AND THE SHARED PIECES (CPU, here)
     1. DF0 and DF0b: the toy, and section 11's ideas tried on it.
@@ -774,14 +781,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   journal before the first line, so the other does not; and 5.13's rules hold for them too - new kernels in new
   sections, nothing renamed, the device's digits unmoved with the adjoint off.
 
-12.4 THE RUNS HERE BEFORE THE TWELFTH NIGHT IS READ (D13). As written, G0 gates DF8 on the twelfth night, which waits
-  for the laptop. But G0 asks whether the exact gradient SCALES (the 14 takes) and HOLDS under pushes - DF9's
-  questions, not those of an hour on the minute, where N4a already reached SuperMimic's success. Proposed: G0 gates
-  DF9 and after; DF8's rungs run here, G1's bar counted in DECISIONS - N4a's 17 minutes were about 3.1 million, so
-  the bar is about 4.6 million - with N4a's control run again here on the same seeds, so both share a machine.
-  Minutes are not compared (a build beside a run moves them). First a ten-minute probe: does N4a's learner run here
-  at a useful pace (the policy's forward on the host, the regression on the kit - lavapipe here)? If not, DF8 waits
-  for the laptop, and the order loses only that.
+12.4 THE RUNS HERE BEFORE THE TWELFTH NIGHT IS READ (D13, DECIDED). As written, G0 gates DF8 on the twelfth night, which
+  waits for the laptop. But G0 asks whether the exact gradient SCALES (the 14 takes) and HOLDS under pushes - DF9's
+  questions, not those of an hour on the minute, where N4a already reached SuperMimic's success. Decided: G0 gates DF9
+  and after; DF8's rungs run here, G1's bar counted in DECISIONS - N4a's 17 minutes were about 3.1 million, so the bar
+  is about 4.6 million - with N4a's control run again here on the same seeds, so both share a machine. Minutes are not
+  compared (a build beside a run moves them). First a ten-minute probe: does N4a's learner run here at a useful pace
+  (the policy's forward on the host, the regression on the kit - lavapipe here)? If not, DF8 waits for the laptop, and
+  the order loses only that.
 
 ## 13. Journal
 
@@ -832,3 +839,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   parameter (5.5), one sampler with the modes as settings (5.8), the keypoints' times a list (5.2), the flow time's
   draw a named distribution (4.11). The ideas are tried on the toy first (DF0b); DF13 and DF14 wait for G2. D12
   next.
+- Dec 17: D12 ASKED AND DECIDED (Simon: "DynaFlow+ to G1, N3 beside"): 12.3's five phases. This session builds N3
+  and N4 (nablamimic's), its journal told before N3's first line; N3 ports the CPU adjoint after DF2, once. D13
+  next.
+- Dec 17: D13 ASKED AND DECIDED (Simon: "Run DF8 here"): G0 gates DF9 and after; DF8 runs in this container after
+  a pace probe, G1 counted in decisions against N4a's control run again here. All thirteen decided: listed back
+  for Simon's agreement before the plan is final.
