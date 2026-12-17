@@ -3332,7 +3332,8 @@ directory or clear the cache once, or the gate keeps finding the old one.
 `array<atomic<u32>>` on the atomic binding, one block shared by six bindings); graphics bindings over groups 0-2
 (84 / 154 / 71 in 159 modules); `wgpu_bringup` 202 init / ~28.0 per frame, as on every toolchain since 2125. Measured on
 4 CPUs, cold: configure 90 s, `check` 1173/1173 in about 4 minutes, `tripwires` 538/538, `test-fast` 2384 passed
-and 153 skipped, `template-check` 1 min and `external-check` 2 min. hello_world's standalone is 9.5 MB and the
+and 153 skipped, `gate` 2316/2316 steps in 4 min 12 s (2139 tests passed, 16 skipped), `template-check` 1 min and
+`external-check` 2 min. hello_world's standalone is 9.5 MB and the
 launcher's 56.6 MB in Debug, the default `-Dmode`.
 
 ## ★★★ A BARRIER MUST NOT SIT DEEP IN `if`s ONCE TRANSLATED - BRANCHES IN UNROLLED CODE PUT IT THERE
