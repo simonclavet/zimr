@@ -51,12 +51,16 @@ const track = @import("robot_track.zig");
 const gradient = @import("robot_track_gradient.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const dance = @import("robot_dance.zig");
+const resident = @import("robot_track_resident.zig");
+const robot_critic = @import("robot_critic.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const Random = std.Random;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
 const float = zm.float;
+const float64 = zm.float64;
 const xPredictionStep = zn.xPredictionStep;
 
 /// HOW THE CHUNK POLICY IS MADE AND TRAINED (`ChunkPolicy`): its hidden layers' width - two of them, as SuperTrack's
@@ -179,12 +183,21 @@ pub fn ChunkPolicy(comptime M: type) type {
                         policy.scratch[layer % 2][0..out_width];
                     const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
                     const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
-                    for (layer_output, biases, 0..) |*output, bias, column| {
-                        var sum: f32 = bias;
-                        for (layer_input, 0..) |input, input_index| {
-                            sum += input * layer_weights[input_index * out_width + column];
+                    // Every sum at once, an input at a time: each output still begins at its bias and adds its
+                    // inputs in order - the kit's order, to the bit - while the weights are read a row at a time, in
+                    // the order they lie. (Column by column, each read strode a row of the weights: DF8's first run
+                    // spent most of its round there.)
+                    @memcpy(layer_output, biases);
+                    for (layer_input, 0..) |input, input_index| {
+                        const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
+                        for (layer_output, weights_row) |*output, weight| {
+                            output.* += input * weight;
                         }
-                        output.* = if (is_head) sum else M.activate(sum, tanh_activation);
+                    }
+                    if (!is_head) {
+                        for (layer_output) |*output| {
+                            output.* = M.activate(output.*, tanh_activation);
+                        }
                     }
                     weights_at += in_width * out_width + out_width;
                     layer_input = layer_output;
@@ -267,6 +280,14 @@ pub const Options = struct {
     /// The regression's steps a round, and the policy's own settings.
     regression_steps: u32 = 8,
     policy: PolicySettings = .{},
+    /// THE CRITIC AT THE WINDOW's END (5.7; DF5's, `robot_critic`). Off, each piece still alive where the window ends
+    /// is valued by the window's constant (`gradient.Window.aliveValue`); on, by the critic's value of its character's
+    /// state there, whose gradient joins the walk back (`gradient.EndValues`), the critic fit to the window's
+    /// lambda-returns after each round's walk. It reads N4a's condition - today's goal, then the state
+    /// (`robot_track_resident.supertrackFeaturesInto`) - so its road to the joints is DF5's, already checked; its
+    /// ceiling the most a decision earns, beta, earned for ever at the discount.
+    critic: bool = false,
+    critic_options: robot_critic.Options = .{},
     /// The seed of every draw (`zn.Rng`).
     seed: u32 = 2612,
 };
@@ -282,6 +303,9 @@ pub const RoundMeasures = struct {
     first_loss: f32,
     last_loss: f32,
     statistics: gradient.Statistics,
+    /// The critic's, where there is one (`Options.critic`): the mean value of the window's ends, and its fit.
+    critic_end_value: f32 = 0,
+    critic_fit: robot_critic.FitReport = .{},
 };
 
 /// THE LEARNER ON THE CPU's FLEET (this file's head). Borrowed: the fleet - its characters, its clips, its command and
@@ -309,6 +333,12 @@ pub fn Learner(comptime M: type) type {
         window: gradient.Window,
         /// The rows' own scratch, apart from the terms': a row is made while no step measures.
         scratch: dynaflow.BlockScratch,
+        /// THE CRITIC (`Options.critic`): it and its round's buffers, null when off; its fit's shuffles; a character's
+        /// goal and state as the critic reads them, made at each decision.
+        critic: ?*resident.SimulatorCritic,
+        critic_prng: Random.DefaultPrng,
+        critic_goal: []f32,
+        critic_state: []f32,
         rng: zn.Rng,
         /// The windows acted so far: the counter of each window's draws.
         window_number: u32 = 0,
@@ -378,10 +408,14 @@ pub fn Learner(comptime M: type) type {
                 .action_width = fleet.action_width,
             };
             const width: usize = layout.action_width;
+            // The window keeps the critic's condition at each decision - N4a's: today's goal, then the state - and
+            // nothing without a critic.
+            const goal_width: usize = resident.supertrackGoalWidth(feature_count);
+            const critic_width: usize = if (options.critic) goal_width + feature_count else 0;
             const window_sizes: gradient.Sizes = .{
                 .characters = characters,
                 .action_width = width,
-                .condition_width = 0,
+                .condition_width = critic_width,
                 .physics_steps = fleet.options.decide_every,
                 .tasks = fleet.drive_scratches.len,
             };
@@ -396,6 +430,21 @@ pub fn Learner(comptime M: type) type {
             errdefer window.deinit();
             var policy: Policy = try .init(gpa, pipe, layout, options.policy);
             errdefer policy.deinit();
+            var window_critic: ?*resident.SimulatorCritic = null;
+            if (options.critic) {
+                const ceiling: f32 = robot_critic.ConditionCritic.ceilingOf(options.beta, options.discount);
+                const critic_seed: u32 = options.seed ^ 0xC0D1_7101;
+                window_critic = try resident.SimulatorCritic.init(
+                    gpa,
+                    fleet,
+                    &window,
+                    ceiling,
+                    options.critic_options,
+                    critic_seed,
+                );
+            }
+            errdefer if (window_critic) |made| made.deinit(gpa);
+            const critic_prng: Random.DefaultPrng = .init(options.seed ^ 0x5EED_C717);
             const terms: dynaflow.ChunkTerms = try .init(
                 arena,
                 fleet,
@@ -432,6 +481,10 @@ pub fn Learner(comptime M: type) type {
                 .terms = terms,
                 .window = window,
                 .scratch = scratch,
+                .critic = window_critic,
+                .critic_prng = critic_prng,
+                .critic_goal = try arena.alloc(f32, goal_width),
+                .critic_state = try arena.alloc(f32, feature_count),
                 .rng = rng,
                 .given = given,
                 .needs_chunk = try arena.alloc(bool, characters),
@@ -461,6 +514,9 @@ pub fn Learner(comptime M: type) type {
 
         pub fn deinit(self: *Self) void {
             const gpa: Allocator = self.gpa;
+            if (self.critic) |window_critic| {
+                window_critic.deinit(gpa);
+            }
             self.policy.deinit();
             self.window.deinit();
             self.arena_state.deinit();
@@ -476,14 +532,16 @@ pub fn Learner(comptime M: type) type {
         /// ONE ROUND (this file's head): the window acted, walked back, and the policy regressed onto its targets.
         pub fn learnRound(self: *Self) !RoundMeasures {
             const ended: u32 = self.actWindow();
-            const shares: track.DecisionShares = .{
-                .offsets = self.options.filter,
-                .stiffnesses = self.options.stiffness_filter,
-            };
-            try self.window.backward(self.fleet, shares, null);
-            // The choice's rate: its gradient the choices' own, added after the walk back and before the clip.
-            self.terms.addRateGradients(&self.window);
-            const statistics: gradient.Statistics = self.window.makeTargets();
+            // The window's end valued by the critic where there is one, by the window's constant where there is none
+            // or it failed.
+            var end_values: ?gradient.EndValues = null;
+            if (self.critic) |window_critic| {
+                end_values = self.criticEndValues(window_critic);
+            }
+            const statistics: gradient.Statistics = try self.walkBack(end_values);
+            if (self.critic) |window_critic| {
+                self.fitCritic(window_critic, end_values);
+            }
             self.makeLabels();
             var first_loss: f32 = 0;
             var last_loss: f32 = 0;
@@ -497,6 +555,12 @@ pub fn Learner(comptime M: type) type {
             }
             const mean_term: f32 = gradient.finiteMeanOf(self.window.tracking);
             self.window_number += 1;
+            var critic_end_value: f32 = 0;
+            var critic_fit: robot_critic.FitReport = .{};
+            if (self.critic) |window_critic| {
+                critic_end_value = window_critic.mean_end_value;
+                critic_fit = window_critic.fit;
+            }
             const measures: RoundMeasures = .{
                 .mean_term = mean_term,
                 .mean_distance = self.options.beta - mean_term,
@@ -505,8 +569,142 @@ pub fn Learner(comptime M: type) type {
                 .first_loss = first_loss,
                 .last_loss = last_loss,
                 .statistics = statistics,
+                .critic_end_value = critic_end_value,
+                .critic_fit = critic_fit,
             };
             return measures;
+        }
+
+        /// THE WINDOW WALKED BACK (5.6): every choice's gradient through the simulator, each piece that ends with the
+        /// window valued by `end_values` where given and by the window's constant where not; the choice rate's
+        /// gradient added (the choices' own, after the walk and before the clip); the clip and PODS's targets. Public
+        /// for the critic's test, which walks one window back both ways.
+        pub fn walkBack(self: *Self, end_values: ?gradient.EndValues) !gradient.Statistics {
+            const shares: track.DecisionShares = .{
+                .offsets = self.options.filter,
+                .stiffnesses = self.options.stiffness_filter,
+            };
+            try self.window.backward(self.fleet, shares, end_values);
+            self.terms.addRateGradients(&self.window);
+            return self.window.makeTargets();
+        }
+
+        /// The critic's features' rule and scratch: the learner's own, under the resident's names
+        /// (`dynaflow.BlockRule` and `BlockScratch` are `FeatureRule` and `FeatureScratch` field for field).
+        fn featureRule(self: *const Self) resident.FeatureRule {
+            const rule: resident.FeatureRule = .{
+                .normalizer = self.rule.normalizer,
+                .root_target = self.rule.root_target,
+                .decision_steps = self.rule.decision_steps,
+            };
+            return rule;
+        }
+
+        fn featureScratch(self: *const Self) resident.FeatureScratch {
+            const scratch: resident.FeatureScratch = .{
+                .simulated = self.scratch.simulated,
+                .reference = self.scratch.reference,
+                .raw_features = self.scratch.raw_features,
+            };
+            return scratch;
+        }
+
+        /// THE CRITIC's VALUE OF EACH CHARACTER's STATE WHERE THE WINDOW ENDS, AND ITS GRADIENT THERE - the
+        /// resident's `criticEndValues` on this learner's fleet, the characters standing where the window's acting
+        /// left them: the condition as a next decision would read it, V and its gradient in it
+        /// (`ConditionCritic.valuesAndGradients`), then to the bodies (`supertrackConditionBackward`) and the joints
+        /// (`rbt.bodyStatesBackward`). A fresh critic is first started at the window's constant, so the first window
+        /// walks back as with none; a character whose numbers are not finite is valued by the constant, with no
+        /// gradient. Null where the critic failed: the constant values every end.
+        fn criticEndValues(self: *Self, window_critic: *resident.SimulatorCritic) ?gradient.EndValues {
+            const fleet: *track.Fleet = self.fleet;
+            const characters: usize = fleet.options.envs;
+            const goal_width: usize = self.critic_goal.len;
+            const condition_width: usize = self.window.sizes.condition_width;
+            const dof_count: usize = self.window.dof_count;
+            const rule: resident.FeatureRule = self.featureRule();
+            const scratch: resident.FeatureScratch = self.featureScratch();
+            const alive_value: f32 = self.window.aliveValue();
+            if (window_critic.critic.isFresh()) {
+                window_critic.critic.startAt(alive_value);
+            }
+            for (0..characters) |character| {
+                const condition: []f32 =
+                    window_critic.end_conditions[character * condition_width ..][0..condition_width];
+                resident.supertrackFeaturesInto(
+                    fleet,
+                    character,
+                    rule,
+                    scratch,
+                    condition[0..goal_width],
+                    condition[goal_width..],
+                );
+            }
+            window_critic.critic.valuesAndGradients(
+                window_critic.end_conditions,
+                window_critic.end_values,
+                window_critic.end_condition_gradients,
+            ) catch {
+                window_critic.failed_rounds += 1;
+                return null;
+            };
+            const adjoint: *track.TrackingAdjointScratch = &window_critic.adjoint;
+            var value_sum: f64 = 0;
+            for (0..characters) |character| {
+                const value: *f32 = &window_critic.end_values[character];
+                const value_gradient: []const f32 =
+                    window_critic.end_condition_gradients[character * condition_width ..][0..condition_width];
+                const positions: []f32 = window_critic.end_positions[character * dof_count ..][0..dof_count];
+                const velocities: []f32 = window_critic.end_velocities[character * dof_count ..][0..dof_count];
+                const usable: bool = isFinite(value.*) and robot_critic.allFinite(value_gradient);
+                if (!usable) {
+                    value.* = alive_value;
+                    @memset(positions, 0);
+                    @memset(velocities, 0);
+                    window_critic.nonfinite_ends += 1;
+                } else {
+                    adjoint.bodies.clear();
+                    resident.supertrackConditionBackward(
+                        rbt.BodyStateCotangents,
+                        fleet,
+                        character,
+                        rule,
+                        scratch,
+                        value_gradient[0..goal_width],
+                        value_gradient[goal_width..],
+                        adjoint.bodies,
+                    );
+                    const data: *const rbt.Data = &fleet.data[character];
+                    rbt.bodyStatesBackward(fleet.m, data, adjoint.bodies, &adjoint.tree, positions, velocities);
+                }
+                value_sum += value.*;
+            }
+            window_critic.mean_end_value = @floatCast(value_sum / float64(characters));
+            return window_critic.endValues();
+        }
+
+        /// THE CRITIC FIT TO THE ROUND's WINDOW - the resident's `fitCritic`: V at each decision's start, from the
+        /// conditions the window kept; each decision's lambda-return (`gradient.Window.valueTargets`) from those, the
+        /// window's own terms and soft terminations, and `end_values` where the window ends (null: its constant);
+        /// the critic regressed onto them (`robot_critic.ConditionCritic.fit`). A failure is counted, its fit not
+        /// taken.
+        fn fitCritic(
+            self: *Self,
+            window_critic: *resident.SimulatorCritic,
+            end_values: ?gradient.EndValues,
+        ) void {
+            const window: *gradient.Window = &self.window;
+            const critic: *robot_critic.ConditionCritic = window_critic.critic;
+            critic.values(window.conditions, window_critic.start_values) catch {
+                window_critic.failed_rounds += 1;
+                return;
+            };
+            const end_numbers: ?[]const f32 = if (end_values) |values| values.values else null;
+            window.valueTargets(window_critic.start_values, end_numbers, critic.options.lambda, window_critic.targets);
+            window_critic.fit = critic.fit(window.conditions, window_critic.targets, self.critic_prng.random()) catch {
+                window_critic.failed_rounds += 1;
+                return;
+            };
         }
 
         /// THE WINDOW ACTED IN CHUNKS (this file's head), kept as N4a's window keeps a round. Returns how many
@@ -565,12 +763,27 @@ pub fn Learner(comptime M: type) type {
                     }
                     const given: []f32 = self.givenOf(character);
                     self.terms.choose(character, self.chosen);
+                    // The critic's condition at the decision's start, which its fit values (`fitCritic`).
+                    var critic_goal: []const f32 = &.{};
+                    var critic_state: []const f32 = &.{};
+                    if (self.critic != null) {
+                        resident.supertrackFeaturesInto(
+                            fleet,
+                            character,
+                            self.featureRule(),
+                            self.featureScratch(),
+                            self.critic_goal,
+                            self.critic_state,
+                        );
+                        critic_goal = self.critic_goal;
+                        critic_state = self.critic_state;
+                    }
                     self.window.keepChoice(decision, character, .{
                         .policy_alone = policy_alone,
                         .chosen = self.chosen,
                         .given_before = given,
-                        .goal = &.{},
-                        .state = &.{},
+                        .goal = critic_goal,
+                        .state = critic_state,
                     });
                     for (given, self.chosen, 0..) |*given_number, choice, number| {
                         const share: f32 = shares.of(number, joint_numbers);

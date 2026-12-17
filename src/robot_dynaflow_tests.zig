@@ -15,6 +15,7 @@ const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const gradient = @import("robot_track_gradient.zig");
 const learner = @import("robot_dynaflow_learner.zig");
+const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const compute_host = @import("compute_host.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
@@ -1095,6 +1096,61 @@ test "robot_dynaflow_learner: the chunk policy on the host is the kit's - its fo
     }
 }
 
+/// GENO's TWO CHARACTERS ON THE DANCE FOR A LEARNER (DF4's test, the critic's): 2 s and 5 s into the dance's 5-15 s
+/// stretch, two physics steps a decision, the limbs' stiffness in the action, each row's inertia the reference pose's
+/// (the window is walked back); a normaliser drawn at random, the root target on; the condition's sites. And the
+/// learner's options both tests start from: chunks of three decisions, two chunks a window, a small policy. Memory:
+/// the arena's.
+const DanceLearning = struct {
+    task: *robot_geno.GenoTask,
+    fleet: *track.Fleet,
+    rule: dynaflow.BlockRule,
+    sites: dynaflow.ConditionSites,
+
+    const options: learner.Options = .{
+        .chunk_decisions = 3,
+        .window_chunks = 2,
+        .regression_steps = 8,
+        .policy = .{ .hidden = 32, .rows = 16, .rate = 1.0e-3 },
+    };
+
+    fn init(arena: Allocator, io: Io) !?DanceLearning {
+        const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, io, .dance_5_15)) orelse return null;
+        const m: *rbt.Model = &task.imported.model;
+        m.opt.constraint_inertia = .reference_pose;
+        const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse return null;
+        const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+            .envs = 2,
+            .capacity = 16,
+            .decide_every = 2,
+            .limb_stiffness = true,
+        });
+        fleet.startAt(0, 0, 120);
+        fleet.startAt(1, 0, 300);
+        var prng: Random.DefaultPrng = .init(109);
+        const random: Random = prng.random();
+        const feature_count: usize = track.localSize(m.body_count);
+        const mean: []f32 = try arena.alloc(f32, feature_count);
+        const spread: []f32 = try arena.alloc(f32, feature_count);
+        for (mean, spread) |*middle, *width| {
+            middle.* = 0.1 * random.floatNorm(f32);
+            width.* = 0.5 + random.float(f32);
+        }
+        const learning: DanceLearning = .{
+            .task = task,
+            .fleet = fleet,
+            .rule = .{ .normalizer = .{ .mean = mean, .spread = spread }, .root_target = true, .decision_steps = 2 },
+            .sites = sites,
+        };
+        return learning;
+    }
+
+    fn deinit(learning: *DanceLearning) void {
+        learning.fleet.deinit();
+        learning.task.deinit();
+    }
+};
+
 test "robot_dynaflow_learner: a round plays each decision from its chunk, and regresses toward its targets (DF4)" {
     // Two characters on Geno's dance, chunks of three decisions, two chunks a window, a small policy on the kit's CPU
     // twin. One round, then its books: every decision of every character played by one chunk, at its place in it -
@@ -1106,46 +1162,13 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     const arena: Allocator = arena_state.allocator();
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
-    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
-    defer task.deinit();
-    const m: *rbt.Model = &task.imported.model;
-    m.opt.constraint_inertia = .reference_pose;
-    const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse
-        return error.SkipZigTest;
-    const characters: usize = 2;
-    const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
-        .envs = characters,
-        .capacity = 16,
-        .decide_every = 2,
-        .limb_stiffness = true,
-    });
-    defer fleet.deinit();
-    fleet.startAt(0, 0, 120);
-    fleet.startAt(1, 0, 300);
-    var prng: Random.DefaultPrng = .init(109);
-    const random: Random = prng.random();
-    const feature_count: usize = track.localSize(m.body_count);
-    const mean: []f32 = try arena.alloc(f32, feature_count);
-    const spread: []f32 = try arena.alloc(f32, feature_count);
-    for (mean, spread) |*middle, *width| {
-        middle.* = 0.1 * random.floatNorm(f32);
-        width.* = 0.5 + random.float(f32);
-    }
-    const rule: dynaflow.BlockRule = .{
-        .normalizer = .{ .mean = mean, .spread = spread },
-        .root_target = true,
-        .decision_steps = 2,
-    };
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io())) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const characters: usize = learning.fleet.options.envs;
     const Learner: type = learner.Learner(zn_mlp);
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
-    const options: learner.Options = .{
-        .chunk_decisions = 3,
-        .window_chunks = 2,
-        .regression_steps = 8,
-        .policy = .{ .hidden = 32, .rows = 16, .rate = 1.0e-3 },
-    };
-    const own: *Learner = try .init(testing_allocator, &pipe, fleet, rule, sites, options);
+    const own: *Learner =
+        try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, DanceLearning.options);
     defer own.deinit();
     const measures: learner.RoundMeasures = try own.learnRound();
     report.print("\n  DF4 learner: T {d:.4}, l {d:.4}, {d} chunks, {d} ended, loss {e:.3} -> {e:.3}", .{
@@ -1215,6 +1238,68 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     report.print("\n  DF4 learner: the gap to the labels {e:.3} -> {e:.3}", .{ gap_before, gap_after });
     try expect(gap_before > 0);
     try expect(gap_after < 0.9 * gap_before);
+}
+
+test "robot_dynaflow_learner: the critic at the window's end - fresh, the window's constant; fit, its own (5.7)" {
+    // DF4's learner with the critic on (`Options.critic`), two rounds. Each round's window is walked back as the
+    // learner walks it - its ends valued by the critic - and then again with the window's constant
+    // (`Learner.walkBack(null)`), and the two walks' targets compared. A FRESH critic is the constant (DF5: its head's
+    // weights zero, its bias set to it): every end valued as the constant but for V's f32 rounding, no gradient, the
+    // targets the same as the constant's. FIT ONCE, it values the ends itself: the targets move away from the
+    // constant's. Each round's fit takes every row of the window.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io())) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.critic = true;
+    options.critic_options.hidden_widths = .{ 32, 16 };
+    const own: *Learner = try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const window_critic: *resident.SimulatorCritic = own.critic orelse return error.TestUnexpectedResult;
+    const critic_targets: []f32 = try arena.alloc(f32, own.window.targets.len);
+    var target_gaps: [2]f32 = undefined;
+    var end_values: [2]f32 = undefined;
+    var alive_values: [2]f32 = undefined;
+    for (&target_gaps, &end_values, &alive_values, 0..) |*target_gap, *end_value, *alive_value, round| {
+        const measures: learner.RoundMeasures = try own.learnRound();
+        @memcpy(critic_targets, own.window.targets);
+        end_value.* = measures.critic_end_value;
+        alive_value.* = own.window.aliveValue();
+        if (round == 0) {
+            for (window_critic.end_values) |value| {
+                try expect(@abs(value - alive_value.*) <= 1.0e-5 * alive_value.*);
+            }
+            for (window_critic.end_positions, window_critic.end_velocities) |position_slope, velocity_slope| {
+                try expect(position_slope == 0 and velocity_slope == 0);
+            }
+        }
+        const fit: robot_critic.FitReport = measures.critic_fit;
+        try expect(fit.rows_used == own.window.rowCount() and isFinite(fit.first_loss) and isFinite(fit.last_loss));
+        _ = try own.walkBack(null);
+        var largest_gap: f32 = 0;
+        for (critic_targets, own.window.targets) |critic_target, constant_target| {
+            largest_gap = @max(largest_gap, @abs(critic_target - constant_target));
+        }
+        target_gap.* = largest_gap;
+    }
+    report.print("\n  critic: ends {d:.4} and {d:.4} (the constant {d:.4} and {d:.4}); the targets moved {e:.3}, " ++
+        "then {e:.3}", .{
+        end_values[0],
+        end_values[1],
+        alive_values[0],
+        alive_values[1],
+        target_gaps[0],
+        target_gaps[1],
+    });
+    try expect(window_critic.failed_rounds == 0 and window_critic.nonfinite_ends == 0);
+    try expect(target_gaps[0] <= 1.0e-6);
+    try expect(target_gaps[1] > 100.0 * @max(target_gaps[0], 1.0e-6));
 }
 
 /// GENO ON THE DANCE FOR THE SAMPLER: one character 2 s into the dance's 5-15 s stretch, two physics steps a decision,
@@ -1560,7 +1645,8 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     // Every shared number distinct from the others, so that one in another's place shows. The window: N4a's 32
     // decisions at H = 3 are 11 chunks (33 decisions), at H = 1 32 chunks, and a recipe's own count wins. The slow
     // average's keep a round: the decay an update to the power of the 8 regression steps, 0.995^8 = 0.9606930. The
-    // judge's actor: the recipe's t0 and steps, the learner's filter, times ahead and seed.
+    // critic: the simulator's gradient's switch and settings. The judge's actor: the recipe's t0 and steps, the
+    // learner's filter, times ahead and seed.
     const shared: dynaflow_trainer.Shared = .{
         .collect = 32,
         .policy_hidden = 512,
@@ -1577,6 +1663,8 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
         .regression_steps = 8,
         .root_target = true,
         .seed = 77,
+        .critic = true,
+        .critic_options = .{ .hidden_widths = .{ 64, 32 }, .lambda = 0.9 },
     };
     const chunked: learner.Options = dynaflow_trainer.learnerOptions(.{ .enabled = true }, shared);
     try expect(chunked.chunk_decisions == 3 and chunked.window_chunks == 11);
@@ -1590,6 +1678,8 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(chunked.exploration == 0.11 and chunked.filter == 0.25 and chunked.stiffness_filter == 0.5);
     try expect(chunked.discount == 0.983 and chunked.clip_ratio == 3.5 and chunked.target_step == 0.08);
     try expect(chunked.counts_survival and chunked.regression_steps == 8);
+    const critic_options: robot_critic.Options = chunked.critic_options;
+    try expect(chunked.critic and critic_options.lambda == 0.9 and critic_options.hidden_widths[0] == 64);
     const recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .judge_start_time = 0.9, .judge_steps = 2 };
     const settings: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, chunked);
     try expect(settings.sampler.start_time == 0.9 and settings.sampler.steps == 2);

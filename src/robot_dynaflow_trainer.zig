@@ -35,6 +35,7 @@ const track = @import("robot_track.zig");
 const dance = @import("robot_dance.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const learner = @import("robot_dynaflow_learner.zig");
+const robot_critic = @import("robot_critic.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -80,7 +81,7 @@ pub const Recipe = struct {
 /// the window's decisions (`collect`); the policy's hidden width, the regression's rows, the policy's rate and its slow
 /// average's decay an update; the exploration's sigma; the decision's filter; the discount; the simulator's gradient's
 /// clip, PODS's step, whether survival counts and the regression's steps; whether the features carry the root target;
-/// and the seed.
+/// the seed; and the simulator's gradient's critic - whether the window's end is valued by one, and its settings.
 pub const Shared = struct {
     collect: u32,
     policy_hidden: u32,
@@ -97,6 +98,8 @@ pub const Shared = struct {
     regression_steps: u32,
     root_target: bool,
     seed: u64,
+    critic: bool,
+    critic_options: robot_critic.Options,
 };
 
 /// THE CHUNK LEARNER's OPTIONS for `recipe` beside N4a's numbers `shared` (this file's head). The window: the recipe's
@@ -127,6 +130,8 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .clip_ratio = shared.clip_ratio,
         .target_step = shared.target_step,
         .regression_steps = shared.regression_steps,
+        .critic = shared.critic,
+        .critic_options = shared.critic_options,
         .policy = .{
             .hidden = shared.policy_hidden,
             .rows = shared.rows,

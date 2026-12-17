@@ -815,3 +815,11 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   `runDynaFlow`); and in `runSuperTrack`, after the normaliser, a branch to `runDynaFlow` where the switch is on - the
   same fleet, clips and normaliser, nothing of SuperTrack's learner made. src/zimr.zig: one export. With the switch off
   nothing a run does moves; the run files gain one field at its default.
+
+- Dec 17, night (from dynaflow_plan.md, 5.7): DynaFlow+'s learner VALUES ITS WINDOW's END BY THE CRITIC where the
+  recipe's `simulator_gradient.critic` is on. robot_lab.zig: `GenoRun.problem` no longer refuses DynaFlow+ with that
+  critic (the check this plan added above, its condition and message shortened). tools/geno_trainer.zig, in
+  `runDynaFlow` (this plan's): the critic's switch and settings passed on, and the critic's line said as N4a's is. The
+  chunk learner reads `SimulatorCritic`, `supertrackFeaturesInto` and `supertrackConditionBackward` from the resident
+  as they are; its `criticEndValues` and `fitCritic` are twins of the resident's on its own fleet - at the merge, the
+  resident's could become calls of one pair.

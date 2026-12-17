@@ -3526,13 +3526,13 @@ pub const GenoRun = struct {
                 }
             }
             // DynaFlow+ in the learner's place (dynaflow_plan.md DF8) walks back the CPU's fleet as the simulator's
-            // gradient does, with that teacher's numbers: its switch asks for that recipe, without the critic its
-            // learner does not read yet, and its own numbers in range.
+            // gradient does, with that teacher's numbers - its critic's too: its switch asks for that recipe, and its
+            // own numbers in range.
             const dynaflow_recipe: dynaflow_trainer.Recipe = settings.dynaflow;
             if (dynaflow_recipe.enabled) {
-                if (!teaching.enabled or teaching.critic) {
+                if (!teaching.enabled) {
                     return "learner.supertrack.dynaflow: DynaFlow+ walks back its window as the simulator's " ++
-                        "gradient does - simulator_gradient.enabled, its critic off";
+                        "gradient does - simulator_gradient.enabled";
                 }
                 if (dynaflow_recipe.problem()) |why| {
                     return why;

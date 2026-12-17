@@ -14906,6 +14906,8 @@ fn runDynaFlow(
         .regression_steps = teaching.regression_steps,
         .root_target = settings.root_target,
         .seed = settings.seed,
+        .critic = teaching.critic,
+        .critic_options = teaching.critic_options,
     };
     // The pipe cleared for the learner, as SuperTrack's is: the kernels' check wrote its buffers before it.
     z.kit_mlp.clearBuffers(zn_mlp, pipe);
@@ -14973,6 +14975,21 @@ fn runDynaFlow(
             statistics.clipped,
             statistics.nonfinite,
         });
+        // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
+        if (dynaflow_run.chunk_learner.critic) |window_critic| {
+            say(io, "geno_trainer: DynaFlow+'s critic - the window's ends valued {d:.2} on average (the window's " ++
+                "constant {d:.2}, the ceiling {d:.1}); its fit's loss {e:.3} at the round's first step, {e:.3} at " ++
+                "its last, {d} rows left out; {d} ends not finite, {d} rounds failed", .{
+                measures.critic_end_value,
+                statistics.alive_value,
+                window_critic.critic.ceiling,
+                measures.critic_fit.first_loss,
+                measures.critic_fit.last_loss,
+                measures.critic_fit.rows_left_out,
+                window_critic.nonfinite_ends,
+                window_critic.failed_rounds,
+            });
+        }
         const past_rounds: bool = controls.stop_after_training_rounds > 0 and
             iteration >= controls.stop_after_training_rounds;
         const past_hours: bool = controls.stop_after_hours > 0 and minutes / 60.0 >= controls.stop_after_hours;

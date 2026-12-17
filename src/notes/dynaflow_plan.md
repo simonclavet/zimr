@@ -433,6 +433,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   the first window walks back exactly as with no critic. Left at the network's own start, V was 90 where the
   constant was 286 on Geno's test, and TD climbed 5 a round toward the truth: dozens of rounds in which a fall would
   cost a third of what it should.
+  (Dec 17, night - the chunk learner's critic.) IT READS N4a's CONDITION, today's goal and the state, not the chunk's
+  row at t = 1: DF5's road from V to the joints (`supertrackConditionBackward`) is checked, and the chunk's X_1 and
+  sites are seen from the character - its root the viewer of their root slots and the heading frame - so V's
+  gradient through them would be a new adjoint. Today's goal is X_1's first block; the blocks past it and the sites
+  ahead are a later widening, measured if DF9 finds the critic short-sighted. Its ceiling: beta / (1 - gamma), the
+  most a decision earns (T = beta - l, l never negative).
 
 5.8 THE SAMPLER - THE THREE MODES. One function (F4, D11), `DynaFlowSampler.chunk(state, start, times, jumps,
   played, condition)` - the start (noise, the reference, or the last chunk shifted), a flow time per decision, the
@@ -600,7 +606,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       the end value's gradient in the joints against differences (a hundredth; 4.0e-4 read). The window's objective
       with a value at its end was checked when `EndValues` was built (nablamimic, Dec 9: `LinearEndValue`); what is
       new is the road from the critic to `EndValues`, which the last check walks. Each check's mutation red on its
-      own line.
+      own line. THE CHUNK LEARNER's END VALUED BY IT (Dec 17, night; `robot_dynaflow_learner.Options.critic`, on
+      with the recipe's `simulator_gradient.critic`): the window keeps N4a's condition at each decision, the ends
+      valued and fit as the resident's (`criticEndValues`, `fitCritic` - twins on the chunk learner's fleet, the
+      resident's own untouched). CHECKED: two rounds, each window walked back with the critic's ends and again with
+      the constant - fresh, every end the constant and the targets the same to the bit; fit once, its own values
+      (261.49 against 261.56) and the targets 1.1e-2 apart. MUTATED, red: the walk given the constant regardless.
   DF6 THE CONDITION. The six sites from the clock by forward kinematics, the heading frame, the masks' draws. CHECK:
       by hand on a posed Geno; a masked site's numbers are zero and its mask bit is; the empty set's share in 10,000
       draws within its binomial bounds. BUILT Dec 17 (night), robot_dynaflow.zig: `ConditionSites` (by Geno's names),
@@ -1347,3 +1358,22 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   RUNG 3 BEGAN at 21:50 beside the control (geno_runs/df8/03_dynaflow_h3): the control's recipe with the switch on,
   432 rounds (the ninth judgement, just past G1's bar at 419) or three hours; the two share the 4 cores, so
   minutes are not compared - rounds and decisions are.
+
+- Dec 17, night: RUNG 3's PACE, AND THE CHUNK LEARNER's CRITIC. RUNG 3 RAN AT 40 s A ROUND beside the control (about
+  4.7 hours to G1's bar): gdb's samples of its main thread were all in `ChunkPolicy.act` - the host's forward,
+  each sum a column of the weights read with a row's stride. The loops turned round (each output still its bias,
+  then its inputs in order: the kit's order, the DF3 test still to the bit), the round 11 s, and its first rounds'
+  numbers the slow run's exactly (round 5: T 3.1601, 158 episodes ended). Rung 3 began again at 22:03; the slow
+  start's judge.csv and console are kept beside it (first_slow_start). THE CRITIC (5.7): the chunk learner's
+  window end valued by DF5's critic where the recipe's `simulator_gradient.critic` is on - N4a's condition kept at
+  each decision, the ends valued, the critic fit after the walk, the walk back factored out (`Learner.walkBack`)
+  so a test walks one window both ways; the lab no longer refuses DynaFlow+ with the critic (robot_lab.zig, the
+  check this plan added; written in both journals); the trainer says the critic's line as N4a's. CHECKED: fresh,
+  the walk with the critic's ends is the constant's to the bit; fit once, the targets move 1.1e-2; mutated (the
+  walk given the constant regardless), red. DF4's test now shares its setup with this one (`DanceLearning`), its
+  numbers unchanged. ITS DRY RUN through the trainer (geno_runs/df8/05_dynaflow_h3_critic: rung 3's recipe with the
+  critic, 64 characters, 8 rounds): round 1 the critic-free dry run's to the digit (T 3.3105, 480 clipped) - fresh,
+  the constant; then its fit's loss 5.5e-2, 1.8e-2, 1.0e-2, 4.8e-3 at each round's last step, and the ends valued
+  below the constant (152 against 194 at round 4: these characters fall every 1.8 s, which the constant does not
+  know); judged at round 8, the dance fell every 6.3 s against 2.8 s without it (eight small rounds: noise until a
+  run says otherwise). Its full run waits for the cores.
