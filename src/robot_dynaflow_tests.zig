@@ -12,6 +12,7 @@ const track = @import("robot_track.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const zn = @import("zn");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -26,6 +27,9 @@ const vec = zm.vec;
 const normalize3 = zm.normalize3;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
 const Quat = zm.Quat;
+const Vec = zm.Vec;
+const dot3 = zm.dot3;
+const float64 = zm.float64;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -254,4 +258,90 @@ test "robot_dynaflow: the squared term's gradient in the joints against differen
     try expect(smallest_slope > 1.0e-4);
     try expect(worst_share < 1.0e-3);
     try expect(viewer_share < 1.0e-5);
+}
+
+test "robot_dynaflow: the condition - the sites by hand, a dropped site zero, the empty mask's share (DF6)" {
+    // Geno where the dance starts it, its condition now (0 decisions ahead) with every site given. By hand: each site's
+    // height in the heading frame is its world height less the root's, and its distance across the floor and its speed
+    // are the world's - a turn about the up moves none of them. The left hand dropped: its six numbers and its bit
+    // zero, the others' bits 1. The default condition (4 decisions ahead) finite. And 10,000 masks (`MaskDraw`): the
+    // share that gives no site within four standard deviations of 0.1 + 0.9 / 64, each site's within four of 0.45.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(71);
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+        return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(blocks.task.imported.names) orelse
+        return error.SkipZigTest;
+    const condition: []f32 = try arena.alloc(f32, dynaflow.numbers_per_time);
+    const now = [_]u32{0};
+    const rule: dynaflow.BlockRule = blocks.block_rule;
+    const scratch: dynaflow.BlockScratch = blocks.block_scratch;
+    dynaflow.conditionInto(fleet, 0, rule, sites, scratch, &now, &.{dynaflow.every_site}, condition);
+    const root: rbt.Pose = blocks.rootNow();
+    const reference: track.State = blocks.block_scratch.reference.state;
+    var worst_gap: f32 = 0;
+    for (sites.bodies, 0..) |body, site| {
+        const numbers: []const f32 = condition[6 * site ..][0..6];
+        const offset: Vec = reference.positions[body] - root.pos;
+        const velocity: Vec = reference.velocities[body];
+        const across: f32 = @sqrt(numbers[0] * numbers[0] + numbers[1] * numbers[1]);
+        const world_across: f32 = @sqrt(offset[0] * offset[0] + offset[1] * offset[1]);
+        const speed: f32 = @sqrt(numbers[3] * numbers[3] + numbers[4] * numbers[4] + numbers[5] * numbers[5]);
+        const world_speed: f32 = @sqrt(dot3(velocity, velocity));
+        worst_gap = @max(worst_gap, @abs(numbers[2] - offset[2]));
+        worst_gap = @max(worst_gap, @abs(across - world_across));
+        worst_gap = @max(worst_gap, @abs(speed - world_speed));
+        try expect(condition[6 * dynaflow.site_count + site] == 1);
+    }
+    try expect(worst_gap < 1.0e-5);
+    var left_hand_dropped: dynaflow.SiteMask = dynaflow.every_site;
+    left_hand_dropped[2] = false;
+    dynaflow.conditionInto(fleet, 0, rule, sites, scratch, &now, &.{left_hand_dropped}, condition);
+    for (condition[12..18]) |number| {
+        try expect(number == 0);
+    }
+    for (left_hand_dropped, condition[6 * dynaflow.site_count ..]) |is_given, bit| {
+        try expect(bit == @as(f32, if (is_given) 1 else 0));
+    }
+    const four_ahead = [_]u32{4};
+    dynaflow.conditionInto(fleet, 0, rule, sites, scratch, &four_ahead, &.{dynaflow.every_site}, condition);
+    for (condition) |number| {
+        try expect(zm.isFinite(number));
+    }
+    // The masks.
+    const draws: u32 = 10_000;
+    const mask_rng: zn.Rng = .init(73);
+    var none_given: u32 = 0;
+    var given_counts: [dynaflow.site_count]u32 = @splat(0);
+    for (0..draws) |index| {
+        const mask: dynaflow.SiteMask = (dynaflow.MaskDraw{}).draw(mask_rng, @intCast(index));
+        var any_given: bool = false;
+        for (mask, &given_counts) |is_given, *count| {
+            count.* += @intFromBool(is_given);
+            any_given = any_given or is_given;
+        }
+        none_given += @intFromBool(!any_given);
+    }
+    const draw_count: f64 = @floatFromInt(draws);
+    const none_share_expected: f64 = 0.1 + 0.9 / 64.0;
+    const none_bound: f64 = 4.0 * @sqrt(none_share_expected * (1.0 - none_share_expected) / draw_count);
+    const none_share: f64 = float64(none_given) / draw_count;
+    try expect(@abs(none_share - none_share_expected) < none_bound);
+    const site_share_expected: f64 = 0.9 * 0.5;
+    const site_bound: f64 = 4.0 * @sqrt(site_share_expected * (1.0 - site_share_expected) / draw_count);
+    for (given_counts) |count| {
+        const site_share: f64 = float64(count) / draw_count;
+        try expect(@abs(site_share - site_share_expected) < site_bound);
+    }
+    report.print("\n  DF6: the worst gap by hand {e:.2}; no site given in {d:.4} of the masks (expected {d:.4})\n", .{
+        worst_gap,
+        none_share,
+        none_share_expected,
+    });
 }

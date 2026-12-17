@@ -9,6 +9,8 @@
 //!     THE SQUARED TERM (5.5, DF1)     l = || x-hat - x ||^2_W / |X| of one block (`squaredTerm`), and its gradient
 //!                                     back to the character's bodies (`rolledBlockBackward`) and joints
 //!                                     (`squaredTermOfState`)
+//!     THE CONDITION (5.2, DF6)        where six of the reference's bodies will be, seen from the character's heading
+//!                                     (`conditionInto`), and which of them a window gives (`MaskDraw`)
 //!
 //! A CHUNK, BLOCK BY BLOCK. The policy chooses H decisions at once, at the chunk's first. Block j of X_1 is the goal
 //! the policy reads today for the decision j decisions on - the reference's features where its clock will be, and
@@ -38,17 +40,24 @@
 //! resident's `FeatureRule` and `FeatureScratch` arrive as their fields (`BlockRule`, `BlockScratch`), and the tests
 //! that hold this file against the resident's live in robot_dynaflow_tests.zig.
 
+const std = @import("std");
 const zm = @import("zm");
+const zn = @import("zn");
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
 
+const eql = std.mem.eql;
 const assertf = zm.assertf;
 const poseSeenFrom = zm.poseSeenFrom;
 const vec = zm.vec;
 const vec_zero = zm.vec_zero;
 const conjugate = zm.conjugate;
+const rotate = zm.rotate;
+const quatFromAxisAngle = zm.quatFromAxisAngle;
+const Vec = zm.Vec;
+const Quat = zm.Quat;
 
 /// HOW A BLOCK's NUMBERS ARE MADE - the resident's `FeatureRule`, field for field: the policy's normaliser, whether
 /// the block's last slots hold the root target (zeros when they do not), and the physics steps a decision holds its
@@ -311,3 +320,136 @@ pub fn squaredTermOfState(
     rbt.bodyStatesBackward(fleet.m, d, bodies, &scratch.adjoint.tree, out_positions, out_velocities);
     return term;
 }
+
+// =============================================================================
+// THE CONDITION (5.2, 4.10, DF6): where six of the reference's bodies will be, seen from the character
+// =============================================================================
+
+/// THE CONDITION's SITES (4.10): the six bodies a user can hold in the lab - the hips, the head, both hands and both
+/// feet - by Geno's names; the paper's keypoints, the pelvis, the head and the four extremities.
+pub const site_names = [_][]const u8{ "Hips", "Head", "LeftHand", "RightHand", "LeftFoot", "RightFoot" };
+
+/// How many sites the condition reads.
+pub const site_count: usize = site_names.len;
+
+/// The numbers one time ahead gives (`conditionInto`): each site's position and velocity, then the mask's bits - 42.
+pub const numbers_per_time: usize = 6 * site_count + site_count;
+
+/// WHICH SITES A CONDITION GIVES: true where a site is given; a dropped site's numbers are zero and its bit 0.
+pub const SiteMask = [site_count]bool;
+
+/// Every site given: the tracking mode's condition and the critic's (5.7).
+pub const every_site: SiteMask = @splat(true);
+
+/// THE SITES' BODIES in a model, site by site (`site_names`).
+pub const ConditionSites = struct {
+    bodies: [site_count]u32,
+
+    /// The sites among a model's body names by tree index (`robot_mjcf.Imported.names`), or null if one is missing -
+    /// a model that is not Geno's.
+    pub fn find(body_names: []const []const u8) ?ConditionSites {
+        var sites: ConditionSites = undefined;
+        for (site_names, &sites.bodies) |wanted, *site_body| {
+            const found: ?usize = for (body_names, 0..) |name, body| {
+                if (eql(u8, name, wanted)) {
+                    break body;
+                }
+            } else null;
+            site_body.* = @intCast(found orelse return null);
+        }
+        return sites;
+    }
+};
+
+/// THE CONDITION's WIDTH for `times_ahead` (F5: a list of times, [4] now): `numbers_per_time` for each.
+pub fn conditionWidth(times_ahead: []const u32) usize {
+    return times_ahead.len * numbers_per_time;
+}
+
+/// THE HEADING FRAME of a root (5.2): at the root, turned only about the world's up, as far as the root faces
+/// (`track.rootHeadingRad`, with the fleet's `root_facing`) - the root's frame with its lean and roll taken away, so a
+/// site's place in it says where to reach whatever the body's tilt.
+pub fn headingFrame(root: rbt.Pose, root_facing: Vec) rbt.Pose {
+    const heading_rad: f32 = track.rootHeadingRad(root.rot, root_facing);
+    const frame: rbt.Pose = .{ .pos = root.pos, .rot = quatFromAxisAngle(vec(0, 0, 1), heading_rad) };
+    return frame;
+}
+
+/// THE CONDITION (5.2), into `out` (`conditionWidth`): for each time ahead in `times_ahead`, in decisions, the
+/// reference there (`Fleet.clockAhead`, `rule.decision_steps` physics steps a decision, evaluated in
+/// `scratch.reference`), and each site's body's position less the character's root's and its velocity, both turned
+/// into the character's heading frame (`headingFrame`) - six numbers a site, zero where the time's mask in `masks`
+/// drops it - then the mask's bits, 1 for a given site:
+///
+///     a time ahead    [ site 1: position, velocity | .. | site 6 | the six bits ]     42 numbers
+///
+/// In tracking the condition is the reference's by forward kinematics, as the paper's; the lab gives the user's
+/// handles in its place. The character must be forward-current.
+pub fn conditionInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    sites: ConditionSites,
+    scratch: BlockScratch,
+    times_ahead: []const u32,
+    masks: []const SiteMask,
+    out: []f32,
+) void {
+    const sizes_match: bool = masks.len == times_ahead.len and out.len == conditionWidth(times_ahead);
+    assertf(sizes_match, @src(), "conditionInto: {d} times, {d} masks, {d} numbers (want {d})", .{
+        times_ahead.len,
+        masks.len,
+        out.len,
+        conditionWidth(times_ahead),
+    });
+    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+    const frame: rbt.Pose = headingFrame(bodyPose(scratch.simulated.*, fleet.root), fleet.root_facing);
+    const into_frame: Quat = conjugate(frame.rot);
+    const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
+    for (times_ahead, masks, 0..) |decisions_ahead, mask, time_index| {
+        const numbers: []f32 = out[time_index * numbers_per_time ..][0..numbers_per_time];
+        const clock: rbt.ReferenceClock = fleet.clockAhead(character, decisions_ahead * rule.decision_steps);
+        fleet.referenceOfClock(clip, clock, scratch.reference);
+        const reference: track.State = scratch.reference.state;
+        for (sites.bodies, mask, 0..) |body, is_given, site| {
+            const site_numbers: []f32 = numbers[6 * site ..][0..6];
+            if (!is_given) {
+                @memset(site_numbers, 0);
+                continue;
+            }
+            const position: Vec = rotate(into_frame, reference.positions[body] - frame.pos);
+            const velocity: Vec = rotate(into_frame, reference.velocities[body]);
+            inline for (0..3) |axis| {
+                site_numbers[axis] = position[axis];
+                site_numbers[3 + axis] = velocity[axis];
+            }
+        }
+        const bits: []f32 = numbers[6 * site_count ..][0..site_count];
+        for (bits, mask) |*bit, is_given| {
+            bit.* = if (is_given) 1 else 0;
+        }
+    }
+}
+
+/// HOW A WINDOW's MASK IS DRAWN (4.10): each site given with probability `keep`, the six independently - except that
+/// a share `none_given` of the draws gives none at all, classifier-free guidance's unconditional share (the six
+/// independent alone would give none 1/64 of the time). Counter-based (`zn.Rng`): the same (rng, index) draws the
+/// same mask on the host and, later, on the device - one stream for the empty draw, one for each site's.
+pub const MaskDraw = struct {
+    keep: f32 = 0.5,
+    none_given: f32 = 0.1,
+
+    /// The mask at `index` of `rng`'s draws.
+    pub fn draw(rule: MaskDraw, rng: zn.Rng, index: u32) SiteMask {
+        var mask: SiteMask = @splat(false);
+        const gives_none: bool = rng.split(0).unitFloat(f32, index) < rule.none_given;
+        if (gives_none) {
+            return mask;
+        }
+        for (&mask, 0..) |*is_given, site| {
+            const site_stream: u32 = @intCast(1 + site);
+            is_given.* = rng.split(site_stream).unitFloat(f32, index) < rule.keep;
+        }
+        return mask;
+    }
+};

@@ -560,7 +560,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       own line.
   DF6 THE CONDITION. The six sites from the clock by forward kinematics, the heading frame, the masks' draws. CHECK:
       by hand on a posed Geno; a masked site's numbers are zero and its mask bit is; the empty set's share in 10,000
-      draws within its binomial bounds.
+      draws within its binomial bounds. BUILT Dec 17 (night), robot_dynaflow.zig: `ConditionSites` (by Geno's names),
+      `headingFrame`, `conditionInto` (the times ahead a list, F5: [4]), `MaskDraw` (keep 0.5, a tenth giving none;
+      counter-based on `zn.Rng`, so the device can draw the same masks). CHECKS GREEN: each site's height, distance
+      across the floor and speed against the world's, by hand - 3.7e-9 at worst; the left hand dropped - its numbers
+      and bit zero; the share giving none 0.1137 against 0.1141 (four deviations 0.013), each site's within its bound.
   DF7 THE SAMPLER AND THE MEASURES. 5.8 and 5.9. CHECK: the look-ahead leaves the character to the bit (save,
       roll, restore, step = step without the look-ahead); K = 1 at t0 = 0.99 is the acting path; coverage and
       density on two hand-made pose sets with known answers; MPJPE by hand.
@@ -1089,3 +1093,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   (the term is a mean, 3.7e-3 here, its slopes about 1e-3: the bar on the smallest slope is its rounding, not 0.1);
   the root target's block dropped from the gradient - red, 2.5e-2. 23 s for the file's two tests.
   Next: DF3 and DF4's foundations - the chunk policy's rows and the chunked window - with F1 to F6.
+- Dec 17, night: DF6 BUILT - THE CONDITION (robot_dynaflow.zig). Six sites of the reference at each time ahead (a
+  list, F5: [4] decisions), each body's position less the character's root's and its velocity, in the character's
+  heading frame (its root turned only about the up, as far as it faces: `track.rootHeadingRad`); then the mask's
+  bits. The mask draw is counter-based on `zn.Rng` (one stream for "none given", one a site), so a window's masks are
+  a function of (seed, index) and the device's learner can draw the same ones. Checked: the sites by hand (height,
+  distance across the floor and speed are a turn about the up's invariants) - 3.7e-9; a dropped site zero; 10,000
+  masks - none given 0.1137 (0.1141 expected). F6 (the flow time's named draw) was built in DF0b (zimrnum's
+  `FlowTimeDraw`); F5 is this. Next: the chunk policy's input row (F1, F2) and the flow's point - the rows DF3's
+  kit policy reads and DF4's window gathers.
