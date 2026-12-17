@@ -161,6 +161,7 @@ const mjcf = z.mjcf;
 const dance = z.robot_dance;
 const track = z.robot_track;
 const track_gradient = z.robot_track_gradient;
+const robot_critic = z.robot_critic;
 const ppo_track = z.robot_ppo_track;
 const geno = z.robot_geno;
 const lab = z.robot_lab;
@@ -12879,7 +12880,10 @@ fn sayPlannerWays(
 /// says of the policy and of its labels (`resident.SimulatorTeacher.Measures`) - the root mean square of the policy's
 /// own actions, its joints' offsets and its limbs' stiffnesses; and the labels' distance at the round's start beside
 /// the device's loss at the round's last step, which says how far the regression's steps took the policy to its
-/// targets. Nothing without one.
+/// targets. And with a critic (`resident.SimulatorCritic`), a third: the mean value it gave the window's ends beside
+/// the window's constant and its ceiling, its fit's loss at the round's first step and its last, in shortfall units,
+/// the rows left out of the fit, the ends whose numbers were not finite and the rounds it failed in. Nothing without
+/// one.
 fn saySimulatorGradientLine(io: Io, learner: *const SuperTrackLearner) void {
     const teacher: *const resident.SimulatorTeacher = learner.simulator_teacher orelse return;
     const found: track_gradient.Statistics = teacher.statistics;
@@ -12904,6 +12908,20 @@ fn saySimulatorGradientLine(io: Io, learner: *const SuperTrackLearner) void {
         measures.stiffnesses_rms,
         measures.labels_distance,
         learner.device_stats.policy_label_loss,
+    });
+    const window_critic: *const resident.SimulatorCritic = teacher.critic orelse return;
+    const fitted: robot_critic.FitReport = window_critic.fit;
+    say(io, "geno_trainer: the simulator's gradient's critic - the window's ends valued {d:.2} on average (the " ++
+        "window's constant {d:.2}, the ceiling {d:.1}); its fit's loss {e:.3} at the round's first step, {e:.3} at " ++
+        "its last, {d} rows left out; {d} ends not finite, {d} rounds failed", .{
+        window_critic.mean_end_value,
+        found.alive_value,
+        window_critic.critic.ceiling,
+        fitted.first_loss,
+        fitted.last_loss,
+        fitted.rows_left_out,
+        window_critic.nonfinite_ends,
+        window_critic.failed_rounds,
     });
 }
 

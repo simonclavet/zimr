@@ -415,6 +415,18 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   never negative and its V went below 0 - the mean lambda-return went negative twice, and tracking stalled at 4-9 cm
   until a softplus floored V at 0. Geno's mirror image: T_k = beta - l_k is maximised and survival can earn at
   most beta / (1 - gamma), so V = beta / (1 - gamma) - softplus(network).
+  (Dec 17, DF5 BUILT - `robot_critic.zig`.) THREE CHANGES FROM THE TEXT ABOVE, each for a reason found in the
+  building. (1) ON THE HOST, NOT THE KIT: zimrnum's `Mlp` (normed SiLU), its own Adam - the window, its targets and
+  the road to the joints are host code, so the critic beside them costs no device round trip inside a round's walk,
+  and its ceiling needs no new kernel. Behind three calls (`values`, `valuesAndGradients`, `fit`) that a kit version
+  can fill for the device's learner (N4, DF11). (2) THE NETWORK READS THE SHORTFALL: V = ceiling x (1 -
+  softplus(network)), the ceiling beta / (1 - gamma) - the share of the most a state could earn that it falls short
+  of, a number of order one whatever beta is; in V's own units (Geno: a ceiling of 294) a fresh network spends its
+  first thousands of steps reaching the targets' scale. (3) A FRESH CRITIC IS THE WINDOW's CONSTANT: its head's
+  weights start at zero and, before its first round, its bias is set so that V is `Window.aliveValue` everywhere -
+  the first window walks back exactly as with no critic. Left at the network's own start, V was 90 where the
+  constant was 286 on Geno's test, and TD climbed 5 a round toward the truth: dozens of rounds in which a fall would
+  cost a third of what it should.
 
 5.8 THE SAMPLER - THE THREE MODES. One function (F4, D11), `DynaFlowSampler.chunk(state, start, times, jumps,
   played, condition)` - the start (noise, the reference, or the last chunk shifted), a flow time per decision, the
@@ -471,7 +483,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   * NO RENAME, NO MOVE, NO REFORMAT of the shared files' existing code: those are where merges conflict.
   * ONE THING BOTH PLANS NEED, BUILT ONCE: the critic's network (nablamimic's D6, step 1; this plan's D8). Before DF5
     the journal of nablamimic_plan.md is read: if the other session built it, DF5 uses it; if not, DF5 builds it there,
-    to that plan's D6, and says so in both journals.
+    to that plan's D6, and says so in both journals. (Dec 17: not built there - main unchanged since 583fb52 - so
+    built here, `robot_critic.zig`, and written in both journals.)
   * THE MERGE: this plan's gates say what moves into the current plan - its policy as the student if G1 to G3 pass,
     its sampler as the lab's - and what stays a branch if they fail. A merge is its own step, asked for by Simon.
 
@@ -517,7 +530,15 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       rate dropped, the survival weight dropped - each red on its line.
   DF5 THE CRITIC (D8; nablamimic's D6 step 1 with it). The network, its TD(lambda) fit, `EndValues` fed. CHECK
       (D6's step 4 list): the fit reaches its targets on a fixed window; V's input gradient against differences;
-      the window's objective with V, its slope against its gradient.
+      the window's objective with V, its slope against its gradient. BUILT Dec 17 (night), OFF BY DEFAULT
+      (`SimulatorGradient.critic`; the journal has the numbers): `robot_critic.zig` (the critic, 5.7's three changes)
+      and N4a's learner reading it (`SimulatorCritic`, `criticEndValues`, `fitCritic`). CHECKS GREEN: the fit reaches
+      a known value function to a tenth of its variance; V's input gradient against differences; on Geno, a round
+      with the critic - the first round's ends at the window's constant, each end's condition the policy's own, and
+      the end value's gradient in the joints against differences (a hundredth; 4.0e-4 read). The window's objective
+      with a value at its end was checked when `EndValues` was built (nablamimic, Dec 9: `LinearEndValue`); what is
+      new is the road from the critic to `EndValues`, which the last check walks. Each check's mutation red on its
+      own line.
   DF6 THE CONDITION. The six sites from the clock by forward kinematics, the heading frame, the masks' draws. CHECK:
       by hand on a posed Geno; a masked site's numbers are zero and its mask bit is; the empty set's share in 10,000
       draws within its binomial bounds.
@@ -597,7 +618,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      every keypoint on), 256-128 normed SiLU on the kit, its own Adam, TD(lambda = 0.95) on `pieceValueTargets`, its
      input gradient to the joints by `supertrackConditionBackward` (5.7). For N4a's learner (H = 1, no keypoints)
      the same network reads the goal as it is today. Not chosen: the kit's XMimic critic with host-made inputs;
-     no critic (kept as DF9's "no value tail" line).
+     no critic (kept as DF9's "no value tail" line). BUILT Dec 17 (DF5) with its arithmetic on the host, not the
+     kit - 5.7 says why; a kit version fills the same three calls when the device's learner needs it.
   D9 THE NETWORK (4.8) - DECIDED (Simon, Dec 17: "Kit policy, widened"): today's kit policy (2 x 680, Muon, the
      slow average 0.995), its input widened to about 1,700 numbers and its output to a chunk (225); the skip
      network is the step up if G1 shows the two regimes competing for capacity - asked again then. Not chosen: the
@@ -785,6 +807,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
     ladder's top loses too much on Geno (the toy's ladder: 191, 184, 184, 172, 156 motions following a way at K = 8,
     5, 4, 2, 1).
 
+11.7 FROM THE CRITIC - IDEAS, NONE DECIDED (DF5).
+  * A SLOW CRITIC FOR THE TARGETS: the lambda-returns bootstrapped from a slow average of the critic, not from the
+    critic being fit - the usual guard against a critic chasing itself. The toy needed none; the hour will say.
+  * THE FIT FROM MORE THAN ONE WINDOW: the last few windows' conditions kept and their targets made again with the
+    critic of the day - a round's window is 16 decisions, and a critic fit to one window at a time forgets the last.
+  * THE CRITIC AS THE SAMPLER's JUDGE: at generation, of N chunks drawn from noise, the one whose end the critic
+    values most (best-of-N) - a planner of one step, for G2's motions that fall.
+
 11.5 TWO STAGES AFTER G2 (section 6): DF13, one step on Geno (the shortcut); DF14, the rolling sampler (played E < H,
   warm starts, the ramp, K by surprise).
 
@@ -810,7 +840,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   nothing waiting on the GPU that need not.
   PHASE 1 - THE REFERENCES AND THE SHARED PIECES (CPU, here)
     1. DF0 and DF0b: the toy, and section 11's ideas tried on it.
-    2. The critic (DF5, nablamimic's D6 step 1), and N4a's learner reading its value at the window's end.
+    2. The critic (DF5, nablamimic's D6 step 1), and N4a's learner reading its value at the window's end - BUILT
+       Dec 17, behind its switch.
     3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it.
   PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
     4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13).
@@ -971,3 +1002,43 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      the tracking share (a quarter in [0.95, 1)) 1.11/1.02 cm, 65/91; logit-normal 3.01/2.36 cm, 69/91 - it
      starves tracking (11.2e's verdict, measured), and the tracking share helps it at no cost to generation here.
   Tweaked: 11.4's rollouts are the take's 2 s; 11.6 opened. Next: DF5, the critic.
+- Dec 17, late night: DF5 BUILT - THE CRITIC, AND N4a's LEARNER READING IT (nablamimic's D6 step 1; its journal
+  says so too). Read first: nablamimic's journal - the critic not built there (main unchanged since 583fb52) - so
+  built here. Simon, mid-turn: "avoid spending too much time testing and instead make progress on the foundational
+  architecture code" - so the checks are the plan's list and no more, each with one mutation.
+  BUILT. `robot_critic.zig`, new: `ConditionCritic` - V(condition) = ceiling x (1 - softplus(network)), the
+  network zimrnum's `Mlp` (256-128 normed SiLU, a plain head), its own Adam, the gradient's norm clipped at 1; three
+  passes recorded once each (the window's rows, the characters at the end with their input gradients, a
+  minibatch); `fit` - 5 passes of 4 shuffled minibatches on the window's lambda-returns, rows not finite left out;
+  `startAt` and `isFresh`. In the learner, by addition: `SimulatorGradient.critic` (off) and `.critic_options` -
+  the state file's layout ZSTSTA37, an older file refused by its magic; `SimulatorCritic` (the critic and a round's
+  numbers, beside the teacher); `criticEndValues` (each character's condition at the window's end, the critic's V
+  and dV/dc, the goal's part and the state's taken to the bodies by `supertrackConditionBackward`, then to the
+  joints by `rbt.bodyStatesBackward` - the window's `EndValues`; a character whose numbers are not finite gets the
+  constant and no gradient); `fitCritic` (V of each decision's start, `Window.valueTargets` at lambda 0.95, the fit).
+  `trainOnSimulatorGradient` passes the critic's `EndValues` where the switch is on and the constant's null where
+  it is off or the critic failed: with the switch off nothing a run does moves. The lab refuses unusable critic
+  settings by name; the trainer's log has a third simulator line (the ends' mean value beside the constant and the
+  ceiling, the fit's first and last loss, rows left out, ends not finite, rounds failed).
+  FOUND IN THE BUILDING, AND CHANGED (5.7's three changes). (1) The critic's arithmetic on the host, not the kit.
+  (2) The network reads the shortfall, (ceiling - V) / ceiling, not V. (3) A FRESH CRITIC IS THE WINDOW's
+  CONSTANT. First run of the Geno check: the fresh critic valued every end at 90 (softplus(0) of a ceiling of 294
+  short), the window's constant was 286, and the targets climbed 93 to 103, 98 to 108, 106 to 115 over three
+  rounds of four decisions - dozens of rounds in which a fall would cost a third of what it should. Now its head's
+  bias is set before its first round so that V is the constant everywhere: that round walks back exactly as
+  without a critic, and the fit gives V its shape from there.
+  CHECKED (fast tier, Debug). robot_critic: the fit from the fresh constant to a known value function (256 rows of
+  6 numbers, a 16-8 critic, 60 rounds) - its mean squared shortfall error under a tenth of the targets' variance,
+  every V under the ceiling, rows not finite left out and counted; MUTATED (the shortfall's sign, 1 - V/c read as
+  V/c): red. V's input gradient against central differences on 4 rows; MUTATED (the ceiling's minus dropped): red.
+  robot_track_resident: the simulator's gradient with its critic - four of Geno on the dance, three rounds of four
+  decisions, a 32-16 critic: no walk back or critic round failed, no end not finite, each fit on all 16 rows with
+  finite losses; the first round's ends at the window's constant (to 1e-3); each end's condition the policy's own,
+  to the bit; then the critic fit to values drawn at random (V nearly flat after three rounds, which differences
+  cannot read) and character 0's end gradient in its joints against central differences along random directions:
+  the smallest slope 13.6, the worst difference 4.0e-4 of it (bar 1e-2). MUTATED: the velocities' gradient zeroed -
+  red on the slope's line; the start skipped - red on the start's line. Lint green; the course's quoted fold
+  refreshed (`trainOnSimulatorGradient`); the whole fast tier green, and geno_trainer builds.
+  NOT KNOWN: the critic's cost at the hour's size (256 characters x 16 decisions, 4,096 rows a fit, 20 steps a
+  round on the host) - DF8's probe reads it; whether it helps - nablamimic's step 4 hour, beside N4a's control,
+  is DF8's first rung's companion. Next: DF2, the pose command's adjoint.

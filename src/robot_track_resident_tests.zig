@@ -28,6 +28,7 @@ const zn = @import("zn");
 const kit_tests = @import("robot_latent_kit_tests.zig");
 const compute_host = @import("compute_host.zig");
 const resident = @import("robot_track_resident.zig");
+const track_gradient = @import("robot_track_gradient.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const lab = @import("robot_lab.zig");
 const robot_geno = @import("robot_geno.zig");
@@ -6834,4 +6835,174 @@ test "robot_track_resident: the condition's backward - the goal and state, back 
     });
     try expect(smallest_slope > 0.1);
     try expect(worst_share < 1.0e-3);
+}
+
+test "robot_track_resident: the simulator's gradient with its critic - the ends valued by it, the gradient its slope" {
+    // The simulator's gradient's learner (four of Geno on the dance, rounds of four decisions, three regression steps)
+    // with its critic on (`SimulatorGradient.critic`; a small one, 32 then 16, at a rate that gives it a shape in a few
+    // rounds). Three rounds; checked:
+    //
+    //     the rounds     no walk back failed, no critic's round; no end's numbers not finite
+    //     the start      the first round's ends valued at the window's constant: a fresh critic is that constant
+    //     the fit        each round's on every row of the window, its losses finite
+    //     the ends       each character's condition where the window ended is the one the policy reads there
+    //                    (`Resident.features`)
+    //     the gradient   character 0's value's gradient in its positions, along their tangents, and its velocities
+    //                    (`resident.SimulatorCritic.endValues`), against central differences of the critic's value of
+    //                    its condition along random directions: through the features, the critic and the tree - the
+    //                    critic first given a shape, fit to values drawn at random. f32 through a ceiling of 294: the
+    //                    bar is a hundredth of the slope
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    const fleet: *track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 4,
+        .capacity = 32,
+        .decide_every = 2,
+        .limb_stiffness = true,
+    });
+    defer fleet.deinit();
+    const feature_count: usize = track.localSize(fleet.m.body_count);
+    const normaliser_numbers: []f32 = try gpa.alloc(f32, 2 * feature_count);
+    defer gpa.free(normaliser_numbers);
+    const mean: []f32 = normaliser_numbers[0..feature_count];
+    const spread: []f32 = normaliser_numbers[feature_count..];
+    @memset(mean, 0.0);
+    @memset(spread, 1.0);
+    var host: compute_host.Compute(zn_mlp) = .initCpu();
+    const critic_options: @FieldType(resident.SimulatorGradient, "critic_options") = .{
+        .hidden_widths = .{ 32, 16 },
+        .learning_rate = 3.0e-3,
+    };
+    const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
+        .rows = 8,
+        .window = 2,
+        .hidden = 16,
+        .policy_hidden = 32,
+        .collect = 4,
+        .simulator_gradient = .{
+            .enabled = true,
+            .regression_steps = 3,
+            .critic = true,
+            .critic_options = critic_options,
+        },
+    });
+    defer learner.deinit();
+    host.element_count = @max(learner.data.end, learner.kit.param_count + learner.kit.policy_count);
+    const teacher: *resident.SimulatorTeacher = learner.simulator_teacher orelse return error.NoTeacher;
+    const window_critic: *resident.SimulatorCritic = teacher.critic orelse return error.NoCritic;
+    for (0..3) |round| {
+        learner.simulateAndTrain();
+        // The rounds and the fit.
+        try expectEqual(@as(u64, 0), teacher.failed_backwards);
+        try expectEqual(@as(u64, 0), window_critic.failed_rounds);
+        try expectEqual(@as(u64, 0), window_critic.nonfinite_ends);
+        try expectEqual(@as(u32, @intCast(teacher.window.rowCount())), window_critic.fit.rows_used);
+        try expect(isFinite(window_critic.fit.first_loss) and isFinite(window_critic.fit.last_loss));
+        // The first round's ends: a fresh critic is the window's constant.
+        if (round == 0) {
+            try expectApproxEqAbs(teacher.statistics.alive_value, window_critic.mean_end_value, 1.0e-3);
+        }
+    }
+    // The ends: each character's condition as the policy reads it where it stands.
+    const condition_width: usize = teacher.window.sizes.condition_width;
+    const goal_width: usize = learner.host.goal.len;
+    for (0..fleet.options.envs) |character| {
+        learner.features(character);
+        const condition: []const f32 = window_critic.end_conditions[character * condition_width ..][0..condition_width];
+        try expect(eql(f32, condition[0..goal_width], learner.host.goal));
+        try expect(eql(f32, condition[goal_width..], learner.host.z));
+    }
+    // The gradient. Three rounds leave V nearly flat; fit to a value drawn at random for each of the window's rows,
+    // it has a shape whose slope differences can read. Character 0 brought forward-current where it stands, its end
+    // valued again.
+    var prng: Random.DefaultPrng = .init(71);
+    const random: Random = prng.random();
+    const drawn_targets: []f32 = try gpa.alloc(f32, teacher.window.rowCount());
+    defer gpa.free(drawn_targets);
+    const ceiling: f32 = window_critic.critic.ceiling;
+    for (drawn_targets) |*target| {
+        target.* = ceiling * (0.3 + 0.6 * random.float(f32));
+    }
+    for (0..20) |_| {
+        _ = try window_critic.critic.fit(teacher.window.conditions, drawn_targets, random);
+    }
+    const d: *rbt.Data = &fleet.data[0];
+    d.stage = .stale;
+    rbt.forward(m, d);
+    const end_values: track_gradient.EndValues = learner.criticEndValues(teacher, window_critic) orelse
+        return error.CriticFailed;
+    const dof_count: usize = m.dof_count;
+    const position_bar: []const f32 = end_values.positions[0..dof_count];
+    const velocity_bar: []const f32 = end_values.velocities[0..dof_count];
+    const end_rows: usize = fleet.options.envs * condition_width;
+    const work: []f32 = try gpa.alloc(f32, 3 * dof_count + m.coordinate_count + 2 * end_rows);
+    defer gpa.free(work);
+    const position_direction: []f32 = work[0..dof_count];
+    const velocity_direction: []f32 = work[dof_count..][0..dof_count];
+    const kept_velocities: []f32 = work[2 * dof_count ..][0..dof_count];
+    const kept_positions: []f32 = work[3 * dof_count ..][0..m.coordinate_count];
+    const moved_conditions: []f32 = work[3 * dof_count + m.coordinate_count ..][0..end_rows];
+    const moved_gradients: []f32 = work[3 * dof_count + m.coordinate_count + end_rows ..][0..end_rows];
+    var moved_values: [4]f32 = undefined;
+    @memcpy(kept_positions, d.joint_positions);
+    @memcpy(kept_velocities, d.joint_velocities);
+    @memcpy(moved_conditions, window_critic.end_conditions);
+    const step: f32 = 1.0e-2;
+    var worst_share: f64 = 0;
+    var smallest_slope: f64 = floatMax(f64);
+    for (0..3) |_| {
+        for (position_direction, velocity_direction) |*along_positions, *along_velocities| {
+            along_positions.* = random.floatNorm(f32);
+            along_velocities.* = random.floatNorm(f32);
+        }
+        var exact_positions: f64 = 0;
+        var exact_velocities: f64 = 0;
+        for (position_bar, velocity_bar, position_direction, velocity_direction) |p_bar, v_bar, p_along, v_along| {
+            exact_positions += @as(f64, p_bar) * p_along;
+            exact_velocities += @as(f64, v_bar) * v_along;
+        }
+        // The critic's value of character 0's condition, its state moved: each side, positions then velocities.
+        var moved: [4]f64 = undefined;
+        for ([_]f32{ step, -step }, 0..) |signed_step, side| {
+            for (0..2) |moves_velocities| {
+                if (moves_velocities == 0) {
+                    rbt.integratePos(m, d.joint_positions, position_direction, signed_step);
+                } else {
+                    for (d.joint_velocities, kept_velocities, velocity_direction) |*velocity, kept, along| {
+                        velocity.* = kept + signed_step * along;
+                    }
+                }
+                d.stage = .stale;
+                rbt.forward(m, d);
+                learner.features(0);
+                @memcpy(moved_conditions[0..goal_width], learner.host.goal);
+                @memcpy(moved_conditions[goal_width..condition_width], learner.host.z);
+                try window_critic.critic.valuesAndGradients(moved_conditions, &moved_values, moved_gradients);
+                moved[2 * moves_velocities + side] = moved_values[0];
+                @memcpy(d.joint_positions, kept_positions);
+                @memcpy(d.joint_velocities, kept_velocities);
+            }
+        }
+        d.stage = .stale;
+        rbt.forward(m, d);
+        const positions_slope: f64 = (moved[0] - moved[1]) / (2.0 * step);
+        const velocities_slope: f64 = (moved[2] - moved[3]) / (2.0 * step);
+        for ([_][2]f64{ .{ positions_slope, exact_positions }, .{ velocities_slope, exact_velocities } }) |pair| {
+            const scale: f64 = @max(@abs(pair[0]), @abs(pair[1]));
+            smallest_slope = @min(smallest_slope, scale);
+            worst_share = @max(worst_share, @abs(pair[0] - pair[1]) / scale);
+        }
+    }
+    report.print("\n  the critic's end gradient: the smallest slope {d:.3}, the worst difference {e:.2} of it\n", .{
+        smallest_slope,
+        worst_share,
+    });
+    try expect(smallest_slope > 0.1);
+    try expect(worst_share < 1.0e-2);
 }

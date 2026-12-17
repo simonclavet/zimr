@@ -32,6 +32,8 @@ pub const kit_mlp_tests = @import("kit_mlp_tests.zig");
 pub const robot_track = @import("robot_track.zig");
 /// The simulator's gradient as a teacher: a window of the fleet's decisions walked back, clipped, made targets.
 pub const robot_track_gradient = @import("robot_track_gradient.zig");
+/// The critic of the policy's condition: what a state is worth, valuing the window's end for the simulator's gradient.
+pub const robot_critic = @import("robot_critic.zig");
 pub const robot_world = @import("robot_world.zig");
 pub const robot_supertrack = @import("robot_supertrack.zig");
 pub const robot_latent = @import("robot_latent.zig");

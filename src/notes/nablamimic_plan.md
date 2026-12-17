@@ -761,3 +761,19 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   `supertrackConditionBackward`, as the build order above proposed. Not chosen: the kit's XMimic critic with its
   inputs made on the host. dynaflow_plan.md's critic (its 5.7) is this network read with its wider goal; one
   critic, built once, whichever plan reaches it first. Nothing built.
+- Dec 17, late night: D6's STEP 1 BUILT, AND STEP 3 WIRED - in `dynaflow_plan.md`'s DF5 (its journal has the whole
+  entry and the numbers), behind a switch that is off: `SimulatorGradient.critic`. The critic is
+  `robot_critic.ConditionCritic`, a new file: V of the policy's condition, 256-128 normed SiLU, its own Adam, its
+  arithmetic on the HOST with zimrnum - the window, its targets and the road to the joints are host code - behind
+  three calls (`values`, `valuesAndGradients`, `fit`) a kit version can fill for N4. Two things the building found:
+  V = ceiling x (1 - softplus(network)), the ceiling a decision's most tracking over (1 - discount) (5 / 0.017 = 294
+  at SuperMimic's scales), so the network learns an order-one shortfall and can never promise more than a motion
+  could earn; and A FRESH CRITIC IS THE WINDOW's CONSTANT - its head's bias set before its first round so that
+  V = `Window.aliveValue` everywhere, since a fresh network valued Geno's ends at 90 against the constant's 286. In
+  the learner: `SimulatorCritic` beside the teacher, `criticEndValues` (step 3: V and its gradient at each piece's
+  end, through `supertrackConditionBackward` and B5 into `EndValues`), `fitCritic` (step 2's `valueTargets` at
+  lambda 0.95, then the fit). The state file's layout is ZSTSTA37. STEP 4: its first three checks green (the fit
+  on a fixed set; V's input gradient; on Geno, the ends at the constant at the first round, each end's condition
+  the policy's own, the end gradient in the joints against differences - 4.0e-4 of the slope), each with a
+  mutation red; the window's objective with a value at its end was this plan's Dec 9 check. Its hour - beside N4a's
+  control, and one under pushes - is still to run (dynaflow_plan.md's DF8 probe first reads its cost here).

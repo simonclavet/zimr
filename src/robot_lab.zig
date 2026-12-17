@@ -87,6 +87,7 @@ const length3 = zm.length3;
 const Random = std.Random;
 const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
+const robot_critic = @import("robot_critic.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const latent_kit = @import("robot_latent_kit.zig");
 const robot_bmpc = @import("robot_bmpc.zig");
@@ -3501,6 +3502,21 @@ pub const GenoRun = struct {
                 if (!discount_usable) {
                     return "learner.supertrack.policy_discount: below 1 where the simulator's gradient counts " ++
                         "survival";
+                }
+                // The critic's ceiling is a decision's most tracking over (1 - discount) (`robot_critic`'s head).
+                if (teaching.critic) {
+                    const critic_options: robot_critic.Options = teaching.critic_options;
+                    const critic_usable: bool = settings.policy_discount >= 0 and settings.policy_discount < 1 and
+                        critic_options.hidden_widths[0] > 0 and critic_options.hidden_widths[1] > 0 and
+                        critic_options.epochs > 0 and critic_options.minibatches > 0 and
+                        critic_options.learning_rate > 0 and isFinite(critic_options.learning_rate) and
+                        critic_options.gradient_clip > 0 and isFinite(critic_options.gradient_clip) and
+                        critic_options.lambda >= 0 and critic_options.lambda <= 1;
+                    if (!critic_usable) {
+                        return "learner.supertrack.simulator_gradient.critic: a policy_discount in [0, 1); " ++
+                            "critic_options' widths, epochs, minibatches, learning_rate and gradient_clip above 0, " ++
+                            "its lambda in [0, 1]";
+                    }
                 }
             }
             // A device's worlds carry a stiffness per limb in every action and record (`robotgpu.Counts.action_count`).

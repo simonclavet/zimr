@@ -25513,14 +25513,21 @@ fn trainOnSimulatorGradient(self: *Self, teacher: *SimulatorTeacher) void {
         .offsets = self.options.filter,
         .stiffnesses = self.options.stiffness_filter,
     };
-    // No critic yet (nablamimic_plan.md, D6): every piece is valued by the window's constant.
-    const no_critic: ?gradient.EndValues = null;
-    teacher.window.backward(self.fleet, shares, no_critic) catch {
+    // The window's end valued by the critic where there is one (`SimulatorGradient.critic`), and by the
+    // window's constant where there is none or it failed.
+    var end_values: ?gradient.EndValues = null;
+    if (teacher.critic) |window_critic| {
+        end_values = self.criticEndValues(teacher, window_critic);
+    }
+    teacher.window.backward(self.fleet, shares, end_values) catch {
         teacher.failed_backwards += 1;
     };
     teacher.statistics = teacher.window.makeTargets();
     teacher.measures = self.measureSimulatorRound(teacher);
     self.enterPhase(.policy);
+    if (teacher.critic) |window_critic| {
+        self.fitCritic(teacher, window_critic, end_values);
+    }
     for (0..self.options.simulator_gradient.regression_steps) |_| {
         self.trainPolicyOnTargets(teacher);
     }
@@ -40863,6 +40870,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>PolicyObjective</code></td><td>WHAT THE POLICY's LOSS SCORES ITS IMAGINED ROLLOUTS BY (<code>Options.policy_objective</code>).</td></tr>
 <tr><td><code>Options</code></td><td>—</td></tr>
 <tr><td><code>SimulatorTeacher</code></td><td>THE SIMULATOR's GRADIENT's TEACHER IN THE RESIDENT LEARNER (<code>SimulatorGradient</code>): the window, the decision of it the acting is at, one regression batch as the kit's label step reads it, and what the last round found.</td></tr>
+<tr><td><code>SimulatorCritic</code></td><td>THE CRITIC's SIDE OF THE SIMULATOR's TEACHER (<code>SimulatorGradient.critic</code>; <code>robot_critic</code>'s head): the critic, and what a round of it works in (<code>Resident.criticEndValues</code>, <code>Resident.fitCritic</code>):</td></tr>
 <tr><td><code>StateHeader</code></td><td>A state file's first bytes: everything it holds before its options and its numbers.</td></tr>
 <tr><td><code>hasNoPadding</code></td><td>Whether <code>T</code> - an extern struct, and every extern struct inside it, through arrays - has no padding: its fields' sizes add up to its own.</td></tr>
 <tr><td><code>saved_options_at</code></td><td>WHERE A STATE FILE's OPTIONS ARE: straight after its header, every field of <code>Options</code> in the order it declares them (<code>optionByteCount</code>); its numbers straight after them.</td></tr>
