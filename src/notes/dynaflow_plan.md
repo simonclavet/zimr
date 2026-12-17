@@ -1,4 +1,4 @@
-# DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v1 (Dec 17)
+# DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
 STATUS: DRAFT, NOT STARTED. Written on Simon's ask (Dec 17: "Study this paper and zimrnum, zimrrl, our existing robot
 mocap system. Make a plan for implementing dynaflow+ within zimr"). The procedure is claude.md's "MAKE A PLAN": the
@@ -16,7 +16,11 @@ Dec 17): every chunk of a window learns; the paper's first chunk alone is DF9's 
 Dec 17): a critic of the policy's condition at t = 1 - which also answers nablamimic's D6 step 1. D9 DECIDED
 (Simon, Dec 17): the kit's policy network, widened; the skip network if G1 shows the regimes short of room. D10
 DECIDED (Simon, Dec 17): the sampler rolls each Euler step's chunk on the true physics, on a saved copy. ALL TEN
-DECIDED; listed back with the design's defaults (section 8's end) for Simon's agreement before the plan is final.
+DECIDED, and listed back. v2 (Dec 17, evening): Simon answered the listing-back with a Gemini conversation on what
+follows DynaFlow+ ("I am thinking we could immediately include some of these ideas in our plan. Maybe some decisions
+we take now will make this future work easier?") and an ask for the best order of all the work, NablaEngine on the
+device (N3) included, with no GPU to test on soon. Read in section 11; the order in section 12; three new decisions,
+D11 to D13 (section 8), asked one at a time. The plan is final only after them and a second listing-back.
 NOT READ HERE: the twelfth night's results. They are on the laptop and are read with Simon. This plan names what it
 needs from them (G0, section 1) and does not guess them.
 
@@ -29,12 +33,16 @@ HOW TO READ THIS FILE
   6  the stages, each ending in a check that can come out red                            in what order
   7  cost and room                                                                        what it takes
   8  decisions, asked one at a time, recommendation first                                what Simon decides
-  9  risks;  10 not in this plan;  11 the journal
+  9  risks;  10 not in this plan
+  11 after DynaFlow+: the Gemini conversation's ideas, each judged; the foundations F1 to F6   what comes next
+  12 the order of all the work, N3 included, without a GPU                                in what order, overall
+  13 the journal
 
-NAMES. Stages are DF0 to DF12, gates G0 to G5, decisions D1 to D10. A B-number is `robotgpu_plan.md`'s (v6's text in
-`archive/robotgpu_plan_v6.md`), N-numbers and D6-of-nablamimic are `nablamimic_plan.md`'s. Flow time follows the
-paper and the kit (`zn_mlp.flow_path_points`): NOISE AT t = 0, DATA AT t = 1, x_t = (1 - t) x_0 + t x_1. The
-zimrnum_flow page runs the other way (MeanFlow's convention, `examples/zimrnum_flow/exact.zig`); nothing here uses it.
+NAMES. Stages are DF0 to DF14 (and DF0b), gates G0 to G5, decisions D1 to D13, foundations F1 to F6. A B-number
+is `robotgpu_plan.md`'s (v6's text in `archive/robotgpu_plan_v6.md`), N-numbers and D6-of-nablamimic are
+`nablamimic_plan.md`'s. Flow time follows the paper and the kit (`zn_mlp.flow_path_points`): NOISE AT t = 0,
+DATA AT t = 1, x_t = (1 - t) x_0 + t x_1. The zimrnum_flow page runs the other way (MeanFlow's convention,
+`examples/zimrnum_flow/exact.zig`); nothing here uses it.
 
 ## 1. The goal, and what counts as proof
 
@@ -75,8 +83,9 @@ THE PROOF, IN GATES. Each has its bar written before its run.
      feet; pelvis and hands; pelvis): success at least 95% on each, and the keypoints' world error (G-MPKPE) at most
      twice the dense tracker's on the same clips.
   G4 THE TWO SCALING TRICKS MATTER HERE TOO (after DF9). With the value tail removed, and separately with window
-     continuation removed, the tracking success falls - the paper's Table I in our numbers. If neither matters on the
-     minute, the plan says so, and the next stage keeps whichever costs less.
+     continuation removed, the tracking success falls - the paper's Table I in our numbers; once the data ladder
+     reaches the takes, on the held take too, where the paper's fall is steepest (67.5% to 17.5% and 0%). If neither
+     matters on the minute, the plan says so, and the next stage keeps whichever costs less.
   G5 ON THE DEVICE, ON THE TAKES (after N3 and DF11): the 14 takes, 1,024 characters, G1 to G3 again on held clips.
 
 ## 2. The two papers, read
@@ -113,7 +122,9 @@ THE PROOF, IN GATES. Each has its bar written before its run.
   TRAINING SCALE. BONES-SEED (264 h), LAFAN1 held out; 2 days on one RTX PRO 6000; one checkpoint for everything.
   RESULTS WORTH KEEPING AS BARS.
     Tracking (25% of BONES-SEED, 65.9 h): success 99.85%, MPJPE 14.0 mm, G-MPJPE 30.1 mm. Without the value tail
-      97.58% / 19.0 / 449.7; without continuation 33.90% / 81.6 / 202.5. LAFAN1 unseen: 67.5%, 30.5 mm, 85.2 mm.
+      97.58% / 19.0 / 449.7; without continuation 33.90% / 81.6 / 202.5. LAFAN1 unseen: 67.5%, 30.5 mm, 85.2 mm;
+      without the value tail 17.5% / 37.1 / 563.3; without continuation 0.0% / 112.2 / 266.0 - on unseen motion
+      the two tricks are the whole difference.
     Failure: base height or tilt more than 0.35 m or 60 degrees from the reference.
     Unconditional (1,000 rollouts of 20 s from standing, with and without a 3 m/s pelvis push at 4 s): survives 99.8%
       perturbed; coverage about 0.25 and density about 0.35 at 5 Euler steps; at 1 step coverage near 0, density
@@ -446,6 +457,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       K = 5 both ways appear, each in at least 30% of 200 samples; with K = 1 one blurred way through the middle (the
       mean - shown red against the disc). MUTATIONS: the squared term swapped for exp(-error) - the two ways' shares
       leave 30-70%; the velocity's (1 - t) dropped - the samples leave the takes.
+  DF0b THE IDEAS ON THE TOY (11.4, D11): the shortcut's one jump, the ramp and the rolling sampler, surprise, the
+      flow time's draws - each with its claim, each able to come out red. A red one keeps its slot, loses its stage.
   DF1 THE CHUNK's SPACE ON GENO (robot_dynaflow.zig). X_1 from the clock, X1-hat from the simulated states, the squared
       term and its gradient to the bodies, then the joints (B5). CHECK: X_1's first block equals today's goal to the
       bit; the term's gradient against central differences on Geno on the dance (D6's test form, 5e-3); a mutation
@@ -484,6 +497,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       there. CHECK: device against twin, as every kernel. Then G5: the 14 takes, 1,024 characters, one held out.
   DF12 THE TUTORIAL. robot-mocap 11.19, "One policy that tracks and generates": the two regimes, the squared error's
       reason (2.4), the chunk, the window, the sampler's three modes, with the folds `doc_folds` checks.
+  DF13 ONE STEP ON GENO (after G2; 11.2a). The trained policy fine-tuned with d drawn, the shortcut's target through
+      F3, the sampler's one jump. CHECK: coverage at one jump at least 0.8 times the K = 5 sampler's, never below the
+      one-step mean's; G2's push test passed again; the physics a chunk counted (a fifth of K = 5's).
+  DF14 THE ROLLING SAMPLER (after G2; 11.2c, h, i). E < H decisions played a call, warm starts, the ramp, K chosen by
+      surprise. CHECK: over 200 generated rollouts, the mode switches at seams counted against fresh noise each
+      chunk (fewer, or the stage is dropped); a push's recovery as G2's; in the lab, Simon's eye.
 
 ## 7. Cost and room
 
@@ -542,6 +561,19 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      chunk rolled on a saved copy of the character (`rbt.State.save` and `restore`, the filter's state and the warm
      start with it; `copy_world_state` on the device), K = 5 by default (5.8). Not chosen: the world model; one
      Euler step only (kept as the sampler's K = 1 setting, the conditional mean, and G2's comparison).
+  D11 THE IDEAS AFTER DYNAFLOW+ (section 11) - OPEN. Recommended: (a) the foundations F1 to F6 in the first Geno
+     code; the YES ideas tried on the toy first (DF0b); their Geno stages (DF13, DF14) after G2. Not recommended:
+     (b) the ideas noted only (section 10) and section 5 as it is - the least now, but each idea later costs a new
+     file format and a policy retrained from nothing; (c) the shortcut in the design from the start - one step
+     sooner, but untried even on the toy, and a second unknown beside G1's (the regimes competing).
+  D12 THE ORDER, AND WHO BUILDS N3 (12.3) - OPEN. Recommended: (a) 12.3's phases - the toy, the critic and DF2;
+     DynaFlow+ on the CPU fleet to G1; N3 and N4 written here while its runs go, checked on lavapipe; the GPU's
+     parts when the GPU is back - with N3 and N4 built in this session and said so in nablamimic_plan.md first.
+     Not recommended: (b) N3 first, then DynaFlow+ - the foundation sooner, but no evidence of anything until the
+     GPU is back; (c) DynaFlow+ only here, N3 left to the main plan's session.
+  D13 RUNS IN THIS CONTAINER BEFORE G0 (12.4) - OPEN. Recommended: (a) G0 gates DF9 and after; DF8's rungs run here,
+     G1 counted in decisions, N4a's control rerun here - after a ten-minute probe of the pace. Not recommended: (b)
+     as written, DF8 waits for the twelfth night's reading; (c) DF8 on the laptop when it is back, nothing run here.
   Decided in the design unless Simon objects (listed back with the rest): the six sites at 4 decisions ahead and
   their drops (4.10); t ~ U(0, 1) and t0 = 0.99 (4.11); N4a's exploration (4.12); the data ladder - the minute,
   then the eight takes in assets/lafan1, then the 14 with one held out (dance2 as the "unseen" clip, the paper's
@@ -572,10 +604,177 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   Terrain and depth (the paper's PARC policy); the real robot; a DiT (D9's (c), only if shown needed); BONES-SEED;
   get-ups from lies the takes do not hold (B717's question - DynaFlow+ generates what the data has; the get-up
   take's lies are all face up, B562); guidance at sampling time (classifier-free guidance's weight on the condition -
-  a cheap later addition, since the condition already drops); the mean flow's one jump for the sampler (B719: the
-  paper's K = 5 first).
+  a cheap later addition, since the condition already drops); the mean flow's one jump for the sampler (B719) -
+  replaced by the shortcut (11.2a, DF13), whose loss needs no derivative through the physics. From section 11: a
+  learned world model in the gradient or in the sampler (11.2b); a world model fitted to the exact gradient's
+  vector-Jacobian products (11.2b' - nablamimic's world-model line, a brainstorm item there if Simon wants it);
+  asynchronous chunks and a reflex network (11.2d); the Laguerre basis and a flow in action coefficients (11.2j) -
+  and, if chunks ever reach 8 decisions or more, a uniform B-spline as the actions' basis.
 
-## 11. Journal
+## 11. After DynaFlow+ - Simon's Gemini conversation, read against our stack (v2, Dec 17)
+
+11.1 WHAT IT IS. Simon's conversation with Gemini, Dec 15 to 17 ("Humanoid Control Papers", shared as
+  gemini.google.com/share/9b9792ceb26a6c1d7817d6ea08d26ad8), read whole. Five turns: the month's papers; a tutorial
+  of DynaFlow+ and ideas to make it faster; "DynaFlow++", a paper of those ideas; a multi-resolution version (a
+  log-spaced horizon, exact physics near and a learned model far, a noise ramp along the horizon, a 25 Hz planner
+  over a 250 Hz reflex network, a step count chosen by surprise); and a "simpler and more powerful" one (a Laguerre
+  basis for the actions, the flow in its coefficients, 40 ms of physics), with four failure modes of its own. Its
+  facts, checked on Dec 17: DIRECT (arXiv 2612.22772) and SHADOW (2612.18505) exist as cited; its ablation numbers
+  (17.5% without the value tail, 0.0% without continuation) are the paper's LAFAN1 column, which 2.1 had left out -
+  added there, and to G4. Its speed-ups are proposals: none is measured, and its "6.5x" and "1.1 evaluations" are
+  guesses.
+
+11.2 EACH IDEA, AND ITS VERDICT ON OUR STACK. Three facts about our stack decide most of them. Geno is SIMULATED:
+  the true physics is at hand wherever he plays, and there is no motor latency. Our gradient is the EXACT adjoint,
+  already measured against a learned model's on this task (N2: median cosine 0.59 at one decision, 0.15 at twenty;
+  SHADOW reports the same shape, 0.48 to 0.12 over 16 steps). And Geno is an ANIMATION: a generated motion that
+  changes its mind at every chunk's seam, every 0.1 s, is seen.
+  a. ONE-STEP GENERATION BY A SHORTCUT (a step size d among the policy's inputs; a jump of 2d trained to land where
+     two jumps of d of the slow average land) - YES, after G2; its input slot now (F2). In x-prediction through
+     physics its loss is OUR squared term with another target: the student's chunk rolled, against X1* = X_t +
+     (1 - t) (X'' - X_t) / (2d), X'' the end of the two half-jumps (each a chunk rolled on a saved copy, as D10's
+     sampler rolls one). So it reuses the objective whole (F3). It takes the sampler from K = 5 look-aheads a chunk
+     to none: a fifth of the physics, for every generated character on a page. NOT MEANFLOW: its identity needs
+     X1-hat's derivative along t, which runs FORWARD through the physics - a tangent model we do not have (ours is
+     the adjoint, reverse); the kit's directional derivative (KM1) covers the network alone. DIRECT gets its one
+     step another way (distribution matching after training).
+  b. A LEARNED WORLD MODEL IN THE GRADIENT (85% of the steps, the exact physics in the rest) - NO: N2 measured that
+     trade on our task, and the exact gradient won (N4a). In the sampler's middle steps - not needed: the true
+     physics is there (D10), and (a) removes the middle steps.
+  b'. A WORLD MODEL FITTED TO THE EXACT GRADIENT (its Jacobian matched along random directions) - a good idea that
+     only an exact adjoint makes cheap: every window's backward already gives the vector-Jacobian products. It
+     belongs to nablamimic's world-model line, not here (section 10).
+  c. WARM-STARTED RE-NOISING (the last chunk's motion shifted, noised back to a t_warm, one jump) - YES as a sampler
+     setting, after G2. Our chunk is played whole (5.3), so there is nothing to shift unless the call reaches past
+     what is played: it needs E < H decisions played a call, then the next call (F4); training is unchanged. Its
+     worth here is the seams: a gait chosen afresh every chunk is visible; a warm start keeps it.
+  d. ASYNCHRONOUS CHUNKS, A 25 HZ PLANNER OVER A 250 HZ REFLEX NETWORK - NO: a real robot's latency. Geno's
+     decisions are the physics' own; the filter and the servo are his reflexes.
+  e. A LOGIT-NORMAL FLOW TIME (its mass in 0.3 to 0.85) - NO as the default. It rests on "tracking is nearly solved
+     near t = 1"; the paper's ablations say tracking is where the hard part is (LAFAN1 unseen: 17.5% without the
+     value tail, 0% without continuation). It would starve the regime G1 judges. The draw becomes a named
+     distribution (F6) - uniform, a tracking share (4.11), logit-normal - and logit-normal one DF9 line at most.
+  f. THE GRADIENT CUT AT EVERY CHUNK's SEAM, THE CRITIC CARRYING THE REST - we have it: it is n = 1 with D8's
+     critic at every seam. A DF9 ablation line beside n = 4; the twelfth night's windows of 16 and 64 say the rest.
+  g. A LOG-SPACED HORIZON (tokens from 20 to 640 ms) - half yes. Scoring far tokens needs physics to 640 ms under
+     coarse actions, which is the learned model again (b). But our window already rolls 12 decisions on the true
+     physics and the critic sees past them: the far FUTURE is in the objective. What the policy lacks is SIGHT of
+     the far reference while it tracks. So the condition's keypoints take a list of times ahead (F5) - 4 decisions
+     now; coarse far ones (8 and 16, say) later, under the same per-site mask: anticipation for tracking (a jump
+     coming), nothing changed for generation.
+  h. A NOISE RAMP ALONG THE CHUNK (each decision its own flow time, the near ones cleaner - Diffusion Forcing's) -
+     YES, as a slot now (F1) and a trial on the toy. With a flow time per decision, the shared t is the case all
+     equal, and three uses open: the ramp; rolling denoising when a call plays part of its chunk (c); inpainting (a
+     decision held at t = 1 is a decision fixed). 2.4 survives: the squared error still makes X1-hat the reachable
+     motion nearest E[X_1 | the noised chunk, its times, s, c].
+  i. A STEP COUNT CHOSEN BY SURPRISE (how far the last call's predicted states missed the ones reached) - YES, later,
+     and simpler here than on a robot: Geno's physics is deterministic and the look-ahead ran it exactly, so the
+     surprise is zero unless something pushed him. A free push detector: fresh noise and K steps after a push, one
+     warm jump otherwise. A sampler setting after (c), and a measure for the lab (F4 keeps the last X1-hat).
+  j. THE LAGUERRE BASIS, THE FLOW IN ITS COEFFICIENTS, 40 MS OF PHYSICS - NO: one fatal reason and three smaller.
+     FATAL: tracking at t near 1 feeds the policy the clean X_1. Mocap gives STATES, so in state space X_1 is known;
+     in coefficient space X_1 is the actions that would track - unknown without another tracker, which is the
+     two-stage pipeline DynaFlow+ removes. The conversation's own fix for its failure mode 4 puts the states and the
+     physics back in the loss: DynaFlow again, with a basis on its actions. SMALLER: (1) its shift matrix is right
+     (checked: the generator -alpha [1 0 0 0; 2 1 0 0; 2 2 1 0; 2 2 2 1] to 1e-8, the shift exact), but the basis
+     is nearly blind where it claims to be sharp - at alpha = 7 its evaluation matrix over the executed 40 ms (8
+     substeps) has condition 10,700 (singular values 12.5, 3.5, 0.12, 0.0012), against 1.5 over 640 ms; that is its
+     failure mode 1, and it contradicts its "high-frequency wiggle packed into 0 to 40 ms". (2) A curve evaluated at
+     1,000 Hz is interpolation, not the feedback the reflex network gave. (3) Our action filter is already the
+     first-class smoothing. If chunks ever grow long (H of 8 or more), the action basis to use is a uniform B-spline
+     with knots a decision apart: local, nothing decaying to fix, and shifted exactly by dropping a coefficient
+     (section 10).
+
+11.3 THE FOUNDATIONS - CHEAP NOW, DEAR LATER (D11). Each is a slot or a parameter in code that DF1 to DF7 write
+  anyway. At its default the design is section 5's; without it, each idea above would later mean a new policy file
+  format, a policy retrained from nothing, or a second sampler.
+  F1 A FLOW TIME PER DECISION: the policy reads H time encodings (H x 6 numbers, 18 at H = 3, against 6), all equal
+     while the window shares one t (5.4). Opens (h), (c) and inpainting.
+  F2 A STEP SIZE d AMONG THE POLICY's INPUTS: its encoding (6 numbers), held at d = 0 - the instantaneous flow - until
+     DF13. Opens (a) without a new file format.
+  F3 THE SQUARED TERM's TARGET A PARAMETER: the reference's chunk X_1 by default, any chunk in its place (the
+     shortcut's X1*). One argument of DF4's objective.
+  F4 ONE SAMPLER FOR EVERY MODE: `chunk(state, start, times, jumps, played)` - the start (noise, the reference, or the
+     last chunk shifted), a time per decision, the jumps (K equal steps, or one jump of a given size), the decisions
+     played (E, H by default) - keeping the last X1-hat. Tracking, generation, warm starts, rolling and surprise are
+     its settings, not new code.
+  F5 THE CONDITION's TIMES AHEAD A LIST: [4 decisions] now (4.10).
+  F6 THE FLOW TIME's DRAW A NAMED DISTRIBUTION: uniform now; the tracking share (4.11); logit-normal.
+  THE COST: about 18 more policy inputs (1,698 to about 1,716), an argument, a signature. None changes what DF8
+  trains: at their defaults the six are off or equal, and DF3's check (H = 1, t = 1 acts as today's policy, to the
+  bit) holds with the new inputs' weights at zero.
+
+11.4 THE TOY FIRST (DF0b). Every YES above is tried on DF0's toy before any Geno stage depends on it - minutes a
+  trial, each with a claim that can come out red:
+  * THE SHORTCUT: with d trained, ONE jump from noise reaches both ways round the disc, each in at least 30% of 200
+    samples (K = 1 without it gives the blurred middle - DF0's own check).
+  * THE RAMP AND THE ROLLING SAMPLER: chunks of 4 played 2 at a time and warm-started; over 200 rollouts of 4 s the
+    chosen way switches mid-motion in fewer than half as many rollouts as with fresh noise each chunk.
+  * SURPRISE: a push mid-rollout raises the surprise above every unpushed call's, and the K it then chooses brings the
+    point back onto a take.
+  * THE DRAW: uniform, tracking share and logit-normal at equal steps - tracking error at t0 = 0.99 and the two ways'
+    shares. Read, not gated.
+  A trial red on the toy keeps its slot (it costs nothing) and loses its Geno stage until it is understood.
+
+11.5 TWO STAGES AFTER G2 (section 6): DF13, one step on Geno (the shortcut); DF14, the rolling sampler (played E < H,
+  warm starts, the ramp, K by surprise).
+
+## 12. The order of all the work, without a GPU (v2, Dec 17 - D12, D13)
+
+12.1 WHAT CAN BE DONE HERE. This container has 4 cores, 15 GB and lavapipe (Mesa's software Vulkan, `vk-host-test`'s
+  target): every device kernel can be built here and checked against its CPU twin, as every kernel is - its
+  correctness, not its speed. The CPU fleet runs here, at an unmeasured fraction of the laptop's 16 threads (a
+  quarter, guessed - the first thing to measure). What cannot be done here: the device's speed and memory (N3's
+  costs, nablamimic's G2), any night on the device, and the twelfth night's reading (on the laptop, with Simon: G0).
+
+12.2 WHAT DEPENDS ON WHAT.
+  * N3 ports the CPU adjoint to kernels, and should port the FINAL one: the pose command's adjoint (DF2) first, so
+    the device's adjoint is written once.
+  * The critic is one network for both plans (D8); N4a's learner can read it the day it exists, in place of the
+    constant alive value.
+  * DF1 to DF7 need nothing from N3; DF8 needs the CPU fleet only; DF9 needs hours the CPU fleet may not have (9's
+    pace risk); DF11 and G5 need N3 and the GPU.
+  * Every idea of section 11 needs G2 first (generation working at K = 5) - except its slots (F1 to F6), which go in
+    as DF1 to DF7 are written, and its trials on the toy (DF0b).
+
+12.3 THE ORDER PROPOSED (D12): evidence as soon as it can come; the device's foundation laid while the CPU runs;
+  nothing waiting on the GPU that need not.
+  PHASE 1 - THE REFERENCES AND THE SHARED PIECES (CPU, here)
+    1. DF0 and DF0b: the toy, and section 11's ideas tried on it.
+    2. The critic (DF5, nablamimic's D6 step 1), and N4a's learner reading its value at the window's end.
+    3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it.
+  PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
+    4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13).
+  PHASE 3 - N3 WITHOUT A GPU (here, written while phase 2's runs go)
+    5. N3a: the CPU adjoint recast in the device's shapes - per body, per row, per degree of freedom, the way
+       robotgpu.zig's forward kernels call robot.zig - with `stepBackward` a loop over the pieces, bit for bit against
+       today's N1 (the code as it stands is the oracle).
+    6. N3b: the record written by the forward kernels (3.3's 330 floats a step), the backward kernels and their twin,
+       in both forms (factors kept, recomputed): bit for bit against N3a on the twin, and run on lavapipe here.
+    7. N4's device learner, checked the same way - with the chunked window and the critic in it from the start
+       (DF11's code), so the two plans' device learners are one.
+  PHASE 4 - WITH SIMON AND HIS GPU: the twelfth night read (G0); N3's cost and memory on the 5060 (nablamimic's G2);
+    DF9's night; nablamimic's N5; DF11's speed and G5.
+  PHASE 5 - AFTER G2: DF13 and DF14, DF10's dials for them; DF12's chapter as each part settles.
+  WHY NOT N3 FIRST: N3's worth is speed, and speed cannot be read until the GPU is back; G1 (does one policy track as
+  well as N4a?) can be answered on the CPU, here. In this order N3 is finished, checked and waiting when the GPU
+  returns, and DF8's runs - hours on 4 cores - cost no time: N3 is written beside them. WHY THE TOY FIRST: it
+  settles which slots the Geno code needs and gives every later check a reference.
+  WHO: N3 and N4 are nablamimic's stages, in shared files (robot.zig, robotgpu.zig, robotgpu_host.zig), and D1
+  expects another session on the main plan. If this session builds them, that is written in nablamimic_plan.md's
+  journal before the first line, so the other does not; and 5.13's rules hold for them too - new kernels in new
+  sections, nothing renamed, the device's digits unmoved with the adjoint off.
+
+12.4 THE RUNS HERE BEFORE THE TWELFTH NIGHT IS READ (D13). As written, G0 gates DF8 on the twelfth night, which waits
+  for the laptop. But G0 asks whether the exact gradient SCALES (the 14 takes) and HOLDS under pushes - DF9's
+  questions, not those of an hour on the minute, where N4a already reached SuperMimic's success. Proposed: G0 gates
+  DF9 and after; DF8's rungs run here, G1's bar counted in DECISIONS - N4a's 17 minutes were about 3.1 million, so
+  the bar is about 4.6 million - with N4a's control run again here on the same seeds, so both share a machine.
+  Minutes are not compared (a build beside a run moves them). First a ten-minute probe: does N4a's learner run here
+  at a useful pace (the policy's forward on the host, the regression on the kit - lavapipe here)? If not, DF8 waits
+  for the laptop, and the order loses only that.
+
+## 13. Journal
 
 - Dec 17: written from the two papers (DynaFlow+, arXiv 2612.22298v1, read whole; DynaFlow, arXiv 2509.19804v3, read
   whole) and the code: nablamimic's plan and journal (N0 to N4a, D6's pieces), robotgpu_plan.md's sections 1 to 3 and
@@ -609,3 +808,13 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   evidence. D10 next.
 - Dec 17: D10 ASKED AND DECIDED (Simon: "True physics on a copy"): exact, and it already replays to the bit (N0).
   All ten decided; listed back for agreement with the four defaults section 8 names.
+- Dec 17, evening: v2 - SIMON's GEMINI CONVERSATION READ, AND THE ORDER OF ALL THE WORK. Simon's answer to the
+  listing-back: "Read this conversation about what we might want to do after dynaflow+. Discuss. I am thinking we
+  could immediately include some of these ideas in our plan. Maybe some decisions we take now will make this future
+  work easier?. Now my goal will be to also maybe do here some parts of the main plan, like nablaengine on gpu...
+  lets find the best order for all this work. I will not be able to test on gpu soon. But i would like to prepare
+  the foundations for all this". The share page needed four hosts allowed in the environment (Simon approved each)
+  and a headless browser. Read whole; its two papers and its ablation numbers checked (11.1); each idea judged on
+  our stack (11.2), the Laguerre basis's claims checked numerically; six foundations (11.3), toy trials first
+  (DF0b), two stages after G2 (DF13, DF14); the order (section 12). The paper's LAFAN1 ablation column added to 2.1
+  and G4. D11 to D13 to be asked one at a time; nothing built.
