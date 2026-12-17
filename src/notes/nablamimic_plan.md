@@ -806,3 +806,12 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   field and its allocation; nothing else moved). Why: a term whose value is in a row's tracking but whose gradient is
   in the choices themselves - DynaFlow+'s choice rate - must be weighed as the walk back weighs the rest, after it.
   N4a's action-rate price, the day it comes, can use the same.
+
+- Dec 17, night (from dynaflow_plan.md, DF8): DynaFlow+'s learner IN THE TRAINER, by addition behind its own switch.
+  robot_lab.zig: `SuperTrackLearner.dynaflow` (`robot_dynaflow_trainer.Recipe`, off by default) and its import; the
+  comptime check of the recipe's fields names it among the trainer's own beside `start_from` (the one in-place edit,
+  one word); `GenoRun.problem` refuses it without the simulator's gradient or with that teacher's critic.
+  tools/geno_trainer.zig: three aliases; a section before `runSuperTrack` (`sayDynaFlowJudgement`, `judgeDynaFlow`,
+  `runDynaFlow`); and in `runSuperTrack`, after the normaliser, a branch to `runDynaFlow` where the switch is on - the
+  same fleet, clips and normaliser, nothing of SuperTrack's learner made. src/zimr.zig: one export. With the switch off
+  nothing a run does moves; the run files gain one field at its default.

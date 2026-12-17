@@ -15,6 +15,7 @@ const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const gradient = @import("robot_track_gradient.zig");
 const learner = @import("robot_dynaflow_learner.zig");
+const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const compute_host = @import("compute_host.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const zn = @import("zn");
@@ -1553,6 +1554,51 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     try expect(judgement.watched_steps > 0);
     report.print("\n  DF8 actor: the sampler's chunks to the bit, {d:.4} at most; judged: {d} of {d} at the end, " ++
         "{d} steps", .{ largest_first, judgement.reached_end, judgement.starts, judgement.watched_steps });
+}
+
+test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a's places (DF8)" {
+    // Every shared number distinct from the others, so that one in another's place shows. The window: N4a's 32
+    // decisions at H = 3 are 11 chunks (33 decisions), at H = 1 32 chunks, and a recipe's own count wins. The slow
+    // average's keep a round: the decay an update to the power of the 8 regression steps, 0.995^8 = 0.9606930. The
+    // judge's actor: the recipe's t0 and steps, the learner's filter, times ahead and seed.
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = 32,
+        .policy_hidden = 512,
+        .rows = 1024,
+        .policy_rate = 2.8e-4,
+        .policy_average_decay = 0.995,
+        .sigma = 0.11,
+        .filter = 0.25,
+        .stiffness_filter = 0.5,
+        .policy_discount = 0.983,
+        .clip_ratio = 3.5,
+        .target_step = 0.08,
+        .counts_survival = true,
+        .regression_steps = 8,
+        .root_target = true,
+        .seed = 77,
+    };
+    const chunked: learner.Options = dynaflow_trainer.learnerOptions(.{ .enabled = true }, shared);
+    try expect(chunked.chunk_decisions == 3 and chunked.window_chunks == 11);
+    const single: learner.Options = dynaflow_trainer.learnerOptions(.{ .enabled = true, .chunk_decisions = 1 }, shared);
+    try expect(single.chunk_decisions == 1 and single.window_chunks == 32);
+    const papers: learner.Options = dynaflow_trainer.learnerOptions(.{ .enabled = true, .window_chunks = 4 }, shared);
+    try expect(papers.chunk_decisions == 3 and papers.window_chunks == 4);
+    try expect(@abs(chunked.policy.average_keep - 0.9606930) < 1.0e-6);
+    try expect(chunked.policy.hidden == 512 and chunked.policy.rows == 1024 and chunked.policy.rate == 2.8e-4);
+    try expect(chunked.policy.seed == 77 and chunked.seed == 77);
+    try expect(chunked.exploration == 0.11 and chunked.filter == 0.25 and chunked.stiffness_filter == 0.5);
+    try expect(chunked.discount == 0.983 and chunked.clip_ratio == 3.5 and chunked.target_step == 0.08);
+    try expect(chunked.counts_survival and chunked.regression_steps == 8);
+    const recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .judge_start_time = 0.9, .judge_steps = 2 };
+    const settings: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, chunked);
+    try expect(settings.sampler.start_time == 0.9 and settings.sampler.steps == 2);
+    try expect(settings.sampler.shares.offsets == 0.25 and settings.sampler.shares.stiffnesses == 0.5);
+    try expectEqualSlices(u32, chunked.times_ahead, settings.times_ahead);
+    try expect(settings.seed == 77);
+    try expect(recipe.problem() == null);
+    const no_chunk: dynaflow_trainer.Recipe = .{ .enabled = true, .chunk_decisions = 0 };
+    try expect(no_chunk.problem() != null);
 }
 
 test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {

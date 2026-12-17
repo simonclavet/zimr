@@ -632,8 +632,24 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       policy as a `track.Actor`, so the judge every policy gets judges it (`ChunkActor.judge`), the sampler now
       on any fleet of the model. CHECKED: on the judge's own fleet, two characters, the first action, the
       chunk's seam and an episode begun again, each the sampler's chunk through the filter to the bit; a whole
-      judgement from two starts. MUTATED, red: the fresh episode's reset dropped. Left: the trainer's learner
-      kind for rungs (2) and (3) (the journal's DF8 entry), and rung (1)'s recipe.
+      judgement from two starts. MUTATED, red: the fresh episode's reset dropped.
+      THE TRAINER's MODE BUILT Dec 17, night (robot_dynaflow_trainer.zig): a SuperTrack recipe's `dynaflow`
+      switch trains the chunk learner on the run's own fleet - its clips, characters, task, restarts and threads
+      made as SuperTrack's - every number the two learners share read from the recipe as N4a reads it
+      (`Shared`: the policy's width, rate and average, sigma, the filter, the discount, the clip, PODS's step,
+      the regression's steps, the root target, the seed), its window N4a's 32 decisions rounded up to whole
+      chunks (33 at H = 3; D4's 4 chunks an ablation); judged as N4a is - each clip from a start every second and
+      whole from frame 1, N4a's task, its lines and judge.csv in N4a's form, SuperMimic's success read from that
+      file by N4a's rule - the chunk policy's slow average acting through `ChunkActor` at t0 = 0.99 on a fleet
+      deciding as it trained. CHECKED by hand: a recipe's numbers reach the learner in N4a's places. RUNG (1)
+      WAITS: N4a's teacher and the chunk learner both refuse a fleet commanded by pose (their asserts), though
+      DF2's adjoint is in `decisionBackward` - lifting them, with a recipe field for the fleet's command, is rung
+      (1)'s work; until then rungs (2) and (3) run as trackers, beside the control directly. Known differences
+      beside the learner: the chunk policy is regressed by the kit's Adam alone (N4a's has Muon and its clips);
+      its average follows once a round, without N4a's warm-up. ITS DRY RUN found a readback only the twin had:
+      `KitMlp.trainStep` reads its loss with `readLatest`, empty on a device until an earlier submission's copy
+      lands - NoReadback at the first round on lavapipe, which the twin's tests never see. The regression now
+      asks for its loss, and at the round's last step its weights, by request, and waits (`requestRange`).
   DF9 THE NIGHT (G2, G3, G4). From scratch on the minute, 8 hours: the run, and its ablations at equal rounds -
       no value tail, no continuation, the first chunk alone (the paper's), the update straight through the network
       (the paper's), H = 5. Read: generation from standing, the push at 3 m/s, the sparse points. GATES G2 to G4.
@@ -1314,3 +1330,20 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   the bit; then a whole judgement from two starts near the clip's end, both reaching it. MUTATED, red: the fresh
   episode's reset dropped (the restart's actions differ). Next: DF8's rungs need the DynaFlow+ learner in the
   trainer, beside the resident learner N4a is a mode of.
+
+- Dec 17, night: THE TRAINER's DYNAFLOW+ MODE, AND RUNG 3 BEGUN. `robot_dynaflow_trainer.zig` (new): a SuperTrack
+  recipe's `dynaflow` switch (`Recipe`) hands the run - its fleet, clips, characters, restarts and threads made as
+  SuperTrack's - to the chunk learner (`Run`), every number the two learners share read where N4a reads it
+  (`Shared`, `learnerOptions`: the window N4a's 32 decisions rounded up to whole chunks, the average's keep the
+  per-update decay to the power of the regression's steps); judged as N4a is (`judgeClip`: starts every second and
+  the whole clip, N4a's lines and judge.csv rows, SuperMimic's success by N4a's rule from that file). geno_trainer
+  gains `runDynaFlow` beside `runSuperTrack`, which calls it when the switch is on; robot_lab.zig gains the
+  recipe's field and its refusal without the simulator's gradient - by addition, written in both journals.
+  CHECKED: a recipe's numbers reach the learner in N4a's places (robot_dynaflow_tests.zig); MUTATED, red: the
+  window's chunks rounded down. THE DRY RUN FOUND ONE THING: the regression read its loss with `readLatest`, which
+  a device leaves empty until an earlier copy lands - NoReadback at the first round on lavapipe, which the twin
+  never shows; the regression now requests and waits (`ChunkPolicy.regress`). Then the dry run's 8 rounds and its
+  three judgements ran (64 characters: T 3.31 a decision at round 1, 732 chunks, 480 of 2,112 choices clipped).
+  RUNG 3 BEGAN at 21:50 beside the control (geno_runs/df8/03_dynaflow_h3): the control's recipe with the switch on,
+  432 rounds (the ninth judgement, just past G1's bar at 419) or three hours; the two share the 4 cores, so
+  minutes are not compared - rounds and decisions are.

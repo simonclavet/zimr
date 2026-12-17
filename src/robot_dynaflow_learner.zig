@@ -81,6 +81,7 @@ pub fn ChunkPolicy(comptime M: type) type {
     return struct {
         const Self = @This();
         const Network = kit_mlp.KitMlp(M);
+        const Pipe = compute_host.Compute(M);
 
         network: *Network,
         layout: dynaflow.ChunkLayout,
@@ -192,27 +193,37 @@ pub fn ChunkPolicy(comptime M: type) type {
         }
 
         /// ONE STEP OF THE REGRESSION on the kit: `rows` (`PolicySettings.rows`) rows of inputs, each pulled toward
-        /// its row of `targets` by the mean squared error and Adam (`KitMlp.trainStep`). Returns the loss before the
-        /// step. With `last` - the round's last step - the weights come back with it, into the mirror, and the slow
-        /// average takes them in (`average_keep`).
+        /// its row of `targets` by the mean squared error and Adam (`KitMlp.setBatch`, `trainSteps`). Returns the loss
+        /// before the step. With `last` - the round's last step - the weights come back with it, into the mirror and
+        /// the kit's own host copy, and the slow average takes them in (`average_keep`).
+        ///
+        /// Both come back BY REQUEST, waited for (`requestRange`): `KitMlp.trainStep` reads with `readLatest`, which
+        /// on a device hands back nothing until an earlier submission's copy has landed - the twin's tests never see
+        /// that, a device's first round does. The request is the same snapshot on the twin.
         pub fn regress(
             policy: *Self,
             inputs: []const f32,
             targets: []const f32,
             last: bool,
         ) !f32 {
+            const network: *Network = policy.network;
+            network.setBatch(inputs, targets);
+            network.trainSteps(1);
+            var loss: [1]f32 = undefined;
+            var loss_request: Pipe.RangeRequest(.loss) = try network.pipe.requestRange(policy.gpa, .loss, 0, 1);
+            loss_request.wait(&loss);
             if (last) {
-                policy.network.requestParameters();
-            }
-            const loss: f32 = try policy.network.trainStep(inputs, targets);
-            if (last) {
-                @memcpy(policy.mirror, policy.network.parameters());
+                const weight_count: u32 = @intCast(policy.mirror.len);
+                var weights_request: Pipe.RangeRequest(.params) =
+                    try network.pipe.requestRange(policy.gpa, .params, 0, weight_count);
+                weights_request.wait(policy.mirror);
+                @memcpy(network.cpu_params, policy.mirror);
                 const keep: f32 = policy.settings.average_keep;
                 for (policy.average, policy.mirror) |*averaged, trained| {
                     averaged.* = keep * averaged.* + (1 - keep) * trained;
                 }
             }
-            return loss;
+            return loss[0];
         }
 
         /// New weights for the network, the mirror and the average alike (`KitMlp.setParameters`): a policy file's, or

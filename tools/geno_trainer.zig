@@ -162,6 +162,9 @@ const dance = z.robot_dance;
 const track = z.robot_track;
 const track_gradient = z.robot_track_gradient;
 const robot_critic = z.robot_critic;
+const dynaflow_learner = z.robot_dynaflow_learner;
+const dynaflow_trainer = z.robot_dynaflow_trainer;
+const DynaFlowRun = dynaflow_trainer.Run(zn_mlp);
 const ppo_track = z.robot_ppo_track;
 const geno = z.robot_geno;
 const lab = z.robot_lab;
@@ -14768,6 +14771,256 @@ fn sayRunAtStart(
     });
 }
 
+// -------------------------------------------------------------------------------------------------------------------
+// DYNAFLOW+ IN SUPERTRACK's PLACE (dynaflow_plan.md DF8; `z.robot_dynaflow_trainer`): a SuperTrack recipe whose
+// `dynaflow` switch is on trains the chunk learner on its fleet - the run's clips, characters, task, restarts and
+// threads made as SuperTrack's are (`runSuperTrack`, up to the learner) - judged as N4a is judged, its lines and its
+// judge.csv in N4a's form, SuperMimic's success read from that file by the same rule.
+// -------------------------------------------------------------------------------------------------------------------
+
+/// ONE CLIP's JUDGEMENT SAID AND KEPT, as N4a's are (`judgeSuperTrackSnapshot`): its starts' line - the falls, and the
+/// reference lost by Geno's own limits beside them - and its whole clip's, SuperMimic's evaluation and BlinkMimic's
+/// measures; both appended to the judge's log at `iteration` (`lab.JudgeLog`), the whole one labelled "<clip>/whole".
+fn sayDynaFlowJudgement(
+    gpa: Allocator,
+    io: Io,
+    judgements: *ArrayList(u8),
+    iteration: u64,
+    training_minutes: f32,
+    clip_label: []const u8,
+    judged: dynaflow_trainer.ClipJudgement,
+) !void {
+    const judgement: track.Judgement = judged.starts;
+    const whole: track.Judgement = judged.whole;
+    var whole_label_buffer: [80]u8 = undefined;
+    const whole_label: []const u8 = try bufPrint(&whole_label_buffer, "{s}/whole", .{clip_label});
+    try lab.JudgeLog.appendLine(gpa, judgements, iteration, iteration, training_minutes, clip_label, judgement);
+    try lab.JudgeLog.appendLine(gpa, judgements, iteration, iteration, training_minutes, whole_label, whole);
+    const error_seconds: f32 = judgement.meanTimeToFailureError() orelse 0;
+    say(io, "judged at iteration {d}, {s}: falls every {d:.2} s (standard error {d:.2} s), {d} of {d} starts;" ++
+        " loses the reference every {d:.2} s, {d} of {d}", .{
+        iteration,
+        clip_label,
+        judgement.meanTimeToFailure(),
+        error_seconds,
+        judgement.failures,
+        judgement.starts,
+        judgement.meanTimeToReferenceLoss(),
+        judgement.reference_losses,
+        judgement.starts,
+    });
+    const quality: track.QualitySums = whole.quality;
+    const completed: []const u8 = if (judged.isCompleted()) "completed" else "fell";
+    say(io, "judged at iteration {d}, {s} whole: {s}, normalised return {d:.3}; bodies {d:.2} cm and {d:.2} deg," ++
+        " joints {d:.2} deg, foot slip {d:.2} cm/s (the reference's {d:.2}), contact {d:.3}, depth {d:.3} mm", .{
+        iteration,
+        clip_label,
+        completed,
+        whole.superMimicNormalisedReturn(geno.tracking_task.super_mimic),
+        quality.bodyPositionCm(),
+        quality.bodyRotationDegrees(),
+        quality.jointDegrees(),
+        quality.footSlipCmPerSecond(),
+        quality.referenceFootSlipCmPerSecond(),
+        quality.contactAgreement(),
+        quality.penetrationMm(),
+    });
+}
+
+/// EVERY JUDGED CLIP JUDGED AT `iteration` - the policy's, or with `servo` the servo alone at iteration 0, N4a's
+/// baseline - said and kept (`sayDynaFlowJudgement`), the judge's log written to the folder's judge.csv. Memory: the
+/// judge's scratch in an arena of its own, freed before the return.
+fn judgeDynaFlow(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    starts_seconds: f32,
+    judgements: *ArrayList(u8),
+    iteration: u64,
+    training_minutes: f32,
+    servo: bool,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+    const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
+    for (judged_clips, judged_labels) |clip, clip_label| {
+        // A start every `starts_seconds` of the clip (`lab.JudgeSchedule`), in its own frames: a frame apart at least.
+        const frames_between_starts: f32 = @max(starts_seconds / clip.frame_time, 1);
+        const start_spacing: usize = @round(frames_between_starts);
+        const judged: dynaflow_trainer.ClipJudgement = if (servo)
+            try dynaflow_run.judgeServo(gpa, arena, clip, start_spacing)
+        else
+            try dynaflow_run.judgeClip(gpa, arena, clip, start_spacing);
+        try sayDynaFlowJudgement(gpa, io, judgements, iteration, training_minutes, clip_label, judged);
+    }
+    const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
+    try writeWhole(arena, io, judgements_path, judgements.items);
+}
+
+/// DYNAFLOW+'s RUN (this section's head), on the fleet `runSuperTrack` made for `run` and the clips' `normalizer`, its
+/// policy on `pipe`: refused where the fleet's window cannot be walked back or Geno lacks a condition's site; else
+/// round after round (`dynaflow_trainer.Run.round`), each said in a line - the window's mean T and l a decision, the
+/// episodes it ended and the falls they make, the regression's loss, the clip's statistics - judged at the controls'
+/// schedule and at the end, the servo alone first; until the controls' rounds, hours or the folder's stop file. The
+/// clock counts training: the judgements' minutes are left out, as N4a's thread leaves them out.
+fn runDynaFlow(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    run: lab.GenoRun,
+    pipe: *z.Compute(zn_mlp),
+    model: *rbt.Model,
+    fleet: *track.Fleet,
+    normalizer: latent.Normalizer,
+    run_clips: *const RunClips,
+    machine_share: *z.MachineShare,
+) !Exit {
+    const settings: lab.SuperTrackLearner = run.learner.supertrack;
+    const controls: lab.GenoControls = run.controls;
+    // What the learner's window needs to be walked back (`robot_dynaflow_learner.Learner.init`).
+    const has_backward: bool = fleet.options.task.contacts == .robot_floor and
+        model.opt.constraint_inertia == .reference_pose and fleet.options.command == .tracker;
+    if (!has_backward) {
+        say(io, "geno_trainer: refused: learner.supertrack.dynaflow: its window is walked back on the robot's " ++
+            "floor, each row's inertia the reference pose's, the action a tracker's", .{});
+        return .refused;
+    }
+    const teaching: resident.SimulatorGradient = settings.simulator_gradient;
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = settings.collect,
+        .policy_hidden = settings.policy_hidden,
+        .rows = settings.rows,
+        .policy_rate = settings.policy_rate,
+        .policy_average_decay = settings.policy_average_decay,
+        .sigma = settings.sigma,
+        .filter = settings.filter,
+        .stiffness_filter = settings.stiffness_filter,
+        .policy_discount = settings.policy_discount,
+        .clip_ratio = teaching.clip_ratio,
+        .target_step = teaching.target_step,
+        .counts_survival = teaching.counts_survival,
+        .regression_steps = teaching.regression_steps,
+        .root_target = settings.root_target,
+        .seed = settings.seed,
+    };
+    // The pipe cleared for the learner, as SuperTrack's is: the kernels' check wrote its buffers before it.
+    z.kit_mlp.clearBuffers(zn_mlp, pipe);
+    const made: ?DynaFlowRun = try DynaFlowRun.init(
+        gpa,
+        pipe,
+        model,
+        fleet,
+        normalizer,
+        geno.tracking_task,
+        settings.dynaflow,
+        shared,
+    );
+    var dynaflow_run: DynaFlowRun = made orelse {
+        say(io, "geno_trainer: refused: learner.supertrack.dynaflow: the model lacks a site the condition reads", .{});
+        return .refused;
+    };
+    defer dynaflow_run.deinit();
+    const options: dynaflow_learner.Options = dynaflow_run.chunk_learner.options;
+    say(io, "geno_trainer: DynaFlow+ in SuperTrack's place (dynaflow_plan.md DF8): H = {d}, {d} chunks a window " ++
+        "({d} decisions a round), beta {d}, the policy {d} wide on {d} rows, judged at t0 = {d} in {d} step(s)", .{
+        options.chunk_decisions,
+        options.window_chunks,
+        dynaflow_run.decisionsARound(),
+        options.beta,
+        options.policy.hidden,
+        options.policy.rows,
+        settings.dynaflow.judge_start_time,
+        settings.dynaflow.judge_steps,
+    });
+    var judgements: ArrayList(u8) = .empty;
+    defer judgements.deinit(gpa);
+    try judgements.appendSlice(gpa, lab.JudgeLog.header);
+    const starts_seconds: f32 = controls.judge.starts_seconds;
+    try judgeDynaFlow(gpa, io, folder, &dynaflow_run, run_clips, starts_seconds, &judgements, 0, 0, true);
+    const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
+    const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
+    const success_bar: lab.JudgeLog.SuccessBar = .{};
+    var success_said: bool = false;
+    const started: ClockReading = .now(machine_share);
+    var judging_ms: f64 = 0;
+    while (true) {
+        const measures: dynaflow_learner.RoundMeasures = try dynaflow_run.round();
+        const iteration: u64 = dynaflow_run.rounds;
+        const elapsed_ms: f64 = ClockReading.now(machine_share).workingMsSince(started);
+        const minutes: f32 = @floatCast(@max(elapsed_ms - judging_ms, 0) / 60_000.0);
+        const lived_seconds: f32 = float(dynaflow_run.decisionsARound()) * seconds_a_decision;
+        const falls_every: f32 = lived_seconds / float(@max(measures.ended, 1));
+        const statistics: track_gradient.Statistics = measures.statistics;
+        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision (l {d:.4}), {d} episodes ended - " ++
+            "falls every {d:.2} s; {d} chunks; regression {e:.3} -> {e:.3}; gradients' median norm {d:.3}, {d} " ++
+            "clipped, {d} not finite", .{
+            basename(folder),
+            iteration,
+            minutes,
+            dynaflow_run.decisions,
+            measures.mean_term,
+            measures.mean_distance,
+            measures.ended,
+            falls_every,
+            measures.chunks,
+            measures.first_loss,
+            measures.last_loss,
+            statistics.median_norm,
+            statistics.clipped,
+            statistics.nonfinite,
+        });
+        const past_rounds: bool = controls.stop_after_training_rounds > 0 and
+            iteration >= controls.stop_after_training_rounds;
+        const past_hours: bool = controls.stop_after_hours > 0 and minutes / 60.0 >= controls.stop_after_hours;
+        const ends: bool = past_rounds or past_hours or try isStopAsked(gpa, io, folder);
+        if (controls.judge.judgesAt(iteration) or ends) {
+            const judging_start: ClockReading = .now(machine_share);
+            try judgeDynaFlow(
+                gpa,
+                io,
+                folder,
+                &dynaflow_run,
+                run_clips,
+                starts_seconds,
+                &judgements,
+                iteration,
+                minutes,
+                false,
+            );
+            judging_ms += ClockReading.now(machine_share).workingMsSince(judging_start);
+            const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
+            const success: ?lab.JudgeLog.SuperMimicSuccess =
+                lab.JudgeLog.superMimicSuccess(judgements.items, judged_labels, scales, success_bar);
+            if (success) |reached| {
+                if (!success_said) {
+                    success_said = true;
+                    say(io, "SUCCESS at round {d}: every clip completed and their mean normalised return {d:.2} or " ++
+                        "more, {d} judgements running (here {d:.3}) - after {d:.1} training minutes, {d} decisions", .{
+                        reached.batch,
+                        success_bar.normalised_return,
+                        success_bar.judgements_in_a_row,
+                        reached.mean_normalised_return,
+                        reached.training_minutes,
+                        reached.batch * dynaflow_run.decisionsARound(),
+                    });
+                }
+            }
+        }
+        if (ends) {
+            say(io, "geno_trainer: finished at round {d}, {d:.1} minutes trained, {d} decisions", .{
+                iteration,
+                minutes,
+                dynaflow_run.decisions,
+            });
+            return .finished;
+        }
+    }
+}
+
 /// A SUPERTRACK RUN, once its parameters are accepted: the GPU, Geno and the run's clips set up, the training fleet
 /// and the learner made, the folder's state resumed, the characters put on the device where the run asks
 /// (`putCharactersOnDevice`), the run's first lines said (`sayRunAtStart`), then training round after round until
@@ -14971,6 +15224,11 @@ fn runSuperTrack(
     const normalizer: latent.Normalizer = try latent.measureClipNormalizer(gpa, model, measured_clips);
     defer gpa.free(normalizer.mean);
     defer gpa.free(normalizer.spread);
+    // DYNAFLOW+ IN THE LEARNER's PLACE where the recipe's switch is on (dynaflow_plan.md DF8): the same fleet, clips
+    // and normaliser, the chunk learner on the pipe (`runDynaFlow`).
+    if (settings.dynaflow.enabled) {
+        return runDynaFlow(gpa, io, folder, run, &pipe, model, fleet, normalizer, &run_clips, machine_share);
+    }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
     // and in a flow's run the flow's phase and the flow kept for the live get-ups - each laying its regions from offset
     // 0, as the learner will. Whatever the learner reserves and never writes - a statistic of a part it lacks - would

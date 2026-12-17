@@ -88,6 +88,7 @@ const Random = std.Random;
 const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_critic = @import("robot_critic.zig");
+const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const latent_kit = @import("robot_latent_kit.zig");
 const robot_bmpc = @import("robot_bmpc.zig");
@@ -2161,6 +2162,10 @@ pub const SuperTrackLearner = struct {
     /// The policy's rate boost (`robot_track_resident.RateBoost`): XMimic's multiplier 4 for 1,400 rounds, then a ramp
     /// over 300; off by default.
     policy_rate_boost: resident.RateBoost = .{},
+    /// DYNAFLOW+ IN THE PLACE OF THIS LEARNER (`robot_dynaflow_trainer.Recipe`; dynaflow_plan.md DF8): off. On, the
+    /// trainer trains DynaFlow+'s chunk learner on this recipe's fleet, the numbers it shares with N4a's read from the
+    /// fields above (`robot_dynaflow_trainer.Shared`) - the trainer's to read, as `start_from` is.
+    dynaflow: dynaflow_trainer.Recipe = .{},
 
     /// THE TRAINING PAGE's LEARNER, sized for a phone: four characters on the CPU fleet - Geno's physics step costs
     /// about 0.6 ms there, and a round of eight characters (16 collected steps each) overran the page's frame budget
@@ -2386,8 +2391,9 @@ comptime {
             eql(u8, field_name, "curriculum") or eql(u8, field_name, "physics_threads") or
             eql(u8, field_name, "physics") or eql(u8, field_name, "limb_stiffness") or
             eql(u8, field_name, "teacher");
-        // The tracker's start file is the trainer's to read, before the learner's first round.
-        const is_trainers: bool = eql(u8, field_name, "start_from");
+        // The tracker's start file is the trainer's to read, before the learner's first round; DynaFlow+'s switch
+        // too, in the learner's place (dynaflow_plan.md DF8).
+        const is_trainers: bool = eql(u8, field_name, "start_from") or eql(u8, field_name, "dynaflow");
         if (!is_fleets and !is_trainers and !@hasField(resident.Options, field_name)) {
             @compileError("SuperTrackLearner." ++ field_name ++ " is no option of the GPU learner");
         }
@@ -3517,6 +3523,19 @@ pub const GenoRun = struct {
                             "critic_options' widths, epochs, minibatches, learning_rate and gradient_clip above 0, " ++
                             "its lambda in [0, 1]";
                     }
+                }
+            }
+            // DynaFlow+ in the learner's place (dynaflow_plan.md DF8) walks back the CPU's fleet as the simulator's
+            // gradient does, with that teacher's numbers: its switch asks for that recipe, without the critic its
+            // learner does not read yet, and its own numbers in range.
+            const dynaflow_recipe: dynaflow_trainer.Recipe = settings.dynaflow;
+            if (dynaflow_recipe.enabled) {
+                if (!teaching.enabled or teaching.critic) {
+                    return "learner.supertrack.dynaflow: DynaFlow+ walks back its window as the simulator's " ++
+                        "gradient does - simulator_gradient.enabled, its critic off";
+                }
+                if (dynaflow_recipe.problem()) |why| {
+                    return why;
                 }
             }
             // A device's worlds carry a stiffness per limb in every action and record (`robotgpu.Counts.action_count`).
