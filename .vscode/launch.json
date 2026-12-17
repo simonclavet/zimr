@@ -717,6 +717,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: flow-player",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/flow_player/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build flow-player",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: fluid-sort",
             "type": "chrome",
             "request": "launch",
@@ -3621,6 +3632,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: zimrnum-flow",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/zimrnum_flow/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build zimrnum-flow",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: zimrnum-train",
             "type": "chrome",
             "request": "launch",
@@ -4367,6 +4389,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build first-person-maze (windows)"
+        },
+        {
+            "name": "Debug: flow-player (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/flow_player.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build flow-player (windows)"
         },
         {
             "name": "Debug: fluid-sort (windows)",
@@ -7271,6 +7304,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build zimrnum-fit (windows)"
+        },
+        {
+            "name": "Debug: zimrnum-flow (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/zimrnum_flow.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build zimrnum-flow (windows)"
         },
         {
             "name": "Debug: zimrnum-train (windows)",

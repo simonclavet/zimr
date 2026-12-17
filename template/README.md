@@ -20,8 +20,8 @@ The whole template is meant to be edited.
 
 ## Requirements
 
-- **Zig 0.17 (dev).** zimr tracks a specific Zig dev build; this template was
-  verified with `0.17.0-dev.2122+3e15e99e6`. A different Zig will probably not
+- **Zig 0.18 (dev).** zimr tracks a specific Zig dev build; this template was
+  verified with `0.18.0-dev.1829+2d368e17e`. A different Zig will probably not
   build zimr.
 - **A browser with WebGPU.**
 
@@ -65,6 +65,10 @@ in `zig-pkg/`, which `.gitignore` leaves out; commit it instead if builds must
 work offline. Pin a commit whose `build.zig.zon` lists
 `assets/RobotoMono-Regular.ttf` and `assets/sample.ogg` in `.paths`: a fetched
 copy of an older zimr is missing files every app build needs.
+
+Keep the dependency's name `zimr` (`--save=zimr`, `.zimr = .{ ... }`):
+`zimr.Project` asks Zig for zimr by that name. Under another name, tell it
+which: `.dependency_name = "<name>"` in the `.init` call in `build.zig`.
 
 A pinned project can still build against a local zimr checkout, without editing
 anything:

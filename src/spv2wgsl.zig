@@ -9185,7 +9185,7 @@ fn emitOneFunction(
     // catches (a runtime black screen). Params/phis/hoisted keep their names
     // (signature ties / already-unique generated names) and are recorded here as
     // taken; only OpVariables are renamed against this set. Scoped per function.
-    var used_local_names = StringHashMap(void).init(s.arena);
+    var used_local_names = StringHashMap(void).empty;
 
     if (is_entry) {
         try emitEntrySignature(s);
@@ -9224,7 +9224,7 @@ fn emitOneFunction(
             } else {
                 try bprint(&s.body_buf, s.arena, "{s}: {s}", .{ param_name, param_type.wgsl_name });
             }
-            try used_local_names.put(param_name, {});
+            try used_local_names.put(s.arena, param_name, {});
         }
         try bstr(&s.body_buf, s.arena, ")");
         if (ret_info.kind != .type_void) {
@@ -9250,7 +9250,7 @@ fn emitOneFunction(
         if (pt.wgsl_name.len != 0) {
             try bprint(&s.body_buf, s.arena, "  var {s}: {s};\n", .{ ph.wgsl_name, pt.wgsl_name });
         }
-        used_local_names.put(ph.wgsl_name, {}) catch @panic("OOM");
+        used_local_names.put(s.arena, ph.wgsl_name, {}) catch @panic("OOM");
     }
 
     // Declare hoisted-value variables at function entry (results used
@@ -9273,7 +9273,7 @@ fn emitOneFunction(
             // taking the same name. A dropped insert does not fail here - it fails later, as
             // emitted shader source with a duplicate `var`, which is a far worse place to
             // discover an allocation failure.
-            try used_local_names.put(hname, {});
+            try used_local_names.put(s.arena, hname, {});
         }
     }
 
@@ -9310,7 +9310,7 @@ fn emitOneFunction(
             }
             // Same reason as the helper-name insert above: dropping this makes the dedup loop
             // directly above it silently useless the next time round.
-            try used_local_names.put(vname, {});
+            try used_local_names.put(s.arena, vname, {});
             setId(s, result_id, .{
                 .kind = .variable,
                 .type_id = ptr_tid,
@@ -9489,10 +9489,10 @@ fn checkOutputClosure(
     wgsl: []const u8,
     missing_id: ?*u32,
 ) !void {
-    var declared = std.AutoHashMap(u32, void).init(arena);
-    defer declared.deinit();
-    var refs = std.AutoHashMap(u32, void).init(arena);
-    defer refs.deinit();
+    var declared = std.AutoHashMap(u32, void).empty;
+    defer declared.deinit(arena);
+    var refs = std.AutoHashMap(u32, void).empty;
+    defer refs.deinit(arena);
 
     // Walk tokens with a 1-token lookback so we can tell whether `_N` is
     // preceded by `let` / `var` (declaration) or not (reference).
@@ -9501,9 +9501,9 @@ fn checkOutputClosure(
     while (it.next()) |tok| {
         if (parseTempId(tok)) |n| {
             if (std.mem.eql(u8, prev, "let") or std.mem.eql(u8, prev, "var")) {
-                try declared.put(n, {});
+                try declared.put(arena, n, {});
             } else {
-                try refs.put(n, {});
+                try refs.put(arena, n, {});
             }
         }
         prev = tok;

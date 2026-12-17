@@ -19,7 +19,7 @@
     .name = .zimr_template,
     .version = "0.1.0",
     .fingerprint = 0xc71ca6e15785321,
-    .minimum_zig_version = "0.17.0-dev.2122+3e15e99e6",
+    .minimum_zig_version = "0.18.0-dev.1829+2d368e17e",
 
     .dependencies = .{
         .zimr = .{

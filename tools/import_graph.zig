@@ -125,9 +125,9 @@ pub fn build(gpa: Allocator, io: Io, src_dir: []const u8) !Graph {
     sortSlice([]const u8, names.items, {}, lessStr);
     const n: usize = names.items.len;
 
-    var id_of: StringHashMap(u32) = .init(gpa);
+    var id_of: StringHashMap(u32) = .empty;
     for (names.items, 0..) |nm, i| {
-        try id_of.put(nm, @intCast(i));
+        try id_of.put(gpa, nm, @intCast(i));
     }
 
     const adj: []ArrayList(u32) = try gpa.alloc(ArrayList(u32), n);

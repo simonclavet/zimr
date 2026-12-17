@@ -71,7 +71,7 @@ const KeyContext = struct {
 
 device: wgpu.DeviceHandle = .invalid,
 gpa: Allocator,
-entries: std.HashMapUnmanaged(Key, wgpu.BindGroupHandle, KeyContext, 80) = .{},
+entries: std.HashMapUnmanaged(Key, wgpu.BindGroupHandle, KeyContext, 80) = .empty,
 
 pub fn init(gpa: Allocator, device: wgpu.DeviceHandle) BindGroupCache {
     return .{ .device = device, .gpa = gpa };

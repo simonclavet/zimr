@@ -3264,6 +3264,77 @@ toolchain since 2125. Measured on 2 CPUs: build runner 74 s, hello-world 56 s (3
 zero `/*?`), `check` 1124 steps under 4 minutes, `tripwires` 538/538. `fluid_gpu` (the old call-profile reference) is
 now `sph_fluid_2d` / `fluid_sort`: init 4178 / ~4.2 and 4333 / ~3.9 per frame.
 
+### 0.18.0-dev.1829 (Dec 17, from dev.1272) — THE MANAGED HASH MAP AND translate-c ARE GONE
+
+`0.18.0-dev.1829+2d368e17e`, the nightly of Dec 16. `minimum_zig_version` names it in `build.zig.zon`, the template's
+and the external project's. ★ **The tree did not build on dev.1272 either**: it already used the Nov 26 hash-map API
+(`getOrPutValue` returning `GetOrPutResult`, in `spv_vulkan.zig`), so it was built on a later nightly than the pin said.
+Bump `minimum_zig_version` the day the toolchain moves, or the pin stops naming a compiler that builds the tree.
+
+★ **WHERE ZIG LIVES NOW.** Zig moved to Codeberg: the GitHub repository's last commit is `README: migrated to codeberg`
+(Dec 9), so its history stops there. Nightlies are still on ziglang.org (`/download/index.json`, `master`), which the
+sandbox reaches only once the environment allows it; Codeberg answers this sandbox with 429 (`Your IP address has been
+blocked`), so a package fetched from Codeberg cannot be fetched here.
+
+★★ **Tier 1, the build-system rework (upstream Dec 4).** A `std.Build` no longer holds its package's state:
+`b.root`, `b.top_level_steps`, `b.pkg_hash` and their neighbours are fields of `b.package` (`b.package.root`,
+`b.package.top_level_steps`), and "is zimr the root project?" is `b.package.isRoot()`. **`b.dependencyFromBuildZig` is
+removed** ("based on the invalid premise that a given build.zig file corresponds to exactly one package instance"), so
+`zimr.Project.init` now asks for zimr by name - `Project.Config.dependency_name`, `"zimr"` by default - and finds its
+published engine by `dep.package`, not `dep.builder`. That break showed ONLY in `template-check` and `external-check`:
+the code runs when zimr is a dependency, so `check` and `tripwires` were green over it.
+
+★★ **Tier 1, `std.HashMap`'s managed API is deleted** (upstream 3830a3105, Dec 7). `std.StringHashMap`,
+`std.AutoHashMap` and `std.HashMap` are deprecated ALIASES of the unmanaged maps (`std.hash_map.String`, `.Auto`,
+`.Custom`, all "to be removed after 0.18.0 tag"): `.init(gpa)` is `.empty`, and `put`, `getOrPut`, `deinit`,
+`ensureTotalCapacity`, `clone`, `clearAndFree` take the allocator. About 150 sites, most in `tools/c2js.zig` (its
+`Transpiler`'s 21 maps) and `build.zig`. The array maps lost their top-level names (`std.AutoArrayHashMapUnmanaged` is
+`std.array_hash_map.Auto`, `ArrayHashMapUnmanaged` is `.Custom`, `StringArrayHashMapUnmanaged` is `.String`), and
+**no unmanaged map has field defaults any more**: `= .{}` is a compile error (`missing struct field: metadata`), so
+every map starts `.empty`. ★ A regex that adds the allocator to `x.put(` also hits a map that already takes it -
+`declared.put(arena, arena, ...)` happened once; grep the diff for `(\w+), \1,` after such a sweep.
+
+★★ **translate-c IS GONE FROM ZIG** (upstream f41161993, a25141036, Dec 6): the subcommand, `Step.TranslateC` and the
+Aro C frontend. zimr has no `@cImport`, but `vk-abi-check` and `win32-abi-check` compiled their tools against a
+translation of the headers. Both steps now fail when named, saying why, and need `translate_c` (a new `Need`), so
+no tier holds them: `win32-abi-check` LEFT THE GATE, and the gate checks `src/win32.zig`'s layouts no more.
+`tools/vk_abi_check.zig` and `tools/win32_abi_check.zig` keep their code, waiting for a translation.
+**OPEN DECISION for Simon:** Zig's answer is the `translate-c` package (Codeberg), which would be zimr's first package
+dependency and cannot be fetched in the sandbox; the alternative keeps the no-dependency rule and the gate - `zig cc`
+still ships - by generating C `_Static_assert`s of each size, offset and constant and compiling them for the target.
+
+★★ **A TEST FILTER NO LONGER KEEPS A TEST FROM BEING ANALYZED.** `corpus-diff` builds its own `src/tests.zig` module
+with `--test-filter`s, and lacked robot_lab's recipe embeds (`addGenoRecipeEmbeds`) all along; dev.1829 analyzes the
+filtered-out recipe tests, and 16 `@embedFile` failed. Fixed by giving it the embeds, as `test_mod` has them. A module
+that "mirrors test_mod exactly" must be given everything test_mod is given.
+
+★ **Tier 2: nothing.** `zig fmt --check` is clean over src, examples, build.zig, webtests, template and tools: this
+bump ships no automatic migration (the deprecated map names still compile).
+
+★★ **Tier 3: `zig.h` MOVED, c2js did not need to.** 856 `zig_*` names against dev.1272's 847: a new `zig_freeze_*`
+family (`zig_freeze_u32(zig_freeze_operand(&x), bits)`, a read that truncates to `bits` without the C compiler assuming
+the value is defined) and `zig_arm_syntax_unified`; `zig_windows_peb` is gone. c2js knows no `zig_freeze`, but nothing
+zimr compiles emits it: zero in the 104 c2js cases, in `bridge.c`, `jobs_worker.c` and `audio_worklet.c`. If one
+appears it is a loud `/*?unhandled-helper:zig_freeze_...*/`, not a silent `0`. `c2js-canary` PASS; `c2js-diff` 104
+agree with native, 2 JS-only check out; the whole-C-surface sweep 104/104 emitted, zero `unhandled-*`, zero stderr;
+both standalones zero `/*?`. The pointer-qualifier declarator (`(*const *t5)`) appears in three cases, handled since
+dev.1272.
+
+★★ **THREE `tripwires` FAILURES WERE OLDER THAN THE BUMP** - proven by running HEAD on dev.1272 in a worktree, which
+failed the same three, then fixed: `build.zig` had a 121-column line; the editor configs lacked `flow_player` and
+`zimrnum_flow` (`zig build editor-configs`); and `spv2wgsl_check` failed zn_mlp's NATIVE tensor-core module (30
+`ERROR: SPIR-V opcode 4457/4459 has no WGSL lowering` - `OpCooperativeMatrixLoadKHR`, `...MulAddKHR`, on purpose:
+the web never sees that module). The gate walks every `compute.spv` in the cache, and a native-only module was one.
+`addNativeComputeOutput` now names its SPIR-V `native.spv`, which the walk skips; delete the orphaned `compute.spv`
+directory or clear the cache once, or the gate keeps finding the old one.
+
+★ Unchanged, read by hand: the 1980 storage-block WGSL shape (one-field blocks over runtime-sized arrays,
+`array<atomic<u32>>` on the atomic binding, one block shared by six bindings); graphics bindings over groups 0-2
+(84 / 154 / 71 in 159 modules); `wgpu_bringup` 202 init / ~28.0 per frame, as on every toolchain since 2125. Measured on
+4 CPUs, cold: configure 90 s, `check` 1173/1173 in about 4 minutes, `tripwires` 538/538, `test-fast` 2384 passed
+and 153 skipped, `template-check` 1 min and `external-check` 2 min. hello_world's standalone is 9.5 MB and the
+launcher's 56.6 MB in Debug, the default `-Dmode`.
+
 ## ★★★ A BARRIER MUST NOT SIT DEEP IN `if`s ONCE TRANSLATED - BRANCHES IN UNROLLED CODE PUT IT THERE
 
 spv2wgsl nests everything after a branch inside an `if` on a block variable. A branch inside an `inline for` is copied

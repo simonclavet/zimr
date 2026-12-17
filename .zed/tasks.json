@@ -1506,6 +1506,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build flow-player",
+        "command": "zig",
+        "args": [
+            "build",
+            "flow-player",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release flow-player",
+        "command": "zig",
+        "args": [
+            "build",
+            "flow-player",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build fluid-sort",
         "command": "zig",
         "args": [
@@ -7578,6 +7601,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build zimrnum-flow",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimrnum-flow",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release zimrnum-flow",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimrnum-flow",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build zimrnum-train",
         "command": "zig",
         "args": [
@@ -8356,6 +8402,17 @@
         "args": [
             "build",
             "first-person-maze",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build flow-player (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "flow-player",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",
@@ -11260,6 +11317,17 @@
         "args": [
             "build",
             "zimrnum-fit",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build zimrnum-flow (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimrnum-flow",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

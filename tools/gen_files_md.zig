@@ -305,12 +305,12 @@ fn scanImports(
                 target
             else
                 try allocPrint(gpa, "{s}/{s}", .{ dirOf(path), target });
-            try fdeps.put(try normpath(gpa, joined), {});
+            try fdeps.put(gpa, try normpath(gpa, joined), {});
         } else if (!eql(u8, target, "std") and
             !eql(u8, target, "builtin") and
             !eql(u8, target, "root"))
         {
-            try mdeps.put(try gpa.dupe(u8, target), {});
+            try mdeps.put(gpa, try gpa.dupe(u8, target), {});
         }
         i = q + 1;
     }
@@ -536,8 +536,8 @@ pub fn main(init: std.process.Init) !void {
     try walk(gpa, io, cwd, "", &files);
     sortSlice([]const u8, files.items, {}, lessStr);
 
-    var info_map: StringHashMap(Info) = .init(gpa);
-    var dependents: StringHashMap(*ArrayList([]const u8)) = .init(gpa);
+    var info_map: StringHashMap(Info) = .empty;
+    var dependents: StringHashMap(*ArrayList([]const u8)) = .empty;
 
     for (files.items) |p| {
         const src: []const u8 = cwd.readFileAlloc(io, p, gpa, .unlimited) catch "";
@@ -572,14 +572,14 @@ pub fn main(init: std.process.Init) !void {
             }
             inf.fns = nfns;
             inf.tests = ntests;
-            var fset: StringHashMap(void) = .init(gpa);
-            var mset: StringHashMap(void) = .init(gpa);
+            var fset: StringHashMap(void) = .empty;
+            var mset: StringHashMap(void) = .empty;
             try scanImports(gpa, src, p, &fset, &mset);
             inf.fdeps = try sortedKeys(gpa, &fset);
             inf.mdeps = try sortedKeys(gpa, &mset);
             inf.hdr = try headerDesc(gpa, src);
             for (inf.fdeps) |dep| {
-                const gop: StringHashMap(*ArrayList([]const u8)).GetOrPutResult = try dependents.getOrPut(dep);
+                const gop: StringHashMap(*ArrayList([]const u8)).GetOrPutResult = try dependents.getOrPut(gpa, dep);
                 if (!gop.found_existing) {
                     const list: *ArrayList([]const u8) = try gpa.create(ArrayList([]const u8));
                     list.* = .empty;
@@ -588,14 +588,14 @@ pub fn main(init: std.process.Init) !void {
                 try gop.value_ptr.*.append(gpa, p);
             }
         }
-        try info_map.put(p, inf);
+        try info_map.put(gpa, p, inf);
     }
 
     // build.zig path references count as wiring-dependents.
     const bz: []const u8 = cwd.readFileAlloc(io, "build.zig", gpa, .unlimited) catch "";
     for (files.items) |p| {
         if (!eql(u8, p, "build.zig") and indexOf(u8, bz, p) != null) {
-            const gop: StringHashMap(*ArrayList([]const u8)).GetOrPutResult = try dependents.getOrPut(p);
+            const gop: StringHashMap(*ArrayList([]const u8)).GetOrPutResult = try dependents.getOrPut(gpa, p);
             if (!gop.found_existing) {
                 const list: *ArrayList([]const u8) = try gpa.create(ArrayList([]const u8));
                 list.* = .empty;
@@ -613,10 +613,10 @@ pub fn main(init: std.process.Init) !void {
     const level: []u32 = try ig.levels(gpa, graph);
     const max_level: u32 = ig.maxLevel(level);
 
-    var level_of: StringHashMap(u32) = .init(gpa);
+    var level_of: StringHashMap(u32) = .empty;
     for (graph.names, 0..) |nm, idx| {
         const key: []const u8 = try allocPrint(gpa, "src/{s}.zig", .{nm});
-        try level_of.put(key, level[idx]);
+        try level_of.put(gpa, key, level[idx]);
     }
 
     var hubs: ArrayList(Hub) = .empty;
@@ -638,10 +638,10 @@ pub fn main(init: std.process.Init) !void {
 
     // Group into areas.
     var area_names: ArrayList([]const u8) = .empty;
-    var area_map: StringHashMap(*ArrayList([]const u8)) = .init(gpa);
+    var area_map: StringHashMap(*ArrayList([]const u8)) = .empty;
     for (files.items) |p| {
         const a: []const u8 = areaOf(p);
-        const gop: StringHashMap(*ArrayList([]const u8)).GetOrPutResult = try area_map.getOrPut(a);
+        const gop: StringHashMap(*ArrayList([]const u8)).GetOrPutResult = try area_map.getOrPut(gpa, a);
         if (!gop.found_existing) {
             const list: *ArrayList([]const u8) = try gpa.create(ArrayList([]const u8));
             list.* = .empty;

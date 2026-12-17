@@ -920,7 +920,7 @@ fn shortName(gpa: Allocator, n: usize) ![]u8 {
 // whitespace, and copy string literals through verbatim.
 fn minify(gpa: Allocator, src: []const u8) ![]u8 {
     var out: ArrayList(u8) = .empty;
-    var map = StringHashMap([]const u8).init(gpa);
+    var map = StringHashMap([]const u8).empty;
     var counter: usize = 0;
     var i: usize = 0;
     var at_line_start: bool = true;
@@ -1008,7 +1008,7 @@ fn minify(gpa: Allocator, src: []const u8) ![]u8 {
             }
             const name: []const u8 = src[start..i];
             if (isGeneratedName(name)) {
-                const gop: HashGetOrPut = try map.getOrPut(name);
+                const gop: HashGetOrPut = try map.getOrPut(gpa, name);
                 if (!gop.found_existing) {
                     gop.value_ptr.* = try shortName(gpa, counter);
                     counter += 1;
@@ -1268,7 +1268,7 @@ const Preprocessed = struct {
 // mangled `zimr_run__384`.
 fn preprocess(gpa: Allocator, input: []const u8) !Preprocessed {
     var out: ArrayList(u8) = .empty;
-    var defines = StringHashMap([]const u8).init(gpa);
+    var defines = StringHashMap([]const u8).empty;
 
     var it = splitScalar(u8, input, '\n');
     while (it.next()) |line| {
@@ -1293,7 +1293,7 @@ fn preprocess(gpa: Allocator, input: []const u8) !Preprocessed {
                         const repl = trim(u8, rest[n..], " \t\r");
                         // single-token replacement only
                         if (repl.len > 0 and std.mem.indexOfAny(u8, repl, " \t") == null) {
-                            try defines.put(name, repl);
+                            try defines.put(gpa, name, repl);
                         }
                     }
                 }
@@ -2169,27 +2169,27 @@ const Transpiler = struct {
             .gpa = gpa,
             .toks = toks,
             .defines = defines,
-            .vars = StringHashMap(VarInfo).init(gpa),
-            .structs = StringHashMap(StructLayout).init(gpa),
-            .globals = StringHashMap(u32).init(gpa),
-            .global_scalars = StringHashMap(Elem).init(gpa),
-            .array_elems = StringHashMap(Elem).init(gpa),
-            .global_array_wrappers = StringHashMap([]const u8).init(gpa),
-            .struct_vars = StringHashMap([]const u8).init(gpa),
-            .struct_ptrs = StringHashMap([]const u8).init(gpa),
-            .pp_struct_ptrs = StringHashMap(void).init(gpa),
-            .pp_load = StringHashMap(void).init(gpa),
-            .typedefs = StringHashMap(void).init(gpa),
-            .type_aliases = StringHashMap(CType).init(gpa),
-            .struct_aliases = StringHashMap([]const u8).init(gpa),
-            .bitpack_sizes = StringHashMap(u32).init(gpa),
-            .addr_taken = StringHashMap(void).init(gpa),
-            .scalar_slots = StringHashMap(u32).init(gpa),
-            .recursive_fns = StringHashMap(void).init(gpa),
-            .frame_off = StringHashMap(u32).init(gpa),
-            .fn_index = StringHashMap(u32).init(gpa),
+            .vars = StringHashMap(VarInfo).empty,
+            .structs = StringHashMap(StructLayout).empty,
+            .globals = StringHashMap(u32).empty,
+            .global_scalars = StringHashMap(Elem).empty,
+            .array_elems = StringHashMap(Elem).empty,
+            .global_array_wrappers = StringHashMap([]const u8).empty,
+            .struct_vars = StringHashMap([]const u8).empty,
+            .struct_ptrs = StringHashMap([]const u8).empty,
+            .pp_struct_ptrs = StringHashMap(void).empty,
+            .pp_load = StringHashMap(void).empty,
+            .typedefs = StringHashMap(void).empty,
+            .type_aliases = StringHashMap(CType).empty,
+            .struct_aliases = StringHashMap([]const u8).empty,
+            .bitpack_sizes = StringHashMap(u32).empty,
+            .addr_taken = StringHashMap(void).empty,
+            .scalar_slots = StringHashMap(u32).empty,
+            .recursive_fns = StringHashMap(void).empty,
+            .frame_off = StringHashMap(u32).empty,
+            .fn_index = StringHashMap(u32).empty,
             .fn_table = .empty,
-            .fn_ptr_vars = StringHashMap(void).init(gpa),
+            .fn_ptr_vars = StringHashMap(void).empty,
             .uses_fn_ptr = false,
             .safe = safe,
         };
@@ -3304,7 +3304,7 @@ const Transpiler = struct {
                 if (!is_fn) {
                     continue;
                 }
-                try self.fn_index.put(fnm, @intCast(self.fn_table.items.len + 1));
+                try self.fn_index.put(self.gpa, fnm, @intCast(self.fn_table.items.len + 1));
                 try self.fn_table.append(self.gpa, fnm);
                 self.uses_fn_ptr = true;
             }
@@ -3352,7 +3352,7 @@ const Transpiler = struct {
         f = 0;
         while (f < n) : (f += 1) {
             if (adj[f * n + f]) {
-                try self.recursive_fns.put(names.items[f], {});
+                try self.recursive_fns.put(self.gpa, names.items[f], {});
             }
         }
     }
@@ -3383,13 +3383,13 @@ const Transpiler = struct {
                 while (k > i + 1) {
                     k -= 1;
                     if (self.toks[k].kind == .ident and !eql(u8, self.toks[k].text, "typedef")) {
-                        try self.typedefs.put(self.toks[k].text, {});
+                        try self.typedefs.put(self.gpa, self.toks[k].text, {});
                         // bitpack structs lower to `typedef <uintN_t> bitpack__...;`;
                         // record the byte width so the local gets a heap slot and
                         // `sizeof(bitpack__...)` resolves.
                         if (startsWith(u8, self.toks[k].text, "bitpack_") and i + 1 < n) {
                             if (primSizeOf(self.toks[i + 1].text)) |z| {
-                                try self.bitpack_sizes.put(self.toks[k].text, z);
+                                try self.bitpack_sizes.put(self.gpa, self.toks[k].text, z);
                             }
                         }
                         // A simple `typedef <prim> NAME;` - the enum tag typedefs
@@ -3402,7 +3402,7 @@ const Transpiler = struct {
                         if (i + 1 < n and !eql(u8, self.toks[i + 1].text, self.toks[k].text)) {
                             if (baseType(self.toks[i + 1].text)) |bt| {
                                 if (bt.kind == .int or bt.kind == .float) {
-                                    try self.type_aliases.put(self.toks[k].text, bt);
+                                    try self.type_aliases.put(self.gpa, self.toks[k].text, bt);
                                 }
                             }
                         }
@@ -3415,7 +3415,7 @@ const Transpiler = struct {
                             (eql(u8, self.toks[i + 1].text, "struct") or eql(u8, self.toks[i + 1].text, "union")) and
                             self.toks[i + 2].kind == .ident)
                         {
-                            try self.struct_aliases.put(self.toks[k].text, self.toks[i + 2].text);
+                            try self.struct_aliases.put(self.gpa, self.toks[k].text, self.toks[i + 2].text);
                         }
                         break;
                     }
@@ -3466,7 +3466,7 @@ const Transpiler = struct {
                         j = value_end;
                     }
                     if (!self.defines.contains(name)) {
-                        try self.defines.put(name, try allocPrint(self.gpa, "{d}", .{val}));
+                        try self.defines.put(self.gpa, name, try allocPrint(self.gpa, "{d}", .{val}));
                     }
                     next_val = val + 1;
                 }
@@ -3517,12 +3517,12 @@ const Transpiler = struct {
                 break spec.text;
             }
         } else return;
-        try self.global_array_wrappers.put(name, wrapper_tag);
+        try self.global_array_wrappers.put(self.gpa, name, wrapper_tag);
         if (parseArrTag(wrapper_tag)) |info| {
-            try self.array_elems.put(name, info.elem);
+            try self.array_elems.put(self.gpa, name, info.elem);
         }
         if (self.structs.contains(wrapper_tag)) {
-            try self.struct_vars.put(name, wrapper_tag);
+            try self.struct_vars.put(self.gpa, name, wrapper_tag);
         }
     }
 
@@ -3561,7 +3561,7 @@ const Transpiler = struct {
                 while (self.data.items.len % 4 != 0) {
                     try self.data.append(self.gpa, 0);
                 }
-                try self.globals.put(name, off);
+                try self.globals.put(self.gpa, name, off);
                 // A byte array initialized from a string is still a fixed-array global (`static struct arr_16_u8_181
                 // name = {"..."}`): its declaration's type, back to the statement before it, records its wrapper.
                 var specs_start: usize = i;
@@ -3675,7 +3675,7 @@ const Transpiler = struct {
                 while (self.data.items.len % 4 != 0) {
                     try self.data.append(self.gpa, 0);
                 }
-                try self.globals.put(name, off);
+                try self.globals.put(self.gpa, name, off);
                 // Its element type and its wrapper's tag, as a local array's (`array_elems`, `struct_vars`): an element
                 // reached through the global's own name is sized by them - `g.array[i]`, and `&((&g))->array[i]`,
                 // which this Zig's C backend writes with no cast to carry the type (`tryArrayWrapperAddr`).
@@ -3721,8 +3721,8 @@ const Transpiler = struct {
                     while (self.data.items.len % 4 != 0) {
                         try self.data.append(self.gpa, 0);
                     }
-                    try self.globals.put(name, off);
-                    try self.struct_vars.put(name, tag);
+                    try self.globals.put(self.gpa, name, off);
+                    try self.struct_vars.put(self.gpa, name, tag);
                     // initializer is `= { ... }` at ei+1 (the opening brace)
                     if (ei + 1 < n and eql(u8, self.toks[ei + 1].text, "{")) {
                         _ = try self.writeConstStruct(off, layout, ei + 1);
@@ -3786,11 +3786,11 @@ const Transpiler = struct {
             while (self.data.items.len % 4 != 0) {
                 try self.data.append(self.gpa, 0);
             } // align
-            try self.globals.put(name, off);
+            try self.globals.put(self.gpa, name, off);
             // The slot's view: a pointer is a 4-byte heap offset, unsigned; anything else is read as its type.
             const pointer_elem: Elem = .{ .bits = 32, .signed = false, .float = false };
             const slot_elem: Elem = if (ty.kind == .ptr) pointer_elem else elemOfTy(ty);
-            try self.global_scalars.put(name, slot_elem);
+            try self.global_scalars.put(self.gpa, name, slot_elem);
         }
         // The pointers recorded meanwhile are written once every function's table index is known too
         // (`applyRelocations`, from `run`): a constant may hold a function's address - a vtable's entry.
@@ -5160,6 +5160,7 @@ const Transpiler = struct {
                     i += 1; // past ';'
                     const stag: []u8 = try allocPrint(self.gpa, "{s}__{s}", .{ tag, fname });
                     try self.structs.put(
+                        self.gpa,
                         stag,
                         .{ .size = agg_size, .fields = try subs.toOwnedSlice(self.gpa), .align_ = agg_align },
                     );
@@ -5366,6 +5367,7 @@ const Transpiler = struct {
         // array of it strides by the padded size - not the unpadded field span.
         const total: u32 = alignForward(u32, if (is_top_union) max_sz else off, struct_align);
         try self.structs.put(
+            self.gpa,
             tag,
             .{ .size = total, .fields = try fields.toOwnedSlice(self.gpa), .align_ = struct_align },
         );
@@ -5481,7 +5483,7 @@ const Transpiler = struct {
                 const pname: []const u8 = if (name_k) |nk| seg[nk].text else "a";
                 const pspecs: []const Token = if (name_k) |nk| seg[0..nk] else seg;
                 const pty: CType = self.withWideAlias(pspecs, tyFromSpecifiers(pspecs));
-                try self.vars.put(pname, .{ .ty = pty });
+                try self.vars.put(self.gpa, pname, .{ .ty = pty });
                 // Function-pointer parameter: `RET (*name)(params)` (a callback).
                 // `name` holds a __FTABLE index, so calling it inside the body
                 // dispatches through the table like any other fn-ptr value.
@@ -5495,7 +5497,7 @@ const Transpiler = struct {
                                 stars += 1;
                             }
                             if (stars == 1) {
-                                try self.fn_ptr_vars.put(pname, {});
+                                try self.fn_ptr_vars.put(self.gpa, pname, {});
                             }
                             break;
                         }
@@ -5504,18 +5506,18 @@ const Transpiler = struct {
                 // A struct-value param arrives as a heap offset (caller passed a
                 // pointer-by-value); track it so &p.field and p.field resolve.
                 if (structPtrTagOf(self, pspecs)) |tag| {
-                    try self.struct_ptrs.put(pname, tag);
+                    try self.struct_ptrs.put(self.gpa, pname, tag);
                     if (countStars(pspecs) >= 2) {
-                        try self.pp_struct_ptrs.put(pname, {});
-                        try self.pp_load.put(pname, {}); // a pp param holds a real heap address
+                        try self.pp_struct_ptrs.put(self.gpa, pname, {});
+                        try self.pp_load.put(self.gpa, pname, {}); // a pp param holds a real heap address
                     }
                     try self.local_array_names.append(self.gpa, pname);
                 } else if (structTagOf(self, pspecs)) |tag| {
-                    try self.struct_ptrs.put(pname, tag); // value-as-offset behaves like a ptr
+                    try self.struct_ptrs.put(self.gpa, pname, tag); // value-as-offset behaves like a ptr
                     // Also a struct var: the param's JS value is its heap offset, so
                     // direct `p.field` / `p.array[i]` access resolves with the
                     // variable as the base address (it isn't in `globals`).
-                    try self.struct_vars.put(pname, tag);
+                    try self.struct_vars.put(self.gpa, pname, tag);
                     try self.local_array_names.append(self.gpa, pname);
                 }
                 try pnames.append(self.gpa, pname);
@@ -5565,7 +5567,7 @@ const Transpiler = struct {
                         continue;
                     }
                 }
-                try self.addr_taken.put(self.toks[i + 1].text, {});
+                try self.addr_taken.put(self.gpa, self.toks[i + 1].text, {});
             }
         }
         const body: []const Stmt = try self.parseBlock();
@@ -5587,13 +5589,13 @@ const Transpiler = struct {
             // sometimes with different C types. JS `let` is function-scoped, so emit
             // each unique name once (all temps are zero/false-initialized before
             // use, so a single declaration is safe regardless of original type).
-            var seen: StringHashMap(void) = .init(self.gpa);
+            var seen: StringHashMap(void) = .empty;
             var first: bool = true;
             for (self.locals.items) |lc| {
                 if (seen.contains(lc.name)) {
                     continue;
                 }
-                try seen.put(lc.name, {});
+                try seen.put(self.gpa, lc.name, {});
                 if (first) {
                     try self.emit("  let ");
                     first = false;
@@ -5900,13 +5902,13 @@ const Transpiler = struct {
                 try self.locals.append(self.gpa, .{ .name = fname, .dflt = "0" });
                 // pointee is a 4-byte fn-ptr slot (a __FTABLE index), so `(*name)`
                 // and `(*name) = idx` use the ordinary 32-bit heap load/store.
-                try self.vars.put(fname, .{ .ty = .{
+                try self.vars.put(self.gpa, fname, .{ .ty = .{
                     .kind = .ptr,
                     .elem = .{ .bits = 32, .signed = false, .float = false },
                 } });
                 try self.local_array_names.append(self.gpa, fname); // purge per-fn
                 if (stars == 1) {
-                    try self.fn_ptr_vars.put(fname, {});
+                    try self.fn_ptr_vars.put(self.gpa, fname, {});
                 }
                 return null;
             }
@@ -5950,9 +5952,9 @@ const Transpiler = struct {
                         // store could write a JS variable the read never sees, miscompiling
                         // @bitCast of/to a bitpack struct.
                         const off: u32 = self.allocScratch(sz);
-                        try self.scalar_slots.put(name, off);
-                        try self.addr_taken.put(name, {});
-                        try self.vars.put(name, .{ .ty = .{
+                        try self.scalar_slots.put(self.gpa, name, off);
+                        try self.addr_taken.put(self.gpa, name, {});
+                        try self.vars.put(self.gpa, name, .{ .ty = .{
                             .kind = .int,
                             .bits = @intCast(sz * 8),
                             .signed = false,
@@ -5964,7 +5966,7 @@ const Transpiler = struct {
                     // >64-bit bitpack struct (u65..u128 backing): needs 128-bit word-split
                     // heap storage (heapLoad/heapStore only model up to 64-bit). Flag it
                     // loudly instead of miscompiling silently.
-                    try self.vars.put(name, .{ .ty = .{ .kind = .other } });
+                    try self.vars.put(self.gpa, name, .{ .ty = .{ .kind = .other } });
                     try self.locals.append(self.gpa, .{ .name = name, .dflt = "0" });
                     _ = self.consume(";");
                     return try allocPrint(
@@ -5980,13 +5982,13 @@ const Transpiler = struct {
         // so `&t1->field` resolves to t1 + fieldOffset. The temp itself holds a
         // heap offset (a "pointer" in our model), declared as a normal JS local.
         if (structPtrTagOf(self, specs)) |tag| {
-            try self.struct_ptrs.put(name, tag);
+            try self.struct_ptrs.put(self.gpa, name, tag);
             const stars: usize = countStars(specs);
             if (stars >= 2) {
-                try self.pp_struct_ptrs.put(name, {});
+                try self.pp_struct_ptrs.put(self.gpa, name, {});
             }
             try self.local_array_names.append(self.gpa, name); // purge per-fn
-            try self.vars.put(name, .{ .ty = .{ .kind = .ptr, .struct_tag = tag } });
+            try self.vars.put(self.gpa, name, .{ .ty = .{ .kind = .ptr, .struct_tag = tag } });
             try self.locals.append(self.gpa, .{ .name = name, .dflt = "0" });
             // Address-taken single-star struct pointer (`&t4` ESCAPES - e.g. passed
             // to a helper as `Node **`, or stored where it is loaded back): the
@@ -5999,9 +6001,9 @@ const Transpiler = struct {
             // the pp_load provenance machinery (rare; left to the xfail ledger).
             if (stars == 1 and self.addr_taken.contains(name)) {
                 const off: u32 = self.allocScratch(4);
-                try self.scalar_slots.put(name, off);
+                try self.scalar_slots.put(self.gpa, name, off);
                 if (self.recursive_fns.contains(self.cur_fn)) {
-                    try self.frame_off.put(name, self.allocFrame(4));
+                    try self.frame_off.put(self.gpa, name, self.allocFrame(4));
                 }
                 const pe: Elem = .{ .bits = 32, .signed = false, .float = false };
                 const addrs: []const u8 = try self.scratchBase(name, off);
@@ -6034,13 +6036,13 @@ const Transpiler = struct {
         // non-reentrant through these buffers, so a static slot is safe.
         if (arrayStructInfo(specs)) |info| {
             const off: u32 = self.allocScratch(info.count * info.elem_size);
-            try self.globals.put(name, off);
+            try self.globals.put(self.gpa, name, off);
             // Recursive function: also give this array a frame slot so its address is
             // per-call (the consumption sites read frame_off via scratchBase).
             if (self.recursive_fns.contains(self.cur_fn)) {
-                try self.frame_off.put(name, self.allocFrame(info.count * info.elem_size));
+                try self.frame_off.put(self.gpa, name, self.allocFrame(info.count * info.elem_size));
             }
-            try self.array_elems.put(name, info.elem);
+            try self.array_elems.put(self.gpa, name, info.elem);
             try self.local_array_names.append(self.gpa, name);
             // Also record the wrapper struct tag (the `arr_N_T` struct is in
             // `self.structs`). This lets a struct-value assignment to the whole
@@ -6050,11 +6052,11 @@ const Transpiler = struct {
             // resolves via array_elems, which parsePostfix checks first.
             if (structTypeNameOf(specs)) |atag| {
                 if (self.structs.contains(atag)) {
-                    try self.struct_vars.put(name, atag);
+                    try self.struct_vars.put(self.gpa, name, atag);
                 }
             }
             // still hoist a (harmless, unused) JS local for the name
-            try self.vars.put(name, .{ .ty = .{ .kind = .other } });
+            try self.vars.put(self.gpa, name, .{ .ty = .{ .kind = .other } });
             try self.locals.append(self.gpa, .{ .name = name, .dflt = "0" });
             _ = self.consume(";");
             return null;
@@ -6067,14 +6069,14 @@ const Transpiler = struct {
         if (structTagOf(self, specs)) |tag| {
             if (self.structs.get(tag)) |layout| {
                 const off: u32 = self.allocScratch(layout.size);
-                try self.globals.put(name, off);
+                try self.globals.put(self.gpa, name, off);
                 // Recursive function: give this struct a per-call frame slot.
                 if (self.recursive_fns.contains(self.cur_fn)) {
-                    try self.frame_off.put(name, self.allocFrame(layout.size));
+                    try self.frame_off.put(self.gpa, name, self.allocFrame(layout.size));
                 }
-                try self.struct_vars.put(name, tag);
+                try self.struct_vars.put(self.gpa, name, tag);
                 try self.local_array_names.append(self.gpa, name); // purged per-fn like arrays
-                try self.vars.put(name, .{ .ty = .{ .kind = .strct, .struct_tag = tag } });
+                try self.vars.put(self.gpa, name, .{ .ty = .{ .kind = .strct, .struct_tag = tag } });
                 try self.locals.append(self.gpa, .{ .name = name, .dflt = "0" });
                 // optional initializer: `struct Tag t0 = <expr>;` -> struct copy
                 if (self.atText("=")) {
@@ -6099,7 +6101,7 @@ const Transpiler = struct {
             }
             _ = self.consume(";");
             ty.kind = .other;
-            try self.vars.put(name, .{ .ty = ty });
+            try self.vars.put(self.gpa, name, .{ .ty = ty });
             return null;
         }
 
@@ -6116,12 +6118,12 @@ const Transpiler = struct {
                 .float = ty.kind == .float,
             };
             const off: u32 = self.allocScratch(@intCast(elemSize(e)));
-            try self.scalar_slots.put(name, off);
+            try self.scalar_slots.put(self.gpa, name, off);
             // Recursive function: give this address-taken scalar a per-call frame slot.
             if (self.recursive_fns.contains(self.cur_fn)) {
-                try self.frame_off.put(name, self.allocFrame(@intCast(elemSize(e))));
+                try self.frame_off.put(self.gpa, name, self.allocFrame(@intCast(elemSize(e))));
             }
-            try self.vars.put(name, .{ .ty = ty });
+            try self.vars.put(self.gpa, name, .{ .ty = ty });
             try self.local_array_names.append(self.gpa, name); // purge per-fn
             const addrs: []const u8 = try self.scratchBase(name, off);
             const init_js: ?[]const u8 = if (self.consume("=")) blk: {
@@ -6132,7 +6134,7 @@ const Transpiler = struct {
             return init_js;
         }
 
-        try self.vars.put(name, .{ .ty = ty });
+        try self.vars.put(self.gpa, name, .{ .ty = ty });
         const is_bigint: bool = ty.bits == 64 or ty.bits == 128;
         const dflt: []const u8 = if (ty.kind == .boolean) "false" else if (is_bigint) "0n" else "0";
         try self.locals.append(self.gpa, .{ .name = name, .dflt = dflt });
@@ -6323,13 +6325,13 @@ const Transpiler = struct {
             const b0: ArrayList(FlowOp) = .empty;
             try blocks.append(self.gpa, b0);
         }
-        var label_state = StringHashMap(usize).init(self.gpa);
+        var label_state = StringHashMap(usize).empty;
         for (ops) |op| {
             switch (op) {
                 .label => |nm| {
                     const nb: ArrayList(FlowOp) = .empty;
                     try blocks.append(self.gpa, nb);
-                    try label_state.put(nm, blocks.items.len - 1);
+                    try label_state.put(self.gpa, nm, blocks.items.len - 1);
                 },
                 else => try blocks.items[blocks.items.len - 1].append(self.gpa, op),
             }
@@ -6584,7 +6586,7 @@ const Transpiler = struct {
         if (self.addr_local_collapse) {
             _ = self.pp_load.remove(name); // aliases a local -> deref is identity
         } else {
-            try self.pp_load.put(name, {}); // holds a heap address -> deref loads
+            try self.pp_load.put(self.gpa, name, {}); // holds a heap address -> deref loads
         }
     }
 

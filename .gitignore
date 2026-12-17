@@ -45,3 +45,6 @@ reference/
 # Training runs' folders (`geno_trainer --run=runs\<name>`): each run's logs, policies and state, local to the machine
 # that trained it.
 /runs/
+
+# The Zig toolchain, unpacked from its tarball into tools/ (`tar -xJf <upload> -C tools/`) and found by `.zenv.sh`.
+/tools/zig-*-*-*/

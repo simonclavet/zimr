@@ -6740,15 +6740,15 @@ fn enumFieldNameNodes(arena: Allocator, ast: *const Ast) ![]bool {
 
 fn runDeclOrder(ctx: Ctx) !void {
     const ast: *const Ast = ctx.ast;
-    var decls: StringHashMap(DeclSite) = .init(ctx.alloc);
-    defer decls.deinit();
+    var decls: StringHashMap(DeclSite) = .empty;
+    defer decls.deinit(ctx.alloc);
 
     // 1) Catalogue every file-scope declaration by name. First one wins
     //    (file-scope names are unique; a duplicate would be a compile error).
     for (ast.rootDecls()) |node| {
         const name_tok: u32 = declNameToken(ast, node) orelse continue;
         const name: []const u8 = ast.tokenSlice(name_tok);
-        const gop: StringHashMap(DeclSite).GetOrPutResult = try decls.getOrPut(name);
+        const gop: StringHashMap(DeclSite).GetOrPutResult = try decls.getOrPut(ctx.alloc, name);
         if (!gop.found_existing) {
             gop.value_ptr.* = .{ .first_token = ast.firstToken(node), .name_token = name_tok };
         }
@@ -9194,10 +9194,10 @@ fn forwardReferences(
     blocks: []const DeclBlock,
     line_starts: []const usize,
 ) ![]ForwardReference {
-    var by_name: StringHashMap(usize) = .init(arena);
+    var by_name: StringHashMap(usize) = .empty;
     for (blocks, 0..) |block, index| {
         if (block.name) |name| {
-            const entry: StringHashMap(usize).GetOrPutResult = try by_name.getOrPut(name);
+            const entry: StringHashMap(usize).GetOrPutResult = try by_name.getOrPut(arena, name);
             if (!entry.found_existing) {
                 entry.value_ptr.* = index;
             }
@@ -9504,6 +9504,7 @@ const unapplied_fix_note: []const u8 = "its autofix could not be applied: fix it
 /// same for every rule, decided by the finding's `fix`, never by a rule's wording.
 /// Returns how many fixable findings it printed, for the summary.
 fn printIssues(
+    gpa: Allocator,
     out: *Io.Writer,
     seen_tags: *StringHashMap(void),
     issues: []Issue,
@@ -9520,7 +9521,7 @@ fn printIssues(
     var fixable_count: usize = 0;
     for (issues) |is| {
         if (!seen_tags.contains(is.tag)) {
-            try seen_tags.put(is.tag, {});
+            try seen_tags.put(gpa, is.tag, {});
             if (lookupRuleNote(is.tag)) |note| {
                 try out.print("\n", .{});
                 try out.writeAll(rule_divider);
@@ -9607,10 +9608,10 @@ fn checkImportCycles(
     const arena: Allocator = arena_state.allocator();
 
     const keys: [][]const u8 = try arena.alloc([]const u8, files.len);
-    var index_of: StringHashMap(u32) = .init(arena);
+    var index_of: StringHashMap(u32) = .empty;
     for (files, 0..) |path, i| {
         keys[i] = try std.fs.path.resolveAlloc(arena, &.{path});
-        try index_of.put(keys[i], @intCast(i));
+        try index_of.put(arena, keys[i], @intCast(i));
     }
 
     var edges: ArrayList(ImportEdge) = .empty;
@@ -9832,13 +9833,13 @@ pub fn main(init: std.process.Init) !u8 {
 
     // The grandfathered counts, keyed "<path>\t<tag>". Empty unless --baseline was given, in
     // which case every rule behaves exactly as it did before the ratchet existed.
-    var baseline: StringHashMap(usize) = .init(gpa);
+    var baseline: StringHashMap(usize) = .empty;
     defer {
         var it: StringHashMap(usize).KeyIterator = baseline.keyIterator();
         while (it.next()) |k| {
             gpa.free(k.*);
         }
-        baseline.deinit();
+        baseline.deinit(gpa);
     }
     if (args.baseline_path) |bp| {
         if (!args.write_baseline) {
@@ -9853,7 +9854,7 @@ pub fn main(init: std.process.Init) !u8 {
                 const last_tab: usize = std.mem.lastIndexOfScalar(u8, trimmed, '\t') orelse continue;
                 const count: usize = parseInt(usize, trimmed[last_tab + 1 ..], 10) catch continue;
                 const key: []u8 = try gpa.dupe(u8, trimmed[0..last_tab]);
-                try baseline.put(key, count);
+                try baseline.put(gpa, key, count);
             }
         }
     }
@@ -9872,8 +9873,8 @@ pub fn main(init: std.process.Init) !u8 {
     // First-hit tag tracker - drives the detailed rule-note printing
     // (turn 344).  Lives across all files: we want each rule's "why"
     // to appear once per `lint-check` invocation, not once per file.
-    var seen_tags: StringHashMap(void) = .init(gpa);
-    defer seen_tags.deinit();
+    var seen_tags: StringHashMap(void) = .empty;
+    defer seen_tags.deinit(gpa);
 
     for (args.files.items) |path| {
         if (isSkipped(path)) {
@@ -10021,11 +10022,11 @@ pub fn main(init: std.process.Init) !u8 {
         var kept: ArrayList(Issue) = .empty;
         defer kept.deinit(gpa);
         if (baseline.count() > 0 or args.write_baseline) {
-            var per_tag: StringHashMap(usize) = .init(gpa);
-            defer per_tag.deinit();
+            var per_tag: StringHashMap(usize) = .empty;
+            defer per_tag.deinit(gpa);
             for (issues.items) |is| {
                 const seen_before: usize = per_tag.get(is.tag) orelse 0;
-                try per_tag.put(is.tag, seen_before + 1);
+                try per_tag.put(gpa, is.tag, seen_before + 1);
                 if (args.write_baseline) {
                     continue;
                 }
@@ -10059,7 +10060,7 @@ pub fn main(init: std.process.Init) !u8 {
             try kept.appendSlice(gpa, issues.items);
         }
 
-        total_fixable += try printIssues(out, &seen_tags, kept.items, autofix_note);
+        total_fixable += try printIssues(gpa, out, &seen_tags, kept.items, autofix_note);
         // Reports of rules in progress are printed with the rest but counted apart: they never fail the run.
         const failing: usize = failingCount(kept.items);
         total_issues += failing;
@@ -10097,7 +10098,7 @@ pub fn main(init: std.process.Init) !u8 {
             cycle_issues.deinit(gpa);
         }
         try checkImportCycles(gpa, io, args.files.items, &cycle_issues);
-        total_fixable += try printIssues(out, &seen_tags, cycle_issues.items, autofix_note);
+        total_fixable += try printIssues(gpa, out, &seen_tags, cycle_issues.items, autofix_note);
         total_issues += cycle_issues.items.len;
     }
 
@@ -11463,9 +11464,9 @@ test "a fixable finding ends with the command that fixes it; the others do not; 
             .fix = .{ .start = 0, .end = 0, .replacement = try alloc.dupe(u8, "{") },
         },
     };
-    var seen_tags: StringHashMap(void) = .init(alloc);
+    var seen_tags: StringHashMap(void) = .empty;
     var written: Io.Writer.Allocating = .init(alloc);
-    const fixable: usize = try printIssues(&written.writer, &seen_tags, &issues, "autofix: zig build lint-fix");
+    const fixable: usize = try printIssues(alloc, &written.writer, &seen_tags, &issues, "autofix: zig build lint-fix");
     try expect(fixable == 1);
     const text: []const u8 = written.written();
     const fixable_line: []const u8 = "a.zig:2:5: [branch-braces] if body should be a block (rule 3)" ++

@@ -5940,7 +5940,7 @@ pub const DockContext = struct {
     /// heap-allocated so the HashMap can grow without
     /// invalidating outstanding pointers (callers stash `*DockNode`
     /// across frame boundaries).
-    nodes: AutoHashMapUnmanaged(Id, *DockNode) = .{},
+    nodes: AutoHashMapUnmanaged(Id, *DockNode) = .empty,
 
     /// IDs of dockspace roots submitted this frame. Reset each
     /// frame by `beginFrame`; populated by `dockSpace` calls.
@@ -6873,10 +6873,10 @@ pub const UiContext = struct {
     /// by the node's hashed ID. Survives across frames so trees
     /// stay in the state the user left them. Default: missing
     /// entry -> closed. Memory: lives in `gpa`.
-    tree_open_state: AutoHashMapUnmanaged(Id, bool) = .{},
+    tree_open_state: AutoHashMapUnmanaged(Id, bool) = .empty,
 
     /// Persistent window store, keyed by hashed title.
-    windows: std.AutoArrayHashMapUnmanaged(Id, *Window) = .{},
+    windows: std.array_hash_map.Auto(Id, *Window) = .empty,
 
     // ---- persistence
     // `pending_persistence` holds PersistedWindow entries loaded from
@@ -6892,7 +6892,7 @@ pub const UiContext = struct {
     // null, no save/load happens - pure in-memory mode, same as
     // every existing demo today. Set by callers before the first
     // beginFrame.
-    pending_persistence: std.StringHashMapUnmanaged(PersistedWindow) = .{},
+    pending_persistence: std.StringHashMapUnmanaged(PersistedWindow) = .empty,
     persistence_key: ?[]const u8 = null,
 
     /// per-bar selection staging. Keyed by
@@ -6903,7 +6903,7 @@ pub const UiContext = struct {
     /// `openTabBar` on the FIRST submission of each bar. Unconsumed
     /// entries (bars no longer in the program) are released on
     /// `UiContext.deinit`.
-    pending_tab_bar_selections: std.StringHashMapUnmanaged([]const u8) = .{},
+    pending_tab_bar_selections: std.StringHashMapUnmanaged([]const u8) = .empty,
 
     /// docking system. Pure-data tree of
     /// `DockNode` pooled by `Id` plus per-frame bookkeeping
@@ -7432,7 +7432,7 @@ pub const UiContext = struct {
     /// Open popups, keyed by their hashed id. Entries live across
     /// frames; deleted on user dismiss (click outside, click on a
     /// menu item, `closeCurrentPopup`).
-    popup_open: AutoHashMapUnmanaged(Id, PopupState) = .{},
+    popup_open: AutoHashMapUnmanaged(Id, PopupState) = .empty,
     /// Popups submitted this frame, in submission order. Replayed
     /// in `endFrame` AFTER `frame_windows` so popups overlay regular
     /// windows. Cleared each `beginFrame`.
@@ -7487,7 +7487,7 @@ pub const UiContext = struct {
     // by `beginTabBar` and popped by `endTabBar`.
 
     /// Persistent per-tab-bar state - selected tab survives frames.
-    tab_bar_state: AutoHashMapUnmanaged(Id, TabBarState) = .{},
+    tab_bar_state: AutoHashMapUnmanaged(Id, TabBarState) = .empty,
     /// Active tab bars during submission. Cap 4 - nesting tab
     /// bars more than 4 deep is a likely caller bug.
     tab_bar_stack: BoundedStack(TabBarFrame, 4) = .{},
@@ -7552,7 +7552,7 @@ pub const UiContext = struct {
 
     /// Persistent per-scope state, keyed by scope id. Imgui:
     /// `g.MultiSelectStorage`.
-    ms_storage: AutoHashMapUnmanaged(Id, MultiSelectState) = .{},
+    ms_storage: AutoHashMapUnmanaged(Id, MultiSelectState) = .empty,
     /// In-progress scope, or null. Set by `beginMultiSelect`,
     /// cleared by `endMultiSelect`.
     current_multi_select: ?MultiSelectScope = null,
@@ -17959,7 +17959,7 @@ pub const Ui = struct {
             const inner: *AutoHashMapUnmanaged(Id, T) =
                 self.ctx.gpa.create(AutoHashMapUnmanaged(Id, T)) catch
                     @panic("ext_storage inner-map OOM");
-            inner.* = .{};
+            inner.* = .empty;
             outer.value_ptr.* = .{
                 .map = @ptrCast(inner),
                 .deinit_fn = deinitErasedMap(T),
@@ -21012,7 +21012,7 @@ pub const SelectionBasicStorage = struct {
     /// Map of selected ids -> present. Absence == not selected.
     /// `void`-valued map = pure set semantics, no per-entry
     /// payload.
-    map: AutoHashMapUnmanaged(u64, void) = .{},
+    map: AutoHashMapUnmanaged(u64, void) = .empty,
 
     pub fn deinit(self: *SelectionBasicStorage, gpa: Allocator) void {
         self.map.deinit(gpa);
@@ -26995,7 +26995,7 @@ pub fn serialize(gpa: Allocator, ctx: *const UiContext) ![]u8 {
     var out_windows: ArrayList(PersistedWindow) = .empty;
     defer out_windows.deinit(gpa);
 
-    var it: std.AutoArrayHashMapUnmanaged(Id, *Window).Iterator = ctx.windows.iterator();
+    var it: std.array_hash_map.Auto(Id, *Window).Iterator = ctx.windows.iterator();
     while (it.next()) |entry| {
         const w: *Window = entry.value_ptr.*;
         // Filter: skip windows the user hasn't submitted recently.
@@ -27175,7 +27175,7 @@ pub fn serialize(gpa: Allocator, ctx: *const UiContext) ![]u8 {
 /// Returns null when no match exists - caller treats as
 /// "window not submitted yet; degrade gracefully".
 fn findWindowIdByName(ctx: *const UiContext, name: []const u8) ?u32 {
-    var it: std.AutoArrayHashMapUnmanaged(Id, *Window).Iterator = ctx.windows.iterator();
+    var it: std.array_hash_map.Auto(Id, *Window).Iterator = ctx.windows.iterator();
     while (it.next()) |entry| {
         const w: *Window = entry.value_ptr.*;
         if (eql(u8, w.name_buf[0..w.name_len], name)) {
@@ -37441,7 +37441,7 @@ test "treeNode open state map: missing entry defaults to closed" {
     // Pure data-structure check - we can't drive the full widget
     // without a UiContext + GL stub, but the lookup pattern is the
     // bit most likely to drift if someone refactors `tree_open_state`.
-    var map = AutoHashMapUnmanaged(Id, bool){};
+    var map: AutoHashMapUnmanaged(Id, bool) = .empty;
     defer map.deinit(testing_allocator);
 
     try expectEqual(@as(?bool, null), map.get(0xDEADBEEF));
@@ -45696,7 +45696,7 @@ pub fn renderToBytes(
     //      text cmd's bbox so screenshots show WHERE text lives.
     //   2. The real DrawList.render - paints rects, lines, scissor
     //      stack, etc., and silently no-ops the text cmds.
-    var it: std.AutoArrayHashMapUnmanaged(Id, *Window).Iterator = ctx.windows.iterator();
+    var it: std.array_hash_map.Auto(Id, *Window).Iterator = ctx.windows.iterator();
     while (it.next()) |entry| {
         const win: *Window = entry.value_ptr.*;
         if (win.last_frame_active != ctx.frame_count) {

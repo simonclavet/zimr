@@ -9,7 +9,8 @@
 //!     constants    each value, when the headers define one under the same name
 //!     functions    parameter count, each parameter's size, the return type's size
 //!
-//! Run: `zig build win32-abi-check`. It needs nothing outside the Zig toolchain.
+//! Run: `zig build win32-abi-check`. It needed nothing outside the Zig toolchain until 0.18.0-dev removed translate-c,
+//! the source of `win32_c`; it fails now, saying so: see the comment above that step in build.zig.
 
 const std = @import("std");
 const win32 = @import("win32");

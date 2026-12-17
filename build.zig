@@ -101,7 +101,7 @@ const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 
 const StringHashMap = std.StringHashMap;
 
-const StringArrayHashMapUnmanaged = std.StringArrayHashMapUnmanaged;
+const StringArrayHashMapUnmanaged = std.array_hash_map.String;
 
 const EnumArray = std.EnumArray;
 
@@ -481,6 +481,10 @@ const Need = enum {
     nothing,
     vulkan_device,
     vulkan_headers,
+    /// A C header translator. Zig shipped one (`Step.TranslateC`) until 0.18.0-dev removed it; nothing provides one
+    /// now, so no tier holds a step that needs it, and the step fails when named, saying so (`vk-abi-check`,
+    /// `win32-abi-check`).
+    translate_c,
 };
 
 /// Where a check sits, and what it needs.
@@ -774,10 +778,10 @@ const StepRegistry = struct {
                 defer reach.deinit(b.allocator);
                 for (registry.kinds.keys(), registry.kinds.values()) |name, kind| {
                     const is_check_here: bool = kind == .check and kind.check.tier == tier;
-                    // A check that needs more than Zig - a Vulkan device, the Vulkan headers - waits for its probe (the
-                    // plan's S5) before its tier holds it.
+                    // A check that needs more than Zig - a Vulkan device, a C header translator - waits for its probe
+                    // (the plan's S5) before its tier holds it.
                     const needs_nothing: bool = is_check_here and kind.check.need == .nothing;
-                    const check_step: *Step = &b.top_level_steps.get(name).?.step;
+                    const check_step: *Step = &b.package.top_level_steps.get(name).?.step;
                     if (needs_nothing and !registry.isRunBy(&reach, check_step)) {
                         tier_step.dependOn(check_step);
                     }
@@ -812,7 +816,7 @@ const StepRegistry = struct {
         );
         for (registry.kinds.keys(), registry.kinds.values()) |name, kind| {
             const is_plain_output: bool = kind == .build and kind.build == .nothing;
-            const built_step: *Step = &b.top_level_steps.get(name).?.step;
+            const built_step: *Step = &b.package.top_level_steps.get(name).?.step;
             if (is_plain_output and built_step != build_everything) {
                 build_everything.dependOn(built_step);
             }
@@ -823,7 +827,7 @@ const StepRegistry = struct {
         everything_step.dependOn(build_everything);
         registry.composeTiers();
         var broken: ArrayList([]const u8) = .empty;
-        for (b.top_level_steps.keys()) |name| {
+        for (b.package.top_level_steps.keys()) |name| {
             const has_kind: bool = registry.kinds.contains(name);
             const is_tier_name: bool = CheckTier.isStepName(name);
             if (!has_kind and !is_tier_name) {
@@ -845,7 +849,7 @@ const StepRegistry = struct {
                 defer reached.deinit(b.allocator);
                 for (registry.kinds.keys(), registry.kinds.values()) |name, kind| {
                     const writes_or_runs: bool = kind == .writes or kind == .runs;
-                    const top_level: *Step = &b.top_level_steps.get(name).?.step;
+                    const top_level: *Step = &b.package.top_level_steps.get(name).?.step;
                     if (writes_or_runs and reached.contains(top_level)) {
                         const what_it_does: []const u8 = if (kind == .writes)
                             "writes the tree"
@@ -865,7 +869,7 @@ const StepRegistry = struct {
                 .{broken_rule},
             );
             const rule_failure: *Step = &b.addFail(message).step;
-            for (b.top_level_steps.values()) |top_level| {
+            for (b.package.top_level_steps.values()) |top_level| {
                 top_level.step.dependOn(rule_failure);
             }
         }
@@ -921,7 +925,7 @@ const StepRegistry = struct {
             for (registry.kinds.keys(), registry.kinds.values()) |name, kind| {
                 const is_check_here: bool = kind == .check and kind.check.tier == tier;
                 if (is_check_here) {
-                    const top_level: *Step = &b.top_level_steps.get(name).?.step;
+                    const top_level: *Step = &b.package.top_level_steps.get(name).?.step;
                     const is_run: bool = tier_step != null and registry.isRunBy(&reach, top_level);
                     const run_note: []const u8 = if (is_run)
                         ""
@@ -955,7 +959,7 @@ const StepRegistry = struct {
             defer everything_reach.deinit(gpa);
             var outside: ArrayList([]const u8) = .empty;
             for (registry.kinds.keys(), registry.kinds.values()) |name, kind| {
-                const top_level: *Step = &b.top_level_steps.get(name).?.step;
+                const top_level: *Step = &b.package.top_level_steps.get(name).?.step;
                 const is_outside: bool = kind == .part and !registry.isRunBy(&everything_reach, top_level);
                 if (is_outside) {
                     outside.append(gpa, name) catch @panic("oom");
@@ -1711,7 +1715,7 @@ fn gateEveryTool(b: *std.Build, steps: *StepRegistry, gate_step: *Step) void {
     steps.addOutput(tools_step);
     var visited: AutoHashMapUnmanaged(*Step, void) = .empty;
     var pending: ArrayList(*Step) = .empty;
-    for (b.top_level_steps.values()) |top| {
+    for (b.package.top_level_steps.values()) |top| {
         pending.append(b.allocator, &top.step) catch @panic("OOM");
     }
     while (pending.pop()) |step| {
@@ -1751,12 +1755,12 @@ fn gateEveryTool(b: *std.Build, steps: *StepRegistry, gate_step: *Step) void {
 /// Only the root build tells it - a dependency's step and path are not the ones the person typing can use.
 fn suggestZbuild(b: *std.Build, exe_path: []const u8) void {
     const through_zbuild: bool = b.graph.environ_map.get("ZIMR_ZBUILD") != null;
-    const is_dependency: bool = b.pkg_hash.len != 0;
+    const is_dependency: bool = !b.package.isRoot();
     if (through_zbuild or is_dependency) {
         return;
     }
     const io: Io = b.graph.io;
-    const root: Io.Dir = b.root.root_dir.handle;
+    const root: Io.Dir = b.package.root.root_dir.handle;
     const stamp: []const u8 = ".zig-cache/zimr-zbuild-tip";
     const already_shown: bool = blk: {
         root.access(io, stamp, .{}) catch break :blk false;
@@ -1962,7 +1966,7 @@ fn zigFilesIn(b: *std.Build, folder: []const u8) []const []const u8 {
     b.graph.poisonCache();
     const io: Io = b.graph.io;
     var names: ArrayList([]const u8) = .empty;
-    var dir: Io.Dir = b.root.root_dir.handle.openDir(io, folder, .{ .iterate = true }) catch return &.{};
+    var dir: Io.Dir = b.package.root.root_dir.handle.openDir(io, folder, .{ .iterate = true }) catch return &.{};
     defer dir.close(io);
     var it: Io.Dir.Iterator = dir.iterate();
     while (it.next(io) catch null) |entry| {
@@ -1986,7 +1990,7 @@ fn addExampleSourceFile(b: *std.Build, run: *Run, project_path: []const u8) void
 /// file system, so it poisons the configure cache (see `collectShaderFiles`).
 fn projectHas(b: *std.Build, sub_path: []const u8) bool {
     b.graph.poisonCache();
-    b.root.root_dir.handle.access(b.graph.io, sub_path, .{}) catch return false;
+    b.package.root.root_dir.handle.access(b.graph.io, sub_path, .{}) catch return false;
     return true;
 }
 
@@ -2274,9 +2278,9 @@ fn hostPlatform() ?Platform {
 }
 
 /// A step that only gathers others - one platform's build of an app, say - and that `zig build -l` does not list.
-/// Not a top-level step: Zig 0.17 lists every reachable step tagged top-level, in `b.top_level_steps` or not. With no
-/// step type that does nothing, it is an empty write-files step - one cache hit, shared by every gathering step, since
-/// an empty one always hashes the same.
+/// Not a top-level step: Zig 0.17 lists every reachable step tagged top-level, in `b.package.top_level_steps` or not.
+/// With no step type that does nothing, it is an empty write-files step - one cache hit, shared by every gathering
+/// step, since an empty one always hashes the same.
 fn gatheringStep(b: *std.Build, name: []const u8) *Step {
     const gathering: *Step.WriteFile = b.addWriteFiles();
     gathering.step.name = b.graph.dupeString(name);
@@ -2376,7 +2380,7 @@ fn finishWgpuApp(
     const standalone_basename: []const u8 = b.fmt("{s}.html", .{under});
     web_build.dependOn(addWgpuStandalone(b, c2js_exe, exe, standalone_basename, title, kernel_wasm, fullscreen_button));
     web_build.dependOn(&addBridgeImportCheck(b, bridge_import_check_exe, b.path("src/bridge.zig"), exe).step);
-    web_builds.put(name, web_build) catch @panic("oom");
+    web_builds.put(b.allocator, name, web_build) catch @panic("oom");
     _ = buildaux_exe;
     return exe;
 }
@@ -3520,7 +3524,7 @@ fn nativeAppObject(
 /// time, so a list out of step stops the build with both names listed.
 fn checkLauncherRoster(b: *std.Build, build_names: []const []const u8) void {
     const io: Io = b.graph.io;
-    const root: Io.Dir = b.root.root_dir.handle;
+    const root: Io.Dir = b.package.root.root_dir.handle;
     const launcher_path: []const u8 = "examples/launcher/launcher.zig";
     const source: []const u8 = root.readFileAlloc(io, launcher_path, b.allocator, .limited(1 << 20)) catch |err| {
         std.debug.panic("checkLauncherRoster: cannot read {s}: {s}", .{ launcher_path, @errorName(err) });
@@ -3562,7 +3566,7 @@ fn checkGalleryCatalog(
     also_cataloged: []const []const u8,
 ) void {
     const io: Io = b.graph.io;
-    const root: Io.Dir = b.root.root_dir.handle;
+    const root: Io.Dir = b.package.root.root_dir.handle;
     const catalog_path: []const u8 = "src/web/manifest.json";
     const catalog: []const u8 = root.readFileAlloc(io, catalog_path, b.allocator, .limited(1 << 22)) catch |err| {
         std.debug.panic("checkGalleryCatalog: cannot read {s}: {s}", .{ catalog_path, @errorName(err) });
@@ -3992,7 +3996,7 @@ pub const AppContext = struct {
                 });
             }
             const d: ShaderDep = .{ .wgsl_mod = wgsl_mod, .io_mod = io_mod, .io_name = io_name, .src_mod = src_mod };
-            ctx.shader_cache.put(basename, d) catch @panic("oom");
+            ctx.shader_cache.put(b.allocator, basename, d) catch @panic("oom");
             break :blk d;
         };
         target_mod.addImport(b.fmt("{s}.wgsl", .{basename}), dep.wgsl_mod);
@@ -4328,9 +4332,9 @@ pub const Mode = enum {
 };
 
 /// What zimr's `build()` leaves for projects: the example build context, plus the
-/// dev server. `builder` is zimr's builder, the key `Project.init` looks it up by.
+/// dev server. `package` is zimr's package instance, the key `Project.init` looks it up by.
 const PublishedEngine = struct {
-    builder: *std.Build,
+    package: *std.Build.Package,
     /// The web build's context, and the Windows and Linux ones: a project builds its apps with the one `-Dplatform`
     /// picks.
     ctx: AppContext,
@@ -4353,13 +4357,12 @@ const PublishedEngine = struct {
 // lint:off module-var: only channel from a dependency's build() to the consumer's build calls
 var published_engines: ArrayList(PublishedEngine) = .empty;
 
-/// zimr's own build.zig struct: `dependencyFromBuildZig` finds zimr by it, whatever
-/// name the project gave the dependency.
+/// zimr's own build.zig struct, for a `Project` method to reach this file's functions (`bakeMesh`).
 const build_zig = @This();
 
 fn newShaderCache(b: *std.Build) *StringHashMap(ShaderDep) {
     const cache: *StringHashMap(ShaderDep) = b.allocator.create(StringHashMap(ShaderDep)) catch @panic("OOM");
-    cache.* = StringHashMap(ShaderDep).init(b.allocator);
+    cache.* = StringHashMap(ShaderDep).empty;
     return cache;
 }
 
@@ -4389,7 +4392,7 @@ fn publishEngine(
     published_linux.shader_pipeline = pipeline;
     published_linux.shader_cache = newShaderCache(b);
     published_engines.append(b.allocator, .{
-        .builder = b,
+        .package = b.package,
         .ctx = published,
         .windows_ctx = published_windows,
         .linux_ctx = published_linux,
@@ -4407,7 +4410,7 @@ fn zigFilesUnder(b: *std.Build, dirs: []const []const u8) []const LazyPath {
     const io: Io = b.graph.io;
     var files: ArrayList(LazyPath) = .empty;
     for (dirs) |root| {
-        var dir: Io.Dir = b.root.root_dir.handle.openDir(io, root, .{ .iterate = true }) catch
+        var dir: Io.Dir = b.package.root.root_dir.handle.openDir(io, root, .{ .iterate = true }) catch
             std.debug.panic("zimr.Project: cannot open lint directory '{s}'", .{root});
         defer dir.close(io);
         var walker: Io.Dir.Walker = dir.walk(b.allocator) catch @panic("OOM");
@@ -4485,6 +4488,9 @@ pub const Project = struct {
         /// app first. `zig build editor-configs` writes them, and `check` fails once an app is added
         /// without rewriting them.
         editor_configs: bool = false,
+        /// The name the project's build.zig.zon gives zimr under `.dependencies`. Zig 0.18 finds a dependency only by
+        /// that name (`b.dependency`): it removed `dependencyFromBuildZig`, which found zimr by its build.zig alone.
+        dependency_name: []const u8 = "zimr",
     };
 
     pub const Lint = struct {
@@ -4541,9 +4547,9 @@ pub const Project = struct {
 
     pub fn init(b: *std.Build, config: Config) *Project {
         const mode: Mode = b.option(Mode, "mode", "debug | release | ship (default: debug)") orelse .debug;
-        const dep: *std.Build.Dependency = b.dependencyFromBuildZig(build_zig, .{ .mode = mode });
+        const dep: *std.Build.Dependency = b.dependency(config.dependency_name, .{ .mode = mode });
         const engine: PublishedEngine = for (published_engines.items) |e| {
-            if (e.builder == dep.builder) {
+            if (e.package == dep.package) {
                 break e;
             }
         } else @panic("zimr.Project: zimr's build() published no engine");
@@ -4984,9 +4990,9 @@ fn collectShaderFiles(b: *std.Build) ![][]const u8 {
     // Scan zimr's OWN tree via the build root, not cwd: when zimr is consumed as
     // a dependency, cwd is the consumer's project root (where these dirs don't
     // exist), which silently yielded zero shaders and broke the engine's
-    // `@embedFile("default_shapes_vs.wgsl")` downstream. `b.root.root_dir.handle`
+    // `@embedFile("default_shapes_vs.wgsl")` downstream. `b.package.root.root_dir.handle`
     // is zimr's package root in both the root and dependency builds.
-    const root_dir: Io.Dir = b.root.root_dir.handle;
+    const root_dir: Io.Dir = b.package.root.root_dir.handle;
     for ([_][]const u8{ "src", "examples", "tests" }) |root| {
         var dir: Io.Dir = root_dir.openDir(io, root, .{ .iterate = true }) catch continue;
         defer dir.close(io);
@@ -5024,7 +5030,7 @@ fn robotTestsMembers(b: *std.Build) []const []const u8 {
     const io: Io = b.graph.io;
     const aggregate_path: []const u8 = "src/robot_tests.zig";
     // lint:off catch-suppression: missing file -> no roots aggregated -> every root runs itself
-    const text: []u8 = b.root.root_dir.handle.readFileAlloc(io, aggregate_path, b.allocator, .unlimited) catch {
+    const text: []u8 = b.package.root.root_dir.handle.readFileAlloc(io, aggregate_path, b.allocator, .unlimited) catch {
         return &.{};
     };
     const import_open: []const u8 = "@import(\"";
@@ -5070,10 +5076,10 @@ fn addCompileCheck(b: *std.Build, steps: *StepRegistry, focus: []const u8) void 
         root_path: []const u8,
     };
     var originals: ArrayList(Original) = .empty;
-    var checked: StringHashMap(void) = .init(b.allocator);
+    var checked: StringHashMap(void) = .empty;
     var visited: AutoHashMapUnmanaged(*Step, void) = .empty;
     var pending: ArrayList(*Step) = .empty;
-    for (b.top_level_steps.values()) |top| {
+    for (b.package.top_level_steps.values()) |top| {
         pending.append(b.allocator, &top.step) catch @panic("OOM");
     }
     while (pending.pop()) |step| {
@@ -5115,7 +5121,7 @@ fn addCompileCheck(b: *std.Build, steps: *StepRegistry, focus: []const u8) void 
         if (checked.contains(twin_key)) {
             continue;
         }
-        checked.put(twin_key, {}) catch @panic("OOM");
+        checked.put(b.allocator, twin_key, {}) catch @panic("OOM");
         originals.append(b.allocator, .{ .compile = compile, .root_path = root_path }) catch @panic("OOM");
     }
 
@@ -6639,7 +6645,7 @@ pub fn build(b: *std.Build) void {
     // own build checks the corpus, so a project depending on zimr collects nothing.
     const wgsl_corpus: *WgslCorpus = b.allocator.create(WgslCorpus) catch @panic("OOM");
     wgsl_corpus.* = WgslCorpus.init(b);
-    if (b.pkg_hash.len == 0) {
+    if (b.package.isRoot()) {
         shader_pipeline.wgsl_corpus = wgsl_corpus;
     }
 
@@ -6706,7 +6712,7 @@ pub fn build(b: *std.Build) void {
         // shaders keep working unchanged.
         const shader_io_rel_path: []const u8 = b.fmt("src/shaders/{s}_io.zig", .{sh_name});
         const shader_io_opt: ?std.Build.LazyPath = blk: {
-            b.root.root_dir.handle.access(b.graph.io, shader_io_rel_path, .{}) catch break :blk null;
+            b.package.root.root_dir.handle.access(b.graph.io, shader_io_rel_path, .{}) catch break :blk null;
             break :blk b.path(shader_io_rel_path);
         };
 
@@ -7171,7 +7177,7 @@ pub fn build(b: *std.Build) void {
     const shared_ogg_mod: *Module = b.createModule(.{
         .root_source_file = b.path("assets/sample.ogg"),
     });
-    var shader_cache = StringHashMap(ShaderDep).init(b.allocator);
+    var shader_cache = StringHashMap(ShaderDep).empty;
 
     const wgpu_app_ctx: AppContext = .{
         .b = b,
@@ -7216,7 +7222,7 @@ pub fn build(b: *std.Build) void {
         .target = windows_target,
         .optimize = native_optimize,
     });
-    var windows_shader_cache: StringHashMap(ShaderDep) = .init(b.allocator);
+    var windows_shader_cache: StringHashMap(ShaderDep) = .empty;
     var windows_app_ctx: AppContext = wgpu_app_ctx;
     windows_app_ctx.target = windows_target;
     windows_app_ctx.optimize = native_optimize;
@@ -7246,7 +7252,7 @@ pub fn build(b: *std.Build) void {
         .target = linux_target,
         .optimize = native_optimize,
     });
-    var linux_shader_cache: StringHashMap(ShaderDep) = .init(b.allocator);
+    var linux_shader_cache: StringHashMap(ShaderDep) = .empty;
     var linux_app_ctx: AppContext = windows_app_ctx;
     linux_app_ctx.target = linux_target;
     linux_app_ctx.zimr_mod = zimr_linux_mod;
@@ -7280,10 +7286,10 @@ pub fn build(b: *std.Build) void {
     // gallery, bridge demos, smoke tests, the c2js corpus/diff gates, the
     // cheatsheet, dist, and serve. A project depending on zimr must not pay to
     // construct (or risk root-relative path failures from) any of it, so bail
-    // out here when zimr is a dependency (`pkg_hash` is non-empty for deps,
-    // empty for the root project).
+    // out here when zimr is a dependency (`b.package.isRoot()` is false for deps,
+    // true for the root project).
     // ========================================================================
-    if (b.pkg_hash.len != 0) {
+    if (!b.package.isRoot()) {
         return;
     }
 
@@ -7300,7 +7306,7 @@ pub fn build(b: *std.Build) void {
         .target = headless_target,
         .optimize = native_optimize,
     });
-    var headless_shader_cache: StringHashMap(ShaderDep) = .init(b.allocator);
+    var headless_shader_cache: StringHashMap(ShaderDep) = .empty;
     var headless_app_ctx: AppContext = windows_app_ctx;
     headless_app_ctx.target = headless_target;
     headless_app_ctx.zimr_mod = zimr_headless_mod;
@@ -8793,18 +8799,18 @@ pub fn build(b: *std.Build) void {
         "example-sources",
         "Install every example's highlighted source (web/<name>/source.json) for the gallery's code pane",
     );
-    var app_mods = StringHashMap(*Module).init(b.allocator);
+    var app_mods = StringHashMap(*Module).empty;
     // Each app's build per platform, by app name: filled as the apps are built, read by `registerAppSteps`' block
     // below, which gives every app its one step. Natively, the program's install - its step, and the program its
     // `run-<app>` step runs.
-    var web_builds: StringHashMap(*Step) = .init(b.allocator);
-    var windows_builds: StringHashMap(*Step.InstallArtifact) = .init(b.allocator);
+    var web_builds: StringHashMap(*Step) = .empty;
+    var windows_builds: StringHashMap(*Step.InstallArtifact) = .empty;
     // The Linux programs: every example and the gallery under `-Dplatform=linux` only, the launcher always (for
     // `platforms-check`) - so that no other build pays the configure time of a fourth set of programs.
-    var linux_builds: StringHashMap(*Step.InstallArtifact) = .init(b.allocator);
+    var linux_builds: StringHashMap(*Step.InstallArtifact) = .empty;
     // Under `-Dplatform=android`, each web app's Android build, by app name: its page in an APK. Nothing of it exists
     // under another platform, so no other build looks for the Android SDK.
-    var android_builds: StringHashMap(AndroidBuild) = .init(b.allocator);
+    var android_builds: StringHashMap(AndroidBuild) = .empty;
     for (wgpu_apps) |wgpu_app| {
         const m: *Module = wgpu_app_ctx.buildAppModule(wgpu_app);
         const source_install: *InstallFile = installExampleSource(
@@ -8853,14 +8859,14 @@ pub fn build(b: *std.Build) void {
             bridge_import_check_exe,
         );
         if (platform == .android) {
-            android_builds.put(wgpu_app.name, addAndroidBuild(b, b, tools.android_apk, wgpu_app.name, .{
+            android_builds.put(b.allocator, wgpu_app.name, addAndroidBuild(b, b, tools.android_apk, wgpu_app.name, .{
                 .page = bridgePage(b, c2js_exe, app_exe, wgpu_app.title, false, kernel_wasm, false),
                 .app_id = wgpu_app.android_app_id orelse defaultAndroidAppId(b, wgpu_app.name),
                 .label = wgpu_app.android_label orelse wgpu_app.title,
                 .icon = wgpu_app.android_icon,
             })) catch @panic("oom");
         }
-        app_mods.put(wgpu_app.name, m) catch @panic("oom");
+        app_mods.put(b.allocator, wgpu_app.name, m) catch @panic("oom");
     }
 
     // ---- Headless runs (platforms_plan.md B8): `zig build <name>-headless` runs an example without a window, on the
@@ -9007,7 +9013,7 @@ pub fn build(b: *std.Build) void {
                 wgpu_app.name,
                 wgpu_app.own_frame,
             );
-            windows_builds.put(wgpu_app.name, example_install) catch @panic("oom");
+            windows_builds.put(b.allocator, wgpu_app.name, example_install) catch @panic("oom");
         }
         var pending_names: [native_pending.len][]const u8 = undefined;
         var pending_reasons: [native_pending.len][]const u8 = undefined;
@@ -9027,7 +9033,7 @@ pub fn build(b: *std.Build) void {
             "zimr_gallery",
             false,
         );
-        windows_builds.put("zimr_gallery", gallery_install) catch @panic("oom");
+        windows_builds.put(b.allocator, "zimr_gallery", gallery_install) catch @panic("oom");
         // The gallery headless (`zimr-gallery-headless`): its list and panel drawn into a captured screen, for a
         // script to look at.
         const gallery_headless_mod: *Module = headless_app_ctx.buildUserModShared("zimr_gallery");
@@ -9060,7 +9066,7 @@ pub fn build(b: *std.Build) void {
                     wgpu_app.name,
                     wgpu_app.own_frame,
                 );
-                linux_builds.put(wgpu_app.name, linux_example_install) catch @panic("oom");
+                linux_builds.put(b.allocator, wgpu_app.name, linux_example_install) catch @panic("oom");
             }
             const linux_gallery_mod: *Module = linux_app_ctx.buildUserModShared("zimr_gallery");
             linux_gallery_mod.addOptions("gallery_options", gallery_options);
@@ -9073,7 +9079,7 @@ pub fn build(b: *std.Build) void {
                 "zimr_gallery",
                 false,
             );
-            linux_builds.put("zimr_gallery", linux_gallery_install) catch @panic("oom");
+            linux_builds.put(b.allocator, "zimr_gallery", linux_gallery_install) catch @panic("oom");
         }
     }
     // The launcher's examples, one name each; `examples/launcher` imports each as `ex_<name>`.
@@ -9127,7 +9133,7 @@ pub fn build(b: *std.Build) void {
             "launcher",
             false,
         );
-        windows_builds.put("launcher", launcher_windows_install) catch @panic("oom");
+        windows_builds.put(b.allocator, "launcher", launcher_windows_install) catch @panic("oom");
         // Linux's launcher, whatever `-Dplatform` says: `platforms-check` links it and reads what it needs.
         const launcher_linux_mod: *Module = linux_app_ctx.buildUserModShared("launcher");
         inline for (flagships) |flagship_name| {
@@ -9140,7 +9146,7 @@ pub fn build(b: *std.Build) void {
             "launcher",
             false,
         );
-        linux_builds.put("launcher", launcher_linux_install) catch @panic("oom");
+        linux_builds.put(b.allocator, "launcher", launcher_linux_install) catch @panic("oom");
     }
     // ---- `platforms-check` (platforms_plan.md B9): the launcher - every flagship in one program - compiled for every
     // platform: the web's page, Windows' and Linux's programs, as their own steps build them, and for macOS and
@@ -9186,7 +9192,7 @@ pub fn build(b: *std.Build) void {
             });
             const check_shader_cache: *StringHashMap(ShaderDep) = b.allocator.create(StringHashMap(ShaderDep)) catch
                 @panic("oom");
-            check_shader_cache.* = StringHashMap(ShaderDep).init(b.allocator);
+            check_shader_cache.* = StringHashMap(ShaderDep).empty;
             var check_ctx: AppContext = windows_app_ctx;
             check_ctx.target = check_engine.target;
             check_ctx.zimr_mod = check_engine.zimr_mod;
@@ -9262,10 +9268,10 @@ pub fn build(b: *std.Build) void {
         );
         // A kernel used by several apps is built once per app, under one name; two different files under one name
         // would hide one of them, so that stops the build.
-        var source_by_name: StringHashMap([]const u8) = .init(b.allocator);
+        var source_by_name: StringHashMap([]const u8) = .empty;
         for (shader_pipeline.compute_outputs.items) |output| {
-            const seen: StringHashMap([]const u8).GetOrPutResult = source_by_name.getOrPut(output.name) catch
-                @panic("OOM");
+            const seen: StringHashMap([]const u8).GetOrPutResult =
+                source_by_name.getOrPut(b.allocator, output.name) catch @panic("OOM");
             if (seen.found_existing) {
                 if (!eql(u8, seen.value_ptr.*, output.source_name)) {
                     std.debug.panic("kernels-wgsl: {s} and {s} both give {s}", .{
@@ -9352,7 +9358,7 @@ pub fn build(b: *std.Build) void {
             bridge_import_check_exe,
         );
         if (platform == .android) {
-            android_builds.put("launcher", addAndroidBuild(b, b, tools.android_apk, "launcher", .{
+            android_builds.put(b.allocator, "launcher", addAndroidBuild(b, b, tools.android_apk, "launcher", .{
                 .page = bridgePage(b, c2js_exe, launcher_exe, "zimr - launcher", false, launcher_kernels, false),
                 .app_id = defaultAndroidAppId(b, "launcher"),
                 .label = "zimr - launcher",
@@ -10252,6 +10258,9 @@ pub fn build(b: *std.Build) void {
         });
         diff_mod.addImport("shader_interface", shader_interface_mod);
         _ = addEngineOptionsAndRobot(b, diff_mod, build_opts, zimrmath_mod);
+        // The recipes robot_lab's tests embed, as test_mod has them: since 0.18.0-dev.1829 the filters below no longer
+        // keep the compiler from analyzing those tests, and each one's `@embedFile` fails without its import.
+        addGenoRecipeEmbeds(b, diff_mod);
         const t: *Compile = b.addTest(.{
             .root_module = diff_mod,
             .filters = &.{
@@ -11096,9 +11105,9 @@ pub fn build(b: *std.Build) void {
             // and sixteen processes of those would only fill the progress tree. A training chunk
             // stays one process: it is one long job writing to `train/`, not a suite to split.
             //
-            // * The lab's root was spread the same way until Dec 9 (495 tests, a minute in Debug in one process, Dec 3):
-            // its own binary runs its own tests alone since Dec 6, 183 in 0.3 s, and sixteen processes of them only
-            // took job slots.
+            // * The lab's root was spread the same way until Dec 9 (495 tests, a minute in Debug in one process,
+            // Dec 3): its own binary runs its own tests alone since Dec 6, 183 in 0.3 s, and sixteen processes of
+            // them only took job slots.
             //
             // * And the roots that run long since the quick tier builds Debug (D11), measured Dec 8 in one process
             // each: codecs 50.3 s, sound 33.2 s, robotgpu_tests 25.4 s, zimrnum 23.1 s - spread over a few processes
@@ -11320,136 +11329,38 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // ---- vk-abi-check: `src/vk.zig` against the official Vulkan headers.
-    // `vk.zig` is declared by hand; a wrong structure would make the driver read plausible garbage. This step
-    // translates the headers with translate-c and compiles `tools/vk_abi_check.zig` against both, for
-    // x86_64-windows-gnu and for x86_64-linux-gnu - each against its own translation, since X11's `Window` is C's
-    // `unsigned long`, 4 bytes on Windows and 8 on Linux: every comparison is comptime, so the compile IS the check.
-    // Development-only - it needs the headers' include directory: `-Dvulkan-headers=<dir>`, or `VULKAN_SDK` (its
-    // `Include`). Nothing else in the build ever needs the headers.
-    const vk_abi_check_step: *Step = steps.check(
-        "vk-abi-check",
-        "Compare src/vk.zig with the Vulkan headers (needs -Dvulkan-headers=<include dir> or VULKAN_SDK)",
-        .{ .tier = .everything, .need = .vulkan_headers },
-    );
-    const vulkan_headers_option: ?[]const u8 = b.option(
-        []const u8,
-        "vulkan-headers",
-        "The Vulkan headers' include directory, for vk-abi-check",
-    );
-    const vulkan_sdk: ?[]const u8 = b.graph.environ_map.get("VULKAN_SDK");
-    const vulkan_headers: ?[]const u8 = vulkan_headers_option orelse
-        if (vulkan_sdk) |sdk| b.pathJoin(&.{ sdk, "Include" }) else null;
-    if (vulkan_headers) |headers_directory| {
-        // The reference header: the core API; the few Windows types vulkan_win32.h names, then vulkan_win32.h; the few
-        // X11 types vulkan_xlib.h names, then vulkan_xlib.h - what vulkan.h includes for Win32 and Xlib, without
-        // windows.h (whose intrinsics translate-c cannot read) or Xlib.h (no X11 headers here).
-        const reference_files: *Step.WriteFile = b.addWriteFiles();
-        const reference_header: LazyPath = reference_files.add("vk_abi_reference.h",
-            \\#include <stdint.h>
-            \\#include <stddef.h>
-            \\#include <vulkan/vulkan_core.h>
-            \\typedef struct HINSTANCE__ *HINSTANCE;
-            \\typedef struct HWND__ *HWND;
-            \\typedef struct HMONITOR__ *HMONITOR;
-            \\typedef void *HANDLE;
-            \\typedef unsigned long DWORD;
-            \\typedef const wchar_t *LPCWSTR;
-            \\typedef struct _SECURITY_ATTRIBUTES SECURITY_ATTRIBUTES;
-            \\#define VK_USE_PLATFORM_WIN32_KHR 1
-            \\#include <vulkan/vulkan_win32.h>
-            \\typedef struct _XDisplay Display;
-            \\typedef unsigned long XID;
-            \\typedef XID Window;
-            \\typedef XID VisualID;
-            \\#define VK_USE_PLATFORM_XLIB_KHR 1
-            \\#include <vulkan/vulkan_xlib.h>
-            \\
+    // ---- vk-abi-check and win32-abi-check: `src/vk.zig` against the official Vulkan headers, `src/win32.zig` against
+    // the Windows headers Zig ships (MinGW-w64). Both declare a C API by hand, and a wrong structure would make the
+    // driver or the OS read plausible garbage, so each was compared with the headers at compile time:
+    // `tools/vk_abi_check.zig` and `tools/win32_abi_check.zig` import the headers' translation (`vk_c`, `win32_c`)
+    // beside the hand-written module, and every comparison is comptime, so the compile IS the check.
+    //
+    // THE TRANSLATION IS GONE FROM ZIG: 0.18.0-dev removed translate-c - the subcommand, `Step.TranslateC` and
+    // the Aro C frontend behind them (upstream f41161993, a25141036, Dec 6). Zig's replacement is a separate package
+    // (`translate-c`, on Codeberg), and zimr has no package dependency, so until one is chosen both steps say why they
+    // cannot run, and need `translate_c`, which nothing provides. The two tools stay as they were: they need only
+    // a translation to compile against. The reference headers they were translated from are in git history, at
+    // this comment's previous version.
+    const abi_checks = [_]struct { name: []const u8, description: []const u8 }{
+        .{
+            .name = "vk-abi-check",
+            .description = "Compare src/vk.zig with the Vulkan headers (needs translate-c, gone from Zig)",
+        },
+        .{
+            .name = "win32-abi-check",
+            .description = "Compare src/win32.zig with the Windows headers (needs translate-c, gone from Zig)",
+        },
+    };
+    for (abi_checks) |abi_check| {
+        const abi_check_step: *Step = steps.check(
+            abi_check.name,
+            abi_check.description,
+            .{ .tier = .everything, .need = .translate_c },
         );
-        for ([_][]const u8{ "x86_64-windows-gnu", "x86_64-linux-gnu" }) |abi_triple| {
-            const abi_target: ResolvedTarget = b.resolveTargetQuery(std.Target.Query.parse(.{
-                .arch_os_abi = abi_triple,
-            }) catch unreachable); // lint:off catch-suppression: hardcoded-valid triples
-            const reference_translation: *Step.TranslateC = b.addTranslateC(.{
-                .root_source_file = reference_header,
-                .target = abi_target,
-                .optimize = .Debug,
-                .link_libc = true,
-            });
-            reference_translation.addIncludePath(.{ .cwd_relative = headers_directory });
-            const vk_module_for_check: *Module = b.createModule(.{
-                .root_source_file = b.path("src/vk.zig"),
-                .target = abi_target,
-                .optimize = .Debug,
-            });
-            const abi_check: *Compile = b.addExecutable(.{
-                .name = b.fmt("vk_abi_check_{s}", .{@tagName(abi_target.result.os.tag)}),
-                .root_module = b.createModule(.{
-                    .root_source_file = b.path("tools/vk_abi_check.zig"),
-                    .target = abi_target,
-                    .optimize = .Debug,
-                    .imports = &.{
-                        .{ .name = "vk", .module = vk_module_for_check },
-                        .{ .name = "vk_c", .module = reference_translation.createModule() },
-                    },
-                }),
-            });
-            vk_abi_check_step.dependOn(&abi_check.step);
-        }
-    } else {
-        vk_abi_check_step.dependOn(&b.addFail(
-            "vk-abi-check needs the Vulkan headers: -Dvulkan-headers=<include dir>, or set VULKAN_SDK",
-        ).step);
-    }
-
-    // ---- win32-abi-check: `src/win32.zig` against the Windows headers Zig ships (MinGW-w64).
-    // The twin of vk-abi-check, for the window layer's hand-declared user32/kernel32: windows.h is translated with
-    // translate-c and `tools/win32_abi_check.zig` compiled against both, for x86_64-windows-gnu - every comparison
-    // is comptime. It needs nothing outside the toolchain. The clang intrinsic headers windows.h pulls in are skipped
-    // (their include guards defined): translate-c cannot read them, and no declaration checked here involves them.
-    const win32_abi_check_step: *Step = steps.check(
-        "win32-abi-check",
-        "Compare src/win32.zig with the Windows headers Zig ships (compile-only)",
-        .{ .tier = .gate },
-    );
-    {
-        const abi_target: ResolvedTarget = b.resolveTargetQuery(std.Target.Query.parse(.{
-            .arch_os_abi = "x86_64-windows-gnu",
-        }) catch unreachable); // lint:off catch-suppression: hardcoded-valid triple
-        const reference_files: *Step.WriteFile = b.addWriteFiles();
-        const reference_header: LazyPath = reference_files.add("win32_abi_reference.h",
-            \\#define WIN32_LEAN_AND_MEAN 1
-            \\#define __X86INTRIN_H 1
-            \\#define __IMMINTRIN_H 1
-            \\#define __INTRIN_H 1
-            \\#define _INTRIN_H_ 1
-            \\#include <windows.h>
-            \\
-        );
-        const reference_translation: *Step.TranslateC = b.addTranslateC(.{
-            .root_source_file = reference_header,
-            .target = abi_target,
-            .optimize = .Debug,
-            .link_libc = true,
-        });
-        const win32_module_for_check: *Module = b.createModule(.{
-            .root_source_file = b.path("src/win32.zig"),
-            .target = abi_target,
-            .optimize = .Debug,
-        });
-        const abi_check: *Compile = b.addExecutable(.{
-            .name = "win32_abi_check",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/win32_abi_check.zig"),
-                .target = abi_target,
-                .optimize = .Debug,
-                .imports = &.{
-                    .{ .name = "win32", .module = win32_module_for_check },
-                    .{ .name = "win32_c", .module = reference_translation.createModule() },
-                },
-            }),
-        });
-        win32_abi_check_step.dependOn(&abi_check.step);
+        abi_check_step.dependOn(&b.addFail(b.fmt(
+            "{s} needs translate-c, which Zig removed in 0.18.0-dev (Dec 6): see the comment above it in build.zig",
+            .{abi_check.name},
+        )).step);
     }
 
     // ---- vk-hello-windows: stage S1 of the Vulkan port (vulkan_port_plan_v2.md section 6) - a Win32 window
@@ -11752,9 +11663,9 @@ pub fn build(b: *std.Build) void {
     const has_file_arg: bool = lint_files_opt != null;
     // Dependency-safe: this scan walks zimr's own tree via cwd-relative paths,
     // which only resolve when zimr is the ROOT project. When zimr is consumed as
-    // a package (b.pkg_hash non-empty), cwd is the consumer's root, so skip it -
+    // a package (`b.package.isRoot()` false), cwd is the consumer's root, so skip it -
     // a consumer never lints zimr's sources, and the lint steps just stay empty.
-    if (!has_file_arg and b.pkg_hash.len == 0) {
+    if (!has_file_arg and b.package.isRoot()) {
         const io: Io = b.graph.io;
         const cwd: Io.Dir = .cwd();
         // Scan RECURSIVELY: every *.zig under src/, examples/,
@@ -11943,7 +11854,7 @@ pub fn build(b: *std.Build) void {
     // config holds it to the rules; here it is held to `zig-fmt` alone. A template layout slip fails `tripwires`
     // without blocking an example build. Only in zimr's own checkout: a project depending on zimr has no template/.
     var template_files: ArrayList(LazyPath) = .empty;
-    if (b.pkg_hash.len == 0) {
+    if (b.package.isRoot()) {
         template_files.append(b.allocator, b.path("template/build.zig")) catch @panic("OOM");
         template_files.appendSlice(b.allocator, zigFilesUnder(b, &.{"template/src"})) catch @panic("OOM");
     }
@@ -12029,7 +11940,7 @@ pub fn build(b: *std.Build) void {
         defer seen.deinit(b.allocator);
         var stack: ArrayList(*Step) = .empty;
         defer stack.deinit(b.allocator);
-        for (b.top_level_steps.values()) |tls| {
+        for (b.package.top_level_steps.values()) |tls| {
             stack.append(b.allocator, &tls.step) catch @panic("oom");
         }
         while (stack.pop()) |s| {
@@ -12097,9 +12008,9 @@ pub fn build(b: *std.Build) void {
     // non-mutating `lint-check` (every rule, the layout included). The compile runs beside it, never after it; the
     // step fails unless both pass, and every fixable finding names `zig build lint-fix`.
     for (artifact_step_names.items) |name| {
-        b.top_level_steps.get(name).?.step.dependOn(lint_check_step);
+        b.package.top_level_steps.get(name).?.step.dependOn(lint_check_step);
     }
-    for (b.top_level_steps.values()) |tls| {
+    for (b.package.top_level_steps.values()) |tls| {
         const name: []const u8 = tls.step.name;
         if (eql(u8, name, "dist") or eql(u8, name, "tripwires")) {
             tls.step.dependOn(lint_check_step);
@@ -12131,7 +12042,7 @@ pub fn build(b: *std.Build) void {
     addCompileCheck(b, &steps, smoke_focus);
     // `check` also translates robotgpu's kernels to WGSL (`robotgpu-wgsl`, made with the host tests above), so a kernel
     // the web build could not use fails the check the day it is written.
-    b.top_level_steps.get("check").?.step.dependOn(&b.top_level_steps.get("robotgpu-wgsl").?.step);
+    b.package.top_level_steps.get("check").?.step.dependOn(&b.package.top_level_steps.get("robotgpu-wgsl").?.step);
     // LAST OF ALL, once every step exists: each held to its kind and the ladder's rules (`StepRegistry.finish`).
     steps.finish();
 }

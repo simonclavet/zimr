@@ -514,13 +514,13 @@ fn parametricWeldNormals(
             norms[vi * 3 + 2] += nz;
         }
     }
-    var map: std.AutoHashMap([3]i32, [3]f32) = .init(gpa);
-    defer map.deinit();
+    var map: std.AutoHashMap([3]i32, [3]f32) = .empty;
+    defer map.deinit(gpa);
     const vcount: usize = verts.len / 3;
     var v: usize = 0;
     while (v < vcount) : (v += 1) {
         const key: [3]i32 = parametricKey(verts[v * 3], verts[v * 3 + 1], verts[v * 3 + 2]);
-        const gop: @TypeOf(map).GetOrPutResult = try map.getOrPut(key);
+        const gop: @TypeOf(map).GetOrPutResult = try map.getOrPut(gpa, key);
         if (!gop.found_existing) {
             gop.value_ptr.* = .{ 0, 0, 0 };
         }
@@ -1380,7 +1380,7 @@ fn icosphereMidpoint(
     );
     const new_index: u32 = @intCast(unit_positions.items.len);
     try unit_positions.append(gpa, midpoint);
-    try edge_midpoint_cache.put(edge_key, new_index);
+    try edge_midpoint_cache.put(gpa, edge_key, new_index);
     return new_index;
 }
 
@@ -1440,8 +1440,8 @@ pub fn genMeshIcosphere(
     // subdivide: each triangle becomes four, sharing its edge midpoints
     var level: usize = 0;
     while (level < levels) : (level += 1) {
-        var edge_midpoint_cache: std.AutoHashMap(u64, u32) = .init(gpa);
-        defer edge_midpoint_cache.deinit();
+        var edge_midpoint_cache: std.AutoHashMap(u64, u32) = .empty;
+        defer edge_midpoint_cache.deinit(gpa);
         var subdivided: ArrayList([3]u32) = .empty;
         errdefer subdivided.deinit(gpa);
         for (triangles.items) |tri| {
@@ -1779,8 +1779,8 @@ pub fn meshWeld(
     // bucket size = epsilon; verts landing in the same bucket get merged
     const inv_epsilon: f32 = if (epsilon > 1e-8) 1.0 / epsilon else 100000.0;
 
-    var bucket_to_survivor: std.AutoHashMap([3]i32, u16) = .init(gpa);
-    defer bucket_to_survivor.deinit();
+    var bucket_to_survivor: std.AutoHashMap([3]i32, u16) = .empty;
+    defer bucket_to_survivor.deinit(gpa);
     const old_to_new: []u16 = try gpa.alloc(u16, source_vertex_count);
     defer gpa.free(old_to_new);
     var kept_positions: ArrayList([3]f32) = .empty;
@@ -1804,7 +1804,7 @@ pub fn meshWeld(
             .{ mesh.normals[v * 3 + 0], mesh.normals[v * 3 + 1], mesh.normals[v * 3 + 2] }
         else
             .{ 0, 0, 0 };
-        const gop: @TypeOf(bucket_to_survivor).GetOrPutResult = try bucket_to_survivor.getOrPut(bucket);
+        const gop: @TypeOf(bucket_to_survivor).GetOrPutResult = try bucket_to_survivor.getOrPut(gpa, bucket);
         if (gop.found_existing) {
             // fold this vertex into the survivor - sum normals so we can average
             const survivor: u16 = gop.value_ptr.*;
