@@ -663,7 +663,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       (1)'s work; until then rungs (2) and (3) run as trackers, beside the control directly. (Dec 17, night: the
       chunk learner's half done - 5.3a's note; N4a's teacher's assert, in the resident, still stands.) Known differences
       beside the learner: the chunk policy is regressed by the kit's Adam alone (N4a's has Muon and its clips);
-      its average follows once a round, without N4a's warm-up. ITS DRY RUN found a readback only the twin had:
+      its average follows once a round, without N4a's warm-up. (Dec 17, night: the first gone - the chunk policy now
+      steps by N4a's optimiser, its numbers the recipe's; the journal's entry. The warm-up stays.) ITS DRY RUN found
+      a readback only the twin had:
       `KitMlp.trainStep` reads its loss with `readLatest`, empty on a device until an earlier submission's copy
       lands - NoReadback at the first round on lavapipe, which the twin's tests never see. The regression now
       asks for its loss, and at the round's last step its weights, by request, and waits (`requestRange`).
@@ -1479,3 +1481,74 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   TRAINER: the pose recipe's dry run (06) - the probe's lines said and recovery.csv written at both judgements, four
   clips in four directions each, 0 pushes: that policy falls about once a second, so it has lost the reference
   before the probe's 1 s settle ends, and such a start is not counted.
+
+- Dec 17, night: THE CHUNK POLICY STEPPED AS N4a's - one of rung 3's known differences gone. What N4a's policy steps
+  by, read in the recipe's defaults (`lab.SuperTrackLearner`, which the control's recipe leaves as they are): a
+  clipped Adam - the gradient's whole length bounded to 1, then each number to 0.1 - its second moment's decay 0.95,
+  not 0.999, and Muon in Adam's place on the 512 x 512 hidden-to-hidden matrix. The chunk policy stepped by the
+  kit's plain Adam at 0.999: at 0.999 Adam's second moment remembers about the last thousand steps - 125 rounds at 8
+  a round - so as the regression's gradients shrink, each step stays sized for the larger ones before; at 0.95 it
+  remembers about twenty, under three rounds. (The clips hardly bite at these losses: N4a's logged gradient length is
+  about 1e-4.) IT IS NOT WHAT HOLDS RUNG 3 BACK, rung 2 says: on the same old Adam, H = 1 falls in training as
+  seldom as the control at equal rounds (every 3.55 s at round 60, the control 3.51 s, rung 3 2.68 s) - the chunk
+  costs, not the optimiser. The two learners should still step alike: one confound fewer in every comparison.
+  NOW: `kit_mlp.MlpOptimizer` has a third form,
+  `clipped` (`kit_mlp.ClippedMlp`: the resident's policy's own `ClippedAdam`, and with `muon_hidden` a `Muon` on
+  each square hidden-to-hidden matrix, its working matrices placed after every other region - the other two forms'
+  networks laid out as before); the chunk policy takes it (`learner.PolicyStep`; plain Adam stays its default), and
+  the trainer always gives it N4a's own four numbers, read from the recipe as N4a reads them
+  (`robot_dynaflow_trainer.Shared`: `policy_gradient_clip`, `policy_element_clip`, `policy_beta2`, `policy_muon`).
+  The Muon and clipped-Adam block moved, unchanged, above `KitMlp` in kit_mlp.zig: the lint's decl-order asks a
+  dependency to sit above its dependents. CHECKED (robot_dynaflow_tests.zig): DF3's small policy stepped once - every
+  weight of the first layer and the head moved by the rate itself (1,728 of 1,728 and 160 of 160: Adam's first step
+  is the rate times g / |g|), none of the hidden matrix's 256, whose step is 0.89 of the rate x 0.2 sqrt(16) x
+  sqrt(8) - Muon's length for its gradient's 8 directions (8 rows); and a recipe's four numbers reach the policy's
+  step. MUTATED, red: Muon's switch read backwards (the hidden matrix stepped by Adam: the check of its weights).
+  RUNS: rungs 2 and 3, begun before this, step by the old Adam to their ends; rung 3's recipe again on this trainer
+  is written (geno_runs/df8/08_dynaflow_h3_n4a_step), to be run where rounds are cheap.
+
+- Dec 17, night: THE CHUNK POLICY's AVERAGE WARMED UP AS N4a's - the other known difference gone. N4a's average
+  follows after every update with the decay warmed (`zm.polyakWarmDecay`: min(0.995, (1 + n) / (10 + n)) at the
+  n-th), so it forgets the untrained start within a few updates and trails the live weights by about a tenth of the
+  updates so far; the chunk policy's followed once a round with 0.995^8 from the first round, so after 48 rounds it
+  still held 15% of the untrained start and trailed by some 25 rounds - what the judge reads (5.6). Rung 2's first
+  judgement shows it: 0.168 at round 48, where its training fell as seldom as the control's (the control judged
+  0.507). NOW: `PolicySettings.average_warm_decay` - when above 0, a round's keep is the product of its updates' own
+  warmed decays (`ChunkPolicy.averageKeep`), in place of `average_keep` - and the trainer gives it N4a's decay
+  (`learnerOptions`). CHECKED: DF3's small policy - after one update the average is 2/11 of the start and 9/11 of the
+  trained weights, to the bit; after a round of two more, 3/12 x 4/13 of the round's start. MUTATED, red: the warm
+  decay ignored (the constant keep). A policy started from a file warms up again from its own first update.
+
+- Dec 17, night: DF8's RUNGS READ AT EQUAL ROUNDS - G1 NOT MET BY RUNG 3's FIRST RUN. (The runs' folders,
+  geno_runs/df8, live outside the repository and go with the container: their numbers are kept here.) Each row a
+  judgement of the four clips whole - dance, get-up, walk, run - by normalised return, * completed, and their mean:
+      round   N4a's control (01)          rung 3: H = 3 (03)          rung 2: H = 1 (02, begun 23:00)
+         0                                0.11 0.05 0.22 0.09  0.118  0.11 0.05 0.22 0.09  0.118
+        48    0.55 0.48 0.14 0.86  0.507  0.32 0.35 0.12 0.30  0.271  0.14 0.07 0.11 0.35  0.168
+        96    0.48 0.49 0.30 0.97* 0.560  0.38 0.10 0.28 0.55  0.326  0.12 0.10 0.83* 0.74 0.448
+       144    0.89* 0.12 0.97* 0.98* 0.740 0.30 0.37 0.24 0.67 0.395
+       192    0.92* 0.92* 0.98* 0.98* 0.952 0.26 0.10 0.22 0.59 0.290
+       240    0.92* 0.94* 0.98* 0.98* 0.957 0.26 0.12 0.76* 0.85* 0.496
+       288    0.94* 0.95* 0.98* 0.98* 0.964 0.36 0.10 0.84* 0.82* 0.530
+       336    0.94* 0.94* 0.99* 0.99* 0.963 0.74 0.42 0.32 0.86* 0.585
+  THE CONTROL here did what it did on the laptop: SuperMimic's success - every clip completed whole, their mean 0.82
+  or more, three judgements running - at round 288, the laptop's own round; stopped at round 378 by its stop file
+  (100 minutes of training) to give the rungs the cores. Its training's falls: every 3.21 s at round 48, 6.34 s at
+  144, 10.1 s at 192, 17.4 s at 288, 22.1 s at 336. RUNG 3 lags far, and unevenly: half the control's mean at most
+  rounds, two clips completed at 240 and 288 and one at 336, the walk 0.84 at 288 and 0.32 at 336; its training falls
+  every 2.6 s at round 48, 3.3 s at 144, 3.9 s at 240, 4.1 s at 336. Both rungs step by the kit's plain Adam and an
+  average with no warm-up - the two differences two stages of this night have since taken away.
+  READ: (1) THE CHUNK COSTS. Rung 2, the same learner at H = 1, trains as the control does - its falls every 3.55 s
+  at round 60 against the control's 3.51 s (rung 3: 2.68 s) - and judges 0.448 at round 96 against rung 3's 0.326:
+  the noised goal, the flow time and the keypoints in the row cost little; the 3 choices of a chunk, each chosen
+  before the state after the first is seen, cost. (2) THE JUDGED AVERAGE TRAILED: rung 2's judgement at round 48
+  (0.168) is far below what its training shows; without N4a's warm-up the average still held 15% of the untrained
+  start after 48 rounds and trailed some 25 rounds (now warmed as N4a's: that entry). (3) TRAINING's FALLS ARE NO
+  MEASURE OF THE CHUNK POLICY: it acts in training from X_t at the window's random flow time, noisier than the judged
+  policy at t0 = 0.99 - rung 3's training falls stay near 4 s while its judgements rise.
+  NEXT RUNS, on this commit's trainer (N4a's step and average): 08_dynaflow_h3_n4a_step (rung 3's recipe, written and
+  dry-run here: exit 0), and rung 2 again beside it - the pair that says what the chunk costs once nothing else
+  differs. If H = 3 still lags: the chunk's open loop is the suspect - the paper's 0.1 s chunk played whole, where
+  the tracker re-reads the state every decision. Measures to try, each one switch: the chunk replanned every decision
+  with only its first choice played (H = 3's row and targets, H = 1's loop); and the flow time drawn per chunk, not
+  per window.

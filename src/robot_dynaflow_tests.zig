@@ -18,6 +18,7 @@ const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const compute_host = @import("compute_host.zig");
+const kit_mlp = @import("kit_mlp.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const zn = @import("zn");
 
@@ -1182,6 +1183,140 @@ test "robot_dynaflow_learner: the chunk policy's file - read back to the bit; an
     try expect(reader.mirror[0] == trained_before and reader.average[3] == average_before);
 }
 
+test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - update n keeps (1 + n) / (10 + n)" {
+    // DF3's small chunk policy, its average warmed up (`PolicySettings.average_warm_decay` at 0.995). One regression
+    // step, averaged: the first update's keep is 2 / 11, so the average is 2/11 of the start and 9/11 of the trained
+    // weights - where the constant keep (0.9, the default) would keep nine tenths of the start. Then two steps,
+    // averaged once at the second: the round's keep is the product of the two updates' own, 3/12 x 4/13.
+    const gpa: Allocator = testing_allocator;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 2,
+        .feature_count = 20,
+        .condition_width = 7,
+        .action_width = 5,
+    };
+    const rows: u32 = 8;
+    var policy: Policy = try .init(gpa, &pipe, layout, .{ .hidden = 16, .rows = rows, .average_warm_decay = 0.995 });
+    defer policy.deinit();
+    var prng: Random.DefaultPrng = .init(419);
+    const random: Random = prng.random();
+    const input_width: usize = layout.inputWidth();
+    const output_width: usize = layout.outputWidth();
+    const numbers: []f32 = try gpa.alloc(f32, rows * (input_width + output_width) + 2 * policy.mirror.len);
+    defer gpa.free(numbers);
+    for (numbers) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const inputs: []f32 = numbers[0 .. rows * input_width];
+    const targets: []f32 = numbers[rows * input_width ..][0 .. rows * output_width];
+    const weights: []f32 = numbers[rows * (input_width + output_width) ..][0..policy.mirror.len];
+    const before: []f32 = numbers[rows * (input_width + output_width) + policy.mirror.len ..][0..policy.mirror.len];
+    for (weights) |*number| {
+        number.* *= 0.3;
+    }
+    policy.setWeights(weights);
+    const round_keeps = [2]f32{ 2.0 / 11.0, (3.0 / 12.0) * (4.0 / 13.0) };
+    const steps_in_round = [2]u32{ 1, 2 };
+    var worst_gaps: [2]f32 = .{ 0, 0 };
+    for (round_keeps, steps_in_round, 0..) |keep, steps, round| {
+        @memcpy(before, policy.average);
+        for (0..steps) |step| {
+            _ = try policy.regress(inputs, targets, step + 1 == steps);
+        }
+        for (policy.average, before, policy.mirror) |averaged, start, trained| {
+            const expected: f32 = keep * start + (1 - keep) * trained;
+            worst_gaps[round] = @max(worst_gaps[round], @abs(averaged - expected) / (1 + @abs(expected)));
+        }
+    }
+    report.print("\n  the warmed average: {e:.2} from 2/11 of the start after one update, {e:.2} from 3/12 x 4/13 " ++
+        "after two more", .{ worst_gaps[0], worst_gaps[1] });
+    try expect(worst_gaps[0] < 1.0e-6 and worst_gaps[1] < 1.0e-6);
+}
+
+test "robot_dynaflow_learner: the chunk policy stepped as N4a's - Muon on its hidden matrix, Adam's step elsewhere" {
+    // DF3's small chunk policy on the kit's CPU twin, stepped once by N4a's optimiser (`learner.PolicyStep`, the
+    // clipped form with Muon). Adam's first step moves each weight by the rate times g / (|g| + epsilon) - the rate
+    // itself, to its sign, whatever the gradient's size: every weight of the first layer and the head moves by the
+    // rate. Muon's step on the 16 x 16 hidden matrix is the rate times 0.2 sqrt(16) times the orthogonalised momentum,
+    // whose singular values the Newton-Schulz rounds bring near 1 - one for each of the gradient's 8 directions (8 rows
+    // a step) - so its length is about the rate x 0.8 x sqrt(8), spread over all 256 weights: hardly any moves by the
+    // rate itself.
+    const gpa: Allocator = testing_allocator;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 2,
+        .feature_count = 20,
+        .condition_width = 7,
+        .action_width = 5,
+    };
+    const rows: u32 = 8;
+    const hidden: u32 = 16;
+    const rate: f32 = 3.0e-4;
+    const step: learner.PolicyStep = .{
+        .beta2 = 0.95,
+        .clipped = .{ .gradient_clip = 1, .element_clip = 0.1, .muon_hidden = true },
+    };
+    var policy: Policy = try .init(gpa, &pipe, layout, .{ .hidden = hidden, .rows = rows, .rate = rate, .step = step });
+    defer policy.deinit();
+    var prng: Random.DefaultPrng = .init(313);
+    const random: Random = prng.random();
+    const input_width: usize = layout.inputWidth();
+    const output_width: usize = layout.outputWidth();
+    const numbers: []f32 = try gpa.alloc(f32, rows * (input_width + output_width) + 2 * policy.mirror.len);
+    defer gpa.free(numbers);
+    for (numbers) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const inputs: []f32 = numbers[0 .. rows * input_width];
+    const targets: []f32 = numbers[rows * input_width ..][0 .. rows * output_width];
+    const weights: []f32 = numbers[rows * (input_width + output_width) ..][0..policy.mirror.len];
+    const before: []f32 = numbers[rows * (input_width + output_width) + policy.mirror.len ..][0..policy.mirror.len];
+    for (weights) |*number| {
+        number.* *= 0.3;
+    }
+    policy.setWeights(weights);
+    @memcpy(before, policy.mirror);
+    _ = try policy.regress(inputs, targets, true);
+    // Each layer's W, [in][out], then its bias: the first layer's, the hidden matrix's, the head's.
+    const first_weights: usize = input_width * hidden;
+    const hidden_at: usize = first_weights + hidden;
+    const hidden_weights: usize = hidden * hidden;
+    const head_at: usize = hidden_at + hidden_weights + hidden;
+    const head_weights: usize = hidden * output_width;
+    const spans = [3][2]usize{ .{ 0, first_weights }, .{ hidden_at, hidden_weights }, .{ head_at, head_weights } };
+    var at_the_rate: [3]usize = .{ 0, 0, 0 };
+    var squared_moves: [3]f64 = .{ 0, 0, 0 };
+    for (spans, 0..) |span, layer| {
+        const moved_before: []const f32 = before[span[0]..][0..span[1]];
+        const moved_after: []const f32 = policy.mirror[span[0]..][0..span[1]];
+        for (moved_before, moved_after) |old, new| {
+            const move: f32 = @abs(new - old);
+            at_the_rate[layer] += @intFromBool(@abs(move - rate) < 0.01 * rate);
+            const wide_move: f64 = move;
+            squared_moves[layer] += wide_move * wide_move;
+        }
+    }
+    const wide_rate: f64 = rate;
+    const muon_scale: f64 = wide_rate * 0.2 * @sqrt(float64(hidden)) * @sqrt(float64(rows));
+    const muon_length: f64 = @sqrt(squared_moves[1]) / muon_scale;
+    report.print("\n  N4a's step: the rate's own move in {d} of {d} first-layer weights, {d} of {d} hidden, " ++
+        "{d} of {d} head; the hidden matrix's step {d:.3} of the rate x 0.2 sqrt(16) x sqrt(8)", .{
+        at_the_rate[0],
+        first_weights,
+        at_the_rate[1],
+        hidden_weights,
+        at_the_rate[2],
+        head_weights,
+        muon_length,
+    });
+    try expect(at_the_rate[0] * 100 >= first_weights * 95 and at_the_rate[2] * 100 >= head_weights * 95);
+    try expect(at_the_rate[1] * 100 <= hidden_weights * 5);
+    try expect(muon_length > 0.5 and muon_length < 1.3);
+}
+
 /// GENO's TWO CHARACTERS ON THE DANCE FOR A LEARNER (DF4's test, the critic's, the pose command's): 2 s and 5 s into
 /// the dance's 5-15 s stretch, two physics steps a decision, the limbs' stiffness in the action, each row's inertia the
 /// reference pose's (the window is walked back), the fleet commanded by `command` and its episodes `max_steps`
@@ -1826,13 +1961,17 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     // decisions at H = 3 are 11 chunks (33 decisions), at H = 1 32 chunks, and a recipe's own count wins. The slow
     // average's keep a round: the decay an update to the power of the 8 regression steps, 0.995^8 = 0.9606930. The
     // critic: the simulator's gradient's switch and settings. The judge's actor: the recipe's t0 and steps, the
-    // learner's filter, times ahead and seed.
+    // learner's filter, times ahead and seed. The policy's optimiser: N4a's, in the clipped form.
     const shared: dynaflow_trainer.Shared = .{
         .collect = 32,
         .policy_hidden = 512,
         .rows = 1024,
         .policy_rate = 2.8e-4,
         .policy_average_decay = 0.995,
+        .policy_gradient_clip = 1.5,
+        .policy_element_clip = 0.12,
+        .policy_beta2 = 0.95,
+        .policy_muon = true,
         .sigma = 0.11,
         .filter = 0.25,
         .stiffness_filter = 0.5,
@@ -1853,8 +1992,12 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     const papers: learner.Options = dynaflow_trainer.learnerOptions(.{ .enabled = true, .window_chunks = 4 }, shared);
     try expect(papers.chunk_decisions == 3 and papers.window_chunks == 4);
     try expect(@abs(chunked.policy.average_keep - 0.9606930) < 1.0e-6);
+    try expect(chunked.policy.average_warm_decay == 0.995);
     try expect(chunked.policy.hidden == 512 and chunked.policy.rows == 1024 and chunked.policy.rate == 2.8e-4);
     try expect(chunked.policy.seed == 77 and chunked.seed == 77);
+    const clipped: kit_mlp.ClippedMlp = chunked.policy.step.clipped orelse return error.TestUnexpectedResult;
+    try expect(chunked.policy.step.beta2 == 0.95 and clipped.gradient_clip == 1.5 and clipped.element_clip == 0.12);
+    try expect(clipped.muon_hidden);
     try expect(chunked.exploration == 0.11 and chunked.filter == 0.25 and chunked.stiffness_filter == 0.5);
     try expect(chunked.discount == 0.983 and chunked.clip_ratio == 3.5 and chunked.target_step == 0.08);
     try expect(chunked.counts_survival and chunked.regression_steps == 8);

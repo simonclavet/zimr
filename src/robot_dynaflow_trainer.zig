@@ -98,6 +98,12 @@ pub const Shared = struct {
     rows: u32,
     policy_rate: f32,
     policy_average_decay: f32,
+    /// N4a's policy's optimiser (`robot_track_resident.Options.policy_gradient_clip` and the three after it): the
+    /// chunk policy steps as N4a's does (`learner.PolicyStep`).
+    policy_gradient_clip: f32,
+    policy_element_clip: f32,
+    policy_beta2: f32,
+    policy_muon: bool,
     sigma: f32,
     filter: f32,
     stiffness_filter: f32,
@@ -114,8 +120,9 @@ pub const Shared = struct {
 
 /// THE CHUNK LEARNER's OPTIONS for `recipe` beside N4a's numbers `shared` (this file's head). The window: the recipe's
 /// chunks, or as many of H decisions as cover `collect`. The slow average follows once a round, after the regression's
-/// steps: its keep a round is the decay an update to the power of those steps - the average of the same last few
-/// hundred updates N4a's follows after each of its own (N4a's warm-up aside).
+/// steps, warmed up as N4a's is (`learner.PolicySettings.average_warm_decay`): its keep a round the product of its
+/// updates' warmed decays - once warm, the decay an update to the power of those steps (`average_keep`), the average
+/// of the same last few hundred updates N4a's follows after each of its own.
 pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
     const chunk_decisions: u32 = @max(recipe.chunk_decisions, 1);
     const chunks_for_collect: u32 = (shared.collect + chunk_decisions - 1) / chunk_decisions;
@@ -147,7 +154,16 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
             .rows = shared.rows,
             .rate = shared.policy_rate,
             .average_keep = average_keep,
+            .average_warm_decay = shared.policy_average_decay,
             .seed = shared.seed,
+            .step = .{
+                .beta2 = shared.policy_beta2,
+                .clipped = .{
+                    .gradient_clip = shared.policy_gradient_clip,
+                    .element_clip = shared.policy_element_clip,
+                    .muon_hidden = shared.policy_muon,
+                },
+            },
         },
         .seed = @truncate(shared.seed),
     };

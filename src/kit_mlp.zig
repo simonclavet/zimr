@@ -85,6 +85,7 @@ const Allocator = std.mem.Allocator;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const float = zm.float;
+const floatMax = zm.floatMax;
 const cosRad = zm.cosRad;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
@@ -1386,11 +1387,25 @@ pub fn KitNetwork(comptime M: type) type {
     };
 }
 
+/// THE RESIDENT's POLICY's OPTIMISER ON A `KitMlp` (`MlpOptimizer.clipped`; `ClippedAdam`): the gradient's whole length
+/// bounded to `gradient_clip` (0: no bound), then each number to `element_clip` (0: none), then Adam at `Spec`'s rate,
+/// `beta1`, `beta2` and `epsilon` - and with `muon_hidden`, Muon (`Muon`, at its default settings) in Adam's place on
+/// every square hidden-to-hidden matrix: every layer's weights but the first's and the head's, as SuperMimic's MuonAdam
+/// takes them and as the resident's policy does (`robot_track_resident.Options.policy_muon`). A network on this form
+/// holds its clip's and Muon's working regions in acts after every other region (`KitMlp.place`).
+pub const ClippedMlp = struct {
+    gradient_clip: f32 = 1,
+    element_clip: f32 = 0,
+    muon_hidden: bool = false,
+};
+
 /// HOW A `KitMlp` STEPS ITS WEIGHTS: Adam - the default, with `Spec`'s `beta1`, `beta2` and `epsilon` - or SGD with
-/// momentum (`zn_mlp.sgd`), its velocity kept where Adam keeps its first moment. A momentum of 0 is plain SGD.
+/// momentum (`zn_mlp.sgd`), its velocity kept where Adam keeps its first moment. A momentum of 0 is plain SGD. Or
+/// clipped (`ClippedMlp`): the resident's policy's own optimiser.
 pub const MlpOptimizer = union(enum) {
     adam,
     sgd: struct { momentum: f32 = 0 },
+    clipped: ClippedMlp,
 };
 
 /// What a network is: its shape, how it is trained, and how many examples at a time.
@@ -1438,496 +1453,6 @@ pub const TrainingState = struct {
     second_moments: []f32,
     step_count: u32,
 };
-
-// ============================================================================================================
-// AN ORDINARY MLP, TRAINED
-// ============================================================================================================
-
-/// An ordinary multilayer perceptron on the kit, with its own pipe and batch (this file's head): one `KitNetwork` of
-/// plain dense layers and one application of it, the batch's inputs and targets beside it, and a training step of
-/// mean-squared error and Adam or SGD (`MlpOptimizer`) - one at a time, or many in one submission (`trainSteps`).
-/// Generic over the kit's kernel module, as `KitNetwork` is.
-pub fn KitMlp(comptime M: type) type {
-    return struct {
-        const Self = @This();
-        const Network = KitNetwork(M);
-        const Pipe = Network.Pipe;
-
-        gpa: Allocator,
-        arena: ArenaAllocator,
-        pipe: *compute_host.Compute(M),
-        spec: Spec,
-        layout: KitLayout,
-        network: Network,
-        application: Network.Application,
-        /// acts: the batch's inputs, [rows, inputs], and its targets, [rows, outputs].
-        inputs_offset: u32,
-        targets_offset: u32,
-        /// dacts: the gradient at the outputs, [rows, outputs] - where the backward starts.
-        outputs_gradient_offset: u32,
-        /// The forward-only application over `spec.field_rows` rows - null when there are none - and, in acts, its
-        /// inputs, [field_rows, inputs], and the caller's table, `spec.table_floats` long.
-        field_application: ?Network.Application,
-        field_inputs_offset: u32,
-        table_offset: u32,
-        /// Total parameters: every layer's W then b, end to end from params offset 0.
-        param_count: u32,
-        /// A host-side mirror of the weights, as of the last `syncParameters`.
-        cpu_params: []f32,
-        adam_step: u32 = 0,
-
-        /// WHERE A NETWORK OF A SPEC LIVES in the kit's buffers: the parameters from offset 0; in acts the batch's
-        /// inputs first, then the application's regions, then the targets; in dacts the application's gradients, then
-        /// the outputs' gradient. After all of them, the field's inputs and its forward-only application, then the
-        /// caller's table - so a spec without them is placed exactly as before, every existing caller's offsets
-        /// unmoved. One placement, for `init` and for `fits`.
-        const Placement = struct {
-            network: Network,
-            application: Network.Application,
-            inputs_offset: u32,
-            targets_offset: u32,
-            outputs_gradient_offset: u32,
-            field_application: ?Network.Application,
-            field_inputs_offset: u32,
-            table_offset: u32,
-        };
-
-        fn place(owned: Allocator, layout: *KitLayout, spec: Spec) !Placement {
-            const network: Network = try .initDense(
-                owned,
-                layout,
-                spec.inputs,
-                spec.hidden,
-                spec.outputs,
-                spec.act,
-            );
-            const inputs_offset: u32 = layout.reserveActs(spec.rows * spec.inputs);
-            const application: Network.Application = try network.application(owned, layout, spec.rows);
-            const targets_offset: u32 = layout.reserveActs(spec.rows * spec.outputs);
-            const outputs_gradient_offset: u32 = layout.reserveDacts(spec.rows * spec.outputs);
-            const field_inputs_offset: u32 = layout.reserveActs(spec.field_rows * spec.inputs);
-            const has_field: bool = spec.field_rows > 0;
-            const field_application: ?Network.Application = if (has_field)
-                try network.forwardOnlyApplication(owned, layout, spec.field_rows)
-            else
-                null;
-            const table_offset: u32 = layout.reserveActs(spec.table_floats);
-            const placement: Placement = .{
-                .network = network,
-                .application = application,
-                .inputs_offset = inputs_offset,
-                .targets_offset = targets_offset,
-                .outputs_gradient_offset = outputs_gradient_offset,
-                .field_application = field_application,
-                .field_inputs_offset = field_inputs_offset,
-                .table_offset = table_offset,
-            };
-            return placement;
-        }
-
-        /// WHETHER A NETWORK OF `spec` FITS the kit's buffers - what `init` asserts, asked first, and answered with the
-        /// buffer that is too small (`KitLayout.checkFitsKit`): a page offering a network's shape on a slider refuses
-        /// the shapes that do not fit, and a job refuses them by name instead of trapping. Memory: a scratch arena.
-        pub fn fits(gpa: Allocator, spec: Spec) !void {
-            var scratch: ArenaAllocator = .init(gpa);
-            defer scratch.deinit();
-            var layout: KitLayout = .{};
-            _ = try place(scratch.allocator(), &layout, spec);
-            try layout.checkFitsKit(M);
-        }
-
-        pub fn init(gpa: Allocator, pipe: *compute_host.Compute(M), spec: Spec) !*Self {
-            assertf(spec.inputs > 0 and spec.outputs > 0 and spec.rows > 0, @src(), "empty network", .{});
-            const self: *Self = try gpa.create(Self);
-            errdefer gpa.destroy(self);
-            self.* = .{
-                .gpa = gpa,
-                .arena = ArenaAllocator.init(gpa),
-                .pipe = pipe,
-                .spec = spec,
-                .layout = .{},
-                .network = undefined,
-                .application = undefined,
-                .inputs_offset = 0,
-                .targets_offset = 0,
-                .outputs_gradient_offset = 0,
-                .field_application = null,
-                .field_inputs_offset = 0,
-                .table_offset = 0,
-                .param_count = 0,
-                .cpu_params = undefined,
-            };
-            errdefer self.arena.deinit();
-            const owned: Allocator = self.arena.allocator();
-            // The hidden sizes are copied: a `Spec` is kept for the network's life, and a caller that built its layer
-            // sizes in a scratch buffer would otherwise leave a dangling slice behind.
-            self.spec.hidden = try owned.dupe(u32, spec.hidden);
-            const layout: *KitLayout = &self.layout;
-            const placement: Placement = try place(owned, layout, self.spec);
-            self.network = placement.network;
-            self.inputs_offset = placement.inputs_offset;
-            self.application = placement.application;
-            self.targets_offset = placement.targets_offset;
-            self.outputs_gradient_offset = placement.outputs_gradient_offset;
-            self.field_application = placement.field_application;
-            self.field_inputs_offset = placement.field_inputs_offset;
-            self.table_offset = placement.table_offset;
-            self.param_count = layout.params_floats;
-            // Every region has to fit the kit's buffers, and the parameters are what surprises you: a
-            // 361 -> 512 -> 512 -> 108 network is half a million weights, twice what the kit holds. Better a message
-            // naming the numbers than a kernel writing past the end of a buffer.
-            layout.requireFitsKit(M);
-            self.cpu_params = try owned.alloc(f32, self.param_count);
-            // He initialisation for relu, Xavier for tanh: the scale that keeps a signal's variance from shrinking or
-            // exploding as it passes through the layers. Biases start at zero.
-            var rng: Random.DefaultPrng = .init(spec.seed);
-            const random: Random = rng.random();
-            for (self.network.layers, 0..) |layer, layer_index| {
-                const is_last: bool = layer_index + 1 == self.network.layers.len;
-                const fan_in: f32 = float(layer.input_width);
-                const gain: f32 = if (spec.act == .relu) 2.0 else 1.0;
-                const deviation: f32 = @sqrt(gain / fan_in);
-                const weight_count: u32 = layer.input_width * layer.output_width;
-                for (0..weight_count) |weight_index| {
-                    const value: f32 = if (is_last and spec.output_scale != 1.0)
-                        spec.output_scale * (2.0 * random.float(f32) - 1.0)
-                    else
-                        deviation * random.floatNorm(f32);
-                    self.cpu_params[layer.weights_offset + weight_index] = value;
-                }
-                @memset(self.cpu_params[layer.weights_offset + weight_count ..][0..layer.output_width], 0.0);
-            }
-            self.pipe.element_count = @max(self.param_count, 1);
-            self.uploadParameters();
-            const zeros: []f32 = try gpa.alloc(f32, self.param_count);
-            defer gpa.free(zeros);
-            @memset(zeros, 0.0);
-            pipe.upload(.adam_m, zeros);
-            pipe.upload(.adam_v, zeros);
-            // From here on, one number comes back per step - the loss. Anything wider is asked for explicitly,
-            // because the readback copies its prefix out of EVERY buffer.
-            pipe.element_count = 1;
-            return self;
-        }
-
-        pub fn deinit(self: *Self) void {
-            const gpa: Allocator = self.gpa;
-            self.arena.deinit();
-            gpa.destroy(self);
-        }
-
-        /// The weights as of the last successful `syncParameters`: every layer's W then its bias, end to end.
-        pub fn parameters(self: *Self) []const f32 {
-            return self.cpu_params;
-        }
-
-        /// Ask for the weights to come back with the next submitted work. They are not free - on a device this widens
-        /// the readback of every buffer - so nothing asks by default.
-        pub fn requestParameters(self: *Self) void {
-            self.pipe.element_count = @max(self.pipe.element_count, self.param_count);
-        }
-
-        /// Copy the weights out of the latest readback into the host mirror; false if none has arrived yet, or if it
-        /// was too short because nobody asked (`requestParameters`).
-        pub fn syncParameters(self: *Self) bool {
-            const params: []const f32 = self.pipe.readLatest(.params) orelse return false;
-            if (params.len < self.param_count) {
-                return false;
-            }
-            @memcpy(self.cpu_params, params[0..self.param_count]);
-            return true;
-        }
-
-        pub fn setParameters(self: *Self, values: []const f32) void {
-            assertf(values.len == self.param_count, @src(), "{d} parameters, wanted {d}", .{
-                values.len,
-                self.param_count,
-            });
-            @memcpy(self.cpu_params, values);
-            self.uploadParameters();
-        }
-
-        fn uploadParameters(self: *Self) void {
-            self.pipe.upload(.params, self.cpu_params);
-        }
-
-        /// The forward pass, from `inputs` into `out` - any number of rows up to the network's batch size: a rollout
-        /// asks one state at a time, and padding it out to a full batch would be a hundred times the work for the same
-        /// answer. The buffers are already the full size, so a short batch leaves the rest untouched.
-        pub fn forward(self: *Self, inputs: []const f32, out: []f32) !void {
-            const rows: u32 = @intCast(inputs.len / self.spec.inputs);
-            const shapes_fit: bool = rows > 0 and rows <= self.spec.rows and inputs.len == rows * self.spec.inputs and
-                out.len == rows * self.spec.outputs;
-            const shape_message: []const u8 =
-                "forward got {d} inputs and {d} outputs, which is not {d} rows of {d} and {d}";
-            assertf(shapes_fit, @src(), shape_message, .{
-                inputs.len,
-                out.len,
-                rows,
-                self.spec.inputs,
-                self.spec.outputs,
-            });
-            // What comes back: the kit copies the first `element_count` elements of each buffer, and it has to be set
-            // before the work is submitted, not before the read. Widened just for this pass, then put back: a caller
-            // training in a loop should not silently start paying for a forward pass it did once.
-            const outputs_offset: u32 = self.application.outputsOffset();
-            const outputs_end: u32 = outputs_offset + rows * self.spec.outputs;
-            const previous_element_count: u32 = self.pipe.element_count;
-            defer self.pipe.element_count = previous_element_count;
-            self.pipe.element_count = outputs_end;
-            self.pipe.uploadAt(.acts, self.inputs_offset, inputs);
-            self.pipe.beginRecording();
-            self.application.forwardRows(self.pipe, rows, self.inputs_offset, 0);
-            self.pipe.submitRecording();
-            const acts: []const f32 = self.pipe.readLatest(.acts) orelse return error.NoReadback;
-            if (acts.len < outputs_end) {
-                return error.NoReadback;
-            }
-            @memcpy(out, acts[outputs_offset..][0..out.len]);
-        }
-
-        /// THE BATCH, uploaded once: `rows` rows of inputs and of targets, which every step reads until the next call.
-        /// Called before a recording begins - an upload made inside one lands before ALL of it (`compute_host`'s
-        /// recording) - and again only when the batch changes.
-        pub fn setBatch(self: *Self, inputs: []const f32, targets: []const f32) void {
-            const rows: u32 = self.spec.rows;
-            const shapes_fit: bool = inputs.len == rows * self.spec.inputs and targets.len == rows * self.spec.outputs;
-            assertf(shapes_fit, @src(), "a batch is {d} inputs and {d} targets, got {d} and {d}", .{
-                rows * self.spec.inputs,
-                rows * self.spec.outputs,
-                inputs.len,
-                targets.len,
-            });
-            self.pipe.uploadAt(.acts, self.inputs_offset, inputs);
-            self.pipe.uploadAt(.acts, self.targets_offset, targets);
-        }
-
-        /// `count` TRAINING STEPS on the batch `setBatch` placed, recorded as ONE submission - each the forward, the
-        /// loss and its gradient, the backward and the optimiser's step - with nothing read back: many steps for the
-        /// price of one submission. The loss before the last step is left at loss[0].
-        pub fn trainSteps(self: *Self, count: u32) void {
-            self.pipe.beginRecording();
-            for (0..count) |_| {
-                self.recordStep();
-            }
-            self.pipe.submitRecording();
-        }
-
-        /// ONE TRAINING STEP, into the open recording, on whatever the batch's regions hold (`inputs_offset`,
-        /// `targets_offset`): `trainSteps` records them back to back on one batch, and a caller that lays its own rows
-        /// on the device records each step's rows just before it - zimrnum_flow's kernel draws fresh pairs every step.
-        pub fn recordStep(self: *Self) void {
-            const rows: u32 = self.spec.rows;
-            self.adam_step += 1;
-            const outputs_offset: u32 = self.application.outputsOffset();
-            self.application.forward(self.pipe, self.inputs_offset, 0);
-            // The loss, and the gradient it starts.
-            self.pipe.params = .{
-                .rows = rows,
-                .out_dim = self.spec.outputs,
-                .y_off = outputs_offset,
-                .t_off = self.targets_offset,
-            };
-            self.pipe.run("mse_value", 1);
-            self.pipe.params = .{
-                .rows = rows,
-                .out_dim = self.spec.outputs,
-                .y_off = outputs_offset,
-                .t_off = self.targets_offset,
-                .dy_off = self.outputs_gradient_offset,
-            };
-            const output_value_count: u32 = rows * self.spec.outputs;
-            self.pipe.run("mse_bwd", output_value_count);
-            self.application.backward(self.pipe, rows, self.inputs_offset, 0, self.outputs_gradient_offset, .overwrite);
-            self.recordOptimizerStep();
-        }
-
-        /// The optimiser's step over every parameter at once: they are one contiguous block from offset 0.
-        fn recordOptimizerStep(self: *Self) void {
-            switch (self.spec.optimizer) {
-                .adam => {
-                    // Adam's bias corrections as zimrnum's Adam forms them (`zn.adamCorrectionMultipliers`): the host
-                    // works out 1 / (1 - beta^t), since a kernel has no `pow`.
-                    const corrections: zn.AdamCorrections(f32) = zn.adamCorrectionMultipliers(
-                        f32,
-                        self.spec.beta1,
-                        self.spec.beta2,
-                        self.adam_step,
-                    );
-                    self.pipe.params = .{
-                        .count = self.param_count,
-                        .w_off = 0,
-                        .rate = self.spec.rate,
-                        .beta1 = self.spec.beta1,
-                        .beta2 = self.spec.beta2,
-                        .epsilon = self.spec.epsilon,
-                        .correction1 = corrections.first,
-                        .correction2 = corrections.second,
-                    };
-                    self.pipe.run("adam", self.param_count);
-                },
-                .sgd => |sgd_settings| {
-                    // The velocity lives in Adam's first moment and the momentum rides in `beta1` (`zn_mlp.sgd`).
-                    self.pipe.params = .{
-                        .count = self.param_count,
-                        .w_off = 0,
-                        .rate = self.spec.rate,
-                        .beta1 = sgd_settings.momentum,
-                    };
-                    self.pipe.run("sgd", self.param_count);
-                },
-            }
-        }
-
-        /// One step on `inputs` and `targets`: `setBatch`, then `trainSteps(1)`. Returns the loss BEFORE the step,
-        /// which is what a training curve wants.
-        pub fn trainStep(self: *Self, inputs: []const f32, targets: []const f32) !f32 {
-            self.setBatch(inputs, targets);
-            // Only the loss comes back - ONE number. The readback copies the first `element_count` elements of every
-            // buffer, so asking for the weights here would copy a prefix of all seven of them on every step, to learn
-            // a single float. Ask for the weights with `requestParameters` when you actually want them.
-            self.pipe.element_count = @max(self.pipe.element_count, 1);
-            self.trainSteps(1);
-            const loss: []const f32 = self.pipe.readLatest(.loss) orelse return error.NoReadback;
-            if (loss.len < 1) {
-                return error.NoReadback;
-            }
-            // If someone asked for the weights, they are in this readback too.
-            _ = self.syncParameters();
-            return loss[0];
-        }
-
-        /// ASK FOR THE CURVE: the last forward's outputs, `rows` x `outputs`, as every step submitted so far left
-        /// them - a range of the activations (`compute_host`'s `requestRange`), collected a frame later on a device and
-        /// at once on the twin. A step's forward comes first, so they are the outputs of the weights BEFORE its update.
-        pub fn requestOutputs(self: *Self, gpa: Allocator) Allocator.Error!Pipe.RangeRequest(.acts) {
-            const outputs_offset: u32 = self.application.outputsOffset();
-            const output_count: u32 = self.spec.rows * self.spec.outputs;
-            return self.pipe.requestRange(gpa, .acts, outputs_offset, output_count);
-        }
-
-        /// The field's forward-only application - which a spec with no field rows does not have.
-        fn fieldApplication(self: *const Self) Network.Application {
-            const has_field: bool = self.field_application != null;
-            assertf(has_field, @src(), "this network has no field rows: its spec's field_rows is 0", .{});
-            return self.field_application.?;
-        }
-
-        /// THE FIELD's INPUTS, uploaded: `spec.field_rows` rows of inputs, packed, which `recordFieldForward` reads
-        /// until the next call. Before a recording begins, as `setBatch`.
-        pub fn setFieldInputs(self: *Self, inputs: []const f32) void {
-            _ = self.fieldApplication();
-            const input_count: u32 = self.spec.field_rows * self.spec.inputs;
-            const shapes_fit: bool = inputs.len == input_count;
-            assertf(shapes_fit, @src(), "the field is {d} inputs, got {d}", .{ input_count, inputs.len });
-            self.pipe.uploadAt(.acts, self.field_inputs_offset, inputs);
-        }
-
-        /// THE FIELD's FORWARD, into the open recording: the network on the field's inputs, on the weights as the
-        /// steps recorded before it leave them; the outputs wait for `requestFieldOutputs`. The batch is not touched,
-        /// so training goes on around it.
-        pub fn recordFieldForward(self: *Self) void {
-            const field_application: Network.Application = self.fieldApplication();
-            field_application.forward(self.pipe, self.field_inputs_offset, 0);
-        }
-
-        /// ASK FOR THE FIELD's OUTPUTS, [field_rows, outputs], as the last `recordFieldForward` left them: a range of
-        /// the activations, collected at once on the twin and a frame later on a device. Not inside a recording.
-        pub fn requestFieldOutputs(self: *Self, gpa: Allocator) Allocator.Error!Pipe.RangeRequest(.acts) {
-            const field_application: Network.Application = self.fieldApplication();
-            const output_count: u32 = self.spec.field_rows * self.spec.outputs;
-            return self.pipe.requestRange(gpa, .acts, field_application.outputsOffset(), output_count);
-        }
-
-        /// THE TRAINING's STATE ON ITS WAY BACK (`requestState`): a range request for each buffer, and the step count,
-        /// which the host holds already. Each buffer lands in the caller's state as it arrives.
-        pub const StateRequest = struct {
-            weights: Pipe.RangeRequest(.params),
-            first_moments: Pipe.RangeRequest(.adam_m),
-            second_moments: Pipe.RangeRequest(.adam_v),
-            step_count: u32,
-            has_weights: bool = false,
-            has_first_moments: bool = false,
-            has_second_moments: bool = false,
-
-            /// The state into `out` once every buffer has landed - true - or false at once, the rest on its way.
-            pub fn collect(request: *StateRequest, out: *TrainingState) bool {
-                if (!request.has_weights) {
-                    request.has_weights = request.weights.collect(out.weights);
-                }
-                if (!request.has_first_moments) {
-                    request.has_first_moments = request.first_moments.collect(out.first_moments);
-                }
-                if (!request.has_second_moments) {
-                    request.has_second_moments = request.second_moments.collect(out.second_moments);
-                }
-                const has_every_buffer: bool = request.has_weights and request.has_first_moments and
-                    request.has_second_moments;
-                if (has_every_buffer) {
-                    out.step_count = request.step_count;
-                }
-                return has_every_buffer;
-            }
-
-            /// The request given up: every buffer not landed yet, released.
-            pub fn discard(request: *StateRequest) void {
-                if (!request.has_weights) {
-                    request.weights.discard();
-                }
-                if (!request.has_first_moments) {
-                    request.first_moments.discard();
-                }
-                if (!request.has_second_moments) {
-                    request.second_moments.discard();
-                }
-            }
-        };
-
-        /// ASK FOR THE TRAINING's STATE (`TrainingState`) as every step submitted so far left it. Not inside a
-        /// recording. It lands at once on the twin, a frame later on a device (`StateRequest.collect`).
-        pub fn requestState(self: *Self, gpa: Allocator) Allocator.Error!StateRequest {
-            var weights: Pipe.RangeRequest(.params) = try self.pipe.requestRange(gpa, .params, 0, self.param_count);
-            errdefer weights.discard();
-            var first_moments: Pipe.RangeRequest(.adam_m) = try self.pipe.requestRange(
-                gpa,
-                .adam_m,
-                0,
-                self.param_count,
-            );
-            errdefer first_moments.discard();
-            const second_moments: Pipe.RangeRequest(.adam_v) = try self.pipe.requestRange(
-                gpa,
-                .adam_v,
-                0,
-                self.param_count,
-            );
-            const request: StateRequest = .{
-                .weights = weights,
-                .first_moments = first_moments,
-                .second_moments = second_moments,
-                .step_count = self.adam_step,
-            };
-            return request;
-        }
-
-        /// PUT A TRAINING's STATE IN PLACE - the weights, both moment buffers and the step count, from this network or
-        /// another of the same shape, on any machine (`requestState`) - so that the next step goes on from it.
-        pub fn putState(self: *Self, state: TrainingState) void {
-            const lengths_fit: bool = state.weights.len == self.param_count and
-                state.first_moments.len == self.param_count and state.second_moments.len == self.param_count;
-            assertf(lengths_fit, @src(), "a state of {d}, {d} and {d} numbers for {d} parameters", .{
-                state.weights.len,
-                state.first_moments.len,
-                state.second_moments.len,
-                self.param_count,
-            });
-            self.setParameters(state.weights);
-            self.pipe.upload(.adam_m, state.first_moments);
-            self.pipe.upload(.adam_v, state.second_moments);
-            self.adam_step = state.step_count;
-        }
-    };
-}
 
 // ============================================================================================================
 // ONE CLIPPED ADAM STEP
@@ -2272,6 +1797,555 @@ pub const ClippedAdam = struct {
         }
     }
 };
+
+// ============================================================================================================
+// AN ORDINARY MLP, TRAINED
+// ============================================================================================================
+
+/// An ordinary multilayer perceptron on the kit, with its own pipe and batch (this file's head): one `KitNetwork` of
+/// plain dense layers and one application of it, the batch's inputs and targets beside it, and a training step of
+/// mean-squared error and Adam or SGD (`MlpOptimizer`) - one at a time, or many in one submission (`trainSteps`).
+/// Generic over the kit's kernel module, as `KitNetwork` is.
+pub fn KitMlp(comptime M: type) type {
+    return struct {
+        const Self = @This();
+        const Network = KitNetwork(M);
+        const Pipe = Network.Pipe;
+
+        gpa: Allocator,
+        arena: ArenaAllocator,
+        pipe: *compute_host.Compute(M),
+        spec: Spec,
+        layout: KitLayout,
+        network: Network,
+        application: Network.Application,
+        /// acts: the batch's inputs, [rows, inputs], and its targets, [rows, outputs].
+        inputs_offset: u32,
+        targets_offset: u32,
+        /// dacts: the gradient at the outputs, [rows, outputs] - where the backward starts.
+        outputs_gradient_offset: u32,
+        /// The forward-only application over `spec.field_rows` rows - null when there are none - and, in acts, its
+        /// inputs, [field_rows, inputs], and the caller's table, `spec.table_floats` long.
+        field_application: ?Network.Application,
+        field_inputs_offset: u32,
+        table_offset: u32,
+        /// Total parameters: every layer's W then b, end to end from params offset 0.
+        param_count: u32,
+        /// A host-side mirror of the weights, as of the last `syncParameters`.
+        cpu_params: []f32,
+        adam_step: u32 = 0,
+        /// The clipped form's regions (`MlpOptimizer.clipped`); null for the other two forms.
+        clipped_adam: ?ClippedAdam = null,
+
+        /// WHERE A NETWORK OF A SPEC LIVES in the kit's buffers: the parameters from offset 0; in acts the batch's
+        /// inputs first, then the application's regions, then the targets; in dacts the application's gradients, then
+        /// the outputs' gradient. After all of them, the field's inputs and its forward-only application, then the
+        /// caller's table - so a spec without them is placed exactly as before, every existing caller's offsets
+        /// unmoved. One placement, for `init` and for `fits`.
+        const Placement = struct {
+            network: Network,
+            application: Network.Application,
+            inputs_offset: u32,
+            targets_offset: u32,
+            outputs_gradient_offset: u32,
+            field_application: ?Network.Application,
+            field_inputs_offset: u32,
+            table_offset: u32,
+            clipped_adam: ?ClippedAdam,
+        };
+
+        /// THE CLIPPED FORM's REGIONS (`ClippedMlp`), after every other: the clip's over every parameter of `network`
+        /// - the layout's, from offset 0 - and with `muon_hidden` a Muon matrix for each square hidden-to-hidden layer,
+        /// those of one side sharing the first's working matrices (`Muon.reserveSharing`: they step one after another).
+        fn placeClipped(
+            layout: *KitLayout,
+            network: Network,
+            clipped: ClippedMlp,
+        ) ClippedAdam {
+            var adam: ClippedAdam = .reserve(layout, 0, layout.params_floats);
+            if (!clipped.muon_hidden) {
+                return adam;
+            }
+            var first_muon: ?Muon = null;
+            const layers: []const KitLayer = network.layers;
+            for (layers, 0..) |layer, layer_index| {
+                const is_hidden_to_hidden: bool = layer_index > 0 and layer_index + 1 < layers.len;
+                const is_square: bool = layer.input_width == layer.output_width;
+                if (!is_hidden_to_hidden or !is_square) {
+                    continue;
+                }
+                const shares_first: bool = first_muon != null and first_muon.?.side == layer.input_width;
+                const muon: Muon = if (shares_first)
+                    first_muon.?.reserveSharing(layer.weights_offset)
+                else
+                    .reserve(layout, layer.weights_offset, layer.input_width, .{});
+                if (first_muon == null) {
+                    first_muon = muon;
+                }
+                adam.addMuon(muon);
+            }
+            return adam;
+        }
+
+        fn place(owned: Allocator, layout: *KitLayout, spec: Spec) !Placement {
+            const network: Network = try .initDense(
+                owned,
+                layout,
+                spec.inputs,
+                spec.hidden,
+                spec.outputs,
+                spec.act,
+            );
+            const inputs_offset: u32 = layout.reserveActs(spec.rows * spec.inputs);
+            const application: Network.Application = try network.application(owned, layout, spec.rows);
+            const targets_offset: u32 = layout.reserveActs(spec.rows * spec.outputs);
+            const outputs_gradient_offset: u32 = layout.reserveDacts(spec.rows * spec.outputs);
+            const field_inputs_offset: u32 = layout.reserveActs(spec.field_rows * spec.inputs);
+            const has_field: bool = spec.field_rows > 0;
+            const field_application: ?Network.Application = if (has_field)
+                try network.forwardOnlyApplication(owned, layout, spec.field_rows)
+            else
+                null;
+            const table_offset: u32 = layout.reserveActs(spec.table_floats);
+            const clipped_adam: ?ClippedAdam = switch (spec.optimizer) {
+                .clipped => |clipped| placeClipped(layout, network, clipped),
+                .adam, .sgd => null,
+            };
+            const placement: Placement = .{
+                .network = network,
+                .application = application,
+                .inputs_offset = inputs_offset,
+                .targets_offset = targets_offset,
+                .outputs_gradient_offset = outputs_gradient_offset,
+                .field_application = field_application,
+                .field_inputs_offset = field_inputs_offset,
+                .table_offset = table_offset,
+                .clipped_adam = clipped_adam,
+            };
+            return placement;
+        }
+
+        /// WHETHER A NETWORK OF `spec` FITS the kit's buffers - what `init` asserts, asked first, and answered with the
+        /// buffer that is too small (`KitLayout.checkFitsKit`): a page offering a network's shape on a slider refuses
+        /// the shapes that do not fit, and a job refuses them by name instead of trapping. Memory: a scratch arena.
+        pub fn fits(gpa: Allocator, spec: Spec) !void {
+            var scratch: ArenaAllocator = .init(gpa);
+            defer scratch.deinit();
+            var layout: KitLayout = .{};
+            _ = try place(scratch.allocator(), &layout, spec);
+            try layout.checkFitsKit(M);
+        }
+
+        pub fn init(gpa: Allocator, pipe: *compute_host.Compute(M), spec: Spec) !*Self {
+            assertf(spec.inputs > 0 and spec.outputs > 0 and spec.rows > 0, @src(), "empty network", .{});
+            const self: *Self = try gpa.create(Self);
+            errdefer gpa.destroy(self);
+            self.* = .{
+                .gpa = gpa,
+                .arena = ArenaAllocator.init(gpa),
+                .pipe = pipe,
+                .spec = spec,
+                .layout = .{},
+                .network = undefined,
+                .application = undefined,
+                .inputs_offset = 0,
+                .targets_offset = 0,
+                .outputs_gradient_offset = 0,
+                .field_application = null,
+                .field_inputs_offset = 0,
+                .table_offset = 0,
+                .param_count = 0,
+                .cpu_params = undefined,
+            };
+            errdefer self.arena.deinit();
+            const owned: Allocator = self.arena.allocator();
+            // The hidden sizes are copied: a `Spec` is kept for the network's life, and a caller that built its layer
+            // sizes in a scratch buffer would otherwise leave a dangling slice behind.
+            self.spec.hidden = try owned.dupe(u32, spec.hidden);
+            const layout: *KitLayout = &self.layout;
+            const placement: Placement = try place(owned, layout, self.spec);
+            self.network = placement.network;
+            self.inputs_offset = placement.inputs_offset;
+            self.application = placement.application;
+            self.targets_offset = placement.targets_offset;
+            self.outputs_gradient_offset = placement.outputs_gradient_offset;
+            self.field_application = placement.field_application;
+            self.field_inputs_offset = placement.field_inputs_offset;
+            self.table_offset = placement.table_offset;
+            self.clipped_adam = placement.clipped_adam;
+            self.param_count = layout.params_floats;
+            // Every region has to fit the kit's buffers, and the parameters are what surprises you: a
+            // 361 -> 512 -> 512 -> 108 network is half a million weights, twice what the kit holds. Better a message
+            // naming the numbers than a kernel writing past the end of a buffer.
+            layout.requireFitsKit(M);
+            self.cpu_params = try owned.alloc(f32, self.param_count);
+            // He initialisation for relu, Xavier for tanh: the scale that keeps a signal's variance from shrinking or
+            // exploding as it passes through the layers. Biases start at zero.
+            var rng: Random.DefaultPrng = .init(spec.seed);
+            const random: Random = rng.random();
+            for (self.network.layers, 0..) |layer, layer_index| {
+                const is_last: bool = layer_index + 1 == self.network.layers.len;
+                const fan_in: f32 = float(layer.input_width);
+                const gain: f32 = if (spec.act == .relu) 2.0 else 1.0;
+                const deviation: f32 = @sqrt(gain / fan_in);
+                const weight_count: u32 = layer.input_width * layer.output_width;
+                for (0..weight_count) |weight_index| {
+                    const value: f32 = if (is_last and spec.output_scale != 1.0)
+                        spec.output_scale * (2.0 * random.float(f32) - 1.0)
+                    else
+                        deviation * random.floatNorm(f32);
+                    self.cpu_params[layer.weights_offset + weight_index] = value;
+                }
+                @memset(self.cpu_params[layer.weights_offset + weight_count ..][0..layer.output_width], 0.0);
+            }
+            self.pipe.element_count = @max(self.param_count, 1);
+            self.uploadParameters();
+            const zeros: []f32 = try gpa.alloc(f32, self.param_count);
+            defer gpa.free(zeros);
+            @memset(zeros, 0.0);
+            pipe.upload(.adam_m, zeros);
+            pipe.upload(.adam_v, zeros);
+            // From here on, one number comes back per step - the loss. Anything wider is asked for explicitly,
+            // because the readback copies its prefix out of EVERY buffer.
+            pipe.element_count = 1;
+            return self;
+        }
+
+        pub fn deinit(self: *Self) void {
+            const gpa: Allocator = self.gpa;
+            self.arena.deinit();
+            gpa.destroy(self);
+        }
+
+        /// The weights as of the last successful `syncParameters`: every layer's W then its bias, end to end.
+        pub fn parameters(self: *Self) []const f32 {
+            return self.cpu_params;
+        }
+
+        /// Ask for the weights to come back with the next submitted work. They are not free - on a device this widens
+        /// the readback of every buffer - so nothing asks by default.
+        pub fn requestParameters(self: *Self) void {
+            self.pipe.element_count = @max(self.pipe.element_count, self.param_count);
+        }
+
+        /// Copy the weights out of the latest readback into the host mirror; false if none has arrived yet, or if it
+        /// was too short because nobody asked (`requestParameters`).
+        pub fn syncParameters(self: *Self) bool {
+            const params: []const f32 = self.pipe.readLatest(.params) orelse return false;
+            if (params.len < self.param_count) {
+                return false;
+            }
+            @memcpy(self.cpu_params, params[0..self.param_count]);
+            return true;
+        }
+
+        pub fn setParameters(self: *Self, values: []const f32) void {
+            assertf(values.len == self.param_count, @src(), "{d} parameters, wanted {d}", .{
+                values.len,
+                self.param_count,
+            });
+            @memcpy(self.cpu_params, values);
+            self.uploadParameters();
+        }
+
+        fn uploadParameters(self: *Self) void {
+            self.pipe.upload(.params, self.cpu_params);
+        }
+
+        /// The forward pass, from `inputs` into `out` - any number of rows up to the network's batch size: a rollout
+        /// asks one state at a time, and padding it out to a full batch would be a hundred times the work for the same
+        /// answer. The buffers are already the full size, so a short batch leaves the rest untouched.
+        pub fn forward(self: *Self, inputs: []const f32, out: []f32) !void {
+            const rows: u32 = @intCast(inputs.len / self.spec.inputs);
+            const shapes_fit: bool = rows > 0 and rows <= self.spec.rows and inputs.len == rows * self.spec.inputs and
+                out.len == rows * self.spec.outputs;
+            const shape_message: []const u8 =
+                "forward got {d} inputs and {d} outputs, which is not {d} rows of {d} and {d}";
+            assertf(shapes_fit, @src(), shape_message, .{
+                inputs.len,
+                out.len,
+                rows,
+                self.spec.inputs,
+                self.spec.outputs,
+            });
+            // What comes back: the kit copies the first `element_count` elements of each buffer, and it has to be set
+            // before the work is submitted, not before the read. Widened just for this pass, then put back: a caller
+            // training in a loop should not silently start paying for a forward pass it did once.
+            const outputs_offset: u32 = self.application.outputsOffset();
+            const outputs_end: u32 = outputs_offset + rows * self.spec.outputs;
+            const previous_element_count: u32 = self.pipe.element_count;
+            defer self.pipe.element_count = previous_element_count;
+            self.pipe.element_count = outputs_end;
+            self.pipe.uploadAt(.acts, self.inputs_offset, inputs);
+            self.pipe.beginRecording();
+            self.application.forwardRows(self.pipe, rows, self.inputs_offset, 0);
+            self.pipe.submitRecording();
+            const acts: []const f32 = self.pipe.readLatest(.acts) orelse return error.NoReadback;
+            if (acts.len < outputs_end) {
+                return error.NoReadback;
+            }
+            @memcpy(out, acts[outputs_offset..][0..out.len]);
+        }
+
+        /// THE BATCH, uploaded once: `rows` rows of inputs and of targets, which every step reads until the next call.
+        /// Called before a recording begins - an upload made inside one lands before ALL of it (`compute_host`'s
+        /// recording) - and again only when the batch changes.
+        pub fn setBatch(self: *Self, inputs: []const f32, targets: []const f32) void {
+            const rows: u32 = self.spec.rows;
+            const shapes_fit: bool = inputs.len == rows * self.spec.inputs and targets.len == rows * self.spec.outputs;
+            assertf(shapes_fit, @src(), "a batch is {d} inputs and {d} targets, got {d} and {d}", .{
+                rows * self.spec.inputs,
+                rows * self.spec.outputs,
+                inputs.len,
+                targets.len,
+            });
+            self.pipe.uploadAt(.acts, self.inputs_offset, inputs);
+            self.pipe.uploadAt(.acts, self.targets_offset, targets);
+        }
+
+        /// `count` TRAINING STEPS on the batch `setBatch` placed, recorded as ONE submission - each the forward, the
+        /// loss and its gradient, the backward and the optimiser's step - with nothing read back: many steps for the
+        /// price of one submission. The loss before the last step is left at loss[0].
+        pub fn trainSteps(self: *Self, count: u32) void {
+            self.pipe.beginRecording();
+            for (0..count) |_| {
+                self.recordStep();
+            }
+            self.pipe.submitRecording();
+        }
+
+        /// ONE TRAINING STEP, into the open recording, on whatever the batch's regions hold (`inputs_offset`,
+        /// `targets_offset`): `trainSteps` records them back to back on one batch, and a caller that lays its own rows
+        /// on the device records each step's rows just before it - zimrnum_flow's kernel draws fresh pairs every step.
+        pub fn recordStep(self: *Self) void {
+            const rows: u32 = self.spec.rows;
+            self.adam_step += 1;
+            const outputs_offset: u32 = self.application.outputsOffset();
+            self.application.forward(self.pipe, self.inputs_offset, 0);
+            // The loss, and the gradient it starts.
+            self.pipe.params = .{
+                .rows = rows,
+                .out_dim = self.spec.outputs,
+                .y_off = outputs_offset,
+                .t_off = self.targets_offset,
+            };
+            self.pipe.run("mse_value", 1);
+            self.pipe.params = .{
+                .rows = rows,
+                .out_dim = self.spec.outputs,
+                .y_off = outputs_offset,
+                .t_off = self.targets_offset,
+                .dy_off = self.outputs_gradient_offset,
+            };
+            const output_value_count: u32 = rows * self.spec.outputs;
+            self.pipe.run("mse_bwd", output_value_count);
+            self.application.backward(self.pipe, rows, self.inputs_offset, 0, self.outputs_gradient_offset, .overwrite);
+            self.recordOptimizerStep();
+        }
+
+        /// The optimiser's step over every parameter at once: they are one contiguous block from offset 0.
+        fn recordOptimizerStep(self: *Self) void {
+            switch (self.spec.optimizer) {
+                .adam => {
+                    // Adam's bias corrections as zimrnum's Adam forms them (`zn.adamCorrectionMultipliers`): the host
+                    // works out 1 / (1 - beta^t), since a kernel has no `pow`.
+                    const corrections: zn.AdamCorrections(f32) = zn.adamCorrectionMultipliers(
+                        f32,
+                        self.spec.beta1,
+                        self.spec.beta2,
+                        self.adam_step,
+                    );
+                    self.pipe.params = .{
+                        .count = self.param_count,
+                        .w_off = 0,
+                        .rate = self.spec.rate,
+                        .beta1 = self.spec.beta1,
+                        .beta2 = self.spec.beta2,
+                        .epsilon = self.spec.epsilon,
+                        .correction1 = corrections.first,
+                        .correction2 = corrections.second,
+                    };
+                    self.pipe.run("adam", self.param_count);
+                },
+                .sgd => |sgd_settings| {
+                    // The velocity lives in Adam's first moment and the momentum rides in `beta1` (`zn_mlp.sgd`).
+                    self.pipe.params = .{
+                        .count = self.param_count,
+                        .w_off = 0,
+                        .rate = self.spec.rate,
+                        .beta1 = sgd_settings.momentum,
+                    };
+                    self.pipe.run("sgd", self.param_count);
+                },
+                .clipped => |clipped| {
+                    // A bound of 0 is none: the largest float, so the clip's factor is exactly 1.
+                    const largest: f32 = floatMax(f32);
+                    const settings: ClippedAdam.Settings = .{
+                        .learning_rate = self.spec.rate,
+                        .gradient_clip = if (clipped.gradient_clip > 0) clipped.gradient_clip else largest,
+                        .element_clip = clipped.element_clip,
+                        .beta1 = self.spec.beta1,
+                        .beta2 = self.spec.beta2,
+                        .epsilon = self.spec.epsilon,
+                    };
+                    self.clipped_adam.?.step(M, self.pipe, settings, self.adam_step);
+                },
+            }
+        }
+
+        /// One step on `inputs` and `targets`: `setBatch`, then `trainSteps(1)`. Returns the loss BEFORE the step,
+        /// which is what a training curve wants.
+        pub fn trainStep(self: *Self, inputs: []const f32, targets: []const f32) !f32 {
+            self.setBatch(inputs, targets);
+            // Only the loss comes back - ONE number. The readback copies the first `element_count` elements of every
+            // buffer, so asking for the weights here would copy a prefix of all seven of them on every step, to learn
+            // a single float. Ask for the weights with `requestParameters` when you actually want them.
+            self.pipe.element_count = @max(self.pipe.element_count, 1);
+            self.trainSteps(1);
+            const loss: []const f32 = self.pipe.readLatest(.loss) orelse return error.NoReadback;
+            if (loss.len < 1) {
+                return error.NoReadback;
+            }
+            // If someone asked for the weights, they are in this readback too.
+            _ = self.syncParameters();
+            return loss[0];
+        }
+
+        /// ASK FOR THE CURVE: the last forward's outputs, `rows` x `outputs`, as every step submitted so far left
+        /// them - a range of the activations (`compute_host`'s `requestRange`), collected a frame later on a device and
+        /// at once on the twin. A step's forward comes first, so they are the outputs of the weights BEFORE its update.
+        pub fn requestOutputs(self: *Self, gpa: Allocator) Allocator.Error!Pipe.RangeRequest(.acts) {
+            const outputs_offset: u32 = self.application.outputsOffset();
+            const output_count: u32 = self.spec.rows * self.spec.outputs;
+            return self.pipe.requestRange(gpa, .acts, outputs_offset, output_count);
+        }
+
+        /// The field's forward-only application - which a spec with no field rows does not have.
+        fn fieldApplication(self: *const Self) Network.Application {
+            const has_field: bool = self.field_application != null;
+            assertf(has_field, @src(), "this network has no field rows: its spec's field_rows is 0", .{});
+            return self.field_application.?;
+        }
+
+        /// THE FIELD's INPUTS, uploaded: `spec.field_rows` rows of inputs, packed, which `recordFieldForward` reads
+        /// until the next call. Before a recording begins, as `setBatch`.
+        pub fn setFieldInputs(self: *Self, inputs: []const f32) void {
+            _ = self.fieldApplication();
+            const input_count: u32 = self.spec.field_rows * self.spec.inputs;
+            const shapes_fit: bool = inputs.len == input_count;
+            assertf(shapes_fit, @src(), "the field is {d} inputs, got {d}", .{ input_count, inputs.len });
+            self.pipe.uploadAt(.acts, self.field_inputs_offset, inputs);
+        }
+
+        /// THE FIELD's FORWARD, into the open recording: the network on the field's inputs, on the weights as the
+        /// steps recorded before it leave them; the outputs wait for `requestFieldOutputs`. The batch is not touched,
+        /// so training goes on around it.
+        pub fn recordFieldForward(self: *Self) void {
+            const field_application: Network.Application = self.fieldApplication();
+            field_application.forward(self.pipe, self.field_inputs_offset, 0);
+        }
+
+        /// ASK FOR THE FIELD's OUTPUTS, [field_rows, outputs], as the last `recordFieldForward` left them: a range of
+        /// the activations, collected at once on the twin and a frame later on a device. Not inside a recording.
+        pub fn requestFieldOutputs(self: *Self, gpa: Allocator) Allocator.Error!Pipe.RangeRequest(.acts) {
+            const field_application: Network.Application = self.fieldApplication();
+            const output_count: u32 = self.spec.field_rows * self.spec.outputs;
+            return self.pipe.requestRange(gpa, .acts, field_application.outputsOffset(), output_count);
+        }
+
+        /// THE TRAINING's STATE ON ITS WAY BACK (`requestState`): a range request for each buffer, and the step count,
+        /// which the host holds already. Each buffer lands in the caller's state as it arrives.
+        pub const StateRequest = struct {
+            weights: Pipe.RangeRequest(.params),
+            first_moments: Pipe.RangeRequest(.adam_m),
+            second_moments: Pipe.RangeRequest(.adam_v),
+            step_count: u32,
+            has_weights: bool = false,
+            has_first_moments: bool = false,
+            has_second_moments: bool = false,
+
+            /// The state into `out` once every buffer has landed - true - or false at once, the rest on its way.
+            pub fn collect(request: *StateRequest, out: *TrainingState) bool {
+                if (!request.has_weights) {
+                    request.has_weights = request.weights.collect(out.weights);
+                }
+                if (!request.has_first_moments) {
+                    request.has_first_moments = request.first_moments.collect(out.first_moments);
+                }
+                if (!request.has_second_moments) {
+                    request.has_second_moments = request.second_moments.collect(out.second_moments);
+                }
+                const has_every_buffer: bool = request.has_weights and request.has_first_moments and
+                    request.has_second_moments;
+                if (has_every_buffer) {
+                    out.step_count = request.step_count;
+                }
+                return has_every_buffer;
+            }
+
+            /// The request given up: every buffer not landed yet, released.
+            pub fn discard(request: *StateRequest) void {
+                if (!request.has_weights) {
+                    request.weights.discard();
+                }
+                if (!request.has_first_moments) {
+                    request.first_moments.discard();
+                }
+                if (!request.has_second_moments) {
+                    request.second_moments.discard();
+                }
+            }
+        };
+
+        /// ASK FOR THE TRAINING's STATE (`TrainingState`) as every step submitted so far left it. Not inside a
+        /// recording. It lands at once on the twin, a frame later on a device (`StateRequest.collect`).
+        pub fn requestState(self: *Self, gpa: Allocator) Allocator.Error!StateRequest {
+            var weights: Pipe.RangeRequest(.params) = try self.pipe.requestRange(gpa, .params, 0, self.param_count);
+            errdefer weights.discard();
+            var first_moments: Pipe.RangeRequest(.adam_m) = try self.pipe.requestRange(
+                gpa,
+                .adam_m,
+                0,
+                self.param_count,
+            );
+            errdefer first_moments.discard();
+            const second_moments: Pipe.RangeRequest(.adam_v) = try self.pipe.requestRange(
+                gpa,
+                .adam_v,
+                0,
+                self.param_count,
+            );
+            const request: StateRequest = .{
+                .weights = weights,
+                .first_moments = first_moments,
+                .second_moments = second_moments,
+                .step_count = self.adam_step,
+            };
+            return request;
+        }
+
+        /// PUT A TRAINING's STATE IN PLACE - the weights, both moment buffers and the step count, from this network or
+        /// another of the same shape, on any machine (`requestState`) - so that the next step goes on from it.
+        pub fn putState(self: *Self, state: TrainingState) void {
+            const lengths_fit: bool = state.weights.len == self.param_count and
+                state.first_moments.len == self.param_count and state.second_moments.len == self.param_count;
+            assertf(lengths_fit, @src(), "a state of {d}, {d} and {d} numbers for {d} parameters", .{
+                state.weights.len,
+                state.first_moments.len,
+                state.second_moments.len,
+                self.param_count,
+            });
+            self.setParameters(state.weights);
+            self.pipe.upload(.adam_m, state.first_moments);
+            self.pipe.upload(.adam_v, state.second_moments);
+            self.adam_step = state.step_count;
+        }
+    };
+}
+
+// ============================================================================================================
+// ADAMW WITH AMSGRAD, AND THE SKIP NETWORK
+// ============================================================================================================
 
 /// ADAMW WITH AMSGRAD ON THE KIT - PyTorch's `torch.optim.AdamW(parameters, lr, amsgrad=True)` at its other defaults,
 /// the Control Operators reference's optimiser for both its networks (train.py:720-723 and 906-909). One kernel over a

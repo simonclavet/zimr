@@ -64,19 +64,35 @@ const isFinite = zm.isFinite;
 const float = zm.float;
 const float64 = zm.float64;
 const xPredictionStep = zn.xPredictionStep;
+const polyakWarmDecay = zm.polyakWarmDecay;
+
+/// THE CHUNK POLICY's OPTIMISER STEP: Adam's second moment's decay, and the form - the kit's plain Adam (null, DF3's
+/// first form), or N4a's policy's (`kit_mlp.ClippedMlp`: the gradient's whole length bounded, then each number, Muon on
+/// the hidden-to-hidden matrix where asked). The trainer gives it N4a's own numbers, read from the recipe as N4a reads
+/// them (`robot_dynaflow_trainer.Shared`), so the two learners' regressions differ only in what they regress.
+pub const PolicyStep = struct {
+    beta2: f32 = 0.999,
+    clipped: ?kit_mlp.ClippedMlp = null,
+};
 
 /// HOW THE CHUNK POLICY IS MADE AND TRAINED (`ChunkPolicy`): its hidden layers' width - two of them, as SuperTrack's
 /// policy (N4a's CPU nights: 512) - the regression's rows a step, which are also the most rows the kit's forward reads
 /// at once; Adam's rate; how large its head starts (`kit_mlp.Spec.output_scale`: small, so a fresh policy asks little
-/// of the servo); the slow average's keep, after each round's regression (0: the trained weights themselves); and the
-/// seed of its first weights.
+/// of the servo); the slow average's keep, after each round's regression (0: the trained weights themselves), or N4a's
+/// warm-up of it (`average_warm_decay`); the seed of its first weights; and how its optimiser steps (`PolicyStep`).
 pub const PolicySettings = struct {
     hidden: u32 = 512,
     rows: u32 = 1024,
     rate: f32 = 3.0e-4,
     output_scale: f32 = 0.01,
     average_keep: f32 = 0.9,
+    /// N4a's WARMED-UP AVERAGE (`zm.polyakWarmDecay`, the resident's `followPolicyAverage`), when above 0: the decay
+    /// of one update, warmed - min(this, (1 + n) / (10 + n)) at the n-th - and a round's keep the product of its
+    /// updates' own, in place of `average_keep`. The average then forgets the untrained start within a few rounds, as
+    /// N4a's does, where a constant keep of 0.995 an update still holds 15% of it after 48 rounds of 8. 0: none.
+    average_warm_decay: f32 = 0,
     seed: u64 = 2612,
+    step: PolicyStep = .{},
 };
 
 /// THE CHUNK POLICY (5.3, DF3): [the chunk's row, `dynaflow.ChunkLayout.inputWidth`] -> [H choices,
@@ -104,6 +120,8 @@ pub fn ChunkPolicy(comptime M: type) type {
         widths: [4]u32,
         scratch: [2][]f32,
         gpa: Allocator,
+        /// The updates the average has followed: the kit's steps (`KitMlp.adam_step`) when it last followed.
+        averaged_updates: u32 = 0,
 
         pub fn init(
             gpa: Allocator,
@@ -119,7 +137,9 @@ pub fn ChunkPolicy(comptime M: type) type {
                 .act = .tanh,
                 .rows = settings.rows,
                 .output_scale = settings.output_scale,
+                .optimizer = if (settings.step.clipped) |clipped| .{ .clipped = clipped } else .adam,
                 .rate = settings.rate,
+                .beta2 = settings.step.beta2,
                 .seed = settings.seed,
             };
             const network: *Network = try Network.init(gpa, pipe, spec);
@@ -237,12 +257,27 @@ pub fn ChunkPolicy(comptime M: type) type {
                     try network.pipe.requestRange(policy.gpa, .params, 0, weight_count);
                 weights_request.wait(policy.mirror);
                 @memcpy(network.cpu_params, policy.mirror);
-                const keep: f32 = policy.settings.average_keep;
+                const keep: f32 = policy.averageKeep();
                 for (policy.average, policy.mirror) |*averaged, trained| {
                     averaged.* = keep * averaged.* + (1 - keep) * trained;
                 }
+                policy.averaged_updates = network.adam_step;
             }
             return loss[0];
+        }
+
+        /// THE AVERAGE's KEEP over the updates since it last followed: `average_keep`, or with N4a's warm-up the
+        /// product of each update's warmed decay (`PolicySettings.average_warm_decay`).
+        fn averageKeep(policy: *const Self) f32 {
+            const warm_decay: f32 = policy.settings.average_warm_decay;
+            if (warm_decay <= 0) {
+                return policy.settings.average_keep;
+            }
+            var keep: f32 = 1;
+            for (policy.averaged_updates + 1..policy.network.adam_step + 1) |update| {
+                keep *= polyakWarmDecay(f32, warm_decay, @intCast(update));
+            }
+            return keep;
         }
 
         /// New weights for the network, the mirror and the average alike (`KitMlp.setParameters`): a policy file's, or

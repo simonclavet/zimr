@@ -842,3 +842,14 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   tools/geno_trainer.zig: `judgeDynaFlow` (this plan's own) gains the probe's settings and its lines, and calls
   `probeAndRecord` as it stands, with the chunk policy as the learner's actor; `runDynaFlow` keeps the lines. No
   shared code changed.
+
+- Dec 17, night (from dynaflow_plan.md's journal): DynaFlow+'s CHUNK POLICY STEPPED BY N4a's OPTIMISER. kit_mlp.zig
+  (shared), by addition: `MlpOptimizer` gains a third form, `clipped` (`ClippedMlp`: the gradient's whole length
+  bounded, then each number, then Adam at the spec's rate and decays - with `muon_hidden`, Muon in Adam's place on
+  each square hidden-to-hidden matrix): the resident's policy's own optimiser (`ClippedAdam`, `Muon`, both as they
+  stand) on any `KitMlp`. Its regions are placed after every other, so a network of the other two forms is laid out
+  as before, to the offset; `recordOptimizerStep`'s switch gains the third arm. And one move: the section of
+  `MuonSettings`, `Muon` and `ClippedAdam` now sits above `KitMlp`, word for word, which uses them now (the lint's
+  decl-order: a dependency above its dependents). Nothing of N4a's moves.
+  (Same night, the same entry's sequel: the chunk policy's average now warms up as N4a's does - `zm.polyakWarmDecay`,
+  read as it stands; nothing shared changed.)
