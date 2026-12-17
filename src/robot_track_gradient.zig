@@ -368,6 +368,11 @@ pub const Window = struct {
     /// the action's width each.
     gradients: []f32,
     targets: []f32,
+    /// THE WEIGHT EACH ROW's TRACKING TAKES IN ITS PIECE's OBJECTIVE (`backward`): its survival times the discount from
+    /// the piece's first decision - what a learner weighs a term by whose value is in a row's tracking but whose
+    /// gradient is in the choices themselves, never the state's, so that the walk back cannot carry it (the choice's
+    /// rate, `robot_dynaflow.ChunkTerms.addRateGradients`). A number a row; zero until a backward writes it.
+    tracking_weights: []f32,
     /// The measuring loop's scratch (`track.StepRecording.scratch`), and the clip's, a number a character each.
     end_scratch: track.TrackingAdjointScratch,
     norms: []f32,
@@ -444,6 +449,8 @@ pub const Window = struct {
                 .start_applied = try arena.alloc(f32, width),
             };
         }
+        const tracking_weights: []f32 = try arena.alloc(f32, row_count);
+        @memset(tracking_weights, 0);
         const window: Window = .{
             .options = options,
             .sizes = sizes,
@@ -460,6 +467,7 @@ pub const Window = struct {
             .policy_alone = try arena.alloc(f32, row_count * width),
             .gradients = try arena.alloc(f32, row_count * width),
             .targets = try arena.alloc(f32, row_count * width),
+            .tracking_weights = tracking_weights,
             .end_scratch = try track.TrackingAdjointScratch.init(arena, model),
             .norms = try arena.alloc(f32, sizes.characters),
             .sorted_norms = try arena.alloc(f32, sizes.characters),
@@ -647,6 +655,7 @@ pub const Window = struct {
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
             const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
+            window.tracking_weights[row] = tracking_weight;
             const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
             const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
             const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);

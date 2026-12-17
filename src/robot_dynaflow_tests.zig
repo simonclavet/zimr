@@ -202,6 +202,7 @@ test "robot_dynaflow: the squared term's gradient in the joints against differen
         viewer,
         number_weights,
         target,
+        null,
         position_bar,
         velocity_bar,
     );
@@ -568,7 +569,8 @@ test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, 
         .decision_steps = 2,
     };
     const decisions: usize = 3;
-    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, .{ .root_position = 2 }, 4.5, decisions);
+    const root_weights: dynaflow.SpaceWeights = .{ .root_position = 2 };
+    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, root_weights, dynaflow.no_aux, 4.5, decisions);
     const width: usize = fleet.action_width;
     const window_sizes: gradient.Sizes = .{
         .characters = 1,
@@ -657,6 +659,372 @@ test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, 
     try expect(worst_gap <= 5.0e-3 * largest_slope);
 }
 
+test "robot_dynaflow: the aux terms alone - the world positions and the feet's slip, against differences (DF4)" {
+    // Geno where the dance's frame 120 stands him, his own task's feet named (`robot_geno.tracking_task`), moved along
+    // a random tangent and given random joint velocities: the bodies off the reference's, the feet that touch the
+    // floor sliding. Each term alone (`AuxWeights`, the others at 0): its gradient - added into the bodies' cotangents
+    // (`auxTermsOfState`) and walked through the tree (`rbt.bodyStatesBackward`) - against central differences of the
+    // term along random directions in the positions, along their tangents, and in the velocities (the squared term's
+    // test's form). Which feet touch is read, never differentiated: no foot's lowest point stands within 5 mm of the
+    // 12 mm rule, out of the steps' reach, so the same feet touch at every point the differences take.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
+        return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .task = robot_geno.tracking_task,
+        .body_names = task.imported.names,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    fleet.referenceAt(&task.clip, 0);
+    const reference: track.State = fleet.reference.state;
+    const feet: []const bool = fleet.contact_exempt;
+    const d: *rbt.Data = &fleet.data[0];
+    const dof_count: usize = m.dof_count;
+    var prng: Random.DefaultPrng = .init(131);
+    const random: Random = prng.random();
+    const moved_along: []f32 = try arena.alloc(f32, dof_count);
+    for (moved_along, d.joint_velocities) |*component, *velocity| {
+        component.* = random.floatNorm(f32);
+        velocity.* += 0.5 * random.floatNorm(f32);
+    }
+    rbt.integratePos(m, d.joint_positions, moved_along, 0.01);
+    // Lowered 5 mm: the left foot's two bodies at 2 and 5 mm, well under the rule; the right's at 21 and 26, over it.
+    d.joint_positions[2] -= 0.005;
+    d.stage = .stale;
+    rbt.forward(m, d);
+    var simulated: track.State = try .init(arena, m.body_count);
+    track.stateOf(m, d, &simulated);
+    // The feet that touch, and the nearest any foot stands to the rule.
+    const contact_rule: track.QualityRule = .{};
+    var touching: u32 = 0;
+    var nearest_to_rule: f32 = floatMax(f32);
+    for (feet, simulated.lowest) |is_foot, lowest| {
+        if (!is_foot) {
+            continue;
+        }
+        touching += @intFromBool(lowest < contact_rule.contact_height);
+        nearest_to_rule = @min(nearest_to_rule, @abs(lowest - contact_rule.contact_height));
+    }
+    try expect(touching >= 1);
+    try expect(nearest_to_rule > 0.005);
+    var adjoint: track.TrackingAdjointScratch = try .init(arena, m);
+    const thrown_away: rbt.BodyStateCotangents = try .init(arena, m.body_count);
+    const position_bar: []f32 = try arena.alloc(f32, dof_count);
+    const velocity_bar: []f32 = try arena.alloc(f32, dof_count);
+    const kept_positions: []const f32 = try arena.dupe(f32, d.joint_positions);
+    const kept_velocities: []const f32 = try arena.dupe(f32, d.joint_velocities);
+    const position_direction: []f32 = try arena.alloc(f32, dof_count);
+    const velocity_direction: []f32 = try arena.alloc(f32, dof_count);
+    const alone = [_]dynaflow.AuxWeights{
+        .{ .world_positions = 1, .feet_slip = 0, .choice_rate = 0 },
+        .{ .world_positions = 0, .feet_slip = 1, .choice_rate = 0 },
+    };
+    const step: f32 = 1.0e-3;
+    for (alone, [_][]const u8{ "world positions", "feet's slip" }) |weights, name| {
+        adjoint.bodies.clear();
+        const value: f32 = dynaflow.auxTermsOfState(simulated, reference, feet, weights, adjoint.bodies);
+        rbt.bodyStatesBackward(m, d, adjoint.bodies, &adjoint.tree, position_bar, velocity_bar);
+        try expect(value > 0);
+        var worst_share: f64 = 0;
+        var smallest_slope: f64 = floatMax(f64);
+        for (0..2) |_| {
+            for (position_direction, velocity_direction) |*along_positions, *along_velocities| {
+                along_positions.* = random.floatNorm(f32);
+                along_velocities.* = random.floatNorm(f32);
+            }
+            var exact_positions: f64 = 0;
+            var exact_velocities: f64 = 0;
+            for (position_bar, velocity_bar, position_direction, velocity_direction) |p_bar, v_bar, p_along, v_along| {
+                exact_positions += @as(f64, p_bar) * p_along;
+                exact_velocities += @as(f64, v_bar) * v_along;
+            }
+            var sides: [4]f64 = undefined;
+            for ([_]f32{ step, -step }, 0..) |signed_step, side| {
+                rbt.integratePos(m, d.joint_positions, position_direction, signed_step);
+                d.stage = .stale;
+                rbt.forward(m, d);
+                track.stateOf(m, d, &simulated);
+                sides[side] = dynaflow.auxTermsOfState(simulated, reference, feet, weights, thrown_away);
+                @memcpy(d.joint_positions, kept_positions);
+                for (d.joint_velocities, kept_velocities, velocity_direction) |*velocity, kept, along| {
+                    velocity.* = kept + signed_step * along;
+                }
+                d.stage = .stale;
+                rbt.forward(m, d);
+                track.stateOf(m, d, &simulated);
+                sides[2 + side] = dynaflow.auxTermsOfState(simulated, reference, feet, weights, thrown_away);
+                @memcpy(d.joint_velocities, kept_velocities);
+            }
+            d.stage = .stale;
+            rbt.forward(m, d);
+            track.stateOf(m, d, &simulated);
+            const positions_slope: f64 = (sides[0] - sides[1]) / (2.0 * step);
+            const velocities_slope: f64 = (sides[2] - sides[3]) / (2.0 * step);
+            for ([_][2]f64{ .{ positions_slope, exact_positions }, .{ velocities_slope, exact_velocities } }) |pair| {
+                // A term the direction cannot move - the world positions along the velocities - is 0 both ways.
+                const scale: f64 = @max(@abs(pair[0]), @abs(pair[1]));
+                if (scale == 0) {
+                    continue;
+                }
+                smallest_slope = @min(smallest_slope, scale);
+                worst_share = @max(worst_share, @abs(pair[0] - pair[1]) / scale);
+            }
+        }
+        report.print("\n  DF4 aux, the {s} alone: {d:.5} ({d} foot bodies touching, the nearest {d:.1} mm from the " ++
+            "rule); the smallest slope {d:.4}, the worst difference {e:.2} of it", .{
+            name,
+            value,
+            touching,
+            1000 * nearest_to_rule,
+            smallest_slope,
+            worst_share,
+        });
+        try expect(smallest_slope > 1.0e-3);
+        try expect(worst_share < 1.0e-3);
+    }
+}
+
+/// A WINDOW OF TWO CHUNKS TAKEN AGAIN FROM ONE START (the DF4 aux test's): the chunk's terms measuring where the
+/// fleet's step does, a chunk begun every H decisions, the rate's choice before the window given - and the window's
+/// objective with survival, N4a's (robot_geno.zig's `SurvivalProbe`): J = sum_k c_k gamma^k T_k + c_n gamma^n V, c_k
+/// the survival before decision k and V the value a character alive at the end is credited, held at the unperturbed
+/// window's (`gradient.Window.aliveValue`).
+const SurvivalChunkRoll = struct {
+    fleet: *track.Fleet,
+    terms: *dynaflow.ChunkTerms,
+    window: *gradient.Window,
+    start: *const rbt.State,
+    start_clock: rbt.ReferenceClock,
+    start_applied: []const f32,
+    shares: track.DecisionShares,
+    discount: f32,
+    given: []f32,
+    choice_before: []const f32,
+    alive_value: f32,
+
+    fn objective(roll: SurvivalChunkRoll, choices: []const f32) !f64 {
+        const fleet: *track.Fleet = roll.fleet;
+        const width: usize = fleet.action_width;
+        const joint_numbers: usize = rbt.actionSize(fleet.m);
+        const d: *rbt.Data = &fleet.data[0];
+        roll.start.restore(d);
+        d.stage = .stale;
+        rbt.forward(fleet.m, d);
+        @memcpy(fleet.applied_actions[0..width], roll.start_applied);
+        fleet.placePlayhead(0, roll.start_clock.head);
+        fleet.placements[0] = roll.start_clock.placement;
+        fleet.blends[0] = roll.start_clock.blend;
+        @memset(roll.given, 0);
+        // The choice before the window, which the window's first rate pairs with.
+        roll.terms.forget(0);
+        roll.terms.choose(0, roll.choice_before);
+        roll.terms.beginWindow();
+        roll.window.begin();
+        var total: f64 = 0;
+        var alive: f64 = 1;
+        var discounted: f64 = 1;
+        for (0..roll.window.options.decisions) |decision| {
+            if (decision % roll.terms.decisions == 0) {
+                roll.terms.startChunk(0);
+            }
+            const chosen: []const f32 = choices[decision * width ..][0..width];
+            roll.terms.choose(0, chosen);
+            roll.window.keepChoice(decision, 0, .{
+                .policy_alone = chosen,
+                .chosen = chosen,
+                .given_before = roll.given,
+                .goal = &.{},
+                .state = &.{},
+            });
+            for (roll.given, chosen, 0..) |*given, choice, number| {
+                given.* = rbt.givenAtDecision(choice, given.*, roll.shares.of(number, joint_numbers));
+            }
+            var recording: track.StepRecording = roll.window.recordingOf(decision);
+            recording.tracking_measure = roll.terms.measure();
+            fleet.recording = recording;
+            _ = fleet.step(roll.given);
+            fleet.recording = null;
+            roll.terms.advance();
+            try expect(!fleet.dones[0]);
+            roll.window.keepEnds(decision, fleet.dones);
+            const row: usize = roll.window.rowOf(decision, 0);
+            total += alive * discounted * roll.window.tracking[row];
+            alive *= 1 - roll.window.termination[row];
+            discounted *= roll.discount;
+        }
+        total += alive * discounted * roll.alive_value;
+        return total;
+    }
+};
+
+test "robot_dynaflow: the chunk's objective with the aux terms and survival - its slope is its gradient (DF4)" {
+    // N4a's survival test's form (robot_geno.zig) on the chunk's terms. Geno lifted 0.29 m off the dance's floor - past
+    // SuperMimic's fall height, so the soft termination is at work and every survival weight with it - and in flight,
+    // where no contact row appears or leaves. Two chunks of three decisions of random choices; the aux terms on, the
+    // rate weighed so its slope is of the others' order; a choice before the window, so that the rate counts at both
+    // seams - the window's first decision and the second chunk's. The window's walk back, the rate's own gradient
+    // added at each decision's survival and discount (`ChunkTerms.addRateGradients`), against central differences of
+    // the objective taken again (`SurvivalChunkRoll`) along random directions in every choice at once, extrapolated
+    // from h and 3h - at N4a's step and bar.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
+        return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    d.joint_positions[2] += 0.29;
+    d.stage = .stale;
+    rbt.forward(m, d);
+    var prng: Random.DefaultPrng = .init(137);
+    const random: Random = prng.random();
+    const feature_count: usize = track.localSize(m.body_count);
+    const mean: []f32 = try arena.alloc(f32, feature_count);
+    const spread: []f32 = try arena.alloc(f32, feature_count);
+    for (mean, spread) |*middle, *width| {
+        middle.* = 0.1 * random.floatNorm(f32);
+        width.* = 0.5 + random.float(f32);
+    }
+    const rule: dynaflow.BlockRule = .{
+        .normalizer = .{ .mean = mean, .spread = spread },
+        .root_target = true,
+        .decision_steps = 2,
+    };
+    const chunk_decisions: usize = 3;
+    const aux: dynaflow.AuxWeights = .{ .world_positions = 1, .feet_slip = 1, .choice_rate = 1 };
+    const root_weights: dynaflow.SpaceWeights = .{ .root_position = 2 };
+    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, root_weights, aux, 4.5, chunk_decisions);
+    const width: usize = fleet.action_width;
+    const decisions: usize = 2 * chunk_decisions;
+    const window_sizes: gradient.Sizes = .{
+        .characters = 1,
+        .action_width = width,
+        .condition_width = 0,
+        .physics_steps = fleet.options.decide_every,
+        .tasks = 1,
+    };
+    const discount: f32 = 0.983;
+    const window_options: gradient.Options = .{ .decisions = decisions, .discount = discount };
+    var window: gradient.Window = try .init(arena, m, window_sizes, window_options);
+    defer window.deinit();
+    var start: rbt.State = try .init(arena, m);
+    start.save(d);
+    const choice_count: usize = decisions * width;
+    const choices: []f32 = try arena.alloc(f32, choice_count);
+    const choice_before: []f32 = try arena.alloc(f32, width);
+    for (choices, 0..) |*number, index| {
+        const is_offset: bool = index % width < rbt.actionSize(m);
+        number.* = (if (is_offset) @as(f32, 0.5) else 0.3) * random.floatNorm(f32);
+    }
+    for (choice_before) |*number| {
+        number.* = 0.3 * random.floatNorm(f32);
+    }
+    var roll: SurvivalChunkRoll = .{
+        .fleet = fleet,
+        .terms = &terms,
+        .window = &window,
+        .start = &start,
+        .start_clock = fleet.clockOf(0),
+        .start_applied = try arena.dupe(f32, fleet.applied_actions[0..width]),
+        .shares = .{ .offsets = 0.25, .stiffnesses = 0.5 },
+        .discount = discount,
+        .given = try arena.alloc(f32, width),
+        .choice_before = choice_before,
+        .alive_value = 0,
+    };
+    // The window taken, walked back, the rate's gradient added; then V held at its alive value.
+    _ = try roll.objective(choices);
+    var terminations_at_work: u32 = 0;
+    for (window.termination[0..decisions]) |fallen| {
+        terminations_at_work += @intFromBool(fallen > 0.02 and fallen < 0.98);
+    }
+    try expect(terminations_at_work >= 2);
+    try window.backward(fleet, roll.shares, null);
+    terms.addRateGradients(&window);
+    const exact_gradient: []const f32 = try arena.dupe(f32, window.gradients);
+    roll.alive_value = window.aliveValue();
+    const unperturbed: f64 = try roll.objective(choices);
+    const direction: []f32 = try arena.alloc(f32, choice_count);
+    const moved: []f32 = try arena.alloc(f32, choice_count);
+    const step_size: f32 = 1.0e-1;
+    var exacts: [2]f64 = undefined;
+    var differences: [2]f64 = undefined;
+    for (&exacts, &differences) |*exact, *difference| {
+        var square_sum: f64 = 0;
+        for (direction) |*component| {
+            component.* = random.floatNorm(f32);
+            square_sum += component.* * component.*;
+        }
+        exact.* = 0;
+        for (direction, exact_gradient) |*component, gradient_number| {
+            component.* /= @floatCast(@sqrt(square_sum));
+            exact.* += component.* * gradient_number;
+        }
+        var central: [2]f64 = undefined;
+        for (&central, [2]f32{ step_size, 3 * step_size }) |*one, size| {
+            for (moved, choices, direction) |*number, choice, component| {
+                number.* = choice + size * component;
+            }
+            const ahead: f64 = try roll.objective(moved);
+            for (moved, choices, direction) |*number, choice, component| {
+                number.* = choice - size * component;
+            }
+            const behind: f64 = try roll.objective(moved);
+            one.* = (ahead - behind) / (2 * size);
+        }
+        difference.* = (9 * central[0] - central[1]) / 8;
+    }
+    report.print("\n  DF4 aux and survival: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}; objective {d:.4}, " ++
+        "alive {d:.3}, {d} terminations at work", .{
+        exacts[0],
+        exacts[1],
+        differences[0],
+        differences[1],
+        unperturbed,
+        roll.alive_value,
+        terminations_at_work,
+    });
+    var largest: f64 = 0;
+    for (differences) |value| {
+        largest = @max(largest, @abs(value));
+    }
+    try expect(largest > 1.0e-3);
+    for (exacts, differences) |exact, difference| {
+        try expect(@abs(difference - exact) <= 5.0e-3 * largest);
+    }
+}
+
 test "robot_dynaflow_learner: the chunk policy on the host is the kit's - its forward against the twin's (DF3)" {
     // A small chunk policy (two decisions of 20 features, a condition of 7, actions of 5: rows of 108 numbers, 10 out)
     // with random weights and biases, on the kit's CPU twin. The host's forward from the mirror (`ChunkPolicy.act`)
@@ -729,8 +1097,8 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     // Two characters on Geno's dance, chunks of three decisions, two chunks a window, a small policy on the kit's CPU
     // twin. One round, then its books: every decision of every character played by one chunk, at its place in it -
     // the choice the window kept is the chunk's output there; each played decision's label the window's target, an
-    // unplayed one's the policy's own output; and the policy, regressed, nearer its labels over the round's chunks
-    // than it acted.
+    // unplayed one's the policy's own output; every chunk of a character at the window's one flow time; and the
+    // policy, regressed, nearer its labels over the round's chunks than it acted. The aux terms at their defaults.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -815,6 +1183,22 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     for (played_by) |count| {
         try expect(count == 1);
     }
+    // THE WINDOW's ONE t (5.4): every chunk a character begins in a window reads the window's flow times and step size.
+    const times_at: usize = own.layout.timesAt();
+    const times_width: usize = own.layout.conditionAt() - times_at;
+    var chunks_compared: u32 = 0;
+    for (0..measures.chunks) |chunk| {
+        for (0..chunk) |earlier| {
+            if (own.chunk_characters[earlier] != own.chunk_characters[chunk]) {
+                continue;
+            }
+            const times_earlier: []const f32 = own.rows[earlier * input_width + times_at ..][0..times_width];
+            const times_later: []const f32 = own.rows[chunk * input_width + times_at ..][0..times_width];
+            try expectEqualSlices(f32, times_earlier, times_later);
+            chunks_compared += 1;
+        }
+    }
+    try expect(chunks_compared >= 1);
     // THE REGRESSION: the mean squared gap to the labels over every chunk, as the policy acted and as it is now.
     const now: []f32 = try arena.alloc(f32, measures.chunks * output_width);
     own.policy.act(own.policy.mirror, own.rows[0 .. measures.chunks * input_width], now);

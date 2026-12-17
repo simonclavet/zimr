@@ -18,11 +18,12 @@
 //!                     and the reference's chunk X_1 at the window's flow time; the condition under the window's
 //!                     mask; the state; the action before) and writes the chunk's H choices. Each decision plays its
 //!                     choice - plus the exploration - through the decision's filter, and the fleet's own step
-//!                     measures T = beta - l where the decision ends (`robot_dynaflow.ChunkTerms`). A character whose
-//!                     episode ends begins a fresh chunk at its next decision; every character begins one at the
-//!                     window's start
+//!                     measures T = beta - l where the decision ends, l the squared term and the aux terms
+//!                     (`robot_dynaflow.ChunkTerms`). A character whose episode ends begins a fresh chunk at its next
+//!                     decision; every character begins one at the window's start
 //!     the backward    N4a's (`robot_track_gradient.Window.backward`): each piece walked back through the simulator,
-//!                     the objective's gradient in every choice; the clip, and PODS's targets from the policy alone
+//!                     the objective's gradient in every choice; the choice's rate's own gradient added
+//!                     (`ChunkTerms.addRateGradients`); the clip, and PODS's targets from the policy alone
 //!                     (`makeTargets`) - in the choice's own space
 //!     the regression  each chunk's row pulled toward its H targets - a decision the chunk did not play keeps the
 //!                     policy's own output, which teaches nothing - by `regression_steps` steps of the kit, each on
@@ -229,9 +230,10 @@ pub const Options = struct {
     /// H, the decisions a chunk chooses, and n, the chunks of a window (D4: 3 and 4).
     chunk_decisions: u32 = 3,
     window_chunks: u32 = 4,
-    /// beta (5.5) and the space's weights (5.1).
+    /// beta (5.5), the space's weights (5.1) and the aux terms' (5.5).
     beta: f32 = 4.5,
     weights: dynaflow.SpaceWeights = .{},
+    aux: dynaflow.AuxWeights = .{},
     /// What a window draws for each character (5.4): its flow time and its mask.
     draws: dynaflow.WindowDraw = .{},
     /// The condition's times ahead, in decisions (F5: [4]).
@@ -384,6 +386,7 @@ pub fn Learner(comptime M: type) type {
                 fleet,
                 rule,
                 options.weights,
+                options.aux,
                 options.beta,
                 chunk_decisions,
             );
@@ -463,6 +466,8 @@ pub fn Learner(comptime M: type) type {
                 .stiffnesses = self.options.stiffness_filter,
             };
             try self.window.backward(self.fleet, shares, null);
+            // The choice's rate: its gradient the choices' own, added after the walk back and before the clip.
+            self.terms.addRateGradients(&self.window);
             const statistics: gradient.Statistics = self.window.makeTargets();
             self.makeLabels();
             var first_loss: f32 = 0;
@@ -511,6 +516,7 @@ pub fn Learner(comptime M: type) type {
             }
             self.chunk_count = 0;
             self.window.begin();
+            self.terms.beginWindow();
             var ended: u32 = 0;
             const decisions: usize = self.window.options.decisions;
             for (0..decisions) |decision| {
@@ -543,6 +549,7 @@ pub fn Learner(comptime M: type) type {
                         choice.* = alone + self.options.exploration * character_rng.normal(f32, counter);
                     }
                     const given: []f32 = self.givenOf(character);
+                    self.terms.choose(character, self.chosen);
                     self.window.keepChoice(decision, character, .{
                         .policy_alone = policy_alone,
                         .chosen = self.chosen,
@@ -568,6 +575,7 @@ pub fn Learner(comptime M: type) type {
                     if (done) {
                         ended += 1;
                         @memset(self.givenOf(character), 0);
+                        self.terms.forget(character);
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
                     self.needs_chunk[character] = done or chunk_over;

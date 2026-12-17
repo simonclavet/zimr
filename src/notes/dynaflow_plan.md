@@ -393,7 +393,10 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   torques squared (a hundredth), the feet's speed while in contact squared (the toes' slip, as the flow's measures
   define contact), the chunk's choice rate squared (between consecutive decisions, and across a chunk's seam).
   Their gradients: the bodies' through B5 (built); the torques' through `servoTorquesBackward` (built); the feet's
-  through the bodies' states (built); the rate's on the choices directly. SuperMimic's total is kept in the judge
+  through the bodies' states (built); the rate's on the choices directly. (Dec 17, built - the journal's DF4 aux
+  entry.) Starting weights: the world positions 1, the slip 0.1, the rate 0.1 on a MEAN over the action's numbers -
+  SuperMimic's own rate is 0.1 x 1/30 s on their sum over 75, the same order. The torques wait: their value is the
+  servo's at every physics step, their gradient a cotangent at every step inside `decisionBackward`. SuperMimic's total is kept in the judge
   and enters no loss (D5). THE TARGET IS A PARAMETER (F3, D11): x_ref_k comes from the reference's chunk X_1 by
   default, from any chunk given in its place otherwise - the shortcut's bootstrapped target (11.2a, DF13).
 
@@ -573,8 +576,17 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       policy's own output. CHECK GREEN on Geno (two characters, H = 3, two chunks): every decision played by one
       chunk, the window's kept choice that chunk's output at its place, to the bit; each played label the window's
       target; the policy regressed nearer its labels over every chunk (0.0768 to 0.0354). MUTATED: the place pinned
-      at the chunk's first - red. The aux terms, the critic's end values and this entry's three mutations (the
-      shared t unshared, a seam's rate dropped, the survival weight dropped) come with the aux terms.
+      at the chunk's first - red. THE AUX TERMS BUILT Dec 17 (night), three of the four (5.5): the world positions
+      and the feet's slip in l, back to the joints in the squared term's own sweep (`auxTermsOfState`); the choice's
+      rate in T, its gradient the choices' own, added after the walk back at each decision's survival and discount
+      (`ChunkTerms.addRateGradients`, reading the window's new `tracking_weights`). CHECK GREEN on Geno: each state
+      term alone against differences (the world positions 4.1e-4 of the slope, the slip 5.3e-4; bar 1e-3); the
+      window's objective with survival - N4a's form, two chunks lifted 0.29 m, a choice before the window, every aux
+      term on - against differences, 0.16827 against 0.16772 and -0.12500 against -0.12500 (bar 5e-3 of the larger);
+      a character's chunks at the window's one t. MUTATED, each red on its line: the slip's gradient with the vertical
+      speed; the rate's gradient without its survival weight (0.21956); a chunk's seam rate dropped (0.17342 against
+      0.16910); a t drawn per chunk. Left: the torques (a cotangent at every physics step, in `decisionBackward`, the
+      shared core) and the critic's end values (`EndValues`: null here).
   DF5 THE CRITIC (D8; nablamimic's D6 step 1 with it). The network, its TD(lambda) fit, `EndValues` fed. CHECK
       (D6's step 4 list): the fit reaches its targets on a fixed window; V's input gradient against differences;
       the window's objective with V, its slope against its gradient. BUILT Dec 17 (night), OFF BY DEFAULT
@@ -906,9 +918,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
     3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it. BUILT Dec 17.
   PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
     4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13). DF1
-       and DF6 BUILT Dec 17; DF3 (the row and the policy), DF4 (the measure's hook, the terms, the chunked
-       learner - its aux terms not yet) and DF7 (the sampler, the copy it looks ahead on, the measures) BUILT Dec 17,
-       night.
+       and DF6 BUILT Dec 17; DF3 (the row and the policy), DF4 (the measure's hook, the terms and three of the four
+       aux terms - the torques wait - and the chunked learner) and DF7 (the sampler, the copy it looks ahead on, the
+       measures) BUILT Dec 17, night.
   PHASE 3 - N3 WITHOUT A GPU (here, written while phase 2's runs go)
     5. N3a: the CPU adjoint recast in the device's shapes - per body, per row, per degree of freedom, the way
        robotgpu.zig's forward kernels call robot.zig - with `stepBackward` a loop over the pieces, bit for bit against
@@ -1229,3 +1241,27 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   `Fleet.aimAt`, with `aimOf` now `aimAt(clockOf(env))` - noted in nablamimic_plan.md's journal. Next: the aux terms
   of DF4 and its three mutations, then DF8's probe - the learner's pace here.
 
+- Dec 17, night: DF4's AUX TERMS - THREE OF THE FOUR, AND DF4's THREE MUTATIONS. l = the squared term + l_aux (5.5).
+  THE STATE's TWO (`AuxWeights`, `auxTermsOfState`): the bodies' world positions against the reference where the
+  decision ended - the mean over Geno's 24 bodies of the squared distance, what G-MPJPE measures, squared - and the
+  feet's slip: each of the task's floor-touching bodies under the judge's 12 mm, its horizontal speed squared. Their
+  gradients are added into the bodies' cotangents beside the squared term's, so the three go back through the tree
+  in one sweep (`squaredTermOfState` takes them as `StateAux`). The reference read is the fleet's own, which the step
+  evaluates for each character just before its measure. Whether a foot touches is read, never differentiated.
+  THE RATE: between the choice a step takes and the one before it in the episode - across a chunk's seam and a
+  window's (`ChunkTerms.choose`, `forget` at an episode's end, `beginWindow` keeping the choice before the window).
+  Its value is in T, where the step measures; its gradient is the choices' own, which no walk back through the
+  state can carry: after the walk back and before the clip the learner adds it, each pair at the weight the walk
+  back gave that decision's T - its survival times its discount. That weight was internal to the window's backward:
+  it is now kept (`robot_track_gradient.Window.tracking_weights`, written where it is computed - an addition to the
+  shared file, noted in nablamimic_plan.md's journal). THE TORQUES WAIT: their value is the servo's at every physics
+  step and their gradient a cotangent at every step, inside `track.Fleet.decisionBackward` - the shared core's.
+  Starting weights 1, 0.1 and 0.1 (5.5). THE CHECKS (robot_dynaflow_tests.zig): each state term alone against
+  differences on Geno standing at the dance's frame 120 with his own task's feet, lowered 5 mm so that no foot is
+  within 7 mm of the rule (4.1e-4 and 5.3e-4 of the slope); and the window's objective with survival, N4a's test's
+  form, on two chunks lifted 0.29 m with every aux term on and a choice before the window, against central
+  differences at N4a's step (0.16827 against 0.16772, -0.12500 against -0.12500). The learner's test now also holds
+  every chunk of a character to the window's one t, and its numbers moved with the aux terms on by default (T 4.4451,
+  l 0.0549; the gap to the labels 0.0768 to 0.0369). Mutated, each red: the slip's gradient with the vertical speed
+  (1.66 of the slope off); the rate's gradient without its survival weight (0.21956 against 0.16772); a chunk's seam
+  rate dropped (0.17342 against 0.16910); a t drawn per chunk.

@@ -800,3 +800,9 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   the character to the bit (checked over three decisions against the fleet's own step); on the collision world its
   first step places the bodies rather than sweeping them. A planner or a judge that imagines steps can use it.
 
+- Dec 17, night (from dynaflow_plan.md, DF4's aux terms): robot_track_gradient.zig's `Window` GAINED
+  `tracking_weights` - each row's weight in its piece's objective, its survival times the discount from the piece's
+  first decision, which `backwardPiece` already computed and now also keeps (one line where it is computed, the
+  field and its allocation; nothing else moved). Why: a term whose value is in a row's tracking but whose gradient is
+  in the choices themselves - DynaFlow+'s choice rate - must be weighed as the walk back weighs the rest, after it.
+  N4a's action-rate price, the day it comes, can use the same.

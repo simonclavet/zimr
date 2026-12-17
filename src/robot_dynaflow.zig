@@ -9,6 +9,9 @@
 //!     THE SQUARED TERM (5.5, DF1)     l = || x-hat - x ||^2_W / |X| of one block (`squaredTerm`), and its gradient
 //!                                     back to the character's bodies (`rolledBlockBackward`) and joints
 //!                                     (`squaredTermOfState`)
+//!     THE AUX TERMS (5.5, DF4)        l_aux beside it: the bodies' world positions and the feet's slip
+//!                                     (`auxTermsOfState`, in the same sweep back to the joints), and the choice's
+//!                                     rate (`choiceRate`)
 //!     THE CONDITION (5.2, DF6)        where six of the reference's bodies will be, seen from the character's heading
 //!                                     (`conditionInto`), and which of them a window gives (`MaskDraw`)
 //!     THE CHUNK POLICY's ROW (5.3)    what the policy reads at a chunk's first decision (`ChunkLayout`,
@@ -57,6 +60,7 @@ const rbt = @import("robot");
 const track = @import("robot_track.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
+const gradient = @import("robot_track_gradient.zig");
 
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
@@ -70,7 +74,10 @@ const quatFromAxisAngle = zm.quatFromAxisAngle;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
 const dot3 = zm.dot3;
+const isFinite = zm.isFinite;
+const float = zm.float;
 const float64 = zm.float64;
+const splat = zm.splat;
 const flowPathPoint = zn.flowPathPoint;
 const flowTimeFeatures = zn.flowTimeFeatures;
 
@@ -329,6 +336,96 @@ pub fn rolledBlockBackward(
     sink.addRotation(root, root_owes.rotation);
 }
 
+// =============================================================================
+// THE AUX TERMS (5.5, D5): l_aux beside the squared term - the bodies' world positions, the feet's slip, the choice's
+// rate
+// =============================================================================
+
+/// THE AUX TERMS' WEIGHTS (5.5, D5): what each adds to a decision's l beside the squared term - 0 leaves it out. The
+/// starting weights are the plan's: revisable once DF8's first hour shows each term's share of l. The paper's fourth,
+/// the servo's torques, waits: its value is the torques at every physics step, and its gradient a cotangent at every
+/// step that `track.Fleet.decisionBackward` does not take yet (the shared core: an addition there, the day it comes).
+pub const AuxWeights = struct {
+    /// THE BODIES' WORLD POSITIONS against the reference's: the mean over the bodies of the squared distance, in
+    /// m^2 - what G-MPJPE measures (`PoseErrors`), squared.
+    world_positions: f32 = 1,
+    /// THE FEET's SLIP: each of the task's floor-touching bodies (`track.Task.contact_exempt`) that touches the floor
+    /// - its lowest point under the judge's 12 mm (`track.QualityRule`) - its horizontal speed squared, (m/s)^2,
+    /// summed over the feet. Whether a foot touches is read, never differentiated: the gradient is the speed's.
+    feet_slip: f32 = 0.1,
+    /// THE CHOICE's RATE: the mean over the action's numbers of the squared step from the choice before
+    /// (`choiceRate`), between consecutive decisions of an episode - across a chunk's seam and a window's too.
+    choice_rate: f32 = 0.1,
+};
+
+/// No aux term: l the squared term alone.
+pub const no_aux: AuxWeights = .{ .world_positions = 0, .feet_slip = 0, .choice_rate = 0 };
+
+/// THE AUX TERMS OF ONE STATE (`AuxWeights`: the world positions and the feet's slip - the rate is the choices',
+/// `choiceRate`): their weighted sum, and its gradient in the bodies' positions and velocities ADDED into `bodies`,
+/// so that it goes back through the tree with the squared term's in one sweep (`squaredTermOfState`). `simulated`
+/// read with its lowest points (`track.stateOf`); `reference` the character's where the decision ended; `feet` a
+/// flag a body (`track.Fleet.contact_exempt`). Body 0 - the world - is no body.
+pub fn auxTermsOfState(
+    simulated: track.State,
+    reference: track.State,
+    feet: []const bool,
+    weights: AuxWeights,
+    bodies: rbt.BodyStateCotangents,
+) f32 {
+    const body_count: usize = simulated.positions.len;
+    var total: f32 = 0;
+    if (weights.world_positions != 0) {
+        const per_body: f32 = weights.world_positions / float(body_count - 1);
+        var squared_sum: f32 = 0;
+        for (1..body_count) |body| {
+            const gap: Vec = simulated.positions[body] - reference.positions[body];
+            squared_sum += dot3(gap, gap);
+            bodies.addPosition(body, gap * splat(2 * per_body));
+        }
+        total += per_body * squared_sum;
+    }
+    if (weights.feet_slip != 0) {
+        const contact_rule: track.QualityRule = .{};
+        var slip_sum: f32 = 0;
+        for (feet, 0..) |is_foot, body| {
+            const touches: bool = is_foot and simulated.lowest[body] < contact_rule.contact_height;
+            if (!touches) {
+                continue;
+            }
+            const velocity: Vec = simulated.velocities[body];
+            const across: Vec = vec(velocity[0], velocity[1], 0);
+            slip_sum += dot3(across, across);
+            bodies.addVelocity(body, across * splat(2 * weights.feet_slip));
+        }
+        total += weights.feet_slip * slip_sum;
+    }
+    return total;
+}
+
+/// THE CHOICE's RATE from `before` to `now` (`AuxWeights.choice_rate`): the mean over the numbers of the squared step;
+/// its gradient in `now` - the one in `before` is its negative - into `out_slope` where given.
+pub fn choiceRate(
+    now: []const f32,
+    before: []const f32,
+    out_slope: ?[]f32,
+) f32 {
+    const count: f32 = float(now.len);
+    var squared_sum: f32 = 0;
+    for (now, before, 0..) |number, number_before, index| {
+        const step: f32 = number - number_before;
+        squared_sum += step * step;
+        if (out_slope) |slope| {
+            slope[index] = 2 * step / count;
+        }
+    }
+    return squared_sum / count;
+}
+
+// =============================================================================
+// THE TERM AT A STATE (5.5, DF1, DF4): l - the squared term and the aux terms - and its gradient in the joints
+// =============================================================================
+
 /// WHAT `squaredTermOfState` WORKS IN: a block's scratch, the tracking's adjoint scratch
 /// (`track.TrackingAdjointScratch`: the bodies' cotangents and the tree's sweeps), and x-hat's block and its gradient
 /// (`blockWidth` numbers each). Borrowed; the caller's.
@@ -339,11 +436,21 @@ pub const TermScratch = struct {
     rolled_gradient: []f32,
 };
 
-/// THE SQUARED TERM AT CHARACTER `character`'s STATE, AND ITS GRADIENT IN ITS JOINTS - what the learner asks at the
-/// end of each of a chunk's decisions, in the slot of N4a's tracking reward (`Fleet.trackingGradient`): x-hat's block
-/// made (`rolledBlock`), its term against `target` (`squaredTerm`), the gradient back to the bodies
-/// (`rolledBlockBackward`) and through the tree (`rbt.bodyStatesBackward`, B5) into `out_positions`, along their
-/// tangents, and `out_velocities` - nv each, overwritten. Returns l. The character must be forward-current.
+/// THE AUX TERMS AS A STATE's TERM ADDS THEM (`squaredTermOfState`, `auxTermsOfState`): the reference where the
+/// decision ended, the task's feet (a flag a body) and the weights.
+pub const StateAux = struct {
+    reference: track.State,
+    feet: []const bool,
+    weights: AuxWeights,
+};
+
+/// THE TERM AT CHARACTER `character`'s STATE, AND ITS GRADIENT IN ITS JOINTS - what the learner asks at the end of
+/// each of a chunk's decisions, in the slot of N4a's tracking reward (`Fleet.trackingGradient`): x-hat's block made
+/// (`rolledBlock`), its squared term against `target` (`squaredTerm`), its gradient back to the bodies
+/// (`rolledBlockBackward`) - and, where `aux` is given, the state's aux terms beside it (`auxTermsOfState`), their
+/// gradient added to the bodies' - then all of it through the tree at once (`rbt.bodyStatesBackward`, B5) into
+/// `out_positions`, along their tangents, and `out_velocities` - nv each, overwritten. Returns l, the squared term
+/// and the aux terms. The character must be forward-current.
 pub fn squaredTermOfState(
     fleet: *const track.Fleet,
     character: usize,
@@ -352,11 +459,12 @@ pub fn squaredTermOfState(
     viewer: rbt.Pose,
     number_weights: []const f32,
     target: []const f32,
+    aux: ?StateAux,
     out_positions: []f32,
     out_velocities: []f32,
 ) f32 {
     rolledBlock(fleet, character, rule, scratch.block, viewer, scratch.rolled);
-    const term: f32 = squaredTerm(number_weights, scratch.rolled, target, scratch.rolled_gradient);
+    const squared: f32 = squaredTerm(number_weights, scratch.rolled, target, scratch.rolled_gradient);
     const bodies: rbt.BodyStateCotangents = scratch.adjoint.bodies;
     bodies.clear();
     rolledBlockBackward(
@@ -369,9 +477,15 @@ pub fn squaredTermOfState(
         scratch.rolled_gradient,
         bodies,
     );
+    // The backward above left the character's state, its lowest points read, in the block's scratch.
+    var aux_terms: f32 = 0;
+    if (aux) |state_aux| {
+        const simulated: track.State = scratch.block.simulated.*;
+        aux_terms = auxTermsOfState(simulated, state_aux.reference, state_aux.feet, state_aux.weights, bodies);
+    }
     const d: *const rbt.Data = &fleet.data[character];
     rbt.bodyStatesBackward(fleet.m, d, bodies, &scratch.adjoint.tree, out_positions, out_velocities);
-    return term;
+    return squared + aux_terms;
 }
 
 // =============================================================================
@@ -786,12 +900,20 @@ pub const WindowDraw = struct {
 /// H - 1. The learner starts a character's chunk where the character begins one (`startChunk`: at a window's start,
 /// and at the decision after a restart, where the old chunk means nothing), and moves every place on after each step
 /// (`advance`).
+///
+/// l HOLDS THE AUX TERMS (`AuxWeights`): the state's two - the world positions against the reference where the
+/// decision ended (the fleet's own, evaluated there before the measure), the feet's slip - go back to the joints with
+/// the squared term (`squaredTermOfState`); the choice's rate, between the choice the step takes and the one before
+/// it in the episode (`choose`, `forget`), is counted in T here but its gradient is the choices' own, which the walk
+/// back cannot carry: the learner adds it after (`addRateGradients`).
 pub const ChunkTerms = struct {
     fleet: *const track.Fleet,
     rule: BlockRule,
     scratch: TermScratch,
     /// Each number's weight in a block (`SpaceWeights.perNumber`).
     number_weights: []const f32,
+    /// The aux terms' weights.
+    aux: AuxWeights,
     /// beta: what a decision earns at no distance (5.5) - about what SuperMimic's total earns a tracked decision, so
     /// that a fall's price is what it was.
     beta: f32,
@@ -801,13 +923,26 @@ pub const ChunkTerms = struct {
     targets: []f32,
     viewers: []rbt.Pose,
     places: []u32,
+    /// THE CHOICES THE RATE READS, the action's width a character each: its choice at the decision the step takes
+    /// and at the one before (`choose`), and whether its episode holds them; and, kept at a window's start
+    /// (`beginWindow`), the choice before the window's first decision - what the window's first rate pairs with.
+    choices_now: []f32,
+    choices_before: []f32,
+    has_now: []bool,
+    has_before: []bool,
+    window_before: []f32,
+    has_window_before: []bool,
+    /// The rate's slope at one decision (`addRateGradients`): the action's width.
+    rate_slope: []f32,
 
-    /// Terms for every character of `fleet`, chunks of `decisions`, weighted by `weights`. Memory: `arena`'s.
+    /// Terms for every character of `fleet`, chunks of `decisions`, the squared term weighted by `weights` and the aux
+    /// terms by `aux`. Memory: `arena`'s.
     pub fn init(
         arena: Allocator,
         fleet: *const track.Fleet,
         rule: BlockRule,
         weights: SpaceWeights,
+        aux: AuxWeights,
         beta: f32,
         decisions: usize,
     ) !ChunkTerms {
@@ -835,18 +970,102 @@ pub const ChunkTerms = struct {
         };
         const places: []u32 = try arena.alloc(u32, characters);
         @memset(places, 0);
+        // No character has chosen yet.
+        const has_choices: []bool = try arena.alloc(bool, 3 * characters);
+        @memset(has_choices, false);
+        const width: usize = fleet.action_width;
         const terms: ChunkTerms = .{
             .fleet = fleet,
             .rule = rule,
             .scratch = scratch,
             .number_weights = number_weights,
+            .aux = aux,
             .beta = beta,
             .decisions = decisions,
             .targets = try arena.alloc(f32, characters * decisions * block_width),
             .viewers = try arena.alloc(rbt.Pose, characters),
             .places = places,
+            .choices_now = try arena.alloc(f32, characters * width),
+            .choices_before = try arena.alloc(f32, characters * width),
+            .has_now = has_choices[0..characters],
+            .has_before = has_choices[characters..][0..characters],
+            .window_before = try arena.alloc(f32, characters * width),
+            .has_window_before = has_choices[2 * characters ..][0..characters],
+            .rate_slope = try arena.alloc(f32, width),
         };
         return terms;
+    }
+
+    /// Character `character`'s row of `choices` (`choices_now`, `choices_before`, `window_before`).
+    fn choiceOf(terms: *const ChunkTerms, choices: []f32, character: usize) []f32 {
+        const width: usize = terms.rate_slope.len;
+        return choices[character * width ..][0..width];
+    }
+
+    /// A WINDOW BEGINS: each character's choice at the decision before it kept, with whether its episode holds one -
+    /// what the window's first rate pairs with, in its value and in its gradient (`addRateGradients`).
+    pub fn beginWindow(terms: *ChunkTerms) void {
+        @memcpy(terms.window_before, terms.choices_now);
+        @memcpy(terms.has_window_before, terms.has_now);
+    }
+
+    /// CHARACTER `character` CHOSE `chosen` for the decision the next step takes: its choice before moved back - kept
+    /// where its episode holds one - and `chosen` kept as the window keeps it (`gradient.Window.keepChoice`: a number
+    /// not finite as zero).
+    pub fn choose(terms: *ChunkTerms, character: usize, chosen: []const f32) void {
+        const now: []f32 = terms.choiceOf(terms.choices_now, character);
+        @memcpy(terms.choiceOf(terms.choices_before, character), now);
+        terms.has_before[character] = terms.has_now[character];
+        for (now, chosen) |*kept, number| {
+            kept.* = if (isFinite(number)) number else 0;
+        }
+        terms.has_now[character] = true;
+    }
+
+    /// CHARACTER `character`'s EPISODE ENDED: its next choice is its new episode's first, with no rate before it.
+    pub fn forget(terms: *ChunkTerms, character: usize) void {
+        terms.has_now[character] = false;
+    }
+
+    /// THE CHOICE's RATE IN THE WINDOW's GRADIENTS, after its walk back (`gradient.Window.backward`) and before its
+    /// clip (`makeTargets`). Each decision's T holds the rate from the choice before it (`measureOf`), but the rate's
+    /// gradient is the choices' own: at each decision whose episode held a choice before it, the rate's slope
+    /// (`choiceRate`) at the weight the walk back gave that decision's T (`gradient.Window.tracking_weights`: its
+    /// survival and its discount) - taken from its choice, and given to the choice before where the window holds that
+    /// one. The window's first decision pairs with the choice kept at its start (`beginWindow`).
+    pub fn addRateGradients(terms: *ChunkTerms, window: *gradient.Window) void {
+        const weight: f32 = terms.aux.choice_rate;
+        if (weight == 0) {
+            return;
+        }
+        const width: usize = window.sizes.action_width;
+        for (0..window.sizes.characters) |character| {
+            for (0..window.kept) |decision| {
+                const row: usize = window.rowOf(decision, character);
+                const has_before: bool = if (decision == 0)
+                    terms.has_window_before[character]
+                else
+                    !window.ended[window.rowOf(decision - 1, character)];
+                if (!has_before) {
+                    continue;
+                }
+                const before: []const f32 = if (decision == 0)
+                    terms.choiceOf(terms.window_before, character)
+                else
+                    window.records[window.rowOf(decision - 1, character)].chosen;
+                _ = choiceRate(window.records[row].chosen, before, terms.rate_slope);
+                const scale: f32 = weight * window.tracking_weights[row];
+                for (window.gradients[row * width ..][0..width], terms.rate_slope) |*number, slope| {
+                    number.* -= scale * slope;
+                }
+                if (decision > 0) {
+                    const row_before: usize = window.rowOf(decision - 1, character);
+                    for (window.gradients[row_before * width ..][0..width], terms.rate_slope) |*number, slope| {
+                        number.* += scale * slope;
+                    }
+                }
+            }
+        }
     }
 
     /// Character `character`'s X_1: `decisions` blocks.
@@ -895,6 +1114,12 @@ pub const ChunkTerms = struct {
         });
         const block_width: usize = terms.number_weights.len;
         const target: []const f32 = terms.chunkOf(env)[place * block_width ..][0..block_width];
+        // The reference where the decision ended: the fleet's own, evaluated for this character before its measure.
+        const state_aux: StateAux = .{
+            .reference = terms.fleet.reference.state,
+            .feet = terms.fleet.contact_exempt,
+            .weights = terms.aux,
+        };
         const distance: f32 = squaredTermOfState(
             terms.fleet,
             env,
@@ -903,6 +1128,7 @@ pub const ChunkTerms = struct {
             terms.viewers[env],
             terms.number_weights,
             target,
+            state_aux,
             out_positions,
             out_velocities,
         );
@@ -912,7 +1138,14 @@ pub const ChunkTerms = struct {
         for (out_velocities) |*number| {
             number.* = -number.*;
         }
-        return terms.beta - distance;
+        // The choice's rate: its value here, its gradient the choices' (`addRateGradients`).
+        var rate: f32 = 0;
+        if (terms.aux.choice_rate != 0 and terms.has_before[env]) {
+            const now: []const f32 = terms.choiceOf(terms.choices_now, env);
+            const before: []const f32 = terms.choiceOf(terms.choices_before, env);
+            rate = terms.aux.choice_rate * choiceRate(now, before, null);
+        }
+        return terms.beta - distance - rate;
     }
 };
 
