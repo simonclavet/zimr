@@ -541,7 +541,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   DF3 THE CHUNK POLICY ON THE KIT. The policy's rows widened (5.3), its output a chunk; acting a chunk over H decisions
       through the filter; the slow average and the file format carried. CHECK on the twin: with H = 1 and t = 1 it
       acts as today's policy fed the same numbers (the goal in X's place) to the bit; a chunk of H acts as H
-      decisions given the same choices.
+      decisions given the same choices. THE ROW's HOST HALF BUILT Dec 17 (night), robot_dynaflow.zig: `ChunkLayout`
+      (where each part lies - 1,716 numbers at H = 3), `targetChunk` (X_1 whole), `flowPointInto` (X_t, a time a
+      block), `flowTimesInto` (F1, F2), `chunkRowInto`, and the window's draws `WindowDraw` (t, the mask, a noise a
+      chunk; counter-based). CHECK GREEN, this stage's first check on the host: at H = 1 and t = 1 the row's X_t is
+      today's goal and its state today's state, to the bit, its action before the filter's state; blocks at times 0,
+      1/2 and 1 the noise, their mean and X_1, each to the bit; the noise's moments and correlations within four
+      deviations. MUTATED: every block at the first block's time - red. The kit's half is next: the policy's first
+      layer widened to the row, its output a chunk.
   DF4 THE WINDOW AND THE OBJECTIVE. Chunks, t and noise and masks drawn per character per window, beta - l_k with
       l_aux, survival, every chunk's gradient (D6), clip, PODS targets, the regression's chunk rows. CHECK: the
       window's objective's slope in random directions of every choice against its gradient on Geno (N4a's survival
@@ -1102,3 +1109,17 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   masks - none given 0.1137 (0.1141 expected). F6 (the flow time's named draw) was built in DF0b (zimrnum's
   `FlowTimeDraw`); F5 is this. Next: the chunk policy's input row (F1, F2) and the flow's point - the rows DF3's
   kit policy reads and DF4's window gathers.
+- Dec 17, night: THE CHUNK POLICY's ROW, ITS HOST HALF (DF3's first half; F1, F2), robot_dynaflow.zig. `ChunkLayout`
+  lays the row 5.3 names - [X_t | a flow time a decision | d | the condition | the state | the action before], 1,716
+  numbers at H = 3 - and the H choices the policy writes. `targetChunk` makes X_1 whole at the chunk's first decision
+  (H `targetBlock`s, one viewer); the learner keeps it, since its block j is also decision j's target in the squared
+  term (F3's default). `flowPointInto` puts each block at its own decision's flow time (F1: equal while a window
+  shares one t; the ramp's later); `flowTimesInto` reads the times and d as the toy does (d = 0, the instantaneous
+  flow, reads [0, 1, 0, 1, 0, 1]). The action before is the filter's state (`Fleet.applied_actions`), the action the
+  chunk's first choice is blended into - as the student flow reads it. `WindowDraw` draws a character's window: its
+  flow time (`zn.FlowTimeDraw`), its mask (`MaskDraw`) and a noise for each chunk, each kind on its own stream of
+  `zn.Rng`, split by the window, so the device can draw the same. `stateFeaturesInto` is now the one place the state
+  is read (X1-hat's blocks and the row). Checked: at H = 1 and t = 1 the row holds today's goal and state, to the
+  bit; blocks at flow times 0, 1/2 and 1 are the noise, their mean and X_1, to the bit; the noise's moments and its
+  correlations (a character's two chunks; two characters) within four deviations. Mutated: every block at the first
+  block's time - red. Next: DF4's foundation - the chunked window, its terms where N4a's tracking reward sits.

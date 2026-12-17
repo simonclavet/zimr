@@ -345,3 +345,107 @@ test "robot_dynaflow: the condition - the sites by hand, a dropped site zero, th
         none_share_expected,
     });
 }
+
+test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal and state, to the bit; its draws" {
+    // The chunk policy's row (dynaflow_plan.md 5.3) holds today's policy's: a chunk of one decision at flow time 1 has
+    // X_t = X_1 = the goal, number for number, and the state's features; its action before is the filter's state, its
+    // condition the one given. By hand: t = 1 reads [sin pi, cos pi, sin 2 pi, ..] = [0, -1, 0, 1, 0, 1] and d = 0
+    // reads [0, 1, 0, 1, 0, 1]. Three decisions at flow times 0, 1/2 and 1: the first block the noise, the last X_1's,
+    // the middle their mean - each to the bit. And the window's noise over 64 characters' first two chunks: its mean
+    // and variance within four deviations of N(0, 1)'s, and the correlations of a character's two chunks, and of two
+    // characters' first, within four of 0.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(79);
+    const random: Random = prng.random();
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const rule: dynaflow.BlockRule = blocks.block_rule;
+    const scratch: dynaflow.BlockScratch = blocks.block_scratch;
+    const feature_count: usize = blocks.feature_count;
+    const action_before: []f32 = fleet.applied_actions[0..fleet.action_width];
+    for (action_before) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const condition: []f32 = try arena.alloc(f32, dynaflow.numbers_per_time);
+    for (condition) |*number| {
+        number.* = random.float(f32);
+    }
+    const one: dynaflow.ChunkLayout = .{
+        .decisions = 1,
+        .feature_count = feature_count,
+        .condition_width = dynaflow.numbers_per_time,
+        .action_width = fleet.action_width,
+    };
+    const goal: []f32 = try arena.alloc(f32, dynaflow.blockWidth(feature_count));
+    const state: []f32 = try arena.alloc(f32, feature_count);
+    resident.supertrackFeaturesInto(fleet, 0, blocks.feature_rule, blocks.feature_scratch, goal, state);
+    const viewer: rbt.Pose = blocks.rootNow();
+    const clean: []f32 = try arena.alloc(f32, one.chunkWidth());
+    const noise: []f32 = try arena.alloc(f32, one.chunkWidth());
+    dynaflow.targetChunk(fleet, 0, rule, scratch, viewer, clean);
+    const noise_rng: zn.Rng = .init(83);
+    dynaflow.WindowDraw.noiseInto(noise_rng, 0, 0, 0, noise);
+    const row: []f32 = try arena.alloc(f32, one.inputWidth());
+    const flow: dynaflow.FlowPart = .{ .noise = noise, .clean = clean, .times = &.{1} };
+    dynaflow.chunkRowInto(fleet, 0, rule, scratch, one, flow, condition, row);
+    try expectEqualSlices(f32, goal, row[0..one.chunkWidth()]);
+    try expectEqualSlices(f32, condition, row[one.conditionAt()..one.stateAt()]);
+    try expectEqualSlices(f32, state, row[one.stateAt()..one.actionBeforeAt()]);
+    try expectEqualSlices(f32, action_before, row[one.actionBeforeAt()..]);
+    const times_by_hand = [_]f32{ 0, -1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1 };
+    for (times_by_hand, row[one.timesAt()..one.conditionAt()]) |by_hand, number| {
+        try expect(@abs(number - by_hand) < 1.0e-6);
+    }
+    // Three decisions, each block at its own flow time.
+    const block_width: usize = dynaflow.blockWidth(feature_count);
+    const chunk_width: usize = 3 * block_width;
+    const chunk: []f32 = try arena.alloc(f32, chunk_width);
+    const chunk_noise: []f32 = try arena.alloc(f32, chunk_width);
+    const point: []f32 = try arena.alloc(f32, chunk_width);
+    dynaflow.targetChunk(fleet, 0, rule, scratch, viewer, chunk);
+    dynaflow.WindowDraw.noiseInto(noise_rng, 0, 0, 1, chunk_noise);
+    dynaflow.flowPointInto(chunk_noise, chunk, &.{ 0, 0.5, 1 }, point);
+    try expectEqualSlices(f32, chunk_noise[0..block_width], point[0..block_width]);
+    try expectEqualSlices(f32, chunk[2 * block_width ..], point[2 * block_width ..]);
+    const middle: []const f32 = point[block_width .. 2 * block_width];
+    for (middle, chunk_noise[block_width .. 2 * block_width], chunk[block_width .. 2 * block_width]) |at, n, c| {
+        try expect(at == (n + c) / 2);
+    }
+    // The window's noise.
+    const rng: zn.Rng = .init(89);
+    const first_chunk: []f32 = try arena.alloc(f32, chunk_width);
+    const second_chunk: []f32 = try arena.alloc(f32, chunk_width);
+    const neighbour_chunk: []f32 = try arena.alloc(f32, chunk_width);
+    var sum: f64 = 0;
+    var sum_squares: f64 = 0;
+    var chunks_products: f64 = 0;
+    var neighbours_products: f64 = 0;
+    const characters: u32 = 64;
+    for (0..characters) |character| {
+        const drawn: u32 = @intCast(character);
+        dynaflow.WindowDraw.noiseInto(rng, 7, drawn, 0, first_chunk);
+        dynaflow.WindowDraw.noiseInto(rng, 7, drawn, 1, second_chunk);
+        dynaflow.WindowDraw.noiseInto(rng, 7, drawn + characters, 0, neighbour_chunk);
+        for (first_chunk, second_chunk, neighbour_chunk) |first_number, second_number, neighbour_number| {
+            const first: f64 = first_number;
+            const second: f64 = second_number;
+            const neighbour: f64 = neighbour_number;
+            sum += first + second;
+            sum_squares += first * first + second * second;
+            chunks_products += first * second;
+            neighbours_products += first * neighbour;
+        }
+    }
+    const pairs: f64 = float64(characters) * float64(chunk_width);
+    const mean: f64 = sum / (2 * pairs);
+    const variance: f64 = sum_squares / (2 * pairs) - mean * mean;
+    try expect(@abs(mean) < 4 / @sqrt(2 * pairs));
+    try expect(@abs(variance - 1) < 4 * @sqrt(2 / (2 * pairs)));
+    try expect(@abs(chunks_products / pairs) < 4 / @sqrt(pairs));
+    try expect(@abs(neighbours_products / pairs) < 4 / @sqrt(pairs));
+}

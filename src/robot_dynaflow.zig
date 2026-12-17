@@ -11,6 +11,11 @@
 //!                                     (`squaredTermOfState`)
 //!     THE CONDITION (5.2, DF6)        where six of the reference's bodies will be, seen from the character's heading
 //!                                     (`conditionInto`), and which of them a window gives (`MaskDraw`)
+//!     THE CHUNK POLICY's ROW (5.3)    what the policy reads at a chunk's first decision (`ChunkLayout`,
+//!                                     `chunkRowInto`): X_t between the noise and X_1 (`targetChunk`, `flowPointInto`),
+//!                                     a flow time a decision and the step size (`flowTimesInto`), the condition, the
+//!                                     state and the action before - and what a window draws for each character: its
+//!                                     flow time, its mask and each chunk's noise (`WindowDraw`)
 //!
 //! A CHUNK, BLOCK BY BLOCK. The policy chooses H decisions at once, at the chunk's first. Block j of X_1 is the goal
 //! the policy reads today for the decision j decisions on - the reference's features where its clock will be, and
@@ -58,6 +63,8 @@ const rotate = zm.rotate;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
+const flowPathPoint = zn.flowPathPoint;
+const flowTimeFeatures = zn.flowTimeFeatures;
 
 /// HOW A BLOCK's NUMBERS ARE MADE - the resident's `FeatureRule`, field for field: the policy's normaliser, whether
 /// the block's last slots hold the root target (zeros when they do not), and the physics steps a decision holds its
@@ -160,9 +167,25 @@ pub fn targetBlock(
     root_slots.* = poseSeenFrom(viewer, bodyPose(scratch.reference.state, fleet.root));
 }
 
+/// THE STATE AS THE POLICY READS IT: character `character` of `fleet`, forward-current - its bodies in its root's
+/// frame (`track.local`), normalised - into `out_features` (`scratch.raw_features.len` numbers), the character's
+/// state left in `scratch.simulated`. `supertrackFeaturesInto`'s state, call for call: X1-hat's blocks
+/// (`rolledBlock`) and the chunk policy's row (`chunkRowInto`) read the character through it.
+pub fn stateFeaturesInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    out_features: []f32,
+) void {
+    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+    track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
+    rule.normalizer.toNormal(scratch.raw_features, out_features);
+}
+
 /// X1-hat's BLOCK: character `character` of `fleet` as it stands, forward-current - its features, normalised, then its
 /// root seen from `viewer` - into `out_block` (`blockWidth`). The features are the state the policy reads
-/// (`supertrackFeaturesInto`'s); the same numbers as X_1's block, made from the simulated character.
+/// (`stateFeaturesInto`); the same numbers as X_1's block, made from the simulated character.
 pub fn rolledBlock(
     fleet: *const track.Fleet,
     character: usize,
@@ -176,9 +199,7 @@ pub fn rolledBlock(
         out_block.len,
         feature_count,
     });
-    track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
-    track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
-    rule.normalizer.toNormal(scratch.raw_features, out_block[0..feature_count]);
+    stateFeaturesInto(fleet, character, rule, scratch, out_block[0..feature_count]);
     const root_slots: *[rbt.root_target_size]f32 = out_block[feature_count..][0..rbt.root_target_size];
     if (!rule.root_target) {
         @memset(root_slots, 0);
@@ -451,5 +472,223 @@ pub const MaskDraw = struct {
             is_given.* = rng.split(site_stream).unitFloat(f32, index) < rule.keep;
         }
         return mask;
+    }
+};
+
+// =============================================================================
+// THE CHUNK POLICY's ROW (5.3, F1, F2): what the policy reads at a chunk's first decision, and the window's draws
+// =============================================================================
+
+/// The numbers one flow time is read as (`zn.flowTimeFeatures`): three frequencies, a sine and a cosine each - the
+/// toy's width (zimrrl's DynaFlow `time_feature_width`).
+pub const time_feature_width: usize = 6;
+
+/// WHERE EACH PART OF THE CHUNK POLICY's ROW LIES (5.3). At a chunk's first decision the policy reads one row and
+/// writes the chunk's H choices, one a decision (`outputWidth`):
+///
+///     [ X_t      | a flow time a decision | the step size d | the condition | the state | the action before ]
+///       H blocks   H x 6 (F1)               6 (F2)            42 a time        387         75
+///
+/// - 1,716 numbers on Geno at H = 3, against today's policy's 783 (its goal and its state). X_t is the flow's point
+/// between the noise and X_1, block by block, each at its decision's flow time (`flowPointInto`); the times and d are
+/// read as `zn.flowTimeFeatures` reads a time (`flowTimesInto`); the condition is `conditionInto`'s; the state is the
+/// policy's features (`stateFeaturesInto`); the action before is the filter's state (`Fleet.applied_actions`) - the
+/// action the chunk's first choice is blended into, which the student flow reads too. The toy's row (zimrrl's
+/// DynaFlow `policyInputWidth`) in its order, the action before added: the toy has no action filter.
+pub const ChunkLayout = struct {
+    /// H: the decisions a chunk chooses, X_t's blocks.
+    decisions: usize,
+    /// The state's features (387 on Geno); a block is these and the root target's slots (`blockWidth`).
+    feature_count: usize,
+    /// The condition's numbers (`conditionWidth`).
+    condition_width: usize,
+    /// A decision's choice (`track.actionWidth`); the action before has as many.
+    action_width: usize,
+
+    /// X_t's numbers, and X_1's: H blocks.
+    pub fn chunkWidth(layout: ChunkLayout) usize {
+        return layout.decisions * blockWidth(layout.feature_count);
+    }
+
+    /// Where the flow times begin: after X_t.
+    pub fn timesAt(layout: ChunkLayout) usize {
+        return layout.chunkWidth();
+    }
+
+    /// Where the condition begins: after a flow time a decision and the step size d.
+    pub fn conditionAt(layout: ChunkLayout) usize {
+        return layout.timesAt() + time_feature_width * (layout.decisions + 1);
+    }
+
+    /// Where the state begins: after the condition.
+    pub fn stateAt(layout: ChunkLayout) usize {
+        return layout.conditionAt() + layout.condition_width;
+    }
+
+    /// Where the action before begins: after the state.
+    pub fn actionBeforeAt(layout: ChunkLayout) usize {
+        return layout.stateAt() + layout.feature_count;
+    }
+
+    /// The row's numbers.
+    pub fn inputWidth(layout: ChunkLayout) usize {
+        return layout.actionBeforeAt() + layout.action_width;
+    }
+
+    /// The policy's output: H choices of `action_width` numbers, the chunk's decisions in order.
+    pub fn outputWidth(layout: ChunkLayout) usize {
+        return layout.decisions * layout.action_width;
+    }
+};
+
+/// X_1 WHOLE (5.1) for character `character`: its blocks, block j the reference j decisions on (`targetBlock`), every
+/// block's root seen from `viewer` - the character's root at the chunk's first decision - into `out_chunk`, a whole
+/// number of blocks. Made at the chunk's first decision, it is the clean part of the policy's row and, block by block,
+/// the target of the chunk's squared terms (`squaredTermOfState`) as its decisions play.
+pub fn targetChunk(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    viewer: rbt.Pose,
+    out_chunk: []f32,
+) void {
+    const block_width: usize = blockWidth(scratch.raw_features.len);
+    assertf(out_chunk.len % block_width == 0, @src(), "targetChunk: {d} numbers in blocks of {d}", .{
+        out_chunk.len,
+        block_width,
+    });
+    for (0..out_chunk.len / block_width) |block| {
+        const decisions_ahead: u32 = @intCast(block + 1);
+        const out_block: []f32 = out_chunk[block * block_width ..][0..block_width];
+        targetBlock(fleet, character, rule, scratch, viewer, decisions_ahead, out_block);
+    }
+}
+
+/// THE FLOW's POINT X_t (5.1) of one chunk, into `out_point`: block j between the noise and X_1 at its decision's flow
+/// time `times[j]` - number by number `zn.flowPathPoint`, (1 - t) X_0 + t X_1: the noise itself at t = 0, the clean
+/// chunk at t = 1. A time a block (F1): all equal while the window shares one t, the ramp's later (11.2h).
+pub fn flowPointInto(
+    noise: []const f32,
+    clean: []const f32,
+    times: []const f32,
+    out_point: []f32,
+) void {
+    const whole_blocks: bool = times.len > 0 and clean.len % times.len == 0;
+    const sizes_match: bool = whole_blocks and noise.len == clean.len and out_point.len == clean.len;
+    assertf(sizes_match, @src(), "flowPointInto: {d} noise, {d} clean, {d} out, {d} times", .{
+        noise.len,
+        clean.len,
+        out_point.len,
+        times.len,
+    });
+    const block_width: usize = clean.len / times.len;
+    for (times, 0..) |time, block| {
+        const start: usize = block * block_width;
+        const block_noise: []const f32 = noise[start..][0..block_width];
+        const block_clean: []const f32 = clean[start..][0..block_width];
+        for (out_point[start..][0..block_width], block_noise, block_clean) |*point, noise_number, clean_number| {
+            point.* = flowPathPoint(f32, noise_number, clean_number, time);
+        }
+    }
+}
+
+/// THE FLOW TIMES AS THE POLICY READS THEM (F1, F2), into `out` (`time_feature_width` x (H + 1)): each decision's flow
+/// time in `times`, then the step size `jump`, each read as `zn.flowTimeFeatures` reads a time (the toy's
+/// `fillFlowTimes`). d = 0 is the instantaneous flow, the windows' own; the shortcut's jumps come with DF13.
+pub fn flowTimesInto(times: []const f32, jump: f32, out: []f32) void {
+    assertf(out.len == time_feature_width * (times.len + 1), @src(), "flowTimesInto: {d} numbers for {d} times", .{
+        out.len,
+        times.len,
+    });
+    for (times, 0..) |time, decision| {
+        flowTimeFeatures(f32, time, out[time_feature_width * decision ..][0..time_feature_width]);
+    }
+    flowTimeFeatures(f32, jump, out[time_feature_width * times.len ..][0..time_feature_width]);
+}
+
+/// THE FLOW's PART OF A CHUNK's ROW: the noise X_0 and the clean chunk X_1 (`ChunkLayout.chunkWidth` numbers each), a
+/// flow time for each of the chunk's decisions, and the step size d - 0, the instantaneous flow, until DF13.
+pub const FlowPart = struct {
+    noise: []const f32,
+    clean: []const f32,
+    times: []const f32,
+    jump: f32 = 0,
+};
+
+/// THE CHUNK POLICY's ROW (5.3) for character `character` of `fleet` at a chunk's first decision, laid as `layout`
+/// says, into `out_row` (`ChunkLayout.inputWidth`): X_t and the flow times from `flow` (`flowPointInto`,
+/// `flowTimesInto`), the condition given - `conditionInto`'s, made by the caller with the window's mask - the
+/// character's state (`stateFeaturesInto`) and its action before (`Fleet.applied_actions`). The character must be
+/// forward-current.
+pub fn chunkRowInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    scratch: BlockScratch,
+    layout: ChunkLayout,
+    flow: FlowPart,
+    condition: []const f32,
+    out_row: []f32,
+) void {
+    const parts_fit: bool = flow.clean.len == layout.chunkWidth() and flow.times.len == layout.decisions and
+        condition.len == layout.condition_width and scratch.raw_features.len == layout.feature_count;
+    const row_fits: bool = out_row.len == layout.inputWidth() and fleet.action_width == layout.action_width;
+    assertf(parts_fit and row_fits, @src(), "chunkRowInto: a row of {d} (want {d}), {d} clean, {d} times", .{
+        out_row.len,
+        layout.inputWidth(),
+        flow.clean.len,
+        flow.times.len,
+    });
+    flowPointInto(flow.noise, flow.clean, flow.times, out_row[0..layout.chunkWidth()]);
+    flowTimesInto(flow.times, flow.jump, out_row[layout.timesAt()..layout.conditionAt()]);
+    @memcpy(out_row[layout.conditionAt()..layout.stateAt()], condition);
+    stateFeaturesInto(fleet, character, rule, scratch, out_row[layout.stateAt()..layout.actionBeforeAt()]);
+    const action_width: usize = layout.action_width;
+    @memcpy(out_row[layout.actionBeforeAt()..], fleet.applied_actions[character * action_width ..][0..action_width]);
+}
+
+/// WHAT A WINDOW DRAWS FOR EACH CHARACTER (5.4): one flow time for the whole window - the paper's shared t, every
+/// decision of its chunks at it - one condition mask (`MaskDraw`), and a fresh noise X_0 for each of its chunks.
+/// Counter-based on `zn.Rng`, as `MaskDraw`: window w's draws for character c are a pure function of (rng, w, c), so a
+/// run's draws are its seed's and the device can draw the same. Each kind on a stream of its own (`Stream`), so a kind
+/// added later - the ramp's second time (11.2h) - leaves every other as it was (the toy's rule).
+pub const WindowDraw = struct {
+    time_draw: zn.FlowTimeDraw(f32) = .uniform,
+    mask_draw: MaskDraw = .{},
+
+    /// The streams of a window's draws, one a kind.
+    pub const Stream = enum(u32) { flow_time, mask, noise };
+
+    /// The generator of window `window`'s draws of kind `stream`.
+    fn streamOf(rng: zn.Rng, stream: Stream, window: u32) zn.Rng {
+        return rng.split(@backingInt(stream)).split(window);
+    }
+
+    /// Character `character`'s flow time in window `window`.
+    pub fn flowTime(rule: WindowDraw, rng: zn.Rng, window: u32, character: u32) f32 {
+        return rule.time_draw.draw(streamOf(rng, .flow_time, window), character);
+    }
+
+    /// Character `character`'s condition mask in window `window`.
+    pub fn siteMask(rule: WindowDraw, rng: zn.Rng, window: u32, character: u32) SiteMask {
+        return rule.mask_draw.draw(streamOf(rng, .mask, window), character);
+    }
+
+    /// Character `character`'s noise X_0 for chunk `chunk` of window `window`, into `out_noise`: N(0, I) in the
+    /// normalised units, number i at counter chunk x |X_0| + i of the character's own stream.
+    pub fn noiseInto(
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+        chunk: u32,
+        out_noise: []f32,
+    ) void {
+        const character_rng: zn.Rng = streamOf(rng, .noise, window).split(character);
+        const chunk_width: u32 = @intCast(out_noise.len);
+        for (out_noise, 0..) |*number, offset| {
+            const counter: u32 = chunk * chunk_width + @as(u32, @intCast(offset));
+            number.* = character_rng.normal(f32, counter);
+        }
     }
 };
