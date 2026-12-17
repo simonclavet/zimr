@@ -475,6 +475,9 @@ pub const robot_track_gradient = @import("robot_track_gradient.zig");
 pub const robot_critic = @import("robot_critic.zig");
 /// DynaFlow+ on Geno (src/notes/dynaflow_plan.md): the chunk's space, its squared term and the term's gradient.
 pub const robot_dynaflow = @import("robot_dynaflow.zig");
+/// DynaFlow+'s chunk policy (a `kit_mlp.KitMlp`, acted by the host) and its learner: a window acted in chunks, walked
+/// back through the simulator, regressed onto.
+pub const robot_dynaflow_learner = @import("robot_dynaflow_learner.zig");
 pub const robot_policy = @import("robot_policy.zig");
 pub const robot_ppo_track = @import("robot_ppo_track.zig");
 /// The latent world model and its normaliser - a page needs the normaliser to build a learner.

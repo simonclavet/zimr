@@ -11032,8 +11032,10 @@ pub fn build(b: *std.Build) void {
             "src/robot_track.zig",
             "src/robot_track_gradient.zig",
             "src/robot_critic.zig",
-            // DynaFlow+ on Geno (src/notes/dynaflow_plan.md): the chunk's space and its terms; their tests on Geno.
+            // DynaFlow+ on Geno (src/notes/dynaflow_plan.md): the chunk's space and its terms; the chunk policy and its
+            // learner; their tests on Geno.
             "src/robot_dynaflow.zig",
+            "src/robot_dynaflow_learner.zig",
             "src/robot_dynaflow_tests.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",

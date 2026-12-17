@@ -1,0 +1,667 @@
+//! robot_dynaflow_learner - DynaFlow+'s LEARNER ON THE CPU's FLEET (src/notes/dynaflow_plan.md: DF3's kit half, DF4's
+//! chunked window). It holds now:
+//!
+//!     THE CHUNK POLICY (5.3, DF3)    `ChunkPolicy`: the network that reads a chunk's row and writes its H choices - a
+//!                                    `kit_mlp.KitMlp` (two tanh layers and a linear head, as SuperTrack's policy),
+//!                                    trained by the kit, on a device or its CPU twin, and acted by the host from a
+//!                                    mirror of its weights, with a slow average beside them - what is judged (5.6)
+//!     THE LEARNER (5.4 to 5.6, DF4)  `Learner`: one round is a window acted in chunks, walked back, and regressed
+//!                                    onto - below
+//!
+//! ONE ROUND OF THE LEARNER, in the order it happens:
+//!
+//!     the window      every character acts `window_chunks` chunks of H decisions. At a chunk's first decision
+//!                     the policy reads the chunk's row (`robot_dynaflow.chunkRowInto`: X_t between the chunk's noise
+//!                     and the reference's chunk X_1 at the window's flow time; the condition under the window's
+//!                     mask; the state; the action before) and writes the chunk's H choices. Each decision plays its
+//!                     choice - plus the exploration - through the decision's filter, and the fleet's own step
+//!                     measures T = beta - l where the decision ends (`robot_dynaflow.ChunkTerms`). A character whose
+//!                     episode ends begins a fresh chunk at its next decision; every character begins one at the
+//!                     window's start
+//!     the backward    N4a's (`robot_track_gradient.Window.backward`): each piece walked back through the simulator,
+//!                     the objective's gradient in every choice; the clip, and PODS's targets from the policy alone
+//!                     (`makeTargets`) - in the choice's own space
+//!     the regression  each chunk's row pulled toward its H targets - a decision the chunk did not play keeps the
+//!                     policy's own output, which teaches nothing - by `regression_steps` steps of the kit, each on
+//!                     rows drawn afresh from the window's chunks (`ChunkPolicy.regress`)
+//!
+//! THE POLICY ON THE KIT, ACTING ON THE HOST. The kit's mean-squared error and Adam train the network; acting, which
+//! happens at every chunk of every character inside a window, reads the host's mirror (`ChunkPolicy.act`) - no device
+//! round trip inside the window, as the resident's policy acts (`robot_track_resident.HostPolicy`). The host's forward
+//! is the kit's own arithmetic: each layer's sum begins at its bias and adds its inputs in order (`zn_mlp.dense_fwd`),
+//! its activation the kernel's own (`activate`).
+//!
+//! BESIDE THE RESIDENT, NOT IN IT (5.13): the resident is shared with another plan's session and holds every mode of
+//! SuperTrack's learner; this learner is new code in a new file, reading the fleet, N4a's window and the kit.
+
+const std = @import("std");
+const zm = @import("zm");
+const zn = @import("zn");
+const rbt = @import("robot");
+const kit_mlp = @import("kit_mlp.zig");
+const compute_host = @import("compute_host.zig");
+const track = @import("robot_track.zig");
+const gradient = @import("robot_track_gradient.zig");
+const dynaflow = @import("robot_dynaflow.zig");
+
+const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const assertf = zm.assertf;
+
+/// HOW THE CHUNK POLICY IS MADE AND TRAINED (`ChunkPolicy`): its hidden layers' width - two of them, as SuperTrack's
+/// policy (N4a's CPU nights: 512) - the regression's rows a step, which are also the most rows the kit's forward reads
+/// at once; Adam's rate; how large its head starts (`kit_mlp.Spec.output_scale`: small, so a fresh policy asks little
+/// of the servo); the slow average's keep, after each round's regression (0: the trained weights themselves); and the
+/// seed of its first weights.
+pub const PolicySettings = struct {
+    hidden: u32 = 512,
+    rows: u32 = 1024,
+    rate: f32 = 3.0e-4,
+    output_scale: f32 = 0.01,
+    average_keep: f32 = 0.9,
+    seed: u64 = 2612,
+};
+
+/// THE CHUNK POLICY (5.3, DF3): [the chunk's row, `dynaflow.ChunkLayout.inputWidth`] -> [H choices,
+/// `ChunkLayout.outputWidth`], a `kit_mlp.KitMlp` of two tanh layers and a linear head on `pipe`. Trained on the kit
+/// (`regress`); acted on the host from the mirror of its weights (`act`), or from their slow average - what the judge
+/// reads (5.6). Generic over the kit's kernel module, as `KitMlp` is.
+pub fn ChunkPolicy(comptime M: type) type {
+    return struct {
+        const Self = @This();
+        const Network = kit_mlp.KitMlp(M);
+
+        network: *Network,
+        layout: dynaflow.ChunkLayout,
+        settings: PolicySettings,
+        /// The trained weights as the host last saw them (`regress`), and their slow average: every layer's W,
+        /// [in][out], then its bias, end to end - the kit's own order.
+        mirror: []f32,
+        average: []f32,
+        /// The layers' widths, the input's first and the head's last; and two rows of the widest, the host forward's.
+        widths: [4]u32,
+        scratch: [2][]f32,
+        gpa: Allocator,
+
+        pub fn init(
+            gpa: Allocator,
+            pipe: *compute_host.Compute(M),
+            layout: dynaflow.ChunkLayout,
+            settings: PolicySettings,
+        ) !Self {
+            const hidden: u32 = settings.hidden;
+            const spec: kit_mlp.Spec = .{
+                .inputs = @intCast(layout.inputWidth()),
+                .hidden = &.{ hidden, hidden },
+                .outputs = @intCast(layout.outputWidth()),
+                .act = .tanh,
+                .rows = settings.rows,
+                .output_scale = settings.output_scale,
+                .rate = settings.rate,
+                .seed = settings.seed,
+            };
+            const network: *Network = try Network.init(gpa, pipe, spec);
+            errdefer network.deinit();
+            const mirror: []f32 = try gpa.dupe(f32, network.parameters());
+            errdefer gpa.free(mirror);
+            const average: []f32 = try gpa.dupe(f32, mirror);
+            errdefer gpa.free(average);
+            const widest: usize = @max(hidden, spec.outputs);
+            const first_row: []f32 = try gpa.alloc(f32, widest);
+            errdefer gpa.free(first_row);
+            const second_row: []f32 = try gpa.alloc(f32, widest);
+            const policy: Self = .{
+                .network = network,
+                .layout = layout,
+                .settings = settings,
+                .mirror = mirror,
+                .average = average,
+                .widths = .{ spec.inputs, hidden, hidden, spec.outputs },
+                .scratch = .{ first_row, second_row },
+                .gpa = gpa,
+            };
+            return policy;
+        }
+
+        pub fn deinit(policy: *Self) void {
+            const gpa: Allocator = policy.gpa;
+            gpa.free(policy.scratch[1]);
+            gpa.free(policy.scratch[0]);
+            gpa.free(policy.average);
+            gpa.free(policy.mirror);
+            policy.network.deinit();
+            policy.* = undefined;
+        }
+
+        /// THE POLICY ON THE HOST: each row of `inputs` (`inputWidth` numbers a row) through the layers of `weights` -
+        /// the mirror, the average, or any weights laid as the kit lays them - into `out` (`outputWidth` a row). Each
+        /// sum begins at its bias and adds its inputs in order, as the kit's dense kernel does (`zn_mlp.dense_fwd`).
+        pub fn act(
+            policy: *const Self,
+            weights: []const f32,
+            inputs: []const f32,
+            out: []f32,
+        ) void {
+            const input_width: usize = policy.widths[0];
+            const output_width: usize = policy.widths[3];
+            const rows: usize = inputs.len / input_width;
+            const sizes_match: bool = weights.len == policy.mirror.len and inputs.len == rows * input_width and
+                out.len == rows * output_width;
+            assertf(sizes_match, @src(), "ChunkPolicy.act: {d} weights, {d} inputs, {d} outputs for {d} rows", .{
+                weights.len,
+                inputs.len,
+                out.len,
+                rows,
+            });
+            const tanh_activation: u32 = @backingInt(M.Act.tanh);
+            for (0..rows) |row| {
+                var layer_input: []const f32 = inputs[row * input_width ..][0..input_width];
+                var weights_at: usize = 0;
+                for (0..3) |layer| {
+                    const in_width: usize = policy.widths[layer];
+                    const out_width: usize = policy.widths[layer + 1];
+                    const is_head: bool = layer == 2;
+                    const layer_output: []f32 = if (is_head)
+                        out[row * output_width ..][0..output_width]
+                    else
+                        policy.scratch[layer % 2][0..out_width];
+                    const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
+                    const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
+                    for (layer_output, biases, 0..) |*output, bias, column| {
+                        var sum: f32 = bias;
+                        for (layer_input, 0..) |input, input_index| {
+                            sum += input * layer_weights[input_index * out_width + column];
+                        }
+                        output.* = if (is_head) sum else M.activate(sum, tanh_activation);
+                    }
+                    weights_at += in_width * out_width + out_width;
+                    layer_input = layer_output;
+                }
+            }
+        }
+
+        /// ONE STEP OF THE REGRESSION on the kit: `rows` (`PolicySettings.rows`) rows of inputs, each pulled toward
+        /// its row of `targets` by the mean squared error and Adam (`KitMlp.trainStep`). Returns the loss before the
+        /// step. With `last` - the round's last step - the weights come back with it, into the mirror, and the slow
+        /// average takes them in (`average_keep`).
+        pub fn regress(
+            policy: *Self,
+            inputs: []const f32,
+            targets: []const f32,
+            last: bool,
+        ) !f32 {
+            if (last) {
+                policy.network.requestParameters();
+            }
+            const loss: f32 = try policy.network.trainStep(inputs, targets);
+            if (last) {
+                @memcpy(policy.mirror, policy.network.parameters());
+                const keep: f32 = policy.settings.average_keep;
+                for (policy.average, policy.mirror) |*averaged, trained| {
+                    averaged.* = keep * averaged.* + (1 - keep) * trained;
+                }
+            }
+            return loss;
+        }
+
+        /// New weights for the network, the mirror and the average alike (`KitMlp.setParameters`): a policy file's, or
+        /// a test's.
+        pub fn setWeights(policy: *Self, weights: []const f32) void {
+            policy.network.setParameters(weights);
+            @memcpy(policy.mirror, weights);
+            @memcpy(policy.average, weights);
+        }
+    };
+}
+
+// =============================================================================
+// THE LEARNER (5.4 to 5.6, DF4): a window acted in chunks, walked back, regressed onto
+// =============================================================================
+
+/// THE LEARNER's SETTINGS (dynaflow_plan.md 5.1 to 5.6, with D4's and N4a's numbers).
+pub const Options = struct {
+    /// H, the decisions a chunk chooses, and n, the chunks of a window (D4: 3 and 4).
+    chunk_decisions: u32 = 3,
+    window_chunks: u32 = 4,
+    /// beta (5.5) and the space's weights (5.1).
+    beta: f32 = 4.5,
+    weights: dynaflow.SpaceWeights = .{},
+    /// What a window draws for each character (5.4): its flow time and its mask.
+    draws: dynaflow.WindowDraw = .{},
+    /// The condition's times ahead, in decisions (F5: [4]).
+    times_ahead: []const u32 = &.{4},
+    /// The exploration's spread on each choice, in the choice's own units (N4a's sigma).
+    exploration: f32 = 0.1,
+    /// The decision's filter: the joints' share and the limbs' stiffnesses' (the resident's `filter` and
+    /// `stiffness_filter`).
+    filter: f32 = 0.25,
+    stiffness_filter: f32 = 0.5,
+    /// N4a's window: the discount, whether survival counts, the clip and PODS's step (`robot_track_gradient.Options`).
+    discount: f32 = 0.983,
+    counts_survival: bool = true,
+    clip_ratio: f32 = 3.0,
+    target_step: f32 = 0.08,
+    /// The regression's steps a round, and the policy's own settings.
+    regression_steps: u32 = 8,
+    policy: PolicySettings = .{},
+    /// The seed of every draw (`zn.Rng`).
+    seed: u32 = 2612,
+};
+
+/// WHAT A ROUND SAYS (`Learner.learnRound`): the window's mean T and mean l a decision, over its finite rows; the
+/// episodes that ended in it; the chunks its characters began; the regression's loss at its first step and at its
+/// last; and the clip's and the targets' own statistics (`robot_track_gradient.Statistics`).
+pub const RoundMeasures = struct {
+    mean_term: f32,
+    mean_distance: f32,
+    ended: u32,
+    chunks: u32,
+    first_loss: f32,
+    last_loss: f32,
+    statistics: gradient.Statistics,
+};
+
+/// THE LEARNER ON THE CPU's FLEET (this file's head). Borrowed: the fleet - its characters, its clips, its command and
+/// its limbs' stiffness as the caller made them - the features' rule (`dynaflow.BlockRule`: the policy's normaliser,
+/// the root target, the fleet's decision steps) and the condition's sites; the kit's pipe. Owned: the policy, the
+/// chunk's terms, N4a's window and every buffer of a round. Generic over the kit's kernel module.
+pub fn Learner(comptime M: type) type {
+    return struct {
+        const Self = @This();
+        const Policy = ChunkPolicy(M);
+
+        /// The learner's own streams of draws, one a kind: the window's (`dynaflow.WindowDraw`), the exploration's,
+        /// the regression's rows'.
+        const Stream = enum(u32) { window, exploration, regression };
+
+        gpa: Allocator,
+        arena_state: ArenaAllocator,
+        options: Options,
+        fleet: *track.Fleet,
+        rule: dynaflow.BlockRule,
+        sites: dynaflow.ConditionSites,
+        layout: dynaflow.ChunkLayout,
+        policy: Policy,
+        terms: dynaflow.ChunkTerms,
+        window: gradient.Window,
+        /// The rows' own scratch, apart from the terms': a row is made while no step measures.
+        scratch: dynaflow.BlockScratch,
+        rng: zn.Rng,
+        /// The windows acted so far: the counter of each window's draws.
+        window_number: u32 = 0,
+        /// EACH CHARACTER: the action given at its decision before (the filter's state at the decision's rate, which
+        /// its next choice is blended into), whether it begins a chunk at its next decision, the chunk it plays, how
+        /// many chunks it has begun in this window (its noise's counter), and this window's flow time and mask.
+        given: []f32,
+        needs_chunk: []bool,
+        chunk_of: []u32,
+        chunks_begun: []u32,
+        flow_times: []f32,
+        masks: []dynaflow.SiteMask,
+        /// EACH CHUNK BEGUN IN THE WINDOW, in the order begun: its character, the window's decision it began at, how
+        /// many of its decisions were played, the row the policy read, the policy's H choices, and its H labels.
+        chunk_count: u32 = 0,
+        chunk_characters: []u32,
+        chunk_firsts: []u32,
+        chunk_played: []u32,
+        rows: []f32,
+        outputs: []f32,
+        labels: []f32,
+        /// A chunk's making: its noise, its flow times, its condition and the masks it is made under; a decision's
+        /// choice; the regression's batch.
+        noise: []f32,
+        times: []f32,
+        condition: []f32,
+        time_masks: []dynaflow.SiteMask,
+        chosen: []f32,
+        batch_inputs: []f32,
+        batch_targets: []f32,
+
+        /// A learner on `fleet`, its policy on `pipe`. Memory: `gpa`'s, freed by `deinit`.
+        pub fn init(
+            gpa: Allocator,
+            pipe: *compute_host.Compute(M),
+            fleet: *track.Fleet,
+            rule: dynaflow.BlockRule,
+            sites: dynaflow.ConditionSites,
+            options: Options,
+        ) !*Self {
+            const m: *const rbt.Model = fleet.m;
+            const characters: usize = fleet.options.envs;
+            const feature_count: usize = track.localSize(m.body_count);
+            const chunk_decisions: usize = options.chunk_decisions;
+            const decisions: usize = chunk_decisions * options.window_chunks;
+            const rule_fits: bool = rule.normalizer.mean.len == feature_count and
+                rule.decision_steps == fleet.options.decide_every;
+            assertf(rule_fits, @src(), "a learner's rule: {d} features ({d} wanted), {d} steps a decision ({d})", .{
+                rule.normalizer.mean.len,
+                feature_count,
+                rule.decision_steps,
+                fleet.options.decide_every,
+            });
+            // The window's walk back needs what the resident's simulator teacher needs (`SimulatorTeacher.init`).
+            const has_backward: bool = fleet.options.task.contacts == .robot_floor and
+                m.opt.constraint_inertia == .reference_pose and fleet.options.command == .tracker;
+            assertf(has_backward, @src(), "a chunk learner's window walked back: a tracker on the robot's floor, " ++
+                "each row's inertia the reference pose's", .{});
+            // Every part made first, each under its own type; the learner written whole after them.
+            var arena_state: ArenaAllocator = .init(gpa);
+            errdefer arena_state.deinit();
+            const arena: Allocator = arena_state.allocator();
+            const layout: dynaflow.ChunkLayout = .{
+                .decisions = chunk_decisions,
+                .feature_count = feature_count,
+                .condition_width = dynaflow.conditionWidth(options.times_ahead),
+                .action_width = fleet.action_width,
+            };
+            const width: usize = layout.action_width;
+            const window_sizes: gradient.Sizes = .{
+                .characters = characters,
+                .action_width = width,
+                .condition_width = 0,
+                .physics_steps = fleet.options.decide_every,
+                .tasks = fleet.drive_scratches.len,
+            };
+            const window_options: gradient.Options = .{
+                .decisions = @intCast(decisions),
+                .discount = options.discount,
+                .clip_ratio = options.clip_ratio,
+                .target_step = options.target_step,
+                .counts_survival = options.counts_survival,
+            };
+            var window: gradient.Window = try .init(gpa, m, window_sizes, window_options);
+            errdefer window.deinit();
+            var policy: Policy = try .init(gpa, pipe, layout, options.policy);
+            errdefer policy.deinit();
+            const terms: dynaflow.ChunkTerms = try .init(
+                arena,
+                fleet,
+                rule,
+                options.weights,
+                options.beta,
+                chunk_decisions,
+            );
+            const simulated: *track.State = try arena.create(track.State);
+            simulated.* = try track.State.init(arena, m.body_count);
+            const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
+            reference.* = try track.ReferenceScratch.init(arena, m);
+            const scratch: dynaflow.BlockScratch = .{
+                .simulated = simulated,
+                .reference = reference,
+                .raw_features = try arena.alloc(f32, feature_count),
+            };
+            const rng: zn.Rng = .init(options.seed);
+            const most_chunks: usize = characters * decisions;
+            const batch_rows: usize = options.policy.rows;
+            const given: []f32 = try arena.alloc(f32, characters * width);
+            @memset(given, 0);
+            const self: *Self = try gpa.create(Self);
+            errdefer gpa.destroy(self);
+            self.* = .{
+                .gpa = gpa,
+                .options = options,
+                .fleet = fleet,
+                .rule = rule,
+                .sites = sites,
+                .layout = layout,
+                .policy = policy,
+                .terms = terms,
+                .window = window,
+                .scratch = scratch,
+                .rng = rng,
+                .given = given,
+                .needs_chunk = try arena.alloc(bool, characters),
+                .chunk_of = try arena.alloc(u32, characters),
+                .chunks_begun = try arena.alloc(u32, characters),
+                .flow_times = try arena.alloc(f32, characters),
+                .masks = try arena.alloc(dynaflow.SiteMask, characters),
+                .chunk_characters = try arena.alloc(u32, most_chunks),
+                .chunk_firsts = try arena.alloc(u32, most_chunks),
+                .chunk_played = try arena.alloc(u32, most_chunks),
+                .rows = try arena.alloc(f32, most_chunks * layout.inputWidth()),
+                .outputs = try arena.alloc(f32, most_chunks * layout.outputWidth()),
+                .labels = try arena.alloc(f32, most_chunks * layout.outputWidth()),
+                .noise = try arena.alloc(f32, layout.chunkWidth()),
+                .times = try arena.alloc(f32, chunk_decisions),
+                .condition = try arena.alloc(f32, layout.condition_width),
+                .time_masks = try arena.alloc(dynaflow.SiteMask, options.times_ahead.len),
+                .chosen = try arena.alloc(f32, width),
+                .batch_inputs = try arena.alloc(f32, batch_rows * layout.inputWidth()),
+                .batch_targets = try arena.alloc(f32, batch_rows * layout.outputWidth()),
+                // Last, as `gradient.Window.init` keeps its own: the fields are made in order, and every buffer
+                // above is this arena's - copied before them, the learner's arena would not hold them.
+                .arena_state = arena_state,
+            };
+            return self;
+        }
+
+        pub fn deinit(self: *Self) void {
+            const gpa: Allocator = self.gpa;
+            self.policy.deinit();
+            self.window.deinit();
+            self.arena_state.deinit();
+            gpa.destroy(self);
+        }
+
+        /// Character `character`'s action given at its decision before.
+        fn givenOf(self: *const Self, character: usize) []f32 {
+            const width: usize = self.layout.action_width;
+            return self.given[character * width ..][0..width];
+        }
+
+        /// ONE ROUND (this file's head): the window acted, walked back, and the policy regressed onto its targets.
+        pub fn learnRound(self: *Self) !RoundMeasures {
+            const ended: u32 = self.actWindow();
+            const shares: track.DecisionShares = .{
+                .offsets = self.options.filter,
+                .stiffnesses = self.options.stiffness_filter,
+            };
+            try self.window.backward(self.fleet, shares, null);
+            const statistics: gradient.Statistics = self.window.makeTargets();
+            self.makeLabels();
+            var first_loss: f32 = 0;
+            var last_loss: f32 = 0;
+            const steps: u32 = self.options.regression_steps;
+            for (0..steps) |step| {
+                const loss: f32 = try self.regressionStep(@intCast(step), step + 1 == steps);
+                if (step == 0) {
+                    first_loss = loss;
+                }
+                last_loss = loss;
+            }
+            const mean_term: f32 = gradient.finiteMeanOf(self.window.tracking);
+            self.window_number += 1;
+            const measures: RoundMeasures = .{
+                .mean_term = mean_term,
+                .mean_distance = self.options.beta - mean_term,
+                .ended = ended,
+                .chunks = self.chunk_count,
+                .first_loss = first_loss,
+                .last_loss = last_loss,
+                .statistics = statistics,
+            };
+            return measures;
+        }
+
+        /// THE WINDOW ACTED IN CHUNKS (this file's head), kept as N4a's window keeps a round. Returns how many
+        /// episodes ended in it.
+        fn actWindow(self: *Self) u32 {
+            const fleet: *track.Fleet = self.fleet;
+            const characters: usize = fleet.options.envs;
+            const width: usize = self.layout.action_width;
+            const joint_numbers: usize = rbt.actionSize(fleet.m);
+            const shares: track.DecisionShares = .{
+                .offsets = self.options.filter,
+                .stiffnesses = self.options.stiffness_filter,
+            };
+            const window_rng: zn.Rng = self.rng.split(@backingInt(Stream.window));
+            const exploration_rng: zn.Rng = self.rng.split(@backingInt(Stream.exploration)).split(self.window_number);
+            for (0..characters) |character| {
+                const drawn: u32 = @intCast(character);
+                self.needs_chunk[character] = true;
+                self.chunks_begun[character] = 0;
+                self.flow_times[character] = self.options.draws.flowTime(window_rng, self.window_number, drawn);
+                self.masks[character] = self.options.draws.siteMask(window_rng, self.window_number, drawn);
+            }
+            self.chunk_count = 0;
+            self.window.begin();
+            var ended: u32 = 0;
+            const decisions: usize = self.window.options.decisions;
+            for (0..decisions) |decision| {
+                // The chunks begun at this decision, then the policy once for all of them: their rows are the last
+                // ones kept, one after another.
+                const first_new: u32 = self.chunk_count;
+                for (0..characters) |character| {
+                    if (self.needs_chunk[character]) {
+                        self.beginChunk(character, @intCast(decision), window_rng);
+                    }
+                }
+                const input_width: usize = self.layout.inputWidth();
+                const output_width: usize = self.layout.outputWidth();
+                const new_chunks: usize = self.chunk_count - first_new;
+                if (new_chunks > 0) {
+                    self.policy.act(
+                        self.policy.mirror,
+                        self.rows[first_new * input_width ..][0 .. new_chunks * input_width],
+                        self.outputs[first_new * output_width ..][0 .. new_chunks * output_width],
+                    );
+                }
+                // Each character's choice: its chunk's at its place, the exploration added, blended into its action.
+                for (0..characters) |character| {
+                    const chunk: u32 = self.chunk_of[character];
+                    const place: u32 = self.terms.places[character];
+                    const policy_alone: []const f32 = self.outputs[chunk * output_width + place * width ..][0..width];
+                    const character_rng: zn.Rng = exploration_rng.split(@intCast(character));
+                    for (self.chosen, policy_alone, 0..) |*choice, alone, number| {
+                        const counter: u32 = @intCast(decision * width + number);
+                        choice.* = alone + self.options.exploration * character_rng.normal(f32, counter);
+                    }
+                    const given: []f32 = self.givenOf(character);
+                    self.window.keepChoice(decision, character, .{
+                        .policy_alone = policy_alone,
+                        .chosen = self.chosen,
+                        .given_before = given,
+                        .goal = &.{},
+                        .state = &.{},
+                    });
+                    for (given, self.chosen, 0..) |*given_number, choice, number| {
+                        const share: f32 = shares.of(number, joint_numbers);
+                        given_number.* = rbt.givenAtDecision(choice, given_number.*, share);
+                    }
+                }
+                // The step, its ends measured by the chunk's terms.
+                var recording: track.StepRecording = self.window.recordingOf(decision);
+                recording.tracking_measure = self.terms.measure();
+                fleet.recording = recording;
+                _ = fleet.step(self.given);
+                fleet.recording = null;
+                self.terms.advance();
+                self.window.keepEnds(decision, fleet.dones);
+                for (fleet.dones, 0..) |done, character| {
+                    self.chunk_played[self.chunk_of[character]] += 1;
+                    if (done) {
+                        ended += 1;
+                        @memset(self.givenOf(character), 0);
+                    }
+                    const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
+                    self.needs_chunk[character] = done or chunk_over;
+                }
+            }
+            return ended;
+        }
+
+        /// CHARACTER `character` BEGINS A CHUNK at the window's decision `decision`: its X_1 and viewer
+        /// (`ChunkTerms.startChunk`), its noise - the next of its window's (`WindowDraw.noiseInto`) - its window's
+        /// flow time at every decision and its window's mask at every time ahead, its condition, and its row, kept
+        /// as the window's next chunk.
+        fn beginChunk(
+            self: *Self,
+            character: usize,
+            decision: u32,
+            window_rng: zn.Rng,
+        ) void {
+            const fleet: *track.Fleet = self.fleet;
+            const chunk: u32 = self.chunk_count;
+            self.chunk_count += 1;
+            self.chunk_characters[chunk] = @intCast(character);
+            self.chunk_firsts[chunk] = decision;
+            self.chunk_played[chunk] = 0;
+            self.chunk_of[character] = chunk;
+            self.needs_chunk[character] = false;
+            self.terms.startChunk(character);
+            const drawn: u32 = @intCast(character);
+            const window_number: u32 = self.window_number;
+            dynaflow.WindowDraw.noiseInto(window_rng, window_number, drawn, self.chunks_begun[character], self.noise);
+            self.chunks_begun[character] += 1;
+            @memset(self.times, self.flow_times[character]);
+            @memset(self.time_masks, self.masks[character]);
+            const times_ahead: []const u32 = self.options.times_ahead;
+            dynaflow.conditionInto(
+                fleet,
+                character,
+                self.rule,
+                self.sites,
+                self.scratch,
+                times_ahead,
+                self.time_masks,
+                self.condition,
+            );
+            const input_width: usize = self.layout.inputWidth();
+            const flow: dynaflow.FlowPart = .{
+                .noise = self.noise,
+                .clean = self.terms.chunkOf(character),
+                .times = self.times,
+            };
+            const row: []f32 = self.rows[chunk * input_width ..][0..input_width];
+            dynaflow.chunkRowInto(
+                fleet,
+                character,
+                self.rule,
+                self.scratch,
+                self.layout,
+                flow,
+                self.condition,
+                self.givenOf(character),
+                row,
+            );
+        }
+
+        /// EACH CHUNK's LABELS: decision j's target where the chunk played it (`Window.makeTargets`, the choice's own
+        /// space), the policy's own output where it did not - a window that ended first, or an episode.
+        fn makeLabels(self: *Self) void {
+            const width: usize = self.layout.action_width;
+            const output_width: usize = self.layout.outputWidth();
+            for (0..self.chunk_count) |chunk| {
+                const character: usize = self.chunk_characters[chunk];
+                const labels: []f32 = self.labels[chunk * output_width ..][0..output_width];
+                @memcpy(labels, self.outputs[chunk * output_width ..][0..output_width]);
+                for (0..self.chunk_played[chunk]) |place| {
+                    const row: usize = self.window.rowOf(self.chunk_firsts[chunk] + place, character);
+                    @memcpy(labels[place * width ..][0..width], self.window.targets[row * width ..][0..width]);
+                }
+            }
+        }
+
+        /// ONE STEP OF THE REGRESSION: the batch's rows drawn from the window's chunks, uniformly with replacement, on
+        /// the regression's own stream (counter: the step's row), and the kit's step on them. Returns its loss.
+        fn regressionStep(self: *Self, step: u32, last: bool) !f32 {
+            const input_width: usize = self.layout.inputWidth();
+            const output_width: usize = self.layout.outputWidth();
+            const batch_rows: u32 = self.options.policy.rows;
+            const regression_rng: zn.Rng = self.rng.split(@backingInt(Stream.regression)).split(self.window_number);
+            for (0..batch_rows) |batch_row| {
+                const counter: u32 = step * batch_rows + @as(u32, @intCast(batch_row));
+                const chunk: u32 = regression_rng.intBelow(counter, self.chunk_count);
+                @memcpy(
+                    self.batch_inputs[batch_row * input_width ..][0..input_width],
+                    self.rows[chunk * input_width ..][0..input_width],
+                );
+                @memcpy(
+                    self.batch_targets[batch_row * output_width ..][0..output_width],
+                    self.labels[chunk * output_width ..][0..output_width],
+                );
+            }
+            return self.policy.regress(self.batch_inputs, self.batch_targets, last);
+        }
+    };
+}

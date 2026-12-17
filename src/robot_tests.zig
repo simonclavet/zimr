@@ -37,6 +37,8 @@ pub const robot_critic = @import("robot_critic.zig");
 /// DynaFlow+ on Geno: the chunk's space, its squared term and the term's gradient; their tests, held against the
 /// resident's own goal, in a file above both.
 pub const robot_dynaflow = @import("robot_dynaflow.zig");
+/// DynaFlow+'s chunk policy on the kit, acted by the host, and the learner that acts a window in chunks.
+pub const robot_dynaflow_learner = @import("robot_dynaflow_learner.zig");
 pub const robot_dynaflow_tests = @import("robot_dynaflow_tests.zig");
 pub const robot_world = @import("robot_world.zig");
 pub const robot_supertrack = @import("robot_supertrack.zig");

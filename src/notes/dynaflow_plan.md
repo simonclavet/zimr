@@ -547,8 +547,16 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       chunk; counter-based). CHECK GREEN, this stage's first check on the host: at H = 1 and t = 1 the row's X_t is
       today's goal and its state today's state, to the bit, its action before the filter's state; blocks at times 0,
       1/2 and 1 the noise, their mean and X_1, each to the bit; the noise's moments and correlations within four
-      deviations. MUTATED: every block at the first block's time - red. The kit's half is next: the policy's first
-      layer widened to the row, its output a chunk.
+      deviations. MUTATED: every block at the first block's time - red. THE KIT's HALF BUILT Dec 17 (night),
+      robot_dynaflow_learner.zig: `ChunkPolicy`, a `kit_mlp.KitMlp` whose rows are the chunk's and whose output is
+      the chunk's H choices (5.11's widening, in a file of its own - the journal says why), acted by the host from a
+      mirror of its weights, with the slow average beside it. CHECK GREEN on the kit's CPU twin: the host's forward
+      against the kit's own, to the bit, before and after a regression step; the mirror the kit's after it, the
+      average a tenth of the way. MUTATED: the hidden layers' bias dropped from the host's sum - red. The row's action
+      before is now the caller's: the action given at the decision before (the filter's state at the decision's
+      rate), not the physics-rate filter's. Left for DF8: the file format, and H = 1's equality with today's policy
+      fed the same numbers (the resident's goal in X's place) - the first needs the learner in geno_trainer, the
+      second an H = 1 run beside N4a's.
   DF4 THE WINDOW AND THE OBJECTIVE. Chunks, t and noise and masks drawn per character per window, beta - l_k with
       l_aux, survival, every chunk's gradient (D6), clip, PODS targets, the regression's chunk rows. CHECK: the
       window's objective's slope in random directions of every choice against its gradient on Geno (N4a's survival
@@ -559,7 +567,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       `robot_dynaflow.ChunkTerms`, T = beta - l against each character's chunk at its own place (a restart starts a
       fresh chunk). CHECK GREEN on Geno in flight: each row beta - l to the bit; the window's walk back against
       differences of the objective rolled again through the step, 5e-4 of the slope (bar 5e-3). MUTATED: the term's
-      gradient not negated - red. The aux terms, the chunked learner and its mutations wait for the learner.
+      gradient not negated - red. THE CHUNKED LEARNER BUILT Dec 17 (night), robot_dynaflow_learner.zig: `Learner`,
+      one round a window - acted in chunks (every character begins one at the window's start and after a restart),
+      walked back by N4a's window, regressed onto PODS's targets, a decision its chunk did not play labelled with the
+      policy's own output. CHECK GREEN on Geno (two characters, H = 3, two chunks): every decision played by one
+      chunk, the window's kept choice that chunk's output at its place, to the bit; each played label the window's
+      target; the policy regressed nearer its labels over every chunk (0.0768 to 0.0354). MUTATED: the place pinned
+      at the chunk's first - red. The aux terms, the critic's end values and this entry's three mutations (the
+      shared t unshared, a seam's rate dropped, the survival weight dropped) come with the aux terms.
   DF5 THE CRITIC (D8; nablamimic's D6 step 1 with it). The network, its TD(lambda) fit, `EndValues` fed. CHECK
       (D6's step 4 list): the fit reaches its targets on a fixed window; V's input gradient against differences;
       the window's objective with V, its slope against its gradient. BUILT Dec 17 (night), OFF BY DEFAULT
@@ -881,7 +896,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
     3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it. BUILT Dec 17.
   PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
     4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13). DF1
-       BUILT Dec 17.
+       and DF6 BUILT Dec 17; DF3 (the row and the policy) and DF4 (the measure's hook, the terms, the chunked
+       learner - its aux terms not yet) BUILT Dec 17, night.
   PHASE 3 - N3 WITHOUT A GPU (here, written while phase 2's runs go)
     5. N3a: the CPU adjoint recast in the device's shapes - per body, per row, per degree of freedom, the way
        robotgpu.zig's forward kernels call robot.zig - with `stepBackward` a loop over the pieces, bit for bit against
@@ -1145,3 +1161,34 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   differences of l away (the survival's gradient is N4a's own check). Mutated: the gradient not negated - red.
   Next: the chunk policy as a `kit_mlp.KitMlp` - the kit's own MLP, its rows the chunk's, no edit to LatentKit - and
   the chunked learner that acts it and regresses it.
+- Dec 17, night: DF3's KIT HALF AND THE CHUNKED LEARNER (robot_dynaflow_learner.zig, new). THE POLICY: `ChunkPolicy`
+  is a `kit_mlp.KitMlp` - two tanh layers and a linear head, SuperTrack's shape - whose rows are the chunk's (1,716
+  numbers at H = 3) and whose output is the chunk's H choices. D9 said "kit policy, widened": this is that network,
+  but beside LatentKit rather than inside it. LatentKit is the resident's, in a file the nablamimic session shares,
+  and widening it in place would move code both plans read; `KitMlp` already runs forward and trains on any kernel
+  module (the CPU twin here, the device on the laptop), so nothing of the device path is lost. The host acts it from
+  a mirror of its weights, as the resident's `HostPolicy` acts LatentKit - the same sums in the same order as the
+  twin's dense layer, so the two agree to the bit (checked) - and the mirror comes back only with a round's last
+  regression step, so acting never waits on the kit. A slow average sits beside the mirror (keep 0.9 a round),
+  what the judge will read (5.6). A CORRECTION to the row's entry: the action before is not `Fleet.applied_actions`
+  (the filter's state at the PHYSICS rate) but the action given at the decision before - the decision-rate filter's
+  state, which `rbt.givenAtDecision` blends the next choice into; `chunkRowInto` takes it from its caller now. THE
+  LEARNER: one round is a window of n chunks of H decisions. Every character begins a chunk at the window's start,
+  so a chunk never spans two windows - its H choices are walked back together in the window that holds the row the
+  policy read - and begins a fresh one after its episode ends (`ChunkTerms` restarts its place). At a decision, the
+  chunks begun there are made (their X_1 and viewer, their noise - the character's k-th of the window - the
+  window's t at every decision, the condition under the window's mask, the state and the action before) and acted in
+  one call on the mirror; each character plays its chunk's output at its place plus N4a's exploration (sigma 0.1,
+  each number on its own counter: the window, the character, the decision and the number), through the decision's
+  filter, and the fleet's step measures beta - l through the hook. Then N4a's window walks it back, clips and makes
+  PODS's targets, all in the choice's space, and the regression pulls each chunk's row toward its H labels: a
+  played decision's target, or - where a restart cut the chunk short - the policy's own output, which asks nothing
+  of the first step. `regression_steps` kit steps, each on rows drawn afresh, uniformly with replacement, from the
+  window's chunks. Checked on Geno (two characters at 2 s and 5 s into the dance, H = 3, two chunks a window, a
+  32-wide policy at a rate of 1e-3): T 4.448 a decision (l 0.052), four chunks, none ended; every decision played by
+  one chunk, the window's kept choice that chunk's output at its place, to the bit; each played label the window's
+  target; the regression's loss 8.0e-5 to 5.1e-5 over eight steps, and the gap to the labels over every chunk 0.0768
+  to 0.0354. Mutated: the place pinned at the chunk's first decision - red at the kept choice. Not yet: the aux
+  terms (world positions, torques, the feet's slip, the choice's rate), the critic's end values (`EndValues`: null
+  here), geno_trainer's learner name and the judge. Next: DF7 - the sampler (F4: tracking from t0 = 0.99 at K = 1,
+  generation by K Euler steps on a saved copy) and the measures.

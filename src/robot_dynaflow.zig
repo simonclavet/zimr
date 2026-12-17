@@ -496,9 +496,9 @@ pub const time_feature_width: usize = 6;
 /// - 1,716 numbers on Geno at H = 3, against today's policy's 783 (its goal and its state). X_t is the flow's point
 /// between the noise and X_1, block by block, each at its decision's flow time (`flowPointInto`); the times and d are
 /// read as `zn.flowTimeFeatures` reads a time (`flowTimesInto`); the condition is `conditionInto`'s; the state is the
-/// policy's features (`stateFeaturesInto`); the action before is the filter's state (`Fleet.applied_actions`) - the
-/// action the chunk's first choice is blended into, which the student flow reads too. The toy's row (zimrrl's
-/// DynaFlow `policyInputWidth`) in its order, the action before added: the toy has no action filter.
+/// policy's features (`stateFeaturesInto`); the action before is the one given at the decision before - the action
+/// the chunk's first choice is blended into, which today's policy reads too (its `applied` block). The toy's row
+/// (zimrrl's DynaFlow `policyInputWidth`) in its order, the action before added: the toy has no action filter.
 pub const ChunkLayout = struct {
     /// H: the decisions a chunk chooses, X_t's blocks.
     decisions: usize,
@@ -623,8 +623,9 @@ pub const FlowPart = struct {
 /// THE CHUNK POLICY's ROW (5.3) for character `character` of `fleet` at a chunk's first decision, laid as `layout`
 /// says, into `out_row` (`ChunkLayout.inputWidth`): X_t and the flow times from `flow` (`flowPointInto`,
 /// `flowTimesInto`), the condition given - `conditionInto`'s, made by the caller with the window's mask - the
-/// character's state (`stateFeaturesInto`) and its action before (`Fleet.applied_actions`). The character must be
-/// forward-current.
+/// character's state (`stateFeaturesInto`) and `action_before`: the action the chunk's first choice is blended into
+/// (`rbt.givenAtDecision`), the one given at the character's decision before - zero at an episode's start. The
+/// character must be forward-current.
 pub fn chunkRowInto(
     fleet: *const track.Fleet,
     character: usize,
@@ -633,11 +634,12 @@ pub fn chunkRowInto(
     layout: ChunkLayout,
     flow: FlowPart,
     condition: []const f32,
+    action_before: []const f32,
     out_row: []f32,
 ) void {
     const parts_fit: bool = flow.clean.len == layout.chunkWidth() and flow.times.len == layout.decisions and
         condition.len == layout.condition_width and scratch.raw_features.len == layout.feature_count;
-    const row_fits: bool = out_row.len == layout.inputWidth() and fleet.action_width == layout.action_width;
+    const row_fits: bool = out_row.len == layout.inputWidth() and action_before.len == layout.action_width;
     assertf(parts_fit and row_fits, @src(), "chunkRowInto: a row of {d} (want {d}), {d} clean, {d} times", .{
         out_row.len,
         layout.inputWidth(),
@@ -648,8 +650,7 @@ pub fn chunkRowInto(
     flowTimesInto(flow.times, flow.jump, out_row[layout.timesAt()..layout.conditionAt()]);
     @memcpy(out_row[layout.conditionAt()..layout.stateAt()], condition);
     stateFeaturesInto(fleet, character, rule, scratch, out_row[layout.stateAt()..layout.actionBeforeAt()]);
-    const action_width: usize = layout.action_width;
-    @memcpy(out_row[layout.actionBeforeAt()..], fleet.applied_actions[character * action_width ..][0..action_width]);
+    @memcpy(out_row[layout.actionBeforeAt()..], action_before);
 }
 
 /// WHAT A WINDOW DRAWS FOR EACH CHARACTER (5.4): one flow time for the whole window - the paper's shared t, every

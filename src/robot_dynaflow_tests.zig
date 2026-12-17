@@ -13,6 +13,9 @@ const resident = @import("robot_track_resident.zig");
 const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const gradient = @import("robot_track_gradient.zig");
+const learner = @import("robot_dynaflow_learner.zig");
+const compute_host = @import("compute_host.zig");
+const zn_mlp = @import("gpu/zn_mlp.zig");
 const zn = @import("zn");
 
 const Allocator = std.mem.Allocator;
@@ -349,9 +352,9 @@ test "robot_dynaflow: the condition - the sites by hand, a dropped site zero, th
 
 test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal and state, to the bit; its draws" {
     // The chunk policy's row (dynaflow_plan.md 5.3) holds today's policy's: a chunk of one decision at flow time 1 has
-    // X_t = X_1 = the goal, number for number, and the state's features; its action before is the filter's state, its
-    // condition the one given. By hand: t = 1 reads [sin pi, cos pi, sin 2 pi, ..] = [0, -1, 0, 1, 0, 1] and d = 0
-    // reads [0, 1, 0, 1, 0, 1]. Three decisions at flow times 0, 1/2 and 1: the first block the noise, the last X_1's,
+    // X_t = X_1 = the goal, number for number, and the state's features; its condition and its action before are the
+    // ones given. By hand: t = 1 reads [sin pi, cos pi, sin 2 pi, ..] = [0, -1, 0, 1, 0, 1] and d = 0 reads
+    // [0, 1, 0, 1, 0, 1]. Three decisions at flow times 0, 1/2 and 1: the first block the noise, the last X_1's,
     // the middle their mean - each to the bit. And the window's noise over 64 characters' first two chunks: its mean
     // and variance within four deviations of N(0, 1)'s, and the correlations of a character's two chunks, and of two
     // characters' first, within four of 0.
@@ -368,7 +371,7 @@ test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal a
     const rule: dynaflow.BlockRule = blocks.block_rule;
     const scratch: dynaflow.BlockScratch = blocks.block_scratch;
     const feature_count: usize = blocks.feature_count;
-    const action_before: []f32 = fleet.applied_actions[0..fleet.action_width];
+    const action_before: []f32 = try arena.alloc(f32, fleet.action_width);
     for (action_before) |*number| {
         number.* = random.floatNorm(f32);
     }
@@ -393,7 +396,7 @@ test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal a
     dynaflow.WindowDraw.noiseInto(noise_rng, 0, 0, 0, noise);
     const row: []f32 = try arena.alloc(f32, one.inputWidth());
     const flow: dynaflow.FlowPart = .{ .noise = noise, .clean = clean, .times = &.{1} };
-    dynaflow.chunkRowInto(fleet, 0, rule, scratch, one, flow, condition, row);
+    dynaflow.chunkRowInto(fleet, 0, rule, scratch, one, flow, condition, action_before, row);
     try expectEqualSlices(f32, goal, row[0..one.chunkWidth()]);
     try expectEqualSlices(f32, condition, row[one.conditionAt()..one.stateAt()]);
     try expectEqualSlices(f32, state, row[one.stateAt()..one.actionBeforeAt()]);
@@ -651,4 +654,178 @@ test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, 
     }
     try expect(largest_slope > 1.0e-5);
     try expect(worst_gap <= 5.0e-3 * largest_slope);
+}
+
+test "robot_dynaflow_learner: the chunk policy on the host is the kit's - its forward against the twin's (DF3)" {
+    // A small chunk policy (two decisions of 20 features, a condition of 7, actions of 5: rows of 108 numbers, 10 out)
+    // with random weights and biases, on the kit's CPU twin. The host's forward from the mirror (`ChunkPolicy.act`)
+    // against the kit's own (`KitMlp.forward`) on eight random rows, to the bit - the same sums in the same order; then
+    // one regression step brings the weights back -
+    // the mirror the kit's again, the two forwards equal again, and the average a tenth of the way to them.
+    const gpa: Allocator = testing_allocator;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 2,
+        .feature_count = 20,
+        .condition_width = 7,
+        .action_width = 5,
+    };
+    const rows: u32 = 8;
+    var policy: Policy = try .init(gpa, &pipe, layout, .{ .hidden = 16, .rows = rows });
+    defer policy.deinit();
+    var prng: Random.DefaultPrng = .init(107);
+    const random: Random = prng.random();
+    const weights: []f32 = try gpa.alloc(f32, policy.mirror.len);
+    defer gpa.free(weights);
+    for (weights) |*number| {
+        number.* = 0.3 * random.floatNorm(f32);
+    }
+    policy.setWeights(weights);
+    const input_width: usize = layout.inputWidth();
+    const output_width: usize = layout.outputWidth();
+    const numbers: []f32 = try gpa.alloc(f32, rows * (input_width + 3 * output_width));
+    defer gpa.free(numbers);
+    const inputs: []f32 = numbers[0 .. rows * input_width];
+    const host_out: []f32 = numbers[rows * input_width ..][0 .. rows * output_width];
+    const kit_out: []f32 = numbers[rows * (input_width + output_width) ..][0 .. rows * output_width];
+    const targets: []f32 = numbers[rows * (input_width + 2 * output_width) ..][0 .. rows * output_width];
+    for (inputs) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    for (targets) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    for (0..2) |pass| {
+        policy.act(policy.mirror, inputs, host_out);
+        try policy.network.forward(inputs, kit_out);
+        var worst_gap: f32 = 0;
+        var largest: f32 = 0;
+        for (host_out, kit_out) |host_number, kit_number| {
+            worst_gap = @max(worst_gap, @abs(host_number - kit_number));
+            largest = @max(largest, @abs(kit_number));
+        }
+        report.print("\n  DF3 policy, pass {d}: worst gap {e:.2} of {d:.4}", .{ pass, worst_gap, largest });
+        try expect(largest > 0.1);
+        try expect(worst_gap == 0);
+        if (pass == 0) {
+            _ = try policy.regress(inputs, targets, true);
+            for (policy.mirror, policy.network.parameters()) |mirrored, trained| {
+                try expect(mirrored == trained);
+            }
+            var moved: bool = false;
+            for (policy.average, weights, policy.mirror) |averaged, before, after| {
+                const expected: f32 = 0.9 * before + 0.1 * after;
+                try expect(@abs(averaged - expected) <= 1.0e-6 * (1 + @abs(expected)));
+                moved = moved or before != after;
+            }
+            try expect(moved);
+        }
+    }
+}
+
+test "robot_dynaflow_learner: a round plays each decision from its chunk, and regresses toward its targets (DF4)" {
+    // Two characters on Geno's dance, chunks of three decisions, two chunks a window, a small policy on the kit's CPU
+    // twin. One round, then its books: every decision of every character played by one chunk, at its place in it -
+    // the choice the window kept is the chunk's output there; each played decision's label the window's target, an
+    // unplayed one's the policy's own output; and the policy, regressed, nearer its labels over the round's chunks
+    // than it acted.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
+        return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse
+        return error.SkipZigTest;
+    const characters: usize = 2;
+    const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+        .envs = characters,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    fleet.startAt(1, 0, 300);
+    var prng: Random.DefaultPrng = .init(109);
+    const random: Random = prng.random();
+    const feature_count: usize = track.localSize(m.body_count);
+    const mean: []f32 = try arena.alloc(f32, feature_count);
+    const spread: []f32 = try arena.alloc(f32, feature_count);
+    for (mean, spread) |*middle, *width| {
+        middle.* = 0.1 * random.floatNorm(f32);
+        width.* = 0.5 + random.float(f32);
+    }
+    const rule: dynaflow.BlockRule = .{
+        .normalizer = .{ .mean = mean, .spread = spread },
+        .root_target = true,
+        .decision_steps = 2,
+    };
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const options: learner.Options = .{
+        .chunk_decisions = 3,
+        .window_chunks = 2,
+        .regression_steps = 8,
+        .policy = .{ .hidden = 32, .rows = 16, .rate = 1.0e-3 },
+    };
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, rule, sites, options);
+    defer own.deinit();
+    const measures: learner.RoundMeasures = try own.learnRound();
+    report.print("\n  DF4 learner: T {d:.4}, l {d:.4}, {d} chunks, {d} ended, loss {e:.3} -> {e:.3}", .{
+        measures.mean_term,
+        measures.mean_distance,
+        measures.chunks,
+        measures.ended,
+        measures.first_loss,
+        measures.last_loss,
+    });
+    const width: usize = own.layout.action_width;
+    const chunk_decisions: usize = own.layout.decisions;
+    const output_width: usize = own.layout.outputWidth();
+    const input_width: usize = own.layout.inputWidth();
+    const decisions: usize = own.window.options.decisions;
+    try expect(own.window.isFull());
+    // THE PLAY: each (decision, character) once, from the chunk begun at or before it - its output at the place.
+    const played_by: []u32 = try arena.alloc(u32, decisions * characters);
+    @memset(played_by, 0);
+    for (0..measures.chunks) |chunk| {
+        const character: usize = own.chunk_characters[chunk];
+        const played: usize = own.chunk_played[chunk];
+        try expect(played >= 1 and played <= chunk_decisions);
+        for (0..played) |place| {
+            const row: usize = own.window.rowOf(own.chunk_firsts[chunk] + place, character);
+            played_by[row] += 1;
+            const output: []const f32 = own.outputs[chunk * output_width + place * width ..][0..width];
+            const label: []const f32 = own.labels[chunk * output_width + place * width ..][0..width];
+            try expectEqualSlices(f32, output, own.window.policy_alone[row * width ..][0..width]);
+            try expectEqualSlices(f32, own.window.targets[row * width ..][0..width], label);
+        }
+        for (played..chunk_decisions) |place| {
+            const at: usize = chunk * output_width + place * width;
+            try expectEqualSlices(f32, own.outputs[at..][0..width], own.labels[at..][0..width]);
+        }
+    }
+    for (played_by) |count| {
+        try expect(count == 1);
+    }
+    // THE REGRESSION: the mean squared gap to the labels over every chunk, as the policy acted and as it is now.
+    const now: []f32 = try arena.alloc(f32, measures.chunks * output_width);
+    own.policy.act(own.policy.mirror, own.rows[0 .. measures.chunks * input_width], now);
+    var gap_before: f64 = 0;
+    var gap_after: f64 = 0;
+    for (own.labels[0..now.len], own.outputs[0..now.len], now) |label, acted, regressed| {
+        const before: f64 = acted - label;
+        const after: f64 = regressed - label;
+        gap_before += before * before;
+        gap_after += after * after;
+    }
+    report.print("\n  DF4 learner: the gap to the labels {e:.3} -> {e:.3}", .{ gap_before, gap_after });
+    try expect(gap_before > 0);
+    try expect(gap_after < 0.9 * gap_before);
 }
