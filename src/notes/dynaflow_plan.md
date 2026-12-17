@@ -375,6 +375,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   current plan's student was always to end in. Its adjoint through `decisionBackward` is the one gap: N1d refused
   "a pose command" by name (nablamimic's journal, Dec 9). DF2 writes it. (ii) is the fallback if the pose
   command's clamps cut the gradient too often (measured in DF2's probe).
+  (Dec 17, night.) THE CHUNK LEARNER COMMANDED BY POSE: the recipe's `dynaflow.command` (`track.CommandForm`, the
+  tracker's by default) commands the run's fleet and the judge's; the learner's refusal of a pose-commanded fleet is
+  lifted (DF2's adjoint walks it back), and an episode - the learner's first, or one begun again - begins from the
+  action the fleet began it with (`Fleet.startEpisodeAt`): the start pose's command, not zero, which is the middle of
+  every joint's range (in the check, a restart from zero took the window's T from 3.22 to 1.27).
 
 5.4 THE WINDOW. N4a's window, cut into chunks. Each character draws ONE t (U(0, 1)) and one X_0 per chunk for the
   whole window (the paper's shared t), and its mask for the window. Windows continue from the last window's end; an
@@ -655,7 +660,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       deciding as it trained. CHECKED by hand: a recipe's numbers reach the learner in N4a's places. RUNG (1)
       WAITS: N4a's teacher and the chunk learner both refuse a fleet commanded by pose (their asserts), though
       DF2's adjoint is in `decisionBackward` - lifting them, with a recipe field for the fleet's command, is rung
-      (1)'s work; until then rungs (2) and (3) run as trackers, beside the control directly. Known differences
+      (1)'s work; until then rungs (2) and (3) run as trackers, beside the control directly. (Dec 17, night: the
+      chunk learner's half done - 5.3a's note; N4a's teacher's assert, in the resident, still stands.) Known differences
       beside the learner: the chunk policy is regressed by the kit's Adam alone (N4a's has Muon and its clips);
       its average follows once a round, without N4a's warm-up. ITS DRY RUN found a readback only the twin had:
       `KitMlp.trainStep` reads its loss with `readLatest`, empty on a device until an earlier submission's copy
@@ -1377,3 +1383,22 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   below the constant (152 against 194 at round 4: these characters fall every 1.8 s, which the constant does not
   know); judged at round 8, the dance fell every 6.3 s against 2.8 s without it (eight small rounds: noise until a
   run says otherwise). Its full run waits for the cores.
+
+- Dec 17, night: THE CHUNK LEARNER COMMANDED BY POSE (5.3a). The recipe's `dynaflow.command` commands the run's fleet
+  (geno_trainer's `runSuperTrack`, three lines by addition after `superTrackFleetOptions`) and the judge's
+  (`Run.judge_options`); the learner's assert of a tracker lifted and the trainer's refusal with it; an episode
+  begins from the fleet's own action - the learner's first window (`Fleet.appliedActionsInto`), an episode begun
+  again in it, and the judge's actor at a fleet's fresh episode - zero for a tracker as before (the tracker's
+  tests' numbers unchanged), the start pose's command for a pose. CHECKED (robot_dynaflow_tests.zig): DF4's learner
+  on a fleet commanded by pose, episodes three decisions long - the first decision's action before its choice the
+  commands of the poses the characters stood in, made apart from the learner (`rbt.poseCommandsOf`); after each
+  restart a command, not zeros; the limbs' stiffnesses zero at both; four episodes ended, every gradient finite.
+  MUTATED, red: an episode begun again from zero (the window's T fell from 3.22 to 1.27 with it). A recipe waits
+  beside rung 3 (geno_runs/df8/06_dynaflow_h3_pose: rung 3 commanded by pose). N4a's half of rung (1) - its
+  teacher's assert in the resident - is still to lift. ITS DRY RUN (64 characters, 8 rounds): T 1.94 to 2.04 a
+  decision against the tracker's 3.3, falls every 0.9 to 1.1 s, some 750 chunks a round, the gradients' median
+  norm 17 to 28 (the tracker's 3 to 4), none not finite. Judged before any round, the untrained policy - its
+  actions near zero, each joint at its range's middle (`rbt.poseCommandTarget`) - stood through the dance and the
+  run (completed, whole returns 0.395 and 0.649, against the tracker's 0.107 and 0.093, fallen); after one round
+  every take fell (0.01 to 0.07), and stayed so at round 8: the targets now follow the reference's pull with no
+  reference under the action. What it costs, and whether it pays back, is the full run's question.

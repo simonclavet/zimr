@@ -48,6 +48,10 @@ const Allocator = std.mem.Allocator;
 /// (5.8). The defaults are the learner's own.
 pub const Recipe = struct {
     enabled: bool = false,
+    /// THE ACTION's FORM (dynaflow_plan.md 5.3a; `track.CommandForm`): the tracker's offsets on the reference - G1's
+    /// rungs 2 and 3, beside N4a's control - or the pose command, the student's form, which the generative regime
+    /// needs: its servo's targets stand on no reference. The run's fleet and the judge's are commanded so.
+    command: track.CommandForm = .tracker,
     chunk_decisions: u32 = (learner.Options{}).chunk_decisions,
     window_chunks: u32 = 0,
     beta: f32 = (learner.Options{}).beta,
@@ -219,6 +223,7 @@ pub fn Run(comptime M: type) type {
                 .body_names = fleet.options.body_names,
                 .limb_stiffness = fleet.options.limb_stiffness,
                 .decide_every = fleet.options.decide_every,
+                .command = fleet.options.command,
             };
             const run: Self = .{
                 .chunk_learner = chunk_learner,

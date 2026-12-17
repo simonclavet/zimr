@@ -1096,11 +1096,11 @@ test "robot_dynaflow_learner: the chunk policy on the host is the kit's - its fo
     }
 }
 
-/// GENO's TWO CHARACTERS ON THE DANCE FOR A LEARNER (DF4's test, the critic's): 2 s and 5 s into the dance's 5-15 s
-/// stretch, two physics steps a decision, the limbs' stiffness in the action, each row's inertia the reference pose's
-/// (the window is walked back); a normaliser drawn at random, the root target on; the condition's sites. And the
-/// learner's options both tests start from: chunks of three decisions, two chunks a window, a small policy. Memory:
-/// the arena's.
+/// GENO's TWO CHARACTERS ON THE DANCE FOR A LEARNER (DF4's test, the critic's, the pose command's): 2 s and 5 s into
+/// the dance's 5-15 s stretch, two physics steps a decision, the limbs' stiffness in the action, each row's inertia the
+/// reference pose's (the window is walked back), the fleet commanded by `command` and its episodes `max_steps`
+/// decisions at most; a normaliser drawn at random, the root target on; the condition's sites. And the learner's
+/// options the tests start from: chunks of three decisions, two chunks a window, a small policy. Memory: the arena's.
 const DanceLearning = struct {
     task: *robot_geno.GenoTask,
     fleet: *track.Fleet,
@@ -1114,7 +1114,12 @@ const DanceLearning = struct {
         .policy = .{ .hidden = 32, .rows = 16, .rate = 1.0e-3 },
     };
 
-    fn init(arena: Allocator, io: Io) !?DanceLearning {
+    fn init(
+        arena: Allocator,
+        io: Io,
+        command: track.CommandForm,
+        max_steps: u32,
+    ) !?DanceLearning {
         const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, io, .dance_5_15)) orelse return null;
         const m: *rbt.Model = &task.imported.model;
         m.opt.constraint_inertia = .reference_pose;
@@ -1124,6 +1129,8 @@ const DanceLearning = struct {
             .capacity = 16,
             .decide_every = 2,
             .limb_stiffness = true,
+            .command = command,
+            .max_steps = max_steps,
         });
         fleet.startAt(0, 0, 120);
         fleet.startAt(1, 0, 300);
@@ -1162,7 +1169,8 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     const arena: Allocator = arena_state.allocator();
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io())) orelse return error.SkipZigTest;
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
     defer learning.deinit();
     const characters: usize = learning.fleet.options.envs;
     const Learner: type = learner.Learner(zn_mlp);
@@ -1252,7 +1260,8 @@ test "robot_dynaflow_learner: the critic at the window's end - fresh, the window
     const arena: Allocator = arena_state.allocator();
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io())) orelse return error.SkipZigTest;
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
     defer learning.deinit();
     const Learner: type = learner.Learner(zn_mlp);
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
@@ -1300,6 +1309,63 @@ test "robot_dynaflow_learner: the critic at the window's end - fresh, the window
     try expect(window_critic.failed_rounds == 0 and window_critic.nonfinite_ends == 0);
     try expect(target_gaps[0] <= 1.0e-6);
     try expect(target_gaps[1] > 100.0 * @max(target_gaps[0], 1.0e-6));
+}
+
+test "robot_dynaflow_learner: commanded by pose - each episode begins from its start pose's command (5.3a)" {
+    // DF4's learner on a fleet commanded by pose (`track.CommandForm.pose`: the student's form, its servo's targets on
+    // no reference, as the generative regime needs), its episodes three decisions long, so that each character begins
+    // a second episode inside the six-decision window. An episode begins from the action the fleet began it with
+    // (`Fleet.startEpisodeAt`): its start pose's command - not zero, the middle of every joint's range, a pose no
+    // start is in - and its limbs' stiffnesses at zero. The window's first decision gave, before its choice, the
+    // commands of the poses the characters stood in - made here apart from the learner (`rbt.poseCommandsOf`); the
+    // decision after each restart gave a command too, not zeros; the round walks back with every gradient finite.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .pose, 3)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const characters: usize = fleet.options.envs;
+    const width: usize = fleet.action_width;
+    const joint_numbers: usize = rbt.actionSize(m);
+    const start_commands: []f32 = try arena.alloc(f32, characters * joint_numbers);
+    for (0..characters) |character| {
+        const command: []f32 = start_commands[character * joint_numbers ..][0..joint_numbers];
+        const pose: []const f32 = fleet.data[character].joint_positions;
+        rbt.poseCommandsOf(m, fleet.rotation_boxes, fleet.options.action_scale, pose, command);
+    }
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner =
+        try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
+    defer own.deinit();
+    const measures: learner.RoundMeasures = try own.learnRound();
+    report.print("\n  pose: T {d:.4}, {d} episodes ended, {d} chunks; gradients' median norm {d:.3}", .{
+        measures.mean_term,
+        measures.ended,
+        measures.chunks,
+        measures.statistics.median_norm,
+    });
+    try expect(measures.ended == 2 * characters);
+    try expect(measures.statistics.nonfinite == 0 and isFinite(measures.statistics.median_norm));
+    for (0..characters) |character| {
+        const first: []const f32 = own.window.records[own.window.rowOf(0, character)].given_before;
+        const command: []const f32 = start_commands[character * joint_numbers ..][0..joint_numbers];
+        try expectEqualSlices(f32, command, first[0..joint_numbers]);
+        const after_restart: []const f32 = own.window.records[own.window.rowOf(3, character)].given_before;
+        var largest_command: f32 = 0;
+        for (after_restart[0..joint_numbers]) |number| {
+            largest_command = @max(largest_command, @abs(number));
+        }
+        try expect(largest_command > 0);
+        for (first[joint_numbers..width], after_restart[joint_numbers..width]) |first_stiffness, later_stiffness| {
+            try expect(first_stiffness == 0 and later_stiffness == 0);
+        }
+    }
 }
 
 /// GENO ON THE DANCE FOR THE SAMPLER: one character 2 s into the dance's 5-15 s stretch, two physics steps a decision,

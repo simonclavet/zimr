@@ -823,3 +823,9 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   chunk learner reads `SimulatorCritic`, `supertrackFeaturesInto` and `supertrackConditionBackward` from the resident
   as they are; its `criticEndValues` and `fitCritic` are twins of the resident's on its own fleet - at the merge, the
   resident's could become calls of one pair.
+
+- Dec 17, night (from dynaflow_plan.md, 5.3a): DynaFlow+'s learner COMMANDED BY POSE where its recipe says
+  (`robot_dynaflow_trainer.Recipe.command`). tools/geno_trainer.zig, in `runSuperTrack`: three lines after
+  `superTrackFleetOptions` set the fleet's command from that recipe where DynaFlow+'s switch is on - with it off,
+  nothing moves. N4a's teacher still refuses a fleet commanded by pose; lifting that assert (in the resident) is
+  rung (1)'s other half, not done.

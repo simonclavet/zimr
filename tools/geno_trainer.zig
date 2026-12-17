@@ -14883,10 +14883,10 @@ fn runDynaFlow(
     const controls: lab.GenoControls = run.controls;
     // What the learner's window needs to be walked back (`robot_dynaflow_learner.Learner.init`).
     const has_backward: bool = fleet.options.task.contacts == .robot_floor and
-        model.opt.constraint_inertia == .reference_pose and fleet.options.command == .tracker;
+        model.opt.constraint_inertia == .reference_pose;
     if (!has_backward) {
         say(io, "geno_trainer: refused: learner.supertrack.dynaflow: its window is walked back on the robot's " ++
-            "floor, each row's inertia the reference pose's, the action a tracker's", .{});
+            "floor, each row's inertia the reference pose's", .{});
         return .refused;
     }
     const teaching: resident.SimulatorGradient = settings.simulator_gradient;
@@ -15184,6 +15184,10 @@ fn runSuperTrack(
     const variants: lab.ClipVariants = run.task.variants;
     const share: f32 = machine_share.share;
     var fleet_options: track.Fleet.Options = superTrackFleetOptions(settings, variants, &body, clips.len, share);
+    // DynaFlow+'s action form, where its switch is on (`robot_dynaflow_trainer.Recipe.command`; dynaflow_plan.md 5.3a).
+    if (settings.dynaflow.enabled) {
+        fleet_options.command = settings.dynaflow.command;
+    }
     // A run tracking a flow's rollouts starts its characters on them alone: the motion capture before them is the
     // judge's (`RunClips.firstTrainedClip`); a run with get-ups baked as ways never starts on them, its last clips.
     fleet_options.first_trained_clip = run_clips.firstTrainedClip();

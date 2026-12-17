@@ -392,11 +392,13 @@ pub fn Learner(comptime M: type) type {
                 rule.decision_steps,
                 fleet.options.decide_every,
             });
-            // The window's walk back needs what the resident's simulator teacher needs (`SimulatorTeacher.init`).
+            // The window's walk back needs the robot's floor and each row's inertia the reference pose's, as the
+            // resident's simulator teacher does (`SimulatorTeacher.init`); either command form - the tracker's offsets
+            // or the pose command (5.3a) - walks back (DF2: `decisionBackward` taught the pose command).
             const has_backward: bool = fleet.options.task.contacts == .robot_floor and
-                m.opt.constraint_inertia == .reference_pose and fleet.options.command == .tracker;
-            assertf(has_backward, @src(), "a chunk learner's window walked back: a tracker on the robot's floor, " ++
-                "each row's inertia the reference pose's", .{});
+                m.opt.constraint_inertia == .reference_pose;
+            assertf(has_backward, @src(), "a chunk learner's window walked back: on the robot's floor, each row's " ++
+                "inertia the reference pose's", .{});
             // Every part made first, each under its own type; the learner written whole after them.
             var arena_state: ArenaAllocator = .init(gpa);
             errdefer arena_state.deinit();
@@ -466,8 +468,10 @@ pub fn Learner(comptime M: type) type {
             const rng: zn.Rng = .init(options.seed);
             const most_chunks: usize = characters * decisions;
             const batch_rows: usize = options.policy.rows;
+            // Each character's action before its first decision: the fleet's own (`startEpisodeAt`) - zero for a
+            // tracker, the start pose's command for a fleet commanded by pose.
             const given: []f32 = try arena.alloc(f32, characters * width);
-            @memset(given, 0);
+            fleet.appliedActionsInto(given);
             const self: *Self = try gpa.create(Self);
             errdefer gpa.destroy(self);
             self.* = .{
@@ -802,7 +806,10 @@ pub fn Learner(comptime M: type) type {
                     self.chunk_played[self.chunk_of[character]] += 1;
                     if (done) {
                         ended += 1;
-                        @memset(self.givenOf(character), 0);
+                        // The episode begun again from the action the fleet began it with (`startEpisodeAt`): zero
+                        // for a tracker, the start pose's command for a fleet commanded by pose - a command of zero
+                        // is the middle of every joint's range, a pose no start is in.
+                        @memcpy(self.givenOf(character), fleet.applied_actions[character * width ..][0..width]);
                         self.terms.forget(character);
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
@@ -1208,7 +1215,8 @@ pub fn ChunkActor(comptime M: type) type {
                 const given: []f32 = rowOf(self.given, character, width);
                 // A fresh episode: no action before it, and a chunk of its own.
                 if (fleet.steps[character] == 0) {
-                    @memset(given, 0);
+                    // An episode begun: from the fleet's own action, as the learner's (`Learner.actWindow`).
+                    @memcpy(given, fleet.applied_actions[character * width ..][0..width]);
                     self.places[character] = chunk_decisions;
                 }
                 if (self.places[character] == chunk_decisions) {
