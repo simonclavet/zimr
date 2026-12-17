@@ -378,6 +378,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   whole window (the paper's shared t), and its mask for the window. Windows continue from the last window's end; an
   episode ends at the judge's fall rule, at a clip's end or at the episode cap, and restarts from SuperMimic's
   bins, as now. A window is n chunks (n = 4 at H = 3, 12 decisions to start).
+  (Dec 17, from DF0 - to weigh at DF4.) A window at a low t without keypoints plays the posterior MEAN of the
+  motions; carried on, the windows after it are recoveries of large cost, and the critic's targets grow heavy
+  tails. The toy needed a deviation end beside its take's end (15 cm) before its critic stopped hurting. The
+  judge's fall rule may already be that end for Geno; if G0's runs show the critic's slope noisy, a deviation end
+  (the root half a metre off its reference, tracking RL's usual) is the first remedy.
 
 5.5 THE OBJECTIVE. Per decision k of a piece: T_k = beta - l_k, l_k = || x-hat_k - x_ref_k ||^2_W / |X| + l_aux_k;
   the piece's objective as N4a's - T_k discounted from the piece's first decision, weighted by survival - with the
@@ -405,6 +410,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   `supertrackConditionBackward` (the X_1 part is the reference's own, held still, as the goal is). One critic,
   whichever t the window drew: the value of a state under the policy is a property of the state and the reference -
   the paper's V(s, S_ref).
+  (Dec 17, from DF0.) ITS VALUE BOUNDED ON THE SIDE THE POLICY PUSHES. The policy improves THROUGH V, so wherever
+  the fit leaves V better than any motion can earn, the policy finds it: a hole, not a motion. The toy's costs are
+  never negative and its V went below 0 - the mean lambda-return went negative twice, and tracking stalled at 4-9 cm
+  until a softplus floored V at 0. Geno's mirror image: T_k = beta - l_k is maximised and survival can earn at
+  most beta / (1 - gamma), so V = beta / (1 - gamma) - softplus(network).
 
 5.8 THE SAMPLER - THE THREE MODES. One function (F4, D11), `DynaFlowSampler.chunk(state, start, times, jumps,
   played, condition)` - the start (noise, the reference, or the last chunk shifted), a flow time per decision, the
@@ -469,10 +479,17 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 
   DF0 THE TOY, IN ZIMRRL. A double integrator on the plane, its "takes" two ways round a disc (left, right), 2 s
       each; DynaFlow+'s whole loop on zimrnum's `Graph`: chunks of 4, the squared reconstruction, the lambda-return
-      with a small critic, continuation. CHECK: at t0 = 0.99 it tracks either way (error under 2 cm); from noise with
-      K = 5 both ways appear, each in at least 30% of 200 samples; with K = 1 one blurred way through the middle (the
-      mean - shown red against the disc). MUTATIONS: the squared term swapped for exp(-error) - the two ways' shares
-      leave 30-70%; the velocity's (1 - t) dropped - the samples leave the takes.
+      with a small critic, continuation - and, tweaked Dec 17 (the journal says why): termination (the paper's
+      resets; a slot 15 cm off its take restarts), the critic's value floored at 0, the slow average sampled.
+      CHECK: at t0 = 0.99 it tracks either way (error under 2 cm); from noise with K = 5 both ways appear - each
+      FOLLOWED, within 5 cm of its take on average over the take, by at least 30% of 200 samples; with K = 1 one
+      blurred way through the middle (the mean - shown red against the disc). Trained in blocks of 2,000 steps,
+      stopped at the first measurement that passes, within 24,000. MUTATIONS (run Dec 17): the squared term swapped
+      for 1 - exp(-error) - GREEN at that width, the plan's claim refuted (the way is chosen in the first chunk,
+      while the ways are within the kernel's quadratic reach); at DeepMimic's end-effector width, exp(-40 error),
+      RED - by collapse, not by shares. The velocity's (1 - t) dropped - GREEN here (fewer follow at equal training,
+      54/63 against 68/84 at 10,000 steps, but it passes by 16,000), RED in the sampler's fast check and zimrnum's,
+      to the bit.
   DF0b THE IDEAS ON THE TOY (11.4, D11): the shortcut's one jump, the ramp and the rolling sampler, surprise, the
       flow time's draws - each with its claim, each able to come out red. A red one keeps its slot, loses its stage.
   DF1 THE CHUNK's SPACE ON GENO (robot_dynaflow.zig). X_1 from the clock, X1-hat from the simulated states, the squared
@@ -851,3 +868,45 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   ideas as you go. Review as you go, write understandable code. Make sure the whole system fits together nicely.
   Proceed. Make me understand what you are doing as you go."). Named in claude.md's ACTIVE list. Phase 1 begins (12.3):
   DF0, the toy, in zimrrl.
+- Dec 17, late night: DF0 BUILT; ITS FIRST RUN RED; GREEN AFTER FIVE FINDINGS, EACH MEASURED. Built: zimrnum L17
+  (`flowPathPoint`; `xPredictionStep`, the x-predicted step written as an interpolation so a step ending at t = 1
+  lands on its prediction to the bit - the velocity form misses it in 35% of draws; `flowTimeFeatures`, now
+  `FlowPolicy`'s too; `FlowTimeDraw`, F6); zimrrl R01 `DiscDetour` and R11 `DynaFlowToy` (the window on the
+  graph through the physics, the lambda-return, the critic, continuation, termination, the slow average; one
+  `Sampler`, F4, its inputs F1 to F3 and F5). Fast checks green: the window is `DiscDetour.step` to 1e-12; its G_0
+  is GAE's return; its gradient is the central difference through physics and critic; the sampler plays exactly
+  what it predicted and lands on it, bit for bit. As first specified, 3,000 steps: tracking 12/6 cm (bar 2),
+  both ways from noise (67/94 of 200 by the midpoint's side), K = 1 through the disc 200/200. Then, in order:
+  1. THE ACTION COST outweighed the tracking: 1e-4 x an acceleration's ~10 squared against a 1 cm error's 1e-4.
+     Now 1e-6.
+  2. THE CRITIC stalled tracking at 4-9 cm in every form tried (gamma 0.9; n = 4; a slower critic; 8 fits a
+     step - worse; a rate decay - worse); without it 1.3-2.4 cm at 8,000 steps. With tracking windows alone it did
+     no harm (1.7/1.8 against 1.9/0.9), nor with the keypoint always shown (1.2/1.5): the harm is the generative
+     windows'. At the takes' start a low t without the keypoint predicts the posterior MEAN, straight into the
+     disc; continuation carries the slot into recoveries of large cost; the critic fits those heavy tails and its
+     slope near the takes is noise the policy follows. Twice the mean G_0 went NEGATIVE - a cost-to-go no motion
+     can have: the policy had found holes below 0 in the critic. (`bootstraps_value`, the paper's "w/o value",
+     kept as an option for exactly this question.)
+  3. TERMINATION, which the paper has and the toy lacked ("Resets occur only upon termination, ..."): a slot
+     whose window ends 15 cm off its take restarts. The ways' balance went from 2:1 to about 1:1, the motions
+     within 5 cm of a take from ~100 to ~150 of 200, the critic's harm halved.
+  4. THE CRITIC FLOORED AT 0 (a softplus): the holes gone, the loss positive, and the critic now beats no critic
+     on generation. Geno's mirror image is in 5.7.
+  5. THE SLOW AVERAGE sampled (EMA 0.999 - 5.6's "the policy's slow average is what is judged", and what
+     diffusion models sample from): tracking falls steadily instead of jittering (4.0, 1.6, 1.3, 1.0 cm); motions
+     within 2 cm of a take from 74 to 147 of 200.
+  THE CHECK SHARPENED, not lowered: "both ways appear" now counts a motion for a way only if it FOLLOWS it (within
+  5 cm on average); a switcher or a blur follows neither. (A bar I had added myself - 180 of 200 within 5 cm -
+  went: it was set before any data, and it measured the sampler, below.) Seeds 2612, 7 and 1234 all pass at
+  10,000 steps and at every later measurement to 24,000. The test: 41 s in the slow tier, stopping at 10,000.
+  THE STRAGGLERS ARE THE FEW-STEP SAMPLER's, NOT THE TRAINING's - DF0b's baseline. One policy, 12,000 steps,
+  sampled with K = 5, 10, 20, 40: within 5 cm 160, 177, 186, 193 of 200; within 2 cm 135, 167, 177, 184. The
+  misses commit late (y near 0 through the first chunk) or switch at a chunk's seam (+0.22 then -0.13): every
+  chunk's flow starts from fresh noise and decides the way again while the state is still ambiguous. Exactly
+  what DF0b's warm-started rolling sampler and the shortcut are for.
+  THE TWO MUTATIONS, as found (DF0's entry in section 6): 1 - exp(-error) green - the plan's claim refuted at that
+  width, the way being chosen while the ways are within the kernel's quadratic reach; exp(-40 error) red by
+  collapse (beyond ~16 cm the kernel's slope vanishes and the left way's tracking ran off by metres). (1 - t)
+  dropped green here, red in the sampler's fast check and zimrnum's own. What the squared term buys on this toy is
+  a slope at every distance, more than the shares.
+  Also: zimrnum's tutorial embedded `eigh`'s source from before Dec 9; regenerated with the rest. Next: DF0b.

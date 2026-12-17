@@ -2,7 +2,7 @@
 
 *Generated 2026-12-17 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**958 .zig files, 898,152 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**958 .zig files, 899,679 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -806,7 +806,7 @@ The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus fetc
 
 lint:alias zn lint:off reserved-math-names: THE PRIMARY VOCABULARY OF THIS FILE IS THE TENSOR OPERATIONS. The rule exists so a file doing vector maths can write `sqrt(v)` rather than `zm.sqrt(v)`. Here the tensor `sqrt` is what a caller reaches for and zm's scalar is the visitor. Ten of the seventeen words the rule blocked - sqrt, log, exp, abs, pow, floor, ceil, atan2, hypot, lerp - had NO scalar use in this…
 
-*L1 · 31,945 lines · 738 fns · 245 tests*  
+*L1 · 32,153 lines · 743 fns · 248 tests*  
 **Deps:** `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -814,8 +814,8 @@ lint:alias zn lint:off reserved-math-names: THE PRIMARY VOCABULARY OF THIS FILE 
 
 lint:alias zrl
 
-*L1 · 12,312 lines · 186 fns · 122 tests*  
-**Deps:** `zm` (module), `zn` (module), `zrl` (module)  
+*L1 · 13,560 lines · 222 fns · 127 tests*  
+**Deps:** `build_options` (module), `zm` (module), `zn` (module), `zrl` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `src/raster.zig`
@@ -2022,7 +2022,7 @@ Note: spv2wgsl-rewrite-changelog.md
 
 Note: ★ NAME THINGS SO THE CODE READS WITHOUT THE COMMENT
 
-*4,832 lines*  
+*4,837 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2150,7 +2150,7 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 
 Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
-*848 lines*  
+*854 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3270,7 +3270,7 @@ Note: zig-shader-tutorial.md — writing shaders in Zig, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*22,357 lines*  
+*22,370 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3278,7 +3278,7 @@ Note: zig-shader-tutorial.md — writing shaders in Zig, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*11,895 lines*  
+*11,916 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -56473,7 +56473,7 @@ zimrlint -- zimr's opinionated linter: an extension of the compiler.
 
 zimrnum_ref - regenerate the reference table in the zimrnum tutorial from the source.
 
-*2,629 lines · 16 fns*  
+*2,700 lines · 16 fns*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 

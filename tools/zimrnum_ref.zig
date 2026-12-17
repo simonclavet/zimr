@@ -534,6 +534,77 @@ const notes = [_]Note{
         .text = "FlowPolicy: FlowDPG's target - the path's velocity, stepped against the cost's gradient by a " ++
             "share of the flow's own motion.",
     },
+    .{
+        .name = "flowPathPoint",
+        .text = "The straight path's point (1 - t) noise + t clean: the noise at 0, the clean at 1.",
+    },
+    .{
+        .name = "xPredictionStep",
+        .text = "An x-predicted flow's Euler step from t to t', as an interpolation: a step to 1 lands on the " ++
+            "prediction bit for bit.",
+    },
+    .{
+        .name = "flowTimeFeatures",
+        .text = "t as [sin, cos](pi 2^p t) for each pair p - FlowPolicy's time input and the kit's kernel, on the CPU.",
+    },
+    .{
+        .name = "FlowTimeDraw",
+        .text = "How a flow time is drawn, by name: uniform, a tracking share near 1, or logit-normal (DynaFlow+'s " ++
+            "F6).",
+    },
+    .{ .name = "FlowTimeDraw.draw", .text = "The flow time at an index of an rng's draws: one number in [0, 1]." },
+    .{
+        .name = "DiscDetour",
+        .text = "DynaFlow+'s toy world: a point moved by its acceleration, and two takes round a disc from one start.",
+    },
+    .{ .name = "DiscDetour.decision_seconds", .text = "A tenth of a second between decisions." },
+    .{ .name = "DiscDetour.take_decisions", .text = "Twenty decisions a take; it holds still at its end after them." },
+    .{ .name = "DiscDetour.disc_radius", .text = "The disc in the way, at the origin: 0.5." },
+    .{
+        .name = "DiscDetour.apex",
+        .text = "How far each way swings off the x axis at its midpoint: 0.2 clear of the disc.",
+    },
+    .{ .name = "DiscDetour.Way", .text = "left (y > 0) or right." },
+    .{ .name = "DiscDetour.State", .text = "The point's position and velocity, x then y." },
+    .{
+        .name = "DiscDetour.step",
+        .text = "One decision of semi-implicit Euler: the velocity, then the position by it.",
+    },
+    .{
+        .name = "DiscDetour.take",
+        .text = "A take's state at a decision - exactly what step makes of its own accelerations: a perfect tracker " ++
+            "exists.",
+    },
+    .{
+        .name = "DynaFlowToy",
+        .text = "DynaFlow+ whole on DiscDetour: a chunk policy trained through the physics, its critic, one sampler.",
+    },
+    .{ .name = "DynaFlowToy.state_width", .text = "A decision of a chunk: its state's four numbers." },
+    .{ .name = "DynaFlowToy.time_feature_width", .text = "Six numbers a flow time, the GPU kit's." },
+    .{
+        .name = "DynaFlowToy.Options",
+        .text = "H, n, the batch, the widths, gamma and lambda, W, the keypoints (F5), the draw (F6), the termination.",
+    },
+    .{ .name = "DynaFlowToy.init", .text = "Fresh networks, the slots at the takes' start." },
+    .{
+        .name = "DynaFlowToy.train",
+        .text = "Steps of windows that continue: the policy down the lambda-return, the critic toward it.",
+    },
+    .{ .name = "DynaFlowToy.sampler", .text = "A Sampler for some rows at once, over the policy's slow average." },
+    .{
+        .name = "DynaFlowToy.Sampler",
+        .text = "The one sampler (F4): tracking and generation are two of its settings.",
+    },
+    .{
+        .name = "DynaFlowToy.Start",
+        .text = "noise (generation) or reference (tracking): where a chunk's flow starts.",
+    },
+    .{ .name = "DynaFlowToy.Settings", .text = "The start, its flow time, K Euler steps, and d (F2)." },
+    .{
+        .name = "DynaFlowToy.chunk",
+        .text = "One chunk a row: K steps to t = 1, each prediction the physics' rollout on a copy; the last actions.",
+    },
+    .{ .name = "DynaFlowToy.motions", .text = "Whole motions from the takes' start, chunk after chunk." },
     .{ .name = "log_std_max", .text = "As log_std_min. SAC's usual values." },
     .{ .name = "DqnKind", .text = "double fixes the max-of-noisy-estimates upward bias." },
     .{ .name = "Transition", .text = "One step. terminal means no future to bootstrap." },

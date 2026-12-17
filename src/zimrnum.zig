@@ -20605,6 +20605,98 @@ pub fn correlate(
 }
 
 // =============================================================================
+// L17  FLOW MATCHING - the straight path from noise to data, and x-prediction's step along it
+// =============================================================================
+//
+// A flow carries noise x_0 (flow time t = 0) onto data x_1 (t = 1) along straight paths:
+//
+//     x_t = (1 - t) x_0 + t x_1.
+//
+// A network trained on those paths predicts either the path's velocity x_1 - x_0 (`zimrrl.FlowPolicy`), or the clean
+// point itself - X-PREDICTION, DynaFlow+'s (src/notes/dynaflow_plan.md) - from which the velocity is
+// (x1_hat - x_t) / (1 - t). These are the scalar pieces both kinds share, written so a kernel can call them. The GPU
+// kit's `flow_path_points` and `flow_time_features` (src/gpu/zn_mlp.zig) are their device halves, with the same
+// conventions.
+
+/// The straight path's point at flow time `t`: `(1 - t) noise + t clean` - the noise itself at t = 0, the clean point
+/// at t = 1.
+pub fn flowPathPoint(comptime T: type, noise: T, clean: T, t: T) T {
+    comptime requireFloat(T);
+    return (1 - t) * noise + t * clean;
+}
+
+/// One step of an X-PREDICTED flow, from flow time `t_from` (below 1) to `t_to`: the point moves the share
+/// (t_to - t_from) / (1 - t_from) of its way toward `predicted_clean`. That is the Euler step of the velocity
+/// (x1_hat - x_t) / (1 - t_from) over t_to - t_from, written as an interpolation so that a step ENDING AT t_to = 1
+/// lands on the prediction exactly: the share is then (1 - t_from) / (1 - t_from), one in floating point, and
+/// 0 x point + 1 x prediction is the prediction. So the last of K Euler steps, and one jump from any flow time, both
+/// end on the network's own clean point, bit for bit.
+pub fn xPredictionStep(
+    comptime T: type,
+    point: T,
+    predicted_clean: T,
+    t_from: T,
+    t_to: T,
+) T {
+    comptime requireFloat(T);
+    const share: T = (t_to - t_from) / (1 - t_from);
+    return (1 - share) * point + share * predicted_clean;
+}
+
+/// The flow time `t` as a network reads it, into `out` (an even count): for pair p of `out.len / 2`, the frequency
+/// f = 2^p and the pair [sin(pi f t), cos(pi f t)]. The lowest frequency turns half a circle over [0, 1], so no two
+/// times look alike; the higher ones tell near times apart. `zimrrl.FlowPolicy`'s time input, and the kit's
+/// `flow_time_features` kernel on the device.
+pub fn flowTimeFeatures(comptime T: type, t: T, out: []T) void {
+    comptime requireFloat(T);
+    const half_turn: T = @floatCast(tau / 2.0);
+    var frequency: T = 1;
+    for (0..out.len / 2) |pair| {
+        const angle_rad: T = half_turn * frequency * t;
+        out[2 * pair] = scalarSin(angle_rad);
+        out[2 * pair + 1] = scalarCos(angle_rad);
+        frequency *= 2;
+    }
+}
+
+/// How a training example's flow time is drawn - a NAMED distribution, so a run says which one it used and a new one is
+/// a line here, not a new code path (DynaFlow+'s foundation F6, src/notes/dynaflow_plan.md 4.11).
+pub fn FlowTimeDraw(comptime T: type) type {
+    comptime requireFloat(T);
+    return union(enum) {
+        const Self = @This();
+
+        /// t ~ U(0, 1): every flow time alike - flow matching's default, and DynaFlow+'s.
+        uniform,
+        /// A `share` of the draws uniform in [`lowest_time`, 1), the rest in [0, 1): extra weight on the TRACKING
+        /// regime, where the input is nearly the reference, for a policy that must track as well as generate.
+        tracking_share: struct { share: T, lowest_time: T = 0.95 },
+        /// t = sigmoid(mean + deviation z), z ~ N(0, 1): Stable Diffusion 3's weighting, the middle times favoured.
+        logit_normal: struct { mean: T = 0, deviation: T = 1 },
+
+        /// The flow time at `index` of `rng`'s draws, in [0, 1]: the same number for the same (rng, index).
+        pub fn draw(time_draw: Self, rng: Rng, index: u32) T {
+            switch (time_draw) {
+                .uniform => {
+                    return rng.unitFloat(T, index);
+                },
+                .tracking_share => |tracking| {
+                    // Two streams of `rng`, so whether a draw is a tracking one says nothing about where it lands.
+                    const is_tracking_draw: bool = rng.split(0).unitFloat(T, index) < tracking.share;
+                    const unit: T = rng.split(1).unitFloat(T, index);
+                    const tracking_time: T = tracking.lowest_time + (1 - tracking.lowest_time) * unit;
+                    return if (is_tracking_draw) tracking_time else unit;
+                },
+                .logit_normal => |logit| {
+                    const logit_value: T = logit.mean + logit.deviation * rng.normal(T, index);
+                    return 1 / (1 + @exp(-logit_value));
+                },
+            }
+        }
+    };
+}
+
+// =============================================================================
 // THE TUTORIAL GATE
 // =============================================================================
 
@@ -31941,4 +32033,120 @@ test "zimrnum: an f32 svd converges at f32's own precision and reconstructs its 
             try expectApproxEqAbs(values[row * 3 + column], rebuilt, 1e-5);
         }
     }
+}
+
+test "zn flow matching: the straight path's ends, and x-prediction's step landing on its prediction exactly" {
+    // The path's ends are the noise and the clean point, and a quarter of the way is a quarter of each.
+    try expectEqual(@as(f64, -1.5), flowPathPoint(f64, -1.5, 2.0, 0));
+    try expectEqual(@as(f64, 2.0), flowPathPoint(f64, -1.5, 2.0, 1));
+    try expectApproxEqAbs(@as(f64, 0.75 * -1.5 + 0.25 * 2.0), flowPathPoint(f64, -1.5, 2.0, 0.25), 1e-15);
+
+    // A step to t = 1 lands ON the prediction, bit for bit, from any flow time and any point - in both widths. The
+    // velocity form, point + (1 - t) (x1_hat - point) / (1 - t), rounds away from it for about a third of these.
+    const rng: Rng = .init(31);
+    for (0..1000) |draw_index| {
+        const index: u32 = @intCast(draw_index);
+        const t_from: f64 = rng.split(0).unitFloat(f64, index);
+        const point: f64 = 3 * rng.split(1).normal(f64, index);
+        const prediction: f64 = 3 * rng.split(2).normal(f64, index);
+        try expectEqual(prediction, xPredictionStep(f64, point, prediction, t_from, 1));
+        const prediction_narrow: f32 = @floatCast(prediction);
+        const landed_narrow: f32 = xPredictionStep(f32, @floatCast(point), prediction_narrow, @floatCast(t_from), 1);
+        try expectEqual(prediction_narrow, landed_narrow);
+    }
+
+    // A step short of 1 is the Euler step of the velocity (x1_hat - x_t) / (1 - t), computed here in that form.
+    const t_from: f64 = 0.2;
+    const t_to: f64 = 0.45;
+    const velocity: f64 = (0.9 - (-0.4)) / (1 - t_from);
+    try expectApproxEqAbs(-0.4 + (t_to - t_from) * velocity, xPredictionStep(f64, -0.4, 0.9, t_from, t_to), 1e-15);
+
+    // K equal steps from t0 under a prediction that does not move keep to the straight line from the start to it -
+    // after step i the point is (t_i - t0) / (1 - t0) of the way - and the last one ends on it exactly.
+    const start_time: f64 = 0.3;
+    const step_count: usize = 5;
+    const start_point: f64 = 1.25;
+    const target: f64 = -0.7;
+    const steps_float: f64 = @floatFromInt(step_count);
+    var point: f64 = start_point;
+    for (0..step_count) |step| {
+        const step_from: f64 = start_time + (1 - start_time) * float64(step) / steps_float;
+        const is_last: bool = step + 1 == step_count;
+        const next_time: f64 = start_time + (1 - start_time) * float64(step + 1) / steps_float;
+        const step_to: f64 = if (is_last) 1 else next_time;
+        point = xPredictionStep(f64, point, target, step_from, step_to);
+        const way_done: f64 = (step_to - start_time) / (1 - start_time);
+        try expectApproxEqAbs(start_point + way_done * (target - start_point), point, 1e-14);
+    }
+    try expectEqual(target, point);
+}
+
+test "zn flowTimeFeatures: half a turn at the lowest frequency, doubling with each pair" {
+    var features: [6]f64 = undefined;
+    // t = 0: every sine 0, every cosine 1.
+    flowTimeFeatures(f64, 0, &features);
+    for (0..3) |pair| {
+        try expectApproxEqAbs(@as(f64, 0), features[2 * pair], 1e-15);
+        try expectApproxEqAbs(@as(f64, 1), features[2 * pair + 1], 1e-15);
+    }
+    // t = 1/2: angles pi/2, pi, 2 pi - the lowest pair at the top of its half turn.
+    flowTimeFeatures(f64, 0.5, &features);
+    const expected_half: [6]f64 = .{ 1, 0, 0, -1, 0, 1 };
+    for (features, expected_half) |feature, expected| {
+        try expectApproxEqAbs(expected, feature, 1e-15);
+    }
+    // t = 1: the lowest pair has turned half a circle, to (0, -1); the others have come round to (0, 1).
+    flowTimeFeatures(f64, 1, &features);
+    const expected_end: [6]f64 = .{ 0, -1, 0, 1, 0, 1 };
+    for (features, expected_end) |feature, expected| {
+        try expectApproxEqAbs(expected, feature, 1e-15);
+    }
+    // No two times in [0, 1] alike: the lowest pair's cosine falls the whole way, so it alone tells them apart.
+    var previous_cosine: f64 = 2;
+    for (0..101) |step| {
+        flowTimeFeatures(f64, float64(step) / 100, &features);
+        try expect(features[1] < previous_cosine);
+        previous_cosine = features[1];
+    }
+}
+
+test "zn FlowTimeDraw: the uniform's mean, the tracking share's mass near 1, the logit-normal's quantiles" {
+    const draws: u32 = 20_000;
+    const rng: Rng = .init(77);
+    const uniform: FlowTimeDraw(f64) = .uniform;
+    const tracking: FlowTimeDraw(f64) = .{ .tracking_share = .{ .share = 0.3 } };
+    const logit: FlowTimeDraw(f64) = .{ .logit_normal = .{} };
+    var uniform_total: f64 = 0;
+    var tracking_high: f64 = 0;
+    var logit_below_center: f64 = 0;
+    var logit_below_low: f64 = 0;
+    // sigmoid(-1): a logit-normal time falls below it as often as a standard normal falls below -1.
+    const low_quantile_time: f64 = 1 / (1 + @exp(@as(f64, 1)));
+    for (0..draws) |draw_index| {
+        const index: u32 = @intCast(draw_index);
+        const uniform_time: f64 = uniform.draw(rng, index);
+        try expect(uniform_time >= 0 and uniform_time < 1);
+        uniform_total += uniform_time;
+        const tracking_time: f64 = tracking.draw(rng, index);
+        try expect(tracking_time >= 0 and tracking_time < 1);
+        if (tracking_time >= 0.95) {
+            tracking_high += 1;
+        }
+        const logit_time: f64 = logit.draw(rng, index);
+        if (logit_time < 0.5) {
+            logit_below_center += 1;
+        }
+        if (logit_time < low_quantile_time) {
+            logit_below_low += 1;
+        }
+        // The same (rng, index), the same time.
+        try expectEqual(tracking_time, tracking.draw(rng, index));
+    }
+    const count: f64 = @floatFromInt(draws);
+    try expectApproxEqAbs(@as(f64, 0.5), uniform_total / count, 0.01);
+    // In [0.95, 1): the tracking share, and the uniform rest's own 5% of what is left.
+    try expectApproxEqAbs(@as(f64, 0.3 + 0.7 * 0.05), tracking_high / count, 0.01);
+    try expectApproxEqAbs(@as(f64, 0.5), logit_below_center / count, 0.01);
+    // P(z < -1) for a standard normal.
+    try expectApproxEqAbs(@as(f64, 0.1587), logit_below_low / count, 0.01);
 }

@@ -35,6 +35,7 @@
 //!   R08  IMITATION AND REWARDS
 //!   R09  WORLD MODELS
 //!   R10  PLANNING
+//!   R11  DYNAFLOW+
 //!   then the tests.
 //!
 //! Import it as `const zrl = @import("zrl");`.
@@ -42,6 +43,9 @@
 const std = @import("std");
 const zm = @import("zm");
 const zn = @import("zn");
+/// The build's options, read by the tests alone (`slowTestsRequested`, `reportLine`). A file-scope declaration is
+/// analysed only where it is used, so a module built without them - a kernel's `zrl` - never resolves the import.
+const build_options = @import("build_options");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -78,8 +82,11 @@ const CompensatedSum = zn.CompensatedSum;
 const Dense = zn.Dense;
 const DiagGaussian = zn.DiagGaussian;
 const Error = zn.Error;
+const FlowTimeDraw = zn.FlowTimeDraw;
 const Graph = zn.Graph;
 const Mlp = zn.Mlp;
+const Optimizer = zn.Optimizer;
+const Params = zn.Params;
 const Push = zn.Push;
 const Rng = zn.Rng;
 const RunningScale = zn.RunningScale;
@@ -90,7 +97,10 @@ const approxEqAbs = zn.approxEqAbs;
 const argsort = zn.argsort;
 const categorical = zn.categorical;
 const entropyRows = zn.entropyRows;
+const flowPathPoint = zn.flowPathPoint;
+const flowTimeFeatures = zn.flowTimeFeatures;
 const gradient = zn.gradient;
+const initXavier = zn.initXavier;
 const meanAll = zn.meanAll;
 const minimum = zn.minimum;
 const numericalGrad = zn.numericalGrad;
@@ -104,6 +114,7 @@ const stdDev = zn.stdDev;
 const stepParameters = zn.stepParameters;
 const symexp = zn.symexp;
 const variance = zn.variance;
+const xPredictionStep = zn.xPredictionStep;
 const zeros = zn.zeros;
 const addPointMassToGrid = zn.addPointMassToGrid;
 
@@ -613,6 +624,81 @@ pub fn cartpoleBalanceReward(comptime T: type, state: CartpoleState(T), control:
     const small_control: T = (4 + gentle) / 5;
     const small_velocity: T = (1 + tolerance(T, state.pole_rate_rad, .{ .margin = 5 })) / 2;
     return upright * centred * small_control * small_velocity;
+}
+
+// ---- DYNAFLOW+'s TOY WORLD: a point, and two ways round a disc ------------------------------------------------------
+//
+// A point on the plane, moved by its acceleration, and its two "takes": motions of two seconds from (-1, 0) to (1, 0)
+// round a disc of radius 0.5 at the origin, one by the left (y > 0), one by the right. Both start at rest at the same
+// point, so at the start the future is two-valued - the setting where a policy that GENERATES differs from one that
+// regresses. The two takes' average runs straight through the disc: that is what a policy predicting the mean does,
+// and what the toy's checks look for (R11 trains on it; src/notes/dynaflow_plan.md, DF0).
+
+/// DynaFlow+'s toy world (R11): a point moved by its acceleration, and its two takes round a disc. `T` is the float.
+pub fn DiscDetour(comptime T: type) type {
+    comptime requireFloat(T);
+    return struct {
+        /// The time between two decisions: a tenth of a second.
+        pub const decision_seconds: T = 0.1;
+        /// A take's length in decisions: two seconds. After its last decision a take holds still where it ended.
+        pub const take_decisions: usize = 20;
+        /// The disc in the way, at the origin.
+        pub const disc_radius: T = 0.5;
+        /// How far each way swings off the x axis at its midpoint: 0.2 clear of the disc.
+        pub const apex: T = 0.7;
+
+        /// Which way round the disc: left is y > 0.
+        pub const Way = enum { left, right };
+
+        /// The point: its position and velocity, x then y.
+        pub const State = struct {
+            position: [2]T,
+            velocity: [2]T,
+        };
+
+        /// One decision of physics: the velocity changes by the acceleration, then the position by the NEW velocity -
+        /// semi-implicit Euler, Geno's integrator at its simplest.
+        pub fn step(state: State, acceleration: [2]T) State {
+            var next: State = state;
+            for (0..2) |axis| {
+                next.velocity[axis] = state.velocity[axis] + decision_seconds * acceleration[axis];
+                next.position[axis] = state.position[axis] + decision_seconds * next.velocity[axis];
+            }
+            return next;
+        }
+
+        /// The take's state at `decision`: its position on the curve (-cos(pi s), +-apex sin^2(pi s)) at
+        /// s = decision / take_decisions, and its velocity the one that reached that position from the last -
+        /// (position - last position) / decision_seconds, zero at the start. So a take is EXACTLY what `step` makes
+        /// of the accelerations (velocity - last velocity) / decision_seconds: a perfect tracker exists, and any
+        /// tracking error is the learner's.
+        pub fn take(way: Way, decision: usize) State {
+            const position: [2]T = takePosition(way, decision);
+            if (decision == 0) {
+                return .{ .position = position, .velocity = .{ 0, 0 } };
+            }
+            const last_position: [2]T = takePosition(way, decision - 1);
+            return .{
+                .position = position,
+                .velocity = .{
+                    (position[0] - last_position[0]) / decision_seconds,
+                    (position[1] - last_position[1]) / decision_seconds,
+                },
+            };
+        }
+
+        /// The take's position at `decision`, held at the end after its last.
+        fn takePosition(way: Way, decision: usize) [2]T {
+            const held_decision: usize = @min(decision, take_decisions);
+            const progress: T = @as(T, @floatFromInt(held_decision)) / @as(T, @floatFromInt(take_decisions));
+            const swing: T = sinRad(pi * progress);
+            const side: T = switch (way) {
+                .left => 1,
+                .right => -1,
+            };
+            return .{ -cosRad(pi * progress), side * apex * swing * swing };
+        }
+    };
 }
 
 // =============================================================================
@@ -2537,13 +2623,7 @@ pub fn FlowPolicy(comptime T: type) type {
                 out.len,
                 2 * policy.options.time_frequencies,
             });
-            var frequency: T = 1;
-            for (0..policy.options.time_frequencies) |pair| {
-                const angle_rad: T = pi * frequency * t;
-                out[2 * pair] = sinRad(angle_rad);
-                out[2 * pair + 1] = cosRad(angle_rad);
-                frequency *= 2;
-            }
+            flowTimeFeatures(T, t, out);
         }
 
         /// The velocity network's input rows [condition | x | time features] for `rows` rows: `conditions` [rows,
@@ -6079,6 +6159,836 @@ pub fn Mppi(comptime T: type) type {
         /// spread's when the block is a state, a noise draw's when it is a candidate.
         fn gaussianIndex(self: Self, block: usize, step: usize, dimension: usize) usize {
             return (block * self.options.horizon + step) * self.options.action_width + dimension;
+        }
+    };
+}
+
+// =============================================================================
+// R11  DYNAFLOW+ - a flow policy whose prediction is the physics' own rollout
+// =============================================================================
+//
+// DynaFlow+ (arXiv 2612.22298) trains ONE policy that tracks a reference and generates motion from noise. Its flow
+// lives in the space of the next H states, a CHUNK X = (s_1 .. s_H). The policy reads a noised chunk X_t = (1 - t) X_0
+// + t X_1 (X_0 noise, X_1 the reference's chunk), the state s, a condition c and the flow time t, and answers H
+// actions; the physics rolls them out from s, and the states they reach ARE its prediction X1_hat. The loss is the
+// squared distance from that prediction to the reference, differentiated through the physics:
+//
+//     X1_hat = F(s, pi(X_t, s, c, t)),        L = E || X1_hat - X_1 ||^2_W.
+//
+// Near t = 1 the reference is in the input, and the policy learns to TRACK it. Near t = 0 it sees noise, and the
+// squared error teaches it the mean of what follows s - the velocity field (X1_hat - X_t) / (1 - t) that a sampler
+// integrates from noise to GENERATE. Every chunk it predicts can be played: it is what the physics made of its actions.
+//
+// Two additions make it work on long motions. VALUE BOOTSTRAPPING: a window of n chunks, each from its predecessor's
+// last state, scored by a lambda-return of the per-decision costs, with a critic V(s, S_ref) for what lies beyond the
+// window. WINDOW CONTINUATION: each window starts where the last one ended, not on the reference, so the policy learns
+// from its own deviations.
+//
+// Three more, each found missing by the toy (the plan's journal, Dec 17). TERMINATION: a slot that strays from its
+// take starts again, as the paper's do. THE CRITIC FLOORED AT 0: a cost-to-go is never negative, and a policy that
+// minimises through its critic finds any value the fit leaves below. THE SLOW AVERAGE: the sampler reads a moving
+// average of the policy's weights, far steadier than the last step's.
+//
+// This layer is the method whole, on `DiscDetour` (R01) - small enough to train in half a minute, and the reference the
+// Geno learner of src/notes/dynaflow_plan.md is checked against (DF0). It carries that plan's six foundations, each at
+// the value that leaves the method as the paper wrote it: a flow time per decision (F1), a step size d among the
+// policy's inputs (F2), the squared term's target as an input of its own (F3), one sampler whose settings are the modes
+// (F4), the keypoint's times ahead as a list (F5), the flow time's draw as a named distribution (F6).
+
+/// A plain network for R11's toy: dense layers with SiLU between them, the last one linear. Plain rather than `zn.Mlp`,
+/// whose hidden layers are normalised: tracking asks for a map nearly linear in its inputs' sizes (an action is a
+/// velocity's change over a decision), and a layer normalisation forgets each row's size. Its numbers are a `Params`,
+/// so a slow copy of it is `Params.clone` and `Params.follow`.
+fn SiluNetwork(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        /// Each layer's weight [fan in, fan out], then its bias [1, fan out]; the first layer's first.
+        params: Params(T),
+
+        /// Layers between consecutive `widths` (the input's first, the output's last): each weight Xavier-drawn from
+        /// `rng` split by the layer, each bias 0 - as `Dense.init` makes them.
+        fn init(allocator: Allocator, rng: Rng, widths: []const usize) Error!Self {
+            const layer_count: usize = widths.len - 1;
+            const shapes: [][]const usize = try allocator.alloc([]const usize, 2 * layer_count);
+            for (0..layer_count) |index| {
+                shapes[2 * index] = try allocator.dupe(usize, &.{ widths[index], widths[index + 1] });
+                shapes[2 * index + 1] = try allocator.dupe(usize, &.{ 1, widths[index + 1] });
+            }
+            const params: Params(T) = try .init(allocator, shapes);
+            for (0..layer_count) |index| {
+                const layer_rng: Rng = rng.split(@intCast(index));
+                try initXavier(T, params.tensors[2 * index], layer_rng, widths[index], widths[index + 1]);
+            }
+            return .{ .params = params };
+        }
+
+        /// The network on `graph`, at `input`'s rows, through `bound` - its `Params` bound ONCE (`Params.bind`): one
+        /// binding serves every application, where a tensor bound twice would be two parameters, each with part of
+        /// the gradient.
+        fn apply(
+            network: Self,
+            graph: *Graph(T),
+            bound: []const Var,
+            input: Var,
+        ) Error!Var {
+            const layer_count: usize = network.params.tensors.len / 2;
+            var activations: Var = input;
+            for (0..layer_count) |index| {
+                const weight: Var = bound[2 * index];
+                const bias: Var = bound[2 * index + 1];
+                const weighted: Var = try Dense(T).applyBound(graph, weight, bias, activations);
+                const is_last_layer: bool = index + 1 == layer_count;
+                activations = if (is_last_layer) weighted else try graph.silu(weighted);
+            }
+            return activations;
+        }
+    };
+}
+
+/// DynaFlow+ on `DiscDetour` (R01), whole: a chunk policy and its critic, trained on windows that continue (`train`),
+/// and the one sampler that tracks and generates (`Sampler`). Memory: the allocator given to `init`, held until the
+/// caller frees it - an arena. `T` is the float.
+pub fn DynaFlowToy(comptime T: type) type {
+    comptime requireFloat(T);
+    return struct {
+        const Self = @This();
+        const World = DiscDetour(T);
+
+        /// The numbers of one decision of a chunk: the state it reaches, position then velocity.
+        pub const state_width: usize = 4;
+        /// An action is an acceleration, x then y.
+        const action_width: usize = 2;
+        /// A flow time as the networks read it: three sine-cosine pairs (`zn.flowTimeFeatures`), the GPU kit's six.
+        pub const time_feature_width: usize = 6;
+
+        pub const Options = struct {
+            /// H: the decisions of a chunk - one policy call plays them all.
+            chunk_decisions: usize = 4,
+            /// n: the chunks of a training window, each from its predecessor's last state.
+            window_chunks: usize = 2,
+            /// The windows of a training step, each a slot that CONTINUES from where its last window ended.
+            batch: usize = 32,
+            /// The networks' hidden widths, two layers each.
+            policy_hidden: usize = 64,
+            critic_hidden: usize = 32,
+            /// The lambda-return's discount and its mixing weight (the paper's gamma and lambda).
+            discount: T = 0.97,
+            lambda: T = 0.95,
+            /// W: the squared error's weight on a velocity's error; a position's weighs 1.
+            velocity_weight: T = 0.1,
+            /// The auxiliary cost: an action's size, squared, as a regulariser. Small on purpose: a take's
+            /// accelerations square to about 10, a 1 cm error to 1e-4 - weighted 1e-4, the regulariser outweighed the
+            /// tracking and the policy lagged its take (the plan's journal, Dec 17).
+            action_weight: T = 1.0e-6,
+            /// F5: the keypoint's times ahead, in decisions - one site, the point, under one mask.
+            keypoint_times_ahead: []const usize = &.{4},
+            /// The chance a window's keypoint is hidden: its mask 0, the condition empty.
+            keypoint_drop: T = 0.5,
+            /// F6: how a window's flow time is drawn.
+            flow_time_draw: FlowTimeDraw(T) = .uniform,
+            /// Whether the lambda-return bootstraps from the critic's value, as the paper's does. Off: every value is 0
+            /// and no critic is trained - the window's own costs alone, the paper's "without value" line (its Table I).
+            bootstraps_value: bool = true,
+            /// TERMINATION: a slot whose window ends farther than this from its take's position starts again at the
+            /// takes' start, as the paper's do "upon termination", instead of carrying a lost slot's recovery on. A
+            /// window at a low flow time without its keypoint plays the two ways' MEAN, into the disc: carried on, its
+            /// slot's next windows are recoveries of large costs, the critic's targets grow heavy tails, and its slope
+            /// near the takes turns to noise the policy follows (the plan's journal, Dec 17). 15 cm: far past a
+            /// tracking error, far inside the 1.4 m between the ways. Infinity: never.
+            terminal_distance: T = 0.15,
+            /// THE SLOW AVERAGE the sampler reads: after every step its copy of the policy keeps this share of itself
+            /// and takes the rest from the trained weights - the moving average a diffusion model samples from, much
+            /// less noisy than any one step's weights (`zn.emaUpdate`'s reasoning). 0: the trained weights themselves.
+            slow_average: T = 0.999,
+            /// The two Adam rates.
+            policy_rate: f64 = 1.0e-3,
+            critic_rate: f64 = 1.0e-3,
+        };
+
+        /// A training window's slot: where it stands in which take. Its next window starts where its last ended.
+        const Slot = struct {
+            way: World.Way,
+            /// The take's decision the slot's state is at.
+            decision: usize,
+            state: World.State,
+        };
+
+        /// The draws of a training step, each kind from a stream of its own.
+        const Stream = enum(u32) { way, flow_time, keypoint, noise };
+
+        /// The training step's two graphs, built at the first step: each later step rewrites their leaves and replays
+        /// them (`Graph.recompute`), so the tape never grows.
+        const Training = struct {
+            /// The window: the policy's chunks through the physics, each decision's cost, the critic beyond.
+            policy_graph: Graph(T),
+            /// [batch, 2] each: the windows' first states.
+            start_position: Tensor(T),
+            start_velocity: Tensor(T),
+            /// One per chunk, [batch, policy input - state]: X_t, the flow times (F1), d (F2), the condition.
+            chunk_inputs: []Tensor(T),
+            /// One per decision, [batch, 4]: the state its squared term wants (F3) - the reference's, by default.
+            cost_targets: []Tensor(T),
+            /// One per state of the window, the start's first, [batch, critic input - state]: what the critic reads
+            /// beside the state - the reference's chunk ahead and the keypoint, shown.
+            critic_contexts: []Tensor(T),
+            /// One per state of the window, the start's first: [batch, 2] each.
+            positions: []Var,
+            velocities: []Var,
+            /// One per chunk: [batch, 2 H] - the policy's accelerations.
+            chunk_actions: []Var,
+            /// One per decision: [batch, 1].
+            costs: []Var,
+            /// One per state of the window, the start's first: [batch, 1] - the critic's value there.
+            values: []Var,
+            /// [batch, 1]: each window's lambda-return G_0.
+            window_returns: Var,
+            /// G_0 averaged over the windows: what the policy minimises.
+            loss: Var,
+            policy_optimizer: Optimizer(T),
+            /// The critic's fit, when the return bootstraps from it (`Options.bootstraps_value`).
+            critic_fit: ?CriticFit,
+            /// One slot's window, read back for `generalizedAdvantage`: costs, values (the start's first), and its
+            /// outputs.
+            slot_costs: []T,
+            slot_values: []T,
+            no_endings: []T,
+            slot_advantages: []T,
+            slot_returns: []T,
+            /// A reference chunk, and the flow times of one chunk's decisions.
+            reference_scratch: []T,
+            time_scratch: []T,
+        };
+
+        /// The critic on a graph of its own, fit to each window's lambda-returns at its states but the last. Its value
+        /// is a softplus of the network's output, never below 0, as a cost-to-go of costs that are never negative
+        /// cannot be: the policy minimises THROUGH the critic, so it finds any value below 0 the fit leaves - a hole
+        /// the critic made, not a better motion (the plan's journal, Dec 17).
+        const CriticFit = struct {
+            graph: Graph(T),
+            /// [batch x decisions, critic input], [batch x decisions, 1].
+            rows: Tensor(T),
+            targets: Tensor(T),
+            loss: Var,
+            optimizer: Optimizer(T),
+        };
+
+        options: Options,
+        /// The policy training moves, and its slow average - the one `sampler` reads.
+        policy: SiluNetwork(T),
+        slow_policy: SiluNetwork(T),
+        critic: SiluNetwork(T),
+        slots: []Slot,
+        rng: Rng,
+        /// Training steps taken: each step's draws are its own (`rng` split by the step).
+        steps_taken: u32,
+        training: ?*Training,
+        allocator: Allocator,
+
+        /// A learner with fresh networks drawn from `rng`, its slots at the takes' start on ways drawn from it too.
+        pub fn init(allocator: Allocator, rng: Rng, options: Options) Error!Self {
+            var learner: Self = .{
+                .options = options,
+                .policy = undefined,
+                .slow_policy = undefined,
+                .critic = undefined,
+                .slots = try allocator.alloc(Slot, options.batch),
+                .rng = rng,
+                .steps_taken = 0,
+                .training = null,
+                .allocator = allocator,
+            };
+            const action_numbers: usize = action_width * options.chunk_decisions;
+            const policy_widths = [_]usize{
+                learner.policyInputWidth(),
+                options.policy_hidden,
+                options.policy_hidden,
+                action_numbers,
+            };
+            learner.policy = try SiluNetwork(T).init(allocator, rng.split(0), &policy_widths);
+            learner.slow_policy = .{ .params = try learner.policy.params.clone(allocator) };
+            const critic_widths = [_]usize{
+                learner.criticInputWidth(),
+                options.critic_hidden,
+                options.critic_hidden,
+                1,
+            };
+            learner.critic = try SiluNetwork(T).init(allocator, rng.split(1), &critic_widths);
+            for (learner.slots, 0..) |*slot, index| {
+                slot.* = restartedSlot(rng.split(2), @intCast(index));
+            }
+            return learner;
+        }
+
+        /// `steps` training steps. Each draws a window for every slot - its flow time, its keypoint's mask, a noise a
+        /// chunk - plays the policy's chunks through the physics on the graph, moves the policy down the windows'
+        /// lambda-return and the critic toward it, and moves every slot to where its window ended.
+        pub fn train(learner: *Self, steps: usize) Error!void {
+            if (learner.training == null) {
+                learner.training = try learner.buildTraining();
+            }
+            const training: *Training = learner.training.?;
+            for (0..steps) |_| {
+                learner.fillWindow(training);
+                try training.policy_graph.recompute();
+                if (training.critic_fit) |*fit| {
+                    // The critic's targets come from this replay, before the policy moves.
+                    try learner.fillCriticRows(training, fit);
+                }
+                try training.policy_graph.backward(training.loss);
+                try training.policy_optimizer.step(&training.policy_graph);
+                try learner.slow_policy.params.follow(learner.policy.params, 1 - learner.options.slow_average);
+                if (training.critic_fit) |*fit| {
+                    try fit.graph.recompute();
+                    try fit.graph.backward(fit.loss);
+                    try fit.optimizer.step(&fit.graph);
+                }
+                learner.continueSlots(training);
+                learner.steps_taken += 1;
+            }
+        }
+
+        /// A sampler for `rows` motions at once, reading the policy's slow average (`Options.slow_average`) as
+        /// training leaves it. Memory: `allocator`.
+        pub fn sampler(
+            learner: *const Self,
+            allocator: Allocator,
+            rows: usize,
+        ) Error!Sampler {
+            const graph: *Graph(T) = try allocator.create(Graph(T));
+            graph.* = Graph(T).init(allocator);
+            const input: Tensor(T) = try .alloc(allocator, &.{ rows, learner.policyInputWidth() });
+            const bound: []Var = try learner.slow_policy.params.bind(graph, .frozen, allocator);
+            const actions: Var = try learner.policy.apply(graph, bound, try graph.constant(input));
+            return .{
+                .learner = learner,
+                .allocator = allocator,
+                .graph = graph,
+                .input = input,
+                .actions = actions,
+                .points = try Tensor(T).alloc(allocator, &.{ rows, learner.chunkWidth() }),
+                .last_prediction = try Tensor(T).alloc(allocator, &.{ rows, learner.chunkWidth() }),
+                .times = try allocator.alloc(T, learner.options.chunk_decisions),
+                .rows = rows,
+            };
+        }
+
+        /// The policy at inference for `rows` motions at once - DynaFlow+'s ONE sampler (the plan's F4): tracking and
+        /// generation are two of its settings, and what comes after them (DF0b) are more.
+        pub const Sampler = struct {
+            learner: *const Self,
+            allocator: Allocator,
+            /// The policy's slow average on its own graph, over the live tensors: [rows, policy input] to [rows, 2 H].
+            graph: *Graph(T),
+            input: Tensor(T),
+            actions: Var,
+            /// [rows, chunk]: each row's point on its flow, from the start to the clean chunk.
+            points: Tensor(T),
+            /// [rows, chunk]: each row's last prediction X1_hat, the physics' rollout of the last actions - kept for
+            /// the warm starts and the surprise that come after (DF0b).
+            last_prediction: Tensor(T),
+            /// The flow times of one chunk's decisions (F1).
+            times: []T,
+            rows: usize,
+
+            /// Where a chunk's flow starts.
+            pub const Start = enum {
+                /// Fresh noise at flow time 0: GENERATION.
+                noise,
+                /// The reference's chunk, noised to the start time: TRACKING, at 0.99.
+                reference,
+            };
+
+            pub const Settings = struct {
+                start: Start = .noise,
+                /// The flow time the start stands at, every decision's (F1): 0 for noise, 0.99 to track.
+                start_time: T = 0,
+                /// K: equal Euler steps to t = 1. One step from 0.99 is tracking's single call.
+                euler_steps: usize = 5,
+                /// d, the step size the policy is told (F2): 0, the instantaneous flow, until the shortcut (DF0b).
+                jump: T = 0,
+            };
+
+            /// One chunk for every row, from its `states` and `conditions` rows (and its `references` row, to track):
+            /// the flow followed from the start to t = 1 in K Euler steps, each step's prediction the PHYSICS' rollout
+            /// of the policy's actions from the row's state, on a copy. The last step's actions into `out_actions` (H a
+            /// row): the chunk to play. Its rollout is then each row's point and `last_prediction`, exactly.
+            pub fn chunk(
+                flow: *Sampler,
+                states: []const World.State,
+                references: ?[]const T,
+                conditions: []const T,
+                settings: Settings,
+                noise_rng: Rng,
+                out_actions: [][2]T,
+            ) Error!void {
+                const learner: *const Self = flow.learner;
+                const decisions: usize = learner.options.chunk_decisions;
+                const chunk_width: usize = learner.chunkWidth();
+                const input_width: usize = learner.policyInputWidth();
+                const condition_width: usize = learner.conditionWidth();
+                const times_end: usize = chunk_width + time_feature_width * (decisions + 1);
+                // ---- THE START: fresh noise, or the reference noised to the start time ----
+                for (0..flow.rows * chunk_width) |index| {
+                    const noise: T = noise_rng.normal(T, @intCast(index));
+                    flow.points.data[index] = switch (settings.start) {
+                        .noise => noise,
+                        .reference => flowPathPoint(T, noise, references.?[index], settings.start_time),
+                    };
+                }
+                // ---- K EULER STEPS TO t = 1, each prediction the physics' own ----
+                const steps_float: T = @floatFromInt(settings.euler_steps);
+                const time_left: T = 1 - settings.start_time;
+                for (0..settings.euler_steps) |euler_step| {
+                    const steps_done: T = @floatFromInt(euler_step);
+                    const t_from: T = settings.start_time + time_left * steps_done / steps_float;
+                    const next_time: T = settings.start_time + time_left * (steps_done + 1) / steps_float;
+                    const is_last_step: bool = euler_step + 1 == settings.euler_steps;
+                    const t_to: T = if (is_last_step) 1 else next_time;
+                    @memset(flow.times, t_from);
+                    for (0..flow.rows) |row| {
+                        const input_row: []T = flow.input.data[row * input_width ..][0..input_width];
+                        @memcpy(input_row[0..chunk_width], flow.points.data[row * chunk_width ..][0..chunk_width]);
+                        fillFlowTimes(flow.times, settings.jump, input_row[chunk_width..times_end]);
+                        const condition_row: []const T = conditions[row * condition_width ..][0..condition_width];
+                        @memcpy(input_row[times_end..][0..condition_width], condition_row);
+                        writeState(states[row], input_row[times_end + condition_width ..][0..state_width]);
+                    }
+                    try flow.graph.recompute();
+                    const actions: []const T = flow.graph.valueOf(flow.actions).data;
+                    for (0..flow.rows) |row| {
+                        // X1_hat: the row's chunk played on a COPY of its state.
+                        var state: World.State = states[row];
+                        const prediction: []T = flow.last_prediction.data[row * chunk_width ..][0..chunk_width];
+                        for (0..decisions) |offset| {
+                            const acceleration: [2]T = actions[(row * decisions + offset) * action_width ..][0..2].*;
+                            state = World.step(state, acceleration);
+                            writeState(state, prediction[state_width * offset ..][0..state_width]);
+                            out_actions[row * decisions + offset] = acceleration;
+                        }
+                        const points: []T = flow.points.data[row * chunk_width ..][0..chunk_width];
+                        for (points, prediction) |*point, predicted| {
+                            point.* = xPredictionStep(T, point.*, predicted, t_from, t_to);
+                        }
+                    }
+                }
+            }
+
+            /// Whole motions of `decisions` decisions, chunk after chunk: row r starts at the takes' start, reads take
+            /// `ways[r]` as its reference and its keypoint (shown or not), and plays every chunk `chunk` gives it. The
+            /// position after each decision into `out_positions` [rows x decisions], decision 1's first.
+            pub fn motions(
+                flow: *Sampler,
+                ways: []const World.Way,
+                decisions: usize,
+                settings: Settings,
+                keypoint_shown: bool,
+                noise_rng: Rng,
+                out_positions: [][2]T,
+            ) Error!void {
+                const learner: *const Self = flow.learner;
+                const chunk_decisions: usize = learner.options.chunk_decisions;
+                const chunk_width: usize = learner.chunkWidth();
+                const condition_width: usize = learner.conditionWidth();
+                const states: []World.State = try flow.allocator.alloc(World.State, flow.rows);
+                const references: []T = try flow.allocator.alloc(T, flow.rows * chunk_width);
+                const conditions: []T = try flow.allocator.alloc(T, flow.rows * condition_width);
+                const actions: [][2]T = try flow.allocator.alloc([2]T, flow.rows * chunk_decisions);
+                for (states, ways) |*state, way| {
+                    state.* = World.take(way, 0);
+                }
+                var played: usize = 0;
+                var chunk_index: u32 = 0;
+                while (played < decisions) : (chunk_index += 1) {
+                    for (ways, 0..) |way, row| {
+                        learner.fillReferenceChunk(way, played, references[row * chunk_width ..][0..chunk_width]);
+                        const condition_row: []T = conditions[row * condition_width ..][0..condition_width];
+                        learner.fillCondition(way, played, keypoint_shown, condition_row);
+                    }
+                    try flow.chunk(states, references, conditions, settings, noise_rng.split(chunk_index), actions);
+                    const chunk_end: usize = @min(played + chunk_decisions, decisions);
+                    for (played..chunk_end) |decision| {
+                        const offset: usize = decision - played;
+                        for (states, 0..) |*state, row| {
+                            state.* = World.step(state.*, actions[row * chunk_decisions + offset]);
+                            out_positions[row * decisions + decision] = state.position;
+                        }
+                    }
+                    played = chunk_end;
+                }
+            }
+        };
+
+        /// A slot back at the takes' start, on a way drawn at `index` of `rng`.
+        fn restartedSlot(rng: Rng, index: u32) Slot {
+            const goes_left: bool = rng.bits(index) & 1 == 0;
+            const way: World.Way = if (goes_left) .left else .right;
+            return .{ .way = way, .decision = 0, .state = World.take(way, 0) };
+        }
+
+        /// A chunk's numbers: H decisions' states.
+        fn chunkWidth(learner: Self) usize {
+            return state_width * learner.options.chunk_decisions;
+        }
+
+        /// The condition's numbers: the point's position at each time ahead, then the mask.
+        fn conditionWidth(learner: Self) usize {
+            return 2 * learner.options.keypoint_times_ahead.len + 1;
+        }
+
+        /// The policy's input row: [X_t | a flow time per decision (F1) | the step size d (F2) | the condition | the
+        /// state] - the plan's 5.3, without the action before (the toy has no action filter).
+        fn policyInputWidth(learner: Self) usize {
+            const flow_time_numbers: usize = time_feature_width * (learner.options.chunk_decisions + 1);
+            return learner.chunkWidth() + flow_time_numbers + learner.conditionWidth() + state_width;
+        }
+
+        /// The critic's input row: [the reference's chunk ahead | the keypoint, shown | the state] - what the policy
+        /// reads, with the noise gone (the plan's D8).
+        fn criticInputWidth(learner: Self) usize {
+            return learner.chunkWidth() + learner.conditionWidth() + state_width;
+        }
+
+        /// The decisions of a training window: n chunks of H.
+        fn windowDecisions(learner: Self) usize {
+            return learner.options.window_chunks * learner.options.chunk_decisions;
+        }
+
+        /// `state` as a chunk's four numbers: position, then velocity.
+        fn writeState(state: World.State, out: *[state_width]T) void {
+            out.* = .{ state.position[0], state.position[1], state.velocity[0], state.velocity[1] };
+        }
+
+        /// The take's chunk after `decision` - its states at decisions decision + 1 .. decision + H - into `out`.
+        fn fillReferenceChunk(
+            learner: Self,
+            way: World.Way,
+            decision: usize,
+            out: []T,
+        ) void {
+            for (0..learner.options.chunk_decisions) |offset| {
+                writeState(World.take(way, decision + offset + 1), out[state_width * offset ..][0..state_width]);
+            }
+        }
+
+        /// The condition at `decision`: the take's position at each time ahead, then the mask - all zero when the
+        /// keypoint is hidden (c = (m y, m), the paper's).
+        fn fillCondition(
+            learner: Self,
+            way: World.Way,
+            decision: usize,
+            keypoint_shown: bool,
+            out: []T,
+        ) void {
+            const mask: T = if (keypoint_shown) 1 else 0;
+            for (learner.options.keypoint_times_ahead, 0..) |ahead, index| {
+                const keypoint: World.State = World.take(way, decision + ahead);
+                out[2 * index] = mask * keypoint.position[0];
+                out[2 * index + 1] = mask * keypoint.position[1];
+            }
+            out[out.len - 1] = mask;
+        }
+
+        /// The flow-time columns of the policy's row: one flow time per decision (F1), then the step size d (F2).
+        fn fillFlowTimes(times: []const T, jump: T, out: []T) void {
+            for (times, 0..) |time, decision| {
+                flowTimeFeatures(T, time, out[time_feature_width * decision ..][0..time_feature_width]);
+            }
+            flowTimeFeatures(T, jump, out[time_feature_width * times.len ..][0..time_feature_width]);
+        }
+
+        /// What the critic reads beside the state at `decision`: the take's chunk after it and its keypoint, shown.
+        fn fillCriticContext(
+            learner: Self,
+            way: World.Way,
+            decision: usize,
+            out: []T,
+        ) void {
+            const chunk_width: usize = learner.chunkWidth();
+            learner.fillReferenceChunk(way, decision, out[0..chunk_width]);
+            learner.fillCondition(way, decision, true, out[chunk_width..]);
+        }
+
+        /// The training graphs, built once (`Training`).
+        fn buildTraining(learner: *Self) Error!*Training {
+            const allocator: Allocator = learner.allocator;
+            const options: Options = learner.options;
+            const batch: usize = options.batch;
+            const chunk_decisions: usize = options.chunk_decisions;
+            const decisions: usize = learner.windowDecisions();
+            const context_width: usize = learner.policyInputWidth() - state_width;
+            const critic_context_width: usize = learner.criticInputWidth() - state_width;
+            const decision_seconds: T = World.decision_seconds;
+            const training: *Training = try allocator.create(Training);
+            // The whole struct first, every allocation in it; what the graphs hand back is filled in below.
+            training.* = .{
+                .policy_graph = Graph(T).init(allocator),
+                .start_position = try Tensor(T).alloc(allocator, &.{ batch, 2 }),
+                .start_velocity = try Tensor(T).alloc(allocator, &.{ batch, 2 }),
+                .chunk_inputs = try allocator.alloc(Tensor(T), options.window_chunks),
+                .cost_targets = try allocator.alloc(Tensor(T), decisions),
+                .critic_contexts = try allocator.alloc(Tensor(T), decisions + 1),
+                .positions = try allocator.alloc(Var, decisions + 1),
+                .velocities = try allocator.alloc(Var, decisions + 1),
+                .chunk_actions = try allocator.alloc(Var, options.window_chunks),
+                .costs = try allocator.alloc(Var, decisions),
+                .values = try allocator.alloc(Var, decisions + 1),
+                .window_returns = undefined,
+                .loss = undefined,
+                .policy_optimizer = undefined,
+                .critic_fit = null,
+                .slot_costs = try allocator.alloc(T, decisions),
+                .slot_values = try allocator.alloc(T, decisions + 1),
+                .no_endings = try allocator.alloc(T, decisions),
+                .slot_advantages = try allocator.alloc(T, decisions),
+                .slot_returns = try allocator.alloc(T, decisions),
+                .reference_scratch = try allocator.alloc(T, learner.chunkWidth()),
+                .time_scratch = try allocator.alloc(T, chunk_decisions),
+            };
+            @memset(training.no_endings, 0);
+            for (training.chunk_inputs) |*chunk_input| {
+                chunk_input.* = try Tensor(T).alloc(allocator, &.{ batch, context_width });
+            }
+            for (training.cost_targets) |*cost_target| {
+                cost_target.* = try Tensor(T).alloc(allocator, &.{ batch, state_width });
+            }
+            for (training.critic_contexts) |*context| {
+                context.* = try Tensor(T).alloc(allocator, &.{ batch, critic_context_width });
+            }
+
+            // ---- THE WINDOW ON THE POLICY's GRAPH ----
+            const graph: *Graph(T) = &training.policy_graph;
+            const policy_bound: []Var = try learner.policy.params.bind(graph, .trained, allocator);
+            // The critic as constants over its live weights: read at every replay, never trained here - but the
+            // value's gradient with respect to the STATE flows back through the physics into the actions.
+            const critic_frozen: []const Var = if (options.bootstraps_value)
+                try learner.critic.params.bind(graph, .frozen, allocator)
+            else
+                &.{};
+            training.positions[0] = try graph.constant(training.start_position);
+            training.velocities[0] = try graph.constant(training.start_velocity);
+            // Without bootstrapping, one constant 0 is every state's value.
+            const zero_values: Tensor(T) = try .alloc(allocator, &.{ batch, 1 });
+            @memset(zero_values.data, 0);
+            const zero_value: Var = try graph.constant(zero_values);
+            training.values[0] = if (options.bootstraps_value)
+                try learner.criticValue(graph, critic_frozen, training, 0)
+            else
+                zero_value;
+            for (0..options.window_chunks) |chunk_index| {
+                const chunk_start: usize = chunk_index * chunk_decisions;
+                const context: Var = try graph.constant(training.chunk_inputs[chunk_index]);
+                const chunk_position: Var = training.positions[chunk_start];
+                const state: Var = try graph.concat(chunk_position, training.velocities[chunk_start], 1);
+                const policy_input: Var = try graph.concat(context, state, 1);
+                // Every chunk's actions take the window's gradient - the plan's D6. (The paper's form, the later
+                // chunks' actions held as constants, is the Geno learner's ablation, DF9.)
+                const actions: Var = try learner.policy.apply(graph, policy_bound, policy_input);
+                training.chunk_actions[chunk_index] = actions;
+                for (0..chunk_decisions) |offset| {
+                    const decision: usize = chunk_start + offset;
+                    // The physics on the graph, the step `World.step` takes, so the gradient runs back through it.
+                    const acceleration: Var = try graph.slice(actions, 1, action_width * offset, action_width);
+                    const velocity_change: Var = try graph.scale(acceleration, decision_seconds);
+                    const velocity: Var = try graph.add(training.velocities[decision], velocity_change);
+                    const position_change: Var = try graph.scale(velocity, decision_seconds);
+                    const position: Var = try graph.add(training.positions[decision], position_change);
+                    training.positions[decision + 1] = position;
+                    training.velocities[decision + 1] = velocity;
+                    // The decision's cost: the weighted squared distance from the state reached to the one its target
+                    // wants (F3), and the action's size.
+                    const target: Var = try graph.constant(training.cost_targets[decision]);
+                    const position_error: Var = try graph.sub(position, try graph.slice(target, 1, 0, 2));
+                    const velocity_error: Var = try graph.sub(velocity, try graph.slice(target, 1, 2, 2));
+                    const position_cost: Var = try graph.squaredRowNorm(position_error);
+                    const velocity_cost: Var = try graph.scale(
+                        try graph.squaredRowNorm(velocity_error),
+                        options.velocity_weight,
+                    );
+                    const action_size: Var = try graph.squaredRowNorm(acceleration);
+                    const action_cost: Var = try graph.scale(action_size, options.action_weight);
+                    training.costs[decision] = try graph.add(try graph.add(position_cost, velocity_cost), action_cost);
+                    training.values[decision + 1] = if (options.bootstraps_value)
+                        try learner.criticValue(graph, critic_frozen, training, decision + 1)
+                    else
+                        zero_value;
+                }
+            }
+            // THE LAMBDA-RETURN (the paper's eq. 2), walked back from the window's end: G_N = V_N, and
+            // G_k = l_k + gamma ((1 - lambda) V_(k+1) + lambda G_(k+1)). The policy minimises G_0, the windows' mean.
+            var lambda_return: Var = training.values[decisions];
+            var decision: usize = decisions;
+            while (decision > 0) {
+                decision -= 1;
+                const bootstrap: Var = try graph.scale(training.values[decision + 1], 1 - options.lambda);
+                const continued: Var = try graph.scale(lambda_return, options.lambda);
+                const beyond: Var = try graph.scale(try graph.add(bootstrap, continued), options.discount);
+                lambda_return = try graph.add(training.costs[decision], beyond);
+            }
+            training.window_returns = lambda_return;
+            training.loss = try graph.reduceRows(try graph.transpose(lambda_return), .mean);
+            const policy_adam: Optimizer(T).Kind = .{ .adam = .{ .rate = options.policy_rate } };
+            training.policy_optimizer = try Optimizer(T).init(allocator, graph, policy_bound, policy_adam);
+            training.critic_fit = if (options.bootstraps_value) try learner.buildCriticFit() else null;
+            return training;
+        }
+
+        /// The critic's own graph (`CriticFit`): V at every state of every window but the last, against its target.
+        fn buildCriticFit(learner: *Self) Error!CriticFit {
+            const allocator: Allocator = learner.allocator;
+            const fit_rows: usize = learner.options.batch * learner.windowDecisions();
+            var fit: CriticFit = .{
+                .graph = Graph(T).init(allocator),
+                .rows = try Tensor(T).alloc(allocator, &.{ fit_rows, learner.criticInputWidth() }),
+                .targets = try Tensor(T).alloc(allocator, &.{ fit_rows, 1 }),
+                .loss = undefined,
+                .optimizer = undefined,
+            };
+            const bound: []Var = try learner.critic.params.bind(&fit.graph, .trained, allocator);
+            const input: Var = try fit.graph.constant(fit.rows);
+            const predicted: Var = try fit.graph.softplus(try learner.critic.apply(&fit.graph, bound, input));
+            fit.loss = try fit.graph.mseLoss(predicted, try fit.graph.constant(fit.targets));
+            const adam: Optimizer(T).Kind = .{ .adam = .{ .rate = learner.options.critic_rate } };
+            fit.optimizer = try Optimizer(T).init(allocator, &fit.graph, bound, adam);
+            return fit;
+        }
+
+        /// The frozen critic's value on the policy's graph at the window's state `decision`, read from [its context |
+        /// the state] and floored at 0 (`CriticFit`).
+        fn criticValue(
+            learner: Self,
+            graph: *Graph(T),
+            critic_frozen: []const Var,
+            training: *const Training,
+            decision: usize,
+        ) Error!Var {
+            const state: Var = try graph.concat(training.positions[decision], training.velocities[decision], 1);
+            const context: Var = try graph.constant(training.critic_contexts[decision]);
+            const critic_input: Var = try graph.concat(context, state, 1);
+            return graph.softplus(try learner.critic.apply(graph, critic_frozen, critic_input));
+        }
+
+        /// The step's window for every slot, into the policy graph's leaves: the slot's state; for each chunk, X_t -
+        /// a fresh noise moved the window's flow time of the way to the take's chunk - the flow times, d = 0 and the
+        /// condition; each decision's target, the take's state (F3); when the return bootstraps, the critic's context
+        /// at each state.
+        fn fillWindow(learner: *Self, training: *Training) void {
+            const options: Options = learner.options;
+            const chunk_decisions: usize = options.chunk_decisions;
+            const chunk_width: usize = learner.chunkWidth();
+            const context_width: usize = learner.policyInputWidth() - state_width;
+            const critic_context_width: usize = learner.criticInputWidth() - state_width;
+            const decisions: usize = learner.windowDecisions();
+            const times_end: usize = chunk_width + time_feature_width * (chunk_decisions + 1);
+            const step_rng: Rng = learner.rng.split(3).split(learner.steps_taken);
+            const time_rng: Rng = step_rng.split(@backingInt(Stream.flow_time));
+            const keypoint_rng: Rng = step_rng.split(@backingInt(Stream.keypoint));
+            const noise_rng: Rng = step_rng.split(@backingInt(Stream.noise));
+            for (learner.slots, 0..) |slot, row| {
+                const row_index: u32 = @intCast(row);
+                // One flow time and one mask for the whole window (the paper's shared t).
+                const flow_time: T = options.flow_time_draw.draw(time_rng, row_index);
+                const keypoint_shown: bool = keypoint_rng.unitFloat(T, row_index) >= options.keypoint_drop;
+                training.start_position.data[2 * row ..][0..2].* = slot.state.position;
+                training.start_velocity.data[2 * row ..][0..2].* = slot.state.velocity;
+                @memset(training.time_scratch, flow_time);
+                for (training.chunk_inputs, 0..) |chunk_input, chunk_index| {
+                    const chunk_start: usize = slot.decision + chunk_index * chunk_decisions;
+                    const input_row: []T = chunk_input.data[row * context_width ..][0..context_width];
+                    learner.fillReferenceChunk(slot.way, chunk_start, training.reference_scratch);
+                    for (training.reference_scratch, 0..) |clean, component| {
+                        const chunk_number: usize = row * options.window_chunks + chunk_index;
+                        const noise_index: usize = chunk_number * chunk_width + component;
+                        const noise: T = noise_rng.normal(T, @intCast(noise_index));
+                        input_row[component] = flowPathPoint(T, noise, clean, flow_time);
+                    }
+                    fillFlowTimes(training.time_scratch, 0, input_row[chunk_width..times_end]);
+                    learner.fillCondition(slot.way, chunk_start, keypoint_shown, input_row[times_end..]);
+                }
+                for (training.cost_targets, 0..) |cost_target, decision| {
+                    const target: World.State = World.take(slot.way, slot.decision + decision + 1);
+                    writeState(target, cost_target.data[row * state_width ..][0..state_width]);
+                }
+                if (options.bootstraps_value) {
+                    for (0..decisions + 1) |decision| {
+                        const context_row: []T = training.critic_contexts[decision].data[row * critic_context_width ..];
+                        const context: []T = context_row[0..critic_context_width];
+                        learner.fillCriticContext(slot.way, slot.decision + decision, context);
+                    }
+                }
+            }
+        }
+
+        /// The critic's rows and targets from the replayed window, into `fit`'s leaves: at each state of each window
+        /// but the last, [its context | the state reached], and the lambda-return there - generalised advantage
+        /// estimation's return, the costs in the rewards' place: the same G_k the policy's graph folds.
+        fn fillCriticRows(
+            learner: *Self,
+            training: *Training,
+            fit: *CriticFit,
+        ) Error!void {
+            const options: Options = learner.options;
+            const decisions: usize = learner.windowDecisions();
+            const critic_width: usize = learner.criticInputWidth();
+            const critic_context_width: usize = critic_width - state_width;
+            const graph: *const Graph(T) = &training.policy_graph;
+            for (0..options.batch) |row| {
+                for (training.slot_costs, 0..) |*cost, decision| {
+                    cost.* = graph.valueOf(training.costs[decision]).data[row];
+                }
+                for (training.slot_values, 0..) |*value, decision| {
+                    value.* = graph.valueOf(training.values[decision]).data[row];
+                }
+                try generalizedAdvantage(
+                    T,
+                    training.slot_costs,
+                    training.slot_values[0..decisions],
+                    training.slot_values[1..],
+                    training.no_endings,
+                    training.no_endings,
+                    options.discount,
+                    options.lambda,
+                    training.slot_advantages,
+                    training.slot_returns,
+                );
+                for (0..decisions) |decision| {
+                    const critic_row: usize = row * decisions + decision;
+                    const row_out: []T = fit.rows.data[critic_row * critic_width ..][0..critic_width];
+                    const context: []const T = training.critic_contexts[decision].data[row * critic_context_width ..];
+                    @memcpy(row_out[0..critic_context_width], context[0..critic_context_width]);
+                    const position: []const T = graph.valueOf(training.positions[decision]).data[2 * row ..][0..2];
+                    const velocity: []const T = graph.valueOf(training.velocities[decision]).data[2 * row ..][0..2];
+                    @memcpy(row_out[critic_context_width..][0..2], position);
+                    @memcpy(row_out[critic_context_width + 2 ..][0..2], velocity);
+                    fit.targets.data[critic_row] = training.slot_returns[decision];
+                }
+            }
+        }
+
+        /// WINDOW CONTINUATION: every slot moves to where its window ended, and one past its take's end starts again
+        /// at the takes' start, on a way drawn afresh.
+        fn continueSlots(learner: *Self, training: *const Training) void {
+            const decisions: usize = learner.windowDecisions();
+            const graph: *const Graph(T) = &training.policy_graph;
+            const way_rng: Rng = learner.rng.split(3).split(learner.steps_taken).split(@backingInt(Stream.way));
+            const end_positions: []const T = graph.valueOf(training.positions[decisions]).data;
+            const end_velocities: []const T = graph.valueOf(training.velocities[decisions]).data;
+            for (learner.slots, 0..) |*slot, row| {
+                slot.decision += decisions;
+                slot.state = .{
+                    .position = end_positions[2 * row ..][0..2].*,
+                    .velocity = end_velocities[2 * row ..][0..2].*,
+                };
+                const wanted: [2]T = World.take(slot.way, slot.decision).position;
+                const error_x: T = slot.state.position[0] - wanted[0];
+                const error_y: T = slot.state.position[1] - wanted[1];
+                const distance: T = @sqrt(error_x * error_x + error_y * error_y);
+                const is_past_take: bool = slot.decision >= World.take_decisions;
+                const is_terminated: bool = distance > learner.options.terminal_distance;
+                if (is_past_take or is_terminated) {
+                    slot.* = restartedSlot(way_rng, @intCast(row));
+                }
+            }
         }
     };
 }
@@ -12308,4 +13218,347 @@ test "zimrrl: an FPO step lowers the loss of an action that did well, and raises
     const new_losses: []const f64 = new_graph.valueOf(new_var).data;
     try expect(new_losses[0] < old_losses[0]);
     try expect(new_losses[1] > old_losses[1]);
+}
+
+// ---- DynaFlow+ on the toy (R01's DiscDetour, R11) -------------------------------------------------------------------
+
+/// Whether the long simulations and learning curves run (`-Dslow-tests`), as a value the compiler does not fold, so a
+/// test gated on it is compiled on every run (`test_report.requested` says why). Read here and not from
+/// `test_report.zig`: that file is the robot module's, and a file belongs to one module.
+fn slowTestsRequested() bool {
+    return @hasDecl(build_options, "slow_tests") and build_options.slow_tests;
+}
+
+/// A measurement's line, printed under `-Dtest-report` only (`test_report.print`, for this file - see
+/// `slowTestsRequested` for why it cannot import that one).
+fn reportLine(comptime format: []const u8, args: anytype) void {
+    const is_asked: bool = @hasDecl(build_options, "test_report") and build_options.test_report;
+    if (is_asked) {
+        // lint:off debug-print: a measurement asked for with -Dtest-report, as `test_report.print` prints it.
+        std.debug.print(format, args);
+    }
+}
+
+test "zimrrl DiscDetour: each take is what step makes of its own accelerations, from one start, round the disc" {
+    const World = DiscDetour(f64);
+    for ([_]World.Way{ .left, .right }) |way| {
+        // Both ways start at rest at (-1, 0): one state, two futures.
+        const start: World.State = World.take(way, 0);
+        try expectEqual([2]f64{ -1, 0 }, start.position);
+        try expectEqual([2]f64{ 0, 0 }, start.velocity);
+        // The take's accelerations - each velocity's change over a decision - played by `step` from the start, past
+        // the take's end, give the take back.
+        var state: World.State = start;
+        var nearest_to_centre: f64 = inf(f64);
+        for (0..World.take_decisions + 3) |decision| {
+            const now: World.State = World.take(way, decision);
+            const next: World.State = World.take(way, decision + 1);
+            const acceleration: [2]f64 = .{
+                (next.velocity[0] - now.velocity[0]) / World.decision_seconds,
+                (next.velocity[1] - now.velocity[1]) / World.decision_seconds,
+            };
+            state = World.step(state, acceleration);
+            for (0..2) |axis| {
+                try expectApproxEqAbs(next.position[axis], state.position[axis], 1e-12);
+                try expectApproxEqAbs(next.velocity[axis], state.velocity[axis], 1e-12);
+            }
+            const distance_to_centre: f64 = @sqrt(state.position[0] * state.position[0] +
+                state.position[1] * state.position[1]);
+            nearest_to_centre = @min(nearest_to_centre, distance_to_centre);
+        }
+        // Round the disc, 0.2 clear at the closest (the apex, at the midpoint).
+        try expectApproxEqAbs(World.disc_radius + 0.2, nearest_to_centre, 1e-12);
+        // At (1, 0) after the last decision, and still.
+        const held: World.State = World.take(way, World.take_decisions + 5);
+        try expectApproxEqAbs(@as(f64, 1), held.position[0], 1e-12);
+        try expectApproxEqAbs(@as(f64, 0), held.position[1], 1e-12);
+        try expectEqual([2]f64{ 0, 0 }, held.velocity);
+    }
+    // The two ways' average at the midpoint is the disc's centre: the mean is the way not to go.
+    const midpoint: usize = World.take_decisions / 2;
+    const left_mid: [2]f64 = World.take(.left, midpoint).position;
+    const right_mid: [2]f64 = World.take(.right, midpoint).position;
+    try expectApproxEqAbs(@as(f64, 0), (left_mid[0] + right_mid[0]) / 2, 1e-12);
+    try expectApproxEqAbs(@as(f64, 0), (left_mid[1] + right_mid[1]) / 2, 1e-12);
+    try expectApproxEqAbs(World.apex, left_mid[1], 1e-12);
+}
+
+/// A small toy learner for the fast tests, its training graphs built, and three slots set apart: one at the takes'
+/// start, one off its take mid-way, one whose window runs past its take's end.
+fn smallToy(arena: Allocator, chunk_decisions: usize) !DynaFlowToy(f64) {
+    const World = DiscDetour(f64);
+    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(5), .{
+        .chunk_decisions = chunk_decisions,
+        .batch = 3,
+        .policy_hidden = 6,
+        .critic_hidden = 5,
+    });
+    learner.slots[1] = .{
+        .way = .right,
+        .decision = 6,
+        .state = .{ .position = .{ -0.5, -0.3 }, .velocity = .{ 1.0, -0.4 } },
+    };
+    learner.slots[2] = .{ .way = .left, .decision = 17, .state = World.take(.left, 17) };
+    learner.training = try learner.buildTraining();
+    return learner;
+}
+
+test "zimrrl DynaFlowToy: the window on the graph is the world's physics, and its lambda-return is GAE's return" {
+    const World = DiscDetour(f64);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learner: DynaFlowToy(f64) = try smallToy(arena, 4);
+    const training: *DynaFlowToy(f64).Training = learner.training.?;
+    const fit: *DynaFlowToy(f64).CriticFit = &training.critic_fit.?;
+    learner.fillWindow(training);
+    try training.policy_graph.recompute();
+    try learner.fillCriticRows(training, fit);
+    const graph: *const Graph(f64) = &training.policy_graph;
+    const options = learner.options;
+    const decisions: usize = learner.windowDecisions();
+    for (learner.slots, 0..) |slot, row| {
+        // The graph's states are `World.step` playing the graph's own actions from the slot's state; its costs, the
+        // weighted squared distances to the take's states, and the actions' sizes.
+        var state: World.State = slot.state;
+        for (0..decisions) |decision| {
+            const chunk_index: usize = decision / options.chunk_decisions;
+            const offset: usize = decision % options.chunk_decisions;
+            const actions: []const f64 = graph.valueOf(training.chunk_actions[chunk_index]).data;
+            const acceleration: [2]f64 = actions[(row * options.chunk_decisions + offset) * 2 ..][0..2].*;
+            state = World.step(state, acceleration);
+            const graph_position: []const f64 = graph.valueOf(training.positions[decision + 1]).data[2 * row ..];
+            const graph_velocity: []const f64 = graph.valueOf(training.velocities[decision + 1]).data[2 * row ..];
+            try expectApproxEqAbs(state.position[0], graph_position[0], 1e-12);
+            try expectApproxEqAbs(state.position[1], graph_position[1], 1e-12);
+            try expectApproxEqAbs(state.velocity[0], graph_velocity[0], 1e-12);
+            try expectApproxEqAbs(state.velocity[1], graph_velocity[1], 1e-12);
+            const target: World.State = World.take(slot.way, slot.decision + decision + 1);
+            var cost: f64 = 0;
+            for (0..2) |axis| {
+                const position_error: f64 = state.position[axis] - target.position[axis];
+                const velocity_error: f64 = state.velocity[axis] - target.velocity[axis];
+                cost += position_error * position_error + options.velocity_weight * velocity_error * velocity_error;
+                cost += options.action_weight * acceleration[axis] * acceleration[axis];
+            }
+            try expectApproxEqAbs(cost, graph.valueOf(training.costs[decision]).data[row], 1e-12);
+        }
+        // G_0 folded on the graph is the return generalised advantage estimation gives the critic as its target.
+        const folded: f64 = graph.valueOf(training.window_returns).data[row];
+        try expectApproxEqAbs(fit.targets.data[row * decisions], folded, 1e-12);
+    }
+}
+
+test "zimrrl DynaFlowToy: the window's gradient is its lambda-return's finite difference, through physics and critic" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learner: DynaFlowToy(f64) = try smallToy(arena, 2);
+    const training: *DynaFlowToy(f64).Training = learner.training.?;
+    learner.fillWindow(training);
+    const graph: *Graph(f64) = &training.policy_graph;
+    try graph.recompute();
+    try graph.backward(training.loss);
+    // Every policy tensor, a few entries each: the gradient on the tape against the loss's central difference with
+    // the leaves held still - so the critic's value at the states the actions reach is in it too.
+    const step_size: f64 = 1e-6;
+    for (training.policy_optimizer.params) |parameter| {
+        const values: []f64 = graph.valueOf(parameter).data;
+        const gradient_values: []const f64 = (try graph.gradOf(parameter)).data;
+        const stride: usize = @max(1, values.len / 4);
+        var index: usize = 0;
+        while (index < values.len) : (index += stride) {
+            const original: f64 = values[index];
+            values[index] = original + step_size;
+            try graph.recompute();
+            const loss_above: f64 = graph.valueOf(training.loss).data[0];
+            values[index] = original - step_size;
+            try graph.recompute();
+            const loss_below: f64 = graph.valueOf(training.loss).data[0];
+            values[index] = original;
+            const difference: f64 = (loss_above - loss_below) / (2 * step_size);
+            const allowed_error: f64 = 1e-7 + 1e-5 * @abs(difference);
+            try expectApproxEqAbs(difference, gradient_values[index], allowed_error);
+        }
+    }
+}
+
+test "zimrrl DynaFlowToy sampler: the chunk to play is the one predicted, and the flow lands on it exactly" {
+    const World = DiscDetour(f64);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learner: DynaFlowToy(f64) = try smallToy(arena, 4);
+    const rows: usize = 3;
+    var flow: DynaFlowToy(f64).Sampler = try learner.sampler(arena, rows);
+    const ways = [_]World.Way{ .left, .right, .left };
+    const states = [_]World.State{
+        World.take(.left, 0),
+        World.take(.right, 7),
+        .{ .position = .{ 0.2, 0.9 }, .velocity = .{ 0.5, -0.1 } },
+    };
+    const chunk_width: usize = learner.chunkWidth();
+    const condition_width: usize = learner.conditionWidth();
+    const references: []f64 = try arena.alloc(f64, rows * chunk_width);
+    const conditions: []f64 = try arena.alloc(f64, rows * condition_width);
+    for (ways, 0..) |way, row| {
+        learner.fillReferenceChunk(way, 3, references[row * chunk_width ..][0..chunk_width]);
+        learner.fillCondition(way, 3, row != 1, conditions[row * condition_width ..][0..condition_width]);
+    }
+    const actions: [][2]f64 = try arena.alloc([2]f64, rows * learner.options.chunk_decisions);
+    const Settings = DynaFlowToy(f64).Sampler.Settings;
+    const all_settings = [_]Settings{
+        .{},
+        .{ .start = .reference, .start_time = 0.99, .euler_steps = 1 },
+        .{ .start = .reference, .start_time = 0.4, .euler_steps = 3 },
+    };
+    for (all_settings, 0..) |settings, settings_index| {
+        try flow.chunk(&states, references, conditions, settings, Rng.init(@intCast(settings_index)), actions);
+        for (states, 0..) |start, row| {
+            // The actions handed back, played by `step` from the row's state, are the last prediction, bit for bit -
+            // and the flow's point has landed on it.
+            var state: World.State = start;
+            for (0..learner.options.chunk_decisions) |offset| {
+                state = World.step(state, actions[row * learner.options.chunk_decisions + offset]);
+                const predicted: []const f64 = flow.last_prediction.data[row * chunk_width + 4 * offset ..][0..4];
+                try expectEqualSlices(f64, &.{ state.position[0], state.position[1] }, predicted[0..2]);
+                try expectEqualSlices(f64, &.{ state.velocity[0], state.velocity[1] }, predicted[2..4]);
+            }
+            const row_points: []const f64 = flow.points.data[row * chunk_width ..][0..chunk_width];
+            const row_prediction: []const f64 = flow.last_prediction.data[row * chunk_width ..][0..chunk_width];
+            try expectEqualSlices(f64, row_prediction, row_points);
+        }
+    }
+    // Tracking's single call read the reference noised to 0.99: in its input row, 0.01 noise + 0.99 the chunk.
+    try flow.chunk(&states, references, conditions, all_settings[1], Rng.init(9), actions);
+    const noise_rng: Rng = .init(9);
+    for (0..rows * chunk_width) |index| {
+        const row: usize = index / chunk_width;
+        const component: usize = index % chunk_width;
+        const expected: f64 = 0.01 * noise_rng.normal(f64, @intCast(index)) + 0.99 * references[index];
+        const read: f64 = flow.input.data[row * learner.policyInputWidth() + component];
+        try expectApproxEqAbs(expected, read, 1e-12);
+    }
+}
+
+/// What DF0 reads of a trained toy (src/notes/dynaflow_plan.md, section 6).
+const ToyMeasures = struct {
+    /// Each way's mean distance from its take over a whole take, tracked at t0 = 0.99 (left, right).
+    tracking_error: [2]f64,
+    /// Of 200 motions from noise in five Euler steps, keypoint hidden: those that FOLLOW each way - within 5 cm of its
+    /// take on average over the take (left, right). A motion that switches ways, or blurs between them, follows
+    /// neither.
+    generated_ways: [2]usize,
+    /// Of 200 motions from noise in ONE step - the posterior mean, chunk after chunk: those through the disc.
+    one_step_through_disc: usize,
+
+    /// Whether DF0's checks all hold: tracking within 2 cm either way; each way followed by at least 30% of the
+    /// motions from noise; nine in ten one-step motions through the disc, where neither way goes.
+    fn passes(measures: ToyMeasures) bool {
+        const tracks_both_ways: bool = measures.tracking_error[0] < 0.02 and measures.tracking_error[1] < 0.02;
+        const generates_both_ways: bool = measures.generated_ways[0] >= 60 and measures.generated_ways[1] >= 60;
+        const one_step_is_the_mean: bool = measures.one_step_through_disc >= 180;
+        return tracks_both_ways and generates_both_ways and one_step_is_the_mean;
+    }
+};
+
+/// The mean distance over a whole take of row `row`'s motion in `positions` (decision 1's position first) from take
+/// `way`.
+fn distanceFromTake(positions: []const [2]f64, row: usize, way: DiscDetour(f64).Way) f64 {
+    const World = DiscDetour(f64);
+    const decisions: usize = World.take_decisions;
+    var distance_total: f64 = 0;
+    for (0..decisions) |decision| {
+        const reached: [2]f64 = positions[row * decisions + decision];
+        const wanted: [2]f64 = World.take(way, decision + 1).position;
+        const error_x: f64 = reached[0] - wanted[0];
+        const error_y: f64 = reached[1] - wanted[1];
+        distance_total += @sqrt(error_x * error_x + error_y * error_y);
+    }
+    return distance_total / float64(decisions);
+}
+
+/// The toy's DF0 measures, from `learner`'s sampler.
+fn measureToy(arena: Allocator, learner: *const DynaFlowToy(f64)) !ToyMeasures {
+    const World = DiscDetour(f64);
+    const decisions: usize = World.take_decisions;
+    const samples: usize = 200;
+    var flow: DynaFlowToy(f64).Sampler = try learner.sampler(arena, samples);
+    const ways: []World.Way = try arena.alloc(World.Way, samples);
+    for (ways, 0..) |*way, row| {
+        way.* = if (row % 2 == 0) .left else .right;
+    }
+    const positions: [][2]f64 = try arena.alloc([2]f64, samples * decisions);
+    var measures: ToyMeasures = .{
+        .tracking_error = .{ 0, 0 },
+        .generated_ways = .{ 0, 0 },
+        .one_step_through_disc = 0,
+    };
+    // ---- TRACKING: the reference noised to 0.99, one call a chunk, the keypoint shown ----
+    const tracking: DynaFlowToy(f64).Sampler.Settings = .{ .start = .reference, .start_time = 0.99, .euler_steps = 1 };
+    try flow.motions(ways, decisions, tracking, true, Rng.init(1), positions);
+    const rows_a_way: f64 = @floatFromInt(samples / 2);
+    for (ways, 0..) |way, row| {
+        measures.tracking_error[@backingInt(way)] += distanceFromTake(positions, row, way) / rows_a_way;
+    }
+    // ---- GENERATION: fresh noise, five Euler steps, nothing asked - which way does each motion follow? ----
+    const follows_within: f64 = 0.05;
+    try flow.motions(ways, decisions, .{ .start = .noise, .euler_steps = 5 }, false, Rng.init(2), positions);
+    for (0..samples) |row| {
+        for ([_]World.Way{ .left, .right }) |way| {
+            if (distanceFromTake(positions, row, way) < follows_within) {
+                measures.generated_ways[@backingInt(way)] += 1;
+            }
+        }
+    }
+    // ---- ONE STEP: the policy's answer at t = 0 alone - the mean of the two ways, through the disc ----
+    const midpoint_index: usize = decisions / 2 - 1;
+    try flow.motions(ways, decisions, .{ .start = .noise, .euler_steps = 1 }, false, Rng.init(3), positions);
+    for (0..samples) |row| {
+        const height: f64 = positions[row * decisions + midpoint_index][1];
+        if (@abs(height) < World.disc_radius) {
+            measures.one_step_through_disc += 1;
+        }
+    }
+    return measures;
+}
+
+test "zimrrl DynaFlowToy (DF0): it tracks either way, generates both ways from noise, and one step gives the mean" {
+    if (!slowTestsRequested()) {
+        return error.SkipZigTest;
+    }
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(2612), .{});
+    // Trained in blocks and measured after each, stopping at the first measurement that passes every check (as the
+    // SuperTrack cartpole learners stop): the budget is the most the checks may take.
+    const block_steps: usize = 2000;
+    const most_steps: usize = 24000;
+    var measures: ToyMeasures = undefined;
+    while (true) {
+        try learner.train(block_steps);
+        measures = try measureToy(arena, &learner);
+        reportLine("DF0 @{d}: tracking error left {d:.4} right {d:.4} m; following the left way {d}, the right {d} " ++
+            "of 200 from noise; one step through the disc {d} of 200\n", .{
+            learner.steps_taken,
+            measures.tracking_error[0],
+            measures.tracking_error[1],
+            measures.generated_ways[0],
+            measures.generated_ways[1],
+            measures.one_step_through_disc,
+        });
+        const is_out_of_steps: bool = learner.steps_taken >= most_steps;
+        if (measures.passes() or is_out_of_steps) {
+            break;
+        }
+    }
+    // TRACKING: either way, within 2 cm on average over the take.
+    try expect(measures.tracking_error[0] < 0.02);
+    try expect(measures.tracking_error[1] < 0.02);
+    // GENERATION: each way followed by at least 30% of the motions.
+    try expect(measures.generated_ways[0] >= 60);
+    try expect(measures.generated_ways[1] >= 60);
+    // ONE STEP: the mean, through the disc.
+    try expect(measures.one_step_through_disc >= 180);
 }
