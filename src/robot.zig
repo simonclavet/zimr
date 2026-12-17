@@ -12237,6 +12237,99 @@ pub fn poseCommandTargets(
     }
 }
 
+/// THE SERVO's TARGETS OF A POSE COMMAND, BACKWARDS (`poseCommandTargets`): given the cotangent of each target along
+/// its tangent (`target_cotangent`, a number per dof - a ball's on its body's side, as `integratePos` turns it), that
+/// of the commands, into `out_command_cotangent` (`actionSize`, overwritten). A joint's target is its range's origin
+/// moved by its value, value = middle + half width x held command (`poseCommandTarget`), so lane by lane:
+///
+///     hinge, slide     target = origin + value           c-bar = half width x target-bar
+///     ball             target = origin exp(value)        c-bar = half width x J_r(value)' target-bar
+///
+/// as a tracker's offset turns its ball (`applyActionBackward`). A number its range holds at -1 or 1 - the command
+/// past it - passes nothing back: moved a little, it moves no target. The free root's target is the reference's, and
+/// its cotangent reaches no command. dynaflow_plan.md's DF2: the adjoint the policy that commands by pose learns
+/// through.
+pub fn poseCommandTargetsBackward(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    reach: f32,
+    commands: []const f32,
+    target_cotangent: []const f32,
+    out_command_cotangent: []f32,
+) void {
+    const sizes_match: bool = commands.len == actionSize(m) and out_command_cotangent.len == actionSize(m) and
+        target_cotangent.len == m.dof_count;
+    assertf(sizes_match, @src(), "poseCommandTargetsBackward: commands {d} and their cotangent {d} (want {d}), " ++
+        "the targets' cotangent {d} (wants {d})", .{
+        commands.len,
+        out_command_cotangent.len,
+        actionSize(m),
+        target_cotangent.len,
+        m.dof_count,
+    });
+    const root_dofs: usize = rootDofCount(m);
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
+        const first_dof: usize = m.joint_first_dof[joint];
+        const first_number: usize = first_dof - root_dofs;
+        const dof_count: usize = joint_type.dofCount();
+        var command_numbers: [4]f32 = @splat(0);
+        var target_bar_numbers: [4]f32 = @splat(0);
+        @memcpy(command_numbers[0..dof_count], commands[first_number..][0..dof_count]);
+        @memcpy(target_bar_numbers[0..dof_count], target_cotangent[first_dof..][0..dof_count]);
+        const command: Vec = command_numbers;
+        const target_bar: Vec = target_bar_numbers;
+        // The forward's own value (`poseCommandTarget`); a lane the clamp left as it was is a lane that moves.
+        const held_command: Vec = if (range.held) clamp(command, splat(-1), splat(1)) else command;
+        const value: Vec = range.middle + range.half_width * held_command;
+        const lane_moves: @Vector(4, bool) = held_command == command;
+        const value_bar: Vec = switch (joint_type) {
+            .ball => rightJacobianTransposed(value, target_bar),
+            .slide, .hinge, .free => target_bar,
+        };
+        const command_bar: [4]f32 = @select(f32, lane_moves, range.half_width * value_bar, splat(0));
+        @memcpy(out_command_cotangent[first_number..][0..dof_count], command_bar[0..dof_count]);
+    }
+}
+
+/// HOW MANY OF A POSE COMMAND's NUMBERS ITS RANGES HOLD: the numbers of `commands` (a number per actuated dof,
+/// `actionSize`) past -1 or 1 on a joint whose range holds (`PoseCommandRange.held`) - each one a number whose
+/// cotangent stops there (`poseCommandTargetsBackward`). dynaflow_plan.md's probe of how often the clamps cut the
+/// gradient (5.3a): read on the commands a policy applies, its share says whether the pose command's adjoint
+/// reaches enough of them.
+pub fn poseCommandHeldNumbers(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    reach: f32,
+    commands: []const f32,
+) u32 {
+    assertf(commands.len == actionSize(m), @src(), "poseCommandHeldNumbers: commands {d} (want {d})", .{
+        commands.len,
+        actionSize(m),
+    });
+    const root_dofs: usize = rootDofCount(m);
+    var held_numbers: u32 = 0;
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
+        if (!range.held) {
+            continue;
+        }
+        const first_number: usize = m.joint_first_dof[joint] - root_dofs;
+        for (commands[first_number..][0..joint_type.dofCount()]) |number| {
+            held_numbers += @intFromBool(@abs(number) > 1);
+        }
+    }
+    return held_numbers;
+}
+
 /// A POSE COMMAND IN A TRACKER's FORM: every actuated joint's offset on `reference_pose` (a model's coordinates) that
 /// aims where its numbers of `commands` aim - the command's target (`poseCommandTarget`) less the reference in
 /// velocity space (`jointPositionDifference`: a hinge's angle between, a ball's turn composed on the reference's

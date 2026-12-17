@@ -518,7 +518,16 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       (the root target's block dropped from the gradient) red.
   DF2 THE POSE COMMAND's ADJOINT (5.3a). `decisionBackward` taught the pose command: its range map and its ramp
       (`poseRampShare`) backwards. CHECK: N1d's decision test with pose commands, against differences, 5e-3; a
-      probe on a trained student's states of how often a clamp holds a lane.
+      probe on a trained student's states of how often a clamp holds a lane. BUILT Dec 17 (night): the map's backward
+      `rbt.poseCommandTargetsBackward` beside its forward, and the probe's count `rbt.poseCommandHeldNumbers`; in the
+      fleet, `commandTargets`, `commandTargetsBackward` and `jointsShareAt` beside the tracker's, and
+      `decisionBackward` edited in four places (its refusal of the pose command lifted; the targets' call and the
+      filter's share in the fleet's form; its doc) - the tracker's path is the same code. CHECK GREEN: N1d's form,
+      commanded by pose at three physics steps (shares a third, a half, the rest), one boxed lane asked past its range
+      - its cotangent zero, the one held number at every step; the record replays to the bit; the choice, the action
+      before and the filter's state against differences within 1.1e-4 of the largest (bar 5e-3). MUTATED: the ramp's
+      share a step late - red; the range's half width dropped - red. The probe ON A TRAINED STUDENT's commands waits
+      for a trained one: DF4's learner reports the count each round (its applied commands, every physics step).
   DF3 THE CHUNK POLICY ON THE KIT. The policy's rows widened (5.3), its output a chunk; acting a chunk over H decisions
       through the filter; the slow average and the file format carried. CHECK on the twin: with H = 1 and t = 1 it
       acts as today's policy fed the same numbers (the goal in X's place) to the bit; a chunk of H acts as H
@@ -842,7 +851,7 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
     1. DF0 and DF0b: the toy, and section 11's ideas tried on it.
     2. The critic (DF5, nablamimic's D6 step 1), and N4a's learner reading its value at the window's end - BUILT
        Dec 17, behind its switch.
-    3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it.
+    3. DF2: the pose command's adjoint - the CPU adjoint's last piece before N3 ports it. BUILT Dec 17.
   PHASE 2 - DYNAFLOW+ ON GENO (the CPU fleet, here)
     4. DF1, DF3, DF4, DF6 and DF7 with F1 to F6; then DF8's three rungs, run here in the background (D13).
   PHASE 3 - N3 WITHOUT A GPU (here, written while phase 2's runs go)
@@ -1042,3 +1051,16 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   NOT KNOWN: the critic's cost at the hour's size (256 characters x 16 decisions, 4,096 rows a fit, 20 steps a
   round on the host) - DF8's probe reads it; whether it helps - nablamimic's step 4 hour, beside N4a's control,
   is DF8's first rung's companion. Next: DF2, the pose command's adjoint.
+- Dec 17, night: DF2 BUILT - THE POSE COMMAND's ADJOINT. A pose command places each joint's target in its range:
+  value = middle + half width x held command, then a hinge's target = origin + value and a ball's = origin exp(value).
+  Backwards, lane by lane: c-bar = half width x target-bar for a hinge or a slide, half width x J_r(value)' target-bar
+  for a ball (the same right Jacobian a tracker's offset uses), and nothing for a number held at -1 or 1
+  (`rbt.poseCommandTargetsBackward`). The ramp's backward is the filter's with the ramp's share at each physics step
+  (`jointsShareAt`: a third, a half, the rest at three steps). In the fleet, three small functions beside the
+  tracker's and four edits in `decisionBackward`; with the tracker, the same numbers as before (N1d's test green,
+  unchanged). The check (robot_geno.zig, beside N1d's): commanded by pose, a boxed lane held past its range - zero
+  cotangent; the replay to the bit; the choice, the action before and the filter's state against differences: exact
+  -6.816 -13.897 1.373 against -6.815 -13.897 1.374 (the choice), the worst 1.1e-4 of the largest of any input, bar
+  5e-3; 19 s for both decision tests. Mutations (a late ramp share; the half width dropped) red. The probe's count
+  is written (`rbt.poseCommandHeldNumbers`); its reading on a trained student is DF4's report and DF8's night.
+  PHASE 1 DONE. Next: phase 2 - DF1, the chunk's space on Geno (robot_dynaflow.zig).

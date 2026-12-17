@@ -777,3 +777,10 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   the policy's own, the end gradient in the joints against differences - 4.0e-4 of the slope), each with a
   mutation red; the window's objective with a value at its end was this plan's Dec 9 check. Its hour - beside N4a's
   control, and one under pushes - is still to run (dynaflow_plan.md's DF8 probe first reads its cost here).
+- Dec 17, night: `decisionBackward` TAUGHT THE POSE COMMAND - `dynaflow_plan.md`'s DF2 (its journal has the numbers).
+  N1d's refusal of "a pose command" is lifted: `rbt.poseCommandTargetsBackward` (beside `poseCommandTargets`) takes
+  the targets' cotangent back through each joint's range (a held number passes nothing), and the filter's share at
+  each physics step is the pose ramp's (`Fleet.jointsShareAt`). Four lines of `decisionBackward` and one of
+  `stepStartRemade` now call the fleet's form (`commandTargetsBackward`, `commandTargets`) where they called the
+  tracker's; with a tracker they run the same code, and N1d's test is green unchanged. For N3: the adjoint to port
+  is this one, both forms - the pose command's map is a few lines per joint, `rightJacobianTransposed` for a ball.

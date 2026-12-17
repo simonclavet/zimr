@@ -2,7 +2,7 @@
 
 *Generated 2026-12-17 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**959 .zig files, 901,808 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**959 .zig files, 902,180 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -720,7 +720,7 @@ Pixel-level primitives for the software rasterizer: blending, format packing/unp
 
 robot.zig - reduced-coordinate articulated-body dynamics, in the style of MuJoCo.
 
-*L1 · 30,785 lines · 629 fns · 206 tests*  
+*L1 · 30,878 lines · 631 fns · 206 tests*  
 **Deps:** `src/tests/fixtures/robot/reference.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1352,7 +1352,7 @@ robot_gym.zig - the classic humanoid locomotion task, as an environment for `zim
 
 robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted state moves forward, the servo, how well a character tracks, the replay, the fleet of characters that fills it, the judge, and the probes that push a controller off its reference and watch it come back.
 
-*L12 · 13,272 lines · 408 fns · 45 tests*  
+*L12 · 13,334 lines · 411 fns · 45 tests*  
 **Deps:** `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_physics.zig`, `src/test_report.zig`, `src/zimrphysics.zig`, `build_options` (module), `robot` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_bmpc_dance.zig`, `src/robot_clip_bake.zig`, `src/robot_geno.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_st_bench.zig`, `src/robot_tests.zig`, `src/robot_track_env.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/robot_track_resident_tests.zig`, `src/robot_world.zig`, `src/zimr.zig`
 
@@ -1448,7 +1448,7 @@ lint:alias effects2d src/effects2d.zig - the 2D fullscreen fragment-effect runne
 
 robot_geno - Geno's own measurements, as the robot's.
 
-*L14 · 13,345 lines · 181 fns · 70 tests*  
+*L14 · 13,562 lines · 181 fns · 71 tests*  
 **Deps:** `src/character_flow.zig`, `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_geno_shapes.zig`, `src/robot_gym.zig`, `src/robot_latent.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/test_report.zig`, `src/zimrphysics.zig`, `build_options` (module), `robot` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_bmpc_dance.zig`, `src/robot_lab.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_st_bench.zig`, `src/robot_tests.zig`, `src/robot_track_resident_tests.zig`, `src/zimr.zig`
 
@@ -2160,7 +2160,7 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 
 Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
-*1,045 lines*  
+*1,067 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2200,7 +2200,7 @@ Note: Examples catalog — every example at a glance
 
 Note: zimr file atlas
 
-*56,892 lines*  
+*56,902 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2464,7 +2464,7 @@ Note: Showcase examples for the MPC / IK solvers
 
 Note: THE TRACKER TRAINED ON THE SIMULATOR's OWN GRADIENT - plan v1 (Dec 8), FINAL
 
-*780 lines*  
+*787 lines*  
 **Deps:** —  
 **Dependents:** —
 

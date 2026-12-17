@@ -12207,6 +12207,223 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     try expect(all_agree);
 }
 
+test "robot_geno: a decision backwards commanded by pose - the joints' ranges and the ramp (DF2)" {
+    // N1d's decision (`DecisionProbe`) with the fleet commanding by pose (dynaflow_plan.md's DF2): each joint's numbers
+    // a place in its range (`rbt.poseCommandTargets`, the boxes the clip's own), reached along the decision's ramp -
+    // three physics steps at shares of a third, a half and the rest (`rbt.poseRampShare`). The commands are drawn round
+    // the start pose's own (`rbt.poseCommandsOf`), inside 0.9 of every range, but one boxed ball's first lane is asked
+    // at 2.5 in every action: held at its range's end, it is the one held number (`rbt.poseCommandHeldNumbers`) and its
+    // cotangent is zero. The record replays its decision to the bit (`stepStartRemade`'s pose branch against
+    // `driveOnce`'s), and the backward's cotangents in the choice, the action given before and the filter's state agree
+    // with central differences of `decideRecorded`, N1d's form and bar; the state's own reach is N1d's code, unchanged.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: robot_track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const decision_steps: u32 = 3;
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = decision_steps,
+        .limb_stiffness = true,
+        .stiffness_filter = 0.6,
+        .command = .pose,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const width: usize = fleet.action_width;
+    const joint_numbers: usize = rbt.actionSize(m);
+    const dof_count: usize = m.dof_count;
+    const reach: f32 = fleet.options.action_scale;
+    // The lane held: the first boxed ball's first number.
+    var held_lane: ?usize = null;
+    for (0..m.joint_count) |joint| {
+        const range: rbt.PoseCommandRange = rbt.poseCommandRange(m, fleet.rotation_boxes, joint, reach);
+        if (m.joint_type[joint] == .ball and range.held) {
+            held_lane = m.joint_first_dof[joint] - rbt.rootDofCount(m);
+            break;
+        }
+    }
+    const lane: usize = held_lane orelse return error.SkipZigTest;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const start_commands: []const f32 = try arena.dupe(f32, fleet.applied_actions[0..width]);
+    const chosen: []f32 = try arena.alloc(f32, width);
+    const given_before: []f32 = try arena.alloc(f32, width);
+    const applied_before: []f32 = try arena.alloc(f32, width);
+    var prng: Random.DefaultPrng = .init(89);
+    const random: Random = prng.random();
+    for ([_][]f32{ chosen, given_before, applied_before }, [_]f32{ 0.1, 0.05, 0.05 }) |action, spread| {
+        for (action, start_commands, 0..) |*number, start_number, index| {
+            const is_joint: bool = index < joint_numbers;
+            const drawn_joint: f32 = clamp(start_number + spread * random.floatNorm(f32), -0.9, 0.9);
+            number.* = if (is_joint) drawn_joint else 0.3 * random.floatNorm(f32);
+        }
+        action[lane] = 2.5;
+    }
+    const end_given_bar: []f32 = try arena.alloc(f32, width);
+    const end_applied_bar: []f32 = try arena.alloc(f32, width);
+    const end_position_bar: []f32 = try arena.alloc(f32, dof_count);
+    const end_velocity_bar: []f32 = try arena.alloc(f32, dof_count);
+    for ([_][]f32{ end_given_bar, end_applied_bar, end_position_bar, end_velocity_bar }) |weights| {
+        for (weights) |*weight| {
+            weight.* = random.floatNorm(f32);
+        }
+    }
+    // The held lane reaches the end only through its targets, which hold: the actions' own weights there are zero.
+    end_given_bar[lane] = 0;
+    end_applied_bar[lane] = 0;
+    // The start, kept; the unperturbed decision, recorded, and where it ends.
+    @memcpy(fleet.applied_actions[0..width], applied_before);
+    var start: rbt.State = try .init(gpa, m);
+    defer start.deinit();
+    start.save(d);
+    const start_positions: []const f32 = try arena.dupe(f32, d.joint_positions);
+    const start_velocities: []const f32 = try arena.dupe(f32, d.joint_velocities);
+    const start_clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const shares: robot_track.DecisionShares = .{ .offsets = 0.5, .stiffnesses = 0.5 };
+    var unperturbed: robot_track.DecisionRecord = try .init(gpa, m, width, decision_steps);
+    defer unperturbed.deinit(gpa);
+    var record: robot_track.DecisionRecord = try .init(gpa, m, width, decision_steps);
+    defer record.deinit(gpa);
+    try fleet.decideRecorded(0, chosen, given_before, shares, &unperturbed);
+    const reference_end: []const f32 = try arena.dupe(f32, d.joint_positions);
+    const end_velocities: []const f32 = try arena.dupe(f32, d.joint_velocities);
+    // One number held at every step - the lane asked past its range's end.
+    for (unperturbed.steps) |step_record| {
+        const applied_joints: []const f32 = step_record.applied[0..joint_numbers];
+        const held_numbers: u32 = rbt.poseCommandHeldNumbers(m, fleet.rotation_boxes, reach, applied_joints);
+        try expectEqual(1, held_numbers);
+    }
+    // The record replays its decision to the bit.
+    for (unperturbed.steps, 0..) |step_record, physics_step| {
+        try fleet.stepStartRemade(0, unperturbed.frame_time, step_record, 0);
+        rbt.step(m, d);
+        const is_last: bool = physics_step + 1 == unperturbed.steps.len;
+        const next_step: usize = @min(physics_step + 1, unperturbed.steps.len - 1);
+        const next_positions: []const f32 = if (is_last) reference_end else unperturbed.steps[next_step].positions;
+        const next_velocities: []const f32 = if (is_last) end_velocities else unperturbed.steps[next_step].velocities;
+        try expectEqualSlices(f32, next_positions, d.joint_positions);
+        try expectEqualSlices(f32, next_velocities, d.joint_velocities);
+    }
+    // The backward.
+    const chosen_bar: []f32 = try arena.alloc(f32, width);
+    const given_before_bar: []f32 = try arena.alloc(f32, width);
+    const applied_before_bar: []f32 = try arena.alloc(f32, width);
+    const position_bar: []f32 = try arena.alloc(f32, dof_count);
+    const velocity_bar: []f32 = try arena.alloc(f32, dof_count);
+    var scratch: robot_track.DecisionAdjointScratch = try .init(gpa, m, width);
+    defer scratch.deinit(gpa);
+    const at_end: robot_track.DecisionEndCotangents = .{
+        .positions = end_position_bar,
+        .velocities = end_velocity_bar,
+        .given = end_given_bar,
+        .applied = end_applied_bar,
+    };
+    try fleet.decisionBackward(0, &unperturbed, shares, at_end, &scratch, .{
+        .positions = position_bar,
+        .velocities = velocity_bar,
+        .chosen = chosen_bar,
+        .given_before = given_before_bar,
+        .applied_before = applied_before_bar,
+    });
+    try expect(chosen_bar[lane] == 0 and given_before_bar[lane] == 0 and applied_before_bar[lane] == 0);
+    const probe: DecisionProbe = .{
+        .fleet = fleet,
+        .start = &start,
+        .start_clock = start_clock,
+        .shares = shares,
+        .record = &record,
+        .unperturbed = &unperturbed,
+        .reference_end = reference_end,
+        .end = at_end,
+        .tangent = try arena.alloc(f32, dof_count),
+    };
+    // Central differences along random directions, each extrapolated from steps of h and 3h, as N1d's.
+    const Input = enum { chosen, given_before, applied_before };
+    const direction: []f32 = try arena.alloc(f32, width);
+    const moved_action: []f32 = try arena.alloc(f32, width);
+    const step_size: f32 = 1.0e-2;
+    var all_agree: bool = true;
+    for ([_]Input{ .chosen, .given_before, .applied_before }) |input| {
+        const base: []const f32 = switch (input) {
+            .chosen => chosen,
+            .given_before => given_before,
+            .applied_before => applied_before,
+        };
+        const exact_bar: []const f32 = switch (input) {
+            .chosen => chosen_bar,
+            .given_before => given_before_bar,
+            .applied_before => applied_before_bar,
+        };
+        var exacts: [3]f32 = undefined;
+        var differences: [3]f32 = undefined;
+        for (&exacts, &differences) |*exact, *difference| {
+            var length_squared: f32 = 0;
+            for (direction) |*component| {
+                component.* = random.floatNorm(f32);
+                length_squared += component.* * component.*;
+            }
+            exact.* = 0;
+            for (direction, exact_bar) |*component, bar| {
+                component.* /= @sqrt(length_squared);
+                exact.* += component.* * bar;
+            }
+            var central: [2]f32 = undefined;
+            for (&central, [2]f32{ step_size, 3.0 * step_size }) |*one, size| {
+                var sides: [2]f32 = undefined;
+                for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
+                    for (moved_action, base, direction) |*number, at, component| {
+                        number.* = at + sign * size * component;
+                    }
+                    const moved_chosen: []const f32 = if (input == .chosen) moved_action else chosen;
+                    const moved_given_before: []const f32 = if (input == .given_before) moved_action else given_before;
+                    const moved_applied: []const f32 = if (input == .applied_before) moved_action else applied_before;
+                    side.* = try probe.paired(
+                        start_positions,
+                        start_velocities,
+                        moved_chosen,
+                        moved_given_before,
+                        moved_applied,
+                    );
+                }
+                one.* = (sides[0] - sides[1]) / (2.0 * size);
+            }
+            difference.* = (9.0 * central[0] - central[1]) / 8.0;
+        }
+        var largest: f32 = 0;
+        for (differences) |value| {
+            largest = @max(largest, @abs(value));
+        }
+        report.print("\n  DF2 {t}: exact {d:.5} {d:.5} {d:.5}, differences {d:.5} {d:.5} {d:.5}", .{
+            input,
+            exacts[0],
+            exacts[1],
+            exacts[2],
+            differences[0],
+            differences[1],
+            differences[2],
+        });
+        const bar: f32 = 5.0e-3;
+        all_agree = all_agree and largest > 1.0e-3;
+        for (exacts, differences) |exact, difference| {
+            all_agree = all_agree and @abs(difference - exact) <= bar * largest;
+        }
+    }
+    try expect(all_agree);
+}
+
 /// A WINDOW's DECISIONS, PAIRED (N2's check of `robot_track.Fleet.windowBackward`): character 0 put back where the
 /// window began, as `DecisionProbe` puts it, its decisions taken again from the choices asked - each on its own record,
 /// each step's solve keeping the unperturbed window's active rows - and the window's objective returned: SuperMimic's

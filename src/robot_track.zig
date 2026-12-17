@@ -4931,6 +4931,36 @@ pub const Fleet = struct {
         clampHinges(self.m, drive.targets);
     }
 
+    /// THE SERVO's TARGETS IN THE FLEET's COMMAND FORM (`CommandForm`), into `drive.targets`: a pose command's placed
+    /// in each joint's range (`rbt.poseCommandTargets`, the free root's the reference's), a tracker's offsets on the
+    /// reference (`trackerTargets`). `driveOnce` makes the same choice; this one is for a recorded step's numbers
+    /// (`stepStartRemade`), and the record's replay, to the bit, holds the two together.
+    fn commandTargets(
+        self: *const Fleet,
+        reference_pose: []const f32,
+        applied_joints: []const f32,
+        drive: *DriveScratch,
+    ) void {
+        if (self.options.command == .pose) {
+            const scale: f32 = self.options.action_scale;
+            rbt.poseCommandTargets(self.m, self.rotation_boxes, scale, applied_joints, reference_pose, drive.targets);
+        } else {
+            self.trackerTargets(reference_pose, applied_joints, drive);
+        }
+    }
+
+    /// THE SHARE THE JOINTS' NUMBERS ARE FILTERED AT, `steps_taken` of a decision's physics steps behind them: a pose
+    /// command's along its decision's ramp (`rbt.poseRampShare`), a tracker's offsets at `Options.action_filter`.
+    /// `driveOnce`'s `joints_share`, for the filter's backward (`decisionBackward`).
+    fn jointsShareAt(self: *const Fleet, steps_taken: u32) f32 {
+        const decision_steps: u32 = self.options.decide_every;
+        const share: f32 = if (self.options.command == .pose)
+            rbt.poseRampShare(steps_taken, decision_steps)
+        else
+            self.options.action_filter;
+        return share;
+    }
+
     /// Drive one character one frame: the action filtered into `applied` (the character's filter state,
     /// `Options.action_filter`), turned into servo targets on the reference, the servo run, the step taken, and the
     /// data left forward-current.
@@ -5148,7 +5178,7 @@ pub const Fleet = struct {
 
     /// A RECORDED PHYSICS STEP's START, MADE AGAIN (`decisionBackward`): character `env` put back where the step
     /// began - its state and Newton's warm start - its targets made from the step's reference and applied action
-    /// (`trackerTargets`), the servo's torques applied (`applyServo`), the dynamics made current (`rbt.forward`): the
+    /// (`commandTargets`), the servo's torques applied (`applyServo`), the dynamics made current (`rbt.forward`): the
     /// data as the step's own `rbt.step` held it before integrating, to the bit - `driveOnce`'s own pieces on the
     /// record's numbers, in task `task`'s drive scratch (`DecisionAdjointScratch.task`): never while the physics steps.
     pub fn stepStartRemade(
@@ -5165,7 +5195,7 @@ pub const Fleet = struct {
         @memcpy(d.warmstart_accelerations, step_record.warm_accelerations);
         d.stage = .stale;
         const joint_numbers: usize = actionSize(self.m);
-        self.trackerTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
+        self.commandTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
         const feeds_forward: bool = self.options.task.gains.velocity_feedforward;
         const moving: ?[]const f32 = if (feeds_forward) step_record.target_velocity else null;
         try self.applyServo(d, &self.worlds[env], &self.bridges[env], frame_time, step_record.applied, moving, drive);
@@ -5216,22 +5246,53 @@ pub const Fleet = struct {
         rbt.applyActionBackward(m, applied_joints, scale, target_bar, out_offsets);
     }
 
+    /// THE SERVO's TARGETS BACKWARDS, IN THE FLEET's COMMAND FORM (`commandTargets`): given the targets' cotangent
+    /// along their tangents (`target_bar`), that of the joints' applied numbers `applied_joints`, into `out_offsets`
+    /// (`actionSize`, overwritten). A pose command's goes back through its joints' ranges, and a number held at -1
+    /// or 1 passes nothing (`rbt.poseCommandTargetsBackward`). A tracker's offsets go back through their holds and
+    /// their map (`trackerTargetsBackward`, which changes `target_bar` and works in `unheld` and `displacement`).
+    fn commandTargetsBackward(
+        self: *const Fleet,
+        reference_pose: []const f32,
+        applied_joints: []const f32,
+        target_bar: []f32,
+        unheld: []f32,
+        displacement: []f32,
+        out_offsets: []f32,
+    ) void {
+        if (self.options.command == .pose) {
+            const scale: f32 = self.options.action_scale;
+            rbt.poseCommandTargetsBackward(
+                self.m,
+                self.rotation_boxes,
+                scale,
+                applied_joints,
+                target_bar,
+                out_offsets,
+            );
+        } else {
+            self.trackerTargetsBackward(reference_pose, applied_joints, target_bar, unheld, displacement, out_offsets);
+        }
+    }
+
     /// ONE CHARACTER's DECISION BACKWARDS, from its record (`decideRecorded`): given the cotangents at the decision's
     /// end (`at_end`), those at its start, into `out` (each overwritten). Each physics step in reverse, its start made
     /// again (`stepStartRemade`):
     ///
     ///     the step       `rbt.stepBackward`: the state's cotangent before it, and the applied torques'
     ///     the servo      `rbt.servoTorquesBackward`: its own reach to the state, the targets' and the stiffnesses'
-    ///     the targets    the holds reversed, then the offsets (`trackerTargetsBackward`)
+    ///     the targets    the holds reversed, then the offsets (`trackerTargetsBackward`); a pose command's through
+    ///                    its joints' ranges (`commandTargetsBackward`)
     ///     the filter     applied = s given + (1 - s) applied before, at the fleet's physics-rate shares
-    ///                    (`Options.action_filter`, `stiffness_filter`): the given action's cotangent gains s of the
-    ///                    applied's, the applied before keeps 1 - s of it
+    ///                    (`Options.action_filter`, `stiffness_filter`; a pose command's along its ramp,
+    ///                    `jointsShareAt`): the given action's cotangent gains s of the applied's, the applied before
+    ///                    keeps 1 - s of it
     ///
     /// then the decision's blend, given = f chosen + (1 - f) given before at `shares`: the choice's cotangent f of the
-    /// given's, the given before's 1 - f. Refused, for want of a backward: a pose command, the collision world's
-    /// contacts, a root's assist, a pull. Character `env` is left at the decision's start, forward-current. Works in
-    /// the fleet's drive scratch `scratch.task` names, and touches no character but `env`: several characters may be
-    /// walked back at once, each task in its own scratches.
+    /// given's, the given before's 1 - f. Refused, for want of a backward: the collision world's contacts, a root's
+    /// assist, a pull. Character `env` is left at the decision's start, forward-current. Works in the fleet's drive
+    /// scratch `scratch.task` names, and touches no character but `env`: several characters may be walked back at
+    /// once, each task in its own scratches.
     pub fn decisionBackward(
         self: *Fleet,
         env: usize,
@@ -5243,9 +5304,9 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const is_differentiable: bool = self.options.command == .tracker and
-            self.options.task.contacts == .robot_floor and gains.assist == 0 and self.pulls[env] == null;
-        assertf(is_differentiable, @src(), "a decision backwards: a tracker on the floor, no root assist ({d}), no " ++
+        const is_differentiable: bool = self.options.task.contacts == .robot_floor and gains.assist == 0 and
+            self.pulls[env] == null;
+        assertf(is_differentiable, @src(), "a decision backwards: on the robot's floor, no root assist ({d}), no " ++
             "pull", .{gains.assist});
         const joint_numbers: usize = actionSize(m);
         @memcpy(scratch.after_positions, at_end.positions);
@@ -5296,8 +5357,8 @@ pub const Fleet = struct {
             for (scratch.before_velocities, scratch.servo_velocities) |*velocity_bar, velocity_reach| {
                 velocity_bar.* += velocity_reach;
             }
-            // The targets, back to the applied offsets; the stiffnesses' straight to the applied action's.
-            self.trackerTargetsBackward(
+            // The targets, back to the applied joints' numbers; the stiffnesses' straight to the applied action's.
+            self.commandTargetsBackward(
                 step_record.reference_pose,
                 step_record.applied[0..joint_numbers],
                 scratch.targets,
@@ -5314,9 +5375,10 @@ pub const Fleet = struct {
                 }
             }
             // The physics-rate filter: what reaches the applied action splits between the given and the applied before.
+            const joints_share: f32 = self.jointsShareAt(@intCast(physics_step));
             for (scratch.applied, scratch.given, 0..) |*applied_bar, *given_bar, number| {
                 const is_offset: bool = number < joint_numbers;
-                const share: f32 = if (is_offset) self.options.action_filter else self.options.stiffness_filter;
+                const share: f32 = if (is_offset) joints_share else self.options.stiffness_filter;
                 given_bar.* += share * applied_bar.*;
                 applied_bar.* *= 1.0 - share;
             }
