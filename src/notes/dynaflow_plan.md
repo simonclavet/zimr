@@ -3,8 +3,20 @@
 STATUS: DRAFT, NOT STARTED. Written on Simon's ask (Dec 17: "Study this paper and zimrnum, zimrrl, our existing robot
 mocap system. Make a plan for implementing dynaflow+ within zimr"). The procedure is claude.md's "MAKE A PLAN": the
 decisions D1 to D10 (section 8) are asked one at a time, the plan revised after each, then all listed back for
-Simon's agreement - and nothing is built before Simon's go. The current plan stays `robotgpu_plan.md` v7, and
-`nablamimic_plan.md` stays under way; what this plan does to them is D1.
+Simon's agreement - and nothing is built before Simon's go. D1 DECIDED (Simon, Dec 17): A PLAN OF ITS OWN, worked
+BESIDE the current plan - "Another agent might continue working on the main robot plan. But eventually we will
+merge all plans together." So `robotgpu_plan.md` v7 and `nablamimic_plan.md` go on as they are, perhaps in
+another session at the same time, and this plan is built to merge into them later (5.13). D2 DECIDED (Simon, Dec
+17): the simulator's exact adjoint, the CPU fleet first, the device after N3. D3 DECIDED (Simon, Dec 17): the
+flow's space is the tracker's goal a decision (396 numbers), the action the student's pose command. D4 DECIDED
+(Simon, Dec 17): chunks of H = 3 decisions, windows of n = 4 chunks, n revised after the twelfth night. D5 DECIDED
+(Simon, Dec 17): a squared error plus the paper's aux terms, inside N4a's survival objective. D6 DECIDED (Simon,
+Dec 17): every chunk of a window learns; the paper's first chunk alone is DF9's ablation. D7 DECIDED (Simon, Dec
+17): PODS's targets and a regression; the paper's straight backpropagation is DF9's ablation. D8 DECIDED (Simon,
+Dec 17): a critic of the policy's condition at t = 1 - which also answers nablamimic's D6 step 1. D9 DECIDED
+(Simon, Dec 17): the kit's policy network, widened; the skip network if G1 shows the regimes short of room. D10
+DECIDED (Simon, Dec 17): the sampler rolls each Euler step's chunk on the true physics, on a saved copy. ALL TEN
+DECIDED; listed back with the design's defaults (section 8's end) for Simon's agreement before the plan is final.
 NOT READ HERE: the twelfth night's results. They are on the laptop and are read with Simon. This plan names what it
 needs from them (G0, section 1) and does not guess them.
 
@@ -205,8 +217,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   b. The world model's gradient - on the device today, 1,024 characters. But N2 measured its direction: median
      cosine with the exact gradient 0.59 at one decision and 0.15 at twenty. DynaFlow's premise is that the physics
      projects the flow's target; a model that gets the slope wrong projects onto something else.
-  c. Both behind nablamimic's switch (`gradient = world_model | simulator | world_model_at_real_states`) - kept as
-     a control if G0 fails, not the plan's road.
+  c. Both behind nablamimic's switch (`gradient = world_model | simulator | world_model_at_real_states`) - not
+     chosen (D2); asked again only if G0 fails.
   d. A smoothed-contact surrogate - rejected, as in nablamimic's 2b.
 
 4.2 THE FLOW's SPACE X (D3)
@@ -235,7 +247,7 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      the character lived (`rbt.survivalOver`), the soft termination kept - PICKED. Squared, so 2.4 holds; inside
      survival, so a fall costs what it loses (the cost-only form would reward dying early).
   b. SuperMimic's tracking total, as N4a: proven to learn, but an exponential - it breaks 2.4 at small t.
-  c. a plus SuperMimic's total as l_aux's tracking term: allowed by D5's answer, its weight small.
+  c. a plus SuperMimic's total as l_aux's tracking term, its weight small - not chosen (D5).
 
 4.5 WHICH CHOICES LEARN (D6)
   a. Every chunk of the window, each from its own gradient to the window's end and the value there (N4a's form): four
@@ -353,8 +365,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   torques squared (a hundredth), the feet's speed while in contact squared (the toes' slip, as the flow's measures
   define contact), the chunk's choice rate squared (between consecutive decisions, and across a chunk's seam).
   Their gradients: the bodies' through B5 (built); the torques' through `servoTorquesBackward` (built); the feet's
-  through the bodies' states (built); the rate's on the choices directly. SuperMimic's total is kept in the judge,
-  and in l_aux only if D5 says so.
+  through the bodies' states (built); the rate's on the choices directly. SuperMimic's total is kept in the judge
+  and enters no loss (D5).
 
 5.6 THE GRADIENT AND THE UPDATE. `Window.backward` walks each piece back as now. Each chunk's H choices get their
   gradient; per-sample clip at 3 medians, at each decision; PODS targets from the policy alone, the step's root mean
@@ -409,6 +421,22 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   through as N1d does. Stiffness as action: in every chunk's choice. SuperMimic's start bins: every restart, as now.
   Planning: none beside this learner (N4a's teacher already refuses planners); the sampler's look-ahead is not a
   planner - it chooses nothing, it evaluates the flow. The skip model: parked, untouched.
+
+5.13 BESIDE ANOTHER AGENT, AND THE MERGE (D1). The current plan may move in another session while this one is built,
+  on the same files. So:
+  * NEW CODE IN NEW FILES: robot_dynaflow.zig (5.11) holds every piece this plan owns, and its tests; zimrrl's toy
+    (DF0) and zimrnum's flow arithmetic and coverage are additions at the end of their layers.
+  * A SHARED FILE IS TOUCHED BY ADDITION, BEHIND THIS PLAN's OWN SWITCH: robot_track.zig (the pose command's adjoint,
+    DF2, beside `decisionBackward`), robot_track_gradient.zig (the chunked window, beside `Window`), the resident (one
+    option struct, `DynaFlow`, beside `SimulatorGradient`), the kit (a chunk's rows), geno_trainer (a learner's
+    name), geno_lab (a mode). With the switch off, nothing a night runs moves: every dry run's digits stay the same,
+    as DF4's check, and the other session's work cannot be changed by this plan's.
+  * NO RENAME, NO MOVE, NO REFORMAT of the shared files' existing code: those are where merges conflict.
+  * ONE THING BOTH PLANS NEED, BUILT ONCE: the critic's network (nablamimic's D6, step 1; this plan's D8). Before DF5
+    the journal of nablamimic_plan.md is read: if the other session built it, DF5 uses it; if not, DF5 builds it there,
+    to that plan's D6, and says so in both journals.
+  * THE MERGE: this plan's gates say what moves into the current plan - its policy as the student if G1 to G3 pass,
+    its sampler as the lab's - and what stays a branch if they fail. A merge is its own step, asked for by Simon.
 
 ## 6. The stages, each ending in a check that can come out red
 
@@ -471,28 +499,49 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 
 ## 8. Decisions - asked one at a time, recommendation first
 
-  D1 WHERE THIS PLAN STANDS. (a) RECOMMENDED: a plan of its own beside the current one, started after the twelfth
-     night is read, its stages DF0 to DF9 run on the CPU fleet while N3 is built; if G1 to G3 pass, its policy
-     becomes the current plan's STUDENT (Tracks S and N) and Track K and H leave the critical path - B710 to B719's
-     ladder taken in one step. (b) It replaces Tracks K, H and S now. (c) A one-hour probe only (DF8's H = 1 rung on
-     N4a's learner), the plan decided after.
-  D2 THE DIFFERENTIABLE DYNAMICS (4.1): (a) RECOMMENDED the simulator's exact adjoint, CPU first then the device;
-     (b) the world model's; (c) both behind the switch.
-  D3 THE FLOW's SPACE AND THE ACTION's FORM (4.2, 5.3a): (a) RECOMMENDED the goal's 396 numbers a decision, and the
-     pose command as the action (its adjoint is DF2); (b) the goal's numbers with offsets on the character's own
-     pose; (c) generalised coordinates (DynaFlow's).
-  D4 THE CHUNK AND THE WINDOW (4.3): (a) RECOMMENDED H = 3, n = 4 (the paper's 0.1 s and 0.4 s), n revised after the
-     twelfth night's window ablations; (b) H = 5; (c) H = 1 only.
-  D5 THE OBJECTIVE (4.4): (a) RECOMMENDED the squared error plus the paper's aux, inside N4a's survival; (b)
-     SuperMimic's total (N4a's); (c) (a) with SuperMimic's total as an aux term.
-  D6 WHICH CHOICES LEARN (4.5): (a) RECOMMENDED every chunk, the paper's first-chunk-only as DF9's ablation;
-     (b) the first chunk only; (c) sliding windows.
-  D7 THE UPDATE (4.6): (a) RECOMMENDED PODS's targets and a regression; (b) the gradient straight into the network.
-  D8 THE CRITIC (4.7, and nablamimic's D6 step 1): (a) RECOMMENDED a critic of the policy's condition at t = 1 on
-     the kit; (b) the kit's XMimic critic with host-made inputs; (c) none (the constant).
-  D9 THE NETWORK (4.8): (a) RECOMMENDED the kit's policy widened; (b) the skip network; (c) a DiT.
-  D10 THE SAMPLER's FORWARD MODEL (4.9): (a) RECOMMENDED the true physics on a saved copy; (b) the world model;
-     (c) one Euler step only.
+  D1 WHERE THIS PLAN STANDS - DECIDED (Simon, Dec 17: "Own plan. Another agent might continue working on the main
+     robot plan. But eventually we will merge all plans together."): a plan of its own, worked beside the current
+     one, possibly at the same time by another agent; built to merge (5.13). G0 still gates the runs (DF8 on), not
+     the building (DF0 to DF7). What a merge would do, if G1 to G3 pass: its policy becomes the current plan's
+     STUDENT (Tracks S and N), and Tracks K and H leave the critical path - B710 to B719's ladder in one step. Not
+     chosen: replacing Tracks K, H and S now; a one-hour probe first with the plan decided after.
+  D2 THE DIFFERENTIABLE DYNAMICS (4.1) - DECIDED (Simon, Dec 17: "Exact adjoint"): the simulator's exact adjoint,
+     N4a's on the CPU fleet first, the device's once N3 exists. Not chosen: the world model's gradient; both behind
+     nablamimic's switch. If G0 says the exact gradient does not scale, the question comes back to Simon.
+  D3 THE FLOW's SPACE AND THE ACTION's FORM (4.2, 5.3a) - DECIDED (Simon, Dec 17: "Goal features + pose cmd"):
+     X is the tracker's goal for each decision of the chunk (387 local features and the root target's 9 slots,
+     normalised); the action is the student's pose command, its adjoint written in DF2. Not chosen: offsets on the
+     character's own pose (kept as DF2's fallback if the clamps cut the gradient too often - which would come back
+     to Simon); generalised coordinates.
+  D4 THE CHUNK AND THE WINDOW (4.3) - DECIDED (Simon, Dec 17: "H=3, n=4, revisable"): H = 3 decisions (0.1 s),
+     n = 4 chunks (12 decisions, 0.4 s) - the paper's times; n revised once the twelfth night's window ablations
+     (16 and 64 against 32) are read. H = 1 stays DF8's middle rung; H = 5 stays DF9's ablation. Not chosen as the
+     design: H = 5; H = 1 only.
+  D5 THE OBJECTIVE (4.4) - DECIDED (Simon, Dec 17: "Squared + aux, in survival"): each decision earns beta - l_k,
+     l_k the squared error in X's normalised space plus the paper's aux (the bodies' world positions squared, the
+     torques, the feet's slip in contact, the action's rate), inside N4a's survival objective with its soft
+     termination (5.5). SuperMimic's total stays the judge's measure and enters no loss. Not chosen: SuperMimic's
+     total as the objective; the squared error with SuperMimic's total as an aux term.
+  D6 WHICH CHOICES LEARN (4.5) - DECIDED (Simon, Dec 17: "Every chunk"): every chunk of the window learns, each
+     from its open-loop gradient to the window's end and the critic's value there (N4a's form); the paper's first
+     chunk alone is DF9's ablation line. Not chosen: the first chunk only; sliding windows.
+  D7 THE UPDATE (4.6) - DECIDED (Simon, Dec 17: "PODS targets"): N4a's per-sample clip, PODS's targets from the
+     policy alone, the regression on the chunk's rows (5.6); the gradient straight into the network is DF9's
+     ablation line. Not chosen as the design: the straight gradient.
+  D8 THE CRITIC (4.7, and nablamimic's D6 step 1) - DECIDED (Simon, Dec 17: "Policy's condition, t=1"; asked as
+     settling nablamimic's D6 step 1 too, so one critic serves both plans): V(state, the clean reference chunk,
+     every keypoint on), 256-128 normed SiLU on the kit, its own Adam, TD(lambda = 0.95) on `pieceValueTargets`, its
+     input gradient to the joints by `supertrackConditionBackward` (5.7). For N4a's learner (H = 1, no keypoints)
+     the same network reads the goal as it is today. Not chosen: the kit's XMimic critic with host-made inputs;
+     no critic (kept as DF9's "no value tail" line).
+  D9 THE NETWORK (4.8) - DECIDED (Simon, Dec 17: "Kit policy, widened"): today's kit policy (2 x 680, Muon, the
+     slow average 0.995), its input widened to about 1,700 numbers and its output to a chunk (225); the skip
+     network is the step up if G1 shows the two regimes competing for capacity - asked again then. Not chosen: the
+     skip network from the start; a DiT.
+  D10 THE SAMPLER's FORWARD MODEL (4.9) - DECIDED (Simon, Dec 17: "True physics on a copy"): each Euler step's
+     chunk rolled on a saved copy of the character (`rbt.State.save` and `restore`, the filter's state and the warm
+     start with it; `copy_world_state` on the device), K = 5 by default (5.8). Not chosen: the world model; one
+     Euler step only (kept as the sampler's K = 1 setting, the conditional mean, and G2's comparison).
   Decided in the design unless Simon objects (listed back with the rest): the six sites at 4 decisions ahead and
   their drops (4.10); t ~ U(0, 1) and t0 = 0.99 (4.11); N4a's exploration (4.12); the data ladder - the minute,
   then the eight takes in assets/lafan1, then the 14 with one held out (dance2 as the "unseen" clip, the paper's
@@ -534,3 +583,29 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   `supertrackFeaturesInto`, robot_track.zig's state, clock, judge and probe, the kit's `KitFlow` and skip network,
   zimrnum's and zimrrl's maps, the robot-mocap tutorial's chapters, the twelfth night's layout (its results not
   read). D1 to D10 to be asked one at a time.
+- Dec 17: D1 ASKED AND DECIDED (Simon: "Own plan. Another agent might continue working on the main robot plan. But
+  eventually we will merge all plans together."). The plan stands beside the current one and may be built while
+  another session works on it; 5.13 added - new code in new files, shared files touched by addition behind this
+  plan's own switch, the critic built once for both plans, the merge a step of its own. G0 now gates the runs, not
+  the building. D2 next.
+- Dec 17: D2 ASKED AND DECIDED (Simon: "Exact adjoint"): the simulator's exact gradient - N4a's learner on the CPU
+  fleet, then the device's after N3. The world model's gradient is not this plan's road; if G0 fails, D2 is asked
+  again. D3 next.
+- Dec 17: D3 ASKED AND DECIDED (Simon: "Goal features + pose cmd"): the flow's space is the goal the tracker reads,
+  one block a decision of the chunk; the action is the pose command. DF2 (its adjoint) is now on the critical
+  path, and a shared file's (robot_track.zig, beside `decisionBackward`) - written by addition, per 5.13. D4 next.
+- Dec 17: D4 ASKED AND DECIDED (Simon: "H=3, n=4, revisable"): the paper's 0.1 s chunk and 0.4 s window, n to
+  be revised after the twelfth night's window ablations. D5 next.
+- Dec 17: D5 ASKED AND DECIDED (Simon: "Squared + aux, in survival"): the posterior-mean property (2.4) kept; a
+  fall priced by survival. 5.5's last sentence made definite: SuperMimic's total enters no loss. D6 next.
+- Dec 17: D6 ASKED AND DECIDED (Simon: "Every chunk"): N4a's every-choice gradient, four times the samples a
+  simulated decision; the paper's form kept as an ablation. D7 next.
+- Dec 17: D7 ASKED AND DECIDED (Simon: "PODS targets"): N4a's update, measured on our stack; the paper's
+  backpropagation into the network stays DF9's ablation. D8 next.
+- Dec 17: D8 ASKED AND DECIDED (Simon: "Policy's condition, t=1"), asked as nablamimic's D6 step 1 too: the critic
+  reads what the policy reads with the noise gone. Recorded in nablamimic_plan.md's journal as that plan's answer,
+  so a session working on it builds the same one (5.13's rule: built once). D9 next.
+- Dec 17: D9 ASKED AND DECIDED (Simon: "Kit policy, widened"): the least new code; the skip network waits for G1's
+  evidence. D10 next.
+- Dec 17: D10 ASKED AND DECIDED (Simon: "True physics on a copy"): exact, and it already replays to the bit (N0).
+  All ten decided; listed back for agreement with the four defaults section 8 names.

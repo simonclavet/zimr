@@ -755,3 +755,9 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   the plain mean square; MUTATED (the option's labels path dead, the blend kept): red on that test's own line. Lint,
   the quick tier (1 min 19 s), doc-sync green. Tonight's lane C runs it as its run 9 (1.5 h), the small trainer
   rebuilt with it (19:41; the 19:28 build kept as `*_built1928.exe`); lane G's full trainer (19:32) does not need it.
+- Dec 17: D6's STEP 1 ANSWERED - THE CRITIC's NETWORK (Simon, asked in `dynaflow_plan.md`'s D8 as settling this
+  plan's question too): a critic of the policy's condition - the policy's own input (its goal with the root
+  target, its state), the action before left out - its input's gradient taken to the joints by
+  `supertrackConditionBackward`, as the build order above proposed. Not chosen: the kit's XMimic critic with its
+  inputs made on the host. dynaflow_plan.md's critic (its 5.7) is this network read with its wider goal; one
+  critic, built once, whichever plan reaches it first. Nothing built.

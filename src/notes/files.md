@@ -2150,7 +2150,7 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 
 Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v1 (Dec 17)
 
-*537 lines*  
+*612 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2190,7 +2190,7 @@ Note: Examples catalog — every example at a glance
 
 Note: zimr file atlas
 
-*56,884 lines*  
+*56,892 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2454,7 +2454,7 @@ Note: Showcase examples for the MPC / IK solvers
 
 Note: THE TRACKER TRAINED ON THE SIMULATOR's OWN GRADIENT - plan v1 (Dec 8), FINAL
 
-*758 lines*  
+*764 lines*  
 **Deps:** —  
 **Dependents:** —
 
