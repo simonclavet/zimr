@@ -3296,12 +3296,28 @@ every map starts `.empty`. ★ A regex that adds the allocator to `x.put(` also 
 
 ★★ **translate-c IS GONE FROM ZIG** (upstream f41161993, a25141036, Dec 6): the subcommand, `Step.TranslateC` and the
 Aro C frontend. zimr has no `@cImport`, but `vk-abi-check` and `win32-abi-check` compiled their tools against a
-translation of the headers. Both steps now fail when named, saying why, and need `translate_c` (a new `Need`), so
-no tier holds them: `win32-abi-check` LEFT THE GATE, and the gate checks `src/win32.zig`'s layouts no more.
-`tools/vk_abi_check.zig` and `tools/win32_abi_check.zig` keep their code, waiting for a translation.
-**OPEN DECISION for Simon:** Zig's answer is the `translate-c` package (Codeberg), which would be zimr's first package
-dependency and cannot be fetched in the sandbox; the alternative keeps the no-dependency rule and the gate - `zig cc`
-still ships - by generating C `_Static_assert`s of each size, offset and constant and compiling them for the target.
+translation of the headers. Zig's answer, the `translate-c` package, is two Codeberg dependencies (it needs `arocc`),
+so Simon chose the other way: **THE ABI CHECKS ARE NOW C STATIC ASSERTIONS** that the C compiler Zig still ships
+compiles. `tools/vk_abi_check.zig` and `tools/win32_abi_check.zig` run on the host and write a C file
+(`tools/abi_check_c.zig` writes it); the build compiles it per target, as C (layouts, field counts, values) and as
+C++ (functions: C cannot name a function type's parameters, a template can). No number in the file belongs to a
+target: each Zig structure is first a C MIRROR in C types of its sizes (`struct zimr_vk_Extent2D`), and the compiler
+lays out both sides, so X11's `Window` (`c_ulong`, 4 bytes on Windows, 8 on Linux) is checked on each. The field
+COUNT is an initializer with one `{0}` per Zig field, under `-Werror=missing-field-initializers` and
+`-Werror=excess-initializers` - the one check that catches a dropped last field hidden in tail padding
+(`ApplicationInfo.api_version`: size, alignment and every offset unchanged). Planted and caught, each named: a widened
+field, a wrong constant, a wrong enumeration value, a widened and a missing parameter, `Window` as 4 bytes (Linux
+only), the dropped last field. `win32-abi-check` is back in `gate` (7 s from a cold cache).
+★★ **THE NEW CHECKS FOUND WHAT THE OLD ONES SKIPPED.** The old `win32-abi-check` translated a LEAN `windows.h` and
+skipped, silently (`@hasDecl`), every declaration it lacked: the file dialogs, XInput, WASAPI's COM interfaces,
+`WAVEFORMATEX`, the shell, DPI and COM functions - now included, and a twin missing from the headers is a compile
+error, not a skip (zimr's own snake_case names, `message_paste`, are not Windows'). 42 structures, 150 values, 106
+functions, all agreeing. And `vk-abi-check` had not run since the cooperative-matrix declarations: `vk.ComponentType`
+and `vk.Scope` are the headers' `VkComponentTypeKHR`/`VkScopeKHR` (values `_KHR`), now mapped in the tool, values
+right. Vulkan-Headers 371: 98 structures and unions, 224 values, 100 commands, all agreeing on both targets. Field
+names: `vk.zig`'s snake_case is turned back by rule plus a table of 13 (`MSize`, `deviceID` but
+`subgroupBroadcastDynamicId`, `textureCompressionASTC_LDR`); a new field the rule misnames fails with `no member
+named ...`, and goes in the table. C++ reads `REFCLSID` as `const IID &`: a reference parameter counts as a pointer.
 
 ★★ **A TEST FILTER NO LONGER KEEPS A TEST FROM BEING ANALYZED.** `corpus-diff` builds its own `src/tests.zig` module
 with `--test-filter`s, and lacked robot_lab's recipe embeds (`addGenoRecipeEmbeds`) all along; dev.1829 analyzes the
@@ -3332,9 +3348,9 @@ directory or clear the cache once, or the gate keeps finding the old one.
 `array<atomic<u32>>` on the atomic binding, one block shared by six bindings); graphics bindings over groups 0-2
 (84 / 154 / 71 in 159 modules); `wgpu_bringup` 202 init / ~28.0 per frame, as on every toolchain since 2125. Measured on
 4 CPUs, cold: configure 90 s, `check` 1173/1173 in about 4 minutes, `tripwires` 538/538, `test-fast` 2384 passed
-and 153 skipped, `gate` 2316/2316 steps in 4 min 12 s (2139 tests passed, 16 skipped), `template-check` 1 min and
-`external-check` 2 min. hello_world's standalone is 9.5 MB and the
-launcher's 56.6 MB in Debug, the default `-Dmode`.
+and 153 skipped, `gate` 2325/2325 steps with the ABI checks (4 to 6 min with a warm cache; its test count
+follows what the cache already holds), `template-check` 1 min and `external-check` 2 min. hello_world's
+standalone is 9.5 MB and the launcher's 56.6 MB in Debug, the default `-Dmode`.
 
 ## ★★★ A BARRIER MUST NOT SIT DEEP IN `if`s ONCE TRANSLATED - BRANCHES IN UNROLLED CODE PUT IT THERE
 

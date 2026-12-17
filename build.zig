@@ -50,6 +50,8 @@
 const std = @import("std");
 const robotgpu_program = @import("src/robotgpu_program.zig");
 const zn_mlp_kernel_names = @import("src/gpu/zn_mlp_kernels.zig");
+/// The ABI checks' compiler flags (`addAbiCheckCompiles`), beside the code that writes the files they compile.
+const abi_check_c = @import("tools/abi_check_c.zig");
 
 /// robotgpu's kernels - read from `src/robotgpu_program.zig`, the one list of them (`kernel_names`: the step
 /// program's, then the constraint program's), so the build compiles and translates exactly the kernels robotgpu has.
@@ -481,10 +483,6 @@ const Need = enum {
     nothing,
     vulkan_device,
     vulkan_headers,
-    /// A C header translator. Zig shipped one (`Step.TranslateC`) until 0.18.0-dev removed it; nothing provides one
-    /// now, so no tier holds a step that needs it, and the step fails when named, saying so (`vk-abi-check`,
-    /// `win32-abi-check`).
-    translate_c,
 };
 
 /// Where a check sits, and what it needs.
@@ -535,6 +533,63 @@ fn dependOnce(dependant: *Step, dependency: *Step) void {
 }
 
 /// " (needs <need>)", or nothing for a step that needs nothing beyond Zig.
+/// An ABI check's C file (`tools/abi_check_c.zig`): `tools/<name>_abi_check.zig`, run on the host with the module
+/// `name` - the hand-declared C API at `module_path` - writes it.
+fn addAbiCheckFile(b: *std.Build, name: []const u8, module_path: []const u8) LazyPath {
+    const declarations: *Module = b.createModule(.{
+        .root_source_file = b.path(module_path),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const generator: *Compile = b.addExecutable(.{
+        .name = b.fmt("{s}_abi_check", .{name}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tools/{s}_abi_check.zig", .{name})),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .imports = &.{.{ .name = name, .module = declarations }},
+        }),
+    });
+    const write_checks: *Step.Run = b.addRunArtifact(generator);
+    return write_checks.addOutputFileArg(b.fmt("{s}_abi_check.c", .{name}));
+}
+
+/// Makes `check_step` compile an ABI check's C file for `abi_triple`, as C and as C++, with `include_directory` on the
+/// include path when given: the compile is the check, and a failed assertion names the declaration. One object per
+/// language - COFF cannot hold two compiled sources in one object - and neither is ever linked.
+fn addAbiCheckCompiles(
+    b: *std.Build,
+    check_step: *Step,
+    checks: LazyPath,
+    abi_triple: []const u8,
+    include_directory: ?LazyPath,
+) void {
+    const target: ResolvedTarget = b.resolveTargetQuery(std.Target.Query.parse(.{
+        .arch_os_abi = abi_triple,
+    }) catch unreachable); // lint:off catch-suppression: callers pass hardcoded-valid triples
+    const languages = [_]struct { language: std.Build.Module.CSourceLanguage, flags: []const []const u8 }{
+        .{ .language = .c, .flags = &abi_check_c.c_flags },
+        .{ .language = .cpp, .flags = &abi_check_c.cpp_flags },
+    };
+    for (languages) |language| {
+        const module: *Module = b.createModule(.{
+            .target = target,
+            .optimize = .Debug,
+            .link_libc = true,
+        });
+        module.addCSourceFile(.{ .file = checks, .flags = language.flags, .language = language.language });
+        if (include_directory) |directory| {
+            module.addIncludePath(directory);
+        }
+        const os_name: []const u8 = @tagName(target.result.os.tag);
+        const compile: *Compile = b.addObject(.{
+            .name = b.fmt("{s}_{s}_{s}", .{ check_step.name, os_name, @tagName(language.language) }),
+            .root_module = module,
+        });
+        check_step.dependOn(&compile.step);
+    }
+}
+
 fn needNote(b: *std.Build, need: Need) []const u8 {
     const needs_nothing: bool = need == .nothing;
     return if (needs_nothing) "" else b.fmt(" (needs {s})", .{@tagName(need)});
@@ -778,8 +833,8 @@ const StepRegistry = struct {
                 defer reach.deinit(b.allocator);
                 for (registry.kinds.keys(), registry.kinds.values()) |name, kind| {
                     const is_check_here: bool = kind == .check and kind.check.tier == tier;
-                    // A check that needs more than Zig - a Vulkan device, a C header translator - waits for its probe
-                    // (the plan's S5) before its tier holds it.
+                    // A check that needs more than Zig - a Vulkan device, the Vulkan headers - waits for its probe (the
+                    // plan's S5) before its tier holds it.
                     const needs_nothing: bool = is_check_here and kind.check.need == .nothing;
                     const check_step: *Step = &b.package.top_level_steps.get(name).?.step;
                     if (needs_nothing and !registry.isRunBy(&reach, check_step)) {
@@ -10636,7 +10691,7 @@ pub fn build(b: *std.Build) void {
     // And docfmt: its stylesheet's CSS escapes (a doubled backslash once printed "\25b8" in every fold's title).
     const tools_test_step: *Step = steps.check(
         "tools-test",
-        "Test the dev server, example_source, docfmt, the doc gate and android_apk",
+        "Test the dev server, example_source, docfmt, the doc gate, android_apk and the ABI checks' writers",
         .{ .tier = .invariants },
     );
     for ([_][]const u8{ "tools/serve.zig", "tools/example_source.zig", "tools/docfmt.zig" }) |tool_root| {
@@ -10702,6 +10757,30 @@ pub fn build(b: *std.Build) void {
     });
     pdb_void_workaround_test.root_module.addImport("cli", cli_mod);
     tools_test_step.dependOn(&b.addRunArtifact(pdb_void_workaround_test).step);
+    // The ABI checks' generators: their C spellings of Zig types (tools/abi_check_c.zig), and the Vulkan fields' C
+    // names (tools/vk_abi_check.zig), which vk-abi-check itself exercises only with the Vulkan headers at hand.
+    const abi_check_c_test: *Compile = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/abi_check_c.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    tools_test_step.dependOn(&b.addRunArtifact(abi_check_c_test).step);
+    const vk_for_host: *Module = b.createModule(.{
+        .root_source_file = b.path("src/vk.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const vk_abi_check_test: *Compile = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/vk_abi_check.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .imports = &.{.{ .name = "vk", .module = vk_for_host }},
+        }),
+    });
+    tools_test_step.dependOn(&b.addRunArtifact(vk_abi_check_test).step);
     const bridge_import_check_test: *Compile = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/bridge_import_check.zig"),
@@ -11331,37 +11410,47 @@ pub fn build(b: *std.Build) void {
 
     // ---- vk-abi-check and win32-abi-check: `src/vk.zig` against the official Vulkan headers, `src/win32.zig` against
     // the Windows headers Zig ships (MinGW-w64). Both declare a C API by hand, and a wrong structure would make the
-    // driver or the OS read plausible garbage, so each was compared with the headers at compile time:
-    // `tools/vk_abi_check.zig` and `tools/win32_abi_check.zig` import the headers' translation (`vk_c`, `win32_c`)
-    // beside the hand-written module, and every comparison is comptime, so the compile IS the check.
-    //
-    // THE TRANSLATION IS GONE FROM ZIG: 0.18.0-dev removed translate-c - the subcommand, `Step.TranslateC` and
-    // the Aro C frontend behind them (upstream f41161993, a25141036, Dec 6). Zig's replacement is a separate package
-    // (`translate-c`, on Codeberg), and zimr has no package dependency, so until one is chosen both steps say why they
-    // cannot run, and need `translate_c`, which nothing provides. The two tools stay as they were: they need only
-    // a translation to compile against. The reference headers they were translated from are in git history, at
-    // this comment's previous version.
-    const abi_checks = [_]struct { name: []const u8, description: []const u8 }{
-        .{
-            .name = "vk-abi-check",
-            .description = "Compare src/vk.zig with the Vulkan headers (needs translate-c, gone from Zig)",
-        },
-        .{
-            .name = "win32-abi-check",
-            .description = "Compare src/win32.zig with the Windows headers (needs translate-c, gone from Zig)",
-        },
-    };
-    for (abi_checks) |abi_check| {
-        const abi_check_step: *Step = steps.check(
-            abi_check.name,
-            abi_check.description,
-            .{ .tier = .everything, .need = .translate_c },
-        );
-        abi_check_step.dependOn(&b.addFail(b.fmt(
-            "{s} needs translate-c, which Zig removed in 0.18.0-dev (Dec 6): see the comment above it in build.zig",
-            .{abi_check.name},
-        )).step);
+    // driver or the OS read plausible garbage, so the C compiler Zig ships compares them with the headers: a tool
+    // (`tools/vk_abi_check.zig`, `tools/win32_abi_check.zig`) writes a C file of static assertions, a few per
+    // declaration, and compiling it - as C for layouts and values, as C++ for functions - IS the check
+    // (`tools/abi_check_c.zig` says how). The tool runs on the host and writes no target's numbers, so one file
+    // serves every target. Until 0.18.0-dev removed translate-c (Dec 6) the tools compared in Zig, against its
+    // translation of the headers.
+    const vk_abi_check_step: *Step = steps.check(
+        "vk-abi-check",
+        "Compare src/vk.zig with the Vulkan headers (needs -Dvulkan-headers=<include dir> or VULKAN_SDK)",
+        .{ .tier = .everything, .need = .vulkan_headers },
+    );
+    const vulkan_headers_option: ?[]const u8 = b.option(
+        []const u8,
+        "vulkan-headers",
+        "The Vulkan headers' include directory, for vk-abi-check",
+    );
+    const vulkan_sdk: ?[]const u8 = b.graph.environ_map.get("VULKAN_SDK");
+    const vulkan_headers: ?[]const u8 = vulkan_headers_option orelse
+        if (vulkan_sdk) |sdk| b.pathJoin(&.{ sdk, "Include" }) else null;
+    if (vulkan_headers) |headers_directory| {
+        // Each target against its own layouts: X11's `Window` is C's `unsigned long`, 4 bytes on Windows and 8 on
+        // Linux.
+        const vk_checks: LazyPath = addAbiCheckFile(b, "vk", "src/vk.zig");
+        for ([_][]const u8{ "x86_64-windows-gnu", "x86_64-linux-gnu" }) |abi_triple| {
+            const headers: LazyPath = .{ .cwd_relative = headers_directory };
+            addAbiCheckCompiles(b, vk_abi_check_step, vk_checks, abi_triple, headers);
+        }
+    } else {
+        vk_abi_check_step.dependOn(&b.addFail(
+            "vk-abi-check needs the Vulkan headers: -Dvulkan-headers=<include dir>, or set VULKAN_SDK",
+        ).step);
     }
+
+    // win32-abi-check needs nothing outside the toolchain: the headers are Zig's own.
+    const win32_abi_check_step: *Step = steps.check(
+        "win32-abi-check",
+        "Compare src/win32.zig with the Windows headers Zig ships (compile-only)",
+        .{ .tier = .gate },
+    );
+    const win32_checks: LazyPath = addAbiCheckFile(b, "win32", "src/win32.zig");
+    addAbiCheckCompiles(b, win32_abi_check_step, win32_checks, "x86_64-windows-gnu", null);
 
     // ---- vk-hello-windows: stage S1 of the Vulkan port (vulkan_port_plan_v2.md section 6) - a Win32 window
     // cleared through Vulkan, with no engine. Cross-compiled here, run on Windows: `zig-out/windows/vk_hello.exe`.

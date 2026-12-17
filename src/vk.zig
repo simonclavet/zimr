@@ -52,11 +52,11 @@
 //! A hand-declared structure that is wrong does not fail: the driver reads plausible garbage. So the declarations
 //! between the hand-written parts of this file are generated from the Vulkan registry (`vk.xml`, the file the C
 //! headers are generated from), for the subset zimr uses, by `tools/vk_gen.zig` (`zig build vk-gen
-//! -Dvulkan-registry=<path to vk.xml>`); and `zig build vk-abi-check` compares them with the official headers
-//! through `translate-c`, at compile time, for the Windows target and the Linux one (X11's `Window` is C's `unsigned
-//! long`, 4 bytes on one and 8 on the other): every structure's size, alignment and field offsets, every enumeration
-//! value and constant, every command's parameter count and sizes. Both take a checkout of Vulkan-Headers, a
-//! development-time source only; the build never needs it.
+//! -Dvulkan-registry=<path to vk.xml>`); and `zig build vk-abi-check` compares them with the official headers by
+//! compiling static assertions with Zig's C compiler (`tools/vk_abi_check.zig`), for the Windows target and the Linux
+//! one (X11's `Window` is C's `unsigned long`, 4 bytes on one and 8 on the other): every structure's size, alignment,
+//! field offsets and field count, every enumeration value and constant, every command's parameter count and sizes.
+//! Both take a checkout of Vulkan-Headers, a development-time source only; the build never needs it.
 //! To declare one more command: add it to the generator's lists, regenerate, run the check.
 //!
 //! ---- HANDLES ----
