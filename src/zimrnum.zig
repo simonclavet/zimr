@@ -20643,6 +20643,23 @@ pub fn xPredictionStep(
     return (1 - share) * point + share * predicted_clean;
 }
 
+/// The clean point a step from flow time `t_from` to `t_to` must predict for `xPredictionStep` to move `point` onto
+/// `landing` - that step solved for its prediction. It is the SHORTCUT's target (src/notes/dynaflow_plan.md, 11.2a): a
+/// jump of 2d is taught to land where two jumps of d landed. The share (1 - t_from) / (t_to - t_from) is at least 1,
+/// so this extrapolates past the landing whenever the jump stops short of t = 1; for a jump ending at t_to = 1 it is
+/// one, and the prediction asked for is the landing point itself, bit for bit.
+pub fn xPredictionTarget(
+    comptime T: type,
+    point: T,
+    landing: T,
+    t_from: T,
+    t_to: T,
+) T {
+    comptime requireFloat(T);
+    const share: T = (1 - t_from) / (t_to - t_from);
+    return (1 - share) * point + share * landing;
+}
+
 /// The flow time `t` as a network reads it, into `out` (an even count): for pair p of `out.len / 2`, the frequency
 /// f = 2^p and the pair [sin(pi f t), cos(pi f t)]. The lowest frequency turns half a circle over [0, 1], so no two
 /// times look alike; the higher ones tell near times apart. `zimrrl.FlowPolicy`'s time input, and the kit's
@@ -32079,6 +32096,40 @@ test "zn flow matching: the straight path's ends, and x-prediction's step landin
         try expectApproxEqAbs(start_point + way_done * (target - start_point), point, 1e-14);
     }
     try expectEqual(target, point);
+}
+
+test "zn xPredictionTarget: the prediction a step needs to land where it is told, its step's inverse" {
+    // Two steps of d from x_t, under two different predictions, land somewhere; the prediction one jump of 2d needs to
+    // land there, stepped, lands there - the shortcut's target, checked the way it is used.
+    const rng: Rng = .init(47);
+    for (0..1000) |draw_index| {
+        const index: u32 = @intCast(draw_index);
+        const half_jump: f64 = 0.5 * rng.split(0).unitFloat(f64, index);
+        const t_from: f64 = (1 - 2 * half_jump) * rng.split(1).unitFloat(f64, index);
+        const point: f64 = 3 * rng.split(2).normal(f64, index);
+        const first_prediction: f64 = 3 * rng.split(3).normal(f64, index);
+        const second_prediction: f64 = 3 * rng.split(4).normal(f64, index);
+        const t_midway: f64 = t_from + half_jump;
+        const t_landing: f64 = t_from + 2 * half_jump;
+        const midway: f64 = xPredictionStep(f64, point, first_prediction, t_from, t_midway);
+        const landing: f64 = xPredictionStep(f64, midway, second_prediction, t_midway, t_landing);
+        const target: f64 = xPredictionTarget(f64, point, landing, t_from, t_landing);
+        const jumped: f64 = xPredictionStep(f64, point, target, t_from, t_landing);
+        // Extrapolating by (1 - t) / 2d multiplies the rounding: the bound grows with that share.
+        const share: f64 = (1 - t_from) / (2 * half_jump);
+        try expectApproxEqAbs(landing, jumped, 1e-14 * (1 + share) * (1 + @abs(point) + @abs(landing)));
+    }
+    // A jump that ends at t = 1 asks for the landing point itself, bit for bit, from any flow time.
+    for (0..1000) |draw_index| {
+        const index: u32 = @intCast(draw_index);
+        const t_from: f64 = rng.split(5).unitFloat(f64, index);
+        const point: f64 = 3 * rng.split(6).normal(f64, index);
+        const landing: f64 = 3 * rng.split(7).normal(f64, index);
+        try expectEqual(landing, xPredictionTarget(f64, point, landing, t_from, 1));
+    }
+    // Short of 1 it extrapolates: from t = 0.5 a jump of 0.25 covers half of what is left, so the prediction asked
+    // for lies twice as far from the point as the landing does.
+    try expectApproxEqAbs(@as(f64, 1 + 2 * (3 - 1)), xPredictionTarget(f64, 1, 3, 0.5, 0.75), 1e-15);
 }
 
 test "zn flowTimeFeatures: half a turn at the lowest frequency, doubling with each pair" {

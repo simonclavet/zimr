@@ -115,6 +115,7 @@ const stepParameters = zn.stepParameters;
 const symexp = zn.symexp;
 const variance = zn.variance;
 const xPredictionStep = zn.xPredictionStep;
+const xPredictionTarget = zn.xPredictionTarget;
 const zeros = zn.zeros;
 const addPointMassToGrid = zn.addPointMassToGrid;
 
@@ -6194,6 +6195,14 @@ pub fn Mppi(comptime T: type) type {
 // the value that leaves the method as the paper wrote it: a flow time per decision (F1), a step size d among the
 // policy's inputs (F2), the squared term's target as an input of its own (F3), one sampler whose settings are the modes
 // (F4), the keypoint's times ahead as a list (F5), the flow time's draw as a named distribution (F6).
+//
+// On them, the ideas that come after the paper, tried here before any Geno stage depends on them (the plan's 11.4,
+// DF0b). THE RAMP: a share of the windows show each chunk's first decisions cleaner than the rest - what a warm start
+// shows the policy. THE SHORTCUT: rows of each step that teach the policy to JUMP, told the jump's size d - pulled to
+// where two jumps of d / 2 of the slow average land, from every place the windows start a chunk, which is where the
+// sampler calls. And the sampler's rolling modes: E of a chunk's H decisions played a call, the next call warm-started
+// from the last chunk moved on and noised back, and the SURPRISE - how far the state reached is from the state the
+// last call predicted, exactly 0 unless something pushed.
 
 /// A plain network for R11's toy: dense layers with SiLU between them, the last one linear. Plain rather than `zn.Mlp`,
 /// whose hidden layers are normalised: tracking asks for a map nearly linear in its inputs' sizes (an action is a
@@ -6304,6 +6313,91 @@ pub fn DynaFlowToy(comptime T: type) type {
             /// The two Adam rates.
             policy_rate: f64 = 1.0e-3,
             critic_rate: f64 = 1.0e-3,
+            /// THE RAMP (the plan's 11.2h, on F1): the share of windows whose chunks show their first `ramp_carried`
+            /// decisions CLEANER than the rest - two flow times drawn, the larger for those. It is what the rolling
+            /// sampler's warm start shows the policy (`Sampler.Start.shifted`): the decisions it carries over from the
+            /// last call, ahead of its new ones. 0: every decision of a window at one flow time, the paper's.
+            ramp_share: T = 0,
+            ramp_carried: usize = 2,
+            /// THE SHORTCUT (the plan's 11.2a, on F2 and F3): the rows of each training step that teach the policy to
+            /// JUMP - a chunk from a slot's state told a jump D, pulled to where two jumps of D / 2 of the slow average
+            /// land (`fillShortcut`). 0: the instantaneous flow alone, d = 0 - the paper's training.
+            shortcut_rows: usize = 0,
+            /// The jumps taught: 1, 1/2, .. down to 2^(1 - levels). The smallest one's halves are the instantaneous
+            /// flow's own Euler steps, so the ladder stands on what the windows train.
+            shortcut_levels: usize = 3,
+            /// The shortcut term's weight beside the windows' return.
+            shortcut_weight: T = 1,
+
+            /// A chunk's numbers: H decisions' states.
+            fn chunkWidth(options: Options) usize {
+                return state_width * options.chunk_decisions;
+            }
+
+            /// The condition's numbers: the point's position at each time ahead, then the mask.
+            fn conditionWidth(options: Options) usize {
+                return 2 * options.keypoint_times_ahead.len + 1;
+            }
+
+            /// The policy's input row: [X_t | a flow time per decision (F1) | the step size d (F2) | the condition |
+            /// the state] - the plan's 5.3, without the action before (the toy has no action filter).
+            fn policyInputWidth(options: Options) usize {
+                const flow_time_numbers: usize = time_feature_width * (options.chunk_decisions + 1);
+                return options.chunkWidth() + flow_time_numbers + options.conditionWidth() + state_width;
+            }
+
+            /// The critic's input row: [the reference's chunk ahead | the keypoint, shown | the state] - what the
+            /// policy reads, with the noise gone (the plan's D8).
+            fn criticInputWidth(options: Options) usize {
+                return options.chunkWidth() + options.conditionWidth() + state_width;
+            }
+
+            /// The decisions of a training window: n chunks of H.
+            fn windowDecisions(options: Options) usize {
+                return options.window_chunks * options.chunk_decisions;
+            }
+
+            /// The take's chunk after `decision` - its states at decisions decision + 1 .. decision + H - into `out`.
+            fn fillReferenceChunk(
+                options: Options,
+                way: World.Way,
+                decision: usize,
+                out: []T,
+            ) void {
+                for (0..options.chunk_decisions) |offset| {
+                    writeState(World.take(way, decision + offset + 1), out[state_width * offset ..][0..state_width]);
+                }
+            }
+
+            /// The condition at `decision`: the take's position at each time ahead, then the mask - all zero when the
+            /// keypoint is hidden (c = (m y, m), the paper's).
+            fn fillCondition(
+                options: Options,
+                way: World.Way,
+                decision: usize,
+                keypoint_shown: bool,
+                out: []T,
+            ) void {
+                const mask: T = if (keypoint_shown) 1 else 0;
+                for (options.keypoint_times_ahead, 0..) |ahead, index| {
+                    const keypoint: World.State = World.take(way, decision + ahead);
+                    out[2 * index] = mask * keypoint.position[0];
+                    out[2 * index + 1] = mask * keypoint.position[1];
+                }
+                out[out.len - 1] = mask;
+            }
+
+            /// What the critic reads beside the state at `decision`: the take's chunk after it and its keypoint, shown.
+            fn fillCriticContext(
+                options: Options,
+                way: World.Way,
+                decision: usize,
+                out: []T,
+            ) void {
+                const chunk_width: usize = options.chunkWidth();
+                options.fillReferenceChunk(way, decision, out[0..chunk_width]);
+                options.fillCondition(way, decision, true, out[chunk_width..]);
+            }
         };
 
         /// A training window's slot: where it stands in which take. Its next window starts where its last ended.
@@ -6314,8 +6408,9 @@ pub fn DynaFlowToy(comptime T: type) type {
             state: World.State,
         };
 
-        /// The draws of a training step, each kind from a stream of its own.
-        const Stream = enum(u32) { way, flow_time, keypoint, noise };
+        /// The draws of a training step, each kind from a stream of its own - so a draw added later (the ramp's, the
+        /// shortcut's) leaves every earlier one as it was.
+        const Stream = enum(u32) { way, flow_time, keypoint, noise, ramp, shortcut };
 
         /// The training step's two graphs, built at the first step: each later step rewrites their leaves and replays
         /// them (`Graph.recompute`), so the tape never grows.
@@ -6343,11 +6438,13 @@ pub fn DynaFlowToy(comptime T: type) type {
             values: []Var,
             /// [batch, 1]: each window's lambda-return G_0.
             window_returns: Var,
-            /// G_0 averaged over the windows: what the policy minimises.
+            /// What the policy minimises: G_0 averaged over the windows, and the shortcut's term if it has one.
             loss: Var,
             policy_optimizer: Optimizer(T),
             /// The critic's fit, when the return bootstraps from it (`Options.bootstraps_value`).
             critic_fit: ?CriticFit,
+            /// The shortcut's rows, when the policy is taught to jump (`Options.shortcut_rows`).
+            shortcut: ?ShortcutRows,
             /// One slot's window, read back for `generalizedAdvantage`: costs, values (the start's first), and its
             /// outputs.
             slot_costs: []T,
@@ -6371,6 +6468,37 @@ pub fn DynaFlowToy(comptime T: type) type {
             targets: Tensor(T),
             loss: Var,
             optimizer: Optimizer(T),
+        };
+
+        /// THE SHORTCUT's part of a training step (the plan's 11.2a): one chunk a row, from a slot's state, on the
+        /// policy's graph beside the windows - its leaves, the slow average that sets its targets, and its term.
+        const ShortcutRows = struct {
+            /// [rows, 2] each: the rows' states, the first `shortcut_rows` slots'.
+            start_position: Tensor(T),
+            start_velocity: Tensor(T),
+            /// [rows, policy input - state]: X_t, the flow times, the jump D, the condition - a chunk's input.
+            inputs: Tensor(T),
+            /// [rows, chunk]: where each row's chunk is pulled - the clean point a jump of D must predict to land
+            /// where two jumps of D / 2 of the slow average landed (`fillShortcut`).
+            targets: Tensor(T),
+            /// The slow average stepping the half jumps, and what it reads.
+            teacher: Sampler,
+            states: []World.State,
+            conditions: []T,
+            teacher_actions: [][2]T,
+            /// Each row's flow time and jump D, drawn for this step.
+            flow_times: []T,
+            jumps: []T,
+            /// [rows x (n - 1)]: where the last step's window of each row's slot stood at its later chunks' starts -
+            /// way, decision and the state its rollout reached (`keepSeams`). A row starts at its slot's state or at
+            /// one of these, drawn: the windows train the instantaneous flow at every chunk's start, and the sampler
+            /// calls at every chunk's start, so the jumps are taught there too. Taught at the slots' states alone, at
+            /// decisions 0, 8 and 16 of the toy's takes, the one jump never saw the calls at 4 and 12.
+            seams: []Slot,
+            /// Whether `seams` holds a step's yet: not before the first step's window is played.
+            seams_kept: bool,
+            /// On the graph: each row's chunk's squared distance to its target, the rows' mean.
+            loss: Var,
         };
 
         options: Options,
@@ -6400,7 +6528,7 @@ pub fn DynaFlowToy(comptime T: type) type {
             };
             const action_numbers: usize = action_width * options.chunk_decisions;
             const policy_widths = [_]usize{
-                learner.policyInputWidth(),
+                options.policyInputWidth(),
                 options.policy_hidden,
                 options.policy_hidden,
                 action_numbers,
@@ -6408,7 +6536,7 @@ pub fn DynaFlowToy(comptime T: type) type {
             learner.policy = try SiluNetwork(T).init(allocator, rng.split(0), &policy_widths);
             learner.slow_policy = .{ .params = try learner.policy.params.clone(allocator) };
             const critic_widths = [_]usize{
-                learner.criticInputWidth(),
+                options.criticInputWidth(),
                 options.critic_hidden,
                 options.critic_hidden,
                 1,
@@ -6430,6 +6558,9 @@ pub fn DynaFlowToy(comptime T: type) type {
             const training: *Training = learner.training.?;
             for (0..steps) |_| {
                 learner.fillWindow(training);
+                if (training.shortcut) |*shortcut| {
+                    try learner.fillShortcut(shortcut);
+                }
                 try training.policy_graph.recompute();
                 if (training.critic_fit) |*fit| {
                     // The critic's targets come from this replay, before the policy moves.
@@ -6443,76 +6574,131 @@ pub fn DynaFlowToy(comptime T: type) type {
                     try fit.graph.backward(fit.loss);
                     try fit.optimizer.step(&fit.graph);
                 }
+                if (training.shortcut) |*shortcut| {
+                    learner.keepSeams(training, shortcut);
+                }
                 learner.continueSlots(training);
                 learner.steps_taken += 1;
             }
         }
 
-        /// A sampler for `rows` motions at once, reading the policy's slow average (`Options.slow_average`) as
-        /// training leaves it. Memory: `allocator`.
+        /// A sampler for `rows` motions at once, reading the policy's slow average (`Options.slow_average`) - its live
+        /// weights, so a sampler made once follows training. Memory: `allocator`.
         pub fn sampler(
             learner: *const Self,
             allocator: Allocator,
             rows: usize,
         ) Error!Sampler {
+            const options: Options = learner.options;
+            const decisions: usize = options.chunk_decisions;
             const graph: *Graph(T) = try allocator.create(Graph(T));
             graph.* = Graph(T).init(allocator);
-            const input: Tensor(T) = try .alloc(allocator, &.{ rows, learner.policyInputWidth() });
+            const input: Tensor(T) = try .alloc(allocator, &.{ rows, options.policyInputWidth() });
             const bound: []Var = try learner.slow_policy.params.bind(graph, .frozen, allocator);
-            const actions: Var = try learner.policy.apply(graph, bound, try graph.constant(input));
+            const actions: Var = try learner.slow_policy.apply(graph, bound, try graph.constant(input));
             return .{
-                .learner = learner,
+                .options = options,
                 .allocator = allocator,
                 .graph = graph,
                 .input = input,
                 .actions = actions,
-                .points = try Tensor(T).alloc(allocator, &.{ rows, learner.chunkWidth() }),
-                .last_prediction = try Tensor(T).alloc(allocator, &.{ rows, learner.chunkWidth() }),
-                .times = try allocator.alloc(T, learner.options.chunk_decisions),
+                .points = try Tensor(T).alloc(allocator, &.{ rows, options.chunkWidth() }),
+                .last_prediction = try Tensor(T).alloc(allocator, &.{ rows, options.chunkWidth() }),
+                .times_from = try allocator.alloc(T, rows * decisions),
+                .times_to = try allocator.alloc(T, rows * decisions),
+                .jumps = try allocator.alloc(T, rows),
+                .start_times = try allocator.alloc(T, decisions),
                 .rows = rows,
             };
         }
 
-        /// The policy at inference for `rows` motions at once - DynaFlow+'s ONE sampler (the plan's F4): tracking and
-        /// generation are two of its settings, and what comes after them (DF0b) are more.
+        /// The policy at inference for `rows` motions at once - DynaFlow+'s ONE sampler (the plan's F4). Its one
+        /// operation is an Euler step (`eulerStep`); tracking, generation, the rolling sampler's warm start, the
+        /// shortcut's jumps and the shortcut's teacher are ways of calling it.
         pub const Sampler = struct {
-            learner: *const Self,
+            /// The learner's options, copied: the sampler reads the sizes, the takes and the condition from them, and
+            /// holds no pointer to its learner, which may move.
+            options: Options,
             allocator: Allocator,
             /// The policy's slow average on its own graph, over the live tensors: [rows, policy input] to [rows, 2 H].
             graph: *Graph(T),
             input: Tensor(T),
             actions: Var,
-            /// [rows, chunk]: each row's point on its flow, from the start to the clean chunk.
+            /// [rows, chunk]: each row's point on its flow.
             points: Tensor(T),
-            /// [rows, chunk]: each row's last prediction X1_hat, the physics' rollout of the last actions - kept for
-            /// the warm starts and the surprise that come after (DF0b).
+            /// [rows, chunk]: each row's last prediction X1_hat - the physics' rollout of the last step's actions from
+            /// the row's state. A warm start carries it on (`Start.shifted`); `surprise` holds the motion against it.
             last_prediction: Tensor(T),
-            /// The flow times of one chunk's decisions (F1).
-            times: []T,
+            /// [rows, H] each: every decision's flow time before and after the Euler step under way (F1).
+            times_from: []T,
+            times_to: []T,
+            /// [rows]: the step size each row's policy is told (F2).
+            jumps: []T,
+            /// [H]: `chunk`'s start, a flow time a decision.
+            start_times: []T,
             rows: usize,
 
-            /// Where a chunk's flow starts.
-            pub const Start = enum {
+            /// Where a chunk's flow starts, and at which flow times.
+            pub const Start = union(enum) {
                 /// Fresh noise at flow time 0: GENERATION.
                 noise,
-                /// The reference's chunk, noised to the start time: TRACKING, at 0.99.
-                reference,
+                /// The reference's chunk noised to this flow time, every decision's: TRACKING, at 0.99.
+                reference: T,
+                /// THE ROLLING SAMPLER's WARM START (the plan's 11.2c): the last call predicted H decisions and
+                /// `played` of them were played; the ones it predicted beyond go to the chunk's front, noised back to
+                /// `warm_time`, and the `played` new decisions behind them start from fresh noise at flow time 0. So
+                /// the next chunk continues the motion the last one began - the way it chose - instead of choosing
+                /// again.
+                shifted: struct { played: usize, warm_time: T },
             };
 
             pub const Settings = struct {
                 start: Start = .noise,
-                /// The flow time the start stands at, every decision's (F1): 0 for noise, 0.99 to track.
-                start_time: T = 0,
-                /// K: equal Euler steps to t = 1. One step from 0.99 is tracking's single call.
+                /// K: equal Euler steps, each decision's from its start time to 1. One step from 0.99 is tracking's
+                /// single call.
                 euler_steps: usize = 5,
-                /// d, the step size the policy is told (F2): 0, the instantaneous flow, until the shortcut (DF0b).
+                /// d, the step size the policy is told (F2): 0, the instantaneous flow; to a policy taught the
+                /// shortcut, the jump's size - 1 / K from noise.
                 jump: T = 0,
             };
 
+            /// How `motions` calls the sampler.
+            pub const Rollout = struct {
+                /// The first call's settings, and those of a call after a surprise: a COLD start.
+                cold: Settings,
+                /// E: the decisions each call plays, H at most. The rest of its chunk is left for a warm start.
+                played: usize,
+                /// A WARM START for every other call (`Start.shifted`), its carried decisions at this flow time, in
+                /// `warm_steps` Euler steps. Null: every call cold.
+                warm_time: ?T = null,
+                warm_steps: usize = 1,
+                /// The surprise above which the next call is cold (`surprise`) - the largest over the rows. Infinity:
+                /// never, after the first.
+                surprise_limit: T = inf(T),
+                /// A push on every row, at one decision.
+                push: ?PushAt = null,
+            };
+
+            /// A push: every row's velocity changed by `velocity` just before decision `decision` is played.
+            pub const PushAt = struct {
+                decision: usize,
+                velocity: [2]T,
+            };
+
+            /// What `motions` reports beside the positions.
+            pub const MotionsReport = struct {
+                /// The policy's evaluations a row: K a call, summed - what a sampler costs.
+                evaluations: usize,
+                /// The calls that started cold: the first, and each one after a surprise.
+                cold_calls: usize,
+                /// The largest surprise measured after any call, over every row.
+                largest_surprise: T,
+            };
+
             /// One chunk for every row, from its `states` and `conditions` rows (and its `references` row, to track):
-            /// the flow followed from the start to t = 1 in K Euler steps, each step's prediction the PHYSICS' rollout
-            /// of the policy's actions from the row's state, on a copy. The last step's actions into `out_actions` (H a
-            /// row): the chunk to play. Its rollout is then each row's point and `last_prediction`, exactly.
+            /// the flow followed from the start to t = 1 in K Euler steps (`eulerStep`), every decision from its own
+            /// start time. The last step's actions into `out_actions` (H a row): the chunk to play. Its rollout is
+            /// then each row's point and `last_prediction`, exactly.
             pub fn chunk(
                 flow: *Sampler,
                 states: []const World.State,
@@ -6522,100 +6708,192 @@ pub fn DynaFlowToy(comptime T: type) type {
                 noise_rng: Rng,
                 out_actions: [][2]T,
             ) Error!void {
-                const learner: *const Self = flow.learner;
-                const decisions: usize = learner.options.chunk_decisions;
-                const chunk_width: usize = learner.chunkWidth();
-                const input_width: usize = learner.policyInputWidth();
-                const condition_width: usize = learner.conditionWidth();
-                const times_end: usize = chunk_width + time_feature_width * (decisions + 1);
-                // ---- THE START: fresh noise, or the reference noised to the start time ----
+                const decisions: usize = flow.options.chunk_decisions;
+                const chunk_width: usize = flow.options.chunkWidth();
+                // ---- THE START: every decision's point, and the flow time it stands at ----
+                for (flow.start_times, 0..) |*start_time, decision| {
+                    start_time.* = switch (settings.start) {
+                        .noise => 0,
+                        .reference => |time| time,
+                        .shifted => |shifted| if (decision + shifted.played < decisions) shifted.warm_time else 0,
+                    };
+                }
                 for (0..flow.rows * chunk_width) |index| {
                     const noise: T = noise_rng.normal(T, @intCast(index));
                     flow.points.data[index] = switch (settings.start) {
                         .noise => noise,
-                        .reference => flowPathPoint(T, noise, references.?[index], settings.start_time),
+                        .reference => |time| flowPathPoint(T, noise, references.?[index], time),
+                        .shifted => |shifted| point: {
+                            // A carried decision's number sits `played` decisions further on in the last prediction.
+                            const component: usize = index % chunk_width;
+                            const carried_numbers: usize = state_width * (decisions - shifted.played);
+                            if (component >= carried_numbers) {
+                                break :point noise;
+                            }
+                            const carried: T = flow.last_prediction.data[index + state_width * shifted.played];
+                            break :point flowPathPoint(T, noise, carried, shifted.warm_time);
+                        },
                     };
                 }
                 // ---- K EULER STEPS TO t = 1, each prediction the physics' own ----
                 const steps_float: T = @floatFromInt(settings.euler_steps);
-                const time_left: T = 1 - settings.start_time;
                 for (0..settings.euler_steps) |euler_step| {
                     const steps_done: T = @floatFromInt(euler_step);
-                    const t_from: T = settings.start_time + time_left * steps_done / steps_float;
-                    const next_time: T = settings.start_time + time_left * (steps_done + 1) / steps_float;
                     const is_last_step: bool = euler_step + 1 == settings.euler_steps;
-                    const t_to: T = if (is_last_step) 1 else next_time;
-                    @memset(flow.times, t_from);
                     for (0..flow.rows) |row| {
-                        const input_row: []T = flow.input.data[row * input_width ..][0..input_width];
-                        @memcpy(input_row[0..chunk_width], flow.points.data[row * chunk_width ..][0..chunk_width]);
-                        fillFlowTimes(flow.times, settings.jump, input_row[chunk_width..times_end]);
-                        const condition_row: []const T = conditions[row * condition_width ..][0..condition_width];
-                        @memcpy(input_row[times_end..][0..condition_width], condition_row);
-                        writeState(states[row], input_row[times_end + condition_width ..][0..state_width]);
+                        for (flow.start_times, 0..) |start_time, decision| {
+                            const time_left: T = 1 - start_time;
+                            const time_index: usize = row * decisions + decision;
+                            const next_time: T = start_time + time_left * (steps_done + 1) / steps_float;
+                            flow.times_from[time_index] = start_time + time_left * steps_done / steps_float;
+                            flow.times_to[time_index] = if (is_last_step) 1 else next_time;
+                        }
                     }
-                    try flow.graph.recompute();
-                    const actions: []const T = flow.graph.valueOf(flow.actions).data;
-                    for (0..flow.rows) |row| {
-                        // X1_hat: the row's chunk played on a COPY of its state.
-                        var state: World.State = states[row];
-                        const prediction: []T = flow.last_prediction.data[row * chunk_width ..][0..chunk_width];
-                        for (0..decisions) |offset| {
-                            const acceleration: [2]T = actions[(row * decisions + offset) * action_width ..][0..2].*;
-                            state = World.step(state, acceleration);
-                            writeState(state, prediction[state_width * offset ..][0..state_width]);
-                            out_actions[row * decisions + offset] = acceleration;
-                        }
-                        const points: []T = flow.points.data[row * chunk_width ..][0..chunk_width];
-                        for (points, prediction) |*point, predicted| {
-                            point.* = xPredictionStep(T, point.*, predicted, t_from, t_to);
-                        }
+                    @memset(flow.jumps, settings.jump);
+                    try flow.eulerStep(states, conditions, out_actions);
+                }
+            }
+
+            /// ONE EULER STEP for every row: the policy reads the row's point at its decisions' `times_from`, told the
+            /// row's step size in `jumps`; its actions, played by the physics on a copy of the row's state, are the
+            /// prediction X1_hat (`last_prediction`); and each decision's point moves toward it, from its time in
+            /// `times_from` to its time in `times_to` (`zn.xPredictionStep`). The actions into `out_actions` (H a
+            /// row).
+            pub fn eulerStep(
+                flow: *Sampler,
+                states: []const World.State,
+                conditions: []const T,
+                out_actions: [][2]T,
+            ) Error!void {
+                const options: Options = flow.options;
+                const decisions: usize = options.chunk_decisions;
+                const chunk_width: usize = options.chunkWidth();
+                const input_width: usize = options.policyInputWidth();
+                const condition_width: usize = options.conditionWidth();
+                const times_end: usize = chunk_width + time_feature_width * (decisions + 1);
+                for (0..flow.rows) |row| {
+                    const input_row: []T = flow.input.data[row * input_width ..][0..input_width];
+                    @memcpy(input_row[0..chunk_width], flow.points.data[row * chunk_width ..][0..chunk_width]);
+                    const row_times: []const T = flow.times_from[row * decisions ..][0..decisions];
+                    fillFlowTimes(row_times, flow.jumps[row], input_row[chunk_width..times_end]);
+                    const condition_row: []const T = conditions[row * condition_width ..][0..condition_width];
+                    @memcpy(input_row[times_end..][0..condition_width], condition_row);
+                    writeState(states[row], input_row[times_end + condition_width ..][0..state_width]);
+                }
+                try flow.graph.recompute();
+                const actions: []const T = flow.graph.valueOf(flow.actions).data;
+                for (0..flow.rows) |row| {
+                    // X1_hat: the row's chunk played on a COPY of its state.
+                    var state: World.State = states[row];
+                    const prediction: []T = flow.last_prediction.data[row * chunk_width ..][0..chunk_width];
+                    for (0..decisions) |offset| {
+                        const acceleration: [2]T = actions[(row * decisions + offset) * action_width ..][0..2].*;
+                        state = World.step(state, acceleration);
+                        writeState(state, prediction[state_width * offset ..][0..state_width]);
+                        out_actions[row * decisions + offset] = acceleration;
+                    }
+                    const points: []T = flow.points.data[row * chunk_width ..][0..chunk_width];
+                    for (points, prediction, 0..) |*point, predicted, component| {
+                        const time_index: usize = row * decisions + component / state_width;
+                        const t_from: T = flow.times_from[time_index];
+                        const t_to: T = flow.times_to[time_index];
+                        point.* = xPredictionStep(T, point.*, predicted, t_from, t_to);
                     }
                 }
             }
 
-            /// Whole motions of `decisions` decisions, chunk after chunk: row r starts at the takes' start, reads take
-            /// `ways[r]` as its reference and its keypoint (shown or not), and plays every chunk `chunk` gives it. The
-            /// position after each decision into `out_positions` [rows x decisions], decision 1's first.
+            /// SURPRISE (the plan's 11.2i), one a row into `out_surprises`: how far each row's state is from the state
+            /// the last prediction reached after `played` decisions - the distance over position and velocity, the
+            /// chunk's numbers. The physics is deterministic and the prediction was its own rollout from the row's
+            /// state, so it is 0, bit for bit, unless something pushed the row: a push detector for nothing.
+            pub fn surprise(
+                flow: *const Sampler,
+                states: []const World.State,
+                played: usize,
+                out_surprises: []T,
+            ) void {
+                const chunk_width: usize = flow.options.chunkWidth();
+                for (states, out_surprises, 0..) |state, *row_surprise, row| {
+                    const predicted_at: usize = row * chunk_width + state_width * (played - 1);
+                    const predicted: []const T = flow.last_prediction.data[predicted_at..][0..state_width];
+                    var reached: [state_width]T = undefined;
+                    writeState(state, &reached);
+                    var squared_distance: T = 0;
+                    for (reached, predicted) |number, predicted_number| {
+                        const difference: T = number - predicted_number;
+                        squared_distance += difference * difference;
+                    }
+                    row_surprise.* = @sqrt(squared_distance);
+                }
+            }
+
+            /// Whole motions of `decisions` decisions, call after call: row r starts at the takes' start, reads take
+            /// `ways[r]` as its reference and its keypoint (shown or not), and plays the first E decisions of each
+            /// chunk `chunk` gives it (`Rollout`). The position after each decision into `out_positions` [rows x
+            /// decisions], decision 1's first.
             pub fn motions(
                 flow: *Sampler,
                 ways: []const World.Way,
                 decisions: usize,
-                settings: Settings,
+                rollout: Rollout,
                 keypoint_shown: bool,
                 noise_rng: Rng,
                 out_positions: [][2]T,
-            ) Error!void {
-                const learner: *const Self = flow.learner;
-                const chunk_decisions: usize = learner.options.chunk_decisions;
-                const chunk_width: usize = learner.chunkWidth();
-                const condition_width: usize = learner.conditionWidth();
+            ) Error!MotionsReport {
+                const options: Options = flow.options;
+                const chunk_decisions: usize = options.chunk_decisions;
+                const chunk_width: usize = options.chunkWidth();
+                const condition_width: usize = options.conditionWidth();
                 const states: []World.State = try flow.allocator.alloc(World.State, flow.rows);
                 const references: []T = try flow.allocator.alloc(T, flow.rows * chunk_width);
                 const conditions: []T = try flow.allocator.alloc(T, flow.rows * condition_width);
                 const actions: [][2]T = try flow.allocator.alloc([2]T, flow.rows * chunk_decisions);
+                const surprises: []T = try flow.allocator.alloc(T, flow.rows);
                 for (states, ways) |*state, way| {
                     state.* = World.take(way, 0);
                 }
+                var report: MotionsReport = .{ .evaluations = 0, .cold_calls = 0, .largest_surprise = 0 };
+                var is_cold: bool = true;
                 var played: usize = 0;
-                var chunk_index: u32 = 0;
-                while (played < decisions) : (chunk_index += 1) {
+                var call: u32 = 0;
+                while (played < decisions) : (call += 1) {
                     for (ways, 0..) |way, row| {
-                        learner.fillReferenceChunk(way, played, references[row * chunk_width ..][0..chunk_width]);
+                        options.fillReferenceChunk(way, played, references[row * chunk_width ..][0..chunk_width]);
                         const condition_row: []T = conditions[row * condition_width ..][0..condition_width];
-                        learner.fillCondition(way, played, keypoint_shown, condition_row);
+                        options.fillCondition(way, played, keypoint_shown, condition_row);
                     }
-                    try flow.chunk(states, references, conditions, settings, noise_rng.split(chunk_index), actions);
-                    const chunk_end: usize = @min(played + chunk_decisions, decisions);
-                    for (played..chunk_end) |decision| {
+                    const warm: Settings = if (rollout.warm_time) |warm_time| .{
+                        .start = .{ .shifted = .{ .played = rollout.played, .warm_time = warm_time } },
+                        .euler_steps = rollout.warm_steps,
+                    } else rollout.cold;
+                    const settings: Settings = if (is_cold) rollout.cold else warm;
+                    try flow.chunk(states, references, conditions, settings, noise_rng.split(call), actions);
+                    report.evaluations += settings.euler_steps;
+                    report.cold_calls += @intFromBool(is_cold);
+                    const call_end: usize = @min(played + rollout.played, decisions);
+                    for (played..call_end) |decision| {
                         const offset: usize = decision - played;
                         for (states, 0..) |*state, row| {
+                            if (rollout.push) |push| {
+                                if (push.decision == decision) {
+                                    state.velocity[0] += push.velocity[0];
+                                    state.velocity[1] += push.velocity[1];
+                                }
+                            }
                             state.* = World.step(state.*, actions[row * chunk_decisions + offset]);
                             out_positions[row * decisions + decision] = state.position;
                         }
                     }
-                    played = chunk_end;
+                    played = call_end;
+                    if (played < decisions) {
+                        // Another call follows: what did this one's prediction miss?
+                        flow.surprise(states, rollout.played, surprises);
+                        const largest: T = std.mem.max(T, surprises);
+                        report.largest_surprise = @max(report.largest_surprise, largest);
+                        is_cold = largest > rollout.surprise_limit;
+                    }
                 }
+                return report;
             }
         };
 
@@ -6626,67 +6904,9 @@ pub fn DynaFlowToy(comptime T: type) type {
             return .{ .way = way, .decision = 0, .state = World.take(way, 0) };
         }
 
-        /// A chunk's numbers: H decisions' states.
-        fn chunkWidth(learner: Self) usize {
-            return state_width * learner.options.chunk_decisions;
-        }
-
-        /// The condition's numbers: the point's position at each time ahead, then the mask.
-        fn conditionWidth(learner: Self) usize {
-            return 2 * learner.options.keypoint_times_ahead.len + 1;
-        }
-
-        /// The policy's input row: [X_t | a flow time per decision (F1) | the step size d (F2) | the condition | the
-        /// state] - the plan's 5.3, without the action before (the toy has no action filter).
-        fn policyInputWidth(learner: Self) usize {
-            const flow_time_numbers: usize = time_feature_width * (learner.options.chunk_decisions + 1);
-            return learner.chunkWidth() + flow_time_numbers + learner.conditionWidth() + state_width;
-        }
-
-        /// The critic's input row: [the reference's chunk ahead | the keypoint, shown | the state] - what the policy
-        /// reads, with the noise gone (the plan's D8).
-        fn criticInputWidth(learner: Self) usize {
-            return learner.chunkWidth() + learner.conditionWidth() + state_width;
-        }
-
-        /// The decisions of a training window: n chunks of H.
-        fn windowDecisions(learner: Self) usize {
-            return learner.options.window_chunks * learner.options.chunk_decisions;
-        }
-
         /// `state` as a chunk's four numbers: position, then velocity.
         fn writeState(state: World.State, out: *[state_width]T) void {
             out.* = .{ state.position[0], state.position[1], state.velocity[0], state.velocity[1] };
-        }
-
-        /// The take's chunk after `decision` - its states at decisions decision + 1 .. decision + H - into `out`.
-        fn fillReferenceChunk(
-            learner: Self,
-            way: World.Way,
-            decision: usize,
-            out: []T,
-        ) void {
-            for (0..learner.options.chunk_decisions) |offset| {
-                writeState(World.take(way, decision + offset + 1), out[state_width * offset ..][0..state_width]);
-            }
-        }
-
-        /// The condition at `decision`: the take's position at each time ahead, then the mask - all zero when the
-        /// keypoint is hidden (c = (m y, m), the paper's).
-        fn fillCondition(
-            learner: Self,
-            way: World.Way,
-            decision: usize,
-            keypoint_shown: bool,
-            out: []T,
-        ) void {
-            const mask: T = if (keypoint_shown) 1 else 0;
-            for (learner.options.keypoint_times_ahead, 0..) |ahead, index| {
-                const keypoint: World.State = World.take(way, decision + ahead);
-                out[2 * index] = mask * keypoint.position[0];
-                out[2 * index + 1] = mask * keypoint.position[1];
-            }
-            out[out.len - 1] = mask;
         }
 
         /// The flow-time columns of the policy's row: one flow time per decision (F1), then the step size d (F2).
@@ -6697,28 +6917,15 @@ pub fn DynaFlowToy(comptime T: type) type {
             flowTimeFeatures(T, jump, out[time_feature_width * times.len ..][0..time_feature_width]);
         }
 
-        /// What the critic reads beside the state at `decision`: the take's chunk after it and its keypoint, shown.
-        fn fillCriticContext(
-            learner: Self,
-            way: World.Way,
-            decision: usize,
-            out: []T,
-        ) void {
-            const chunk_width: usize = learner.chunkWidth();
-            learner.fillReferenceChunk(way, decision, out[0..chunk_width]);
-            learner.fillCondition(way, decision, true, out[chunk_width..]);
-        }
-
         /// The training graphs, built once (`Training`).
         fn buildTraining(learner: *Self) Error!*Training {
             const allocator: Allocator = learner.allocator;
             const options: Options = learner.options;
             const batch: usize = options.batch;
             const chunk_decisions: usize = options.chunk_decisions;
-            const decisions: usize = learner.windowDecisions();
-            const context_width: usize = learner.policyInputWidth() - state_width;
-            const critic_context_width: usize = learner.criticInputWidth() - state_width;
-            const decision_seconds: T = World.decision_seconds;
+            const decisions: usize = options.windowDecisions();
+            const context_width: usize = options.policyInputWidth() - state_width;
+            const critic_context_width: usize = options.criticInputWidth() - state_width;
             const training: *Training = try allocator.create(Training);
             // The whole struct first, every allocation in it; what the graphs hand back is filled in below.
             training.* = .{
@@ -6737,12 +6944,13 @@ pub fn DynaFlowToy(comptime T: type) type {
                 .loss = undefined,
                 .policy_optimizer = undefined,
                 .critic_fit = null,
+                .shortcut = null,
                 .slot_costs = try allocator.alloc(T, decisions),
                 .slot_values = try allocator.alloc(T, decisions + 1),
                 .no_endings = try allocator.alloc(T, decisions),
                 .slot_advantages = try allocator.alloc(T, decisions),
                 .slot_returns = try allocator.alloc(T, decisions),
-                .reference_scratch = try allocator.alloc(T, learner.chunkWidth()),
+                .reference_scratch = try allocator.alloc(T, options.chunkWidth()),
                 .time_scratch = try allocator.alloc(T, chunk_decisions),
             };
             @memset(training.no_endings, 0);
@@ -6787,27 +6995,21 @@ pub fn DynaFlowToy(comptime T: type) type {
                 training.chunk_actions[chunk_index] = actions;
                 for (0..chunk_decisions) |offset| {
                     const decision: usize = chunk_start + offset;
-                    // The physics on the graph, the step `World.step` takes, so the gradient runs back through it.
                     const acceleration: Var = try graph.slice(actions, 1, action_width * offset, action_width);
-                    const velocity_change: Var = try graph.scale(acceleration, decision_seconds);
-                    const velocity: Var = try graph.add(training.velocities[decision], velocity_change);
-                    const position_change: Var = try graph.scale(velocity, decision_seconds);
-                    const position: Var = try graph.add(training.positions[decision], position_change);
-                    training.positions[decision + 1] = position;
-                    training.velocities[decision + 1] = velocity;
-                    // The decision's cost: the weighted squared distance from the state reached to the one its target
-                    // wants (F3), and the action's size.
+                    const before: GraphState = .{
+                        .position = training.positions[decision],
+                        .velocity = training.velocities[decision],
+                    };
+                    const reached: GraphState = try stepOnGraph(graph, before, acceleration);
+                    training.positions[decision + 1] = reached.position;
+                    training.velocities[decision + 1] = reached.velocity;
+                    // The decision's cost: the squared term against the state its target wants (F3), and the action's
+                    // size.
                     const target: Var = try graph.constant(training.cost_targets[decision]);
-                    const position_error: Var = try graph.sub(position, try graph.slice(target, 1, 0, 2));
-                    const velocity_error: Var = try graph.sub(velocity, try graph.slice(target, 1, 2, 2));
-                    const position_cost: Var = try graph.squaredRowNorm(position_error);
-                    const velocity_cost: Var = try graph.scale(
-                        try graph.squaredRowNorm(velocity_error),
-                        options.velocity_weight,
-                    );
+                    const tracking_cost: Var = try squaredTerm(graph, reached, target, options.velocity_weight);
                     const action_size: Var = try graph.squaredRowNorm(acceleration);
                     const action_cost: Var = try graph.scale(action_size, options.action_weight);
-                    training.costs[decision] = try graph.add(try graph.add(position_cost, velocity_cost), action_cost);
+                    training.costs[decision] = try graph.add(tracking_cost, action_cost);
                     training.values[decision + 1] = if (options.bootstraps_value)
                         try learner.criticValue(graph, critic_frozen, training, decision + 1)
                     else
@@ -6826,7 +7028,14 @@ pub fn DynaFlowToy(comptime T: type) type {
                 lambda_return = try graph.add(training.costs[decision], beyond);
             }
             training.window_returns = lambda_return;
-            training.loss = try graph.reduceRows(try graph.transpose(lambda_return), .mean);
+            const window_loss: Var = try graph.reduceRows(try graph.transpose(lambda_return), .mean);
+            training.loss = window_loss;
+            // ---- THE SHORTCUT's ROWS, beside the windows: a chunk each, pulled to where two half jumps landed ----
+            if (options.shortcut_rows > 0) {
+                training.shortcut = try learner.buildShortcut(graph, policy_bound);
+                const shortcut_term: Var = try graph.scale(training.shortcut.?.loss, options.shortcut_weight);
+                training.loss = try graph.add(window_loss, shortcut_term);
+            }
             const policy_adam: Optimizer(T).Kind = .{ .adam = .{ .rate = options.policy_rate } };
             training.policy_optimizer = try Optimizer(T).init(allocator, graph, policy_bound, policy_adam);
             training.critic_fit = if (options.bootstraps_value) try learner.buildCriticFit() else null;
@@ -6836,10 +7045,10 @@ pub fn DynaFlowToy(comptime T: type) type {
         /// The critic's own graph (`CriticFit`): V at every state of every window but the last, against its target.
         fn buildCriticFit(learner: *Self) Error!CriticFit {
             const allocator: Allocator = learner.allocator;
-            const fit_rows: usize = learner.options.batch * learner.windowDecisions();
+            const fit_rows: usize = learner.options.batch * learner.options.windowDecisions();
             var fit: CriticFit = .{
                 .graph = Graph(T).init(allocator),
-                .rows = try Tensor(T).alloc(allocator, &.{ fit_rows, learner.criticInputWidth() }),
+                .rows = try Tensor(T).alloc(allocator, &.{ fit_rows, learner.options.criticInputWidth() }),
                 .targets = try Tensor(T).alloc(allocator, &.{ fit_rows, 1 }),
                 .loss = undefined,
                 .optimizer = undefined,
@@ -6851,6 +7060,168 @@ pub fn DynaFlowToy(comptime T: type) type {
             const adam: Optimizer(T).Kind = .{ .adam = .{ .rate = learner.options.critic_rate } };
             fit.optimizer = try Optimizer(T).init(allocator, &fit.graph, bound, adam);
             return fit;
+        }
+
+        /// A state on a graph: its position and velocity, [rows, 2] each.
+        const GraphState = struct {
+            position: Var,
+            velocity: Var,
+        };
+
+        /// One decision of `DiscDetour.step` on `graph`, from `state` under `acceleration` [rows, 2]: the velocity
+        /// changes by the acceleration, then the position by the new velocity - so a gradient runs back through the
+        /// physics.
+        fn stepOnGraph(
+            graph: *Graph(T),
+            state: GraphState,
+            acceleration: Var,
+        ) Error!GraphState {
+            const velocity_change: Var = try graph.scale(acceleration, World.decision_seconds);
+            const velocity: Var = try graph.add(state.velocity, velocity_change);
+            const position_change: Var = try graph.scale(velocity, World.decision_seconds);
+            const position: Var = try graph.add(state.position, position_change);
+            return .{ .position = position, .velocity = velocity };
+        }
+
+        /// THE SQUARED TERM on `graph`: the W-weighted squared distance [rows, 1] from `state` to `target` [rows, 4] -
+        /// a position's error weighs 1, a velocity's `velocity_weight`. The windows' targets are the reference's
+        /// states; the shortcut's, its bootstrapped chunk: one term, any target (F3).
+        fn squaredTerm(
+            graph: *Graph(T),
+            state: GraphState,
+            target: Var,
+            velocity_weight: T,
+        ) Error!Var {
+            const position_error: Var = try graph.sub(state.position, try graph.slice(target, 1, 0, 2));
+            const velocity_error: Var = try graph.sub(state.velocity, try graph.slice(target, 1, 2, 2));
+            const position_cost: Var = try graph.squaredRowNorm(position_error);
+            const velocity_cost: Var = try graph.scale(try graph.squaredRowNorm(velocity_error), velocity_weight);
+            return graph.add(position_cost, velocity_cost);
+        }
+
+        /// THE SHORTCUT's rows on the policy's graph (`ShortcutRows`), their leaves allocated and the slow average's
+        /// sampler made: each row's chunk from its state through the physics, and its squared term against its target
+        /// summed over the chunk, averaged over the rows. No action cost and no critic: the target is the slow
+        /// average's own motion, which already paid them.
+        fn buildShortcut(
+            learner: *Self,
+            graph: *Graph(T),
+            policy_bound: []const Var,
+        ) Error!ShortcutRows {
+            const allocator: Allocator = learner.allocator;
+            const options: Options = learner.options;
+            const rows: usize = options.shortcut_rows;
+            const context_width: usize = options.policyInputWidth() - state_width;
+            var shortcut: ShortcutRows = .{
+                .start_position = try Tensor(T).alloc(allocator, &.{ rows, 2 }),
+                .start_velocity = try Tensor(T).alloc(allocator, &.{ rows, 2 }),
+                .inputs = try Tensor(T).alloc(allocator, &.{ rows, context_width }),
+                .targets = try Tensor(T).alloc(allocator, &.{ rows, options.chunkWidth() }),
+                .teacher = try learner.sampler(allocator, rows),
+                .states = try allocator.alloc(World.State, rows),
+                .conditions = try allocator.alloc(T, rows * options.conditionWidth()),
+                .teacher_actions = try allocator.alloc([2]T, rows * options.chunk_decisions),
+                .flow_times = try allocator.alloc(T, rows),
+                .jumps = try allocator.alloc(T, rows),
+                .seams = try allocator.alloc(Slot, rows * (options.window_chunks - 1)),
+                .seams_kept = false,
+                .loss = undefined,
+            };
+            var state: GraphState = .{
+                .position = try graph.constant(shortcut.start_position),
+                .velocity = try graph.constant(shortcut.start_velocity),
+            };
+            const start: Var = try graph.concat(state.position, state.velocity, 1);
+            const policy_input: Var = try graph.concat(try graph.constant(shortcut.inputs), start, 1);
+            const actions: Var = try learner.policy.apply(graph, policy_bound, policy_input);
+            const targets: Var = try graph.constant(shortcut.targets);
+            var chunk_cost: ?Var = null;
+            for (0..options.chunk_decisions) |offset| {
+                const acceleration: Var = try graph.slice(actions, 1, action_width * offset, action_width);
+                state = try stepOnGraph(graph, state, acceleration);
+                const target: Var = try graph.slice(targets, 1, state_width * offset, state_width);
+                const cost: Var = try squaredTerm(graph, state, target, options.velocity_weight);
+                chunk_cost = if (chunk_cost) |sum| try graph.add(sum, cost) else cost;
+            }
+            shortcut.loss = try graph.reduceRows(try graph.transpose(chunk_cost.?), .mean);
+            return shortcut;
+        }
+
+        /// THE SHORTCUT's rows for this step (the plan's 11.2a), into the policy graph's leaves. Row r starts where
+        /// slot r's windows start a chunk - its state now, or one of its last window's later chunks' starts
+        /// (`ShortcutRows.seams`), drawn - with a jump D = 2^-level drawn, a flow time t on the jump's grid (0, D,
+        /// .., 1 - D), the take's chunk there noised to t, and its keypoint shown or hidden as a window's. Its target:
+        /// where TWO jumps of D / 2 of the slow average land from there - each a policy call and its chunk rolled from
+        /// the row's state, the sampler's own step - as the clean point one jump of D must predict to land there
+        /// (`zn.xPredictionTarget`). The smallest jump's halves are told d = 0: the instantaneous flow's own Euler
+        /// steps, which the windows train.
+        fn fillShortcut(learner: *Self, shortcut: *ShortcutRows) Error!void {
+            const options: Options = learner.options;
+            const decisions: usize = options.chunk_decisions;
+            const chunk_width: usize = options.chunkWidth();
+            const condition_width: usize = options.conditionWidth();
+            const context_width: usize = options.policyInputWidth() - state_width;
+            const times_end: usize = chunk_width + time_feature_width * (decisions + 1);
+            const levels: u32 = @intCast(options.shortcut_levels);
+            const later_chunks: usize = options.window_chunks - 1;
+            const step_rng: Rng = learner.rng.split(3).split(learner.steps_taken);
+            const shortcut_rng: Rng = step_rng.split(@backingInt(Stream.shortcut));
+            const teacher: *Sampler = &shortcut.teacher;
+            for (0..options.shortcut_rows) |row| {
+                const row_index: u32 = @intCast(row);
+                // Which of the window's chunk starts: 0, the slot's state now; c > 0, the last window's c-th seam.
+                const chunk_index: usize = shortcut_rng.split(4).bits(row_index) % options.window_chunks;
+                const is_at_seam: bool = chunk_index > 0 and shortcut.seams_kept;
+                const seam_index: usize = row * later_chunks + (chunk_index -| 1);
+                const slot: Slot = if (is_at_seam) shortcut.seams[seam_index] else learner.slots[row];
+                const level: u32 = shortcut_rng.split(0).bits(row_index) % levels;
+                const grid_points: u32 = @as(u32, 1) << @intCast(level);
+                const jump: T = 1 / @as(T, @floatFromInt(grid_points));
+                const grid_index: u32 = shortcut_rng.split(1).bits(row_index) % grid_points;
+                const flow_time: T = jump * @as(T, @floatFromInt(grid_index));
+                const keypoint_shown: bool = shortcut_rng.split(2).unitFloat(T, row_index) >= options.keypoint_drop;
+                shortcut.flow_times[row] = flow_time;
+                shortcut.jumps[row] = jump;
+                shortcut.states[row] = slot.state;
+                shortcut.start_position.data[2 * row ..][0..2].* = slot.state.position;
+                shortcut.start_velocity.data[2 * row ..][0..2].* = slot.state.velocity;
+                const condition_row: []T = shortcut.conditions[row * condition_width ..][0..condition_width];
+                options.fillCondition(slot.way, slot.decision, keypoint_shown, condition_row);
+                // X_t: the take's chunk noised to t - the teacher's first point and the student's input.
+                const point_row: []T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                options.fillReferenceChunk(slot.way, slot.decision, point_row);
+                for (point_row, 0..) |*point, component| {
+                    const noise: T = shortcut_rng.split(3).normal(T, @intCast(row * chunk_width + component));
+                    point.* = flowPathPoint(T, noise, point.*, flow_time);
+                }
+                // The teacher's first half jump: from t to t + D / 2, told D / 2 - or 0, at the smallest jump.
+                const is_smallest_jump: bool = level + 1 == levels;
+                const row_times_from: []T = teacher.times_from[row * decisions ..][0..decisions];
+                @memset(row_times_from, flow_time);
+                @memset(teacher.times_to[row * decisions ..][0..decisions], flow_time + jump / 2);
+                teacher.jumps[row] = if (is_smallest_jump) 0 else jump / 2;
+                // The student reads the same X_t at the same flow times, told the whole jump D.
+                const input_row: []T = shortcut.inputs.data[row * context_width ..][0..context_width];
+                @memcpy(input_row[0..chunk_width], point_row);
+                fillFlowTimes(row_times_from, jump, input_row[chunk_width..times_end]);
+                @memcpy(input_row[times_end..][0..condition_width], condition_row);
+            }
+            try teacher.eulerStep(shortcut.states, shortcut.conditions, shortcut.teacher_actions);
+            // The second half jump: from t + D / 2 to t + D.
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                @memset(teacher.times_from[row * decisions ..][0..decisions], flow_time + jump / 2);
+                @memset(teacher.times_to[row * decisions ..][0..decisions], flow_time + jump);
+            }
+            try teacher.eulerStep(shortcut.states, shortcut.conditions, shortcut.teacher_actions);
+            // Where the two landed, as the clean point one jump of D needs to land there from X_t.
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                const landing_row: []const T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                const target_row: []T = shortcut.targets.data[row * chunk_width ..][0..chunk_width];
+                for (target_row, start_row, landing_row) |*target, start, landing| {
+                    target.* = xPredictionTarget(T, start, landing, flow_time, flow_time + jump);
+                }
+            }
         }
 
         /// The frozen critic's value on the policy's graph at the window's state `decision`, read from [its context |
@@ -6869,41 +7240,54 @@ pub fn DynaFlowToy(comptime T: type) type {
         }
 
         /// The step's window for every slot, into the policy graph's leaves: the slot's state; for each chunk, X_t -
-        /// a fresh noise moved the window's flow time of the way to the take's chunk - the flow times, d = 0 and the
-        /// condition; each decision's target, the take's state (F3); when the return bootstraps, the critic's context
-        /// at each state.
+        /// a fresh noise moved each decision's flow time of the way to the take's chunk - the flow times, d = 0 and
+        /// the condition; each decision's target, the take's state (F3); when the return bootstraps, the critic's
+        /// context at each state.
         fn fillWindow(learner: *Self, training: *Training) void {
             const options: Options = learner.options;
             const chunk_decisions: usize = options.chunk_decisions;
-            const chunk_width: usize = learner.chunkWidth();
-            const context_width: usize = learner.policyInputWidth() - state_width;
-            const critic_context_width: usize = learner.criticInputWidth() - state_width;
-            const decisions: usize = learner.windowDecisions();
+            const chunk_width: usize = options.chunkWidth();
+            const context_width: usize = options.policyInputWidth() - state_width;
+            const critic_context_width: usize = options.criticInputWidth() - state_width;
+            const decisions: usize = options.windowDecisions();
             const times_end: usize = chunk_width + time_feature_width * (chunk_decisions + 1);
             const step_rng: Rng = learner.rng.split(3).split(learner.steps_taken);
             const time_rng: Rng = step_rng.split(@backingInt(Stream.flow_time));
             const keypoint_rng: Rng = step_rng.split(@backingInt(Stream.keypoint));
             const noise_rng: Rng = step_rng.split(@backingInt(Stream.noise));
+            const ramp_rng: Rng = step_rng.split(@backingInt(Stream.ramp));
             for (learner.slots, 0..) |slot, row| {
                 const row_index: u32 = @intCast(row);
-                // One flow time and one mask for the whole window (the paper's shared t).
+                // One flow time and one mask for the whole window (the paper's shared t) - or, in a RAMP window, two
+                // flow times, the larger for each chunk's first `ramp_carried` decisions.
                 const flow_time: T = options.flow_time_draw.draw(time_rng, row_index);
                 const keypoint_shown: bool = keypoint_rng.unitFloat(T, row_index) >= options.keypoint_drop;
                 training.start_position.data[2 * row ..][0..2].* = slot.state.position;
                 training.start_velocity.data[2 * row ..][0..2].* = slot.state.velocity;
-                @memset(training.time_scratch, flow_time);
+                const is_ramp_window: bool = ramp_rng.split(0).unitFloat(T, row_index) < options.ramp_share;
+                if (is_ramp_window) {
+                    const other_time: T = options.flow_time_draw.draw(ramp_rng.split(1), row_index);
+                    const cleaner_time: T = @max(flow_time, other_time);
+                    const noisier_time: T = @min(flow_time, other_time);
+                    for (training.time_scratch, 0..) |*time, decision| {
+                        time.* = if (decision < options.ramp_carried) cleaner_time else noisier_time;
+                    }
+                } else {
+                    @memset(training.time_scratch, flow_time);
+                }
                 for (training.chunk_inputs, 0..) |chunk_input, chunk_index| {
                     const chunk_start: usize = slot.decision + chunk_index * chunk_decisions;
                     const input_row: []T = chunk_input.data[row * context_width ..][0..context_width];
-                    learner.fillReferenceChunk(slot.way, chunk_start, training.reference_scratch);
+                    options.fillReferenceChunk(slot.way, chunk_start, training.reference_scratch);
                     for (training.reference_scratch, 0..) |clean, component| {
                         const chunk_number: usize = row * options.window_chunks + chunk_index;
                         const noise_index: usize = chunk_number * chunk_width + component;
                         const noise: T = noise_rng.normal(T, @intCast(noise_index));
-                        input_row[component] = flowPathPoint(T, noise, clean, flow_time);
+                        const decision_time: T = training.time_scratch[component / state_width];
+                        input_row[component] = flowPathPoint(T, noise, clean, decision_time);
                     }
                     fillFlowTimes(training.time_scratch, 0, input_row[chunk_width..times_end]);
-                    learner.fillCondition(slot.way, chunk_start, keypoint_shown, input_row[times_end..]);
+                    options.fillCondition(slot.way, chunk_start, keypoint_shown, input_row[times_end..]);
                 }
                 for (training.cost_targets, 0..) |cost_target, decision| {
                     const target: World.State = World.take(slot.way, slot.decision + decision + 1);
@@ -6913,7 +7297,7 @@ pub fn DynaFlowToy(comptime T: type) type {
                     for (0..decisions + 1) |decision| {
                         const context_row: []T = training.critic_contexts[decision].data[row * critic_context_width ..];
                         const context: []T = context_row[0..critic_context_width];
-                        learner.fillCriticContext(slot.way, slot.decision + decision, context);
+                        options.fillCriticContext(slot.way, slot.decision + decision, context);
                     }
                 }
             }
@@ -6928,8 +7312,8 @@ pub fn DynaFlowToy(comptime T: type) type {
             fit: *CriticFit,
         ) Error!void {
             const options: Options = learner.options;
-            const decisions: usize = learner.windowDecisions();
-            const critic_width: usize = learner.criticInputWidth();
+            const decisions: usize = options.windowDecisions();
+            const critic_width: usize = options.criticInputWidth();
             const critic_context_width: usize = critic_width - state_width;
             const graph: *const Graph(T) = &training.policy_graph;
             for (0..options.batch) |row| {
@@ -6967,8 +7351,38 @@ pub fn DynaFlowToy(comptime T: type) type {
 
         /// WINDOW CONTINUATION: every slot moves to where its window ended, and one past its take's end starts again
         /// at the takes' start, on a way drawn afresh.
+        /// The shortcut rows' next starts (`ShortcutRows.seams`): where this step's window of each row's slot stood at
+        /// its later chunks' starts - the states its rollout reached there, read back from the replay. Called before
+        /// `continueSlots` moves the slots on.
+        fn keepSeams(
+            learner: *const Self,
+            training: *const Training,
+            shortcut: *ShortcutRows,
+        ) void {
+            const options: Options = learner.options;
+            const later_chunks: usize = options.window_chunks - 1;
+            const graph: *const Graph(T) = &training.policy_graph;
+            for (0..later_chunks) |later| {
+                const seam_decision: usize = (later + 1) * options.chunk_decisions;
+                const positions: []const T = graph.valueOf(training.positions[seam_decision]).data;
+                const velocities: []const T = graph.valueOf(training.velocities[seam_decision]).data;
+                for (0..options.shortcut_rows) |row| {
+                    const slot: Slot = learner.slots[row];
+                    shortcut.seams[row * later_chunks + later] = .{
+                        .way = slot.way,
+                        .decision = slot.decision + seam_decision,
+                        .state = .{
+                            .position = positions[2 * row ..][0..2].*,
+                            .velocity = velocities[2 * row ..][0..2].*,
+                        },
+                    };
+                }
+            }
+            shortcut.seams_kept = true;
+        }
+
         fn continueSlots(learner: *Self, training: *const Training) void {
-            const decisions: usize = learner.windowDecisions();
+            const decisions: usize = learner.options.windowDecisions();
             const graph: *const Graph(T) = &training.policy_graph;
             const way_rng: Rng = learner.rng.split(3).split(learner.steps_taken).split(@backingInt(Stream.way));
             const end_positions: []const T = graph.valueOf(training.positions[decisions]).data;
@@ -13229,11 +13643,17 @@ fn slowTestsRequested() bool {
     return @hasDecl(build_options, "slow_tests") and build_options.slow_tests;
 }
 
+/// Whether the measurements' lines were asked for (`-Dtest-report`), as a value the compiler does not fold: a
+/// MEASUREMENT test - one that asserts nothing - gates on it and skips unless its table is asked for
+/// (`test_report.requested`, for this file).
+fn reportRequested() bool {
+    return @hasDecl(build_options, "test_report") and build_options.test_report;
+}
+
 /// A measurement's line, printed under `-Dtest-report` only (`test_report.print`, for this file - see
 /// `slowTestsRequested` for why it cannot import that one).
 fn reportLine(comptime format: []const u8, args: anytype) void {
-    const is_asked: bool = @hasDecl(build_options, "test_report") and build_options.test_report;
-    if (is_asked) {
+    if (reportRequested()) {
         // lint:off debug-print: a measurement asked for with -Dtest-report, as `test_report.print` prints it.
         std.debug.print(format, args);
     }
@@ -13283,16 +13703,16 @@ test "zimrrl DiscDetour: each take is what step makes of its own accelerations, 
     try expectApproxEqAbs(World.apex, left_mid[1], 1e-12);
 }
 
-/// A small toy learner for the fast tests, its training graphs built, and three slots set apart: one at the takes'
-/// start, one off its take mid-way, one whose window runs past its take's end.
-fn smallToy(arena: Allocator, chunk_decisions: usize) !DynaFlowToy(f64) {
+/// A small toy learner for the fast tests - `options` with three slots and narrow networks - its training graphs built,
+/// and its three slots set apart: one at the takes' start, one off its take mid-way, one whose window runs past its
+/// take's end.
+fn smallToy(arena: Allocator, options: DynaFlowToy(f64).Options) !DynaFlowToy(f64) {
     const World = DiscDetour(f64);
-    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(5), .{
-        .chunk_decisions = chunk_decisions,
-        .batch = 3,
-        .policy_hidden = 6,
-        .critic_hidden = 5,
-    });
+    var small_options: DynaFlowToy(f64).Options = options;
+    small_options.batch = 3;
+    small_options.policy_hidden = 6;
+    small_options.critic_hidden = 5;
+    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(5), small_options);
     learner.slots[1] = .{
         .way = .right,
         .decision = 6,
@@ -13308,7 +13728,7 @@ test "zimrrl DynaFlowToy: the window on the graph is the world's physics, and it
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var learner: DynaFlowToy(f64) = try smallToy(arena, 4);
+    var learner: DynaFlowToy(f64) = try smallToy(arena, .{ .chunk_decisions = 4 });
     const training: *DynaFlowToy(f64).Training = learner.training.?;
     const fit: *DynaFlowToy(f64).CriticFit = &training.critic_fit.?;
     learner.fillWindow(training);
@@ -13316,7 +13736,7 @@ test "zimrrl DynaFlowToy: the window on the graph is the world's physics, and it
     try learner.fillCriticRows(training, fit);
     const graph: *const Graph(f64) = &training.policy_graph;
     const options = learner.options;
-    const decisions: usize = learner.windowDecisions();
+    const decisions: usize = learner.options.windowDecisions();
     for (learner.slots, 0..) |slot, row| {
         // The graph's states are `World.step` playing the graph's own actions from the slot's state; its costs, the
         // weighted squared distances to the take's states, and the actions' sizes.
@@ -13349,36 +13769,47 @@ test "zimrrl DynaFlowToy: the window on the graph is the world's physics, and it
     }
 }
 
-test "zimrrl DynaFlowToy: the window's gradient is its lambda-return's finite difference, through physics and critic" {
+test "zimrrl DynaFlowToy: the policy's gradient is its loss's finite difference, through physics, critic and shortcut" {
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var learner: DynaFlowToy(f64) = try smallToy(arena, 2);
-    const training: *DynaFlowToy(f64).Training = learner.training.?;
-    learner.fillWindow(training);
-    const graph: *Graph(f64) = &training.policy_graph;
-    try graph.recompute();
-    try graph.backward(training.loss);
-    // Every policy tensor, a few entries each: the gradient on the tape against the loss's central difference with
-    // the leaves held still - so the critic's value at the states the actions reach is in it too.
-    const step_size: f64 = 1e-6;
-    for (training.policy_optimizer.params) |parameter| {
-        const values: []f64 = graph.valueOf(parameter).data;
-        const gradient_values: []const f64 = (try graph.gradOf(parameter)).data;
-        const stride: usize = @max(1, values.len / 4);
-        var index: usize = 0;
-        while (index < values.len) : (index += stride) {
-            const original: f64 = values[index];
-            values[index] = original + step_size;
-            try graph.recompute();
-            const loss_above: f64 = graph.valueOf(training.loss).data[0];
-            values[index] = original - step_size;
-            try graph.recompute();
-            const loss_below: f64 = graph.valueOf(training.loss).data[0];
-            values[index] = original;
-            const difference: f64 = (loss_above - loss_below) / (2 * step_size);
-            const allowed_error: f64 = 1e-7 + 1e-5 * @abs(difference);
-            try expectApproxEqAbs(difference, gradient_values[index], allowed_error);
+    // The plain learner, and one whose windows all ramp and whose steps teach the shortcut beside them.
+    const all_options = [_]DynaFlowToy(f64).Options{
+        .{ .chunk_decisions = 2 },
+        .{ .chunk_decisions = 2, .ramp_share = 1, .ramp_carried = 1, .shortcut_rows = 3, .shortcut_weight = 0.7 },
+    };
+    for (all_options) |options| {
+        var learner: DynaFlowToy(f64) = try smallToy(arena, options);
+        const training: *DynaFlowToy(f64).Training = learner.training.?;
+        learner.fillWindow(training);
+        if (training.shortcut) |*shortcut| {
+            try learner.fillShortcut(shortcut);
+        }
+        const graph: *Graph(f64) = &training.policy_graph;
+        try graph.recompute();
+        try graph.backward(training.loss);
+        // Every policy tensor, a few entries each: the gradient on the tape against the loss's central difference
+        // with the leaves held still - so the critic's value at the states the actions reach is in it too, and the
+        // shortcut's chunks against their targets.
+        const step_size: f64 = 1e-6;
+        for (training.policy_optimizer.params) |parameter| {
+            const values: []f64 = graph.valueOf(parameter).data;
+            const gradient_values: []const f64 = (try graph.gradOf(parameter)).data;
+            const stride: usize = @max(1, values.len / 4);
+            var index: usize = 0;
+            while (index < values.len) : (index += stride) {
+                const original: f64 = values[index];
+                values[index] = original + step_size;
+                try graph.recompute();
+                const loss_above: f64 = graph.valueOf(training.loss).data[0];
+                values[index] = original - step_size;
+                try graph.recompute();
+                const loss_below: f64 = graph.valueOf(training.loss).data[0];
+                values[index] = original;
+                const difference: f64 = (loss_above - loss_below) / (2 * step_size);
+                const allowed_error: f64 = 1e-7 + 1e-5 * @abs(difference);
+                try expectApproxEqAbs(difference, gradient_values[index], allowed_error);
+            }
         }
     }
 }
@@ -13388,7 +13819,7 @@ test "zimrrl DynaFlowToy sampler: the chunk to play is the one predicted, and th
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var learner: DynaFlowToy(f64) = try smallToy(arena, 4);
+    var learner: DynaFlowToy(f64) = try smallToy(arena, .{ .chunk_decisions = 4 });
     const rows: usize = 3;
     var flow: DynaFlowToy(f64).Sampler = try learner.sampler(arena, rows);
     const ways = [_]World.Way{ .left, .right, .left };
@@ -13397,20 +13828,20 @@ test "zimrrl DynaFlowToy sampler: the chunk to play is the one predicted, and th
         World.take(.right, 7),
         .{ .position = .{ 0.2, 0.9 }, .velocity = .{ 0.5, -0.1 } },
     };
-    const chunk_width: usize = learner.chunkWidth();
-    const condition_width: usize = learner.conditionWidth();
+    const chunk_width: usize = learner.options.chunkWidth();
+    const condition_width: usize = learner.options.conditionWidth();
     const references: []f64 = try arena.alloc(f64, rows * chunk_width);
     const conditions: []f64 = try arena.alloc(f64, rows * condition_width);
     for (ways, 0..) |way, row| {
-        learner.fillReferenceChunk(way, 3, references[row * chunk_width ..][0..chunk_width]);
-        learner.fillCondition(way, 3, row != 1, conditions[row * condition_width ..][0..condition_width]);
+        learner.options.fillReferenceChunk(way, 3, references[row * chunk_width ..][0..chunk_width]);
+        learner.options.fillCondition(way, 3, row != 1, conditions[row * condition_width ..][0..condition_width]);
     }
     const actions: [][2]f64 = try arena.alloc([2]f64, rows * learner.options.chunk_decisions);
     const Settings = DynaFlowToy(f64).Sampler.Settings;
     const all_settings = [_]Settings{
         .{},
-        .{ .start = .reference, .start_time = 0.99, .euler_steps = 1 },
-        .{ .start = .reference, .start_time = 0.4, .euler_steps = 3 },
+        .{ .start = .{ .reference = 0.99 }, .euler_steps = 1 },
+        .{ .start = .{ .reference = 0.4 }, .euler_steps = 3 },
     };
     for (all_settings, 0..) |settings, settings_index| {
         try flow.chunk(&states, references, conditions, settings, Rng.init(@intCast(settings_index)), actions);
@@ -13436,8 +13867,280 @@ test "zimrrl DynaFlowToy sampler: the chunk to play is the one predicted, and th
         const row: usize = index / chunk_width;
         const component: usize = index % chunk_width;
         const expected: f64 = 0.01 * noise_rng.normal(f64, @intCast(index)) + 0.99 * references[index];
-        const read: f64 = flow.input.data[row * learner.policyInputWidth() + component];
+        const read: f64 = flow.input.data[row * learner.options.policyInputWidth() + component];
         try expectApproxEqAbs(expected, read, 1e-12);
+    }
+}
+
+test "zimrrl DynaFlowToy sampler: a warm start carries its predictions on, noised back, and still lands exactly" {
+    const World = DiscDetour(f64);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learner: DynaFlowToy(f64) = try smallToy(arena, .{ .chunk_decisions = 4 });
+    const rows: usize = 2;
+    var flow: DynaFlowToy(f64).Sampler = try learner.sampler(arena, rows);
+    const chunk_width: usize = learner.options.chunkWidth();
+    const condition_width: usize = learner.options.conditionWidth();
+    const decisions: usize = learner.options.chunk_decisions;
+    const states = [_]World.State{ World.take(.left, 2), World.take(.right, 9) };
+    const conditions: []f64 = try arena.alloc(f64, rows * condition_width);
+    @memset(conditions, 0);
+    const actions: [][2]f64 = try arena.alloc([2]f64, rows * decisions);
+    // A cold chunk from noise, then E = 1 played, then a warm one in a single step - so the policy's input row still
+    // holds the warm START when the call returns.
+    try flow.chunk(&states, null, conditions, .{}, Rng.init(3), actions);
+    const cold_prediction: []const f64 = try arena.dupe(f64, flow.last_prediction.data);
+    var moved_on: [2]World.State = states;
+    for (&moved_on, 0..) |*state, row| {
+        state.* = World.step(state.*, actions[row * decisions]);
+    }
+    const warm_time: f64 = 0.6;
+    const warm: DynaFlowToy(f64).Sampler.Settings = .{
+        .start = .{ .shifted = .{ .played = 1, .warm_time = warm_time } },
+        .euler_steps = 1,
+    };
+    try flow.chunk(&moved_on, null, conditions, warm, Rng.init(4), actions);
+    const noise_rng: Rng = .init(4);
+    const input_width: usize = learner.options.policyInputWidth();
+    for (0..rows) |row| {
+        const input_row: []const f64 = flow.input.data[row * input_width ..][0..input_width];
+        for (0..chunk_width) |component| {
+            const index: usize = row * chunk_width + component;
+            const noise: f64 = noise_rng.normal(f64, @intCast(index));
+            const decision: usize = component / 4;
+            const is_carried: bool = decision + 1 < decisions;
+            // A carried decision's start is the cold prediction one decision further on, noised back to 0.6; the new
+            // last decision starts from the noise alone.
+            const expected: f64 = if (is_carried) 0.4 * noise + 0.6 * cold_prediction[index + 4] else noise;
+            try expectApproxEqAbs(expected, input_row[component], 1e-12);
+        }
+        // Each decision's flow time as the policy read it: 0.6 for the carried, 0 for the new.
+        for (0..decisions) |decision| {
+            var features: [6]f64 = undefined;
+            const is_carried: bool = decision + 1 < decisions;
+            flowTimeFeatures(f64, if (is_carried) warm_time else 0, &features);
+            const read: []const f64 = input_row[chunk_width + 6 * decision ..][0..6];
+            try expectEqualSlices(f64, &features, read);
+        }
+        // And the warm chunk still lands on its own prediction, which its actions play to the bit.
+        var state: World.State = moved_on[row];
+        for (0..decisions) |offset| {
+            state = World.step(state, actions[row * decisions + offset]);
+            const predicted: []const f64 = flow.last_prediction.data[row * chunk_width + 4 * offset ..][0..4];
+            try expectEqualSlices(f64, &.{ state.position[0], state.position[1] }, predicted[0..2]);
+            try expectEqualSlices(f64, &.{ state.velocity[0], state.velocity[1] }, predicted[2..4]);
+        }
+        const row_points: []const f64 = flow.points.data[row * chunk_width ..][0..chunk_width];
+        try expectEqualSlices(f64, flow.last_prediction.data[row * chunk_width ..][0..chunk_width], row_points);
+    }
+}
+
+test "zimrrl DynaFlowToy sampler: the surprise is 0 to the bit until a push, and then the push itself" {
+    const World = DiscDetour(f64);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learner: DynaFlowToy(f64) = try smallToy(arena, .{ .chunk_decisions = 4 });
+    const rows: usize = 4;
+    var flow: DynaFlowToy(f64).Sampler = try learner.sampler(arena, rows);
+    const ways = [_]World.Way{ .left, .right, .left, .right };
+    const decisions: usize = World.take_decisions;
+    const positions: [][2]f64 = try arena.alloc([2]f64, rows * decisions);
+    // Played two at a time and warm-started; any surprise at all makes the next call cold.
+    var rollout: DynaFlowToy(f64).Sampler.Rollout = .{
+        .cold = .{},
+        .played = 2,
+        .warm_time = 0.5,
+        .warm_steps = 1,
+        .surprise_limit = 0,
+    };
+    // Unpushed, every call's prediction is what the physics then did, exactly: nothing is surprising, and only the
+    // first call is cold - five steps, then one for each of the nine warm calls.
+    const MotionsReport = DynaFlowToy(f64).Sampler.MotionsReport;
+    const quiet: MotionsReport = try flow.motions(&ways, decisions, rollout, false, Rng.init(8), positions);
+    try expectEqual(@as(f64, 0), quiet.largest_surprise);
+    try expectEqual(@as(usize, 1), quiet.cold_calls);
+    try expectEqual(@as(usize, 5 + 9), quiet.evaluations);
+    // A push of 0.3 m/s sideways before decision 5, the second of the call playing 4 and 5: the state after it misses
+    // the prediction by the push in velocity and a decision's worth of it in position - and the next call is cold.
+    const push_speed: f64 = 0.3;
+    rollout.push = .{ .decision = 5, .velocity = .{ 0, -push_speed } };
+    const pushed: MotionsReport = try flow.motions(&ways, decisions, rollout, false, Rng.init(8), positions);
+    const expected_surprise: f64 = push_speed * @sqrt(1 + World.decision_seconds * World.decision_seconds);
+    try expectApproxEqAbs(expected_surprise, pushed.largest_surprise, 1e-12);
+    try expectEqual(@as(usize, 2), pushed.cold_calls);
+    try expectEqual(@as(usize, 5 + 5 + 8), pushed.evaluations);
+}
+
+test "zimrrl DynaFlowToy shortcut: its target is where two half jumps of the slow average land, as one jump's" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const World = DiscDetour(f64);
+    const Stream = DynaFlowToy(f64).Stream;
+    var learner: DynaFlowToy(f64) = try smallToy(arena, .{ .chunk_decisions = 4, .shortcut_rows = 3 });
+    // The policy moved off its slow average, so targets taken from the wrong one would show: they must come from the
+    // slow average, the one the sampler reads.
+    for (learner.policy.params.tensors) |tensor| {
+        for (tensor.data) |*weight| {
+            weight.* *= 1.5;
+        }
+    }
+    const training: *DynaFlowToy(f64).Training = learner.training.?;
+    const shortcut: *DynaFlowToy(f64).ShortcutRows = &training.shortcut.?;
+    const options: DynaFlowToy(f64).Options = learner.options;
+    const chunk_width: usize = options.chunkWidth();
+    const decisions: usize = options.chunk_decisions;
+    const context_width: usize = options.policyInputWidth() - 4;
+    const rows: usize = options.shortcut_rows;
+    // The same two half jumps, set up here from their definition on a sampler of the slow average's own.
+    var check: DynaFlowToy(f64).Sampler = try learner.sampler(arena, rows);
+    const actions: [][2]f64 = try arena.alloc([2]f64, rows * decisions);
+    var levels_seen: [3]bool = .{ false, false, false };
+    var full_jumps_seen: usize = 0;
+    var starts_seen: [2]usize = .{ 0, 0 };
+    for (0..12) |_| {
+        learner.fillWindow(training);
+        try learner.fillShortcut(shortcut);
+        const shortcut_rng: Rng = learner.rng.split(3).split(learner.steps_taken).split(@backingInt(Stream.shortcut));
+        for (0..rows) |row| {
+            const row_index: u32 = @intCast(row);
+            const flow_time: f64 = shortcut.flow_times[row];
+            const jump: f64 = shortcut.jumps[row];
+            // WHERE: the row starts at its slot's state, or - once a window has been played - where the last window
+            // of its slot began its second chunk, as drawn.
+            const is_at_seam: bool = shortcut.seams_kept and shortcut_rng.split(4).bits(row_index) % 2 == 1;
+            const start: DynaFlowToy(f64).Slot = if (is_at_seam) shortcut.seams[row] else learner.slots[row];
+            starts_seen[@intFromBool(is_at_seam)] += 1;
+            try expectEqual(start.state, shortcut.states[row]);
+            // X_t is the take's chunk after the start's decision, noised to t; the condition is the start's.
+            var clean: [16]f64 = undefined;
+            options.fillReferenceChunk(start.way, start.decision, &clean);
+            const point_row: []const f64 = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+            for (clean, point_row, 0..) |clean_number, point, component| {
+                const noise: f64 = shortcut_rng.split(3).normal(f64, @intCast(row * chunk_width + component));
+                try expectApproxEqAbs((1 - flow_time) * noise + flow_time * clean_number, point, 1e-12);
+            }
+            const keypoint_shown: bool = shortcut_rng.split(2).unitFloat(f64, row_index) >= options.keypoint_drop;
+            var condition: [3]f64 = undefined;
+            options.fillCondition(start.way, start.decision, keypoint_shown, &condition);
+            try expectEqualSlices(f64, &condition, shortcut.conditions[3 * row ..][0..3]);
+            // A jump of 1, 1/2 or 1/4, from a flow time on its grid, never past t = 1.
+            const level: usize = @round(-@log2(jump));
+            try expectEqual(1 / float64(@as(usize, 1) << @intCast(level)), jump);
+            levels_seen[level] = true;
+            try expectEqual(@floor(flow_time / jump) * jump, flow_time);
+            try expect(flow_time + jump <= 1);
+            // The student reads X_t at t, every decision, told the whole jump.
+            const input_row: []const f64 = shortcut.inputs.data[row * context_width ..][0..context_width];
+            var features: [6]f64 = undefined;
+            for (0..decisions) |decision| {
+                flowTimeFeatures(f64, flow_time, &features);
+                try expectEqualSlices(f64, &features, input_row[chunk_width + 6 * decision ..][0..6]);
+            }
+            flowTimeFeatures(f64, jump, &features);
+            try expectEqualSlices(f64, &features, input_row[chunk_width + 6 * decisions ..][0..6]);
+            // The check's two half jumps from the same X_t: told half the jump, or 0 - the instantaneous flow - at
+            // the smallest.
+            @memcpy(check.points.data[row * chunk_width ..][0..chunk_width], input_row[0..chunk_width]);
+            check.jumps[row] = if (level == 2) 0 else jump / 2;
+            @memset(check.times_from[row * decisions ..][0..decisions], flow_time);
+            @memset(check.times_to[row * decisions ..][0..decisions], flow_time + jump / 2);
+        }
+        try check.eulerStep(shortcut.states, shortcut.conditions, actions);
+        for (0..rows) |row| {
+            const flow_time: f64 = shortcut.flow_times[row];
+            const jump: f64 = shortcut.jumps[row];
+            @memset(check.times_from[row * decisions ..][0..decisions], flow_time + jump / 2);
+            @memset(check.times_to[row * decisions ..][0..decisions], flow_time + jump);
+        }
+        try check.eulerStep(shortcut.states, shortcut.conditions, actions);
+        for (0..rows) |row| {
+            const flow_time: f64 = shortcut.flow_times[row];
+            const jump: f64 = shortcut.jumps[row];
+            const start_row: []const f64 = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+            const landing_row: []const f64 = check.points.data[row * chunk_width ..][0..chunk_width];
+            const target_row: []const f64 = shortcut.targets.data[row * chunk_width ..][0..chunk_width];
+            // ONE jump of D from X_t toward the target lands where the two half jumps landed.
+            for (start_row, target_row, landing_row) |start, target, landing| {
+                const jumped: f64 = xPredictionStep(f64, start, target, flow_time, flow_time + jump);
+                try expectApproxEqAbs(landing, jumped, 1e-12 * (1 + @abs(landing) + @abs(start)));
+            }
+            // A jump that ends at t = 1 is pulled to the second half jump's chunk itself: a motion the physics made.
+            if (flow_time + jump == 1) {
+                const physical_row: []const f64 = check.last_prediction.data[row * chunk_width ..][0..chunk_width];
+                try expectEqualSlices(f64, physical_row, target_row);
+                full_jumps_seen += 1;
+            }
+        }
+        // The window played, its second chunk's starts kept: each slot's state rolled by the world's own step through
+        // its first chunk's accelerations.
+        try training.policy_graph.recompute();
+        learner.keepSeams(training, shortcut);
+        const first_actions: []const f64 = training.policy_graph.valueOf(training.chunk_actions[0]).data;
+        for (0..rows) |row| {
+            const slot: DynaFlowToy(f64).Slot = learner.slots[row];
+            var state: World.State = slot.state;
+            for (0..decisions) |decision| {
+                state = World.step(state, first_actions[2 * (row * decisions + decision) ..][0..2].*);
+            }
+            const seam: DynaFlowToy(f64).Slot = shortcut.seams[row];
+            try expectEqual(slot.way, seam.way);
+            try expectEqual(slot.decision + decisions, seam.decision);
+            for (0..2) |axis| {
+                try expectApproxEqAbs(state.position[axis], seam.state.position[axis], 1e-12);
+                try expectApproxEqAbs(state.velocity[axis], seam.state.velocity[axis], 1e-12);
+            }
+        }
+        learner.steps_taken += 1;
+    }
+    try expect(levels_seen[0] and levels_seen[1] and levels_seen[2]);
+    try expect(full_jumps_seen > 0);
+    // Rows started at both: the slots' states and the seams.
+    try expect(starts_seen[0] > 0 and starts_seen[1] > 0);
+}
+
+test "zimrrl DynaFlowToy ramp: a ramp window shows each chunk's first decisions at the larger of two flow times" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const Stream = DynaFlowToy(f64).Stream;
+    var learner: DynaFlowToy(f64) = try smallToy(arena, .{ .chunk_decisions = 4, .ramp_share = 1, .ramp_carried = 3 });
+    const training: *DynaFlowToy(f64).Training = learner.training.?;
+    const options: DynaFlowToy(f64).Options = learner.options;
+    const chunk_width: usize = options.chunkWidth();
+    const context_width: usize = options.policyInputWidth() - 4;
+    learner.fillWindow(training);
+    // The window's two draws, from the streams the learner names.
+    const step_rng: Rng = learner.rng.split(3).split(learner.steps_taken);
+    const time_rng: Rng = step_rng.split(@backingInt(Stream.flow_time));
+    const ramp_rng: Rng = step_rng.split(@backingInt(Stream.ramp));
+    const noise_rng: Rng = step_rng.split(@backingInt(Stream.noise));
+    for (learner.slots, 0..) |slot, row| {
+        const row_index: u32 = @intCast(row);
+        const first_time: f64 = options.flow_time_draw.draw(time_rng, row_index);
+        const second_time: f64 = options.flow_time_draw.draw(ramp_rng.split(1), row_index);
+        for (training.chunk_inputs, 0..) |chunk_input, chunk_index| {
+            const input_row: []const f64 = chunk_input.data[row * context_width ..][0..context_width];
+            var clean: [16]f64 = undefined;
+            options.fillReferenceChunk(slot.way, slot.decision + chunk_index * 4, &clean);
+            for (0..chunk_width) |component| {
+                // Decisions 1 to 3 at the larger flow time, the fourth at the smaller - each X_t number noised to its
+                // own decision's.
+                const decision: usize = component / 4;
+                const is_carried: bool = decision < 3;
+                const time: f64 = if (is_carried) @max(first_time, second_time) else @min(first_time, second_time);
+                const noise_index: usize = (row * options.window_chunks + chunk_index) * chunk_width + component;
+                const noise: f64 = noise_rng.normal(f64, @intCast(noise_index));
+                try expectApproxEqAbs((1 - time) * noise + time * clean[component], input_row[component], 1e-12);
+                if (component % 4 == 0) {
+                    var features: [6]f64 = undefined;
+                    flowTimeFeatures(f64, time, &features);
+                    try expectEqualSlices(f64, &features, input_row[chunk_width + 6 * decision ..][0..6]);
+                }
+            }
+        }
     }
 }
 
@@ -13478,48 +14181,109 @@ fn distanceFromTake(positions: []const [2]f64, row: usize, way: DiscDetour(f64).
     return distance_total / float64(decisions);
 }
 
+/// What a set of the toy's motions did, each over a whole take from the takes' start.
+const MotionCounts = struct {
+    /// Those that FOLLOW each way - within 5 cm of its take on average over the take (left, right). A motion that
+    /// switches ways, or blurs between them, follows neither.
+    follows: [2]usize,
+    /// Those that follow a way within 2 cm: the motions a few-step sampler gets right, not only roughly.
+    follows_closely: usize,
+    /// Those that CHANGE WAY mid-motion: more than 10 cm off the x axis on both sides.
+    switches: usize,
+    /// Those through the disc at the takes' midpoint, where neither way goes: the two ways' mean.
+    through_disc: usize,
+
+    fn followsEither(counts: MotionCounts) usize {
+        return counts.follows[0] + counts.follows[1];
+    }
+};
+
+/// 200 motions of a trained toy, sampled together from the takes' start - half asked for each way when the keypoint
+/// is shown - from `learner`'s sampler, the slow average.
+const ToyMotions = struct {
+    const World = DiscDetour(f64);
+    const Sampler = DynaFlowToy(f64).Sampler;
+    const samples: usize = 200;
+    const decisions: usize = World.take_decisions;
+
+    flow: Sampler,
+    ways: []World.Way,
+    /// [samples x decisions]: each motion's positions, decision 1's first.
+    positions: [][2]f64,
+
+    fn init(arena: Allocator, learner: *const DynaFlowToy(f64)) !ToyMotions {
+        const motions: ToyMotions = .{
+            .flow = try learner.sampler(arena, samples),
+            .ways = try arena.alloc(World.Way, samples),
+            .positions = try arena.alloc([2]f64, samples * decisions),
+        };
+        for (motions.ways, 0..) |*way, row| {
+            way.* = if (row % 2 == 0) .left else .right;
+        }
+        return motions;
+    }
+
+    /// The motions `rollout` plays, its noise drawn from `seed`, into `positions`.
+    fn play(
+        motions: *ToyMotions,
+        rollout: Sampler.Rollout,
+        keypoint_shown: bool,
+        seed: u32,
+    ) !Sampler.MotionsReport {
+        const noise_rng: Rng = .init(seed);
+        return motions.flow.motions(motions.ways, decisions, rollout, keypoint_shown, noise_rng, motions.positions);
+    }
+
+    /// What the motions last played did.
+    fn counts(motions: ToyMotions) MotionCounts {
+        const follows_within: f64 = 0.05;
+        const closely_within: f64 = 0.02;
+        const off_axis: f64 = 0.1;
+        const midpoint_index: usize = decisions / 2 - 1;
+        var counted: MotionCounts = .{ .follows = .{ 0, 0 }, .follows_closely = 0, .switches = 0, .through_disc = 0 };
+        for (0..samples) |row| {
+            const motion: []const [2]f64 = motions.positions[row * decisions ..][0..decisions];
+            for ([_]World.Way{ .left, .right }) |way| {
+                const distance: f64 = distanceFromTake(motions.positions, row, way);
+                counted.follows[@backingInt(way)] += @intFromBool(distance < follows_within);
+                counted.follows_closely += @intFromBool(distance < closely_within);
+            }
+            var highest: f64 = -inf(f64);
+            var lowest: f64 = inf(f64);
+            for (motion) |position| {
+                highest = @max(highest, position[1]);
+                lowest = @min(lowest, position[1]);
+            }
+            counted.switches += @intFromBool(highest > off_axis and lowest < -off_axis);
+            counted.through_disc += @intFromBool(@abs(motion[midpoint_index][1]) < World.disc_radius);
+        }
+        return counted;
+    }
+};
+
 /// The toy's DF0 measures, from `learner`'s sampler.
 fn measureToy(arena: Allocator, learner: *const DynaFlowToy(f64)) !ToyMeasures {
-    const World = DiscDetour(f64);
-    const decisions: usize = World.take_decisions;
-    const samples: usize = 200;
-    var flow: DynaFlowToy(f64).Sampler = try learner.sampler(arena, samples);
-    const ways: []World.Way = try arena.alloc(World.Way, samples);
-    for (ways, 0..) |*way, row| {
-        way.* = if (row % 2 == 0) .left else .right;
-    }
-    const positions: [][2]f64 = try arena.alloc([2]f64, samples * decisions);
+    const Sampler = DynaFlowToy(f64).Sampler;
+    var motions: ToyMotions = try .init(arena, learner);
     var measures: ToyMeasures = .{
         .tracking_error = .{ 0, 0 },
         .generated_ways = .{ 0, 0 },
         .one_step_through_disc = 0,
     };
+    const chunk_decisions: usize = learner.options.chunk_decisions;
     // ---- TRACKING: the reference noised to 0.99, one call a chunk, the keypoint shown ----
-    const tracking: DynaFlowToy(f64).Sampler.Settings = .{ .start = .reference, .start_time = 0.99, .euler_steps = 1 };
-    try flow.motions(ways, decisions, tracking, true, Rng.init(1), positions);
-    const rows_a_way: f64 = @floatFromInt(samples / 2);
-    for (ways, 0..) |way, row| {
-        measures.tracking_error[@backingInt(way)] += distanceFromTake(positions, row, way) / rows_a_way;
+    const tracking_call: Sampler.Settings = .{ .start = .{ .reference = 0.99 }, .euler_steps = 1 };
+    _ = try motions.play(.{ .cold = tracking_call, .played = chunk_decisions }, true, 1);
+    const rows_a_way: f64 = @floatFromInt(ToyMotions.samples / 2);
+    for (motions.ways, 0..) |way, row| {
+        measures.tracking_error[@backingInt(way)] += distanceFromTake(motions.positions, row, way) / rows_a_way;
     }
     // ---- GENERATION: fresh noise, five Euler steps, nothing asked - which way does each motion follow? ----
-    const follows_within: f64 = 0.05;
-    try flow.motions(ways, decisions, .{ .start = .noise, .euler_steps = 5 }, false, Rng.init(2), positions);
-    for (0..samples) |row| {
-        for ([_]World.Way{ .left, .right }) |way| {
-            if (distanceFromTake(positions, row, way) < follows_within) {
-                measures.generated_ways[@backingInt(way)] += 1;
-            }
-        }
-    }
+    _ = try motions.play(.{ .cold = .{ .start = .noise, .euler_steps = 5 }, .played = chunk_decisions }, false, 2);
+    measures.generated_ways = motions.counts().follows;
     // ---- ONE STEP: the policy's answer at t = 0 alone - the mean of the two ways, through the disc ----
-    const midpoint_index: usize = decisions / 2 - 1;
-    try flow.motions(ways, decisions, .{ .start = .noise, .euler_steps = 1 }, false, Rng.init(3), positions);
-    for (0..samples) |row| {
-        const height: f64 = positions[row * decisions + midpoint_index][1];
-        if (@abs(height) < World.disc_radius) {
-            measures.one_step_through_disc += 1;
-        }
-    }
+    _ = try motions.play(.{ .cold = .{ .start = .noise, .euler_steps = 1 }, .played = chunk_decisions }, false, 3);
+    measures.one_step_through_disc = motions.counts().through_disc;
     return measures;
 }
 
@@ -13561,4 +14325,228 @@ test "zimrrl DynaFlowToy (DF0): it tracks either way, generates both ways from n
     try expect(measures.generated_ways[1] >= 60);
     // ONE STEP: the mean, through the disc.
     try expect(measures.one_step_through_disc >= 180);
+}
+
+/// DF0b's shortcut check (the test below), from the learner's seed `seed`: the toy taught to jump, trained to its
+/// first measurement that passes, then each claim checked.
+fn checkShortcut(seed: u32) !void {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    // THE SHORTCUT (the plan's 11.2a): 16 rows of every step taught jumps of 1, 1/2 and 1/4, beside the windows,
+    // weighed 3 to their return's 1 - at 1, the one jump hovers about the bar (the plan's journal, Dec 17).
+    const shortcut_options: DynaFlowToy(f64).Options = .{ .shortcut_rows = 16, .shortcut_weight = 3 };
+    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(seed), shortcut_options);
+    var motions: ToyMotions = try .init(arena, &learner);
+    // One policy call a chunk, from fresh noise, told the jump to t = 1.
+    const one_jump: DynaFlowToy(f64).Sampler.Rollout = .{ .cold = .{ .euler_steps = 1, .jump = 1 }, .played = 4 };
+    // Trained in blocks and measured after each, stopped at the first measurement that passes every check, as DF0.
+    const block_steps: usize = 5000;
+    const most_steps: usize = 50000;
+    var measures: ToyMeasures = undefined;
+    var jumped: MotionCounts = undefined;
+    while (true) {
+        try learner.train(block_steps);
+        measures = try measureToy(arena, &learner);
+        _ = try motions.play(one_jump, false, 2);
+        jumped = motions.counts();
+        reportLine("DF0b shortcut, seed {d}, @{d}: one jump follows left {d} right {d}, through the disc {d}; " ++
+            "DF0's tracking {d:.4} {d:.4} m, five steps follow {d} {d}, d = 0's one step through the disc {d}\n", .{
+            seed,
+            learner.steps_taken,
+            jumped.follows[0],
+            jumped.follows[1],
+            jumped.through_disc,
+            measures.tracking_error[0],
+            measures.tracking_error[1],
+            measures.generated_ways[0],
+            measures.generated_ways[1],
+            measures.one_step_through_disc,
+        });
+        const jumps_both_ways: bool = jumped.follows[0] >= 60 and jumped.follows[1] >= 60;
+        const is_out_of_steps: bool = learner.steps_taken >= most_steps;
+        if ((measures.passes() and jumps_both_ways) or is_out_of_steps) {
+            break;
+        }
+    }
+    // ONE JUMP: each way followed by at least 30% of the motions - a fifth of five Euler steps' policy calls.
+    try expect(jumped.follows[0] >= 60);
+    try expect(jumped.follows[1] >= 60);
+    // DF0's checks, still: tracking, five Euler steps, and the one step at d = 0 - the mean, through the disc.
+    try expect(measures.tracking_error[0] < 0.02);
+    try expect(measures.tracking_error[1] < 0.02);
+    try expect(measures.generated_ways[0] >= 60);
+    try expect(measures.generated_ways[1] >= 60);
+    try expect(measures.one_step_through_disc >= 180);
+}
+
+test "zimrrl DynaFlowToy (DF0b): taught to jump, one jump from noise follows both ways; d = 0 is still the mean" {
+    if (!slowTestsRequested()) {
+        return error.SkipZigTest;
+    }
+    try checkShortcut(2612);
+}
+
+/// DF0b's rolling check (the test below), from the learner's seed `seed`.
+fn checkRolling(seed: u32) !void {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const Rollout = DynaFlowToy(f64).Sampler.Rollout;
+    // THE RAMP (the plan's 11.2h): half the windows show each chunk's first two decisions cleaner than the rest - what
+    // a warm start shows the policy.
+    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(seed), .{ .ramp_share = 0.5 });
+    try learner.train(10000);
+    var motions: ToyMotions = try .init(arena, &learner);
+    // Fresh noise every call, chunks played half or whole; and two decisions played a call, the next call WARM: the
+    // last call's chunk moved on by two, noised back to 0.7, three Euler steps from there.
+    const fresh_half: Rollout = .{ .cold = .{}, .played = 2 };
+    const fresh_whole: Rollout = .{ .cold = .{}, .played = 4 };
+    const warm: Rollout = .{ .cold = .{}, .played = 2, .warm_time = 0.7, .warm_steps = 3 };
+    // Read, not checked: the warm start as first proposed - ONE step from 0.5 (the plan's 11.2c).
+    const one_warm_step: Rollout = .{ .cold = .{}, .played = 2, .warm_time = 0.5 };
+    const Named = struct { name: []const u8, rollout: Rollout };
+    const named_rollouts = [_]Named{
+        .{ .name = "fresh noise, 2 played", .rollout = fresh_half },
+        .{ .name = "fresh noise, 4 played", .rollout = fresh_whole },
+        .{ .name = "warm from 0.7, 3 steps, 2 played", .rollout = warm },
+        .{ .name = "warm from 0.5, 1 step, 2 played", .rollout = one_warm_step },
+    };
+    var counted: [named_rollouts.len]MotionCounts = undefined;
+    for (named_rollouts, &counted) |named, *counts| {
+        const report: DynaFlowToy(f64).Sampler.MotionsReport = try motions.play(named.rollout, false, 2);
+        counts.* = motions.counts();
+        reportLine("DF0b rolling, seed {d}, {s}: switch way {d}, follow left {d} right {d} (within 2 cm {d}), " ++
+            "policy calls {d}\n", .{
+            seed,
+            named.name,
+            counts.switches,
+            counts.follows[0],
+            counts.follows[1],
+            counts.follows_closely,
+            report.evaluations,
+        });
+    }
+    const fresh_half_counts: MotionCounts = counted[0];
+    const fresh_whole_counts: MotionCounts = counted[1];
+    const warm_counts: MotionCounts = counted[2];
+    // Fewer than half as many motions change way as with fresh noise each call - at the same calls, or whole chunks.
+    try expect(2 * warm_counts.switches < fresh_half_counts.switches);
+    try expect(2 * warm_counts.switches < fresh_whole_counts.switches);
+    // And no fewer follow a way than at the same calls from fresh noise.
+    try expect(warm_counts.followsEither() >= fresh_half_counts.followsEither());
+}
+
+test "zimrrl DynaFlowToy (DF0b): warm-started, the rolling sampler keeps the way that fresh noise each call loses" {
+    if (!slowTestsRequested()) {
+        return error.SkipZigTest;
+    }
+    try checkRolling(2612);
+}
+
+/// The distance from `position` to the nearer take's PATH: its nearest point, whenever the take passes it.
+fn pathDistance(position: [2]f64) f64 {
+    const World = DiscDetour(f64);
+    const path_points: usize = 400;
+    var nearest: f64 = inf(f64);
+    for ([_]f64{ 1, -1 }) |side| {
+        for (0..path_points + 1) |index| {
+            const progress: f64 = float64(index) / float64(path_points);
+            const swing: f64 = sinRad(pi * progress);
+            const point: [2]f64 = .{ -cosRad(pi * progress), side * World.apex * swing * swing };
+            const error_x: f64 = position[0] - point[0];
+            const error_y: f64 = position[1] - point[1];
+            nearest = @min(nearest, @sqrt(error_x * error_x + error_y * error_y));
+        }
+    }
+    return nearest;
+}
+
+test "zimrrl DynaFlowToy (DF0b) measured: pushed mid-motion, the surprise sees it; a cold restart does not recover" {
+    // A MEASUREMENT: it asserts nothing (the surprise's exactness is the fast test's), so it runs when its table is
+    // asked for, and trains, so with the slow tests: -Dslow-tests -Dtest-report.
+    if (!(slowTestsRequested() and reportRequested())) {
+        return error.SkipZigTest;
+    }
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const Rollout = DynaFlowToy(f64).Sampler.Rollout;
+    const decisions: usize = DiscDetour(f64).take_decisions;
+    var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(2612), .{ .ramp_share = 0.5 });
+    try learner.train(10000);
+    var motions: ToyMotions = try .init(arena, &learner);
+    // THE SURPRISE TRIGGER (the plan's 11.2i): warm starts, and a call from fresh noise after any surprise at all -
+    // the look-ahead is the physics, so only a push surprises.
+    const warm: Rollout = .{ .cold = .{}, .played = 2, .warm_time = 0.7, .warm_steps = 3 };
+    var warm_cold_on_surprise: Rollout = warm;
+    warm_cold_on_surprise.surprise_limit = 1e-6;
+    const Named = struct { name: []const u8, rollout: Rollout };
+    const named_rollouts = [_]Named{
+        .{ .name = "warm", .rollout = warm },
+        .{ .name = "warm, cold on surprise", .rollout = warm_cold_on_surprise },
+        .{ .name = "fresh noise, 4 played", .rollout = .{ .cold = .{}, .played = 4 } },
+    };
+    // Every motion pushed sideways at decision 8; read over the take's last five decisions - back on a take's path?
+    const last_decisions: usize = 5;
+    for ([_]f64{ 0, 0.3, 0.6 }) |push_speed| {
+        for (named_rollouts) |named| {
+            var rollout: Rollout = named.rollout;
+            if (push_speed > 0) {
+                rollout.push = .{ .decision = 8, .velocity = .{ 0, -push_speed } };
+            }
+            const report: DynaFlowToy(f64).Sampler.MotionsReport = try motions.play(rollout, false, 2);
+            var back_on_path: usize = 0;
+            for (0..ToyMotions.samples) |row| {
+                var late_distance: f64 = 0;
+                for (decisions - last_decisions..decisions) |decision| {
+                    late_distance += pathDistance(motions.positions[row * decisions + decision]);
+                }
+                back_on_path += @intFromBool(late_distance / float64(last_decisions) < 0.05);
+            }
+            reportLine("DF0b push {d:.1} m/s, {s}: back on a take's path {d} of 200, switch way {d}, largest " ++
+                "surprise {d:.4}, calls from fresh noise {d}, policy calls {d}\n", .{
+                push_speed,
+                named.name,
+                back_on_path,
+                motions.counts().switches,
+                report.largest_surprise,
+                report.cold_calls,
+                report.evaluations,
+            });
+        }
+    }
+}
+
+test "zimrrl DynaFlowToy (DF0b) measured: the flow time's three draws, at equal steps" {
+    // A MEASUREMENT (the plan's 11.4: read, not gated): -Dslow-tests -Dtest-report.
+    if (!(slowTestsRequested() and reportRequested())) {
+        return error.SkipZigTest;
+    }
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const Named = struct { name: []const u8, draw: FlowTimeDraw(f64) };
+    const draws = [_]Named{
+        .{ .name = "uniform", .draw = .uniform },
+        .{ .name = "tracking share 0.25", .draw = .{ .tracking_share = .{ .share = 0.25 } } },
+        .{ .name = "logit-normal", .draw = .{ .logit_normal = .{} } },
+    };
+    for (draws) |named| {
+        var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(2612), .{ .flow_time_draw = named.draw });
+        for (0..3) |_| {
+            try learner.train(4000);
+            const measures: ToyMeasures = try measureToy(arena, &learner);
+            reportLine("DF0b draw {s} @{d}: tracking error {d:.4} {d:.4} m, five steps follow {d} {d}, one step " ++
+                "through the disc {d}\n", .{
+                named.name,
+                learner.steps_taken,
+                measures.tracking_error[0],
+                measures.tracking_error[1],
+                measures.generated_ways[0],
+                measures.generated_ways[1],
+                measures.one_step_through_disc,
+            });
+        }
+    }
 }

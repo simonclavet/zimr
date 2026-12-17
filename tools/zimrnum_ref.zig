@@ -544,6 +544,11 @@ const notes = [_]Note{
             "prediction bit for bit.",
     },
     .{
+        .name = "xPredictionTarget",
+        .text = "The prediction a step from t to t' needs to land on a given point - the step solved for it: the " ++
+            "shortcut's target.",
+    },
+    .{
         .name = "flowTimeFeatures",
         .text = "t as [sin, cos](pi 2^p t) for each pair p - FlowPolicy's time input and the kit's kernel, on the CPU.",
     },
@@ -583,7 +588,8 @@ const notes = [_]Note{
     .{ .name = "DynaFlowToy.time_feature_width", .text = "Six numbers a flow time, the GPU kit's." },
     .{
         .name = "DynaFlowToy.Options",
-        .text = "H, n, the batch, the widths, gamma and lambda, W, the keypoints (F5), the draw (F6), the termination.",
+        .text = "H, n, the batch, the widths, gamma and lambda, W, the keypoints (F5), the draw (F6), the " ++
+            "termination, the ramp and the shortcut.",
     },
     .{ .name = "DynaFlowToy.init", .text = "Fresh networks, the slots at the takes' start." },
     .{
@@ -593,18 +599,38 @@ const notes = [_]Note{
     .{ .name = "DynaFlowToy.sampler", .text = "A Sampler for some rows at once, over the policy's slow average." },
     .{
         .name = "DynaFlowToy.Sampler",
-        .text = "The one sampler (F4): tracking and generation are two of its settings.",
+        .text = "The one sampler (F4): one Euler step - tracking, generation, warm starts and jumps are its settings.",
     },
     .{
         .name = "DynaFlowToy.Start",
-        .text = "noise (generation) or reference (tracking): where a chunk's flow starts.",
+        .text = "noise (generation), the reference at a flow time (tracking), or shifted (the rolling warm start).",
     },
-    .{ .name = "DynaFlowToy.Settings", .text = "The start, its flow time, K Euler steps, and d (F2)." },
+    .{
+        .name = "DynaFlowToy.Settings",
+        .text = "The start, K Euler steps, and the step size d the policy is told (F2).",
+    },
+    .{
+        .name = "DynaFlowToy.Rollout",
+        .text = "How motions call the sampler: E played a call, the cold and warm starts, the surprise limit, a push.",
+    },
+    .{ .name = "DynaFlowToy.PushAt", .text = "Every row's velocity changed before one decision is played." },
+    .{
+        .name = "DynaFlowToy.MotionsReport",
+        .text = "The policy's evaluations a row, the cold calls, the largest surprise.",
+    },
     .{
         .name = "DynaFlowToy.chunk",
-        .text = "One chunk a row: K steps to t = 1, each prediction the physics' rollout on a copy; the last actions.",
+        .text = "One chunk a row: K Euler steps to t = 1, every decision from its own start time; the last actions.",
     },
-    .{ .name = "DynaFlowToy.motions", .text = "Whole motions from the takes' start, chunk after chunk." },
+    .{
+        .name = "DynaFlowToy.eulerStep",
+        .text = "One step for every row at its own flow times: the actions rolled on a copy, the points moved on.",
+    },
+    .{
+        .name = "DynaFlowToy.surprise",
+        .text = "How far each row's state is from the last prediction's: 0 to the bit unless something pushed it.",
+    },
+    .{ .name = "DynaFlowToy.motions", .text = "Whole motions from the takes' start, E decisions a call." },
     .{ .name = "log_std_max", .text = "As log_std_min. SAC's usual values." },
     .{ .name = "DqnKind", .text = "double fixes the max-of-noisy-estimates upward bias." },
     .{ .name = "Transition", .text = "One step. terminal means no future to bootstrap." },

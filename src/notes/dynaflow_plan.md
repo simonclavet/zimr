@@ -490,8 +490,15 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       RED - by collapse, not by shares. The velocity's (1 - t) dropped - GREEN here (fewer follow at equal training,
       54/63 against 68/84 at 10,000 steps, but it passes by 16,000), RED in the sampler's fast check and zimrnum's,
       to the bit.
-  DF0b THE IDEAS ON THE TOY (11.4, D11): the shortcut's one jump, the ramp and the rolling sampler, surprise, the
-      flow time's draws - each with its claim, each able to come out red. A red one keeps its slot, loses its stage.
+  DF0b THE IDEAS ON THE TOY (11.4, D11) - BUILT AND READ Dec 17 (the journal has the numbers). R11 grew the ramp
+      (`ramp_share`, F1), the shortcut's rows (`shortcut_rows`, F2 and F3) and the sampler's rolling modes (F4: a warm
+      start from the last chunk moved on and noised back, E decisions played, the surprise). CHECKS, each on seeds
+      2612, 7 and 1234: THE SHORTCUT GREEN - one jump from noise follows each way in at least 60 of 200 motions, DF0's
+      checks green beside it, by 25,000 steps - once its rows start where the sampler calls (first red: never past 29
+      a way); THE ROLLING SAMPLER GREEN - warm-started (3 steps from 0.7, the ramp trained), a quarter or less of the
+      switches of fresh noise at the same calls, and more motions follow a way; its first form, ONE warm step, RED.
+      SURPRISE: the detector green to the bit (a fast test); the trigger RED (a call from fresh noise after a push
+      recovers no more). THE DRAWS, read: logit-normal starves tracking.
   DF1 THE CHUNK's SPACE ON GENO (robot_dynaflow.zig). X_1 from the clock, X1-hat from the simulated states, the squared
       term and its gradient to the bodies, then the joints (B5). CHECK: X_1's first block equals today's goal to the
       bit; the term's gradient against central differences on Geno on the dance (D6's test form, 5e-3); a mutation
@@ -533,11 +540,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   DF12 THE TUTORIAL. robot-mocap 11.19, "One policy that tracks and generates": the two regimes, the squared error's
       reason (2.4), the chunk, the window, the sampler's three modes, with the folds `doc_folds` checks.
   DF13 ONE STEP ON GENO (after G2; 11.2a). The trained policy fine-tuned with d drawn, the shortcut's target through
-      F3, the sampler's one jump. CHECK: coverage at one jump at least 0.8 times the K = 5 sampler's, never below the
-      one-step mean's; G2's push test passed again; the physics a chunk counted (a fifth of K = 5's).
-  DF14 THE ROLLING SAMPLER (after G2; 11.2c, h, i). E < H decisions played a call, warm starts, the ramp, K chosen by
-      surprise. CHECK: over 200 generated rollouts, the mode switches at seams counted against fresh noise each
-      chunk (fewer, or the stage is dropped); a push's recovery as G2's; in the lab, Simon's eye.
+      F3, the sampler's one jump; the shortcut's rows started at every chunk's start of the windows, where the sampler
+      calls, and its term's weight measured (DF0b: 3 to the return's 1; at 1 the jump hovered at the bar). CHECK:
+      coverage at one jump at least 0.8 times the K = 5 sampler's, never below the one-step mean's; G2's push test
+      passed again; the physics a chunk counted (a fifth of K = 5's).
+  DF14 THE ROLLING SAMPLER (after G2; 11.2c, h, i). E < H decisions played a call, warm starts of a few steps (DF0b:
+      one step fails), the ramp trained; the surprise a measure - a trigger only once recovery is trained (DF0b).
+      CHECK: over 200 generated rollouts, the mode switches at seams counted against fresh noise each chunk (fewer,
+      or the stage is dropped); a push's recovery as G2's; in the lab, Simon's eye.
 
 ## 7. Cost and room
 
@@ -672,7 +682,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      to none: a fifth of the physics, for every generated character on a page. NOT MEANFLOW: its identity needs
      X1-hat's derivative along t, which runs FORWARD through the physics - a tangent model we do not have (ours is
      the adjoint, reverse); the kit's directional derivative (KM1) covers the network alone. DIRECT gets its one
-     step another way (distribution matching after training).
+     step another way (distribution matching after training). ON THE TOY (DF0b): GREEN. Two facts for DF13. X1* =
+     w A + (1 - w) B, A and B the slow average's two predictions (from X_t, then from the midpoint), w = (1 - t - 2d)
+     / (2 (1 - t - d)) in [0, 1/2]: a mix of two rollouts from s - itself a rollout where the physics is linear in
+     the actions (the toy's), so a target the student can reach; on Geno, nearly. And ITS ROWS MUST START WHERE THE
+     SAMPLER CALLS: started at the windows' first states alone, no jump was taught at half the toy's calls.
   b. A LEARNED WORLD MODEL IN THE GRADIENT (85% of the steps, the exact physics in the rest) - NO: N2 measured that
      trade on our task, and the exact gradient won (N4a). In the sampler's middle steps - not needed: the true
      physics is there (D10), and (a) removes the middle steps.
@@ -682,7 +696,10 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   c. WARM-STARTED RE-NOISING (the last chunk's motion shifted, noised back to a t_warm, one jump) - YES as a sampler
      setting, after G2. Our chunk is played whole (5.3), so there is nothing to shift unless the call reaches past
      what is played: it needs E < H decisions played a call, then the next call (F4); training is unchanged. Its
-     worth here is the seams: a gait chosen afresh every chunk is visible; a warm start keeps it.
+     worth here is the seams: a gait chosen afresh every chunk is visible; a warm start keeps it. ON THE TOY (DF0b):
+     ONE jump RED - from a half-clean chunk the policy answers a mean for the new decisions, and almost no motion
+     follows a way; THREE steps from 0.7 with the ramp trained (h) GREEN, but less precise than whole chunks from
+     fresh noise (within 2 cm: 25, 0, 0 of 200 against 121, 42, 77) - training still plays chunks whole (11.6).
   d. ASYNCHRONOUS CHUNKS, A 25 HZ PLANNER OVER A 250 HZ REFLEX NETWORK - NO: a real robot's latency. Geno's
      decisions are the physics' own; the filter and the servo are his reflexes.
   e. A LOGIT-NORMAL FLOW TIME (its mass in 0.3 to 0.85) - NO as the default. It rests on "tracking is nearly solved
@@ -700,12 +717,16 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   h. A NOISE RAMP ALONG THE CHUNK (each decision its own flow time, the near ones cleaner - Diffusion Forcing's) -
      YES, as a slot now (F1) and a trial on the toy. With a flow time per decision, the shared t is the case all
      equal, and three uses open: the ramp; rolling denoising when a call plays part of its chunk (c); inpainting (a
-     decision held at t = 1 is a decision fixed). 2.4 survives: the squared error still makes X1-hat the reachable
+     decision held at t = 1 is a decision fixed). DF0b: the warm start needs it - untrained, 5 warm steps from 0.5
+     left one way unfollowed (0 of 200). 2.4 survives: the squared error still makes X1-hat the reachable
      motion nearest E[X_1 | the noised chunk, its times, s, c].
   i. A STEP COUNT CHOSEN BY SURPRISE (how far the last call's predicted states missed the ones reached) - YES, later,
      and simpler here than on a robot: Geno's physics is deterministic and the look-ahead ran it exactly, so the
      surprise is zero unless something pushed him. A free push detector: fresh noise and K steps after a push, one
-     warm jump otherwise. A sampler setting after (c), and a measure for the lab (F4 keeps the last X1-hat).
+     warm jump otherwise. A sampler setting after (c), and a measure for the lab (F4 keeps the last X1-hat). ON THE
+     TOY (DF0b): the detector exact (0 to the bit unpushed, the push's own size after one); the trigger RED - fresh
+     noise after a push brings back no more motions than a warm start: no sampler finds a recovery the policy never
+     learned (the toy's slots restart 15 cm off and are never pushed). The detector stays; the trigger waits.
   j. THE LAGUERRE BASIS, THE FLOW IN ITS COEFFICIENTS, 40 MS OF PHYSICS - NO: one fatal reason and three smaller.
      FATAL: tracking at t near 1 feeds the policy the clean X_1. Mocap gives STATES, so in state space X_1 is known;
      in coefficient space X_1 is the actions that would track - unknown without another tracker, which is the
@@ -750,6 +771,19 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   * THE DRAW: uniform, tracking share and logit-normal at equal steps - tracking error at t0 = 0.99 and the two ways'
     shares. Read, not gated.
   A trial red on the toy keeps its slot (it costs nothing) and loses its Geno stage until it is understood.
+  OUTCOMES (Dec 17; section 6's DF0b, the journal): the shortcut GREEN (with its rows at every chunk's start); the
+  rolling sampler GREEN with 3 warm steps (one step RED); surprise half GREEN (the detector), half RED (the trigger's
+  recovery); the draws read. The rollouts are the take's 2 s, not 4.
+
+11.6 FROM THE TOY - IDEAS, NONE DECIDED (DF0b).
+  * WINDOWS PLAYED AS THE ROLLING SAMPLER PLAYS: chunks overlapping by H - E, each started warm from the window's own
+    last prediction - so training sees the half-clean chunks and the mid-chunk states a rolling sampler meets. What
+    it would buy: the warm start's precision (11.2c).
+  * PUSHES IN THE TRAINING WINDOWS: a slot's velocity kicked between windows, termination kept - the recovery a
+    surprise trigger needs before it can help (11.2i). On Geno, G2's push test asks the same.
+  * THE ONE JUMP DISTILLED FROM K STEPS: its target the K = 5 sampler's landing instead of two half-jumps, if the
+    ladder's top loses too much on Geno (the toy's ladder: 191, 184, 184, 172, 156 motions following a way at K = 8,
+    5, 4, 2, 1).
 
 11.5 TWO STAGES AFTER G2 (section 6): DF13, one step on Geno (the shortcut); DF14, the rolling sampler (played E < H,
   warm starts, the ramp, K by surprise).
@@ -910,3 +944,30 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   dropped green here, red in the sampler's fast check and zimrnum's own. What the squared term buys on this toy is
   a slope at every distance, more than the shares.
   Also: zimrnum's tutorial embedded `eigh`'s source from before Dec 9; regenerated with the rest. Next: DF0b.
+- Dec 17, night: DF0b BUILT AND READ. Built: zimrnum L17 `xPredictionTarget` (the clean point a jump needs to land
+  where it is told - the x-predicted step's inverse); R11's ramp, shortcut rows and rolling sampler (Start: noise,
+  the reference or the last chunk shifted; Settings: K steps, the jump told; Rollout: E played, warm starts, a
+  surprise limit, a push). Fast checks, each with a mutation that turns it red: the warm start's points are the last
+  prediction moved on by E and noised back, and it still lands exactly; the surprise is 0 to the bit until a push,
+  then the push itself; the shortcut's target is where two half-jumps of the slow average land, from where its rows
+  start; the ramp shows the first decisions at the larger of two times. Slow checks on seeds 2612, 7, 1234:
+  1. THE SHORTCUT, FIRST RED: one jump from noise never passed 29 motions of 200 a way in 30,000 steps, whatever its
+     rows (8 to 32) or levels (2 or 3). The cause, read in `continueSlots`: the rows started at the slots' states, at
+     decisions 0, 8 and 16 - the sampler calls at 0, 4, 8, 12, 16. Started at every chunk's start of the window (the
+     last window's seams, kept), 55/61 at 30,000 steps, weight 1; it hovered about 60 to 50,000 (66/67, 60/77,
+     58/85). Weighed 3: 61/70 at 20,000, 79/77 at 50,000 - 85% of K = 5's 184 - with tracking less steady (2.3 cm at
+     two of ten measurements). The test: weight 3, stopped at the first pass - 20,000, 25,000, 20,000 steps.
+  2. ROLLING: one warm step (from 0.3, 0.5 or 0.8) RED on both policies - 22 to 53 switches, 0 to 10 follow a way.
+     Five warm steps from 0.5 without the ramp: the left way lost (0 of 200). With the ramp (half the windows), 3
+     steps from 0.7, E = 2: switches 1, 1, 4 against fresh noise's 16, 20, 32 at E = 2 and 10, 13, 21 at E = 4;
+     following a way 139, 135, 112 against 95, 72, 21 at E = 2; 32 policy calls a motion against 50. But within 2 cm
+     only 25, 0, 0 against E = 4's 121, 42, 77: playing half a chunk costs precision, fresh or warm - training plays
+     chunks whole (11.6's first idea).
+  3. SURPRISE (the measurement's table, -Dslow-tests -Dtest-report; every motion pushed sideways at decision 8, read
+     back on a take's path over the last five decisions): unpushed 197, 197, 199 of 200 (warm; warm and fresh noise
+     on any surprise; fresh noise at E = 4); at 0.3 m/s 106, 102, 79; at 0.6 m/s 0, 0, 2. The surprise reads 0 to
+     the bit unpushed and 0.31 after the 0.3 m/s push: the detector works, the trigger recovers nothing more.
+  4. THE DRAWS at 12,000 steps (the measurement's table): uniform 1.33/1.09 cm, following 73/87 of 200 at K = 5;
+     the tracking share (a quarter in [0.95, 1)) 1.11/1.02 cm, 65/91; logit-normal 3.01/2.36 cm, 69/91 - it
+     starves tracking (11.2e's verdict, measured), and the tracking share helps it at no cost to generation here.
+  Tweaked: 11.4's rollouts are the take's 2 s; 11.6 opened. Next: DF5, the critic.
