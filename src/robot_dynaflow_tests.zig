@@ -1909,6 +1909,29 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     try expectEqualSlices(f32, expected, judging.actions);
     try expect(chunk_actor.chunks_drawn[0] == 3 and chunk_actor.chunks_drawn[1] == 2);
     try expect(chunk_actor.failed_chunks == 0);
+    // REPLANNED EVERY DECISION (`ActorSettings.replan`), on a judging of its own from the same starts: the second
+    // decision's action is the first choice of a chunk drawn at that decision - its noise the character's second -
+    // from the action given first; and H decisions draw H chunks a character, where the plain actor drew one.
+    var replanning_settings: learner.ActorSettings = settings;
+    replanning_settings.replan = true;
+    var replanned: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
+    defer replanned.deinit();
+    var replanning_actor: Actor = try .init(arena, replanned.fleet, played, replanning_settings);
+    try expect(!replanned.advance(replanning_actor.actor(), 1));
+    @memcpy(given_last, replanned.actions);
+    for (0..starts.len) |character| {
+        const chunk: []f32 = chunks[character * layout.outputWidth() ..][0..layout.outputWidth()];
+        const before: []const f32 = given_last[character * width ..][0..width];
+        const given: []f32 = expected[character * width ..][0..width];
+        const at: *track.Fleet = replanned.fleet;
+        try chunkActorFirstChoice(arena, &sampler, at, played, settings, character, 1, before, chunk, given);
+    }
+    try expect(!replanned.advance(replanning_actor.actor(), 1));
+    try expectEqualSlices(f32, expected, replanned.actions);
+    try expect(!replanned.advance(replanning_actor.actor(), chunk_decisions - 2));
+    for (replanning_actor.chunks_drawn) |drawn| {
+        try expect(drawn == chunk_decisions);
+    }
     // A whole judgement, from two starts near the clip's end.
     const end_starts = [_]usize{ clip.frame_count - 41, clip.frame_count - 25 };
     const judgement: track.Judgement = try Actor.judge(
@@ -2003,9 +2026,14 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(chunked.counts_survival and chunked.regression_steps == 8);
     const critic_options: robot_critic.Options = chunked.critic_options;
     try expect(chunked.critic and critic_options.lambda == 0.9 and critic_options.hidden_widths[0] == 64);
-    const recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .judge_start_time = 0.9, .judge_steps = 2 };
+    const recipe: dynaflow_trainer.Recipe = .{
+        .enabled = true,
+        .judge_start_time = 0.9,
+        .judge_steps = 2,
+        .judge_replan = true,
+    };
     const settings: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, chunked);
-    try expect(settings.sampler.start_time == 0.9 and settings.sampler.steps == 2);
+    try expect(settings.sampler.start_time == 0.9 and settings.sampler.steps == 2 and settings.replan);
     try expect(settings.sampler.shares.offsets == 0.25 and settings.sampler.shares.stiffnesses == 0.5);
     try expectEqualSlices(u32, chunked.times_ahead, settings.times_ahead);
     try expect(settings.seed == 77);

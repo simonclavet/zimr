@@ -1212,12 +1212,17 @@ pub fn ChunkSampler(comptime M: type) type {
 // =============================================================================
 
 /// HOW AN ACTOR PLAYS (`ChunkActor`): its sampler - tracking's t0 = 0.99 in one step by default, and the decision's
-/// filter its choices are blended through, the learner's - the condition's times ahead, every site given, and the
-/// seed its chunks' noise is drawn from.
+/// filter its choices are blended through, the learner's - the condition's times ahead, every site given, the seed
+/// its chunks' noise is drawn from, and whether it replans every decision.
 pub const ActorSettings = struct {
     sampler: SamplerSettings = .{},
     times_ahead: []const u32 = &.{4},
     seed: u32 = 2612,
+    /// THE CHUNK REPLANNED EVERY DECISION (a receding horizon): a fresh chunk drawn at each decision and only its
+    /// first choice played - the policy reading the state every decision, as the tracker does - where by default a
+    /// chunk's H choices are played whole, the paper's way. A judge's switch (DF8): whether a chunk's open loop is
+    /// what it costs.
+    replan: bool = false,
 };
 
 /// THE CHUNK POLICY AS A `track.Actor` - what the judge runs (`judge`: `track.Judging`, the same judgement as every
@@ -1348,7 +1353,7 @@ pub fn ChunkActor(comptime M: type) type {
                     @memcpy(given, fleet.applied_actions[character * width ..][0..width]);
                     self.places[character] = chunk_decisions;
                 }
-                if (self.places[character] == chunk_decisions) {
+                if (self.places[character] == chunk_decisions or self.settings.replan) {
                     self.drawChunk(fleet, character);
                     self.places[character] = 0;
                 }

@@ -1552,3 +1552,15 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   the tracker re-reads the state every decision. Measures to try, each one switch: the chunk replanned every decision
   with only its first choice played (H = 3's row and targets, H = 1's loop); and the flow time drawn per chunk, not
   per window.
+
+- Dec 17, night: THE JUDGE REPLANNING EVERY DECISION - a switch to read what the chunk's open loop costs. A chunk's 3
+  choices are chosen together, from the state at its first decision, and played whole: the second and the third
+  never see the state they act in. The tracker re-reads it every decision. `learner.ActorSettings.replan`: the actor
+  draws a fresh chunk at every decision and plays only its first choice - the policy's loop closed every decision, at
+  H times the policy's calls; the recipe's `dynaflow.judge_replan` asks it of the judge (and of the recovery probe,
+  whose actor plays as the judge's). Off by default: H choices a chunk, as it trains. Judging the same weights both
+  ways - a run started from a policy's file, `judge_replan` on - says how much of rung 3's lag is the open loop at play
+  time, and how much the policy itself. CHECKED (the DF8 actor's test, extended): on a judging of its own, the
+  replanning actor's second action is the first choice of a chunk drawn at that decision from the action given first,
+  to the bit, and H decisions draw H chunks a character; a recipe's switch reaches the actor. MUTATED, red: the switch
+  ignored (the second action the first chunk's second choice).

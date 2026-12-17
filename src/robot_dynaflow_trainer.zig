@@ -45,7 +45,7 @@ const Allocator = std.mem.Allocator;
 /// recipe's `collect` decisions, rounded up: N4a's window, so that a rung changes the learner and not the window's
 /// length (D4's 4 is the paper's, an ablation here); beta, the space's weights and the aux terms' (5.1, 5.5); the
 /// window's draws (5.4); the condition's times ahead (F5); and the judge's sampler: tracking's t0 and its Euler steps
-/// (5.8). The defaults are the learner's own.
+/// (5.8), and whether the judge replans every decision. The defaults are the learner's own.
 pub const Recipe = struct {
     enabled: bool = false,
     /// THE ACTION's FORM (dynaflow_plan.md 5.3a; `track.CommandForm`): the tracker's offsets on the reference - G1's
@@ -61,6 +61,10 @@ pub const Recipe = struct {
     times_ahead: []const u32 = (learner.Options{}).times_ahead,
     judge_start_time: f32 = (learner.SamplerSettings{}).start_time,
     judge_steps: u32 = (learner.SamplerSettings{}).steps,
+    /// THE JUDGE REPLANS EVERY DECISION (`learner.ActorSettings.replan`): each chunk's first choice played alone, a
+    /// fresh chunk at every decision - what the policy tracks with its loop closed every decision. Off: H choices a
+    /// chunk, as it trains. The recovery probe's actor plays as the judge's.
+    judge_replan: bool = false,
     /// A CHUNK POLICY FROM ANOTHER RUN's FILE (`policy_file_name`; `Run.readPolicy`): its path from this run's folder
     /// ("../03_dynaflow_h3/chunk_policy.znet"), read at the run's start - its trained weights trained on, its average
     /// judged - and refused where it was laid out for another policy or commands otherwise. Empty, the policy starts
@@ -181,6 +185,7 @@ pub fn actorSettings(recipe: Recipe, options: learner.Options) learner.ActorSett
         },
         .times_ahead = options.times_ahead,
         .seed = options.seed,
+        .replan = recipe.judge_replan,
     };
     return settings;
 }
