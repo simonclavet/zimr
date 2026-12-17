@@ -20,7 +20,9 @@ DECIDED, and listed back. v2 (Dec 17, evening): Simon answered the listing-back 
 follows DynaFlow+ ("I am thinking we could immediately include some of these ideas in our plan. Maybe some decisions
 we take now will make this future work easier?") and an ask for the best order of all the work, NablaEngine on the
 device (N3) included, with no GPU to test on soon. Read in section 11; the order in section 12; three new decisions,
-D11 to D13 (section 8), asked one at a time. The plan is final only after them and a second listing-back.
+D11 to D13 (section 8), asked one at a time. The plan is final only after them and a second listing-back. D11
+DECIDED (Simon, Dec 17): the foundations now - F1 to F6 in the first Geno code (5.2, 5.3, 5.5, 5.8, 4.11), the
+ideas tried on the toy first (DF0b), their Geno stages (DF13, DF14) only after G2.
 NOT READ HERE: the twelfth night's results. They are on the laptop and are read with Simon. This plan names what it
 needs from them (G0, section 1) and does not guess them.
 
@@ -310,7 +312,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 4.11 THE FLOW TIME's DRAW
   U(0, 1) (the paper's) - PICKED; tracking at t0 = 0.99 is then in-distribution (1% of draws above it). If G1 is
   missed with the generative regime learning, a share of windows drawn in [0.95, 1) (a "tracking share") is the
-  first remedy, measured.
+  first remedy, measured. The draw is a named distribution (F6, D11): uniform, the tracking share, logit-normal
+  (11.2e) - the second and third are lines to measure, not defaults.
 
 4.12 EXPLORATION
   The flow's noise is the generative regime's randomness; the gradient's measurement points come from the rollouts.
@@ -336,14 +339,16 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 
 5.2 THE CONDITION. [the six sites' positions and velocities 4 decisions ahead in the heading frame, each zeroed where
   masked | the mask]: 42 numbers (4.10). In tracking it is made from the reference by forward kinematics, as the
-  paper does; in the lab from the user's handles or from another clip.
+  paper does; in the lab from the user's handles or from another clip. The times ahead are a list (F5, D11): [4]
+  now; far times (8, 16) are a later line for anticipation in tracking (11.2g), each with the six sites and mask.
 
-5.3 THE CHUNK POLICY. Input [X_t | 2 x 3 time features | condition | state (387) | action before (75)], 1,698 numbers at
-  H = 3; output H x 75 numbers - the H decisions' choices, each a pose command for the 69 joint numbers and the 6
-  limbs' stiffnesses (the action's form is 5.3a). The chunk plays open loop: decision j takes choice j through the
-  action filter (`rbt.givenAtDecision`), as every decision does - the filter and stiffness-as-action stay
-  first-class. The policy is called once every H decisions, at the chunk's first; the next chunk reads the state the
-  chunk left.
+5.3 THE CHUNK POLICY. Input [X_t | H x 6 time features, a flow time per decision (F1) | 6 for the step size d (F2) |
+  condition | state (387) | action before (75)], about 1,716 numbers at H = 3. While the window shares one t (5.4) the H
+  times are equal; d is 0, the instantaneous flow, until DF13 (D11). Output H x 75 numbers - the H decisions' choices,
+  each a pose command for the 69 joint numbers and the 6 limbs' stiffnesses (the action's form is 5.3a). The chunk plays
+  open loop: decision j takes choice j through the action filter (`rbt.givenAtDecision`), as every decision does - the
+  filter and stiffness-as-action stay first-class. The policy is called once every H decisions, at the chunk's first;
+  the next chunk reads the state the chunk left.
 
 5.3a THE ACTION's FORM - a design point that the paper's G1 never meets. Our tracker's action is an offset on the
   reference pose a step ahead (`applyAction`), so the servo aims at reference + offset. That needs a reference the
@@ -377,7 +382,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   define contact), the chunk's choice rate squared (between consecutive decisions, and across a chunk's seam).
   Their gradients: the bodies' through B5 (built); the torques' through `servoTorquesBackward` (built); the feet's
   through the bodies' states (built); the rate's on the choices directly. SuperMimic's total is kept in the judge
-  and enters no loss (D5).
+  and enters no loss (D5). THE TARGET IS A PARAMETER (F3, D11): x_ref_k comes from the reference's chunk X_1 by
+  default, from any chunk given in its place otherwise - the shortcut's bootstrapped target (11.2a, DF13).
 
 5.6 THE GRADIENT AND THE UPDATE. `Window.backward` walks each piece back as now. Each chunk's H choices get their
   gradient; per-sample clip at 3 medians, at each decision; PODS targets from the policy alone, the step's root mean
@@ -393,7 +399,10 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   whichever t the window drew: the value of a state under the policy is a property of the state and the reference -
   the paper's V(s, S_ref).
 
-5.8 THE SAMPLER - THE THREE MODES. One function, `DynaFlowSampler.chunk(state, X_or_noise, t0, K, condition)`:
+5.8 THE SAMPLER - THE THREE MODES. One function (F4, D11), `DynaFlowSampler.chunk(state, start, times, jumps,
+  played, condition)` - the start (noise, the reference, or the last chunk shifted), a flow time per decision, the
+  jumps (K equal steps, or one jump of a given size), the decisions played (H by default) - keeping the last
+  X1-hat for warm starts and surprise (DF14). Section 5's three modes are three of its settings:
   TRACKING   t0 = 0.99, X_t0 = 0.99 X_1 + 0.01 X_0, K = 1: one policy call, the chunk played. No forward model.
   GENERATION t0 = 0, X_0 ~ N(0, I), K Euler steps (K = 5 by default) at t_i = i / K: the policy's chunk rolled on a
              saved copy of the character (`rbt.State.save`; the filter's state and the warm start with it, N0), its
@@ -507,9 +516,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 ## 7. Cost and room
 
   ON THE CPU FLEET (DF8, DF9): the window's forward and backward are N4a's, per decision; the chunk changes the
-  number of policy calls (a third at H = 3) and widens the rows (1,698 inputs against 858: the policy's first layer
-  1.15 million weights against 0.58). The look-ahead is not in training. N4a's hour ran about 3,000 decisions a
-  second: G1's bar (1.5 x 17 minutes) is about 4.6 million decisions.
+  number of policy calls (a third at H = 3) and widens the rows (about 1,716 inputs against 858: the policy's first
+  layer about 1.17 million weights against 0.58). The look-ahead is not in training. N4a's hour ran about 3,000
+  decisions a second: G1's bar (1.5 x 17 minutes) is about 4.6 million decisions.
   THE CRITIC: 256-128 over 1,700 inputs - small; its fit after each round's walk, on the kit.
   ON A PAGE: one Geno, K = 5: 4 look-aheads of 3 decisions, 24 physics steps a chunk on top of the chunk's own 6 -
   five times the physics of tracking, for one character.
@@ -561,11 +570,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      chunk rolled on a saved copy of the character (`rbt.State.save` and `restore`, the filter's state and the warm
      start with it; `copy_world_state` on the device), K = 5 by default (5.8). Not chosen: the world model; one
      Euler step only (kept as the sampler's K = 1 setting, the conditional mean, and G2's comparison).
-  D11 THE IDEAS AFTER DYNAFLOW+ (section 11) - OPEN. Recommended: (a) the foundations F1 to F6 in the first Geno
-     code; the YES ideas tried on the toy first (DF0b); their Geno stages (DF13, DF14) after G2. Not recommended:
-     (b) the ideas noted only (section 10) and section 5 as it is - the least now, but each idea later costs a new
-     file format and a policy retrained from nothing; (c) the shortcut in the design from the start - one step
-     sooner, but untried even on the toy, and a second unknown beside G1's (the regimes competing).
+  D11 THE IDEAS AFTER DYNAFLOW+ (section 11) - DECIDED (Simon, Dec 17: "Foundations now"): the foundations F1 to
+     F6 in the first Geno code (5.2, 5.3, 5.5, 5.8, 4.11), all off or equal at their defaults; the YES ideas tried on
+     the toy first (DF0b); their Geno stages (DF13, DF14) after G2. Not chosen: the ideas noted only, section 5 as
+     v1 wrote it (each idea would later cost a new file format and a policy retrained from nothing); the shortcut
+     in the design from the start (untried even on the toy, and a second unknown beside G1's).
   D12 THE ORDER, AND WHO BUILDS N3 (12.3) - OPEN. Recommended: (a) 12.3's phases - the toy, the critic and DF2;
      DynaFlow+ on the CPU fleet to G1; N3 and N4 written here while its runs go, checked on lavapipe; the GPU's
      parts when the GPU is back - with N3 and N4 built in this session and said so in nablamimic_plan.md first.
@@ -685,9 +694,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
      with knots a decision apart: local, nothing decaying to fix, and shifted exactly by dropping a coefficient
      (section 10).
 
-11.3 THE FOUNDATIONS - CHEAP NOW, DEAR LATER (D11). Each is a slot or a parameter in code that DF1 to DF7 write
-  anyway. At its default the design is section 5's; without it, each idea above would later mean a new policy file
-  format, a policy retrained from nothing, or a second sampler.
+11.3 THE FOUNDATIONS - CHEAP NOW, DEAR LATER (D11, DECIDED: all six). Each is a slot or a parameter in code that DF1 to
+  DF7 write anyway. At its default the design is section 5's; without it, each idea above would later mean a new policy
+  file format, a policy retrained from nothing, or a second sampler.
   F1 A FLOW TIME PER DECISION: the policy reads H time encodings (H x 6 numbers, 18 at H = 3, against 6), all equal
      while the window shares one t (5.4). Opens (h), (c) and inpainting.
   F2 A STEP SIZE d AMONG THE POLICY's INPUTS: its encoding (6 numbers), held at d = 0 - the instantaneous flow - until
@@ -818,3 +827,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   our stack (11.2), the Laguerre basis's claims checked numerically; six foundations (11.3), toy trials first
   (DF0b), two stages after G2 (DF13, DF14); the order (section 12). The paper's LAFAN1 ablation column added to 2.1
   and G4. D11 to D13 to be asked one at a time; nothing built.
+- Dec 17: D11 ASKED AND DECIDED (Simon: "Foundations now"): F1 to F6 enter the first Geno code - a flow time per
+  decision and a step size among the policy's inputs (5.3, about 1,716 inputs), the squared term's target a
+  parameter (5.5), one sampler with the modes as settings (5.8), the keypoints' times a list (5.2), the flow time's
+  draw a named distribution (4.11). The ideas are tried on the toy first (DF0b); DF13 and DF14 wait for G2. D12
+  next.
