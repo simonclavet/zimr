@@ -1261,6 +1261,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        clips' own; with the sites given, MPKPE. CHECK: every site masked, the row's condition zero at every chunk
        and the first chunk the same to the bit with the reference moved a metre aside - the clip reaches no number
        the policy reads. MUTATION: the mask not applied.
+       BUILT (Dec 18, 13:10; the journal's "GENERATION JUDGED"), as written - the check's sampler at two steps (one
+       look-ahead) to keep it short, the reference moved by its placement (`Fleet.placements`), and generation's
+       poses read against their clip's own, a decision's frames apart. Recipe 26 is 24 with it on.
     3b N3b BEGINS (12.5): THE RECORD. robotgpu.zig, a new section: two kernels around the step program - the step's
        start, after `clear_overflow`; its end, after `newton_solve` - writing `track.DecisionRecord.StepRecord`'s
        arrays world-major, the forward's own kernels untouched. CHECK: on the twin against the CPU window's record
@@ -2186,3 +2189,46 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   25 - 19 WITH A CHUNK's FIRST CHOICE ALONE EXPLORED, at N4a's sigma: read on the mean of rounds 96 and 144 against
   21's 0.582 - 0.532 or more and 16 explores so; short of it, one draw held, then root H (its recipe's head).
   24 - 14 COMMANDED BY POSE, on a trainer with 2a and 2b, started at 12:41; its rule in its recipe's head.
+
+- Dec 18, 13:10: GENERATION JUDGED (12.6's 3a, built); 23, 24 AND 25 SO FAR; THE WORK HANDED TO SIMON's MACHINE.
+  Simon: "Push to main as soon as the work is clean. I will continue this work on my windows machine." The chunk's
+  own exploration was committed first (90935a2); this entry's work is the last of the container's.
+  3a, AS 12.6 WROTE IT. robot_dynaflow.zig: `no_site` (every site dropped: the condition's numbers and bits all
+  zero); `PoseBodies` and `pose_body_names` - the six sites and the shoulders, elbows and knees, twelve bodies by
+  Geno's names, found as the sites are (one finder for both now, `bodiesNamed`); `posePointInto` - a state's twelve
+  bodies seen from its root's heading frame, 36 numbers, the point coverage compares. robot_dynaflow_learner.zig:
+  `ActorSettings.site_mask` (every site by default), which the actor's conditions now take. robot_dynaflow_trainer.zig:
+  the recipe's `judge_generation`, REFUSED unless `command = .pose`; `Run.judgeGeneration` - the policy's slow average
+  from noise (t0 = 0, five Euler steps, its chunks whole) from the clip's frame 1, every site masked or every site
+  given, watched 10 s at most on the judge's own fleet and fall; each decision lived, its sites' pose errors against
+  the reference (MPKPE, G-MPKPE) and its pose; its poses then against the clip's own (`zn.coverageDensity`, k = 5);
+  `GenerationJudgement` and its row of the folder's generation.csv. tools/geno_trainer.zig (shared, by addition -
+  nablamimic's journal says so): `judgeDynaFlowGeneration` after each judgement of the policy - a line a clip and a
+  mode, the csv written whole - and `readGenerationsBack` for a carried-on run.
+  CHECKED: on a judge's fleet commanded by pose, every site masked, the reference placed a metre aside after the
+  start leaves the first chunk the same TO THE BIT (its largest choice 0.176), and every condition read - at the
+  first chunk and the second - zero; every site given, the two first chunks 0.0058 apart, so the check can fail;
+  the switch refused for a tracker and taken for a pose command; Geno's twelve pose bodies found. MUTATED, red at the
+  chunk's comparison: the mask not applied (the actor's conditions under every site). NOT CHECKED by a test: the
+  measures' arithmetic in `judgeGeneration` (its parts - `poseErrorsOver`, `coverageDensity` - have theirs); recipe
+  26's dry run reads them end to end.
+  THE RUNS SO FAR (60 starts; the return, then the falls):
+    23 (20 scored by N4a's kernels): 0.484 33 at round 48, 0.599 23 at 96 (20's 0.592, the control's 0.581), and
+       0.800 8 AT ROUND 144 - 20's 0.593 and the control's 0.751 11 there. Its rule reads the mean of 144 and 192
+       against HALFWAY 0.735: unread without 192, but to fall short of it round 192 would have to drop below 0.670.
+       If it holds, the rule's branch: the OBJECTIVE is most of what the H = 1 tracker lacked - the chunk's terms
+       are what to change (5.5: beta, the space's weights, the aux terms), not the row the policy reads.
+    24 (14 commanded by pose): 0.095 55 at round 48 - BELOW ITS OWN SERVO HOLDING THE START POSE (0.172 at round 0)
+       and 0.21 below 14's 0.302 at the same round; its training line's tracking l 2.9 where 25's is 1.2. Its rule
+       reads rounds 48 and 96 against 0.291: unread, but round 48 alone is 0.2 short. Not the exploration's size:
+       2b draws it in equal radians to a tracker's (`rbt.poseCommandSpread`). The likelier reading: a pose command
+       learns each joint's WHOLE pose, its zero the middle of the joint's box, where a tracker's zero is the
+       reference's own pose - so rounds 96 and 144 say whether it closes, and how fast. Then, in order: the command's
+       ramp, the ranges' margin. Before 16 commands by pose.
+    25 (19, a chunk's first choice alone explored): started 12:48; nothing judged past round 0.
+  NEXT, ON SIMON's MACHINE (12.6's order): 23's round 192 - if its rule holds, the chunk's terms are what G1's
+  attempt changes before it runs (5.5: beta, the space's weights, the aux terms; N4a's kernels themselves as the
+  objective are a tracker's, and a policy that generates still needs the chunk's terms); 24's rounds 96 and 144 -
+  whether the pose command closes on the tracker's form; 25's rule at its rounds; 16 once they are read; 26 to read
+  generation beside tracking; then 3b (N3b's record, its corrected place: the start before `filter_actions`, the end
+  after the step program and before `advance_frames`).

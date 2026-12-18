@@ -1354,11 +1354,14 @@ pub fn ChunkSampler(comptime M: type) type {
 // =============================================================================
 
 /// HOW AN ACTOR PLAYS (`ChunkActor`): its sampler - tracking's t0 = 0.99 in one step by default, and the decision's
-/// filter its choices are blended through, the learner's - the condition's times ahead, every site given, the seed
-/// its chunks' noise is drawn from, and whether it replans every decision.
+/// filter its choices are blended through, the learner's - the condition's times ahead and the sites it gives, the
+/// seed its chunks' noise is drawn from, and whether it replans every decision.
 pub const ActorSettings = struct {
     sampler: SamplerSettings = .{},
     times_ahead: []const u32 = &.{4},
+    /// THE SITES EVERY CONDITION GIVES, at every time ahead: every site, tracking's - the default; none, generation
+    /// free (`dynaflow.no_site`; 12.6's 3a, `robot_dynaflow_trainer.Run.judgeGeneration`).
+    site_mask: dynaflow.SiteMask = dynaflow.every_site,
     seed: u32 = 2612,
     /// THE CHUNK REPLANNED EVERY DECISION (a receding horizon): a fresh chunk drawn at each decision and only its
     /// first choice played - the policy reading the state every decision, as the tracker does - where by default a
@@ -1369,11 +1372,11 @@ pub const ActorSettings = struct {
 
 /// THE CHUNK POLICY AS A `track.Actor` - what the judge runs (`judge`: `track.Judging`, the same judgement as every
 /// policy's), and the lab will (DF10): each character's chunk chosen at its first decision by the sampler
-/// (`ChunkSampler.chunkFor`) under every site, its H choices then played one a decision through the decision's filter
-/// - the given action blended as the learner blends it - and a fresh chunk, from a zero action, wherever a character's
-/// episode begins (its fleet's `steps` at 0). A chunk whose sampling failed is played as zeros - the servo alone - and
-/// counted (`failed_chunks`). Each character's noise is drawn from its own counter, chunk by chunk: a judgement is the
-/// same whatever else runs. Borrowed: the policy and its weights. Memory: the arena's.
+/// (`ChunkSampler.chunkFor`) under the settings' sites, its H choices then played one a decision through the
+/// decision's filter - the given action blended as the learner blends it - and a fresh chunk, from a zero action,
+/// wherever a character's episode begins (its fleet's `steps` at 0). A chunk whose sampling failed is played as zeros
+/// - the servo alone - and counted (`failed_chunks`). Each character's noise is drawn from its own counter, chunk by
+/// chunk: a judgement is the same whatever else runs. Borrowed: the policy and its weights. Memory: the arena's.
 pub fn ChunkActor(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -1400,7 +1403,8 @@ pub fn ChunkActor(comptime M: type) type {
         places: []u32,
         given: []f32,
         chunks_drawn: []u32,
-        /// One chunk's noise, one condition, and every time ahead's mask: every site.
+        /// One chunk's noise, one condition, and every time ahead's mask: the settings' sites
+        /// (`ActorSettings.site_mask`).
         noise: []f32,
         condition: []f32,
         time_masks: []dynaflow.SiteMask,
@@ -1429,7 +1433,7 @@ pub fn ChunkActor(comptime M: type) type {
             const chunks_drawn: []u32 = try arena.alloc(u32, characters);
             @memset(chunks_drawn, 0);
             const time_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
-            @memset(time_masks, dynaflow.every_site);
+            @memset(time_masks, settings.site_mask);
             const chunk_actor: Self = .{
                 .played = played,
                 .settings = settings,
@@ -1509,7 +1513,8 @@ pub fn ChunkActor(comptime M: type) type {
             }
         }
 
-        /// Character `character`'s next chunk: its noise, the condition under every site, the sampler's choices.
+        /// Character `character`'s next chunk: its noise, the condition under the settings' sites, the sampler's
+        /// choices.
         fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
             const played: Played = self.played;
             const width: usize = played.layout.action_width;

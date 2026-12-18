@@ -2211,6 +2211,135 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     });
 }
 
+/// A FIRST CHUNK, AND THE CONDITIONS IT WAS READ UNDER (`firstChunkPlaced`).
+const PlacedChunk = struct {
+    chunk: []const f32,
+    /// Whether every number of the conditions read at the first chunk and the second was zero.
+    conditions_zero: bool,
+};
+
+/// Whether every number of `numbers` is zero.
+fn everyNumberZero(numbers: []const f32) bool {
+    for (numbers) |number| {
+        if (number != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// THE FIRST CHUNK A CHUNK ACTOR PLAYS from frame `start` on a judge's fleet made with `options`, its character's
+/// reference placed `metres_aside` metres along the world's x after the start - the character where it was
+/// (`Fleet.placements`) - the actor playing with `settings`: its chunk (`ChunkActor.chunks`, copied into `arena`), and
+/// whether the conditions it read at that chunk and at the next, H decisions on, were zero. Memory: the judge's fleet
+/// in the testing allocator, freed; the actor and the chunk in `arena`.
+fn firstChunkPlaced(
+    arena: Allocator,
+    m: *rbt.Model,
+    clip: *const dance.Clip,
+    options: track.Fleet.Options,
+    start: usize,
+    played: learner.ChunkActor(zn_mlp).Played,
+    settings: learner.ActorSettings,
+    metres_aside: f32,
+) !PlacedChunk {
+    const starts = [_]usize{start};
+    var judging: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
+    defer judging.deinit();
+    judging.fleet.placements[0].offset_x += metres_aside;
+    var chunk_actor: learner.ChunkActor(zn_mlp) = try .init(arena, judging.fleet, played, settings);
+    try expect(!judging.advance(chunk_actor.actor(), 1));
+    const chunk: []const f32 = try arena.dupe(f32, chunk_actor.chunks);
+    const first_zero: bool = everyNumberZero(chunk_actor.condition);
+    _ = judging.advance(chunk_actor.actor(), played.layout.decisions);
+    try expect(chunk_actor.chunks_drawn[0] == 2 and chunk_actor.failed_chunks == 0);
+    const placed: PlacedChunk = .{
+        .chunk = chunk,
+        .conditions_zero = first_zero and everyNumberZero(chunk_actor.condition),
+    };
+    return placed;
+}
+
+test "robot_dynaflow_learner: generation free - every site masked, the reference a metre aside, the same chunk (3a)" {
+    // GENERATION FREE (`ActorSettings.site_mask` at `dynaflow.no_site`; dynaflow_plan.md 12.6's 3a) on a judge's fleet
+    // commanded by pose, from noise: t0 = 0, two Euler steps - one look-ahead. Two judgings from the same start, one
+    // with its character's reference placed a metre aside after the start (`firstChunkPlaced`): the first chunk each
+    // plays is the same to the bit, and every condition read zero - no number of the clip reaches the policy. Every
+    // site given instead, the two first chunks differ: the reference moved is read through the condition, so the
+    // check above can fail. Beside it, what `Run.judgeGeneration` stands on: the recipe's switch refused but for a
+    // fleet commanded by pose, and the pose's twelve bodies found in Geno.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(311);
+    const random: Random = prng.random();
+    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer sampling.deinit();
+    const m: *rbt.Model = &sampling.task.imported.model;
+    const clip: *const dance.Clip = &sampling.task.clip;
+    var options: track.Fleet.Options = sampling.fleet.options;
+    options.command = .pose;
+    const times_ahead = [_]u32{4};
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 3,
+        .feature_count = track.localSize(m.body_count),
+        .condition_width = dynaflow.conditionWidth(&times_ahead),
+        .action_width = sampling.fleet.action_width,
+    };
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const Actor: type = learner.ChunkActor(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var policy: Policy = try .init(testing_allocator, &pipe, layout, .{ .hidden = 16, .rows = 8 });
+    defer policy.deinit();
+    const weights: []f32 = try arena.alloc(f32, policy.mirror.len);
+    for (weights) |*number| {
+        number.* = 0.05 * random.floatNorm(f32);
+    }
+    policy.setWeights(weights);
+    const played: Actor.Played = .{
+        .policy = &policy,
+        .weights = policy.mirror,
+        .rule = sampling.rule,
+        .layout = layout,
+        .sites = sampling.sites,
+    };
+    const free: learner.ActorSettings = .{
+        .sampler = .{ .start_time = 0, .steps = 2 },
+        .times_ahead = &times_ahead,
+        .site_mask = dynaflow.no_site,
+    };
+    const start: usize = 120;
+    const free_here: PlacedChunk = try firstChunkPlaced(arena, m, clip, options, start, played, free, 0);
+    const free_aside: PlacedChunk = try firstChunkPlaced(arena, m, clip, options, start, played, free, 1);
+    try expectEqualSlices(f32, free_here.chunk, free_aside.chunk);
+    try expect(free_here.conditions_zero and free_aside.conditions_zero);
+    var largest_choice: f32 = 0;
+    for (free_here.chunk) |number| {
+        largest_choice = @max(largest_choice, @abs(number));
+    }
+    try expect(largest_choice > 1.0e-3);
+    var given: learner.ActorSettings = free;
+    given.site_mask = dynaflow.every_site;
+    const given_here: PlacedChunk = try firstChunkPlaced(arena, m, clip, options, start, played, given, 0);
+    const given_aside: PlacedChunk = try firstChunkPlaced(arena, m, clip, options, start, played, given, 1);
+    var largest_gap: f32 = 0;
+    for (given_here.chunk, given_aside.chunk) |here, aside| {
+        largest_gap = @max(largest_gap, @abs(here - aside));
+    }
+    try expect(largest_gap > 1.0e-4 and !given_here.conditions_zero);
+    // What the trainer's judgement stands on.
+    const tracker_judged: dynaflow_trainer.Recipe = .{ .enabled = true, .judge_generation = true };
+    try expect(tracker_judged.problem() != null);
+    var pose_judged: dynaflow_trainer.Recipe = tracker_judged;
+    pose_judged.command = .pose;
+    try expect(pose_judged.problem() == null);
+    try expect(dynaflow.PoseBodies.find(sampling.task.imported.names) != null);
+    report.print("\n  3a generation free: the reference a metre aside, the first chunk the same to the bit (its " ++
+        "largest choice {d:.4}); every site given, {d:.4} apart", .{ largest_choice, largest_gap });
+}
+
 test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a's places (DF8)" {
     // Every shared number distinct from the others, so that one in another's place shows. The window: N4a's 32
     // decisions at H = 3 are 11 chunks (33 decisions), at H = 1 32 chunks, and a recipe's own count wins. The slow

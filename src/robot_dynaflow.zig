@@ -508,6 +508,29 @@ pub const SiteMask = [site_count]bool;
 /// Every site given: the tracking mode's condition and the critic's (5.7).
 pub const every_site: SiteMask = @splat(true);
 
+/// No site given: generation FREE (12.6's 3a) - the condition's numbers all zero and its bits all 0, so no number of
+/// the clip reaches the policy through it.
+pub const no_site: SiteMask = @splat(false);
+
+/// The bodies named `wanted` among a model's body names by tree index (`robot_mjcf.Imported.names`), in `wanted`'s
+/// order - or null if one is missing: a model that is not Geno's.
+fn bodiesNamed(
+    comptime count: usize,
+    wanted: [count][]const u8,
+    body_names: []const []const u8,
+) ?[count]u32 {
+    var bodies: [count]u32 = undefined;
+    for (wanted, &bodies) |wanted_name, *found_body| {
+        const found: ?usize = for (body_names, 0..) |name, body| {
+            if (eql(u8, name, wanted_name)) {
+                break body;
+            }
+        } else null;
+        found_body.* = @intCast(found orelse return null);
+    }
+    return bodies;
+}
+
 /// THE SITES' BODIES in a model, site by site (`site_names`).
 pub const ConditionSites = struct {
     bodies: [site_count]u32,
@@ -515,16 +538,38 @@ pub const ConditionSites = struct {
     /// The sites among a model's body names by tree index (`robot_mjcf.Imported.names`), or null if one is missing -
     /// a model that is not Geno's.
     pub fn find(body_names: []const []const u8) ?ConditionSites {
-        var sites: ConditionSites = undefined;
-        for (site_names, &sites.bodies) |wanted, *site_body| {
-            const found: ?usize = for (body_names, 0..) |name, body| {
-                if (eql(u8, name, wanted)) {
-                    break body;
-                }
-            } else null;
-            site_body.* = @intCast(found orelse return null);
-        }
+        const bodies: [site_count]u32 = bodiesNamed(site_count, site_names, body_names) orelse return null;
+        const sites: ConditionSites = .{ .bodies = bodies };
         return sites;
+    }
+};
+
+/// THE BODIES A POSE IS READ BY in generation's coverage and density (5.9; 12.6's 3a): the condition's six sites and
+/// the six joints between them - the shoulders, the elbows and the knees, where the upper arms', the forearms' and the
+/// shins' bodies begin - by Geno's names.
+pub const pose_body_names: [12][]const u8 = site_names ++ [_][]const u8{
+    "LeftArm",
+    "RightArm",
+    "LeftForeArm",
+    "RightForeArm",
+    "LeftLeg",
+    "RightLeg",
+};
+
+/// The numbers a pose gives (`posePointInto`): three a body - 36.
+pub const pose_point_width: usize = 3 * pose_body_names.len;
+
+/// THE POSE's BODIES in a model, body by body (`pose_body_names`).
+pub const PoseBodies = struct {
+    bodies: [pose_body_names.len]u32,
+
+    /// The pose's bodies among a model's body names by tree index, or null if one is missing - a model that is not
+    /// Geno's.
+    pub fn find(body_names: []const []const u8) ?PoseBodies {
+        const count: usize = pose_body_names.len;
+        const bodies: [count]u32 = bodiesNamed(count, pose_body_names, body_names) orelse return null;
+        const pose_bodies: PoseBodies = .{ .bodies = bodies };
+        return pose_bodies;
     }
 };
 
@@ -540,6 +585,31 @@ pub fn headingFrame(root: rbt.Pose, root_facing: Vec) rbt.Pose {
     const heading_rad: f32 = track.rootHeadingRad(root.rot, root_facing);
     const frame: rbt.Pose = .{ .pos = root.pos, .rot = quatFromAxisAngle(vec(0, 0, 1), heading_rad) };
     return frame;
+}
+
+/// A POSE AS COVERAGE READS IT (5.9): the bodies `bodies` of the whole-body state `state` seen from its root's
+/// heading frame (`headingFrame`, with the fleet's `root_facing`) - each body's place less the root's, turned into the
+/// frame - three numbers a body, into `out_point` (`pose_point_width`). A character's state and a reference's alike:
+/// where it stands and which way it faces taken away, the points of two motions compare.
+pub fn posePointInto(
+    state: track.State,
+    root: usize,
+    root_facing: Vec,
+    bodies: PoseBodies,
+    out_point: []f32,
+) void {
+    assertf(out_point.len == pose_point_width, @src(), "posePointInto: {d} numbers for a pose of {d}", .{
+        out_point.len,
+        pose_point_width,
+    });
+    const frame: rbt.Pose = headingFrame(bodyPose(state, root), root_facing);
+    const into_frame: Quat = conjugate(frame.rot);
+    for (bodies.bodies, 0..) |body, place| {
+        const position: Vec = rotate(into_frame, state.positions[body] - frame.pos);
+        inline for (0..3) |axis| {
+            out_point[3 * place + axis] = position[axis];
+        }
+    }
 }
 
 /// THE CONDITION (5.2), into `out` (`conditionWidth`): for each time ahead in `times_ahead`, in decisions, the

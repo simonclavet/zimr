@@ -984,3 +984,9 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   they found it, the world body's among them. MUTATED, red: a body's projection added into its parent's force
   cotangent. With this, N3a is done but for the two solves (the damped factor's sweeps, Newton's Cholesky), which are
   a world's already: the next N3 work is N3b's record (dynaflow_plan.md 12.6, turn 3b).
+
+- Dec 18, 13:10 (BY THE DYNAFLOW+ SESSION; dynaflow_plan.md's journal, "GENERATION JUDGED"). SHARED FILE TOUCHED, BY
+  ADDITION. tools/geno_trainer.zig: two functions after `judgeDynaFlow` - `judgeDynaFlowGeneration` (generation
+  judged after each judgement of a DynaFlow+ policy whose recipe asks for it: a line a clip and a mode, the folder's
+  generation.csv) and `readGenerationsBack` (that file read back for a carried-on run, as the probe's lines are);
+  `runDynaFlow` alone gains their buffer, its read-back and the two calls. Nothing of N4a's path changes.

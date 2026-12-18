@@ -14899,6 +14899,77 @@ fn judgeDynaFlow(
     }
 }
 
+/// GENERATION JUDGED (`robot_dynaflow_trainer.Recipe.judge_generation`; dynaflow_plan.md 12.6's 3a), after the
+/// policy's judgement at `iteration`: each judged clip from its first frame, free and with every site given
+/// (`robot_dynaflow_trainer.Run.judgeGeneration`) - each said in a line and kept as a row of the folder's
+/// generation.csv (`GenerationJudgement.appendRow`), written whole. Nothing where the recipe does not ask for it.
+/// Memory: the judge's scratch in an arena of its own, freed before the return.
+fn judgeDynaFlowGeneration(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    generations: *ArrayList(u8),
+    iteration: u64,
+    training_minutes: f32,
+) !void {
+    if (!dynaflow_run.recipe.judge_generation) {
+        return;
+    }
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    if (generations.items.len == 0) {
+        try generations.appendSlice(gpa, dynaflow_trainer.GenerationJudgement.header);
+    }
+    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+    const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
+    const modes = [_]bool{ false, true };
+    for (judged_clips, judged_labels) |clip, clip_label| {
+        for (modes) |sites_given| {
+            const judged: dynaflow_trainer.GenerationJudgement =
+                try dynaflow_run.judgeGeneration(gpa, arena, clip, sites_given);
+            try judged.appendRow(gpa, generations, iteration, training_minutes, clip_label);
+            const ending: []const u8 = if (judged.fell) "fell" else "stood";
+            say(io, "judged at iteration {d}, {s} generated ({s}): {s} after {d:.2} s; its sites {d:.1} mm from " ++
+                "the reference's root-relative, {d:.1} mm in the world; coverage {d:.3}, density {d:.3}; {d} " ++
+                "chunks failed", .{
+                iteration,
+                clip_label,
+                judged.modeName(),
+                ending,
+                judged.seconds,
+                judged.keypoints.relative_mm,
+                judged.keypoints.world_mm,
+                judged.coverageSaid(),
+                judged.densitySaid(),
+                judged.failed_chunks,
+            });
+        }
+    }
+    const generations_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.generation_file_name);
+    try writeWhole(arena, io, generations_path, generations.items);
+}
+
+/// GENERATION's ROWS READ BACK for a carried-on run (`judgeDynaFlowGeneration`): the folder's generation.csv whole,
+/// as the probe's lines are (`readDynaFlowLogsBack`). Memory: the file's bytes in an arena of `gpa`, freed before the
+/// return.
+fn readGenerationsBack(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    generations: *ArrayList(u8),
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const generations_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.generation_file_name);
+    if (try readWhole(arena, io, generations_path, RunFile.most_bytes)) |saved_generations| {
+        try generations.appendSlice(gpa, saved_generations);
+    }
+}
+
 /// DYNAFLOW+'s CHUNK POLICY FROM ANOTHER RUN's FILE (`robot_dynaflow_trainer.Recipe.start_from`; `path` as the run's
 /// entry settled it, `resolveStartFile`), at the run's start: read whole (`readStartFile`) and taken
 /// (`robot_dynaflow_trainer.Run.readPolicy`) - its trained weights trained on, its average judged. A file the policy
@@ -15150,6 +15221,9 @@ fn runDynaFlow(
     // The recovery probe's lines, as N4a's (`probeAndRecord`): its header with the first.
     var recoveries: ArrayList(u8) = .empty;
     defer recoveries.deinit(gpa);
+    // Generation's rows, where the recipe judges it (`judgeDynaFlowGeneration`): its header with the first.
+    var generations: ArrayList(u8) = .empty;
+    defer generations.deinit(gpa);
     const probe: track.RecoveryProbe = controls.probe;
     const starts_seconds: f32 = controls.judge.starts_seconds;
     var minutes_before: f32 = 0;
@@ -15158,6 +15232,7 @@ fn runDynaFlow(
         // back - and its probe's lines whole.
         minutes_before = progress.training_minutes;
         try readDynaFlowLogsBack(gpa, io, folder, progress.rounds, &judgements, &recoveries);
+        try readGenerationsBack(gpa, io, folder, &generations);
         const already_done: bool = controls.stop_after_training_rounds > 0 and
             progress.rounds >= controls.stop_after_training_rounds;
         if (already_done) {
@@ -15185,6 +15260,9 @@ fn runDynaFlow(
             0,
             servo_first,
         );
+        if (!servo_first) {
+            try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0);
+        }
     }
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
@@ -15272,6 +15350,7 @@ fn runDynaFlow(
                 minutes,
                 false,
             );
+            try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, iteration, minutes);
             judging_ms += ClockReading.now(machine_share).workingMsSince(judging_start);
             const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
             const success: ?lab.JudgeLog.SuperMimicSuccess =
