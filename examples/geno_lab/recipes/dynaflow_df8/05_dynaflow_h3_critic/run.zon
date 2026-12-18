@@ -1,0 +1,56 @@
+// DF8, RUNG 3 WITH THE CRITIC (dynaflow_plan.md 5.7, DF9's main recipe): rung 3's recipe (../03_dynaflow_h3) with
+// the simulator's gradient's critic on - the window's end valued by DF5's critic on N4a's condition, its gradient
+// walked back, the critic fit to the window's lambda-returns each round (its settings the defaults: 256-128, Adam at
+// 3e-4, 5 passes of 4 minibatches, lambda 0.95). Everything else rung 3's. Waits for the cores: run after rung 3.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the defaults.
+            .simulator_gradient = .{ .enabled = true, .critic = true },
+            // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
+            // decisions rounded up to 11 chunks (33); every other number the control's.
+            .dynaflow = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the laptop's 16 threads: the mean flow's hours run beside this one, and the judge has its own.
+            .physics_threads = 4,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn toward
+            // the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // To G1's bar: 432 rounds, the ninth judgement's (every 48) - 3.65 million decisions, just past the bar's 3.54 at
+    // round 419 - or three hours. Judged at every 48th round and at the end.
+    .controls = .{
+        .stop_after_training_rounds = 432,
+        .stop_after_hours = 3.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 48 },
+    },
+}

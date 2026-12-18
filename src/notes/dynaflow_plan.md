@@ -1643,3 +1643,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   tests). Left of 12.5's map: the damped solve (the factor's sweeps), Newton's Cholesky, and the tree passes - M(q)'s
   channel and the bias forces (`inverseDynamicsBackward`), the rows' geometry (`treeGeometryBackward`), the servo and
   the action, the objective's bodies.
+
+- Dec 18, past midnight: DF8's RECIPES KEPT, AND 11 BESIDE 12 AT ROUND 48. The runs' folders go with the container;
+  their recipes now live in examples/geno_lab/recipes/dynaflow_df8 (each run's `run.zon`, and a README: what each
+  changes, where it got here). 12 - 08's recipe again on this trainer - judged 08's own numbers at round 48 to the
+  digit (0.36 0.06 0.18 0.52, mean 0.279), as its first rounds were: the night's changes leave a fresh run as it was.
+  11 - the same with a flow time a chunk - judged 0.27 0.08 0.23 0.14, mean 0.179: lower at its first judgement, the
+  run's clip (0.14 against 0.52) the most. One judgement is noise this early (rung 2 judged 0.168 at round 48 and
+  0.726 at 192); its rows at 96 and after say more - kept below as they come.

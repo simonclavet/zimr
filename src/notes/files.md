@@ -2202,7 +2202,7 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 
 Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
-*1,646 lines*  
+*1,654 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -5960,6 +5960,110 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 *2,248 lines · 85 fns*  
 **Deps:** `zimr` (module), `zm` (module), `zn_mlp_lab` (module)  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/01_n4a_control/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*69 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/02_dynaflow_h1/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*60 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/03_dynaflow_h3/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*65 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/05_dynaflow_h3_critic/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*57 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/06_dynaflow_h3_pose/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*58 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/07_dynaflow_h3_pose_from_file/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*61 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/08_dynaflow_h3_n4a_step/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*65 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/09_dynaflow_h3_replanned_judge/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*62 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/10_dynaflow_h3_plain_judge/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*61 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/11_dynaflow_h3_time_per_chunk/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*65 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/12_dynaflow_h3_n4a_step_again/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*69 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/13_dynaflow_h2/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*60 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/README.md`
+
+Note: DF8: DynaFlow+'s chunk learner against N4a's control (Dec 17-18, the 4-core container)
+
+*31 lines*  
+**Deps:** —  
 **Dependents:** —
 
 ### `examples/geno_lab/recipes/eighth_night/01_chunk_flow.zon`
