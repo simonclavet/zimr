@@ -3,7 +3,7 @@
 # <wgsl md5>`, the newest first). `transpiler` is the MD5 of the spv2wgsl source those outputs came from.
 # `zig build corpus-refresh` writes this file; `zig build corpus` (and `zig build tripwires`) holds every shader
 # to it. Commit it with the change that moved it.
-transpiler 36cba91a684f43b2c53aeae60752ee9c
+transpiler efeb3f64f012b654514e50cbabb0a70b
 
 shader examples/bloom_blur_fs
   interface @fragment entry
@@ -56,7 +56,7 @@ shader examples/cube_split_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_tex_coord: vec2<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output 8fea6acba42139f862951cd127b30392 e17211f422f9a0e06f058d98a7e60806
+  output a023f8b2c9781a56d9d1fbc24fc8331d e17211f422f9a0e06f058d98a7e60806
 
 shader examples/instancing_vs
   interface @vertex entry
@@ -66,14 +66,14 @@ shader examples/instancing_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_color: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output f5ade3017a074996cadb4a103ebccae8 c45e37a407d70beafdb0027554d3300b
+  output bcfbfec6ce7d4cccb2e19708f9e8e09e c45e37a407d70beafdb0027554d3300b
 
 shader examples/julia_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec2<f32>, f32, f32, vec2<f32>, f32, f32, vec2<f32>, f32, f32}
-  output ddacb341404a1c1e1121fd9cffe39a88 eb112d80d50b6b2461c65116db9d281c
+  output e95d3bde5075ea7e8f1f885e84bf4895 4db92aaa715930c9b338bfee03021c36
 
 shader examples/lightmap_fs
   interface @fragment entry
@@ -95,21 +95,21 @@ shader examples/lightmap_vs
   interface entry out @location(0) frag_uv: vec4<f32>
   interface entry out @location(1) frag_uv2: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output ab02904e7c0109d0467b91d937ecb641 24746a4ebb160d1d047f0d0897c5a044
+  output 0892466c3b9cbc158c2f2fe27df4619b 24746a4ebb160d1d047f0d0897c5a044
 
 shader examples/mandel_julia_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec2<f32>, f32, f32, vec2<f32>, f32, f32, vec2<f32>, f32, f32}
-  output 2f1635f958920343e0b77b8455c6ca34 39b2c2cf0aee70e11d86d21888cf7307
+  output 8d0316fd776c329ea2bf8ce6d83884d0 ae947a1e1f3bc0c00dcb3d9df1725067
 
 shader examples/mandelbrot_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec2<f32>, f32, f32, vec2<f32>, f32, f32}
-  output 7693ed9cb48e8395a6859d428eef236a 865a3976e25223c07d9b9d145e00d69c
+  output 2b4d6715c75585f24944251935dfe722 3ce9fb4f085bfa3591ad4031c065315f
 
 shader examples/pipeline_basic_fs
   interface @fragment entry
@@ -123,7 +123,7 @@ shader examples/pipeline_basic_vs
   interface entry in @location(1) vertex_color: vec3<f32>
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_color: vec4<f32>
-  output b4295d5398691948ccfb8ed47666bff2 22aee18330fae7ecbd6b03c19537752d
+  output 78b7b7ffd13db60e8b973148c7ad80d4 22aee18330fae7ecbd6b03c19537752d
 
 shader examples/pipeline_msaa_fs
   interface @fragment entry
@@ -135,7 +135,7 @@ shader examples/pipeline_msaa_vs
   interface entry in @location(0) vertex_position: vec2<f32>
   interface entry out @builtin(position) position: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output a2f1ea808d3666188671f5e26dee57be d82952515f1abc2129226dbe3be2527e
+  output 7b57d1537f148644b6a118aa74fc7ad4 d82952515f1abc2129226dbe3be2527e
 
 shader examples/pipeline_settings_vs
   interface @vertex entry
@@ -159,7 +159,7 @@ shader examples/pipeline_uniforms_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_color: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output 21e6ac48910fc135abca76cb83af4c91 676665b088565efad8c3cc67cba3484a
+  output 52c42d20487848f6e454e5e31d9bc73b 676665b088565efad8c3cc67cba3484a
 
 shader examples/postprocess_post_fs
   interface @fragment entry
@@ -167,28 +167,28 @@ shader examples/postprocess_post_fs
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(1) @binding(0) var scene: texture_2d<f32>
   interface @group(1) @binding(1) var scene_sampler: sampler
-  output d5840bf1cf913096bb6609c89e7d0082 ee94b40f34fb51d525834f1a9f9e65ab
+  output 71f4afef0e4008ce8cc6147be5973194 50da5abd57f0e5bdd560c0d9bcb3227c
 
 shader examples/raycube_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec2<f32>, f32, f32}
-  output cd3b89e8369dd36dd8a0d90fc589045f 88b993297db58beeedd0f91ee7abff86
+  output 096c211e9749433f67027ca2bdea8fc4 88b993297db58beeedd0f91ee7abff86
 
 shader examples/rayshadow_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec2<f32>, f32, f32}
-  output b1ecea6a700d8e2f4b95ae9c84c890f2 5fbd8d0b82ffd5195daa00eed5b4632f
+  output 0a4cc9f3bb2b23a7c40bf3f2dfc65cf1 5fbd8d0b82ffd5195daa00eed5b4632f
 
 shader examples/rt_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec2<f32>, f32, f32, array<vec4<f32>, 8>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
-  output 80ac3c0a6c6c642093d066322abfb719 8aa6b23fcadaca6afe4c90e817886351
+  output 70f63772761bee01440bc6697a826f3b 8aa6b23fcadaca6afe4c90e817886351
 
 shader examples/shaders_vertex_displacement_fs
   interface @fragment entry
@@ -196,7 +196,7 @@ shader examples/shaders_vertex_displacement_fs
   interface entry in @location(1) frag_world: vec4<f32>
   interface entry in @location(2) frag_view: vec4<f32>
   interface entry out @location(0) final_color: vec4<f32>
-  output 843c236845b79d7dd5929b6e61085488 0a947b8720ee5d2c90ae5086ab52c13d
+  output f7a7dd6c78d11f0309d73c2da4b92601 0ccf9528954a6022c9a11fe05376021d
 
 shader examples/shaders_vertex_displacement_vs
   interface @vertex entry
@@ -209,14 +209,14 @@ shader examples/shaders_vertex_displacement_vs
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>}
   interface @group(1) @binding(0) var height: texture_2d<f32>
   interface @group(1) @binding(1) var height_sampler: sampler
-  output 523ef3f562e8bd5d515bbf48e8b8027a 5715896b691e9c3611566cf6f169f493
+  output a5ff2ad523049ab36723214d8d920ade ed4a3b116d0512dc3b4eb16076f8cab7
 
 shader examples/trivial_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {f32, f32, f32, f32}
-  output fd02c3f1385e696ba63452f803c5e3e6 23eaaab5308bbc5d1def8b973d5c1ce0
+  output 2dbcb6a16631da18aa160d20c8d4dcc7 23eaaab5308bbc5d1def8b973d5c1ce0
 
 shader examples/trivial_vs
   interface @vertex entry
@@ -224,7 +224,7 @@ shader examples/trivial_vs
   interface entry in @location(1) vertex_tex_coord: vec2<f32>
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_tex_coord: vec2<f32>
-  output e55360a9b2809672528335d7af9c702e c5612a3df6e21431a8e6b2c6e381f7c2
+  output e80116785cf201cc93d9d24273abcd9f c5612a3df6e21431a8e6b2c6e381f7c2
 
 shader examples/vertex_texture_test_fs
   interface @fragment entry
@@ -241,7 +241,7 @@ shader examples/vertex_texture_test_vs
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
   interface @group(1) @binding(0) var warp: texture_2d<f32>
   interface @group(1) @binding(1) var warp_sampler: sampler
-  output f86c0945aabd56d4ee49e552afd74f06 bebe97dc8d0582541d0f69aae04e6185
+  output 1ae894160573a78e22afcf048a6ee75d bebe97dc8d0582541d0f69aae04e6185
 
 shader src/shaders/billboard_fs
   interface @fragment entry
@@ -261,7 +261,7 @@ shader src/shaders/billboard_vs
   interface entry out @location(0) o_uv: vec2<f32>
   interface entry out @location(1) o_col: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output 57bb8beb53d6182c4d62500727422cd7 e987b70415bd67a87573b23586d5b4ac
+  output a163775efd56b110130cd77e756fa26e e987b70415bd67a87573b23586d5b4ac
 
 shader src/shaders/cel_fs
   interface @fragment entry
@@ -269,7 +269,7 @@ shader src/shaders/cel_fs
   interface entry in @location(1) frag_world_normal: vec3<f32>
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>}
-  output 308c142730c798d03916f32b9ccdd899 e208e7ba074636dd34fbefae97f75eb9
+  output 92a5bdd422b720544d70459d55acca73 3d5e9c9fa39123527980988cbd159f11
 
 shader src/shaders/cube3d_fs
   interface @fragment entry
@@ -289,7 +289,7 @@ shader src/shaders/cube3d_instanced_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_color: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output 1c6a86419de41fc90414ca6fd2cd878b a9aa677f53c065ededa5e2e388c79265
+  output ee9882c0624ce744ed3fec7208d53902 d36267ce085f3ff0bd123d5b8f906dd9
 
 shader src/shaders/cube3d_vs
   interface @vertex entry
@@ -299,7 +299,7 @@ shader src/shaders/cube3d_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_color: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output 56f37fdd036107e6aad62be1b3d24c1e b20bb2f2bf41be2c2ff53e9cd6d39fd2
+  output 1a0585d1d0dbce754688c77d433724a5 9fd634b8c21fd28bd004d6f5b3faf092
 
 shader src/shaders/decal_fs
   interface @fragment entry
@@ -309,7 +309,7 @@ shader src/shaders/decal_fs
   interface @group(1) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>}
   interface @group(2) @binding(0) var decal: texture_2d<f32>
   interface @group(2) @binding(1) var decal_sampler: sampler
-  output 4bcf897a2f73792a949496bb5a369e11 da022996a73500344429ff0ec3e3e43d
+  output 0498fa6b8daba4b7b73ff2d7ef17fb73 57a337df35987fb88e567998ca67b519
 
 shader src/shaders/decal_vs
   interface @vertex entry
@@ -319,7 +319,7 @@ shader src/shaders/decal_vs
   interface entry out @location(0) o_world: vec3<f32>
   interface entry out @location(1) o_normal: vec3<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output e4a6f25bb2cf5acb26b552a2f5106aa0 58c1444482a650645dd218ba5693af09
+  output d82e3f09eb516c05ff5c6c68755a70e9 58c1444482a650645dd218ba5693af09
 
 shader src/shaders/default_shapes_fs
   interface @fragment entry
@@ -339,7 +339,7 @@ shader src/shaders/default_shapes_vs
   interface entry out @location(0) frag_tex_coord: vec2<f32>
   interface entry out @location(1) frag_color: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output 35545979d1c907f87043262c108f7c0a e4e7cdaa5d425815f8280b85023d69fb
+  output 15580e7f2fd3cc1cd5e81e305fe61e17 e4e7cdaa5d425815f8280b85023d69fb
 
 shader src/shaders/deferred_shading_fs
   interface @fragment entry
@@ -352,7 +352,7 @@ shader src/shaders/deferred_shading_fs
   interface @group(1) @binding(4) var g_albedo_spec: texture_2d<f32>
   interface @group(1) @binding(5) var g_albedo_spec_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, array<vec4<f32>, 4>, array<vec4<f32>, 4>}
-  output 89c138850e563afb0639f8f710f6bc96 ac6b7b0e65e5994b3aefc917c0e00a6a
+  output 15e7820f29fe5cc5e0eefa90d4c2f5ac 56bf013ff39718b48bcabb102ae2befb
 
 shader src/shaders/deferred_shading_vs
   interface @vertex entry
@@ -373,7 +373,7 @@ shader src/shaders/depth_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_gray: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, i32, i32, i32, i32}
-  output 93c3166458f198aa10ffc579cbdd6527 b17169cf553bb3fc8c95b303dd2b6743
+  output f51ac9ca9bc8fb3e633fd8f964e520d3 3c13b78a031b798202ec81d79d9deb56
 
 shader src/shaders/depth_write_fs
   interface @fragment entry
@@ -382,7 +382,7 @@ shader src/shaders/depth_write_fs
   interface entry out @builtin(frag_depth) frag_depth: f32
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>}
-  output 728f94c87282955be1dd9e3033c3be51 58aebd63ec9945a917be38e3046b97e6
+  output 09285bf4ec3c11ac86b368220ae688a6 befbe1a054ac40c0c3e988b9b29db27c
 
 shader src/shaders/effect_ascii_fs
   interface @fragment entry
@@ -391,14 +391,14 @@ shader src/shaders/effect_ascii_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>}
-  output d94e26bc35ffeb410dedc92625971119 0d0b61580f12aa206551b5dbcc8457c0
+  output 3fc11c4a7bf2224888d580ac617c163f a9a2f4b2a3534e08ba3d9b4c012a5657
 
 shader src/shaders/effect_cubes_fs
   interface @fragment entry
   interface entry in @location(0) frag_uv: vec2<f32>
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output 76cd85774b88390ac8f109f0685f9c1c 7b44654fc27e7dc738d5b712bb4a1ebc
+  output f53fe274bb6aa9d5a21f795ff62464ed 62fcaef278147101b9de06da39ba18f0
 
 shader src/shaders/effect_grade_fs
   interface @fragment entry
@@ -407,7 +407,7 @@ shader src/shaders/effect_grade_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output 481d0c2d72c21e085111e7f136195f56 f6f009f016367eeec92b7171324e617a
+  output aaff4bbda6a9087b631e551d76002ec7 64bee1a92a68075180f2a2512edfae79
 
 shader src/shaders/effect_mask_fs
   interface @fragment entry
@@ -420,7 +420,7 @@ shader src/shaders/effect_mask_fs
   interface @group(1) @binding(4) var tex_mask: texture_2d<f32>
   interface @group(1) @binding(5) var tex_mask_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output c033301bb5943f5df1a91f84546931d8 c7e86763b00e8cb8e2c9ac6cdf6cb28d
+  output c8316575f8afbc5e3b8f60c0ce02b866 b80baf0b960ff0a77bb92d9775e88144
 
 shader src/shaders/effect_outline_fs
   interface @fragment entry
@@ -438,14 +438,14 @@ shader src/shaders/effect_palette_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 8>, vec4<f32>}
-  output 40579333a2e7cebf80740eb626ee80d9 85e403cc699b97e65b2dc1bb9ea0f036
+  output 59c116acbf3c49eddf6838dd563e86df d74ec244dd9394fe147b3180dd131c0a
 
 shader src/shaders/effect_sieve_fs
   interface @fragment entry
   interface entry in @location(0) frag_uv: vec2<f32>
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output cecf4b7f86cef021f89254dc08b72088 0478b088b2440c6a3fd1ac9d21b4ba2d
+  output e0b86b0217356b41c2ae7f75a12a465c 49b5eae03e7e8860211dc42cdb025b2f
 
 shader src/shaders/effect_spotlight_fs
   interface @fragment entry
@@ -454,7 +454,7 @@ shader src/shaders/effect_spotlight_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 3>, vec4<f32>}
-  output 30af74a40969339cbb716cb53545e941 0bc1475d749fc8b83c7b5a50ef59bac0
+  output cd47d302271dd6524d85849236182a82 73b9614ec6a101ad68a35795392face4
 
 shader src/shaders/effect_tiling_fs
   interface @fragment entry
@@ -479,7 +479,7 @@ shader src/shaders/fluid_discs_fs
   interface entry in @location(0) col: vec4<f32>
   interface entry in @location(1) corner: vec2<f32>
   interface entry out @location(0) final_color: vec4<f32>
-  output a7eb4d6913444b4beed73d7cf3ed3f34 69233e1228c3af1bbdd5ab263360141f
+  output b855de3648635a2533541ecb1456c6eb 3f0a01a3ed4e2c8d1a6905ceef43eddb
 
 shader src/shaders/fluid_discs_vs
   interface @vertex entry
@@ -491,7 +491,7 @@ shader src/shaders/fluid_discs_vs
   interface @group(0) @binding(0) var<uniform> u: {vec2<f32>, vec2<f32>, vec2<f32>, vec2<f32>, vec4<f32>, vec4<f32>, f32, f32, f32, f32}
   interface @group(0) @binding(1) var<storage, read> positions: {array<vec2<f32>>}
   interface @group(0) @binding(2) var<storage, read> density: {array<vec2<f32>>}
-  output 2c8cd99a3dac8defb0a900d6b4686ee9 152c94d5ec53ecca2133387a5d47be70
+  output 9beeeeeeec92f6db38101bfbcaa14f96 c93d22b1e7c9e85ceff9088c24064118
 
 shader src/shaders/fog_fs
   interface @fragment entry
@@ -499,7 +499,7 @@ shader src/shaders/fog_fs
   interface entry in @location(1) frag_world_normal: vec3<f32>
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
-  output c05d65715adb033550f6be324ba54419 18a36560927f2dc3600cd7c3c4c0cd8f
+  output 71e4032214317f38b2e506451fade5a9 018cfc5d37ed5e84cfb2b931b972c990
 
 shader src/shaders/gbuffer_fs
   interface @fragment entry
@@ -509,7 +509,7 @@ shader src/shaders/gbuffer_fs
   interface entry out @location(1) g_world_normal: vec4<f32>
   interface entry out @location(2) g_albedo_spec: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output 08b743bd2c02124beeccd25522fe358d bb2ab26ce97f699a9786d49160d035cf
+  output ead9f270ff5e67d0f913e5db9fe1d96a 5972fef5d2661f6c0c909c25b0721314
 
 shader src/shaders/gbuffer_vs
   interface @vertex entry
@@ -519,7 +519,7 @@ shader src/shaders/gbuffer_vs
   interface entry out @location(0) frag_world_pos: vec3<f32>
   interface entry out @location(1) frag_world_normal: vec3<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, array<vec4<f32>, 4>, array<vec4<f32>, 4>}
-  output 3b3bff08779ae38447c1ae0b082c96d2 782ab8d1c74520003f4896c5bce0da0f
+  output 6b0396b1a070d7d53a5b970db7e6450f 782ab8d1c74520003f4896c5bce0da0f
 
 shader src/shaders/hybrid_raymarch_fs
   interface @fragment entry
@@ -527,7 +527,7 @@ shader src/shaders/hybrid_raymarch_fs
   interface entry out @builtin(frag_depth) frag_depth: f32
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
-  output d852c0610fa6ab2257327e55913b21b7 c2934ad905e61718e4bb98d8fdc762cb
+  output a2b47356114f2adc52b4b0c18727238c c9bc5055407758eb803010ad2cccdeac
 
 shader src/shaders/lambert_fs
   interface @fragment entry
@@ -537,7 +537,7 @@ shader src/shaders/lambert_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> col_diffuse: {vec4<f32>}
-  output afd90feee7344d776a6bcdfd65380644 2226eef66876942791fee442598f2a0d
+  output 4b75fe8e73ab64b327932212b13d85b1 5cfdbc5c0f73a763337ab6a826239faa
 
 shader src/shaders/lambert_vs
   interface @vertex entry
@@ -549,7 +549,7 @@ shader src/shaders/lambert_vs
   interface entry out @location(1) frag_normal: vec3<f32>
   interface @group(0) @binding(0) var<uniform> mvp: {array<vec4<f32>, 4>}
   interface @group(0) @binding(1) var<uniform> mat_model: {array<vec4<f32>, 4>}
-  output 2761f4af7ad05afc1e57b5220f091d09 756a9d7fca980e71636d56d2d6ab46c0
+  output 487eb791ca87e4a7a2b5a100c69969e1 9bf7b0bdc34a8a03b4e4aa43ce701451
 
 shader src/shaders/lit_shadow_fs
   interface @fragment entry
@@ -559,7 +559,7 @@ shader src/shaders/lit_shadow_fs
   interface @group(1) @binding(0) var shadow_map: texture_2d<f32>
   interface @group(1) @binding(1) var shadow_map_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>}
-  output 4eefe9c6908c132b5971de1fc4ef551f b14510541b747bca0514d32caf32a52b
+  output 9412b696a13cbd0f11c6fe5660471aa9 8050ca6720c3287f76d3816381868ab0
 
 shader src/shaders/lit_shadow_vs
   interface @vertex entry
@@ -569,7 +569,7 @@ shader src/shaders/lit_shadow_vs
   interface entry out @location(0) frag_normal: vec3<f32>
   interface entry out @location(1) frag_light_space_pos: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, array<vec4<f32>, 4>, array<vec4<f32>, 4>}
-  output bb604f6ebc1b152e0f62738f0ebf7c64 7c571cbca1643e6c49caf447332cedf8
+  output 17c553ae56689520fb51646dcd9c9204 95415b63c6bffdd7d061261363add26c
 
 shader src/shaders/maze_fs
   interface @fragment entry
@@ -577,7 +577,7 @@ shader src/shaders/maze_fs
   interface entry in @location(1) frag_world_normal: vec3<f32>
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
-  output 0f794333cfa977a384a1c38107835b96 4c252781dda7b12c4fe76fd8c90135e0
+  output 58127907a5879f7b8c73a2acbb1afbad af96a15fe684525532f034f9abb2bb88
 
 shader src/shaders/normalmap_fs
   interface @fragment entry
@@ -593,7 +593,7 @@ shader src/shaders/normalmap_fs
   interface @group(1) @binding(4) var normal: texture_2d<f32>
   interface @group(1) @binding(5) var normal_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 2>, array<vec4<f32>, 2>, array<vec4<f32>, 4>, array<vec4<f32>, 4>, array<vec4<f32>, 4>, f32, f32, i32, i32, i32, f32, f32, i32}
-  output dda2cedc1dfbb4280e084d64e3d5f30a 4253306336874c8d00d63fd906f4ba7b
+  output b188d66b320f7f9dbb5d3e5a46e82a6f 14fa9f4baa5a1a7444b97ec846e46f1c
 
 shader src/shaders/outline_hull_vs
   interface @vertex entry
@@ -602,7 +602,7 @@ shader src/shaders/outline_hull_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_gray: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>}
-  output 863f766279e07fb9c177c9015639f8cf b062912f86ff3b323caea9084f09e3b9
+  output 5ad1fc3a06e87b31d58d517d3ccb7219 36409b3a2202d0ff366ef55638fdc154
 
 shader src/shaders/pbr_fs
   interface @fragment entry
@@ -626,7 +626,7 @@ shader src/shaders/pbr_fs
   interface @group(1) @binding(8) var emissive: texture_2d<f32>
   interface @group(1) @binding(9) var emissive_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 2>, array<vec4<f32>, 2>, array<vec4<f32>, 4>, array<vec4<f32>, 4>, array<vec4<f32>, 4>, f32, f32, i32, i32, i32, f32, f32, i32}
-  output 6f0fe00c5f4e347e1f8db89d91249972 977b6029463c135262f9866e81077104
+  output e5bc11579cf588df762e747cd72bd5a1 d191cf7fdcc9969f8747ca379b940a31
 
 shader src/shaders/pbr_vs
   interface @vertex entry
@@ -647,7 +647,7 @@ shader src/shaders/pbr_vs
   interface @group(0) @binding(2) var<uniform> mat_projection: {array<vec4<f32>, 4>}
   interface @group(0) @binding(3) var<uniform> mat_normal: {array<vec4<f32>, 4>}
   interface @group(0) @binding(4) var<uniform> light_space_matrix: {array<vec4<f32>, 4>}
-  output ba545b646dba815073890b4b104e7861 13c4a49ad366b4d568157a1ad12e18e2
+  output aedbdda9ec13928fdee41b9f3d411f1e 904f26148ea1003eca9d2cb8a63046eb
 
 shader src/shaders/points3d_vs
   interface @vertex entry
@@ -656,7 +656,7 @@ shader src/shaders/points3d_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) frag_color: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
-  output c25b131f16ac97748d5abfa839cab825 8d336a3b68c049fd2664bec2c6a79d8b
+  output fcbab803a4322a1316eb7b405301648d 8d336a3b68c049fd2664bec2c6a79d8b
 
 shader src/shaders/points_fs
   interface @fragment entry
@@ -672,7 +672,7 @@ shader src/shaders/points_vs
   interface entry out @location(0) col: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {vec2<f32>, vec2<f32>, vec4<f32>, vec4<f32>}
   interface @group(0) @binding(1) var<storage, read> positions: {array<vec2<f32>>}
-  output ca169f6e30e46257e74772f3b7e99798 f22c66815038f37e0a964627c5a8b05e
+  output f3fe87777beb58e9158555776fc9953b cf5b3b8ed818f417ae60553633506187
 
 shader src/shaders/shapes_filter_fs
   interface @fragment entry
@@ -682,7 +682,7 @@ shader src/shaders/shapes_filter_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output 9f39d3d1a490aa1c4a515f935eadb3b3 e9f72fddbe4daed65dc39657f6ed42bc
+  output 39bde47fb7a632c88b2ffa5dba814781 5d1e4fc7932a6be0bda515980f281fe0
 
 shader src/shaders/skybox_fs
   interface @fragment entry
@@ -690,7 +690,7 @@ shader src/shaders/skybox_fs
   interface entry in @location(1) sky_bottom: vec4<f32>
   interface entry in @location(2) sky_top: vec4<f32>
   interface entry out @location(0) final_color: vec4<f32>
-  output 55b8f8bd1a96fa7ba82682a8cbd2f553 ec17fcd5231500b78a450440195940b6
+  output 9a95ecc69c1f70fc34844c55ddec64c4 c77248f92ee04263d473b91e890433c9
 
 shader src/shaders/skybox_vs
   interface @vertex entry
@@ -700,7 +700,7 @@ shader src/shaders/skybox_vs
   interface entry out @location(1) sky_bottom: vec4<f32>
   interface entry out @location(2) sky_top: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>}
-  output e912f42a45bc315aaf6953fe74201815 6503b727aa9b967d28903b5485bc907e
+  output eb4d6987b45d016bdfb3e81712764c7b 6503b727aa9b967d28903b5485bc907e
 
 shader src/shaders/ssao_blur_fs
   interface @fragment entry
@@ -713,7 +713,7 @@ shader src/shaders/ssao_blur_fs
   interface @group(1) @binding(4) var g_world_normal: texture_2d<f32>
   interface @group(1) @binding(5) var g_world_normal_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>}
-  output 9e15b2723fcc71a7cc95f4c61caec3a7 fa5da6e898b788d72f8b9be4a9b4ff79
+  output 8493bfa33f08d106914fba471802fa4b 307c788b18d3deb959561921fac2b969
 
 shader src/shaders/ssao_fs
   interface @fragment entry
@@ -724,7 +724,7 @@ shader src/shaders/ssao_fs
   interface @group(1) @binding(2) var g_world_normal: texture_2d<f32>
   interface @group(1) @binding(3) var g_world_normal_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>}
-  output 71a4ee109bf7f56e33ccbd7aa193f1f7 2eda9b6637a7e9a5bd3483e547ae94de
+  output f24bd47a92a1fd8d07778ec8e09a836d 82278261c310a3540547541d89002f9e
 
 shader src/shaders/terrain_fs
   interface @fragment entry
@@ -732,7 +732,7 @@ shader src/shaders/terrain_fs
   interface entry in @location(1) frag_world_normal: vec3<f32>
   interface entry out @location(0) final_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
-  output 030033cb65d21f0c2a3eb4359b999779 3e88bda7929407f2bd7f5dcd9ee249bc
+  output fef05730be820dbde3461cd358b06a5b b9c5bd5aee9b610a906e810039bb76a4
 
 shader src/shaders/text_sdf_fs
   interface @fragment entry
@@ -742,11 +742,11 @@ shader src/shaders/text_sdf_fs
   interface @group(1) @binding(0) var texture0: texture_2d<f32>
   interface @group(1) @binding(1) var texture0_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
-  output 59db10fb80e1ea26282384ab33299df7 12ba6cee318841a49a79e7f771c46154
+  output f69ac62a6cefd607f86dd1a594681548 ddce3c1d8525c58dbc4fb15bed2b2a9e
 
 shader tests/fixture_fs
   interface @fragment main
   interface main in @location(0) frag_tex_coord: vec2<f32>
   interface main out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec2<f32>, f32}
-  output 02387cd22778fe76e1f9505bd43a1f6d 5bde53d36505d969ddb7992de9e0fae1
+  output 256fadc56172ed2e952fff8bc20f6bc4 988f3897a6b0ab940e5ac6c7b34efe4f

@@ -566,45 +566,37 @@ steps in this file. Name a new plan here when work on it begins; finished plans 
 
 **ACTIVE**
 
-THE CURRENT PLAN: `robotgpu_plan.md`, **v7 (Dec 5), WRITTEN ON SIMON's ASK, UNDER WAY** - a shorter plan that says
-what we want to do, in order, checked against the code: the system as built, the architecture reviewed, the batches
-of work, every brainstorm idea placed in its track's bank. `C` resumes it at the first batch of its section 4 not
-marked done; its journal says what the last turn did. v6 is `archive/robotgpu_plan_v6.md`, whole - its journal, the
-nights' readings and the full text of every idea B217 to B659. Every other plan here, active or paused, resumes only
-when Simon names it.
+THE CURRENT PLAN: `robotgpu_plan.md`, **v8 (FINAL Dec 18), UNDER WAY** - one policy, trained through Geno's own
+physics, that tracks and generates: DynaFlow+ leads, the tracker stack is its control and its fallback. It merges
+DynaFlow+'s order of work and ∇Mimic's remaining steps, and places every remaining item of v7 and of the Dec 9 day
+plan. Its decisions D14 to D19 (section 6) were decided one at a time on Dec 18, listed back and agreed ("Agree,
+final, go"); `C` resumes at phase A's first step not done (section 4), its journal says where. ONE JOURNAL (D19):
+every session - the cloud's included - journals in v8's section 10, never in `dynaflow_plan.md` or
+`nablamimic_plan.md`, whose journals end with a pointer there. v7 is `archive/robotgpu_plan_v7.md`, whole; v1 to v6
+beside it. Every other plan here, active or paused, resumes only when Simon names it.
 
-- `examples/geno_lab/recipes/twelfth_night/README.md` - **THE 48-HOUR RUN (the twelfth night, launched by Simon on Dec
-  9 around 22:00, before his vacation).** Its layout, each run's question, and how to read it. Simon: "don't interfere
-  with this run after it is started... We will look at the results together when I come back" - so a session that
-  finds it running touches nothing (no build, no test: the two trainers leave about 2 GB of RAM), and its results are
-  read WITH Simon, not before. Open decisions waiting for him: D6's critic network (`nablamimic_plan.md`, D6's build
-  order, step 1) and the flow page's S3 (`zimrnum_flow_plan.md`, section 5, "S3 AS IT STANDS": its first question).
+- `examples/geno_lab/recipes/twelfth_night/README.md` - **THE 48-HOUR RUN (the twelfth night), READ Dec 18 with Simon**:
+  the machine ended it at 34 hours (the lid, an update's restart, the GPU's power cap); its table of every run is the
+  README's "Read" section, its conclusions are v8's section 2.1. Its policies and logs stay in
+  `zig-out/windows/ninth/night12_*`.
 
-- `day_plan_dec9.md` - **TODAY's PLAN (Dec 9, FINAL, under way; Simon: "Work in a loop independently").** Blocks A to
-  I in order: ∇Mimic's N1d and N2's first half (`nablamimic_plan.md`), E13, C5, C6, robot.zig's map, robots.html's
-  chapter 39, E5's three readings, robot-mocap's three sections, the test plan's T2b. No training runs; dry runs
-  still check (D1). Its journal says which block the work is in; each block's own plan journals the block.
+- `day_plan_dec9.md` - **CLOSED (Dec 18).** A, B, C, D, F, H and I done; what was left of E and G is placed in v8's
+  section 5 (C5's question, E5's B565).
 
-- `nablamimic_plan.md` - **∇MIMIC (FINAL Dec 8, under way).** The tracker's policy gradient from Geno's own step
-  backwards - an analytic adjoint, the constraint solve by the implicit function theorem - beside the world model's,
-  behind a switch. N0 to N1c done, N1d's composition next, then N2 (gate G1). Its journal (section 7) is the record.
+- `nablamimic_plan.md` - **∇MIMIC (FINAL Dec 8): its design and decisions D1 to D6.** The tracker's policy gradient
+  from Geno's own step backwards. N0 to N2 and N4a (the CPU's learner) done; N3a done but for the two solves (built by
+  the DynaFlow+ session); N3b, N4's device learner and N5 are v8's phase C.
 
-- `dynaflow_plan.md` - **DYNAFLOW+ (FINAL Dec 17, under way).** One flow policy that tracks a clip and generates
-  motion from noise, its loss taken through Geno's own physics (arXiv 2612.22298), worked beside the current plan and
-  merged into it later. Its order of work (section 12) also holds ∇Mimic's N3 and N4, the adjoint and the learner on
-  the device, built in the session that works it. Its journal (section 13) is the record.
+- `dynaflow_plan.md` - **DYNAFLOW+ (FINAL Dec 17): its design (sections 2 to 11) and decisions D1 to D13.** One flow
+  policy that tracks a clip and generates motion from noise, its loss taken through Geno's own physics (arXiv
+  2612.22298). Its order of work (section 12) is merged into v8's section 4; its journal (section 13) holds DF8's
+  every number to Dec 18.
 
-- `robotgpu_plan.md` - **THE CURRENT PLAN (v7, Dec 5).** The flow proposes, the physics chooses, the student keeps.
-  A kinematic flow draws get-ups from a fallen body's own pose; the tracker follows them through slots of the clip
-  tables; what the body did is kept and the flow refit on it; planners help within a budget; a student action flow
-  is taught the tracker's clean decisions as PD targets and runs alone. Five first-class citizens (Simon, Nov 29):
-  the skip model, the action filter, joint stiffness as part of the action, planning, SuperMimic's start bins. Its
-  sections: the goal and the proof's links (1), the system as built (2), the architecture reviewed, findings F1 to
-  F12 (3), the order of the work - batches, N8's table, the ninth night (4), the tracks with their steps and banks
-  - S the student, K the kinematic flow, H the hand-off, W the helper, A the tracker, N the navigator, E the
-  experiments, C the code, J the skip model, parked (5) - decisions and questions (6), the rules of the work (7),
-  where v6's ids went (8), the annex and references (9), the journal (10). v1-v6 are in `archive/`, with the
-  tracking plan they absorbed (`rl_track_plan_v6.md`, Nov 2) and that plan's day-by-day `rl_track_journal.md`.
+- `robotgpu_plan.md` - **THE CURRENT PLAN (v8, FINAL Dec 18).** Its sections: the goal and the gates G0 to G6 (1),
+  what the runs have shown - the twelfth night, DF8's ladder (2), the system as built (3), the order of the work,
+  phases A to D and the thirteenth night proposed (4), v7's tracks each placed - on the path, behind a gate, or
+  parked (5), decisions in force and open (6), the rules of the work and the night's checklist (7), where the ids
+  went (8), the annexes (9), the journal (10).
 
 - `flowmatching_kinematic_character_plan.md` - **the flow-matching character (v1, FINAL Nov 22): the current plan's
   ANNEX.** The Control Operators paper's flow-matching kinematic character in zimr, on geno_lab's examples and

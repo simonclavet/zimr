@@ -1,0 +1,8 @@
+# Line endings, stated so that no machine's git setting decides them (Dec 18): Git for Windows installs
+# `core.autocrlf=true`, which checked out every file a pull touched with CRLF - and zig fmt, the linter's
+# line-length rule and the doc tools then failed the gate on 112 files whose bytes in the repository were LF.
+# Text is LF everywhere; Windows' own script files are CRLF, as cmd.exe and PowerShell expect.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

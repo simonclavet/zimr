@@ -990,3 +990,9 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   judged after each judgement of a DynaFlow+ policy whose recipe asks for it: a line a clip and a mode, the folder's
   generation.csv) and `readGenerationsBack` (that file read back for a carried-on run, as the probe's lines are);
   `runDynaFlow` alone gains their buffer, its read-back and the two calls. Nothing of N4a's path changes.
+
+- Dec 18: THE JOURNAL MOVES (`robotgpu_plan.md` v8's D19 - Simon: "One journal in v8"). From here every entry of this
+  plan's work is written in `robotgpu_plan.md`'s section 10. This file keeps ∇Mimic's design and its decisions D1 to
+  D6; N3b, N4's device learner and N5 are v8's phase C. The twelfth night's reading of N4a (v8's 2.1): under pushes the
+  best recovery measured, then a decay after 9 hours - the rate's penalty is never differentiated (v8's D16: a switch
+  in the fleet's SuperMimic objective, off by default); its scale half is tonight's first run.

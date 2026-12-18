@@ -16514,6 +16514,11 @@ pub const Fleet = struct {
         /// How far each ball's rotation box reaches past its captures, per rotation-vector component, in radians
         /// (`rbt.rotationBoxes`): the clamp's and the soft limit's margin.
         rotation_box_margin: f32 = 0.1745,
+        /// ANOTHER FLEET's ROTATION BOXES, in place of this fleet's clips' (`rbt.rotationBoxes`), a box a joint:
+        /// copied by `init`. A pose command is a place in the boxes, so a judge's fleet of one clip given its
+        /// training fleet's judges a policy commanded by pose in the ranges it trained in (dynaflow_plan.md 12.6,
+        /// 2a). Null, the fleet measures its own from its clips.
+        rotation_boxes: ?[]const ?rbt.RotationBox = null,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
@@ -17141,7 +17146,15 @@ pub const Fleet = struct {
                 captured_frame += 1;
             }
         }
-        rbt.rotationBoxes(m, captured, frame_total, options.rotation_box_margin, fleet.rotation_boxes);
+        if (options.rotation_boxes) |given_boxes| {
+            assertf(given_boxes.len == m.joint_count, @src(), "{d} rotation boxes given, {d} joints", .{
+                given_boxes.len,
+                m.joint_count,
+            });
+            @memcpy(fleet.rotation_boxes, given_boxes);
+        } else {
+            rbt.rotationBoxes(m, captured, frame_total, options.rotation_box_margin, fleet.rotation_boxes);
+        }
         // The robot's metres against SuperMimic's, from its root's height over the same frames - a free root's third
         // coordinate. A root fixed to the world has no height of its own to fall from: its metres are SuperMimic's.
         const has_free_root: bool = m.joint_count &gt; 0 and m.joint_type[0] == .free;
@@ -18967,7 +18980,8 @@ pub const Fleet = struct {
     /// its reference advanced and evaluated where its playhead stands (`referenceAt`), before any restart:
     /// SuperMimic's tracking total and soft termination of its state against that reference, and each one's gradient
     /// in its positions, along their tangents, and in its velocities (`trackingGradientOfState`,
-    /// `softTerminationGradientOfState`).
+    /// `softTerminationGradientOfState`). A learner's own measure takes the tracking's place where the recording
+    /// gives one (`StepRecording.tracking_measure`).
     fn keepDecisionEnd(
         self: *const Fleet,
         env: usize,
@@ -18981,7 +18995,12 @@ pub const Fleet = struct {
         const tracking_velocities: []f32 = recording.tracking_velocities[env * dof_count ..][0..dof_count];
         const termination_positions: []f32 = recording.termination_positions[env * dof_count ..][0..dof_count];
         const termination_velocities: []f32 = recording.termination_velocities[env * dof_count ..][0..dof_count];
-        recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+        // A learner's own measure where it gives one (`StepRecording.tracking_measure`), SuperMimic's tracking else.
+        if (recording.tracking_measure) |own_measure| {
+            recording.tracking[env] = own_measure.measure(env, tracking_positions, tracking_velocities);
+        } else {
+            recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+        }
         recording.termination[env] =
             self.softTerminationGradientOfState(d, scratch, termination_positions, termination_velocities);
     }
@@ -19083,12 +19102,18 @@ pub const Fleet = struct {
         };
     }
 
+    /// WHERE A SERVO AIMS FROM AT `clock` (`ReferenceAim`): the clock's playhead, its blend and the clip the blend
+    /// leaves - a character's own (`aimOf`), or a clock a look-ahead carries (`CharacterApart.decide`).
+    pub fn aimAt(self: *const Fleet, clock: rbt.ReferenceClock) ReferenceAim {
+        const blend: rbt.ReferenceBlend = clock.blend;
+        const leaving_clip: *const dance.Clip = self.clips[blend.leaving_clip];
+        const aim: ReferenceAim = .{ .head = clock.head, .blend = blend, .leaving_clip = leaving_clip };
+        return aim;
+    }
+
     /// Where character `env`'s servo aims from (`ReferenceAim`): its playhead, its blend and the clip it leaves.
     fn aimOf(self: *const Fleet, env: usize) ReferenceAim {
-        const blend: rbt.ReferenceBlend = self.blends[env];
-        const leaving_clip: *const dance.Clip = self.clips[blend.leaving_clip];
-        const aim: ReferenceAim = .{ .head = self.playheads[env], .blend = blend, .leaving_clip = leaving_clip };
-        return aim;
+        return self.aimAt(self.clockOf(env));
     }
 
     /// Characters [`first`, `end`)'s physics steps, in `task`'s scratch - one of `driveEveryCharacter`'s tasks.
@@ -19140,6 +19165,36 @@ pub const Fleet = struct {
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
             }
+        }
+    }
+
+    /// THE EXPLORATION's SPREAD ON EACH NUMBER OF AN ACTION (`actionWidth`), in the number's own units, for a policy
+    /// explored at `spread` in a tracker's: a tracker's every number at `spread`; commanded by pose, each joint's
+    /// numbers at `rbt.poseCommandSpread` of its range (the fleet's boxes and the model's limits, the action's scale
+    /// the reach) - so a target moves as many radians as a tracker's, and the servo pulls as hard - and the limbs'
+    /// stiffnesses at `spread`. The rule robotgpu's `explorePoseCommand` follows on the device. Into `out`,
+    /// overwritten.
+    pub fn explorationSpreadsInto(self: *const Fleet, spread: f32, out: []f32) void {
+        assertf(out.len == self.action_width, @src(), "{d} spreads for an action of {d} numbers", .{
+            out.len,
+            self.action_width,
+        });
+        @memset(out, spread);
+        if (self.options.command != .pose) {
+            return;
+        }
+        const root_dofs: usize = rbt.rootDofCount(self.m);
+        const reach: f32 = self.options.action_scale;
+        for (0..self.m.joint_count) |joint| {
+            const joint_type: rbt.JointType = self.m.joint_type[joint];
+            if (joint_type == .free) {
+                continue;
+            }
+            const range: rbt.PoseCommandRange = rbt.poseCommandRange(self.m, self.rotation_boxes, joint, reach);
+            const joint_spreads: [4]f32 = rbt.poseCommandSpread(range, reach, spread);
+            const first_number: usize = self.m.joint_first_dof[joint] - root_dofs;
+            const dof_count: usize = joint_type.dofCount();
+            @memcpy(out[first_number..][0..dof_count], joint_spreads[0..dof_count]);
         }
     }
 
@@ -25285,6 +25340,9 @@ pub const StepRecording = struct {
     termination_positions: []f32,
     termination_velocities: []f32,
     scratch: *TrackingAdjointScratch,
+    /// A LEARNER's OWN MEASURE in the tracking's place (`DecisionMeasure`): null - SuperMimic's tracking total, as
+    /// always - unless a learner's objective is another (dynaflow_plan.md 5.5, DF4).
+    tracking_measure: ?DecisionMeasure = null,
 };</code></pre></details>
 
 <p><strong>The objective, with survival.</strong> A window is cut into <em>pieces</em> where a character's episodes
@@ -25352,6 +25410,7 @@ fn backwardPiece(
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
         const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
+        window.tracking_weights[row] = tracking_weight;
         const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
         const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
         const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
@@ -40737,8 +40796,10 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>TrackingAdjointScratch</code></td><td>THE TRACKING's ADJOINT SCRATCH (<code>Fleet.trackingGradient</code>): the bodies' cotangents, the tree's sweeps' own, and the character's state as the tracking reads it.</td></tr>
 <tr><td><code>WindowStartCotangents</code></td><td>THE COTANGENTS AT A WINDOW's START (<code>Fleet.windowBackward</code>'s output, each overwritten): of the state its first decision began from - the positions along their tangents, the velocities - of the action given before it, and of the physics-rate filter's state then.</td></tr>
 <tr><td><code>WindowAdjointScratch</code></td><td>A WINDOW's ADJOINT SCRATCH (<code>Fleet.windowBackward</code>): a decision's own (<code>DecisionAdjointScratch</code>), and the cotangents at the end of the decision being reversed - what the decision after it handed back, and its own tracking: the state's (nv each) and the actions' (the action's width each).</td></tr>
+<tr><td><code>DecisionMeasure</code></td><td>A DECISION's OWN MEASURE, IN THE PLACE OF SuperMimic's TRACKING (<code>StepRecording.tracking_measure</code>): a learner whose objective is not SuperMimic's tracking - DynaFlow+'s, beta less a squared distance in a chunk's space (dynaflow_plan.md 5.5, <code>robot_dynaflow.ChunkTerms</code>) - hands the step its own, measured where SuperMimic's is: at the decision's end, before any restart (<code>Fleet.keepDecisionEnd</code>).</td></tr>
 <tr><td><code>StepRecording</code></td><td>EVERY CHARACTER's DECISION KEPT FOR ITS BACKWARD, AS THE FLEET STEPS (<code>Fleet.recording</code>, <code>Fleet.step</code>): what <code>Fleet.decideRecorded</code> keeps of one character's decision, kept of every character's by the fleet's own step - on its threads, with its judging and its restarts - and with it what a window's objective reads where each decision ends, measured before an ended episode restarts:</td></tr>
 <tr><td><code>Fleet</code></td><td>A fleet of characters tracking clips, stepping together and filling a <code>Replay</code>.</td></tr>
+<tr><td><code>CharacterApart</code></td><td>ONE CHARACTER's PHYSICS APART FROM THE FLEET: its data, a collision world and the bridge between them - made as <code>Fleet.init</code> makes each character's - its physics-rate filter's state, the action its decisions are given and its effort.</td></tr>
 <tr><td><code>targetSize</code></td><td>How the servo's targets are written for a network: two numbers a hinge, six a ball.</td></tr>
 <tr><td><code>encodeTargets</code></td><td>—</td></tr>
 <tr><td><code>worldInputSize</code></td><td>What a world model sees: the character in its own frame, and what the servo has been told to reach for.</td></tr>
@@ -40979,14 +41040,15 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>DropoutGenerator</code></td><td>What a dropout mask's generator is the generator OF (<code>Application.writeDropoutMasks</code>): of the whole network, which hands each layer its own split by the layer's index - as <code>zimrnum.Mlp.apply</code> does with the generator it is given - or of the dropout layer itself, used as it is - as <code>zimrnum.Graph.resampleDropout</code> draws each dropout node's mask from its own split of the update's generator.</td></tr>
 <tr><td><code>ParameterGradients</code></td><td>What a backward does with the parameters' gradients: write them over what is in grads, add them to it, or not compute them at all.</td></tr>
 <tr><td><code>KitNetwork</code></td><td>A zimrnum <code>Mlp(f32)</code> on the kit: its layers, each with where its parameters are (this file's head).</td></tr>
+<tr><td><code>ClippedMlp</code></td><td>THE RESIDENT's POLICY's OPTIMISER ON A <code>KitMlp</code> (<code>MlpOptimizer.clipped</code>; <code>ClippedAdam</code>): the gradient's whole length bounded to <code>gradient_clip</code> (0: no bound), then each number to <code>element_clip</code> (0: none), then Adam at <code>Spec</code>'s rate, <code>beta1</code>, <code>beta2</code> and <code>epsilon</code> - and with <code>muon_hidden</code>, Muon (<code>Muon</code>, at its default settings) in Adam's place on every square hidden-to-hidden matrix: every layer's weights but the first's and the head's, as SuperMimic's MuonAdam takes them and as the resident's policy does (<code>robot_track_resident.Options.policy_muon</code>).</td></tr>
 <tr><td><code>MlpOptimizer</code></td><td>HOW A <code>KitMlp</code> STEPS ITS WEIGHTS: Adam - the default, with <code>Spec</code>'s <code>beta1</code>, <code>beta2</code> and <code>epsilon</code> - or SGD with momentum (<code>zn_mlp.sgd</code>), its velocity kept where Adam keeps its first moment.</td></tr>
 <tr><td><code>Spec</code></td><td>What a network is: its shape, how it is trained, and how many examples at a time.</td></tr>
 <tr><td><code>TrainingState</code></td><td>A NETWORK's TRAINING STATE, on the host: the weights, the two moment buffers - Adam's two moments, or SGD's velocity in the first - each laid out like the weights, and the steps taken, which Adam's bias corrections read.</td></tr>
-<tr><td><code>KitMlp</code></td><td>An ordinary multilayer perceptron on the kit, with its own pipe and batch (this file's head): one <code>KitNetwork</code> of plain dense layers and one application of it, the batch's inputs and targets beside it, and a training step of mean-squared error and Adam or SGD (<code>MlpOptimizer</code>) - one at a time, or many in one submission (<code>trainSteps</code>).</td></tr>
 <tr><td><code>MuonSettings</code></td><td>MUON's SETTINGS - <code>torch.optim.Muon</code>'s defaults, with SuperMimic's rate adjustment (<code>adjust_lr_fn= "match_rms_adamw"</code>): the step's length is the rate times 0.2 sqrt(the matrix's longer side), which gives an update of about Adam's root-mean-square size, so one learning rate serves Muon's matrices and Adam's other weights.</td></tr>
 <tr><td><code>Muon</code></td><td>MUON ON ONE SQUARE MATRIX (<code>zn_mlp</code>'s Muon kernels; <code>ClippedAdam.muon</code>), its weights <code>side</code> x <code>side</code> from params <code>matrix_start</code>.</td></tr>
 <tr><td><code>max_muon_matrices</code></td><td>The most Muon matrices one <code>ClippedAdam</code> range holds: a network's hidden-to-hidden matrices.</td></tr>
 <tr><td><code>ClippedAdam</code></td><td>ONE CLIPPED ADAM STEP over a contiguous range of parameters - the optimiser step of every network on the kit that learns alone (SuperTrack's critic, a flow actor), on the gradients its backward left in the gradient buffer:</td></tr>
+<tr><td><code>KitMlp</code></td><td>An ordinary multilayer perceptron on the kit, with its own pipe and batch (this file's head): one <code>KitNetwork</code> of plain dense layers and one application of it, the batch's inputs and targets beside it, and a training step of mean-squared error and Adam or SGD (<code>MlpOptimizer</code>) - one at a time, or many in one submission (<code>trainSteps</code>).</td></tr>
 <tr><td><code>KitAdamW</code></td><td>ADAMW WITH AMSGRAD ON THE KIT - PyTorch's <code>torch.optim.AdamW(parameters, lr, amsgrad=True)</code> at its other defaults, the Control Operators reference's optimiser for both its networks (train.py:720-723 and 906-909).</td></tr>
 <tr><td><code>KitSkipNetwork</code></td><td>THE SKIP NETWORK ON THE KIT - the Control Operators flow network, <code>SkipCatMLP</code> (networks.py:56-89), each of whose hidden layers reads the network's input again beside the hidden row before it:</td></tr>
 <tr><td><code>TeacherShares</code></td><td>SHARES OF ONE UPDATE BETWEEN SEVERAL TEACHERS: each teacher's gradient over a network's parameters measured alone, scaled to the share it is given, and summed -</td></tr>

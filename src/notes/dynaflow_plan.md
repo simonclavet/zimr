@@ -2248,3 +2248,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        middle, where the tracker's is the reference's pose); the pose command's adjoint (DF2) on a whole window, its
        gradient against a finite difference of the window's T; the ramp; the ranges' margin.
     23 stopped at round 179: its rule's round 192 is to be run again from its recipe, as 24's and 25's rounds are.
+
+- Dec 18: THE JOURNAL MOVES (`robotgpu_plan.md` v8's D19 - Simon: "One journal in v8"). From here every entry of this
+  plan's work is written in `robotgpu_plan.md`'s section 10, by every session, the cloud's included. This file keeps
+  DynaFlow+'s design (sections 2 to 11) and its decisions D1 to D13, all in force; its order of work (section 12) is
+  merged into v8's section 4 (phases A to D: DF8 continued on the laptop by day, G1's attempt tonight). D14 made
+  DynaFlow+ the critical path of the merged plan.
