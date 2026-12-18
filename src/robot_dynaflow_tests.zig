@@ -1187,7 +1187,9 @@ test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - up
     // DF3's small chunk policy, its average warmed up (`PolicySettings.average_warm_decay` at 0.995). One regression
     // step, averaged: the first update's keep is 2 / 11, so the average is 2/11 of the start and 9/11 of the trained
     // weights - where the constant keep (0.9, the default) would keep nine tenths of the start. Then two steps,
-    // averaged once at the second: the round's keep is the product of the two updates' own, 3/12 x 4/13.
+    // averaged once at the second: the round's keep is the product of the two updates' own, 3/12 x 4/13. Then the
+    // policy's file read by another policy (`readFile`): its average warm already, its first update keeps the steady
+    // decay, 0.995 - not the 2/11 of a warm-up begun again, which would trade the file's average for live weights.
     const gpa: Allocator = testing_allocator;
     const Policy: type = learner.ChunkPolicy(zn_mlp);
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
@@ -1230,9 +1232,32 @@ test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - up
             worst_gaps[round] = @max(worst_gaps[round], @abs(averaged - expected) / (1 + @abs(expected)));
         }
     }
+    const bytes: []u8 = try policy.encodeFile(gpa, .tracker);
+    defer gpa.free(bytes);
+    var reader_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const reader_settings: learner.PolicySettings = .{ .hidden = 16, .rows = rows, .average_warm_decay = 0.995 };
+    var reader: Policy = try .init(gpa, &reader_pipe, layout, reader_settings);
+    defer reader.deinit();
+    try reader.readFile(gpa, bytes, .tracker);
+    @memcpy(before, reader.average);
+    _ = try reader.regress(inputs, targets, true);
+    const steady: f32 = 0.995;
+    var read_gap: f32 = 0;
+    var moved: f32 = 0;
+    for (reader.average, before, reader.mirror) |averaged, start, trained| {
+        const expected: f32 = steady * start + (1 - steady) * trained;
+        read_gap = @max(read_gap, @abs(averaged - expected) / (1 + @abs(expected)));
+        moved = @max(moved, @abs(trained - start));
+    }
     report.print("\n  the warmed average: {e:.2} from 2/11 of the start after one update, {e:.2} from 3/12 x 4/13 " ++
-        "after two more", .{ worst_gaps[0], worst_gaps[1] });
+        "after two more; read from a file, {e:.2} from the steady 0.995 (the live weights up to {e:.2} away)", .{
+        worst_gaps[0],
+        worst_gaps[1],
+        read_gap,
+        moved,
+    });
     try expect(worst_gaps[0] < 1.0e-6 and worst_gaps[1] < 1.0e-6);
+    try expect(read_gap < 1.0e-6 and moved > 1.0e-4);
 }
 
 test "robot_dynaflow_learner: the chunk policy stepped as N4a's - Muon on its hidden matrix, Adam's step elsewhere" {

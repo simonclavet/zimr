@@ -122,6 +122,10 @@ pub fn ChunkPolicy(comptime M: type) type {
         gpa: Allocator,
         /// The updates the average has followed: the kit's steps (`KitMlp.adam_step`) when it last followed.
         averaged_updates: u32 = 0,
+        /// Whether the average came from a file (`readFile`): warm already, each update keeps the steady decay
+        /// (`PolicySettings.average_warm_decay`) - a warm-up begun again would trade it for the live weights in a
+        /// round.
+        average_is_warm: bool = false,
 
         pub fn init(
             gpa: Allocator,
@@ -267,7 +271,8 @@ pub fn ChunkPolicy(comptime M: type) type {
         }
 
         /// THE AVERAGE's KEEP over the updates since it last followed: `average_keep`, or with N4a's warm-up the
-        /// product of each update's warmed decay (`PolicySettings.average_warm_decay`).
+        /// product of each update's warmed decay (`PolicySettings.average_warm_decay`) - the decay itself for an
+        /// average warm already (`average_is_warm`).
         fn averageKeep(policy: *const Self) f32 {
             const warm_decay: f32 = policy.settings.average_warm_decay;
             if (warm_decay <= 0) {
@@ -275,7 +280,8 @@ pub fn ChunkPolicy(comptime M: type) type {
             }
             var keep: f32 = 1;
             for (policy.averaged_updates + 1..policy.network.adam_step + 1) |update| {
-                keep *= polyakWarmDecay(f32, warm_decay, @intCast(update));
+                const warming: f32 = polyakWarmDecay(f32, warm_decay, @intCast(update));
+                keep *= if (policy.average_is_warm) warm_decay else warming;
             }
             return keep;
         }
@@ -330,8 +336,8 @@ pub fn ChunkPolicy(comptime M: type) type {
         /// `command` (`kit_mlp.NetworkFile.readBlock`). Everything is read and checked - every number finite - before
         /// anything is written: a refused file (`kit_mlp.NetworkFile.ReadError`, `error.ChunkPolicyNotFinite`)
         /// leaves the policy as it was. The kit then trains on from the trained weights and the judge reads the
-        /// file's average; Adam's moments stay the network's own. Memory: `gpa` holds the file's numbers while they
-        /// are checked, freed before this returns.
+        /// file's average, warm already (`average_is_warm`); Adam's moments stay the network's own. Memory: `gpa`
+        /// holds the file's numbers while they are checked, freed before this returns.
         pub fn readFile(
             policy: *Self,
             gpa: Allocator,
@@ -352,6 +358,7 @@ pub fn ChunkPolicy(comptime M: type) type {
             policy.network.setParameters(trained);
             @memcpy(policy.mirror, trained);
             @memcpy(policy.average, averaged);
+            policy.average_is_warm = true;
         }
     };
 }

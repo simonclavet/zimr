@@ -1517,7 +1517,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   warmed decays (`ChunkPolicy.averageKeep`), in place of `average_keep` - and the trainer gives it N4a's decay
   (`learnerOptions`). CHECKED: DF3's small policy - after one update the average is 2/11 of the start and 9/11 of the
   trained weights, to the bit; after a round of two more, 3/12 x 4/13 of the round's start. MUTATED, red: the warm
-  decay ignored (the constant keep). A policy started from a file warms up again from its own first update.
+  decay ignored (the constant keep). (A policy started from a file warmed up again from its own first update - until
+  THE POLICY STARTED FROM A FILE, below: its average warm already.)
 
 - Dec 17, night: DF8's RUNGS READ AT EQUAL ROUNDS - G1 NOT MET BY RUNG 3's FIRST RUN. (The runs' folders,
   geno_runs/df8, live outside the repository and go with the container: their numbers are kept here.) Each row a
@@ -1526,11 +1527,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
          0                                0.11 0.05 0.22 0.09  0.118  0.11 0.05 0.22 0.09  0.118
         48    0.55 0.48 0.14 0.86  0.507  0.32 0.35 0.12 0.30  0.271  0.14 0.07 0.11 0.35  0.168
         96    0.48 0.49 0.30 0.97* 0.560  0.38 0.10 0.28 0.55  0.326  0.12 0.10 0.83* 0.74 0.448
-       144    0.89* 0.12 0.97* 0.98* 0.740 0.30 0.37 0.24 0.67 0.395
-       192    0.92* 0.92* 0.98* 0.98* 0.952 0.26 0.10 0.22 0.59 0.290
-       240    0.92* 0.94* 0.98* 0.98* 0.957 0.26 0.12 0.76* 0.85* 0.496
+       144    0.89* 0.12 0.97* 0.98* 0.740 0.30 0.37 0.24 0.67 0.395   0.32 0.16 0.88* 0.84* 0.549
+       192    0.92* 0.92* 0.98* 0.98* 0.952 0.26 0.10 0.22 0.59 0.290   0.76* 0.41 0.80* 0.94* 0.726
+       240    0.92* 0.94* 0.98* 0.98* 0.957 0.26 0.12 0.76* 0.85* 0.496 0.78* 0.43 0.24 0.94* 0.597
        288    0.94* 0.95* 0.98* 0.98* 0.964 0.36 0.10 0.84* 0.82* 0.530
        336    0.94* 0.94* 0.99* 0.99* 0.963 0.74 0.42 0.32 0.86* 0.585
+       375                                0.55 0.12 0.80* 0.78* 0.560 (stopped)
   THE CONTROL here did what it did on the laptop: SuperMimic's success - every clip completed whole, their mean 0.82
   or more, three judgements running - at round 288, the laptop's own round; stopped at round 378 by its stop file
   (100 minutes of training) to give the rungs the cores. Its training's falls: every 3.21 s at round 48, 6.34 s at
@@ -1573,3 +1575,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   adjoint's test chain, every joint type at fast turns, each joint's call leaves every lane but its own dofs' as it
   found them, and the joints taken last to first give the step's numbers to the bit. MUTATED, red: every joint but the
   last writing one lane too many - the race a kernel would have. Next in 12.5's order: the row (`contactRowsBackward`).
+
+- Dec 17, night: THE POLICY STARTED FROM A FILE - JUDGED FIRST, ITS AVERAGE WARM. Two faults the first run started
+  from a file showed (09, below). (1) A run's first judgement is the servo alone, N4a's baseline - also when its
+  policy starts from a file, so a run begun to judge a file's policy judged the servo. NOW: a run started from a file
+  (`dynaflow.start_from`) judges that policy first (`runDynaFlow`'s `servo_first`). (2) N4a's warm-up began again at
+  the reader's first update: 2/11 of the read average kept, 9/11 of the live weights taken - the file's average all
+  but traded for them in a round. NOW: `ChunkPolicy.average_is_warm`, set by `readFile`: each update keeps the steady
+  decay (0.995). CHECKED (the warm-up's test, extended): the file read by another policy, its first update keeps 0.995
+  of the read average, to the bit. MUTATED, red: the read average not marked warm.

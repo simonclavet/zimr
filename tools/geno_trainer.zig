@@ -15022,6 +15022,9 @@ fn runDynaFlow(
     defer recoveries.deinit(gpa);
     const probe: track.RecoveryProbe = controls.probe;
     const starts_seconds: f32 = controls.judge.starts_seconds;
+    // The servo alone first, N4a's baseline - unless the policy starts from a file: then that policy, judged before it
+    // trains on (a policy judged again under other settings: `dynaflow.judge_replan`).
+    const servo_first: bool = policy_start.len == 0;
     try judgeDynaFlow(
         gpa,
         io,
@@ -15034,7 +15037,7 @@ fn runDynaFlow(
         &recoveries,
         0,
         0,
-        true,
+        servo_first,
     );
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];

@@ -861,3 +861,13 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   (12.5's map, its first row). Checked: the joints taken last to first, each by the new function into buffers of their
   own, give `positionStepBackward`'s numbers to the bit on the adjoint's test chain (every joint type) - so no joint
   reads another's lanes, which is what lets a kernel take them in any order.
+
+- Dec 18, past midnight (dynaflow_plan.md 12.5's map, its row of the rows - written here before its first line):
+  N3a's SECOND PIECE, BY THIS SESSION. robot.zig (shared): `contactRowsBackward`'s first loop, one active row a pass,
+  splits in two. A row's own numbers - u = J lambda, its weight's, residual's and reference's slopes, its share of its
+  contact's distance cotangent, its velocity's reach, the joints' motion its w reaches and its point's and tangent's
+  cotangents - become `contactRowAdjoint`, a function of the row alone that writes nothing (the shape a device
+  invocation takes: world x row, as the forward's `constraint_rows`); what the rows share - their contact's three
+  cotangents, the velocity's, the axes' up the chain - is then added in the rows' order, as now, so the step's
+  numbers stay its own to the bit and N1's tests stand as the oracle. The rows' reach per dof is recomputed where it
+  is added, not kept in the scratch.
