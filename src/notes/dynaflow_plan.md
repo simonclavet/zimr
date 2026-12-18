@@ -1584,3 +1584,39 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   but traded for them in a round. NOW: `ChunkPolicy.average_is_warm`, set by `readFile`: each update keeps the steady
   decay (0.995). CHECKED (the warm-up's test, extended): the file read by another policy, its first update keeps 0.995
   of the read average, to the bit. MUTATED, red: the read average not marked warm.
+
+- Dec 18, past midnight: DF8 - THE OPEN LOOP IS NOT WHAT COSTS; CLOSING IT WITH FRESH DRAWS COSTS MORE. (The
+  container restarted at 23:50 and ended rung 2 at round 261 - its last judgement at 240, in the table above - and
+  08, rung 3 on N4a's step and average, at round 69: its one judgement, at round 48, 0.36 0.06 0.18 0.52, mean 0.279,
+  where 03 had 0.271 - N4a's step and average change little this early.) 08's policy at that judgement - its file -
+  judged again by this commit's trainer, two ways, each run judged at round 0, trained one round, judged again:
+      run                                          round 0 (the file)           round 1
+      10: each chunk played whole, as 08 judged    0.36 0.06 0.18 0.52  0.279   0.41 0.06 0.18 0.50  0.286
+      09: replanned every decision (judge_replan)  0.08 0.05 0.17 0.16  0.114   0.08 0.05 0.22 0.16  0.126
+  10's round 0 is 08's round-48 judgement to the third digit, clip by clip: a start from a file keeps the policy and
+  its average, and the judge is deterministic; both runs' training round is the same to the digit (T 3.0642 a
+  decision, 111 episodes ended) - the switch reaches the judge alone. READ: played whole, the chunk judges 0.279;
+  replanned - a fresh chunk drawn each decision, its first choice played - it judges 0.114, its bodies 24 cm and 35
+  degrees from the reference where whole chunks keep 17 cm and 19 degrees. So rung 3's lag is not the open loop at
+  play time: the policy's chunks are plans whose first choice leans on the two after it, and fresh draws each
+  decision - each from its own noise - jerk between plans. The lag is in what the chunk regime learns. NEXT, each one
+  switch, in this order: (1) the flow time drawn per chunk, not per window (5.4) - each chunk of a window then
+  trains at its own noise level, as each chunk is sampled; (2) H = 2, between the rungs; (3) a replanned judge whose
+  draws carry their noise from one decision to the next (the chunk shifted one choice and its noise with it), to
+  read a closed loop that does not jerk. Brainstorm, not planned: a chunk policy that plays H choices but is trained
+  on the first alone - the open loop's credit taken off its later choices.
+
+- Dec 18, past midnight: N3a's SECOND PIECE - THE FLOOR's ROWS BACKWARDS, ROW BY ROW (12.5's map, its row of the
+  rows; nablamimic_plan.md's journal says so first). robot.zig: `contactRowsBackward`'s first loop split in two. A row's
+  own share - u = J lambda, its weight's, residual's and reference's slopes, what it takes from its contact's distance
+  cotangent, its velocity's reach, the coefficients of w = f lambda - D u (a* + b v), its edge as a wrench, and the
+  point's and tangent's cotangents its w reaches up its chain - is `contactRowAdjoint` (a `RowAdjoint`), a function of
+  the row alone that writes nothing: world x row, the forward's `constraint_rows`. What the rows share - their
+  contact's three cotangents, the velocity's, the axes' up the chain - is then added in the rows' order, as before;
+  w on a dof is recomputed where it is added (`RowAdjoint.reachOn`), so the scratch's per-dof reach is gone. The
+  step's numbers are its own to the bit - checked once against the form before it, at rest and sliding, by a test
+  dropped after (N1c's tests stand as the oracle, green). CHECKED: on N1c's floor chain, sliding, each active row's
+  share taken again with every other row's numbers spoiled - its Jacobian, weight, force, residual, distance and
+  inertia all NaN - is the share it had, to the bit. MUTATED, red: a row reading the next row's weight (red too in
+  N1c's rows' test). Next in 12.5's order, the tree passes: the rows' geometry summed up the tree
+  (`treeGeometryBackward`), then M(q)'s channel and the bias forces (`inverseDynamicsBackward`).

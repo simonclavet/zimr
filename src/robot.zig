@@ -158,6 +158,7 @@ const zm = @import("zm");
 const float = zm.float;
 const float64 = zm.float64;
 const isFinite = zm.isFinite;
+const nan = zm.nan;
 const turnsFromRad = zm.turnsFromRad;
 const radFromTurns = zm.radFromTurns;
 const profiler = @import("profiler");
@@ -8826,13 +8827,11 @@ pub fn constraintConverged(m: *const Model, d: *const Data) bool {
 // =============================================================================
 
 /// THE FLOOR's ROWS' ADJOINT SCRATCH (`contactRowsBackward`): per contact the cotangents of its point, its two tangents
-/// and its distance, as many as `Data` holds contacts, and per dof the vector a row's Jacobian is reached through.
-/// Allocated once for a model from `gpa`, freed by `deinit`.
+/// and its distance, as many as `Data` holds contacts. Allocated once for a model from `gpa`, freed by `deinit`.
 pub const ContactAdjointScratch = struct {
     point_cotangents: []Vec,
     tangent_cotangents: [][2]Vec,
     distance_cotangents: []f32,
-    row_reach: []f32,
 
     pub fn init(gpa: Allocator, m: *const Model) !ContactAdjointScratch {
         // `Data.init`'s own capacity for contacts.
@@ -8842,19 +8841,15 @@ pub const ContactAdjointScratch = struct {
         const tangent_cotangents: [][2]Vec = try gpa.alloc([2]Vec, contact_capacity);
         errdefer gpa.free(tangent_cotangents);
         const distance_cotangents: []f32 = try gpa.alloc(f32, contact_capacity);
-        errdefer gpa.free(distance_cotangents);
-        const row_reach: []f32 = try gpa.alloc(f32, m.dof_count);
         const scratch: ContactAdjointScratch = .{
             .point_cotangents = point_cotangents,
             .tangent_cotangents = tangent_cotangents,
             .distance_cotangents = distance_cotangents,
-            .row_reach = row_reach,
         };
         return scratch;
     }
 
     pub fn deinit(scratch: *ContactAdjointScratch, gpa: Allocator) void {
-        gpa.free(scratch.row_reach);
         gpa.free(scratch.distance_cotangents);
         gpa.free(scratch.tangent_cotangents);
         gpa.free(scratch.point_cotangents);
@@ -8880,6 +8875,127 @@ fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
     const across_bar: Vec = (first_tangent_bar - splat(along_first) * first_tangent) / splat(across_length);
     const axis_bar: Vec = across_bar - splat(dot3(normal, across_bar)) * normal;
     return cross(axis, axis_bar);
+}
+
+/// ONE ACTIVE FLOOR ROW's OWN SHARE of the rows' backward (`contactRowsBackward`, whose terms these are): what the row
+/// adds to its contact's cotangents - its distance's, its point's, the tangent its pyramid's edge leans along's - to
+/// the velocity's and to the axes' up its body's chain, each from the row alone (`contactRowAdjoint`).
+pub const RowAdjoint = struct {
+    /// The row's contact, the body it holds, and k of its edge n +- mu t_k.
+    contact_index: u32,
+    body: u32,
+    tangent_index: u32,
+    /// What the row takes from its contact's distance cotangent: D u dr/dx + u r dD/dx.
+    distance_share: f32,
+    /// What the velocity's cotangent takes, times the row's Jacobian: D u b, through aref's damping.
+    velocity_reach: f32,
+    /// w = f lambda - D u (a* + b v) on a dof, its row's numbers: f, D u and b (`reachOn`).
+    force: f32,
+    weighted_along: f32,
+    damping: f32,
+    /// The edge as a wrench at the contact's point, about its root's subtree centre: each dof above the body takes it
+    /// times w on that dof.
+    edge_wrench: Force,
+    /// What the row adds to its contact's point's cotangent, and to its tangent's.
+    point_bar: Vec,
+    tangent_bar: Vec,
+
+    /// w on one dof, from that dof's lambda, a* and v.
+    pub fn reachOn(
+        adjoint: *const RowAdjoint,
+        multiplier: f32,
+        acceleration: f32,
+        velocity: f32,
+    ) f32 {
+        return adjoint.force * multiplier - adjoint.weighted_along * (acceleration + adjoint.damping * velocity);
+    }
+};
+
+/// ONE ACTIVE FLOOR ROW BACKWARDS, ALONE (`RowAdjoint`): its Jacobian's, its reference's and its weight's dependence,
+/// as `contactRowsBackward` sets them out, read from the row's own numbers in `d`, its contact, the dofs above its
+/// body and lambda (`multipliers`). It writes nothing, so the rows may be taken in any order - the shape a device
+/// invocation takes (world x row, as the forward's `constraint_rows`); what they share is added after, in the rows'
+/// order. `recovery_cap` is `contactRecoveryCap(m)`; `d` as `contactRowsBackward` has it.
+pub fn contactRowAdjoint(
+    m: *const Model,
+    d: *const Data,
+    multipliers: []const f32,
+    row: usize,
+    recovery_cap: f32,
+) RowAdjoint {
+    const dof_count: usize = m.dof_count;
+    const contact_index: u32 = d.constraint_source[row];
+    const contact: Contact = d.contacts[contact_index];
+    assertf(contact.body_a == world_body, @src(), "contact {d} is not against the floor", .{contact_index});
+    const body: u32 = contact.body_b;
+    const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
+    // The row's edge of the pyramid, from its key (`addContactRows`): n + mu t_k, then n - mu t_k.
+    const edge: u64 = keyDiscriminator(d.constraint_key[row]);
+    const tangent_index: usize = @intCast(edge / 2);
+    const edge_sign: f32 = if (edge % 2 == 0) 1.0 else -1.0;
+    const edge_friction: f32 = edge_sign * contact.friction[tangent_index];
+    const edge_direction: Vec = contact.normal + splat(edge_friction) * contact.tangent[tangent_index];
+    // u = J lambda, and the row's weight D, force f and residual r = J a* - aref at Newton's iterate.
+    var multiplier_along: f32 = 0;
+    for (jacobian, multipliers) |entry, multiplier| {
+        multiplier_along += entry * multiplier;
+    }
+    const weight: f32 = d.newton_row_weight[row];
+    const force: f32 = d.constraint_force[row];
+    const residual: f32 = d.newton_residual[row];
+    // The row's softness as `projectConstraints` read it, and each piece's slope in the distance x - zero where the
+    // piece sits at its bound.
+    const curve: Impedance = d.constraint_impedance[row];
+    const gains: ReferenceGains = referenceGains(m.opt.timestep, d.constraint_softness[row], curve);
+    const violation: f32 = d.constraint_violation[row];
+    const unbounded_impedance: f32 = curve.at(violation);
+    const impedance: f32 = clamp(unbounded_impedance, min_impedance, max_impedance);
+    const impedance_is_free: bool = unbounded_impedance > min_impedance and unbounded_impedance < max_impedance;
+    const impedance_slope: f32 = if (impedance_is_free) curve.slopeAt(violation) else 0;
+    const inertia: f32 = d.constraint_inertia[row];
+    const unbounded_regularizer: f32 = (1.0 - impedance) / impedance * inertia;
+    const regularizer_is_free: bool = unbounded_regularizer > min_regularizer;
+    // D = imp / ((1 - imp) inertia): dD/dimp = D^2 inertia / imp^2.
+    const weight_slope: f32 = if (regularizer_is_free)
+        weight * weight * inertia / (impedance * impedance) * impedance_slope
+    else
+        0;
+    const unbounded_stiffness: f32 = -gains.stiffness * impedance * violation;
+    const stiffness_is_free: bool = unbounded_stiffness > -recovery_cap and unbounded_stiffness < recovery_cap;
+    // r = J a* + b J v + k imp(x) x: dr/dx = k (imp + x imp').
+    const residual_slope: f32 = if (stiffness_is_free)
+        gains.stiffness * (impedance + violation * impedance_slope)
+    else
+        0;
+    const through_reference: f32 = weight * multiplier_along * residual_slope;
+    const through_weight: f32 = multiplier_along * residual * weight_slope;
+    const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+    const lever: Vec = contact.position - origin;
+    var adjoint: RowAdjoint = .{
+        .contact_index = contact_index,
+        .body = body,
+        .tangent_index = @intCast(tangent_index),
+        .distance_share = through_reference + through_weight,
+        .velocity_reach = weight * multiplier_along * gains.damping,
+        .force = force,
+        .weighted_along = weight * multiplier_along,
+        .damping = gains.damping,
+        .edge_wrench = .{ .ang = cross(lever, edge_direction), .lin = edge_direction },
+        .point_bar = vec_zero,
+        .tangent_bar = vec_zero,
+    };
+    // J's own dependence on q, reached through w on the dofs above the body: the body's turn and the point's velocity
+    // were the joints to move at w.
+    var reached_motion: Motion = .zero;
+    var dof: u32 = lastDofOf(m, body);
+    while (dof != no_dof) : (dof = m.dof_parent[dof]) {
+        const reached: f32 = adjoint.reachOn(multipliers[dof], d.joint_accelerations[dof], d.joint_velocities[dof]);
+        reached_motion = reached_motion.add(d.dof_axes[dof].scale(reached));
+    }
+    const point_velocity: Vec = reached_motion.lin + cross(reached_motion.ang, lever);
+    adjoint.point_bar = cross(edge_direction, reached_motion.ang);
+    adjoint.tangent_bar = splat(edge_friction) * point_velocity;
+    return adjoint;
 }
 
 /// THE FLOOR's ROWS BACKWARDS, their share of the step's implicit function theorem (`stepBackward`): with
@@ -8935,87 +9051,30 @@ pub fn contactRowsBackward(
     @memset(tree.inertia_cotangents, .zero);
     @memset(tree.wrenches, .zero);
     @memset(out_velocity_cotangent, 0);
-    const reach: []f32 = scratch.row_reach;
     const recovery_cap: f32 = contactRecoveryCap(m);
-    // ---- each active row: its Jacobian's, its reference's and its weight's dependence ----
+    // ---- each active row: its own share (`contactRowAdjoint`), then what the rows share, in the rows' order ----
     for (0..d.constraint_count) |row| {
         const kind: ConstraintKind = d.constraint_kind[row];
         assertf(kind == .contact, @src(), "row {d} is a {t} row: the floor's contacts only", .{ row, kind });
         if (!d.newton_active[row]) {
             continue;
         }
-        const contact_index: u32 = d.constraint_source[row];
-        const contact: Contact = d.contacts[contact_index];
-        assertf(contact.body_a == world_body, @src(), "contact {d} is not against the floor", .{contact_index});
-        const body: u32 = contact.body_b;
-        const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
-        // The row's edge of the pyramid, from its key (`addContactRows`): n + mu t_k, then n - mu t_k.
-        const edge: u64 = keyDiscriminator(d.constraint_key[row]);
-        const tangent_index: usize = @intCast(edge / 2);
-        const edge_sign: f32 = if (edge % 2 == 0) 1.0 else -1.0;
-        const edge_friction: f32 = edge_sign * contact.friction[tangent_index];
-        const edge_direction: Vec = contact.normal + splat(edge_friction) * contact.tangent[tangent_index];
-        // u = J lambda, and the row's weight D, force f and residual r = J a* - aref at Newton's iterate.
-        var multiplier_along: f32 = 0;
-        for (jacobian, multipliers) |entry, multiplier| {
-            multiplier_along += entry * multiplier;
-        }
-        const weight: f32 = d.newton_row_weight[row];
-        const force: f32 = d.constraint_force[row];
-        const residual: f32 = d.newton_residual[row];
-        // The row's softness as `projectConstraints` read it, and each piece's slope in the distance x - zero where
-        // the piece sits at its bound.
-        const curve: Impedance = d.constraint_impedance[row];
-        const gains: ReferenceGains = referenceGains(m.opt.timestep, d.constraint_softness[row], curve);
-        const violation: f32 = d.constraint_violation[row];
-        const unbounded_impedance: f32 = curve.at(violation);
-        const impedance: f32 = clamp(unbounded_impedance, min_impedance, max_impedance);
-        const impedance_is_free: bool = unbounded_impedance > min_impedance and unbounded_impedance < max_impedance;
-        const impedance_slope: f32 = if (impedance_is_free) curve.slopeAt(violation) else 0;
-        const inertia: f32 = d.constraint_inertia[row];
-        const unbounded_regularizer: f32 = (1.0 - impedance) / impedance * inertia;
-        const regularizer_is_free: bool = unbounded_regularizer > min_regularizer;
-        // D = imp / ((1 - imp) inertia): dD/dimp = D^2 inertia / imp^2.
-        const weight_slope: f32 = if (regularizer_is_free)
-            weight * weight * inertia / (impedance * impedance) * impedance_slope
-        else
-            0;
-        const unbounded_stiffness: f32 = -gains.stiffness * impedance * violation;
-        const stiffness_is_free: bool = unbounded_stiffness > -recovery_cap and unbounded_stiffness < recovery_cap;
-        // r = J a* + b J v + k imp(x) x: dr/dx = k (imp + x imp').
-        const residual_slope: f32 = if (stiffness_is_free)
-            gains.stiffness * (impedance + violation * impedance_slope)
-        else
-            0;
-        const through_reference: f32 = weight * multiplier_along * residual_slope;
-        const through_weight: f32 = multiplier_along * residual * weight_slope;
-        distance_bars[contact_index] -= through_reference + through_weight;
+        const adjoint: RowAdjoint = contactRowAdjoint(m, d, multipliers, row, recovery_cap);
+        const contact_index: u32 = adjoint.contact_index;
+        distance_bars[contact_index] -= adjoint.distance_share;
         // aref's damping, -b J v: v-bar -= D u b J.
-        const velocity_reach: f32 = weight * multiplier_along * gains.damping;
+        const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
         for (out_velocity_cotangent, jacobian) |*bar, entry| {
-            bar.* -= velocity_reach * entry;
+            bar.* -= adjoint.velocity_reach * entry;
         }
-        // J's own dependence on q, reached through w = f lambda - D u (a* + b v), on the dofs above the body.
-        for (reach, multipliers, d.joint_accelerations, d.joint_velocities) |
-            *reached,
-            multiplier,
-            acceleration,
-            velocity,
-        | {
-            reached.* = force * multiplier - weight * multiplier_along * (acceleration + gains.damping * velocity);
-        }
-        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
-        const lever: Vec = contact.position - origin;
-        const edge_wrench: Force = .{ .ang = cross(lever, edge_direction), .lin = edge_direction };
-        var reached_motion: Motion = .zero;
-        var dof: u32 = lastDofOf(m, body);
+        // J's own dependence on q: each dof above the body takes the edge's wrench times w.
+        var dof: u32 = lastDofOf(m, adjoint.body);
         while (dof != no_dof) : (dof = m.dof_parent[dof]) {
-            tree.axis_cotangents[dof] = tree.axis_cotangents[dof].add(edge_wrench.scale(reach[dof]));
-            reached_motion = reached_motion.add(d.dof_axes[dof].scale(reach[dof]));
+            const reached: f32 = adjoint.reachOn(multipliers[dof], d.joint_accelerations[dof], d.joint_velocities[dof]);
+            tree.axis_cotangents[dof] = tree.axis_cotangents[dof].add(adjoint.edge_wrench.scale(reached));
         }
-        const point_velocity: Vec = reached_motion.lin + cross(reached_motion.ang, lever);
-        point_bars[contact_index] += cross(edge_direction, reached_motion.ang);
-        tangent_bars[contact_index][tangent_index] += splat(edge_friction) * point_velocity;
+        point_bars[contact_index] += adjoint.point_bar;
+        tangent_bars[contact_index][adjoint.tangent_index] += adjoint.tangent_bar;
     }
     // ---- each contact's geometry: its point and distance back to the point fixed in its body, a capsule's frame ----
     for (d.contacts[0..contact_count], point_bars, tangent_bars, distance_bars, 0..) |
@@ -18363,6 +18422,101 @@ test "the floor's rows backwards: their Jacobians, references and weights, again
             }
         }
     }
+}
+
+test "the floor's rows backwards, row by row: each active row's share read from its row alone (N3a)" {
+    // N1c's floor chain on the floor, sliding, as N1c's rows' test sets it: each active row's own share
+    // (`contactRowAdjoint`), taken again with every other row's numbers spoiled - its Jacobian, its weight, force,
+    // residual, distance and inertia all NaN - is the share it had, to the bit. A row reads no other row's numbers,
+    // so a device invocation a row may run in any order; what the rows share is added after, in their order, and
+    // N1c's tests stand as the oracle of that sum.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestFloorChain.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    const dof_count: usize = model.dof_count;
+    const ground: Floor = .{ .friction = 0.6 };
+    var prng: Random.DefaultPrng = .init(71);
+    const random: Random = prng.random();
+    const numbers: []f32 = try gpa.alloc(f32, 5 * dof_count);
+    defer gpa.free(numbers);
+    const displacement: []f32 = numbers[0..dof_count];
+    const velocities: []f32 = numbers[dof_count..][0..dof_count];
+    const applied: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const warm: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    const multipliers: []f32 = numbers[4 * dof_count ..][0..dof_count];
+    const positions: []f32 = try gpa.alloc(f32, model.coordinate_count);
+    defer gpa.free(positions);
+    // N1c's pose: across the floor, turned about the vertical, lowered to 0.096 m - and sliding.
+    @memset(displacement, 0);
+    displacement[0] = 0.05;
+    displacement[1] = -0.03;
+    displacement[5] = 0.3;
+    displacement[8] = 0.2;
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    positions[2] = 0.096;
+    @memset(warm, 0);
+    for (applied, velocities, multipliers) |*force, *velocity, *multiplier| {
+        force.* = 2.0 * random.float(f32) - 1.0;
+        velocity.* = 0.04 * random.float(f32) - 0.02;
+        multiplier.* = 2.0 * random.float(f32) - 1.0;
+    }
+    velocities[0] += 0.5;
+    const inputs: StepInputs = .{
+        .positions = positions,
+        .velocities = velocities,
+        .applied = applied,
+        .warm = warm,
+    };
+    try startStep(&model, &data, inputs, ground);
+    forward(&model, &data);
+    const rows: usize = data.constraint_count;
+    const recovery_cap: f32 = contactRecoveryCap(&model);
+    // The rows' own numbers, kept to spoil every row's but one and to restore them.
+    const row_numbers = [5][]f32{
+        data.newton_row_weight[0..rows],
+        data.constraint_force[0..rows],
+        data.newton_residual[0..rows],
+        data.constraint_violation[0..rows],
+        data.constraint_inertia[0..rows],
+    };
+    const jacobians: []f32 = data.constraint_jacobian[0 .. rows * dof_count];
+    const kept: []f32 = try gpa.alloc(f32, row_numbers.len * rows + jacobians.len);
+    defer gpa.free(kept);
+    for (row_numbers, 0..) |kind_of_number, index| {
+        @memcpy(kept[index * rows ..][0..rows], kind_of_number);
+    }
+    @memcpy(kept[row_numbers.len * rows ..], jacobians);
+    const spoiled: f32 = nan(f32);
+    var active_rows: usize = 0;
+    for (0..rows) |row| {
+        if (!data.newton_active[row]) {
+            continue;
+        }
+        active_rows += 1;
+        const own: RowAdjoint = contactRowAdjoint(&model, &data, multipliers, row, recovery_cap);
+        for (row_numbers) |kind_of_number| {
+            for (kind_of_number, 0..) |*number, other| {
+                if (other != row) {
+                    number.* = spoiled;
+                }
+            }
+        }
+        for (0..rows) |other| {
+            if (other != row) {
+                @memset(jacobians[other * dof_count ..][0..dof_count], spoiled);
+            }
+        }
+        const alone: RowAdjoint = contactRowAdjoint(&model, &data, multipliers, row, recovery_cap);
+        for (row_numbers, 0..) |kind_of_number, index| {
+            @memcpy(kind_of_number, kept[index * rows ..][0..rows]);
+        }
+        @memcpy(jacobians, kept[row_numbers.len * rows ..]);
+        try expectEqual(own, alone);
+    }
+    try expect(active_rows >= 4);
 }
 
 test "a step on the floor backwards: the contact rows and Newton's optimum, against the step's differences (N1c)" {
