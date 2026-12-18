@@ -49,7 +49,8 @@ the return, then the falls of 60.
 | `21_dynaflow_h3_all_tracking_half_exploration` | 19 with the exploration's sigma 0.05 | 0.437 38 | 0.553 27 | 0.611 23 | | | | |
 | `22_dynaflow_h2_all_tracking` | 19 at H = 2 | 0.433 41 | 0.509 34 | 0.565 20 | | | | |
 | `23_dynaflow_h1_all_tracking_kernels` | 20 scored by N4a's kernels (`objective = .kernels`) | running | | | | | | |
-| `24_dynaflow_h3_tracking_share_pose` | 14 commanded by pose (after 12.6's 2a and 2b) | next | | | | | | |
+| `24_dynaflow_h3_tracking_share_pose` | 14 commanded by pose (after 12.6's 2a and 2b) | running | | | | | | |
+| `25_dynaflow_h3_all_tracking_first_explored` | 19 with a chunk's first choice alone explored | running | | | | | | |
 
 ## What the ladder says (18, 19, 20; `dynaflow_plan.md`'s journal, Dec 18: "THE LADDER READ")
 

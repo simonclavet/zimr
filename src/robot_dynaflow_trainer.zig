@@ -67,6 +67,9 @@ pub const Recipe = struct {
     objective: learner.Objective = (learner.Options{}).objective,
     /// T's FLOOR (`learner.Options.floor_terms`): on. Off is the objective DF8's first runs trained on.
     floor_terms: bool = (learner.Options{}).floor_terms,
+    /// HOW A CHUNK's CHOICES ARE EXPLORED (`learner.ChunkExploration`): each at the full sigma, as the learner first
+    /// explored; or a chunk's own - its first choice alone, one draw held, the spread over root H (12.6, 21's rule).
+    chunk_exploration: learner.ChunkExploration = (learner.Options{}).chunk_exploration,
     weights: dynaflow.SpaceWeights = (learner.Options{}).weights,
     aux: dynaflow.AuxWeights = (learner.Options{}).aux,
     draws: dynaflow.WindowDraw = (learner.Options{}).draws,
@@ -185,6 +188,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .draws = recipe.draws,
         .times_ahead = recipe.times_ahead,
         .exploration = shared.sigma,
+        .chunk_exploration = recipe.chunk_exploration,
         .filter = shared.filter,
         .stiffness_filter = shared.stiffness_filter,
         .discount = shared.policy_discount,

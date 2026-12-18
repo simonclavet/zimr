@@ -63,6 +63,7 @@ const assertf = zm.assertf;
 const isFinite = zm.isFinite;
 const float = zm.float;
 const float64 = zm.float64;
+const sqrt = zm.sqrt;
 const xPredictionStep = zn.xPredictionStep;
 const polyakWarmDecay = zm.polyakWarmDecay;
 
@@ -398,6 +399,42 @@ pub fn ChunkPolicy(comptime M: type) type {
 ///                   flow time and the row the policy reads (dynaflow_plan.md 12.6, the ladder)
 pub const Objective = enum { chunk_terms, kernels };
 
+/// HOW A CHUNK's CHOICES ARE EXPLORED (`Options.chunk_exploration`; dynaflow_plan.md 12.6, 21's rule). The policy reads
+/// the state once a chunk, so what is added to the chunk's later choices is noise it never sees - at H = 3 halving
+/// sigma bought the tracker more than any switch before it (run 21). A chunk's own exploration, one way a run:
+///
+///     every_decision   each choice its own draw at the full spread - N4a's exploration at every decision, as the
+///                      learner first explored
+///     first_decision   the chunk's first choice explored, its later ones played as the policy chose them
+///     held_draw        one draw for the chunk, its first decision's, held over its choices
+///     root_h           each choice its own draw at the spread over the square root of H
+pub const ChunkExploration = enum { every_decision, first_decision, held_draw, root_h };
+
+/// ONE CHOICE EXPLORED (`ChunkExploration`): the policy's numbers `policy_alone` with the exploration added, into
+/// `out_chosen` - each number at its own spread (`spreads`), its draw counted by the decision and the number on the
+/// character's stream for the window (`character_rng`), so a draw is the same whatever state the character reached.
+/// `decision` is the window's, `place` the choice's place in its chunk (its first at 0), `chunk_decisions` H.
+pub fn exploreChoice(
+    mode: ChunkExploration,
+    character_rng: zn.Rng,
+    decision: usize,
+    place: u32,
+    chunk_decisions: u32,
+    spreads: []const f32,
+    policy_alone: []const f32,
+    out_chosen: []f32,
+) void {
+    const width: usize = out_chosen.len;
+    const explored: bool = mode != .first_decision or place == 0;
+    const drawn_at: usize = if (mode == .held_draw) decision - place else decision;
+    const shrink: f32 = if (mode == .root_h) 1 / sqrt(float(chunk_decisions)) else 1;
+    for (out_chosen, policy_alone, spreads, 0..) |*choice, alone, spread, number| {
+        const counter: u32 = @intCast(drawn_at * width + number);
+        const draw: f32 = if (explored) character_rng.normal(f32, counter) else 0;
+        choice.* = alone + shrink * spread * draw;
+    }
+}
+
 /// THE LEARNER's SETTINGS (dynaflow_plan.md 5.1 to 5.6, with D4's and N4a's numbers).
 pub const Options = struct {
     /// H, the decisions a chunk chooses, and n, the chunks of a window (D4: 3 and 4).
@@ -416,8 +453,10 @@ pub const Options = struct {
     draws: dynaflow.WindowDraw = .{},
     /// The condition's times ahead, in decisions (F5: [4]).
     times_ahead: []const u32 = &.{4},
-    /// The exploration's spread on each choice, in the choice's own units (N4a's sigma).
+    /// The exploration's spread on each choice, in the choice's own units (N4a's sigma), and how a chunk's choices
+    /// are explored (`ChunkExploration`).
     exploration: f32 = 0.1,
+    chunk_exploration: ChunkExploration = .every_decision,
     /// The decision's filter: the joints' share and the limbs' stiffnesses' (the resident's `filter` and
     /// `stiffness_filter`).
     filter: f32 = 0.25,
@@ -950,10 +989,16 @@ pub fn Learner(comptime M: type) type {
                     const place: u32 = self.terms.places[character];
                     const policy_alone: []const f32 = self.outputs[chunk * output_width + place * width ..][0..width];
                     const character_rng: zn.Rng = exploration_rng.split(@intCast(character));
-                    for (self.chosen, policy_alone, self.exploration_spreads, 0..) |*choice, alone, spread, number| {
-                        const counter: u32 = @intCast(decision * width + number);
-                        choice.* = alone + spread * character_rng.normal(f32, counter);
-                    }
+                    exploreChoice(
+                        self.options.chunk_exploration,
+                        character_rng,
+                        decision,
+                        place,
+                        self.options.chunk_decisions,
+                        self.exploration_spreads,
+                        policy_alone,
+                        self.chosen,
+                    );
                     const given: []f32 = self.givenOf(character);
                     self.terms.choose(character, self.chosen);
                     // The critic's condition at the decision's start, which its fit values (`fitCritic`).

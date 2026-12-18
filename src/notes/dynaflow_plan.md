@@ -1214,6 +1214,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        READ (Dec 18, 12:40; the journal's "20 AT ROUND 192, UNDER THE LINE"): 21 past halfway (0.582) - the
        exploration carried open loop is most of the chunk's cost; 22 past it by 0.003 (0.537), which 21's reading
        outweighs - 16 stays at rung 3, sigma halved until the chunk's own exploration is built and run.
+       BUILT AND RUNNING (Dec 18, 12:45): the chunk's own exploration (`dynaflow.chunk_exploration`); 25 is 19
+       with its first mode, `.first_decision`.
 
   TURN 2 - THE POSE COMMAND MADE RIGHT (R1, R5): what generation stands on (5.3a). Its first turn (Dec 18, from
   noon): `.kernels` built (the ladder's rule), 2a, 2b and 2c built, 21 and 22 carried on from round 48, 23 started.
@@ -2166,3 +2168,21 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   `channelBodyAcceleration`, `projectionBackwardBody`, `accelerationBackwardBody` - and the velocity pass, which two
   passes spelled alike, one function of a world (`velocityPassBackward`). The passes' numbers the same to the bit;
   one test kept. With it N3a is done but for the two solves, a world's already (12.5): N3b's record is next.
+
+- Dec 18, 12:45: A CHUNK's OWN EXPLORATION (21's rule, built); 24 AND 25 STARTED.
+  21's rule asks for the learner's exploration to become a chunk's own, one way a run. robot_dynaflow_learner.zig:
+  `ChunkExploration` - `.every_decision` (as before: each choice its own draw at the full spread), `.first_decision`
+  (the chunk's first choice explored, its later ones played as the policy chose them), `.held_draw` (one draw, the
+  chunk's first decision's, held over its choices), `.root_h` (each its own draw at the spread over root H) - the
+  learner's `Options.chunk_exploration`, the recipe's `chunk_exploration`. The draw is now one function of a choice,
+  `exploreChoice(mode, the character's stream, decision, place, H, spreads, the policy's numbers, out)`: a draw is
+  counted by its decision and its number, as before, so `.every_decision` plays the same numbers to the bit (the
+  spread times one, times the same draw).
+  CHECKED, on the function alone: one choice of six numbers at decision 7, place 2 of a chunk begun at 5, each
+  number at its own spread - every decision, the stream's own draw at (7, number) to the bit; the first choice alone,
+  place 2 the policy's numbers and place 0 explored as every decision is; one draw held, decision 5's draws at place
+  2, which differ from decision 7's; root H, every decision's exploration over root 3. MUTATED, red: the held draw
+  taken at the later decision.
+  25 - 19 WITH A CHUNK's FIRST CHOICE ALONE EXPLORED, at N4a's sigma: read on the mean of rounds 96 and 144 against
+  21's 0.582 - 0.532 or more and 16 explores so; short of it, one draw held, then root H (its recipe's head).
+  24 - 14 COMMANDED BY POSE, on a trainer with 2a and 2b, started at 12:41; its rule in its recipe's head.

@@ -29,6 +29,7 @@ const Random = std.Random;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectError = std.testing.expectError;
 const startsWith = std.mem.startsWith;
 const testing_allocator = std.testing.allocator;
@@ -1593,6 +1594,46 @@ test "robot_dynaflow_learner: scored by N4a's kernels - the fleet's own tracking
         finite_rows,
         most,
     });
+}
+
+test "robot_dynaflow_learner: a chunk's own exploration - its first choice alone, one draw held, root H (12.6)" {
+    // One choice of six numbers, each at its own spread, on one character's stream, at decision 7 - place 2 of a
+    // chunk of three begun at decision 5. Each draw is counted by its decision and its number, so the expected numbers
+    // are the stream's own: at every decision, the policy's number plus its spread times the draw at (7, number); the
+    // chunk's first choice alone explored - place 2 played as chosen, place 0 explored as at every decision; one draw
+    // held - decision 5's draws at place 2; the spread over root H - every decision's exploration over root 3.
+    const width: usize = 6;
+    const spreads = [width]f32{ 0.1, 0.1, 0.2, 0.05, 0.1, 0.3 };
+    const alone = [width]f32{ 0.5, -0.25, 0.0, 1.0, -1.0, 0.125 };
+    const rng: zn.Rng = .init(97);
+    const character_rng: zn.Rng = rng.split(3);
+    var chosen: [width]f32 = undefined;
+    learner.exploreChoice(.every_decision, character_rng, 7, 2, 3, &spreads, &alone, &chosen);
+    for (chosen, alone, spreads, 0..) |choice, own, spread, number| {
+        const draw: f32 = character_rng.normal(f32, @intCast(7 * width + number));
+        try expectEqual(own + spread * draw, choice);
+    }
+    learner.exploreChoice(.first_decision, character_rng, 7, 2, 3, &spreads, &alone, &chosen);
+    try expectEqualSlices(f32, &alone, &chosen);
+    learner.exploreChoice(.first_decision, character_rng, 5, 0, 3, &spreads, &alone, &chosen);
+    for (chosen, alone, spreads, 0..) |choice, own, spread, number| {
+        const draw: f32 = character_rng.normal(f32, @intCast(5 * width + number));
+        try expectEqual(own + spread * draw, choice);
+    }
+    learner.exploreChoice(.held_draw, character_rng, 7, 2, 3, &spreads, &alone, &chosen);
+    var largest_gap: f32 = 0;
+    for (chosen, alone, spreads, 0..) |choice, own, spread, number| {
+        const draw: f32 = character_rng.normal(f32, @intCast(5 * width + number));
+        try expectEqual(own + spread * draw, choice);
+        const later_draw: f32 = character_rng.normal(f32, @intCast(7 * width + number));
+        largest_gap = @max(largest_gap, @abs(draw - later_draw));
+    }
+    try expect(largest_gap > 0.1);
+    learner.exploreChoice(.root_h, character_rng, 7, 2, 3, &spreads, &alone, &chosen);
+    for (chosen, alone, spreads, 0..) |choice, own, spread, number| {
+        const draw: f32 = character_rng.normal(f32, @intCast(7 * width + number));
+        try expectApproxEqAbs(spread * draw / 1.7320508, choice - own, 1.0e-6);
+    }
 }
 
 test "robot_dynaflow_learner: commanded by pose, explored in the command's measure - a tracker's draws (12.6, 2b)" {
