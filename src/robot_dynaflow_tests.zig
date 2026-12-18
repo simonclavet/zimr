@@ -1346,8 +1346,9 @@ test "robot_dynaflow_learner: the chunk policy stepped as N4a's - Muon on its hi
 /// GENO's TWO CHARACTERS ON THE DANCE FOR A LEARNER (DF4's test, the critic's, the pose command's): 2 s and 5 s into
 /// the dance's 5-15 s stretch, two physics steps a decision, the limbs' stiffness in the action, each row's inertia the
 /// reference pose's (the window is walked back), the fleet commanded by `command` and its episodes `max_steps`
-/// decisions at most; a normaliser drawn at random, the root target on; the condition's sites. And the learner's
-/// options the tests start from: chunks of three decisions, two chunks a window, a small policy. Memory: the arena's.
+/// decisions at most, its bodies named (a trainer's run finds the condition's sites by them); a normaliser drawn at
+/// random, the root target on; the condition's sites. And the learner's options the tests start from: chunks of three
+/// decisions, two chunks a window, a small policy. Memory: the arena's.
 const DanceLearning = struct {
     task: *robot_geno.GenoTask,
     fleet: *track.Fleet,
@@ -1378,6 +1379,7 @@ const DanceLearning = struct {
             .limb_stiffness = true,
             .command = command,
             .max_steps = max_steps,
+            .body_names = task.imported.names,
         });
         fleet.startAt(0, 0, 120);
         fleet.startAt(1, 0, 300);
@@ -2174,6 +2176,244 @@ const HandPiece = struct {
         piece.termination_gradients[state] = slope;
     }
 };
+
+test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its policy, its next window's draws" {
+    // Two characters on Geno's dance, a small run: chunks of three, two a window, under U(0, 1). TWO ROUNDS, then the
+    // policy's file with where the run stands. ANOTHER RUN on the same fleet carries on from the bytes: its rounds,
+    // its decisions and its policy - trained and average - are the first's to the bit, and so is the count its
+    // average's warm-up goes on from. ONE MORE ROUND OF EACH: the window's flow times and masks are the same to the
+    // bit - the draws' counter was carried - and the times are not the first window's. Before it, a file WITHOUT
+    // progress - the policy's own two blocks, what another run's start file is - gives null and leaves the run as it
+    // was.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = 6,
+        .policy_hidden = 32,
+        .rows = 16,
+        .policy_rate = 1.0e-3,
+        .policy_average_decay = 0.995,
+        .policy_gradient_clip = 1,
+        .policy_element_clip = 0.1,
+        .policy_beta2 = 0.95,
+        .policy_muon = true,
+        .sigma = 0.1,
+        .filter = 0.25,
+        .stiffness_filter = 0.5,
+        .policy_discount = 0.983,
+        .clip_ratio = 3,
+        .target_step = 0.05,
+        .counts_survival = true,
+        .regression_steps = 8,
+        .root_target = true,
+        .seed = 2612,
+        .critic = false,
+        .critic_options = .{},
+    };
+    const recipe: dynaflow_trainer.Recipe = .{ .enabled = true };
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const judge_task: track.Task = robot_geno.tracking_task;
+    var first_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var second_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var first: Run = (try Run.init(
+        testing_allocator,
+        &first_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer first.deinit();
+    _ = try first.learnRound();
+    const characters: usize = learning.fleet.options.envs;
+    const first_window_times: []f32 = try arena.dupe(f32, first.chunk_learner.flow_times);
+    try expect(first_window_times.len == characters);
+    _ = try first.learnRound();
+    const file_bytes: []u8 = try first.encodePolicy(testing_allocator, 1.5);
+    defer testing_allocator.free(file_bytes);
+    var second: Run = (try Run.init(
+        testing_allocator,
+        &second_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer second.deinit();
+    // A FILE WITHOUT PROGRESS: null, the run as it was.
+    const plain_bytes: []u8 = try first.chunk_learner.policy.encodeFile(testing_allocator, .tracker);
+    defer testing_allocator.free(plain_bytes);
+    const fresh_weights: []f32 = try arena.dupe(f32, second.chunk_learner.policy.mirror);
+    const without_progress: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, plain_bytes);
+    try expect(without_progress == null);
+    try expect(second.rounds == 0 and second.decisions == 0 and second.chunk_learner.window_number == 0);
+    try expectEqualSlices(f32, fresh_weights, second.chunk_learner.policy.mirror);
+    // THE RUN's OWN FILE: carried on.
+    const carried: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, file_bytes);
+    const progress: dynaflow_trainer.Progress = carried orelse return error.TestUnexpectedResult;
+    try expect(progress.rounds == 2 and progress.training_minutes == 1.5);
+    try expect(second.rounds == first.rounds and second.decisions == first.decisions and first.rounds == 2);
+    const first_policy: *const learner.ChunkPolicy(zn_mlp) = &first.chunk_learner.policy;
+    const second_policy: *const learner.ChunkPolicy(zn_mlp) = &second.chunk_learner.policy;
+    try expectEqualSlices(f32, first_policy.mirror, second_policy.mirror);
+    try expectEqualSlices(f32, first_policy.average, second_policy.average);
+    try expect(first_policy.updatesFollowed() == 16 and second_policy.updatesFollowed() == 16);
+    try expect(second_policy.average_is_warm == first_policy.average_is_warm);
+    // ONE MORE ROUND OF EACH: the same window, drawn the same.
+    _ = try first.learnRound();
+    _ = try second.learnRound();
+    try expect(second.rounds == 3 and second.chunk_learner.window_number == first.chunk_learner.window_number);
+    try expectEqualSlices(f32, first.chunk_learner.flow_times, second.chunk_learner.flow_times);
+    try expectEqualSlices(dynaflow.SiteMask, first.chunk_learner.masks, second.chunk_learner.masks);
+    var times_moved: u32 = 0;
+    for (first_window_times, first.chunk_learner.flow_times) |first_window, third_window| {
+        times_moved += @intFromBool(first_window != third_window);
+    }
+    try expect(times_moved == characters);
+    try expect(second_policy.updatesFollowed() == 24);
+    report.print("\n  carried on: {d} rounds, {d} decisions, {d} updates; the third window's times {d:.4} {d:.4}", .{
+        second.rounds,
+        second.decisions,
+        second_policy.updatesFollowed(),
+        second.chunk_learner.flow_times[0],
+        second.chunk_learner.flow_times[1],
+    });
+}
+
+test "robot_dynaflow_trainer: a policy's file says what its rows mean - its normaliser adopted, another rule refused" {
+    // Two characters on Geno's dance, a small run; one round, its file. A SECOND RUN whose normaliser was drawn
+    // otherwise reads it: its normaliser - the very numbers its learner's rule reads - becomes the file's to the bit,
+    // and its policy the file's. A THIRD RUN, its decision filter's share another, is refused by that number's name
+    // and left as it was. And a file that does NOT say what its rows mean - the policy's own two blocks, an older
+    // file's - is read by it, its normaliser kept its own.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = 6,
+        .policy_hidden = 32,
+        .rows = 16,
+        .policy_rate = 1.0e-3,
+        .policy_average_decay = 0.995,
+        .policy_gradient_clip = 1,
+        .policy_element_clip = 0.1,
+        .policy_beta2 = 0.95,
+        .policy_muon = true,
+        .sigma = 0.1,
+        .filter = 0.25,
+        .stiffness_filter = 0.5,
+        .policy_discount = 0.983,
+        .clip_ratio = 3,
+        .target_step = 0.05,
+        .counts_survival = true,
+        .regression_steps = 8,
+        .root_target = true,
+        .seed = 2612,
+        .critic = false,
+        .critic_options = .{},
+    };
+    var other_filter: dynaflow_trainer.Shared = shared;
+    other_filter.filter = 0.3;
+    const recipe: dynaflow_trainer.Recipe = .{ .enabled = true };
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const judge_task: track.Task = robot_geno.tracking_task;
+    // The second and third runs' normalisers, drawn otherwise than the fixture's.
+    const feature_count: usize = learning.rule.normalizer.mean.len;
+    var prng: Random.DefaultPrng = .init(4071);
+    const random: Random = prng.random();
+    const other_numbers: []f32 = try arena.alloc(f32, 4 * feature_count);
+    for (other_numbers) |*number| {
+        number.* = 1 + random.float(f32);
+    }
+    const second_mean: []f32 = other_numbers[0..feature_count];
+    const second_spread: []f32 = other_numbers[feature_count..][0..feature_count];
+    const third_mean: []f32 = other_numbers[2 * feature_count ..][0..feature_count];
+    const third_spread: []f32 = other_numbers[3 * feature_count ..][0..feature_count];
+    const third_mean_before: []f32 = try arena.dupe(f32, third_mean);
+    var first_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var second_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var third_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var first: Run = (try Run.init(
+        testing_allocator,
+        &first_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer first.deinit();
+    _ = try first.learnRound();
+    const file_bytes: []u8 = try first.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(file_bytes);
+    try expect(try dynaflow_trainer.Meaning.isSaidBy(file_bytes));
+    // THE SECOND RUN: nothing differs in the rule; the file's normaliser adopted, in place.
+    var second: Run = (try Run.init(
+        testing_allocator,
+        &second_pipe,
+        model,
+        learning.fleet,
+        .{ .mean = second_mean, .spread = second_spread },
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer second.deinit();
+    try expect(try second.meaningProblem(testing_allocator, file_bytes) == null);
+    try second.readPolicy(testing_allocator, file_bytes);
+    try expect(second.chunk_learner.rule.normalizer.mean.ptr == second_mean.ptr);
+    try expectEqualSlices(f32, learning.rule.normalizer.mean, second_mean);
+    try expectEqualSlices(f32, learning.rule.normalizer.spread, second_spread);
+    try expectEqualSlices(f32, first.chunk_learner.policy.mirror, second.chunk_learner.policy.mirror);
+    // THE THIRD RUN, its filter's share another: refused by the number's name, and left as it was.
+    var third: Run = (try Run.init(
+        testing_allocator,
+        &third_pipe,
+        model,
+        learning.fleet,
+        .{ .mean = third_mean, .spread = third_spread },
+        judge_task,
+        recipe,
+        other_filter,
+    )) orelse return error.TestUnexpectedResult;
+    defer third.deinit();
+    const third_weights_before: []f32 = try arena.dupe(f32, third.chunk_learner.policy.mirror);
+    const difference: ?[]const u8 = try third.meaningProblem(testing_allocator, file_bytes);
+    try expect(difference != null);
+    try expect(startsWith(u8, difference.?, "the decision filter's share for the joints"));
+    try expectError(error.PolicyMeaningDiffers, third.readPolicy(testing_allocator, file_bytes));
+    try expectEqualSlices(f32, third_weights_before, third.chunk_learner.policy.mirror);
+    try expectEqualSlices(f32, third_mean_before, third_mean);
+    // A FILE THAT DOES NOT SAY: read, the reader's normaliser its own still.
+    const plain_bytes: []u8 = try first.chunk_learner.policy.encodeFile(testing_allocator, .tracker);
+    defer testing_allocator.free(plain_bytes);
+    try expect(!try dynaflow_trainer.Meaning.isSaidBy(plain_bytes));
+    try third.readPolicy(testing_allocator, plain_bytes);
+    try expectEqualSlices(f32, first.chunk_learner.policy.mirror, third.chunk_learner.policy.mirror);
+    try expectEqualSlices(f32, third_mean_before, third_mean);
+    report.print("\n  the file's meaning: {d} features' normaliser adopted; another run refused: {s}", .{
+        feature_count,
+        difference.?,
+    });
+}
 
 test "robot_dynaflow: T's floor - far off, a decision earns zero and its slope goes back whole (section 9)" {
     // THE TERMS. Geno on the dance, a chunk begun where it stands: its first decision's l is its distance to the

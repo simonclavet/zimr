@@ -9,10 +9,13 @@
 //!                                    policy's width, rate and slow average, the exploration, the decision's filter,
 //!                                    the discount, the clip, PODS's step, the regression's steps, the root target and
 //!                                    the seed - so that between DF8's rungs only the learner changes
-//!     THE RUN (`Run`)                the chunk learner on the trainer's fleet, a round at a time (`round`), and its
-//!                                    judgement (`judgeClip`): a judged clip from a start every second and whole from
-//!                                    its first frame - N4a's starts, N4a's task, N4a's measures - the chunk policy's
-//!                                    slow average acting through `ChunkActor`
+//!     THE RUN (`Run`)                the chunk learner on the trainer's fleet, a round at a time (`learnRound`), and
+//!                                    its judgement (`judgeClip`): a judged clip from a start every second and whole
+//!                                    from its first frame - N4a's starts, N4a's task, N4a's measures - the chunk
+//!                                    policy's slow average acting through `ChunkActor`
+//!     THE RUN's FILE                 the policy with what its rows mean (`Meaning`) and where the run stands
+//!                                    (`Progress`): what a run started again in its folder carries on from
+//!                                    (`Run.carryOn`), and another run starts from (`Run.readPolicy`)
 //!
 //! The trainer writes what a run says - its lines, its judge.csv (`robot_lab.JudgeLog`) - and reads SuperMimic's
 //! success from that file as it reads N4a's (`robot_lab.JudgeLog.superMimicSuccess`): the two runs' successes are one
@@ -28,7 +31,9 @@
 //! steps a step. The starts, the task, the fall and the measures are N4a's.
 
 const std = @import("std");
+const zm = @import("zm");
 const rbt = @import("robot");
+const kit_mlp = @import("kit_mlp.zig");
 const compute_host = @import("compute_host.zig");
 const latent = @import("robot_latent.zig");
 const track = @import("robot_track.zig");
@@ -38,6 +43,8 @@ const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 
 const Allocator = std.mem.Allocator;
+const NetworkFile = kit_mlp.NetworkFile;
+const float = zm.float;
 
 /// DYNAFLOW+ IN A SUPERTRACK RECIPE (DF8): off by default. On, the trainer trains the chunk learner
 /// (`robot_dynaflow_learner.Learner`) on the recipe's fleet in the place of SuperTrack's, every number the two share
@@ -232,12 +239,113 @@ pub const ClipJudgement = struct {
     }
 };
 
-/// DYNAFLOW+'s RUN (this file's head). Borrowed: the trainer's fleet, its model and the kit's pipe. Owned: the learner.
-/// Generic over the kit's kernel module.
 /// THE CHUNK POLICY's FILE in a run's folder (`Run.encodePolicy`), written at each judgement of the policy: the
-/// trained weights and their slow average, of the round just judged - what another run starts from.
+/// trained weights and their slow average, of the round just judged - what another run starts from - with what its
+/// rows mean (`Meaning`), and where the run stood then (`Progress`): what the run itself, started again in its
+/// folder, carries on from (`Run.carryOn`).
 pub const policy_file_name: []const u8 = "chunk_policy.znet";
 
+/// WHAT A POLICY's ROWS MEAN, kept in its file beside the weights: weights read by a run that makes its rows otherwise
+/// would act wrong without a word - their widths are the same. Four blocks:
+///
+///     `mean_block`, `spread_block`   the features' normaliser the rows were made with - ADOPTED by a reader
+///                                    (`Run.readPolicy`): a policy read under other clips reads its rows as it was
+///                                    trained to, N4a's rule for a resumed run
+///     `rule_block`                   the numbers the rows and the choices were made under (`rule_names`, then the
+///                                    condition's times ahead) - COMPARED: a reader is refused by the first that
+///                                    differs (`Run.meaningProblem`)
+///     `boxes_block`                  every joint's rotation box (`track.Fleet.rotation_boxes`) - COMPARED where the
+///                                    fleet is commanded by pose, a command being a place in them; a tracker's only
+///                                    clamp its targets
+///
+/// A file without `rule_block` was written before a file said this: it is read as the reader's own rows.
+pub const Meaning = struct {
+    pub const mean_block: []const u8 = "dynaflow_normalizer_mean";
+    pub const spread_block: []const u8 = "dynaflow_normalizer_spread";
+    pub const rule_block: []const u8 = "dynaflow_rule";
+    pub const boxes_block: []const u8 = "dynaflow_boxes";
+    /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds).
+    const rule_version: u32 = 1;
+    /// The rule's first numbers, in the block's order; the times ahead follow them.
+    const rule_names: [5][]const u8 = .{
+        "whether the root is a target",
+        "the physics steps a decision holds",
+        "the decision filter's share for the joints",
+        "the decision filter's share for the stiffnesses",
+        "the action's scale",
+    };
+    /// A box's numbers: whether the joint has one (1 or 0), then its center, its low corner and its high one - zeros
+    /// for a joint without.
+    const box_numbers: usize = 1 + 4 + 3 + 3;
+
+    /// Whether a file's bytes say what its rows mean.
+    pub fn isSaidBy(bytes: []const u8) !bool {
+        return NetworkFile.hasBlock(bytes, rule_block);
+    }
+};
+
+/// WHERE A RUN STANDS, kept in its policy's file beside the weights (the block `block_name`): the rounds it has
+/// learned, the minutes it has trained - the judgements' left out, as its lines count them - the updates its policy's
+/// average has followed, and whether that average was warm from its start (a run started from another's file). A run
+/// started again in its folder carries on from these (`Run.carryOn`): its next window draws what an uninterrupted
+/// run's would. Each number is kept an f32, whole numbers exactly up to 2^24 (`most_whole`).
+pub const Progress = struct {
+    rounds: u64,
+    training_minutes: f32,
+    updates: u32,
+    average_is_warm: bool,
+
+    const number_count: u32 = 4;
+    /// The largest whole number an f32 holds with every whole number below it.
+    const most_whole: u32 = 1 << 24;
+    pub const block_name: []const u8 = "dynaflow_progress";
+    /// The block's shape: its layout's version, and how many numbers it holds.
+    pub const shape: [2]u32 = .{ 1, number_count };
+
+    /// The block's numbers: rounds, minutes, updates, warm (1) or not (0). Null where a count is past what an f32
+    /// holds exactly.
+    fn numbers(progress: Progress) ?[number_count]f32 {
+        if (progress.rounds > most_whole or progress.updates > most_whole) {
+            return null;
+        }
+        const warm: f32 = if (progress.average_is_warm) 1 else 0;
+        const made: [number_count]f32 = .{
+            float(progress.rounds),
+            progress.training_minutes,
+            float(progress.updates),
+            warm,
+        };
+        return made;
+    }
+
+    /// The progress a block's numbers say; null where one is not finite, below zero, or not whole where it counts.
+    fn fromNumbers(block: [number_count]f32) ?Progress {
+        if (!robot_critic.allFinite(&block)) {
+            return null;
+        }
+        const rounds: f32 = block[0];
+        const minutes: f32 = block[1];
+        const updates: f32 = block[2];
+        const warm: f32 = block[3];
+        const most: f32 = float(most_whole);
+        const counts_whole: bool = rounds == @floor(rounds) and updates == @floor(updates);
+        const counts_in_range: bool = rounds >= 0 and rounds <= most and updates >= 0 and updates <= most;
+        const rest_in_range: bool = minutes >= 0 and (warm == 0 or warm == 1);
+        if (!counts_whole or !counts_in_range or !rest_in_range) {
+            return null;
+        }
+        const progress: Progress = .{
+            .rounds = @trunc(rounds),
+            .training_minutes = minutes,
+            .updates = @trunc(updates),
+            .average_is_warm = warm == 1,
+        };
+        return progress;
+    }
+};
+
+/// DYNAFLOW+'s RUN (this file's head). Borrowed: the trainer's fleet, its model and the kit's pipe. Owned: the learner.
+/// Generic over the kit's kernel module.
 pub fn Run(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -305,24 +413,230 @@ pub fn Run(comptime M: type) type {
             return chunk_learner.window.options.decisions * chunk_learner.fleet.options.envs;
         }
 
-        /// THE CHUNK POLICY AS A FILE's BYTES (`robot_dynaflow_learner.ChunkPolicy.encodeFile`), commanding as the
-        /// run's fleet does - what the trainer writes at each judgement (`policy_file_name`). Memory: with `gpa`, the
-        /// caller's.
-        pub fn encodePolicy(self: *const Self, gpa: Allocator) ![]u8 {
+        /// THE CHUNK POLICY AS A FILE's BYTES, commanding as the run's fleet does, with where the run stands
+        /// (`Progress`; `training_minutes` the trainer's clock) - what the trainer writes at each judgement
+        /// (`policy_file_name`): the policy's two blocks (`robot_dynaflow_learner.ChunkPolicy.fileBlocks`), which
+        /// another run starts from (`readPolicy`), and the progress, which this run carries on from (`carryOn`).
+        /// Memory: with `gpa`, the caller's.
+        pub fn encodePolicy(
+            self: *const Self,
+            gpa: Allocator,
+            training_minutes: f32,
+        ) ![]u8 {
             const chunk_learner: *const Learner = self.chunk_learner;
-            return chunk_learner.policy.encodeFile(gpa, chunk_learner.fleet.options.command);
+            const policy_shape: [8]u32 = chunk_learner.policy.fileShape(chunk_learner.fleet.options.command);
+            const policy_blocks: [2]NetworkFile.Block = chunk_learner.policy.fileBlocks(&policy_shape);
+            const progress: Progress = .{
+                .rounds = self.rounds,
+                .training_minutes = training_minutes,
+                .updates = chunk_learner.policy.updatesFollowed(),
+                .average_is_warm = chunk_learner.policy.average_is_warm,
+            };
+            const progress_numbers: [Progress.number_count]f32 = progress.numbers() orelse {
+                return error.ProgressPastAnF32;
+            };
+            const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
+            const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
+            const rule_numbers: []f32 = try self.ruleNumbers(gpa);
+            defer gpa.free(rule_numbers);
+            const rule_shape: [2]u32 = self.ruleShape();
+            const box_numbers: []f32 = try self.boxNumbers(gpa);
+            defer gpa.free(box_numbers);
+            const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
+            const blocks: [7]NetworkFile.Block = .{
+                policy_blocks[0],
+                policy_blocks[1],
+                .{ .name = Progress.block_name, .shape = &Progress.shape, .numbers = &progress_numbers },
+                .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
+                .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
+                .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
+                .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
+            };
+            return NetworkFile.encode(gpa, &blocks);
+        }
+
+        /// THE RULE's NUMBERS, as the file keeps them (`Meaning.rule_names`, then the condition's times ahead): what
+        /// this run makes its rows and plays its choices under. Memory: `gpa`'s, the caller's.
+        fn ruleNumbers(self: *const Self, gpa: Allocator) ![]f32 {
+            const chunk_learner: *const Learner = self.chunk_learner;
+            const options: *const learner.Options = &chunk_learner.options;
+            const root_target: f32 = if (chunk_learner.rule.root_target) 1 else 0;
+            const named: [Meaning.rule_names.len]f32 = .{
+                root_target,
+                float(chunk_learner.rule.decision_steps),
+                options.filter,
+                options.stiffness_filter,
+                chunk_learner.fleet.options.action_scale,
+            };
+            const numbers: []f32 = try gpa.alloc(f32, named.len + options.times_ahead.len);
+            @memcpy(numbers[0..named.len], &named);
+            for (numbers[named.len..], options.times_ahead) |*number, ahead| {
+                number.* = float(ahead);
+            }
+            return numbers;
+        }
+
+        /// The rule block's shape: its layout's version, and how many times ahead the condition looks.
+        fn ruleShape(self: *const Self) [2]u32 {
+            const times_ahead: usize = self.chunk_learner.options.times_ahead.len;
+            const shape: [2]u32 = .{ Meaning.rule_version, @intCast(times_ahead) };
+            return shape;
+        }
+
+        /// EVERY JOINT's ROTATION BOX AS NUMBERS (`Meaning.box_numbers` a joint), the fleet's. Memory: `gpa`'s, the
+        /// caller's.
+        fn boxNumbers(self: *const Self, gpa: Allocator) ![]f32 {
+            const boxes: []const ?rbt.RotationBox = self.chunk_learner.fleet.rotation_boxes;
+            const numbers: []f32 = try gpa.alloc(f32, boxes.len * Meaning.box_numbers);
+            @memset(numbers, 0);
+            for (boxes, 0..) |maybe_box, joint| {
+                const box: rbt.RotationBox = maybe_box orelse continue;
+                const center: [4]f32 = box.center;
+                const low: [4]f32 = box.low;
+                const high: [4]f32 = box.high;
+                const joint_numbers: []f32 = numbers[joint * Meaning.box_numbers ..][0..Meaning.box_numbers];
+                joint_numbers[0] = 1;
+                @memcpy(joint_numbers[1..5], &center);
+                @memcpy(joint_numbers[5..8], low[0..3]);
+                @memcpy(joint_numbers[8..11], high[0..3]);
+            }
+            return numbers;
+        }
+
+        /// WHY A FILE's POLICY IS NOT THIS RUN's TO READ, where its rows were made otherwise (`Meaning`): the first
+        /// of the rule's numbers that differs, by its name; a normaliser of another count of features; commanded by
+        /// pose, rotation boxes that are not the fleet's. Null where nothing differs - and for a file that does not
+        /// say what its rows mean (`Meaning.isSaidBy`), which is read as this run's own. Memory: `gpa` holds the
+        /// numbers compared, freed before the return.
+        pub fn meaningProblem(
+            self: *const Self,
+            gpa: Allocator,
+            bytes: []const u8,
+        ) !?[]const u8 {
+            const chunk_learner: *const Learner = self.chunk_learner;
+            if (!try Meaning.isSaidBy(bytes)) {
+                return null;
+            }
+            const own_rule: []f32 = try self.ruleNumbers(gpa);
+            defer gpa.free(own_rule);
+            const file_rule: []f32 = try gpa.alloc(f32, own_rule.len);
+            defer gpa.free(file_rule);
+            const rule_shape: [2]u32 = self.ruleShape();
+            NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, file_rule) catch |err| switch (err) {
+                error.BlockShapeDiffers => return "the rule's layout, or how many times ahead its condition looks",
+                else => return err,
+            };
+            for (own_rule, file_rule, 0..) |own, stored, index| {
+                if (own == stored) {
+                    continue;
+                }
+                const is_named: bool = index < Meaning.rule_names.len;
+                return if (is_named) Meaning.rule_names[index] else "the condition's times ahead";
+            }
+            const feature_count: usize = chunk_learner.rule.normalizer.mean.len;
+            const normalizer_shape: [1]u32 = .{@intCast(feature_count)};
+            const mean_count: usize =
+                NetworkFile.blockNumberCount(bytes, Meaning.mean_block, &normalizer_shape) catch |err| switch (err) {
+                    error.BlockShapeDiffers, error.BlockMissing => return "its features' normaliser",
+                    else => return err,
+                };
+            if (mean_count != feature_count) {
+                return "its features' normaliser";
+            }
+            if (chunk_learner.fleet.options.command != .pose) {
+                return null;
+            }
+            const own_boxes: []f32 = try self.boxNumbers(gpa);
+            defer gpa.free(own_boxes);
+            const file_boxes: []f32 = try gpa.alloc(f32, own_boxes.len);
+            defer gpa.free(file_boxes);
+            const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
+            NetworkFile.readBlock(bytes, Meaning.boxes_block, &boxes_shape, file_boxes) catch |err| switch (err) {
+                error.BlockShapeDiffers, error.BlockMissing => return "the joints' rotation boxes",
+                else => return err,
+            };
+            for (own_boxes, file_boxes) |own, stored| {
+                if (own != stored) {
+                    return "the joints' rotation boxes - a pose command is a place in them, and the file's were " ++
+                        "measured on other clips";
+                }
+            }
+            return null;
+        }
+
+        /// THE RUN CARRIED ON FROM ITS OWN FILE (`encodePolicy`'s bytes, as the run's folder holds them): the policy -
+        /// trained weights and average - the file's (`readPolicy`), the rounds and decisions counted on from the
+        /// file's, the average's warm-up from its updates, and the learner's window counter put at the rounds - the
+        /// counter of every draw, so the next window draws what an uninterrupted run's would. Returns where the run
+        /// stood; NULL FOR A FILE WITHOUT PROGRESS - another run's start file, or one written before a run could be
+        /// carried on - the run left as it was. Everything is read and checked before anything is written: a refused
+        /// file leaves the run as it was too.
+        ///
+        /// NOT CARRIED: the optimiser's moments (the kit's step count starts at zero: Adam's bias correction begins
+        /// again, Muon's momentum empty); the fleet's episodes (every character where the caller's fleet has it - on
+        /// its reference, in a fresh process); the critic's weights - a run with the critic on is refused
+        /// (`error.CriticNotCarried`) until they are a block of the file. Memory: `gpa` holds the file's numbers
+        /// while they are checked.
+        pub fn carryOn(self: *Self, gpa: Allocator, bytes: []const u8) !?Progress {
+            const chunk_learner: *Learner = self.chunk_learner;
+            const has_progress: bool = try NetworkFile.hasBlock(bytes, Progress.block_name);
+            if (!has_progress) {
+                return null;
+            }
+            var progress_numbers: [Progress.number_count]f32 = undefined;
+            try NetworkFile.readBlock(bytes, Progress.block_name, &Progress.shape, &progress_numbers);
+            const progress: Progress = Progress.fromNumbers(progress_numbers) orelse {
+                return error.ProgressNotWhole;
+            };
+            if (chunk_learner.critic != null) {
+                return error.CriticNotCarried;
+            }
+            try self.readPolicy(gpa, bytes);
+            chunk_learner.policy.average_is_warm = progress.average_is_warm;
+            chunk_learner.policy.carried_updates = progress.updates;
+            chunk_learner.window_number = @intCast(progress.rounds);
+            self.rounds = progress.rounds;
+            self.decisions = progress.rounds * self.decisionsARound();
+            return progress;
         }
 
         /// START FROM A CHUNK POLICY's FILE (`encodePolicy`'s bytes, of this run or another;
-        /// `robot_dynaflow_learner.ChunkPolicy.readFile`), commanding as the run's fleet does. A refused file leaves
-        /// the policy as it was. Memory: `gpa` holds the file's numbers while they are checked.
+        /// `robot_dynaflow_learner.ChunkPolicy.readFile`), commanding as the run's fleet does. Where the file says
+        /// what its rows mean (`Meaning`): a file whose rows were made otherwise is refused
+        /// (`error.PolicyMeaningDiffers`; `meaningProblem` says by what), and THE FILE's NORMALISER IS ADOPTED - copied
+        /// into the run's own, which the learner, its terms and the judge's actors all read - so the policy reads its
+        /// rows as it was trained to. Everything is read and checked before anything is written: a refused file
+        /// leaves the run as it was. Memory: `gpa` holds the file's numbers while they are checked.
         pub fn readPolicy(self: *Self, gpa: Allocator, bytes: []const u8) !void {
             const chunk_learner: *Learner = self.chunk_learner;
+            const difference: ?[]const u8 = try self.meaningProblem(gpa, bytes);
+            if (difference != null) {
+                return error.PolicyMeaningDiffers;
+            }
+            const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
+            const adopts: bool = try Meaning.isSaidBy(bytes);
+            const file_mean: []f32 = try gpa.alloc(f32, normalizer.mean.len);
+            defer gpa.free(file_mean);
+            const file_spread: []f32 = try gpa.alloc(f32, normalizer.spread.len);
+            defer gpa.free(file_spread);
+            if (adopts) {
+                const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
+                try NetworkFile.readBlock(bytes, Meaning.mean_block, &normalizer_shape, file_mean);
+                try NetworkFile.readBlock(bytes, Meaning.spread_block, &normalizer_shape, file_spread);
+                const usable: bool = robot_critic.allFinite(file_mean) and robot_critic.allFinite(file_spread);
+                if (!usable) {
+                    return error.PolicyMeaningNotFinite;
+                }
+            }
             try chunk_learner.policy.readFile(gpa, bytes, chunk_learner.fleet.options.command);
+            if (adopts) {
+                @memcpy(normalizer.mean, file_mean);
+                @memcpy(normalizer.spread, file_spread);
+            }
         }
 
         /// ONE ROUND (`robot_dynaflow_learner.Learner.learnRound`), counted.
-        pub fn round(self: *Self) !learner.RoundMeasures {
+        pub fn learnRound(self: *Self) !learner.RoundMeasures {
             const measures: learner.RoundMeasures = try self.chunk_learner.learnRound();
             self.rounds += 1;
             self.decisions += self.decisionsARound();

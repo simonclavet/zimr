@@ -1063,22 +1063,51 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 
   WHERE G1 STANDS. The bar: N4a's success by round 432 (the control reached it at 288). At equal rounds, the
   starts' return and their falls of 60:
-                                        round 48      96            192
-      01  N4a's control                 0.519  38     0.581  23     0.898   3
-      02  rung 2 (H = 1), plain Adam    0.291  46     0.417  38     0.563  21
-      03  rung 3 (H = 3), plain Adam    0.308  50     0.357  45     0.418  37
+                                        round 48      96            144           192
+      01  N4a's control                 0.519  38     0.581  23     0.751  11     0.898   3
+      02  rung 2 (H = 1), plain Adam    0.291  46     0.417  38     0.486  29     0.563  21
+      03  rung 3 (H = 3), plain Adam    0.308  50     0.357  45     0.366  43     0.418  37
       12  rung 3 on N4a's step          0.314  49     0.347  46
       14  12, half the times tracking   0.302  51     0.379  36
       15  12, half the exploration      0.304  46     0.407  36
       11  12, a flow time a chunk       0.286  46     0.349  48
+      18  12, T's floor on              0.289  51     0.355  42
+      19  12, every time tracking       0.383  44     0.420  35     0.532  25
+      20  19 at H = 1                   0.358  43     0.592  20     0.593  21
   RUNG 2 LAGS THE CONTROL BY MORE THAN TWICE WHAT RUNG 3 LAGS RUNG 2 (0.898, 0.563, 0.418 at round 192): most of the
-  lag is not the chunk's. It is something DynaFlow+'s learner has at H = 1 already - the flow time's spread (under
-  U(0, 1) one window in twenty trains where the judge plays), the objective (beta - l, squared, where N4a's is
-  SuperMimic's kernels), the row it reads - or a fault. Turn 1's runs read these apart BEFORE G1 is attempted.
-  Both one-switch runs lead 12 at round 96 and neither at 48; the play-time loop is not the cost (09: 0.251 against
-  10's 0.314 - a policy trained on whole chunks is not rescued by replanning; it says nothing of training).
+  lag is not the chunk's alone. THE LADDER (18, 19, 20; the journal's entry "THE LADDER READ") READS IT APART:
+    THE FLOW TIME's SPREAD IS THE LARGEST COST FOUND. With every window drawn where the judge plays, the learner
+      leads its U(0, 1) twin at every judgement past the first, at both chunk lengths: at H = 1, 0.592 and 0.593
+      against 0.417 and 0.486 (20 against 02, rounds 96 and 144); at H = 3, 0.420 and 0.532 against 0.347 (12)
+      and 0.366 (03). A share of one half (14) buys back half of it at H = 3 by round 96.
+    THE CHUNK COSTS A TRACKER 0.17 AT ROUND 96 AND 0.06 AT 144 (19 against 20: 0.420 and 0.532 against 0.592 and
+      0.593; level at round 48): a cost, of a size one judgement does not fix.
+    EVEN AT H = 1 AND ONLY TRACKING, THE LEARNER IS NOT YET THE CONTROL: level with it at round 96 (0.592 against
+      0.581 - the rule written before the run, within 0.05 there, is met) and 0.16 behind it at 48 and at 144.
+      The control's curve is flat from 48 to 96 and then jumps a clip at a time (the dance by 144, the get-up by
+      192); 20's is the same curve some 24 to 48 rounds late - a slower start, then the control's pace - or a
+      plateau. ROUND 192 TELLS THEM APART, its rule written before it is read (the control: 0.898; its round 144:
+      0.751): 0.848 or more, 20 keeps the pace; 0.70 to 0.848, it is the control a judgement late - 48 rounds,
+      which G1's 432 can afford (the control's success came at 288), and the objective's switch is not built
+      now; under 0.70, a plateau - the cost is in what still differs from N4a's, and
+      `dynaflow.objective = .kernels` (the chunk's measure not installed, so the window earns the fleet's own
+      SuperMimic term) is built first.
+    T's FLOOR changes nothing these rounds measure (18: 0.025 behind 12 at round 48, 0.008 ahead at 96): by 1a's
+      rule it stays on, the guard it is.
+    THE CURVES JUMP A CLIP AT A TIME, so two runs' order at one round is not their order at the next (19 against
+      20: level, 0.17 apart, 0.06 apart). A rule that reads ONE judgement within 0.05 - as 20's did - is read
+      again at the next judgement before anything is built on it; 21's and 22's rules below read two.
+  SO G1's ATTEMPT WAITS FOR TWO ANSWERS: 20 at round 192 (above), and what in the chunk costs a tracker (21, 22
+  below). The spread is a dial (the tracking share); the chunk is not yet one. The play-time loop is not the cost
+  (09: 0.251 against 10's 0.314 - a policy trained on whole chunks is not rescued by replanning; it says nothing
+  of training).
 
   TURN 0 - THE REVIEW (done, Dec 18): its two refusals, the round's terms read apart, runs 14 and 15 (the journal).
+
+  AS TURN 1 STANDS (Dec 18, 03:10): 1a, 1b and 1c BUILT, checked, mutated, run for real, pushed. 1d (N3a's servo
+  row) begun after them - nablamimic's journal has it first. The ladder's 18, 19 and 20 read through round 144,
+  19 and 20 running on to 192; 17 not run (20 against 02 answers it nearly); 21 and 22 started at 03:00; 16 not
+  begun - it waits for them.
 
   TURN 1 - T's FLOOR; A RUN THAT SURVIVES ITS CONTAINER; A FILE THAT SAYS WHAT IT IS (R3, R6, R4).
     1a T's FLOOR (section 9's guard, never built; turn 0's measure: 7 to 8% of a fresh run's decisions earn below
@@ -1114,6 +1143,10 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        policy (trained and average) the first's to the bit; one more round of each, the window's flow times the
        same to the bit; a file without progress gives null and leaves the run as it was. MUTATION: the window's
        number not set.
+       BUILT Dec 18 (the journal's "THE RUN CARRIED ON"), with two things the design above lacked: the average's
+       updates and whether it began warm are progress too (`Progress.updates`, `average_is_warm`;
+       `ChunkPolicy.carried_updates` - else a carried-on average warms up again from one), and a carried-on run
+       whose rounds are already the recipe's says "finished already" and writes nothing.
     1c THE FILE's MEANING. Three more blocks: "normalizer" (the features' mean and spread), "rule" (the root
        target, the decision's steps, the two filter shares, the action's scale, the times ahead), and, commanded
        by pose, "boxes" (every ball's rotation box). On reading: the rule's numbers compared, a refusal naming the
@@ -1122,6 +1155,11 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        they differ. CHECK: a file read by a learner whose normaliser was drawn otherwise - the reader's becomes the
        file's to the bit, and its policy acts on one state as the writer's, to the bit; a file of another decision
        rate refused, the reader untouched. MUTATION: the normaliser left the reader's.
+       BUILT Dec 18 (the journal's "THE FILE's MEANING"): `dynaflow_trainer.Meaning` - four blocks (the
+       normaliser's mean and its spread apart), `Run.meaningProblem` the refusal's reason by name. THE CHECK AS
+       RUN compares the reader's normaliser and its weights with the writer's, to the bit - not one state acted
+       on by both; the refused reader is one of another FILTER SHARE (a decision rate changes the window's shape
+       and is refused earlier, by the recipe).
     1d N3a: THE SERVO's ROW FINISHED (12.5's map; nablamimic's journal first). robot.zig: the errors backwards a
        joint at a time (`servoTorquesBackward`'s last loop, `ballErrorBackward` in it), `applyActionBackward`'s
        joint and `poseCommandTargetsBackward`'s - each a function of one joint's lanes, the loops calling them,
@@ -1141,6 +1179,26 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        16  G1's ATTEMPT, once the ladder is read, on 1b's trainer, carried on turn after turn to round 432: rung
            3 with every switch that the ladder and 14, 15 and 18 favour - as it stands, half the flow times
            tracking, the exploration halved, the floor on.
+       READ (Dec 18; "WHERE G1 STANDS" above has the numbers): 18 - the floor stays. 20 - within 0.05 of the
+       control at round 96, and 0.16 behind it at 48 and at 144: round 192 decides, by the rule above. 19 - the
+       chunk costs a tracker 0.17 at round 96 and 0.06 at 144. 17 - not run.
+       THE NEXT RUNGS, each ONE SWITCH FROM 19 (H = 3, every flow time tracking, unfloored as 19 ran), started
+       Dec 18 at 03:00 on 1c's trainer, READ ON THE MEAN OF ROUNDS 96 AND 144 on the starts - 19's is 0.476, 20's
+       0.593, HALFWAY 0.534 (round 144 by carrying the run on, if its turn ends first):
+       21  THE EXPLORATION HALVED (sigma 0.05). A chunk's second and third choices are explored as its first is,
+           and the policy reads the state again only when the chunk is over: what it regresses toward at those
+           choices depends on noise it never sees. 15 was the largest one-switch gain under U(0, 1) (0.407 against
+           12's 0.347). PAST HALFWAY (0.534 or more): the chunk's cost is mostly the exploration carried open
+           loop, and the learner's exploration becomes a chunk's own - tried in this order, one switch a run:
+           its first decision alone explored; one draw held over the chunk; sigma over the chunk's root H. SHORT
+           OF HALFWAY: the exploration is not most of it, and 16 keeps N4a's sigma unless 21 leads 19 at both.
+       22  H = 2. PAST HALFWAY: two decisions keep most of H = 1's pace, and G1 is attempted at H = 2 (D4's
+           "revisable"; "WHAT ENDS THE WORK ON G1" names it first). SHORT OF IT: the first open-loop decision is
+           what costs, whatever the chunk's length - then what is left is how a chunk is TRAINED (a chunk
+           replanned at every decision in training, its first choice played: three times the look-ahead's
+           physics, and D6's "every chunk" Simon's to change), not run without him.
+       16  AFTER THEM: rung 3 - or rung "2 decisions" if 22 says so - with half the flow times tracking, the floor
+           on, and the exploration 21 favours.
 
   TURN 2 - THE POSE COMMAND MADE RIGHT (R1, R5): what generation stands on (5.3a).
     2a THE JUDGE's RANGES. robot_track.zig (shared, by addition): `Fleet.Options.rotation_boxes`, another fleet's
@@ -1157,10 +1215,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        round commanded by pose beside one as a tracker on the same draws - each joint number's exploration the
        tracker's times the reach over its range's half width, a stiffness's the tracker's own. MUTATION: every
        number at sigma.
-    2c N3a: THE TREE PASSES, each loop body a function of one body's step, the passes calling them in the model's
-       order - `treeGeometryBackward`, `inverseDynamicsBackward`, `bodyStatesBackward` (12.5: one invocation a
-       world, robot.zig's own order). With them N3a is done but for the two solves, which are a world's already.
-    RUNS: 06 (rung 3 by pose) to round 96 beside 12 - what the pose command costs the chunk learner; 16 carried on.
+    2c N3a (turn 3's now - turn 2's N3 piece is 1d, the servo's row): THE TREE PASSES, each loop body a function of
+       one body's step, the passes calling them in the model's order - `treeGeometryBackward`,
+       `inverseDynamicsBackward`, `bodyStatesBackward` (12.5: one invocation a world, robot.zig's own order). With
+       them N3a is done but for the two solves, which are a world's already.
+    RUNS: 21 and 22 carried on to round 144 (the ladder's next rungs, above); 16 after them, carried on turn after
+       turn; 06 (rung 3 by pose) once 2a and 2b stand, to round 144 beside 12 carried as far - what the pose
+       command costs the chunk learner. The container has 4 cores: three runs at once take 0.4 minutes a round
+       each, four 0.5, so a turn holds two runs to round 144 beside its building, not four.
 
   TURN 3 - GENERATION READ, BEFORE ITS NIGHT (DF9's instrument; G2's first numbers).
     3a `dynaflow.judge_generation` (a recipe's switch; refused unless commanded by pose). At each judgement, after
@@ -1932,3 +1994,88 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   THE LADDER (12.6, turn 1's runs, written there with what each answer leads to): 18 (12 floored), 20 (H = 1,
   every flow time in [0.95, 1) - the learner asked only to track, as N4a's is), 19 (the same at H = 3) started
   together at 02:08 on the floored trainer; 17 (H = 1 under U(0, 1), on N4a's step) after them.
+- Dec 18, 03:00: THE LADDER READ; THE RUN CARRIED ON; THE FILE's MEANING (12.6's turn 1: its runs, 1b, 1c).
+  THE LADDER READ, on the 60 starts (the return, the falls), each run one process from its start:
+      round   01 control   12 H=3 U(0,1)   18 12 floored   19 H=3 tracking   20 H=1 tracking   02 H=1 U(0,1)
+       48     0.519  38    0.314  49       0.289  51       0.383  44         0.358  43         0.291  46
+       96     0.581  23    0.347  46       0.355  42       0.420  35         0.592  20         0.417  38
+      144     0.751  11                                    0.532  25         0.593  21         0.486  29
+  (19 and 20 draw every window's flow time in [0.95, 1), where the judge plays: trackers only, diagnostics. 02 ran on
+  the kit's plain Adam; N4a's step changed nothing at H = 3.)
+  (1) 20 - DynaFlow+'s learner at H = 1, asked what N4a's is asked - STANDS AT ROUND 96 WHERE THE CONTROL DOES
+  (0.592 against 0.581; 20 falls against 23), AND AT NO OTHER ROUND SO FAR: 0.16 behind at round 48 (0.358 against
+  0.519) and at 144 (0.593 against 0.751, 21 falls against 11). 12.6's rule (within 0.05 at round 96) is met; this
+  entry first read it as "the machinery keeps the control's pace", and round 144 does not bear that out. The
+  control is flat from 48 to 96 and then jumps a clip at a time - the dance by 144 (0.467 to 0.848), the get-up by
+  192 (0.462 to 0.874); 20's dance is at 0.622 at round 144 and its get-up at 0.316. Its curve is the control's
+  some 24 to 48 rounds late, or a plateau: ROUND 192 says which, by a rule written in 12.6 before it is read.
+  (2) THE CHUNK COSTS A TRACKER 0.17 AT ROUND 96 AND 0.06 AT 144: 19 against 20, 0.420 against 0.592 (35 falls
+  against 20), then 0.532 against 0.593 (25 against 21) - and nothing at round 48 (0.383 against 0.358). From 48 to
+  96 the chunked tracker gained 0.04 and the per-decision one 0.23; from 96 to 144, 0.11 and nothing. A cost, of a
+  size one judgement does not fix.
+  (3) THE SPREAD IS THE LARGEST COST FOUND, and the steadiest: every window tracking, the learner leads its U(0, 1)
+  twin at rounds 96 and 144 at both chunk lengths - 0.592 and 0.593 against 0.417 and 0.486 at H = 1 (02), 0.420 and
+  0.532 against 0.347 (12) and 0.366 (03) at H = 3. Half the times tracking (14: 0.379 at round 96) buys back half
+  of it at H = 3.
+  (5) THE CURVES JUMP A CLIP AT A TIME - the control's dance between 96 and 144, its get-up between 144 and 192 -
+  so two runs' order at one round is not their order at the next, and a threshold of 0.05 read at ONE judgement
+  decides less than 12.6 took it to: its rule for 20 was met at round 96 and not borne out at 144. The rules for
+  21 and 22 read the mean of two judgements; 20's verdict waits for round 192, by a rule written before it.
+  (4) T's FLOOR: 18 against 12, 0.025 behind at round 48 and 0.008 ahead at 96; 51 and 42 falls against 49 and 46.
+  Within 0.05 at both: THE FLOOR STAYS ON (1a's rule) - it changes nothing these rounds measure, and it is the guard
+  section 9 asks for. 18 was stopped at round 97, its question answered; 17 was not run.
+  WHAT IT CHANGES. The night's runs before the ladder all looked for the lag in the chunk, and the larger part of
+  it is the spread's - a dial, the tracking share. A part IS the chunk's, 0.06 to 0.17 so far, and no switch tried
+  removes it; and the H = 1 tracker itself trails the control at two judgements of three. So G1's attempt (16)
+  waits. THE NEXT RUNGS (12.6, written there with what each answer leads to; their recipes kept): 21 - 19 with
+  the exploration halved (is the cost the noise of a chunk's later choices, which the policy never sees?) - and 22 -
+  19 at H = 2 (does the cost grow with H, or fall off a step at the first open-loop decision?).
+  THE RUN CARRIED ON (1b; R6). robot_dynaflow_learner.zig: `ChunkPolicy.fileBlocks` (the two blocks `encodeFile`
+  writes, so a caller adds its own), `carried_updates` and `updatesFollowed` - the average's warm-up counts the
+  updates of the run it carries on, not this process's. robot_dynaflow_trainer.zig: `Progress` (the rounds, the
+  training minutes, the average's updates, whether it began warm - four numbers of a block "dynaflow_progress",
+  each checked whole and in an f32's exact range on reading); `Run.encodePolicy(gpa, training_minutes)` writes it
+  beside the policy; `Run.carryOn(gpa, bytes)` - null for a file without it, the run untouched; else the policy
+  read, the rounds and decisions counted on, and the learner's `window_number` put at the rounds: the counter of
+  every draw. A run with the critic on is refused (`error.CriticNotCarried`) until its weights are a block.
+  `Run.round` is `Run.learnRound` now (the lint's reserved-math-names, once the file imports zm).
+  tools/geno_trainer.zig, in DynaFlow+'s own functions (`runDynaFlow`, `judgeDynaFlow`, `startChunkPolicyFromFile`)
+  and three new ones beside them (`carryDynaFlowOn`, `readDynaFlowLogsBack`, `appendJudgementsThrough`): a folder
+  whose `chunk_policy.znet` holds progress is carried on - no judgement at its start, judge.csv read back through
+  the file's round, the minutes counted on, `start_from` read at a first start only; a policy file there WITHOUT
+  progress is refused by name ("Move it away to start this run over"); a run whose rounds are the recipe's already
+  says "finished already" and writes nothing. NOT CARRIED, said in the run's first line: the optimiser's moments,
+  the fleet's episodes - so a carried-on run is not, round for round, the run left alone.
+  CHECKED: two `Run`s on one fleet, each on its own CPU pipe - a file without progress gives null; carried on, the
+  second's rounds, decisions, weights and average are the first's to the bit, its average has followed 16 updates
+  and then 24; one more round of each - the window's flow times and masks the same to the bit, and not the first
+  window's. MUTATED, red: the window's number not set. FOR REAL (the folder `probe_carry`, 32 characters): 2
+  rounds, judged at 0 and 2; the recipe's rounds raised to 4 - "carried on from round 2", rounds 3 and 4 with the
+  decisions counted on, judged at 4, judge.csv's rows 0, 2, 4; started again - "finished already, at round 4 of 4";
+  12's old policy file in a fresh folder - refused by name, exit 1, nothing written.
+  A SKIPPED TEST IS NOT A CHECK: the first green of that test was a skip - the fixture's fleet had no body names,
+  `Run.init` found no site and returned null, and the test returned `error.SkipZigTest` with nothing printed. The
+  fixture's fleet has the names now, a null `Run.init` there is an error, and the test says a line.
+  THE FILE's MEANING (1c; R4). `dynaflow_trainer.Meaning`: four more blocks in the policy's file - the features'
+  normaliser (its mean, its spread), the rule's numbers (whether the root is a target, the physics steps a decision
+  holds, the two filter shares, the action's scale, then the condition's times ahead; the block's shape says the
+  layout's version) and every joint's rotation box. `Run.meaningProblem(gpa, bytes)` says why a file is not this
+  run's to read - the first rule number that differs, by its name; a normaliser of another count; commanded by
+  pose, boxes that are not the fleet's - and null for a file that says nothing of its rows (one written before
+  today), which is read as the reader's own. `Run.readPolicy` refuses on it (`error.PolicyMeaningDiffers`) and
+  ADOPTS THE FILE's NORMALISER: copied into the run's own slices, which the learner's rule, its terms and the
+  judge's actors all hold - one copy reaches them all. Everything is read and checked before anything is written.
+  The trainer says the reason at a start file and at a carry-on ("made under other settings than this recipe's -
+  the decision filter's share for the joints").
+  CHECKED: three `Run`s on one fleet - the second, its normaliser drawn otherwise, reads the first's file: its 387
+  features' mean and spread become the file's to the bit, in the slices it was given, and its weights the file's;
+  the third, its filter's share 0.3 where the file's is 0.25, is refused by that number's name and left as it was;
+  a file of the policy's two blocks alone is read by it, its normaliser kept. MUTATED, red: the normaliser left
+  the reader's. FOR REAL: `probe_carry` (its file written before the meaning) carried on from round 4 to 6 by the
+  new trainer; then the recipe's `filter` put at 0.3 - refused by name, exit 1, the folder's files untouched.
+  NOT CHECKED: one state acted on by reader and writer (12.6's check as first written) - the weights and the
+  normaliser compared instead; and the boxes' comparison, which only a pose-commanded run reaches (turn 2).
+  ALSO: the doc comment of `Run` had drifted above `policy_file_name` since the file's first commit - moved back.
+  The whole DynaFlow+ root green, the lint clean; the fast tier green but for jobs.zig's "natively, jobs in lent
+  globals run on a thread" - a timing test that fails under the runs' load (three trainers on 4 cores) and passes
+  run alone, as it did before this change.

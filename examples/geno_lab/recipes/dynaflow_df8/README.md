@@ -11,6 +11,14 @@ Run one: `geno_trainer --run=<folder>` (built by `zbuild geno-trainer -Dtrainer-
 with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` and `--skip-kernel-check`). A `stop` file in the
 folder ends a run gracefully, with a final judgement.
 
+A RUN STARTED AGAIN IN ITS FOLDER CARRIES ON (Dec 18) from its last judgement: `chunk_policy.znet`, written at each
+judgement, holds the policy, where the run stood (its rounds, its minutes, its average's updates) and what its rows
+mean (the features' normaliser, the rule's numbers, the rotation boxes). The next window draws what an uninterrupted
+run's would. NOT carried: the optimiser's moments, and the fleet's episodes (every character starts on its
+reference) - so a run carried on is not, round for round, the run left alone. A recipe changed since in what the rows
+mean is refused by the number that differs; a policy file from before a run could be carried on is refused by name
+(move it away to start over). The runs in the table below were each one process, start to end.
+
 ## How a run is read
 
 A judgement writes two kinds of rows a clip into `judge.csv`: a row of MANY STARTS along the clip (20 for the dance,
@@ -34,20 +42,40 @@ the return, then the falls of 60.
 | `11_dynaflow_h3_time_per_chunk` | 12 with a flow time a chunk | 0.286 46 | 0.349 48 | | | | | |
 | `14_dynaflow_h3_tracking_share` | 12 with half the flow times in [0.95, 1) | 0.302 51 | 0.379 36 | | | | | |
 | `15_dynaflow_h3_half_exploration` | 12 with the exploration's sigma 0.05 | 0.304 46 | 0.407 36 | | | | | |
-| `18_dynaflow_h3_floored` | 12 with T's floor on | running | | | | | | |
-| `19_dynaflow_h3_all_tracking` | 12 with every flow time in [0.95, 1): a tracker only | running | | | | | | |
-| `20_dynaflow_h1_all_tracking` | 19 at H = 1: the learner asked what N4a's is | running | | | | | | |
-| `17_dynaflow_h1_n4a_step` | 02 on N4a's step | next | | | | | | |
+| `18_dynaflow_h3_floored` | 12 with T's floor on | 0.289 51 | 0.355 42 | | | | | |
+| `19_dynaflow_h3_all_tracking` | 12 with every flow time in [0.95, 1): a tracker only | 0.383 44 | 0.420 35 | 0.532 25 | | | | |
+| `20_dynaflow_h1_all_tracking` | 19 at H = 1: the learner asked what N4a's is | 0.358 43 | 0.592 20 | 0.593 21 | | | | |
+| `21_dynaflow_h3_all_tracking_half_exploration` | 19 with the exploration's sigma 0.05 | next | | | | | | |
+| `22_dynaflow_h2_all_tracking` | 19 at H = 2 | next | | | | | | |
+
+## What the ladder says (18, 19, 20; `dynaflow_plan.md`'s journal, Dec 18: "THE LADDER READ")
+
+- ASKED ONLY TO TRACK, A DECISION AT A TIME (20), DynaFlow+'s learner is level with N4a's control at round 96 (0.592
+  against 0.581; 20 falls against 23) and 0.16 behind it at rounds 48 and 144. The control is flat from 48 to 96 and
+  then jumps a clip at a time; 20 reads as the control some 24 to 48 rounds late, or as a plateau - its round 192
+  says which (`dynaflow_plan.md` 12.6 has the rule, written before the judgement).
+- THE CHUNK COSTS A TRACKER 0.17 at round 96 and 0.06 at 144 (19 against 20), where at round 48 the two were level.
+  21 and 22 ask what in it does: the exploration carried open loop, and how the cost grows with H.
+- THE FLOW TIME's SPREAD IS THE LARGEST COST FOUND: every window tracking, the learner leads its U(0, 1) twin at
+  rounds 96 and 144 at both chunk lengths (20 against 02: 0.592 and 0.593 against 0.417 and 0.486; 19 against 12 and
+  03: 0.420 and 0.532 against 0.347 and 0.366).
+- THE CURVES JUMP A CLIP AT A TIME, so two runs' order at one round is not their order at the next: read two
+  judgements before building on a difference.
+- T's FLOOR changes nothing that these rounds measure (18 against 12: 0.025 behind at round 48, 0.008 ahead at 96):
+  by 12.6's rule it stays on - the guard it is, at no cost.
 
 One policy, two judges (08's at round 48): `10_dynaflow_h3_plain_judge` 0.314 49, as 08 judged it;
 `09_dynaflow_h3_replanned_judge`, replanned every decision, 0.251 49 - a policy trained on whole chunks is not
 rescued by replanning at play time.
 
 Written, not run: `05_dynaflow_h3_critic` (the critic at the window's end, 5.7), `06_dynaflow_h3_pose` (rung 3
-commanded by pose, 5.3a), `07_dynaflow_h3_pose_from_file` (06 started from 06's policy file), `13_dynaflow_h2`.
+commanded by pose, 5.3a), `07_dynaflow_h3_pose_from_file` (06 started from 06's policy file), `13_dynaflow_h2` (H = 2
+under U(0, 1); 22 asks its question of a tracker first), `17_dynaflow_h1_n4a_step` (02 on N4a's step: 20 against 02
+says what the spread costs at H = 1 nearly as well, N4a's step having changed nothing at H = 3).
 
-T's FLOOR (`dynaflow.floor_terms`, Dec 18): on by default from 18 on. Every recipe that ran before it says
-`floor_terms = false`, the objective it ran with.
+T's FLOOR (`dynaflow.floor_terms`, Dec 18): on by default, and on in G1's attempt. Every recipe that ran before it
+says `floor_terms = false`, the objective it ran with; the ladder's own rungs (19 to 22) say it too, so that each is
+one switch from its neighbour.
 
 09 and 10 start from `chunk_policy_08_round48.znet` in their own folder: 08's `chunk_policy.znet` as its round-48
 judgement wrote it (the file is not kept here: copy any judged rung-3 tracker policy's file under that name to rerun

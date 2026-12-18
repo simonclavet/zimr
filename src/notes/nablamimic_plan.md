@@ -901,3 +901,29 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   (the errors backwards a joint at a time, `applyActionBackward`'s and `poseCommandTargetsBackward`'s joint), then the
   tree passes (`treeGeometryBackward`, `inverseDynamicsBackward`, `bodyStatesBackward`, a body's step each); N3b's
   record after them (12.6's turns 1 to 3).
+
+- Dec 18, 03:00 (BY THE DYNAFLOW+ SESSION; dynaflow_plan.md's journal, "THE LADDER READ; THE RUN CARRIED ON; THE
+  FILE's MEANING"). TWO THINGS FOR THIS PLAN. (1) A SHARED FILE TOUCHED, inside DynaFlow+'s own functions:
+  tools/geno_trainer.zig - `runDynaFlow` (a run started again in its folder carries on from its policy's file;
+  `start_from` is read at a first start only), `judgeDynaFlow` (the file written through `Run.encodePolicy`, with the
+  run's minutes; `Run.round` is `Run.learnRound` now), `startChunkPolicyFromFile` (a file whose rows were made
+  otherwise is refused by its reason), and three new functions beside them (`carryDynaFlowOn`,
+  `readDynaFlowLogsBack`, `appendJudgementsThrough`). `runSuperTrack` reaches DynaFlow+ through the one branch it
+  had; nothing of N4a's path reads any of it. `appendJudgementsThrough` spells for a second time what N4a's resume
+  does with `lastJudgedIteration` (judge.csv kept through the saved round, a later judgement dropped and made
+  again): one definition at the merge. (2) N3a's SERVO ROW FINISHED is that session's next N3 piece - the entry
+  below, written before its first line; the tree passes follow it.
+
+- Dec 18, 03:05 (12.5's map, its row of the servo - written here before its first line): N3a's FIFTH PIECE, BY THE
+  DYNAFLOW+ SESSION - THE SERVO's ROW FINISHED. robot.zig (shared): three loops' bodies each become a function of ONE
+  JOINT, the loops calling them in the joints' order, the arithmetic as it was:
+    `servoErrorBackwardJoint`         `servoTorquesBackward`'s last loop - a joint's error cotangent to its pose's
+                                      tangent (added) and to its target's (written): a hinge's or a slide's -1 and
+                                      +1, a ball's through `ballErrorBackward`
+    `applyActionBackwardJoint`        `applyActionBackward`'s - a joint's target cotangent to its action's numbers
+    `poseCommandTargetBackwardJoint`  `poseCommandTargetsBackward`'s - a joint's target cotangent to its command's
+                                      numbers, a lane its range holds stopped
+  Each reads its own joint's lanes of what it is given and writes its own joint's lanes of what it fills - world x
+  joint on the device, with nothing shared between two joints, so no order to keep. The three callers' numbers stay
+  their own to the bit: N1b's servo test, N1d's offsets test and DF2's decision test stand as the oracles; one new
+  test calls each function a joint at a time, first to last and last to first, against the whole loop's result.

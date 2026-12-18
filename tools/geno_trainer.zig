@@ -14889,9 +14889,11 @@ fn judgeDynaFlow(
     }
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     try writeWhole(arena, io, judgements_path, judgements.items);
-    // The policy it judged, as a file (`robot_dynaflow_trainer.policy_file_name`): what another run starts from.
+    // The policy it judged, as a file (`robot_dynaflow_trainer.policy_file_name`): what another run starts from, and
+    // with where the run stands, what this run carries on from (`carryDynaFlowOn`). Written after the judge's log: a
+    // process ended between the two leaves a judgement past the file's round, which the carried-on run drops.
     if (!servo) {
-        const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena);
+        const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena, training_minutes);
         const policy_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.policy_file_name);
         try writeWhole(arena, io, policy_path, policy_bytes);
     }
@@ -14912,26 +14914,145 @@ fn startChunkPolicyFromFile(
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     const file_bytes: []const u8 = try readStartFile(arena, io, path);
+    // A file whose rows were made otherwise is refused by the first number that differs (`Run.meaningProblem`).
+    if (try dynaflow_run.meaningProblem(gpa, file_bytes)) |difference| {
+        say(io, "geno_trainer: refused: learner.supertrack.dynaflow.start_from: {s}: its rows were made otherwise " ++
+            "than this run's - {s}", .{ path, difference });
+        return error.StartFileRefused;
+    }
     dynaflow_run.readPolicy(gpa, file_bytes) catch |err| {
         const why: []const u8 = switch (err) {
             error.NotANetworkFile => "it is not a file of networks",
             error.BlockMissing => "it holds no chunk policy",
             error.BlockShapeDiffers => "its policy was laid out for another shape, or commands otherwise",
             error.ChunkPolicyNotFinite => "its policy holds numbers that are not finite",
+            error.PolicyMeaningNotFinite => "its normaliser holds numbers that are not finite",
             else => return err,
         };
         say(io, "geno_trainer: refused: learner.supertrack.dynaflow.start_from: {s}: {s}", .{ path, why });
         return error.StartFileRefused;
     };
-    say(io, "geno_trainer: the chunk policy starts from {s} - its trained weights and their slow average", .{path});
+    const says_meaning: bool = try dynaflow_trainer.Meaning.isSaidBy(file_bytes);
+    const rows_note: []const u8 = if (says_meaning)
+        "the features' normaliser the file's, adopted"
+    else
+        "an older file, which does not say what its rows mean: read as this run's own";
+    say(io, "geno_trainer: the chunk policy starts from {s} - its trained weights and their slow average; {s}", .{
+        path,
+        rows_note,
+    });
+}
+
+/// THE JUDGE's LOG THROUGH ROUND `last_round`, from a carried-on run's judge.csv (`judgements_text`): every line
+/// judged at `last_round` or before, in the file's order, appended to `out` (the caller's, its header in it already).
+/// A judgement past the round - written after the policy's file was, the process ended between the two - is dropped,
+/// and made again when the run reaches its round; a line that is not the log's is dropped with it.
+fn appendJudgementsThrough(
+    gpa: Allocator,
+    judgements_text: []const u8,
+    last_round: u64,
+    out: *ArrayList(u8),
+) !void {
+    var lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, judgements_text, '\n');
+    while (lines.next()) |line| {
+        const judged: lab.JudgeLog.Line = lab.JudgeLog.parseLine(line) orelse continue;
+        if (judged.iteration > last_round) {
+            continue;
+        }
+        try out.appendSlice(gpa, line);
+        try out.append(gpa, '\n');
+    }
+}
+
+/// A CARRIED-ON DYNAFLOW+ RUN's LOGS READ BACK from its folder: judge.csv through `last_round`
+/// (`appendJudgementsThrough`) into `judgements`, which holds the header already, and the probe's recovery.csv whole
+/// into `recoveries` - so each grows on from where the folder's left off. A file the folder lacks leaves its list as
+/// it was. Memory: the files' bytes in an arena of `gpa`, freed before the return; the lists `gpa`'s.
+fn readDynaFlowLogsBack(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    last_round: u64,
+    judgements: *ArrayList(u8),
+    recoveries: *ArrayList(u8),
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
+    if (try readWhole(arena, io, judgements_path, RunFile.most_bytes)) |saved_judgements| {
+        try appendJudgementsThrough(gpa, saved_judgements, last_round, judgements);
+    }
+    const recoveries_path: []const u8 = try runFilePath(arena, folder, .recoveries);
+    if (try readWhole(arena, io, recoveries_path, RunFile.most_bytes)) |saved_recoveries| {
+        try recoveries.appendSlice(gpa, saved_recoveries);
+    }
+}
+
+/// A DYNAFLOW+ RUN CARRIED ON FROM ITS FOLDER (`robot_dynaflow_trainer.Run.carryOn`), at the run's start: where the
+/// folder holds the run's own policy file with its progress, the policy, the rounds and the draws' counter become the
+/// file's, and where the run stood is returned and said - with what is not carried. Null where the folder holds no
+/// policy file: the run's first start. A file there that cannot be carried on from - one without progress, another
+/// run's or an earlier trainer's, or one that does not fit this run - is said and the run REFUSED
+/// (`error.CarryOnRefused`): a run never starts over its folder's policy without a word. Memory: the file's bytes in
+/// an arena of `gpa`, freed before the return.
+fn carryDynaFlowOn(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    dynaflow_run: *DynaFlowRun,
+) !?dynaflow_trainer.Progress {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const file_name: []const u8 = dynaflow_trainer.policy_file_name;
+    const policy_path: []const u8 = try pathIn(arena, folder, file_name);
+    const file_bytes: []u8 = try readWhole(arena, io, policy_path, RunFile.most_network_bytes) orelse return null;
+    // A run is carried on as it was started: a recipe changed since in what the rows mean is refused by the first
+    // number that differs (`Run.meaningProblem`).
+    if (try dynaflow_run.meaningProblem(gpa, file_bytes)) |difference| {
+        say(io, "geno_trainer: refused: the folder's {s} was made under other settings than this recipe's - {s}", .{
+            file_name,
+            difference,
+        });
+        return error.CarryOnRefused;
+    }
+    const carried: ?dynaflow_trainer.Progress = dynaflow_run.carryOn(gpa, file_bytes) catch |err| {
+        const why: []const u8 = switch (err) {
+            error.NotANetworkFile => "it is not a file of networks",
+            error.BlockMissing => "it holds no chunk policy",
+            error.BlockShapeDiffers => "its policy was laid out for another shape, or commands otherwise",
+            error.ChunkPolicyNotFinite => "its policy holds numbers that are not finite",
+            error.PolicyMeaningNotFinite => "its normaliser holds numbers that are not finite",
+            error.ProgressNotWhole => "its progress does not read as rounds, minutes and updates",
+            error.CriticNotCarried => "the critic's weights are not kept in it - a run with the critic on is not " ++
+                "carried on yet",
+            else => return err,
+        };
+        say(io, "geno_trainer: refused: the folder's {s} cannot be carried on from: {s}", .{ file_name, why });
+        return error.CarryOnRefused;
+    };
+    const progress: dynaflow_trainer.Progress = carried orelse {
+        say(io, "geno_trainer: refused: the folder's {s} holds no progress - another run's file, or one written " ++
+            "before a run could be carried on. Move it away to start this run over", .{file_name});
+        return error.CarryOnRefused;
+    };
+    say(io, "geno_trainer: carried on from round {d}, {d:.1} minutes trained - the chunk policy and its slow " ++
+        "average the folder's, the next window's draws an uninterrupted run's. NOT carried: the optimiser's " ++
+        "moments; the fleet's episodes - every character starts on its reference", .{
+        progress.rounds,
+        progress.training_minutes,
+    });
+    return progress;
 }
 
 /// DYNAFLOW+'s RUN (this section's head), on the fleet `runSuperTrack` made for `run` and the clips' `normalizer`, its
 /// policy on `pipe`: refused where the fleet's window cannot be walked back or Geno lacks a condition's site; else
-/// round after round (`dynaflow_trainer.Run.round`), each said in a line - the window's mean T and l a decision, the
-/// episodes it ended and the falls they make, the regression's loss, the clip's statistics - judged at the controls'
-/// schedule and at the end, the servo alone first; until the controls' rounds, hours or the folder's stop file. The
-/// clock counts training: the judgements' minutes are left out, as N4a's thread leaves them out.
+/// round after round (`dynaflow_trainer.Run.learnRound`), each said in a line - the window's mean T and l a decision,
+/// the episodes it ended and the falls they make, the regression's loss, the clip's statistics - judged at the
+/// controls' schedule and at the end, the servo alone first; until the controls' rounds, hours or the folder's stop
+/// file. A run started again in its folder carries on from its policy's file (`carryDynaFlowOn`). The clock counts
+/// training: the judgements' minutes are left out, as N4a's thread leaves them out.
 fn runDynaFlow(
     gpa: Allocator,
     io: Io,
@@ -14995,9 +15116,17 @@ fn runDynaFlow(
         return .refused;
     };
     defer dynaflow_run.deinit();
-    // The chunk policy from another run's file, where the recipe names one (`dynaflow_trainer.Recipe.start_from`).
+    // THE RUN CARRIED ON where its folder holds its own policy's file (`carryDynaFlowOn`): its rounds, its minutes and
+    // its judge's log the folder's. Else its first start - the chunk policy from another run's file, where the recipe
+    // names one (`dynaflow_trainer.Recipe.start_from`): never over a run's own state, as N4a's rule has it.
+    const carried: ?dynaflow_trainer.Progress =
+        carryDynaFlowOn(gpa, io, folder, &dynaflow_run) catch |err| switch (err) {
+            error.CarryOnRefused => return .refused,
+            else => return err,
+        };
+    const is_first_start: bool = carried == null;
     const policy_start: []const u8 = settings.dynaflow.start_from;
-    if (policy_start.len > 0) {
+    if (is_first_start and policy_start.len > 0) {
         startChunkPolicyFromFile(gpa, io, &dynaflow_run, policy_start) catch |err| switch (err) {
             error.StartFileRefused => return .refused,
             else => return err,
@@ -15023,23 +15152,40 @@ fn runDynaFlow(
     defer recoveries.deinit(gpa);
     const probe: track.RecoveryProbe = controls.probe;
     const starts_seconds: f32 = controls.judge.starts_seconds;
-    // The servo alone first, N4a's baseline - unless the policy starts from a file: then that policy, judged before it
-    // trains on (a policy judged again under other settings: `dynaflow.judge_replan`).
-    const servo_first: bool = policy_start.len == 0;
-    try judgeDynaFlow(
-        gpa,
-        io,
-        folder,
-        &dynaflow_run,
-        run_clips,
-        starts_seconds,
-        &judgements,
-        probe,
-        &recoveries,
-        0,
-        0,
-        servo_first,
-    );
+    var minutes_before: f32 = 0;
+    if (carried) |progress| {
+        // A carried-on run is not judged at its start: its judgements through the file's round are the folder's, read
+        // back - and its probe's lines whole.
+        minutes_before = progress.training_minutes;
+        try readDynaFlowLogsBack(gpa, io, folder, progress.rounds, &judgements, &recoveries);
+        const already_done: bool = controls.stop_after_training_rounds > 0 and
+            progress.rounds >= controls.stop_after_training_rounds;
+        if (already_done) {
+            say(io, "geno_trainer: finished already, at round {d} of {d}", .{
+                progress.rounds,
+                controls.stop_after_training_rounds,
+            });
+            return .finished;
+        }
+    } else {
+        // The servo alone first, N4a's baseline - unless the policy starts from a file: then that policy, judged
+        // before it trains on (a policy judged again under other settings: `dynaflow.judge_replan`).
+        const servo_first: bool = policy_start.len == 0;
+        try judgeDynaFlow(
+            gpa,
+            io,
+            folder,
+            &dynaflow_run,
+            run_clips,
+            starts_seconds,
+            &judgements,
+            probe,
+            &recoveries,
+            0,
+            0,
+            servo_first,
+        );
+    }
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
     const success_bar: lab.JudgeLog.SuccessBar = .{};
@@ -15047,10 +15193,11 @@ fn runDynaFlow(
     const started: ClockReading = .now(machine_share);
     var judging_ms: f64 = 0;
     while (true) {
-        const measures: dynaflow_learner.RoundMeasures = try dynaflow_run.round();
+        const measures: dynaflow_learner.RoundMeasures = try dynaflow_run.learnRound();
         const iteration: u64 = dynaflow_run.rounds;
         const elapsed_ms: f64 = ClockReading.now(machine_share).workingMsSince(started);
-        const minutes: f32 = @floatCast(@max(elapsed_ms - judging_ms, 0) / 60_000.0);
+        const minutes_here: f32 = @floatCast(@max(elapsed_ms - judging_ms, 0) / 60_000.0);
+        const minutes: f32 = minutes_before + minutes_here;
         const lived_seconds: f32 = float(dynaflow_run.decisionsARound()) * seconds_a_decision;
         const falls_every: f32 = lived_seconds / float(@max(measures.ended, 1));
         const statistics: track_gradient.Statistics = measures.statistics;

@@ -126,6 +126,10 @@ pub fn ChunkPolicy(comptime M: type) type {
         /// (`PolicySettings.average_warm_decay`) - a warm-up begun again would trade it for the live weights in a
         /// round.
         average_is_warm: bool = false,
+        /// THE UPDATES THE POLICY HAD FOLLOWED BEFORE THIS PROCESS BEGAN, where its run is carried on from its folder
+        /// (`robot_dynaflow_trainer.Run.carryOn`): the kit's own count starts again at zero there, and the average's
+        /// warm-up counts on from these (`averageKeep`).
+        carried_updates: u32 = 0,
 
         pub fn init(
             gpa: Allocator,
@@ -272,7 +276,8 @@ pub fn ChunkPolicy(comptime M: type) type {
 
         /// THE AVERAGE's KEEP over the updates since it last followed: `average_keep`, or with N4a's warm-up the
         /// product of each update's warmed decay (`PolicySettings.average_warm_decay`) - the decay itself for an
-        /// average warm already (`average_is_warm`).
+        /// average warm already (`average_is_warm`). An update's place in the warm-up counts the updates of the run's
+        /// earlier processes too (`carried_updates`).
         fn averageKeep(policy: *const Self) f32 {
             const warm_decay: f32 = policy.settings.average_warm_decay;
             if (warm_decay <= 0) {
@@ -280,10 +285,16 @@ pub fn ChunkPolicy(comptime M: type) type {
             }
             var keep: f32 = 1;
             for (policy.averaged_updates + 1..policy.network.adam_step + 1) |update| {
-                const warming: f32 = polyakWarmDecay(f32, warm_decay, @intCast(update));
+                const followed: usize = policy.carried_updates + update;
+                const warming: f32 = polyakWarmDecay(f32, warm_decay, @intCast(followed));
                 keep *= if (policy.average_is_warm) warm_decay else warming;
             }
             return keep;
+        }
+
+        /// The updates the average has followed since the run's first start: this process's and the earlier ones'.
+        pub fn updatesFollowed(policy: *const Self) u32 {
+            return policy.carried_updates + policy.averaged_updates;
         }
 
         /// New weights for the network, the mirror and the average alike (`KitMlp.setParameters`): a policy file's, or
@@ -324,11 +335,19 @@ pub fn ChunkPolicy(comptime M: type) type {
             command: track.CommandForm,
         ) ![]u8 {
             const shape: [8]u32 = policy.fileShape(command);
-            const blocks: [2]NetworkFile.Block = .{
-                .{ .name = trained_block, .shape = &shape, .numbers = policy.mirror },
-                .{ .name = average_block, .shape = &shape, .numbers = policy.average },
-            };
+            const blocks: [2]NetworkFile.Block = policy.fileBlocks(&shape);
             return NetworkFile.encode(gpa, &blocks);
+        }
+
+        /// THE POLICY's TWO BLOCKS (`trained_block`, `average_block`), laid out for `shape` (`fileShape`) - the
+        /// caller's, which outlives them: what `encodeFile` writes, for a writer that adds blocks of its own
+        /// (`robot_dynaflow_trainer.Run.encodePolicy`: where the run stands).
+        pub fn fileBlocks(policy: *const Self, shape: *const [8]u32) [2]NetworkFile.Block {
+            const blocks: [2]NetworkFile.Block = .{
+                .{ .name = trained_block, .shape = shape, .numbers = policy.mirror },
+                .{ .name = average_block, .shape = shape, .numbers = policy.average },
+            };
+            return blocks;
         }
 
         /// START FROM A FILE (`encodeFile`'s bytes, of this run or another): the trained weights and their slow
