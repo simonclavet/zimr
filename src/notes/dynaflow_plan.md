@@ -1662,3 +1662,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   bit. MUTATED, red: the dof's spring frequency read from its neighbour's limb (red too in N1b's). Left of the servo's
   row: the errors backwards joint by joint (`ballErrorBackward`'s loop) and `applyActionBackward`,
   `poseCommandTargetsBackward`.
+
+- Dec 18, 00:42: 11 BESIDE 12 AT ROUND 96 - A FLOW TIME A CHUNK DOES NOT HELP, SO FAR.
+      round   12: 08 again (the window's t)    11: a flow time a chunk
+         48   0.36 0.06 0.18 0.52  0.279       0.27 0.08 0.23 0.14  0.179
+         96   0.36 0.11 0.40 0.64  0.377       0.16 0.11 0.57 0.36  0.298
+  Behind at both judgements, by about a third of the gap that separates rung 3 from rung 2. And 12 - rung 3 on N4a's
+  step and warm average - judges 0.377 at round 96 where 03, on the kit's Adam, judged 0.326: N4a's parity a little
+  ahead, nowhere near rung 2's 0.448 or the control's 0.560. Both runs go on (to round 432 or three hours) after this
+  entry; their judge.csv holds the rest. READ, as far as it goes: per chunk or per window, the flow time is not what
+  holds H = 3 back. NEXT: H = 2 (13, written) to see whether the cost grows with H or steps; then the carried-noise
+  replan, and the brainstorm's chunk trained on its first choice alone.

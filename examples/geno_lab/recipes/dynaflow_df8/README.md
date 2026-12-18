@@ -21,8 +21,8 @@ folder ends a run gracefully, with a final judgement.
 | `08_dynaflow_h3_n4a_step` | rung 3 on N4a's step and warm average | 0.279 at round 48; ended by a restart at 69 |
 | `09_dynaflow_h3_replanned_judge` | 08's round-48 policy, judged replanned every decision | 0.114 (10: 0.279) |
 | `10_dynaflow_h3_plain_judge` | 08's round-48 policy, judged as 08 judged it | 0.279, 08's own to the digit |
-| `11_dynaflow_h3_time_per_chunk` | 08 with a flow time a chunk (`draws.time_per_chunk`) | running at this commit |
-| `12_dynaflow_h3_n4a_step_again` | 08 again, 11's control | running at this commit |
+| `11_dynaflow_h3_time_per_chunk` | 08 with a flow time a chunk (`draws.time_per_chunk`) | 0.298 at round 96 |
+| `12_dynaflow_h3_n4a_step_again` | 08 again, 11's control | 0.377 at round 96 |
 | `13_dynaflow_h2` | 08 at H = 2 | written, not run |
 
 09 and 10 start from `chunk_policy_08_round48.znet` in their own folder: 08's `chunk_policy.znet` as its round-48
