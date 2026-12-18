@@ -2,7 +2,7 @@
 
 *Generated 2026-12-18 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**963 .zig files, 908,403 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**963 .zig files, 908,492 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -730,7 +730,7 @@ Pixel-level primitives for the software rasterizer: blending, format packing/unp
 
 robot.zig - reduced-coordinate articulated-body dynamics, in the style of MuJoCo.
 
-*L1 · 31,127 lines · 634 fns · 208 tests*  
+*L1 · 31,216 lines · 636 fns · 209 tests*  
 **Deps:** `src/tests/fixtures/robot/reference.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -2202,7 +2202,7 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 
 Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
-*1,633 lines*  
+*1,646 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 

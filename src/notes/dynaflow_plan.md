@@ -1630,3 +1630,16 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   every pair of one character's chunks in its window at times of their own, each chunk's decisions at one. MUTATED,
   red: the chunk's draw ignoring its chunk (one time for all of a character's chunks). RUN: geno_runs/df8/
   11_dynaflow_h3_time_per_chunk, 08's recipe with the switch, beside 08's recipe again (12), from 00:20 here.
+
+- Dec 18, past midnight: N3a's THIRD PIECE - THE VELOCITY's BOUND AND THE PASSIVE FORCES, ELEMENT BY ELEMENT (12.5's
+  map, two of its rows; nablamimic_plan.md's journal says so first). robot.zig: `stepBackward`'s two smallest loops
+  are now functions of one element - `velocityBoundBackwardDof` (a bounded dof's cotangent stops: world x dof, as the
+  forward's `next_velocities`) and `passiveForcesBackwardJoint` (the damping's -B v and a hinge's or slide's spring's
+  -K q, into its own dofs' lanes alone: world x joint, as `passive_joint_forces`) - each called by `stepBackward` in
+  its loop, arithmetic and order unchanged; N1a's and N1c's step tests, the oracle, green. CHECKED (beside N3a's
+  first): on N1a's damped, sprung tree, each joint's call leaves every lane but its own as it found them, and the
+  joints last to first give what they give first to last, to the bit; the bound passes a cotangent inside it and
+  stops it past it or not finite. MUTATED, red: a joint writing one lane too many (red too in N1a's and N1c's step
+  tests). Left of 12.5's map: the damped solve (the factor's sweeps), Newton's Cholesky, and the tree passes - M(q)'s
+  channel and the bias forces (`inverseDynamicsBackward`), the rows' geometry (`treeGeometryBackward`), the servo and
+  the action, the objective's bodies.

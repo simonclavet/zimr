@@ -9188,6 +9188,44 @@ pub const StepAdjointScratch = struct {
     }
 };
 
+/// THE VELOCITY's BOUND BACKWARDS, ONE DOF (`stepBackward`): the new velocity's cotangent `next_velocity_bar` passed
+/// to v + dv where the step left that sum as it was, stopped (0) where it bounded it - past `bound`, or not finite.
+/// The shape a device invocation takes: world x dof, as the forward's `next_velocities`.
+pub fn velocityBoundBackwardDof(
+    velocity: f32,
+    change: f32,
+    bound: f32,
+    next_velocity_bar: f32,
+) f32 {
+    const unbounded: f32 = velocity + change;
+    const is_bounded: bool = !isFinite(unbounded) or @abs(unbounded) > bound;
+    return if (is_bounded) 0 else next_velocity_bar;
+}
+
+/// THE PASSIVE FORCES' OWN REACH BACKWARDS, ONE JOINT (`stepBackward`, lambda = H^-1 a*-bar): the damping's -B v takes
+/// B lambda from each of the joint's dofs' velocity cotangents, a hinge's or a slide's spring's -K (q - reference)
+/// K lambda from its position cotangent - its own dofs' lanes alone, so the joints may be taken in any order: the
+/// shape a device invocation takes (world x joint, as the forward's `passive_joint_forces`).
+pub fn passiveForcesBackwardJoint(
+    m: *const Model,
+    joint: usize,
+    multipliers: []const f32,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+) void {
+    const first_dof: u32 = m.joint_first_dof[joint];
+    const joint_dofs: u32 = m.joint_type[joint].dofCount();
+    const damping: f32 = m.joint_damping[joint];
+    for (first_dof..first_dof + joint_dofs) |dof| {
+        out_velocity_cotangent[dof] -= damping * multipliers[dof];
+    }
+    const has_spring: bool = m.joint_stiffness[joint] != 0 and
+        (m.joint_type[joint] == .hinge or m.joint_type[joint] == .slide);
+    if (has_spring) {
+        out_position_cotangent[first_dof] -= m.joint_stiffness[joint] * multipliers[first_dof];
+    }
+}
+
 /// A STEP BACKWARDS (`step` with Euler; no actuator, tendon or activation; rows only the floor's contacts, solved by
 /// Newton): given the cotangents of the new positions (along their tangents, as `integratePos` steps them) and the new
 /// velocities, those of the old positions and velocities and of the applied forces, each overwritten. `d` is
@@ -9259,11 +9297,7 @@ pub fn stepBackward(
         next_velocity_bar,
     );
     for (next_velocity_bar, d.joint_velocities, velocity_change) |*bar, velocity, change| {
-        const unbounded: f32 = velocity + change;
-        const is_bounded: bool = !isFinite(unbounded) or @abs(unbounded) > bound;
-        if (is_bounded) {
-            bar.* = 0;
-        }
+        bar.* = velocityBoundBackwardDof(velocity, change, bound, bar.*);
     }
     // ---- v' = v + dv ----
     @memcpy(out_velocity_cotangent, next_velocity_bar);
@@ -9331,19 +9365,9 @@ pub fn stepBackward(
         position_bar.* -= position_reach;
         velocity_bar.* -= velocity_reach;
     }
-    // The passive forces' own reach: the damping's -B v, a hinge's or a slide's spring's -K (q - reference).
+    // The passive forces' own reach, joint by joint: the damping's -B v, a hinge's or a slide's spring's -K q.
     for (0..m.joint_count) |joint| {
-        const first_dof: u32 = m.joint_first_dof[joint];
-        const joint_dofs: u32 = m.joint_type[joint].dofCount();
-        const damping: f32 = m.joint_damping[joint];
-        for (first_dof..first_dof + joint_dofs) |dof| {
-            out_velocity_cotangent[dof] -= damping * multipliers[dof];
-        }
-        const has_spring: bool = m.joint_stiffness[joint] != 0 and
-            (m.joint_type[joint] == .hinge or m.joint_type[joint] == .slide);
-        if (has_spring) {
-            out_position_cotangent[first_dof] -= m.joint_stiffness[joint] * multipliers[first_dof];
-        }
+        passiveForcesBackwardJoint(m, joint, multipliers, out_position_cotangent, out_velocity_cotangent);
     }
     // ---- the floor's rows: their Jacobians', references' and weights' own dependence on q and v ----
     if (has_rows) {
@@ -17700,6 +17724,71 @@ test "the positions' step backwards, joint by joint: each joint's own lanes alon
     try expect(lanes_kept > 0);
     try expectEqualSlices(f32, whole_position_bar, jointwise_position_bar);
     try expectEqualSlices(f32, whole_velocity_bar, jointwise_velocity_bar);
+}
+
+test "the velocity's bound and the passive forces backwards, element by element: each its own lanes (N3a)" {
+    // The damped, sprung tree of N1a's smooth step: `passiveForcesBackwardJoint`, on buffers holding a sentinel, leaves
+    // every lane but its own joint's dofs' as it found them, and the joints taken last to first give what they give
+    // first to last, to the bit, from cotangents already holding numbers. `velocityBoundBackwardDof` passes the
+    // cotangent of a sum inside the bound and stops it past the bound or not finite.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChainDamped.build(gpa);
+    defer model.deinit();
+    const dof_count: usize = model.dof_count;
+    var prng: Random.DefaultPrng = .init(59);
+    const random: Random = prng.random();
+    const numbers: []f32 = try gpa.alloc(f32, 7 * dof_count);
+    defer gpa.free(numbers);
+    const multipliers: []f32 = numbers[0..dof_count];
+    const position_bar_before: []f32 = numbers[dof_count..][0..dof_count];
+    const velocity_bar_before: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const forward_position_bar: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    const forward_velocity_bar: []f32 = numbers[4 * dof_count ..][0..dof_count];
+    const backward_position_bar: []f32 = numbers[5 * dof_count ..][0..dof_count];
+    const backward_velocity_bar: []f32 = numbers[6 * dof_count ..][0..dof_count];
+    for (multipliers, position_bar_before, velocity_bar_before) |*multiplier, *position_bar, *velocity_bar| {
+        multiplier.* = 2.0 * random.float(f32) - 1.0;
+        position_bar.* = 2.0 * random.float(f32) - 1.0;
+        velocity_bar.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const sentinel: f32 = 1234.5;
+    var lanes_kept: usize = 0;
+    var lanes_moved: usize = 0;
+    for (0..model.joint_count) |joint| {
+        @memset(backward_position_bar, sentinel);
+        @memset(backward_velocity_bar, sentinel);
+        passiveForcesBackwardJoint(&model, joint, multipliers, backward_position_bar, backward_velocity_bar);
+        const first_dof: usize = model.joint_first_dof[joint];
+        const own_end: usize = first_dof + model.joint_type[joint].dofCount();
+        for (backward_position_bar, backward_velocity_bar, 0..) |position_lane, velocity_lane, dof| {
+            const is_own: bool = dof >= first_dof and dof < own_end;
+            if (is_own) {
+                lanes_moved += @intFromBool(velocity_lane != sentinel);
+            } else {
+                try expect(position_lane == sentinel and velocity_lane == sentinel);
+                lanes_kept += 1;
+            }
+        }
+    }
+    @memcpy(forward_position_bar, position_bar_before);
+    @memcpy(forward_velocity_bar, velocity_bar_before);
+    for (0..model.joint_count) |joint| {
+        passiveForcesBackwardJoint(&model, joint, multipliers, forward_position_bar, forward_velocity_bar);
+    }
+    @memcpy(backward_position_bar, position_bar_before);
+    @memcpy(backward_velocity_bar, velocity_bar_before);
+    var joint: usize = model.joint_count;
+    while (joint > 0) {
+        joint -= 1;
+        passiveForcesBackwardJoint(&model, joint, multipliers, backward_position_bar, backward_velocity_bar);
+    }
+    try expect(lanes_kept > 0 and lanes_moved > 0);
+    try expectEqualSlices(f32, forward_position_bar, backward_position_bar);
+    try expectEqualSlices(f32, forward_velocity_bar, backward_velocity_bar);
+    // The bound: inside, the cotangent passes; past it, or not finite, it stops.
+    try expect(velocityBoundBackwardDof(1.0, 0.5, 2.0, 0.75) == 0.75);
+    try expect(velocityBoundBackwardDof(1.0, 1.5, 2.0, 0.75) == 0);
+    try expect(velocityBoundBackwardDof(1.0, nan(f32), 2.0, 0.75) == 0);
 }
 
 test "a ball's error backwards: log(q^-1 t)'s cotangent to q's and t's tangents, large errors (N1b)" {
