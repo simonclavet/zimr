@@ -417,6 +417,9 @@ pub const RoundMeasures = struct {
     first_loss: f32,
     last_loss: f32,
     statistics: gradient.Statistics,
+    /// The window's terms read apart (`dynaflow.TermsRead`): how many earned below zero, the largest l, and
+    /// tracking's own.
+    terms: dynaflow.TermsRead = .{},
     /// The critic's, where there is one (`Options.critic`): the mean value of the window's ends, and its fit.
     critic_end_value: f32 = 0,
     critic_fit: robot_critic.FitReport = .{},
@@ -466,11 +469,13 @@ pub fn Learner(comptime M: type) type {
         flow_times: []f32,
         masks: []dynaflow.SiteMask,
         /// EACH CHUNK BEGUN IN THE WINDOW, in the order begun: its character, the window's decision it began at, how
-        /// many of its decisions were played, the row the policy read, the policy's H choices, and its H labels.
+        /// many of its decisions were played, its flow time, the row the policy read, the policy's H choices, and its
+        /// H labels.
         chunk_count: u32 = 0,
         chunk_characters: []u32,
         chunk_firsts: []u32,
         chunk_played: []u32,
+        chunk_times: []f32,
         rows: []f32,
         outputs: []f32,
         labels: []f32,
@@ -613,6 +618,7 @@ pub fn Learner(comptime M: type) type {
                 .chunk_characters = try arena.alloc(u32, most_chunks),
                 .chunk_firsts = try arena.alloc(u32, most_chunks),
                 .chunk_played = try arena.alloc(u32, most_chunks),
+                .chunk_times = try arena.alloc(f32, most_chunks),
                 .rows = try arena.alloc(f32, most_chunks * layout.inputWidth()),
                 .outputs = try arena.alloc(f32, most_chunks * layout.outputWidth()),
                 .labels = try arena.alloc(f32, most_chunks * layout.outputWidth()),
@@ -687,10 +693,25 @@ pub fn Learner(comptime M: type) type {
                 .first_loss = first_loss,
                 .last_loss = last_loss,
                 .statistics = statistics,
+                .terms = self.readTerms(),
                 .critic_end_value = critic_end_value,
                 .critic_fit = critic_fit,
             };
             return measures;
+        }
+
+        /// THE WINDOW's TERMS READ APART (`dynaflow.TermsRead`): each chunk's played decisions, at the chunk's flow
+        /// time.
+        fn readTerms(self: *const Self) dynaflow.TermsRead {
+            var read: dynaflow.TermsRead = .{};
+            for (0..self.chunk_count) |chunk| {
+                const character: usize = self.chunk_characters[chunk];
+                for (0..self.chunk_played[chunk]) |place| {
+                    const row: usize = self.window.rowOf(self.chunk_firsts[chunk] + place, character);
+                    read.add(self.window.tracking[row], self.options.beta, self.chunk_times[chunk]);
+                }
+            }
+            return read;
         }
 
         /// THE WINDOW WALKED BACK (5.6): every choice's gradient through the simulator, each piece that ends with the
@@ -963,6 +984,7 @@ pub fn Learner(comptime M: type) type {
                 draws.chunkFlowTime(window_rng, window_number, drawn, chunk_index)
             else
                 self.flow_times[character];
+            self.chunk_times[chunk] = flow_time;
             @memset(self.times, flow_time);
             @memset(self.time_masks, self.masks[character]);
             const times_ahead: []const u32 = self.options.times_ahead;

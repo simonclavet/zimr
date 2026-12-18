@@ -91,6 +91,33 @@ pub const Recipe = struct {
     }
 };
 
+/// WHAT A DYNAFLOW+ RUN's FLEET MAY NOT HAVE YET, by its field's name in a recipe - or null. Two things the chunk
+/// learner does not do: it tells its fleet no training hours (`track.Fleet.tellTraining`, N4a's trainer's), so pushes
+/// that wait for a take-off or open along a line would wait for ever - and the skips and blends begin with them; and
+/// it reads a chunk's X_1 once, at the chunk's first decision (`dynaflow.ChunkTerms.startChunk`), so a reference that
+/// skips or blends inside a chunk leaves the chunk's later blocks behind it. Pushes at a rate from the run's start,
+/// their range whole, move no reference and wait for nothing: those it takes.
+pub fn fleetProblem(
+    pushes: track.Pushes,
+    skips: track.ReferenceSkips,
+    blends: track.ReferenceBlends,
+) ?[]const u8 {
+    const pushes_wait: bool = pushes.take_off_seconds > 0 or pushes.full_hours > 0;
+    if (pushes_wait) {
+        return "learner.supertrack.pushes: DynaFlow+ tells its fleet no training hours yet - take_off_seconds 0 " ++
+            "and full_hours 0 (pushes from the run's start, their range whole), or none";
+    }
+    if (skips.rate_per_second > 0) {
+        return "learner.supertrack.skips: a chunk's target is read at its first decision, and a skip inside it " ++
+            "leaves it behind - rate_per_second 0 with dynaflow";
+    }
+    if (blends.rate_per_second > 0) {
+        return "learner.supertrack.blends: a chunk's target is read at its first decision, and a blend inside it " ++
+            "leaves it behind - rate_per_second 0 with dynaflow";
+    }
+    return null;
+}
+
 /// THE NUMBERS N4a's LEARNER AND DYNAFLOW+'s SHARE, as a SuperTrack recipe names them (`robot_lab.SuperTrackLearner`):
 /// the window's decisions (`collect`); the policy's hidden width, the regression's rows, the policy's rate and its slow
 /// average's decay an update; the exploration's sigma; the decision's filter; the discount; the simulator's gradient's

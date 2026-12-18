@@ -1049,6 +1049,126 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   kernel calls once an invocation. N3a's FIRST CODE: `positionStepBackward`'s joint (the shape with nothing shared);
   then the row (`contactRowsBackward`), the largest; the tree passes last, as the forward's branch and world shapes.
 
+12.6 THE NEXT TURNS, PRECISELY (Dec 18, after the review - the journal's entry "THE REVIEW" has its findings, R1 to
+  R7 below). A TURN is this session's work between two of Simon's messages. The container stops when a turn ends, so
+  a turn ends pushed, and until turn 1's first piece a run lives one turn. Each turn holds ONE PIECE OF DYNAFLOW+'s
+  ARCHITECTURE, built first; ONE PIECE OF N3; and RUNS beside them, each a question whose answer says what is done
+  next. A piece is its code, one check that can come out red, one mutation (Simon, Dec 17: architecture before tests).
+
+  WHERE G1 STANDS. N4a's control: success at round 288. Rung 2 (H = 1, on the kit's plain Adam): 0.726 at round
+  192. Rung 3 (H = 3): 0.377 at round 96 on N4a's step (12), 0.585 at round 336 on the plain Adam (03) - the bar is
+  success by round 432. The chunk costs, and what it costs is not yet known: not the flow time's sharing (11), not
+  the play-time loop (09: that policy cannot be replanned; it says nothing of training). Two one-switch runs are
+  read in this turn's journal: 14, the tracking share (4.11's own first remedy), and 15, half the exploration.
+
+  TURN 0 - THE REVIEW (done, Dec 18): its two refusals, the round's terms read apart, runs 14 and 15 (the journal).
+
+  TURN 1 - T's FLOOR; A RUN THAT SURVIVES ITS CONTAINER; A FILE THAT SAYS WHAT IT IS (R3, R6, R4).
+    1a T's FLOOR (section 9's guard, never built; turn 0's measure: 7 to 8% of a fresh run's decisions earn below
+       zero, the largest l near 20 - the decisions before a fall). robot_dynaflow.zig `ChunkTerms.measureOf`: what
+       survival counts at a decision is max(beta - l, 0), while l's own slope goes back whole, as now. Below the
+       floor a decision's cost still counts as far as the character lived - it is pulled to its reference as hard
+       as before, and the squared error (2.4) is untouched where l is largest, at low t - but living it earns
+       nothing and an earlier fall saves nothing: the value to go is never negative, so the termination's slope
+       never favours the fall. Where l is under beta - nine decisions in ten - nothing changes. A switch,
+       `learner.Options.floor_terms` (on; a recipe's `dynaflow.floor_terms = false` is the objective as DF8 ran
+       it); the raw l kept a row for the round's measures. CHECK - section 9's "a far-off character's sign": a
+       character put far from its reference, l above beta - its T zero and its gradient the squared term's own to
+       the bit; a window in which it falls - the termination's gradient at each of its decisions zero or
+       survival's sign, where unfloored it favours the fall. MUTATION: the gradient zeroed with the value.
+       RUN 18: 12's recipe floored, beside 12 at rounds 48 and 96. Ahead or level, the floor stays for every later
+       run; behind by 0.05 or more at both, it is a switch left off and the journal says so.
+    1b THE RUN CARRIED ON. robot_dynaflow_learner.zig: `ChunkPolicy.fileBlocks` - the two blocks `encodeFile` writes,
+       so a caller adds its own. robot_dynaflow_trainer.zig: `Progress { rounds, training_minutes }`, a "progress"
+       block; `Run.encodePolicy(gpa, training_minutes)` writes it; `Run.carryOn(gpa, bytes) !?Progress` - null for a
+       file without the block (another run's start file), else the policy read (`readFile`), the run's rounds and
+       decisions, and the learner's `window_number` set to the rounds: the draws' counter, so the next window
+       draws what an uninterrupted run's would. tools/geno_trainer.zig `runDynaFlow`: where the folder's own
+       `chunk_policy.znet` holds progress the run carries on - no judgement at its start (that round's is in
+       judge.csv), judge.csv read back as N4a's (`lastJudgedIteration`) and its rows past the file's round dropped,
+       the minutes counted on from the file's; `start_from` is read at a run's first start only (N4a's rule: never
+       over a run's own state); a policy file there WITHOUT progress is refused by name - no silent start over.
+       NOT CARRIED, and said in the run's first line: the optimiser's moments (`KitMlp.requestState` covers plain
+       Adam's alone; the clipped Adam's and Muon's are kit_mlp's work, a shared file, later); the fleet's episodes
+       and restart bins (every character starts on its reference, as a fresh run's); the critic (a run with the
+       critic on is refused a carry-on until its weights are a block).
+       CHECK: two rounds, the file's bytes, another `Run` on the same fleet carried on - its rounds, decisions and
+       policy (trained and average) the first's to the bit; one more round of each, the window's flow times the
+       same to the bit; a file without progress gives null and leaves the run as it was. MUTATION: the window's
+       number not set.
+    1c THE FILE's MEANING. Three more blocks: "normalizer" (the features' mean and spread), "rule" (the root
+       target, the decision's steps, the two filter shares, the action's scale, the times ahead), and, commanded
+       by pose, "boxes" (every ball's rotation box). On reading: the rule's numbers compared, a refusal naming the
+       first that differs; the normaliser ADOPTED - copied into the run's own, N4a's rule for a resumed run - so a
+       policy read under other clips reads its rows as it was trained to; the boxes compared, and refused where
+       they differ. CHECK: a file read by a learner whose normaliser was drawn otherwise - the reader's becomes the
+       file's to the bit, and its policy acts on one state as the writer's, to the bit; a file of another decision
+       rate refused, the reader untouched. MUTATION: the normaliser left the reader's.
+    1d N3a: THE SERVO's ROW FINISHED (12.5's map; nablamimic's journal first). robot.zig: the errors backwards a
+       joint at a time (`servoTorquesBackward`'s last loop, `ballErrorBackward` in it), `applyActionBackward`'s
+       joint and `poseCommandTargetsBackward`'s - each a function of one joint's lanes, the loops calling them,
+       arithmetic and order unchanged; N1b's and DF2's tests the oracle. CHECK: each joint's call leaves every
+       other lane as it found it, last to first as first to last, to the bit. MUTATION: one lane too many.
+    RUNS, on 1b's trainer: 16, G1's ATTEMPT - rung 3 with whichever of 12, 14, 15 and 18 leads at round 96, to
+       round 432, carried on turn after turn; 17, RUNG 2 AGAIN - 02's recipe on N4a's step and warm average, to
+       round 192: the like-for-like H = 1 that says what the chunk costs (02 ran on the plain Adam).
+
+  TURN 2 - THE POSE COMMAND MADE RIGHT (R1, R5): what generation stands on (5.3a).
+    2a THE JUDGE's RANGES. robot_track.zig (shared, by addition): `Fleet.Options.rotation_boxes`, another fleet's
+       boxes in place of this fleet's clips' (`Fleet.init` copies them where given). robot_dynaflow_trainer.zig
+       `Run.init`: commanded by pose, the judge's and the probe's fleets get the training fleet's. A tracker's
+       judge keeps N4a's - a clip's own boxes, which only clamp - so rungs 2 and 3 stay comparable with the control.
+       CHECK: on Geno, a judging fleet of one clip under the run's options - its boxes the training fleet's to the
+       bit, and one command gives one target in both. MUTATION: the boxes not handed over.
+    2b THE EXPLORATION IN THE COMMAND's OWN MEASURE. robot_track.zig (shared, by addition):
+       `Fleet.explorationSpreadsInto(spread, out)` - a tracker's every number at `spread`; commanded by pose, each
+       joint's numbers at `rbt.poseCommandSpread` of its range, the limbs' stiffnesses at `spread` - the CPU's rule
+       robotgpu's `explorePoseCommand` follows and robot_latent_kit_tests.zig spells for its own check (folded onto
+       this one at the merge). The learner's `exploration_spreads`, made once, in `actWindow`'s draw. CHECK: one
+       round commanded by pose beside one as a tracker on the same draws - each joint number's exploration the
+       tracker's times the reach over its range's half width, a stiffness's the tracker's own. MUTATION: every
+       number at sigma.
+    2c N3a: THE TREE PASSES, each loop body a function of one body's step, the passes calling them in the model's
+       order - `treeGeometryBackward`, `inverseDynamicsBackward`, `bodyStatesBackward` (12.5: one invocation a
+       world, robot.zig's own order). With them N3a is done but for the two solves, which are a world's already.
+    RUNS: 06 (rung 3 by pose) to round 96 beside 12 - what the pose command costs the chunk learner; 16 carried on.
+
+  TURN 3 - GENERATION READ, BEFORE ITS NIGHT (DF9's instrument; G2's first numbers).
+    3a `dynaflow.judge_generation` (a recipe's switch; refused unless commanded by pose). At each judgement, after
+       tracking's rows, the policy plays FROM NOISE - t0 = 0, K = 5 Euler steps, four look-aheads on
+       `track.CharacterApart` - from each judged clip's first frame, 10 s, twice: every site masked (free), and
+       every site given (the sparse points). robot_dynaflow_trainer.zig `Run.judgeGeneration`; its lines and its
+       own csv: falls every s; `zn.coverageDensity` of its poses (12 bodies in the heading frame) against the
+       clips' own; with the sites given, MPKPE. CHECK: every site masked, the row's condition zero at every chunk
+       and the first chunk the same to the bit with the reference moved a metre aside - the clip reaches no number
+       the policy reads. MUTATION: the mask not applied.
+    3b N3b BEGINS (12.5): THE RECORD. robotgpu.zig, a new section: two kernels around the step program - the step's
+       start, after `clear_overflow`; its end, after `newton_solve` - writing `track.DecisionRecord.StepRecord`'s
+       arrays world-major, the forward's own kernels untouched. CHECK: on the twin against the CPU window's record
+       of the same steps, to the bit; then run on lavapipe.
+    RUNS: 06's policy judged so from then on - does generation learn at all, and how fast beside tracking: section
+       9's first risk read from data, an hour here.
+
+  TURN 4 - WHAT DF9's NIGHT NEEDS OF THE FLEET (R2, R7; 5.4's deviation end).
+    4a THE DEVIATION END, if the floored runs still spend a tenth or more of their decisions above beta
+       (`dynaflow.TermsRead`, each round's line): 5.4's first remedy - the paper's failure rule as the end of the
+       chunk learner's episodes (the root 0.35 m or 60 degrees off its reference), so a low-t window's drift ends
+       where the reference is lost and the next window starts on it. Not a cap on l: a cap stops the pull back to
+       the reference just where it is wanted.
+    4b THE FLEET's FEATURES WALKED THROUGH THE CHUNK LEARNER, each supported with a check or left refused in
+       `fleetProblem`: the training told (`Fleet.tellTraining`, with N4a's recent rounds) - the pushes' take-off
+       and line; a fresh chunk where the fleet skips or blends a character's reference; fallen starts, the
+       aftermath, the returns, the reference's speed.
+    4c N3b: the first backward kernels, in 12.5's order (the positions' step, the velocity's bound, the passive
+       forces - the shapes with nothing shared), each against N3a's function on the twin, to the bit.
+
+  WHAT ENDS THE WORK ON G1. Run 16 at round 432 is G1's reading. Missed, in this order and no further without
+  Simon: H = 2 (13); the skip network (4.8b). Either way turns 2 to 4 go on: the plan's proof is one policy that
+  tracks AND generates (G2), and a tracker somewhat behind N4a's that generates is G1 missed, not the plan.
+  NOT IN THESE TURNS: rung 1's half in the resident (N4a's teacher's refusal of a pose-commanded fleet - the main
+  plan's file); the torques' aux term; DF10's lab; anything on the device's speed. WITH SIMON, when he is back: the
+  twelfth night (G0); DF9's night on the laptop; N3's cost on the 5060.
+
 ## 13. Journal
 
 - Dec 17: written from the two papers (DynaFlow+, arXiv 2612.22298v1, read whole; DynaFlow, arXiv 2509.19804v3, read
@@ -1605,6 +1725,12 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   draws carry their noise from one decision to the next (the chunk shifted one choice and its noise with it), to
   read a closed loop that does not jerk. Brainstorm, not planned: a chunk policy that plays H choices but is trained
   on the first alone - the open loop's credit taken off its later choices.
+  (Dec 18, the review - THIS ENTRY's TITLE AND ITS "SO" CLAIM TOO MUCH.) What 09 shows: THIS policy, trained to
+  play whole chunks, cannot be played a choice a call - its first choices are sized for three decisions, and the
+  action before, which its row reads, moves under it. What it does not show: that the open loop costs nothing in
+  TRAINING - there a chunk's second and third choices are explored and never answered - and rung 2 beside rung 3,
+  one learner with H the one change, is itself the measure that the chunk costs. Read the title as: A POLICY TRAINED
+  ON WHOLE CHUNKS IS NOT RESCUED BY REPLANNING AT PLAY TIME.
 
 - Dec 18, past midnight: N3a's SECOND PIECE - THE FLOOR's ROWS BACKWARDS, ROW BY ROW (12.5's map, its row of the
   rows; nablamimic_plan.md's journal says so first). robot.zig: `contactRowsBackward`'s first loop split in two. A row's
@@ -1673,3 +1799,66 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   entry; their judge.csv holds the rest. READ, as far as it goes: per chunk or per window, the flow time is not what
   holds H = 3 back. NEXT: H = 2 (13, written) to see whether the cost grows with H or steps; then the carried-noise
   replan, and the brainstorm's chunk trained on its first choice alone.
+
+- Dec 18, 01:30: THE REVIEW, AND THE NEXT TURNS (Simon: "Review recent code. Make the plan for the next few turns
+  more precise." - the turns are 12.6). The night's commits (75adb98 to 2be2fab: some 7,300 lines, 15 files) read
+  by a reviewer with no part in them, then each finding checked in the code by this session. SEVEN FINDINGS, ALL
+  CONFIRMED. None moves a number of DF8's table - its recipes are trackers with no push, skip or blend, each run
+  once in a folder of its own - and four would have moved the next runs'.
+  R1 A POSE POLICY IS JUDGED IN OTHER RANGES THAN IT TRAINED IN. A fleet measures its balls' rotation boxes from its
+     own clips (`track.Fleet.init`, `rbt.rotationBoxes`), a pose command is a place in those boxes
+     (`rbt.poseCommandRange`), and the judge makes a fleet of the one judged clip (`track.Judging.init`): one
+     command, another pose. 06 and 07 - not run - would have been judged so. N4a's student is judged through the
+     same call (nablamimic's journal told). TURN 2.
+  R2 A CHUNK's TARGET IS READ ONCE, at its first decision (`ChunkTerms.startChunk`): a reference that skips or
+     blends inside the chunk leaves its later blocks behind, while the aux term's world positions follow the new
+     reference. NOW REFUSED; a fresh chunk at the skip is turn 4's.
+  R3 T HAS NO FLOOR. T = beta - l and l is not bounded; section 9 names "a cap on l_k's share per decision" as the
+     guard and says "DF4 tests a far-off character's sign" - neither was built. Read in the code: every end of a
+     window is valued at the window's constant, its mean T over 1 - gamma (some 180 at these runs' T), whichever
+     character it is, so a piece's value to go turns negative - and survival's weight against living - only where
+     its l averages past about 9 over the window, far from the rounds' mean of 1.4. But a piece that ends in a fall
+     has no end to value, and a mean hides a tail: NOW MEASURED each round (below) - 7 to 8% of a fresh rung 3's
+     decisions earn below zero, the largest l near 20: the decisions before a fall (140 episodes end a round),
+     where the value to go is negative and the termination's slope favours an earlier fall. N4a's kernels never
+     earn below zero. TURN 1's first piece: the floor.
+  R4 THE POLICY's FILE DOES NOT SAY WHAT ITS ROWS MEAN: the widths, H and the command, but not the normaliser, the
+     root target, the decision's rate, the filter, the times ahead or the boxes. Read by a run on other clips it
+     would act on rows normalised otherwise, without a word. TURN 1.
+  R5 UNDER THE POSE COMMAND THE EXPLORATION IS THE TRACKER's NUMBER IN THE COMMAND's UNITS (`actWindow`): sigma on
+     every number, where the rule the device follows sizes each joint's by its range so the target moves a
+     tracker's radians (`rbt.poseCommandSpread`) - a wide joint shaken more than its control's, a narrow one
+     hardly. TURN 2.
+  R6 A RUN STARTED AGAIN IN ITS FOLDER STARTS OVER, its judge.csv and its policy's file written over. TURN 1: the
+     run carried on.
+  R7 THE CHUNK LEARNER NEVER TELLS ITS FLEET THE TRAINING's HOURS (`Fleet.tellTraining`, N4a's trainer's): pushes
+     that wait for their take-off or open along a line never would, and the skips and blends begin with them. NOW
+     REFUSED; turn 4.
+  THIS SESSION's OWN, beside them. (a) THE OPEN LOOP's ENTRY CLAIMED TOO MUCH - corrected in its place, above. (b)
+  A ROUND's MEAN T IS GENERATION's: under U(0, 1) nineteen windows in twenty are far from the judge's t0, and the
+  rounds' l did not fall while the judgements rose (12: l 1.29 at round 1, 1.42 at round 99) - so nothing said,
+  between judgements, whether tracking learned. NOW SAID each round. (c) RUNG 2 WAS NEVER RUN AGAIN ON N4a's STEP:
+  the chunk's cost is read against an H = 1 run on the kit's plain Adam - turn 1's run 17. (d) THE FLEET's OTHER
+  FEATURES - fallen starts, the aftermath, the returns, the reference's speed - have not been walked through the
+  chunk learner; DF8's recipes turn each off; turn 4. (e) R5's fix makes a third spelling of the exploration's
+  spread a number, and the chunk learner's critic calls are twins of the resident's: one definition each, at the
+  merge (5.13).
+  DONE THIS TURN. `dynaflow_trainer.fleetProblem` - pushes that wait or open along a line, skips and blends, each
+  refused by its field's name where `dynaflow` is on (robot_lab.zig's check, one call; pushes at a rate from the
+  run's start pass). `dynaflow.TermsRead` - over a window's played decisions, those that earned below zero, the
+  largest l, and apart the decisions at a flow time of 0.95 or more (`tracking_regime_from`, the tracking share's
+  own bound) with their mean l; the learner keeps each chunk's flow time (`chunk_times`) and the round's line says
+  them. CHECKED: five decisions by hand, one not finite; the round's test - every played decision counted once,
+  tracking's count its chunks' own; each refusal by its field's name. MUTATED, red: a T that is not finite
+  counted; blends let through.
+  MEASURED WITH THEM (12's recipe for 24 rounds, the folder `probe_terms`): each round 6.0 to 8.6% of the played
+  decisions earned below zero and the largest l lay between 16.9 and 23.6, from the first round to the last - the
+  floor is not a fresh policy's matter only. Tracking's own l: 0.92 to 1.95 over 231 to 759 decisions a round - a
+  twentieth of the chunks, a noisy number at this size (the tracking share's runs have half). The round's l did not
+  fall over them (1.29 at round 1, 1.48 at round 24) while the falls grew rarer (every 2.0 s, then every 2.2 s):
+  the longer a character lives, the farther its generated chunks carry it.
+  14 AND 15, ONE SWITCH EACH FROM 12, whole clips (dance, get-up, walk, run; one episode a clip, so a clip's number
+  moves by tenths between neighbours):
+    round 48   12: 0.36 0.06 0.18 0.52 = 0.279   14 (tracking share): 0.29 0.10 0.74 0.21 = 0.337
+               15 (half the exploration): 0.25 0.09 0.23 0.18 = 0.187
+  14's lead is the walk's alone, 15's lag the run's; round 96 is the next entry's.

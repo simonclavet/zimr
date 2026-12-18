@@ -162,6 +162,7 @@ const dance = z.robot_dance;
 const track = z.robot_track;
 const track_gradient = z.robot_track_gradient;
 const robot_critic = z.robot_critic;
+const dynaflow = z.robot_dynaflow;
 const dynaflow_learner = z.robot_dynaflow_learner;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
 const DynaFlowRun = dynaflow_trainer.Run(zn_mlp);
@@ -15053,7 +15054,12 @@ fn runDynaFlow(
         const lived_seconds: f32 = float(dynaflow_run.decisionsARound()) * seconds_a_decision;
         const falls_every: f32 = lived_seconds / float(@max(measures.ended, 1));
         const statistics: track_gradient.Statistics = measures.statistics;
-        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision (l {d:.4}), {d} episodes ended - " ++
+        // The window's terms read apart (`dynaflow.TermsRead`): tracking's own l - the regime the judge plays - or -1
+        // in a window with no tracking chunk; the share of the decisions that earned below zero; the largest l.
+        const terms_read: dynaflow.TermsRead = measures.terms;
+        const tracking_distance: f32 = terms_read.trackingDistance() orelse -1;
+        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision (l {d:.4}; tracking's {d:.4} over " ++
+            "{d} decisions; {d:.2}% below zero, the largest l {d:.1}), {d} episodes ended - " ++
             "falls every {d:.2} s; {d} chunks; regression {e:.3} -> {e:.3}; gradients' median norm {d:.3}, {d} " ++
             "clipped, {d} not finite", .{
             basename(folder),
@@ -15062,6 +15068,10 @@ fn runDynaFlow(
             dynaflow_run.decisions,
             measures.mean_term,
             measures.mean_distance,
+            tracking_distance,
+            terms_read.tracking_decisions,
+            100 * terms_read.belowZeroShare(),
+            terms_read.largest_distance,
             measures.ended,
             falls_every,
             measures.chunks,

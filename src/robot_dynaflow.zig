@@ -1164,6 +1164,63 @@ pub const ChunkTerms = struct {
     }
 };
 
+/// THE FLOW TIME FROM WHICH A DECISION IS TRACKING's (4.11): where `zn.FlowTimeDraw`'s tracking share begins, and
+/// below the judge's t0 (0.99).
+pub const tracking_regime_from: f32 = 0.95;
+
+/// A WINDOW's TERMS, READ APART (5.5; section 9's "the squared error under survival"). A round's mean T says little:
+/// under U(0, 1) nineteen windows in twenty are generation's, and l has no bound - a character far from its
+/// reference earns below zero, where survival's weight turns against living. This counts, over a window's played
+/// decisions: those that earned below zero, and the largest l; and, apart, the decisions at a flow time of
+/// `tracking_regime_from` or more - the regime the judge plays - with their l's sum. l is beta less T, the choice's
+/// rate in it, as the round's line counts it. A T that is not finite - a broken character's - is counted nowhere,
+/// as the window's mean leaves it out (`gradient.finiteMeanOf`).
+pub const TermsRead = struct {
+    decisions: u32 = 0,
+    below_zero: u32 = 0,
+    largest_distance: f32 = 0,
+    tracking_decisions: u32 = 0,
+    tracking_distance_sum: f64 = 0,
+
+    /// One decision's T = `beta` - l, earned at the flow time `flow_time`.
+    pub fn add(
+        read: *TermsRead,
+        term: f32,
+        beta: f32,
+        flow_time: f32,
+    ) void {
+        if (!isFinite(term)) {
+            return;
+        }
+        const distance: f32 = beta - term;
+        read.decisions += 1;
+        read.below_zero += @intFromBool(term < 0);
+        read.largest_distance = @max(read.largest_distance, distance);
+        if (flow_time >= tracking_regime_from) {
+            const wide_distance: f64 = distance;
+            read.tracking_decisions += 1;
+            read.tracking_distance_sum += wide_distance;
+        }
+    }
+
+    /// The share of the decisions counted that earned below zero; 0 with none counted.
+    pub fn belowZeroShare(read: TermsRead) f32 {
+        if (read.decisions == 0) {
+            return 0;
+        }
+        return float(read.below_zero) / float(read.decisions);
+    }
+
+    /// The mean l of tracking's decisions; null with none - a window none of whose chunks drew a tracking time.
+    pub fn trackingDistance(read: TermsRead) ?f32 {
+        if (read.tracking_decisions == 0) {
+            return null;
+        }
+        const mean: f64 = read.tracking_distance_sum / float64(read.tracking_decisions);
+        return @floatCast(mean);
+    }
+};
+
 // =============================================================================
 // THE POSE ERRORS (5.9, DF7): the paper's measures, beside BlinkMimic's quality
 // =============================================================================

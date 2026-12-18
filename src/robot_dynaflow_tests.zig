@@ -29,6 +29,7 @@ const Random = std.Random;
 const expect = std.testing.expect;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
+const startsWith = std.mem.startsWith;
 const testing_allocator = std.testing.allocator;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
@@ -1464,6 +1465,16 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     for (played_by) |count| {
         try expect(count == 1);
     }
+    // THE TERMS READ APART (`dynaflow.TermsRead`): every played decision counted once - none here is broken - and
+    // tracking's count the decisions of the chunks at a flow time of 0.95 or more.
+    var tracking_played: u32 = 0;
+    for (0..measures.chunks) |chunk| {
+        if (own.chunk_times[chunk] >= dynaflow.tracking_regime_from) {
+            tracking_played += own.chunk_played[chunk];
+        }
+    }
+    try expect(measures.terms.decisions == decisions * characters);
+    try expect(measures.terms.tracking_decisions == tracking_played);
     // THE WINDOW's ONE t (5.4): every chunk a character begins in a window reads the window's flow times and step size.
     const times_at: usize = own.layout.timesAt();
     const times_width: usize = own.layout.conditionAt() - times_at;
@@ -2105,6 +2116,42 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(recipe.problem() == null);
     const no_chunk: dynaflow_trainer.Recipe = .{ .enabled = true, .chunk_decisions = 0 };
     try expect(no_chunk.problem() != null);
+    // WHAT THE FLEET MAY NOT HAVE YET (`fleetProblem`): DF8's fleet - no push, skip or blend - and pushes at a rate
+    // from the run's start pass; pushes that wait for a take-off or open along a line, skips and blends are each
+    // refused by their own field's name.
+    const fleetProblem = dynaflow_trainer.fleetProblem;
+    try expect(fleetProblem(.{}, .{}, .{}) == null);
+    try expect(fleetProblem(.{ .rate_per_second = 0.5, .speed_max = 2 }, .{}, .{}) == null);
+    const waits: []const u8 = fleetProblem(.{ .rate_per_second = 0.5, .take_off_seconds = 4 }, .{}, .{}) orelse
+        return error.TestUnexpectedResult;
+    const opens: []const u8 = fleetProblem(.{ .rate_per_second = 0.5, .full_hours = 6 }, .{}, .{}) orelse
+        return error.TestUnexpectedResult;
+    const skips: []const u8 = fleetProblem(.{}, .{ .rate_per_second = 0.2 }, .{}) orelse
+        return error.TestUnexpectedResult;
+    const blends: []const u8 = fleetProblem(.{}, .{}, .{ .rate_per_second = 0.333 }) orelse
+        return error.TestUnexpectedResult;
+    try expect(startsWith(u8, waits, "learner.supertrack.pushes:") and startsWith(u8, opens, waits[0..26]));
+    try expect(startsWith(u8, skips, "learner.supertrack.skips:"));
+    try expect(startsWith(u8, blends, "learner.supertrack.blends:"));
+}
+
+test "robot_dynaflow: a window's terms read apart - below zero, the largest l, tracking's own - by hand" {
+    // Five decisions at beta 4.5: l 0.5 at t = 0.2, 5 at 0.96, 9.5 at 0.5, 1.5 at 0.95, and one whose T is not finite
+    // at 0.99. Counted: the four finite. Below zero: the two whose l is above beta. The largest l: 9.5. Tracking's:
+    // the two finite ones at 0.95 or more, l 5 and 1.5 - their mean 3.25. Every number here is exact in f32.
+    const beta: f32 = 4.5;
+    var read: dynaflow.TermsRead = .{};
+    try expect(read.belowZeroShare() == 0 and read.trackingDistance() == null);
+    read.add(beta - 0.5, beta, 0.2);
+    read.add(beta - 5.0, beta, 0.96);
+    read.add(beta - 9.5, beta, 0.5);
+    read.add(beta - 1.5, beta, 0.95);
+    read.add(nan(f32), beta, 0.99);
+    try expect(read.decisions == 4 and read.below_zero == 2 and read.tracking_decisions == 2);
+    try expect(read.belowZeroShare() == 0.5);
+    try expect(read.largest_distance == 9.5);
+    const tracking: f32 = read.trackingDistance() orelse return error.TestUnexpectedResult;
+    try expect(tracking == 3.25);
 }
 
 test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {

@@ -886,3 +886,18 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   stiffness cotangent, from that dof alone (world x dof, as the forward's `servo_torques`); the servo's loop writes
   each dof's own lanes and adds the limbs' shares in the dofs' order, as before, so its numbers stay its own to the
   bit and N1b's servo test stands as the oracle.
+
+- Dec 18, 01:45 (BY THE DYNAFLOW+ SESSION - its review of the night's code; dynaflow_plan.md's journal, "THE REVIEW,
+  AND THE NEXT TURNS", and its 12.6). THREE THINGS FOR THIS PLAN. (1) A SHARED FILE TOUCHED: robot_lab.zig's recipe
+  check, one call inside the `dynaflow` branch (`dynaflow_trainer.fleetProblem`: a DynaFlow+ run refuses pushes that
+  wait for a take-off or open along a line, skips and blends); nothing of N4a's path reads it. (2) AN OBSERVATION ON
+  N4a's STUDENT's JUDGE, not acted on: `track.Judging.init` makes a fleet of the one judged clip, a fleet measures its
+  balls' rotation boxes from its own clips (`Fleet.init`, `rbt.rotationBoxes`), and a pose command is a place in those
+  boxes (`rbt.poseCommandRange`) - so a policy commanded by pose is judged in other ranges than the device's
+  `ball_boxes` it trained in (every clip's). The student's judgement (`ProbedController.student`, `track.judge` on
+  `student_fleet`) goes through that call. DynaFlow+'s side adds `Fleet.Options.rotation_boxes` - another fleet's
+  boxes in place of this fleet's clips' - by addition (12.6's turn 2); N4a's student's judge can take it the same way.
+  (3) N3a's NEXT PIECES BY THAT SESSION, each written here before its first line as before: the servo's row finished
+  (the errors backwards a joint at a time, `applyActionBackward`'s and `poseCommandTargetsBackward`'s joint), then the
+  tree passes (`treeGeometryBackward`, `inverseDynamicsBackward`, `bodyStatesBackward`, a body's step each); N3b's
+  record after them (12.6's turns 1 to 3).

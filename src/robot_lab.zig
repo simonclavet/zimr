@@ -3537,6 +3537,9 @@ pub const GenoRun = struct {
                 if (dynaflow_recipe.problem()) |why| {
                     return why;
                 }
+                if (dynaflow_trainer.fleetProblem(settings.pushes, settings.skips, settings.blends)) |why| {
+                    return why;
+                }
             }
             // A device's worlds carry a stiffness per limb in every action and record (`robotgpu.Counts.action_count`).
             if (settings.physics == .device and !settings.limb_stiffness) {
