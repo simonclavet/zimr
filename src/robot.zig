@@ -9856,6 +9856,69 @@ pub const ServoAdjointScratch = struct {
     }
 };
 
+/// ONE DOF's SHARE OF THE SERVO's LAW BACKWARDS (`servoLawBackwardDof`): what its acceleration's cotangent gives its
+/// error's, its velocity's (beside the inverse dynamics' reach) and its moving target's, and its limb with its share
+/// of that limb's stiffness cotangent, which the servo sums over the limb's dofs (no limb: `no_limb`, and 0).
+pub const ServoLawCotangents = struct {
+    error_bar: f32,
+    velocity_bar: f32,
+    target_velocity_bar: f32,
+    limb: u32,
+    stiffness_bar: f32,
+};
+
+/// THE SERVO's LAW BACKWARDS, ONE DOF its clamp left free (`servoTorquesBackward`): from that dof's acceleration
+/// cotangent `acceleration_bar`, its error `error_now` and velocity at the step's start, its target's velocity and its
+/// spring's frequency (`limbs`' for its limb, or the law's) - the dof alone, the shape a device invocation takes (world
+/// x dof, as the forward's `servo_torques`).
+pub fn servoLawBackwardDof(
+    law: ServoLaw,
+    limbs: ?LimbStiffness,
+    dt: f32,
+    dof: usize,
+    error_now: f32,
+    velocity: f32,
+    moving_target: f32,
+    acceleration_bar: f32,
+) ServoLawCotangents {
+    const radians_per_turn: f32 = 2.0 * pi;
+    const log_three_quarter: f32 = @log(@as(f32, 3.0)) / 4.0;
+    const frequency: f32 = if (limbs) |limb_stiffness|
+        limb_stiffness.dofFrequency(law.frequency, dof)
+    else
+        law.frequency;
+    const angular_frequency: f32 = radians_per_turn * frequency;
+    const zeta: f32 = law.damping;
+    const error_at_end: f32 = error_now - dt * velocity;
+    const relative_velocity: f32 = velocity - moving_target;
+    const phase_per_step: f32 = angular_frequency * dt;
+    const divisor: f32 = 1.0 + 2.0 * zeta * phase_per_step + phase_per_step * phase_per_step;
+    const numerator: f32 = angular_frequency * angular_frequency * error_at_end -
+        2.0 * zeta * angular_frequency * relative_velocity;
+    const velocity_slope: f32 = -angular_frequency * angular_frequency * dt - 2.0 * zeta * angular_frequency;
+    var share: ServoLawCotangents = .{
+        .error_bar = acceleration_bar * angular_frequency * angular_frequency / divisor,
+        .velocity_bar = acceleration_bar * velocity_slope / divisor,
+        .target_velocity_bar = acceleration_bar * 2.0 * zeta * angular_frequency / divisor,
+        .limb = no_limb,
+        .stiffness_bar = 0,
+    };
+    if (limbs) |limb_stiffness| {
+        const limb: u32 = limb_stiffness.limb_of_dof[dof];
+        if (limb != no_limb) {
+            const numerator_slope: f32 = 2.0 * angular_frequency * error_at_end - 2.0 * zeta * relative_velocity;
+            const divisor_slope: f32 = 2.0 * zeta * dt + 2.0 * dt * dt * angular_frequency;
+            const quotient_slope: f32 = numerator_slope * divisor - numerator * divisor_slope;
+            const frequency_slope: f32 = quotient_slope / (divisor * divisor);
+            // w = 2 pi f, f = f0 3^(s/4): dw/ds = 2 pi f ln(3) / 4.
+            const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * log_three_quarter;
+            share.limb = limb;
+            share.stiffness_bar = acceleration_bar * stiffness_slope;
+        }
+    }
+    return share;
+}
+
 /// The servo's backward's outputs (`servoTorquesBackward`), each overwritten: the cotangents of the pose (along its
 /// tangents, nv), the velocities (nv), the target pose (along its tangents, nv; the root's zero), the targets'
 /// velocities (nv; the root's zero) and each limb's stiffness (as many as the limbs; empty without them).
@@ -9966,42 +10029,26 @@ pub fn servoTorquesBackward(
     @memset(out.stiffness, 0);
     const error_cotangents: []f32 = scratch.error_cotangents;
     @memset(error_cotangents, 0);
-    const radians_per_turn: f32 = 2.0 * pi;
-    const log_three_quarter: f32 = @log(@as(f32, 3.0)) / 4.0;
     for (root..dof_count) |dof| {
         if (scratch.clamped[dof]) {
             continue;
         }
-        const acceleration_bar: f32 = scratch.mass_nu[dof];
         const moving_target: f32 = if (target_velocity) |moving| moving[dof] else 0.0;
-        const frequency: f32 = if (limbs) |limb_stiffness|
-            limb_stiffness.dofFrequency(law.frequency, dof)
-        else
-            law.frequency;
-        const angular_frequency: f32 = radians_per_turn * frequency;
-        const zeta: f32 = law.damping;
-        const velocity: f32 = d.joint_velocities[dof];
-        const error_at_end: f32 = scratch.errors[dof] - dt * velocity;
-        const relative_velocity: f32 = velocity - moving_target;
-        const phase_per_step: f32 = angular_frequency * dt;
-        const divisor: f32 = 1.0 + 2.0 * zeta * phase_per_step + phase_per_step * phase_per_step;
-        const numerator: f32 = angular_frequency * angular_frequency * error_at_end -
-            2.0 * zeta * angular_frequency * relative_velocity;
-        error_cotangents[dof] = acceleration_bar * angular_frequency * angular_frequency / divisor;
-        const velocity_slope: f32 = -angular_frequency * angular_frequency * dt - 2.0 * zeta * angular_frequency;
-        out.velocities[dof] += acceleration_bar * velocity_slope / divisor;
-        out.target_velocity[dof] = acceleration_bar * 2.0 * zeta * angular_frequency / divisor;
-        if (limbs) |limb_stiffness| {
-            const limb: u32 = limb_stiffness.limb_of_dof[dof];
-            if (limb != no_limb) {
-                const numerator_slope: f32 = 2.0 * angular_frequency * error_at_end - 2.0 * zeta * relative_velocity;
-                const divisor_slope: f32 = 2.0 * zeta * dt + 2.0 * dt * dt * angular_frequency;
-                const quotient_slope: f32 = numerator_slope * divisor - numerator * divisor_slope;
-                const frequency_slope: f32 = quotient_slope / (divisor * divisor);
-                // w = 2 pi f, f = f0 3^(s/4): dw/ds = 2 pi f ln(3) / 4.
-                const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * log_three_quarter;
-                out.stiffness[limb] += acceleration_bar * stiffness_slope;
-            }
+        const share: ServoLawCotangents = servoLawBackwardDof(
+            law,
+            limbs,
+            dt,
+            dof,
+            scratch.errors[dof],
+            d.joint_velocities[dof],
+            moving_target,
+            scratch.mass_nu[dof],
+        );
+        error_cotangents[dof] = share.error_bar;
+        out.velocities[dof] += share.velocity_bar;
+        out.target_velocity[dof] = share.target_velocity_bar;
+        if (share.limb != no_limb) {
+            out.stiffness[share.limb] += share.stiffness_bar;
         }
     }
     // ---- the errors backwards, joint by joint: to the pose's tangent and the target's ----
@@ -17885,6 +17932,24 @@ fn pairedServo(
         paired += weight * torque;
     }
     return paired;
+}
+
+test "the servo's law backwards, one dof: its share from its own numbers and its own limb's alone (N3a)" {
+    // `servoLawBackwardDof` for a dof on limb 1 of two, its limb's stiffness given: taken again with every other dof
+    // placed on limb 0 and limb 0's stiffness NaN, its share is the one it had, to the bit - a dof reads no other
+    // dof's numbers or limb, so a device invocation a dof may run in any order; the limbs' shares are summed after.
+    // N1b's servo test stands as the oracle of the law's arithmetic.
+    const law: ServoLaw = .{};
+    var limb_of_dof = [4]u32{ no_limb, 0, 1, 0 };
+    var stiffness = [2]f32{ 0.3, -0.5 };
+    const limbs: LimbStiffness = .{ .limb_of_dof = &limb_of_dof, .stiffness = &stiffness };
+    const dt: f32 = 1.0 / 30.0;
+    const own: ServoLawCotangents = servoLawBackwardDof(law, limbs, dt, 2, 0.2, -1.5, 0.4, 0.7);
+    limb_of_dof = .{ 0, 0, 1, 0 };
+    stiffness[0] = nan(f32);
+    const alone: ServoLawCotangents = servoLawBackwardDof(law, limbs, dt, 2, 0.2, -1.5, 0.4, 0.7);
+    try expectEqual(own, alone);
+    try expect(own.limb == 1 and own.stiffness_bar != 0 and own.error_bar != 0 and own.velocity_bar != 0);
 }
 
 test "the servo backwards: the torques' cotangent to the pose's, the velocities', the targets' and the limbs' (N1b)" {

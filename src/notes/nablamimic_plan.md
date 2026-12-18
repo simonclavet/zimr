@@ -879,3 +879,10 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   a joint at a time (`passiveForcesBackwardJoint`: the damping's -B v and a hinge's or slide's spring's -K q, into its
   own dofs' lanes alone; world x joint, as `passive_joint_forces`). Their arithmetic and order unchanged, so N1a's
   tests stand as the oracle.
+
+- Dec 18, past midnight (12.5's map, its row of the servo - written here before its first line): N3a's FOURTH PIECE,
+  BY THIS SESSION. robot.zig (shared): `servoTorquesBackward`'s law backwards, a dof at a time, becomes
+  `servoLawBackwardDof` - one dof's error, velocity and target-velocity cotangents and its share of its limb's
+  stiffness cotangent, from that dof alone (world x dof, as the forward's `servo_torques`); the servo's loop writes
+  each dof's own lanes and adds the limbs' shares in the dofs' order, as before, so its numbers stay its own to the
+  bit and N1b's servo test stands as the oracle.

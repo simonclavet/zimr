@@ -1651,3 +1651,14 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   11 - the same with a flow time a chunk - judged 0.27 0.08 0.23 0.14, mean 0.179: lower at its first judgement, the
   run's clip (0.14 against 0.52) the most. One judgement is noise this early (rung 2 judged 0.168 at round 48 and
   0.726 at 192); its rows at 96 and after say more - kept below as they come.
+
+- Dec 18, past midnight: N3a's FOURTH PIECE - THE SERVO's LAW BACKWARDS, A DOF AT A TIME (12.5's map, its row of the
+  servo; nablamimic_plan.md's journal says so first). robot.zig: `servoTorquesBackward`'s law loop is now
+  `servoLawBackwardDof` - one free dof's error, velocity and target-velocity cotangents and its share of its limb's
+  stiffness cotangent (`ServoLawCotangents`), from that dof's own numbers (world x dof, as the forward's
+  `servo_torques`) - and the loop writes each dof's own lanes and adds the limbs' shares in the dofs' order, as
+  before, expression for expression; N1b's servo test, the oracle, green. CHECKED (beside N1b's): a dof on limb 1 of
+  two, taken again with every other dof put on limb 0 and limb 0's stiffness NaN, gives the share it had, to the
+  bit. MUTATED, red: the dof's spring frequency read from its neighbour's limb (red too in N1b's). Left of the servo's
+  row: the errors backwards joint by joint (`ballErrorBackward`'s loop) and `applyActionBackward`,
+  `poseCommandTargetsBackward`.
