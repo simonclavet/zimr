@@ -374,6 +374,9 @@ pub const Options = struct {
     window_chunks: u32 = 4,
     /// beta (5.5), the space's weights (5.1) and the aux terms' (5.5).
     beta: f32 = 4.5,
+    /// T's FLOOR (`dynaflow.ChunkTerms`' head; section 9's guard): survival counts a decision at max(beta - l, 0), l's
+    /// slope whole. Off: T = beta - l wherever l goes - the objective DF8's first runs trained on.
+    floor_terms: bool = true,
     weights: dynaflow.SpaceWeights = .{},
     aux: dynaflow.AuxWeights = .{},
     /// What a window draws for each character (5.4): its flow time and its mask.
@@ -406,7 +409,8 @@ pub const Options = struct {
     seed: u32 = 2612,
 };
 
-/// WHAT A ROUND SAYS (`Learner.learnRound`): the window's mean T and mean l a decision, over its finite rows; the
+/// WHAT A ROUND SAYS (`Learner.learnRound`): the window's mean T - as survival counted it, floored where the terms
+/// are (`Options.floor_terms`) - and mean l a decision, before any floor, each over its finite rows; the
 /// episodes that ended in it; the chunks its characters began; the regression's loss at its first step and at its
 /// last; and the clip's and the targets' own statistics (`robot_track_gradient.Statistics`).
 pub const RoundMeasures = struct {
@@ -476,6 +480,9 @@ pub fn Learner(comptime M: type) type {
         chunk_firsts: []u32,
         chunk_played: []u32,
         chunk_times: []f32,
+        /// EACH ROW OF THE WINDOW (`gradient.Window.rowOf`): what its decision earned before any floor
+        /// (`dynaflow.ChunkTerms.earned`), which the round's measures read.
+        earned_rows: []f32,
         rows: []f32,
         outputs: []f32,
         labels: []f32,
@@ -566,7 +573,7 @@ pub fn Learner(comptime M: type) type {
             }
             errdefer if (window_critic) |made| made.deinit(gpa);
             const critic_prng: Random.DefaultPrng = .init(options.seed ^ 0x5EED_C717);
-            const terms: dynaflow.ChunkTerms = try .init(
+            var terms: dynaflow.ChunkTerms = try .init(
                 arena,
                 fleet,
                 rule,
@@ -575,6 +582,7 @@ pub fn Learner(comptime M: type) type {
                 options.beta,
                 chunk_decisions,
             );
+            terms.floor_terms = options.floor_terms;
             const simulated: *track.State = try arena.create(track.State);
             simulated.* = try track.State.init(arena, m.body_count);
             const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
@@ -619,6 +627,7 @@ pub fn Learner(comptime M: type) type {
                 .chunk_firsts = try arena.alloc(u32, most_chunks),
                 .chunk_played = try arena.alloc(u32, most_chunks),
                 .chunk_times = try arena.alloc(f32, most_chunks),
+                .earned_rows = try arena.alloc(f32, most_chunks),
                 .rows = try arena.alloc(f32, most_chunks * layout.inputWidth()),
                 .outputs = try arena.alloc(f32, most_chunks * layout.outputWidth()),
                 .labels = try arena.alloc(f32, most_chunks * layout.outputWidth()),
@@ -685,15 +694,16 @@ pub fn Learner(comptime M: type) type {
                 critic_end_value = window_critic.mean_end_value;
                 critic_fit = window_critic.fit;
             }
+            const terms_read: dynaflow.TermsRead = self.readTerms();
             const measures: RoundMeasures = .{
                 .mean_term = mean_term,
-                .mean_distance = self.options.beta - mean_term,
+                .mean_distance = terms_read.meanDistance(),
                 .ended = ended,
                 .chunks = self.chunk_count,
                 .first_loss = first_loss,
                 .last_loss = last_loss,
                 .statistics = statistics,
-                .terms = self.readTerms(),
+                .terms = terms_read,
                 .critic_end_value = critic_end_value,
                 .critic_fit = critic_fit,
             };
@@ -708,7 +718,7 @@ pub fn Learner(comptime M: type) type {
                 const character: usize = self.chunk_characters[chunk];
                 for (0..self.chunk_played[chunk]) |place| {
                     const row: usize = self.window.rowOf(self.chunk_firsts[chunk] + place, character);
-                    read.add(self.window.tracking[row], self.options.beta, self.chunk_times[chunk]);
+                    read.add(self.earned_rows[row], self.options.beta, self.chunk_times[chunk]);
                 }
             }
             return read;
@@ -935,6 +945,9 @@ pub fn Learner(comptime M: type) type {
                 fleet.recording = recording;
                 _ = fleet.step(self.given);
                 fleet.recording = null;
+                for (self.terms.earned, 0..) |earned, character| {
+                    self.earned_rows[self.window.rowOf(decision, character)] = earned;
+                }
                 self.terms.advance();
                 self.window.keepEnds(decision, fleet.dones);
                 for (fleet.dones, 0..) |done, character| {

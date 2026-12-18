@@ -1,0 +1,62 @@
+// DF8, T's FLOOR (dynaflow_plan.md 12.6, turn 1a; section 9's guard; the journal's review, R3):
+// ../12_dynaflow_h3_n4a_step_again's recipe with one switch changed - survival counts a decision at max(beta - l, 0),
+// l's slope whole (`dynaflow.floor_terms`, the default from here on; 12 and every run before it ran unfloored).
+// Measured on 12's recipe: 6 to 8.6% of a round's decisions earn below zero, the largest l near 20 - the decisions
+// before a fall, where an unfloored return to go is negative and the termination's slope favours the earlier fall.
+// THE QUESTION: does the floor cost or help the tracker? Read beside 12 at rounds 48 and 96 on the judgement's rows
+// of many starts. Ahead or level, the floor stays; behind at both, it is a switch left off.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
+            // decisions rounded up to 11 chunks (33). THE ONE CHANGE: T's floor on.
+            .dynaflow = .{ .enabled = true, .floor_terms = true },
+            .teacher = .{},
+            .phases = .{},
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the laptop's 16 threads: the mean flow's hours run beside this one, and the judge has its own.
+            .physics_threads = 4,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn toward
+            // the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // To G1's bar: 432 rounds, the ninth judgement's (every 48) - 3.65 million decisions, just past the bar's 3.54 at
+    // round 419 - or three hours. Saved every 10 minutes; judged at every 48th round and at the end.
+    .controls = .{
+        .stop_after_training_rounds = 432,
+        .stop_after_hours = 3.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 48 },
+        // The push probe off here: on 4 cores its five speeds would hold each judgement up for many minutes.
+        .probe = .{ .speeds = .{} },
+    },
+}

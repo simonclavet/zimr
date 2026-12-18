@@ -7,11 +7,12 @@
     .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
     .learner = .{
         .supertrack = .{
-            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the defaults.
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
             .simulator_gradient = .{ .enabled = true },
             // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 2): H = 1, its window N4a's 32
             // decisions in 32 chunks; every other number the control's.
-            .dynaflow = .{ .enabled = true, .chunk_decisions = 1 },
+            .dynaflow = .{ .enabled = true, .chunk_decisions = 1, .floor_terms = false },
             .teacher = .{},
             .phases = .{},
             // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over

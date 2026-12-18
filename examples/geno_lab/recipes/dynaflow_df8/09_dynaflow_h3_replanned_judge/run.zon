@@ -7,12 +7,14 @@
     .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
     .learner = .{
         .supertrack = .{
-            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the defaults.
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
             .simulator_gradient = .{ .enabled = true },
             // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
             // decisions rounded up to 11 chunks (33); every other number the control's.
             .dynaflow = .{
                 .enabled = true,
+                .floor_terms = false,
                 .start_from = "chunk_policy_08_round48.znet",
                 .judge_replan = true,
             },

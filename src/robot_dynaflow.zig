@@ -921,6 +921,15 @@ pub const WindowDraw = struct {
 /// the squared term (`squaredTermOfState`); the choice's rate, between the choice the step takes and the one before
 /// it in the episode (`choose`, `forget`), is counted in T here but its gradient is the choices' own, which the walk
 /// back cannot carry: the learner adds it after (`addRateGradients`).
+///
+/// THE FLOOR (`floor_terms`; section 9's guard). l has no bound, so beta - l goes below zero for a character far from
+/// its reference - most often in the decisions before a fall - and a value to go below zero turns survival's weight
+/// against living: the termination's slope then favours the earlier fall. Floored, what survival counts at a
+/// decision is max(beta - l, 0), while l's own slope goes back whole: below the floor the decision's cost still
+/// counts as far as the character lived - it is pulled to its reference as hard as before, and the error stays
+/// squared where it is largest - but living it earns nothing and an earlier fall saves nothing. Under beta nothing
+/// changes. Off in the bare terms, T = beta - l as written; the learner turns it on
+/// (`robot_dynaflow_learner.Options.floor_terms`).
 pub const ChunkTerms = struct {
     fleet: *const track.Fleet,
     rule: BlockRule,
@@ -934,6 +943,11 @@ pub const ChunkTerms = struct {
     beta: f32,
     /// H: the decisions of a chunk.
     decisions: usize,
+    /// Whether survival counts a decision at zero where beta - l is below it (this struct's head).
+    floor_terms: bool = false,
+    /// Each character's beta - l at the decision last measured, before any floor: what the round's measures read
+    /// (`TermsRead`).
+    earned: []f32,
     /// Each character's X_1 (`decisions` blocks), the viewer its blocks are seen from, and its place in its chunk.
     targets: []f32,
     viewers: []rbt.Pose,
@@ -989,6 +1003,8 @@ pub const ChunkTerms = struct {
         const has_choices: []bool = try arena.alloc(bool, 3 * characters);
         @memset(has_choices, false);
         const width: usize = fleet.action_width;
+        const earned: []f32 = try arena.alloc(f32, characters);
+        @memset(earned, 0);
         const terms: ChunkTerms = .{
             .fleet = fleet,
             .rule = rule,
@@ -997,6 +1013,7 @@ pub const ChunkTerms = struct {
             .aux = aux,
             .beta = beta,
             .decisions = decisions,
+            .earned = earned,
             .targets = try arena.alloc(f32, characters * decisions * block_width),
             .viewers = try arena.alloc(rbt.Pose, characters),
             .places = places,
@@ -1113,7 +1130,8 @@ pub const ChunkTerms = struct {
         return own_measure;
     }
 
-    /// T = beta - l for character `env` at its place in its chunk, and -dl into the two gradients.
+    /// T = beta - l for character `env` at its place in its chunk - at zero where it is below and the terms are
+    /// floored (`floor_terms`) - and -dl into the two gradients, whole either way; beta - l itself kept (`earned`).
     fn measureOf(
         context: *anyopaque,
         env: usize,
@@ -1160,7 +1178,13 @@ pub const ChunkTerms = struct {
             const before: []const f32 = terms.choiceOf(terms.choices_before, env);
             rate = terms.aux.choice_rate * choiceRate(now, before, null);
         }
-        return terms.beta - distance - rate;
+        const earned: f32 = terms.beta - distance - rate;
+        terms.earned[env] = earned;
+        // The floor: an `earned` that is not finite compares false, and goes out as it is.
+        if (terms.floor_terms and earned < 0) {
+            return 0;
+        }
+        return earned;
     }
 };
 
@@ -1172,17 +1196,20 @@ pub const tracking_regime_from: f32 = 0.95;
 /// under U(0, 1) nineteen windows in twenty are generation's, and l has no bound - a character far from its
 /// reference earns below zero, where survival's weight turns against living. This counts, over a window's played
 /// decisions: those that earned below zero, and the largest l; and, apart, the decisions at a flow time of
-/// `tracking_regime_from` or more - the regime the judge plays - with their l's sum. l is beta less T, the choice's
-/// rate in it, as the round's line counts it. A T that is not finite - a broken character's - is counted nowhere,
-/// as the window's mean leaves it out (`gradient.finiteMeanOf`).
+/// `tracking_regime_from` or more - the regime the judge plays - with their l's sum. l is beta less what the decision
+/// earned before any floor (`ChunkTerms.earned`), the choice's rate in it, as the round's line counts it. A T that is
+/// not finite - a broken character's - is counted nowhere, as the window's mean leaves it out
+/// (`gradient.finiteMeanOf`).
 pub const TermsRead = struct {
     decisions: u32 = 0,
+    distance_sum: f64 = 0,
     below_zero: u32 = 0,
     largest_distance: f32 = 0,
     tracking_decisions: u32 = 0,
     tracking_distance_sum: f64 = 0,
 
-    /// One decision's T = `beta` - l, earned at the flow time `flow_time`.
+    /// One decision's `term` = `beta` - l, before any floor (`ChunkTerms.earned`), earned at the flow time
+    /// `flow_time`.
     pub fn add(
         read: *TermsRead,
         term: f32,
@@ -1193,14 +1220,24 @@ pub const TermsRead = struct {
             return;
         }
         const distance: f32 = beta - term;
+        const wide_distance: f64 = distance;
         read.decisions += 1;
+        read.distance_sum += wide_distance;
         read.below_zero += @intFromBool(term < 0);
         read.largest_distance = @max(read.largest_distance, distance);
         if (flow_time >= tracking_regime_from) {
-            const wide_distance: f64 = distance;
             read.tracking_decisions += 1;
             read.tracking_distance_sum += wide_distance;
         }
+    }
+
+    /// The mean l of the decisions counted; 0 with none.
+    pub fn meanDistance(read: TermsRead) f32 {
+        if (read.decisions == 0) {
+            return 0;
+        }
+        const mean: f64 = read.distance_sum / float64(read.decisions);
+        return @floatCast(mean);
     }
 
     /// The share of the decisions counted that earned below zero; 0 with none counted.

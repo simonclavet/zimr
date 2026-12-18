@@ -1475,6 +1475,11 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     }
     try expect(measures.terms.decisions == decisions * characters);
     try expect(measures.terms.tracking_decisions == tracking_played);
+    // THE FLOOR (`Options.floor_terms`, on): what survival counts at a decision - the window's row - is what the
+    // decision earned, at zero where that is below.
+    for (own.window.tracking, own.earned_rows) |counted, earned| {
+        try expect(counted == @max(earned, 0));
+    }
     // THE WINDOW's ONE t (5.4): every chunk a character begins in a window reads the window's flow times and step size.
     const times_at: usize = own.layout.timesAt();
     const times_width: usize = own.layout.conditionAt() - times_at;
@@ -2100,6 +2105,8 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(chunked.exploration == 0.11 and chunked.filter == 0.25 and chunked.stiffness_filter == 0.5);
     try expect(chunked.discount == 0.983 and chunked.clip_ratio == 3.5 and chunked.target_step == 0.08);
     try expect(chunked.counts_survival and chunked.regression_steps == 8);
+    const unfloored_recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .floor_terms = false };
+    try expect(chunked.floor_terms and !dynaflow_trainer.learnerOptions(unfloored_recipe, shared).floor_terms);
     const critic_options: robot_critic.Options = chunked.critic_options;
     try expect(chunked.critic and critic_options.lambda == 0.9 and critic_options.hidden_widths[0] == 64);
     const recipe: dynaflow_trainer.Recipe = .{
@@ -2133,6 +2140,120 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(startsWith(u8, waits, "learner.supertrack.pushes:") and startsWith(u8, opens, waits[0..26]));
     try expect(startsWith(u8, skips, "learner.supertrack.skips:"));
     try expect(startsWith(u8, blends, "learner.supertrack.blends:"));
+}
+
+/// ONE PIECE's STEPS FOR `rbt.survivalOver`, by hand: its decisions' discounted terms and soft terminations, read;
+/// each one's survival and its termination's gradient, written.
+const HandPiece = struct {
+    discounted: []const f32,
+    terminations: []const f32,
+    survivals: []f32,
+    termination_gradients: []f32,
+
+    pub fn count(piece: HandPiece) u32 {
+        return @intCast(piece.discounted.len);
+    }
+
+    pub fn discountedReward(piece: HandPiece, state: u32) f32 {
+        return piece.discounted[state];
+    }
+
+    pub fn softTermination(piece: HandPiece, state: u32) f32 {
+        return piece.terminations[state];
+    }
+
+    pub fn survival(piece: HandPiece, state: u32) f32 {
+        return piece.survivals[state];
+    }
+
+    pub fn setSurvival(piece: HandPiece, state: u32, alive: f32) void {
+        piece.survivals[state] = alive;
+    }
+
+    pub fn setTerminationGradient(piece: HandPiece, state: u32, slope: f32) void {
+        piece.termination_gradients[state] = slope;
+    }
+};
+
+test "robot_dynaflow: T's floor - far off, a decision earns zero and its slope goes back whole (section 9)" {
+    // THE TERMS. Geno on the dance, a chunk begun where it stands: its first decision's l is its distance to the
+    // reference a decision on. With beta at half that l the character is far off - beta - l below zero. Unfloored, the
+    // measure gives beta - l. Floored, it gives zero and the same gradient to the bit, not zero - the pull to the
+    // reference whole - and what the decision earned before the floor is kept (`earned`).
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(2612);
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+        return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const dof_count: usize = fleet.m.dof_count;
+    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, blocks.block_rule, .{}, dynaflow.no_aux, 4.5, 3);
+    terms.startChunk(0);
+    const measure: track.DecisionMeasure = terms.measure();
+    const whole_positions: []f32 = try arena.alloc(f32, dof_count);
+    const whole_velocities: []f32 = try arena.alloc(f32, dof_count);
+    const floored_positions: []f32 = try arena.alloc(f32, dof_count);
+    const floored_velocities: []f32 = try arena.alloc(f32, dof_count);
+    const distance: f32 = 4.5 - measure.measure(0, whole_positions, whole_velocities);
+    try expect(distance > 0);
+    terms.beta = 0.5 * distance;
+    const unfloored: f32 = measure.measure(0, whole_positions, whole_velocities);
+    try expect(unfloored < 0);
+    terms.floor_terms = true;
+    const floored: f32 = measure.measure(0, floored_positions, floored_velocities);
+    try expect(floored == 0);
+    try expect(terms.earned[0] == unfloored);
+    try expectEqualSlices(f32, whole_positions, floored_positions);
+    try expectEqualSlices(f32, whole_velocities, floored_velocities);
+    var slope_size: f64 = 0;
+    for (floored_positions, floored_velocities) |position_slope, velocity_slope| {
+        slope_size += @abs(position_slope) + @abs(velocity_slope);
+    }
+    try expect(slope_size > 0);
+    // Under beta nothing changes: the floored measure is the unfloored one, to the bit.
+    terms.beta = 4.5;
+    const under_beta: f32 = measure.measure(0, floored_positions, floored_velocities);
+    try expect(under_beta == 4.5 - distance);
+    // THE SIGN, by hand (`rbt.survivalOver`). A piece that ends in a fall - its last decision certain to end, nothing
+    // valued after it - earning 3, -2, -6 (discounted) at soft terminations 0.1, 0.5, 1. Unfloored, the termination's
+    // gradients are 5, 5.4, 0: above zero, the objective grows with an earlier fall. Floored - 3, 0, 0 - they are
+    // 0, 0, 0: no fall is favoured. The survivals are 1, 0.9, 0.45 either way.
+    const terminations: [3]f32 = .{ 0.1, 0.5, 1.0 };
+    var survivals: [3]f32 = undefined;
+    var slopes: [3]f32 = undefined;
+    const earned: [3]f32 = .{ 3, -2, -6 };
+    const fall: HandPiece = .{
+        .discounted = &earned,
+        .terminations = &terminations,
+        .survivals = &survivals,
+        .termination_gradients = &slopes,
+    };
+    _ = rbt.survivalOver(HandPiece, fall, 0);
+    try expect(@abs(slopes[0] - 5.0) < 1.0e-5 and @abs(slopes[1] - 5.4) < 1.0e-5 and slopes[2] == 0);
+    var counted: [3]f32 = undefined;
+    for (&counted, earned) |*kept, term| {
+        kept.* = @max(term, 0);
+    }
+    const floored_fall: HandPiece = .{
+        .discounted = &counted,
+        .terminations = &terminations,
+        .survivals = &survivals,
+        .termination_gradients = &slopes,
+    };
+    _ = rbt.survivalOver(HandPiece, floored_fall, 0);
+    for (slopes) |slope| {
+        try expect(slope <= 0);
+    }
+    report.print("\n  T's floor: l {d:.4}, beta {d:.4} - unfloored {d:.4}, floored 0; slope's size {d:.4}", .{
+        distance,
+        0.5 * distance,
+        unfloored,
+        slope_size,
+    });
 }
 
 test "robot_dynaflow: a window's terms read apart - below zero, the largest l, tracking's own - by hand" {

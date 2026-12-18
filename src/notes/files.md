@@ -2,7 +2,7 @@
 
 *Generated 2026-12-18 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**963 .zig files, 908,723 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**963 .zig files, 908,897 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1458,7 +1458,7 @@ lint:alias effects2d src/effects2d.zig - the 2D fullscreen fragment-effect runne
 
 robot_dynaflow - DynaFlow+ ON GENO (src/notes/dynaflow_plan.md): one policy that tracks and generates, trained through the simulator's own gradient. What a policy's chunk aims at, how far the simulated character landed from it, and that distance's gradient: pure functions of the fleet's values, called by the learner, the judge and the lab (the plan's 5.11). The file grows stage by stage. It holds now:
 
-*L14 · 1,286 lines · 52 fns*  
+*L14 · 1,323 lines · 53 fns*  
 **Deps:** `src/robot_dance.zig`, `src/robot_latent.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `robot` (module), `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_tests.zig`, `src/zimr.zig`
 
@@ -1538,7 +1538,7 @@ robot_track_resident.zig - SUPERTRACK's LEARNER (`Resident`): the loop that acts
 
 robot_dynaflow_learner - DynaFlow+'s LEARNER ON THE CPU's FLEET (src/notes/dynaflow_plan.md: DF3's kit half, DF4's chunked window). It holds now:
 
-*L16 · 1,461 lines · 38 fns*  
+*L16 · 1,474 lines · 38 fns*  
 **Deps:** `src/compute_host.zig`, `src/kit_mlp.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `robot` (module), `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_tests.zig`, `src/zimr.zig`
 
@@ -1554,7 +1554,7 @@ robot_latent_kit_tests - the kit's and the resident data's tests, in a file of t
 
 robot_dynaflow_trainer - DynaFlow+'s RUN IN THE TRAINER (src/notes/dynaflow_plan.md: DF8): what `tools/geno_trainer` trains in the place of SuperTrack's learner when a recipe turns DynaFlow+ on (`learner.supertrack.dynaflow`). It holds:
 
-*L17 · 412 lines · 16 fns*  
+*L17 · 415 lines · 16 fns*  
 **Deps:** `src/compute_host.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_latent.zig`, `src/robot_track.zig`, `robot` (module)  
 **Dependents:** `src/robot_dynaflow_tests.zig`, `src/robot_lab.zig`, `src/zimr.zig`
 
@@ -1562,7 +1562,7 @@ robot_dynaflow_trainer - DynaFlow+'s RUN IN THE TRAINER (src/notes/dynaflow_plan
 
 robot_dynaflow_tests - robot_dynaflow's tests on Geno, in a file of their own.
 
-*L18 · 2,182 lines · 11 fns · 20 tests*  
+*L18 · 2,303 lines · 17 fns · 21 tests*  
 **Deps:** `src/compute_host.zig`, `src/gpu/zn_mlp.zig`, `src/kit_mlp.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/test_report.zig`, `robot` (module), `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_tests.zig`
 
@@ -2202,7 +2202,7 @@ Note: drecon2.md - DReCon and SuperTrack as two zimr examples
 
 Note: DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
-*1,865 lines*  
+*1,935 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2242,7 +2242,7 @@ Note: Examples catalog — every example at a glance
 
 Note: zimr file atlas
 
-*57,048 lines*  
+*57,064 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -5966,7 +5966,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*69 lines*  
+*70 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -5974,7 +5974,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*60 lines*  
+*61 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -5982,7 +5982,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*65 lines*  
+*66 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -5990,7 +5990,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*57 lines*  
+*58 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -5998,7 +5998,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*58 lines*  
+*59 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6006,7 +6006,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*61 lines*  
+*62 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6014,7 +6014,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*65 lines*  
+*66 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6022,7 +6022,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*62 lines*  
+*64 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6030,7 +6030,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*61 lines*  
+*63 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6038,7 +6038,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*65 lines*  
+*67 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6046,7 +6046,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*69 lines*  
+*70 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6054,7 +6054,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*60 lines*  
+*61 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6062,7 +6062,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
-*63 lines*  
+*65 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6070,7 +6070,39 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 (no description yet — add a //! header or a dict entry)
 
+*64 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/17_dynaflow_h1_n4a_step/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*61 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/18_dynaflow_h3_floored/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
 *63 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/19_dynaflow_h3_all_tracking/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*67 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/dynaflow_df8/20_dynaflow_h1_all_tracking/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*70 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6078,7 +6110,7 @@ examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
 Note: DF8: DynaFlow+'s chunk learner against N4a's control (Dec 17-18, the 4-core container)
 
-*37 lines*  
+*58 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -56659,6 +56691,14 @@ zm_namedimports - migrate `zm.X` bodies to named imports (reserved-math P4).
 
 
 ## scripts
+
+### `scripts/geno_judge_table.py`
+
+(no description yet — add a //! header or a dict entry)
+
+*79 lines*  
+**Deps:** —  
+**Dependents:** —
 
 ### `scripts/robot_bench_mujoco.py`
 

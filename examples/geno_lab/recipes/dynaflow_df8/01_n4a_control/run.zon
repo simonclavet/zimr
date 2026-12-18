@@ -22,7 +22,8 @@
     .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
     .learner = .{
         .supertrack = .{
-            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the defaults.
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
             .simulator_gradient = .{ .enabled = true },
             .teacher = .{},
             .phases = .{},

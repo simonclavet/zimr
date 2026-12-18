@@ -1055,11 +1055,28 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   ARCHITECTURE, built first; ONE PIECE OF N3; and RUNS beside them, each a question whose answer says what is done
   next. A piece is its code, one check that can come out red, one mutation (Simon, Dec 17: architecture before tests).
 
-  WHERE G1 STANDS. N4a's control: success at round 288. Rung 2 (H = 1, on the kit's plain Adam): 0.726 at round
-  192. Rung 3 (H = 3): 0.377 at round 96 on N4a's step (12), 0.585 at round 336 on the plain Adam (03) - the bar is
-  success by round 432. The chunk costs, and what it costs is not yet known: not the flow time's sharing (11), not
-  the play-time loop (09: that policy cannot be replanned; it says nothing of training). Two one-switch runs are
-  read in this turn's journal: 14, the tracking share (4.11's own first remedy), and 15, half the exploration.
+  THE INSTRUMENT (Dec 18, 02:10; the journal's entry of that name). Two runs are compared at equal rounds on a
+  judgement's rows of MANY STARTS - 60 on this task (20 the dance, 18 the get-up, 11 the walk, 11 the run): the
+  normalised return over every start, and the starts that fell (`scripts/geno_judge_table.py`, from judge.csv). The
+  four WHOLE clips, one episode each, decide the bar alone - N4a's success is theirs - and compare nothing: a
+  clip's whole number moves by tenths between two judgements of one run. Every number below is the starts'.
+
+  WHERE G1 STANDS. The bar: N4a's success by round 432 (the control reached it at 288). At equal rounds, the
+  starts' return and their falls of 60:
+                                        round 48      96            192
+      01  N4a's control                 0.519  38     0.581  23     0.898   3
+      02  rung 2 (H = 1), plain Adam    0.291  46     0.417  38     0.563  21
+      03  rung 3 (H = 3), plain Adam    0.308  50     0.357  45     0.418  37
+      12  rung 3 on N4a's step          0.314  49     0.347  46
+      14  12, half the times tracking   0.302  51     0.379  36
+      15  12, half the exploration      0.304  46     0.407  36
+      11  12, a flow time a chunk       0.286  46     0.349  48
+  RUNG 2 LAGS THE CONTROL BY MORE THAN TWICE WHAT RUNG 3 LAGS RUNG 2 (0.898, 0.563, 0.418 at round 192): most of the
+  lag is not the chunk's. It is something DynaFlow+'s learner has at H = 1 already - the flow time's spread (under
+  U(0, 1) one window in twenty trains where the judge plays), the objective (beta - l, squared, where N4a's is
+  SuperMimic's kernels), the row it reads - or a fault. Turn 1's runs read these apart BEFORE G1 is attempted.
+  Both one-switch runs lead 12 at round 96 and neither at 48; the play-time loop is not the cost (09: 0.251 against
+  10's 0.314 - a policy trained on whole chunks is not rescued by replanning; it says nothing of training).
 
   TURN 0 - THE REVIEW (done, Dec 18): its two refusals, the round's terms read apart, runs 14 and 15 (the journal).
 
@@ -1076,8 +1093,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        character put far from its reference, l above beta - its T zero and its gradient the squared term's own to
        the bit; a window in which it falls - the termination's gradient at each of its decisions zero or
        survival's sign, where unfloored it favours the fall. MUTATION: the gradient zeroed with the value.
-       RUN 18: 12's recipe floored, beside 12 at rounds 48 and 96. Ahead or level, the floor stays for every later
-       run; behind by 0.05 or more at both, it is a switch left off and the journal says so.
+       BUILT Dec 18 (the journal). RUN 18: 12's recipe floored, beside 12 at rounds 48 and 96 on the starts. Ahead
+       or within 0.05, the floor stays for every later run; behind by more at both, it is a switch left off and
+       the journal says so.
     1b THE RUN CARRIED ON. robot_dynaflow_learner.zig: `ChunkPolicy.fileBlocks` - the two blocks `encodeFile` writes,
        so a caller adds its own. robot_dynaflow_trainer.zig: `Progress { rounds, training_minutes }`, a "progress"
        block; `Run.encodePolicy(gpa, training_minutes)` writes it; `Run.carryOn(gpa, bytes) !?Progress` - null for a
@@ -1109,9 +1127,20 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        joint and `poseCommandTargetsBackward`'s - each a function of one joint's lanes, the loops calling them,
        arithmetic and order unchanged; N1b's and DF2's tests the oracle. CHECK: each joint's call leaves every
        other lane as it found it, last to first as first to last, to the bit. MUTATION: one lane too many.
-    RUNS, on 1b's trainer: 16, G1's ATTEMPT - rung 3 with whichever of 12, 14, 15 and 18 leads at round 96, to
-       round 432, carried on turn after turn; 17, RUNG 2 AGAIN - 02's recipe on N4a's step and warm average, to
-       round 192: the like-for-like H = 1 that says what the chunk costs (02 ran on the plain Adam).
+    RUNS - THE LADDER, each to round 96 and read on the starts; all on N4a's step, unfloored but 18, as 12 ran:
+       18  12 FLOORED (1a's run, its rule there).
+       20  H = 1, EVERY FLOW TIME IN [0.95, 1) (`tracking_share` at a share of 1): DynaFlow+'s learner asked only
+           to track, a decision at a time, as N4a's is. WITHIN 0.05 OF THE CONTROL at round 96 (0.581), the
+           machinery keeps the control's pace and the lag is the spread's and the chunk's, read apart by 17 and 19.
+           FARTHER BEHIND, the cost is in what still differs from N4a's, and it is found before anything else, one
+           switch a run: the objective (`dynaflow.objective = .kernels` - the chunk's measure not installed, so
+           the window earns the fleet's own SuperMimic term, N4a's; to build then), after it the row.
+       19  H = 3, EVERY FLOW TIME IN [0.95, 1): against 20, what the chunk costs a pure tracker.
+       17  H = 1 UNDER U(0, 1) (02's recipe on N4a's step): against 20, what the spread costs at H = 1; against
+           12, what the chunk costs under the spread (02 ran on the plain Adam).
+       16  G1's ATTEMPT, once the ladder is read, on 1b's trainer, carried on turn after turn to round 432: rung
+           3 with every switch that the ladder and 14, 15 and 18 favour - as it stands, half the flow times
+           tracking, the exploration halved, the floor on.
 
   TURN 2 - THE POSE COMMAND MADE RIGHT (R1, R5): what generation stands on (5.3a).
     2a THE JUDGE's RANGES. robot_track.zig (shared, by addition): `Fleet.Options.rotation_boxes`, another fleet's
@@ -1862,3 +1891,44 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
     round 48   12: 0.36 0.06 0.18 0.52 = 0.279   14 (tracking share): 0.29 0.10 0.74 0.21 = 0.337
                15 (half the exploration): 0.25 0.09 0.23 0.18 = 0.187
   14's lead is the walk's alone, 15's lag the run's; round 96 is the next entry's.
+- Dec 18, 02:10: THE INSTRUMENT; DF8 READ AGAIN; T's FLOOR BUILT (12.6's turn 1a); THE LADDER.
+  THE INSTRUMENT. 14 and 15 at round 96, whole clips: 0.333 and 0.364 against 12's 0.377 - where at round 48 14
+  led (0.337) and 15 trailed (0.187). Between its two judgements 14's walk went 0.74 to 0.11 and its run 0.21 to
+  0.75: FOUR EPISODES ARE NOT AN INSTRUMENT, and every comparison in this journal up to here was read on them. A
+  judgement also plays 60 starts along the clips (20 the dance, 18 the get-up, 11 the walk, 11 the run) - in
+  judge.csv, and in the console's "falls every ... of N starts" lines, which this session did not tabulate. Read on
+  those (`scripts/geno_judge_table.py`: the normalised return over every start, the starts that fell of 60), DF8
+  AGAIN, AT EQUAL ROUNDS:
+      round   01 control   02 H=1 plain   03 H=3 plain   12 H=3 N4a's   11 t a chunk   14 half tracking   15 sigma/2
+       48     0.519  38    0.291  46      0.308  50      0.314  49      0.286  46      0.302  51          0.304  46
+       96     0.581  23    0.417  38      0.357  45      0.347  46      0.349  48      0.379  36          0.407  36
+      144     0.751  11    0.486  29      0.366  43
+      192     0.898   3    0.563  21      0.418  37
+      240     0.907   2    0.575  21      0.460  26
+      288     0.910   3                   0.492  25
+      336     0.910   3                   0.535  27
+  WHAT CHANGES IN THE READING. (1) The rungs keep their order - control, rung 2, rung 3 - but not their sizes: at
+  round 192 the starts say 0.898, 0.563, 0.418. RUNG 2 LAGS THE CONTROL BY MORE THAN TWICE WHAT RUNG 3 LAGS RUNG
+  2: most of the lag is not the chunk's, and the night's runs were all spent on the chunk. (2) N4a's step changed
+  nothing at H = 3 by round 96 (03: 0.308, 0.357; 12: 0.314, 0.347); "a little ahead of 03" was the whole clips'.
+  (3) A flow time a chunk (11) is level with 12 at round 96 and behind at 48: no help, as said, but not "behind at
+  both". (4) 14 AND 15 BOTH LEAD 12 AT ROUND 96 - 0.379 and 0.407 against 0.347, 36 falls of 60 against 46 - and
+  neither at 48; on whole clips both trailed. One run each on the same 60 starts (the judge's starts are the
+  task's, not the run's): a lead of 0.03 to 0.06 is a lean, not a result. (5) The replanned judge (09 against 10,
+  one policy): 0.251 against 0.314 on the starts, 49 falls each - behind still, by less than the whole clips' 0.114
+  against 0.279. The correction to that entry stands.
+  T's FLOOR, BUILT (R3; section 9's guard). robot_dynaflow.zig `ChunkTerms.floor_terms`: `measureOf` returns
+  max(beta - l, 0) where it is on and writes l's slope whole either way; what the decision earned before the floor
+  is kept (`earned`, a number a character), and the learner keeps it a row (`earned_rows`) so a round's l and its
+  terms read apart (`TermsRead`, with `meanDistance` now) say the cost itself, floored or not. On in the learner
+  (`Options.floor_terms`, the recipe's `dynaflow.floor_terms`); off in the bare terms, T = beta - l as written.
+  Every recipe that ran before it now says `floor_terms = false`, so the table can be run again as it was.
+  CHECKED: on Geno, beta put at half a decision's l - unfloored below zero, floored zero, the two slopes the same
+  to the bit and not zero, the earned number kept; under beta the floored measure is the unfloored one; by hand
+  through `rbt.survivalOver`, a piece that ends in a fall earning 3, -2, -6 has termination slopes 5, 5.4, 0 -
+  above zero, the earlier fall favoured - and none above zero once floored; in the learner's round test every
+  window row is its decision's earned number, at zero where that is below. MUTATED, red: the slope zeroed with the
+  value. The round's first line under the floor (18): T 3.4273 counted where 12's is 3.2103, l 1.2897 in both.
+  THE LADDER (12.6, turn 1's runs, written there with what each answer leads to): 18 (12 floored), 20 (H = 1,
+  every flow time in [0.95, 1) - the learner asked only to track, as N4a's is), 19 (the same at H = 3) started
+  together at 02:08 on the floored trainer; 17 (H = 1 under U(0, 1), on N4a's step) after them.

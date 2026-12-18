@@ -55,6 +55,8 @@ pub const Recipe = struct {
     chunk_decisions: u32 = (learner.Options{}).chunk_decisions,
     window_chunks: u32 = 0,
     beta: f32 = (learner.Options{}).beta,
+    /// T's FLOOR (`learner.Options.floor_terms`): on. Off is the objective DF8's first runs trained on.
+    floor_terms: bool = (learner.Options{}).floor_terms,
     weights: dynaflow.SpaceWeights = (learner.Options{}).weights,
     aux: dynaflow.AuxWeights = (learner.Options{}).aux,
     draws: dynaflow.WindowDraw = (learner.Options{}).draws,
@@ -166,6 +168,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .chunk_decisions = chunk_decisions,
         .window_chunks = @max(window_chunks, 1),
         .beta = recipe.beta,
+        .floor_terms = recipe.floor_terms,
         .weights = recipe.weights,
         .aux = recipe.aux,
         .draws = recipe.draws,
