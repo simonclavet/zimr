@@ -1,0 +1,69 @@
+// DF8, 29 - G1's ATTEMPT AS THE THIRTEENTH NIGHT's RUN 2 HAS IT, SCORED BY DynaFlow+'s chunk terms (its squared term
+// and aux), as D5 decided - to
+// round 192 by day on the laptop, beside its twin (29 and 30 differ in that one switch; robotgpu_plan.md v8's journal,
+// Dec 18). Rung 3 - H = 3, every chunk learning - half the windows' flow times tracking (14), T's floor on (18), a
+// chunk's first choice alone explored at N4a's sigma (25's rule, passed on the laptop: 0.547 against 0.532).
+// THE QUESTION: does scoring the tracking regime by N4a's kernels (D20) carry G1's attempt the way it carried the H = 1
+// tracker (23: 0.841 and 0.874 at rounds 144 and 192, against the chunk terms' 0.593 and 0.696)?
+// READ (written before the runs) on the mean of rounds 144 and 192 on the starts: 30 ahead of 29 - tonight's run 2 is
+// scored by regime; not ahead - it keeps the chunk terms. N4a's control's mean there: 0.825.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
+            // decisions rounded up to 11 chunks (33); half the windows' flow times in [0.95, 1), T's floor on, a
+            // chunk's first choice alone explored.
+            .dynaflow = .{
+                .enabled = true,
+                .floor_terms = true,
+                .chunk_exploration = .first_decision,
+                .draws = .{ .time_draw = .{ .tracking_share = .{ .share = 0.5 } } },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 7 of the laptop's 16 threads: its twin runs beside it.
+            .physics_threads = 7,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn toward
+            // the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // To round 192, beside its twin. Saved every 10 minutes; judged at every 48th round and at the end.
+    .controls = .{
+        .stop_after_training_rounds = 192,
+        .stop_after_hours = 3.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 48 },
+        // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.
+        .probe = .{ .speeds = .{} },
+    },
+}

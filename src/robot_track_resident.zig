@@ -424,6 +424,12 @@ pub const SimulatorGradient = struct {
     /// lambda-returns after each round's walk (`SimulatorCritic`).
     critic: bool = false,
     critic_options: robot_critic.Options = .{},
+    /// THE REWARD's TWO PENALTIES IN THE OBJECTIVE (robotgpu_plan.md v8, D16; `robot_track_gradient.Options`):
+    /// SuperMimic's action rate and its joint-limit excess counted in each decision's tracking and differentiated -
+    /// the rate through the decision's blend (`gradient.Window.addActionRateGradients`), the limit through the walk
+    /// back. Off: the tracking terms alone, N4a's objective as the twelfth night ran it - whose 16 hours under pushes
+    /// turned jittery after 9, nothing in its gradient opposing a chattering action.
+    differentiates_penalties: bool = false,
 };
 
 /// THE TRAINING's TWO PHASES - the teacher alone first, the world model's gradient once the world model is good:
@@ -3400,12 +3406,17 @@ pub fn Resident(comptime M: type) type {
                     .physics_steps = fleet.options.decide_every,
                     .tasks = fleet.drive_scratches.len,
                 };
+                // The reward's penalties at the fleet's own weights, where the recipe asks for them (D16).
+                const penalties_counted: bool = teaching.differentiates_penalties;
+                const rate_weight: f32 = fleet.options.task.super_mimic.action_rate_weight;
                 const window_options: gradient.Options = .{
                     .decisions = options.collect,
                     .discount = options.policy_discount,
                     .clip_ratio = teaching.clip_ratio,
                     .target_step = teaching.target_step,
                     .counts_survival = teaching.counts_survival,
+                    .action_rate_weight = if (penalties_counted) rate_weight else 0,
+                    .counts_joint_limit = penalties_counted,
                 };
                 const batch: SimulatorTeacher.Batch = .{
                     .rows = self.kit.rows,
@@ -6163,6 +6174,7 @@ pub fn Resident(comptime M: type) type {
             teacher.window.backward(self.fleet, shares, end_values) catch {
                 teacher.failed_backwards += 1;
             };
+            teacher.window.addActionRateGradients(shares);
             teacher.statistics = teacher.window.makeTargets();
             teacher.measures = self.measureSimulatorRound(teacher);
             self.enterPhase(.policy);

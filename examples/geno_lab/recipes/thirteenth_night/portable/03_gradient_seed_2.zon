@@ -1,0 +1,55 @@
+// THE THIRTEENTH NIGHT (Dec 18, 22:00), RUN 3 OF 3 - THE NOISE BAR: THE TWELFTH NIGHT's CONTROL AT SEED 2.
+// Simon, Dec 18: "Tonight at 10pm we will launch 3 3h runs to test what you think will be the most useful things to
+// test" (robotgpu_plan.md v8, D15 and 4.1). The twelfth night's cpu/10, never begun (the lid ended that night
+// first): its control's recipe (cpu/01, the second gradient hour's) unchanged but for its seed, 3 hours, 14 threads -
+// tonight's runs go one after another, each with the CPU to itself.
+// THE QUESTION: how far apart are two runs of one recipe at equal rounds? Every ablation of the twelfth night was one
+// seed each and its marks read the counts' errors alone (v8's 2.1): this is the bar they are read against again -
+// the PODS step doubled (0.0036 falls a character-second at iterations 1,500 to 2,000 against the control's 0.0049),
+// 512 characters (0.0025), 32 regression steps, no survival term.
+// THE NUMBERS: the training's falls by iteration bin beside cpu/01's (`geno_trainer --report`, `--control`), to its
+// 2,772 rounds; the judge's rows.
+// THE BAR: none - a reading. A difference between the two seeds as large as an ablation's says that ablation is noise.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone (Dec 9, 16:18).
+            .simulator_gradient = .{ .enabled = true },
+            .seed = 2,
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the CPU's fleet, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the 16 threads: tonight's runs go one after another, each with the CPU to itself.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide (its forward is the host's at every decision); the world model unused, at its
+            // smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference,
+            // drawn toward the stretches failing now; no push, no blend, no fallen start, no life after a
+            // loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 3.0, .save_minutes = 10 },
+}

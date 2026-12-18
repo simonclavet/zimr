@@ -1,0 +1,84 @@
+// THE THIRTEENTH NIGHT (Dec 18, 22:00), RUN 1 OF 3 - G0's SCALE HALF: THE SIMULATOR's GRADIENT ON THE FOURTEEN TAKES.
+// Simon, Dec 18: "Tonight at 10pm we will launch 3 3h runs to test what you think will be the most useful things to
+// test" (robotgpu_plan.md v8, D15 and 4.1). The twelfth night's gpu_b/04 unchanged but for its hours (3, its 18 never
+// began: the lid ended that night first) and its threads (14 - tonight's runs go one after another, each alone).
+// The second gradient hour's recipe on the minute and the fourteen LAFAN1 takes beside it, tracked (walks, runs,
+// a sprint, dances, falls and get-ups: 95.7 minutes with their mirror images), 256 characters, no pushes. On the
+// full-size trainer: the takes' clips need 203 million floats of the kit's activations, the portable build holds
+// 33.5. From nothing.
+// THE QUESTION (G0, dynaflow_plan.md section 1): does the simulator's gradient track a database a hundred times the
+// minute with the same 256 characters - and does it still reach the minute's success while the minute is a
+// twelfth of what it trains on?
+// THE NUMBERS: the judge's rows (the minute's four clips, as every night's) beside the twelfth night's 01 (the minute
+// alone, the same recipe) at equal rounds; the window's tracking and its episodes.
+// THE BAR (written before the run): the minute's success - every whole clip completed, normalised return 0.82 or
+// more - within the 3 hours: G0's scale half PASSES, and the round it comes at, against the 500 at which the
+// twelfth night's 01 reached it on the minute alone, is what the database costs. Short of it: a reading for DF9's
+// data ladder, and G0's scale half is not yet passed; the minute lost (every clip failing at 3 hours): G0 fails, and
+// DynaFlow+'s D2 (the exact gradient) comes back to Simon.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true },
+        .getup_database = .{
+            .folder = "../../lafan",
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 15499 },
+                .{ .name = "walk2_subject3", .first = 120, .count = 14111 },
+                .{ .name = "walk3_subject4", .first = 120, .count = 14615 },
+                .{ .name = "run1_subject5", .first = 120, .count = 14089 },
+                .{ .name = "run2_subject1", .first = 120, .count = 14509 },
+                .{ .name = "sprint1_subject4", .first = 120, .count = 16207 },
+                .{ .name = "dance2_subject1", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 13361 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 13361 },
+                .{ .name = "fallAndGetUp1_subject4", .first = 240, .count = 9578 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 9781 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 8448 },
+                .{ .name = "fallAndGetUp2_subject3", .first = 180, .count = 9578 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            // Tracked: each take and its mirror image trained beside the minute's clips, never judged.
+            .tracked = true,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone (Dec 9, 16:18).
+            .simulator_gradient = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the CPU's fleet, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the 16 threads: tonight's runs go one after another, each with the CPU to itself.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide (its forward is the host's at every decision); the world model unused, at its
+            // smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference,
+            // drawn toward the stretches failing now; no push, no blend, no fallen start, no life after a
+            // loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 3.0, .save_minutes = 10 },
+}

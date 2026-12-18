@@ -52,6 +52,18 @@ the return, then the falls of 60.
 | `24_dynaflow_h3_tracking_share_pose` | 14 commanded by pose (after 12.6's 2a and 2b) | 0.095 55 | | | | | | |
 | `25_dynaflow_h3_all_tracking_first_explored` | 19 with a chunk's first choice alone explored | 0.403 39 | | | | | | |
 | `26_dynaflow_h3_tracking_share_pose_generation` | 24 with generation judged too (12.6's 3a) | next | | | | | | |
+| `23` on the laptop (Dec 18) | 23 again from its recipe, 7 threads | 0.499 29 | 0.613 20 | 0.841 6 | 0.874 5 | | | |
+| `25` on the laptop (Dec 18) | 25 again from its recipe, 7 threads | 0.410 37 | 0.497 27 | 0.597 21 | | | | |
+| `27_dynaflow_h1_all_tracking_no_rate` | 20 with the choice's rate off | 0.390 44 | 0.532 24 | 0.599 20 | 0.680 12 | | | |
+| `28_dynaflow_h1_all_tracking_no_aux` | 20 with every aux term off | 0.332 46 | 0.572 22 | 0.612 22 | 0.686 12 | | | |
+| `29_dynaflow_h3_g1_attempt` | G1's attempt as the thirteenth night's run 2 has it, on the chunk terms | 0.364 49 | 0.480 31 | 0.522 25 | 0.570 24 | | | |
+| `30_dynaflow_h3_g1_attempt_by_regime` | 29 scored by regime (D20: N4a's kernels in the tracking regime) | 0.403 39 | 0.484 32 | 0.517 26 | 0.598 24 | | | |
+
+From Dec 18 the runs are read on the laptop (16 threads; the container's rounds took about ten times as long) and
+journaled in `src/notes/robotgpu_plan.md` v8's section 10 (its D19: one journal). What 23 to 30 found: 23's rule
+passed far - DynaFlow+'s chunk terms are what its H = 1 tracker lacked against N4a's; 27 and 28 say the aux terms are
+not that cost, the squared term is; v8's D20 then scores the tracking regime by N4a's kernels, and 29 against 30 found
+it ahead by a hair at H = 3 with half the windows tracking.
 
 ## What the ladder says (18, 19, 20; `dynaflow_plan.md`'s journal, Dec 18: "THE LADDER READ")
 

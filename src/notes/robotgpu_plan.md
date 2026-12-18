@@ -452,6 +452,24 @@ they are among the day runs of 4.1. Closed as stale: v7's Q12 (the ninth night's
     For (a): three journals of one piece of work drift apart - the twelfth night's reading would otherwise be
     written three times. Against: the cloud session journals in `dynaflow_plan.md` today; claude.md would tell it.
 
+  D20 THE OBJECTIVE BY REGIME - DECIDED (Simon, Dec 18: "Kernels when tracking"): (a), a switch off by default, built
+    today so tonight's G1 attempt can use it (raised Dec 18 by DF8's 23, 27 and 28 - the journal, 11:52; it revisits
+    DynaFlow+'s D5 for the tracking regime alone).
+    (a) RECOMMENDED: a character's window in the tracking regime (its flow time in [0.95, 1), the tracking share's)
+        earns N4a's kernels - SuperMimic's tracking total, D16's penalties where asked; a window below earns the chunk
+        terms, 2.4's squared error. G1's regime then trains as 23 did (0.874 at round 192, N4a's control 0.898), and
+        generation keeps the squared error 2.4 requires where the posterior is wide. A switch per character in the
+        chunk terms' measure; a tracked decision earns about 4.5 of 5 either way (beta's setting), so the two regimes'
+        values stand on one scale.
+    (b) SuperMimic's total as an aux term of every window (DynaFlow+'s 4.4c) at a small weight: one objective, but the
+        exponential's pull toward one mode reaches small t, by its weight.
+    (c) The squared term tuned, a run each beside 23 - beta, the space's weights per feature block: inside D5 as
+        decided; a gap of 0.2 at round 192 to close.
+    (d) As is: G1 attempted tonight on the chunk terms - a reading of how far it gets, G1 likely missed by round 432.
+    For (a): 2.4's argument holds at small t and has no force near t = 1, where X_t is X_1 but for 5% of noise; the
+    tracking regime is the one G1 judges; and the change is one switch, off by default. Against: two objectives in one
+    policy, meeting at t = 0.95.
+
 6.3 SMALL QUESTIONS - asked when their work comes up, each with its recommendation then:
   * C5's learner half - one options struct for the learner too (v7 1783-1787).
   * C6 - the dormant paths' removal (v7 1788-1790).
@@ -553,3 +571,81 @@ v7's rules stand (the archive's section 7). Added or restated:
 - Dec 18: v8 FINAL (Simon: "Agree, final, go", and "Commit and push"). Phase A begins: the dry runs and vk-host-test
   with the new trainers; DF8's 23 and 25 on the laptop; D16's switch built beside them; 24's pose path read; tonight's
   three recipes written and dry-run by 20:00.
+- Dec 18, 11:45: DF8 ON THE LAPTOP (A2.1, A2.2) - 23 AND 25 READ, BOTH PAST THEIR RULES. Each run again from its
+  recipe (`zig-out/windows/ninth/df8_laptop`), 7 threads each, side by side: about 3 s a round against the
+  container's 34, and round 48 within the noise of the container's (23: 0.499, 29 falls against 0.484, 33; 25: 0.410,
+  37 against 0.403, 39) - the laptop's runs stand in for the container's. The starts' return, then the falls of 60:
+                                          round 48     96           144          192
+    23  H = 1, every t tracking, N4a's    0.499  29    0.613  20    0.841   6    0.874   5   (whole 0.944 at 192)
+        kernels
+    25  H = 3, every t tracking, a        0.410  37    0.497  27    0.597  21
+        chunk's first choice alone
+        explored
+  23's RULE (the mean of 144 and 192 against HALFWAY 0.735): 0.858 - PAST, far: scored by N4a's kernels the H = 1
+  tracker passes N4a's control at round 144 (0.751) and nears it at 192 (0.898). DynaFlow+'s chunk terms are what it
+  lacked; by the rule, each term a run beside 23. 25's RULE (the mean of 96 and 144 against 0.532): 0.547 - PAST: G1's
+  attempt explores a chunk's first choice alone, at N4a's sigma. Said beside it: 21 (sigma halved at every decision)
+  read higher, 0.582 - the two not yet tried together.
+  THE AUX TERMS FIRST (they are the cheapest to read apart, and N4a's kernels carry none of them): 27 - 20 with the
+  choice's rate off; 28 - 20 with every aux term off; each to round 192, read on the mean of 144 and 192 against
+  HALFWAY 0.751 (20's 0.645, 23's 0.858), the rule in each recipe's head. A link to D16: under `.kernels` no rate term
+  acts at all, and N4a's late jitter is the rate never differentiated - if the rate is what slows the first hundreds
+  of rounds, it is also what the long runs need, and G1's attempt weighs the two.
+- Dec 18, 11:52: 27 AND 28 READ - BOTH SHORT: THE AUX TERMS ARE NOT THE COST; THE SQUARED TERM IS.
+                                          round 48     96           144          192
+    27  20, the choice's rate off         0.390  44    0.532  24    0.599  20    0.680  12
+    28  20, every aux term off            0.332  46    0.572  22    0.612  22    0.686  12
+  Their rules (the mean of 144 and 192 against HALFWAY 0.751): 27 at 0.640, 28 at 0.649 - both short, both level with
+  20 (0.645) and far below 23 (0.858). So what separates DynaFlow+'s H = 1 tracker from N4a's is the squared term in
+  X's normalised space itself - beta, the space's weights, or its form - and the get-up shows it most: 0.36 to 0.41 at
+  round 192 here, 0.87 under the kernels. dynaflow_plan.md 2.4 says why the squared term cannot simply go: only a
+  squared error makes the policy's X1-hat the posterior mean the sampler's velocity needs at small t; an exponential
+  (SuperMimic's) seeks one mode there. At t near 1 the posterior is concentrated on X_1 and that argument has no
+  force - the question this raises (the objective by regime) goes to Simon as D20 (section 6.2).
+- Dec 18, 11:55: D16 BUILT (A3), checked and mutated - its broad tests running. THE FLEET (robot_track.zig, by
+  addition): `StepRecording.counts_joint_limit`, read by `trackingGradientOfState` (its new parameter): the reward's
+  joint-limit penalty in the total at `joint_limit_weight`, its slope into the same bodies' cotangents
+  (`rbt.superMimicBodiesLimitBackward`) before the walk through the tree; `trackingGradientCounting`, public, with
+  `trackingGradient` its call without. THE WINDOW (robot_track_gradient.zig): `Options.action_rate_weight` and
+  `counts_joint_limit`; `keepEnds` adds the rate's value to each row (`rbt.superMimicActionRate` of the given actions,
+  as the reward measures it); `addActionRateGradients` after the walk back - the rate is of the GIVEN actions, a given
+  action the choice blended into the one before, so its slope reaches the choices through the blend
+  (`actionRateStepBackward`: s of the given action's cotangent to the choice, 1 - s on back, less the rate's own pull),
+  within each episode the window holds. THE SWITCH: `simulator_gradient.differentiates_penalties` (off), read by the
+  resident (N4a) and by DynaFlow+'s learner under `.kernels` only (its chunk terms have a rate of their own).
+  CHECKS: robot_track_gradient's "the reward's action rate through the blend" - one decision by hand, then five
+  decisions with an episode's restart inside, against central differences of the rate taken again through the blend
+  in f64 (1/1); RED under two mutations on its own line (the blend's carry dropped: -0.0079 against -0.0017; the share
+  dropped). robot_geno's "the reward's joint-limit penalty in the tracking" - every boxed ball turned 1.6 rad: the
+  counted tracking less the plain one is the reward's own penalty read from the joints' coordinates, the velocities'
+  slopes the same to the bit, the positions' against central differences along random tangents (1/1); RED with the
+  slope's call removed (0 against -9.55). The unfiltered suites after it: 69 of 69 steps, 401 of 425 tests (24
+  skipped).
+- Dec 18, 12:05: D20 DECIDED AND BUILT (Simon: "Kernels when tracking"). `robot_dynaflow_learner.Objective.by_regime`:
+  as each chunk begins (`beginChunk`), a character whose chunk's flow time is the tracking regime's
+  (`dynaflow.tracking_regime_from`, 0.95) is marked `ChunkTerms.scored_by_kernels`, and the chunk terms' measure gives
+  it SuperMimic's tracking total and slope in beta - l's place (`track.Fleet.trackingAtDecisionEnd`, new, public: the
+  fleet's reference already where the step left it) - the choice's rate counted in every row as before, so
+  `addRateGradients` stays every row's; the terms' read skips the kernels' chunks; the trainer's round line says so;
+  D16's joint limit reaches the kernels' rows where `differentiates_penalties` asks. CHECK: robot_dynaflow_tests'
+  "the objective by regime" - three learners, one round each on fixtures of their own (kernels, chunk terms, by
+  regime; twelve flow times, half drawn tracking; the rate off): every row by regime is the kernels' row where its
+  chunk is the tracking regime's and the terms' row below, TO THE BIT (15 rows and 21); RED with the flag never set.
+  The unfiltered suites: 69 of 69 steps, 402 of 426 tests. Then 29 and 30, side by side - G1's attempt as tonight's
+  run 2 has it, on the chunk terms and by regime - to round 192; the rule in their heads: 30 ahead on the mean of
+  rounds 144 and 192, and tonight's run 2 is scored by regime.
+- Dec 18, 12:35: 29 AND 30 READ - BY REGIME AHEAD BY A HAIR; TONIGHT's RUN 2 SCORED BY REGIME, BY THE RULE.
+                                          round 48     96           144          192
+    29  G1's attempt, chunk terms         0.364  49    0.480  31    0.522  25    0.570  24   (whole 0.516)
+    30  G1's attempt, by regime           0.403  39    0.484  32    0.517  26    0.598  24   (whole 0.647)
+  The mean of 144 and 192: 30 at 0.558, 29 at 0.546 - ahead by 0.011, which the noise covers: the rule's verdict, not
+  the data's. What it does say: at H = 3 with half the windows tracking, the kernels in the tracking regime do not
+  carry G1's attempt the way they carried the H = 1 tracker (23: 0.841 and 0.874) - the chunk's cost (the exploration
+  carried open loop, 21) and the half of the windows that generate weigh as much. Both stand far from N4a's control
+  (its mean 0.825): G1 by round 432 is unlikely on this form; tonight's 3 hours say how far the curve goes.
+- Dec 18, 13:10: A0 - vk-host-test ON THE 5060 with dev.1829: 30 of 30 steps, 100 of 102 tests (2 skipped). THE GATE
+  on today's code: green but for one step, c2js-diff, red on every run at zbuild's 16 jobs and green at 2 - one of its
+  104 parallel compiles each time fails "unable to load <a std file>: Unexpected", a different file each run (Pcg,
+  log, sinh, valgrind; WriteFile, sparc, pbkdf2 earlier). The new compiler on this machine, under many processes
+  loading its library at once - an unmapped Windows error, perhaps the antivirus holding the files (6.3). Nothing
+  of today's code is in that step. Committed and pushed on Simon's "Gate, commit, push", this said with it.

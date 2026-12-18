@@ -177,6 +177,9 @@ pub const Shared = struct {
     seed: u64,
     critic: bool,
     critic_options: robot_critic.Options,
+    /// The reward's penalties in N4a's objective (`robot_track_resident.SimulatorGradient.differentiates_penalties`):
+    /// counted where the chunk learner is scored by N4a's kernels (`learner.Options.differentiates_penalties`).
+    differentiates_penalties: bool = false,
 };
 
 /// THE CHUNK LEARNER's OPTIONS for `recipe` beside N4a's numbers `shared` (this file's head). The window: the recipe's
@@ -208,6 +211,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .stiffness_filter = shared.stiffness_filter,
         .discount = shared.policy_discount,
         .counts_survival = shared.counts_survival,
+        .differentiates_penalties = shared.differentiates_penalties,
         .clip_ratio = shared.clip_ratio,
         .target_step = shared.target_step,
         .regression_steps = shared.regression_steps,

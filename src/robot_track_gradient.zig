@@ -52,6 +52,7 @@ const floatMax = zm.floatMax;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const sortSlice = std.mem.sort;
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
@@ -75,6 +76,15 @@ pub const Options = struct {
     /// ever after (`Window.aliveValue`) - what a fall loses. Off, the objective is the discounted tracking alone, as
     /// the gradient probe measured it (N2).
     counts_survival: bool = true,
+    /// THE REWARD's TWO PENALTIES IN THE OBJECTIVE (robotgpu_plan.md v8, D16): SuperMimic's reward charges the action's
+    /// rate and the joints' excess past their soft limits, and N4a's objective had neither - so nothing in its gradient
+    /// opposed a chattering action, and under pushes the twelfth night's 16 hours turned jittery after 9.
+    /// `action_rate_weight`: the rate's weight in each decision's tracking (SuperMimic's -0.1 where a learner turns it
+    /// on), its value added as a decision is kept (`keepEnds`), its slope after the walk back
+    /// (`addActionRateGradients`); 0, no rate. `counts_joint_limit`: the joint-limit penalty in the tracking the fleet
+    /// measures (`track.StepRecording.counts_joint_limit`), its slope through the walk back like the tracking's.
+    action_rate_weight: f32 = 0,
+    counts_joint_limit: bool = false,
 };
 
 /// A WINDOW's SIZES (`Window.init`): its characters, the fleet's; the action's numbers; what the policy read at a
@@ -327,6 +337,36 @@ pub fn pieceValueTargets(
     }
 }
 
+/// ONE DECISION OF THE REWARD's ACTION RATE, BACKWARDS (`Window.addActionRateGradients`, last decision first). The
+/// rate is SuperMimic's: w x sum (given - given_before)^2 over the action's numbers (`rbt.superMimicActionRate`), at
+/// `step_scale` = w x the weight the walk back gave this decision's tracking. A given number is its choice blended
+/// into the number given before it at its share s (`rbt.givenAtDecision`):
+///
+///     given = s chosen + (1 - s) given_before
+///
+/// so the given number's cotangent - `given_bar` (from the decisions after this one, whose rate and blend read it
+/// as THEIR given_before) plus the rate's own slope 2 x step_scale x (given - given_before) - goes s of it to the
+/// choice, added into `out_choice`, and (1 - s) of it, less the rate's own slope, to the number given before: what
+/// `given_bar` holds on return. At a share of 1 the choice is given as it is: the blend sends nothing back, but the
+/// rate's own slope still reaches the number given before, which is then the choice before.
+pub fn actionRateStepBackward(
+    given: []const f32,
+    given_before: []const f32,
+    step_scale: f32,
+    shares: track.DecisionShares,
+    joint_numbers: usize,
+    given_bar: []f32,
+    out_choice: []f32,
+) void {
+    for (given, given_before, given_bar, out_choice, 0..) |number, number_before, *bar, *slope, index| {
+        const share: f32 = shares.of(index, joint_numbers);
+        const own_rate_slope: f32 = 2.0 * step_scale * (number - number_before);
+        const given_cotangent: f32 = bar.* + own_rate_slope;
+        slope.* += share * given_cotangent;
+        bar.* = (1.0 - share) * given_cotangent - own_rate_slope;
+    }
+}
+
 /// A WINDOW OF EVERY CHARACTER's DECISIONS, KEPT, WALKED BACK AND TURNED INTO TARGETS (this file's head). Every
 /// number is laid [decision][character]: decision k's rows are one block, which is what the fleet's step fills
 /// (`recordingOf`) and what a decision's clip reads.
@@ -340,6 +380,7 @@ pub fn pieceValueTargets(
 ///         fleet.recording = recordingOf(k);  fleet.step(given actions);  fleet.recording = null
 ///         keepEnds(k, fleet.dones)     whose episode ended there
 ///     backward(fleet, shares)          each choice's gradient
+///     addActionRateGradients(shares)   the reward's action rate's, where the objective counts it (D16)
 ///     makeTargets()                    the clip, then each choice's target
 ///
 /// and then reads `conditions`, `targets` and each record's `given_before` for its regression.
@@ -373,6 +414,12 @@ pub const Window = struct {
     /// gradient is in the choices themselves, never the state's, so that the walk back cannot carry it (the choice's
     /// rate, `robot_dynaflow.ChunkTerms.addRateGradients`). A number a row; zero until a backward writes it.
     tracking_weights: []f32,
+    /// How many of the action's first numbers are the joints' offsets (`rbt.actionSize`), the rest the limbs'
+    /// stiffnesses - what each number's blend share is read by (`track.DecisionShares.of`).
+    joint_numbers: usize,
+    /// The action rate's walk back (`addActionRateGradients`): the cotangent of the action given at the decision in
+    /// hand, the action's width.
+    rate_given_bar: []f32,
     /// The measuring loop's scratch (`track.StepRecording.scratch`), and the clip's, a number a character each.
     end_scratch: track.TrackingAdjointScratch,
     norms: []f32,
@@ -468,6 +515,8 @@ pub const Window = struct {
             .gradients = try arena.alloc(f32, row_count * width),
             .targets = try arena.alloc(f32, row_count * width),
             .tracking_weights = tracking_weights,
+            .joint_numbers = rbt.actionSize(model),
+            .rate_given_bar = try arena.alloc(f32, width),
             .end_scratch = try track.TrackingAdjointScratch.init(arena, model),
             .norms = try arena.alloc(f32, sizes.characters),
             .sorted_norms = try arena.alloc(f32, sizes.characters),
@@ -520,6 +569,7 @@ pub const Window = struct {
             .termination_positions = window.termination_positions[numbers_first..][0..numbers],
             .termination_velocities = window.termination_velocities[numbers_first..][0..numbers],
             .scratch = &window.end_scratch,
+            .counts_joint_limit = window.options.counts_joint_limit,
         };
         return recording;
     }
@@ -557,7 +607,10 @@ pub const Window = struct {
     }
 
     /// DECISION `decision` TAKEN: whose episode ended at it (`track.Fleet.dones`), kept - and the decision counted.
-    /// Decisions are kept in order, each once.
+    /// Decisions are kept in order, each once. Where the objective counts the reward's action rate
+    /// (`Options.action_rate_weight`), each row's tracking gains it: SuperMimic's rate of the action given at this
+    /// decision against the one given before it (`rbt.superMimicActionRate`), as the reward measures it - the step's
+    /// record holds both by now.
     pub fn keepEnds(
         window: *Window,
         decision: usize,
@@ -566,6 +619,12 @@ pub const Window = struct {
         assertf(decision == window.kept, @src(), "decision {d} kept after {d} decisions", .{ decision, window.kept });
         const first: usize = window.rowOf(decision, 0);
         @memcpy(window.ended[first..][0..window.sizes.characters], ended);
+        const rate_weight: f32 = window.options.action_rate_weight;
+        if (rate_weight != 0) {
+            for (window.records[first..][0..window.sizes.characters], first..) |record, row| {
+                window.tracking[row] += rate_weight * rbt.superMimicActionRate(record.given, record.given_before);
+            }
+        }
         window.kept += 1;
     }
 
@@ -841,6 +900,45 @@ pub const Window = struct {
         }
     }
 
+    /// THE REWARD's ACTION RATE IN THE WINDOW's GRADIENTS (robotgpu_plan.md v8, D16), after the walk back (`backward`,
+    /// which wrote each row's weight) and before the clip (`makeTargets`), where `Options.action_rate_weight` asks
+    /// for it. Each row's tracking holds the rate's value (`keepEnds`), but its slope is not the state's, so the walk
+    /// back cannot carry it: it is the given actions', and a given action is the choice blended into the one given
+    /// before it at each number's share (`rbt.givenAtDecision`). So each character is walked back once more, its last
+    /// decision first (`actionRateStepBackward`), within each episode the window holds: the action given before an
+    /// episode's first decision - the one it was begun from - and before the window's first is no choice of this
+    /// window's, and takes nothing. `shares` are the decision's blend's, as the learner gave the actions.
+    pub fn addActionRateGradients(window: *Window, shares: track.DecisionShares) void {
+        const rate_weight: f32 = window.options.action_rate_weight;
+        if (rate_weight == 0) {
+            return;
+        }
+        const width: usize = window.sizes.action_width;
+        for (0..window.sizes.characters) |character| {
+            @memset(window.rate_given_bar, 0);
+            var decision: usize = window.kept;
+            while (decision > 0) {
+                decision -= 1;
+                const row: usize = window.rowOf(decision, character);
+                const record: *const track.DecisionRecord = &window.records[row];
+                const step_scale: f32 = rate_weight * window.tracking_weights[row];
+                actionRateStepBackward(
+                    record.given,
+                    record.given_before,
+                    step_scale,
+                    shares,
+                    window.joint_numbers,
+                    window.rate_given_bar,
+                    rowNumbers(window.gradients, row, width),
+                );
+                const episode_began_here: bool = decision == 0 or window.ended[window.rowOf(decision - 1, character)];
+                if (episode_began_here) {
+                    @memset(window.rate_given_bar, 0);
+                }
+            }
+        }
+    }
+
     /// THE CLIP, THEN PODS's ACTION TARGETS, into `targets`: each decision's gradients clipped against that decision's
     /// median (`clipRowsToMedian`), then the policy alone moved up the gradient measured at its choice,
     ///
@@ -1020,6 +1118,139 @@ test "robot_track_gradient: a piece's weights - SuperMimic's survival over disco
     try expectApproxEqAbs(@as(f32, -5.1), termination_gradients[0], 1.0e-5);
     try expectApproxEqAbs(@as(f32, -5.58), termination_gradients[1], 1.0e-5);
     try expectApproxEqAbs(@as(f32, -1.8), termination_gradients[2], 1.0e-5);
+}
+
+test "robot_track_gradient: the reward's action rate through the blend - its walk back against differences (D16)" {
+    // BY HAND first: one decision whose choice is given as it is (a share of 1), its rate's weight -0.1 at a tracking
+    // weight of 1 - the choice's slope 2 x -0.1 x (given - before) on each number, and the action given before takes
+    // the opposite.
+    const lone_given: [2]f32 = .{ 0.5, -0.25 };
+    const lone_before: [2]f32 = .{ 0.25, 0.5 };
+    var lone_bar: [2]f32 = .{ 0, 0 };
+    var lone_slope: [2]f32 = .{ 0, 0 };
+    const as_given: track.DecisionShares = .{ .offsets = 1, .stiffnesses = 1 };
+    actionRateStepBackward(&lone_given, &lone_before, -0.1, as_given, 1, &lone_bar, &lone_slope);
+    try expectApproxEqAbs(@as(f32, -0.05), lone_slope[0], 1.0e-7);
+    try expectApproxEqAbs(@as(f32, 0.15), lone_slope[1], 1.0e-7);
+    try expectApproxEqAbs(@as(f32, 0.05), lone_bar[0], 1.0e-7);
+    try expectApproxEqAbs(@as(f32, -0.15), lone_bar[1], 1.0e-7);
+    // AGAINST DIFFERENCES: five decisions of four numbers - two joints' offsets blended at 0.25, two stiffnesses at
+    // 0.5 - one character whose episode ends at decision 1, so decision 2 begins again from the action zero; the
+    // window's first decision blends into an action given before the window. The objective
+    //
+    //     J = sum_k T_k w sum (given_k - given_before_k)^2,   given_k = s chosen_k + (1 - s) given_before_k
+    //
+    // is taken again in f64 with each choice moved both ways; its central difference is the walk back's slope.
+    const decisions: usize = 5;
+    const width: usize = 4;
+    const joint_numbers: usize = 2;
+    const shares: track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    const weight: f32 = -0.1;
+    const tracking_weights: [decisions]f32 = .{ 1.0, 0.9, 0.8, 0.7, 0.6 };
+    const episode_began: [decisions]bool = .{ true, false, true, false, false };
+    const before_window: [width]f32 = .{ 0.3, -0.2, 0.6, 0.1 };
+    var chosen: [decisions * width]f32 = undefined;
+    for (&chosen, 0..) |*number, index| {
+        number.* = 0.7 * @sin(1.3 * float(index) + 0.4);
+    }
+    const Objective = struct {
+        fn blendedInto(
+            choices: []const f32,
+            start: []const f32,
+            began: []const bool,
+            blend: track.DecisionShares,
+            offset_count: usize,
+            out_given: []f64,
+            out_before: []f64,
+        ) void {
+            const number_count: usize = start.len;
+            for (0..began.len) |decision| {
+                for (0..number_count) |number| {
+                    const place: usize = decision * number_count + number;
+                    const share: f64 = blend.of(number, offset_count);
+                    const before: f64 = if (decision == 0)
+                        start[number]
+                    else if (began[decision])
+                        0
+                    else
+                        out_given[place - number_count];
+                    out_before[place] = before;
+                    out_given[place] = share * choices[place] + (1.0 - share) * before;
+                }
+            }
+        }
+
+        fn of(
+            choices: []const f32,
+            start: []const f32,
+            began: []const bool,
+            blend: track.DecisionShares,
+            offset_count: usize,
+            weights: []const f32,
+            rate_weight: f32,
+        ) f64 {
+            var given: [5 * 4]f64 = undefined;
+            var given_before: [5 * 4]f64 = undefined;
+            blendedInto(choices, start, began, blend, offset_count, &given, &given_before);
+            var total: f64 = 0;
+            for (given, given_before, 0..) |number, number_before, place| {
+                const change: f64 = number - number_before;
+                total += weights[place / start.len] * rate_weight * change * change;
+            }
+            return total;
+        }
+    };
+    // The walk back, last decision first, the given actions those the blend gives.
+    var given_f64: [decisions * width]f64 = undefined;
+    var before_f64: [decisions * width]f64 = undefined;
+    Objective.blendedInto(&chosen, &before_window, &episode_began, shares, joint_numbers, &given_f64, &before_f64);
+    var given: [decisions * width]f32 = undefined;
+    var given_before: [decisions * width]f32 = undefined;
+    for (&given, &given_before, given_f64, before_f64) |*number, *number_before, wide, wide_before| {
+        number.* = @floatCast(wide);
+        number_before.* = @floatCast(wide_before);
+    }
+    var slopes: [decisions * width]f32 = @splat(0);
+    var given_bar: [width]f32 = @splat(0);
+    var decision: usize = decisions;
+    while (decision > 0) {
+        decision -= 1;
+        const numbers_first: usize = decision * width;
+        actionRateStepBackward(
+            given[numbers_first..][0..width],
+            given_before[numbers_first..][0..width],
+            weight * tracking_weights[decision],
+            shares,
+            joint_numbers,
+            &given_bar,
+            slopes[numbers_first..][0..width],
+        );
+        if (episode_began[decision]) {
+            given_bar = @splat(0);
+        }
+    }
+    // The objective is quadratic in the choices, so a central difference is exact but for rounding - divided by the
+    // step the f32 choice actually took, not the step asked for.
+    const step_size: f32 = 1.0e-3;
+    var moved: [decisions * width]f32 = chosen;
+    var largest_slope: f32 = 0;
+    for (0..decisions * width) |place| {
+        const up_choice: f32 = chosen[place] + step_size;
+        const down_choice: f32 = chosen[place] - step_size;
+        moved[place] = up_choice;
+        const up: f64 =
+            Objective.of(&moved, &before_window, &episode_began, shares, joint_numbers, &tracking_weights, weight);
+        moved[place] = down_choice;
+        const down: f64 =
+            Objective.of(&moved, &before_window, &episode_began, shares, joint_numbers, &tracking_weights, weight);
+        moved[place] = chosen[place];
+        const step_taken: f64 = @as(f64, up_choice) - @as(f64, down_choice);
+        const difference: f64 = (up - down) / step_taken;
+        try expectApproxEqAbs(@as(f32, @floatCast(difference)), slopes[place], 2.0e-5);
+        largest_slope = @max(largest_slope, @abs(slopes[place]));
+    }
+    // The slopes are not all near zero: the comparison above had something to find.
+    try expect(largest_slope > 1.0e-2);
 }
 
 test "robot_track_gradient: the finite mean - a broken character's decision left out, not let through" {

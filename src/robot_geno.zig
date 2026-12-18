@@ -13482,6 +13482,89 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     }
 }
 
+test "robot_geno: the reward's joint-limit penalty in the tracking - its own value, its slope by differences (D16)" {
+    // Geno at the dance's frame 120 with every boxed ball turned 1.6 rad about its first axis - past its box: the
+    // tracking a window measures with the penalty counted (`robot_track.StepRecording.counts_joint_limit`) is the
+    // tracking alone plus the reward's own penalty, read from the joints' coordinates
+    // (`rbt.superMimicJointLimitExcess`) where the code reads the bodies; the velocities' gradient is the tracking's to
+    // the bit; and the positions' gradients differ by the penalty's slope - central differences of the reward's
+    // penalty along random directions in the positions' tangents (`rbt.integratePos`).
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const dof_count: usize = m.dof_count;
+    const numbers: []f32 = try gpa.alloc(f32, 6 * dof_count + m.coordinate_count);
+    defer gpa.free(numbers);
+    const turn: []f32 = numbers[0..dof_count];
+    const alone_positions: []f32 = numbers[dof_count..][0..dof_count];
+    const alone_velocities: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const counted_positions: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    const counted_velocities: []f32 = numbers[4 * dof_count ..][0..dof_count];
+    const direction: []f32 = numbers[5 * dof_count ..][0..dof_count];
+    const moved: []f32 = numbers[6 * dof_count ..][0..m.coordinate_count];
+    @memset(turn, 0);
+    var boxed_balls: u32 = 0;
+    for (fleet.rotation_boxes, 0..) |maybe_box, joint| {
+        const is_boxed_ball: bool = maybe_box != null and m.joint_type[joint] == .ball;
+        if (is_boxed_ball) {
+            turn[m.joint_first_dof[joint]] = 1.6;
+            boxed_balls += 1;
+        }
+    }
+    try expect(boxed_balls > 4);
+    rbt.integratePos(m, d.joint_positions, turn, 1.0);
+    d.stage = .stale;
+    rbt.forward(m, d);
+    var tracking: robot_track.TrackingAdjointScratch = try .init(gpa, m);
+    defer tracking.deinit(gpa);
+    const alone: f32 = fleet.trackingGradientCounting(0, &tracking, false, alone_positions, alone_velocities);
+    const counted: f32 = fleet.trackingGradientCounting(0, &tracking, true, counted_positions, counted_velocities);
+    const scales: robot_track.SuperMimicScales = fleet.options.task.super_mimic;
+    const boxes: []const ?rbt.RotationBox = fleet.rotation_boxes;
+    const share: f32 = scales.soft_limit_share;
+    const excess: f32 = rbt.superMimicJointLimitExcess(m, boxes, d.joint_positions, share);
+    try expect(excess > 0.5);
+    const penalty: f32 = scales.joint_limit_weight * excess;
+    try expectApproxEqAbs(penalty, counted - alone, 1.0e-3 * @abs(penalty));
+    try expect(eql(f32, alone_velocities, counted_velocities));
+    var prng: Random.DefaultPrng = .init(16);
+    const random: Random = prng.random();
+    const step_size: f32 = 1.0e-3;
+    var largest: f32 = 0;
+    for (0..4) |_| {
+        for (direction) |*number| {
+            number.* = random.floatNorm(f32);
+        }
+        @memcpy(moved, d.joint_positions);
+        rbt.integratePos(m, moved, direction, step_size);
+        const ahead: f32 = scales.joint_limit_weight * rbt.superMimicJointLimitExcess(m, boxes, moved, share);
+        @memcpy(moved, d.joint_positions);
+        rbt.integratePos(m, moved, direction, -step_size);
+        const behind: f32 = scales.joint_limit_weight * rbt.superMimicJointLimitExcess(m, boxes, moved, share);
+        const difference: f32 = (ahead - behind) / (2.0 * step_size);
+        var exact: f32 = 0;
+        for (direction, counted_positions, alone_positions) |along, with_limit, without| {
+            exact += along * (with_limit - without);
+        }
+        try expectApproxEqAbs(difference, exact, 2.0e-2 * @max(@abs(difference), 1.0));
+        largest = @max(largest, @abs(exact));
+    }
+    // The slopes are not near zero: the comparison had something to find.
+    try expect(largest > 0.5);
+}
+
 test "robot_geno: the get-up take's lies by its root agree with its lies by its bodies' places alone (B562)" {
     // The whole fall-and-get-up on Geno, frame by frame. Where the body lies - its head at most the returns' probe's
     // share of its highest (`robot_track.ReturnProbe.lying_share`), as the probe's lying frames - its lie read two

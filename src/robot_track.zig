@@ -3038,6 +3038,11 @@ pub const StepRecording = struct {
     /// A LEARNER's OWN MEASURE in the tracking's place (`DecisionMeasure`): null - SuperMimic's tracking total, as
     /// always - unless a learner's objective is another (dynaflow_plan.md 5.5, DF4).
     tracking_measure: ?DecisionMeasure = null,
+    /// WHETHER SuperMimic's TRACKING TOTAL COUNTS THE REWARD's JOINT-LIMIT PENALTY (robotgpu_plan.md v8, D16): its
+    /// value at `SuperMimicScales.joint_limit_weight` in the tracking, its slope in the tracking's gradient
+    /// (`Fleet.trackingGradientOfState`). Off - the tracking terms alone, as N4a's objective has always been. A
+    /// learner's own measure ignores it.
+    counts_joint_limit: bool = false,
 };
 
 /// A fleet of characters tracking clips, stepping together and filling a `Replay`.
@@ -5441,11 +5446,14 @@ pub const Fleet = struct {
     /// THE TRACKING's TOTAL AND ITS GRADIENT, THE STATE AND THE REFERENCE IN HAND (`trackingGradient`'s second half):
     /// `scratch.sim` holds character `d`'s state (`stateOf`), the fleet's reference stands where its playhead does
     /// (`referenceAt`). The bodies' cotangents (`rbt.superMimicTrackingBackward`) read back through the tree
-    /// (`rbt.bodyStatesBackward`) into `out_positions` and `out_velocities`, nv each, overwritten.
+    /// (`rbt.bodyStatesBackward`) into `out_positions` and `out_velocities`, nv each, overwritten. With
+    /// `counts_joint_limit` the total also holds the reward's joint-limit penalty, its slope in the same bodies'
+    /// cotangents (`StepRecording.counts_joint_limit`).
     fn trackingGradientOfState(
         self: *const Fleet,
         d: *const rbt.Data,
         scratch: *TrackingAdjointScratch,
+        counts_joint_limit: bool,
         out_positions: []f32,
         out_velocities: []f32,
     ) f32 {
@@ -5465,8 +5473,26 @@ pub const Fleet = struct {
             total_gradient,
             scratch.bodies,
         );
+        var total: f32 = tracking.total;
+        // THE REWARD's JOINT-LIMIT PENALTY (robotgpu_plan.md v8, D16): read from the bodies - for Geno, whose jointed
+        // bodies each hang by one boxed ball, the reward's own excess (`rbt.superMimicBodiesLimitExcess`) - at its
+        // weight, its slope turning each boxed body against its parent.
+        if (counts_joint_limit) {
+            const limits: rbt.ModelBallLimits = .{ .m = self.m, .boxes = self.rotation_boxes };
+            const excess: f32 = rbt.superMimicBodiesLimitExcess(rbt.BodySlices, rbt.ModelBallLimits, sim, limits);
+            total += scales.joint_limit_weight * excess;
+            rbt.superMimicBodiesLimitBackward(
+                rbt.BodySlices,
+                rbt.ModelBallLimits,
+                rbt.BodyStateCotangents,
+                sim,
+                limits,
+                scales.joint_limit_weight,
+                scratch.bodies,
+            );
+        }
         rbt.bodyStatesBackward(self.m, d, scratch.bodies, &scratch.tree, out_positions, out_velocities);
-        return tracking.total;
+        return total;
     }
 
     /// SUPERMIMIC's SOFT TERMINATION AND ITS GRADIENT, THE STATE AND THE REFERENCE IN HAND, as
@@ -5516,11 +5542,45 @@ pub const Fleet = struct {
         out_positions: []f32,
         out_velocities: []f32,
     ) f32 {
+        const tracking_alone: bool = false;
+        return self.trackingGradientCounting(env, scratch, tracking_alone, out_positions, out_velocities);
+    }
+
+    /// SUPERMIMIC's TRACKING OF CHARACTER `env` AT ITS DECISION's END, AS THE STEP MEASURES IT (`keepDecisionEnd`),
+    /// from inside a learner's own measure (`DecisionMeasure`): the fleet's reference already evaluated where the
+    /// character's playhead stands, as the step leaves it before the measure - so a measure can score some characters
+    /// by N4a's kernels and the rest by its own terms (robotgpu_plan.md v8, D20). `scratch.sim` is overwritten with
+    /// the character's state; with `counts_joint_limit`, the reward's joint-limit penalty counted (D16).
+    pub fn trackingAtDecisionEnd(
+        self: *const Fleet,
+        env: usize,
+        scratch: *TrackingAdjointScratch,
+        counts_joint_limit: bool,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
+        const d: *const rbt.Data = &self.data[env];
+        stateOf(self.m, d, &scratch.sim);
+        return self.trackingGradientOfState(d, scratch, counts_joint_limit, out_positions, out_velocities);
+    }
+
+    /// `trackingGradient` AS A WINDOW's RECORDING MEASURES IT (`StepRecording.counts_joint_limit`): with
+    /// `counts_joint_limit`, the reward's joint-limit penalty in the total and its slope in the gradient
+    /// (robotgpu_plan.md v8, D16); without, `trackingGradient` exactly. Public for the check that the two differ by the
+    /// reward's penalty.
+    pub fn trackingGradientCounting(
+        self: *Fleet,
+        env: usize,
+        scratch: *TrackingAdjointScratch,
+        counts_joint_limit: bool,
+        out_positions: []f32,
+        out_velocities: []f32,
+    ) f32 {
         const d: *const rbt.Data = &self.data[env];
         const clip: *const dance.Clip = self.clips[self.clip_of[env]];
         stateOf(self.m, d, &scratch.sim);
         self.referenceAt(clip, env);
-        return self.trackingGradientOfState(d, scratch, out_positions, out_velocities);
+        return self.trackingGradientOfState(d, scratch, counts_joint_limit, out_positions, out_velocities);
     }
 
     /// SUPERMIMIC's SOFT TERMINATION OF CHARACTER `env` AS IT STANDS, AND ITS GRADIENT - `trackingGradient`'s twin for
@@ -5565,7 +5625,13 @@ pub const Fleet = struct {
         if (recording.tracking_measure) |own_measure| {
             recording.tracking[env] = own_measure.measure(env, tracking_positions, tracking_velocities);
         } else {
-            recording.tracking[env] = self.trackingGradientOfState(d, scratch, tracking_positions, tracking_velocities);
+            recording.tracking[env] = self.trackingGradientOfState(
+                d,
+                scratch,
+                recording.counts_joint_limit,
+                tracking_positions,
+                tracking_velocities,
+            );
         }
         recording.termination[env] =
             self.softTerminationGradientOfState(d, scratch, termination_positions, termination_velocities);

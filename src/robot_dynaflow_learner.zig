@@ -397,7 +397,12 @@ pub fn ChunkPolicy(comptime M: type) type {
 ///                   it one (`track.StepRecording.tracking_measure`); no choice-rate term. A diagnostic: the chunk
 ///                   learner on N4a's own objective, so that what still differs from N4a's learner is the chunk, the
 ///                   flow time and the row the policy reads (dynaflow_plan.md 12.6, the ladder)
-pub const Objective = enum { chunk_terms, kernels };
+///     by_regime     both, by the chunk's flow time (robotgpu_plan.md v8, D20): a chunk in the tracking regime
+///                   (`dynaflow.tracking_regime_from` and above) earns N4a's kernels, every other the chunk's terms -
+///                   the squared error 2.4 needs where the posterior is wide, N4a's tracking where X_t is all but the
+///                   reference. The choice's rate is the chunk terms', counted in every row
+///                   (`dynaflow.ChunkTerms.scored_by_kernels`)
+pub const Objective = enum { chunk_terms, kernels, by_regime };
 
 /// HOW A CHUNK's CHOICES ARE EXPLORED (`Options.chunk_exploration`; dynaflow_plan.md 12.6, 21's rule). The policy reads
 /// the state once a chunk, so what is added to the chunk's later choices is noise it never sees - at H = 3 halving
@@ -464,6 +469,11 @@ pub const Options = struct {
     /// N4a's window: the discount, whether survival counts, the clip and PODS's step (`robot_track_gradient.Options`).
     discount: f32 = 0.983,
     counts_survival: bool = true,
+    /// THE REWARD's PENALTIES WHERE THE LEARNER IS SCORED BY N4a's KERNELS (robotgpu_plan.md v8, D16): SuperMimic's
+    /// action rate and joint-limit excess in each decision's tracking, differentiated (`robot_track_gradient.Options`
+    /// `action_rate_weight` and `counts_joint_limit`). Under the chunk's terms it does nothing: they carry a rate of
+    /// their own (`dynaflow.AuxWeights.choice_rate`) and replace the tracking the limit would be counted in.
+    differentiates_penalties: bool = false,
     clip_ratio: f32 = 3.0,
     target_step: f32 = 0.08,
     /// The regression's steps a round, and the policy's own settings.
@@ -622,12 +632,17 @@ pub fn Learner(comptime M: type) type {
                 .physics_steps = fleet.options.decide_every,
                 .tasks = fleet.drive_scratches.len,
             };
+            // The reward's penalties where N4a's kernels score the decisions and the recipe asks for them (D16).
+            const penalties_counted: bool = options.differentiates_penalties and options.objective == .kernels;
+            const rate_weight: f32 = fleet.options.task.super_mimic.action_rate_weight;
             const window_options: gradient.Options = .{
                 .decisions = @intCast(decisions),
                 .discount = options.discount,
                 .clip_ratio = options.clip_ratio,
                 .target_step = options.target_step,
                 .counts_survival = options.counts_survival,
+                .action_rate_weight = if (penalties_counted) rate_weight else 0,
+                .counts_joint_limit = penalties_counted,
             };
             var window: gradient.Window = try .init(gpa, m, window_sizes, window_options);
             errdefer window.deinit();
@@ -658,6 +673,7 @@ pub fn Learner(comptime M: type) type {
                 chunk_decisions,
             );
             terms.floor_terms = options.floor_terms;
+            terms.kernels_count_joint_limit = options.differentiates_penalties;
             const simulated: *track.State = try arena.create(track.State);
             simulated.* = try track.State.init(arena, m.body_count);
             const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
@@ -796,6 +812,12 @@ pub fn Learner(comptime M: type) type {
             }
             for (0..self.chunk_count) |chunk| {
                 const character: usize = self.chunk_characters[chunk];
+                // A chunk the kernels scored (by regime, D20) measured no chunk term.
+                const kernels_scored: bool = self.options.objective == .by_regime and
+                    self.chunk_times[chunk] >= dynaflow.tracking_regime_from;
+                if (kernels_scored) {
+                    continue;
+                }
                 for (0..self.chunk_played[chunk]) |place| {
                     const row: usize = self.window.rowOf(self.chunk_firsts[chunk] + place, character);
                     read.add(self.earned_rows[row], self.options.beta, self.chunk_times[chunk]);
@@ -814,8 +836,11 @@ pub fn Learner(comptime M: type) type {
                 .stiffnesses = self.options.stiffness_filter,
             };
             try self.window.backward(self.fleet, shares, end_values);
-            // The choice's rate is a chunk term (5.5): N4a's kernels have none.
-            if (self.options.objective == .chunk_terms) {
+            // The choice's rate is a chunk term (5.5), counted in every row by regime too (D20); N4a's kernels alone
+            // have the reward's, where they count it (D16 - `addActionRateGradients` does nothing at a weight of 0).
+            if (self.options.objective == .kernels) {
+                self.window.addActionRateGradients(shares);
+            } else {
                 self.terms.addRateGradients(&self.window);
             }
             return self.window.makeTargets();
@@ -1030,7 +1055,7 @@ pub fn Learner(comptime M: type) type {
                 }
                 // The step, its ends measured by the chunk's terms - or, scored by N4a's kernels, by the fleet's own
                 // SuperMimic tracking, which it measures where no measure is handed to it.
-                const measures_terms: bool = self.options.objective == .chunk_terms;
+                const measures_terms: bool = self.options.objective != .kernels;
                 var recording: track.StepRecording = self.window.recordingOf(decision);
                 recording.tracking_measure = if (measures_terms) self.terms.measure() else null;
                 fleet.recording = recording;
@@ -1091,6 +1116,9 @@ pub fn Learner(comptime M: type) type {
             else
                 self.flow_times[character];
             self.chunk_times[chunk] = flow_time;
+            // By regime (D20): a chunk in the tracking regime is scored by N4a's kernels.
+            const in_tracking_regime: bool = flow_time >= dynaflow.tracking_regime_from;
+            self.terms.scored_by_kernels[character] = self.options.objective == .by_regime and in_tracking_regime;
             @memset(self.times, flow_time);
             @memset(self.time_masks, self.masks[character]);
             const times_ahead: []const u32 = self.options.times_ahead;

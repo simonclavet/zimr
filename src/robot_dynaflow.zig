@@ -1015,6 +1015,14 @@ pub const ChunkTerms = struct {
     decisions: usize,
     /// Whether survival counts a decision at zero where beta - l is below it (this struct's head).
     floor_terms: bool = false,
+    /// THE OBJECTIVE BY REGIME (robotgpu_plan.md v8, D20; `robot_dynaflow_learner.Objective.by_regime`): each
+    /// character's decisions scored by N4a's kernels - SuperMimic's tracking total in the place of beta - l - while its
+    /// chunk's flow time is the tracking regime's; the learner sets it as each chunk begins. All false: the chunk's
+    /// terms alone. The choice's rate is counted either way, so its slope (`addRateGradients`) is every row's.
+    scored_by_kernels: []bool,
+    /// Whether the kernels count the reward's joint-limit penalty where they score (D16;
+    /// `track.Fleet.trackingAtDecisionEnd`).
+    kernels_count_joint_limit: bool = false,
     /// Each character's beta - l at the decision last measured, before any floor: what the round's measures read
     /// (`TermsRead`).
     earned: []f32,
@@ -1075,6 +1083,9 @@ pub const ChunkTerms = struct {
         const width: usize = fleet.action_width;
         const earned: []f32 = try arena.alloc(f32, characters);
         @memset(earned, 0);
+        // No character scored by the kernels until a learner says so (`scored_by_kernels`).
+        const scored_by_kernels: []bool = try arena.alloc(bool, characters);
+        @memset(scored_by_kernels, false);
         const terms: ChunkTerms = .{
             .fleet = fleet,
             .rule = rule,
@@ -1083,6 +1094,7 @@ pub const ChunkTerms = struct {
             .aux = aux,
             .beta = beta,
             .decisions = decisions,
+            .scored_by_kernels = scored_by_kernels,
             .earned = earned,
             .targets = try arena.alloc(f32, characters * decisions * block_width),
             .viewers = try arena.alloc(rbt.Pose, characters),
@@ -1202,6 +1214,8 @@ pub const ChunkTerms = struct {
 
     /// T = beta - l for character `env` at its place in its chunk - at zero where it is below and the terms are
     /// floored (`floor_terms`) - and -dl into the two gradients, whole either way; beta - l itself kept (`earned`).
+    /// A character scored by the kernels (`scored_by_kernels`, D20) earns SuperMimic's tracking total in beta - l's
+    /// place, its slope in -dl's; the choice's rate is counted either way.
     fn measureOf(
         context: *anyopaque,
         env: usize,
@@ -1215,31 +1229,46 @@ pub const ChunkTerms = struct {
             place,
             terms.decisions,
         });
-        const block_width: usize = terms.number_weights.len;
-        const target: []const f32 = terms.chunkOf(env)[place * block_width ..][0..block_width];
-        // The reference where the decision ended: the fleet's own, evaluated for this character before its measure.
-        const state_aux: StateAux = .{
-            .reference = terms.fleet.reference.state,
-            .feet = terms.fleet.contact_exempt,
-            .weights = terms.aux,
-        };
-        const distance: f32 = squaredTermOfState(
-            terms.fleet,
-            env,
-            terms.rule,
-            terms.scratch,
-            terms.viewers[env],
-            terms.number_weights,
-            target,
-            state_aux,
-            out_positions,
-            out_velocities,
-        );
-        for (out_positions) |*number| {
-            number.* = -number.*;
-        }
-        for (out_velocities) |*number| {
-            number.* = -number.*;
+        // What the decision earns before the rate: N4a's kernels in the tracking regime, where the objective is by
+        // regime; beta less the chunk's squared term, its slope -dl, everywhere else.
+        var earned_before_rate: f32 = 0;
+        if (terms.scored_by_kernels[env]) {
+            earned_before_rate = terms.fleet.trackingAtDecisionEnd(
+                env,
+                terms.scratch.adjoint,
+                terms.kernels_count_joint_limit,
+                out_positions,
+                out_velocities,
+            );
+        } else {
+            const block_width: usize = terms.number_weights.len;
+            const target: []const f32 = terms.chunkOf(env)[place * block_width ..][0..block_width];
+            // The reference where the decision ended: the fleet's own, evaluated for this character before its
+            // measure.
+            const state_aux: StateAux = .{
+                .reference = terms.fleet.reference.state,
+                .feet = terms.fleet.contact_exempt,
+                .weights = terms.aux,
+            };
+            const distance: f32 = squaredTermOfState(
+                terms.fleet,
+                env,
+                terms.rule,
+                terms.scratch,
+                terms.viewers[env],
+                terms.number_weights,
+                target,
+                state_aux,
+                out_positions,
+                out_velocities,
+            );
+            for (out_positions) |*number| {
+                number.* = -number.*;
+            }
+            for (out_velocities) |*number| {
+                number.* = -number.*;
+            }
+            earned_before_rate = terms.beta - distance;
         }
         // The choice's rate: its value here, its gradient the choices' (`addRateGradients`).
         var rate: f32 = 0;
@@ -1248,7 +1277,7 @@ pub const ChunkTerms = struct {
             const before: []const f32 = terms.choiceOf(terms.choices_before, env);
             rate = terms.aux.choice_rate * choiceRate(now, before, null);
         }
-        const earned: f32 = terms.beta - distance - rate;
+        const earned: f32 = earned_before_rate - rate;
         terms.earned[env] = earned;
         // The floor: an `earned` that is not finite compares false, and goes out as it is.
         if (terms.floor_terms and earned < 0) {

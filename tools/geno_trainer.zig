@@ -15169,6 +15169,7 @@ fn runDynaFlow(
         .seed = settings.seed,
         .critic = teaching.critic,
         .critic_options = teaching.critic_options,
+        .differentiates_penalties = teaching.differentiates_penalties,
     };
     // The pipe cleared for the learner, as SuperTrack's is: the kernels' check wrote its buffers before it.
     z.kit_mlp.clearBuffers(zn_mlp, pipe);
@@ -15296,6 +15297,14 @@ fn runDynaFlow(
                 terms_read.largest_distance,
             }) catch "?",
             .kernels => "SuperMimic's tracking total - N4a's kernels",
+            // By regime (D20): the tracking regime's chunks scored by the kernels, so the terms read are the others'.
+            .by_regime => bufPrint(&terms_buffer, "by regime: N4a's kernels from t {d:.2}; below, l {d:.4}, " ++
+                "{d:.2}% below zero, the largest l {d:.1}", .{
+                dynaflow.tracking_regime_from,
+                measures.mean_distance,
+                100 * terms_read.belowZeroShare(),
+                terms_read.largest_distance,
+            }) catch "?",
         };
         say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision ({s}), {d} episodes ended - " ++
             "falls every {d:.2} s; {d} chunks; regression {e:.3} -> {e:.3}; gradients' median norm {d:.3}, {d} " ++

@@ -1596,6 +1596,78 @@ test "robot_dynaflow_learner: scored by N4a's kernels - the fleet's own tracking
     });
 }
 
+test "robot_dynaflow_learner: the objective by regime - each row the kernels' when tracking, the terms' below (D20)" {
+    // Three learners, one round each, each on a fixture of its own and made after the one before is gone (the kit's
+    // CPU twin keeps one set of buffers for every pipe): scored by N4a's kernels, by the chunk's terms, and by regime -
+    // every chunk at a flow time of its own, half of them drawn in the tracking regime, the choice's rate off (the
+    // kernels carry none). In its first round a learner acts from its untrained policy on its draws, the same for
+    // the three, so the three windows hold the same decisions; and by regime each row of the window must be the
+    // kernels' row where its chunk's flow time is the tracking regime's and the chunk terms' row below, to the bit.
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const RoundRows = struct {
+        fn of(
+            io: Io,
+            objective: learner.Objective,
+            out_rows: []f32,
+            out_kernel_rows: []bool,
+        ) !bool {
+            var arena_state: ArenaAllocator = .init(testing_allocator);
+            defer arena_state.deinit();
+            const arena: Allocator = arena_state.allocator();
+            var learning: DanceLearning = (try DanceLearning.init(arena, io, .tracker, 600)) orelse return false;
+            defer learning.deinit();
+            const Learner: type = learner.Learner(zn_mlp);
+            var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+            // Six chunks a window, so the round's twelve flow times hold both regimes.
+            var options: learner.Options = DanceLearning.options;
+            options.window_chunks = 6;
+            options.objective = objective;
+            options.aux.choice_rate = 0;
+            options.draws = .{ .time_draw = .{ .tracking_share = .{ .share = 0.5 } }, .time_per_chunk = true };
+            const own: *Learner =
+                try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+            defer own.deinit();
+            _ = try own.learnRound();
+            @memcpy(out_rows, own.window.tracking);
+            @memset(out_kernel_rows, false);
+            for (0..own.chunk_count) |chunk| {
+                const in_tracking_regime: bool = own.chunk_times[chunk] >= dynaflow.tracking_regime_from;
+                for (0..own.chunk_played[chunk]) |place| {
+                    const decision: usize = own.chunk_firsts[chunk] + place;
+                    out_kernel_rows[own.window.rowOf(decision, own.chunk_characters[chunk])] = in_tracking_regime;
+                }
+            }
+            return true;
+        }
+    };
+    const row_count: usize = 2 * 6 * 3;
+    var kernels_rows: [row_count]f32 = undefined;
+    var terms_rows: [row_count]f32 = undefined;
+    var regime_rows: [row_count]f32 = undefined;
+    var kernel_rows: [row_count]bool = undefined;
+    var unused_flags: [row_count]bool = undefined;
+    if (!try RoundRows.of(threaded.io(), .kernels, &kernels_rows, &unused_flags)) {
+        return error.SkipZigTest;
+    }
+    _ = try RoundRows.of(threaded.io(), .chunk_terms, &terms_rows, &unused_flags);
+    _ = try RoundRows.of(threaded.io(), .by_regime, &regime_rows, &kernel_rows);
+    var kernels_scored: u32 = 0;
+    var terms_scored: u32 = 0;
+    for (regime_rows, kernels_rows, terms_rows, kernel_rows) |by_regime, by_kernels, by_terms, is_kernel_row| {
+        const wanted: f32 = if (is_kernel_row) by_kernels else by_terms;
+        try expectEqual(@as(u32, @bitCast(wanted)), @as(u32, @bitCast(by_regime)));
+        kernels_scored += @intFromBool(is_kernel_row);
+        terms_scored += @intFromBool(!is_kernel_row);
+    }
+    // Both regimes were in the round: the comparison had both kinds of row to find.
+    try expect(kernels_scored > 0 and terms_scored > 0);
+    report.print("\n  D20 by regime: {d} rows scored by N4a's kernels, {d} by the chunk's terms, each to the bit", .{
+        kernels_scored,
+        terms_scored,
+    });
+}
+
 test "robot_dynaflow_learner: a chunk's own exploration - its first choice alone, one draw held, root H (12.6)" {
     // One choice of six numbers, each at its own spread, on one character's stream, at decision 7 - place 2 of a
     // chunk of three begun at decision 5. Each draw is counted by its decision and its number, so the expected numbers
