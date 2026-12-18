@@ -1620,3 +1620,13 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   inertia all NaN - is the share it had, to the bit. MUTATED, red: a row reading the next row's weight (red too in
   N1c's rows' test). Next in 12.5's order, the tree passes: the rows' geometry summed up the tree
   (`treeGeometryBackward`), then M(q)'s channel and the bias forces (`inverseDynamicsBackward`).
+
+- Dec 18, past midnight: A FLOW TIME A CHUNK - the first of the NEXT switches above. 5.4 has each character draw one
+  t for its whole window, the paper's, so a window's chunks all train at one noise level, while each chunk is
+  sampled from noise of its own. `dynaflow.WindowDraw.time_per_chunk`: each chunk draws its own t
+  (`WindowDraw.chunkFlowTime`: a stream of the character's own in the window's, its chunks' counters), the same at
+  each of its decisions; the learner's `beginChunk` reads it in place of the window's. Off by default; a recipe sets
+  it as `dynaflow.draws`. CHECKED (DF4's round test, extended): a second learner on the same fleet, the switch on -
+  every pair of one character's chunks in its window at times of their own, each chunk's decisions at one. MUTATED,
+  red: the chunk's draw ignoring its chunk (one time for all of a character's chunks). RUN: geno_runs/df8/
+  11_dynaflow_h3_time_per_chunk, 08's recipe with the switch, beside 08's recipe again (12), from 00:20 here.

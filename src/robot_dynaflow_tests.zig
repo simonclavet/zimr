@@ -1410,6 +1410,8 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     // the choice the window kept is the chunk's output there; each played decision's label the window's target, an
     // unplayed one's the policy's own output; every chunk of a character at the window's one flow time; and the
     // policy, regressed, nearer its labels over the round's chunks than it acted. The aux terms at their defaults.
+    // Then a learner whose chunks draw their own flow times (`WindowDraw.time_per_chunk`): every chunk of a character
+    // in a window at a time of its own, the same at each of its decisions.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -1478,6 +1480,44 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
         }
     }
     try expect(chunks_compared >= 1);
+    // A FLOW TIME A CHUNK: another learner on the same fleet, the switch on, one round.
+    var per_chunk_options: learner.Options = DanceLearning.options;
+    per_chunk_options.draws.time_per_chunk = true;
+    var per_chunk_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const per_chunk: *Learner = try .init(
+        testing_allocator,
+        &per_chunk_pipe,
+        learning.fleet,
+        learning.rule,
+        learning.sites,
+        per_chunk_options,
+    );
+    defer per_chunk.deinit();
+    const per_chunk_measures: learner.RoundMeasures = try per_chunk.learnRound();
+    const feature_width: usize = dynaflow.time_feature_width;
+    var chunks_apart: u32 = 0;
+    for (0..per_chunk_measures.chunks) |chunk| {
+        const block: []const f32 = per_chunk.rows[chunk * input_width + times_at ..][0..times_width];
+        for (1..chunk_decisions) |place| {
+            try expectEqualSlices(f32, block[0..feature_width], block[place * feature_width ..][0..feature_width]);
+        }
+        for (0..chunk) |earlier| {
+            if (per_chunk.chunk_characters[earlier] != per_chunk.chunk_characters[chunk]) {
+                continue;
+            }
+            const earlier_time: []const f32 = per_chunk.rows[earlier * input_width + times_at ..][0..feature_width];
+            var differing: u32 = 0;
+            for (earlier_time, block[0..feature_width]) |earlier_number, number| {
+                differing += @intFromBool(earlier_number != number);
+            }
+            try expect(differing > 0);
+            chunks_apart += 1;
+        }
+    }
+    report.print("\n  DF4 learner, a flow time a chunk: {d} pairs of one character's chunks, each at its own", .{
+        chunks_apart,
+    });
+    try expect(chunks_apart >= 1);
     // THE REGRESSION: the mean squared gap to the labels over every chunk, as the policy acted and as it is now.
     const now: []f32 = try arena.alloc(f32, measures.chunks * output_width);
     own.policy.act(own.policy.mirror, own.rows[0 .. measures.chunks * input_width], now);

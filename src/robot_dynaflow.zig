@@ -848,6 +848,9 @@ pub fn chunkRowAtPointInto(
 pub const WindowDraw = struct {
     time_draw: zn.FlowTimeDraw(f32) = .uniform,
     mask_draw: MaskDraw = .{},
+    /// Whether each chunk of a window draws a flow time of its own (`chunkFlowTime`), in place of the window's one
+    /// that its chunks share (5.4, the paper's): each chunk then trains at a noise of its own, as each is sampled.
+    time_per_chunk: bool = false,
 
     /// The streams of a window's draws, one a kind.
     pub const Stream = enum(u32) { flow_time, mask, noise };
@@ -860,6 +863,18 @@ pub const WindowDraw = struct {
     /// Character `character`'s flow time in window `window`.
     pub fn flowTime(rule: WindowDraw, rng: zn.Rng, window: u32, character: u32) f32 {
         return rule.time_draw.draw(streamOf(rng, .flow_time, window), character);
+    }
+
+    /// Character `character`'s flow time for its chunk `chunk` of window `window` (`time_per_chunk`): a stream of
+    /// the character's own in the window's, its chunks' counters.
+    pub fn chunkFlowTime(
+        rule: WindowDraw,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+        chunk: u32,
+    ) f32 {
+        return rule.time_draw.draw(streamOf(rng, .flow_time, window).split(character), chunk);
     }
 
     /// Character `character`'s condition mask in window `window`.

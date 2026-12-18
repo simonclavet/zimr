@@ -954,9 +954,16 @@ pub fn Learner(comptime M: type) type {
             self.terms.startChunk(character);
             const drawn: u32 = @intCast(character);
             const window_number: u32 = self.window_number;
-            dynaflow.WindowDraw.noiseInto(window_rng, window_number, drawn, self.chunks_begun[character], self.noise);
+            const chunk_index: u32 = self.chunks_begun[character];
+            dynaflow.WindowDraw.noiseInto(window_rng, window_number, drawn, chunk_index, self.noise);
             self.chunks_begun[character] += 1;
-            @memset(self.times, self.flow_times[character]);
+            // The window's one flow time, or the chunk's own (`WindowDraw.time_per_chunk`).
+            const draws: dynaflow.WindowDraw = self.options.draws;
+            const flow_time: f32 = if (draws.time_per_chunk)
+                draws.chunkFlowTime(window_rng, window_number, drawn, chunk_index)
+            else
+                self.flow_times[character];
+            @memset(self.times, flow_time);
             @memset(self.time_masks, self.masks[character]);
             const times_ahead: []const u32 = self.options.times_ahead;
             dynaflow.conditionInto(

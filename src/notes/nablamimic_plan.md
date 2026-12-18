@@ -871,3 +871,11 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   cotangents, the velocity's, the axes' up the chain - is then added in the rows' order, as now, so the step's
   numbers stay its own to the bit and N1's tests stand as the oracle. The rows' reach per dof is recomputed where it
   is added, not kept in the scratch.
+
+- Dec 18, past midnight (dynaflow_plan.md 12.5's map, its rows of the velocity's bound and the passive forces -
+  written here before its first line): N3a's THIRD PIECE, BY THIS SESSION. robot.zig (shared): `stepBackward`'s two
+  smallest loops become functions of one element - the velocity's bound a dof at a time (`velocityBoundBackwardDof`:
+  a bounded dof's cotangent stops; world x dof, as the forward's `next_velocities`) and the passive forces' own reach
+  a joint at a time (`passiveForcesBackwardJoint`: the damping's -B v and a hinge's or slide's spring's -K q, into its
+  own dofs' lanes alone; world x joint, as `passive_joint_forces`). Their arithmetic and order unchanged, so N1a's
+  tests stand as the oracle.
