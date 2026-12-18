@@ -927,3 +927,12 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   joint on the device, with nothing shared between two joints, so no order to keep. The three callers' numbers stay
   their own to the bit: N1b's servo test, N1d's offsets test and DF2's decision test stand as the oracles; one new
   test calls each function a joint at a time, first to last and last to first, against the whole loop's result.
+  BUILT (03:15). The three whole passes' numbers ARE THEIR OWN TO THE BIT: on the adjoint's test chain - the servo's
+  backward with two limbs, a tracker's offsets, a pose command with the ball boxed and lanes held - 56 output numbers
+  printed as bits before the change and after it, the same (a test written for the comparison and removed after).
+  The test kept ("the servo's row backwards, a joint at a time"): the joints' calls first to last and last to first
+  on lanes that hold a pattern give the same numbers to the bit, the whole passes' where the pass is a function; one
+  joint's calls leave every lane but its own as the pattern had it; the root's lanes are no joint's. MUTATED, red:
+  the ball's offsets written a lane too many (the hinge's, which the first-to-last order hides and the other shows).
+  `servoTorquesBackward`'s free-joint arm is `assertUnreachable` with the joint's number where it was a bare
+  `unreachable`. With this the servo's row of 12.5's map is done; the tree passes are next.

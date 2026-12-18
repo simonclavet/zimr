@@ -1104,10 +1104,10 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
 
   TURN 0 - THE REVIEW (done, Dec 18): its two refusals, the round's terms read apart, runs 14 and 15 (the journal).
 
-  AS TURN 1 STANDS (Dec 18, 03:10): 1a, 1b and 1c BUILT, checked, mutated, run for real, pushed. 1d (N3a's servo
-  row) begun after them - nablamimic's journal has it first. The ladder's 18, 19 and 20 read through round 144,
-  19 and 20 running on to 192; 17 not run (20 against 02 answers it nearly); 21 and 22 started at 03:00; 16 not
-  begun - it waits for them.
+  AS TURN 1 ENDED (Dec 18): 1a, 1b, 1c AND 1d BUILT, each checked, mutated and pushed; 1b and 1c run for real.
+  So turn 2's N3 piece is 2c (the tree passes), as first written. The ladder's 18, 19 and 20 read (19 and 20
+  through round 192); 17 not run (20 against 02 answers it nearly); 21 and 22 started at 03:00 on 1c's trainer;
+  16 not begun - it waits for them.
 
   TURN 1 - T's FLOOR; A RUN THAT SURVIVES ITS CONTAINER; A FILE THAT SAYS WHAT IT IS (R3, R6, R4).
     1a T's FLOOR (section 9's guard, never built; turn 0's measure: 7 to 8% of a fresh run's decisions earn below
@@ -1165,6 +1165,8 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        joint and `poseCommandTargetsBackward`'s - each a function of one joint's lanes, the loops calling them,
        arithmetic and order unchanged; N1b's and DF2's tests the oracle. CHECK: each joint's call leaves every
        other lane as it found it, last to first as first to last, to the bit. MUTATION: one lane too many.
+       BUILT Dec 18 (the journal's "N3a's FIFTH PIECE"): `servoErrorBackwardJoint`, `applyActionBackwardJoint`,
+       `poseCommandTargetBackwardJoint`; the three whole passes' numbers the same to the bit before and after.
     RUNS - THE LADDER, each to round 96 and read on the starts; all on N4a's step, unfloored but 18, as 12 ran:
        18  12 FLOORED (1a's run, its rule there).
        20  H = 1, EVERY FLOW TIME IN [0.95, 1) (`tracking_share` at a share of 1): DynaFlow+'s learner asked only
@@ -1215,10 +1217,9 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        round commanded by pose beside one as a tracker on the same draws - each joint number's exploration the
        tracker's times the reach over its range's half width, a stiffness's the tracker's own. MUTATION: every
        number at sigma.
-    2c N3a (turn 3's now - turn 2's N3 piece is 1d, the servo's row): THE TREE PASSES, each loop body a function of
-       one body's step, the passes calling them in the model's order - `treeGeometryBackward`,
-       `inverseDynamicsBackward`, `bodyStatesBackward` (12.5: one invocation a world, robot.zig's own order). With
-       them N3a is done but for the two solves, which are a world's already.
+    2c N3a: THE TREE PASSES, each loop body a function of one body's step, the passes calling them in the model's
+       order - `treeGeometryBackward`, `inverseDynamicsBackward`, `bodyStatesBackward` (12.5: one invocation a
+       world, robot.zig's own order). With them N3a is done but for the two solves, which are a world's already.
     RUNS: 21 and 22 carried on to round 144 (the ladder's next rungs, above); 16 after them, carried on turn after
        turn; 06 (rung 3 by pose) once 2a and 2b stand, to round 144 beside 12 carried as far - what the pose
        command costs the chunk learner. The container has 4 cores: three runs at once take 0.4 minutes a round

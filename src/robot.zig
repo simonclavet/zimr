@@ -9919,6 +9919,44 @@ pub fn servoLawBackwardDof(
     return share;
 }
 
+/// ONE JOINT's ERROR BACKWARDS (`servoTorquesBackward`'s last pass): from the cotangent of joint `joint`'s error
+/// (`error_cotangents`, a number per dof - the law's, `servoLawBackwardDof`), that of its pose along its tangent,
+/// ADDED to the joint's lanes of `out_positions` (the inverse dynamics' reach is there already), and that of its
+/// target along its own, WRITTEN to the joint's lanes of `out_target`. A hinge's or a slide's error is its target
+/// less its position: -1 and +1. A ball's is e = log(q^-1 target), through `ballErrorBackward` at the joint's own
+/// error (`errors`). THE JOINT ALONE - its own dofs' lanes read and written, no other joint's - the shape a device
+/// invocation takes (world x joint), in any order. Not for a free joint: it is the root, which the pass skips.
+pub fn servoErrorBackwardJoint(
+    m: *const Model,
+    joint: usize,
+    errors: []const f32,
+    error_cotangents: []const f32,
+    out_positions: []f32,
+    out_target: []f32,
+) void {
+    const first_dof: u32 = m.joint_first_dof[joint];
+    switch (m.joint_type[joint]) {
+        .slide, .hinge => {
+            out_positions[first_dof] -= error_cotangents[first_dof];
+            out_target[first_dof] = error_cotangents[first_dof];
+        },
+        .ball => {
+            const error_vector: Vec = vec(errors[first_dof], errors[first_dof + 1], errors[first_dof + 2]);
+            const error_bar: Vec = vec(
+                error_cotangents[first_dof],
+                error_cotangents[first_dof + 1],
+                error_cotangents[first_dof + 2],
+            );
+            const reached: ErrorCotangents = ballErrorBackward(error_vector, error_bar);
+            inline for (0..3) |axis| {
+                out_positions[first_dof + axis] += reached.pose[axis];
+                out_target[first_dof + axis] = reached.target[axis];
+            }
+        },
+        .free => assertUnreachable(@src(), "joint {d} is free: the servo's errors skip the root", .{joint}),
+    }
+}
+
 /// The servo's backward's outputs (`servoTorquesBackward`), each overwritten: the cotangents of the pose (along its
 /// tangents, nv), the velocities (nv), the target pose (along its tangents, nv; the root's zero), the targets'
 /// velocities (nv; the root's zero) and each limb's stiffness (as many as the limbs; empty without them).
@@ -10051,37 +10089,13 @@ pub fn servoTorquesBackward(
             out.stiffness[share.limb] += share.stiffness_bar;
         }
     }
-    // ---- the errors backwards, joint by joint: to the pose's tangent and the target's ----
+    // ---- the errors backwards, a joint at a time: to the pose's tangent and the target's ----
     for (0..m.joint_count) |joint| {
-        const first_dof: u32 = m.joint_first_dof[joint];
-        const is_root: bool = first_dof < root;
+        const is_root: bool = m.joint_first_dof[joint] < root;
         if (is_root) {
             continue;
         }
-        switch (m.joint_type[joint]) {
-            .slide, .hinge => {
-                out.positions[first_dof] -= error_cotangents[first_dof];
-                out.target[first_dof] = error_cotangents[first_dof];
-            },
-            .ball => {
-                const error_vector: Vec = vec(
-                    scratch.errors[first_dof],
-                    scratch.errors[first_dof + 1],
-                    scratch.errors[first_dof + 2],
-                );
-                const error_bar: Vec = vec(
-                    error_cotangents[first_dof],
-                    error_cotangents[first_dof + 1],
-                    error_cotangents[first_dof + 2],
-                );
-                const reached: ErrorCotangents = ballErrorBackward(error_vector, error_bar);
-                inline for (0..3) |axis| {
-                    out.positions[first_dof + axis] += reached.pose[axis];
-                    out.target[first_dof + axis] = reached.target[axis];
-                }
-            },
-            .free => unreachable, // a free joint is the root, or refused by the servo
-        }
+        servoErrorBackwardJoint(m, joint, scratch.errors, error_cotangents, out.positions, out.target);
     }
 }
 
@@ -10138,6 +10152,43 @@ pub fn applyAction(
     integratePos(m, out, scratch, 1.0);
 }
 
+/// ONE JOINT's OFFSET BACKWARDS (`applyActionBackward`, which has the rule): from the cotangent of joint `joint`'s
+/// target along its tangent (`target_cotangent`, a number per dof), that of its action's numbers, WRITTEN to its
+/// lanes of `out_action_cotangent` (`actionSize`). THE JOINT ALONE - its own dofs' lanes read, its own numbers
+/// written - the shape a device invocation takes (world x joint), in any order. Not for the free root, which no
+/// action reaches and the pass skips.
+pub fn applyActionBackwardJoint(
+    m: *const Model,
+    joint: usize,
+    action: []const f32,
+    scale: f32,
+    target_cotangent: []const f32,
+    out_action_cotangent: []f32,
+) void {
+    const root: usize = rootDofCount(m);
+    const first_dof: u32 = m.joint_first_dof[joint];
+    const first_number: usize = first_dof - root;
+    switch (m.joint_type[joint]) {
+        .hinge, .slide => {
+            out_action_cotangent[first_number] = scale * target_cotangent[first_dof];
+        },
+        .ball => {
+            const numbers: []const f32 = action[first_number..][0..3];
+            const offset: Vec = vec(scale * numbers[0], scale * numbers[1], scale * numbers[2]);
+            const turn_bar: Vec = vec(
+                target_cotangent[first_dof],
+                target_cotangent[first_dof + 1],
+                target_cotangent[first_dof + 2],
+            );
+            const reached: Vec = rightJacobianTransposed(offset, turn_bar) * splat(scale);
+            inline for (0..3) |axis| {
+                out_action_cotangent[first_number + axis] = reached[axis];
+            }
+        },
+        .free => assertUnreachable(@src(), "joint {d} is free and not the root: no action reaches it", .{joint}),
+    }
+}
+
 /// A TRACKER's OFFSETS INTO ITS TARGETS, BACKWARDS (`applyAction`: target = reference (+) scale x action, the root's
 /// six numbers left alone): given the cotangent of each target's tangent (`integratePos`'s - a ball's on its body's
 /// side), that of the action, into `out_action_cotangent` (`actionSize`, overwritten). A hinge's or a slide's offset is
@@ -10163,31 +10214,11 @@ pub fn applyActionBackward(
         m.dof_count,
     });
     for (0..m.joint_count) |joint| {
-        const first_dof: u32 = m.joint_first_dof[joint];
-        const is_root: bool = first_dof < root;
+        const is_root: bool = m.joint_first_dof[joint] < root;
         if (is_root) {
             continue;
         }
-        const first_number: usize = first_dof - root;
-        switch (m.joint_type[joint]) {
-            .hinge, .slide => {
-                out_action_cotangent[first_number] = scale * target_cotangent[first_dof];
-            },
-            .ball => {
-                const numbers: []const f32 = action[first_number..][0..3];
-                const offset: Vec = vec(scale * numbers[0], scale * numbers[1], scale * numbers[2]);
-                const turn_bar: Vec = vec(
-                    target_cotangent[first_dof],
-                    target_cotangent[first_dof + 1],
-                    target_cotangent[first_dof + 2],
-                );
-                const reached: Vec = rightJacobianTransposed(offset, turn_bar) * splat(scale);
-                inline for (0..3) |axis| {
-                    out_action_cotangent[first_number + axis] = reached[axis];
-                }
-            },
-            .free => assertUnreachable(@src(), "joint {d} is free and not the root: no action reaches it", .{joint}),
-        }
+        applyActionBackwardJoint(m, joint, action, scale, target_cotangent, out_action_cotangent);
     }
 }
 
@@ -12390,6 +12421,47 @@ pub fn poseCommandTargets(
     }
 }
 
+/// ONE JOINT's POSE COMMAND BACKWARDS (`poseCommandTargetsBackward`, which has the lanes' rule): from the cotangent
+/// of joint `joint`'s target along its tangent (`target_cotangent`, a number per dof), that of its command's numbers,
+/// WRITTEN to its lanes of `out_command_cotangent` (`actionSize`) - a lane its range holds stopped. THE JOINT ALONE -
+/// its own range (`poseCommandRange`), its own lanes read and written - the shape a device invocation takes (world x
+/// joint), in any order. Not for a free joint, which no command reaches and the pass skips.
+pub fn poseCommandTargetBackwardJoint(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    reach: f32,
+    joint: usize,
+    commands: []const f32,
+    target_cotangent: []const f32,
+    out_command_cotangent: []f32,
+) void {
+    const joint_type: JointType = m.joint_type[joint];
+    assertf(joint_type != .free, @src(), "poseCommandTargetBackwardJoint: joint {d} is free: no command reaches it", .{
+        joint,
+    });
+    const root_dofs: usize = rootDofCount(m);
+    const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
+    const first_dof: usize = m.joint_first_dof[joint];
+    const first_number: usize = first_dof - root_dofs;
+    const dof_count: usize = joint_type.dofCount();
+    var command_numbers: [4]f32 = @splat(0);
+    var target_bar_numbers: [4]f32 = @splat(0);
+    @memcpy(command_numbers[0..dof_count], commands[first_number..][0..dof_count]);
+    @memcpy(target_bar_numbers[0..dof_count], target_cotangent[first_dof..][0..dof_count]);
+    const command: Vec = command_numbers;
+    const target_bar: Vec = target_bar_numbers;
+    // The forward's own value (`poseCommandTarget`); a lane the clamp left as it was is a lane that moves.
+    const held_command: Vec = if (range.held) clamp(command, splat(-1), splat(1)) else command;
+    const value: Vec = range.middle + range.half_width * held_command;
+    const lane_moves: @Vector(4, bool) = held_command == command;
+    const value_bar: Vec = switch (joint_type) {
+        .ball => rightJacobianTransposed(value, target_bar),
+        .slide, .hinge, .free => target_bar,
+    };
+    const command_bar: [4]f32 = @select(f32, lane_moves, range.half_width * value_bar, splat(0));
+    @memcpy(out_command_cotangent[first_number..][0..dof_count], command_bar[0..dof_count]);
+}
+
 /// THE SERVO's TARGETS OF A POSE COMMAND, BACKWARDS (`poseCommandTargets`): given the cotangent of each target along
 /// its tangent (`target_cotangent`, a number per dof - a ball's on its body's side, as `integratePos` turns it), that
 /// of the commands, into `out_command_cotangent` (`actionSize`, overwritten). A joint's target is its range's origin
@@ -12420,32 +12492,11 @@ pub fn poseCommandTargetsBackward(
         target_cotangent.len,
         m.dof_count,
     });
-    const root_dofs: usize = rootDofCount(m);
     for (0..m.joint_count) |joint| {
-        const joint_type: JointType = m.joint_type[joint];
-        if (joint_type == .free) {
+        if (m.joint_type[joint] == .free) {
             continue;
         }
-        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
-        const first_dof: usize = m.joint_first_dof[joint];
-        const first_number: usize = first_dof - root_dofs;
-        const dof_count: usize = joint_type.dofCount();
-        var command_numbers: [4]f32 = @splat(0);
-        var target_bar_numbers: [4]f32 = @splat(0);
-        @memcpy(command_numbers[0..dof_count], commands[first_number..][0..dof_count]);
-        @memcpy(target_bar_numbers[0..dof_count], target_cotangent[first_dof..][0..dof_count]);
-        const command: Vec = command_numbers;
-        const target_bar: Vec = target_bar_numbers;
-        // The forward's own value (`poseCommandTarget`); a lane the clamp left as it was is a lane that moves.
-        const held_command: Vec = if (range.held) clamp(command, splat(-1), splat(1)) else command;
-        const value: Vec = range.middle + range.half_width * held_command;
-        const lane_moves: @Vector(4, bool) = held_command == command;
-        const value_bar: Vec = switch (joint_type) {
-            .ball => rightJacobianTransposed(value, target_bar),
-            .slide, .hinge, .free => target_bar,
-        };
-        const command_bar: [4]f32 = @select(f32, lane_moves, range.half_width * value_bar, splat(0));
-        @memcpy(out_command_cotangent[first_number..][0..dof_count], command_bar[0..dof_count]);
+        poseCommandTargetBackwardJoint(m, boxes, reach, joint, commands, target_cotangent, out_command_cotangent);
     }
 }
 
@@ -18231,6 +18282,125 @@ test "a tracker's offsets into its targets backwards: through each ball's expone
             const difference: f32 = (sides[0] - sides[1]) / (2.0 * step_size);
             try expectApproxEqAbs(difference, action_bar[number], 2.0e-3);
         }
+    }
+}
+
+/// The outputs of the servo's row's last passes laid in one run of lanes, for the test below: the pose's cotangent
+/// and the target's (a number per dof each), then the action's and the command's (a number per actuated dof each).
+const ServoRowLanes = struct {
+    positions: []f32,
+    target: []f32,
+    action: []f32,
+    command: []f32,
+
+    fn count(dof_count: usize, action_count: usize) usize {
+        return 2 * dof_count + 2 * action_count;
+    }
+
+    fn of(lanes: []f32, dof_count: usize, action_count: usize) ServoRowLanes {
+        const split: ServoRowLanes = .{
+            .positions = lanes[0..dof_count],
+            .target = lanes[dof_count..][0..dof_count],
+            .action = lanes[2 * dof_count ..][0..action_count],
+            .command = lanes[2 * dof_count + action_count ..][0..action_count],
+        };
+        return split;
+    }
+};
+
+test "the servo's row backwards, a joint at a time: its own lanes, either order, the whole pass's numbers (N3a)" {
+    // The chain's free root, ball, hinge and slide, the ball in a box. The three passes that finish the servo's row -
+    // a joint's error to its pose and its target (`servoErrorBackwardJoint`), its target to its action's numbers
+    // (`applyActionBackwardJoint`) and to its pose command's (`poseCommandTargetBackwardJoint`) - called for the
+    // joints first to last and last to first, on lanes that hold a pattern: the two orders give the same numbers to
+    // the bit; the action's and the command's are the whole passes' (`applyActionBackward`,
+    // `poseCommandTargetsBackward`); and ONE joint's calls leave every lane that is not its own as it found it. So a
+    // device invocation a joint may run in any order. What the passes compute has its own oracles: N1b's servo test,
+    // N1d's offsets test, DF2's decision test.
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    const dof_count: usize = model.dof_count;
+    const action_count: usize = actionSize(&model);
+    const root: usize = rootDofCount(&model);
+    const scale: f32 = 0.3;
+    var prng: Random.DefaultPrng = .init(91);
+    const random: Random = prng.random();
+    // What the passes read, drawn in [-1.5, 1.5): a command past 1 on some lanes, where the ball's box holds it.
+    const read: []f32 = try gpa.alloc(f32, 5 * dof_count);
+    defer gpa.free(read);
+    for (read) |*number| {
+        number.* = 3.0 * random.float(f32) - 1.5;
+    }
+    const errors: []const f32 = read[0..dof_count];
+    const error_bar: []const f32 = read[dof_count..][0..dof_count];
+    const target_bar: []const f32 = read[2 * dof_count ..][0..dof_count];
+    const action: []const f32 = read[3 * dof_count ..][0..action_count];
+    const commands: []const f32 = read[4 * dof_count ..][0..action_count];
+    const center: Quat = zm.quatFromNormAxisAngle(normalize3(vec(0.3, -0.5, 0.8)), 0.7);
+    var boxes: [4]?RotationBox = @splat(null);
+    boxes[1] = .{ .center = center, .low = vec(-0.3, -0.2, -0.4), .high = vec(0.25, 0.35, 0.3) };
+    try expectEqual(boxes.len, model.joint_count);
+    try expect(model.joint_type[1] == .ball);
+    var held_lanes: u32 = 0;
+    for (commands[0..3]) |number| {
+        held_lanes += @intFromBool(@abs(number) > 1);
+    }
+    try expect(held_lanes > 0 and held_lanes < 3);
+    // The lanes: a pattern, and four copies of it - filled first to last, last to first, by one joint, and what that
+    // one joint is expected to leave.
+    const lane_count: usize = ServoRowLanes.count(dof_count, action_count);
+    const lanes: []f32 = try gpa.alloc(f32, 5 * lane_count);
+    defer gpa.free(lanes);
+    const pattern: []f32 = lanes[0..lane_count];
+    for (pattern) |*number| {
+        number.* = 10.0 + random.float(f32);
+    }
+    const first_to_last: []f32 = lanes[lane_count..][0..lane_count];
+    const last_to_first: []f32 = lanes[2 * lane_count ..][0..lane_count];
+    const one_joint: []f32 = lanes[3 * lane_count ..][0..lane_count];
+    const expected: []f32 = lanes[4 * lane_count ..][0..lane_count];
+    @memcpy(first_to_last, pattern);
+    @memcpy(last_to_first, pattern);
+    const actuated_joints: usize = model.joint_count - 1;
+    for (0..actuated_joints) |index| {
+        const orders: [2][]f32 = .{ first_to_last, last_to_first };
+        const joints: [2]usize = .{ 1 + index, model.joint_count - 1 - index };
+        for (orders, joints) |order_lanes, joint| {
+            const out: ServoRowLanes = .of(order_lanes, dof_count, action_count);
+            servoErrorBackwardJoint(&model, joint, errors, error_bar, out.positions, out.target);
+            applyActionBackwardJoint(&model, joint, action, scale, target_bar, out.action);
+            poseCommandTargetBackwardJoint(&model, &boxes, scale, joint, commands, target_bar, out.command);
+        }
+    }
+    try expectEqualSlices(f32, first_to_last, last_to_first);
+    // The whole passes write every actuated number, and the same numbers; the root's lanes are no joint's.
+    const filled: ServoRowLanes = .of(first_to_last, dof_count, action_count);
+    const whole: []f32 = try gpa.alloc(f32, 2 * action_count);
+    defer gpa.free(whole);
+    applyActionBackward(&model, action, scale, target_bar, whole[0..action_count]);
+    poseCommandTargetsBackward(&model, &boxes, scale, commands, target_bar, whole[action_count..]);
+    try expectEqualSlices(f32, whole[0..action_count], filled.action);
+    try expectEqualSlices(f32, whole[action_count..], filled.command);
+    try expectEqualSlices(f32, pattern[0..root], filled.positions[0..root]);
+    try expectEqualSlices(f32, pattern[dof_count..][0..root], filled.target[0..root]);
+    // ONE JOINT's CALLS: its own lanes the numbers above, every other lane the pattern's.
+    for (1..model.joint_count) |joint| {
+        @memcpy(one_joint, pattern);
+        const out: ServoRowLanes = .of(one_joint, dof_count, action_count);
+        servoErrorBackwardJoint(&model, joint, errors, error_bar, out.positions, out.target);
+        applyActionBackwardJoint(&model, joint, action, scale, target_bar, out.action);
+        poseCommandTargetBackwardJoint(&model, &boxes, scale, joint, commands, target_bar, out.command);
+        const first_dof: usize = model.joint_first_dof[joint];
+        const first_number: usize = first_dof - root;
+        const joint_dofs: usize = model.joint_type[joint].dofCount();
+        @memcpy(expected, pattern);
+        const own: ServoRowLanes = .of(expected, dof_count, action_count);
+        @memcpy(own.positions[first_dof..][0..joint_dofs], filled.positions[first_dof..][0..joint_dofs]);
+        @memcpy(own.target[first_dof..][0..joint_dofs], filled.target[first_dof..][0..joint_dofs]);
+        @memcpy(own.action[first_number..][0..joint_dofs], filled.action[first_number..][0..joint_dofs]);
+        @memcpy(own.command[first_number..][0..joint_dofs], filled.command[first_number..][0..joint_dofs]);
+        try expectEqualSlices(f32, expected, one_joint);
     }
 }
 
