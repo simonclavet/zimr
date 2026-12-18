@@ -386,11 +386,25 @@ pub fn ChunkPolicy(comptime M: type) type {
 // THE LEARNER (5.4 to 5.6, DF4): a window acted in chunks, walked back, regressed onto
 // =============================================================================
 
+/// WHAT A DECISION EARNS (`Options.objective`). The window around it - its discount, its survival, its soft
+/// terminations, its walk back and its targets - is N4a's either way (`gradient.Window`); only the number a decision
+/// earns and its gradient differ:
+///
+///     chunk_terms   DynaFlow+'s (5.5): beta less the chunk's squared distance and its aux terms
+///                   (`dynaflow.ChunkTerms`), measured where the fleet measures SuperMimic's
+///     kernels       N4a's: SuperMimic's tracking total, its kernels - the fleet's own measure, where no learner hands
+///                   it one (`track.StepRecording.tracking_measure`); no choice-rate term. A diagnostic: the chunk
+///                   learner on N4a's own objective, so that what still differs from N4a's learner is the chunk, the
+///                   flow time and the row the policy reads (dynaflow_plan.md 12.6, the ladder)
+pub const Objective = enum { chunk_terms, kernels };
+
 /// THE LEARNER's SETTINGS (dynaflow_plan.md 5.1 to 5.6, with D4's and N4a's numbers).
 pub const Options = struct {
     /// H, the decisions a chunk chooses, and n, the chunks of a window (D4: 3 and 4).
     chunk_decisions: u32 = 3,
     window_chunks: u32 = 4,
+    /// What a decision earns (`Objective`): DynaFlow+'s chunk terms, or N4a's kernels.
+    objective: Objective = .chunk_terms,
     /// beta (5.5), the space's weights (5.1) and the aux terms' (5.5).
     beta: f32 = 4.5,
     /// T's FLOOR (`dynaflow.ChunkTerms`' head; section 9's guard): survival counts a decision at max(beta - l, 0), l's
@@ -512,6 +526,9 @@ pub fn Learner(comptime M: type) type {
         condition: []f32,
         time_masks: []dynaflow.SiteMask,
         chosen: []f32,
+        /// THE EXPLORATION's SPREAD ON EACH NUMBER of a choice (`track.Fleet.explorationSpreadsInto`): N4a's sigma for
+        /// a tracker; commanded by pose, each joint's numbers at the spread that moves its target as many radians.
+        exploration_spreads: []f32,
         batch_inputs: []f32,
         batch_targets: []f32,
 
@@ -655,12 +672,14 @@ pub fn Learner(comptime M: type) type {
                 .condition = try arena.alloc(f32, layout.condition_width),
                 .time_masks = try arena.alloc(dynaflow.SiteMask, options.times_ahead.len),
                 .chosen = try arena.alloc(f32, width),
+                .exploration_spreads = try arena.alloc(f32, width),
                 .batch_inputs = try arena.alloc(f32, batch_rows * layout.inputWidth()),
                 .batch_targets = try arena.alloc(f32, batch_rows * layout.outputWidth()),
                 // Last, as `gradient.Window.init` keeps its own: the fields are made in order, and every buffer
                 // above is this arena's - copied before them, the learner's arena would not hold them.
                 .arena_state = arena_state,
             };
+            fleet.explorationSpreadsInto(options.exploration, self.exploration_spreads);
             return self;
         }
 
@@ -730,9 +749,12 @@ pub fn Learner(comptime M: type) type {
         }
 
         /// THE WINDOW's TERMS READ APART (`dynaflow.TermsRead`): each chunk's played decisions, at the chunk's flow
-        /// time.
+        /// time. Nothing where N4a's kernels scored the window: no chunk term was measured.
         fn readTerms(self: *const Self) dynaflow.TermsRead {
             var read: dynaflow.TermsRead = .{};
+            if (self.options.objective == .kernels) {
+                return read;
+            }
             for (0..self.chunk_count) |chunk| {
                 const character: usize = self.chunk_characters[chunk];
                 for (0..self.chunk_played[chunk]) |place| {
@@ -753,7 +775,10 @@ pub fn Learner(comptime M: type) type {
                 .stiffnesses = self.options.stiffness_filter,
             };
             try self.window.backward(self.fleet, shares, end_values);
-            self.terms.addRateGradients(&self.window);
+            // The choice's rate is a chunk term (5.5): N4a's kernels have none.
+            if (self.options.objective == .chunk_terms) {
+                self.terms.addRateGradients(&self.window);
+            }
             return self.window.makeTargets();
         }
 
@@ -925,9 +950,9 @@ pub fn Learner(comptime M: type) type {
                     const place: u32 = self.terms.places[character];
                     const policy_alone: []const f32 = self.outputs[chunk * output_width + place * width ..][0..width];
                     const character_rng: zn.Rng = exploration_rng.split(@intCast(character));
-                    for (self.chosen, policy_alone, 0..) |*choice, alone, number| {
+                    for (self.chosen, policy_alone, self.exploration_spreads, 0..) |*choice, alone, spread, number| {
                         const counter: u32 = @intCast(decision * width + number);
-                        choice.* = alone + self.options.exploration * character_rng.normal(f32, counter);
+                        choice.* = alone + spread * character_rng.normal(f32, counter);
                     }
                     const given: []f32 = self.givenOf(character);
                     self.terms.choose(character, self.chosen);
@@ -958,14 +983,18 @@ pub fn Learner(comptime M: type) type {
                         given_number.* = rbt.givenAtDecision(choice, given_number.*, share);
                     }
                 }
-                // The step, its ends measured by the chunk's terms.
+                // The step, its ends measured by the chunk's terms - or, scored by N4a's kernels, by the fleet's own
+                // SuperMimic tracking, which it measures where no measure is handed to it.
+                const measures_terms: bool = self.options.objective == .chunk_terms;
                 var recording: track.StepRecording = self.window.recordingOf(decision);
-                recording.tracking_measure = self.terms.measure();
+                recording.tracking_measure = if (measures_terms) self.terms.measure() else null;
                 fleet.recording = recording;
                 _ = fleet.step(self.given);
                 fleet.recording = null;
-                for (self.terms.earned, 0..) |earned, character| {
-                    self.earned_rows[self.window.rowOf(decision, character)] = earned;
+                if (measures_terms) {
+                    for (self.terms.earned, 0..) |earned, character| {
+                        self.earned_rows[self.window.rowOf(decision, character)] = earned;
+                    }
                 }
                 self.terms.advance();
                 self.window.keepEnds(decision, fleet.dones);

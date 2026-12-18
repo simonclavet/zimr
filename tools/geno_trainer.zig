@@ -15203,10 +15203,23 @@ fn runDynaFlow(
         const statistics: track_gradient.Statistics = measures.statistics;
         // The window's terms read apart (`dynaflow.TermsRead`): tracking's own l - the regime the judge plays - or -1
         // in a window with no tracking chunk; the share of the decisions that earned below zero; the largest l.
+        // Scored by N4a's kernels (`dynaflow.objective = .kernels`), T is SuperMimic's tracking total and no l is
+        // measured.
         const terms_read: dynaflow.TermsRead = measures.terms;
         const tracking_distance: f32 = terms_read.trackingDistance() orelse -1;
-        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision (l {d:.4}; tracking's {d:.4} over " ++
-            "{d} decisions; {d:.2}% below zero, the largest l {d:.1}), {d} episodes ended - " ++
+        var terms_buffer: [160]u8 = undefined;
+        const terms_said: []const u8 = switch (dynaflow_run.chunk_learner.options.objective) {
+            .chunk_terms => bufPrint(&terms_buffer, "l {d:.4}; tracking's {d:.4} over {d} decisions; {d:.2}% below " ++
+                "zero, the largest l {d:.1}", .{
+                measures.mean_distance,
+                tracking_distance,
+                terms_read.tracking_decisions,
+                100 * terms_read.belowZeroShare(),
+                terms_read.largest_distance,
+            }) catch "?",
+            .kernels => "SuperMimic's tracking total - N4a's kernels",
+        };
+        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision ({s}), {d} episodes ended - " ++
             "falls every {d:.2} s; {d} chunks; regression {e:.3} -> {e:.3}; gradients' median norm {d:.3}, {d} " ++
             "clipped, {d} not finite", .{
             basename(folder),
@@ -15214,11 +15227,7 @@ fn runDynaFlow(
             minutes,
             dynaflow_run.decisions,
             measures.mean_term,
-            measures.mean_distance,
-            tracking_distance,
-            terms_read.tracking_decisions,
-            100 * terms_read.belowZeroShare(),
-            terms_read.largest_distance,
+            terms_said,
             measures.ended,
             falls_every,
             measures.chunks,

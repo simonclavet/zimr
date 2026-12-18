@@ -1073,7 +1073,7 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       11  12, a flow time a chunk       0.286  46     0.349  48
       18  12, T's floor on              0.289  51     0.355  42
       19  12, every time tracking       0.383  44     0.420  35     0.532  25
-      20  19 at H = 1                   0.358  43     0.592  20     0.593  21
+      20  19 at H = 1                   0.358  43     0.592  20     0.593  21     0.696  12
   RUNG 2 LAGS THE CONTROL BY MORE THAN TWICE WHAT RUNG 3 LAGS RUNG 2 (0.898, 0.563, 0.418 at round 192): most of the
   lag is not the chunk's alone. THE LADDER (18, 19, 20; the journal's entry "THE LADDER READ") READS IT APART:
     THE FLOW TIME's SPREAD IS THE LARGEST COST FOUND. With every window drawn where the judge plays, the learner
@@ -1092,15 +1092,19 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       now; under 0.70, a plateau - the cost is in what still differs from N4a's, and
       `dynaflow.objective = .kernels` (the chunk's measure not installed, so the window earns the fleet's own
       SuperMimic term) is built first.
+      READ (Dec 18, 03:20): 0.696, 12 falls - under 0.70 by 0.004, the line drawn before it was read: by the rule
+      a plateau, and `.kernels` was built first (the journal's "THE OBJECTIVE SWITCH"). So close to the line, the
+      verdict is the rule's, not the data's: run 23 (20 with `.kernels`) is the reading that counts, by its own
+      rule (its recipe's head; below).
     T's FLOOR changes nothing these rounds measure (18: 0.025 behind 12 at round 48, 0.008 ahead at 96): by 1a's
       rule it stays on, the guard it is.
     THE CURVES JUMP A CLIP AT A TIME, so two runs' order at one round is not their order at the next (19 against
       20: level, 0.17 apart, 0.06 apart). A rule that reads ONE judgement within 0.05 - as 20's did - is read
       again at the next judgement before anything is built on it; 21's and 22's rules below read two.
-  SO G1's ATTEMPT WAITS FOR TWO ANSWERS: 20 at round 192 (above), and what in the chunk costs a tracker (21, 22
-  below). The spread is a dial (the tracking share); the chunk is not yet one. The play-time loop is not the cost
-  (09: 0.251 against 10's 0.314 - a policy trained on whole chunks is not rescued by replanning; it says nothing
-  of training).
+  SO G1's ATTEMPT WAITS FOR TWO ANSWERS: whether DynaFlow+'s objective is what the H = 1 tracker lacks (23,
+  below), and what in the chunk costs a tracker (21, 22 below). The spread is a dial (the tracking share); the
+  chunk is not yet one. The play-time loop is not the cost (09: 0.251 against 10's 0.314 - a policy trained on
+  whole chunks is not rescued by replanning; it says nothing of training).
 
   TURN 0 - THE REVIEW (done, Dec 18): its two refusals, the round's terms read apart, runs 14 and 15 (the journal).
 
@@ -1199,16 +1203,29 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
            what costs, whatever the chunk's length - then what is left is how a chunk is TRAINED (a chunk
            replanned at every decision in training, its first choice played: three times the look-ahead's
            physics, and D6's "every chunk" Simon's to change), not run without him.
+       23  H = 1, EVERY FLOW TIME TRACKING, SCORED BY N4a's KERNELS (`dynaflow.objective = .kernels`): 20 with
+           the one switch. Read on the mean of rounds 144 and 192 - the control's 0.825, 20's 0.645, HALFWAY
+           0.735. PAST HALFWAY: DynaFlow+'s objective is most of what the H = 1 tracker lacks, and the chunk's
+           terms are what to change (5.5: beta, the space's weights, the aux terms) - each a run beside 23. SHORT
+           OF IT: the cost is in the row the policy reads (its flow-time features, X_t, the condition's sites),
+           the next switch to build.
        16  AFTER THEM: rung 3 - or rung "2 decisions" if 22 says so - with half the flow times tracking, the floor
-           on, and the exploration 21 favours.
+           on, the exploration 21 favours, and the objective 23 favours.
+       READ (Dec 18, 12:40; the journal's "20 AT ROUND 192, UNDER THE LINE"): 21 past halfway (0.582) - the
+       exploration carried open loop is most of the chunk's cost; 22 past it by 0.003 (0.537), which 21's reading
+       outweighs - 16 stays at rung 3, sigma halved until the chunk's own exploration is built and run.
 
-  TURN 2 - THE POSE COMMAND MADE RIGHT (R1, R5): what generation stands on (5.3a).
+  TURN 2 - THE POSE COMMAND MADE RIGHT (R1, R5): what generation stands on (5.3a). Its first turn (Dec 18, from
+  noon): `.kernels` built (the ladder's rule), 2a, 2b and 2c built, 21 and 22 carried on from round 48, 23 started.
     2a THE JUDGE's RANGES. robot_track.zig (shared, by addition): `Fleet.Options.rotation_boxes`, another fleet's
        boxes in place of this fleet's clips' (`Fleet.init` copies them where given). robot_dynaflow_trainer.zig
        `Run.init`: commanded by pose, the judge's and the probe's fleets get the training fleet's. A tracker's
        judge keeps N4a's - a clip's own boxes, which only clamp - so rungs 2 and 3 stay comparable with the control.
        CHECK: on Geno, a judging fleet of one clip under the run's options - its boxes the training fleet's to the
        bit, and one command gives one target in both. MUTATION: the boxes not handed over.
+       BUILT Dec 18: the training fleet's boxes are made no clip's own first (one widened after the fleet measured
+       it), so the judging fleet can only hold them by being handed them; one command giving one target follows
+       from the boxes and is not checked apart.
     2b THE EXPLORATION IN THE COMMAND's OWN MEASURE. robot_track.zig (shared, by addition):
        `Fleet.explorationSpreadsInto(spread, out)` - a tracker's every number at `spread`; commanded by pose, each
        joint's numbers at `rbt.poseCommandSpread` of its range, the limbs' stiffnesses at `spread` - the CPU's rule
@@ -1217,13 +1234,21 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
        round commanded by pose beside one as a tracker on the same draws - each joint number's exploration the
        tracker's times the reach over its range's half width, a stiffness's the tracker's own. MUTATION: every
        number at sigma.
+       BUILT Dec 18, as written: two learners, a tracker and one commanded by pose, one round each on the same
+       seed - the draws are counted by character, decision and number, so the pose learner's exploration is the
+       tracker's draw at its own spread for each number.
     2c N3a: THE TREE PASSES, each loop body a function of one body's step, the passes calling them in the model's
        order - `treeGeometryBackward`, `inverseDynamicsBackward`, `bodyStatesBackward` (12.5: one invocation a
        world, robot.zig's own order). With them N3a is done but for the two solves, which are a world's already.
+       BUILT Dec 18 (nablamimic's journal has the steps and the check): the passes' numbers the same to the bit.
     RUNS: 21 and 22 carried on to round 144 (the ladder's next rungs, above); 16 after them, carried on turn after
        turn; 06 (rung 3 by pose) once 2a and 2b stand, to round 144 beside 12 carried as far - what the pose
        command costs the chunk learner. The container has 4 cores: three runs at once take 0.4 minutes a round
        each, four 0.5, so a turn holds two runs to round 144 beside its building, not four.
+       AS RUN (Dec 18): 24 in 06's place - 14 (half the flow times tracking) commanded by pose, read against 14 on
+       the mean of rounds 48 and 96 (its recipe's head has the rule): 12 cannot be carried on (its file predates
+       the progress block), and 14's share is what G1's attempt keeps and gives a policy that generates, which 3a
+       reads.
 
   TURN 3 - GENERATION READ, BEFORE ITS NIGHT (DF9's instrument; G2's first numbers).
     3a `dynaflow.judge_generation` (a recipe's switch; refused unless commanded by pose). At each judgement, after
@@ -2080,3 +2105,64 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   The whole DynaFlow+ root green, the lint clean; the fast tier green but for jobs.zig's "natively, jobs in lent
   globals run on a thread" - a timing test that fails under the runs' load (three trainers on 4 cores) and passes
   run alone, as it did before this change.
+
+- Dec 18, 12:30: 20 AT ROUND 192, UNDER THE LINE; THE OBJECTIVE's SWITCH BUILT, AND 23; 21 AND 22 CARRIED ON AND
+  READ - THE EXPLORATION IS THE CHUNK's COST; THE POSE COMMAND's JUDGE AND EXPLORATION MADE RIGHT (12.6's turn 2:
+  2a, 2b); N3a's TREE PASSES (2c).
+  20 AT ROUND 192: 0.696, 12 falls - the control 0.898, 3 falls; its dance 0.807 (the control's 0.865), its get-up
+  0.380 (0.874). Under the 0.70 that 12.6 drew before the judgement, by 0.004: by the rule a plateau, and
+  `.kernels` was built first. A verdict that close is the rule's, not the data's: 23 asks it again, on two
+  judgements. 19 ended at round 183 with the container (its trainer predates the carry-on), round 144 its last.
+  21 AND 22 CARRIED ON - the first ladder runs taken up in their folders (1b): each judged round 48 before the
+  container went, and both were started again at noon, "carried on from round 48", their minutes counted on (24.2
+  and 22.6). Not carried, as their first line says: the optimiser's moments, the fleet's episodes.
+      round   19 H=3 tracking   20 H=1 tracking   21 19, sigma 0.05   22 19 at H=2
+       48     0.383  44         0.358  43         0.437  38           0.433  41
+       96     0.420  35         0.592  20         0.553  27           0.509  34
+       144     0.532  25         0.593  21         0.611  23           0.565  20
+  THEIR RULES READ (the mean of rounds 96 and 144 against HALFWAY 0.534, 19's 0.476 and 20's 0.593): 21, 0.582 -
+  PAST HALFWAY, by 0.048: the chunk's cost is mostly the exploration carried open loop. At round 144 the H = 3
+  tracker explored at half N4a's sigma is level with the H = 1 tracker at the whole (0.611 against 0.593; 23 falls
+  against 21) - what halving sigma does at H = 1 was not asked, so "level" is H = 3's gain, not H's cost gone. By
+  its rule the learner's exploration becomes a chunk's own, tried one switch a run: its first decision alone
+  explored; one draw held over the chunk; sigma over the chunk's root H. 22, 0.537 - past halfway by 0.003, the
+  rule's verdict and not the data's: G1 may be attempted at H = 2 - but 21 says the exploration, not H, is what
+  costs, so 16 stays at rung 3 with 21's exploration and is not moved to H = 2 on so thin a margin. Read together:
+  the H = 2 tracker sits between H = 1 and H = 3 at every judgement (0.433, 0.509, 0.565) - the cost grows with the
+  decisions explored open loop, as 21 says it should. Both stopped at round 145 (their final judgements: 22 0.568,
+  22 falls; 21's in its judge.csv), their cores to 24. Both carried on from round 48: not, round for round, the runs
+  left alone.
+  THE OBJECTIVE's SWITCH (the ladder's rule; 12.6, 23). robot_dynaflow_learner.zig: `Objective` - `.chunk_terms`,
+  as before, or `.kernels` - the learner's `Options.objective`. Under `.kernels` the window's recording installs
+  no `tracking_measure`, so robot_track.zig's `keepDecisionEnd` fills its tracking rows as it does N4a's - the
+  fleet's own SuperMimic total - and the learner neither adds the choice rate's gradient nor measures a chunk term
+  (`readTerms` is empty). All else stays DynaFlow+'s: the chunk, the flow time and its features, the survival, the
+  soft terminations, the walk back, the targets. robot_dynaflow_trainer.zig: the recipe's `objective`, handed to
+  the learner; tools/geno_trainer.zig's round line says "SuperMimic's tracking total - N4a's kernels" where it gave
+  the terms. Recipe 23 is 20 with the one switch; started on its trainer, read on rounds 144 and 192 (12.6).
+  CHECKED: one round under `.kernels` - a NaN written into the terms' earned rows before it is NaN after (the
+  chunk's terms never asked), the measures count no term decision, and every tracking row is finite, in [0, the
+  step's most]: "T 4.7866 over 12 rows (at most 5.0 a step)". MUTATED, red: the measure installed whatever the
+  objective.
+  2a THE JUDGE's RANGES (R1). robot_track.zig, by addition: `Fleet.Options.rotation_boxes` - a fleet given boxes
+  holds them in place of measuring its own clips' (`Fleet.init`, one branch); `track.judgeOptions` copies the
+  options whole, so a judging fleet gets them with the rest. robot_dynaflow_trainer.zig `Run.init`: commanded by
+  pose, the judge's options carry the training fleet's boxes and its command; a tracker's judge keeps each clip's
+  own, which only clamp, so the trackers stay comparable with the control. CHECKED: Geno commanded by pose, the
+  training fleet's first ball box widened after the fleet measured it - boxes no clip's own - and the judge's fleet
+  of one clip under the run's options holds them, box by box. MUTATED, red: the boxes not handed over.
+  2b THE EXPLORATION IN THE COMMAND's MEASURE (R5). robot_track.zig, by addition: `Fleet.explorationSpreadsInto`
+  - an action's every number's spread: a tracker's every number at the learner's sigma; commanded by pose, a
+  joint's numbers at `rbt.poseCommandSpread` of its range (sigma times the reach over the range's half width - a
+  target moved as many radians as a tracker's explored offset moves it), a limb's stiffness at sigma - the rule
+  robotgpu's `explorePoseCommand` follows on the device. The learner fills `exploration_spreads` once, and the
+  draw multiplies each number's own: a tracker's choices are what they were, to the bit (sigma times one draw).
+  CHECKED: two learners on one seed, a tracker and one commanded by pose, one round each - the draws are counted by
+  character, decision and number, so each pose number's exploration is the tracker's draw times its own spread:
+  within 3e-8 over 12 rows, and 69 of 69 joint numbers off sigma ("explored in the command's measure"). MUTATED,
+  red at that gap: the draw at sigma whatever the number. (So 06 and 07, rung 3 commanded by pose, are fit to run.)
+  N3a's SIXTH PIECE (12.6's 2c; nablamimic's journal first, "THE TREE PASSES, A BODY's STEP EACH"): robot.zig's
+  three tree passes drawn out into a body's steps - `bodyGeometryBackward`, `bodyStateBackward`,
+  `channelBodyAcceleration`, `projectionBackwardBody`, `accelerationBackwardBody` - and the velocity pass, which two
+  passes spelled alike, one function of a world (`velocityPassBackward`). The passes' numbers the same to the bit;
+  one test kept. With it N3a is done but for the two solves, a world's already (12.5): N3b's record is next.

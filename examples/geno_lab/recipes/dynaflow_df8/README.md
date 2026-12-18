@@ -17,7 +17,8 @@ mean (the features' normaliser, the rule's numbers, the rotation boxes). The nex
 run's would. NOT carried: the optimiser's moments, and the fleet's episodes (every character starts on its
 reference) - so a run carried on is not, round for round, the run left alone. A recipe changed since in what the rows
 mean is refused by the number that differs; a policy file from before a run could be carried on is refused by name
-(move it away to start over). The runs in the table below were each one process, start to end.
+(move it away to start over). The runs in the table below were each one process, start to end, but 21 and 22:
+each carried on from its round 48 (the container stopped between two turns).
 
 ## How a run is read
 
@@ -44,18 +45,24 @@ the return, then the falls of 60.
 | `15_dynaflow_h3_half_exploration` | 12 with the exploration's sigma 0.05 | 0.304 46 | 0.407 36 | | | | | |
 | `18_dynaflow_h3_floored` | 12 with T's floor on | 0.289 51 | 0.355 42 | | | | | |
 | `19_dynaflow_h3_all_tracking` | 12 with every flow time in [0.95, 1): a tracker only | 0.383 44 | 0.420 35 | 0.532 25 | | | | |
-| `20_dynaflow_h1_all_tracking` | 19 at H = 1: the learner asked what N4a's is | 0.358 43 | 0.592 20 | 0.593 21 | | | | |
-| `21_dynaflow_h3_all_tracking_half_exploration` | 19 with the exploration's sigma 0.05 | next | | | | | | |
-| `22_dynaflow_h2_all_tracking` | 19 at H = 2 | next | | | | | | |
+| `20_dynaflow_h1_all_tracking` | 19 at H = 1: the learner asked what N4a's is | 0.358 43 | 0.592 20 | 0.593 21 | 0.696 12 | | | |
+| `21_dynaflow_h3_all_tracking_half_exploration` | 19 with the exploration's sigma 0.05 | 0.437 38 | 0.553 27 | 0.611 23 | | | | |
+| `22_dynaflow_h2_all_tracking` | 19 at H = 2 | 0.433 41 | 0.509 34 | 0.565 20 | | | | |
+| `23_dynaflow_h1_all_tracking_kernels` | 20 scored by N4a's kernels (`objective = .kernels`) | running | | | | | | |
+| `24_dynaflow_h3_tracking_share_pose` | 14 commanded by pose (after 12.6's 2a and 2b) | next | | | | | | |
 
 ## What the ladder says (18, 19, 20; `dynaflow_plan.md`'s journal, Dec 18: "THE LADDER READ")
 
 - ASKED ONLY TO TRACK, A DECISION AT A TIME (20), DynaFlow+'s learner is level with N4a's control at round 96 (0.592
   against 0.581; 20 falls against 23) and 0.16 behind it at rounds 48 and 144. The control is flat from 48 to 96 and
   then jumps a clip at a time; 20 reads as the control some 24 to 48 rounds late, or as a plateau - its round 192
-  says which (`dynaflow_plan.md` 12.6 has the rule, written before the judgement).
+  says which (`dynaflow_plan.md` 12.6 has the rule, written before the judgement). AT ROUND 192: 0.696 against
+  0.898, 12 falls against 3 - under that rule's line (0.70) by 0.004, so 23 asks whether DynaFlow+'s objective is
+  what it lacks: 20 again, its window scored by N4a's own tracking kernels.
 - THE CHUNK COSTS A TRACKER 0.17 at round 96 and 0.06 at 144 (19 against 20), where at round 48 the two were level.
-  21 and 22 ask what in it does: the exploration carried open loop, and how the cost grows with H.
+  21 and 22 asked what in it does: THE EXPLORATION CARRIED OPEN LOOP - at half N4a's sigma the H = 3 tracker is
+  level with the H = 1 tracker at round 144 (21: 0.611 against 20's 0.593) - and the H = 2 tracker sits between the
+  two at every judgement (22).
 - THE FLOW TIME's SPREAD IS THE LARGEST COST FOUND: every window tracking, the learner leads its U(0, 1) twin at
   rounds 96 and 144 at both chunk lengths (20 against 02: 0.592 and 0.593 against 0.417 and 0.486; 19 against 12 and
   03: 0.420 and 0.532 against 0.347 and 0.366).
@@ -81,5 +88,6 @@ one switch from its neighbour.
 judgement wrote it (the file is not kept here: copy any judged rung-3 tracker policy's file under that name to rerun
 them). 07 starts from 06's file (`../06_dynaflow_h3_pose/chunk_policy.znet`).
 
-Before running 06 or 07: a pose policy is judged in other ranges than it trained in, and explored otherwise than
-its control (the journal's review, R1 and R5) - `dynaflow_plan.md` 12.6's turn 2 mends both.
+Before Dec 18's noon, a pose policy was judged in other ranges than it trained in, and explored otherwise than its
+control (the journal's review, R1 and R5); `dynaflow_plan.md` 12.6's turn 2 mended both (2a, 2b) - run 06 and 07
+on a trainer built since.

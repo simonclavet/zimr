@@ -3080,6 +3080,11 @@ pub const Fleet = struct {
         /// How far each ball's rotation box reaches past its captures, per rotation-vector component, in radians
         /// (`rbt.rotationBoxes`): the clamp's and the soft limit's margin.
         rotation_box_margin: f32 = 0.1745,
+        /// ANOTHER FLEET's ROTATION BOXES, in place of this fleet's clips' (`rbt.rotationBoxes`), a box a joint:
+        /// copied by `init`. A pose command is a place in the boxes, so a judge's fleet of one clip given its
+        /// training fleet's judges a policy commanded by pose in the ranges it trained in (dynaflow_plan.md 12.6,
+        /// 2a). Null, the fleet measures its own from its clips.
+        rotation_boxes: ?[]const ?rbt.RotationBox = null,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
@@ -3707,7 +3712,15 @@ pub const Fleet = struct {
                 captured_frame += 1;
             }
         }
-        rbt.rotationBoxes(m, captured, frame_total, options.rotation_box_margin, fleet.rotation_boxes);
+        if (options.rotation_boxes) |given_boxes| {
+            assertf(given_boxes.len == m.joint_count, @src(), "{d} rotation boxes given, {d} joints", .{
+                given_boxes.len,
+                m.joint_count,
+            });
+            @memcpy(fleet.rotation_boxes, given_boxes);
+        } else {
+            rbt.rotationBoxes(m, captured, frame_total, options.rotation_box_margin, fleet.rotation_boxes);
+        }
         // The robot's metres against SuperMimic's, from its root's height over the same frames - a free root's third
         // coordinate. A root fixed to the world has no height of its own to fall from: its metres are SuperMimic's.
         const has_free_root: bool = m.joint_count > 0 and m.joint_type[0] == .free;
@@ -5718,6 +5731,36 @@ pub const Fleet = struct {
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
             }
+        }
+    }
+
+    /// THE EXPLORATION's SPREAD ON EACH NUMBER OF AN ACTION (`actionWidth`), in the number's own units, for a policy
+    /// explored at `spread` in a tracker's: a tracker's every number at `spread`; commanded by pose, each joint's
+    /// numbers at `rbt.poseCommandSpread` of its range (the fleet's boxes and the model's limits, the action's scale
+    /// the reach) - so a target moves as many radians as a tracker's, and the servo pulls as hard - and the limbs'
+    /// stiffnesses at `spread`. The rule robotgpu's `explorePoseCommand` follows on the device. Into `out`,
+    /// overwritten.
+    pub fn explorationSpreadsInto(self: *const Fleet, spread: f32, out: []f32) void {
+        assertf(out.len == self.action_width, @src(), "{d} spreads for an action of {d} numbers", .{
+            out.len,
+            self.action_width,
+        });
+        @memset(out, spread);
+        if (self.options.command != .pose) {
+            return;
+        }
+        const root_dofs: usize = rbt.rootDofCount(self.m);
+        const reach: f32 = self.options.action_scale;
+        for (0..self.m.joint_count) |joint| {
+            const joint_type: rbt.JointType = self.m.joint_type[joint];
+            if (joint_type == .free) {
+                continue;
+            }
+            const range: rbt.PoseCommandRange = rbt.poseCommandRange(self.m, self.rotation_boxes, joint, reach);
+            const joint_spreads: [4]f32 = rbt.poseCommandSpread(range, reach, spread);
+            const first_number: usize = self.m.joint_first_dof[joint] - root_dofs;
+            const dof_count: usize = joint_type.dofCount();
+            @memcpy(out[first_number..][0..dof_count], joint_spreads[0..dof_count]);
         }
     }
 

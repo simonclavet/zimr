@@ -27,6 +27,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Random = std.Random;
 const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
 const startsWith = std.mem.startsWith;
@@ -42,6 +43,7 @@ const dot3 = zm.dot3;
 const float64 = zm.float64;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
+const isNan = zm.isNan;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -1552,6 +1554,112 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     try expect(gap_after < 0.9 * gap_before);
 }
 
+test "robot_dynaflow_learner: scored by N4a's kernels - the fleet's own tracking fills the window, no chunk term" {
+    // The round test's learner with one switch, `Options.objective = .kernels`: the chunk's terms are never asked -
+    // their `earned` keeps the NaN written before the round - the round's terms read nothing, and every finite row of
+    // the window is SuperMimic's tracking total, as N4a's learner reads it: between 0 and the most a step earns.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.objective = .kernels;
+    const own: *Learner = try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    @memset(own.terms.earned, nan(f32));
+    const measures: learner.RoundMeasures = try own.learnRound();
+    for (own.terms.earned) |earned| {
+        try expect(isNan(earned));
+    }
+    try expect(measures.terms.decisions == 0);
+    const most: f32 = (rbt.SuperMimicScales{}).maxStepTracking();
+    var finite_rows: u32 = 0;
+    for (own.window.tracking) |row| {
+        if (!isFinite(row)) {
+            continue;
+        }
+        finite_rows += 1;
+        try expect(row >= 0 and row <= most);
+    }
+    try expect(finite_rows > 0);
+    report.print("\n  N4a's kernels: T {d:.4} over {d} rows (at most {d:.1} a step), the chunk's terms not asked", .{
+        measures.mean_term,
+        finite_rows,
+        most,
+    });
+}
+
+test "robot_dynaflow_learner: commanded by pose, explored in the command's measure - a tracker's draws (12.6, 2b)" {
+    // Two learners on the fixture's fleets, one a tracker, one commanded by pose, the same seed: one round each. The
+    // draws are counted by character, decision and number, not by the fleet, so each number's exploration is the
+    // tracker's draw at the pose fleet's spread for it (`track.Fleet.explorationSpreadsInto`) - for a joint's number
+    // the spread that moves its target as many radians as the tracker's (`rbt.poseCommandSpread`), for a limb's
+    // stiffness N4a's sigma - and the spreads are not all sigma.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var tracking: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer tracking.deinit();
+    var posing: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .pose, 600)) orelse
+        return error.SkipZigTest;
+    defer posing.deinit();
+    const Learner: type = learner.Learner(zn_mlp);
+    var tracker_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var pose_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const options: learner.Options = DanceLearning.options;
+    const tracker: *Learner =
+        try .init(testing_allocator, &tracker_pipe, tracking.fleet, tracking.rule, tracking.sites, options);
+    defer tracker.deinit();
+    const poser: *Learner =
+        try .init(testing_allocator, &pose_pipe, posing.fleet, posing.rule, posing.sites, options);
+    defer poser.deinit();
+    _ = try tracker.learnRound();
+    _ = try poser.learnRound();
+    const width: usize = tracker.layout.action_width;
+    const joint_numbers: usize = rbt.actionSize(&posing.task.imported.model);
+    for (tracker.exploration_spreads) |spread| {
+        try expect(spread == options.exploration);
+    }
+    var differs_from_sigma: u32 = 0;
+    for (poser.exploration_spreads[0..joint_numbers]) |spread| {
+        differs_from_sigma += @intFromBool(@abs(spread - options.exploration) > 1.0e-4);
+    }
+    for (poser.exploration_spreads[joint_numbers..]) |spread| {
+        try expect(spread == options.exploration);
+    }
+    try expect(differs_from_sigma > 0);
+    const rows: usize = tracker.window.kept * tracking.fleet.options.envs;
+    var largest_gap: f32 = 0;
+    for (0..rows) |row| {
+        const tracker_chosen: []const f32 = tracker.window.records[row].chosen;
+        const tracker_alone: []const f32 = tracker.window.policy_alone[row * width ..][0..width];
+        const pose_chosen: []const f32 = poser.window.records[row].chosen;
+        const pose_alone: []const f32 = poser.window.policy_alone[row * width ..][0..width];
+        for (0..width) |number| {
+            const draw: f32 = (tracker_chosen[number] - tracker_alone[number]) / options.exploration;
+            const explored: f32 = pose_chosen[number] - pose_alone[number];
+            const gap: f32 = @abs(explored - poser.exploration_spreads[number] * draw);
+            largest_gap = @max(largest_gap, gap);
+        }
+    }
+    try expect(largest_gap < 1.0e-4);
+    report.print("\n  explored in the command's measure: {d} of {d} joint numbers off sigma, {d} rows, gap {e:.2}", .{
+        differs_from_sigma,
+        joint_numbers,
+        rows,
+        largest_gap,
+    });
+}
+
 test "robot_dynaflow_learner: the critic at the window's end - fresh, the window's constant; fit, its own (5.7)" {
     // DF4's learner with the critic on (`Options.critic`), two rounds. Each round's window is walked back as the
     // learner walks it - its ends valued by the critic - and then again with the window's constant
@@ -2413,6 +2521,78 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
         feature_count,
         difference.?,
     });
+}
+
+test "robot_dynaflow_trainer: commanded by pose, the judge's fleets are in the training fleet's boxes (12.6, 2a)" {
+    // A run commanded by pose on the fixture's fleet, one ball's box there widened after the fleet measured it - so the
+    // training fleet's boxes are no clip's own. A fleet made from the run's judge options as the judge makes its own
+    // (`track.judgeOptions`, one clip) holds the training fleet's boxes to the bit, the widened one with them.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .pose, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const boxes: []?rbt.RotationBox = learning.fleet.rotation_boxes;
+    var widened_joint: ?usize = null;
+    for (boxes, 0..) |*maybe_box, joint| {
+        if (maybe_box.*) |*box| {
+            const widening: Vec = @splat(0.3);
+            box.high += widening;
+            widened_joint = joint;
+            break;
+        }
+    }
+    try expect(widened_joint != null);
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = 6,
+        .policy_hidden = 32,
+        .rows = 16,
+        .policy_rate = 1.0e-3,
+        .policy_average_decay = 0.995,
+        .policy_gradient_clip = 1,
+        .policy_element_clip = 0.1,
+        .policy_beta2 = 0.95,
+        .policy_muon = true,
+        .sigma = 0.1,
+        .filter = 0.25,
+        .stiffness_filter = 0.5,
+        .policy_discount = 0.983,
+        .clip_ratio = 3,
+        .target_step = 0.05,
+        .counts_survival = true,
+        .regression_steps = 8,
+        .root_target = true,
+        .seed = 2612,
+        .critic = false,
+        .critic_options = .{},
+    };
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var run: Run = (try Run.init(
+        testing_allocator,
+        &pipe,
+        &learning.task.imported.model,
+        learning.fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        .{ .enabled = true, .command = .pose },
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer run.deinit();
+    const clip: *const dance.Clip = &learning.task.clip;
+    const judging: *track.Fleet = try .init(
+        testing_allocator,
+        &learning.task.imported.model,
+        &.{clip},
+        track.judgeOptions(run.judge_options, 1, clip),
+    );
+    defer judging.deinit();
+    for (boxes, judging.rotation_boxes) |training_box, judging_box| {
+        try expectEqual(training_box, judging_box);
+    }
 }
 
 test "robot_dynaflow: T's floor - far off, a decision earns zero and its slope goes back whole (section 9)" {

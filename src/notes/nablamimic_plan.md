@@ -936,3 +936,51 @@ N6 THE WHOLE RECIPE: v2's additions (3.4), one a step, each a short run against 
   the ball's offsets written a lane too many (the hinge's, which the first-to-last order hides and the other shows).
   `servoTorquesBackward`'s free-joint arm is `assertUnreachable` with the joint's number where it was a bare
   `unreachable`. With this the servo's row of 12.5's map is done; the tree passes are next.
+
+- Dec 18, 12:30 (BY THE DYNAFLOW+ SESSION; dynaflow_plan.md's journal, "20 AT ROUND 192, UNDER THE LINE"). SHARED
+  FILES TOUCHED, BY ADDITION. (1) robot_track.zig: `Fleet.Options.rotation_boxes` (null by default) - a fleet given
+  boxes holds them in place of measuring its own clips'; `Fleet.init`'s one call to `rbt.rotationBoxes` is now the
+  else of that branch, the only line moved. N4a's student's judge (`track.Judging.init`) can hand its training
+  fleet's boxes the same way, which the review's R1 noted; nothing of N4a's path sets it. (2) robot_track.zig:
+  `Fleet.explorationSpreadsInto(spread, out)` - an action's every number's exploration spread, a pose command's joint
+  numbers at `rbt.poseCommandSpread` of their ranges: the CPU's spelling of robotgpu's `explorePoseCommand` rule,
+  which robot_latent_kit_tests.zig spells again for its own check (one definition at the merge). (3)
+  tools/geno_trainer.zig, `runDynaFlow` alone: its round line names the objective (`dynaflow.objective`).
+
+- Dec 18, 12:35 (dynaflow_plan.md 12.5's map, its tree passes - written here before its first line): N3a's SIXTH
+  PIECE, BY THE DYNAFLOW+ SESSION - THE TREE PASSES, A BODY's STEP EACH. robot.zig (shared): each tree pass's loop
+  body that is a body's own becomes a function of that body - in the shape the forward's kernels take (world x body
+  where a body's step is its own; one invocation a world, in robot.zig's order, where a pass sums into a parent):
+    `bodyGeometryBackward`         `treeGeometryBackward`'s first loop - a body's joint axes' and placed inertia's
+                                   cotangents left on it as a wrench about the frame's origin; returned, nothing written
+    `bodyStateBackward`            `bodyStatesBackward`'s first loop - a body's pose as a wrench and its twist's
+                                   cotangent as a force; returned, nothing written
+    `channelBodyAcceleration`      `inverseDynamicsBackward`'s channel forward - a body's acceleration from its
+                                   parent's (the shape the forward's `bias_accelerations_branch` walks)
+    `projectionBackwardBody`       the projection backwards - its dofs' axis cotangents, its own force cotangent: the
+                                   dofs' loop taken body by body, each body's sum in its dofs' order as before (a dof
+                                   at a time, several dofs would add into one body's lane: the device's race)
+    `accelerationBackwardBody`     the accelerations backwards - its dofs' rate, axis and velocity cotangents, its own
+                                   lanes; the carry into the parent stays the world's loop
+    `velocityPassBackward`         the velocity pass backwards, leaf to root - the one loop `inverseDynamicsBackward`
+                                   and `bodyStatesBackward` each spelled, now one function of one world (its step,
+                                   `velocityThroughJointBackward`, a joint's already)
+  The sums up and down the tree stay the passes' own loops: one invocation a world, robot.zig's order (12.5: "no new
+  shape"). The passes' numbers stay their own TO THE BIT - checked as the servo's row was, their outputs printed as
+  bits before the change and after it on the adjoint's test chain, by a test written for the comparison and removed
+  - and N1a's and N2's tests stand as the oracles. One test kept: the lane-writing steps (`projectionBackwardBody`,
+  `accelerationBackwardBody`) called for the bodies first to last and last to first on lanes that hold a pattern -
+  the same numbers, every lane not a body's own left as it was. N3b's first question, for every N3a piece alike:
+  the forward's kernels call robot.zig's VALUE functions (`moveByJoint`, `bodyNewtonEulerForce`) on numbers they
+  load; N3a's steps read `m` and `d` and a world's slices, so on the device each is called through a world's lanes
+  as the kernels lay them out, or gains a value core - decided where the first backward kernel is written.
+  BUILT (12:30), as written. THE PASSES' NUMBERS ARE THEIR OWN TO THE BIT: on the adjoint's test chain posed and
+  moving at random, `inverseDynamicsBackward` in both channels and `bodyStatesBackward` - 66 output numbers printed as
+  bits before the change and after it, the same (a test written for the comparison and removed). The projection's
+  loop is taken body by body now; each body's force cotangent receives its dofs' terms in the same order as when it
+  was taken dof by dof, which is why the bits hold. The test kept ("the tree passes backwards, a body's step at a
+  time"): the two lane-writing steps called for the bodies first to last and last to first, on lanes that hold a
+  pattern, give the same numbers to the bit, every body's lanes moved; one body's calls leave every other lane as
+  they found it, the world body's among them. MUTATED, red: a body's projection added into its parent's force
+  cotangent. With this, N3a is done but for the two solves (the damped factor's sweeps, Newton's Cholesky), which are
+  a world's already: the next N3 work is N3b's record (dynaflow_plan.md 12.6, turn 3b).

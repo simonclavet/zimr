@@ -62,6 +62,9 @@ pub const Recipe = struct {
     chunk_decisions: u32 = (learner.Options{}).chunk_decisions,
     window_chunks: u32 = 0,
     beta: f32 = (learner.Options{}).beta,
+    /// WHAT A DECISION EARNS (`learner.Objective`): the chunk's terms, DynaFlow+'s; `.kernels`, N4a's SuperMimic
+    /// tracking - the ladder's diagnostic (dynaflow_plan.md 12.6).
+    objective: learner.Objective = (learner.Options{}).objective,
     /// T's FLOOR (`learner.Options.floor_terms`): on. Off is the objective DF8's first runs trained on.
     floor_terms: bool = (learner.Options{}).floor_terms,
     weights: dynaflow.SpaceWeights = (learner.Options{}).weights,
@@ -175,6 +178,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .chunk_decisions = chunk_decisions,
         .window_chunks = @max(window_chunks, 1),
         .beta = recipe.beta,
+        .objective = recipe.objective,
         .floor_terms = recipe.floor_terms,
         .weights = recipe.weights,
         .aux = recipe.aux,
@@ -386,6 +390,10 @@ pub fn Run(comptime M: type) type {
             };
             const options: learner.Options = learnerOptions(recipe, shared);
             const chunk_learner: *Learner = try Learner.init(gpa, pipe, fleet, rule, sites, options);
+            // Commanded by pose, the judge's fleets are in the training fleet's rotation boxes - a command is a place
+            // in them - not each in its one clip's; a tracker's measure their clip's own, which only clamp, as N4a's
+            // judge does (dynaflow_plan.md 12.6, 2a).
+            const commands_by_pose: bool = fleet.options.command == .pose;
             const judge_options: track.Fleet.Options = .{
                 .action_scale = fleet.options.action_scale,
                 .task = judge_task,
@@ -393,6 +401,7 @@ pub fn Run(comptime M: type) type {
                 .limb_stiffness = fleet.options.limb_stiffness,
                 .decide_every = fleet.options.decide_every,
                 .command = fleet.options.command,
+                .rotation_boxes = if (commands_by_pose) fleet.rotation_boxes else null,
             };
             const run: Self = .{
                 .chunk_learner = chunk_learner,

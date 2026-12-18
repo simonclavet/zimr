@@ -5661,6 +5661,84 @@ fn velocityThroughJointBackward(
     return dragging_cotangent;
 }
 
+/// THE VELOCITY PASS BACKWARDS, ONE WORLD (`inverseDynamicsBackward`'s and `bodyStatesBackward`'s; nablamimic's N3a):
+/// each body's twist cotangent (`TreeAdjointScratch.velocity_cotangents`) read back through its joint
+/// (`velocityThroughJointBackward`: its dofs' velocity cotangents added into `out_velocity_cotangent`, its axes' and
+/// axis rates' into the scratch) and what is left carried to its parent, last body first - a sum into a parent, so one
+/// invocation a world on the device, in robot.zig's order (12.5's map: the forward's `subtree_bias_forces`).
+pub fn velocityPassBackward(
+    m: *const Model,
+    d: *const Data,
+    scratch: *TreeAdjointScratch,
+    out_velocity_cotangent: []f32,
+) void {
+    var leaf: u32 = m.body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = m.body_parent[leaf];
+        var before_cotangent: Force = scratch.velocity_cotangents[leaf];
+        if (m.body_joint_count[leaf] == 1) {
+            const joint: u32 = m.body_first_joint[leaf];
+            const velocity_before: Motion = d.body_velocities[parent];
+            before_cotangent = velocityThroughJointBackward(
+                m,
+                d,
+                joint,
+                velocity_before,
+                scratch.velocity_cotangents[leaf],
+                scratch,
+                out_velocity_cotangent,
+            );
+        }
+        if (parent != world_body) {
+            scratch.velocity_cotangents[parent] = scratch.velocity_cotangents[parent].add(before_cotangent);
+        }
+    }
+}
+
+/// ONE BODY OF THE TREE's GEOMETRY BACKWARDS (`treeGeometryBackward`'s; nablamimic's N3a): body `body`'s joint axes'
+/// cotangents (its own dofs' `TreeAdjointScratch.axis_cotangents`) and its placed inertia's (`inertia_cotangents`)
+/// left on it as a torque and forces at points (`jointAxesBackward`, `bodyInertiaBackward`), returned as a wrench about
+/// the frame's origin - the root's subtree centre of mass. It writes nothing, so the bodies may be taken in any order:
+/// the shape a device invocation takes (world x body); the wrenches' sum up the tree is a world's.
+pub fn bodyGeometryBackward(
+    m: *const Model,
+    d: *const Data,
+    scratch: *const TreeAdjointScratch,
+    body: usize,
+) Force {
+    const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+    const orientation: Quat = d.body_orientations[body];
+    var torque: Vec = vec_zero;
+    var force: Vec = vec_zero;
+    if (m.body_joint_count[body] == 1) {
+        const joint: u32 = m.body_first_joint[body];
+        const anchor: Vec = d.joint_anchors[joint];
+        const first_dof: u32 = m.joint_first_dof[joint];
+        const joint_dofs: u32 = m.joint_type[joint].dofCount();
+        const axes: JointAxesPlacement = jointAxesBackward(
+            m.joint_type[joint],
+            d.joint_axes[joint],
+            orientation,
+            origin - anchor,
+            scratch.axis_cotangents[first_dof..][0..joint_dofs],
+        );
+        torque += axes.torque + cross(anchor - origin, axes.anchor_force);
+        force += axes.anchor_force;
+    }
+    const centre: Vec = d.body_centres_of_mass[body];
+    const inertia: BodyInertiaPlacement = bodyInertiaBackward(
+        m.body_local_inertia[body],
+        orientation,
+        centre - origin,
+        scratch.inertia_cotangents[body],
+    );
+    torque += inertia.torque + cross(centre - origin, inertia.centre_force);
+    force += inertia.centre_force;
+    const placed: Force = .{ .ang = torque, .lin = force };
+    return placed;
+}
+
 /// THE TREE's GEOMETRY BACKWARDS: every dof axis's cotangent (`TreeAdjointScratch.axis_cotangents`) and every body's
 /// placed inertia's (`inertia_cotangents`) left on its body as a torque and forces at points (`jointAxesBackward`,
 /// `bodyInertiaBackward`), added to the wrenches the scratch already holds about the frame's origin (`wrenches`: other
@@ -5677,35 +5755,7 @@ pub fn treeGeometryBackward(
     const dof_count: u32 = m.dof_count;
     // ---- the geometry backwards: each body's axes and inertia left on it as a wrench about the frame's origin ----
     for (1..body_count) |body| {
-        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
-        const orientation: Quat = d.body_orientations[body];
-        var torque: Vec = vec_zero;
-        var force: Vec = vec_zero;
-        if (m.body_joint_count[body] == 1) {
-            const joint: u32 = m.body_first_joint[body];
-            const anchor: Vec = d.joint_anchors[joint];
-            const first_dof: u32 = m.joint_first_dof[joint];
-            const joint_dofs: u32 = m.joint_type[joint].dofCount();
-            const axes: JointAxesPlacement = jointAxesBackward(
-                m.joint_type[joint],
-                d.joint_axes[joint],
-                orientation,
-                origin - anchor,
-                scratch.axis_cotangents[first_dof..][0..joint_dofs],
-            );
-            torque += axes.torque + cross(anchor - origin, axes.anchor_force);
-            force += axes.anchor_force;
-        }
-        const centre: Vec = d.body_centres_of_mass[body];
-        const inertia: BodyInertiaPlacement = bodyInertiaBackward(
-            m.body_local_inertia[body],
-            orientation,
-            centre - origin,
-            scratch.inertia_cotangents[body],
-        );
-        torque += inertia.torque + cross(centre - origin, inertia.centre_force);
-        force += inertia.centre_force;
-        const placed: Force = .{ .ang = torque, .lin = force };
+        const placed: Force = bodyGeometryBackward(m, d, scratch, body);
         scratch.wrenches[body] = scratch.wrenches[body].add(placed);
     }
     var leaf: u32 = body_count;
@@ -5731,6 +5781,74 @@ pub const DynamicsChannel = struct {
     pub const inverse_dynamics: DynamicsChannel = .{};
     pub const mass_product: DynamicsChannel = .{ .velocities = false, .gravity = false };
 };
+
+/// ONE BODY's ACCELERATION IN A CHANNEL OF THE TREE's ADJOINT (`inverseDynamicsBackward`'s forward; nablamimic's N3a):
+/// its parent's, `parent_acceleration`, plus each of its dofs' axis rate times the dof's rate (with the channel's
+/// velocities) and its axis times the dof's `acceleration`, in the dofs' order - the step the forward's
+/// `bias_accelerations_branch` takes for a body as it walks a branch down from the root.
+pub fn channelBodyAcceleration(
+    m: *const Model,
+    d: *const Data,
+    channel: DynamicsChannel,
+    acceleration: []const f32,
+    parent_acceleration: Motion,
+    body: usize,
+) Motion {
+    var body_acceleration: Motion = parent_acceleration;
+    const first_dof: u32 = m.body_first_dof[body];
+    for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
+        if (channel.velocities) {
+            body_acceleration = body_acceleration.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
+        }
+        body_acceleration = body_acceleration.add(d.dof_axes[dof].scale(acceleration[dof]));
+    }
+    return body_acceleration;
+}
+
+/// ONE BODY OF THE PROJECTION BACKWARDS (`inverseDynamicsBackward`'s ID_i = S_i . F_body(i) reversed; nablamimic's
+/// N3a): each of body `body`'s dofs' axis cotangent - the body's summed force (`TreeAdjointScratch.forces`) times the
+/// dof's `cotangent` - written, and the body's own force cotangent added into, its dofs' axes times theirs in the dofs'
+/// order. Its own lanes alone, so the bodies may be taken in any order - the shape a device invocation takes (world x
+/// body); a dof at a time, a body's several dofs would add into one lane.
+pub fn projectionBackwardBody(
+    m: *const Model,
+    d: *const Data,
+    cotangent: []const f32,
+    scratch: *TreeAdjointScratch,
+    body: usize,
+) void {
+    const first_dof: u32 = m.body_first_dof[body];
+    for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
+        scratch.axis_cotangents[dof] = scratch.forces[body].scale(cotangent[dof]);
+        scratch.force_cotangents[body] = scratch.force_cotangents[body].add(d.dof_axes[dof].scale(cotangent[dof]));
+    }
+}
+
+/// ONE BODY OF THE ACCELERATIONS BACKWARDS (`inverseDynamicsBackward`'s; nablamimic's N3a): body `body`'s acceleration
+/// cotangent `body_cotangent` - its own and its subtree's, carried up to it - into each of its dofs' axis rate's and
+/// velocity's cotangents (with the channel's velocities) and its axis's (times the dof's `acceleration`), all added
+/// into. Its own dofs' lanes alone, so once the cotangents are carried the bodies may be taken in any order - the shape
+/// a device invocation takes (world x body); the carry into the parent is a world's sum.
+pub fn accelerationBackwardBody(
+    m: *const Model,
+    d: *const Data,
+    channel: DynamicsChannel,
+    acceleration: []const f32,
+    body_cotangent: Force,
+    body: usize,
+    scratch: *TreeAdjointScratch,
+    out_velocity_cotangent: []f32,
+) void {
+    const first_dof: u32 = m.body_first_dof[body];
+    for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
+        if (channel.velocities) {
+            const rate_reach: Force = body_cotangent.scale(d.joint_velocities[dof]);
+            scratch.axis_rate_cotangents[dof] = scratch.axis_rate_cotangents[dof].add(rate_reach);
+            out_velocity_cotangent[dof] += dot6(d.dof_axis_rates[dof], body_cotangent);
+        }
+        scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(body_cotangent.scale(acceleration[dof]));
+    }
+}
 
 /// THE GRADIENT OF lambda' ID(q, v, a) - the tree's inverse dynamics, gravity in and armature out (`inverseDynamics`
 /// less the armature, which depends on neither q nor v) - with respect to the positions, along q (+) delta as
@@ -5777,14 +5895,9 @@ pub fn inverseDynamicsBackward(
     scratch.accelerations[world_body] = .{ .ang = vec_zero, .lin = world_acceleration };
     scratch.forces[world_body] = .zero;
     for (1..body_count) |body| {
-        var body_acceleration: Motion = scratch.accelerations[m.body_parent[body]];
-        const first_dof: u32 = m.body_first_dof[body];
-        for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
-            if (channel.velocities) {
-                body_acceleration = body_acceleration.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
-            }
-            body_acceleration = body_acceleration.add(d.dof_axes[dof].scale(acceleration[dof]));
-        }
+        const parent_acceleration: Motion = scratch.accelerations[m.body_parent[body]];
+        const body_acceleration: Motion =
+            channelBodyAcceleration(m, d, channel, acceleration, parent_acceleration, body);
         scratch.accelerations[body] = body_acceleration;
         const body_velocity: Motion = if (channel.velocities) d.body_velocities[body] else .zero;
         scratch.forces[body] = bodyNewtonEulerForce(d.body_inertias[body], body_acceleration, body_velocity);
@@ -5797,16 +5910,14 @@ pub fn inverseDynamicsBackward(
             scratch.forces[parent] = scratch.forces[parent].add(scratch.forces[leaf]);
         }
     }
-    // ---- the projection backwards: each dof's axis and its body's summed force ----
+    // ---- the projection backwards: each dof's axis and its body's summed force, a body at a time ----
     @memset(scratch.force_cotangents, .zero);
     @memset(scratch.acceleration_cotangents, .zero);
     @memset(scratch.velocity_cotangents, .zero);
     @memset(scratch.wrenches, .zero);
     @memset(scratch.axis_rate_cotangents, .zero);
-    for (0..dof_count) |dof| {
-        const body: u32 = m.dof_body[dof];
-        scratch.axis_cotangents[dof] = scratch.forces[body].scale(cotangent[dof]);
-        scratch.force_cotangents[body] = scratch.force_cotangents[body].add(d.dof_axes[dof].scale(cotangent[dof]));
+    for (1..body_count) |body| {
+        projectionBackwardBody(m, d, cotangent, scratch, body);
     }
     // ---- the sum up the tree backwards: a child's summed force reads its parent's cotangent ----
     for (1..body_count) |body| {
@@ -5833,15 +5944,7 @@ pub fn inverseDynamicsBackward(
     while (leaf > 1) {
         leaf -= 1;
         const body_cotangent: Force = scratch.acceleration_cotangents[leaf];
-        const first_dof: u32 = m.body_first_dof[leaf];
-        for (first_dof..first_dof + m.body_dof_count[leaf]) |dof| {
-            if (channel.velocities) {
-                const rate_reach: Force = body_cotangent.scale(d.joint_velocities[dof]);
-                scratch.axis_rate_cotangents[dof] = scratch.axis_rate_cotangents[dof].add(rate_reach);
-                out_velocity_cotangent[dof] += dot6(d.dof_axis_rates[dof], body_cotangent);
-            }
-            scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(body_cotangent.scale(acceleration[dof]));
-        }
+        accelerationBackwardBody(m, d, channel, acceleration, body_cotangent, leaf, scratch, out_velocity_cotangent);
         const parent: u32 = m.body_parent[leaf];
         if (parent != world_body) {
             const carried: Force = scratch.acceleration_cotangents[parent].add(body_cotangent);
@@ -5849,27 +5952,8 @@ pub fn inverseDynamicsBackward(
         }
     }
     // ---- the velocity pass backwards, leaf to root: none at rest ----
-    leaf = if (channel.velocities) body_count else 1;
-    while (leaf > 1) {
-        leaf -= 1;
-        const parent: u32 = m.body_parent[leaf];
-        var before_cotangent: Force = scratch.velocity_cotangents[leaf];
-        if (m.body_joint_count[leaf] == 1) {
-            const joint: u32 = m.body_first_joint[leaf];
-            const velocity_before: Motion = d.body_velocities[parent];
-            before_cotangent = velocityThroughJointBackward(
-                m,
-                d,
-                joint,
-                velocity_before,
-                scratch.velocity_cotangents[leaf],
-                scratch,
-                out_velocity_cotangent,
-            );
-        }
-        if (parent != world_body) {
-            scratch.velocity_cotangents[parent] = scratch.velocity_cotangents[parent].add(before_cotangent);
-        }
+    if (channel.velocities) {
+        velocityPassBackward(m, d, scratch, out_velocity_cotangent);
     }
     treeGeometryBackward(m, d, scratch, out_position_cotangent);
 }
@@ -5923,6 +6007,37 @@ pub const BodyStateCotangents = struct {
     }
 };
 
+/// ONE BODY's STATE's COTANGENTS LEFT ON IT (`bodyStateBackward`), both about the frame's origin: its pose's as a
+/// wrench, which `treeGeometryBackward` sums up the tree, and its twist's as a force, which the velocity pass reads
+/// back (`velocityPassBackward`).
+pub const BodyStateAdjoint = struct {
+    wrench: Force,
+    twist: Force,
+};
+
+/// ONE BODY OF THE BODIES' STATES BACKWARDS (`bodyStatesBackward`'s; nablamimic's N3a): body `body`'s four cotangents
+/// (`cotangents`) as its pose's wrench and its twist's cotangent (`BodyStateAdjoint`) - `bodyStatesBackward`'s first
+/// two lines of arithmetic, for one body. It writes nothing, so the bodies may be taken in any order: the shape a
+/// device invocation takes (world x body).
+pub fn bodyStateBackward(
+    m: *const Model,
+    d: *const Data,
+    cotangents: BodyStateCotangents,
+    body: usize,
+) BodyStateAdjoint {
+    const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+    const arm: Vec = d.body_positions[body] - origin;
+    const angular_velocity: Vec = d.body_velocities[body].ang;
+    const point_velocity_bar: Vec = cotangents.velocities[body];
+    const force: Vec = cotangents.positions[body] + cross(point_velocity_bar, angular_velocity);
+    const twist_torque: Vec = cross(arm, point_velocity_bar) + cotangents.angular[body];
+    const adjoint: BodyStateAdjoint = .{
+        .wrench = .{ .ang = cross(arm, force) + cotangents.rotations[body], .lin = force },
+        .twist = .{ .ang = twist_torque, .lin = point_velocity_bar },
+    };
+    return adjoint;
+}
+
 /// THE BODIES' STATES BACKWARDS - the plan's B5, the tree's two sweeps reversed (`nablamimic_plan.md`, 3.2): given each
 /// body's state's cotangents (`BodyStateCotangents`), those of the positions along their tangents - q (+) delta as
 /// `integratePos` moves them - and of the velocities, into `out_position_cotangent` and `out_velocity_cotangent` (nv
@@ -5973,38 +6088,12 @@ pub fn bodyStatesBackward(
     @memset(scratch.inertia_cotangents, .zero);
     // ---- each body's pose as a wrench, its twist's cotangent as a force, both about the frame's origin ----
     for (1..body_count) |body| {
-        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
-        const arm: Vec = d.body_positions[body] - origin;
-        const angular_velocity: Vec = d.body_velocities[body].ang;
-        const point_velocity_bar: Vec = cotangents.velocities[body];
-        const force: Vec = cotangents.positions[body] + cross(point_velocity_bar, angular_velocity);
-        scratch.wrenches[body] = .{ .ang = cross(arm, force) + cotangents.rotations[body], .lin = force };
-        const twist_torque: Vec = cross(arm, point_velocity_bar) + cotangents.angular[body];
-        scratch.velocity_cotangents[body] = .{ .ang = twist_torque, .lin = point_velocity_bar };
+        const adjoint: BodyStateAdjoint = bodyStateBackward(m, d, cotangents, body);
+        scratch.wrenches[body] = adjoint.wrench;
+        scratch.velocity_cotangents[body] = adjoint.twist;
     }
     // ---- the velocity pass backwards, leaf to root: each joint's dofs and axes, then the parent ----
-    var leaf: u32 = body_count;
-    while (leaf > 1) {
-        leaf -= 1;
-        const parent: u32 = m.body_parent[leaf];
-        var before_cotangent: Force = scratch.velocity_cotangents[leaf];
-        if (m.body_joint_count[leaf] == 1) {
-            const joint: u32 = m.body_first_joint[leaf];
-            const velocity_before: Motion = d.body_velocities[parent];
-            before_cotangent = velocityThroughJointBackward(
-                m,
-                d,
-                joint,
-                velocity_before,
-                scratch.velocity_cotangents[leaf],
-                scratch,
-                out_velocity_cotangent,
-            );
-        }
-        if (parent != world_body) {
-            scratch.velocity_cotangents[parent] = scratch.velocity_cotangents[parent].add(before_cotangent);
-        }
-    }
+    velocityPassBackward(m, d, scratch, out_velocity_cotangent);
     treeGeometryBackward(m, d, scratch, out_position_cotangent);
 }
 
@@ -17355,6 +17444,222 @@ test "the bodies' states backwards: poses and twists to q's and v's cotangents, 
         }
         // Every kind reaches q, and all but the rotations reach v: a gradient well away from zero.
         try expect(largest > 0.5);
+    }
+}
+
+/// Three numbers in [10, 11), a pattern no step computes.
+fn patternVec(random: Random) Vec {
+    const x: f32 = 10.0 + random.float(f32);
+    const y: f32 = 10.0 + random.float(f32);
+    const z: f32 = 10.0 + random.float(f32);
+    return vec(x, y, z);
+}
+
+/// THE LANES THE TREE PASSES' LANE-WRITING STEPS WRITE (`projectionBackwardBody`, `accelerationBackwardBody`), kept
+/// aside and put back for the test below: every dof's axis cotangent and axis rate cotangent, every body's force
+/// cotangent, every dof's velocity cotangent (`velocities`, the pass's `out_velocity_cotangent`).
+const TreeStepLanes = struct {
+    axes: []Force,
+    rates: []Force,
+    force_cotangents: []Motion,
+    velocities: []f32,
+
+    fn count(dof_count: usize, body_count: usize) usize {
+        return 13 * dof_count + 6 * body_count;
+    }
+
+    fn save(
+        gpa: Allocator,
+        scratch: *const TreeAdjointScratch,
+        velocities: []const f32,
+    ) !TreeStepLanes {
+        const saved: TreeStepLanes = .{
+            .axes = try gpa.dupe(Force, scratch.axis_cotangents),
+            .rates = try gpa.dupe(Force, scratch.axis_rate_cotangents),
+            .force_cotangents = try gpa.dupe(Motion, scratch.force_cotangents),
+            .velocities = try gpa.dupe(f32, velocities),
+        };
+        return saved;
+    }
+
+    fn deinit(saved: TreeStepLanes, gpa: Allocator) void {
+        gpa.free(saved.axes);
+        gpa.free(saved.rates);
+        gpa.free(saved.force_cotangents);
+        gpa.free(saved.velocities);
+    }
+
+    fn restore(
+        saved: TreeStepLanes,
+        scratch: *TreeAdjointScratch,
+        velocities: []f32,
+    ) void {
+        @memcpy(scratch.axis_cotangents, saved.axes);
+        @memcpy(scratch.axis_rate_cotangents, saved.rates);
+        @memcpy(scratch.force_cotangents, saved.force_cotangents);
+        @memcpy(velocities, saved.velocities);
+    }
+
+    /// The lanes' numbers as bits, in `count`'s order: each dof's axis cotangent, then each dof's axis rate
+    /// cotangent (six numbers each), each dof's velocity cotangent, each body's force cotangent (six).
+    fn bits(
+        scratch: *const TreeAdjointScratch,
+        velocities: []const f32,
+        out: []u32,
+    ) void {
+        const dof_count: usize = velocities.len;
+        for (0..dof_count) |dof| {
+            sixBits(scratch.axis_cotangents[dof], out[6 * dof ..][0..6]);
+            sixBits(scratch.axis_rate_cotangents[dof], out[6 * (dof_count + dof) ..][0..6]);
+            out[12 * dof_count + dof] = @bitCast(velocities[dof]);
+        }
+        for (scratch.force_cotangents, 0..) |force_cotangent, body| {
+            sixBits(force_cotangent, out[13 * dof_count + 6 * body ..][0..6]);
+        }
+    }
+
+    /// The body each lane of `bits` belongs to: a dof's lanes its body's.
+    fn owners(m: *const Model, out: []u32) void {
+        const dof_count: usize = m.dof_count;
+        for (0..dof_count) |dof| {
+            const body: u32 = m.dof_body[dof];
+            @memset(out[6 * dof ..][0..6], body);
+            @memset(out[6 * (dof_count + dof) ..][0..6], body);
+            out[12 * dof_count + dof] = body;
+        }
+        for (0..m.body_count) |body| {
+            @memset(out[13 * dof_count + 6 * body ..][0..6], @intCast(body));
+        }
+    }
+
+    fn sixBits(pair: anytype, out: []u32) void {
+        inline for (0..3) |component| {
+            out[component] = @bitCast(pair.ang[component]);
+            out[3 + component] = @bitCast(pair.lin[component]);
+        }
+    }
+};
+
+test "the tree passes backwards, a body's step at a time: its own lanes, either order (N3a)" {
+    // The chain's free root, ball, hinge and slide, posed and moving at random under gravity. The two steps of
+    // `inverseDynamicsBackward` that write lanes - a body's projection (`projectionBackwardBody`: its dofs' axis
+    // cotangents, its force cotangent) and its accelerations (`accelerationBackwardBody`: its dofs' axis rate, axis and
+    // velocity cotangents, from its acceleration cotangent as the pass carried it) - called for the bodies first to
+    // last and last to first, on lanes that hold a pattern: the two orders give the same numbers to the bit, every
+    // body's lanes moved; and ONE body's calls leave every lane that is not its own as it found it - the world body's
+    // force cotangent among them. So a device invocation a body may run them in any order. The steps that write nothing
+    // (`bodyGeometryBackward`, `bodyStateBackward`, `channelBodyAcceleration`) need no such check, and what the passes
+    // compute has its oracles in N1a's and N2's tests: the passes' numbers were the same to the bit before and after
+    // the steps were drawn out of them (nablamimic's journal, Dec 18).
+    const gpa: Allocator = testing_allocator;
+    var model: Model = try AdjointTestChain.build(gpa);
+    defer model.deinit();
+    var data: Data = try .init(gpa, &model);
+    defer data.deinit();
+    var scratch: TreeAdjointScratch = try .init(gpa, &model);
+    defer scratch.deinit(gpa);
+    const coordinate_count: usize = model.coordinate_count;
+    const dof_count: usize = model.dof_count;
+    const body_count: usize = model.body_count;
+    var prng: Random.DefaultPrng = .init(61);
+    const random: Random = prng.random();
+    const per_dof_count: usize = 8;
+    const per_dof: []f32 = try gpa.alloc(f32, per_dof_count * dof_count);
+    defer gpa.free(per_dof);
+    for (per_dof) |*number| {
+        number.* = 2.0 * random.float(f32) - 1.0;
+    }
+    const displacement: []f32 = per_dof[0..dof_count];
+    const velocities: []f32 = per_dof[dof_count..][0..dof_count];
+    const acceleration: []f32 = per_dof[2 * dof_count ..][0..dof_count];
+    const cotangent: []f32 = per_dof[3 * dof_count ..][0..dof_count];
+    const forces: []f32 = per_dof[4 * dof_count ..][0..dof_count];
+    const position_cotangent: []f32 = per_dof[5 * dof_count ..][0..dof_count];
+    const velocity_cotangent: []f32 = per_dof[6 * dof_count ..][0..dof_count];
+    const velocity_lanes: []f32 = per_dof[7 * dof_count ..][0..dof_count];
+    const positions: []f32 = try gpa.alloc(f32, coordinate_count);
+    defer gpa.free(positions);
+    @memcpy(positions, model.reference_joint_positions);
+    integratePos(&model, positions, displacement, 1.0);
+    _ = pairedInverseDynamics(&model, &data, positions, velocities, acceleration, cotangent, forces);
+    // The pass once: the bodies' summed forces it leaves, and their acceleration cotangents carried up the tree.
+    const channel: DynamicsChannel = .inverse_dynamics;
+    inverseDynamicsBackward(
+        &model,
+        &data,
+        channel,
+        acceleration,
+        cotangent,
+        &scratch,
+        position_cotangent,
+        velocity_cotangent,
+    );
+    const carried: []Force = try gpa.dupe(Force, scratch.acceleration_cotangents);
+    defer gpa.free(carried);
+    // The pattern, in every lane the steps may write.
+    for (scratch.axis_cotangents, scratch.axis_rate_cotangents) |*axis, *rate| {
+        axis.* = .{ .ang = patternVec(random), .lin = patternVec(random) };
+        rate.* = .{ .ang = patternVec(random), .lin = patternVec(random) };
+    }
+    for (scratch.force_cotangents) |*force_cotangent| {
+        force_cotangent.* = .{ .ang = patternVec(random), .lin = patternVec(random) };
+    }
+    for (velocity_lanes) |*number| {
+        number.* = 10.0 + random.float(f32);
+    }
+    const saved: TreeStepLanes = try .save(gpa, &scratch, velocity_lanes);
+    defer saved.deinit(gpa);
+    const lane_count: usize = TreeStepLanes.count(dof_count, body_count);
+    const lanes: []u32 = try gpa.alloc(u32, 5 * lane_count);
+    defer gpa.free(lanes);
+    const pattern: []u32 = lanes[0..lane_count];
+    const first_to_last: []u32 = lanes[lane_count..][0..lane_count];
+    const last_to_first: []u32 = lanes[2 * lane_count ..][0..lane_count];
+    const one_body: []u32 = lanes[3 * lane_count ..][0..lane_count];
+    const owner: []u32 = lanes[4 * lane_count ..][0..lane_count];
+    TreeStepLanes.bits(&scratch, velocity_lanes, pattern);
+    TreeStepLanes.owners(&model, owner);
+    for (1..body_count) |body| {
+        projectionBackwardBody(&model, &data, cotangent, &scratch, body);
+        accelerationBackwardBody(&model, &data, channel, acceleration, carried[body], body, &scratch, velocity_lanes);
+    }
+    TreeStepLanes.bits(&scratch, velocity_lanes, first_to_last);
+    saved.restore(&scratch, velocity_lanes);
+    var body: usize = body_count;
+    while (body > 1) {
+        body -= 1;
+        projectionBackwardBody(&model, &data, cotangent, &scratch, body);
+        accelerationBackwardBody(&model, &data, channel, acceleration, carried[body], body, &scratch, velocity_lanes);
+    }
+    TreeStepLanes.bits(&scratch, velocity_lanes, last_to_first);
+    try expectEqualSlices(u32, first_to_last, last_to_first);
+    // Every body's lanes moved: a step that wrote nothing would pass the rest.
+    for (1..body_count) |moved_body| {
+        var moved_lanes: u32 = 0;
+        for (owner, pattern, first_to_last) |lane_owner, before, after| {
+            moved_lanes += @intFromBool(lane_owner == moved_body and before != after);
+        }
+        try expect(moved_lanes > 0);
+    }
+    // One body's calls alone: its own lanes as both orders left them, every other lane the pattern.
+    for (1..body_count) |lone_body| {
+        saved.restore(&scratch, velocity_lanes);
+        projectionBackwardBody(&model, &data, cotangent, &scratch, lone_body);
+        accelerationBackwardBody(
+            &model,
+            &data,
+            channel,
+            acceleration,
+            carried[lone_body],
+            lone_body,
+            &scratch,
+            velocity_lanes,
+        );
+        TreeStepLanes.bits(&scratch, velocity_lanes, one_body);
+        for (owner, pattern, first_to_last, one_body) |lane_owner, before, after, alone| {
+            const expected: u32 = if (lane_owner == lone_body) after else before;
+            try expectEqual(expected, alone);
+        }
     }
 }
 
