@@ -50,7 +50,7 @@ the return, then the falls of 60.
 | `22_dynaflow_h2_all_tracking` | 19 at H = 2 | 0.433 41 | 0.509 34 | 0.565 20 | | | | |
 | `23_dynaflow_h1_all_tracking_kernels` | 20 scored by N4a's kernels (`objective = .kernels`) | 0.484 33 | 0.599 23 | 0.800 8 | | | | |
 | `24_dynaflow_h3_tracking_share_pose` | 14 commanded by pose (after 12.6's 2a and 2b) | 0.095 55 | | | | | | |
-| `25_dynaflow_h3_all_tracking_first_explored` | 19 with a chunk's first choice alone explored | started | | | | | | |
+| `25_dynaflow_h3_all_tracking_first_explored` | 19 with a chunk's first choice alone explored | 0.403 39 | | | | | | |
 | `26_dynaflow_h3_tracking_share_pose_generation` | 24 with generation judged too (12.6's 3a) | next | | | | | | |
 
 ## What the ladder says (18, 19, 20; `dynaflow_plan.md`'s journal, Dec 18: "THE LADDER READ")
@@ -94,12 +94,13 @@ Before Dec 18's noon, a pose policy was judged in other ranges than it trained i
 control (the journal's review, R1 and R5); `dynaflow_plan.md` 12.6's turn 2 mended both (2a, 2b) - run 06 and 07
 on a trainer built since.
 
-WHERE THE RUNS STOOD when the work moved to Simon's machine (Dec 18, 13:10; `dynaflow_plan.md`'s journal, "GENERATION
-JUDGED"): 23 tracks at round 96 as 20 did (0.599 against 0.592), and at round 144 is at 0.800, 8 falls, past the
-control's 0.751 there and 0.21 past 20; its rule reads the mean of rounds 144 and 192 against 0.735, which round 192
-misses only below 0.670: N4a's SuperMimic term as the objective is, so far, what the H = 1 tracker lacked. 24, commanded
-by pose, is at 0.095 at round 48, below its own servo holding the start pose (0.172) and 0.21 behind 14: a pose command
-learns each joint's whole pose, its zero the middle of the joint's range, where a tracker's zero is the reference's
-pose; its rounds 96 and 144 say whether it closes. 25 had judged nothing past round 0. Each recipe's head has its rule;
-none of 23, 24 or 25 has been read by it. 26 is 24 with generation judged (12.6's 3a): its generation.csv holds a row a
-clip and a mode at each judgement.
+WHERE THE RUNS STOOD when the work moved to Simon's machine (Dec 18; `dynaflow_plan.md`'s journal, "GENERATION JUDGED"
+and "THE RUNS' LAST NUMBERS"): 23 tracks at round 96 as 20 did (0.599 against 0.592), and at round 144 is at 0.800, 8
+falls, past the control's 0.751 there and 0.21 past 20; its rule reads the mean of rounds 144 and 192 against 0.735,
+which round 192 misses only below 0.670: N4a's SuperMimic term as the objective is, so far, what the H = 1 tracker
+lacked. 24, commanded by pose, is at 0.095 at round 48, below its own servo holding the start pose (0.172) and 0.21
+behind 14, and it trains away from its reference: its window's tracking distance rises from 2.43 at round 1 to about 3.0
+by round 61, where 14's stayed between 1.30 and 1.51 - the pose path is to be read before any run commands by pose (the
+journal lists what, in order). 25 is at 0.403, 39 falls, at round 48, between 19 (0.383) and 21 (0.437). The runs
+stopped at rounds 179, 89 and 62, none at its rule's round: each recipe's head has its rule, to be read on runs started
+again. 26 is 24 with generation judged (12.6's 3a): its generation.csv holds a row a clip and a mode at each judgement.

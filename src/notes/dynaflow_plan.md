@@ -2232,3 +2232,19 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
   whether the pose command closes on the tracker's form; 25's rule at its rounds; 16 once they are read; 26 to read
   generation beside tracking; then 3b (N3b's record, its corrected place: the start before `filter_actions`, the end
   after the step program and before `advance_frames`).
+
+- Dec 18, 14:15: THE RUNS' LAST NUMBERS, read after the handover's commit (Simon: "If all the learnings from the runs
+  are pushed somehow as part of the plan we are good"). The container stopped the runs at about 13:15 - 23 at round
+  179, 24 at 89, 25 at 62, none at its rule's round. Their folders stay in the container; their recipes are here.
+    25 (19, a chunk's first choice alone explored): 0.403 39 at round 48 - between 19's 0.383 44 and 21's 0.437 38
+       (sigma halved at every decision). Its window's l from 1.18 at round 1 to 0.89 at round 51. Its rule (rounds
+       96 and 144 against 0.532) unread.
+    24 (14 commanded by pose) TRAINS AWAY FROM ITS REFERENCE: its window's tracking l 2.43 at round 1, 2.58 at 21,
+       2.78 at 41, 3.05 at 61, 3.00 at 81, where 14 - the same recipe with the tracker's offsets - held its window's
+       l between 1.30 and 1.51 from round 1 to 101; and its gradients' median norm two to four times 14's at the same
+       rounds (22.5 against 6.1 at round 1, 6.9 against 2.7 at 81). The pose command doubles the window's distance
+       from the first round and the learner drifts it up, not down: 24's 0.095 at round 48 is no slow start. Before
+       16 or 26 command by pose, the pose path is to be read, in this order: the command's zero (each joint's range's
+       middle, where the tracker's is the reference's pose); the pose command's adjoint (DF2) on a whole window, its
+       gradient against a finite difference of the window's T; the ramp; the ranges' margin.
+    23 stopped at round 179: its rule's round 192 is to be run again from its recipe, as 24's and 25's rounds are.
