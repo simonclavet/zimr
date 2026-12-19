@@ -6,7 +6,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 
@@ -56,16 +56,16 @@ fn update(f: *z.Frame, s: *State) void {
     const sw: f32 = f.window.widthf();
     const sh: f32 = f.window.heightf();
 
-    const bw: f32 = float(s.bg.width);
-    const bh: f32 = float(s.bg.height);
+    const bw: f32 = _f32(s.bg.width);
+    const bh: f32 = _f32(s.bg.height);
     f.gl.texture(
         .{ .x = (sw - bw) * 0.5, .y = (sh - bh) * 0.5, .width = bw, .height = bh },
         s.bg,
         .{ .tint = c.white },
     );
 
-    const fw: f32 = float(s.fg.width);
-    const fh: f32 = float(s.fg.height);
+    const fw: f32 = _f32(s.fg.width);
+    const fh: f32 = _f32(s.fg.height);
     z.beginBlendMode(f.gl, modes[s.mode]);
     f.gl.texture(
         .{ .x = (sw - fw) * 0.5, .y = (sh - fh) * 0.5, .width = fw, .height = fh },

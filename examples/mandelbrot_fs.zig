@@ -19,7 +19,7 @@ const cabs = zm.cabs;
 const clamp01 = zm.clamp01;
 const cmandelbrotStep = zm.cmandelbrotStep;
 const cnorm2 = zm.cnorm2;
-const float = zm.float;
+const _f32 = zm._f32;
 const fract = zm.fract;
 const log2 = zm.log2;
 const pow = zm.pow;
@@ -106,7 +106,7 @@ pub fn shaderMain(io_in: Io) Out {
     var escaped: u32 = 0;
     var i: u32 = 0;
     while (i < 1024) : (i +%= 1) {
-        if (float(i) >= io_in.u.max_iter) {
+        if (_f32(i) >= io_in.u.max_iter) {
             break;
         }
         // Escape radius^2 = 128 (|z| > ~11.3). Large enough that the

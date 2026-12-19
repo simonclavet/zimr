@@ -51,7 +51,7 @@ const console = @import("platform/console.zig");
 const native_os = @import("native_os.zig");
 
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const bufPrint = std.fmt.bufPrint;
 const comptimePrint = std.fmt.comptimePrint;
 const parseFloat = std.fmt.parseFloat;
@@ -972,7 +972,7 @@ fn hasEvdevKeycodes(xlib: *const Xlib, display: *Display) bool {
 
 /// The physical size of a logical one at `window_scale`, at least a pixel.
 fn physicalSize(logical: u32, window_scale: f32) c_uint {
-    const rounded: c_uint = @round(float(logical) * window_scale);
+    const rounded: c_uint = @round(_f32(logical) * window_scale);
     return @max(rounded, 1);
 }
 
@@ -1511,8 +1511,8 @@ pub const Window = struct {
             return;
         }
         const window_scale: f32 = window.scale();
-        const current_width: f32 = float(window.client_width) / window_scale;
-        const current_height: f32 = float(window.client_height) / window_scale;
+        const current_width: f32 = _f32(window.client_width) / window_scale;
+        const current_height: f32 = _f32(window.client_height) / window_scale;
         var width: f32 = current_width;
         var height: f32 = current_height;
         if (window.min_client_width > 0) {

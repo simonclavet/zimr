@@ -29,7 +29,7 @@ const parseFloat = std.fmt.parseFloat;
 const readInt = std.mem.readInt;
 const trim = std.mem.trim;
 const bufPrint = std.fmt.bufPrint;
-const float = zm.float;
+const _f32 = zm._f32;
 const sqrt = zm.sqrt;
 const cosTurns = zm.cosTurns;
 const sinTurns = zm.sinTurns;
@@ -112,7 +112,7 @@ fn rootMeanSquare(samples: []const f32) f32 {
     for (samples) |sample| {
         sum_of_squares += sample * sample;
     }
-    const mean_square: f64 = sum_of_squares / float(samples.len);
+    const mean_square: f64 = sum_of_squares / _f32(samples.len);
     return @floatCast(sqrt(mean_square));
 }
 
@@ -122,14 +122,14 @@ fn rootMeanSquare(samples: []const f32) f32 {
 /// leaking into the bin; the window halves a sine's sum, so the amplitude is twice the bin's magnitude over half the
 /// sample count: `4 |X| / N`.
 fn pitchClassAmplitude(samples: []const f32, pitch_class: u4) f32 {
-    const frequency_hz: f32 = middle_c_hz * exp2(float(pitch_class) / 12);
+    const frequency_hz: f32 = middle_c_hz * exp2(_f32(pitch_class) / 12);
     const turns_per_sample: f32 = frequency_hz / sample_rate;
     var real_sum: f64 = 0;
     var imaginary_sum: f64 = 0;
-    const sample_count: f32 = float(samples.len);
+    const sample_count: f32 = _f32(samples.len);
     for (samples, 0..) |sample, sample_index| {
-        const window: f32 = 0.5 - 0.5 * cosTurns(float(sample_index) / sample_count);
-        const phase_turns: f32 = @mod(turns_per_sample * float(sample_index), 1);
+        const window: f32 = 0.5 - 0.5 * cosTurns(_f32(sample_index) / sample_count);
+        const phase_turns: f32 = @mod(turns_per_sample * _f32(sample_index), 1);
         const weighed: f32 = sample * window;
         real_sum += weighed * cosTurns(phase_turns);
         imaginary_sum -= weighed * sinTurns(phase_turns);
@@ -188,7 +188,7 @@ fn checkWindow(out: *Io.Writer, left: []const f32, expectation: Expectation) !bo
         try out.print("FAIL {d:.2}-{d:.2} s: past the end of the capture ({d:.2} s)\n", .{
             expectation.start_seconds,
             expectation.end_seconds,
-            float(left.len) / sample_rate,
+            _f32(left.len) / sample_rate,
         });
         return false;
     }

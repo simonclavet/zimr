@@ -13,7 +13,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Camera3D = zm.Camera3D;
 const Color = zm.Color;
 const pointVec = zm.pointVec;
@@ -78,13 +78,13 @@ fn update(f: *z.Frame, s: *State) void {
     z.beginMode3D(f.gl, cam);
     z.drawGrid(f.gl, 20, 1.0);
 
-    const half: f32 = float(grid_n - 1) * 0.5;
+    const half: f32 = _f32(grid_n - 1) * 0.5;
     var i: i32 = 0;
     while (i < grid_n) : (i += 1) {
         var j: i32 = 0;
         while (j < grid_n) : (j += 1) {
-            const px: f32 = (float(i) - half) * spacing;
-            const pz: f32 = (float(j) - half) * spacing;
+            const px: f32 = (_f32(i) - half) * spacing;
+            const pz: f32 = (_f32(j) - half) * spacing;
             const col: Color = grayByDistance(px, cube_y, pz, cam);
             z.drawCube(f.gl, pointVec(px, cube_y, pz), .{
                 .size = vec(0.85, 0.85, 0.85),

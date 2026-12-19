@@ -9,7 +9,7 @@ const k = @import("kompute");
 const zm = @import("zm");
 
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 
 pub const config = k.Config{ .max = 4096, .workgroup = 64 };
@@ -88,8 +88,8 @@ const b_applied = g.bind(.applied);
 /// floor(pos / h), clamped into the grid. The ONE definition of a particle's cell -
 /// countGrid, scatter and any neighbour walk must all agree with it exactly.
 fn cellOf(p: Vec2, cols: u32, rows: u32, h: f32) u32 {
-    const max_cx: f32 = float(cols - 1);
-    const max_cy: f32 = float(rows - 1);
+    const max_cx: f32 = _f32(cols - 1);
+    const max_cy: f32 = _f32(rows - 1);
     const cx: u32 = @trunc(clamp(@floor(p[0] / h), 0.0, max_cx));
     const cy: u32 = @trunc(clamp(@floor(p[1] / h), 0.0, max_cy));
     return cx + cy * cols;
@@ -259,7 +259,7 @@ pub fn computeForce(c: k.Ctx(@This())) void {
                     dir = rel * Vec2{ 1.0 / dist, 1.0 / dist };
                 } else {
                     const seed: u32 = (i +% kk) *% 2654435761;
-                    const ang: f32 = float(seed % 6283) * 0.001;
+                    const ang: f32 = _f32(seed % 6283) * 0.001;
                     const sgn: f32 = if (i < kk) 1.0 else -1.0;
                     dir = .{ @cos(ang) * sgn, @sin(ang) * sgn };
                 }
@@ -347,8 +347,8 @@ pub fn applyMini(c: k.Ctx(@This())) void {
         return;
     }
     var p: Vec2 = b_pos[i] + b_corr[i];
-    const dom_w: f32 = float(n_cols) * cell_size;
-    const dom_h: f32 = float(n_rows) * cell_size;
+    const dom_w: f32 = _f32(n_cols) * cell_size;
+    const dom_h: f32 = _f32(n_rows) * cell_size;
     const band: f32 = c.params.h;
     const push: f32 = 0.25;
     if (p[0] < band) {
@@ -362,8 +362,8 @@ pub fn applyMini(c: k.Ctx(@This())) void {
         p[1] -= (p[1] - (dom_h - band)) * push;
     }
     const margin: f32 = 1.5;
-    const jx: f32 = float(i % 7) * 0.4;
-    const jy: f32 = float((i / 7) % 7) * 0.4;
+    const jx: f32 = _f32(i % 7) * 0.4;
+    const jy: f32 = _f32((i / 7) % 7) * 0.4;
     const lo_x: f32 = margin + jx;
     const hi_x: f32 = dom_w - margin - jx;
     const lo_y: f32 = margin + jy;

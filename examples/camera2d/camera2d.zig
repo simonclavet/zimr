@@ -7,7 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Camera2D = zm.Camera2D;
 const radFromDeg = zm.radFromDeg;
@@ -36,7 +36,7 @@ fn drawWorld(gl: anytype) void {
     const grid: Color = c.init(40, 44, 54, 255);
     var g: i32 = -400;
     while (g <= 400) : (g += 50) {
-        const v: f32 = float(g);
+        const v: f32 = _f32(g);
         gl.line(.{ v, -400.0 }, .{ v, 400.0 }, .{ .color = grid, .thickness = 1.0 });
         gl.line(.{ -400.0, v }, .{ 400.0, v }, .{ .color = grid, .thickness = 1.0 });
     }

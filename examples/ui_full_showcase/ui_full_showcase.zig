@@ -33,9 +33,10 @@ const zeroes = std.mem.zeroes;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const sinRad = zm.sinRad;
+const _i32 = zm._i32;
 const ui = z.ui_real;
 
 const screen_w: i32 = 1280;
@@ -310,7 +311,7 @@ fn panelWidgets(u: ui.Ui, s: *WidgetsState) void {
     u.text("Quality:", .{});
     const quality_labels = [_][]const u8{ "Lowest", "Low", "Medium", "High", "Ultra" };
     for (quality_labels, 0..) |label, i| {
-        const sel = (s.quality == @as(i32, @intCast(i)));
+        const sel = (s.quality == _i32(i));
         if (u.selectable(label, sel, .{})) {
             s.quality = @intCast(i);
         }
@@ -369,7 +370,7 @@ fn sortBuilds(
 ) bool {
     for (specs.items()) |spec| {
         const ord: i32 = switch (spec.column_index) {
-            0 => @as(i32, @intCast(a.id)) - @as(i32, @intCast(b.id)),
+            0 => _i32(a.id) - _i32(b.id),
             1 => switch (std.mem.order(u8, a.name(), b.name())) {
                 .lt => -1,
                 .gt => 1,
@@ -528,8 +529,8 @@ fn panelDrawing(u: ui.Ui, s: *DrawingState) void {
     const cell_h: f32 = 110;
     const cols: usize = 4;
     const rows: usize = 2;
-    const canvas_w: f32 = cell_w * float(cols);
-    const canvas_h: f32 = cell_h * float(rows);
+    const canvas_w: f32 = cell_w * _f32(cols);
+    const canvas_h: f32 = cell_h * _f32(rows);
     u.dummy(.{ canvas_w, canvas_h });
 
     // Palette.
@@ -554,8 +555,8 @@ fn panelDrawing(u: ui.Ui, s: *DrawingState) void {
             i: usize,
             ncols: usize,
         ) Vec2 {
-            const c: f32 = float(i % ncols);
-            const r: f32 = float(i / ncols);
+            const c: f32 = _f32(i % ncols);
+            const r: f32 = _f32(i / ncols);
             return .{ o[0] + c * cw, o[1] + r * ch };
         }
     }.at;
@@ -686,7 +687,7 @@ fn panelDragDrop(u: ui.Ui, s: *DragDropState) void {
         // Each lane is a column.  Position the cursor explicitly so
         // the three sit side-by-side regardless of intervening
         // newlines from chips submitted above.
-        u.setCursorPos(.{ start_x + float(li) * (lane_w + lane_gap), start_y });
+        u.setCursorPos(.{ start_x + _f32(li) * (lane_w + lane_gap), start_y });
 
         // Lane header.
         u.text("{s}", .{lane.label()});

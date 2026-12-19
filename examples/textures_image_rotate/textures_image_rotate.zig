@@ -7,8 +7,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
+const _usize = zm._usize;
 const c = z.colors;
 
 const logo_png = @embedFile("raylib_logo.png");
@@ -36,7 +37,7 @@ fn makeRotated(gpa: Allocator, gl: *z.WgpuGl, angle_deg: f32) !z.WgpuTexture {
     try z.imageRotate(gpa, &img, radFromDeg(angle_deg));
     const tex: z.WgpuTexture = z.loadTextureFromImage(gl, img);
     if (img.data) |d| {
-        const n: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height)) * 4;
+        const n: usize = _usize(img.width) * _usize(img.height) * 4;
         gpa.free(@as([*]u8, @ptrCast(d))[0..n]);
     }
     return tex;
@@ -63,10 +64,10 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, .{ .r = 22, .g = 24, .b = 32, .a = 255 });
 
     const tex: z.WgpuTexture = s.textures[s.current];
-    const x: f32 = (f.window.widthf() - float(tex.width)) * 0.5;
-    const y: f32 = (f.window.heightf() - float(tex.height)) * 0.5;
+    const x: f32 = (f.window.widthf() - _f32(tex.width)) * 0.5;
+    const y: f32 = (f.window.heightf() - _f32(tex.height)) * 0.5;
     f.gl.texture(
-        .{ .x = x, .y = y, .width = float(tex.width), .height = float(tex.height) },
+        .{ .x = x, .y = y, .width = _f32(tex.width), .height = _f32(tex.height) },
         tex,
         .{ .tint = c.white },
     );

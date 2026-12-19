@@ -11,7 +11,7 @@ const zm = @import("zm");
 const radFromDeg = zm.radFromDeg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const tau = zm.tau;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -81,7 +81,7 @@ fn update(f: *z.Frame, s: *State) void {
     var sine_pts: [wave_points]Vec2 = undefined;
     var cos_pts: [wave_points]Vec2 = undefined;
     for (0..wave_points) |i| {
-        const t: f32 = float(i) / float(wave_points - 1);
+        const t: f32 = _f32(i) / _f32(wave_points - 1);
         const a: f32 = t * tau;
         sine_pts[i] = .{ wx + t * ww, wy - @sin(a) * wh };
         cos_pts[i] = .{ wx + t * ww, wy - @cos(a) * wh };

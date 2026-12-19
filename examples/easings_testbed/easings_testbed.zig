@@ -33,7 +33,7 @@ const Vec2 = zm.Vec2;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const Color = zm.Color;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
@@ -263,25 +263,25 @@ fn update(f: *z.Frame, state: *State) void {
         f,
         state.font,
         "Use ENTER to play or pause movement, use SPACE to restart",
-        float(bottom_line_y),
+        _f32(bottom_line_y),
     );
     drawHelpLine(
         f,
         state.font,
         "Use Q and W or A and S keys to change duration",
-        float(bottom_line_y - font_size),
+        _f32(bottom_line_y - font_size),
     );
     drawHelpLine(
         f,
         state.font,
         "Use LEFT or RIGHT keys to choose easing for the x axis",
-        float(bottom_line_y - font_size * 2),
+        _f32(bottom_line_y - font_size * 2),
     );
     drawHelpLine(
         f,
         state.font,
         "Use UP or DOWN keys to choose easing for the y axis",
-        float(bottom_line_y - font_size * 3),
+        _f32(bottom_line_y - font_size * 3),
     );
 
     f.gl.circle(state.ball, ball_radius, .{ .color = c.maroon, .segments = 16 });

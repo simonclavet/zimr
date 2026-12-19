@@ -24,7 +24,7 @@ const Vec2 = zm.Vec2;
 const dot = zm.dot;
 const normalize = zm.normalize;
 const pow = zm.pow;
-const float = zm.float;
+const _f32 = zm._f32;
 const shader_io = @import("ssao_blur_fs_io.zig");
 const shader_externs = @import("ssao_blur_fs_externs");
 
@@ -64,7 +64,7 @@ pub fn shaderMain(io_in: Io) Out {
     var weight_sum: f32 = 0.0;
     inline for (0..tap_count) |ti| {
         // -6, -4, -2, 0, 2, 4, 6
-        const offset: f32 = (float(ti) - 3.0) * 2.0;
+        const offset: f32 = (_f32(ti) - 3.0) * 2.0;
         const suv: Vec2 = .{
             uv[0] + axis_x * offset * texel_x,
             uv[1] + axis_y * offset * texel_y,

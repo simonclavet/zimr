@@ -14,7 +14,7 @@ const zm = @import("zm");
 const target = @import("target.zig");
 
 const assertf = zm.assertf;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const inf = zm.inf;
 const sqrt = zm.sqrt;
 
@@ -26,16 +26,16 @@ pub const step_rows: usize = 64;
 pub const time_rows: usize = step_rows + 1;
 /// The grid's places: x evenly over the board, both ends included.
 pub const columns: usize = 256;
-pub const column_spacing: f64 = (target.highest_x - target.lowest_x) / float64(columns - 1);
+pub const column_spacing: f64 = (target.highest_x - target.lowest_x) / _f64(columns - 1);
 /// Past this many spreads from x, an atom's density is under 1e-14 of its peak, and its cumulative is 0 or 1.
 const reach_in_spreads: f64 = 8.0;
 
 pub fn rowTime(row_index: usize) f64 {
-    return 1.0 - float64(row_index) / float64(step_rows);
+    return 1.0 - _f64(row_index) / _f64(step_rows);
 }
 
 pub fn columnX(column_index: usize) f64 {
-    return target.lowest_x + column_spacing * float64(column_index);
+    return target.lowest_x + column_spacing * _f64(column_index);
 }
 
 /// THE PATH's SPREAD GIVEN AN ATOM, S_t = sqrt(t^2 + (1 - t)^2 sigma_d^2): the noise's share, t, shrinking as the
@@ -230,6 +230,231 @@ pub fn pairsThrough(
     }
 }
 
+/// THE BISECTION's REACH for a rank's place: the board's places and the noise's reach past them - a rank of the
+/// noise's own far tail, at t = 1, lies past the board - halved until the step is under 1e-14.
+const lowest_bisected_place: f64 = target.lowest_x - 2.0;
+const highest_bisected_place: f64 = target.highest_x + 2.0;
+const place_halvings: usize = 50;
+
+/// THE PLACE OF A RANK AT ANY TIME (the plan's 1.8): F_t^-1(rank), by bisection on the closed form's cumulative
+/// (`answerAt`) - exact at any time, a row's or not, where a row's quantile (`quantileOfRow`) reads straight between
+/// two columns.
+pub fn placeOfRank(mixture: Mixture, time: f64, rank: f64) f64 {
+    var low: f64 = lowest_bisected_place;
+    var high: f64 = highest_bisected_place;
+    for (0..place_halvings) |_| {
+        const middle: f64 = 0.5 * (low + high);
+        const middle_is_below: bool = answerAt(mixture, time, middle).cumulative < rank;
+        if (middle_is_below) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return 0.5 * (low + high);
+}
+
+/// THE PATH THROUGH (`time`, `place`) AT `other_time`: the particle keeps its rank (the plan's 1.2), so it is at
+/// F_other^-1(F_time(place)) - Z_(t->r)(z) in the plan's 1.8, for any two times.
+pub fn pathPlace(mixture: Mixture, time: f64, place: f64, other_time: f64) f64 {
+    const rank: f64 = answerAt(mixture, time, place).cumulative;
+    return placeOfRank(mixture, other_time, rank);
+}
+
+/// Below this length a chord is its tangent: u(z, t, t) = v(z, t), the boundary (the plan's 1.8).
+const shortest_chord: f64 = 1.0e-9;
+
+/// THE AVERAGE VELOCITY u(z, r, t) (the plan's 1.8): the slope of the chord from the point (t, z) back to where its
+/// path is at time r <= t - (z - Z) / (t - r) - and, as the chord shrinks to nothing, the tangent's, v.
+pub fn averageVelocity(mixture: Mixture, time: f64, place: f64, landing_time: f64) f64 {
+    const chord_length: f64 = time - landing_time;
+    const is_the_boundary: bool = chord_length < shortest_chord;
+    if (is_the_boundary) {
+        return answerAt(mixture, time, place).velocity;
+    }
+    const landing: f64 = pathPlace(mixture, time, place, landing_time);
+    return (place - landing) / chord_length;
+}
+
+/// THE LABEL's SPREAD AT A POINT (the plan's 1.11): sd(e - x | z_t = z), how far the pairs' slopes through the point
+/// scatter about their average, v. On a pair's line e - x = (z - x) / t, so Var(e - x | z) = Var(x | z) / t^2; given
+/// its atom, x's posterior is a Gaussian of variance sigma_d^2 t^2 / S_t^2 about the atom's posterior mean x_a
+/// (`pairsThrough`'s data end), so Var(x | z) = sum_a r_a (sigma_d^2 t^2 / S_t^2 + x_a^2) - (sum_a r_a x_a)^2, r_a the
+/// atoms' shares. The time must be past 0.
+pub fn labelSpread(
+    mixture: Mixture,
+    time: f64,
+    place: f64,
+    scratch_pairs: *PairsThrough,
+) f64 {
+    pairsThrough(mixture, time, place, scratch_pairs);
+    const spread: f64 = pathSpread(time);
+    const atom_posterior_variance: f64 = Mixture.atom_width * Mixture.atom_width * time * time / (spread * spread);
+    var mean: f64 = 0.0;
+    var second_moment: f64 = 0.0;
+    for (scratch_pairs.shares, scratch_pairs.data_xs) |share, data_x| {
+        mean += share * data_x;
+        second_moment += share * (atom_posterior_variance + data_x * data_x);
+    }
+    // A difference of two near sums can round below zero.
+    const data_variance: f64 = @max(0.0, second_moment - mean * mean);
+    return sqrt(data_variance) / time;
+}
+
+/// WHAT THE EXACT FIELD SAYS OF THE CHORD from the point (t, z) back to time r <= t (the plan's 1.8 to 1.12, the
+/// probe of 9.5): the tangent's slope v; where the path is at r, Z; the chord's slope u; where the chord, prolonged,
+/// meets t = 0 - the landing the field predicts, x_hat = z - t u (pMF's denoised field: the denoiser E[x | z_t] at
+/// r = t, the landing itself at r = 0); u's rate along the path with r held, du/dt - by central differences of u at
+/// the path's own places, never from the identity it is set against - and its two legs, d_t u at z held and d_z u at
+/// t held (their sum d_t u + v d_z u is du/dt by the chain rule: the JVP); the jump's stretch A = p_t(z) / p_r(Z); and
+/// the label's spread through the point.
+pub const ChordAnswer = struct {
+    velocity: f64,
+    landing: f64,
+    average_velocity: f64,
+    foot: f64,
+    rate_along_path: f64,
+    time_rate: f64,
+    place_rate: f64,
+    stretch: f64,
+    label_spread: f64,
+};
+
+/// The step of the chord's difference quotients: small beside every time the probe takes (1/64 at least), large
+/// beside the bisection's 1e-14 - an error of about 1e-9 on a rate.
+const rate_step: f64 = 1.0e-4;
+
+/// u ALONG THE PATH at the time `along_time`, r held: the average velocity from the path's place then.
+fn averageVelocityOnPath(
+    mixture: Mixture,
+    time: f64,
+    place: f64,
+    landing_time: f64,
+    along_time: f64,
+) f64 {
+    const path_place: f64 = pathPlace(mixture, time, place, along_time);
+    return averageVelocity(mixture, along_time, path_place, landing_time);
+}
+
+/// A RATE IN TIME from `value_at`'s values about `time` - a central difference where both sides lie in
+/// [`earliest`, 1], else one-sided and second order on the side that does, else nothing (zero) - so no quotient reads
+/// u before its own landing time, or past the noise.
+fn rateInTime(
+    comptime Context: type,
+    context: Context,
+    comptime value_at: fn (Context, f64) f64,
+    time: f64,
+    earliest: f64,
+) f64 {
+    const has_later: bool = time + rate_step <= 1.0;
+    const has_earlier: bool = time - rate_step >= earliest;
+    if (has_later and has_earlier) {
+        return (value_at(context, time + rate_step) - value_at(context, time - rate_step)) / (2.0 * rate_step);
+    }
+    const has_two_earlier: bool = time - 2.0 * rate_step >= earliest;
+    if (has_two_earlier) {
+        const now: f64 = value_at(context, time);
+        const back: f64 = value_at(context, time - rate_step);
+        const back_twice: f64 = value_at(context, time - 2.0 * rate_step);
+        return (3.0 * now - 4.0 * back + back_twice) / (2.0 * rate_step);
+    }
+    const has_two_later: bool = time + 2.0 * rate_step <= 1.0;
+    if (has_two_later) {
+        const now: f64 = value_at(context, time);
+        const ahead: f64 = value_at(context, time + rate_step);
+        const ahead_twice: f64 = value_at(context, time + 2.0 * rate_step);
+        return (-3.0 * now + 4.0 * ahead - ahead_twice) / (2.0 * rate_step);
+    }
+    return 0.0;
+}
+
+/// The chord's point and its landing time, which `rateInTime`'s values read.
+const ChordPoint = struct {
+    mixture: *const Mixture,
+    time: f64,
+    place: f64,
+    landing_time: f64,
+};
+
+fn averageVelocityAlongPath(point: ChordPoint, along_time: f64) f64 {
+    return averageVelocityOnPath(point.mixture.*, point.time, point.place, point.landing_time, along_time);
+}
+
+fn averageVelocityAtPlaceHeld(point: ChordPoint, other_time: f64) f64 {
+    return averageVelocity(point.mixture.*, other_time, point.place, point.landing_time);
+}
+
+/// THE CHORD's ANSWER at (`time`, `place`) back to `landing_time` <= `time` (`ChordAnswer`). About twenty bisections:
+/// the page asks it again only when the probe moves (`readTheProbe`). `scratch_pairs` is the room the label's spread
+/// works in.
+pub fn chordAnswer(
+    mixture: Mixture,
+    time: f64,
+    place: f64,
+    landing_time: f64,
+    scratch_pairs: *PairsThrough,
+) ChordAnswer {
+    const lands_no_later: bool = landing_time <= time;
+    assertf(lands_no_later, @src(), "a chord from t = {d} back to r = {d}", .{ time, landing_time });
+    const point_answer: PointAnswer = answerAt(mixture, time, place);
+    const landing: f64 = pathPlace(mixture, time, place, landing_time);
+    const average_velocity: f64 = averageVelocity(mixture, time, place, landing_time);
+    const point: ChordPoint = .{
+        .mixture = &mixture,
+        .time = time,
+        .place = place,
+        .landing_time = landing_time,
+    };
+    const rate_along_path: f64 = rateInTime(ChordPoint, point, averageVelocityAlongPath, time, landing_time);
+    const time_rate: f64 = rateInTime(ChordPoint, point, averageVelocityAtPlaceHeld, time, landing_time);
+    const place_above: f64 = averageVelocity(mixture, time, place + rate_step, landing_time);
+    const place_below: f64 = averageVelocity(mixture, time, place - rate_step, landing_time);
+    const landing_density: f64 = answerAt(mixture, landing_time, landing).density;
+    const has_landing_density: bool = landing_density > 0.0;
+    const answer: ChordAnswer = .{
+        .velocity = point_answer.velocity,
+        .landing = landing,
+        .average_velocity = average_velocity,
+        .foot = place - time * average_velocity,
+        .rate_along_path = rate_along_path,
+        .time_rate = time_rate,
+        .place_rate = (place_above - place_below) / (2.0 * rate_step),
+        .stretch = if (has_landing_density) point_answer.density / landing_density else inf(f64),
+        .label_spread = labelSpread(mixture, time, place, scratch_pairs),
+    };
+    return answer;
+}
+
+/// THE LANDINGS OF A ROW ON ANOTHER (the plan's 9.6, the backgrounds): for each column of `from_row`, where its path
+/// is at `to_row`'s time - the place in `to_row` of the column's rank - into `out_places`. The ranks rise along a row,
+/// so one walk up `to_row`'s cumulatives finds them all, straight between two columns as `quantileOfRow` reads them.
+pub fn rowLandings(
+    from_row: *const Row,
+    to_row: *const Row,
+    out_places: *[columns]f64,
+) void {
+    var to_column: usize = 1;
+    for (from_row.cumulatives, out_places) |rank, *place| {
+        const is_below_board: bool = rank <= to_row.cumulatives[0];
+        if (is_below_board) {
+            place.* = target.lowest_x;
+            continue;
+        }
+        while (to_column < columns and to_row.cumulatives[to_column] < rank) {
+            to_column += 1;
+        }
+        const is_past_board: bool = to_column == columns;
+        if (is_past_board) {
+            place.* = target.highest_x;
+            continue;
+        }
+        const previous: f64 = to_row.cumulatives[to_column - 1];
+        const cumulative: f64 = to_row.cumulatives[to_column];
+        const along: f64 = (rank - previous) / (cumulative - previous);
+        place.* = columnX(to_column - 1) + column_spacing * along;
+    }
+}
+
 /// THE QUANTILE OF A ROW: the z whose rank in the row - the share of the mass to its left, F_t(z) - is `rank`, on the
 /// straight line between the two columns around it. In one dimension paths cannot cross, so the mass to a particle's
 /// left never changes: a particle keeps its rank from the noise to the data, and the quantiles of one rank, row after
@@ -345,7 +570,7 @@ pub const Tables = struct {
             }
             const is_end_row: bool = row_index == 0 or row_index == step_rows;
             const trapezoid_weight: f64 = if (is_end_row) 0.5 else 1.0;
-            time_average += trapezoid_weight * row_sum / float64(step_rows);
+            time_average += trapezoid_weight * row_sum / _f64(step_rows);
         }
         return 1.0 + target_second_moment - time_average;
     }
@@ -405,9 +630,9 @@ pub fn computeSortedRows(independent: *const Tables, out_sorted: *Tables) void {
     var noise_xs: [sorted_line_count]f64 = undefined;
     var ranks: [sorted_line_count]f64 = undefined;
     var velocities: [sorted_line_count]f64 = undefined;
-    const line_spacing: f64 = (target.highest_x - target.lowest_x) / float64(sorted_line_count - 1);
+    const line_spacing: f64 = (target.highest_x - target.lowest_x) / _f64(sorted_line_count - 1);
     for (&noise_xs, &ranks, &velocities, 0..) |*noise_x, *rank, *velocity, line_index| {
-        noise_x.* = target.lowest_x + line_spacing * float64(line_index);
+        noise_x.* = target.lowest_x + line_spacing * _f64(line_index);
         rank.* = target.normalCumulative(noise_x.*);
         velocity.* = noise_x.* - independent.transportMap(noise_x.*);
     }

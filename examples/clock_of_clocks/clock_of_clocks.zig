@@ -12,7 +12,7 @@ const common = @import("example_common");
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -99,8 +99,8 @@ fn drawClocks(f: *z.Frame, s: *State, w: f32, h: f32) void {
     for (0..6) |digit| {
         for (0..6) |row| {
             for (0..4) |col| {
-                const nx: f32 = x_off + float(col) * (face_size + face_spacing) + face_size * 0.5;
-                const ny: f32 = 100.0 + float(row) * (face_size + face_spacing) + face_size * 0.5;
+                const nx: f32 = x_off + _f32(col) * (face_size + face_spacing) + face_size * 0.5;
+                const ny: f32 = 100.0 + _f32(row) * (face_size + face_spacing) + face_size * 0.5;
                 const center: Vec2 = .{ offx + nx * k, offy + ny * k };
                 f.gl.circle(center, face * 0.5, .{ .color = ring_col, .outline = 1 });
                 const cell: Vec2 = s.current[digit][row * 4 + col];

@@ -21,11 +21,12 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const ui = z.ui_real;
 
 const Color = zm.Color;
+const _i32 = zm._i32;
 
 const CursorZone = struct {
     label: []const u8,
@@ -85,7 +86,7 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, .{ .r = 15, .g = 23, .b = 42, .a = 255 });
 
     const sw: i32 = @intCast(f.window.screen_width);
-    const sh: f32 = float(f.window.screen_height);
+    const sh: f32 = _f32(f.window.screen_height);
 
     const white: Color = .{ .r = 241, .g = 245, .b = 249, .a = 255 };
     const dim: Color = .{ .r = 148, .g = 163, .b = 184, .a = 255 };
@@ -112,8 +113,8 @@ fn update(f: *z.Frame, s: *State) void {
     var i: usize = 0;
     while (i < cursor_zones.len) : (i += 1) {
         const zone: CursorZone = cursor_zones[i];
-        const x: f32 = float(24 + @as(i32, @intCast(i)) * (zone_w + 8));
-        const w: f32 = float(zone_w);
+        const x: f32 = _f32(24 + _i32(i) * (zone_w + 8));
+        const w: f32 = _f32(zone_w);
         const rect: z.Rectangle = .{ .x = x, .y = zone_y, .width = w, .height = zone_h };
 
         const hovered: bool = u.isMouseHoveringRect(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -127,7 +128,7 @@ fn update(f: *z.Frame, s: *State) void {
         // Centred label.  Atkinson at 12 px ~ 7 px advance per char;
         // crude but adequate for this demo.
         const label_w: i32 = @intCast(zone.label.len * 7);
-        const lx: f32 = x + float(@divFloor(zone_w - label_w, 2));
+        const lx: f32 = x + _f32(@divFloor(zone_w - label_w, 2));
         const ly: f32 = zone_y + 32;
         f.gl.text(.{ lx, ly }, zone.label, .{ .size = 12, .color = white, .font = &s.font });
     }

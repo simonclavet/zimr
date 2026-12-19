@@ -28,7 +28,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const vec = zm.vec;
 const ui = z.ui_real;
 const Camera3D = zm.Camera3D;
@@ -250,7 +250,7 @@ fn addClip(s: *State, gpa: Allocator, bytes: []const u8, name: []const u8) !void
         name,
         n,
         clip.animation.keyframeCount,
-        float(clip.animation.keyframeCount) * clip.frame_time,
+        _f32(clip.animation.keyframeCount) * clip.frame_time,
     });
 }
 
@@ -393,7 +393,7 @@ fn drawPanel(s: *State, u: ui.Ui) void {
         }
 
         const a: *Clip = &s.clips[s.active];
-        const frames: f32 = float(@max(a.clip.animation.keyframeCount, 0));
+        const frames: f32 = _f32(@max(a.clip.animation.keyframeCount, 0));
         const duration: f32 = frames * a.clip.frame_time;
 
         _ = u.checkbox("play", &s.playing);
@@ -447,7 +447,7 @@ fn update(f: *z.Frame, s: *State) void {
     // assuming either turns the other into slow motion or a blur.
     if (s.playing and s.clip_count > 0) {
         const a: *const Clip = &s.clips[s.active];
-        const duration: f32 = float(a.clip.animation.keyframeCount) * a.clip.frame_time;
+        const duration: f32 = _f32(a.clip.animation.keyframeCount) * a.clip.frame_time;
         s.play_time += f.time.delta_time;
         if (s.play_time >= duration) {
             s.play_time = if (s.looping) 0 else duration;

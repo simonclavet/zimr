@@ -18,6 +18,16 @@ the page's CPU machine and the seamless toggle - the page starts on the CPU (the
 in a kernel on the job's thread, is Simon's to try. Next: S3, the mean flow - Simon's go given Dec 9 ("Yes, S3
 next"); it starts once the 30-hour run from 22:00 has freed the laptop (section 5, S3 AS IT STANDS).
 
+REVISION 2 WRITTEN (Dec 19, section 9; Simon: "write it up as Revision 2, and take the decision" - so D17 to D32 are
+Claude's, each with its options and reason): THE MEAN FLOW MADE VISIBLE, AND x-PREDICTION. Every line of iMF's
+training step and every figure of Simon's explainer gets a picture on the board - from the exact field first, then
+from the network beside it: the probe's chord to a dragged time r, its foot (x-prediction's picture), the area and
+the identity's sliver in a strip under the board, the two wires (iMF's and MeanFlow's) at the probe; three methods
+(flow matching, iMF, the original MeanFlow) and two outputs (a velocity, or a landing: DynaFlow+'s X1-hat, JiT's,
+pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is folded in (S3a is U5, S3b U6, S3c U2
+and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 DONE Dec 19
+(the journal, 09:30); the stages go on in order, each green before the next.
+
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
 from the normal, to the distribution, by moving through the velocity field, and go accumulate in bins that will show
@@ -642,6 +652,8 @@ mean flow step equal to the trainer's on the twin, bit for bit.
         vk-host-test`, filtered to the kit's check (its name looked up when S3 starts, not guessed); the web build,
         `zbuild zimrnum-flow -Dplatform=web -Dmode=release`.
   S4  POLISH: the phone (G7), the card's text, the catalog row, the readme, the launcher.
+  REVISION 2 (section 9, Dec 19) takes S3 and S4 into its stages: S3a is U5 (with x-prediction's kernels), S3b is
+      U6, S3c's flow matching half is U2 and its mean flow line U6; S4 is U10's second half. 9.10 is the order now.
 
 The commands of each stage's gate are written into the stage when it starts (zimrnum_fit's rule), filtered to what
 the stage reaches. S2 and S3 edit zn_mlp.zig and kit_mlp.zig, which Track K edits daily: each waits for a quiet moment
@@ -670,6 +682,22 @@ kernels are small and elementwise.
 | D14 | the convention in code    | the page's math in the papers' form, the kit's behind network.zig            | Claude |
 | D15 | the velocity curves       | both: the probe (Figures 1, 2) and the sampler's paths (Figure 3)            | Simon  |
 | D16 | R8, steps against error   | in S3 (S3c): W1 against K, Euler on the exact and the network's v, its jumps | Simon  |
+| D17 | Revision 2: scope, order  | page stages first (U1-U4), S3 folded in as U5-U6, then x-pred, MeanFlow      | Claude |
+| D18 | the rows' times (S3b)     | jump rows meanFlowRow's logit-normal pair; flow rows S2's uniform t          | Claude |
+| D19 | where v_hat comes from    | the boundary pass (iMF's Algorithm 1); the auxiliary head later              | Claude |
+| D20 | the probe's r             | a handle on the path, in 64ths, default 0; the chord's foot always drawn     | Claude |
+| D21 | the area and the sliver   | a strip under the board, on its time axis                                    | Claude |
+| D22 | the backgrounds           | seven, r clamped to each cell's t: u, the landing, the stretch, the error    | Claude |
+| D23 | the two wires             | at the probe on the exact field (U4), and MeanFlow trained (U8)              | Claude |
+| D24 | x-prediction              | an output switch for every method; loss on velocities, or on landings for FM | Claude |
+| D25 | the learning chart        | the field's gap and W1 at K, log axes; the run before kept faint             | Claude |
+| D26 | the panel                 | a fixed result area with the map on top; collapsing sections in iMF's order  | Claude |
+| D27 | the start                 | CPU first, the GPU by itself once ready; CPU chunks of one step row          | Claude |
+| D28 | the smooth background     | corner colours per cell, no texture                                          | Claude |
+| D29 | the triangle's rows       | read back with the chunk, not drawn again on the host                        | Claude |
+| D30 | the tour                  | nine stops in iMF's order, a pure function of the stop                       | Claude |
+| D31 | the three bumps           | the explainer's toy as a preset, and a check against its numbers             | Claude |
+| D32 | left for later            | 9.12: guidance, the auxiliary head, memorisation, SDE, minibatch OT          | Claude |
 
 THE QUESTIONS, in the order they are asked (each also in the dialog):
 
@@ -741,6 +769,10 @@ D8: zimrnum_fit's inline contrast and speed log (N6);
 and ONE TRAINING MACHINE FOR BOTH PAGES - the job chain, the batches and the toggle are zimrnum_fit's in shape, written
 again for this page's header and result; folding the two into one module means reworking a page still being verified,
 so it waits for its own go.
+REVISION 2 (section 9, Dec 19) takes from this list: M3, the tangent's direction (U8, the original MeanFlow as a
+method); M5, u's heatmap at a chosen jump (U3's "average velocity to r"); section 8's "LEFT OUT" Figure 4, the chord's
+start r and the MeanFlow identity's readout row (U3); and R10's spirit, where in time the network struggles (U9's
+triangle). What it leaves for later is 9.12.
 
 
 ## 8. Revision 1 - the papers' picture (Dec 8, AGREED: "Agree. Proceed" - DONE Dec 9: R1, R2a, R2b, R3a, R3b)
@@ -850,7 +882,502 @@ from t = 0; the MeanFlow identity's readout row (S3); Figure 7's stretch; the co
 the posterior's.
 
 
-## 9. Journal
+## 9. Revision 2 - the mean flow made visible, and x-prediction (Dec 19: WRITTEN, the decisions Claude's)
+
+STATUS: WRITTEN Dec 19. Simon: "Yes, write it up as Revision 2, and take the decision. Make it complete and
+understandable. The goal is to get the best improved mean flow algo visualisation possible. I am also considering
+having a x1 prediction mode, like what we are doing with dynaflow+". So every decision of 9.11 (D17 to D32) is
+Claude's, each written with its options and its reason, for Simon to overturn any of them. NOTHING IS IMPLEMENTED:
+each stage of 9.10 starts on Simon's go. The first four touch the page's own files alone.
+
+HOW TO READ THIS SECTION. 9.1 is the page after Revision 2 in one paragraph; 9.2 its goals; 9.3 maps every line of
+iMF's training step, and every figure of Simon's explainer, to a picture on the page; 9.4 is the mathematics those
+pictures need, section 1 continued; 9.5 to 9.9 are the design - the probe, the backgrounds, the network's methods and
+outputs, the measures of learning, the panel; 9.10 the stages; 9.11 the decisions; 9.12 what is left out.
+
+WHERE IT CAME FROM (the Dec 19 discussion, read against the code and the page's Dec 9 screenshots in
+`zig-out/headless/zimrnum_flow/`). S1, S2 and Revision 1 are done; S3 - the learned mean flow - and S4 are not
+started; nothing has changed since Dec 9. Today the page's mean flow is the exact one alone: jumps are offered only
+for the exact field (`drawSampler`), and the probe's chord is always the exact chord, its end fixed at t = 0. Five
+things weaken what is built: (1) the optimal transport map, the page's proof, is the panel's last item and gets the
+height left (`drawPanel`) - 40 px wide in one screenshot, off the screen in the others; (2) the loss chart reads 1.937
+over a floor of 1.907, a flat band of noise after the first second, while the page computes a deterministic measure
+of learning, the field's gap (`network vs exact: 0.1153`), and does not chart it; (3) W1 and the map's gap sit under
+eight sections of the panel; (4) the page starts on the CPU at 23 steps a second, one step a job, because every job
+also reads a 4,096-row chunk of the field; (5) the background shows its 64 time rows as stripes.
+
+### 9.1 The page in one paragraph, after Revision 2
+
+iMF's training step is seven lines (its Algorithm 1, quoted in the explainer). After Revision 2 every line has a
+picture on the board, drawn first from the exact field - what training aims at, in closed form - and then from the
+network beside it - what training reached. The probe becomes the explainer's Figure 1 on the visitor's own drawing:
+a point (t, z) with its tangent v, and a chord to a second handle at time r that slides from the data (r = 0, one
+jump) up to the point itself (r = t, where the chord has shrunk into the tangent: the boundary from which iMF reads
+its v). The chord, prolonged to t = 0, meets the data's axis at the landing the field predicts - x-prediction's
+picture. Under the board, a strip on the same time axis plots v along the probe's path: the area under it between r
+and t is the chord's rectangle (Figure 4), and moving t by dt shows the identity v = u + (t - r) du/dt as a sliver
+of area (Figure 5). At the probe, the pairs through the point show why iMF differentiates along its own velocity and
+not along each pair's e - x: MeanFlow's errors there scatter |A| times wider, A the stretch of the jump (Figures 7
+and 8). The background can show the average velocity to r, the landing each point is headed for, or the stretch;
+dragging r sweeps it from the denoiser's blur to the transport map. The network learns by flow matching, iMF or the
+original MeanFlow, outputting a velocity or a landing (x-prediction: DynaFlow+'s X1-hat, JiT's x, pMF's denoised
+field), and the page measures what each reached: W1 against the number of steps (R8), the one-jump W1 as training
+goes, and where in the plane of (r, t) the learned average velocity is still wrong.
+
+### 9.2 The goals Revision 2 adds (section 0's G1 to G10 stand)
+
+  G11 EVERY LINE OF iMF's STEP HAS A PICTURE (9.3), from the exact field and - once the network learns - from the
+      network beside it, their gap a number on the probe's readout.
+  G12 THE IDENTITY CHECKS ITSELF ON THE SCREEN: on the exact field, the readout's v and u + (t - r) du/dt agree to
+      1e-3 at any probe point, du/dt measured along the path and never derived from the identity; on the network,
+      their difference - what iMF's loss drives to zero - is shown, and falls as it learns.
+  G13 ONE JUMP LANDS: the learned mean flow's W1 at one jump, against the drawing, sits far under flow matching's at
+      one Euler step (the drawing's mean absolute deviation, about 1.39 for two bumps - S3c's closed form) - its
+      value measured on the first runs, then a bar.
+  G14 LEARNING IS SEEN: the chart's two deterministic lines - the field's gap and W1 at the sampler's K - fall visibly
+      over the first minutes on the GPU, on log axes; the loss is a number beside them.
+  G15 x-PREDICTION IS ONE SWITCH: the same network, rows and sampler; the output read as a landing; a switch starts
+      afresh and the chart keeps the previous run, faint, for the comparison.
+  G16 STILL 60 FRAMES A SECOND (G1): no frame past 21 ms with the probe, the strip and every background on; the GPU's
+      steps a second with iMF on measured at U6 and set as a bar there.
+
+### 9.3 iMF's step, line by line - and the explainer's figures - on the page
+
+    iMF's Algorithm 1 (the papers' convention)   its picture on the page                     exact    network
+    t, r = sample_t_r()                          the batch on the board; the jumps' triangle   -        U9
+    e = randn_like(x); z = (1 - t) x + t e       the pairs through the probe                   R3a      -
+    v = fn(z, t, t)                              the tangent; r slid up to t (P1)               U3       U6
+    u, dudt = jvp(fn, (z, r, t), (v, 0, 1))      the chord to r (P1), the area (P2), the
+                                                 derivative's two legs (P4)                    U3       U6
+    V = u + (t - r) * stopgrad(dudt)             the identity's row, the sliver (P3)            U3       U6
+    error = V - (e - x)                          the two wires at the probe (P5); MeanFlow
+                                                 trained beside iMF (U8)                        U4       U8
+    loss = metric(error)                         the weight's lean (1.6): c, the cumulative gap  -       U6
+    sample: x = e - u(e, 0, 1)                   the dots' jumps, the map, R8                   R3b      U6
+
+    Simon's explainer ("Improved Mean Flows explained", his artifact, Dec 7)   on the page
+    Figure 1   the tangent and the chord at a dragged point, r dragged too    the probe and its r handle (P1)
+    Figure 2   the pairs through a point; the curved flow they average to     R3a's pairs, the exact paths (done)
+    Figure 3   Euler at 1 to 32 steps beside one MeanFlow step                R3b's sampler's paths (done); R8
+    Figure 4   the chord, and the area under v of the same size               the strip under the board (P2)
+    Figure 5   the identity as equal areas: the sliver                        the sliver in the strip (P3)
+    Figure 6   the JVP's two legs over u's level lines                        the legs at the probe (P4)
+    Figure 7   the jump's stretch; MeanFlow's label noise A (e - x)           the stretch background; P5
+    Figure 8   iMF's one changed wire                                         the method switch, iMF or MeanFlow (U8)
+    Figures 9 to 13   guidance, condition tokens, ImageNet                    left out (9.12)
+
+### 9.4 The mathematics added - section 1 continued, in the papers' convention
+
+1.8 THE AVERAGE VELOCITY TO ANY r. A particle keeps its rank (1.2), so from (t, z) it reaches time r <= t at
+    Z = Z_(t->r)(z) = F_r^-1(F_t(z)), and
+
+        u(z, r, t) = (z - Z) / (t - r),       u(z, t, t) = v(z, t)   (the boundary: the chord shrinks to the tangent)
+
+    A jump from (t, z) to r along -u lands on the path, exactly, for any r - 1.5's jumps had r = t - 1/K only.
+
+1.9 THE AREA AND THE IDENTITY. Along the path, z_tau = F_tau^-1(F_t(z)):
+
+        (t - r) u(z_t, r, t) = integral from r to t of v(z_tau, tau) d tau
+
+    the rectangle of width t - r and height u has the area under v. Move t by dt along the path with r held: the area
+    gains the sliver v dt; the rectangle gains u dt on its side and (t - r) du on its top. Equal areas:
+
+        v = u + (t - r) du/dt,       du/dt = d_t u + v d_z u
+
+    du/dt is the JVP: the Jacobian of u in (z, r, t) times the tangent (v, 0, 1). On the network's inputs (z, t, h),
+    h = t - r, holding r means h grows with t: the tangent is (v, 1, 1). In the kit's convention (s = 1 - t, the
+    velocity the negative) it is (v_kit, 1, -1) on (z, s, h) - 4.9's direction; network.zig crosses (D14).
+
+1.10 THE JUMP's STRETCH. How much the jump from t to r magnifies a small move of its start:
+
+        A = dZ / dz = p_t(z) / p_r(Z)   (rank kept: p_r(Z) dZ = p_t(z) dz),       A = 1 - (t - r) d_z u
+
+    A is near 1 for short hops and inside a bump; it is large for long jumps whose start sits where paths fan out to
+    different bumps - near the noise, over the gap (the explainer's Figure 7, left).
+
+1.11 THE TWO WIRES. iMF differentiates u along the network's own velocity v_hat; the original MeanFlow along each
+    pair's e - x. MeanFlow's compound is then V_MF = u + (t - r)(d_t u + (e - x) d_z u), and its error is
+
+        V_MF - (e - x) = [u + (t - r) d_t u] - A (e - x)
+
+    a part that depends on z alone, minus A times the label. Given z, iMF's error scatters as the label does,
+    sd(e - x | z); MeanFlow's |A| times as much. The JVP is linear in its tangent, so the average of V_MF over the
+    pairs through z is iMF's V with v_hat = v: both aim at the same field; MeanFlow aims through noise magnified by
+    the stretch - and with u exact both errors average to zero (the identity). The label's spread, from the atoms'
+    posterior (R3a's `pairsThrough`): e - x = (z - x) / t, so
+
+        Var(e - x | z) = Var(x | z) / t^2
+        Var(x | z)     = sum_a r_a (sigma_d^2 t^2 / S_t^2 + x_a^2) - (sum_a r_a x_a)^2
+
+    r_a the atoms' shares at z and x_a their posterior means. Its average over the board, weighted by p_t and over t,
+    is 1.7's loss floor: a second road to the floor, a check (U4).
+
+1.12 x-PREDICTION.
+  - FOR FLOW MATCHING. The network outputs a point on the data's axis, x_hat(z, t), and the velocity is read from it,
+    v = (z - x_hat) / t (z - x = t (e - x) on every pair's line). Its optimum is x_hat = E[x | z_t = z], the
+    denoiser, and one Euler step from (t, z) to t = 0 lands on x_hat exactly: x_hat is where the probe's tangent
+    meets t = 0. JiT (Li and He, "Back to Basics: Let Denoising Generative Models Denoise") argues a network models
+    clean data more easily than noisy velocities; DynaFlow+ trains its X1-hat this way (dynaflow_plan.md:111, in the
+    kit's time: u = (X1-hat - X_t) / (1 - t)).
+  - FOR A MEAN FLOW (pMF, "One-step Latent-free Image Generation with Pixel Mean Flows", arXiv 2601.22158, from
+    iMF's group): the network outputs x_hat(z, r, t) and u = (z - x_hat) / t, that is
+
+        x_hat(z, r, t) = z - t u(z, r, t):   the chord to r, prolonged to t = 0, meets the data's axis at x_hat
+
+    At r = t it is the tangent's foot, the denoiser E[x | z_t]; at r = 0 it is the landing itself. Sliding r from t
+    down to 0 slides the foot from the posterior mean to the landing. A jump to r lands at
+    Z = (r / t) z + (1 - r / t) x_hat - an interpolation, no division: z at r = t, x_hat at r = 0.
+  - THE COMPOUND UNDER x-PREDICTION. With x_hat' the network's own derivative along the tangent (v_hat, 1, 1):
+
+        u = (z - x_hat) / t,     du/dt = (v_hat - x_hat' - u) / t,     V = u + (t - r) du/dt
+
+    At r = 0, V = v_hat - x_hat': the loss asks that the landing the network predicts not move while the point rides
+    its path - continuous-time consistency (Song, Dhariwal, Chen and Sutskever, consistency models, 2023). On the
+    probe: the chord's foot standing still while the point slides along its path. For any r the quantity held is the
+    jump's landing, (r / t) z + (1 - r / t) x_hat.
+  - THE LOSS IN TWO SPACES. On landings, (x_hat - x)^2, the loss is the loss on velocities times t^2:
+    x_hat - x = -t (v_hat - (e - x)), and for the compound (z - t V) - x = -t (V - (e - x)). So DynaFlow+'s landing
+    loss is the velocity loss with the rows near the data weighted down by t^2; JiT and pMF keep the loss on
+    velocities and change only what the network outputs.
+  - THE DIVISION BY t. (z - x_hat) / t has no limit at t = 0. Nothing the page reads lies below t = 1/64 - the last
+    step row of the grid, the start of the sampler's last step at K = 64 - so every conversion divides by
+    max(t, 1/64): the training rows, the field's grid and the probe alike, one definition. Below 1/64 (1.6% of S2's
+    uniform rows) the output is read as a velocity over 1/64, the same way in training and in use; at or above it,
+    exactly. (JiT must keep its own denominator off zero too; how it does is read from its paper when U7 starts.)
+  - IN THE KIT's CONVENTION (s = 1 - t, the data at s = 1, the velocity x - e), where the kernels run:
+    u_kit = (x_hat - z) / max(1 - s, 1/64) - DynaFlow+'s formula. Its derivative along (v_hat_kit, 1, -1) is
+    (x_hat' - v_hat_kit + u_kit) / (1 - s) above the floor and (x_hat' - v_hat_kit) / (1/64) below it; the output's
+    gradient is dL/dx_hat = dL/du_kit / max(1 - s, 1/64).
+
+1.13 TWO MORE PREDICTIONS THE PAGE CAN TEST (beside 1.6's - the weight's lean to the heavier bump).
+  - P-A MEANFLOW's LOSS DOES NOT FALL. iMF's Figure 3 (in the explainer): original MeanFlow's loss stays flat and
+    noisy while its one-step samples improve, because its noise, A^2 Var(e - x | z), grows as the network learns the
+    sharp long jumps; iMF's loss falls toward a floor. The page trains both (U8) and charts each loss beside its
+    one-jump W1.
+  - P-B WHERE x-PREDICTION HELPS IN ONE DIMENSION. Near the data, the exact v in the gaps between bumps grows like
+    1/t - the velocity background's extremes at the board's left edge: a velocity network must output those values,
+    a landing network only a bounded step, which bump. If JiT's argument holds in 1-D, the landing network's field
+    gap near t = 0 is smaller, and its bins at K = 64 strand less mass in the gaps. It may not hold: in 1-D nothing is
+    high-dimensional, and little mass crosses the gaps near t = 0. Measured (U7), not promised.
+
+### 9.5 The probe, grown (exact: U3 and U4; the network's half: U6)
+
+  P1 THE CHORD's END r. A second handle - a disc in u's colour - on the probe's exact path at (r, Z): dragged across,
+     its height follows the path; r snaps to the board's 64ths (D20), so that every exact and learned reading of it
+     sits on a row of the tables and of the network's grid. Default r = 0: today's picture. The chord runs from the
+     point to the handle, u its slope; the jump's marker moves to the handle - a jump to r lands on it. Three buttons
+     under the readout, as the explainer's: "one jump" (r = 0), "half way" (r = t / 2), "the boundary" (r = t: the
+     chord shrinks onto the tangent and u reads v).
+  P1b THE CHORD's FOOT, x-prediction's picture, always drawn (D20): the chord prolonged, dashed, to t = 0, a small
+     diamond where it lands - x_hat = z - t u. At the page's default probe (t = 1, z = 0.5, two bumps) the Dec 9
+     readout gives v = -0.010 and u = -1.045: the tangent's foot is 0.51, the drawing's mean in the gap; the chord's
+     foot 1.545, in the upper bump. When the network outputs landings (U7), the diamond is its raw output, and the
+     readout says so: "the network outputs this point".
+  P2 THE AREA (Figure 4) - THE STRIP under the board (D21): the board's own time axis to the pixel (the same plot
+     range; under the drawing's and the noise's strips it is empty), a sixth of the board's height. In it v along the
+     probe's path, tau from 0 to 1 (the path's place in each of the tables' 65 rows, as `drawExactPaths` places it);
+     between r and t the area under it shaded in v's colour, and the rectangle of width t - r and height u outlined
+     in u's colour - the same area; the readout: the area, the displacement z - Z, and (t - r) u, three roads to one
+     number. The board's t and r lines run down through the strip.
+  P3 THE SLIVER (Figure 5), in the strip, when "the identity" is ticked: t moved by dt = 1/32 - larger than life, and
+     labelled so - the sliver v dt added to the area (v's colour); u dt on the rectangle's side (u's) and
+     (t - r) du on its top (plum). The readout's identity row, its three terms in the three colours:
+     v = u + (t - r) du/dt, du/dt measured along the path by central differences - never derived from the identity
+     it is checking.
+  P4 THE TWO LEGS (Figure 6) at the probe: a small right triangle on the tangent, its time leg dt and its place leg
+     v dt, over the "average velocity to r" background, whose colour bands are u's level lines. The readout: d_t u,
+     d_z u, and du/dt by two roads - along the path (P3's) and as d_t u + v d_z u (the JVP's form).
+  P5 THE TWO WIRES (Figures 7 and 8), ticked under "the pairs": for the probe's 13 pairs (R3a's posterior quantiles),
+     each pair's error under each method, as ticks on two short scales beside the probe - iMF's, v - (e - x), its
+     spread sd(e - x | z); MeanFlow's, from 1.11, its spread |A| times wider - and the readout naming A and the ratio:
+     "the jump's stretch here is A: MeanFlow's training noise is A times iMF's". Both scales centred on zero (1.11):
+     the same aim, a wider scatter.
+  THE READOUT, its rows in the field's colours: t, z, r; v (the source's, and the exact one, as today); u; x_hat;
+     du/dt by its two roads; the identity, v beside u + (t - r) du/dt; A; the two spreads. With the network chosen
+     (U6), its number beside each exact one - its v_hat, its u, its foot, its V = u + (t - r) du/dt read from its
+     grids - and the identity's residual V - v: what its loss drives to zero, at this point.
+  THE NETWORK ON THE BOARD (U6): its chord to r (dashed, beside the exact chord), its tangent, its foot; in the
+     strip, its v along the exact path (dashed) and its rectangle (dashed): where its average misses the truth.
+
+### 9.6 The backgrounds (D22)
+
+"Behind the dots" grows from a radio of three into a list of seven, each a field over the board's 64 x 256 cells,
+from the source the dots read where the source has it (counting keeps no average velocity: the exact one then):
+
+    density p_t                     today's
+    velocity v                      today's: warm where paths rise, cool where they sink
+    average velocity u to r         u(z, min(r, t), t): right of the probe's r the average velocity to r, left of it
+                                    v itself (r clamped to the cell's own t - the boundary). Its colour bands are u's
+                                    level lines (P4). Exact: Z from the tables' row at r (`quantileOfRow`); the
+                                    network: its u grid at r (9.7)
+    where it lands, x_hat           x_hat(z, min(r, t), t) = z - t u, coloured by its rank in the drawing (`rankColor`
+                                    of F_0(x_hat)): where each point is headed. At r = 0 every exact path is one
+                                    colour from end to end - the background IS the transport; at r = 1 each cell is
+                                    its own denoiser, E[x | z_t], blurring to the mean's colour at t = 1 - one Euler
+                                    step's blur. Dragging r sweeps the board from one to the other
+    the jump's stretch A            to min(r, t), on a log scale, plum above 3 as the explainer's Figure 7; 1 where
+                                    r is clamped
+    the network's error             |u_network - u_exact| to min(r, t), its brightness weighted by p_t: where the
+                                    network is wrong where mass travels (U6)
+    none
+
+Every background is drawn smooth (D28): each cell with its four corners' colours.
+
+### 9.7 The network - three methods, two outputs (U5 to U8)
+
+THE PANEL's network section gains, under the machine and the shape:
+
+    Training    (o) flow matching    ( ) improved mean flow (iMF)    ( ) original MeanFlow
+    jump share  set by the method - 0, iMF's 0.5, MeanFlow's 0.25 (the papers' shares of r != t) - then free, 0 to 1
+    floor c     log10 from -2 (iMF's code's 0.01) to 4 (the weight all but constant: Adam's step ignores it) - 1.6
+    Output      (o) a velocity    ( ) a landing (x-prediction)
+    loss on     (o) velocities    ( ) landings (DynaFlow+'s) - offered for flow matching with a landing output (D24)
+
+Each is a field of `network.Settings`, so a job's header carries it (S2c); each change starts the network afresh (its
+weights would mean something else), and the learning chart keeps the run before, faint (D25).
+
+THE STEP, by method and output - network.zig recording the kit's step piece by piece (4.8 and 4.9 opened it):
+
+    flow matching, velocity out      S2's step, bit for bit: the rows, the forward, the squared error, the backward,
+                                     the optimiser
+    flow matching, landing out,      DynaFlow+'s: the rows kernel lays the data x as the target, in place of e - x
+      loss on landings               (a target kind, U5); then S2's step - the network's x_hat against x
+    flow matching, landing out,      JiT's: the rows; the forward; `landing_to_velocity` on the output; the squared
+      loss on velocities             error against e - x; `landing_gradient` on the output's gradient; the backward;
+                                     the optimiser
+    iMF (either output)              4.9's recipe (`recordMeanFlowGradient`'s): the rows with the jump share (D18);
+                                     the boundary pass over the jump rows, h = 0 - v_hat (converted when the output
+                                     is a landing); the directions (v_hat, 1, 1); the pass over every row (converted);
+                                     the tangent pass over the jump rows (`dense_along_direction`, `act_tangent`;
+                                     `landing_tangent_to_velocity` when landing); `mean_flow_gradient` - V, its error,
+                                     the weight 1 / (err^2 + c); the output's gradient (converted); the backward; the
+                                     optimiser. With a landing output this is pMF's recipe
+    original MeanFlow                iMF's step with each jump row's direction taken from its own e - x - a packed
+                                     copy of the targets - and no boundary pass. MeanFlow's loss as its paper writes
+                                     it, (u - sg(u_tgt))^2, has the value and the gradient of the V-form loss with
+                                     that direction (the explainer's Eq. 9 and 10): one kernel serves both, the
+                                     direction's source a `Params` word (U5)
+
+THE GRIDS READ BACK, each in chunks, in turn (4.8's way):
+
+    the v grid           (z, t, 0) on the 64 step rows x 256 - today's, for every method
+    the u grid at r      (z, t, t - r) on the rows right of the probe's r - when a mean flow trains and the probe or a
+                         background reads it; left of r the v grid stands in (the clamp)
+    the jumps' grid      (z, t_k, 1/K) on K rows x 256 - the sampler's K, for the dots' jumps (4.8)
+    R8's jumps' grids    (z, t_k, 1/K) on K rows x 256 for every K: 127 x 256 rows, eight chunks - read at most
+                         twice a second; R8's 512 quantile starts cross them on the host (S3c's `StepField`)
+    the triangle's cells U9's: 136 cells x 64 places, three chunks
+
+Every chunk is converted to velocities on the machine before it is read back (`landing_to_velocity` on the field
+application's output when the network outputs landings), so the page's copies of the network's field hold velocities
+whatever the output, and nothing behind network.zig's door changes. On the CPU the grids fill more slowly; the
+workings line says how many chunks of each are fresh.
+
+### 9.8 What learning shows
+
+THE LEARNING CHART (U1, D25), against seconds, on log axes: the field's gap - the network's v against the exact v,
+RMS weighted by p_t (`network.fieldGap`), deterministic - and W1 of 512 quantile starts carried K steps of the
+sampler's choice through the network's field (S3c's measure: Euler on v, or jumps on u), the number the bins will
+show without the ring's noise. The loss is a number under it, with its floor where it has one: 1.7's for flow
+matching; under a mean flow, 1.11's average of Var(e - x | z) over the rows' time law when c is large; none when c is
+small, where the weighted loss is another quantity. When a setting starts the network afresh, the previous run's
+lines stay, faint, labelled with its method and output - a switch is a comparison.
+
+R8 (S3c; its flow matching half in U2, its mean flow line in U6, U7's and U8's lines): W1 against K = 1 .. 64 on a
+log2 axis, a line a field - Euler on the exact v; Euler on the network's v; jumps on the network's u (its method and
+output in the legend); the previous run faint. Section 5's S3c text stands.
+
+THE CUMULATIVE GAP (U2), under "How well they landed": F_landed(x) - F_drawn(x) across the board's x, from the ring's
+4,096 landings - zero for a perfect field, its area W1. Mass in the wrong bump shows as a plateau between the bumps,
+the misplaced share high: 1.6's lean in one line; one Euler step's pile at the mean shows as a step there.
+
+THE JUMPS' TRIANGLE (U9): the plane of (r, t), r <= t, in 16ths - each cell the RMS of the network's u against the
+exact u over 64 places at p_t's quantiles, z_i = F_t^-1((i - 1/2) / 64), so the error counts where mass is; over it,
+as contours, the density of the rows' (r, t) - iMF's ordered logit-normal pair, the flow rows on the diagonal. Where
+training draws its rows and where the network is still wrong, read together. The diagonal is flow matching (r = t);
+the corner (r, t) = (0, 1) is the one jump from noise to data.
+THE BATCH ON THE BOARD (U9): the last step's first 64 rows, read back with the chunk (D29), drawn faint - a flow row a
+dot at (t, z_t), a jump row a short bracket from t to r at the height z_t: what the network was shown last.
+
+### 9.9 The page's surfaces
+
+THE PANEL (D26): a fixed RESULT AREA at its top, above the scrolling controls - the map (e across, x up, the ring's
+dots and the transport curve), a square of half the panel's width, moved there from the panel's bottom, and beside it
+W1 and its floor, the map's gap and, under a mean flow, the one-jump W1. On the phone it sits under the board. Under
+it the sections, as collapsing headers in iMF's order: your drawing; the field; the network (machine, shape, method,
+output); the sampler; the probe (its readout; its boxes: the pairs, the two wires, the identity); behind the dots;
+how well they landed (R8, the cumulative gap); learning (the chart, the triangle); the workings.
+THE STRIP (D21): under the board, a sixth of its height, while the probe is on.
+THE SMOOTH BACKGROUND (D28): each cell drawn with its four corners' colours (`addRectFilledMultiColor`), the grid's
+points at the corners, so the 64 rows shade into each other; the counted field's empty cells stay empty.
+THE START (D27): the page trains on the CPU from its first frame, as now, and takes the GPU by itself the first time
+its pipelines are made - unless the visitor has chosen a machine; the CPU's field chunks are one step row (256 grid
+rows), so a job carries several steps. The GPU's speed is measured in U1 and its steps a batch raised where the
+field's chunk is not the limit: zimrnum_fit's GPU trains about 1,000 steps a second; this page's read 152 at one step
+a batch on Dec 9 (r2b_net_3600.png).
+PRESETS (D31): the explainer's three bumps - weights 0.32, 0.22 and 0.46 at -1.7, -0.55 and 1.35, widths 0.22, 0.16
+and 0.30 - beside two bumps and N(0, 1), so that the page's numbers can be laid beside the explainer's own.
+THE TOUR (U10, D30): a "Tour" button at the guide's head - nine stops in iMF's order, each a paragraph and a "Next",
+each setting the board (the probe, r, the background, the sampler, the method, the boxes): (1) the pairs and their
+average; (2) one Euler step lands on the mean; (3) the chord: one jump lands; (4) the chord shrinks to the tangent:
+the boundary; (5) an average is an area; (6) the identity is a sliver; (7) which way to differentiate: the two wires;
+(8) train it - iMF against MeanFlow; (9) predict the landing - x-prediction, r swept from t to 0. The visitor may play
+at any stop; "Next" sets the next stop's board. Each stop names the explainer's figure it draws.
+
+### 9.10 Stages - each one or two turns, each ending green, each on Simon's go
+
+  U1 THE PAGE MADE LEGIBLE (zimrnum_flow.zig, particles.zig, network.zig, kernels.zig - the page's own files): the
+     result area with the map; S3c's deterministic W1 measure (particles.zig: 512 quantile starts through a
+     `StepField`); the learning chart (the field's gap, W1 at the sampler's K, log axes, the run before faint); the
+     smooth background; the CPU's 256-row chunks and the start's hand-over to the GPU; the GPU's speed measured.
+     CHECKS: S3c's - at K = 1 on the exact v, W1 equal to the drawing's mean absolute deviation from the mixture's
+     closed form (S3c's); seen to fail with the rows one step off. The job with 256-row chunks against the trainer on
+     the twin, bit for bit (kernels_tests.zig's two, again). Headless: the CPU's first jobs, the GPU's first batch
+     carrying the CPU's state - G9's chart with no jump at the hand-over.
+  U2 R8 AND THE CUMULATIVE GAP (particles.zig, the page): R8 with its exact and network Euler lines; the cumulative
+     gap. CHECKS: S3c's (the exact jumps' W1 at every K within the grid's resolution; Euler on the exact v falling
+     from K = 1 to 64 on two bumps, its numbers measured once, a bar); the cumulative gap's integral, on a fine grid
+     of 2^16 places, against 4.7's W1 from the sorted landings, two roads, 1e-3 (4.7 discretises at the landings'
+     midpoints: an error of about one over the ring's 4,096).
+  U3 THE PROBE GROWN, ON THE EXACT FIELD (exact.zig, target.zig, the page): P1 to P4; the backgrounds u to r, where
+     it lands, and the stretch; the three bumps preset. exact.zig gains `averageVelocity(mixture, place, r, t)` (Z by
+     bisection on F_r's closed form, any r), the path's place at any tau, `jumpStretch`, `labelSpread`.
+     CHECKS: (a) u against RK4 through the exact v from (t, z) back to r, at 30 points across the board, 1e-4 - R3a's
+     chord check with r freed; (b) the boundary: u at r = t - 1e-4 within 1e-3 of v; (c) the area: the trapezoid of v
+     along the closed-form path, 2,000 points, against (t - r) u, 1e-4; (d) the identity: v against
+     u + (t - r) du/dt, du/dt by central differences along the path, 1e-3 - and du/dt as d_t u + v d_z u (central
+     differences in t and in z) against it, 1e-3; (e) the foot: at r = t, z - t v against `pairsThrough`'s posterior
+     mean (the shares times the atoms' posterior means), 1e-9; at r = 0 against `landingOfRank`, 1e-6; (f) the
+     stretch, p_t(z) / p_r(Z), against a central difference of Z in z, 1e-4; (g) the three bumps: v, u and
+     (t - r) du/dt at the explainer's default point (t = 1, r = 0, z = 0.55) and at two more, against the
+     explainer's own readout, read once in a browser and written into the check with its source - its RK4 on its own
+     closed form - within 5e-3 (the page's atoms widen each bump's spread by under 0.5%: sigma_d = 8/511). SEEN TO
+     FAIL: Z read from t's row in place of r's ((a) and (c) fail); du/dt's difference taken on one side only ((d)).
+     The probe's bisections per frame (about ten, 50 halvings over 512 atoms) measured against G16; past 2 ms, the
+     probe reads the tables' rows instead.
+  U4 THE TWO WIRES, ON THE EXACT FIELD (exact.zig, the page): P5's scales and readout. CHECKS: Var(e - x | z) from
+     the posterior, weighted by p_t and averaged over the rows, against `lossFloor` (1.7's other road), 1e-3; the
+     mean of MeanFlow's errors over 10,000 pairs drawn from the posterior at a point (its d_t u and d_z u by central
+     differences of `averageVelocity`) within three standard errors of zero - its aim unbiased, from drawn pairs, not
+     from 1.11's algebra. (The two scales' spreads stand in the ratio |A| by construction: that is drawn, not
+     checked.) SEEN TO FAIL: the stretch inverted, p_r(Z) / p_t(z) - U3's (f) and the readout's ratio both wrong.
+  U5 THE KIT's PIECES (= S3a, with x-prediction's kernels; zn_mlp.zig, zn_mlp_kernels.zig, kit_mlp.zig). It waits
+     for a quiet moment in the kit by the files' times - today they carry the numeric-conversion sweep's uncommitted
+     edits (cast_helpers_plan.md) - and is told to the DynaFlow+ session first: its device learner will need the same
+     conversions, and these are DynaFlow+'s own formula. S3a-i as section 5 has it (`act_tangent`, `flow_time_column`,
+     `line_flow_rows`' jump rows, `recordOptimizerStep` public); three kernels more at the end of
+     zn_mlp_kernels.zig, so that no kernel's index moves, in the kit's convention: `landing_to_velocity` (in place on
+     an output region, u_kit = (x_hat - z) / max(1 - s, 1/64)), `landing_tangent_to_velocity` (u' from x_hat', v_hat
+     and u, 1.12), `landing_gradient` (dL/dx_hat = dL/du_kit / max(1 - s, 1/64)); `line_flow_rows`' target kind
+     (x - e, today's, or the data x); `mean_flow_tangent_rows`' direction source (the boundary pass's, today's, or
+     the row's own x - e) - each a word of `Params`, 0 the robot's behaviour bit for bit. CHECKS: S3a's (section
+     5); the three conversions on the twin against the host's formula in f64; `landing_tangent_to_velocity` against
+     a central difference of the converted forward (`forwardHost` in f64 - an independent derivative);
+     `landing_gradient` against a central difference of the converted loss; the robot's mean flow checks unchanged
+     with every new word 0; vk-host-test, the three kernels on the device against the twin. Each seen to fail by its
+     own line.
+  U6 THE MEAN FLOW LEARNED (= S3b, with S3c's mean flow line; network.zig, kernels.zig, the page): iMF's step (9.7);
+     the u grid at r and the jumps' grid; the method, the jump share and c on the panel; the network on the probe
+     and in the strip; the network's error background; R8's jumps line; the one-jump W1 in the learning chart; 1.6's
+     lean looked at with c and the cumulative gap. CHECKS: S3b's (section 5: a share of 0 against S2's step, bit for
+     bit; the job against the trainer on the twin with the share on; the toggle with the share on; the learned jumps
+     against the exact ones under a bar set from a run); the page's mean flow on a Gaussian target learning
+     u(e, 0, 1) toward e - T(e) (the slow tier, its bar from the first run).
+  U7 x-PREDICTION (network.zig, kernels.zig, the page): the output and the loss switches (9.7) for flow matching and
+     iMF; the network's foot on the probe; the chart's and R8's lines labelled by output; P-B measured. CHECKS: a
+     landing network on a Gaussian target N(mu, s^2) learning x_hat(z, t) toward its closed form,
+     E[x | z_t] = mu + (1 - t) s^2 (z - (1 - t) mu) / ((1 - t)^2 s^2 + t^2) (the slow tier, a bar from a run); at the
+     same weights, DynaFlow+'s loss per row (the data as the target, no conversion) against t^2 times JiT's (the
+     converted rows), two code paths, 1e-5; the job against the trainer on the twin with each output.
+  U8 THE ORIGINAL MEANFLOW (network.zig, the page): the third method; P-A measured - each method's loss beside its
+     one-jump W1, the run before faint. CHECKS: with the targets as the direction's source, the jump rows' tangent
+     directions on the twin equal each row's own x - e, read back, and no boundary pass recorded; MeanFlow's step
+     against a host f64 reference of its loss's gradient at the outputs.
+  U9 THE JUMPS' TRIANGLE AND THE BATCH ON THE BOARD (the page, network.zig): 9.8's two. CHECKS: the triangle's exact
+     u at its cells against `averageVelocity`; the read-back rows' (r, t), gathered over many steps, against the
+     closed-form density of two ordered logit-normal draws (`meanFlowRow`'s law) by chi-squared at 1%.
+  U10 THE TOUR AND S4 (the page, the card, the docs): the nine stops; the guide rewritten for the mean flow; S4's
+     polish - the phone (G7: the strip, the result area and the r handle under a finger), the card's text, the
+     catalog row, the readme, the launcher. CHECKS: every stop's settings among the panel's own values (the tour a
+     pure function, checked over its stops); the phone's screenshots, Simon's.
+
+U1 to U4 touch the page's files alone and may go while the kit has other writers; U5 waits for the kit's quiet moment;
+U6 needs U5; U7, U8 and U9 need U6; U10 comes last. Sizes, roughly, in lines with their checks: U1 300, U2 200,
+U3 500, U4 200, U5 300, U6 600, U7 300, U8 120, U9 300, U10 300. THE GATE of each stage is written into it when it
+starts (zimrnum_fit's rule), from S3 AS IT STANDS's (section 5); by day each check of new code is a minute or two, one
+filtered test and its mutation; the learning checks (the slow tier) and the whole gate at commit time.
+
+### 9.11 Decisions (Claude's, Dec 19, on Simon's "take the decision")
+
+D17 SCOPE AND ORDER.
+  (a) S3 as written first, then the pictures: the learned mean flow sooner. But the kit's files carry another
+      session's edits today, and the pictures that explain the mean flow would wait behind kernel work.
+  (b) THE PAGE's OWN STAGES FIRST (U1 to U4), S3 folded in as U5 and U6, then x-prediction, MeanFlow, the triangle,
+      the tour. CHOSEN: every picture of the mean flow is drawn first from the exact field, where it is checked
+      against closed forms, so the network's version arrives on a board that already shows what it should look like;
+      and the first four stages need no kit edit.
+D18 THE ROWS' TIMES (S3b's first question, open since Dec 9).
+  (a) every row from iMF's law, as the robot's: faithful; but a share of 0 is then not S2's flow matching, and 1.7's
+      floor no longer describes the chart.
+  (b) THE JUMP ROWS FROM `meanFlowRow`'s ORDERED LOGIT-NORMAL PAIR, THE FLOW ROWS FROM S2's UNIFORM t. CHOSEN: a share
+      of 0 is S2 bit for bit (a check, and the page's flow matching stays one thing), the flow rows keep 1.7's floor,
+      and the jump rows are iMF's. The time law as a knob (section 3's M4) stays later.
+D19 WHERE v_hat COMES FROM (robotgpu_plan.md's open "whether the page's network gets a v output of its own").
+  (a) THE BOUNDARY PASS, u(z, t, t): iMF's Algorithm 1 and the robot's kernels as they are. CHOSEN.
+  (b) iMF's auxiliary v head (5.68 against 5.97 FID in iMF's ablation; the robot's B691, not built): later, the
+      robot's first, so that the page keeps running the robot's own mean flow (D9).
+D20 THE PROBE's r: a handle on the path, snapped to the board's 64ths, default 0 - a continuous r would ask a row of
+    the tables every frame and a grid of the network it cannot read in time; and the chord's foot always drawn, since
+    x_hat = z - t u is a fact of every field, not of x-prediction alone.
+D21 THE STRIP UNDER THE BOARD, on its time axis - against a plot in the panel: aligned, the r and t lines run through
+    both and Figure 4's two plots become one picture; the panel has no room.
+D22 THE BACKGROUNDS: one list of seven (9.6), r clamped to each cell's own t - so that the r handle sweeps the whole
+    board between the denoiser (r = 1) and the transport (r = 0), and no cell is ever undefined.
+D23 THE TWO WIRES twice: at the probe on the exact field (U4) and as a training method (U8) - section 7's M3
+    promoted. iMF's first finding is the paper's core, and the page can show it both as noise at a point and as a
+    loss that does not fall.
+D24 x-PREDICTION (Simon's ask).
+  (a) a landing output for flow matching alone, with DynaFlow+'s loss: the smallest; but pMF's x-prediction for a
+      mean flow is left out, and the foot has no network to show.
+  (b) THE OUTPUT A SWITCH FOR EVERY METHOD; THE LOSS ON VELOCITIES (JiT, pMF) OR, FOR FLOW MATCHING, ON LANDINGS
+      (DynaFlow+). CHOSEN: three published recipes on one page - DynaFlow+ (a landing out, the loss on landings), JiT
+      (a landing out, the loss on velocities), pMF (a mean flow, a landing out, the loss on velocities). The fourth
+      combination, a velocity out with the loss on landings, is no published method and needs a weighted squared
+      error the kit lacks. The division floored at 1/64 (1.12); the conversions as kit kernels in the kit's
+      convention - DynaFlow+'s own formula - behind words that leave the robot's behaviour bit for bit; the field's
+      chunks converted on the machine, so the page reads velocities as today.
+  (c) also the loss on landings for a mean flow: one more word in `mean_flow_gradient` (the error scaled before the
+      weight); no paper does it. Later.
+D25 THE LEARNING CHART: the field's gap and W1 at the sampler's K on log axes, the loss a number, the run before
+    faint - against keeping the loss chart, which reads 1.937 over 1.907 and shows nothing after a second.
+D26 THE PANEL: a fixed result area holding the map at its top, the sections collapsing headers in iMF's order -
+    against tabs, which hide the result while a control is used.
+D27 THE START: the CPU first, the GPU by itself once its pipelines are made, unless the visitor chose; the CPU's
+    chunks one step row. D8 stands - both machines and the toggle; only what a first visitor meets changes.
+D28 THE SMOOTH BACKGROUND by corner colours - no texture; section 7's texture stays for the phone, if it needs one.
+D29 THE TRIANGLE's ROWS read back with the chunk (64 rows of 3 numbers), not drawn again on the host: a host copy of
+    the kernel's draws would be a second definition of them (claude.md: a transcription drifts).
+D30 THE TOUR: nine stops in iMF's order, a pure function of the stop.
+D31 THE EXPLAINER's THREE BUMPS, a preset and a check: two implementations of one toy - the explainer's RK4 on its
+    closed form, the page's tables on its atoms - must agree.
+D32 LEFT FOR LATER: 9.12's list.
+
+### 9.12 Left out of Revision 2, and why
+
+  - GUIDANCE (the explainer's Figures 9 to 11; section 3's X3): one drawing is one class. Guidance needs two drawn
+    classes, a class column and iMF's columns for its gain and interval - a revision of its own, after the robot's
+    KM3 has been measured.
+  - iMF's auxiliary v head (D19); the loss on landings for a mean flow (D24 (c)); the rows' time law as a knob (M4);
+    iMF's condition tokens and its ImageNet tables - nothing to see in one dimension.
+  - THE SHORTCUT beside the mean flow (F7), and consistency training as a method of its own - 1.12 shows its
+    principle at r = 0.
+  - From the Dec 19 discussion, flow matching's own, strong but not about the mean flow: memorisation (X1 - a finite
+    training set, whose exact field lands every dot on a training point: does the network?), the stochastic sampler
+    (section 3's S4 - the score is -(z + (1 - t) v) / t, from v, so every source can run it), minibatch OT's batch
+    size (C3) with a straightness number.
+
+
+## 10. Journal
 
 - Dec 6 - v1 draft, after what section "WHAT WAS READ" lists. Found: the kit already has iMF (Track K's KM2, its
   kernels and recording) and the tangent pass for the skip network (KM1); the tangent for the dense MLP was deferred
@@ -1604,3 +2131,70 @@ the posterior's.
   mean absolute deviation in closed form; the exact jumps at the grid's resolution). Revised: G5, R8 in section 3,
   S3's stage line and S3 AS IT STANDS, D16 in section 6, section 7's list. Nothing written in code: S3 starts once
   the 30-hour run has freed the laptop; S3c's flow matching lines need neither S3a nor S3b, so it may go first.
+- Dec 19 - REVISION 2 WRITTEN (section 9), on Simon's ask after a discussion of the page ("Look at the flowmatching
+  visualization example. I think the plan still has items to do, for improved mean flow visualisation and other
+  things. Investigate, discuss how to make this demo better"; then "Yes, write it up as Revision 2, and take the
+  decision. Make it complete and understandable. The goal is to get the best improved mean flow algo visualisation
+  possible. I am also considering having a x1 prediction mode, like what we are doing with dynaflow+"). READ FOR IT:
+  this plan whole; the page's code by its functions (`drawPanel`, `drawMap`, `drawSampler`, `drawLossChart`,
+  `drawReadouts`), network.zig's head and `Settings`, exact.zig's `answerAt`, `Tables`' jumps and the pure files'
+  declarations; the Dec 9 screenshots (r3a_start, r3b_euler_1, r2b_net_3600, r2a_velocity, s2c2_flip_5_cpu); the
+  kit's iMF as built (robotgpu_plan_v7.md's KM, 1068-1160, and B690 to B693); DynaFlow+'s x-prediction
+  (dynaflow_plan.md:111, `zn.xPredictionStep`); Simon's explainer "Improved Mean Flows explained" whole (its Figures 1
+  to 13, its toy's numbers); pMF's definition of its denoised field, x = z - t u, confirmed against its arXiv page
+  (2601.22158). The kit's mean flow kernels found where 4.9 and S3 AS IT STANDS cite them (`mean_flow_boundary`,
+  `mean_flow_tangent_rows`, `mean_flow_gradient`, `line_flow_rows`, `recordOptimizerStep` still private). Nothing
+  built or run: the thirteenth night's run held the laptop until about 8:35, and the numeric-conversion session's
+  uncommitted edits sit in this page's files and in zn_mlp.zig and kit_mlp.zig - which is why U1 to U4 come first,
+  and why U5 waits for the kit's quiet moment. Next: U1, on Simon's go.
+- Dec 19, 09:30 - U1 WRITTEN AND CHECKED (Simon: "Proceed"; the conversion session told first, and its renames kept in
+  this page's files). particles.zig: S3c's MEASURE - `measure_start_count` (512), `noiseQuantile` (Phi^-1 by
+  bisection), `measureStarts`, `distanceAfterSteps` (the starts carried through a `StepField`'s K steps by the dots'
+  own step, sorted, then 4.7's W1). zimrnum_flow.zig: THE LEARNING CHART in place of the loss chart -
+  `NetworkMeasures`, `measureTheNetwork` (the field's gap and W1 at the sampler's K, Euler through the network's grid),
+  `recordChartPoint` (once the field is whole and the exact rows fresh; zimrnum_fit's stride), `markSwitch`,
+  `startTheChartAfresh` (the run before kept faint; each run's seconds from its own start), `drawLearningChart` (orange
+  gap, sky W1, grey run before, violet switches; no legend inside - wherever it sat it covered a line - the readout's
+  coloured numbers name the lines); the loss a number. THE RESULT AREA - `Layout.results_position`, `resultsHeight`,
+  `drawResults`, `drawResultNumbers`, `atNumberColumn`, `drawResultsWindow`: a window of its own above the panel when
+  wide, the panel's first rows on a phone. Not a child window: the ui's touch-pan lives in a window's begin and a
+  child would not scroll under a finger; and the ui's group keeps no indent, so the numbers' column is placed by the
+  cursor. THE SMOOTH BACKGROUND - `backgroundEdgeRow` (the t = 0 row the exact answer's own, the last step row's for
+  the counts and the network), `drawBackgroundCells` by `addRectFilledMultiColor`. THE CPU's CHUNK -
+  `network.cpu_chunk_rows` (one step row), `Trainer.init`'s `most_rows`, the job's trainer on it; the page counts the
+  grid's rows landed (`grid_rows_landed`, either machine's chunks), and the hand-over maps the next chunk through its
+  first grid row. THE START's HAND-OVER - `start_hand_over_is_due`, `takeTheGpuOnceReady`; a click on either machine
+  stops it. FOUND AND FIXED: natively the GPU's batch never grew past one step - zimrnum_fit's native rule grows it
+  only while every frame is under 12.5 ms, and a 60 Hz display's are 16.7 ms apart (the Dec 8 note blamed the
+  script's clock; a window is the same). `steerStepsPerBatch` now grows on the batch's return within two frames on
+  every platform; a late frame still halves it.
+  CHECKED: lint on the page's seven files (each alone, `-Dlint-files`; no tree-wide lint-fix); `test-zimrnum-flow`,
+  `-network`, `-learning`, `-job`: 29 of 29, two new - the measure at one Euler step against the drawing's mean
+  absolute deviation from the atoms' closed form (two bumps, 4e-3: the gap's leap of 3.3 over one rank's cell; the
+  Gaussian against s sqrt(2 / pi), 1e-3) and under four exact jumps under 4e-3. SEEN TO FAIL: the measure carrying one
+  step fewer - 0 of 2. The job checks with the CPU's one-row chunk, bit for bit. The native page; headless on the RTX
+  5060 under validation, 0 errors, 0 warnings (u1_*.png): the GPU taken by itself at the start, 635 steps a second at
+  32 a batch (Dec 9: 152 to 196 at one); kept on the CPU by a click, 39 to 49 steps a second at 2 a job (22 at one);
+  after a fresh start the run before faint under the new one; on the GPU the field's gap 0.096 and W1 at 64 steps
+  0.027 (the exact field's dots 0.023, true samples 0.025); the velocity background smooth. The web build green
+  (`zbuild zimrnum-flow -Dplatform=web -Dmode=release`); in the browser pane it loads, no console message, but the
+  pane was hidden (this session in no window) and its frames did not run: the live web look is Simon's.
+  Next: U2, R8 and the cumulative gap.
+- Dec 19, 09:40 - U2 WRITTEN AND CHECKED. particles.zig: `Readout.cumulative_gaps` and `cumulativeGap` (F_landed -
+  F_drawn at given places, a walk over the sorted landings), `step_choice_count`, `exactDistancesOverSteps` (R8 for
+  the exact field - the field from the pairing's tables, the drawing from the independent ones, whose t = 0 row is the
+  drawing's own; the sorted pairing's is made from lines). zimrnum_flow.zig: `LearnedSource`,
+  `learnedDistancesOverSteps`, `refreshR8` (twice a second once the exact rows are fresh; its cost on the workings
+  line), `drawR8` under the sampler (log W1 against K on a log2 axis: exact white on top, the counts green, the
+  network orange once its field is whole; the sampler's K a grey line; the line's names in colour above it, no legend
+  inside), `drawCumulativeGap` under the map in the result area (its height grows by the plot; the map's share 0.45).
+  MEASURED ONCE (two bumps, the exact field, Dec 19): Euler's W1 at K = 1 .. 64 is 1.387, 0.523, 0.241, 0.121, 0.061,
+  0.032, 0.017 - halved by each doubling past the first, as a first-order method's; the exact jumps' 0.0069 at most.
+  CHECKED: lint on the page's files; `test-zimrnum-flow` and its siblings, 34 of 34, two new - R8 on the exact field
+  (from K = 2 each K's W1 within [0.4, 0.6] of the one before; every exact jump's under 1e-2) and the cumulative gap of
+  the drawing's quantiles moved up by d = 0.05 (never above one landing's share; its area d within 2e-3: W1 by a
+  second road). SEEN TO FAIL: the gap's sign turned (1 of 1 failed), R8 ignoring the jump choice (1 of 1 failed).
+  Headless under validation, 0 errors, 0 warnings (u2_r8.png): the counts' line lies on the exact one; the network's
+  falls with it to K = 8, then levels at about 0.04 - the learned field's own error, which more steps cannot remove;
+  the cumulative gap of the exact field's landings within the ring's scatter of zero. The native and web builds green.
+  Next: U3, the probe grown on the exact field.

@@ -12,7 +12,7 @@ const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 const c = z.colors;
 
@@ -131,7 +131,7 @@ fn update(f: *z.Frame, state: *State) void {
             .{ i, id, p[0], p[1] },
         ) catch "";
         f.gl.text(
-            .{ col1_x, col_y + 48 + float(i) * 18 },
+            .{ col1_x, col_y + 48 + _f32(i) * 18 },
             txt,
             .{ .size = 14, .color = c.slate_200, .font = &state.font },
         );
@@ -164,9 +164,9 @@ fn update(f: *z.Frame, state: *State) void {
         var n: usize = 0;
         while (n < state.log[j].len and state.log[j][n] != 0) : (n += 1) {}
         const line: []const u8 = state.log[j][0..n];
-        const fade: u8 = @trunc(255.0 * (1.0 - float(j) / float(state.log.len)));
+        const fade: u8 = @trunc(255.0 * (1.0 - _f32(j) / _f32(state.log.len)));
         const col: Color = .{ .r = fade, .g = fade, .b = fade, .a = 255 };
-        f.gl.text(.{ col3_x, col_y + 24 + float(j) * 14 }, line, .{ .size = 12, .color = col, .font = &state.font });
+        f.gl.text(.{ col3_x, col_y + 24 + _f32(j) * 14 }, line, .{ .size = 12, .color = col, .font = &state.font });
     }
 
     // Numbered touch circles following each finger.

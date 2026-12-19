@@ -34,7 +34,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const sinTurns = zm.sinTurns;
 const cosTurns = zm.cosTurns;
 const length = zm.length;
@@ -552,7 +552,7 @@ const Layout = struct {
     /// `scale`. Angles are in turns: place `k` is `k / 7` of a turn round from the figure's rotation. The screen's y
     /// grows downward, so the top is -y.
     fn pointAtPlace(layout: Layout, circle_place: u8, scale: f32) Vec2 {
-        const angle_turns: f32 = layout.rotation_turns + float(circle_place) / 7;
+        const angle_turns: f32 = layout.rotation_turns + _f32(circle_place) / 7;
         const direction: Vec2 = .{ sinTurns(angle_turns), -cosTurns(angle_turns) };
         const radii: Vec2 = layout.note_ellipse_radii * splat2(scale);
         return layout.centre + direction * radii;
@@ -888,7 +888,7 @@ fn drawZigzag(
     const corner_count: usize = @floor(zigzag_length / half_wavelength);
     var previous_point: Vec2 = start;
     for (0..corner_count) |corner_index| {
-        const distance_along: f32 = half_wavelength / 2 + float(corner_index) * half_wavelength;
+        const distance_along: f32 = half_wavelength / 2 + _f32(corner_index) * half_wavelength;
         const side: f32 = if (corner_index % 2 == 0) amplitude else -amplitude;
         const corner: Vec2 = start + along * splat2(distance_along) + across * splat2(side);
         f.gl.line(previous_point, corner, .{ .color = color, .thickness = thickness });

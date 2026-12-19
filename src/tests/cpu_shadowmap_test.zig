@@ -22,12 +22,13 @@ const autoConnect = @import("../shader_connect.zig").autoConnect;
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const Mat = zm.Mat;
-const float = zm.float;
+const _f32 = zm._f32;
 const floori = zm.floori;
 const normalize = zm.normalize;
 const mulMat = zm.mulMat;
 const splat = zm.splat;
 const splat3 = zm.splat3;
+const _usize = zm._usize;
 const expect = std.testing.expect;
 
 // ---------------------------------------------------------------------------
@@ -104,8 +105,8 @@ const ShadowRef = struct {
         }
         const w_i: i32 = @intCast(self.w);
         const h_i: i32 = @intCast(self.h);
-        var x: i32 = @floor(uu * float(self.w));
-        var y: i32 = @floor(vv * float(self.h));
+        var x: i32 = @floor(uu * _f32(self.w));
+        var y: i32 = @floor(vv * _f32(self.h));
         if (x >= w_i) {
             x = w_i - 1;
         }
@@ -118,8 +119,8 @@ const ShadowRef = struct {
         if (y < 0) {
             y = 0;
         }
-        const idx: usize = (@as(usize, @intCast(y)) * self.w + @as(usize, @intCast(x))) * 4;
-        return float(self.pixels[idx]) / 255.0;
+        const idx: usize = (_usize(y) * self.w + _usize(x)) * 4;
+        return _f32(self.pixels[idx]) / 255.0;
     }
 };
 
@@ -180,7 +181,7 @@ fn fillLitAttrs(vid: u32, io: *LitVs.Io) void {
 }
 
 fn luminance(c: [4]u8) f32 {
-    return 0.299 * float(c[0]) + 0.587 * float(c[1]) + 0.114 * float(c[2]);
+    return 0.299 * _f32(c[0]) + 0.587 * _f32(c[1]) + 0.114 * _f32(c[2]);
 }
 
 /// Project a world point through `vp` to integer pixel coords using the SAME
@@ -191,9 +192,9 @@ fn projectToPixel(vp: Mat, p: Vec3, comptime W: usize, comptime H: usize) ?[2]us
         return null;
     }
     const inv_w: f32 = 1.0 / clip[3];
-    const sx: f32 = (clip[0] * inv_w + 1.0) * 0.5 * float(W);
-    const sy: f32 = (1.0 - (clip[1] * inv_w + 1.0) * 0.5) * float(H);
-    if (sx < 0 or sy < 0 or sx >= float(W) or sy >= float(H)) {
+    const sx: f32 = (clip[0] * inv_w + 1.0) * 0.5 * _f32(W);
+    const sy: f32 = (1.0 - (clip[1] * inv_w + 1.0) * 0.5) * _f32(H);
+    if (sx < 0 or sy < 0 or sx >= _f32(W) or sy >= _f32(H)) {
         return null;
     }
     return .{ floori(usize, sx), floori(usize, sy) };
@@ -256,7 +257,7 @@ test "cpu two-pass shadow map: occluder casts a visible ground shadow" {
     const H: usize = 120;
     const cam_eye: Vec = .{ 3.0, 3.0, 3.6, 1 };
     const cam_view: Mat = zm.lookAtRh(cam_eye, .{ 0, 0.3, 0, 1 }, .{ 0, 1, 0, 0 });
-    const cam_proj: Mat = zm.perspectiveFovRh(0.9, float(W) / float(H), 0.1, 100.0);
+    const cam_proj: Mat = zm.perspectiveFovRh(0.9, _f32(W) / _f32(H), 0.1, 100.0);
     const cam_vp: Mat = mulMat(cam_proj, cam_view);
 
     // ---- Pass 2: lit + shadow-sampled into the framebuffer. ----

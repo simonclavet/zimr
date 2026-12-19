@@ -16,8 +16,8 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const clamp = zm.clamp;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -79,7 +79,7 @@ fn juliaPixel(zx0: f32, zy0: f32, cx: f32, cy: f32, hue_offset: f32) [4]u8 {
 
     const mag2: f32 = zx2 + zy2;
     const log_mag: f32 = 0.5 * @log(mag2);
-    const nu: f32 = float(iter) + 1.0 - @log2(log_mag);
+    const nu: f32 = _f32(iter) + 1.0 - @log2(log_mag);
     const t: f32 = nu * 0.04;
 
     // Each cell gets a slightly shifted palette so they're
@@ -113,8 +113,8 @@ fn renderCell(
     while (dy < cell_h) : (dy += 1) {
         var dx: u32 = 0;
         while (dx < cell_w) : (dx += 1) {
-            const u: f32 = (float(dx) + 0.5) / float(cell_w);
-            const v: f32 = (float(dy) + 0.5) / float(cell_h);
+            const u: f32 = (_f32(dx) + 0.5) / _f32(cell_w);
+            const v: f32 = (_f32(dy) + 0.5) / _f32(cell_h);
             const zx0: f32 = (u - 0.5) * case.view_w;
             const zy0: f32 = (0.5 - v) * view_h;
             const rgba: [4]u8 = juliaPixel(zx0, zy0, case.cx, case.cy, hue_offset);
@@ -147,7 +147,7 @@ pub fn main() !void {
     renderCell(buf, 0, cell_h, cases[2], 0.50);
     renderCell(buf, cell_w, cell_h, cases[3], 0.75);
     const t1: i128 = monotonicNs();
-    const ms: f64 = float64(t1 - t0) / 1_000_000.0;
+    const ms: f64 = _f64(t1 - t0) / 1_000_000.0;
 
     // Draw a thin black divider between cells so they read as
     // four distinct images rather than one weird unified shape.
@@ -205,16 +205,16 @@ pub fn main() !void {
         \\Output:       {s} ({d} bytes)
         \\
     , .{
-        cell_w,                                        cell_h,
-        cases[0].label,                                cases[0].cx,
-        cases[0].cy,                                   cases[1].label,
-        cases[1].cx,                                   cases[1].cy,
-        cases[2].label,                                cases[2].cx,
-        cases[2].cy,                                   cases[3].label,
-        cases[3].cx,                                   cases[3].cy,
-        total_w,                                       total_h,
-        max_iter,                                      ms,
-        float64(pixels) / (ms / 1000.0) / 1_000_000.0, out_path,
+        cell_w,                                     cell_h,
+        cases[0].label,                             cases[0].cx,
+        cases[0].cy,                                cases[1].label,
+        cases[1].cx,                                cases[1].cy,
+        cases[2].label,                             cases[2].cx,
+        cases[2].cy,                                cases[3].label,
+        cases[3].cx,                                cases[3].cy,
+        total_w,                                    total_h,
+        max_iter,                                   ms,
+        _f64(pixels) / (ms / 1000.0) / 1_000_000.0, out_path,
         png_bytes.len,
     });
 }

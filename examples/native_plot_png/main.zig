@@ -14,7 +14,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const z = @import("zimr");
@@ -59,7 +59,7 @@ pub fn main() !void {
     var envelope: [400]f64 = undefined;
     var signal: [400]f64 = undefined;
     for (0..n) |i| {
-        const t: f64 = float64(i) / float64(n - 1) * 12.0;
+        const t: f64 = _f64(i) / _f64(n - 1) * 12.0;
         xs[i] = t;
         envelope[i] = @exp(-0.25 * t);
         signal[i] = @exp(-0.25 * t) * @cos(3.0 * t);

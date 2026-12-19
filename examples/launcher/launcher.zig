@@ -19,7 +19,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const vec2 = zm.vec2;
@@ -107,7 +107,7 @@ const pill_chevrons_w: f32 = 80;
 fn pillDotSpacing(window_w: f32) f32 {
     const widest_spacing: f32 = 11;
     const edge_margin: f32 = 8;
-    const gaps: f32 = float(n_apps - 1);
+    const gaps: f32 = _f32(n_apps - 1);
     const room_for_dots: f32 = window_w - 2 * edge_margin - pill_chevrons_w;
     const fitted_spacing: f32 = room_for_dots / gaps;
     return @min(widest_spacing, fitted_spacing);
@@ -133,11 +133,11 @@ fn drawPill(
     gl.triangle(vec2(x + w - 18, cy - 7), vec2(x + w - 18, cy + 7), vec2(x + w - 8, cy), .{ .color = white });
 
     // One dot per app between the chevrons, spread over the pill's width; the active one is bright.
-    const spacing: f32 = (w - pill_chevrons_w) / float(n_apps - 1);
+    const spacing: f32 = (w - pill_chevrons_w) / _f32(n_apps - 1);
     const start_x: f32 = x + 44;
     var i: usize = 0;
     while (i < n_apps) : (i += 1) {
-        const dx: f32 = start_x + spacing * float(i);
+        const dx: f32 = start_x + spacing * _f32(i);
         const col: Color = if (i == active)
             white
         else
@@ -153,7 +153,7 @@ fn update(f: *z.Frame, s: *State) void {
     // Switch pill: < [dot per app] >. Centered, raised above the bottom edge so
     // it clears bottom-corner content (insets, logs).
     const spacing: f32 = pillDotSpacing(w);
-    const n_f: f32 = float(n_apps);
+    const n_f: f32 = _f32(n_apps);
     const pill_w: f32 = pill_chevrons_w + spacing * (n_f - 1);
     const pill_h: f32 = 34;
     const px: f32 = (w - pill_w) * 0.5;

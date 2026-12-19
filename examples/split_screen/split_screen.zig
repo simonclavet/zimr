@@ -26,7 +26,7 @@ const zm = @import("zm");
 const Color = zm.Color;
 const Camera3D = zm.Camera3D;
 const Vec = zm.Vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const length3 = zm.length3;
 const pi = zm.pi;
 const pointVec = zm.pointVec;
@@ -84,8 +84,8 @@ fn drawZoneRings(f: *z.Frame, center: Vec, radius: f32, color: Color) void {
     const segs: usize = 28;
     var i: usize = 0;
     while (i < segs) : (i += 1) {
-        const a0: f32 = float(i) / segs * tau;
-        const a1: f32 = float(i + 1) / segs * tau;
+        const a0: f32 = _f32(i) / segs * tau;
+        const a1: f32 = _f32(i + 1) / segs * tau;
         const c0: f32 = @cos(a0) * radius;
         const s0: f32 = @sin(a0) * radius;
         const c1: f32 = @cos(a1) * radius;
@@ -137,8 +137,8 @@ fn renderView(f: *z.Frame, rt: z.RenderTexture, cam: Camera3D) void {
     drawWorld(f);
     z.endMode3D(f.gl);
     if (atmosphereTint(cam.position)) |tint| {
-        const rtw: f32 = float(rt.width);
-        const rth: f32 = float(rt.height);
+        const rtw: f32 = _f32(rt.width);
+        const rth: f32 = _f32(rt.height);
         f.gl.rect(.{ .x = 0, .y = 0, .width = rtw, .height = rth }, .{ .color = tint });
     }
     z.endTextureMode(f.gl);

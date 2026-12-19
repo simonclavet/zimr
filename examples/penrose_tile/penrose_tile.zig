@@ -11,7 +11,7 @@ const common = @import("example_common");
 
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -79,7 +79,7 @@ fn buildStep(s: *State) void {
 fn rebuild(s: *State) void {
     @memcpy(s.production[0..axiom.len], axiom);
     s.prod_len = axiom.len;
-    s.draw_length = 460.0 * (float(s.generations) / float(max_generations));
+    s.draw_length = 460.0 * (_f32(s.generations) / _f32(max_generations));
     var g: i32 = 0;
     while (g < s.generations) : (g += 1) {
         buildStep(s);
@@ -125,11 +125,11 @@ fn drawPenrose(f: *z.Frame, s: *State) void {
                 repeats = 1;
             },
             '+' => {
-                turtle.angle += theta * float(repeats);
+                turtle.angle += theta * _f32(repeats);
                 repeats = 1;
             },
             '-' => {
-                turtle.angle -= theta * float(repeats);
+                turtle.angle -= theta * _f32(repeats);
                 repeats = 1;
             },
             '[' => {

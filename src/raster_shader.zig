@@ -46,12 +46,15 @@ const zm = @import("zm");
 const clamp = zm.clamp;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 const Vec2i = zm.Vec2i;
 const ceili = zm.ceili;
 const floori = zm.floori;
 const roundi = zm.roundi;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 
 /// Rectangle in framebuffer pixels.  Origin top-left, +Y down (matches
 /// raster's natural buffer layout, same as GL's `glReadPixels` and GLSL
@@ -129,8 +132,8 @@ pub fn dispatchFragmentShader(
         return;
     }
 
-    const rect_w_f: f32 = float(rect.w);
-    const rect_h_f: f32 = float(rect.h);
+    const rect_w_f: f32 = _f32(rect.w);
+    const rect_h_f: f32 = _f32(rect.h);
     const fb_w: u32 = @intCast(fb_dims[0]);
 
     var py: i32 = start_y;
@@ -142,11 +145,11 @@ pub fn dispatchFragmentShader(
         // dispatcher and the GPU. (Row 0 is the top of the framebuffer, hence
         // 1 - row/height.) This is the single place the CPU<->GPU UV convention
         // is reconciled; do not add per-demo Y-flips.
-        const v: f32 = 1.0 - float(local_y) / rect_h_f;
+        const v: f32 = 1.0 - _f32(local_y) / rect_h_f;
         var px: i32 = start_x;
         while (px < end_x) : (px += 1) {
             const local_x: i32 = px - rect.x;
-            const u: f32 = float(local_x) / rect_w_f;
+            const u: f32 = _f32(local_x) / rect_w_f;
 
             var io: ShaderModule.Io = base_io;
             io.frag_tex_coord = .{ u, v };
@@ -179,7 +182,7 @@ pub fn dispatchFragmentShader(
                 out_color[2],
                 out_color[3],
             };
-            const idx: u32 = @as(u32, @intCast(py)) * fb_w + @as(u32, @intCast(px));
+            const idx: u32 = _u32(py) * fb_w + _u32(px);
             // For 4-byte-per-pixel formats, writeColor expects `idx`
             // to be the pixel index (it multiplies internally).  For
             // 1-byte formats (grayscale) it expects a byte index.
@@ -437,10 +440,10 @@ const TriCoverage = struct {
     fn weights(self: TriCoverage, px: i32, py: i32) [3]f32 {
         const sx: i64 = @as(i64, px) * subpixel_one + subpixel_half;
         const sy: i64 = @as(i64, py) * subpixel_one + subpixel_half;
-        const inv_area2: f64 = 1.0 / float64(self.area2);
-        const wa: f32 = @floatCast(float64(self.e0.eval(sx, sy)) * inv_area2);
-        const wb: f32 = @floatCast(float64(self.e1.eval(sx, sy)) * inv_area2);
-        const wc: f32 = @floatCast(float64(self.e2.eval(sx, sy)) * inv_area2);
+        const inv_area2: f64 = 1.0 / _f64(self.area2);
+        const wa: f32 = @floatCast(_f64(self.e0.eval(sx, sy)) * inv_area2);
+        const wb: f32 = @floatCast(_f64(self.e1.eval(sx, sy)) * inv_area2);
+        const wc: f32 = @floatCast(_f64(self.e2.eval(sx, sy)) * inv_area2);
         if (self.swapped) {
             return .{ wa, wc, wb };
         }
@@ -589,8 +592,8 @@ pub fn rasterizeTriangles(
     } else undefined;
     const fb_w_i: i32 = fb_dims[0];
     const fb_h_i: i32 = fb_dims[1];
-    const fb_w_f: f32 = float(fb_w_i);
-    const fb_h_f: f32 = float(fb_h_i);
+    const fb_w_f: f32 = _f32(fb_w_i);
+    const fb_h_f: f32 = _f32(fb_h_i);
     const fb_w_u: u32 = @intCast(fb_w_i);
     // Effective scissor/clip rect - full colour-buffer bounds when
     // `.scissor_test` is off (a no-op clamp), the scissor intersect framebuffer
@@ -728,7 +731,7 @@ pub fn rasterizeTriangles(
                     const w1: f32 = bw[1];
                     const w2: f32 = bw[2];
 
-                    const pixel_index: u32 = @as(u32, @intCast(py)) * fb_w_u + @as(u32, @intCast(px));
+                    const pixel_index: u32 = _u32(py) * fb_w_u + _u32(px);
 
                     // Early-z: test (and, for opaque passes, write) BEFORE the
                     // varying interpolation and the FS call. `.less` + clip
@@ -890,8 +893,8 @@ pub fn rasterizeToTarget(
     img: *[width * height][4]u8,
     depth: *[width * height]f32,
 ) void {
-    const fb_w_f: f32 = float(width);
-    const fb_h_f: f32 = float(height);
+    const fb_w_f: f32 = _f32(width);
+    const fb_h_f: f32 = _f32(height);
 
     const out_field_name: []const u8 = comptime blk: {
         const oti = @typeInfo(FsModule.Out).@"struct";
@@ -958,8 +961,8 @@ pub fn rasterizeToTarget(
 
             const min_x: i32 = @max(floori(i32, @min(@min(sx0, sx1), sx2)), 0);
             const min_y: i32 = @max(floori(i32, @min(@min(sy0, sy1), sy2)), 0);
-            const max_x: i32 = @min(ceili(i32, @max(@max(sx0, sx1), sx2)), @as(i32, @intCast(width)));
-            const max_y: i32 = @min(ceili(i32, @max(@max(sy0, sy1), sy2)), @as(i32, @intCast(height)));
+            const max_x: i32 = @min(ceili(i32, @max(@max(sx0, sx1), sx2)), _i32(width));
+            const max_y: i32 = @min(ceili(i32, @max(@max(sy0, sy1), sy2)), _i32(height));
             if (max_x <= min_x or max_y <= min_y) {
                 continue;
             }
@@ -975,7 +978,7 @@ pub fn rasterizeToTarget(
                     const w0: f32 = bw[0];
                     const w1: f32 = bw[1];
                     const w2: f32 = bw[2];
-                    const pixel_index: usize = @as(usize, @intCast(py)) * width + @as(usize, @intCast(px));
+                    const pixel_index: usize = _usize(py) * width + _usize(px);
                     const frag_z: f32 = w0 * ndc_z0 + w1 * ndc_z1 + w2 * ndc_z2;
                     if (frag_z < 0.0 or frag_z > 1.0 or frag_z >= depth[pixel_index]) {
                         continue;

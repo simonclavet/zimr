@@ -16,13 +16,16 @@
 //! zm.sinTurns/cosTurns/sincosTurns (turns)
 //! The UNIT IS IN THE NAME. There is no bare `sin`: with both units
 //! available the plain spelling names two operations, not one.
-//! mix / saturate / stepEdge / sin / cos / sincos -> exist only as PRIVATE, EMPTY
+//! mix / saturate / stepEdge / sin / cos / sincos / float / float64 / int -> exist only as PRIVATE, EMPTY
 //! decls whose doc names the canonical spelling. One name per operation, enforced
 //! by the COMPILER - not by a lint rule you have to remember to run.
 //! smoothstep -> zm.smoothStep (edges) / zm.smoothStep01 (on [0, 1])   camelCase; `smoothstep` is a private stub
 //! smootherstep -> zm.smootherStep / zm.smootherStep01   (Perlin's quintic: flat first and second derivatives)
 //! DoubleSpring(T) -> a critically damped spring run twice in series, for eased motion toward a moving goal
 //! fract      -> zm.fract
+//! @as(f32, @floatFromInt(n)) / float(n) -> zm._f32(n): the type in the name - _f32 _f64 (nearest value),
+//!   _u8 _u32 _u64 _usize _i32 _i64 _isize (same value, from an integer); zm.convert(T, x) when T is a parameter
+//! int(T, x) -> zm.trunci(T, x)   float -> integer rounding toward zero, beside floori / roundi / ceili
 //! dot cross normalize length distance reflect -> same names
 //! abs min max floor ceil sqrt pow exp log -> Zig BUILTINS (@abs, @min, ...),
 //! deliberately NOT wrapped: a wrapper would just hide the builtin.
@@ -477,7 +480,7 @@ pub fn pow(base: anytype, exponent: anytype) @TypeOf(base, exponent) {
 /// The one shape every float-only function here takes: a float of any width (f16, f32, f64, ...), a
 /// `comptime_float`, or a vector of floats - `Vec`, `Vec2`, any `@Vector(N, f32)`. It is the first line of
 /// those functions, so an integer fails right at the call, by name, instead of somewhere inside the
-/// arithmetic. Integers are refused on purpose: convert where the conversion is visible (`float(i)`).
+/// arithmetic. Integers are refused on purpose: convert where the conversion is visible (`_f32(i)`).
 /// (zimrnum's `requireFloat` is the scalar-only sibling, for its tensors' element types.)
 pub fn requireFloatLike(comptime T: type) void {
     const float_like: bool = switch (@typeInfo(T)) {
@@ -487,7 +490,7 @@ pub fn requireFloatLike(comptime T: type) void {
     };
     if (comptime !float_like) {
         @compileError("zm: expected a float or a vector of floats, got " ++ @typeName(T) ++
-            " - convert at the call site (zm.float)");
+            " - convert at the call site (zm._f32)");
     }
 }
 
@@ -1238,41 +1241,193 @@ pub const F32x8 = @Vector(8, f32);
 
 pub const F32x16 = @Vector(16, f32);
 
-/// float -> integer T (truncating toward zero, like @intFromFloat). Comptime-
-/// asserts `x` is a float and T is an int. `int(u16, v)` instead of
-/// `int(u16, v)`. For pixel rounding prefer floori/roundi.
-pub fn int(comptime T: type, x: anytype) T {
-    comptime {
-        if (@typeInfo(T) != .int) {
-            @compileError("zm.int target must be an integer; got " ++ @typeName(T));
+// NUMERIC CONVERSIONS: `_f32(x)`, `_u32(x)`, ... - `x` as the type in the name.
+//
+// The type is written once, in the name, so a conversion needs no `@as` to have a result type: `_f32(count) * 0.5`
+// compiles where `@floatFromInt(count) * 0.5` does not. One rule per kind of target:
+//   * an INTEGER target keeps the value: `@intCast`, so a value that does not fit stops a Debug or ReleaseSafe
+//     build (and is undefined in ReleaseFast, as `@intCast` is). Only an integer converts to an integer.
+//   * a FLOAT target takes the nearest value, from an integer or from a float of any width - the one rounding both
+//     share - and a value past the type's range becomes inf.
+//   * a float into an integer is not a conversion here, because it has to say how it rounds: `@trunc`/`@floor`/
+//     `@round`/`@ceil` where the type is inferred, `trunci`/`floori`/`roundi`/`ceili` where it is not.
+// A vector converts lane by lane - `_f32` of a `@Vector(4, i32)` is a `@Vector(4, f32)` - and `convert(T, x)` is the
+// same rule for a type parameter. Each is a call, not a builtin: in a run-time scope its result is run-time-known
+// even for a comptime argument, so `comptime _usize(n)` is how to get a comptime value out of one.
+
+/// The conversion into `Target`, as one generic function: `_f32` is `Conversion(f32).of`, and so on. One function, its
+/// return type written with builtins and its checks calling nothing, so a conversion inside a table the compiler
+/// builds costs one call of its branch budget and no more: a return type computed by a function, or a check that
+/// calls one, runs again on every call (sound.zig's Shepard table - 144 conversions - went past the default 1000
+/// when each made several calls).
+fn Conversion(comptime Target: type) type {
+    return struct {
+        fn of(
+            x: anytype,
+        ) if (@typeInfo(@TypeOf(x)) == .vector) @Vector(@typeInfo(@TypeOf(x)).vector.len, Target) else Target {
+            const lane: std.builtin.Type = switch (@typeInfo(@TypeOf(x))) {
+                .vector => |vector| @typeInfo(vector.child),
+                else => |info| info,
+            };
+            return switch (@typeInfo(Target)) {
+                .float => switch (lane) {
+                    .int, .comptime_int => @floatFromInt(x),
+                    .float, .comptime_float => @floatCast(x),
+                    else => @compileError("zm: converting to " ++ @typeName(Target) ++ " takes a number; got " ++
+                        @typeName(@TypeOf(x))),
+                },
+                .int => switch (lane) {
+                    .int, .comptime_int => @intCast(x),
+                    .float, .comptime_float => @compileError("zm: converting to " ++ @typeName(Target) ++
+                        " takes an integer; " ++ @typeName(@TypeOf(x)) ++ " is a float, so say how it rounds - " ++
+                        "@trunc/@floor/@round/@ceil, or zm.trunci/floori/roundi/ceili(" ++ @typeName(Target) ++ ", x)"),
+                    else => @compileError("zm: converting to " ++ @typeName(Target) ++ " takes an integer; got " ++
+                        @typeName(@TypeOf(x))),
+                },
+                else => @compileError("zm.convert: the target is a float or an integer type; got " ++
+                    @typeName(Target)),
+            };
         }
-        const info = @typeInfo(@TypeOf(x));
-        if (info != .float and info != .comptime_float) {
-            @compileError("zm.int expects a float; got " ++ @typeName(@TypeOf(x)));
+    };
+}
+
+/// `x` as an f32, or a vector of f32: the nearest value, from an integer or a float.
+pub const _f32 = Conversion(f32).of;
+
+/// `x` as an f64, or a vector of f64: the nearest value, from an integer or a float.
+pub const _f64 = Conversion(f64).of;
+
+/// `x` as a u8, or a vector of u8: the same value, from an integer.
+pub const _u8 = Conversion(u8).of;
+
+/// `x` as a u32, or a vector of u32: the same value, from an integer.
+pub const _u32 = Conversion(u32).of;
+
+/// `x` as a u64, or a vector of u64: the same value, from an integer.
+pub const _u64 = Conversion(u64).of;
+
+/// `x` as a usize, or a vector of usize: the same value, from an integer.
+pub const _usize = Conversion(usize).of;
+
+/// `x` as an i32, or a vector of i32: the same value, from an integer.
+pub const _i32 = Conversion(i32).of;
+
+/// `x` as an i64, or a vector of i64: the same value, from an integer.
+pub const _i64 = Conversion(i64).of;
+
+/// `x` as an isize, or a vector of isize: the same value, from an integer.
+pub const _isize = Conversion(isize).of;
+
+/// `x` as `Target` - a float or an integer type - by the rule `_f32`/`_u32`/... follow, for code whose target type
+/// is a parameter: `convert(f32, count)` is `_f32(count)`. `Target` is the lane type; the vector shape comes from `x`.
+pub fn convert(
+    comptime Target: type,
+    x: anytype,
+) if (@typeInfo(@TypeOf(x)) == .vector) @Vector(@typeInfo(@TypeOf(x)).vector.len, Target) else Target {
+    return Conversion(Target).of(x);
+}
+
+/// float -> integer `T`, rounding toward zero (`@trunc`): `trunci(i32, x)`, where the type is not inferred. A float
+/// or a vector of floats in, an integer type or a vector of them out - the shape `floori`/`roundi`/`ceili` take. Its
+/// checks call nothing, for the reason `Conversion` gives.
+pub fn trunci(comptime T: type, x: anytype) T {
+    comptime {
+        const target_lane: std.builtin.Type = switch (@typeInfo(T)) {
+            .vector => |vector| @typeInfo(vector.child),
+            else => |info| info,
+        };
+        const argument_lane: std.builtin.Type = switch (@typeInfo(@TypeOf(x))) {
+            .vector => |vector| @typeInfo(vector.child),
+            else => |info| info,
+        };
+        if (target_lane != .int) {
+            @compileError("zm.trunci: the target is an integer type or a vector of them; got " ++ @typeName(T));
+        }
+        if (argument_lane != .float and argument_lane != .comptime_float) {
+            @compileError("zm.trunci: expected a float or a vector of floats, got " ++ @typeName(@TypeOf(x)) ++
+                " - an integer into another integer type is _i32/_u32/...");
         }
     }
     return @trunc(x);
 }
 
-/// int -> f32. Comptime-asserts `x` is an integer (a float/bool/etc is a
-/// COMPILE error, so this can't silently hide a bad conversion the way bare
-/// @floatFromInt can - and the f32 output is PINNED, not context-inferred).
-/// `float(width)` instead of `float(width)`.
-pub fn float(x: anytype) f32 {
-    comptime {
-        const info = @typeInfo(@TypeOf(x));
-        if (info != .int and info != .comptime_int) {
-            @compileError("zm.float expects an integer; got " ++ @typeName(@TypeOf(x)) ++
-                " (use a plain f32 literal/value directly).");
-        }
-    }
-    return @floatFromInt(x);
+test "zm._f32 / _u32 / convert / trunci: the type in the name, one rule per kind of target" {
+    // What each one accepts, pinned by what it returns: integers and floats into a float, integers into an integer,
+    // a scalar, a vector or a comptime number.
+    try expect(@TypeOf(_f32(@as(u8, 1))) == f32);
+    try expect(@TypeOf(_f32(@as(f64, 1.0))) == f32);
+    try expect(@TypeOf(_f64(@as(i32, 1))) == f64);
+    try expect(@TypeOf(_f32(1)) == f32);
+    try expect(@TypeOf(_f32(1.5)) == f32);
+    try expect(@TypeOf(_f32(@as(@Vector(3, u16), @splat(1)))) == @Vector(3, f32));
+    try expect(@TypeOf(_usize(@as(u32, 1))) == usize);
+    try expect(@TypeOf(_u32(@as(@Vector(2, usize), @splat(1)))) == @Vector(2, u32));
+    try expect(@TypeOf(convert(u16, @as(u32, 1))) == u16);
+    try expect(@TypeOf(trunci(@Vector(2, i32), @as(@Vector(2, f32), @splat(1.5)))) == @Vector(2, i32));
+
+    // A float target takes the nearest value. The operands live in memory, so it is the run-time conversion that is
+    // checked, not the compiler's folding of it.
+    var past_f32_mantissa: u32 = 16_777_217;
+    var tenth: f64 = 0.1;
+    var past_f32_range: f64 = 1.0e300;
+    var lanes: @Vector(4, i32) = .{ 1, -2, 3, -4 };
+    _ = &past_f32_mantissa;
+    _ = &tenth;
+    _ = &past_f32_range;
+    _ = &lanes;
+    try expectEqual(@as(f32, 16_777_216.0), _f32(past_f32_mantissa));
+    try expectEqual(@as(f64, 16_777_217.0), _f64(past_f32_mantissa));
+    try expectEqual(@as(f32, 0.1), _f32(tenth));
+    try expectEqual(inf(f32), _f32(past_f32_range));
+    try expect(@reduce(.And, _f32(lanes) == @Vector(4, f32){ 1.0, -2.0, 3.0, -4.0 }));
+
+    // An integer target keeps the value, from any integer type that holds it.
+    var byte_sized: u32 = 200;
+    var negative_wide: i64 = -5;
+    var past_i32: u32 = 4_000_000_000;
+    var sizes: @Vector(2, usize) = .{ 3, 70_000 };
+    _ = &byte_sized;
+    _ = &negative_wide;
+    _ = &past_i32;
+    _ = &sizes;
+    try expectEqual(@as(u8, 200), _u8(byte_sized));
+    try expectEqual(@as(usize, 200), _usize(byte_sized));
+    try expectEqual(@as(i32, -5), _i32(negative_wide));
+    try expectEqual(@as(isize, -5), _isize(negative_wide));
+    try expectEqual(@as(i64, 4_000_000_000), _i64(past_i32));
+    try expectEqual(@as(u64, 4_000_000_000), _u64(past_i32));
+    try expectEqual(@as(u32, 5), _u32(5));
+    try expect(@reduce(.And, _u32(sizes) == @Vector(2, u32){ 3, 70_000 }));
+
+    // `convert` is the same rule with the type as a parameter.
+    try expectEqual(_f32(past_f32_mantissa), convert(f32, past_f32_mantissa));
+    try expectEqual(_i64(past_i32), convert(i64, past_i32));
+    try expectEqual(@as(u16, 200), convert(u16, byte_sized));
+
+    // `trunci` rounds toward zero on both sides of it, lane by lane too.
+    var just_under_four: f32 = 3.9;
+    var halves: @Vector(2, f32) = .{ 1.5, -1.5 };
+    _ = &just_under_four;
+    _ = &halves;
+    try expectEqual(@as(i32, 3), trunci(i32, just_under_four));
+    try expectEqual(@as(i32, -3), trunci(i32, -just_under_four));
+    try expect(@reduce(.And, trunci(@Vector(2, i32), halves) == @Vector(2, i32){ 1, -1 }));
 }
+
+/// `int(T, x)` - the spelling zimr does NOT use any more. USE `zm.trunci(T, x)`: float -> integer, rounding toward
+/// zero, named for its rounding beside `floori`/`roundi`/`ceili`.
+/// Private + empty on purpose - see `saturate` for why a dead name is still a decl.
+fn int() void {} // lint:off unused-global: reference-pinned discoverability stub
+
+/// `float(n)` - the spelling zimr does NOT use any more. USE `zm._f32(n)`: the conversions carry their type in the
+/// name - `_f32`, `_f64`, `_u32`, `_usize`, ... - and `_f32` takes a float as well as an integer.
+/// Private + empty on purpose - see `saturate` for why a dead name is still a decl.
+fn float() void {} // lint:off unused-global: reference-pinned discoverability stub
 
 pub fn modAngle32(in_angle_rad: f32) f32 {
     const angle: f32 = in_angle_rad + pi;
     var temp: f32 = @abs(angle);
-    temp = temp - (2.0 * pi * float(int(i32, temp / pi)));
+    temp = temp - (2.0 * pi * _f32(trunci(i32, temp / pi)));
     temp = temp - pi;
     if (angle < 0.0) {
         temp = -temp;
@@ -2892,20 +3047,9 @@ test "zm softmaxGroupStatistics: a group's probabilities sum to one, the group a
     try expectApproxEqAbs(1.0 / (1.0 + @exp(-1.0)), softmaxGroupValue(f64, 1001, large), 1e-15);
 }
 
-/// int -> f64. Comptime-asserts `x` is an integer (a float/bool/etc is a
-/// COMPILE error, so this can't silently hide a bad conversion the way bare
-/// @floatFromInt can - and the f64 output is PINNED, not context-inferred).
-/// `float64(width)` instead of `float64(width)`.
-pub fn float64(x: anytype) f64 {
-    comptime {
-        const info = @typeInfo(@TypeOf(x));
-        if (info != .int and info != .comptime_int) {
-            @compileError("zm.float64 expects an integer; got " ++ @typeName(@TypeOf(x)) ++
-                " (use a plain f64 literal/value directly).");
-        }
-    }
-    return @floatFromInt(x);
-}
+/// `float64(n)` - the spelling zimr does NOT use any more. USE `zm._f64(n)`, named like the other conversions.
+/// Private + empty on purpose - see `saturate` for why a dead name is still a decl.
+fn float64() void {} // lint:off unused-global: reference-pinned discoverability stub
 
 test "zm: every elementwise function stays within a few ULP, INCLUDING near zero" {
     // THE AUDIT THAT FOUND FOUR BUGS, MADE PERMANENT
@@ -2936,7 +3080,7 @@ test "zm: every elementwise function stays within a few ULP, INCLUDING near zero
             const steps: usize = 4000;
             var i: usize = 0;
             while (i < steps) : (i += 1) {
-                const t: f64 = float64(i) / float64(steps - 1);
+                const t: f64 = _f64(i) / _f64(steps - 1);
                 const decade: f64 = low + (high - low) * t;
                 const magnitude: f64 = pow(@as(f64, 10.0), decade);
                 const signed: f64 = if (i % 2 == 0) magnitude else -magnitude;
@@ -3047,7 +3191,7 @@ test "zm: every elementwise function stays within a few ULP, INCLUDING near zero
     {
         var i: usize = 1;
         while (i < 4000) : (i += 1) {
-            const offset: f64 = pow(@as(f64, 10.0), -8.0 + 16.0 * float64(i) / 4000.0);
+            const offset: f64 = pow(@as(f64, 10.0), -8.0 + 16.0 * _f64(i) / 4000.0);
             const x: f32 = @floatCast(1.0 + offset);
             if (!isFinite(x) or x <= 1.0) {
                 continue;
@@ -3129,7 +3273,7 @@ test "zm turns: the quarter turns are exact, and the reduction never rounds" {
     // The reduction must not have cost accuracy anywhere else: Pythagoras across ten turns.
     var i: usize = 0;
     while (i < 20000) : (i += 1) {
-        const t_turns: f64 = -5.0 + 10.0 * float64(i) / 19999.0;
+        const t_turns: f64 = -5.0 + 10.0 * _f64(i) / 19999.0;
         const s: f64 = sinTurns(t_turns);
         const c: f64 = cosTurns(t_turns);
         try expect(@abs(s * s + c * c - 1.0) < 1.0e-15);
@@ -4307,7 +4451,7 @@ test "zm.round" {
         try expectVecEqual(ours_x4, builtin_x4);
         try expectVecEqual(ours_x8, builtin_x8);
         try expectVecEqual(ours_x16, builtin_x16);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -4331,7 +4475,7 @@ fn floatToIntAndBack(v: anytype) @TypeOf(v) {
     i = 0;
     // vcvtdq2ps
     inline while (i < len) : (i += 1) {
-        vf32[i] = float(vi32[i]);
+        vf32[i] = _f32(vi32[i]);
     }
 
     return vf32;
@@ -4467,7 +4611,7 @@ test "zm.trunc" {
         try expectVecEqual(ours_x4, builtin_x4);
         try expectVecEqual(ours_x8, builtin_x8);
         try expectVecEqual(ours_x16, builtin_x16);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -4597,7 +4741,7 @@ test "zm.floor" {
         try expectVecEqual(ours_x4, builtin_x4);
         try expectVecEqual(ours_x8, builtin_x8);
         try expectVecEqual(ours_x16, builtin_x16);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -4727,7 +4871,7 @@ test "zm.ceil" {
         try expectVecEqual(ours_x4, builtin_x4);
         try expectVecEqual(ours_x8, builtin_x8);
         try expectVecEqual(ours_x16, builtin_x16);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -5621,7 +5765,7 @@ test "zm.sinRad" {
         try expectVecApproxEqAbs(vr, fr, epsilon);
         try expectVecApproxEqAbs(vr8, fr8, epsilon);
         try expectVecApproxEqAbs(vr16, fr16, epsilon);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -5648,7 +5792,7 @@ test "zm.cosRad" {
         try expectVecApproxEqAbs(vr, fr, epsilon);
         try expectVecApproxEqAbs(vr8, fr8, epsilon);
         try expectVecApproxEqAbs(vr16, fr16, epsilon);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -5888,7 +6032,7 @@ test "zm.sincos32xN" {
         try expectVecApproxEqAbs(ours_cos_x4, builtin_cos_x4, epsilon);
         try expectVecApproxEqAbs(ours_cos_x8, builtin_cos_x8, epsilon);
         try expectVecApproxEqAbs(ours_cos_x16, builtin_cos_x16, epsilon);
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -8882,11 +9026,11 @@ pub const Color = extern struct {
     // ---- Conversions out
     /// 0..1 sRGB floats, RGBA order - for shader uniforms + color widgets.
     pub fn toFloats(c: Color) [4]f32 {
-        return .{ float(c.r) / 255.0, float(c.g) / 255.0, float(c.b) / 255.0, float(c.a) / 255.0 };
+        return .{ _f32(c.r) / 255.0, _f32(c.g) / 255.0, _f32(c.b) / 255.0, _f32(c.a) / 255.0 };
     }
     /// 0..1 sRGB as a `Vec` - the input shape for the GPU-safe color math.
     pub fn toVec(c: Color) Vec {
-        return .{ float(c.r) / 255.0, float(c.g) / 255.0, float(c.b) / 255.0, float(c.a) / 255.0 };
+        return .{ _f32(c.r) / 255.0, _f32(c.g) / 255.0, _f32(c.b) / 255.0, _f32(c.a) / 255.0 };
     }
     /// 0..1 LINEAR-light `Vec` - for correct blending/lighting math.
     pub fn toLinear(c: Color) Vec {
@@ -8922,8 +9066,8 @@ pub const Color = extern struct {
     }
     /// Linear interpolation in straight (sRGB) 0..255 channels. `t` unclamped.
     pub fn lerp(a: Color, b: Color, t: f32) Color {
-        const av: Vec = .{ float(a.r), float(a.g), float(a.b), float(a.a) };
-        const bv: Vec = .{ float(b.r), float(b.g), float(b.b), float(b.a) };
+        const av: Vec = .{ _f32(a.r), _f32(a.g), _f32(a.b), _f32(a.a) };
+        const bv: Vec = .{ _f32(b.r), _f32(b.g), _f32(b.b), _f32(b.a) };
         const v: Vec = av + splat(t) * (bv - av);
         return .{
             .r = @trunc(std.math.clamp(v[0], 0, 255)),
@@ -8942,15 +9086,15 @@ pub const Color = extern struct {
     pub fn brightness(c: Color, factor: f32) Color {
         const f: f32 = @max(0.0, factor);
         return .{
-            .r = @trunc(@min(255.0, float(c.r) * f)),
-            .g = @trunc(@min(255.0, float(c.g) * f)),
-            .b = @trunc(@min(255.0, float(c.b) * f)),
+            .r = @trunc(@min(255.0, _f32(c.r) * f)),
+            .g = @trunc(@min(255.0, _f32(c.g) * f)),
+            .b = @trunc(@min(255.0, _f32(c.b) * f)),
             .a = c.a,
         };
     }
     /// Multiply the alpha channel by `mul` (clamped to 0..255); RGB unchanged.
     pub fn scaleAlpha(c: Color, mul: f32) Color {
-        return .{ .r = c.r, .g = c.g, .b = c.b, .a = @trunc(std.math.clamp(float(c.a) * mul, 0, 255)) };
+        return .{ .r = c.r, .g = c.g, .b = c.b, .a = @trunc(std.math.clamp(_f32(c.a) * mul, 0, 255)) };
     }
 
     // ---- raylib's named colour constants (raylib.h order, for diff parity)
@@ -9129,7 +9273,7 @@ test "zm.sincos32" {
         try expect(math.approxEqAbs(f32, ours_cos_paired, builtin_cos, epsilon));
         try expect(math.approxEqAbs(f32, ours_sin, builtin_sin, epsilon));
         try expect(math.approxEqAbs(f32, ours_cos, builtin_cos, epsilon));
-        f += 0.12345 * float(i);
+        f += 0.12345 * _f32(i);
     }
 }
 
@@ -9164,7 +9308,7 @@ test "zm.asin32" {
         try expectVecApproxEqAbs(r4, splat(r1), epsilon);
         try expectVecApproxEqAbs(r8, @as(F32x8, @splat(r1)), epsilon);
         try expectVecApproxEqAbs(r16, @as(F32x16, @splat(r1)), epsilon);
-        f += 0.09 * float(i);
+        f += 0.09 * _f32(i);
     }
 }
 
@@ -9199,7 +9343,7 @@ test "zm.acos32" {
         try expectVecApproxEqAbs(r4, splat(r1), epsilon);
         try expectVecApproxEqAbs(r8, @as(F32x8, @splat(r1)), epsilon);
         try expectVecApproxEqAbs(r16, @as(F32x16, @splat(r1)), epsilon);
-        f += 0.09 * float(i);
+        f += 0.09 * _f32(i);
     }
 }
 
@@ -9636,7 +9780,7 @@ pub fn fftInitUnityTable(out_unity_table: []Vec) void {
 
     const v0123: Vec = f32x4(0.0, 1.0, 2.0, 3.0);
     var len_n: usize = out_unity_table.len / 4;
-    var vlstep: Vec = splat(0.5 * pi / float(len_n));
+    var vlstep: Vec = splat(0.5 * pi / _f32(len_n));
 
     while (true) {
         len_n /= 4;
@@ -9683,7 +9827,7 @@ pub fn fft(
     im: []Vec,
     unity_table: []const Vec,
 ) void {
-    const len_n: u32 = @as(u32, @intCast(re.len * 4));
+    const len_n: u32 = @intCast(re.len * 4);
     assert(isPowerOfTwo(len_n), @src());
     assert(len_n >= 4 and len_n <= 512, @src());
     assert(re.len == im.len, @src());
@@ -9863,7 +10007,7 @@ pub fn ifft(
     im: []const Vec,
     unity_table: []const Vec,
 ) void {
-    const len_n: u32 = @as(u32, @intCast(re.len * 4));
+    const len_n: u32 = @intCast(re.len * 4);
     assert(isPowerOfTwo(len_n), @src());
     assert(len_n >= 4 and len_n <= 512, @src());
     assert(re.len == im.len, @src());
@@ -9873,8 +10017,8 @@ pub fn ifft(
     var re_temp: []Vec = re_temp_storage[0..re.len];
     var im_temp: []Vec = im_temp_storage[0..im.len];
 
-    const rnp: Vec = splat(1.0 / float(len_n));
-    const rnm: Vec = splat(-1.0 / float(len_n));
+    const rnp: Vec = splat(1.0 / _f32(len_n));
+    const rnm: Vec = splat(-1.0 / _f32(len_n));
 
     for (re, 0..) |_, i| {
         re_temp[i] = re[i] * rnp;
@@ -9945,7 +10089,7 @@ test "zm.ifft" {
         var im: [128]Vec = @splat(splat(0.0));
 
         for (&re, 0..) |*v, i| {
-            const f = float(i * 4);
+            const f = _f32(i * 4);
             v.* = f32x4(f + 1.0, f + 2.0, f + 3.0, f + 4.0);
         }
 
@@ -9953,14 +10097,14 @@ test "zm.ifft" {
         fft(re[0..], im[0..], unity_table[0..512]);
 
         for (re, 0..) |v, i| {
-            const f = float(i * 4);
+            const f = _f32(i * 4);
             try expect(!approxEqAbs(v, f32x4(f + 1.0, f + 2.0, f + 3.0, f + 4.0), epsilon));
         }
 
         ifft(re[0..], im[0..], unity_table[0..512]);
 
         for (re, 0..) |v, i| {
-            const f = float(i * 4);
+            const f = _f32(i * 4);
             try expectVecApproxEqAbs(v, f32x4(f + 1.0, f + 2.0, f + 3.0, f + 4.0), epsilon);
         }
     }
@@ -11974,6 +12118,9 @@ test "zm: the dead spellings still exist (privately) to stay discoverable" {
     _ = &sincos;
     _ = &smoothstep;
     _ = &smootherstep;
+    _ = &float;
+    _ = &float64;
+    _ = &int;
 }
 
 /// Refuses, by name, anything but `f32` or a vector of `f32`: the shape the easing curves and `DoubleSpring` take,
@@ -12895,12 +13042,9 @@ test "zm.finiteOr3: NaN lanes replaced" {
     try expectApproxEqAbs(@as(f32, 4.0), r[3], 1.0e-6); // kept
 }
 
-// int<->float cast helpers: kill the @floatFromInt/@intFromFloat noise
-// Zig makes these casts explicit on purpose (precision/sign safety). These keep
-// that safety (comptime-reject the wrong source type) while removing the
-// boilerplate. f32 is the float target ~96% of the time so the float->f32 path
-// is a bare `float(x)`; the float->int path needs the target T (i32/u16/usize all
-// occur) so it's `i(T, x)`.
+// float -> integer with the rounding in the name: `trunci` (beside the numeric conversions, `_f32` and the rest),
+// `floori`, `roundi`, `ceili`. Each takes the target type, because a float into an integer is where Zig wants the
+// rounding said out loud - these say it, where the type is not inferred and the bare builtin cannot be used.
 
 /// float -> integer T via @round (nearest). `roundi(i32, x)`.
 pub fn roundi(comptime T: type, x: anytype) T {
@@ -12914,14 +13058,14 @@ pub fn ceili(comptime T: type, x: anytype) T {
     return @ceil(x);
 }
 
-test "zm.float / zm.int / floori / roundi / ceili" {
-    try expectEqual(@as(f32, 5.0), float(@as(i32, 5)));
-    try expectEqual(@as(f32, 800.0), float(@as(u32, 800)));
-    try expectEqual(@as(i32, 3), int(i32, 3.9)); // trunc
+test "zm._f32 / trunci / floori / roundi / ceili" {
+    try expectEqual(@as(f32, 5.0), _f32(@as(i32, 5)));
+    try expectEqual(@as(f32, 800.0), _f32(@as(u32, 800)));
+    try expectEqual(@as(i32, 3), trunci(i32, 3.9)); // trunc
     try expectEqual(@as(i32, 3), floori(i32, 3.9)); // floor
     try expectEqual(@as(i32, 4), roundi(i32, 3.9)); // round
     try expectEqual(@as(i32, 4), ceili(i32, 3.1)); // ceil
-    try expectEqual(@as(u16, 7), int(u16, 7.2));
+    try expectEqual(@as(u16, 7), trunci(u16, 7.2));
 }
 
 // ============================================================================
@@ -13617,7 +13761,7 @@ test "zm.expm1: within a few units of precision of std's, at both widths, over t
         var worst: f64 = 0;
         const sample_count: u32 = 30_000;
         for (0..sample_count) |sample| {
-            const position: f64 = float64(sample) / float64(sample_count - 1);
+            const position: f64 = _f64(sample) / _f64(sample_count - 1);
             const exponent: f64 = -20.0 + (largest_exponent + 20.0) * position;
             for ([_]f64{ 1.0, -1.0 }) |direction| {
                 const x: T = @floatCast(direction * std.math.pow(f64, 10.0, exponent));

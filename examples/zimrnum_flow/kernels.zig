@@ -89,7 +89,7 @@ pub fn trainSteps(
     }
     _ = try network.fieldChunkRows(gpa, header.settings);
     var pipe: network.Pipe = .initCpu();
-    var trainer: network.Trainer = try .init(gpa, &pipe, header.settings);
+    var trainer: network.Trainer = try .init(gpa, &pipe, header.settings, network.cpu_chunk_rows);
     defer trainer.deinit();
     const chunk_is_on_the_grid: bool = header.chunk < trainer.chunkCount();
     if (!chunk_is_on_the_grid) {

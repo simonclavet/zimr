@@ -8,8 +8,8 @@
 
 const zm = @import("zm");
 const gapInUnits = zm.gapInUnits;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const clamp = zm.clamp;
 const inf = zm.inf;
 const nan = zm.nan;
@@ -40,6 +40,7 @@ const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const Io = std.Io;
 const floatMax = zm.floatMax;
+const _u32 = zm._u32;
 const expect = std.testing.expect;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
@@ -333,7 +334,7 @@ test "robot_track_resident: the world model's windows drawn across cuts - each s
             const staged_counts: []const f32 = acts[learner.data.countedAt(0)..][0..learner.starts.len];
             for (learner.starts, staged_counts) |start, staged_count| {
                 const counted: u32 = start.counted_steps orelse window;
-                checks.holds(staged_count == float(counted), "a start counting {d} steps staged as {d}\n", .{
+                checks.holds(staged_count == _f32(counted), "a start counting {d} steps staged as {d}\n", .{
                     counted,
                     staged_count,
                 });
@@ -618,7 +619,7 @@ test "robot_track_resident: the policy's slow average follows every update, and 
     const policy_at: usize = learner.kit.p_at;
     const policy_count: usize = learner.kit.policy_count;
     const average_at: usize = learner.policy_average_at;
-    try expectEqual(@as(u32, @intCast(policy_count)), learner.policy_average_count);
+    try expectEqual(_u32(policy_count), learner.policy_average_count);
     const expected_average: []f32 = try gpa.alloc(f32, policy_count);
     defer gpa.free(expected_average);
     var checks: report.Checks = .{};
@@ -1895,7 +1896,7 @@ test "robot_track_resident: a pushed character's decision leaves its chosen plan
     const acts: []const f32 = host.readLatest(.acts) orelse return error.NoReadback;
     const planner: kit_mod.TrackingPlanner(zn_mlp) = learner.planner.?;
     const stamp: u32 = @bitCast(parameters[learner.mailbox_at]);
-    try expectEqual(@as(u32, @intCast(learner.acting_steps)) + 1, stamp);
+    try expectEqual(_u32(learner.acting_steps) + 1, stamp);
     const shape: bmpc_kit.SearchShape = planner.scorer.searchShape();
     const slot: u32 = flags.slots[0].?;
     const chosen_candidate: u32 = @trunc(acts[planner.mppi.chosen_offset + slot]);
@@ -1990,7 +1991,7 @@ test "robot_track_resident: a planning character acts from its own plan, at the 
         const parameters: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
         const stamp: u32 = @bitCast(parameters[learner.mailbox_at]);
         const slot: u32 = flags.slots[0] orelse break;
-        const plan_index: u32 = @as(u32, @intCast(learner.acting_steps)) - (stamp - 1);
+        const plan_index: u32 = _u32(learner.acting_steps) - (stamp - 1);
         if (plan_index >= shape.horizon) {
             break;
         }
@@ -2470,12 +2471,12 @@ fn meanAndSampleDeviation(values: []const f32) [2]f32 {
     for (values) |value| {
         sum += value;
     }
-    const mean: f32 = sum / float(values.len);
+    const mean: f32 = sum / _f32(values.len);
     var squares: f32 = 0;
     for (values) |value| {
         squares += (value - mean) * (value - mean);
     }
-    const deviation: f32 = if (values.len >= 2) @sqrt(squares / float(values.len - 1)) else 0;
+    const deviation: f32 = if (values.len >= 2) @sqrt(squares / _f32(values.len - 1)) else 0;
     return .{ mean, deviation };
 }
 
@@ -2557,12 +2558,12 @@ test "robot_track_resident: teacher 3's round start - every draw holds its examp
     for (normalised) |value| {
         sum += value;
     }
-    const normalised_mean: f32 = sum / float(fpo.rows);
+    const normalised_mean: f32 = sum / _f32(fpo.rows);
     var squares: f32 = 0;
     for (normalised) |value| {
         squares += (value - normalised_mean) * (value - normalised_mean);
     }
-    const normalised_deviation: f32 = @sqrt(squares / float(fpo.rows - 1));
+    const normalised_deviation: f32 = @sqrt(squares / _f32(fpo.rows - 1));
     try expectApproxEqAbs(@as(f32, 0), normalised_mean, 1e-5);
     try expectApproxEqAbs(@as(f32, 1), normalised_deviation, 1e-4);
     // 4. The device's numbers for the log, each against the host's arithmetic on the same buffers: the old losses'
@@ -2587,7 +2588,7 @@ test "robot_track_resident: teacher 3's round start - every draw holds its examp
         ratio_sum += ratio;
         held += if (ratio * example_advantage <= clipped_ratio * example_advantage) 0 else 1;
     }
-    const examples_count: f32 = float(fpo.rows);
+    const examples_count: f32 = _f32(fpo.rows);
     try expectApproxEqRel(ratio_sum / examples_count, stats[DeviceStats.slot("fpo_ratio_mean")], 1e-5);
     try expectEqual(held / examples_count, stats[DeviceStats.slot("fpo_clipped_share")]);
     const dacts: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
@@ -2597,7 +2598,7 @@ test "robot_track_resident: teacher 3's round start - every draw holds its examp
     for (dacts[dpg_trainer.velocity_gradient_at..][0..gradient_count]) |value| {
         gradient_squares += value * value;
     }
-    const gradient_rms: f32 = @sqrt(gradient_squares / float(gradient_count));
+    const gradient_rms: f32 = @sqrt(gradient_squares / _f32(gradient_count));
     try expect(gradient_rms > 0);
     try expectApproxEqRel(gradient_rms, stats[DeviceStats.slot("flow_dpg_gradient_rms")], 1e-5);
     try expectEqual(stats[DeviceStats.slot("fpo_ratio_mean")], learner.device_stats.fpo_ratio_mean);
@@ -2675,7 +2676,7 @@ test "robot_track_resident: trust in the critic weighs everything that leans on 
     try expectCriticTrust(learner, 0);
     while (learner.policy_updates < 6) {
         learner.simulateAndTrain();
-        const trust: f32 = @min(1.0, float(learner.policy_updates) / 4.0);
+        const trust: f32 = @min(1.0, _f32(learner.policy_updates) / 4.0);
         try expectCriticTrust(learner, trust);
     }
     try expectCriticTrust(learner, 1);
@@ -2775,7 +2776,7 @@ test "robot_track_resident: the planner scores every prefix - its costs and the 
                 try expect(value == value);
                 head_sum += value;
             }
-            const head_mean: f32 = head_sum / float(value_heads);
+            const head_mean: f32 = head_sum / _f32(value_heads);
             expected += uploaded[horizon + depth_index] * head_mean;
         }
         const score: f32 = acts[scorer.scores_at + row];
@@ -2938,7 +2939,7 @@ test "robot_track_resident: the teacher's labels' two forms - a command's offset
     const commands: []f32 = try gpa.alloc(f32, offset_count);
     defer gpa.free(commands);
     for (commands, 0..) |*command, number| {
-        command.* = 0.1 * float(number % 15) - 0.7;
+        command.* = 0.1 * _f32(number % 15) - 0.7;
     }
     const offsets: []f32 = try gpa.alloc(f32, offset_count);
     defer gpa.free(offsets);
@@ -2998,7 +2999,7 @@ test "robot_track_resident: a student's gaps to its teacher's labels - at rest t
     const slots: []f32 = try gpa.alloc(f32, envs * action_width);
     defer gpa.free(slots);
     for (slots, 0..) |*slot, number| {
-        slot.* = 0.05 * float(number % 7) - 0.1;
+        slot.* = 0.05 * _f32(number % 7) - 0.1;
     }
     const slots_before: []f32 = try gpa.dupe(f32, slots);
     defer gpa.free(slots_before);
@@ -3030,7 +3031,7 @@ test "robot_track_resident: a student's gaps to its teacher's labels - at rest t
             squares += stiffness_wide * stiffness_wide;
         }
     }
-    const expected_rms: f32 = @floatCast(@sqrt(squares / float64(envs * action_width)));
+    const expected_rms: f32 = @floatCast(@sqrt(squares / _f64(envs * action_width)));
     // THE DECISION MEASURED, and the same decision again from the same slots, not measured.
     var student_judging: Resident(zn_mlp).Judging = learner.lendJudging();
     const student_actor: track.Actor = student_judging.actor(.student);
@@ -3525,8 +3526,8 @@ test "robot_track_resident: a policy's start gathers what its window would - goa
     const spread: []f32 = try gpa.alloc(f32, f);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.01 * float(c % 13) - 0.05;
-        sigma.* = 0.5 + 0.03 * float(c % 17);
+        mu.* = 0.01 * _f32(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * _f32(c % 17);
     }
     var host: compute_host.Compute(zn_mlp) = .initCpu();
     const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
@@ -3707,8 +3708,8 @@ test "robot_track_resident: what the policy acts from is what it learns from - e
     const spread: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.01 * float(c % 13) - 0.05;
-        sigma.* = 0.5 + 0.03 * float(c % 17);
+        mu.* = 0.01 * _f32(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * _f32(c % 17);
     }
     var host: compute_host.Compute(zn_mlp) = .initCpu();
     const learner: *Resident(zn_mlp) = try .init(gpa, &host, fleet, .{ .mean = mean, .spread = spread }, .{
@@ -3817,7 +3818,7 @@ test "robot_track_resident: what the policy acts from is what it learns from - e
                 }
                 // Unbroken: the goal's record holds the first record's clock carried as many decisions on.
                 const carried: rbt.ReferenceClock =
-                    fleet.clockCarried(first_clip, first_clock, @as(u32, @intCast(step)) * physics_steps);
+                    fleet.clockCarried(first_clip, first_clock, _u32(step) * physics_steps);
                 const same_clip: bool = fleet.replay.clipAt(env, goal_record) == first_clip;
                 const same_clock: bool = eql(u8, asBytes(&carried.numbers()), asBytes(&goal_clock.numbers()));
                 if (!same_clip or !same_clock) {
@@ -4365,11 +4366,11 @@ test "robot_track_resident: the world model's windows and the policy's starts re
             }
         }
     }
-    const draws: f64 = float64(batches * options.rows);
+    const draws: f64 = _f64(batches * options.rows);
     const share: f64 = 8.0 / 23.0;
     const expected: f64 = draws * share;
     const deviation: f64 = @sqrt(draws * share * (1.0 - share));
-    const found: f64 = float64(counting_the_loss);
+    const found: f64 = _f64(counting_the_loss);
     report.print("\n  the world model's windows counting the loss: {d} of {d:.0} (expected {d:.1}, sd {d:.1})\n", .{
         counting_the_loss,
         draws,
@@ -4398,7 +4399,7 @@ test "robot_track_resident: the world model's windows and the policy's starts re
     const half: f64 = 0.5;
     const expected_in_horizon: f64 = draws * half;
     const horizon_deviation: f64 = @sqrt(draws * half * half);
-    const found_in_horizon: f64 = float64(in_the_last_horizon);
+    const found_in_horizon: f64 = _f64(in_the_last_horizon);
     report.print("  the policy's starts in the last horizon before the loss: {d} of {d:.0} (expected {d:.0})\n", .{
         in_the_last_horizon,
         draws,
@@ -4776,7 +4777,7 @@ test "robot_track_resident: the reward's contacts and joint limits - from the ta
         const start_steps: u32 = @trunc(records[start_playhead_at + 1]);
         const start_table_row: u32 = start_origin_row + start_steps;
         for (1..kit.steps + 1) |step| {
-            const table_row: u32 = start_table_row + @as(u32, @intCast(step));
+            const table_row: u32 = start_table_row + _u32(step);
             const feet_floats: u32 = zn_mlp.lat_table_contacts;
             const tabled_at: u32 = learner.data.table_at + table_row * table_width + table_contacts;
             const tabled: []const f32 = acts[tabled_at..][0..feet_floats];
@@ -4997,7 +4998,7 @@ test "robot_track_resident: the reward's critic - its inputs along a rollout, it
                 bodies_squared += body_error[0] * body_error[0] + body_error[1] * body_error[1] +
                     body_error[2] * body_error[2];
             }
-            const bodies_mean: f32 = bodies_squared / float(character_bodies);
+            const bodies_mean: f32 = bodies_squared / _f32(character_bodies);
             const body_scale_squared: f32 = scales.body_position * scales.body_position;
             const root_scale_squared: f32 = scales.root_position * scales.root_position;
             const body_term: f32 = @exp(-bodies_mean / body_scale_squared);
@@ -5034,19 +5035,19 @@ test "robot_track_resident: the reward's critic - its inputs along a rollout, it
         for (column_values) |value| {
             sum += value;
         }
-        const mean: f64 = sum / float64(state_rows);
+        const mean: f64 = sum / _f64(state_rows);
         var square_sum: f64 = 0;
         for (column_values) |value| {
             square_sum += (value - mean) * (value - mean);
         }
-        const variance: f64 = square_sum / float64(state_rows);
+        const variance: f64 = square_sum / _f64(state_rows);
         const tolerance: f64 = 1e-4 * (1 + @abs(mean) + variance);
         const found_count: f32 = params[critic.moments_at + column];
         const found_mean: f32 = params[critic.moments_at + width + column];
         const found_variance: f32 = params[critic.moments_at + 2 * width + column];
         const found_scale: f32 = params[critic.affine_at + width + column];
         const expected_scale: f32 = 1.0 / @sqrt(found_variance + epsilon * epsilon);
-        const moments_hold: bool = found_count == float(state_rows) and
+        const moments_hold: bool = found_count == _f32(state_rows) and
             @abs(@as(f64, found_mean) - mean) < tolerance and @abs(@as(f64, found_variance) - variance) < tolerance;
         const affine_holds: bool = params[critic.affine_at + column] == found_mean and
             @abs(found_scale - expected_scale) <= 1e-6 * found_scale;
@@ -5079,7 +5080,7 @@ test "robot_track_resident: the reward's critic - its inputs along a rollout, it
         value_sum += values[state_row];
     }
     checks.holds(largest_value_gap < 1e-4, "the critic's values {e} from the host's network\n", .{largest_value_gap});
-    const value_mean: f32 = @floatCast(value_sum / float64(state_rows));
+    const value_mean: f32 = @floatCast(value_sum / _f64(state_rows));
     const logged: f32 = learner.device_stats.reward_critic_value;
     checks.holds(@abs(logged - value_mean) < 1e-4 * (1 + @abs(value_mean)), "the log's value {d}, theirs {d}\n", .{
         logged,
@@ -5108,7 +5109,7 @@ test "robot_track_resident: the reward's critic - its inputs along a rollout, it
     }
     checks.holds(largest_bootstrap_gap < 1e-4, "the bootstrap's values {e} from the host's network before the " ++
         "update\n", .{largest_bootstrap_gap});
-    const bootstrap_mean: f32 = @floatCast(bootstrap_sum / float64(rows));
+    const bootstrap_mean: f32 = @floatCast(bootstrap_sum / _f64(rows));
     const logged_bootstrap: f32 = learner.device_stats.reward_critic_bootstrap;
     checks.holds(@abs(logged_bootstrap - bootstrap_mean) < 1e-4 * (1 + @abs(bootstrap_mean)), "the log's " ++
         "bootstrap {d}, theirs {d}\n", .{ logged_bootstrap, bootstrap_mean });
@@ -5161,8 +5162,8 @@ test "robot_track_resident: the reward's critic - its inputs along a rollout, it
     checks.holds(largest_return_gap < 1e-5, "the critic's returns {e} off XMimic's recursion\n", .{
         largest_return_gap,
     });
-    const target_mean: f32 = @floatCast(target_sum / float64(reward_count));
-    const error_mean: f32 = @floatCast(error_sum / float64(reward_count));
+    const target_mean: f32 = @floatCast(target_sum / _f64(reward_count));
+    const error_mean: f32 = @floatCast(error_sum / _f64(reward_count));
     const logged_target: f32 = learner.device_stats.reward_critic_target;
     const logged_error: f32 = learner.device_stats.reward_critic_error;
     checks.holds(@abs(logged_target - target_mean) < 1e-4 * (1 + @abs(target_mean)), "the log's return {d}, " ++
@@ -5440,10 +5441,10 @@ const PooledExpectation = struct {
         at: usize,
         stride: usize,
     ) ![2]f32 {
-        const count: f64 = float64(expectation.count);
+        const count: f64 = _f64(expectation.count);
         const mean: f64 = expectation.sum / count;
         const variance: f64 = @max(expectation.squares / count - mean * mean, 0);
-        try expectEqual(@as(f32, @floatCast(count)), moments[at]);
+        try expectEqual(_f32(count), moments[at]);
         const mean_tolerance: f64 = 1.0e-6 + 1.0e-5 * @abs(mean);
         const variance_tolerance: f64 = 1.0e-9 + 1.0e-4 * variance;
         try expectApproxEqAbs(mean, moments[at + stride], mean_tolerance);
@@ -5554,13 +5555,13 @@ test "robot_track_resident: a projected state's statistics - a third for every f
             block_losses += loss;
             const block_ends: bool = (update + 1) % curve_block == 0;
             if (block_ends) {
-                report.print(" {d:.4}", .{block_losses / float64(curve_block)});
+                report.print(" {d:.4}", .{block_losses / _f64(curve_block)});
                 block_losses = 0;
             }
         }
         report.print("\n", .{});
-        const first_mean: f64 = first_losses / float64(averaged_count);
-        const last_mean: f64 = last_losses / float64(averaged_count);
+        const first_mean: f64 = first_losses / _f64(averaged_count);
+        const last_mean: f64 = last_losses / _f64(averaged_count);
         report.print("  the world model's loss ({s}): its first {d} batches {d:.4}, its last {d} {d:.4}\n", .{
             @tagName(world_output),
             averaged_count,
@@ -5621,8 +5622,8 @@ test "robot_track_resident: the world model's running statistics - from their st
     }
     // Other clip means and spreads, uploaded where the kernel reads them.
     for (learner.norm.mean, learner.norm.spread, 0..) |*mean, *spread, feature| {
-        mean.* = 0.1 * float(feature % 4);
-        spread.* = 0.5 + 0.25 * float(feature % 3);
+        mean.* = 0.1 * _f32(feature % 4);
+        spread.* = 0.5 + 0.25 * _f32(feature % 3);
     }
     learner.data.uploadNormalizer(learner.norm);
     // THE FOLD, against every transition the ring holds.
@@ -6051,7 +6052,7 @@ test "robot_track_resident: a lookahead of fewer planners than the ring's blocks
     // Each block's scores rising with the candidate: the last of each block is its best.
     var scores: [candidate_count]f32 = undefined;
     for (&scores, 0..) |*score, candidate| {
-        score.* = float(candidate % candidates_per_planner);
+        score.* = _f32(candidate % candidates_per_planner);
     }
     for ([2]u32{ 3, 1 }) |planner_count| {
         const lookahead: u64 = recording.lookaheads_complete;
@@ -6134,11 +6135,11 @@ fn recordLookaheadByHand(trainer: *HandKeptTrainer, gpa: Allocator) !void {
             const whose_state: usize = if (decision == 0) planner else ring.envs + env;
             @memset(record, 0);
             for (record[0..feature_count], 0..) |*feature, column| {
-                const phase: f32 = 0.7 * float(column) + 1.3 * float(whose_state) + 0.9 * float(decision);
-                feature.* = 0.3 * @sin(phase + 0.5 * float(lookahead));
+                const phase: f32 = 0.7 * _f32(column) + 1.3 * _f32(whose_state) + 0.9 * _f32(decision);
+                feature.* = 0.3 * @sin(phase + 0.5 * _f32(lookahead));
             }
             for (record[feature_count..][0..action_count], 0..) |*action, number| {
-                action.* = 0.2 * @cos(0.6 * float(number) + 1.1 * float(env) + 0.4 * float(decision));
+                action.* = 0.2 * @cos(0.6 * _f32(number) + 1.1 * _f32(env) + 0.4 * _f32(decision));
             }
             trainer.host.uploadAt(.ring, ring.recordAt(env, index), record);
         }
@@ -6277,7 +6278,7 @@ test "robot_track_resident: the world model's loss tallied by source, each round
         const stats: []const f32 = params[learner.stats_at..][0..Stats.floats];
         const counted = [2]u64{ character_updates, lookahead_updates };
         inline for (updates_fields, clip_units_fields, own_units_fields, counted) |updates, clip_units, own, count| {
-            try expectEqual(float(count), stats[Stats.slot(updates)]);
+            try expectEqual(_f32(count), stats[Stats.slot(updates)]);
             const clip_units_mean: f32 = stats[Stats.slot(clip_units)];
             try expect(isFinite(clip_units_mean) and clip_units_mean > 0);
             const own_units_mean: f32 = stats[Stats.slot(own)];
@@ -6413,7 +6414,7 @@ test "robot_track_resident: the gate opens after its passes in a row - a failure
     for (1..4) |round_number| {
         try recordLookaheadByHand(&closed_trainer, gpa);
         closed_learner.train();
-        try expectEqual(@as(u32, @intCast(round_number)), closed_learner.gate_passes_in_a_row);
+        try expectEqual(_u32(round_number), closed_learner.gate_passes_in_a_row);
         try expect(closed_learner.inPhaseOne());
     }
 }
@@ -6459,7 +6460,7 @@ fn loadWorldRow(
 /// on both sides of a comparison.
 fn fillWithSine(numbers: []f32, size: f32, phase: f32) void {
     for (numbers, 0..) |*number, index| {
-        number.* = size * @sin(0.9 * float(index) + phase);
+        number.* = size * @sin(0.9 * _f32(index) + phase);
     }
 }
 
@@ -7270,7 +7271,7 @@ test "robot_track_resident: the simulator's gradient with its critic - the ends 
         try expectEqual(@as(u64, 0), teacher.failed_backwards);
         try expectEqual(@as(u64, 0), window_critic.failed_rounds);
         try expectEqual(@as(u64, 0), window_critic.nonfinite_ends);
-        try expectEqual(@as(u32, @intCast(teacher.window.rowCount())), window_critic.fit.rows_used);
+        try expectEqual(_u32(teacher.window.rowCount()), window_critic.fit.rows_used);
         try expect(isFinite(window_critic.fit.first_loss) and isFinite(window_critic.fit.last_loss));
         // The first round's ends: a fresh critic is the window's constant.
         if (round == 0) {

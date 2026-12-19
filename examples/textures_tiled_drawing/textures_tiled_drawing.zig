@@ -8,9 +8,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
-const int = zm.int;
+const trunci = zm.trunci;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const c = Color;
@@ -169,8 +169,8 @@ fn update(f: *z.Frame, s: *State) void {
     z.beginDrawing(f.gl);
     z.clearViewport(f, c.raywhite);
 
-    const pat_i: usize = @min(patterns.len - 1, int(usize, @max(0, s.active_pattern)));
-    const col_i: usize = @min(palette.len - 1, int(usize, @max(0, s.active_color)));
+    const pat_i: usize = @min(patterns.len - 1, trunci(usize, @max(0, s.active_pattern)));
+    const col_i: usize = @min(palette.len - 1, trunci(usize, @max(0, s.active_color)));
 
     // Tile the whole viewport; the opaque UI panel overlays the top-left.
     const dest: Rect = rect(0, 0, f.window.widthf(), f.window.heightf());
@@ -189,8 +189,8 @@ fn update(f: *z.Frame, s: *State) void {
     ui.ctx.style.window_bg = .{ .r = 15, .g = 15, .b = 15, .a = 255 };
     if (ui.window("Tiled drawing", .{ .initial_pos = .{ 10, 10 }, .initial_size = .{ 200, 200 } })) |w| {
         defer w.close();
-        _ = ui.slider("Pattern", &s.active_pattern, .{ .min = 0, .max = float(patterns.len - 1), .fmt = "{d:.0}" });
-        _ = ui.slider("Color", &s.active_color, .{ .min = 0, .max = float(palette.len - 1), .fmt = "{d:.0}" });
+        _ = ui.slider("Pattern", &s.active_pattern, .{ .min = 0, .max = _f32(patterns.len - 1), .fmt = "{d:.0}" });
+        _ = ui.slider("Color", &s.active_color, .{ .min = 0, .max = _f32(palette.len - 1), .fmt = "{d:.0}" });
         _ = ui.slider("Scale", &s.scale, .{ .min = 0.25, .max = 3.0, .fmt = "{d:.2}" });
         _ = ui.slider("Rotation", &s.rotation_deg, .{ .min = 0, .max = 360, .fmt = "{d:.0}" });
     }

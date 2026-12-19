@@ -90,10 +90,10 @@ const dot4 = zm.dot4;
 const normalize4 = zm.normalize4;
 const isFinite = zm.isFinite;
 const atan2Rad = zm.atan2Rad;
-const int = zm.int;
-const float = zm.float;
+const trunci = zm.trunci;
+const _f32 = zm._f32;
 const pow = zm.pow;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const radFromDeg = zm.radFromDeg;
 const degFromRad = zm.degFromRad;
@@ -746,7 +746,7 @@ const Nearest = struct {
         var size: [3]usize = undefined;
         // A vector's lanes can only be picked at compile time, hence the inline loop.
         inline for (0..3) |axis| {
-            size[axis] = int(usize, (high[axis] - low[axis]) / cell) + 1;
+            size[axis] = trunci(usize, (high[axis] - low[axis]) / cell) + 1;
         }
         var grid: Nearest = .{
             .positions = positions,
@@ -792,7 +792,7 @@ const Nearest = struct {
     fn along(self: Nearest, p: Vec, comptime axis: usize) i64 {
         const raw: f32 = (p[axis] - self.low[axis]) / self.cell;
         const top: i64 = @intCast(self.size[axis] - 1);
-        return if (raw <= 0.0) 0 else @min(int(i64, raw), top);
+        return if (raw <= 0.0) 0 else @min(trunci(i64, raw), top);
     }
 
     fn index(self: Nearest, x: i64, y: i64, z: i64) usize {
@@ -845,7 +845,7 @@ const Nearest = struct {
                     }
                 }
             }
-            const reach: f32 = float(ring) * self.cell;
+            const reach: f32 = _f32(ring) * self.cell;
             if (best_squared <= reach * reach) {
                 break;
             }
@@ -1091,8 +1091,8 @@ pub fn measureVolume(
     }
     const nudge_x: f32 = 0.0123 * step;
     const nudge_z: f32 = 0.0371 * step;
-    const wide: usize = int(usize, (high[0] - low[0]) / step) + 2;
-    const deep: usize = int(usize, (high[2] - low[2]) / step) + 2;
+    const wide: usize = trunci(usize, (high[0] - low[0]) / step) + 2;
+    const deep: usize = trunci(usize, (high[2] - low[2]) / step) + 2;
     const Crossing = struct {
         column: u32,
         y: f32,
@@ -1118,14 +1118,14 @@ pub fn measureVolume(
         const to_x: f32 = (@max(a[0], @max(b[0], c[0])) - low[0] - nudge_x) / step - 0.5;
         const from_z: f32 = (@min(a[2], @min(b[2], c[2])) - low[2] - nudge_z) / step - 0.5;
         const to_z: f32 = (@max(a[2], @max(b[2], c[2])) - low[2] - nudge_z) / step - 0.5;
-        const first_x: usize = if (from_x <= 0.0) 0 else int(usize, from_x);
-        const first_z: usize = if (from_z <= 0.0) 0 else int(usize, from_z);
-        const last_x: usize = if (to_x <= 0.0) 0 else @min(int(usize, to_x) + 1, wide - 1);
-        const last_z: usize = if (to_z <= 0.0) 0 else @min(int(usize, to_z) + 1, deep - 1);
+        const first_x: usize = if (from_x <= 0.0) 0 else trunci(usize, from_x);
+        const first_z: usize = if (from_z <= 0.0) 0 else trunci(usize, from_z);
+        const last_x: usize = if (to_x <= 0.0) 0 else @min(trunci(usize, to_x) + 1, wide - 1);
+        const last_z: usize = if (to_z <= 0.0) 0 else @min(trunci(usize, to_z) + 1, deep - 1);
         for (first_x..last_x + 1) |ix| {
-            const x: f32 = low[0] + (float(ix) + 0.5) * step + nudge_x;
+            const x: f32 = low[0] + (_f32(ix) + 0.5) * step + nudge_x;
             for (first_z..last_z + 1) |iz| {
-                const z: f32 = low[2] + (float(iz) + 0.5) * step + nudge_z;
+                const z: f32 = low[2] + (_f32(iz) + 0.5) * step + nudge_z;
                 // Barycentric weights of the column's point in the footprint; all three non-negative
                 // means the column passes through this triangle, at the height they interpolate.
                 const wa: f32 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / denominator;
@@ -1164,8 +1164,8 @@ pub fn measureVolume(
         }
         const ix: usize = run[0].column / deep;
         const iz: usize = run[0].column % deep;
-        const x: f32 = low[0] + (float(ix) + 0.5) * step + nudge_x;
-        const z: f32 = low[2] + (float(iz) + 0.5) * step + nudge_z;
+        const x: f32 = low[0] + (_f32(ix) + 0.5) * step + nudge_x;
+        const z: f32 = low[2] + (_f32(iz) + 0.5) * step + nudge_z;
         // In, out; in, out. An odd last crossing has no partner and is left alone.
         var pair: usize = 0;
         while (pair + 1 < run.len) : (pair += 2) {
@@ -1260,7 +1260,7 @@ fn swingTwist(q: Quat, axis: Vec) SwingTwist {
 
 /// The value below which a fraction `p` of `sorted` lies.
 fn percentile(sorted: []const f32, p: f32) f32 {
-    const at: usize = @trunc(p * float(sorted.len - 1) + 0.5);
+    const at: usize = @trunc(p * _f32(sorted.len - 1) + 0.5);
     return sorted[@min(at, sorted.len - 1)];
 }
 
@@ -4029,10 +4029,10 @@ pub const Planner = struct {
 
     /// One joint's offset at `t` steps into the horizon: straight lines between knots spread evenly over it.
     fn offsetAt(self: *const Planner, plan: []const f32, t: f32, joint: usize) Vec {
-        const span: f32 = float(self.options.horizon - 1) / float(self.options.knots - 1);
-        const along: f32 = clamp(t / span, 0.0, float(self.options.knots - 1));
-        const k: usize = @min(int(usize, along), self.options.knots - 2);
-        const w: f32 = along - float(k);
+        const span: f32 = _f32(self.options.horizon - 1) / _f32(self.options.knots - 1);
+        const along: f32 = clamp(t / span, 0.0, _f32(self.options.knots - 1));
+        const k: usize = @min(trunci(usize, along), self.options.knots - 2);
+        const w: f32 = along - _f32(k);
         const stride: usize = self.joint_adr.len * 3;
         const a: []const f32 = plan[k * stride + joint * 3 ..][0..3];
         const b: []const f32 = plan[(k + 1) * stride + joint * 3 ..][0..3];
@@ -4054,7 +4054,7 @@ pub const Planner = struct {
         // Through the filter and on DReCon's clock - or, with neither, the plan's offsets straight (bit for bit).
         const through: bool = self.options.filter != 1.0 or self.options.decimation > 1;
         for (self.joint_adr, 0..) |adr, j| {
-            var r: Vec = self.offsetAt(plan, float(h), j);
+            var r: Vec = self.offsetAt(plan, _f32(h), j);
             if (through) {
                 const held: []f32 = self.applied[j * 3 ..][0..3];
                 if (decide) {
@@ -4128,10 +4128,10 @@ pub const Planner = struct {
         const up_apart: f32 = @max(0.0, tilt - self.options.up_tolerance);
         const off: Vec = self.run.data.body_positions[hips] - self.probe.body_positions[hips];
         return .{
-            .shape = sum / float(m.body_count - 1),
+            .shape = sum / _f32(m.body_count - 1),
             .across = length3(vec(off[0], off[1], 0.0)),
             .hips = length3(off),
-            .height = heights / float(counted),
+            .height = heights / _f32(counted),
             .up = up_apart,
             .root_height = @abs(off[2]),
             .gravity = self.gravityAt(),
@@ -4175,7 +4175,7 @@ pub const Planner = struct {
                 // its own steps (the frame it is AT: g - 1, stepping toward g) - the plan's action plus the
                 // jitter, within the planner's reach, and EXACTLY that action executed (`applyAction`).
                 const action: []f32 = self.candidate_action;
-                _ = self.actionFor(plan, float(h), self.candidate_scale, action);
+                _ = self.actionFor(plan, _f32(h), self.candidate_scale, action);
                 if (self.candidate_jitter > 0.0) {
                     const reach: f32 = self.options.limit / self.candidate_scale;
                     const random: Random = self.rng.random();
@@ -4215,7 +4215,7 @@ pub const Planner = struct {
             const warning_rule: robot_track.Termination = self.options.warning orelse self.run.check.termination;
             const warning: robot_track.Termination = warning_rule.scaled(self.options.danger);
             if (self.run.check.withinLimits(self.run.model, &self.run.data, clip, g, warning)) {
-                total += fall_penalty * float(self.options.horizon - h);
+                total += fall_penalty * _f32(self.options.horizon - h);
                 break;
             }
         }
@@ -4298,7 +4298,7 @@ pub const Planner = struct {
         for (self.costs) |c| {
             mean += c;
         }
-        mean /= float(n);
+        mean /= _f32(n);
         const lambda: f32 = self.options.temperature * @max(mean - best_cost, 1.0e-6);
         var total: f32 = 0.0;
         @memset(self.best, 0.0);
@@ -4342,10 +4342,10 @@ pub const Planner = struct {
             }
         }
         const stride: usize = self.joint_adr.len * 3;
-        const span: f32 = float(self.options.horizon - 1) / float(self.options.knots - 1);
+        const span: f32 = _f32(self.options.horizon - 1) / _f32(self.options.knots - 1);
         for (0..self.options.knots) |k| {
             for (0..self.joint_adr.len) |j| {
-                const shifted: Vec = self.offsetAt(self.best, float(k) * span + float(every), j);
+                const shifted: Vec = self.offsetAt(self.best, _f32(k) * span + _f32(every), j);
                 self.nominal[k * stride + j * 3 ..][0..3].* = .{ shifted[0], shifted[1], shifted[2] };
             }
         }
@@ -4970,7 +4970,7 @@ test "robot_geno: R5 - Geno's mass and inertia, from its own volume" {
     // THE KNOWN ANSWER, as far as it holds: about 70 kg at Geno's height (60 - a lean build), and the
     // skin closed well enough that almost no column had to drop a crossing (none did).
     try expect(total > 56.0 and total < 84.0);
-    try expect(float(body.odd_columns) < 0.02 * float(body.columns_hit));
+    try expect(_f32(body.odd_columns) < 0.02 * _f32(body.columns_hit));
     // Six of the eight segments land within 20 % of a published table. The UPPER ARM and the FOOT come
     // out 30-45 % heavier than both - and the R5b test shows it is not the partition: cut at the joints
     // the tables' own way, they weigh the same. It is Geno's build. Pinned here exactly, so a NEW
@@ -5665,7 +5665,7 @@ test "robot_geno: Geno stands up along his hips' y, his metres are 1.1 of the G1
             fleet.referenceStateInto(travel_clip, later_frame, &data, &later_state);
             const travel: Vec = later_state.positions[fleet.root] - state.positions[fleet.root];
             const flat_travel: Vec = vec(travel[0], travel[1], 0);
-            const travel_seconds: f32 = float(travel_frames) * travel_clip.frame_time;
+            const travel_seconds: f32 = _f32(travel_frames) * travel_clip.frame_time;
             const flat_speed: f32 = length3(flat_travel) / travel_seconds;
             if (flat_speed < 0.5) {
                 continue;
@@ -5677,7 +5677,7 @@ test "robot_geno: Geno stands up along his hips' y, his metres are 1.1 of the G1
             turn_sine_sum += @sin(turn_rad);
             moving_frames += 1;
         }
-        const frames_counted: f32 = float(@max(moving_frames, 1));
+        const frames_counted: f32 = _f32(@max(moving_frames, 1));
         const mean_cosine: f32 = turn_cosine_sum / frames_counted;
         const mean_sine: f32 = turn_sine_sum / frames_counted;
         mean_turn_rad.* = atan2Rad(mean_sine, mean_cosine);
@@ -5836,7 +5836,7 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
                 down_count += contact;
             }
             floors[2 * clip_index + side] = clip_floor;
-            down_shares[2 * clip_index + side] = down_count / float(frames);
+            down_shares[2 * clip_index + side] = down_count / _f32(frames);
         }
     }
     var sorted_floors: [2 * paths.len]f32 = undefined;
@@ -5878,7 +5878,7 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
             }
         }
     }
-    const foot_frames: f64 = float(2 * total_frames);
+    const foot_frames: f64 = _f32(2 * total_frames);
     report.print("\n  the feet's floors, the minute's eight clips (the left foot's, then the right's):\n", .{});
     for (paths, 0..) |path, clip_index| {
         report.print("    {s:<42} {d:.4} m, down {d:5.1}%   {d:.4} m, down {d:5.1}%\n", .{
@@ -5903,10 +5903,10 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
         "{d:.2}% and {d:.2}%\n", .{
         one_agreement / foot_frames,
         own_agreement / foot_frames,
-        100 * float(planted_up[0]) / float(planted_frames),
-        100 * float(planted_up[1]) / float(planted_frames),
-        100 * float(swing_down[0]) / float(swing_frames),
-        100 * float(swing_down[1]) / float(swing_frames),
+        100 * _f32(planted_up[0]) / _f32(planted_frames),
+        100 * _f32(planted_up[1]) / _f32(planted_frames),
+        100 * _f32(swing_down[0]) / _f32(swing_frames),
+        100 * _f32(swing_down[1]) / _f32(swing_frames),
     });
     try expect(planted_frames + swing_frames == 2 * total_frames);
 }
@@ -6266,7 +6266,7 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
     defer bridge.deinit(&world);
     bridge.listen(&world);
     const dt: f32 = imported.model.opt.timestep;
-    const steps_per_frame: usize = @max(int(usize, (1.0 / 60.0) / dt + 0.5), 1);
+    const steps_per_frame: usize = @max(trunci(usize, (1.0 / 60.0) / dt + 0.5), 1);
     var touched: bool = false;
     for (0..30 * steps_per_frame) |_| {
         try bridge.sync(&world, &imported.model, &data);
@@ -6643,7 +6643,7 @@ test "robot_geno: R9 and R10, measured early - Geno held and servoed on a floor,
                     }
                     if (law == .floating and (frame + 1) % 15 == 0) {
                         report.print("    t {d:.2} s: hips {d:.3} m from the start\n", .{
-                            float(frame + 1) / 60.0,
+                            _f32(frame + 1) / 60.0,
                             length3(run.data.body_positions[run.hips] - at_start),
                         });
                     }
@@ -6656,7 +6656,7 @@ test "robot_geno: R9 and R10, measured early - Geno held and servoed on a floor,
                             if (gave_way[n] == frame and reported < 5) {
                                 report.print("    {s} passed 5 deg at {d:.2} s\n", .{
                                     body_names[n + 1],
-                                    float(frame) / 60.0,
+                                    _f32(frame) / 60.0,
                                 });
                                 reported += 1;
                             }
@@ -6699,7 +6699,7 @@ test "robot_geno: R9 and R10, measured early - Geno held and servoed on a floor,
             var longest: f32 = 0.0;
             var from: usize = 0;
             while (from + 60 < clip.frame_count) : (from += 60) {
-                const seconds: f32 = float(try run.survive(&clip, from)) * clip.frame_time;
+                const seconds: f32 = _f32(try run.survive(&clip, from)) * clip.frame_time;
                 total += seconds;
                 starts += 1;
                 shortest = @min(shortest, seconds);
@@ -6709,7 +6709,7 @@ test "robot_geno: R9 and R10, measured early - Geno held and servoed on a floor,
                 "(shortest {d:.2}, longest {d:.2})\n", .{
                 law,
                 name,
-                total / float(starts),
+                total / _f32(starts),
                 shortest,
                 longest,
             });
@@ -6790,7 +6790,7 @@ test "robot_geno: S1 tuning sweep - which settings keep the get-up up longest" {
         var starts: usize = 0;
         var from: usize = 0;
         while (from + 60 < clip.frame_count) : (from += 60) {
-            total += float(try run.survive(&clip, from)) * clip.frame_time;
+            total += _f32(try run.survive(&clip, from)) * clip.frame_time;
             starts += 1;
         }
         report.print("  sweep: floor friction {d:.1}, armature {d:.2} damping {d:.1} " ++
@@ -6801,7 +6801,7 @@ test "robot_geno: S1 tuning sweep - which settings keep the get-up up longest" {
             setting.damping,
             setting.frequency,
             setting.max_acceleration,
-            total / float(starts),
+            total / _f32(starts),
         });
         try expect(total == total);
     }
@@ -6954,10 +6954,10 @@ fn judgeQuality(
             sum += r;
         }
     }
-    const count: f64 = float(steps * actions.len);
+    const count: f64 = _f32(steps * actions.len);
     return .{
         .falls = judge_fleet.failed,
-        .reward = @floatCast(sum / float(steps * options.envs)),
+        .reward = @floatCast(sum / _f32(steps * options.envs)),
         .action = @floatCast(size / count),
         .jitter = @floatCast(jump / count),
     };
@@ -7031,7 +7031,7 @@ fn trackTrial(
             copyForwards(u32, copied.residual_body[0..keep], copied.residual_body[skip..][0..keep]);
             copied.frame_count = keep;
         }
-        copied.frame_count = @min(copied.frame_count, int(usize, source.seconds / copied.frame_time));
+        copied.frame_count = @min(copied.frame_count, trunci(usize, source.seconds / copied.frame_time));
         // Every frame resting ON the floor, not in it (R8a part 5): the fleet's reward and observations use
         // the reference's absolute root height, and a reference sunk into the floor punishes standing on it.
         var probe: rbt.Data = try .init(gpa, &imported.model);
@@ -7206,8 +7206,8 @@ test "robot_geno: S0 - SuperTrack learns to hold Geno's T-pose, headless" {
             result.policy_loss,
             result.servo,
             result.policy,
-            float(judge_steps * 8) / (result.servo * 60.0),
-            float(judge_steps * 8) / (result.policy * 60.0),
+            _f32(judge_steps * 8) / (result.servo * 60.0),
+            _f32(judge_steps * 8) / (result.policy * 60.0),
             result.in_model_zero,
             result.in_model_policy,
             result.in_model_action,
@@ -7389,7 +7389,7 @@ test "robot_geno: S2b - SAC holds Geno's T-pose, model-free" {
                 }
             }
         }
-        lengths[k] = if (ended > 0) float(frames) / float(ended) else 1200.0;
+        lengths[k] = if (ended > 0) _f32(frames) / _f32(ended) else 1200.0;
     }
     report.print("\n  SAC on Geno's T-pose, {d} s ({d} transitions): judged {d:.1} frames an episode | " ++
         "servo alone {d:.1}\n", .{ @divTrunc(sac_budget_ms, 1000), transitions, lengths[0], lengths[1] });
@@ -7437,7 +7437,7 @@ test "robot_geno: S2c - the T-pose HOLDS: standing armature and the capture-poin
     defer run.deinit();
     for ([_]f32{ 0.0, 2.0, 3.0, 4.0, 8.0 }) |gain| {
         run.balance_gain = gain;
-        const seconds: f32 = float(try run.survive(&held, 0)) * held.frame_time;
+        const seconds: f32 = _f32(try run.survive(&held, 0)) * held.frame_time;
         report.print("{s}  standing armature, reflex gain {d:.0}: the T-pose held {d:.2} s\n", .{
             if (gain == 0.0) "\n" else "",
             gain,
@@ -7497,7 +7497,7 @@ test "robot_geno: the dance's first 5 s - the servo alone, with light joints and
             var starts: usize = 0;
             var from: usize = 0;
             while (from + 30 < clip.frame_count) : (from += 30) {
-                total += float(try run.survive(&clip, from)) * clip.frame_time;
+                total += _f32(try run.survive(&clip, from)) * clip.frame_time;
                 starts += 1;
             }
             report.print("{s}  dance, first 5 s, armature {d:.2}, {s}: the servo alone keeps up " ++
@@ -7505,7 +7505,7 @@ test "robot_geno: the dance's first 5 s - the servo alone, with light joints and
                 if (armature == joint_armature and !feedforward) "\n" else "",
                 armature,
                 if (feedforward) "feedforward" else "zero-velocity damping",
-                total / float(starts),
+                total / _f32(starts),
                 starts,
             });
             try expect(total == total);
@@ -7787,7 +7787,7 @@ test "robot_geno: a launch at a random dance frame - every body onto the next fr
                     worst_body = b;
                 }
             }
-            misses[k] = .{ .worst = worst, .mean = sum / float(m.body_count - 1), .body = worst_body };
+            misses[k] = .{ .worst = worst, .mean = sum / _f32(m.body_count - 1), .body = worst_body };
         }
         report.print("{s}  dance frame {d}, one real step's miss of the next frame (mean / worst, mm): " ++
             "feedforward {d:.1} / {d:.1} ({s}) | zero-velocity servo {d:.1} / {d:.1} | launched at rest " ++
@@ -7863,7 +7863,7 @@ test "robot_geno: the whole 30 s dance - the servo alone, strong joints, with an
         var from: usize = 0;
         while (from + 60 < clip.frame_count) : (from += 120) {
             const frames: usize = try run.survive(&clip, from);
-            total += float(frames) * clip.frame_time;
+            total += _f32(frames) * clip.frame_time;
             starts += 1;
             if (from + frames + 1 >= clip.frame_count) {
                 to_the_end += 1;
@@ -7872,7 +7872,7 @@ test "robot_geno: the whole 30 s dance - the servo alone, strong joints, with an
         report.print("{s}  the whole dance, {s}: keeps up {d:.2} s on average; {d} of {d} starts reach the end\n", .{
             if (feedforward) "" else "\n",
             if (feedforward) "feedforward" else "zero-velocity damping",
-            total / float(starts),
+            total / _f32(starts),
             to_the_end,
             starts,
         });
@@ -8001,12 +8001,12 @@ test "robot_geno: the dance's contacts - which pairs collide, beyond the feet on
         var starts: usize = 0;
         var from: usize = 0;
         while (from + 60 < clip.frame_count) : (from += 120) {
-            total += float(try trial.survive(&clip, from)) * clip.frame_time;
+            total += _f32(try trial.survive(&clip, from)) * clip.frame_time;
             starts += 1;
         }
         report.print("  the whole dance, servo alone, {d} excluded pairs: keeps up {d:.2} s on average\n", .{
             imported.model.exclude_pairs.len,
-            total / float(starts),
+            total / _f32(starts),
         });
     }
     try expect(frames > 0 and (any or !any));
@@ -8077,13 +8077,13 @@ test "robot_geno: the clip's per-frame lift - frames resting on the floor, not i
         var starts: usize = 0;
         var from: usize = 0;
         while (from + 60 < clip.frame_count) : (from += 120) {
-            total += float(try run.survive(&clip, from)) * clip.frame_time;
+            total += _f32(try run.survive(&clip, from)) * clip.frame_time;
             starts += 1;
         }
         report.print("{s}  the whole dance, servo alone, {s}: keeps up {d:.2} s on average\n", .{
             if (lifted) "" else "\n",
             if (lifted) "clip lifted onto the floor" else "clip as copied",
-            total / float(starts),
+            total / _f32(starts),
         });
     }
 }
@@ -8235,8 +8235,8 @@ test "robot_geno: D1 - predictive sampling over the true simulator, against the 
         for (planner_starts) |from| {
             const servo: usize = @min(try run.survive(&clip, from), planner_cap);
             const planned: usize = try planner.survive(&clip, from, planner_cap);
-            servo_total += float(servo) * clip.frame_time;
-            planned_total += float(planned) * clip.frame_time;
+            servo_total += _f32(servo) * clip.frame_time;
+            planned_total += _f32(planned) * clip.frame_time;
             // How the planned run ENDED: wandered (the hips far across the floor, the body upright and in shape)
             // or fell (the hips dropped, the shape lost)? Against the clip's frame at the end.
             {
@@ -8279,15 +8279,15 @@ test "robot_geno: D1 - predictive sampling over the true simulator, against the 
                     length3(vec(hips_off[0], hips_off[1], 0.0)),
                     hips_off[2],
                     heading,
-                    shape / float(m.body_count - 1) * 1000.0,
+                    shape / _f32(m.body_count - 1) * 1000.0,
                 });
             }
             report.print("{s}  D1 from dance frame {d}: servo alone {d:.2} s, planned {d:.2} s (cap {d:.1} s)\n", .{
                 if (from == planner_starts[0]) "\n" else "",
                 from,
-                float(servo) * clip.frame_time,
-                float(planned) * clip.frame_time,
-                float(planner_cap) * clip.frame_time,
+                _f32(servo) * clip.frame_time,
+                _f32(planned) * clip.frame_time,
+                _f32(planner_cap) * clip.frame_time,
             });
         }
         report.print("  D1 {s}, filter {d:.1}, raw sigma {d:.1}, memoryless {}, iterations {d}, gravity {d:.1} " ++
@@ -8304,8 +8304,8 @@ test "robot_geno: D1 - predictive sampling over the true simulator, against the 
             planner_options.horizon,
             planner_options.knots,
             @min(limit, 99.0),
-            servo_total / float(planner_starts.len),
-            planned_total / float(planner_starts.len),
+            servo_total / _f32(planner_starts.len),
+            planned_total / _f32(planner_starts.len),
         });
         // What the teacher's actions ask of a student: raw offsets per freedom at its decisions, and applied ones.
         {
@@ -8317,9 +8317,9 @@ test "robot_geno: D1 - predictive sampling over the true simulator, against the 
                 planner.raw_sum / n,
                 planner.raw_largest,
                 planner.applied_sum / n,
-                100.0 * float64(planner.raw_past[0]) / n,
-                100.0 * float64(planner.raw_past[1]) / n,
-                100.0 * float64(planner.raw_past[2]) / n,
+                100.0 * _f64(planner.raw_past[0]) / n,
+                100.0 * _f64(planner.raw_past[1]) / n,
+                100.0 * _f64(planner.raw_past[2]) / n,
             });
         }
         try expect(planned_total == planned_total);
@@ -8648,7 +8648,7 @@ test "robot_geno: D3 - does a world model trained on the teacher's data know wha
                         }
                         relative += @sqrt(err) / @max(@sqrt(sim_size), 1.0e-9);
                         cosine += agreement / @max(@sqrt(sim_size) * @sqrt(model_size), 1.0e-9);
-                        state_error += @sqrt(miss / float(features));
+                        state_error += @sqrt(miss / _f32(features));
                         samples += 1;
                     }
                 }
@@ -8657,9 +8657,9 @@ test "robot_geno: D3 - does a world model trained on the teacher's data know wha
                 "cosine {d:.2}; one-step state error {d:.3} (normalised) - {d} probes\n", .{
                 if (world == servo_world) "" else "",
                 name,
-                relative / float(samples),
-                cosine / float(samples),
-                state_error / float(samples),
+                relative / _f32(samples),
+                cosine / _f32(samples),
+                state_error / _f32(samples),
                 samples,
             });
         }
@@ -10077,7 +10077,7 @@ test "robot_geno: D5 (ii) - the teacher's label at a state: how much is signal, 
             }
             mean /= @floatFromInt(seeds);
             means[d * dofs + i] = mean;
-            grand[i] += mean / float64(decided);
+            grand[i] += mean / _f64(decided);
             for (0..seeds) |k| {
                 const gap: f64 = labels[(d * seeds + k) * dofs + i] - mean;
                 noise += gap * gap;
@@ -10092,9 +10092,9 @@ test "robot_geno: D5 (ii) - the teacher's label at a state: how much is signal, 
     }
     const cells: f64 = @floatFromInt(decided * dofs);
     // Unbiased within-state variance (seeds - 1), and the between-state variance of the means.
-    noise /= cells * float64(seeds - 1);
+    noise /= cells * _f64(seeds - 1);
     signal /= cells;
-    square /= cells * float64(seeds);
+    square /= cells * _f64(seeds);
     report.print("\n  D5 (ii): {d} decisions x {d} seeds - labels' mean square {d:.4}; sampling noise (within a " ++
         "state) {d:.4}, signal (between states) {d:.4}; signal / noise {d:.2}\n", .{
         decided,
@@ -10199,7 +10199,7 @@ test "robot_geno: D5 (ii-b) - how much does the teacher's label depend on the pl
         for (0..decided) |d| {
             mean += warm[d * dofs + i];
         }
-        mean /= float64(decided);
+        mean /= _f64(decided);
         for (0..decided) |d| {
             const w: f64 = warm[d * dofs + i];
             const c: f64 = cold[d * dofs + i];
@@ -10208,7 +10208,7 @@ test "robot_geno: D5 (ii-b) - how much does the teacher's label depend on the pl
             cold_square += c * c;
         }
     }
-    const cells: f64 = float64(decided * dofs);
+    const cells: f64 = _f64(decided * dofs);
     memory /= cells;
     signal /= cells;
     cold_square /= cells;
@@ -10282,7 +10282,7 @@ test "robot_geno: D5.5 - calibrating perturbed starts: how often the servo alone
             noise.velocity,
             lasted,
             starts,
-            float(frames_kept) / float(starts),
+            _f32(frames_kept) / _f32(starts),
         });
     }
     report.print("\n", .{});
@@ -10352,7 +10352,7 @@ test "robot_geno: ON.2.1 - feasibility: can the servo alone, or the teacher, tra
             "highest {d:.2} m\n", .{
             @tagName(motion),
             clip.frame_count,
-            float(clip.frame_count) / 60.0,
+            _f32(clip.frame_count) / 60.0,
             heights[lowest],
             lowest,
             std.mem.max(f32, heights),
@@ -10510,7 +10510,7 @@ test "robot_geno: ON.2.1b - the floor-to-crouch lift: a search problem or a phys
                 from,
                 head_best,
                 reference_best,
-                deficit / float(cap),
+                deficit / _f32(cap),
                 head_rule_ends,
             });
         }
@@ -10631,7 +10631,7 @@ fn floorLift(
                 from,
                 head_best,
                 std.mem.max(f32, heights[from .. from + cap]),
-                deficit / float(cap),
+                deficit / _f32(cap),
             });
         }
     }
@@ -10901,10 +10901,10 @@ test "robot_geno: ON.0b - which limit of the one failure criterion ends the serv
             frames += f - from - 1;
         }
         report.print("\n  ON.0b {s}: the servo alone lost the reference in {d} of {d} runs (mean {d:.2} s); " ++
-            "at that moment -", .{ @tagName(motion), ended, starts, float(frames) / float(starts) / 60.0 });
+            "at that moment -", .{ @tagName(motion), ended, starts, _f32(frames) / _f32(starts) / 60.0 });
         inline for (info.field_names, info.field_types, 0..) |name, field_type, i| {
             if (field_type == f32) {
-                const mean_at_loss: f32 = sums[i] / float(@max(ended, 1));
+                const mean_at_loss: f32 = sums[i] / _f32(@max(ended, 1));
                 report.print(" {s}: crossed {d}x (mean {d:.2});", .{ name, crossed[i], mean_at_loss });
             }
         }
@@ -10954,7 +10954,7 @@ test "robot_geno: ON.0b - which limit ends the TEACHER's dance runs?" {
         report.print("\n  ON.0b teacher from {d}: lost after {d:.2} s - pose {d:.2} m / {d:.2} rad, " ++
             "root {d:.2} m / {d:.2} rad, height {d:.2} m; the old rule's hips distance {d:.2} m", .{
             from,
-            float(f - from - 1) / 60.0,
+            _f32(f - from - 1) / 60.0,
             e.pose_position,
             e.pose_rotation,
             e.root_position,
@@ -11073,12 +11073,12 @@ test "robot_geno: T2 - where would a worst-body limit end the servo's and the te
                 if (teacher) "teacher" else "servo alone",
                 starts,
                 lost_runs,
-                float(tracked_frames) / float(starts) / 60.0,
-                peak_sum / float(starts),
+                _f32(tracked_frames) / _f32(starts) / 60.0,
+                peak_sum / _f32(starts),
                 peak_max,
             });
             for (candidates, cut_runs, cut_frames, cut_while_low) |limit, runs, frames, low| {
-                const mean_cut_seconds: f32 = if (runs == 0) 0.0 else float(frames) / float(runs) / 60.0;
+                const mean_cut_seconds: f32 = if (runs == 0) 0.0 else _f32(frames) / _f32(runs) / 60.0;
                 report.print(" {d:.1} m: cuts {d} earlier ({d:.2} s, {d} lying low);", .{
                     limit,
                     runs,
@@ -11125,8 +11125,8 @@ test "robot_geno: T4 - how much should the teacher weigh the root's drift?" {
     for (planner_starts) |from| {
         servo_frames += @min(try run.survive(&task.clip, from), planner_cap);
     }
-    const starts: f32 = float(planner_starts.len);
-    report.print("\n  T4 dance, servo alone: {d:.2} s on average", .{float(servo_frames) / starts / 60.0});
+    const starts: f32 = _f32(planner_starts.len);
+    report.print("\n  T4 dance, servo alone: {d:.2} s on average", .{_f32(servo_frames) / starts / 60.0});
     // Each weight under today's rule - and today's weight once more with T2's and T3's limits switched OFF in the
     // teacher's check: its early warning pays the fall penalty within `danger` (0.6) of EVERY limit, which puts the
     // worst body's warning at 0.48 m, under the 0.69 m swings T2 measured the teacher making while succeeding.
@@ -11149,9 +11149,9 @@ test "robot_geno: T4 - how much should the teacher weigh the root's drift?" {
         for (planner_starts) |from| {
             const held: usize = try planner.survive(&task.clip, from, planner_cap);
             frames += held;
-            report.print(" {d:.2} s from {d};", .{ float(held) / 60.0, from });
+            report.print(" {d:.2} s from {d};", .{ _f32(held) / 60.0, from });
         }
-        report.print(" mean {d:.2} s", .{float(frames) / starts / 60.0});
+        report.print(" mean {d:.2} s", .{_f32(frames) / starts / 60.0});
     }
 
     // The lift: d5_teacher's own gravity (ON.2.1h's variant), one row per weight, and the same A/B.
@@ -11275,10 +11275,10 @@ test "robot_geno: the servo on robot.zig's floor contacts against the physics en
             };
             frames_survived += survived;
         }
-        const mean_seconds: f32 = float(frames_survived) /
-            float(starts.len) / frame_rate;
-        const self_share: f32 = if (contacts_seen == 0) 0 else float(self_contacts_seen) /
-            float(contacts_seen);
+        const mean_seconds: f32 = _f32(frames_survived) /
+            _f32(starts.len) / frame_rate;
+        const self_share: f32 = if (contacts_seen == 0) 0 else _f32(self_contacts_seen) /
+            _f32(contacts_seen);
         report.print("\n  servo on the 10-second dance, contacts from {s}, floor friction {d:.2}: mean time to " ++
             "failure {d:.2} s; {d} of {d} reached the clip's end; {d:.1}% of its contacts between Geno's own " ++
             "bodies\n", .{
@@ -11376,7 +11376,7 @@ test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher
         report.print("\n  F3b dance_5_15, teacher, {s} rule: {d:.2} s on average over {d} starts, " ++
             "{d} held to the cap or the clip's end", .{
             name,
-            float(frames) / float(starts.len) / 60.0,
+            _f32(frames) / _f32(starts.len) / 60.0,
             starts.len,
             held_to_cap,
         });
@@ -11490,7 +11490,7 @@ test "robot_geno: T3 revisit - what would end the teacher's rise from the floor?
             const e: robot_track.TrackingError = run.check.last;
             report.print("\n  T3 revisit from {d}: the task's rule would end it after {d:.2} s (frame {d}) -", .{
                 from,
-                float(f - from) / 60.0,
+                _f32(f - from) / 60.0,
                 f,
             });
             inline for (info.field_names, info.field_types) |name, field_type| {
@@ -11509,7 +11509,7 @@ test "robot_geno: T3 revisit - what would end the teacher's rise from the floor?
         if (judged_lost_at == null) {
             report.print("\n  T3 revisit from {d}: the task's rule never ends it in {d:.1} s", .{
                 from,
-                float(cap) / 60.0,
+                _f32(cap) / 60.0,
             });
         }
         report.print(" - head up to {d:.2} m", .{head_best});
@@ -11550,9 +11550,9 @@ test "robot_geno: T4b - the teacher's early warning without the event limits" {
     for (planner_starts) |from| {
         const held: usize = try planner.survive(&task.clip, from, planner_cap);
         frames += held;
-        report.print(" {d:.2} s from {d};", .{ float(held) / 60.0, from });
+        report.print(" {d:.2} s from {d};", .{ _f32(held) / 60.0, from });
     }
-    report.print(" mean {d:.2} s", .{float(frames) / float(planner_starts.len) / 60.0});
+    report.print(" mean {d:.2} s", .{_f32(frames) / _f32(planner_starts.len) / 60.0});
     try floorLift(gpa, threaded.io(), "T4b lift", &.{
         .{
             .name = "d5_teacher, warning without the event limits",
@@ -11872,6 +11872,27 @@ const DecisionProbe = struct {
     end: robot_track.DecisionEndCotangents,
     tangent: []f32,
 
+    /// Character 0 put back where the decision began - its state and Newton's warm start, its reference's clock - then
+    /// moved to the start asked: `positions`, `velocities`, the filter's state `applied_before`.
+    fn putBack(
+        probe: *const DecisionProbe,
+        positions: []const f32,
+        velocities: []const f32,
+        applied_before: []const f32,
+    ) void {
+        const fleet: *robot_track.Fleet = probe.fleet;
+        const d: *rbt.Data = &fleet.data[0];
+        const width: usize = fleet.action_width;
+        probe.start.restore(d);
+        @memcpy(d.joint_positions, positions);
+        @memcpy(d.joint_velocities, velocities);
+        d.stage = .stale;
+        @memcpy(fleet.applied_actions[0..width], applied_before);
+        fleet.placePlayhead(0, probe.start_clock.head);
+        fleet.placements[0] = probe.start_clock.placement;
+        fleet.blends[0] = probe.start_clock.blend;
+    }
+
     /// The decision from the start (`positions`, `velocities`, the filter's state `applied_before`), choosing
     /// `chosen` after `given_before`, paired with the cotangents at its end.
     fn paired(
@@ -11886,14 +11907,7 @@ const DecisionProbe = struct {
         const m: *const rbt.Model = fleet.m;
         const d: *rbt.Data = &fleet.data[0];
         const width: usize = fleet.action_width;
-        probe.start.restore(d);
-        @memcpy(d.joint_positions, positions);
-        @memcpy(d.joint_velocities, velocities);
-        d.stage = .stale;
-        @memcpy(fleet.applied_actions[0..width], applied_before);
-        fleet.placePlayhead(0, probe.start_clock.head);
-        fleet.placements[0] = probe.start_clock.placement;
-        fleet.blends[0] = probe.start_clock.blend;
+        probe.putBack(positions, velocities, applied_before);
         try fleet.decideRecorded(0, chosen, given_before, probe.shares, probe.record);
         for (probe.record.steps, probe.unperturbed.steps) |step_record, unperturbed_step| {
             const rows: u32 = unperturbed_step.row_count;
@@ -12207,15 +12221,20 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     try expect(all_agree);
 }
 
-test "robot_geno: a decision backwards commanded by pose - the joints' ranges and the ramp (DF2)" {
-    // N1d's decision (`DecisionProbe`) with the fleet commanding by pose (dynaflow_plan.md's DF2): each joint's numbers
-    // a place in its range (`rbt.poseCommandTargets`, the boxes the clip's own), reached along the decision's ramp -
-    // three physics steps at shares of a third, a half and the rest (`rbt.poseRampShare`). The commands are drawn round
-    // the start pose's own (`rbt.poseCommandsOf`), inside 0.9 of every range, but one boxed ball's first lane is asked
-    // at 2.5 in every action: held at its range's end, it is the one held number (`rbt.poseCommandHeldNumbers`) and its
-    // cotangent is zero. The record replays its decision to the bit (`stepStartRemade`'s pose branch against
-    // `driveOnce`'s), and the backward's cotangents in the choice, the action given before and the filter's state agree
-    // with central differences of `decideRecorded`, N1d's form and bar; the state's own reach is N1d's code, unchanged.
+/// A DECISION BACKWARDS COMMANDED BY POSE, in form `command` (dynaflow_plan.md's DF2; robotgpu_plan.md's D21 for
+/// `.own_pose`): N1d's decision (`DecisionProbe`) with each joint's numbers a place in its range
+/// (`rbt.poseCommandTargets`, the boxes the clip's own), reached along the decision's ramp - three physics steps at
+/// shares of a third, a half and the rest (`rbt.poseRampShare`) - from the body's own pose a move added to the start
+/// pose's own command first (`Fleet.askedAction`). The commands asked are drawn round the start pose's own
+/// (`rbt.poseCommandsOf`), inside 0.9 of every range - from the own pose, the moves that ask them - but one boxed
+/// ball's first lane is asked at 2.5 in every action: held at its range's end, it is the one held number
+/// (`rbt.poseCommandHeldNumbers`) and its cotangent is zero. The record replays its decision to the bit
+/// (`stepStartRemade`'s pose branch against `driveOnce`'s), and the backward's cotangents in the start's positions,
+/// the choice, the action given before and the filter's state agree with central differences of `decideRecorded`,
+/// N1d's form and bar - the positions', from the own pose, carrying the start pose's reach through its command
+/// (`rbt.poseCommandsOfBackward`). Then a command of nothing arrives, on the decision's last step, at every range's
+/// middle - or, from the own pose, at the start pose's own command: the body held as it is.
+fn expectPoseCommandedDecisionBackward(command: robot_track.CommandForm) !void {
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -12235,7 +12254,7 @@ test "robot_geno: a decision backwards commanded by pose - the joints' ranges an
         .decide_every = decision_steps,
         .limb_stiffness = true,
         .stiffness_filter = 0.6,
-        .command = .pose,
+        .command = command,
         .task = task_options,
     });
     defer fleet.deinit();
@@ -12264,11 +12283,18 @@ test "robot_geno: a decision backwards commanded by pose - the joints' ranges an
     const applied_before: []f32 = try arena.alloc(f32, width);
     var prng: Random.DefaultPrng = .init(89);
     const random: Random = prng.random();
-    for ([_][]f32{ chosen, given_before, applied_before }, [_]f32{ 0.1, 0.05, 0.05 }) |action, spread| {
+    // From the ranges' middle the given numbers are the commands asked; from the body's own pose, the moves from the
+    // start pose's command that ask them. The filter's state is a command applied in both forms.
+    const commands_from_own_pose: bool = command == .own_pose;
+    const drawn_actions = [_][]f32{ chosen, given_before, applied_before };
+    const spreads = [_]f32{ 0.1, 0.05, 0.05 };
+    const drawn_as_moves = [_]bool{ commands_from_own_pose, commands_from_own_pose, false };
+    for (drawn_actions, spreads, drawn_as_moves) |action, spread, as_move| {
         for (action, start_commands, 0..) |*number, start_number, index| {
             const is_joint: bool = index < joint_numbers;
             const drawn_joint: f32 = clamp(start_number + spread * random.floatNorm(f32), -0.9, 0.9);
-            number.* = if (is_joint) drawn_joint else 0.3 * random.floatNorm(f32);
+            const given_joint: f32 = if (as_move) drawn_joint - start_number else drawn_joint;
+            number.* = if (is_joint) given_joint else 0.3 * random.floatNorm(f32);
         }
         action[lane] = 2.5;
     }
@@ -12350,33 +12376,42 @@ test "robot_geno: a decision backwards commanded by pose - the joints' ranges an
         .end = at_end,
         .tangent = try arena.alloc(f32, dof_count),
     };
-    // Central differences along random directions, each extrapolated from steps of h and 3h, as N1d's.
-    const Input = enum { chosen, given_before, applied_before };
-    const direction: []f32 = try arena.alloc(f32, width);
+    // Central differences along random directions, each extrapolated from steps of h and 3h, as N1d's - the positions
+    // moved along their tangents (`rbt.integratePos`) at three hundredths of the actions' step: at N1d's hundredth the
+    // solve's f32 rounding left the positions' differences up to 0.8% from the backward in both forms (measured Dec 19
+    // at this seed), at three times it within 0.4%.
+    const Input = enum { positions, chosen, given_before, applied_before };
+    const direction: []f32 = try arena.alloc(f32, @max(width, dof_count));
     const moved_action: []f32 = try arena.alloc(f32, width);
-    const step_size: f32 = 1.0e-2;
+    const moved_positions: []f32 = try arena.alloc(f32, start_positions.len);
+    const position_step: f32 = 3.0e-4;
+    const action_step: f32 = 1.0e-2;
     var all_agree: bool = true;
-    for ([_]Input{ .chosen, .given_before, .applied_before }) |input| {
+    for ([_]Input{ .positions, .chosen, .given_before, .applied_before }) |input| {
+        const input_length: usize = if (input == .positions) dof_count else width;
         const base: []const f32 = switch (input) {
-            .chosen => chosen,
+            .positions, .chosen => chosen,
             .given_before => given_before,
             .applied_before => applied_before,
         };
         const exact_bar: []const f32 = switch (input) {
+            .positions => position_bar,
             .chosen => chosen_bar,
             .given_before => given_before_bar,
             .applied_before => applied_before_bar,
         };
+        const step_size: f32 = if (input == .positions) position_step else action_step;
         var exacts: [3]f32 = undefined;
         var differences: [3]f32 = undefined;
         for (&exacts, &differences) |*exact, *difference| {
+            const along: []f32 = direction[0..input_length];
             var length_squared: f32 = 0;
-            for (direction) |*component| {
+            for (along) |*component| {
                 component.* = random.floatNorm(f32);
                 length_squared += component.* * component.*;
             }
             exact.* = 0;
-            for (direction, exact_bar) |*component, bar| {
+            for (along, exact_bar[0..input_length]) |*component, bar| {
                 component.* /= @sqrt(length_squared);
                 exact.* += component.* * bar;
             }
@@ -12384,14 +12419,19 @@ test "robot_geno: a decision backwards commanded by pose - the joints' ranges an
             for (&central, [2]f32{ step_size, 3.0 * step_size }) |*one, size| {
                 var sides: [2]f32 = undefined;
                 for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
-                    for (moved_action, base, direction) |*number, at, component| {
-                        number.* = at + sign * size * component;
+                    @memcpy(moved_positions, start_positions);
+                    if (input == .positions) {
+                        rbt.integratePos(m, moved_positions, along, sign * size);
+                    } else {
+                        for (moved_action, base, along) |*number, at, component| {
+                            number.* = at + sign * size * component;
+                        }
                     }
                     const moved_chosen: []const f32 = if (input == .chosen) moved_action else chosen;
                     const moved_given_before: []const f32 = if (input == .given_before) moved_action else given_before;
                     const moved_applied: []const f32 = if (input == .applied_before) moved_action else applied_before;
                     side.* = try probe.paired(
-                        start_positions,
+                        moved_positions,
                         start_velocities,
                         moved_chosen,
                         moved_given_before,
@@ -12406,7 +12446,8 @@ test "robot_geno: a decision backwards commanded by pose - the joints' ranges an
         for (differences) |value| {
             largest = @max(largest, @abs(value));
         }
-        report.print("\n  DF2 {t}: exact {d:.5} {d:.5} {d:.5}, differences {d:.5} {d:.5} {d:.5}", .{
+        report.print("\n  DF2 {t} {t}: exact {d:.5} {d:.5} {d:.5}, differences {d:.5} {d:.5} {d:.5}", .{
+            command,
             input,
             exacts[0],
             exacts[1],
@@ -12422,6 +12463,27 @@ test "robot_geno: a decision backwards commanded by pose - the joints' ranges an
         }
     }
     try expect(all_agree);
+    // A command of nothing, from the start: the decision's ramp arrives on its last step at every range's middle - or,
+    // from the body's own pose, at the start pose's own command, the body held where it stands.
+    const nothing: []f32 = try arena.alloc(f32, width);
+    @memset(nothing, 0);
+    probe.putBack(start_positions, start_velocities, applied_before);
+    try fleet.decideRecorded(0, nothing, nothing, shares, &record);
+    const arrived: []const f32 = record.steps[record.steps.len - 1].applied[0..joint_numbers];
+    const start_pose_commands: []f32 = try arena.alloc(f32, joint_numbers);
+    rbt.poseCommandsOf(m, fleet.rotation_boxes, reach, start_positions, start_pose_commands);
+    for (arrived, start_pose_commands) |arrived_number, start_number| {
+        const aimed_at: f32 = if (commands_from_own_pose) start_number else 0;
+        try expectApproxEqAbs(aimed_at, arrived_number, 1.0e-6);
+    }
+}
+
+test "robot_geno: a decision backwards commanded by pose - the joints' ranges and the ramp (DF2)" {
+    try expectPoseCommandedDecisionBackward(.pose);
+}
+
+test "robot_geno: a decision backwards commanded from the body's own pose - the start pose's reach (D21)" {
+    try expectPoseCommandedDecisionBackward(.own_pose);
 }
 
 /// A WINDOW's DECISIONS, PAIRED (N2's check of `robot_track.Fleet.windowBackward`): character 0 put back where the
@@ -12473,7 +12535,7 @@ const WindowProbe = struct {
             }
             const tracked: f32 =
                 fleet.trackingGradient(0, probe.tracking, probe.position_scratch, probe.velocity_scratch);
-            objective += pow(probe.discount, float(decision)) * tracked;
+            objective += pow(probe.discount, _f32(decision)) * tracked;
             given_last = record.given;
         }
         return objective;
@@ -12615,7 +12677,7 @@ test "robot_geno: a window's action gradient - SuperMimic's tracking after each 
         // The character tracks: SuperMimic's total, 5 at most - four body terms at 1, two root terms at 0.5 - above
         // half of it after every decision.
         try expect(tracked > 2.5);
-        tracked_objective += pow(discount, float(decision)) * tracked;
+        tracked_objective += pow(discount, _f32(decision)) * tracked;
         given_last = kept.given;
     }
     // The backward.
@@ -13072,7 +13134,7 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
     const root_mean_square: f32 = @floatCast(@sqrt(distance_squares / row_count));
     const step_asked: f32 = window_options.target_step;
     try expectApproxEqRel(step_asked, root_mean_square, 1.0e-4);
-    const furthest_bound: f32 = @sqrt(2.0 * float(decision_count)) * window_options.clip_ratio * step_asked;
+    const furthest_bound: f32 = @sqrt(2.0 * _f32(decision_count)) * window_options.clip_ratio * step_asked;
     try expect(furthest <= furthest_bound * 1.0001);
     report.print("\n  N4a window: {d} choices clipped of {d}, their targets at most {d:.4} away (step {d:.3})", .{
         statistics.clipped,
@@ -13093,10 +13155,10 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
     const end_values: []f32 = value_numbers[2 * window.rowCount() ..][0..character_count];
     const value_piece_numbers: []f32 = value_numbers[2 * window.rowCount() + character_count ..];
     for (start_values, 0..) |*value, row| {
-        value.* = 10.0 + float(row);
+        value.* = 10.0 + _f32(row);
     }
     for (end_values, 0..) |*value, character| {
-        value.* = 50.0 + float(character);
+        value.* = 50.0 + _f32(character);
     }
     window.valueTargets(start_values, end_values, lambda, value_targets);
     const constant_end: f32 = window.aliveValue();
@@ -13193,12 +13255,12 @@ const SurvivalProbe = struct {
             const velocities: []f32 = probe.velocity_scratch;
             const tracked: f32 = fleet.trackingGradient(0, probe.tracking, positions, velocities);
             const fallen: f32 = fleet.softTerminationGradient(0, probe.tracking, positions, velocities);
-            total += alive * pow(probe.discount, float(decision)) * tracked;
+            total += alive * pow(probe.discount, _f32(decision)) * tracked;
             alive *= 1.0 - fallen;
             given_last = record.given;
         }
         const value: f32 = if (probe.end_value) |end| end.at(fleet.m, &fleet.data[0]) else probe.alive_value;
-        total += alive * pow(probe.discount, float(probe.records.len)) * value;
+        total += alive * pow(probe.discount, _f32(probe.records.len)) * value;
         return total;
     }
 };
@@ -13353,7 +13415,7 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
         window.tracking[row] = tracked;
         window.termination[row] = fallen;
         window.keepEnds(decision, &.{false});
-        unperturbed_objective += alive * pow(discount, float(decision)) * tracked;
+        unperturbed_objective += alive * pow(discount, _f32(decision)) * tracked;
         alive *= 1.0 - fallen;
         terminations_at_work += @intFromBool(fallen > 0.02 and fallen < 0.98);
         report.print("\n  N4a survival: decision {d} tracks {d:.3}, soft termination {d:.4}", .{
@@ -13368,7 +13430,7 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     try window.backward(fleet, shares, null);
     const alive_value: f32 = window.aliveValue();
     try expect(alive_value > 0);
-    unperturbed_objective += alive * pow(discount, float(decision_count)) * alive_value;
+    unperturbed_objective += alive * pow(discount, _f32(decision_count)) * alive_value;
     var probe_records: [decision_count]robot_track.DecisionRecord = undefined;
     var records_made: usize = 0;
     defer {
@@ -13582,7 +13644,7 @@ test "robot_geno: a window commanded by pose - its objective's slope in the choi
         window.tracking[row] = tracked;
         window.termination[row] = fallen;
         window.keepEnds(decision, &.{false});
-        unperturbed_objective += alive * pow(discount, float(decision)) * tracked;
+        unperturbed_objective += alive * pow(discount, _f32(decision)) * tracked;
         alive *= 1.0 - fallen;
         terminations_at_work += @intFromBool(fallen > 0.02 and fallen < 0.98);
         given_last = record.given;
@@ -13590,7 +13652,7 @@ test "robot_geno: a window commanded by pose - its objective's slope in the choi
     try expect(terminations_at_work >= 2);
     try window.backward(fleet, shares, null);
     const alive_value: f32 = window.aliveValue();
-    unperturbed_objective += alive * pow(discount, float(decision_count)) * alive_value;
+    unperturbed_objective += alive * pow(discount, _f32(decision_count)) * alive_value;
     var probe_records: [decision_count]robot_track.DecisionRecord = undefined;
     var records_made: usize = 0;
     defer {

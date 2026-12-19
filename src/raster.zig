@@ -72,6 +72,9 @@ const Lane4u8 = @Vector(4, u8);
 const radFromTurns = zm.radFromTurns;
 const Color = zm.Color;
 const Mat = zm.Mat;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 
 const Matrix = Mat;
 
@@ -80,14 +83,14 @@ const Matrix = Mat;
 // `matrixToZm` / `matrixFromZm` conversions; once `Matrix` collapsed
 // to `zm.Mat` (Z3 step 0) those conversions became the identity
 // and were deleted - no `zimrmath.zig` dependency remains.
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2i = zm.Vec2i;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const f32x4 = zm.f32x4;
 const identity = zm.identity;
-const int = zm.int;
+const trunci = zm.trunci;
 const matFromAxisAngle = zm.matFromAxisAngle;
 const matrixFrustum = zm.matrixFrustum;
 const mulMat = zm.mulMat;
@@ -1222,8 +1225,8 @@ pub const Context = struct {
         // changes the relevant local.
         const fb_size: Vec2i = .{ width, height };
         const fb_size_minus_one: Vec2i = .{ width - 1, height - 1 };
-        const fb_inv_size: Vec2 = .{ 1.0 / float(width), 1.0 / float(height) };
-        const half_size: Vec2 = .{ float(width) * 0.5, float(height) * 0.5 };
+        const fb_inv_size: Vec2 = .{ 1.0 / _f32(width), 1.0 / _f32(height) };
+        const half_size: Vec2 = .{ _f32(width) * 0.5, _f32(height) * 0.5 };
 
         return .{
             .framebuffer = .{
@@ -1380,8 +1383,8 @@ pub const Context = struct {
         // attachments and viewport/scissor agree on shares one source.
         const fb_size: Vec2i = .{ width, height };
         const fb_size_minus_one: Vec2i = .{ width - 1, height - 1 };
-        const fb_inv_size: Vec2 = .{ 1.0 / float(width), 1.0 / float(height) };
-        const half_size: Vec2 = .{ float(width) * 0.5, float(height) * 0.5 };
+        const fb_inv_size: Vec2 = .{ 1.0 / _f32(width), 1.0 / _f32(height) };
+        const half_size: Vec2 = .{ _f32(width) * 0.5, _f32(height) * 0.5 };
 
         self.framebuffer.color.pixels = new_color;
         self.framebuffer.color.size = fb_size;
@@ -1687,8 +1690,8 @@ pub const Context = struct {
         }
 
         const src: []const u8 = self.colorBufferBytes();
-        const dst_pitch: usize = @as(usize, @intCast(w)) * 4;
-        const src_pitch: usize = @as(usize, @intCast(fb_w)) * 4;
+        const dst_pitch: usize = _usize(w) * 4;
+        const src_pitch: usize = _usize(fb_w) * 4;
 
         // Per-row copy.  Destination row index is relative to the
         // requested rect's top, so a fully-inside read writes a
@@ -1698,9 +1701,9 @@ pub const Context = struct {
         var sy: i32 = y0;
         while (sy < y1) : (sy += 1) {
             const dst_row: i32 = sy - y;
-            const dst_off: usize = @as(usize, @intCast(dst_row)) * dst_pitch + @as(usize, @intCast(x0 - x)) * 4;
-            const src_off: usize = @as(usize, @intCast(sy)) * src_pitch + @as(usize, @intCast(x0)) * 4;
-            const span: usize = @as(usize, @intCast(x1 - x0)) * 4;
+            const dst_off: usize = _usize(dst_row) * dst_pitch + _usize(x0 - x) * 4;
+            const src_off: usize = _usize(sy) * src_pitch + _usize(x0) * 4;
+            const span: usize = _usize(x1 - x0) * 4;
             if (dst_off + span > dst.len) {
                 break;
             }
@@ -1762,13 +1765,13 @@ pub const Context = struct {
             self.err_code = .invalid_value;
             return;
         }
-        const w_f: f32 = float(w);
-        const h_f: f32 = float(h);
+        const w_f: f32 = _f32(w);
+        const h_f: f32 = _f32(h);
         self.vp_size = Vec2i{ w, h };
         self.vp_half = .{ w_f * 0.5, h_f * 0.5 };
         self.vp_center = .{
-            float(x) + self.vp_half[0],
-            float(y) + self.vp_half[1],
+            _f32(x) + self.vp_half[0],
+            _f32(y) + self.vp_half[1],
         };
     }
 
@@ -1793,12 +1796,12 @@ pub const Context = struct {
         self.sc_min = Vec2i{ x, y };
         self.sc_max = Vec2i{ x + w, y + h };
 
-        const vp_w_f: f32 = float(self.vp_size[0]);
-        const vp_h_f: f32 = float(self.vp_size[1]);
-        const sc_min_x_f: f32 = float(self.sc_min[0]);
-        const sc_max_x_f: f32 = float(self.sc_max[0]);
-        const sc_min_y_f: f32 = float(self.sc_min[1]);
-        const sc_max_y_f: f32 = float(self.sc_max[1]);
+        const vp_w_f: f32 = _f32(self.vp_size[0]);
+        const vp_h_f: f32 = _f32(self.vp_size[1]);
+        const sc_min_x_f: f32 = _f32(self.sc_min[0]);
+        const sc_max_x_f: f32 = _f32(self.sc_max[0]);
+        const sc_min_y_f: f32 = _f32(self.sc_min[1]);
+        const sc_max_y_f: f32 = _f32(self.sc_max[1]);
 
         self.sc_clip_min = .{ (2.0 * sc_min_x_f) / vp_w_f - 1.0, 1.0 - (2.0 * sc_max_y_f) / vp_h_f };
         self.sc_clip_max = .{ (2.0 * sc_max_x_f) / vp_w_f - 1.0, 1.0 - (2.0 * sc_min_y_f) / vp_h_f };
@@ -2391,7 +2394,7 @@ pub const Context = struct {
         tex.alpha = if (alpha_found) fmt_alpha else .none;
         tex.size = Vec2i{ width, height };
         tex.size_minus_one = Vec2i{ width - 1, height - 1 };
-        tex.inv_size = .{ 1.0 / float(width), 1.0 / float(height) };
+        tex.inv_size = .{ 1.0 / _f32(width), 1.0 / _f32(height) };
     }
 
     /// Set a single sampler parameter on the currently-bound texture.
@@ -2542,10 +2545,10 @@ pub const Context = struct {
     ) void {
         const inv_255: f32 = 1.0 / 255.0;
         self.setColor(.{
-            float(r) * inv_255,
-            float(g) * inv_255,
-            float(b) * inv_255,
-            float(a) * inv_255,
+            _f32(r) * inv_255,
+            _f32(g) * inv_255,
+            _f32(b) * inv_255,
+            _f32(a) * inv_255,
         });
     }
 
@@ -2842,7 +2845,7 @@ pub const Context = struct {
             const row_offset: u32 = @intCast(y * tex_w);
             var x: i32 = x_lo;
             while (x <= x_hi) : (x += 1) {
-                const idx: u32 = row_offset + @as(u32, @intCast(x));
+                const idx: u32 = row_offset + _u32(x);
                 if (comptime cfg.depth_test) {
                     const stored: f32 = pixel.readDepth(fb_depth_fmt, depth_tex.pixels, idx);
                     if (proj.z > stored) {
@@ -2892,7 +2895,7 @@ pub const Context = struct {
         const dy: f32 = p1.y - p0.y;
         const steps_f: f32 = @max(@abs(dx), @abs(dy));
         const steps: u32 = @trunc(@max(steps_f, 1.0));
-        const inv_steps: f32 = 1.0 / float(steps);
+        const inv_steps: f32 = 1.0 / _f32(steps);
         const step_x: f32 = dx * inv_steps;
         const step_y: f32 = dy * inv_steps;
         const step_z: f32 = (p1.z - p0.z) * inv_steps;
@@ -2930,7 +2933,7 @@ pub const Context = struct {
                 pixel.writeDepth(fb_depth_fmt, depth_tex.pixels, z, idx);
             }
 
-            const u: f32 = float(i) * inv_steps;
+            const u: f32 = _f32(i) * inv_steps;
             const color: [4]u8 = .{
                 byteFromUnitFloat(v0.color[0] + (v1.color[0] - v0.color[0]) * u),
                 byteFromUnitFloat(v0.color[1] + (v1.color[1] - v0.color[1]) * u),
@@ -3114,8 +3117,8 @@ pub const Context = struct {
             // still runs the 0-3 pixel tail when the row width
             // isn't a multiple of 4.
             if (comptime use_simd_path) {
-                const fy: f32 = float(py) + 0.5;
-                const fx_start: f32 = float(min_x) + 0.5;
+                const fy: f32 = _f32(py) + 0.5;
+                const fx_start: f32 = _f32(min_x) + 0.5;
                 // Edge functions at the row's starting pixel.
                 // Within the row we'll advance by 4 * de_dx per
                 // SIMD iteration; lane k samples at offset k from
@@ -3180,7 +3183,7 @@ pub const Context = struct {
                         // simple - the SIMD win is in the math.
                         inline for (0..4) |k| {
                             if (inside[k]) {
-                                const idx_k: u32 = @intCast(py * tex_w + px + @as(i32, @intCast(k)));
+                                const idx_k: u32 = @intCast(py * tex_w + px + _i32(k));
                                 const color_k: [4]u8 = .{
                                     r_bytes[k],
                                     g_bytes[k],
@@ -3208,8 +3211,8 @@ pub const Context = struct {
             // `px` carries forward from wherever the SIMD pass
             // left off.
             while (px < max_x) : (px += 1) {
-                const fx: f32 = float(px) + 0.5;
-                const fy: f32 = float(py) + 0.5;
+                const fx: f32 = _f32(px) + 0.5;
+                const fy: f32 = _f32(py) + 0.5;
 
                 const e0: f32 = (p1.x - p0.x) * (fy - p0.y) - (p1.y - p0.y) * (fx - p0.x);
                 const e1: f32 = (p2.x - p1.x) * (fy - p1.y) - (p2.y - p1.y) * (fx - p1.x);
@@ -3259,10 +3262,10 @@ pub const Context = struct {
                     const v: f32 = (b0 * vw0 + b1 * vw1 + b2 * vw2) * w_recovered;
                     const u_wrap: f32 = u - @floor(u);
                     const v_wrap: f32 = v - @floor(v);
-                    const tx_f: f32 = u_wrap * float(tex_size_x);
-                    const ty_f: f32 = v_wrap * float(tex_size_minus_one[1] + 1);
-                    const tx: i32 = @min(int(i32, tx_f), tex_size_minus_one[0]);
-                    const ty: i32 = @min(int(i32, ty_f), tex_size_minus_one[1]);
+                    const tx_f: f32 = u_wrap * _f32(tex_size_x);
+                    const ty_f: f32 = v_wrap * _f32(tex_size_minus_one[1] + 1);
+                    const tx: i32 = @min(trunci(i32, tx_f), tex_size_minus_one[0]);
+                    const ty: i32 = @min(trunci(i32, ty_f), tex_size_minus_one[1]);
                     const tex_idx: u32 = @intCast(ty * tex_size_x + tx);
                     var sample: [4]f32 = @splat(0);
                     tex_sampler.?(&sample, tex.pixels, tex_idx);
@@ -3545,8 +3548,8 @@ pub const Context = struct {
         // be at the pixel center.
         const w_rcp: f32 = 1.0 / quad_w;
         const h_rcp: f32 = 1.0 / quad_h;
-        const x_substep: f32 = (float(min_x) + 0.5) - tl_proj.x;
-        const y_substep: f32 = (float(min_y) + 0.5) - tl_proj.y;
+        const x_substep: f32 = (_f32(min_x) + 0.5) - tl_proj.x;
+        const y_substep: f32 = (_f32(min_y) + 0.5) - tl_proj.y;
 
         // Color gradients.  Always computed (color always interpolates).
         const dcr_dx: f32 = (tr_src.color[0] - tl_src.color[0]) * w_rcp;
@@ -3684,7 +3687,7 @@ pub const Context = struct {
                     const a_bytes: Lane4u8 = byteFromUnitFloatVec(ca_v);
 
                     inline for (0..4) |lane| {
-                        const px_idx: u32 = row_offset + @as(u32, @intCast(px)) + @as(u32, lane);
+                        const px_idx: u32 = row_offset + _u32(px) + @as(u32, lane);
                         const byte_offset: u32 = px_idx * 4;
                         color_tex.pixels[byte_offset + 0] = r_bytes[lane];
                         color_tex.pixels[byte_offset + 1] = g_bytes[lane];
@@ -3715,7 +3718,7 @@ pub const Context = struct {
             // prelude, (3) the depth_test / texture / blend cfg
             // axes still flow through here unchanged when active.
             while (px < max_x) : (px += 1) {
-                const idx: u32 = row_offset + @as(u32, @intCast(px));
+                const idx: u32 = row_offset + _u32(px);
 
                 // Per-pixel work, ordered: depth test (early-out),
                 // color/texture computation, blend, color write.
@@ -3743,10 +3746,10 @@ pub const Context = struct {
                     if (comptime cfg.texture) {
                         const u_wrap: f32 = u - @floor(u);
                         const v_wrap: f32 = v - @floor(v);
-                        const tx_f: f32 = u_wrap * float(tex_size_x);
-                        const ty_f: f32 = v_wrap * float(tex_size_minus_one[1] + 1);
-                        const tx: i32 = @min(int(i32, tx_f), tex_size_minus_one[0]);
-                        const ty: i32 = @min(int(i32, ty_f), tex_size_minus_one[1]);
+                        const tx_f: f32 = u_wrap * _f32(tex_size_x);
+                        const ty_f: f32 = v_wrap * _f32(tex_size_minus_one[1] + 1);
+                        const tx: i32 = @min(trunci(i32, tx_f), tex_size_minus_one[0]);
+                        const ty: i32 = @min(trunci(i32, ty_f), tex_size_minus_one[1]);
                         const tex_idx: u32 = @intCast(ty * tex_size_x + tx);
                         var sample: [4]f32 = @splat(0);
                         tex_sampler.?(&sample, bound_tex.?.pixels, tex_idx);
@@ -7231,7 +7234,7 @@ test "era IV: readPixels - sub-rectangle is contiguous in dst" {
     while (ty < 8) : (ty += 1) {
         var tx: i32 = 0;
         while (tx < 8) : (tx += 1) {
-            const off: usize = @as(usize, @intCast(ty * 8 + tx)) * 4;
+            const off: usize = _usize(ty * 8 + tx) * 4;
             cb_bytes[off + 0] = @intCast(tx);
             cb_bytes[off + 1] = @intCast(ty);
             cb_bytes[off + 2] = 0;

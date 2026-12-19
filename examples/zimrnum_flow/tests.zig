@@ -17,7 +17,7 @@ const sortSlice = std.mem.sort;
 const expect = std.testing.expect;
 const testing_allocator = std.testing.allocator;
 const clamp = zm.clamp;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const inf = zm.inf;
 const pi = zm.pi;
 const sqrt = zm.sqrt;
@@ -69,10 +69,10 @@ fn freshTables(mixture: Mixture) !*exact.Tables {
 
 /// v at row `row_index`, read straight between the table's two columns around x.
 fn tableVelocity(tables: *const exact.Tables, row_index: usize, x: f64) f64 {
-    const last_column: f64 = float64(exact.columns - 1);
+    const last_column: f64 = _f64(exact.columns - 1);
     const position: f64 = clamp((x - target.lowest_x) / exact.column_spacing, 0.0, last_column);
     const left_column: usize = @min(zm.floori(usize, position), exact.columns - 2);
-    const along: f64 = position - float64(left_column);
+    const along: f64 = position - _f64(left_column);
     const velocities: *const [exact.columns]f64 = &tables.rows[row_index].velocities;
     return velocities[left_column] + (velocities[left_column + 1] - velocities[left_column]) * along;
 }
@@ -103,11 +103,18 @@ fn crossTwice(field: *const particles.StepField) !*particles.Cloud {
     return cloud;
 }
 
+/// An empty step field, on the heap: 128 KB.
+fn emptyStepField() !*particles.StepField {
+    const field: *particles.StepField = try testing_allocator.create(particles.StepField);
+    field.* = .{ .step_count = 0, .velocities = undefined };
+    return field;
+}
+
 /// Where a particle at `start_x` on row `first_row` (an even one) lands, carried by the table's velocity, dz/dt = v, by
 /// RK4 from that row's time back to 0 - each step two rows long, so that its middle is a row of its own, and negative:
 /// the time runs back.
 fn landingByRk4From(tables: *const exact.Tables, first_row: usize, start_x: f64) f64 {
-    const time_step: f64 = -2.0 / float64(exact.step_rows);
+    const time_step: f64 = -2.0 / _f64(exact.step_rows);
     var x: f64 = start_x;
     var row_index: usize = first_row;
     while (row_index < exact.step_rows) : (row_index += 2) {
@@ -140,7 +147,7 @@ test "the two bumps hold a mass of 1 and a mean of 0.51, in the gap between them
 test "the mixture's cumulative, summed over the atoms near each point, is its sum over every atom" {
     const mixture: Mixture = try twoBumpsMixture();
     for (0..901) |point_index| {
-        const x: f64 = -4.5 + 0.01 * float64(point_index);
+        const x: f64 = -4.5 + 0.01 * _f64(point_index);
         var over_every_atom: f64 = 0.0;
         for (mixture.weights, 0..) |weight, atom_index| {
             const standardised: f64 = (x - target.sampleX(atom_index)) / Mixture.atom_width;
@@ -160,7 +167,7 @@ test "every knot of the quantile table sits where the mixture's cumulative reach
     // Inside, each knot within 1e-5 of its share - where a knot one sweep step off would miss it by up to the
     // drawing's tallest height times the step, about 2e-3 - and never before the knot below it.
     for (1..last_knot) |knot_index| {
-        const share: f64 = float64(knot_index) / float64(last_knot);
+        const share: f64 = _f64(knot_index) / _f64(last_knot);
         try expect(@abs(mixture.cumulative(table.knots[knot_index]) - share) < 1.0e-5);
         try expect(table.knots[knot_index] >= table.knots[knot_index - 1]);
     }
@@ -170,10 +177,10 @@ test "a draw is the quantile table read straight between two knots, clamped to i
     const mixture: Mixture = try twoBumpsMixture();
     const table: QuantileTable = .of(mixture);
     const last_knot: usize = target.quantile_knot_count - 1;
-    const knot_span: f64 = 1.0 / float64(last_knot);
+    const knot_span: f64 = 1.0 / _f64(last_knot);
     // A share of exactly knot k's draws knot k; halfway to the next knot's, halfway between the two.
     for ([_]usize{ 0, 1, 300, 512, 1023 }) |knot_index| {
-        const knot_share: f64 = float64(knot_index) * knot_span;
+        const knot_share: f64 = _f64(knot_index) * knot_span;
         const halfway_x: f64 = 0.5 * (table.knots[knot_index] + table.knots[knot_index + 1]);
         try expect(@abs(table.draw(knot_share) - table.knots[knot_index]) < 1.0e-12);
         try expect(@abs(table.draw(knot_share + 0.5 * knot_span) - halfway_x) < 1.0e-12);
@@ -298,7 +305,7 @@ test "a Gaussian target's loss floor is the integral over t of its conditional v
     const step_count: usize = 1000;
     var simpson_sum: f64 = 0.0;
     for (0..step_count + 1) |step_index| {
-        const time: f64 = float64(step_index) / float64(step_count);
+        const time: f64 = _f64(step_index) / _f64(step_count);
         const covariance: f64 = time - (1.0 - time) * spread * spread;
         const path_spread: f64 = gaussianPathSpread(time);
         const conditional_variance: f64 = 1.0 + spread * spread - covariance * covariance / (path_spread * path_spread);
@@ -307,7 +314,7 @@ test "a Gaussian target's loss floor is the integral over t of its conditional v
         const simpson_weight: f64 = if (is_end) 1.0 else if (is_odd) 4.0 else 2.0;
         simpson_sum += simpson_weight * conditional_variance;
     }
-    const integral: f64 = simpson_sum / (3.0 * float64(step_count));
+    const integral: f64 = simpson_sum / (3.0 * _f64(step_count));
     try expect(@abs(tables.lossFloor(mixture) - integral) < 1.0e-3);
 }
 
@@ -348,6 +355,281 @@ test "one Euler step of the exact field lands every particle on E[x]: a spike, W
     particles.readLandings(landings, tables, scratch[0..particles.landing_capacity], &readout);
     try expect(readout.bin_counts[particles.binOf(mean_by_hand)] >= inside_count);
     try expect(@abs(readout.distance_to_drawing - spike_distance) < 3.0e-3);
+}
+
+test "the sampler's measure at one Euler step reads the drawing's mean absolute deviation, E|X - E[x]|" {
+    // Every start lands on E[x] (the check above): the measure is then the drawing's quantiles' mean distance from
+    // E[x], its mean absolute deviation. Worked out here from each atom's Gaussian, of width sigma_d:
+    // E|X - m| = sum_a w_a (2 sigma_d phi(d_a) + (mu_a - m)(2 Phi(d_a) - 1)), d_a = (mu_a - m) / sigma_d.
+    // For the Gaussian target the same is s sqrt(2 / pi), s its spread.
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    var starts: [particles.measure_start_count]f64 = undefined;
+    particles.measureStarts(&starts);
+    var scratch: [particles.measure_start_count]f64 = undefined;
+
+    const bumps: Mixture = try twoBumpsMixture();
+    const bump_tables: *exact.Tables = try endRowsTables(bumps);
+    defer testing_allocator.destroy(bump_tables);
+    particles.fieldFromExact(bump_tables, .one, .velocity, field);
+    var bumps_mean: f64 = 0.0;
+    for (bumps.weights, 0..) |weight, atom_index| {
+        bumps_mean += weight * target.sampleX(atom_index);
+    }
+    const atom_width: f64 = Mixture.atom_width;
+    var bumps_deviation: f64 = 0.0;
+    for (bumps.weights, 0..) |weight, atom_index| {
+        const offset: f64 = target.sampleX(atom_index) - bumps_mean;
+        const standardised: f64 = offset / atom_width;
+        const atom_deviation: f64 = 2.0 * atom_width * target.normalDensity(standardised) +
+            offset * (2.0 * target.normalCumulative(standardised) - 1.0);
+        bumps_deviation += weight * atom_deviation;
+    }
+    // The 512 starts' midpoint sum stands for the integral over the drawing's ranks; where the gap is, the drawing's
+    // quantile leaps about 3.3 within one rank's cell, and a cell's sum can then miss by half the leap over the cell's
+    // width, 3.3 / 2 / 512 = 3.2e-3. Between columns its quantile is read straight, a further 1e-4.
+    const bumps_measure: f64 = particles.distanceAfterSteps(field, &starts, bump_tables, &scratch);
+    try expect(@abs(bumps_measure - bumps_deviation) < 4.0e-3);
+
+    const gaussian: Mixture = try gaussianMixture();
+    const gaussian_tables: *exact.Tables = try endRowsTables(gaussian);
+    defer testing_allocator.destroy(gaussian_tables);
+    particles.fieldFromExact(gaussian_tables, .one, .velocity, field);
+    const gaussian_deviation: f64 = gaussianSpread() * sqrt(2.0 / pi);
+    // A smooth quantile: the midpoint sum's error falls as 1 / n^2, the tails' as log n / n^2.
+    const gaussian_measure: f64 = particles.distanceAfterSteps(field, &starts, gaussian_tables, &scratch);
+    try expect(@abs(gaussian_measure - gaussian_deviation) < 1.0e-3);
+}
+
+test "the sampler's measure under four exact jumps lands every start on its quantile: W1 at the grid's resolution" {
+    const mixture: Mixture = try gaussianMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .four, .average_velocity, field);
+    var starts: [particles.measure_start_count]f64 = undefined;
+    particles.measureStarts(&starts);
+    var scratch: [particles.measure_start_count]f64 = undefined;
+    // Each jump lands on its path to within the 2e-3 of the sampler's path check; four of them, and the drawing's own
+    // quantiles read the same way, against a deviation of 0.24 at one Euler step.
+    try expect(particles.distanceAfterSteps(field, &starts, tables, &scratch) < 4.0e-3);
+}
+
+test "R8 on the exact field: Euler's distance halves as its steps double; jumps land at every K" {
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    var starts: [particles.measure_start_count]f64 = undefined;
+    particles.measureStarts(&starts);
+    var scratch: [particles.measure_start_count]f64 = undefined;
+    var euler_distances: [particles.step_choice_count]f64 = undefined;
+    particles.exactDistancesOverSteps(tables, tables, .velocity, &starts, field, &scratch, &euler_distances);
+    // Euler's global error is first order in the step: past the first doublings, each doubling of K halves it. From
+    // K = 2 on, each K's distance within [0.4, 0.6] of the one before - measured 0.46 to 0.53 on Dec 19; one step to
+    // two is the collapse onto the mean undone, no halving.
+    for (2..particles.step_choice_count) |choice_index| {
+        const ratio: f64 = euler_distances[choice_index] / euler_distances[choice_index - 1];
+        try expect(ratio > 0.4 and ratio < 0.6);
+    }
+    // The exact jumps land on the drawing's quantiles at every K, to the grid's resolution: the gap's leap read
+    // straight between two columns, under 1e-2 - against Euler's 1.39 at one step.
+    var jump_distances: [particles.step_choice_count]f64 = undefined;
+    particles.exactDistancesOverSteps(tables, tables, .average_velocity, &starts, field, &scratch, &jump_distances);
+    for (jump_distances) |jump_distance| {
+        try expect(jump_distance < 1.0e-2);
+    }
+}
+
+test "the cumulative gap of landings shifted by d is at most zero, and its area is d - W1 by a second road" {
+    // Landings at the drawing's own quantiles moved up by d: W1 (4.7) is d exactly, and the area between the two
+    // cumulatives is d too - for any increasing F, the area between F(x - d) and F(x) is d.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try endRowsTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const end_row: *const exact.Row = &tables.rows[exact.step_rows];
+    const shift: f64 = 0.05;
+    const landings: []f64 = try testing_allocator.alloc(f64, particles.landing_capacity);
+    defer testing_allocator.free(landings);
+    for (landings, 0..) |*landing, landing_index| {
+        const rank: f64 = (_f64(landing_index) + 0.5) / _f64(particles.landing_capacity);
+        landing.* = exact.quantileOfRow(end_row, rank) + shift;
+    }
+    const place_count: usize = 1 << 16;
+    const xs: []f64 = try testing_allocator.alloc(f64, place_count);
+    defer testing_allocator.free(xs);
+    const gaps: []f64 = try testing_allocator.alloc(f64, place_count);
+    defer testing_allocator.free(gaps);
+    const place_step: f64 = (target.highest_x - target.lowest_x) / _f64(place_count - 1);
+    for (xs, 0..) |*x, place_index| {
+        x.* = target.lowest_x + place_step * _f64(place_index);
+    }
+    particles.cumulativeGap(landings, end_row, xs, gaps);
+    // Moved up, the landings are never more below a place than the drawing is - give or take one landing's share.
+    const one_landing: f64 = 1.0 / _f64(particles.landing_capacity);
+    var area: f64 = 0.0;
+    for (gaps) |gap| {
+        try expect(gap <= one_landing + 1.0e-12);
+        area += @abs(gap) * place_step;
+    }
+    // The landings' steps against a smooth F add up to half a landing's share where the two cumulatives meet, over
+    // the board's width 8: 8 / (2 x 4,096), about 1e-3 at most.
+    try expect(@abs(area - shift) < 2.0e-3);
+}
+
+/// Where the exact field's own velocity carries (`time`, `place`) back to `landing_time`: RK4 on `exact.answerAt`'s
+/// closed-form v, 400 steps a unit of time - a road to the path's place that bisects nothing.
+fn landingByRk4OnClosedForm(
+    mixture: Mixture,
+    time: f64,
+    place: f64,
+    landing_time: f64,
+) f64 {
+    const step_count: usize = @max(1, zm.ceili(usize, (time - landing_time) * 400.0));
+    const time_step: f64 = (landing_time - time) / _f64(step_count);
+    var x: f64 = place;
+    var at_time: f64 = time;
+    for (0..step_count) |_| {
+        const start_slope: f64 = exact.answerAt(mixture, at_time, x).velocity;
+        const middle_time: f64 = at_time + 0.5 * time_step;
+        const middle_slope: f64 = exact.answerAt(mixture, middle_time, x + 0.5 * time_step * start_slope).velocity;
+        const middle_again: f64 = exact.answerAt(mixture, middle_time, x + 0.5 * time_step * middle_slope).velocity;
+        const end_slope: f64 = exact.answerAt(mixture, at_time + time_step, x + time_step * middle_again).velocity;
+        x += time_step * (start_slope + 2.0 * middle_slope + 2.0 * middle_again + end_slope) / 6.0;
+        at_time += time_step;
+    }
+    return x;
+}
+
+/// The chord checks' points - few, each a few hundred bisections of a 512-atom cumulative: times from the noise in,
+/// landing times as shares of each, and places at the path's own quantiles at that time - in both bumps' mass. Not at
+/// rank 0.3, the left bump's whole share: that path is the one that divides the bumps, landing in the gap, where the
+/// landing map leaps by the gap's width over a hair of place - its stretch in the thousands, its rates beyond what
+/// finite differences can hold (found Dec 19: every failure of these checks' first run lay on it, none elsewhere).
+const chord_times = [_]f64{ 1.0, 0.5 };
+const chord_landing_shares = [_]f64{ 0.0, 0.6 };
+const chord_ranks = [_]f64{ 0.1, 0.45, 0.9 };
+
+test "the chord's slope u lands where RK4 carries the point on the exact v, and the chord shrinks to the tangent" {
+    const mixture: Mixture = try twoBumpsMixture();
+    for (chord_times) |time| {
+        for (chord_landing_shares) |landing_share| {
+            const landing_time: f64 = landing_share * time;
+            for (chord_ranks) |rank| {
+                const place: f64 = exact.placeOfRank(mixture, time, rank);
+                const average_velocity: f64 = exact.averageVelocity(mixture, time, place, landing_time);
+                const landing_by_rk4: f64 = landingByRk4OnClosedForm(mixture, time, place, landing_time);
+                const landing_by_chord: f64 = place - (time - landing_time) * average_velocity;
+                try expect(@abs(landing_by_chord - landing_by_rk4) < 1.0e-4);
+            }
+        }
+        // The boundary: a chord of 1e-4 is the tangent, to its curvature times its length.
+        for (chord_ranks) |rank| {
+            const place: f64 = exact.placeOfRank(mixture, time, rank);
+            const short_chord: f64 = exact.averageVelocity(mixture, time, place, time - 1.0e-4);
+            try expect(@abs(short_chord - exact.answerAt(mixture, time, place).velocity) < 1.0e-3);
+        }
+    }
+}
+
+test "the chord's rectangle has the area under v along the path, and v = u + (t - r) du/dt: MeanFlow's identity" {
+    const mixture: Mixture = try twoBumpsMixture();
+    var scratch_pairs: exact.PairsThrough = undefined;
+    for (chord_times) |time| {
+        for (chord_landing_shares) |landing_share| {
+            const landing_time: f64 = landing_share * time;
+            for (chord_ranks) |rank| {
+                const place: f64 = exact.placeOfRank(mixture, time, rank);
+                const chord: exact.ChordAnswer = exact.chordAnswer(mixture, time, place, landing_time, &scratch_pairs);
+                // The area under v along the closed-form path, by the trapezoid rule over 200 times: its error goes
+                // as the step squared, (0.005)^2 times v's curvature along the path.
+                const interval_count: usize = 200;
+                const time_step: f64 = (time - landing_time) / _f64(interval_count);
+                var area: f64 = 0.0;
+                var previous_velocity: f64 = chord.velocity;
+                for (1..interval_count + 1) |interval_index| {
+                    const along_time: f64 = time - time_step * _f64(interval_index);
+                    const path_place: f64 = exact.placeOfRank(mixture, along_time, rank);
+                    const path_velocity: f64 = exact.answerAt(mixture, along_time, path_place).velocity;
+                    area += 0.5 * (previous_velocity + path_velocity) * time_step;
+                    previous_velocity = path_velocity;
+                }
+                try expect(@abs(area - (time - landing_time) * chord.average_velocity) < 1.0e-4);
+                // The identity, with du/dt measured along the path - and the JVP's two legs adding up to it.
+                const identity_side: f64 = chord.average_velocity + (time - landing_time) * chord.rate_along_path;
+                try expect(@abs(chord.velocity - identity_side) < 1.0e-3);
+                const by_the_legs: f64 = chord.time_rate + chord.velocity * chord.place_rate;
+                try expect(@abs(chord.rate_along_path - by_the_legs) < 1.0e-3 * (1.0 + @abs(by_the_legs)));
+            }
+        }
+    }
+}
+
+test "the chord's foot at r = t is the denoiser, the pairs' mean data end; the stretch is the landing's dZ/dz" {
+    const mixture: Mixture = try twoBumpsMixture();
+    var scratch_pairs: exact.PairsThrough = undefined;
+    var pairs: exact.PairsThrough = undefined;
+    for (chord_times) |time| {
+        for (chord_ranks) |rank| {
+            const place: f64 = exact.placeOfRank(mixture, time, rank);
+            const at_the_boundary: exact.ChordAnswer = exact.chordAnswer(mixture, time, place, time, &scratch_pairs);
+            exact.pairsThrough(mixture, time, place, &pairs);
+            var posterior_mean: f64 = 0.0;
+            for (pairs.shares, pairs.data_xs) |share, data_x| {
+                posterior_mean += share * data_x;
+            }
+            try expect(@abs(at_the_boundary.foot - posterior_mean) < 1.0e-9);
+            const landing_time: f64 = 0.4 * time;
+            const chord: exact.ChordAnswer = exact.chordAnswer(mixture, time, place, landing_time, &scratch_pairs);
+            const place_step: f64 = 1.0e-4;
+            const landing_above: f64 = exact.pathPlace(mixture, time, place + place_step, landing_time);
+            const landing_below: f64 = exact.pathPlace(mixture, time, place - place_step, landing_time);
+            const stretch_by_difference: f64 = (landing_above - landing_below) / (2.0 * place_step);
+            try expect(@abs(chord.stretch - stretch_by_difference) < 1.0e-4 * (1.0 + chord.stretch));
+        }
+    }
+}
+
+test "the explainer's three bumps read as the explainer reads them: v, u and the JVP's term at three probes" {
+    // Numbers from Simon's explainer ("Improved Mean Flows explained"), its own closed form and RK4, run in node on
+    // Dec 19 (the plan's journal): (t, r, z) -> v, u, (t - r) du/dt. The page's drawing widens each bump by one atom,
+    // sigma_d = 8 / 511 - under 0.5% of the narrowest's spread - so the two agree to 5e-3.
+    const ExplainerProbe = struct { time: f64, landing_time: f64, place: f64, v: f64, u: f64, jvp_term: f64 };
+    const probes = [_]ExplainerProbe{
+        .{ .time = 1.0, .landing_time = 0.0, .place = 0.55, .v = 0.594, .u = -0.698092, .jvp_term = 1.29209 },
+        .{ .time = 0.7, .landing_time = 0.3, .place = 0.2, .v = 0.007129, .u = -0.84742, .jvp_term = 0.854552 },
+        .{ .time = 0.5, .landing_time = 0.0, .place = -1.0, .v = 0.92741, .u = 1.468611, .jvp_term = -0.541205 },
+    };
+    const mixture: Mixture = Mixture.of(.threeBumps()) orelse return error.NothingDrawn;
+    var scratch_pairs: exact.PairsThrough = undefined;
+    for (probes) |probe| {
+        const chord: exact.ChordAnswer = exact.chordAnswer(
+            mixture,
+            probe.time,
+            probe.place,
+            probe.landing_time,
+            &scratch_pairs,
+        );
+        try expect(@abs(chord.velocity - probe.v) < 5.0e-3);
+        try expect(@abs(chord.average_velocity - probe.u) < 5.0e-3);
+        const jvp_term: f64 = (probe.time - probe.landing_time) * chord.rate_along_path;
+        try expect(@abs(jvp_term - probe.jvp_term) < 5.0e-3);
+    }
+}
+
+test "a row's landings on another are its ranks' places there, as the row's own quantiles read them" {
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    var places: [exact.columns]f64 = undefined;
+    for ([_][2]usize{ .{ 0, 64 }, .{ 16, 40 }, .{ 32, 33 }, .{ 50, 64 } }) |rows| {
+        exact.rowLandings(&tables.rows[rows[0]], &tables.rows[rows[1]], &places);
+        for (tables.rows[rows[0]].cumulatives, places) |rank, place| {
+            try expect(@abs(place - exact.quantileOfRow(&tables.rows[rows[1]], rank)) < 1.0e-12);
+        }
+    }
 }
 
 test "particles far behind the clock start again at their old places in the stream, not all at once" {
@@ -404,7 +686,7 @@ test "one exact jump lands every particle on the transport map, the landings' ra
         if (is_empty) {
             continue;
         }
-        const mean_rank: f64 = rank_sum / float64(landed_in_bin);
+        const mean_rank: f64 = rank_sum / _f64(landed_in_bin);
         try expect(mean_rank > previous_mean_rank);
         previous_mean_rank = mean_rank;
     }
@@ -426,23 +708,23 @@ test "the noise floor of W1 is the binomial's mean distance from F, summed acros
     for (0..floor_draw_count) |_| {
         floor_sum += particles.noiseFloor(tables, generator.random(), scratch);
     }
-    const floor_mean: f64 = floor_sum / float64(floor_draw_count);
+    const floor_mean: f64 = floor_sum / _f64(floor_draw_count);
     // Of n true draws, the share below x is Binomial(n, F(x)) / n, whose mean distance from F(x) is
     // sqrt(2 F (1 - F) / (pi n)) - so W1, that distance's integral over x, is on average sqrt(2 / (pi n)) times the
     // integral of sqrt(F (1 - F)): for N(mu, s^2), s times N(0, 1)'s own, taken by Simpson's rule over 16 spreads. One
     // set of draws strays from the mean by about 40%, so a hundred sets' mean by 4%: the bar is 15%.
     const step_count: usize = 1600;
-    const step: f64 = 16.0 / float64(step_count);
+    const step: f64 = 16.0 / _f64(step_count);
     var simpson_sum: f64 = 0.0;
     for (0..step_count + 1) |step_index| {
-        const share_below: f64 = target.normalCumulative(-8.0 + step * float64(step_index));
+        const share_below: f64 = target.normalCumulative(-8.0 + step * _f64(step_index));
         const is_end: bool = step_index == 0 or step_index == step_count;
         const is_odd: bool = step_index % 2 == 1;
         const simpson_weight: f64 = if (is_end) 1.0 else if (is_odd) 4.0 else 2.0;
         simpson_sum += simpson_weight * sqrt(share_below * (1.0 - share_below));
     }
     const standard_integral: f64 = simpson_sum * step / 3.0;
-    const draw_count: f64 = float64(particles.landing_capacity);
+    const draw_count: f64 = _f64(particles.landing_capacity);
     const expected_floor: f64 = sqrt(2.0 / (pi * draw_count)) * gaussianSpread() * standard_integral;
     try expect(@abs(floor_mean - expected_floor) < 0.15 * expected_floor);
 }
@@ -557,7 +839,7 @@ test "counting a million pairs of two bumps finds the exact field, within the no
             squared_gap_sum += gap * gap;
         }
     }
-    const cell_count: f64 = float64(exact.step_rows * exact.columns);
+    const cell_count: f64 = _f64(exact.step_rows * exact.columns);
     try expect(sqrt(squared_gap_sum / cell_count) < 0.01);
 }
 
@@ -575,15 +857,15 @@ test "a hundred thousand draws through the quantile table follow the drawing's c
     // The largest distance between the draws' own cumulative and the drawing's, F_1. KS's bar for n true draws, at
     // 0.1%, is 1.949 / sqrt(n); the table adds its own stray, at most the 1024th of the mass one knot spans - smeared
     // across the gap between the bumps.
-    const draw_count: f64 = float64(draws.len);
+    const draw_count: f64 = _f64(draws.len);
     var largest_distance: f64 = 0.0;
     for (draws, 0..) |draw, draw_index| {
         const share: f64 = mixture.cumulative(draw);
-        const share_below: f64 = float64(draw_index) / draw_count;
-        const share_at: f64 = float64(draw_index + 1) / draw_count;
+        const share_below: f64 = _f64(draw_index) / draw_count;
+        const share_at: f64 = _f64(draw_index + 1) / draw_count;
         largest_distance = @max(largest_distance, @max(@abs(share - share_below), @abs(share_at - share)));
     }
-    const knot_share: f64 = 1.0 / float64(target.quantile_knot_count - 1);
+    const knot_share: f64 = 1.0 / _f64(target.quantile_knot_count - 1);
     try expect(largest_distance < 1.949 / sqrt(draw_count) + knot_share);
 }
 
@@ -676,7 +958,7 @@ test "at t = 1 the pairs through a point run from the drawing's quantiles, and t
     exact.pairsThrough(mixture, 0.4, 0.2, pairs);
     var previous_x: f64 = -inf(f64);
     for (0..13) |pair_index| {
-        const share_below: f64 = (float64(pair_index) + 0.5) / 13.0;
+        const share_below: f64 = (_f64(pair_index) + 0.5) / 13.0;
         const data_x: f64 = pairs.quantileDataX(share_below);
         try expect(data_x >= previous_x);
         previous_x = data_x;
@@ -698,13 +980,6 @@ test "a probe's chord lands where its path does: its rank's landing against RK4 
             try expect(@abs(landingByRk4From(tables, start_row, place) - chord_landing) < 1.0e-3);
         }
     }
-}
-
-/// An empty step field, on the heap: 128 KB.
-fn emptyStepField() !*particles.StepField {
-    const field: *particles.StepField = try testing_allocator.create(particles.StepField);
-    field.* = .{ .step_count = 0, .velocities = undefined };
-    return field;
 }
 
 test "the sampler's path at one Euler step runs from its start at t = 1 straight to the drawing's mean at t = 0" {

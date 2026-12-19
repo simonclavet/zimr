@@ -75,9 +75,10 @@ const Vec = zm.Vec;
 const Quat = zm.Quat;
 const dot3 = zm.dot3;
 const isFinite = zm.isFinite;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const splat = zm.splat;
+const _u32 = zm._u32;
 const flowPathPoint = zn.flowPathPoint;
 const flowTimeFeatures = zn.flowTimeFeatures;
 
@@ -376,7 +377,7 @@ pub fn auxTermsOfState(
     const body_count: usize = simulated.positions.len;
     var total: f32 = 0;
     if (weights.world_positions != 0) {
-        const per_body: f32 = weights.world_positions / float(body_count - 1);
+        const per_body: f32 = weights.world_positions / _f32(body_count - 1);
         var squared_sum: f32 = 0;
         for (1..body_count) |body| {
             const gap: Vec = simulated.positions[body] - reference.positions[body];
@@ -410,7 +411,7 @@ pub fn choiceRate(
     before: []const f32,
     out_slope: ?[]f32,
 ) f32 {
-    const count: f32 = float(now.len);
+    const count: f32 = _f32(now.len);
     var squared_sum: f32 = 0;
     for (now, before, 0..) |number, number_before, index| {
         const step: f32 = number - number_before;
@@ -964,7 +965,7 @@ pub const WindowDraw = struct {
         const character_rng: zn.Rng = streamOf(rng, .noise, window).split(character);
         const chunk_width: u32 = @intCast(out_noise.len);
         for (out_noise, 0..) |*number, offset| {
-            const counter: u32 = chunk * chunk_width + @as(u32, @intCast(offset));
+            const counter: u32 = chunk * chunk_width + _u32(offset);
             number.* = character_rng.normal(f32, counter);
         }
     }
@@ -1335,7 +1336,7 @@ pub const TermsRead = struct {
         if (read.decisions == 0) {
             return 0;
         }
-        const mean: f64 = read.distance_sum / float64(read.decisions);
+        const mean: f64 = read.distance_sum / _f64(read.decisions);
         return @floatCast(mean);
     }
 
@@ -1344,7 +1345,7 @@ pub const TermsRead = struct {
         if (read.decisions == 0) {
             return 0;
         }
-        return float(read.below_zero) / float(read.decisions);
+        return _f32(read.below_zero) / _f32(read.decisions);
     }
 
     /// The mean l of tracking's decisions; null with none - a window none of whose chunks drew a tracking time.
@@ -1352,7 +1353,7 @@ pub const TermsRead = struct {
         if (read.tracking_decisions == 0) {
             return null;
         }
-        const mean: f64 = read.tracking_distance_sum / float64(read.tracking_decisions);
+        const mean: f64 = read.tracking_distance_sum / _f64(read.tracking_decisions);
         return @floatCast(mean);
     }
 };
@@ -1393,7 +1394,7 @@ pub fn poseErrorsOver(
         world_sum += world_distance;
         relative_sum += relative_distance;
     }
-    const count: f64 = float64(bodies.len);
+    const count: f64 = _f64(bodies.len);
     const errors: PoseErrors = .{
         .relative_mm = @floatCast(1000 * relative_sum / count),
         .world_mm = @floatCast(1000 * world_sum / count),

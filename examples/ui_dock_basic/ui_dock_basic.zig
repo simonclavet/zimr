@@ -31,7 +31,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const ui = z.ui_real;
@@ -70,8 +70,8 @@ fn update(f: *z.Frame, s: *State) void {
     const u: ui.Ui = s.ui_host.begin(f);
     defer s.ui_host.render(f);
 
-    const sw: f32 = float(f.window.screen_width);
-    const sh: f32 = float(f.window.screen_height);
+    const sw: f32 = _f32(f.window.screen_width);
+    const sh: f32 = _f32(f.window.screen_height);
     // Lock the Tools panel at ~30 % of the viewport width.
     // Re-read each frame so rotating the phone keeps Tools at
     // a sensible width.

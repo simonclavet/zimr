@@ -8,7 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 
@@ -79,8 +79,8 @@ fn update(f: *z.Frame, s: *State) void {
     const sh: f32 = f.window.heightf();
 
     // Raw-built checkerboard, centered at half opacity.
-    const cw: f32 = float(s.checked.width);
-    const ch: f32 = float(s.checked.height);
+    const cw: f32 = _f32(s.checked.width);
+    const ch: f32 = _f32(s.checked.height);
     const faded: Color = .{ .r = 255, .g = 255, .b = 255, .a = 128 };
     f.gl.texture(
         .{ .x = (sw - cw) * 0.5, .y = (sh - ch) * 0.5, .width = cw, .height = ch },
@@ -89,8 +89,8 @@ fn update(f: *z.Frame, s: *State) void {
     );
 
     // Decoded PNG, centered.
-    const fw: f32 = float(s.fudesumi.width);
-    const fh: f32 = float(s.fudesumi.height);
+    const fw: f32 = _f32(s.fudesumi.width);
+    const fh: f32 = _f32(s.fudesumi.height);
     f.gl.texture(
         .{ .x = (sw - fw) * 0.5, .y = (sh - fh) * 0.5, .width = fw, .height = fh },
         s.fudesumi,

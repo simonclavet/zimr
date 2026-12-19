@@ -32,7 +32,7 @@
 const std = @import("std");
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const ui = z.ui_real;
@@ -161,7 +161,7 @@ fn formatSize(bytes: u64) SizeText {
     if (bytes == 0) {
         return .print("-", .{});
     }
-    const kb: f64 = float64(bytes) / 1024.0;
+    const kb: f64 = _f64(bytes) / 1024.0;
     if (kb < 1.0) {
         return .print("{d} B", .{bytes});
     } else if (kb < 1024.0) {

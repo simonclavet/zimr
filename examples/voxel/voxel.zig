@@ -24,10 +24,11 @@ const Camera3D = zm.Camera3D;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const vec = zm.vec;
 const Ray = zm.Ray;
 const RayCollision = zm.RayCollision;
+const _i32 = zm._i32;
 
 pub var zimr_app: z.App = .{};
 
@@ -91,11 +92,11 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 /// The field is centered on the origin: voxel (x,y,z) sits at world
 /// (x - c, y - c, z - c) with c = (world-1)/2.
 fn voxelCenter(x: usize, y: usize, zc: usize) Vec {
-    const c: f32 = float(@as(i32, @intCast(world - 1))) * 0.5;
+    const c: f32 = _f32(_i32(world - 1)) * 0.5;
     return vec(
-        float(@as(i32, @intCast(x))) - c,
-        float(@as(i32, @intCast(y))) - c,
-        float(@as(i32, @intCast(zc))) - c,
+        _f32(_i32(x)) - c,
+        _f32(_i32(y)) - c,
+        _f32(_i32(zc)) - c,
     );
 }
 

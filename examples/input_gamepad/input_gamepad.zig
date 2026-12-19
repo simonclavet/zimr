@@ -9,7 +9,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const State = struct {
     font: z.Font,
@@ -83,8 +83,8 @@ fn drawGamepad(f: *z.Frame, s: *State, slot: i32, corner: Vec2) void {
         .{ .size = 16, .color = text_color, .font = &s.font },
     );
     for (shown_buttons, 0..) |shown, index| {
-        const column: f32 = float(index % 7);
-        const row: f32 = float(index / 7);
+        const column: f32 = _f32(index % 7);
+        const row: f32 = _f32(index / 7);
         const box_x: f32 = corner[0] + 12 + column * 60;
         const box_y: f32 = corner[1] + 36 + row * 34;
         const is_held: bool = z.isGamepadButtonDown(f.input, slot, shown.button);
@@ -115,8 +115,8 @@ fn update(f: *z.Frame, s: *State) void {
         if (!z.isGamepadAvailable(f.input, slot)) {
             continue;
         }
-        const column: f32 = float(shown_count % 2);
-        const row: f32 = float(shown_count / 2);
+        const column: f32 = _f32(shown_count % 2);
+        const row: f32 = _f32(shown_count / 2);
         drawGamepad(f, s, slot, .{ 16 + column * 456, 16 + row * 246 });
         shown_count += 1;
     }

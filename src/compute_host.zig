@@ -45,13 +45,14 @@ const compute_pass = wgpu.compute_pass;
 const shader_introspect = @import("shader_introspect.zig");
 const jobs = @import("jobs.zig");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const panicf = zm.panicf;
 const splat2 = zm.splat2;
-const float64 = zm.float64;
+const _f64 = zm._f64;
+const _u32 = zm._u32;
 
 /// Where a kompute kernel runs. The SAME kernel source, on any of them.
 ///
@@ -606,7 +607,7 @@ pub fn timingsSpanMicroseconds(reads: []const TimingsRead) f64 {
             ticks_after = @max(ticks_after, last_after_origin);
         }
     }
-    const span_ticks: f64 = float64(ticks_before) + float64(ticks_after);
+    const span_ticks: f64 = _f64(ticks_before) + _f64(ticks_after);
     return span_ticks * origin.tick_nanoseconds / 1000.0;
 }
 
@@ -2270,7 +2271,7 @@ pub fn Compute(comptime M: type) type {
                 const first_tick: u64 = ticks[segment.first_mark];
                 const last_tick: u64 = ticks[segment.last_mark];
                 const elapsed_ticks: u64 = ticksBetween(first_tick, last_tick, read.valid_bits);
-                const microseconds: f64 = float64(elapsed_ticks) * read.tick_nanoseconds / 1000.0;
+                const microseconds: f64 = _f64(elapsed_ticks) * read.tick_nanoseconds / 1000.0;
                 phase_microseconds[segment.phase] += microseconds;
                 phase_segments[segment.phase] += 1;
                 if (!wants_kernels) {
@@ -3592,13 +3593,13 @@ test "Compute readback: each field's element_count prefix, packed, unpacks to it
     const count: usize = 10; // past b's 8: b is copied whole
     var source: M.Buffers = undefined;
     for (&source.a, 0..) |*v, i| {
-        v.* = 100.0 + float(i);
+        v.* = 100.0 + _f32(i);
     }
     for (&source.b, 0..) |*v, i| {
-        v.* = 200 + @as(u32, @intCast(i));
+        v.* = 200 + _u32(i);
     }
     for (&source.c, 0..) |*v, i| {
-        v.* = 300.0 + float(i);
+        v.* = 300.0 + _f32(i);
     }
     var mirror: M.Buffers = zeroes(M.Buffers);
     const bytes: []u8 = asBytes(&mirror);
@@ -3643,11 +3644,11 @@ test "Compute readback: a plain Buffers that Zig REORDERS unpacks every field in
     const count: usize = 8;
     var source: M.Buffers = undefined;
     for (&source.pos, &source.visc, 0..) |*p, *v, i| {
-        p.* = .{ 100.0 + float(i), 150.0 + float(i) };
-        v.* = .{ -1.0 - float(i), 0.5 + float(i) };
+        p.* = .{ 100.0 + _f32(i), 150.0 + _f32(i) };
+        v.* = .{ -1.0 - _f32(i), 0.5 + _f32(i) };
     }
     for (&source.counts, 0..) |*v, i| {
-        v.* = 200 + @as(u32, @intCast(i));
+        v.* = 200 + _u32(i);
     }
     var mirror: M.Buffers = zeroes(M.Buffers);
     const bytes: []u8 = asBytes(&mirror);

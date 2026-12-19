@@ -12,7 +12,7 @@ const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Camera2D = zm.Camera2D;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const rotate2 = zm.rotate2;
 
@@ -56,7 +56,7 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     const thick: f32 = m * 0.006 + 1.0;
-    const angle_step: f32 = (2.0 * pi) / float(symmetry);
+    const angle_step: f32 = (2.0 * pi) / _f32(symmetry);
 
     z.clearViewport(f, c.init(8, 8, 14, 255));
 
@@ -73,14 +73,14 @@ fn update(f: *z.Frame, s: *State) void {
         while (k + 1 < s.count) : (k += 1) {
             const p0: Vec2 = s.trail[(start + k) % trail_len];
             const p1: Vec2 = s.trail[(start + k + 1) % trail_len];
-            const num: f32 = float(k + 1);
-            const den: f32 = float(s.count);
+            const num: f32 = _f32(k + 1);
+            const den: f32 = _f32(s.count);
             const alpha: f32 = num / den;
             const hue: f32 = @mod(t * 40.0 + num * 1.2, 360.0);
             const col: Color = z.colorFromHSV(hue, 0.7, 0.95);
             var a_idx: usize = 0;
             while (a_idx < symmetry) : (a_idx += 1) {
-                const ang: f32 = angle_step * float(a_idx);
+                const ang: f32 = angle_step * _f32(a_idx);
                 const r0: Vec2 = rotate2(p0, ang);
                 const r1: Vec2 = rotate2(p1, ang);
                 f.gl.line(r0, r1, .{ .color = col.fade(alpha), .thickness = thick });

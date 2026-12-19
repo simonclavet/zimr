@@ -8,7 +8,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const radFromDeg = zm.radFromDeg;
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
@@ -34,10 +34,10 @@ fn cellCenter(
     w: f32,
     h: f32,
 ) Vec2 {
-    const cw: f32 = w / float(cols);
-    const ch: f32 = (h - 30.0) / float(rows);
-    const col: f32 = float(i % cols);
-    const row: f32 = float(i / cols);
+    const cw: f32 = w / _f32(cols);
+    const ch: f32 = (h - 30.0) / _f32(rows);
+    const col: f32 = _f32(i % cols);
+    const row: f32 = _f32(i / cols);
     return .{ col * cw + cw * 0.5, 30.0 + row * ch + ch * 0.5 };
 }
 
@@ -56,7 +56,7 @@ fn update(f: *z.Frame, s: *State) void {
     const t: f32 = f.time.time;
     const w: f32 = f.window.widthf();
     const h: f32 = f.window.heightf();
-    const r: f32 = @min(w / float(cols), (h - 30.0) / float(rows)) * 0.30;
+    const r: f32 = @min(w / _f32(cols), (h - 30.0) / _f32(rows)) * 0.30;
     const ang: f32 = t * 40.0;
 
     z.clearViewport(f, common.palette.bg);

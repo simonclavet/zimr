@@ -16,7 +16,7 @@ const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2i = zm.Vec2i;
 const Camera3D = zm.Camera3D;
 const RayCamera = zm.RayCamera;
@@ -38,7 +38,7 @@ const height: u32 = 450;
 // CPU side res - a handful of ray-primitive tests per pixel, so 1/3 is fine.
 const sw_w: u32 = width / 3;
 const sw_h: u32 = height / 3;
-const cpu_pixel_budget: f32 = float(sw_w * sw_h);
+const cpu_pixel_budget: f32 = _f32(sw_w * sw_h);
 
 // Comptime corner: the scene is deterministic (no sampling), so one pass.
 const corner_cols: usize = 56;
@@ -93,9 +93,9 @@ const corner_image: [corner_rows * corner_cols]Color = blk: {
         while (px < corner_cols) : (px += 1) {
             const io: shader.Io = .{
                 .frag_tex_coord = .{
-                    (float(px) + 0.5) / float(corner_cols),
+                    (_f32(px) + 0.5) / _f32(corner_cols),
                     // frag.y=1 is screen-TOP (unified CPU/GPU convention).
-                    1.0 - (float(py) + 0.5) / float(corner_rows),
+                    1.0 - (_f32(py) + 0.5) / _f32(corner_rows),
                 },
                 .u = ubo,
             };
@@ -181,7 +181,7 @@ fn ensureCpuTarget(f: *z.Frame, s: *State) void {
     const vh: f32 = @max(f.window.heightf(), 1);
     const aspect: f32 = vw / vh;
     const want_w: i32 = @trunc(@max(@round(@sqrt(cpu_pixel_budget * aspect)), 16));
-    const want_h: i32 = @trunc(@max(@round(float(want_w) / aspect), 16));
+    const want_h: i32 = @trunc(@max(@round(_f32(want_w) / aspect), 16));
     const dims: Vec2i = s.sw.colorBufferDims();
     if (dims[0] != want_w or dims[1] != want_h) {
         s.sw.resize(s.gpa, want_w, want_h) catch return;
@@ -305,7 +305,7 @@ fn update(f: *z.Frame, s: *State) void {
     );
 
     const inset_w: f32 = clamp(@min(vw, vh) * 0.30, 84, 200);
-    const inset_h: f32 = inset_w * float(corner_rows) / float(corner_cols);
+    const inset_h: f32 = inset_w * _f32(corner_rows) / _f32(corner_cols);
     const ix: f32 = vw - inset_w - 12;
     const iy: f32 = vh - inset_h - 12;
     s.corner_fb.present(f.gl, ix, iy, inset_w, inset_h);

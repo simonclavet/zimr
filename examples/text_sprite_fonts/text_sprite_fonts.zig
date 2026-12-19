@@ -30,9 +30,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
+const _u32 = zm._u32;
 const c = z.colors;
 const common = @import("example_common");
 
@@ -119,9 +120,9 @@ fn update(f: *z.Frame, s: *State) void {
     const row_h: f32 = avail / 3.0;
     for (s.fonts, 0..) |font, i| {
         const info: FontInfo = font_info[i];
-        const size: f32 = float(font.baseSize) * s.size_scale;
+        const size: f32 = _f32(font.baseSize) * s.size_scale;
         const dim: Vec2 = z.measureTextEx(font, msg, size, s.spacing);
-        const row_y: f32 = top + row_h * float(@as(u32, @intCast(i)));
+        const row_y: f32 = top + row_h * _f32(_u32(i));
 
         // small TTF caption naming the face
         f.gl.text(.{ 16, row_y + 4 }, info.label, .{ .size = 16, .color = c.slate_400, .font = &s.ui_font });
@@ -133,7 +134,7 @@ fn update(f: *z.Frame, s: *State) void {
 
         // a thin divider under each row (except the last)
         if (i < 2) {
-            const ly: f32 = top + row_h * float(@as(u32, @intCast(i)) + 1);
+            const ly: f32 = top + row_h * _f32(_u32(i) + 1);
             f.gl.rect(
                 .{ .x = 16, .y = ly, .width = fw - 32, .height = 1 },
                 .{ .color = .{ .r = 40, .g = 44, .b = 54, .a = 255 } },

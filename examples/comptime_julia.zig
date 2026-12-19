@@ -21,7 +21,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 
 // ============================================================================
 // SECTION 1 - the kernel
@@ -59,7 +59,7 @@ fn juliaEscape(
     }
     const mag2: f32 = zx2 + zy2;
     const log_mag: f32 = 0.5 * @log(mag2);
-    const nu: f32 = float(iter) + 1.0 - @log2(log_mag);
+    const nu: f32 = _f32(iter) + 1.0 - @log2(log_mag);
     return nu;
 }
 
@@ -71,7 +71,7 @@ const palette: []const u8 = " .:-=+*#%@";
 
 fn pickGlyph(escape: ?f32) u8 {
     if (escape) |nu| {
-        const idx: usize = @floor(@mod(nu * 0.6, float(palette.len)));
+        const idx: usize = @floor(@mod(nu * 0.6, _f32(palette.len)));
         return palette[idx];
     }
     return '@'; // interior
@@ -93,8 +93,8 @@ fn renderAscii(
     while (y < height) : (y += 1) {
         var x: usize = 0;
         while (x < width) : (x += 1) {
-            const u: f32 = (float(x) + 0.5) / float(width);
-            const v: f32 = (float(y) + 0.5) / float(height);
+            const u: f32 = (_f32(x) + 0.5) / _f32(width);
+            const v: f32 = (_f32(y) + 0.5) / _f32(height);
             // Julia: z_0 is the pixel coordinate, c is fixed.
             const zx0: f32 = (u - 0.5) * view_w;
             const zy0: f32 = (0.5 - v) * view_h;

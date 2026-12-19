@@ -21,7 +21,7 @@ const isFinite = zm.isFinite;
 const vec = zm.vec;
 const poseSeenFrom = zm.poseSeenFrom;
 const integratePose = zm.integratePose;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const nan = zm.nan;
 const normalize3 = zm.normalize3;
 const length3 = zm.length3;
@@ -34,6 +34,7 @@ const dot3 = zm.dot3;
 const inf = zm.inf;
 const acosRad = zm.acosRad;
 const dot4 = zm.dot4;
+const _u32 = zm._u32;
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
 const track_resident = @import("robot_track_resident.zig");
@@ -57,7 +58,7 @@ const sliceAsBytes = std.mem.sliceAsBytes;
 const Tensor = zn.Tensor(f32);
 const Graph = zn.Graph(f32);
 const Var = zn.Var;
-const float = zm.float;
+const _f32 = zm._f32;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
@@ -88,7 +89,7 @@ fn randomParams(
     var params: [8]Tensor = undefined;
     for (&params, shapes) |*p, shape| {
         p.* = try Tensor.alloc(owned, &shape);
-        const deviation: f32 = @sqrt(1.0 / float(shape[0]));
+        const deviation: f32 = @sqrt(1.0 / _f32(shape[0]));
         for (p.data) |*w| {
             w.* = deviation * random.floatNorm(f32);
         }
@@ -242,7 +243,7 @@ fn gradientsMatch(lead: u32) !void {
         const term: Var = try g.mseLoss(z, target);
         total = if (total) |t| try g.add(t, term) else term;
     }
-    const loss: Var = try g.scale(total.?, 1.0 / float(steps));
+    const loss: Var = try g.scale(total.?, 1.0 / _f32(steps));
     try g.backward(loss);
 
     var worst: f32 = 0.0;
@@ -251,7 +252,7 @@ fn gradientsMatch(lead: u32) !void {
     for (vars) |v| {
         const cpu: Tensor = try g.gradOf(v);
         for (cpu.data) |grad| {
-            const expected: f32 = float(steps) * grad;
+            const expected: f32 = _f32(steps) * grad;
             worst = @max(worst, gapInUnits(kit_grads[at], expected, 1.0));
             largest = @max(largest, @abs(expected));
             at += 1;
@@ -405,7 +406,7 @@ fn normedWorldGradientsMatch(lead: u32, checked_output: CheckedOutput) !void {
         @memset(ones_column.data, 1.0);
         const ones: Var = try g.constant(ones_column);
         for (&projection_statistics, 0..) |*statistic, block_index| {
-            const block_at: u32 = anchor_at + @as(u32, @intCast(block_index)) * f;
+            const block_at: u32 = anchor_at + _u32(block_index) * f;
             const row: Var = try g.constant(try blockTensor(owned, staging, block_at, 1, f, 0, f));
             statistic.* = try g.matmul(ones, row);
         }
@@ -561,7 +562,7 @@ fn randomSkipHead(owned: Allocator, random: Random, f: u32, h: u32) ![2]Tensor {
     var head: [2]Tensor = undefined;
     for (&head, shapes) |*p, shape| {
         p.* = try Tensor.alloc(owned, &shape);
-        const deviation: f32 = @sqrt(1.0 / float(shape[0]));
+        const deviation: f32 = @sqrt(1.0 / _f32(shape[0]));
         for (p.data) |*w| {
             w.* = deviation * random.floatNorm(f32);
         }
@@ -623,9 +624,9 @@ fn twoHeadStep(
     const output: Var = try g.add(try g.matmul(h2, last[0]), try g.matmul(ones, last[1]));
     if (increments) |mean_and_spread| {
         const change: Var = try g.add(mean_and_spread[0], try g.mul(mean_and_spread[1], output));
-        return g.add(z, try g.scale(change, float(skip)));
+        return g.add(z, try g.scale(change, _f32(skip)));
     }
-    const share: f32 = float(skip) / float(projection_steps);
+    const share: f32 = _f32(skip) / _f32(projection_steps);
     return g.add(z, try g.scale(output, share));
 }
 
@@ -867,7 +868,7 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
     @memset(ring, 0.0);
     for (0..capacity) |record| {
         const at: usize = ring_at + record * record_width;
-        const number: f32 = float(@as(u32, @intCast(record)));
+        const number: f32 = _f32(_u32(record));
         ring[at] = 10 * number;
         ring[at + 1] = 10 * number + 1;
         ring[at + f] = number;
@@ -912,7 +913,7 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
     const ends = [steps]u32{ 1, 3, 6 };
     const firsts = [steps]u32{ 0, 1, 3 };
     for (0..steps) |step| {
-        const end: f32 = float(ends[step]);
+        const end: f32 = _f32(ends[step]);
         const target: []const f32 = gathered[targets_at + step * f ..][0..f];
         checks.holds(target[0] == 10 * end and target[1] == 10 * end + 1, "jump {d}'s target is not record {d}'s\n", .{
             step,
@@ -927,11 +928,11 @@ test "robot_latent_kit: the gather on a schedule - each step from its record, th
         var first_sum: f32 = 0;
         var second_sum: f32 = 0;
         for (firsts[step]..ends[step]) |record| {
-            const number: f32 = float(@as(u32, @intCast(record)));
+            const number: f32 = _f32(_u32(record));
             first_sum += number;
             second_sum += number * number;
         }
-        const skip: f32 = float(ends[step] - firsts[step]);
+        const skip: f32 = _f32(ends[step] - firsts[step]);
         const action: []const f32 = block[f + r ..][0..a];
         checks.holds(action[0] == first_sum / skip and action[1] == second_sum / skip, "jump {d}'s action {d}, {d}: " ++
             "not the mean over its records\n", .{ step, action[0], action[1] });
@@ -1092,7 +1093,7 @@ test "robot_latent_kit: Adam on the kit takes the CPU model's step" {
         const term: Var = try g.mseLoss(z, try g.constant(try randomTensor(owned, random, rows, f)));
         total = if (total) |t| try g.add(t, term) else term;
     }
-    try g.backward(try g.scale(total.?, 1.0 / float(steps)));
+    try g.backward(try g.scale(total.?, 1.0 / _f32(steps)));
     const packed_grads: []f32 = try owned.alloc(f32, kit.param_count);
     var at: usize = 0;
     for (vars) |v| {
@@ -1213,7 +1214,7 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
     const actions: []f32 = try gpa.alloc(f32, 4 * track.actionSize(m));
     defer gpa.free(actions);
     for (actions, 0..) |*action, i| {
-        action.* = 0.01 * float(i % 7);
+        action.* = 0.01 * _f32(i % 7);
     }
     for (0..40) |_| {
         _ = fleet.step(actions);
@@ -1243,8 +1244,8 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
             // steps played since, the speed.
             const head: rbt.ReferencePlayhead = fleet.replay.playheadAt(env, index);
             const playhead_at: u32 = at + zn_mlp.latRecordClock(resident.features, resident.actions);
-            try expect(records[playhead_at] == float(head.origin));
-            try expect(records[playhead_at + 1] == float(head.steps));
+            try expect(records[playhead_at] == _f32(head.origin));
+            try expect(records[playhead_at + 1] == _f32(head.steps));
             try expect(records[playhead_at + 2] == head.speed);
             // The root's world pose: the state's root, as a pose writes itself down (`Pose.numbers`).
             const root_pose: rbt.Pose = .{
@@ -1401,7 +1402,7 @@ pub const FleetSetup = struct {
         self.actions = @intCast(track.actionSize(m));
         self.actions_buffer = try gpa.alloc(f32, 4 * self.actions);
         for (self.actions_buffer, 0..) |*action, i| {
-            action.* = 0.01 * float(i % 7);
+            action.* = 0.01 * _f32(i % 7);
         }
     }
 
@@ -1894,8 +1895,8 @@ test "robot_latent_kit: the gather assembles on the GPU exactly the windows the 
     const spread: []f32 = try gpa.alloc(f32, setup.features);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.01 * float(c % 13) - 0.05;
-        sigma.* = 0.5 + 0.03 * float(c % 17);
+        mu.* = 0.01 * _f32(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * _f32(c % 17);
     }
     const norm: latent.Normalizer = .{ .mean = mean, .spread = spread };
     resident.uploadNormalizer(norm);
@@ -1981,8 +1982,8 @@ test "robot_latent_kit: windows staged from a second ring are gathered from that
     const spread: []f32 = try gpa.alloc(f32, setup.features);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.01 * float(c % 13) - 0.05;
-        sigma.* = 0.5 + 0.03 * float(c % 17);
+        mu.* = 0.01 * _f32(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * _f32(c % 17);
     }
     resident.uploadNormalizer(.{ .mean = mean, .spread = spread });
     // THE SECOND RING: the characters' env `copied_env`, every record the characters' ring holds.
@@ -2121,8 +2122,8 @@ test "robot_latent_kit: the world model's gate numbers - its error, the no-chang
     const spread: []f32 = try gpa.alloc(f32, setup.features);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.01 * float(c % 13) - 0.05;
-        sigma.* = 0.5 + 0.03 * float(c % 17);
+        mu.* = 0.01 * _f32(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * _f32(c % 17);
     }
     resident.uploadNormalizer(.{ .mean = mean, .spread = spread });
     // The world model's weights: fixed and varied, so its predictions move from the first state, and differently for
@@ -2130,7 +2131,7 @@ test "robot_latent_kit: the world model's gate numbers - its error, the no-chang
     const weights: []f32 = try gpa.alloc(f32, stats_end);
     defer gpa.free(weights);
     for (weights, 0..) |*weight, index| {
-        weight.* = 0.05 * @sin(1.7 * float(index));
+        weight.* = 0.05 * @sin(1.7 * _f32(index));
     }
     host.upload(.params, weights);
     var rng: Random.DefaultPrng = .init(5);
@@ -2159,7 +2160,7 @@ test "robot_latent_kit: the world model's gate numbers - its error, the no-chang
         const difference: f32 = prediction - target;
         term.* = difference * difference;
     }
-    const world_error: f32 = sumAsTheStatistics(terms, window_chunk) / float(window_numbers);
+    const world_error: f32 = sumAsTheStatistics(terms, window_chunk) / _f32(window_numbers);
     for (0..steps) |step| {
         for (0..rows) |row| {
             const first_state: []const f32 = acts[kit.blockX(0) + kit.lead + row * kit.width ..][0..f];
@@ -2171,7 +2172,7 @@ test "robot_latent_kit: the world model's gate numbers - its error, the no-chang
             }
         }
     }
-    const no_change_error: f32 = sumAsTheStatistics(terms, window_chunk) / float(window_numbers);
+    const no_change_error: f32 = sumAsTheStatistics(terms, window_chunk) / _f32(window_numbers);
     const step_numbers: usize = rows * f;
     const first_response: [2]f32 =
         try pairResponseOnTheHost(gpa, predictions[0..step_numbers], targets[0..step_numbers], rows, f);
@@ -2245,14 +2246,14 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
     const spread: []f32 = try gpa.alloc(f32, f);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.01 * float(c % 13) - 0.05;
-        sigma.* = 0.5 + 0.03 * float(c % 17);
+        mu.* = 0.01 * _f32(c % 13) - 0.05;
+        sigma.* = 0.5 + 0.03 * _f32(c % 17);
     }
     resident.uploadNormalizer(.{ .mean = mean, .spread = spread });
     const loss_weights: []f32 = try gpa.alloc(f32, f);
     defer gpa.free(loss_weights);
     for (loss_weights, 0..) |*weight, c| {
-        weight.* = 0.25 + 0.5 * float(c % 5);
+        weight.* = 0.25 + 0.5 * _f32(c % 5);
     }
     host.uploadAt(.acts, weights_at, loss_weights);
     const kinds: []f32 = try gpa.alloc(f32, f);
@@ -2264,7 +2265,7 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
     const weights: []f32 = try gpa.alloc(f32, kit.stats_at.?);
     defer gpa.free(weights);
     for (weights, 0..) |*weight, index| {
-        weight.* = 0.05 * @sin(1.7 * float(index));
+        weight.* = 0.05 * @sin(1.7 * _f32(index));
     }
     host.uploadAt(.params, 0, weights);
     var rng: Random.DefaultPrng = .init(5);
@@ -2297,11 +2298,11 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
     }
     // The world loss's eight sums in its chunks; the gate's world error is the same terms in a one-sum statistic's.
     const loss_chunk: usize = statisticChunkLength(window_numbers, 2 + zn_mlp.world_loss_kinds);
-    const window_mean: f32 = sumAsTheStatistics(terms, loss_chunk) / float(window_numbers);
+    const window_mean: f32 = sumAsTheStatistics(terms, loss_chunk) / _f32(window_numbers);
     for (terms, chosen_terms, 0..) |term, *chosen, at| {
         chosen.* = if (at >= window_numbers - step_numbers) term else 0;
     }
-    const last_step_mean: f32 = sumAsTheStatistics(chosen_terms, loss_chunk) / float(step_numbers);
+    const last_step_mean: f32 = sumAsTheStatistics(chosen_terms, loss_chunk) / _f32(step_numbers);
     try expectEqual(window_mean, found[Stats.slot("world_loss")]);
     try expectEqual(last_step_mean, found[Stats.slot("world_loss_last_step")]);
     for (0..zn_mlp.world_loss_kinds) |kind| {
@@ -2317,14 +2318,14 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
             const feature_kind: u32 = kit_mod.worldLossKind(local_layout.kindOf(@intCast(at % f)));
             chosen.* = if (feature_kind == kind) term else 0;
         }
-        const kind_mean: f32 = sumAsTheStatistics(chosen_terms, loss_chunk) / float(steps * rows * kind_features);
-        const kind_found: f32 = found[Stats.slot("world_loss") + 2 + @as(u32, @intCast(kind))];
+        const kind_mean: f32 = sumAsTheStatistics(chosen_terms, loss_chunk) / _f32(steps * rows * kind_features);
+        const kind_found: f32 = found[Stats.slot("world_loss") + 2 + _u32(kind)];
         try expectEqual(kind_mean, kind_found);
         try expect(kind_found > 0);
     }
     try expect(window_mean > 0 and last_step_mean > 0);
     const gate_chunk: usize = statisticChunkLength(window_numbers, 1);
-    const world_error: f32 = sumAsTheStatistics(terms, gate_chunk) / float(window_numbers);
+    const world_error: f32 = sumAsTheStatistics(terms, gate_chunk) / _f32(window_numbers);
     for (0..steps) |step| {
         for (0..rows) |row| {
             const first_state: []const f32 = acts[kit.blockX(0) + kit.lead + row * kit.width ..][0..f];
@@ -2336,7 +2337,7 @@ test "robot_latent_kit: the world model's loss in its own units and its gate wei
             }
         }
     }
-    const no_change_error: f32 = sumAsTheStatistics(terms, gate_chunk) / float(window_numbers);
+    const no_change_error: f32 = sumAsTheStatistics(terms, gate_chunk) / _f32(window_numbers);
     try expectEqual(world_error, found[Stats.slot("gate_world_error")]);
     try expectEqual(no_change_error, found[Stats.slot("gate_no_change_error")]);
     report.print("\n  the loss in its own units on four windows: {d:.4} a step, {d:.4} at the last; the gate " ++
@@ -2435,7 +2436,7 @@ test "robot_latent_kit: trained on gathered windows, the kit follows the CPU mod
         const logged: f32 = stats_params[kit.stats_at.? + kit_mod.DeviceStats.slot("world_model_loss")];
         try expectApproxEqRel(gpu, logged, 1e-5);
         kit.backward();
-        kit.adamStep(1.0e-3, @intCast(t), float(steps));
+        kit.adamStep(1.0e-3, @intCast(t), _f32(steps));
         worst = @max(worst, gapInUnits(gpu, cpu, cpu));
         if (t <= 10) {
             first[0] += cpu / 10.0;
@@ -2590,8 +2591,8 @@ fn expectGatherFillsGoals(gpa: Allocator, slots: GoalSlots) !void {
     const spread: []f32 = try gpa.alloc(f32, f);
     defer gpa.free(spread);
     for (mean, spread, 0..) |*mu, *sigma, c| {
-        mu.* = 0.02 * float(c % 11) - 0.1;
-        sigma.* = 0.7 + 0.05 * float(c % 19);
+        mu.* = 0.02 * _f32(c % 11) - 0.1;
+        sigma.* = 0.7 + 0.05 * _f32(c % 19);
     }
     const norm: latent.Normalizer = .{ .mean = mean, .spread = spread };
     resident.uploadNormalizer(norm);
@@ -2791,7 +2792,7 @@ const ImaginedRootKit = struct {
                 const gap: f64 = @as(f64, state) - @as(f64, goal);
                 step_sum += gap * gap;
             }
-            loss += step_sum / float64(state_floats);
+            loss += step_sum / _f64(state_floats);
         }
         return loss;
     }
@@ -2818,7 +2819,7 @@ const ImaginedRootKit = struct {
                     step_sum += @as(f64, weight) * @as(f64, number) * @as(f64, number);
                 }
             }
-            cost += step_sum / float64(kit.rows);
+            cost += step_sum / _f64(kit.rows);
         }
         return cost;
     }
@@ -3038,7 +3039,7 @@ fn stageImaginedRootKit(
     const feet_floats: u32 = zn_mlp.lat_table_contacts;
     const state_count: u32 = contact_floats / feet_floats;
     for (0..state_count) |state| {
-        const feet_at: u32 = contacts_at + @as(u32, @intCast(state)) * feet_floats;
+        const feet_at: u32 = contacts_at + _u32(state) * feet_floats;
         const feet: rbt.ContactFeet = shape.reward.?.contact_feet.?;
         for (0..2) |foot| {
             staging[feet_at + foot] = if (random.boolean()) 1 else 0;
@@ -3356,8 +3357,8 @@ fn stagedRewardLoss(
             bootstrap_sum += discount * survival * value;
         }
     }
-    const seconds_per_row: f64 = @as(f64, root.decision_seconds) / float64(kit.rows);
-    return -discounted_sum * seconds_per_row - bootstrap_sum / float64(kit.rows);
+    const seconds_per_row: f64 = @as(f64, root.decision_seconds) / _f64(kit.rows);
+    return -discounted_sum * seconds_per_row - bootstrap_sum / _f64(kit.rows);
 }
 
 /// THE REWARD AS THE POLICY's LOSS, END TO END (`LatentKit.rewardGrad`; `lat_root_bwd` reading the reward's pose
@@ -3762,7 +3763,7 @@ fn expectPolicyRolloutFollowsCpu(rollout_variant: RolloutVariant) !void {
     var policy: [7]Tensor = undefined;
     for (&policy, policy_shapes) |*p, shape| {
         p.* = try Tensor.alloc(owned, &shape);
-        const deviation: f32 = @sqrt(1.0 / float(shape[0]));
+        const deviation: f32 = @sqrt(1.0 / _f32(shape[0]));
         for (p.data) |*w| {
             w.* = deviation * random.floatNorm(f32);
         }
@@ -3927,7 +3928,7 @@ fn expectPolicyGradientsMatchZimrnum(rollout_variant: RolloutVariant, world_form
     var policy: [7]Tensor = undefined;
     for (&policy, policy_shapes) |*p, shape| {
         p.* = try Tensor.alloc(owned, &shape);
-        const deviation: f32 = @sqrt(1.0 / float(shape[0]));
+        const deviation: f32 = @sqrt(1.0 / _f32(shape[0]));
         for (p.data) |*w| {
             w.* = deviation * random.floatNorm(f32);
         }
@@ -4089,7 +4090,7 @@ fn expectPolicyGradientsMatchZimrnum(rollout_variant: RolloutVariant, world_form
             try twoHeadStep(g, world_vars, skip_head_vars, z, reference, action, ones, decisions, 6, null)
         else
             try latent.LatentWorld.step(g, world_vars, z, reference, action, ones);
-        var term: Var = try g.scale(try g.mseLoss(z, try g.constant(goals[step + 1])), float(decisions));
+        var term: Var = try g.scale(try g.mseLoss(z, try g.constant(goals[step + 1])), _f32(decisions));
         term = try g.add(term, try g.scale(try g.mseLoss(raw, no_action), price));
         if (previous) |before| {
             const jump: Var = try g.add(raw, try g.scale(before, -1.0));
@@ -4098,7 +4099,7 @@ fn expectPolicyGradientsMatchZimrnum(rollout_variant: RolloutVariant, world_form
         previous = raw;
         total = if (total) |t| try g.add(t, term) else term;
     }
-    try g.backward(try g.scale(total.?, 1.0 / float(steps)));
+    try g.backward(try g.scale(total.?, 1.0 / _f32(steps)));
 
     // Compare in the kit's packing order: goal block, state block, then the rest.
     var worst: f32 = 0.0;
@@ -4107,7 +4108,7 @@ fn expectPolicyGradientsMatchZimrnum(rollout_variant: RolloutVariant, world_form
     for ([_]usize{ 1, 0, 2, 3, 4, 5, 6 }) |i| {
         const cpu: Tensor = try g.gradOf(policy_vars[i]);
         for (cpu.data) |grad| {
-            const expected: f32 = float(steps) * grad;
+            const expected: f32 = _f32(steps) * grad;
             worst = @max(worst, gapInUnits(grads[at], expected, 1.0));
             largest = @max(largest, @abs(expected));
             at += 1;
@@ -4118,7 +4119,7 @@ fn expectPolicyGradientsMatchZimrnum(rollout_variant: RolloutVariant, world_form
     if (rollout_variant.applied_block) {
         const cpu_block: Tensor = try g.gradOf(applied_block_var);
         for (cpu_block.data) |grad| {
-            const expected: f32 = float(steps) * grad;
+            const expected: f32 = _f32(steps) * grad;
             worst = @max(worst, gapInUnits(grads[at], expected, 1.0));
             largest = @max(largest, @abs(expected));
             at += 1;
@@ -4212,7 +4213,7 @@ fn expectLabelGradientsMatchZimrnum(rollout_variant: RolloutVariant) !void {
     var policy: [7]Tensor = undefined;
     for (&policy, policy_shapes) |*p, shape| {
         p.* = try Tensor.alloc(owned, &shape);
-        const deviation: f32 = @sqrt(1.0 / float(shape[0]));
+        const deviation: f32 = @sqrt(1.0 / _f32(shape[0]));
         for (p.data) |*w| {
             w.* = deviation * random.floatNorm(f32);
         }
@@ -4572,11 +4573,11 @@ test "robot_latent_kit: the policy trained on gathered windows follows the CPU l
         for (acts[kit.raw_at..][0 .. steps * rows * a]) |x| {
             price += @as(f64, x) * x;
         }
-        const tracking_mean: f64 = tracking / float(steps * rows * f);
-        const gpu_loss: f64 = tracking_mean + learner.options.w_action * price / float(steps * rows * a);
+        const tracking_mean: f64 = tracking / _f32(steps * rows * f);
+        const gpu_loss: f64 = tracking_mean + learner.options.w_action * price / _f32(steps * rows * a);
         const gpu: f32 = @floatCast(gpu_loss);
         kit.policyBackward();
-        kit.adamPolicy(learner.options.rate, @intCast(t), float(steps));
+        kit.adamPolicy(learner.options.rate, @intCast(t), _f32(steps));
         worst = @max(worst, gapInUnits(gpu, cpu, cpu));
         if (t == 1) {
             first = cpu;
@@ -4991,7 +4992,7 @@ test "robot_latent_kit: a whole plan's action kept as the raw choice the action 
     var acts: [total]f32 = @splat(0);
     for (0..rows) |row| {
         for (0..condition_width) |column| {
-            acts[inputs_at + row * stride + column] = 0.1 * float(row * 7 + column) - 0.2;
+            acts[inputs_at + row * stride + column] = 0.1 * _f32(row * 7 + column) - 0.2;
         }
         for (0..count) |number| {
             const position: f32 = @floatFromInt(row * count + number);
@@ -5339,7 +5340,7 @@ test "robot_latent_kit: the flow corrects rows of their own - each row's driftin
     const scales = [_]f32{ 1, 1, 0, 1 };
     for (scales, 0..) |scale, decision| {
         const noise: LatentKit(zn_mlp).FlowNoise = .{
-            .seed = 101 + @as(u32, @intCast(decision)),
+            .seed = 101 + _u32(decision),
             .correlation = correlation,
             .scale = scale,
         };
@@ -5486,7 +5487,7 @@ test "robot_latent_kit: the student acts alone on its lane - its whole action in
     const scales = [_]f32{ 1, 1, 0, 1 };
     for (scales, 0..) |scale, decision| {
         const noise: LatentKit(zn_mlp).FlowNoise = .{
-            .seed = 211 + @as(u32, @intCast(decision)),
+            .seed = 211 + _u32(decision),
             .correlation = correlation,
             .scale = scale,
         };
@@ -5719,7 +5720,7 @@ test "robot_latent_kit: the tracking planner scores a plan as the CPU model roll
             for (z, goal) |state_value, goal_value| {
                 square_sum += (state_value - goal_value) * (state_value - goal_value);
             }
-            plan_cost += square_sum / float(f);
+            plan_cost += square_sum / _f32(f);
         }
         const expected_score: f32 = -plan_cost;
         const relative_gap: f32 = @abs(kit_scores[row] - expected_score) / @max(@abs(expected_score), 1e-6);
@@ -5757,7 +5758,7 @@ fn cpuPlanCost(
         for (z, goals[step * features ..][0..features]) |state_value, goal_value| {
             square_sum += (state_value - goal_value) * (state_value - goal_value);
         }
-        plan_cost += square_sum / float(features);
+        plan_cost += square_sum / _f32(features);
     }
     return plan_cost;
 }
@@ -6026,18 +6027,18 @@ test "robot_latent_kit: the tracking planner gathers every candidate's inputs fr
     const host_acts: []f32 = try owned.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..table_rows * table_width) |index| {
-        host_acts[table_at + index] = @sin(0.37 * float(index) + 0.2);
+        host_acts[table_at + index] = @sin(0.37 * _f32(index) + 0.2);
     }
     for (0..f) |column| {
-        host_acts[normaliser_at + column] = 0.1 * float(column);
-        host_acts[normaliser_at + f + column] = 0.5 + 0.1 * float(column);
+        host_acts[normaliser_at + column] = 0.1 * _f32(column);
+        host_acts[normaliser_at + f + column] = 0.5 + 0.1 * _f32(column);
     }
     const start_rows = [states]u32{ 1, 4 };
     const last_row: u32 = table_rows - 1;
     for (0..states) |state| {
         const inputs_at: usize = planner.stateInputsAt(@intCast(state));
         for (0..f) |column| {
-            host_acts[inputs_at + column] = 0.3 * float(state + 1) - 0.05 * float(column);
+            host_acts[inputs_at + column] = 0.3 * _f32(state + 1) - 0.05 * _f32(column);
         }
         host_acts[inputs_at + f] = @floatFromInt(start_rows[state]);
         host_acts[inputs_at + f + 1] = @floatFromInt(last_row);
@@ -6131,7 +6132,7 @@ test "robot_latent_kit: the tracking planner imagines the root in the character'
     for (0..table_rows) |table_row| {
         const row_at: usize = table_at + table_row * table_width;
         for (host_acts[row_at..][0..table_width], 0..) |*number, column| {
-            number.* = @sin(0.37 * float(table_row * table_width + column) + 0.2);
+            number.* = @sin(0.37 * _f32(table_row * table_width + column) + 0.2);
         }
         const reference_root: [pose_numbers]f32 = randomPose(random).numbers();
         @memcpy(host_acts[row_at + root_column ..][0..pose_numbers], &reference_root);
@@ -6245,7 +6246,7 @@ test "robot_latent_kit: the per-step cost charges the root's drift as the policy
             const gap: f32 = staged[states_at + row * f + column] - staged[goals_at + row * f + column];
             squares += gap * gap;
         }
-        const distance_cost: f32 = squares / float(f);
+        const distance_cost: f32 = squares / _f32(f);
         const root: rbt.Pose = .fromNumbers(staged[roots_at + row * pose_numbers ..][0..pose_numbers].*);
         const reference_root: rbt.Pose =
             .fromNumbers(staged[reference_roots_at + row * pose_numbers ..][0..pose_numbers].*);
@@ -6323,11 +6324,11 @@ test "robot_latent_kit: the planner's gather on a schedule - each step's goal an
     const host_acts: []f32 = try owned.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..table_rows * table_width) |index| {
-        host_acts[table_at + index] = @sin(0.37 * float(index) + 0.2);
+        host_acts[table_at + index] = @sin(0.37 * _f32(index) + 0.2);
     }
     for (0..f) |column| {
-        host_acts[normaliser_at + column] = 0.1 * float(column);
-        host_acts[normaliser_at + f + column] = 0.5 + 0.1 * float(column);
+        host_acts[normaliser_at + column] = 0.1 * _f32(column);
+        host_acts[normaliser_at + f + column] = 0.5 + 0.1 * _f32(column);
     }
     // The schedule's offsets, where the scorer uploads them with its objective.
     @memcpy(host_acts[planner.scorer.schedule_at..][0 .. horizon + 1], planner.scorer.schedule);
@@ -6336,10 +6337,10 @@ test "robot_latent_kit: the planner's gather on a schedule - each step's goal an
     for (0..states) |state| {
         const inputs_at: usize = planner.stateInputsAt(@intCast(state));
         for (0..f) |column| {
-            host_acts[inputs_at + column] = 0.3 * float(state + 1) - 0.05 * float(column);
+            host_acts[inputs_at + column] = 0.3 * _f32(state + 1) - 0.05 * _f32(column);
         }
-        host_acts[inputs_at + f] = float(start_rows[state]);
-        host_acts[inputs_at + f + 1] = float(last_rows[state]);
+        host_acts[inputs_at + f] = _f32(start_rows[state]);
+        host_acts[inputs_at + f + 1] = _f32(last_rows[state]);
     }
     host.upload(.acts, host_acts);
     planner.gather(&host, table_at, normaliser_at);
@@ -6654,8 +6655,8 @@ test "robot_latent_kit: teacher 3's advantage - each example's parts where the c
             this_sum += values[head * 2 * batch_rows + row];
             next_sum += values[head * 2 * batch_rows + batch_rows + row];
         }
-        const this_mean: f32 = this_sum / float(heads);
-        const next_mean: f32 = next_sum / float(heads);
+        const this_mean: f32 = this_sum / _f32(heads);
+        const next_mean: f32 = next_sum / _f32(heads);
         means_differ = means_differ or this_mean != next_mean;
         const expected: f32 = -costs[row] - advantage.discount * next_mean + this_mean;
         try expectApproxEqAbs(expected, advantages[row], 1e-5 * @max(1, @abs(expected)));
@@ -6746,7 +6747,7 @@ test "robot_latent_kit: teacher 3 adds its gradient - nothing at weight 0, bit f
     const difference_squares: f32 = sumAsTheStatistics(squares, statisticChunkLength(numbers, 1));
     const params_now: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
     const tracking_slot: u32 = kit.stats_at.? + kit_mod.DeviceStats.slot("policy_tracking_loss");
-    try expectEqual(difference_squares / float(numbers), params_now[tracking_slot]);
+    try expectEqual(difference_squares / _f32(numbers), params_now[tracking_slot]);
 }
 
 test "robot_track: the pushes' ramp - the rate full from the first hour told, the speeds' top along the clock" {
@@ -6771,7 +6772,7 @@ test "robot_track: the pushes' ramp - the rate full from the first hour told, th
     const fleet: *track.Fleet = setup.fleet;
     const steps: usize = 200;
     // The rate's expected count over the steps: rate x dt per step per character.
-    const expected_count: f32 = 20 * fleet.m.opt.timestep * float(steps * 4);
+    const expected_count: f32 = 20 * fleet.m.opt.timestep * _f32(steps * 4);
     const hours_told = [3]f32{ 0, 1, 3 };
     const tops = [3]f32{ 0.5, 1.25, 2.0 };
     var fastest: [3]f32 = undefined;
@@ -6788,7 +6789,7 @@ test "robot_track: the pushes' ramp - the rate full from the first hour told, th
             if (step_pushes == 0) {
                 continue;
             }
-            const mean_speed: f32 = @floatCast((fleet.push_speed_sum - speeds_before) / float64(step_pushes));
+            const mean_speed: f32 = @floatCast((fleet.push_speed_sum - speeds_before) / _f64(step_pushes));
             try expect(mean_speed >= speed_min - 1e-5 and mean_speed <= top + 1e-5);
             fastest_mean.* = @max(fastest_mean.*, mean_speed);
         }
@@ -7027,7 +7028,7 @@ fn worldUpdateInARunOfItsOwn(
         const gradients: []const f32 = host.readLatest(.grads) orelse return error.NoReadback;
         @memcpy(gradients_out, gradients[kit.w1..][0..gradients_out.len]);
     }
-    kit.adamStep(1.0e-3, 1, float(kit.world_steps));
+    kit.adamStep(1.0e-3, 1, _f32(kit.world_steps));
     const weights: []const f32 = host.readLatest(.params) orelse return error.NoReadback;
     @memcpy(out_weights, weights[kit.w1..][0..out_weights.len]);
     return loss;
@@ -7168,7 +7169,7 @@ test "robot_latent_kit: windows cut after 5 counted steps learn as windows of 5 
         numbers_per_run,
     });
     checks.holds(moving > 0, "no gradient at all: nothing was compared\n", .{});
-    const step_share: f32 = float(counted) / float(window);
+    const step_share: f32 = _f32(counted) / _f32(window);
     const loss_ratio_holds: bool = @abs(losses[0] - losses[1] * step_share) <= 1e-6 * losses[1];
     checks.holds(loss_ratio_holds, "the cut loss {d}, the short loss {d} times 5 / 8 is {d}\n", .{
         losses[0],
@@ -7358,13 +7359,13 @@ test "robot_track: the reset curriculum - starts toward low-return bins by Super
         const frame: usize = fleet.drawStartFrame(0, 0);
         counts[@min(frame / frames_per_bin, 4)] += 1;
     }
-    const hard_bin_share: f32 = float(counts[2]) / float(draws);
+    const hard_bin_share: f32 = _f32(counts[2]) / _f32(draws);
     try expectApproxEqAbs(@as(f32, 0.587), hard_bin_share, 0.02);
     for (counts, 0..) |count, bin| {
         if (bin == 2) {
             continue;
         }
-        try expectApproxEqAbs(@as(f32, 0.103), float(count) / float(draws), 0.02);
+        try expectApproxEqAbs(@as(f32, 0.103), _f32(count) / _f32(draws), 0.02);
     }
     // Stepping a fleet that falls: its finished episodes fold their returns into their start bins - finite, some moved.
     @memset(fleet.bin_returns, 0);
@@ -8414,7 +8415,7 @@ pub fn giveBothTheSameAction(
     const row: []f32 = actions[character * action_size ..][0..action_size];
     for (row, 0..) |*action, number_in_row| {
         const number_in_fleet: usize = character * action_size + number_in_row;
-        const phase: f32 = 0.7 * float(number_in_fleet + 1) + float(decision);
+        const phase: f32 = 0.7 * _f32(number_in_fleet + 1) + _f32(decision);
         action.* = size * @sin(phase);
         state.actions.store(world, @intCast(number_in_row), action.*);
     }
@@ -8484,7 +8485,7 @@ fn expectLastTargetsWereClamped(
 
 /// A known choice for a check of how the device gives its actions: a different number for every world and action.
 fn knownChoice(world: u32, action: u32) f32 {
-    return 0.01 * float(action + 7 * world);
+    return 0.01 * _f32(action + 7 * world);
 }
 
 /// THE TWIN's DECISIONS AGAINST THE CPU FLEET's: a fleet of two characters on the robot and clip, deciding every second
@@ -8602,7 +8603,7 @@ fn loadRecordedStep(
     out: []f32,
 ) void {
     for (out, 0..) |*number, offset| {
-        const item: u32 = place * step_numbers + @as(u32, @intCast(offset));
+        const item: u32 = place * step_numbers + _u32(offset);
         number.* = record.load(world, item);
     }
 }
@@ -8619,7 +8620,7 @@ fn expectPushingRowsAlike(
 ) !usize {
     var pushing: usize = 0;
     for (fleet_flags, 0..) |fleet_pushes, row| {
-        const twin_flag: u32 = twin_flags.load(@intCast(env), first_kept_row + @as(u32, @intCast(row)));
+        const twin_flag: u32 = twin_flags.load(@intCast(env), first_kept_row + _u32(row));
         const twin_pushes: bool = twin_flag != 0;
         if (fleet_pushes != twin_pushes) {
             report.failure("\nrecords differ at decision {d}, world {d}: row {d} pushes, fleet {} twin {}\n", .{
@@ -8712,7 +8713,7 @@ fn expectTwinStepRecordIsTheFleets(
             const world: u32 = @intCast(env);
             const record: *const track.DecisionRecord = &window.records[window.rowOf(decision, env)];
             for (record.steps, 0..) |kept, step| {
-                const place: u32 = @as(u32, @intCast(decision)) * physics_steps + @as(u32, @intCast(step));
+                const place: u32 = _u32(decision) * physics_steps + _u32(step);
                 const positions_record = state.step_record_positions;
                 loadRecordedStep(.step_record_coordinates, positions_record, world, place, coordinate_step, positions);
                 try expectWorldNumbersAlike("step_record_positions", decision, env, kept.positions, positions);
@@ -10069,7 +10070,7 @@ test "a judged student in one Euler step: the judging's own sampler, the learner
     });
     defer learner.deinit();
     for (learner.host.flow_mirror, 0..) |*weight, index| {
-        weight.* = 0.2 * @sin(0.37 * float(index));
+        weight.* = 0.2 * @sin(0.37 * _f32(index));
     }
     var judging: track_resident.Resident(zn_mlp).Judging = learner.lendJudging();
     const own_steps: u32 = learner.options.flow.euler_steps;
@@ -10077,10 +10078,10 @@ test "a judged student in one Euler step: the judging's own sampler, the learner
     try expectEqual(own_steps, judging.studentEulerSteps());
     // One condition for every sample: a goal and a state of distinct numbers, an action before, no noise.
     for (judging.host.goal, 0..) |*number, index| {
-        number.* = 0.1 * @cos(0.5 * float(index));
+        number.* = 0.1 * @cos(0.5 * _f32(index));
     }
     for (judging.host.z, 0..) |*number, index| {
-        number.* = 0.1 * @sin(0.3 * float(index));
+        number.* = 0.1 * @sin(0.3 * _f32(index));
     }
     const action_width: usize = judging.host.raw.len;
     const applied: []f32 = try gpa.alloc(f32, action_width);
@@ -10135,7 +10136,7 @@ test "a pose student's examples: the command before from the record before, the 
     const ring_floats: u32 = pose_ring_at + pose_capacity * envs * pose_width;
     var ring: [ring_floats]f32 = undefined;
     for (&ring, 0..) |*number, index| {
-        number.* = 0.013 * float(index % 89) - 0.4;
+        number.* = 0.013 * _f32(index % 89) - 0.4;
     }
     const starts_at: u32 = 0;
     const pose_slots_at: u32 = starts_at + rows * 2;
@@ -10150,8 +10151,8 @@ test "a pose student's examples: the command before from the record before, the 
     const pose_slots = [rows]f32{ 1, 0, -1 };
     const pose_slots_before = [rows]f32{ 0, 2, -1 };
     for (0..rows) |row| {
-        acts[starts_at + row * 2] = float(start_worlds[row]);
-        acts[starts_at + row * 2 + 1] = float(start_slots[row]);
+        acts[starts_at + row * 2] = _f32(start_worlds[row]);
+        acts[starts_at + row * 2 + 1] = _f32(start_slots[row]);
         acts[pose_slots_at + row * 2] = pose_slots[row];
         acts[pose_slots_at + row * 2 + 1] = pose_slots_before[row];
     }
@@ -10419,7 +10420,7 @@ fn expectTwinExplorationIsItsDraws(
                 state.chosen_actions.store(world, action, knownChoice(world, action));
             }
             // World w's bodies 4 w cm off the re-anchored reference, as a judgement left them.
-            const metres_off: f32 = 0.04 * float(env);
+            const metres_off: f32 = 0.04 * _f32(env);
             state.trouble_errors.store(world, 0, metres_off * metres_off);
         }
         const exploring_clock: robotgpu.DecisionClock = .{
@@ -10514,7 +10515,7 @@ fn expectTwinDecisionFilterIsTheTrainers(gpa: Allocator, limb_stiffness: bool) !
         for (0..action_count) |index| {
             const action: u32 = @intCast(index);
             const is_first: bool = action == 0;
-            const finite_choice: f32 = -0.02 * float(action + 3 * world);
+            const finite_choice: f32 = -0.02 * _f32(action + 3 * world);
             const choice: f32 = if (is_first) nan(f32) else finite_choice;
             state.chosen_actions.store(world, action, choice);
         }
@@ -10525,7 +10526,7 @@ fn expectTwinDecisionFilterIsTheTrainers(gpa: Allocator, limb_stiffness: bool) !
         for (0..action_count) |index| {
             const action: u32 = @intCast(index);
             const is_first: bool = action == 0;
-            const finite_choice: f32 = -0.02 * float(action + 3 * world);
+            const finite_choice: f32 = -0.02 * _f32(action + 3 * world);
             // A choice that is not finite asks for nothing.
             const asked: f32 = if (is_first) 0.0 else finite_choice;
             const is_offset: bool = action < offset_count;
@@ -10794,7 +10795,7 @@ test "a fleet's limbs at stiffness zero are the fleet without limbs, bit for bit
         for (0..world_count) |env| {
             const env_offsets: []f32 = offsets[env * without.action_width ..][0..without.action_width];
             for (env_offsets, 0..) |*offset, number| {
-                const phase: f32 = 0.9 * float(number + 1) + float(step + env);
+                const phase: f32 = 0.9 * _f32(number + 1) + _f32(step + env);
                 offset.* = 0.5 * @sin(phase);
             }
             @memcpy(offsets_and_limbs[env * with.action_width ..][0..without.action_width], env_offsets);
@@ -11893,7 +11894,7 @@ test "a return's replans: the rule read for a body, the code that reads the rule
         try expectEqual(first.frame, mirror.frame);
         try expectEqual(first.speed, mirror.speed);
         const kind_share: f32 = track.WayCode.shareOf(first.kind);
-        const pair_start: f32 = float(pair) / 7;
+        const pair_start: f32 = _f32(pair) / 7;
         try expect(kind_share >= pair_start - 1.0e-5 and kind_share <= pair_start + 1.0 / 7.0 + 1.0e-5);
     }
     // The far character walks, on both clips alike; at 1.5 m, a walk and home, each on both sides.
@@ -12117,7 +12118,7 @@ test "robot_latent_kit: the reward in imagination is robot.zig's, on states pose
     const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * track.actionSize(m));
     defer gpa.free(actions);
     for (actions, 0..) |*action, i| {
-        action.* = 0.02 * float(i % 5) - 0.04;
+        action.* = 0.02 * _f32(i % 5) - 0.04;
     }
     for (0..40) |_| {
         _ = fleet.step(actions);
@@ -12156,9 +12157,9 @@ test "robot_latent_kit: the reward in imagination is robot.zig's, on states pose
     }
     // An uneven normaliser, so every feature is taken out of units of its own.
     for (0..f) |feature| {
-        const phase: f32 = float(feature);
+        const phase: f32 = _f32(feature);
         acts[norm_at + feature] = 0.05 * @sin(phase);
-        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * _f32(feature % 13);
     }
     var sim: track.State = try .init(gpa, m.body_count);
     defer sim.deinit(gpa);
@@ -12339,10 +12340,10 @@ fn setRewardNumbers(
     row: u32,
     values: []const f32,
 ) void {
-    const count: u32 = rows * @as(u32, @intCast(values.len));
+    const count: u32 = rows * _u32(values.len);
     const block_at: u32 = @backingInt(number) * count;
     for (values, 0..) |value, state| {
-        acts[block_at + @as(u32, @intCast(state)) * rows + row] = value;
+        acts[block_at + _u32(state) * rows + row] = value;
     }
 }
 
@@ -12471,8 +12472,8 @@ test "robot_latent_kit: windows cut at their counts - the predictions, the loss'
     const acts_total: u32 = per_step_at + steps * rows;
     var acts: [acts_total]f32 = @splat(0);
     for (0..value_count) |index| {
-        acts[predictions_at + index] = 10 + float(index);
-        acts[targets_at + index] = float(index);
+        acts[predictions_at + index] = 10 + _f32(index);
+        acts[targets_at + index] = _f32(index);
     }
     const counts = [rows]f32{ 4, 2, 0 };
     @memcpy(acts[counted_at..][0..rows], &counts);
@@ -12480,7 +12481,7 @@ test "robot_latent_kit: windows cut at their counts - the predictions, the loss'
     @memset(acts[kinds_at..][0..numbers], 0);
     for (0..steps) |step| {
         for (0..rows) |row| {
-            acts[per_step_at + step * rows + row] = float(step * 10 + row);
+            acts[per_step_at + step * rows + row] = _f32(step * 10 + row);
         }
     }
     var host: compute_host.Compute(zn_mlp) = .initCpu();
@@ -12504,10 +12505,10 @@ test "robot_latent_kit: windows cut at their counts - the predictions, the loss'
     var checks: report.Checks = .{};
     for (0..steps) |step| {
         for (0..rows) |row| {
-            const is_counted: bool = float(step) < counts[row];
+            const is_counted: bool = _f32(step) < counts[row];
             for (0..numbers) |number| {
                 const index: usize = (step * rows + row) * numbers + number;
-                const expected: f32 = if (is_counted) 10 + float(index) else float(index);
+                const expected: f32 = if (is_counted) 10 + _f32(index) else _f32(index);
                 checks.holds(acts_read[predictions_at + index] == expected, "step {d} row {d}: {d}, not {d}\n", .{
                     step,
                     row,
@@ -12559,8 +12560,8 @@ test "robot_latent_kit: windows cut at their counts - the predictions, the loss'
     const jump_value_count: u32 = jumps * rows * numbers;
     var jump_acts: [acts_total]f32 = @splat(0);
     for (0..jump_value_count) |index| {
-        jump_acts[predictions_at + index] = 10 + float(index);
-        jump_acts[targets_at + index] = float(index);
+        jump_acts[predictions_at + index] = 10 + _f32(index);
+        jump_acts[targets_at + index] = _f32(index);
     }
     const jump_counts = [rows]f32{ 4, 3, 1 };
     @memcpy(jump_acts[counted_at..][0..rows], &jump_counts);
@@ -12582,7 +12583,7 @@ test "robot_latent_kit: windows cut at their counts - the predictions, the loss'
             const is_counted: bool = jump < jumps_kept[row];
             for (0..numbers) |number| {
                 const index: usize = (jump * rows + row) * numbers + number;
-                const expected: f32 = if (is_counted) 10 + float(index) else float(index);
+                const expected: f32 = if (is_counted) 10 + _f32(index) else _f32(index);
                 checks.holds(jumps_read[predictions_at + index] == expected, "jump {d} row {d}: {d}, not {d}\n", .{
                     jump,
                     row,
@@ -12633,7 +12634,7 @@ fn stageRewardStates(
     const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * track.actionSize(m));
     defer gpa.free(actions);
     for (actions, 0..) |*action, i| {
-        action.* = 0.02 * float(i % 5) - 0.04;
+        action.* = 0.02 * _f32(i % 5) - 0.04;
     }
     for (0..40) |_| {
         _ = fleet.step(actions);
@@ -12650,9 +12651,9 @@ fn stageRewardStates(
     errdefer gpa.free(acts);
     @memset(acts, 0);
     for (0..f) |feature| {
-        const phase: f32 = float(feature);
+        const phase: f32 = _f32(feature);
         acts[norm_at + feature] = 0.05 * @sin(phase);
-        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * _f32(feature % 13);
     }
     var sim: track.State = try .init(gpa, m.body_count);
     defer sim.deinit(gpa);
@@ -12831,8 +12832,8 @@ test "robot_latent_kit: the reward's gradient in imagination - every feature and
             for (0..pairs) |pair| {
                 const discount: f32 = if (pair < rows) 1.0 else discount_a_decision;
                 const difference: f32 = discount * (totals_plus[pair] - totals_minus[pair]) / (2.0 * h);
-                const at: u32 = pose_gradient_at + @as(u32, @intCast(pair)) * gradient_numbers;
-                const analytic: f32 = gradients[at + 3 * @as(u32, @intCast(part)) + @as(u32, @intCast(axis_index))];
+                const at: u32 = pose_gradient_at + _u32(pair) * gradient_numbers;
+                const analytic: f32 = gradients[at + 3 * _u32(part) + _u32(axis_index)];
                 const gap: f32 = @abs(analytic - difference);
                 checks.holds(gap <= 2.0e-3 + 2.0e-2 * @abs(difference), "pair {d}, the root's {s} along axis {d}: " ++
                     "{d} analytic, {d} by differences\n", .{
@@ -12913,7 +12914,7 @@ test "robot_latent_kit: a row inside a return takes the bounded distance's gradi
     // two distances, so that both states are in the cost's linear part, where the bound is what is tested.
     var smallest_distance: f32 = inf(f32);
     for (0..steps) |step| {
-        const pair: u32 = @as(u32, @intCast(step)) * rows + 1;
+        const pair: u32 = _u32(step) * rows + 1;
         const states: []const f32 = acts[staged.states_at + pair * f ..][0..f];
         const goals: []const f32 = acts[staged.goals_at + pair * f ..][0..f];
         var square_sum: f32 = 0;
@@ -12934,7 +12935,7 @@ test "robot_latent_kit: a row inside a return takes the bounded distance's gradi
     const flagged_read: []const f32 = host.readLatest(.dacts) orelse return error.NoReadback;
     const flagged: []const f32 = flagged_read[0..dacts_total];
     var checks: report.Checks = .{};
-    const value_count: f32 = float(rows * f);
+    const value_count: f32 = _f32(rows * f);
     for (0..pairs) |pair_index| {
         const pair: u32 = @intCast(pair_index);
         const features_at: u32 = pair * f;
@@ -13265,7 +13266,7 @@ test "robot_latent_kit: the critic's inputs along a rollout - each state's featu
     const stride: u32 = f + 7;
     const actions: []f32 = try arena.alloc(f32, fleet.options.envs * track.actionSize(m));
     for (actions, 0..) |*action, i| {
-        action.* = 0.02 * float(i % 5) - 0.04;
+        action.* = 0.02 * _f32(i % 5) - 0.04;
     }
     for (0..40) |_| {
         _ = fleet.step(actions);
@@ -13286,9 +13287,9 @@ test "robot_latent_kit: the critic's inputs along a rollout - each state's featu
     const acts: []f32 = try arena.alloc(f32, total);
     @memset(acts, 0);
     for (0..f) |feature| {
-        const phase: f32 = float(feature);
+        const phase: f32 = _f32(feature);
         acts[norm_at + feature] = 0.05 * @sin(phase);
-        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * _f32(feature % 13);
     }
     var data: rbt.Data = try .init(gpa, m);
     defer data.deinit();
@@ -13396,7 +13397,7 @@ fn columnMomentsForTest(values: []const f64) [2]f64 {
     for (values) |value| {
         sum += value;
     }
-    const count: f64 = float64(values.len);
+    const count: f64 = _f64(values.len);
     const mean: f64 = sum / count;
     var square_sum: f64 = 0;
     for (values) |value| {
@@ -13442,12 +13443,12 @@ test "robot_latent_kit: the critic's running normaliser - pooled batch by batch,
     for (batch_rows, 0..) |rows, batch_index| {
         for (0..rows) |row| {
             for (0..width) |column| {
-                const row_number: f32 = float(rows_so_far + @as(u32, @intCast(row)));
-                const scale: f32 = float((column + 1) * (column + 1));
+                const row_number: f32 = _f32(rows_so_far + _u32(row));
+                const scale: f32 = _f32((column + 1) * (column + 1));
                 const value: f32 = if (column == width - 1)
                     3.0
                 else
-                    scale * @sin(0.7 * row_number + 1.3 * float(column)) + 0.5 * float(column);
+                    scale * @sin(0.7 * row_number + 1.3 * _f32(column)) + 0.5 * _f32(column);
                 acts[row * width + column] = value;
                 const is_folded: bool = batch_index < 2;
                 if (is_folded) {
@@ -13483,7 +13484,7 @@ test "robot_latent_kit: the critic's running normaliser - pooled batch by batch,
             const shift: f32 = after[affine_at + column];
             const scale: f32 = after[affine_at + width + column];
             const tolerance: f64 = 1e-5 * (1 + @abs(expected[0]) + expected[1]);
-            checks.holds(count == float(rows_so_far), "batch {d} column {d}: a count of {d}\n", .{
+            checks.holds(count == _f32(rows_so_far), "batch {d} column {d}: a count of {d}\n", .{
                 batch_index,
                 column,
                 count,
@@ -13550,7 +13551,7 @@ test "robot_latent_kit: the tilt's two sources against what happened - the predi
     const actions: []f32 = try gpa.alloc(f32, fleet.options.envs * track.actionSize(m));
     defer gpa.free(actions);
     for (actions, 0..) |*action, i| {
-        action.* = 0.02 * float(i % 5) - 0.04;
+        action.* = 0.02 * _f32(i % 5) - 0.04;
     }
     for (0..40) |_| {
         _ = fleet.step(actions);
@@ -13566,9 +13567,9 @@ test "robot_latent_kit: the tilt's two sources against what happened - the predi
     defer gpa.free(acts);
     @memset(acts, 0);
     for (0..f) |feature| {
-        const phase: f32 = float(feature);
+        const phase: f32 = _f32(feature);
         acts[norm_at + feature] = 0.05 * @sin(phase);
-        acts[norm_at + f + feature] = 0.5 + 0.01 * float(feature % 13);
+        acts[norm_at + f + feature] = 0.5 + 0.01 * _f32(feature % 13);
     }
     var recorded: track.State = try .init(gpa, m.body_count);
     defer recorded.deinit(gpa);
@@ -13798,7 +13799,7 @@ test "the judge's whole clip: the steps a start can earn from its frame to the c
     const turned: [4]f32 = zm.qmul(turn, wanted);
     @memcpy(turned_pose[first_coordinate..][0..4], &turned);
     const joint_error: f32 = track.jointError(m, turned_pose, reference_pose);
-    const expected_joint_error: f32 = 0.3 / float(joints_but_the_root);
+    const expected_joint_error: f32 = 0.3 / _f32(joints_but_the_root);
     checks.holds(@abs(joint_error - expected_joint_error) <= 1e-5, "a joint error of {d}, {d} expected\n", .{
         joint_error,
         expected_joint_error,
@@ -13854,7 +13855,7 @@ test "the fleet's clock: one decision at two physics steps is two steps at one, 
     _ = stepping_fleet.step(action);
     _ = stepping_fleet.step(action);
     try expectEqual(stepping_fleet.frame[0], deciding_fleet.frame[0]);
-    try expectEqual(@as(u32, @intCast(start_frame + 2)), deciding_fleet.frame[0]);
+    try expectEqual(_u32(start_frame + 2), deciding_fleet.frame[0]);
     try expectEqualSlices(f32, stepping_fleet.data[0].joint_positions, deciding_fleet.data[0].joint_positions);
     try expectEqualSlices(f32, stepping_fleet.data[0].joint_velocities, deciding_fleet.data[0].joint_velocities);
     try expectEqual(stepping_fleet.rewards[0], deciding_fleet.rewards[0]);
@@ -14000,7 +14001,7 @@ test "kit_mlp: Muon - two steps on two matrices inside Adam's range, against tor
         );
         checks.holds(block_alike, "the weights from {d} are not Adam's\n", .{block_start});
     }
-    const step_length: f64 = rate * 0.2 * @sqrt(float64(side));
+    const step_length: f64 = rate * 0.2 * @sqrt(_f64(side));
     for (matrix_starts) |matrix_start| {
         // By hand, in f64.
         const weights_by_hand: []f64 = try owned.alloc(f64, matrix_count);
@@ -14050,7 +14051,7 @@ test "kit_mlp: Muon - two steps on two matrices inside Adam's range, against tor
             const update: f64 = (decayed - results[0][matrix_start + at]) / step_length;
             update_squares += update * update;
         }
-        const mean_square_singular: f64 = update_squares / float64(side);
+        const mean_square_singular: f64 = update_squares / _f64(side);
         checks.holds(mean_square_singular > 0.5 and mean_square_singular < 1.5, "the matrix from {d}: the update's " ++
             "singular values, a mean square of {d}\n", .{ matrix_start, mean_square_singular });
     }
@@ -14105,7 +14106,7 @@ test "robot_latent_kit: the kernel check's reward gradient and tilt - every kind
             const as_read: bool = if (is_read) largest > 1e-4 else largest == 0;
             checks.holds(as_read, "pair {d}, its {s}: the largest gradient {d}\n", .{ pair, @tagName(kind), largest });
         }
-        const pose_at: u32 = Check.reward_pose_gradient + @as(u32, @intCast(pair)) * zn_mlp.lat_root_gradient_numbers;
+        const pose_at: u32 = Check.reward_pose_gradient + _u32(pair) * zn_mlp.lat_root_gradient_numbers;
         const pose: []const f32 = gradients[pose_at..][0..zn_mlp.lat_root_gradient_numbers];
         for (pose, 0..) |number, index| {
             const is_height: bool = index == 2;

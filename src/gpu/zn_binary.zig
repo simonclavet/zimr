@@ -9,7 +9,7 @@
 //! are in zrl_binary.zig, beside the zimrrl functions they call.
 const k = @import("kompute");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const atan2Rad = zm.atan2Rad;
 const zn = @import("zn");
 
@@ -343,7 +343,7 @@ pub fn mse_loss(c: k.Ctx(@This())) void {
         const d: f32 = ba[i] - bb[i];
         total += d * d;
     }
-    bout[0] = total / float(c.params.count);
+    bout[0] = total / _f32(c.params.count);
 }
 
 /// `out[0] = mean |a - b|`. One thread, plainly accumulated, like `mse_loss`.
@@ -356,7 +356,7 @@ pub fn mae_loss(c: k.Ctx(@This())) void {
     while (i < c.params.count) : (i += 1) {
         total += @abs(ba[i] - bb[i]);
     }
-    bout[0] = total / float(c.params.count);
+    bout[0] = total / _f32(c.params.count);
 }
 
 /// Huber: squared below `delta`, linear above - the same branch as `zn.huberLoss`, so the two
@@ -372,7 +372,7 @@ pub fn huber_loss(c: k.Ctx(@This())) void {
         const d: f32 = @abs(ba[i] - bb[i]);
         total += if (d <= delta) 0.5 * d * d else delta * (d - 0.5 * delta);
     }
-    bout[0] = total / float(c.params.count);
+    bout[0] = total / _f32(c.params.count);
 }
 
 /// Binary cross-entropy from logits `a` against targets `b`, in the overflow-free form
@@ -389,7 +389,7 @@ pub fn bce_loss(c: k.Ctx(@This())) void {
         const x: f32 = ba[i];
         total += @max(x, 0) - x * bb[i] + @log(1 + @exp(-@abs(x)));
     }
-    bout[0] = total / float(c.params.count);
+    bout[0] = total / _f32(c.params.count);
 }
 
 /// 2-D cross-correlation of `a` (a `cols x cols` image) with the 3x3 kernel held in `b[0..9]`,

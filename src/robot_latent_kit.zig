@@ -54,10 +54,11 @@ const Allocator = std.mem.Allocator;
 const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
+const _u32 = zm._u32;
 const Random = std.Random;
 const zrl = @import("zrl");
 const Tensor = zn.Tensor(f32);
@@ -490,7 +491,7 @@ pub const DeviceStats = extern struct {
 pub fn writeFeatureKinds(local_layout: rbt.LocalLayout, out_kinds: []f32) void {
     for (out_kinds, 0..) |*out_kind, feature| {
         const kind: rbt.LocalFeatureKind = local_layout.kindOf(@intCast(feature));
-        out_kind.* = float(worldLossKind(kind));
+        out_kind.* = _f32(worldLossKind(kind));
     }
 }
 
@@ -709,7 +710,7 @@ pub fn LatentCritic(comptime M: type) type {
                 const target_head: Network = target_heads[head_index];
                 target_passes[head_index] = try target_head.forwardOnlyApplication(arena, layout, transitions);
                 head_passes[head_index] = try heads[head_index].application(arena, layout, transitions);
-                const logits_gradient_floats: u32 = transitions * @as(u32, @intCast(bin_count));
+                const logits_gradient_floats: u32 = transitions * _u32(bin_count);
                 logits_gradient_offsets[head_index] = layout.reserveDacts(logits_gradient_floats);
             }
             const online_floats: u32 = online_params_end - online_params_start;
@@ -790,7 +791,7 @@ pub fn LatentCritic(comptime M: type) type {
             // [head][transition], as `value_target_combine` reads them.
             for (critic.target_passes, 0..) |target_pass, head_index| {
                 target_pass.forward(pipe, critic.next_inputs_at, input_row_width);
-                const head_block_start: u32 = @as(u32, @intCast(head_index)) * critic.transitions;
+                const head_block_start: u32 = _u32(head_index) * critic.transitions;
                 const head_values_at: u32 = critic.decoded_at + head_block_start;
                 bmpc_kit.decodeTwoHotRows(M, pipe, target_pass, critic.bins, head_values_at);
             }
@@ -889,8 +890,8 @@ pub fn LatentCritic(comptime M: type) type {
                     tail.placeInputs(pipe, goals_at, states_at);
                 }
                 // The loss is the mean over the rows; within a row, each head's share: 1/H, or its pessimistic weight.
-                const weight_per_row: f32 = tail.weight / float(tail.rows);
-                const weight_per_value: f32 = weight_per_row / float(head_count);
+                const weight_per_row: f32 = tail.weight / _f32(tail.rows);
+                const weight_per_value: f32 = weight_per_row / _f32(head_count);
                 for (tail.passes, tail.logits_gradient_offsets, 0..) |tail_pass, logits_gradient_offset, head_index| {
                     if (!is_pessimistic) {
                         tail_pass.forward(pipe, tail.inputs_at, input_row_width);
@@ -950,7 +951,7 @@ pub fn LatentCritic(comptime M: type) type {
                 tail.placeInputs(pipe, goals_at, states_at);
                 for (tail.passes, 0..) |tail_pass, head_index| {
                     tail_pass.forward(pipe, tail.inputs_at, input_row_width);
-                    const head_values_at: u32 = values_at + @as(u32, @intCast(head_index)) * tail.rows;
+                    const head_values_at: u32 = values_at + _u32(head_index) * tail.rows;
                     bmpc_kit.decodeTwoHotRows(M, pipe, tail_pass, tail.bins, head_values_at);
                 }
             }
@@ -1051,7 +1052,7 @@ pub fn LatentCritic(comptime M: type) type {
             const source: Source = critic.source;
             const input_row_width: u32 = 2 * source.features;
             for (critic.target_passes, 0..) |target_pass, head_index| {
-                const head_block_start: u32 = @as(u32, @intCast(head_index)) * critic.transitions;
+                const head_block_start: u32 = _u32(head_index) * critic.transitions;
                 const own_values_at: u32 = critic.own_values_at + head_block_start;
                 target_pass.forward(pipe, critic.inputs_at, input_row_width);
                 bmpc_kit.decodeTwoHotRows(M, pipe, target_pass, critic.bins, own_values_at);
@@ -1131,7 +1132,7 @@ pub fn LatentCritic(comptime M: type) type {
                 head_pass.forward(pipe, critic.inputs_at, input_row_width);
                 // For the log, each head's values decoded - into the targets' scratch, free once they are combined.
                 if (records_stats) {
-                    const head_block_start: u32 = @as(u32, @intCast(head_index)) * critic.transitions;
+                    const head_block_start: u32 = _u32(head_index) * critic.transitions;
                     bmpc_kit.decodeTwoHotRows(M, pipe, head_pass, critic.bins, critic.decoded_at + head_block_start);
                 }
                 const bin_count: u32 = head_pass.network.outputWidth();
@@ -1294,7 +1295,7 @@ pub const FlowSettings = extern struct {
         if (!has_lane) {
             return 0;
         }
-        const share_of_them: f32 = flow.lane_share * float(characters);
+        const share_of_them: f32 = flow.lane_share * _f32(characters);
         const counted: u32 = @round(share_of_them);
         return clamp(counted, 1, characters);
     }
@@ -2046,7 +2047,7 @@ pub fn SkipModel(comptime M: type) type {
                 const is_output: bool = layer_index + 1 == layers.len;
                 const weight_floats: u32 = layer.input_width * layer.output_width;
                 const output_scale: f32 = if (is_output) 0.01 else 1.0;
-                const deviation: f32 = @sqrt(1.0 / float(layer.input_width)) * output_scale;
+                const deviation: f32 = @sqrt(1.0 / _f32(layer.input_width)) * output_scale;
                 for (params[layer.weights_offset..][0..weight_floats]) |*weight| {
                     weight.* = deviation * random.floatNorm(f32);
                 }
@@ -3738,7 +3739,7 @@ pub fn LatentKit(comptime M: type) type {
             }
             if (self.value_tail) |tail| {
                 self.recordStat("policy_tail_value", "stat_mean_and_deviation", .{
-                    .rows = @as(u32, @intCast(tail.passes.len)) * tail.rows,
+                    .rows = _u32(tail.passes.len) * tail.rows,
                     .x_off = tail.head_values_at,
                 });
             }
@@ -4310,7 +4311,7 @@ pub fn LatentKit(comptime M: type) type {
                 const raw: u32 = self.policyBlocks(k).raw;
                 const action_gradient_at: u32 = self.dx_at + self.features + self.references;
                 // The action price and the smoothness, each a mean over the step's numbers: d/dx of w x^2 is 2 w x.
-                const step_action_count: f32 = float(step_actions);
+                const step_action_count: f32 = _f32(step_actions);
                 const penalty_coefficient: f32 = 2.0 * self.w_action / step_action_count;
                 const smooth_coefficient: f32 = 2.0 * self.w_smooth / step_action_count;
                 // A missing neighbour is this step itself: raw - raw, exactly zero.
@@ -4779,7 +4780,7 @@ pub fn LatentKit(comptime M: type) type {
             self.pipe.run("hashed_uniforms", training_rows);
             const teacher: FlowActor(M).Teacher = learning.teacher;
             // The floor: the typical length of the flow's own noise, in its k coefficients.
-            const noise_length: f32 = correction.noise_scale * @sqrt(float(synergy_count));
+            const noise_length: f32 = correction.noise_scale * @sqrt(_f32(synergy_count));
             const step_floor: f32 = teacher.step_floor orelse noise_length;
             // Teacher 1 writes the flow's gradients first; the others add theirs.
             flow.flowDpgGradient(self.pipe, trainer, teacher.step_share, step_floor, teacher.anchor, .overwrite);
@@ -4908,7 +4909,7 @@ pub fn LatentKit(comptime M: type) type {
             if (bootstrap) |critic| {
                 self.criticBootstrap(critic);
             }
-            const first_state_weight: f32 = -root.decision_seconds / float(self.rows);
+            const first_state_weight: f32 = -root.decision_seconds / _f32(self.rows);
             const survival_inputs: M.Params = .{
                 .rows = self.rows,
                 .lat_steps = self.steps,
@@ -5000,7 +5001,7 @@ pub fn LatentKit(comptime M: type) type {
             const state_gradient_floats: u32 = self.steps * self.rows * self.features;
             self.pipe.params = .{ .rows = state_gradient_floats, .y_off = self.blockDZ(1) };
             self.pipe.run("zero_gradient_rows", state_gradient_floats);
-            const first_state_weight: f32 = -root.decision_seconds / float(self.rows);
+            const first_state_weight: f32 = -root.decision_seconds / _f32(self.rows);
             const reward_inputs: M.Params = .{
                 .rows = self.rows,
                 .lat_steps = self.steps,
@@ -5061,7 +5062,7 @@ pub fn LatentKit(comptime M: type) type {
             for (0..k) |_| {
                 discount *= reward_as_loss.discount;
             }
-            const pair_weight: f32 = -2.0 * scales.action_rate_weight * root.decision_seconds / float(self.rows);
+            const pair_weight: f32 = -2.0 * scales.action_rate_weight * root.decision_seconds / _f32(self.rows);
             const has_next: bool = k + 1 < self.steps;
             const is_first: bool = k == 0;
             assertf(!is_first or self.start_actions_at != 0, @src(), "the starting actions at 0 read as none", .{});
@@ -5094,7 +5095,7 @@ pub fn LatentKit(comptime M: type) type {
         /// of the cost charged at state k in the policy's loss, so a step of 4 decisions costs as 4 single steps
         /// ending where it does would, each at the cost of its end. The window's loss is then a sum over decisions.
         fn stepDecisions(self: Self, k: u32) f32 {
-            return float(self.skipAt(k - 1));
+            return _f32(self.skipAt(k - 1));
         }
 
         /// This kit's per-step cost settings (`TrackingCost`): its barrier, the barrier's columns, and the normaliser
@@ -6027,7 +6028,7 @@ pub fn LatentKit(comptime M: type) type {
             k: u32,
             writes_target: bool,
         ) void {
-            const span_seconds: f32 = float(self.skipAt(k - 1)) * root.decision_seconds;
+            const span_seconds: f32 = _f32(self.skipAt(k - 1)) * root.decision_seconds;
             const row_at: u32 = self.blockX(k);
             self.pipe.params = .{
                 .rows = self.rows,
@@ -6060,10 +6061,10 @@ pub fn LatentKit(comptime M: type) type {
             k: u32,
             read_by_policy: bool,
         ) void {
-            const span_seconds: f32 = float(self.skipAt(k - 1)) * root.decision_seconds;
+            const span_seconds: f32 = _f32(self.skipAt(k - 1)) * root.decision_seconds;
             const row_at: u32 = self.blockX(k);
             // The cost's scale: the decisions the step spans, as the tracking terms weigh a state, over the rows.
-            const cost_scale: f32 = self.stepDecisions(k) / float(self.rows);
+            const cost_scale: f32 = self.stepDecisions(k) / _f32(self.rows);
             self.pipe.params = .{
                 .rows = self.rows,
                 .lat_features = self.features,
@@ -6738,11 +6739,11 @@ pub fn LatentKit(comptime M: type) type {
             if (!self.heads.hasSkipHead()) {
                 return 1.0;
             }
-            const skip: f32 = float(self.skipAt(k));
+            const skip: f32 = _f32(self.skipAt(k));
             if (self.increments_at != null) {
                 return skip;
             }
-            return skip / float(self.heads.projection_steps);
+            return skip / _f32(self.heads.projection_steps);
         }
 
         /// The mean squared difference, per number, between `rows` x `features` states at acts `states_at` and as many
@@ -7153,10 +7154,10 @@ pub fn TrackingScorer(comptime M: type) type {
             var decisions_before: u32 = 0;
             for (spans, 0..) |*span, step| {
                 span.* = if (step < single_steps) 1 else training_kit.heads.skip_steps;
-                schedule[step] = float(decisions_before);
+                schedule[step] = _f32(decisions_before);
                 decisions_before += span.*;
             }
-            schedule[options.horizon] = float(decisions_before);
+            schedule[options.horizon] = _f32(decisions_before);
             if (options.skip_steps > 0) {
                 kit.skips = spans;
             }
@@ -7838,7 +7839,7 @@ pub const RecordRing = struct {
     /// records and the env one record within it.
     pub fn recordAt(ring: RecordRing, env: usize, index: u64) u32 {
         const slot: u32 = @intCast(index % ring.capacity);
-        const record_in_step: u32 = slot * ring.envs + @as(u32, @intCast(env));
+        const record_in_step: u32 = slot * ring.envs + _u32(env);
         return ring.at + record_in_step * ring.record;
     }
 
@@ -8224,7 +8225,7 @@ pub fn ResidentData(comptime M: type) type {
 
         /// Where a clip frame's table row starts.
         pub fn rowAt(self: Self, clip: usize, frame: usize) u32 {
-            return self.table_at + (self.clip_rows[clip] + @as(u32, @intCast(frame))) * self.row;
+            return self.table_at + (self.clip_rows[clip] + _u32(frame)) * self.row;
         }
 
         /// Every clip's table, computed and uploaded once: per frame, the reference's raw features, its encoded
@@ -8375,7 +8376,7 @@ pub fn ResidentData(comptime M: type) type {
             const m: *const rbt.Model = fleet.m;
             const parents: []f32 = self.staging[0..m.body_count];
             for (parents, m.body_parent) |*parent_number, parent| {
-                parent_number.* = float(parent);
+                parent_number.* = _f32(parent);
             }
             self.pipe.uploadAt(.acts, self.parents_at, parents);
         }
@@ -8479,8 +8480,8 @@ pub fn ResidentData(comptime M: type) type {
                 });
                 const env_in_ring: bool = start.env < ring.envs;
                 assertf(env_in_ring, @src(), "stageStartsFrom: env {d} of a ring of {d}", .{ start.env, ring.envs });
-                self.staging[2 * i] = float(start.env);
-                self.staging[2 * i + 1] = float(@as(u32, @intCast(start.index % ring.capacity)));
+                self.staging[2 * i] = _f32(start.env);
+                self.staging[2 * i + 1] = _f32(_u32(start.index % ring.capacity));
                 // A window continuing its episode starts from the action of the record before it, which the ring must
                 // still hold: where it is gone, what was applied is unknown - not rest - and the window's drawer must
                 // draw another (`track.Replay.Books.appliedBeforeAt`).
@@ -8495,7 +8496,7 @@ pub fn ResidentData(comptime M: type) type {
                     counted_steps,
                     steps,
                 });
-                self.staging[3 * starts.len + i] = float(counted_steps);
+                self.staging[3 * starts.len + i] = _f32(counted_steps);
                 self.staging[4 * starts.len + i] = if (start.inside_return) 1.0 else 0.0;
             }
             // Staging is shared with the appends and the tables. Safe: an upload copies its data when
@@ -8774,7 +8775,7 @@ pub fn ResidentData(comptime M: type) type {
             for (starts, 0..) |maybe_start, row| {
                 const start: Start = maybe_start orelse {
                     self.staging[2 * row] = 0;
-                    self.staging[2 * row + 1] = float(newest_slot);
+                    self.staging[2 * row + 1] = _f32(newest_slot);
                     pose_slots[2 * row] = -1;
                     pose_slots[2 * row + 1] = -1;
                     continue;
@@ -8793,10 +8794,10 @@ pub fn ResidentData(comptime M: type) type {
                 assertf(world_in_ring, @src(), "a student's start: world {d} of {d}", .{ start.env, ring.envs });
                 assertf(start.continues_episode, @src(), "a student's start at {d} opens its episode", .{start.index});
                 const index_before: u64 = start.index - 1;
-                self.staging[2 * row] = float(start.env);
-                self.staging[2 * row + 1] = float(@as(u32, @intCast(start.index % ring.capacity)));
-                pose_slots[2 * row] = float(@as(u32, @intCast(start.index % pose_ring.capacity)));
-                pose_slots[2 * row + 1] = float(@as(u32, @intCast(index_before % pose_ring.capacity)));
+                self.staging[2 * row] = _f32(start.env);
+                self.staging[2 * row + 1] = _f32(_u32(start.index % ring.capacity));
+                pose_slots[2 * row] = _f32(_u32(start.index % pose_ring.capacity));
+                pose_slots[2 * row + 1] = _f32(_u32(index_before % pose_ring.capacity));
             }
             self.pipe.uploadAt(.acts, self.studentStartsAt(slot), self.staging[0 .. 2 * starts.len]);
             self.pipe.uploadAt(.acts, self.studentPoseSlotsAt(slot), pose_slots);
@@ -10309,7 +10310,7 @@ pub fn KernelCheck(comptime M: type) type {
                     .y_off = reward_critic_inputs + reward_states * reward_rows * reward_critic_width,
                     .t_off = reward_critic_inputs + reward_states * reward_rows * reward_critic_width + 1,
                     .dy_off = bootstrap_input_gradient,
-                    .loss_weight = float(reward_rows * reward_critic_width) / 2,
+                    .loss_weight = _f32(reward_rows * reward_critic_width) / 2,
                 },
                 .threads = reward_rows * reward_critic_width,
             },
@@ -10454,7 +10455,7 @@ pub fn KernelCheck(comptime M: type) type {
                     .y_off = seeds_at,
                     .t_off = seeds_at + 1,
                     .dy_off = at,
-                    .loss_weight = float(count) / 2,
+                    .loss_weight = _f32(count) / 2,
                 },
                 .threads = count,
             };
@@ -10502,16 +10503,16 @@ pub fn KernelCheck(comptime M: type) type {
         /// goal root at decision 1 - unit rotations of every kind - and the seeds.
         fn fillRootData(acts: []f32) void {
             for (acts[root_wide..][0 .. root_rows * root_width], 0..) |*value, index| {
-                value.* = 0.8 * @sin(0.31 * float(index) + 0.2);
+                value.* = 0.8 * @sin(0.31 * _f32(index) + 0.2);
             }
             for (0..root_features) |feature| {
-                acts[root_normaliser + feature] = 0.05 * @cos(0.7 * float(feature));
-                acts[root_normaliser + root_features + feature] = 0.6 + 0.04 * float(feature);
+                acts[root_normaliser + feature] = 0.05 * @cos(0.7 * _f32(feature));
+                acts[root_normaliser + root_features + feature] = 0.6 + 0.04 * _f32(feature);
             }
             const pose_numbers: u32 = M.lat_root_pose_numbers;
             const decision_block: u32 = root_rows * pose_numbers;
             for (0..root_rows) |row| {
-                const at: f32 = float(row);
+                const at: f32 = _f32(row);
                 const root: rbt.Pose = .{
                     .pos = vec(0.3 * at, -0.2 + 0.1 * at, 0.9),
                     .rot = normalizeQuat(.{ 0.1 + 0.2 * at, -0.3, 0.25 * at, 0.9 }),
@@ -10521,11 +10522,11 @@ pub fn KernelCheck(comptime M: type) type {
                     .rot = normalizeQuat(.{ -0.2, 0.15 * at, 0.4, 0.8 - 0.1 * at }),
                 };
                 @memcpy(acts[root_roots + row * pose_numbers ..][0..pose_numbers], &root.numbers());
-                const goal_at: u32 = root_goal_roots + decision_block + @as(u32, @intCast(row)) * pose_numbers;
+                const goal_at: u32 = root_goal_roots + decision_block + _u32(row) * pose_numbers;
                 @memcpy(acts[goal_at..][0..pose_numbers], &goal_root.numbers());
             }
             for (acts[root_seeds..][0 .. root_seed_floats + 1], 0..) |*value, index| {
-                value.* = 0.5 * @sin(0.23 * float(index) + 0.7);
+                value.* = 0.5 * @sin(0.23 * _f32(index) + 0.7);
             }
         }
 
@@ -10540,15 +10541,15 @@ pub fn KernelCheck(comptime M: type) type {
         fn fillRewardData(acts: []f32) void {
             const layout: rbt.LocalLayout = .of(reward_bodies);
             for (0..reward_features) |feature| {
-                acts[reward_normaliser + feature] = 0.05 * @sin(0.9 * float(feature) + 0.1);
-                acts[reward_normaliser + reward_features + feature] = 0.4 + 0.02 * float(feature % 11);
+                acts[reward_normaliser + feature] = 0.05 * @sin(0.9 * _f32(feature) + 0.1);
+                acts[reward_normaliser + reward_features + feature] = 0.4 + 0.02 * _f32(feature % 11);
             }
             for (0..reward_pairs) |pair| {
-                const seed: f32 = float(pair);
+                const seed: f32 = _f32(pair);
                 var imagined: [reward_features]f32 = undefined;
                 var goal: [reward_features]f32 = undefined;
                 for (&imagined, &goal, 0..) |*imagined_value, *goal_value, feature| {
-                    const phase: f32 = float(feature) + 3.0 * seed;
+                    const phase: f32 = _f32(feature) + 3.0 * seed;
                     const nudge: f32 = @cos(2.3 * phase + 0.4);
                     const kind: rbt.LocalFeatureKind = layout.kindOf(@intCast(feature));
                     imagined_value.* = switch (kind) {
@@ -10575,7 +10576,7 @@ pub fn KernelCheck(comptime M: type) type {
                     goal[axes_at] += 1;
                     goal[axes_at + 4] += 1;
                 }
-                const pair_at: u32 = @as(u32, @intCast(pair)) * reward_features;
+                const pair_at: u32 = _u32(pair) * reward_features;
                 const sides = [2]struct { raw: []const f32, at: u32 }{
                     .{ .raw = &imagined, .at = reward_imagined + pair_at },
                     .{ .raw = &goal, .at = reward_goals + pair_at },
@@ -10590,23 +10591,23 @@ pub fn KernelCheck(comptime M: type) type {
             }
             // The reference's feet: each pair's feet down and up by turns, the left's height 0.58 m, the right's 0.62.
             for (0..reward_pairs) |pair| {
-                const feet_at: u32 = reward_contacts + M.lat_table_contacts * @as(u32, @intCast(pair));
+                const feet_at: u32 = reward_contacts + M.lat_table_contacts * _u32(pair);
                 for (0..2) |foot| {
-                    acts[feet_at + foot] = float((2 * pair + foot) % 2);
-                    acts[feet_at + 2 + foot] = 0.58 + 0.04 * float(foot);
+                    acts[feet_at + foot] = _f32((2 * pair + foot) % 2);
+                    acts[feet_at + 2 + foot] = 0.58 + 0.04 * _f32(foot);
                 }
             }
             // The raw actions of both decisions and the actions given before the window, by formulas.
             for (0..reward_states * reward_rows * reward_actions) |index| {
-                acts[reward_raw + index] = 0.7 * @sin(0.9 * float(index) + 0.3);
+                acts[reward_raw + index] = 0.7 * @sin(0.9 * _f32(index) + 0.3);
             }
             for (0..reward_rows * reward_actions) |index| {
-                acts[reward_given_before + index] = 0.3 * @cos(1.1 * float(index) + 0.5);
+                acts[reward_given_before + index] = 0.3 * @cos(1.1 * _f32(index) + 0.5);
             }
             // The joint limits: the world and the root not limited (their rows zeros), each body after them hung by a
             // ball from the body before it.
             for (2..reward_bodies) |body| {
-                const tilt: f32 = 0.1 * float(body) - 0.15;
+                const tilt: f32 = 0.1 * _f32(body) - 0.15;
                 const rest: Quat = zm.quatFromAxisAngle(vec(1, 0.5, 0), tilt);
                 const box: rbt.RotationBox = .{
                     .center = zm.quatFromAxisAngle(vec(0, 0, 1), 0.05),
@@ -10624,14 +10625,14 @@ pub fn KernelCheck(comptime M: type) type {
             const block_floats: u32 = reward_rows * pose_numbers;
             for (0..reward_states + 1) |decision| {
                 for (0..reward_rows) |row| {
-                    const at: f32 = float(decision * reward_rows + row);
+                    const at: f32 = _f32(decision * reward_rows + row);
                     const half_turn: f32 = 0.4 * at - 0.6;
                     const root: rbt.Pose = .{
                         .pos = vec(0.2 * at, 0.1 - 0.15 * at, 0.8 + 0.05 * at),
                         .rot = normalizeQuat(.{ 0.04 * at, -0.05, @sin(half_turn), @cos(half_turn) }),
                     };
-                    const in_block: u32 = @as(u32, @intCast(row)) * pose_numbers;
-                    const root_at: u32 = reward_roots + @as(u32, @intCast(decision)) * block_floats + in_block;
+                    const in_block: u32 = _u32(row) * pose_numbers;
+                    const root_at: u32 = reward_roots + _u32(decision) * block_floats + in_block;
                     const root_numbers: [M.lat_root_pose_numbers]f32 = root.numbers();
                     @memcpy(acts[root_at..][0..pose_numbers], &root_numbers);
                     if (decision == 0) {
@@ -10643,7 +10644,7 @@ pub fn KernelCheck(comptime M: type) type {
                         .rot = normalizeQuat(.{ 0.04 * at + 0.02, -0.04, @sin(goal_half_turn), @cos(goal_half_turn) }),
                     };
                     const goal_root_at: u32 =
-                        reward_goal_roots + @as(u32, @intCast(decision - 1)) * block_floats + in_block;
+                        reward_goal_roots + _u32(decision - 1) * block_floats + in_block;
                     const goal_root_numbers: [M.lat_root_pose_numbers]f32 = goal_root.numbers();
                     @memcpy(acts[goal_root_at..][0..pose_numbers], &goal_root_numbers);
                 }
@@ -10737,22 +10738,22 @@ pub fn KernelCheck(comptime M: type) type {
             for (0..moment_capacity * moment_envs) |record| {
                 const record_at: usize = moment_ring + record * moment_record_width;
                 for (0..moment_features) |feature| {
-                    const index: f32 = float(record * moment_features + feature);
-                    ring[record_at + feature] = 0.8 * @sin(0.9 * index + 0.3) + 0.1 * float(record);
+                    const index: f32 = _f32(record * moment_features + feature);
+                    ring[record_at + feature] = 0.8 * @sin(0.9 * index + 0.3) + 0.1 * _f32(record);
                 }
                 const actions_at: usize = record_at + M.latRecordAction(moment_features);
                 for (0..moment_actions) |number| {
-                    const index: f32 = float(record * moment_actions + number);
+                    const index: f32 = _f32(record * moment_actions + number);
                     ring[actions_at + number] = 0.6 * @cos(1.3 * index + 0.2);
                 }
                 // The record's playhead: its row as the origin, no steps, the clips' own speed.
                 const playhead_at: usize = record_at + M.latRecordClock(moment_features, moment_actions);
-                ring[playhead_at] = float((record * 3 + 1) % moment_table_rows);
+                ring[playhead_at] = _f32((record * 3 + 1) % moment_table_rows);
                 ring[playhead_at + 1] = 0;
                 ring[playhead_at + 2] = 1;
             }
             for (0..moment_table_rows * moment_table_width) |index| {
-                acts[moment_table + index] = 0.5 * @sin(0.41 * float(index) + 0.6);
+                acts[moment_table + index] = 0.5 * @sin(0.41 * _f32(index) + 0.6);
             }
             const MomentsBlock = struct { at: u32, count: u32 };
             const blocks = [3]MomentsBlock{
@@ -10762,14 +10763,14 @@ pub fn KernelCheck(comptime M: type) type {
             };
             for (blocks) |moments_block| {
                 for (0..moments_block.count) |number| {
-                    parameters[moments_block.at + number] = 5 + float(number);
-                    parameters[moments_block.at + moments_block.count + number] = 0.1 * float(number) - 0.05;
-                    parameters[moments_block.at + 2 * moments_block.count + number] = 0.3 + 0.05 * float(number);
+                    parameters[moments_block.at + number] = 5 + _f32(number);
+                    parameters[moments_block.at + moments_block.count + number] = 0.1 * _f32(number) - 0.05;
+                    parameters[moments_block.at + 2 * moments_block.count + number] = 0.3 + 0.05 * _f32(number);
                 }
             }
             for (0..moment_features) |feature| {
-                acts[moment_normaliser + feature] = 0.2 * float(feature);
-                acts[moment_normaliser + moment_features + feature] = 0.5 + 0.25 * float(feature);
+                acts[moment_normaliser + feature] = 0.2 * _f32(feature);
+                acts[moment_normaliser + moment_features + feature] = 0.5 + 0.25 * _f32(feature);
             }
             const floor_values = [moment_features]f32{ 1.0e-3, 10.0, 1.0e-3 };
             @memcpy(acts[moment_floors..][0..moment_features], &floor_values);
@@ -10789,32 +10790,32 @@ pub fn KernelCheck(comptime M: type) type {
             fillRewardData(acts);
             fillMomentData(parameters, acts, ring);
             for (parameters[0..gains], 0..) |*value, index| {
-                value.* = 0.4 * @sin(0.7 * float(index) + 0.3);
+                value.* = 0.4 * @sin(0.7 * _f32(index) + 0.3);
             }
             const gain_values: []f32 = parameters[gains..][0..outputs];
             const norm_bias_values: []f32 = parameters[gains + outputs ..][0..outputs];
             for (gain_values, norm_bias_values, 0..) |*gain, *norm_bias, feature| {
-                gain.* = 0.5 + 0.1 * float(feature);
-                norm_bias.* = 0.2 - 0.03 * float(feature);
+                gain.* = 0.5 + 0.1 * _f32(feature);
+                norm_bias.* = 0.2 - 0.03 * _f32(feature);
             }
             for (acts[input..][0 .. rows * inputs], 0..) |*value, index| {
-                value.* = 1.5 * @cos(0.9 * float(index));
+                value.* = 1.5 * @cos(0.9 * _f32(index));
             }
             for (acts[targets..][0..block], 0..) |*value, index| {
-                value.* = 0.3 * @sin(float(index));
+                value.* = 0.3 * @sin(_f32(index));
             }
             for (acts[logits..][0 .. two_hot_rows * bins], 0..) |*logit, index| {
-                logit.* = 2.0 * @sin(0.37 * float(index)) + 0.5 * @cos(0.11 * float(index));
+                logit.* = 2.0 * @sin(0.37 * _f32(index)) + 0.5 * @cos(0.11 * _f32(index));
             }
             const target_values = [two_hot_rows]f32{ 0.5, -3.0, 0.0, 1.0e9, -1.0e9 };
             @memcpy(acts[two_hot_targets..][0..two_hot_rows], &target_values);
             // The flow's: a velocity, actions, noise, cost gradients by formulas, and times spread over [0, 1).
             const flow_packed: u32 = flow_rows * flow_actions;
             for (0..flow_packed) |index| {
-                acts[flow_velocity + index] = 0.6 * @sin(0.8 * float(index) + 0.2);
-                acts[flow_action_values + index] = 0.5 * @cos(0.6 * float(index));
-                acts[flow_noise + index] = 0.9 * @sin(1.1 * float(index) + 0.4);
-                acts[flow_cost_gradients + index] = 0.7 * @cos(0.5 * float(index) + 0.9);
+                acts[flow_velocity + index] = 0.6 * @sin(0.8 * _f32(index) + 0.2);
+                acts[flow_action_values + index] = 0.5 * @cos(0.6 * _f32(index));
+                acts[flow_noise + index] = 0.9 * @sin(1.1 * _f32(index) + 0.4);
+                acts[flow_cost_gradients + index] = 0.7 * @cos(0.5 * _f32(index) + 0.9);
             }
             const flow_time_values = [flow_rows]f32{ 0.1, 0.45, 0.8 };
             @memcpy(acts[flow_times..][0..flow_rows], &flow_time_values);
@@ -10824,47 +10825,47 @@ pub fn KernelCheck(comptime M: type) type {
             acts[warm_flags] = 1;
             acts[warm_flags + 1] = 0;
             for (0..plan_states * plan_horizon * plan_actions) |index| {
-                acts[warm_means + index] = 0.4 * @sin(0.9 * float(index) + 0.3);
+                acts[warm_means + index] = 0.4 * @sin(0.9 * _f32(index) + 0.3);
             }
             for (0..plan_states * elite_candidates) |index| {
-                acts[elite_scores + index] = -0.05 * (1.0 + @sin(1.7 * float(index)));
+                acts[elite_scores + index] = -0.05 * (1.0 + @sin(1.7 * _f32(index)));
             }
             const table_floats: u32 = gather_table_rows * gather_table_width;
             for (0..table_floats) |index| {
-                acts[gather_table + index] = @sin(0.37 * float(index) + 0.2);
+                acts[gather_table + index] = @sin(0.37 * _f32(index) + 0.2);
             }
             for (0..gather_features) |column| {
-                acts[gather_normaliser + column] = 0.1 * float(column);
-                acts[gather_normaliser + gather_features + column] = 0.5 + 0.1 * float(column);
+                acts[gather_normaliser + column] = 0.1 * _f32(column);
+                acts[gather_normaliser + gather_features + column] = 0.5 + 0.1 * _f32(column);
             }
             const start_rows = [plan_states]f32{ 1, 4 };
             for (0..plan_states) |state| {
                 const inputs_at: usize = gather_inputs + state * (gather_features + 2);
                 for (0..gather_features) |column| {
-                    acts[inputs_at + column] = 0.3 * float(state + 1) - 0.05 * float(column);
+                    acts[inputs_at + column] = 0.3 * _f32(state + 1) - 0.05 * _f32(column);
                 }
                 acts[inputs_at + gather_features] = start_rows[state];
-                acts[inputs_at + gather_features + 1] = float(gather_table_rows - 1);
+                acts[inputs_at + gather_features + 1] = _f32(gather_table_rows - 1);
             }
             // The labels': raw outputs, the actions given before and each row's label by formulas.
             for (0..label_rows * label_actions) |index| {
-                acts[label_raw + index] = 1.2 * @sin(0.7 * float(index) + 0.5);
-                acts[label_previous + index] = 0.4 * @cos(1.3 * float(index));
+                acts[label_raw + index] = 1.2 * @sin(0.7 * _f32(index) + 0.5);
+                acts[label_previous + index] = 0.4 * @cos(1.3 * _f32(index));
             }
             for (0..label_rows) |row| {
                 const row_labels_at: usize = label_wide + row * label_width + label_column;
                 for (0..label_actions) |number| {
-                    acts[row_labels_at + number] = 0.8 * @cos(0.9 * float(row * label_actions + number) + 0.1);
+                    acts[row_labels_at + number] = 0.8 * @cos(0.9 * _f32(row * label_actions + number) + 0.1);
                 }
             }
             // The gate's: first states, predictions and recorded states by formulas, so that a pair's two rows differ
             // on both sides and the model's answer to an action neither matches the physics' nor opposes it.
             for (0..gate_rows * gate_width) |index| {
-                acts[gate_first_rows + index] = 0.6 * @sin(0.8 * float(index) + 0.4);
+                acts[gate_first_rows + index] = 0.6 * @sin(0.8 * _f32(index) + 0.4);
             }
             for (0..gate_window_steps * gate_block_numbers) |index| {
-                acts[gate_predictions + index] = 0.7 * @cos(0.6 * float(index) + 0.2);
-                acts[gate_targets + index] = 0.5 * @sin(1.1 * float(index) + 0.9);
+                acts[gate_predictions + index] = 0.7 * @cos(0.6 * _f32(index) + 0.2);
+                acts[gate_targets + index] = 0.5 * @sin(1.1 * _f32(index) + 0.9);
             }
             // The log's: weights not all 1, three kinds of the six - one feature each - and a gradient past its bound.
             const log_weight_values = [gate_features]f32{ 0.5, 2.0, 1.25 };
@@ -10886,12 +10887,12 @@ pub fn KernelCheck(comptime M: type) type {
             @memcpy(acts[cut_step_predictions..][0..gate_prediction_count], gate_prediction_values);
             @memcpy(acts[cut_jump_predictions..][0..gate_prediction_count], gate_prediction_values);
             for (0..gate_window_steps * gate_rows) |index| {
-                acts[cut_numbers + index] = 0.9 * @sin(0.7 * float(index) + 0.3);
+                acts[cut_numbers + index] = 0.9 * @sin(0.7 * _f32(index) + 0.3);
             }
             // The critic's returns': each state's value by a formula, and the gather's table - rows 3, 0 and 2, inside
             // both the critic's six input rows and the four returns.
             for (0..(reward_states + 1) * reward_rows) |index| {
-                acts[returns_values + index] = 1.5 + 0.4 * @sin(0.9 * float(index) + 0.1);
+                acts[returns_values + index] = 1.5 + 0.4 * @sin(0.9 * _f32(index) + 0.1);
             }
             const returns_table_values = [returns_gathered_rows]f32{ 3, 0, 2 };
             @memcpy(acts[returns_table..][0..returns_gathered_rows], &returns_table_values);
@@ -11051,17 +11052,17 @@ pub fn BlockedProductCheck(comptime M: type) type {
         /// to two.
         pub fn fillData(parameters: []f32, acts: []f32, gradients: []f32) void {
             for (acts, 0..) |*value, index| {
-                value.* = 1.2 * @sin(0.37 * float(index) + 0.2);
+                value.* = 1.2 * @sin(0.37 * _f32(index) + 0.2);
             }
             for (gradients, 0..) |*value, index| {
-                value.* = 0.8 * @cos(0.53 * float(index) + 0.7);
+                value.* = 0.8 * @cos(0.53 * _f32(index) + 0.7);
             }
             for (parameters[weights..affine], 0..) |*value, index| {
-                value.* = 0.3 * @sin(0.71 * float(index) + 0.4);
+                value.* = 0.3 * @sin(0.71 * _f32(index) + 0.4);
             }
             for (0..inputs) |column| {
-                parameters[affine + column] = 0.1 * @sin(float(column));
-                parameters[affine + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * float(column)));
+                parameters[affine + column] = 0.1 * @sin(_f32(column));
+                parameters[affine + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * _f32(column)));
             }
         }
     };

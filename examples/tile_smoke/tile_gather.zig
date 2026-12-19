@@ -18,9 +18,11 @@
 //! gather straight from global memory - the oracle (no tile, no barrier).
 const k = @import("kompute");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
 const std = @import("std");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -99,8 +101,8 @@ pub fn tileBuildGrid(c: k.Ctx(@This())) void {
         return;
     }
     const pos: Vec2 = b_pos[i];
-    const max_cx: f32 = float(c.params.cols - 1);
-    const max_cy: f32 = float(c.params.rows - 1);
+    const max_cx: f32 = _f32(c.params.cols - 1);
+    const max_cy: f32 = _f32(c.params.rows - 1);
     const cx: u32 = @trunc(clamp(@floor(pos[0] / c.params.h), 0.0, max_cx));
     const cy: u32 = @trunc(clamp(@floor(pos[1] / c.params.h), 0.0, max_cy));
     const cell: u32 = cx + cy * c.params.cols;
@@ -127,9 +129,9 @@ noinline fn loadNeighbourTile(cell: u32, lid: u32, cols: u32, rows: u32) u32 {
         const nx: i32 = cx + d[0];
         const ny: i32 = cy + d[1];
         const in_bounds: bool = nx >= 0 and ny >= 0 and
-            nx < @as(i32, @intCast(cols)) and ny < @as(i32, @intCast(rows));
+            nx < _i32(cols) and ny < _i32(rows);
         if (in_bounds) {
-            const ncell: u32 = @as(u32, @intCast(nx)) + @as(u32, @intCast(ny)) * cols;
+            const ncell: u32 = _u32(nx) + _u32(ny) * cols;
             const raw: u32 = k.atomicLoad(b_grid_counts, ncell);
             const cnt: u32 = if (raw < max_per_cell) raw else max_per_cell;
             if (lid < cnt) {
@@ -204,9 +206,9 @@ pub fn gatherTiled(c: k.Ctx(@This())) void {
                 const nx: i32 = cx + dx;
                 const ny: i32 = cy + dy;
                 const in_bounds: bool = nx >= 0 and ny >= 0 and
-                    nx < @as(i32, @intCast(c.params.cols)) and ny < @as(i32, @intCast(c.params.rows));
+                    nx < _i32(c.params.cols) and ny < _i32(c.params.rows);
                 if (in_bounds) {
-                    const ncell: u32 = @as(u32, @intCast(nx)) + @as(u32, @intCast(ny)) * c.params.cols;
+                    const ncell: u32 = _u32(nx) + _u32(ny) * c.params.cols;
                     const raw: u32 = k.atomicLoad(b_grid_counts, ncell);
                     const cnt: u32 = if (raw < max_per_cell) raw else max_per_cell;
                     var s: u32 = 0;

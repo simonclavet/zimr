@@ -61,7 +61,7 @@ const rotationY = zm.rotationY;
 const rotationZ = zm.rotationZ;
 const radFromTurns = zm.radFromTurns;
 const scaling = zm.scaling;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const Renderer2D = renderer_2d.Renderer2D;
 const PassState = gpu_iface.PassState;
@@ -442,8 +442,8 @@ pub fn setDeviceMapping(
     target_w: u32,
     target_h: u32,
 ) void {
-    const half_w: f32 = float(target_w) * 0.5;
-    const half_h: f32 = float(target_h) * 0.5;
+    const half_w: f32 = _f32(target_w) * 0.5;
+    const half_h: f32 = _f32(target_h) * 0.5;
     // NDC x in [-1, 1] -> [0, w] left to right; NDC y in [1, -1] -> [0, h] top to bottom.
     self.device_scale = .{ vp[0] * half_w, -vp[5] * half_h };
     self.device_offset = .{ (vp[12] + 1.0) * half_w, (1.0 - vp[13]) * half_h };
@@ -710,8 +710,8 @@ pub fn texture(
     tex: WgpuTexture,
     opts: draw2d.TextureOpts,
 ) void {
-    const tw: f32 = float(@max(tex.width, 1));
-    const th: f32 = float(@max(tex.height, 1));
+    const tw: f32 = _f32(@max(tex.width, 1));
+    const th: f32 = _f32(@max(tex.height, 1));
     var ua: f32 = 0;
     var va: f32 = 0;
     var ub: f32 = 1;

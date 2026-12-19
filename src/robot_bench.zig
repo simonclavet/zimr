@@ -43,6 +43,7 @@ const kuka = @import("tests/fixtures/robot/kuka_iiwa.zig");
 
 const vec = zm.vec;
 const Vec = zm.Vec;
+const _u64 = zm._u64;
 
 /// A two-link arm, the same one the tests use.
 const TwoLink = rbt.Spec(.{
@@ -81,7 +82,7 @@ fn monotonicNanos() u64 {
     var ts: std.os.linux.timespec = undefined;
     // lint:off own-clock: a benchmark timing its own work on the build machine
     _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+    return _u64(ts.sec) * 1_000_000_000 + _u64(ts.nsec);
 }
 
 /// Hold a pose with a PD servo on every hinge, gravity-compensated.

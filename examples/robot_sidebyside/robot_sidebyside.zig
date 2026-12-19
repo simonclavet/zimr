@@ -47,7 +47,7 @@ const vec = zm.vec;
 const vec2 = zm.vec2;
 const rotate = zm.rotate;
 const length3 = zm.length3;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertUnreachable = zm.assertUnreachable;
 
 // ---- One set of numbers, used to build BOTH models ----
@@ -328,8 +328,8 @@ const Layout = struct {
 
 fn update(f: *z.Frame, s: *State) void {
     const gl: *z.WgpuGl = f.gl;
-    const w: f32 = float(f.window.screen_width);
-    const h: f32 = float(f.window.screen_height);
+    const w: f32 = _f32(f.window.screen_width);
+    const h: f32 = _f32(f.window.screen_height);
 
     s.accumulator += @min(f.time.delta_time, 0.1);
     while (s.accumulator >= timestep) : (s.accumulator -= timestep) {

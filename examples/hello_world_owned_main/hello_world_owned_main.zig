@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 /// The program's root routes `std.log` - the runner's job for a descriptor, this file's here.
 pub const std_options: std.Options = z.std_options;
@@ -61,7 +61,7 @@ fn update(f: *z.Frame, s: *State) void {
     const min_dim: f32 = @min(sw, sh);
     var i: i32 = 1;
     while (i <= 4) : (i += 1) {
-        const half: f32 = min_dim * float(i) / 12.0;
+        const half: f32 = min_dim * _f32(i) / 12.0;
         f.gl.rect(
             .{ .x = cx - half, .y = cy - half, .width = 2 * half, .height = 2 * half },
             .{ .color = accent, .outline = 2 },

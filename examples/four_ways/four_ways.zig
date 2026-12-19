@@ -29,9 +29,10 @@ const escape = @import("escape.zig").escape;
 
 const Allocator = std.mem.Allocator;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const Color = zm.Color;
+const _u32 = zm._u32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -65,8 +66,8 @@ const ascii_art: [ascii_h][ascii_w]u8 = blk: {
     var rows: [ascii_h][ascii_w]u8 = undefined;
     for (0..ascii_h) |py| {
         for (0..ascii_w) |px| {
-            const u: f32 = (float(@as(u32, @intCast(px))) / ascii_w - 0.5) * 3.0 - 0.6;
-            const v: f32 = (float(@as(u32, @intCast(py))) / ascii_h - 0.5) * 2.2;
+            const u: f32 = (_f32(_u32(px)) / ascii_w - 0.5) * 3.0 - 0.6;
+            const v: f32 = (_f32(_u32(py)) / ascii_h - 0.5) * 2.2;
             const it: u32 = escape(u, v, 40); // <-- THE SAME FUNCTION, at compile time
             const idx: usize = @min(it * ramp.len / 40, ramp.len - 1);
             rows[py][px] = ramp[idx];
@@ -258,7 +259,7 @@ fn drawPanel(
     if (m == .comptime_) {
         // The binary holds these characters. There is no loop for them anywhere in the
         // program - the answer existed before the program did.
-        const cw: f32 = @min(size[0] / float(ascii_w + 1), fsz * 0.5);
+        const cw: f32 = @min(size[0] / _f32(ascii_w + 1), fsz * 0.5);
         var yy: f32 = body_y;
         for (ascii_art) |row| {
             f.gl.text(.{ at[0] + fsz * 0.4, yy }, &row, .{
@@ -290,8 +291,8 @@ fn drawPanel(
     // Draw the fractal as a grid of cells. Deliberately dumb - the interesting thing is the
     // number underneath, not the rendering.
     const cell: f32 = @min(
-        (size[0] - fsz) / float(fk.width),
-        (size[1] - fsz * 3.5) / float(fk.height),
+        (size[0] - fsz) / _f32(fk.width),
+        (size[1] - fsz * 3.5) / _f32(fk.height),
     );
     for (0..fk.height) |py| {
         for (0..fk.width) |px| {
@@ -299,7 +300,7 @@ fn drawPanel(
             if (it >= s.max_iter) {
                 continue; // in the set - leave it black
             }
-            const t: f32 = float(it) / float(s.max_iter);
+            const t: f32 = _f32(it) / _f32(s.max_iter);
             const c: Color = .{
                 .r = @round(clamp(t * 3.0, 0, 1) * 90.0),
                 .g = @round(clamp(t * 2.0, 0, 1) * 190.0),
@@ -307,8 +308,8 @@ fn drawPanel(
                 .a = 255,
             };
             f.gl.rect(.{
-                .x = at[0] + fsz * 0.4 + float(@as(u32, @intCast(px))) * cell,
-                .y = body_y + float(@as(u32, @intCast(py))) * cell,
+                .x = at[0] + fsz * 0.4 + _f32(_u32(px)) * cell,
+                .y = body_y + _f32(_u32(py)) * cell,
                 .width = cell + 0.6,
                 .height = cell + 0.6,
             }, .{ .color = c });

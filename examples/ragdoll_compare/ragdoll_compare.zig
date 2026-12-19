@@ -55,8 +55,8 @@ const normalize3 = zm.normalize3;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const zUpToYUp = zm.zUpToYUp;
 const assertUnreachable = zm.assertUnreachable;
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -93,7 +93,7 @@ const Timer = struct {
 
     fn roll(self: *Timer) void {
         if (self.steps > 0) {
-            self.us_per_step = self.ms * 1000.0 / float64(self.steps);
+            self.us_per_step = self.ms * 1000.0 / _f64(self.steps);
         }
         self.ms = 0;
         self.steps = 0;
@@ -176,7 +176,7 @@ fn dropPose(s: *State) void {
 /// Build both worlds and drop both ragdolls from the same pose.
 fn buildWorlds(gpa: Allocator, s: *State) !void {
     const m: *rbt.Model = &s.imported.model;
-    m.opt.timestep = 1.0 / float(s.rate_hz);
+    m.opt.timestep = 1.0 / _f32(s.rate_hz);
     // The maximal ragdoll is built at qpos0: its joint limits are measured from there.
     @memcpy(s.data.joint_positions, m.reference_joint_positions);
     @memset(s.data.joint_velocities, 0);
@@ -212,7 +212,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     // (`robot_physics`' ragdoll test measured it). Z-up, because MJCF is.
     var options: rbt.Options = .{
         .max_contacts = 256,
-        .timestep = 1.0 / float(rates[0]), // `buildWorlds` sets the chosen rate on every build
+        .timestep = 1.0 / _f32(rates[0]), // `buildWorlds` sets the chosen rate on every build
         .gravity = vec(0, 0, -9.81),
     };
     options.solver.algorithm = .newton;

@@ -7,7 +7,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Allocator = std.mem.Allocator;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 
 pub const Color = zm.Color;
 
@@ -57,9 +57,9 @@ pub fn backdrop(
     const bands: usize = 22;
     var i: usize = 0;
     while (i < bands) : (i += 1) {
-        const f0: f32 = float(i) / float(bands);
+        const f0: f32 = _f32(i) / _f32(bands);
         const y: f32 = f0 * h;
-        const bh: f32 = h / float(bands) + 1.0;
+        const bh: f32 = h / _f32(bands) + 1.0;
         const r: u8 = @trunc(9.0 + 8.0 * f0);
         const g: u8 = @trunc(11.0 + 9.0 * f0);
         const b: u8 = @trunc(17.0 + 13.0 * f0);

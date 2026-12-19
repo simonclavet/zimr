@@ -9,7 +9,7 @@ const Allocator = std.mem.Allocator;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec = zm.Vec;
 const common = @import("example_common");
 
@@ -57,10 +57,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     while (gz < grid) : (gz += 1) {
         var gx: usize = 0;
         while (gx < grid) : (gx += 1) {
-            const s0: f32 = float(gx) / float(grid);
-            const s1: f32 = float(gx + 1) / float(grid);
-            const t0: f32 = float(gz) / float(grid);
-            const t1: f32 = float(gz + 1) / float(grid);
+            const s0: f32 = _f32(gx) / _f32(grid);
+            const s1: f32 = _f32(gx + 1) / _f32(grid);
+            const t0: f32 = _f32(gz) / _f32(grid);
+            const t1: f32 = _f32(gz + 1) / _f32(grid);
             const x0: f32 = (s0 - 0.5) * span;
             const x1: f32 = (s1 - 0.5) * span;
             const y0: f32 = (t0 - 0.5) * span;

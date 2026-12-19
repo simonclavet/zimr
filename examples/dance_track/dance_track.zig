@@ -52,12 +52,13 @@ const radFromDeg = zm.radFromDeg;
 const normalize3 = zm.normalize3;
 const length3 = zm.length3;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const mulMat = zm.mulMat;
 const translation = zm.translation;
 const scaling = zm.scaling;
 const splat = zm.splat;
 const assertUnreachable = zm.assertUnreachable;
+const _usize = zm._usize;
 
 // ---- `humanoid_flex`, WHICH IS ALL HINGES ----
 //
@@ -635,7 +636,7 @@ fn buildRetargetedSkeleton(s: *State, positions: []const Vec) void {
         const hb: i32 = s.human_of_body[b];
 
         if (parent == 0) {
-            s.retargeted[b] = if (hb >= 0 and @as(usize, @intCast(hb)) < positions.len)
+            s.retargeted[b] = if (hb >= 0 and _usize(hb) < positions.len)
                 positions[@intCast(hb)]
             else
                 vec(0, 0, 0);
@@ -1329,7 +1330,7 @@ fn update(f: *z.Frame, s: *State) void {
     // should not try to catch up in one frame - it drops the backlog and carries on, which is
     // visibly a skip rather than an explosion. Clamping `dt` instead would have let the physics
     // take one enormous step, which is the classic way to destroy a simulation on a hitch.
-    const clip_length: f32 = float(s.clip_frames) / s.clip_fps;
+    const clip_length: f32 = _f32(s.clip_frames) / s.clip_fps;
     var steps_done: usize = 0;
     while (s.accumulator >= control_dt and steps_done < max_control_steps_per_frame) {
         s.accumulator -= control_dt;
@@ -1344,7 +1345,7 @@ fn update(f: *z.Frame, s: *State) void {
         }
 
         const raw_index: f32 = @max(0, s.playhead * s.clip_fps);
-        const frame_limit: f32 = float(s.clip_frames);
+        const frame_limit: f32 = _f32(s.clip_frames);
         const index_now: usize = @trunc(@min(raw_index, frame_limit));
         const frame_index: usize = @min(s.clip_frames - 1, index_now);
         writeTargetFromClip(s, frame_index);
@@ -1387,7 +1388,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // A backlog that cannot be worked off is dropped rather than carried: catching up over the
     // next several frames would make every hitch a slow-motion replay.
-    if (s.accumulator > control_dt * float(max_control_steps_per_frame)) {
+    if (s.accumulator > control_dt * _f32(max_control_steps_per_frame)) {
         s.accumulator = 0;
     }
 
@@ -1441,7 +1442,7 @@ fn update(f: *z.Frame, s: *State) void {
         // zero control steps still has to draw something. Deriving it from the playhead keeps
         // drawing and stepping reading the same clock.
         const draw_raw: f32 = @max(0, s.playhead * s.clip_fps);
-        const draw_trunc: usize = @trunc(@min(draw_raw, float(s.clip_frames)));
+        const draw_trunc: usize = @trunc(@min(draw_raw, _f32(s.clip_frames)));
         const draw_index: usize = @min(s.clip_frames - 1, draw_trunc);
         drawCaptureSkeleton(s, gl, draw_index);
     }

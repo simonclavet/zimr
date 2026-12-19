@@ -14,7 +14,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const tau = zm.tau;
 const ecs = z.ecs;
 
@@ -126,7 +126,7 @@ fn steerBoid(
     }
 
     if (neighbor_count > 0) {
-        const inv_count: f32 = 1.0 / float(neighbor_count);
+        const inv_count: f32 = 1.0 / _f32(neighbor_count);
         v.x += (ali_x * inv_count - v.x) * params.alignment_factor;
         v.y += (ali_y * inv_count - v.y) * params.alignment_factor;
         v.x += (coh_x * inv_count - p.x) * params.cohesion_factor;

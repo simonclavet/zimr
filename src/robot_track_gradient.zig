@@ -42,8 +42,8 @@ const track = @import("robot_track.zig");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const nan = zm.nan;
 const inf = zm.inf;
 const pow = zm.pow;
@@ -298,7 +298,7 @@ pub fn finiteMeanOf(values: []const f32) f32 {
     if (count == 0) {
         return 0;
     }
-    const mean: f64 = sum / float64(count);
+    const mean: f64 = sum / _f64(count);
     return @floatCast(mean);
 }
 
@@ -705,7 +705,7 @@ pub const Window = struct {
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
             task.records[step] = window.records[row];
-            task.discounted[step] = pow(discount, float(step)) * window.tracking[row];
+            task.discounted[step] = pow(discount, _f32(step)) * window.tracking[row];
             task.terminations[step] = if (counts_survival) window.termination[row] else 0;
         }
         const steps: PieceSteps = .{
@@ -716,7 +716,7 @@ pub const Window = struct {
             .tracking_weights = task.tracking_weights[0..count],
         };
         const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
-        const discount_past_end: f32 = pow(discount, float(count));
+        const discount_past_end: f32 = pow(discount, _f32(count));
         _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
@@ -987,8 +987,8 @@ pub const Window = struct {
                 squares += @as(f64, number) * number;
             }
         }
-        statistics.median_norm = @floatCast(median_sum / float64(decisions));
-        const rms: f64 = @sqrt(squares / float64(window.rowCount()));
+        statistics.median_norm = @floatCast(median_sum / _f64(decisions));
+        const rms: f64 = @sqrt(squares / _f64(window.rowCount()));
         statistics.gradient_rms = @floatCast(rms);
         const gradients_nonzero: bool = rms > 0;
         const rate_wanted: f64 = if (gradients_nonzero) window.options.target_step / rms else 0;
@@ -1178,7 +1178,7 @@ test "robot_track_gradient: the reward's action rate through the blend - its wal
     const before_window: [width]f32 = .{ 0.3, -0.2, 0.6, 0.1 };
     var chosen: [decisions * width]f32 = undefined;
     for (&chosen, 0..) |*number, index| {
-        number.* = 0.7 * @sin(1.3 * float(index) + 0.4);
+        number.* = 0.7 * @sin(1.3 * _f32(index) + 0.4);
     }
     const Objective = struct {
         fn blendedInto(
@@ -1273,7 +1273,7 @@ test "robot_track_gradient: the reward's action rate through the blend - its wal
         moved[place] = chosen[place];
         const step_taken: f64 = @as(f64, up_choice) - @as(f64, down_choice);
         const difference: f64 = (up - down) / step_taken;
-        try expectApproxEqAbs(@as(f32, @floatCast(difference)), slopes[place], 2.0e-5);
+        try expectApproxEqAbs(_f32(difference), slopes[place], 2.0e-5);
         largest_slope = @max(largest_slope, @abs(slopes[place]));
     }
     // The slopes are not all near zero: the comparison above had something to find.

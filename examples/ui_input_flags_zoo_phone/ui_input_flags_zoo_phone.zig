@@ -32,7 +32,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const ui = z.ui_real;
 
@@ -171,8 +171,8 @@ fn update(f: *z.Frame, s: *State) void {
 
     s.frame +%= 1;
 
-    const fw: f32 = float(f.window.screen_width);
-    const fh: f32 = float(f.window.screen_height);
+    const fw: f32 = _f32(f.window.screen_width);
+    const fh: f32 = _f32(f.window.screen_height);
     u.setNextWindowPos(.{ 0, 0 }, .{});
     u.setNextWindowSize(.{ fw, fh }, .{});
     if (u.window("zoo", .{

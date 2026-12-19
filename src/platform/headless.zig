@@ -25,7 +25,7 @@ const contract = @import("contract.zig");
 const console = @import("console.zig");
 const host = @import("../host.zig");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
 const TextInputOptions = contract.TextInputOptions;
@@ -486,7 +486,7 @@ pub fn playAudioUntil(frame_ms: f64) void {
     };
     // The frames rendered are those that came due since the last frame: the first of them was out when the run's
     // clock passed it, a little before now.
-    const played_until_now_ms: f64 = float64(audio_output.played_frame_count) * 1000.0 / frames_per_second;
+    const played_until_now_ms: f64 = _f64(audio_output.played_frame_count) * 1000.0 / frames_per_second;
     const timing: AudioRenderTiming = .{
         .asked_at_ms = frame_ms,
         .first_frame_out_ms = started_at_ms + played_until_now_ms,

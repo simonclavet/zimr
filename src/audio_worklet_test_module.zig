@@ -31,7 +31,7 @@ const sound = @import("sound.zig");
 const contract = @import("platform/contract.zig");
 const zm = @import("zm");
 const sinTurns = zm.sinTurns;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertUnreachable = zm.assertUnreachable;
 const asBytes = std.mem.asBytes;
 const wasm_allocator = std.heap.wasm_allocator;
@@ -89,10 +89,10 @@ const test_abi = struct {
 /// instances, so the worklet's instance calls this same function.
 fn generateSine(state: *anyopaque, frames: []f32, first_frame: u64) void {
     const frequency: *const f32 = @ptrCast(@alignCast(state));
-    const rate: f32 = float(mixer.sample_rate);
+    const rate: f32 = _f32(mixer.sample_rate);
     const frame_count: usize = frames.len / mixer.channel_count;
     for (0..frame_count) |frame_offset| {
-        const frame_number: f32 = float(first_frame + frame_offset);
+        const frame_number: f32 = _f32(first_frame + frame_offset);
         const phase_turns: f32 = frequency.* * frame_number / rate;
         const value: f32 = 0.5 * sinTurns(phase_turns);
         frames[frame_offset * mixer.channel_count] = value;
@@ -109,7 +109,7 @@ fn rampSamples() [ramp_sample_count]f32 {
     @setEvalBranchQuota(ramp_sample_count * 4);
     var ramp_values: [ramp_sample_count]f32 = undefined;
     for (&ramp_values, 0..) |*ramp_sample, ramp_index| {
-        ramp_sample.* = float(ramp_index) / 2048;
+        ramp_sample.* = _f32(ramp_index) / 2048;
     }
     return ramp_values;
 }
@@ -479,9 +479,9 @@ fn testFeedStream() callconv(.c) u32 {
     const state: *MainSideState = &main_side_state;
     var sine_frames: [2048]f32 = undefined;
     const room_frames: usize = @min(state.stream_ring.freeFrames(), sine_frames.len);
-    const rate: f32 = float(mixer.sample_rate);
+    const rate: f32 = _f32(mixer.sample_rate);
     for (sine_frames[0..room_frames], 0..) |*frame, frame_offset| {
-        const frame_number: f32 = float(state.stream_frames_written + frame_offset);
+        const frame_number: f32 = _f32(state.stream_frames_written + frame_offset);
         frame.* = 0.5 * sinTurns(state.stream_frequency * frame_number / rate);
     }
     const written_frames: usize = state.stream_ring.write(sine_frames[0..room_frames]);

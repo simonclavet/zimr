@@ -22,8 +22,8 @@ const Io = std.Io;
 // SW bundle (raster + raster_shader + codecs + math + the typed-pipeline pieces).
 const sw = @import("sw_runtime");
 const zm = @import("zm");
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 const inf = zm.inf;
 const clamp = zm.clamp;
 
@@ -73,7 +73,7 @@ fn juliaPixel(zx0: f32, zy0: f32) [4]u8 {
     // Smooth-escape palette (same shape as sw_mandelbrot).
     const mag2: f32 = zx2 + zy2;
     const log_mag: f32 = 0.5 * @log(mag2);
-    const nu: f32 = float(iter) + 1.0 - @log2(log_mag);
+    const nu: f32 = _f32(iter) + 1.0 - @log2(log_mag);
     const t: f32 = nu * 0.04; // palette period - tweak by eye
 
     const pi2: f32 = 6.28318530718;
@@ -111,8 +111,8 @@ pub fn main() !void {
         while (y < height) : (y += 1) {
             var x: u32 = 0;
             while (x < width) : (x += 1) {
-                const u: f32 = (float(x) + 0.5) / float(width);
-                const v: f32 = (float(y) + 0.5) / float(height);
+                const u: f32 = (_f32(x) + 0.5) / _f32(width);
+                const v: f32 = (_f32(y) + 0.5) / _f32(height);
                 const zx0: f32 = re_center + (u - 0.5) * view_w;
                 const zy0: f32 = im_center + (0.5 - v) * view_h;
                 const rgba: [4]u8 = juliaPixel(zx0, zy0);
@@ -124,7 +124,7 @@ pub fn main() !void {
             }
         }
         const t1: i128 = monotonicNs();
-        const ms: f64 = float64(t1 - t0) / 1_000_000.0;
+        const ms: f64 = _f64(t1 - t0) / 1_000_000.0;
         if (ms < best_ms) {
             best_ms = ms;
         }
@@ -160,7 +160,7 @@ pub fn main() !void {
         best_ms,
         N,
         pixels,
-        float64(pixels) / (best_ms / 1000.0) / 1_000_000.0,
+        _f64(pixels) / (best_ms / 1000.0) / 1_000_000.0,
         out_path,
         png_bytes.len,
     });

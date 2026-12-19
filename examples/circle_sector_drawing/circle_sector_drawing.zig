@@ -8,7 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
@@ -73,7 +73,7 @@ fn update(f: *z.Frame, s: *State) void {
         const dot_col: Color = .{ .r = 255, .g = 230, .b = 120, .a = 255 };
         var i: i32 = 0;
         while (i <= segments) : (i += 1) {
-            const fr: f32 = float(i) / float(@max(segments, 1));
+            const fr: f32 = _f32(i) / _f32(@max(segments, 1));
             const a: f32 = a0 + (a1 - a0) * fr;
             const pt: Vec2 = .{ center[0] + radius * @cos(a), center[1] + radius * @sin(a) };
             f.gl.circle(pt, 4.0, .{ .color = dot_col, .segments = 16 });
@@ -82,7 +82,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // Mode read-out (raylib's MANUAL when segments meet the auto minimum, else AUTO).
     const min_segments: f32 = @ceil(span / 90.0);
-    const manual: bool = float(segments) >= min_segments;
+    const manual: bool = _f32(segments) >= min_segments;
 
     const panel: Color = .{ .r = 20, .g = 24, .b = 34, .a = 200 };
     const border: Color = .{ .r = 90, .g = 200, .b = 230, .a = 180 };

@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 
@@ -147,7 +147,7 @@ fn update(f: *z.Frame, state: *State) void {
             const idx_in_buffer: usize = (trail_len + t.head - 1 - k) % trail_len;
             _ = age;
             const p: Vec2 = t.points[idx_in_buffer];
-            const fade: f32 = 1.0 - float(k) / float(t.count);
+            const fade: f32 = 1.0 - _f32(k) / _f32(t.count);
             const radius: f32 = 8.0 * fade;
             f.gl.circle(p, radius, .{ .color = col, .segments = 16 });
         }

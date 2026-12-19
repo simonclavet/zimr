@@ -85,6 +85,7 @@ const builtin = @import("builtin");
 const host = @import("host.zig");
 const zm = @import("zm");
 const clamp = zm.clamp;
+const _u32 = zm._u32;
 // lint:off browser-call: the browser's workers - where a page's jobs run (`job_host`)
 const web = @import("web.zig");
 const jobs_abi = @import("jobs_abi.zig");
@@ -1847,7 +1848,7 @@ test "jobs.Group: every job lands exactly once, and each gets its OWN header" {
             // The n-th job produced the n-th header's ramp - proof each job carried its own
             // header, not the last one submitted. (A shared staging buffer would break this
             // silently, which is exactly the bug shape to guard against.)
-            try testing.expectEqual(headers[landed.index].n, @as(u32, @intCast(landed.bytes.len)));
+            try testing.expectEqual(headers[landed.index].n, _u32(landed.bytes.len));
             try testing.expect(!seen[landed.index]); // landed EXACTLY once
             seen[landed.index] = true;
         }

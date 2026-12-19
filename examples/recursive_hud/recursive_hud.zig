@@ -10,7 +10,7 @@ const zm = @import("zm");
 const radFromDeg = zm.radFromDeg;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -57,7 +57,7 @@ fn drawScene(gl: anytype, t: f32) void {
     // three orbiting dots, 120 degrees apart
     var k: usize = 0;
     while (k < 3) : (k += 1) {
-        const fk: f32 = float(k);
+        const fk: f32 = _f32(k);
         const ang: f32 = t * 1.2 + fk * 2.094;
         const p: Vec2 = .{ cx + @cos(ang) * rt_h * 0.30, cy + @sin(ang) * rt_h * 0.30 };
         const dc: Color = z.colorFromHSV(@mod(fk * 120.0 + t * 30.0, 360.0), 0.8, 1.0);

@@ -28,7 +28,7 @@ const tracer = @import("tracer.zig");
 const Allocator = std.mem.Allocator;
 const jobs = z.jobs;
 const Sphere = tracer.Sphere;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const normalize = zm.normalize;
 const cosRad = zm.cosRad;
@@ -36,6 +36,7 @@ const sinRad = zm.sinRad;
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const vec = zm.vec;
+const _u32 = zm._u32;
 const Io = std.Io;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const sliceAsBytes = std.mem.sliceAsBytes;
@@ -215,7 +216,7 @@ fn tileHeaders(s: *const State, buf: []Group.H, tiles: u32, spp: u32) []Group.H 
 /// slice we submitted - which is how an out-of-order result still knows where it belongs.
 fn blitTile(s: *State, index: usize, bytes: []const u8) void {
     const rows: u32 = @divCeil(rt_h, n_tiles);
-    const y0: u32 = @as(u32, @intCast(index)) * rows;
+    const y0: u32 = _u32(index) * rows;
     const y1: u32 = @min(y0 + rows, rt_h);
     const want: usize = @as(usize, rt_w) * (y1 - y0) * 4;
     if (bytes.len < want) {
@@ -386,7 +387,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // ---- the image, BELOW the control bar ----------------------------------------------
     const img_w: f32 = w - fsz * 2.0;
-    const img_h: f32 = img_w * float(rt_h) / float(rt_w);
+    const img_h: f32 = img_w * _f32(rt_h) / _f32(rt_w);
     const img_x: f32 = fsz;
     const img_y: f32 = bar_h + fsz * 3.4;
     s.fb.present(f.gl, img_x, img_y, img_w, img_h);

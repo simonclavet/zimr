@@ -33,7 +33,7 @@ const testing_allocator = std.testing.allocator;
 const indexOf = std.mem.indexOf;
 const swap = std.mem.swap;
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const draw2d = @import("draw2d.zig");
 const plot_core = @import("plot_core.zig");
 
@@ -53,7 +53,7 @@ const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const Color = zm.Color;
 
@@ -368,10 +368,10 @@ pub fn requireGraphicsSink(sink: anytype) void {
 pub fn drawColormapBar(sink: anytype, rect: Rect, cmap: Colormap, segments: usize) void {
     requireGraphicsSink(sink);
     const seg: usize = @max(segments, 1);
-    const w: f32 = rect.w / float(seg);
+    const w: f32 = rect.w / _f32(seg);
     for (0..seg) |i| {
-        const t: f32 = (float(i) + 0.5) / float(seg);
-        const x: f32 = rect.x + float(i) * w;
+        const t: f32 = (_f32(i) + 0.5) / _f32(seg);
+        const x: f32 = rect.x + _f32(i) * w;
         sink.fillRect(.{ .x = x, .y = rect.y, .w = w + 1.0, .h = rect.h }, sampleColormap(cmap, t));
     }
 }
@@ -446,10 +446,10 @@ pub fn drawColorbar(sink: anytype, bar: Rect, spec: ColorbarSpec) void {
     assertf(spec.ticks >= 2, @src(), "colorbar needs >= 2 ticks, got {d}", .{spec.ticks});
     // Gradient, painted bottom (min, t=0) to top (max, t=1).
     const seg: usize = 64;
-    const segh: f32 = bar.h / float(seg);
+    const segh: f32 = bar.h / _f32(seg);
     for (0..seg) |i| {
-        const fi: f32 = float(i);
-        const t: f32 = (fi + 0.5) / float(seg);
+        const fi: f32 = _f32(i);
+        const t: f32 = (fi + 0.5) / _f32(seg);
         const y: f32 = bar.bottom() - (fi + 1.0) * segh;
         sink.fillRect(.{ .x = bar.x, .y = y, .w = bar.w, .h = segh + 1.0 }, sampleColormap(spec.cmap, t));
     }
@@ -464,8 +464,8 @@ pub fn drawColorbar(sink: anytype, bar: Rect, spec: ColorbarSpec) void {
     var buf: [32]u8 = undefined;
     const n: usize = spec.ticks;
     for (0..n) |i| {
-        const frac: f64 = float64(i) / float64(n - 1);
-        const fy: f32 = bar.bottom() - @as(f32, @floatCast(frac)) * bar.h;
+        const frac: f64 = _f64(i) / _f64(n - 1);
+        const fy: f32 = bar.bottom() - _f32(frac) * bar.h;
         const value: f64 = spec.min + frac * (spec.max - spec.min);
         sink.line(.{ bar.right(), fy }, .{ bar.right() + 4, fy }, .{ .color = oc, .thickness = 1 });
         const s: []const u8 = formatNumber(&buf, value, spec.label_decimals, spec.label_format);
@@ -552,7 +552,7 @@ pub fn histogramBins(values: []const f64, counts: []f64, min: f64, max: f64) voi
         return;
     }
     const span: f64 = max - min;
-    const bf: f64 = float64(b);
+    const bf: f64 = _f64(b);
     for (values) |v| {
         if (v < min or v > max) {
             continue;
@@ -587,8 +587,8 @@ pub fn histogramBins2D(
     const n: usize = @min(xs.len, ys.len);
     const xspan: f64 = xmax - xmin;
     const yspan: f64 = ymax - ymin;
-    const cf: f64 = float64(cols);
-    const rf: f64 = float64(rows);
+    const cf: f64 = _f64(cols);
+    const rf: f64 = _f64(rows);
     for (0..n) |i| {
         const x: f64 = xs[i];
         const y: f64 = ys[i];
@@ -971,7 +971,7 @@ pub const Ticker = struct {
             // the parent major falls outside the range so the edges fill in.
             var i: u32 = 1;
             while (i < minor_per_major) : (i += 1) {
-                const frac: f64 = float64(i) / float64(minor_per_major);
+                const frac: f64 = _f64(i) / _f64(minor_per_major);
                 const minor: f64 = major + frac * interval;
                 if (range.contains(minor) and self.count < max_ticks) {
                     const px: f32 = axis.plotToPixel(minor);
@@ -1000,7 +1000,7 @@ pub const Ticker = struct {
         self.interval = 1;
         var e: i32 = exp_min;
         while (e <= exp_max) : (e += step) {
-            const base: f64 = exp10(float64(e));
+            const base: f64 = exp10(_f64(e));
             if (range.contains(base) and self.count < max_ticks) {
                 // A range reaching zero or below starts the decades at 1e-300 (`lo`), and a label asking 300 decimals
                 // of a u8 panicked (zimrnum_fit's loss chart, Nov 22): such a label is cut to what a u8 holds.
@@ -1014,7 +1014,7 @@ pub const Ticker = struct {
             if (step == 1) {
                 var k: u32 = 2;
                 while (k < 10) : (k += 1) {
-                    const minor: f64 = base * float64(k);
+                    const minor: f64 = base * _f64(k);
                     if (range.contains(minor) and self.count < max_ticks) {
                         const px: f32 = axis.plotToPixel(minor);
                         self.ticks[self.count] = .{ .value = minor, .px = px, .label = "", .major = false };
@@ -1082,7 +1082,7 @@ pub const Ticker = struct {
         const max_abs: f64 = @max(@abs(range.min), @abs(range.max));
         var k: i32 = 0;
         while (k <= 30) : (k += 1) {
-            const v: f64 = lt * exp10(float64(k));
+            const v: f64 = lt * exp10(_f64(k));
             if (v > max_abs * 1.0001) {
                 break;
             }
@@ -1141,14 +1141,14 @@ fn padRange(r: DataRange) DataRange {
 /// Crude monospace-ish width estimate for layout (host SVG has no font
 /// metrics). The `ui` adapter will use real `measureText`.
 pub fn textWidth(s: []const u8, size: f32) f32 {
-    return float(s.len) * size * 0.55;
+    return _f32(s.len) * size * 0.55;
 }
 
 /// Center + radius (px) + angle (rad) -> a pixel point on the circle.
 fn polar(center: Vec2, r: f32, ang: f64) Vec2 {
     return .{
-        center[0] + r * @as(f32, @floatCast(@cos(ang))),
-        center[1] + r * @as(f32, @floatCast(@sin(ang))),
+        center[0] + r * _f32(@cos(ang)),
+        center[1] + r * _f32(@sin(ang)),
     };
 }
 
@@ -1389,7 +1389,7 @@ pub const Plot = struct {
                 max_tw = tw;
             }
         }
-        const n_f: f32 = float(entries.len);
+        const n_f: f32 = _f32(entries.len);
         // Horizontal: one row of uniform cells. Vertical: a column of rows.
         const cell_w: f32 = swatch + gap + max_tw + 12;
         const box_w: f32 = if (horizontal)
@@ -1451,7 +1451,7 @@ pub const Plot = struct {
             const off: bool = if (hidden) |h| (i < h.len and h[i]) else false;
             const sw_col: Color = if (off) e.color.alpha(0.3) else e.color;
             const tx_col: Color = if (off) dim else self.style.text;
-            const i_f: f32 = float(i);
+            const i_f: f32 = _f32(i);
             if (lay.horizontal) {
                 const cx: f32 = b.x + padx + lay.cell_w * i_f;
                 const cy: f32 = b.y + lay.pad_y;
@@ -1680,7 +1680,7 @@ pub const Plot = struct {
             for (0..group_count) |g| {
                 var acc_pos: f64 = 0;
                 var acc_neg: f64 = 0;
-                const cx: f64 = float64(g);
+                const cx: f64 = _f64(g);
                 const l: f32 = self.x.plotToPixel(cx - gw * 0.5);
                 const r: f32 = self.x.plotToPixel(cx + gw * 0.5);
                 for (0..item_count) |j| {
@@ -1703,12 +1703,12 @@ pub const Plot = struct {
                 }
             }
         } else {
-            const bw: f64 = gw / float64(item_count);
+            const bw: f64 = gw / _f64(item_count);
             for (0..group_count) |g| {
                 for (0..item_count) |j| {
                     const v: f64 = values[j * group_count + g];
                     const col: Color = if (spec.colors) |cs| cs[j % cs.len] else autoColor(j);
-                    const cx: f64 = float64(g) - gw * 0.5 + bw * (float64(j) + 0.5);
+                    const cx: f64 = _f64(g) - gw * 0.5 + bw * (_f64(j) + 0.5);
                     const l: f32 = self.x.plotToPixel(cx - bw * 0.5);
                     const r: f32 = self.x.plotToPixel(cx + bw * 0.5);
                     const top: f32 = self.y.plotToPixel(v);
@@ -1997,17 +1997,17 @@ pub const Plot = struct {
             return;
         }
         const span: f64 = if (spec.max != spec.min) spec.max - spec.min else 1.0;
-        const fc: f64 = float64(cols);
-        const fr: f64 = float64(rows);
+        const fc: f64 = _f64(cols);
+        const fr: f64 = _f64(rows);
         for (0..rows) |r| {
             for (0..cols) |c| {
                 const v: f64 = values[r * cols + c];
                 const t: f32 = @floatCast(clamp((v - spec.min) / span, 0.0, 1.0));
                 const col: Color = sampleColormap(spec.cmap, t);
-                const cx0: f64 = spec.x0 + (spec.x1 - spec.x0) * float64(c) / fc;
-                const cx1: f64 = spec.x0 + (spec.x1 - spec.x0) * float64(c + 1) / fc;
-                const ct: f64 = spec.y1 + (spec.y0 - spec.y1) * float64(r) / fr;
-                const cb: f64 = spec.y1 + (spec.y0 - spec.y1) * float64(r + 1) / fr;
+                const cx0: f64 = spec.x0 + (spec.x1 - spec.x0) * _f64(c) / fc;
+                const cx1: f64 = spec.x0 + (spec.x1 - spec.x0) * _f64(c + 1) / fc;
+                const ct: f64 = spec.y1 + (spec.y0 - spec.y1) * _f64(r) / fr;
+                const cb: f64 = spec.y1 + (spec.y0 - spec.y1) * _f64(r + 1) / fr;
                 const px0: f32 = self.x.plotToPixel(cx0);
                 const px1: f32 = self.x.plotToPixel(cx1);
                 const pyt: f32 = self.y.plotToPixel(ct);
@@ -2018,9 +2018,9 @@ pub const Plot = struct {
                 if (spec.show_labels) {
                     var buf: [24]u8 = undefined;
                     const s: []const u8 = formatNumber(&buf, v, spec.label_decimals, .auto);
-                    const lr: f32 = float(col.r);
-                    const lg: f32 = float(col.g);
-                    const lb: f32 = float(col.b);
+                    const lr: f32 = _f32(col.r);
+                    const lg: f32 = _f32(col.g);
+                    const lb: f32 = _f32(col.b);
                     const lum: f32 = 0.299 * lr + 0.587 * lg + 0.114 * lb;
                     const tc: Color = if (lum > 140)
                         .{ .r = 20, .g = 20, .b = 20, .a = 255 }
@@ -2125,8 +2125,8 @@ pub const Plot = struct {
                 segs = 160;
             }
             for (0..segs) |k| {
-                const f0: f64 = float64(k) / float64(segs);
-                const f1: f64 = float64(k + 1) / float64(segs);
+                const f0: f64 = _f64(k) / _f64(segs);
+                const f1: f64 = _f64(k + 1) / _f64(segs);
                 const p0: Vec2 = polar(center, r_px, a0 + (a1 - a0) * f0);
                 const p1: Vec2 = polar(center, r_px, a0 + (a1 - a0) * f1);
                 sink.triangleFilled(center, p0, p1, col);
@@ -2435,7 +2435,7 @@ pub fn renderDemoSvg(gpa: Allocator) ![]u8 {
     var sine: [N]f64 = undefined;
     var damp: [N]f64 = undefined;
     for (0..N) |i| {
-        const t: f64 = float64(i) / @as(f64, N - 1) * 10.0;
+        const t: f64 = _f64(i) / @as(f64, N - 1) * 10.0;
         xs[i] = t;
         sine[i] = @sin(t) * 2.0 + 3.0;
         damp[i] = @exp(-t * 0.25) * @cos(t * 2.0) * 2.0 + 3.0;
@@ -2445,8 +2445,8 @@ pub fn renderDemoSvg(gpa: Allocator) ![]u8 {
     var bxs: [B]f64 = undefined;
     var bys: [B]f64 = undefined;
     for (0..B) |i| {
-        bxs[i] = float64(i) + 0.5;
-        bys[i] = 0.5 + float64((i * 7 + 3) % 5) * 0.4;
+        bxs[i] = _f64(i) + 0.5;
+        bys[i] = 0.5 + _f64((i * 7 + 3) % 5) * 0.4;
     }
 
     var plot: Plot = .{ .title = "plot.zig demo - sin, damped cos, bars" };
@@ -2492,7 +2492,7 @@ pub fn renderLogDemoSvg(gpa: Allocator) ![]u8 {
     var ya: [N]f64 = undefined;
     var yb: [N]f64 = undefined;
     for (0..N) |i| {
-        const t: f64 = float64(i) / @as(f64, N - 1) * 10.0;
+        const t: f64 = _f64(i) / @as(f64, N - 1) * 10.0;
         xs[i] = t;
         ya[i] = exp10(t * 0.4); // 1 .. 1e4
         yb[i] = 2.0 * exp10(t * 0.25) + 1.0;
@@ -2532,7 +2532,7 @@ pub fn renderMarkersDemoSvg(gpa: Allocator) ![]u8 {
     const npts: usize = 6;
     var xs: [npts]f64 = undefined;
     for (0..npts) |j| {
-        xs[j] = float64(j) + 1.0;
+        xs[j] = _f64(j) + 1.0;
     }
     var plot: Plot = .{ .title = "plot.zig demo - markers" };
     plot.x.range = .{ .min = 0, .max = 7 };

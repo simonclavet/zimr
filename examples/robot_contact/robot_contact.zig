@@ -52,7 +52,7 @@ const Color = zm.Color;
 const vec = zm.vec;
 const vec2 = zm.vec2;
 const rotate = zm.rotate;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const splat = zm.splat;
 const vec_zero = zm.vec_zero;
@@ -282,8 +282,8 @@ fn inside(p: Vec2, r: z.Rectangle) bool {
 
 fn update(f: *z.Frame, s: *State) void {
     const gl: *z.WgpuGl = f.gl;
-    const w: f32 = float(f.window.screen_width);
-    const h: f32 = float(f.window.screen_height);
+    const w: f32 = _f32(f.window.screen_width);
+    const h: f32 = _f32(f.window.screen_height);
     const ui: f32 = uiScale(w, h);
 
     // ---- the sweep, as a commanded pose rather than a torque ----

@@ -34,7 +34,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const ui = z.ui_real;
@@ -68,8 +68,8 @@ fn update(f: *z.Frame, s: *State) void {
     const u: ui.Ui = s.ui_host.begin(f);
     defer s.ui_host.render(f);
 
-    const sw: f32 = float(f.window.screen_width);
-    const sh: f32 = float(f.window.screen_height);
+    const sw: f32 = _f32(f.window.screen_width);
+    const sh: f32 = _f32(f.window.screen_height);
     const margin: f32 = 8;
 
     if (u.window("Devtools", .{

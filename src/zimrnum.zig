@@ -73,7 +73,7 @@ const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 
 // House form: bind the zm names once at file scope and use them bare (`no-qualified-zm`).
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const allocPrint = std.fmt.allocPrint;
 const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const sliceAsBytes = std.mem.sliceAsBytes;
@@ -216,8 +216,8 @@ pub const Ddof = enum {
     /// choice to be defined (one value has no `n - 1`).
     pub fn divisor(self: Ddof, n: usize) ?f64 {
         return switch (self) {
-            .population => if (n == 0) null else float64(n),
-            .sample => if (n < 2) null else float64(n - 1),
+            .population => if (n == 0) null else _f64(n),
+            .sample => if (n < 2) null else _f64(n - 1),
         };
     }
 };
@@ -696,7 +696,7 @@ test "zn.Rng: intBelow is in range and roughly flat, with no modulo bias" {
         try expect(v < bound);
         counts[v] += 1;
     }
-    const expected: f64 = float64(n) / 7.0;
+    const expected: f64 = _f64(n) / 7.0;
     for (counts) |c| {
         const got: f64 = @floatFromInt(c);
         // ~5 standard deviations of a binomial(n, 1/7).
@@ -738,7 +738,7 @@ test "zn.mix32: it is a bijection on the values we exercise, and it avalanches" 
             bit += 1;
         }
     }
-    const mean_flipped: f64 = float64(total_flipped) / float64(trials);
+    const mean_flipped: f64 = _f64(total_flipped) / _f64(trials);
     try expect(approxEqAbs(f64, 16.0, mean_flipped, 0.5));
 }
 
@@ -966,7 +966,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i >= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -997,7 +997,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -1022,31 +1022,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -1168,8 +1168,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved < 0) {
                 return Error.OutOfRange;
             }
@@ -3748,7 +3748,7 @@ pub fn boundedIndex(rng: Rng, bound: usize, index: u32) Error!usize {
         return Error.DomainError;
     }
     const drawn: u64 = @trunc(rng.unitFloat(f64, index) * 4294967296.0);
-    return @intCast((drawn * @as(u64, @intCast(bound))) >> 32);
+    return @intCast((drawn * zm._u64(bound)) >> 32);
 }
 
 /// `a * gain + offset`, elementwise - and `addScalar` is this with a gain of one.
@@ -4216,8 +4216,8 @@ pub fn shiftRows(
     var mask: ?[]bool = null;
     errdefer gpa.free(values.data);
     for (0..n) |row| {
-        const from: isize = @as(isize, @intCast(row)) - by;
-        const inside: bool = from >= 0 and from < @as(isize, @intCast(n));
+        const from: isize = zm._isize(row) - by;
+        const inside: bool = from >= 0 and from < zm._isize(n);
         const present: bool = inside and column.isValid(@intCast(from));
         if (present) {
             values.data[row] = column.values.at1(@intCast(from));
@@ -8432,7 +8432,7 @@ test "zn RunningScale: the EMA of max(1, q95 - q5), by hand" {
     var kl_scale: RunningScale(f64) = .{ .tau = 0.1 };
     var hundred_and_one: [101]f64 = undefined;
     for (&hundred_and_one, 0..) |*value, index| {
-        value.* = float64(index);
+        value.* = _f64(index);
     }
     var scratch: [101]f64 = undefined;
     try kl_scale.update(&hundred_and_one, &scratch);
@@ -8440,7 +8440,7 @@ test "zn RunningScale: the EMA of max(1, q95 - q5), by hand" {
     // A narrow batch, spread 0.5, counts as 1: 9.9 + 0.1 * (1 - 9.9) = 9.01.
     var narrow: [101]f64 = undefined;
     for (&narrow, 0..) |*value, index| {
-        value.* = 0.5 * float64(index) / 100;
+        value.* = 0.5 * _f64(index) / 100;
     }
     try kl_scale.update(&narrow, &scratch);
     try expectApproxEqAbs(@as(f64, 9.01), kl_scale.value, 1e-12);
@@ -8452,7 +8452,7 @@ test "zn RunningScale: each batch is floored BEFORE the average - torch's order,
     var kl_scale: RunningScale(f64) = .{ .value = 5, .tau = 0.1 };
     var spread_point_two: [101]f64 = undefined;
     for (&spread_point_two, 0..) |*value, index| {
-        value.* = 0.2 * float64(index) / 90; // q5 = 0.2 * 5 / 90, q95 = 0.2 * 95 / 90: a spread of exactly 0.2
+        value.* = 0.2 * _f64(index) / 90; // q5 = 0.2 * 5 / 90, q95 = 0.2 * 95 / 90: a spread of exactly 0.2
     }
     var scratch: [101]f64 = undefined;
     try kl_scale.update(&spread_point_two, &scratch);
@@ -8761,7 +8761,7 @@ test "zn klRobustExpectation: no reweighting within delta goes lower, the dual n
             while (spike_b < 8) : (spike_b += 1) {
                 var mix_step: usize = 1;
                 while (mix_step <= 50) : (mix_step += 1) {
-                    const spike_share: f64 = float64(mix_step) / 50;
+                    const spike_share: f64 = _f64(mix_step) / 50;
                     var candidate: [8]f64 = undefined;
                     @memset(&candidate, (1 - spike_share) / 8);
                     candidate[spike_a] += spike_share / 2;
@@ -11030,7 +11030,7 @@ pub fn eig(comptime T: type, out: []ComplexNumber(T), a: Tensor(T)) Error!void {
                 const qn: T = q / p;
                 const rn: T = r / p;
                 var j: usize = ku;
-                while (j <= @as(usize, @intCast(hi))) : (j += 1) {
+                while (j <= zm._usize(hi)) : (j += 1) {
                     var sum: T = (try a.at(&.{ ku, j })) + qn * (try a.at(&.{ ku + 1, j }));
                     if (k != hi - 1) {
                         sum += rn * (try a.at(&.{ ku + 2, j }));
@@ -11606,14 +11606,14 @@ pub fn conv2d(
             while (i < kh) : (i += 1) {
                 // The tap's row in the unpadded image, or out of range: signed, because the
                 // padding makes the top-left taps land above and left of (0, 0).
-                const iy: isize = @as(isize, @intCast(y * stride[0] + i)) - @as(isize, @intCast(pad[0]));
-                if (iy < 0 or iy >= @as(isize, @intCast(h))) {
+                const iy: isize = zm._isize(y * stride[0] + i) - zm._isize(pad[0]);
+                if (iy < 0 or iy >= zm._isize(h)) {
                     continue;
                 }
                 var j: usize = 0;
                 while (j < kw) : (j += 1) {
-                    const ix: isize = @as(isize, @intCast(x * stride[1] + j)) - @as(isize, @intCast(pad[1]));
-                    if (ix < 0 or ix >= @as(isize, @intCast(w))) {
+                    const ix: isize = zm._isize(x * stride[1] + j) - zm._isize(pad[1]);
+                    if (ix < 0 or ix >= zm._isize(w)) {
                         continue;
                     }
                     acc += (try image.at(&.{ @intCast(iy), @intCast(ix) })) * (try kernel.at(&.{ i, j }));
@@ -11716,13 +11716,13 @@ fn conv2dBackward(
             const upstream: T = try g.at(&.{ i, j });
             var a: usize = 0;
             while (a < k.shape[0]) : (a += 1) {
-                const u: isize = @as(isize, @intCast(i * stride_y + a)) - pad_y;
+                const u: isize = zm._isize(i * stride_y + a) - pad_y;
                 if (u < 0 or u >= height) {
                     continue;
                 }
                 var b: usize = 0;
                 while (b < k.shape[1]) : (b += 1) {
-                    const v: isize = @as(isize, @intCast(j * stride_x + b)) - pad_x;
+                    const v: isize = zm._isize(j * stride_x + b) - pad_x;
                     if (v < 0 or v >= width) {
                         continue;
                     }
@@ -16168,7 +16168,7 @@ pub fn fit(
     return .{
         .first_loss = first,
         .final_loss = last,
-        .final_epoch_mean = if (epoch_count == 0) last else epoch_total / float64(epoch_count),
+        .final_epoch_mean = if (epoch_count == 0) last else epoch_total / _f64(epoch_count),
         .steps = step - 1,
     };
 }
@@ -20343,7 +20343,7 @@ pub fn fftFreq(comptime T: type, out: []T, spacing: T) Error!void {
         const signed: isize = if (bin * 2 < n)
             @intCast(bin)
         else
-            @as(isize, @intCast(bin)) - @as(isize, @intCast(n));
+            zm._isize(bin) - zm._isize(n);
         slot.* = @as(T, @floatFromInt(signed)) / denom;
     }
 }
@@ -20808,10 +20808,10 @@ pub fn coverageDensity(
     for (flags) |flag| {
         covered += flag;
     }
-    const neighbours_wide: f64 = float64(neighbours);
+    const neighbours_wide: f64 = _f64(neighbours);
     const measures: CoverageDensity = .{
-        .density = held / (neighbours_wide * float64(generated_count)),
-        .coverage = covered / float64(real_count),
+        .density = held / (neighbours_wide * _f64(generated_count)),
+        .coverage = covered / _f64(real_count),
     };
     return measures;
 }
@@ -20894,7 +20894,7 @@ test "zn.Tensor: indices address the element the strides say they do" {
         }
     }
     for (0..6) |flat| {
-        try expectEqual(@as(u32, @intCast(flat)), t.data[flat]);
+        try expectEqual(zm._u32(flat), t.data[flat]);
     }
     try expectEqual(@as(u32, 4), try t.at(&.{ 1, 1 }));
 
@@ -21145,7 +21145,7 @@ test "zn.Tensor manip views: same elements, different addressing" {
     const flat: Tensor(u32) = try t.flatten();
     try expectEqual(@as(u8, 1), flat.rank);
     for (0..24) |i| {
-        try expectEqual(@as(u32, @intCast(i)), try flat.at(&.{i}));
+        try expectEqual(zm._u32(i), try flat.at(&.{i}));
     }
 
     // moveAxis(0, 2) sends the first axis to the end and keeps the others in order.
@@ -21946,7 +21946,7 @@ test "zn Attention: causality, measured by whether the future can change the pas
     for (x.data) |value| {
         biggest_input = @max(biggest_input, @abs(value));
     }
-    try expect(biggest_output < biggest_input * float64(model_dim));
+    try expect(biggest_output < biggest_input * _f64(model_dim));
 }
 
 test "zn LstmCell: the forget bias is worth forty times the memory" {
@@ -23938,7 +23938,7 @@ test "zn categorical: the empirical distribution IS the softmax" {
     try softmaxRows(f64, wanted, as_row);
 
     for (0..4) |bucket| {
-        const observed: f64 = float64(counts[bucket]) / float64(draws);
+        const observed: f64 = _f64(counts[bucket]) / _f64(draws);
         // A hundred thousand draws puts the standard error near 0.0015, so 0.01 is roughly six
         // sigma - loose enough never to flake, tight enough that a sampler favouring any bucket
         // fails immediately.
@@ -23999,7 +23999,7 @@ test "zn categorical: the empirical distribution IS the softmax" {
     for (wide_counts) |seen| {
         try expect(seen > 0);
         // Two thousand expected per bucket, standard error about 44 - so 400 is nine sigma.
-        try expect(approxEqAbs(f64, 2000.0, float64(seen), 400.0));
+        try expect(approxEqAbs(f64, 2000.0, _f64(seen), 400.0));
     }
 
     // A SINGLE OPTION IS ALWAYS THAT OPTION, and an empty one has nothing to return.
@@ -24015,7 +24015,7 @@ test "zn categorical: the empirical distribution IS the softmax" {
         buckets[drawn] += 1;
     }
     for (buckets) |seen| {
-        const share: f64 = float64(seen) / 70_000.0;
+        const share: f64 = _f64(seen) / 70_000.0;
         try expect(approxEqAbs(f64, 1.0 / 7.0, share, 0.01));
     }
     try expectError(Error.DomainError, boundedIndex(rng, 0, 0));
@@ -24058,7 +24058,7 @@ test "zn index tensors: the position type is the caller's, and f32 has a ceiling
     // is that the failure has no symptom.
     const ceiling: usize = 1 << 24;
     const above: f32 = @floatFromInt(ceiling + 1);
-    try expectEqual(zm.float(ceiling), above); // 2^24 + 1 IS 2^24 in f32
+    try expectEqual(zm._f32(ceiling), above); // 2^24 + 1 IS 2^24 in f32
     // The same position in a `usize` is itself, which is the whole argument for the option.
     try expect(ceiling + 1 != ceiling);
 
@@ -24536,7 +24536,7 @@ test "zn integers: the reductions, and what exactness buys" {
     const big: Tensor(i64) = try .alloc(ta, &.{1000});
     defer ta.free(big.data);
     for (big.data, 0..) |*slot, i| {
-        slot.* = (@as(i64, 1) << 40) | @as(i64, @intCast(i));
+        slot.* = (@as(i64, 1) << 40) | zm._i64(i);
     }
     var by_hand: i64 = 0;
     for (big.data) |value| {
@@ -24554,7 +24554,7 @@ test "zn integers: the reductions, and what exactness buys" {
     const float_total: f64 = sumAll(f64, as_floats);
     // Compensated summation gets much closer than a naive loop would, but the input itself is
     // past f64's integer range - the point is that the integer path has no such limit.
-    try expect(@abs(float_total - float64(by_hand)) < 1.0e6);
+    try expect(@abs(float_total - _f64(by_hand)) < 1.0e6);
 
     // CUMSUM AND DIFF ARE INVERSES, and on integers that identity is exact rather than
     // approximate - which is what makes it worth asserting with `expectEqual`.
@@ -25509,7 +25509,7 @@ test "zn trapz and rfftfreq: exact on a line, and the endpoints count half" {
     const square_law: Tensor(f64) = try .alloc(ta, &.{11});
     defer ta.free(square_law.data);
     for (0..11) |i| {
-        const x: f64 = float64(i) / 10.0;
+        const x: f64 = _f64(i) / 10.0;
         square_law.data[i] = x * x;
     }
     const approx: f64 = try trapz(f64, square_law, 0.1);
@@ -26992,7 +26992,7 @@ test "zn mesh, repeat and move: the three that numpy names confusingly" {
     const cube: Tensor(f64) = try .alloc(ta, &.{ 2, 3, 4 });
     defer ta.free(cube.data);
     for (cube.data, 0..) |*slot, i| {
-        slot.* = float64(i);
+        slot.* = _f64(i);
     }
     const moved: Tensor(f64) = try moveAxis(f64, cube, 0, 2);
     try expectEqual([3]usize{ 3, 4, 2 }, moved.shape[0..3].*);
@@ -27658,7 +27658,7 @@ test "zn lstsq, solveTriangular and the transposed matmuls" {
     defer ta.free(design.data);
     for (0..m) |i| {
         for (0..n) |j| {
-            const at: f64 = float64(i) / float64(m - 1);
+            const at: f64 = _f64(i) / _f64(m - 1);
             var power: f64 = 1;
             for (0..j) |_| {
                 power *= at;
@@ -27669,7 +27669,7 @@ test "zn lstsq, solveTriangular and the transposed matmuls" {
     const exact: Tensor(f64) = try .alloc(ta, &.{ n, 1 });
     defer ta.free(exact.data);
     for (0..n) |j| {
-        try exact.setAt(&.{ j, 0 }, float64(j % 3) - 1.0);
+        try exact.setAt(&.{ j, 0 }, _f64(j % 3) - 1.0);
     }
     const observed: Tensor(f64) = try .alloc(ta, &.{ m, 1 });
     defer ta.free(observed.data);
@@ -27802,7 +27802,7 @@ test "zn eigh: every eigenpair, and the scale invariance an absolute threshold d
     defer ta.free(main_diagonal.data);
     main_diagonal.fill(0);
     for (0..3) |i| {
-        try main_diagonal.setAt(&.{ i, i }, float64(i) + 1);
+        try main_diagonal.setAt(&.{ i, i }, _f64(i) + 1);
     }
     var diag_values: [3]f64 = @splat(0);
     const diag_vectors: Tensor(f64) = try .alloc(ta, &.{ 3, 3 });
@@ -27891,7 +27891,7 @@ test "zn qr: reconstruction, orthogonality, and what Gram-Schmidt costs" {
     defer ta.free(hilbert.data);
     for (0..size) |i| {
         for (0..size) |j| {
-            try hilbert.setAt(&.{ i, j }, 1.0 / float64(i + j + 1));
+            try hilbert.setAt(&.{ i, j }, 1.0 / _f64(i + j + 1));
         }
     }
     const q: Tensor(f64) = try .alloc(ta, &.{ size, size });
@@ -28247,7 +28247,7 @@ test "zn masks, clamp and lerp: the endpoints are the test" {
     }
     // Equality with itself is the whole tensor.
     try equal(f64, out, a, a);
-    try expectEqual(float64(n), sumAll(f64, out));
+    try expectEqual(_f64(n), sumAll(f64, out));
 
     // clamp lands inside the interval, and leaves interior values alone.
     try clamp(f64, out, a, -0.5, 0.5);
@@ -28426,7 +28426,7 @@ test "zn: the elementwise set matches zimrmath's, name for name" {
     defer ta.free(got.data);
     // Inside (0, 1), where every function in the list is defined.
     for (input.data, 0..) |*slot, i| {
-        slot.* = 0.05 + float64(i) * 0.9 / float64(n);
+        slot.* = 0.05 + _f64(i) * 0.9 / _f64(n);
     }
     inline for (.{
         .{ "sqrt", sqrt },     .{ "rsqrt", rsqrt },     .{ "cbrt", cbrt },       .{ "abs", abs },
@@ -28459,7 +28459,7 @@ test "zn trig and hyperbolic: inverses on their branch, and two domain behaviour
     defer ta.free(back.data);
     // Inside (-1, 1), where every inverse function here is defined.
     for (a.data, 0..) |*slot, i| {
-        slot.* = (float64(i) / float64(n - 1)) * 1.8 - 0.9;
+        slot.* = (_f64(i) / _f64(n - 1)) * 1.8 - 0.9;
     }
 
     // EACH INVERSE UNDOES ITS FORWARD FUNCTION ON THE PRINCIPAL BRANCH. That is the whole
@@ -28496,7 +28496,7 @@ test "zn trig and hyperbolic: inverses on their branch, and two domain behaviour
     // correct on its own. Over a wide range, so the identity is tested where the two terms are
     // large and nearly equal.
     for (a.data, 0..) |*slot, i| {
-        slot.* = (float64(i) / float64(n - 1)) * 20.0 - 10.0;
+        slot.* = (_f64(i) / _f64(n - 1)) * 20.0 - 10.0;
     }
     try cosh(f64, out, a);
     try sinh(f64, back, a);
@@ -28521,7 +28521,7 @@ test "zn trig and hyperbolic: inverses on their branch, and two domain behaviour
 
     // acosh, on its domain, undoes cosh for non-negative inputs.
     for (a.data, 0..) |*slot, i| {
-        slot.* = 1.0 + float64(i) * 0.05;
+        slot.* = 1.0 + _f64(i) * 0.05;
     }
     try acosh(f64, out, a);
     try cosh(f64, back, out);
@@ -28663,7 +28663,7 @@ test "zn powers, logarithms and the remaining masks: identities" {
     }
     // And on a tensor against itself, >= and <= are all ones while > and < are all zeros.
     try greaterEqual(f64, m1, a, a);
-    try expectEqual(float64(n), sumAll(f64, m1));
+    try expectEqual(_f64(n), sumAll(f64, m1));
     try greater(f64, m1, a, a);
     try expectEqual(@as(f64, 0.0), sumAll(f64, m1));
 }
@@ -29092,7 +29092,7 @@ test "zn.layerNormRows: every row comes out with mean 0 and variance 1" {
     // per row would fail.
     for (0..rows) |r| {
         for (0..cols) |c| {
-            const scaled: f64 = (try a.at(&.{ r, c })) * float64(r + 1) * 10.0 + float64(r) * 100.0;
+            const scaled: f64 = (try a.at(&.{ r, c })) * _f64(r + 1) * 10.0 + _f64(r) * 100.0;
             try a.setAt(&.{ r, c }, scaled);
         }
     }
@@ -29103,13 +29103,13 @@ test "zn.layerNormRows: every row comes out with mean 0 and variance 1" {
         for (0..cols) |c| {
             total += try out.at(&.{ r, c });
         }
-        const mean: f64 = total / float64(cols);
+        const mean: f64 = total / _f64(cols);
         var observed: f64 = 0;
         for (0..cols) |c| {
             const d: f64 = (try out.at(&.{ r, c })) - mean;
             observed += d * d;
         }
-        observed /= float64(cols);
+        observed /= _f64(cols);
         try expect(approxEqAbs(f64, 0.0, mean, 1.0e-12));
         try expect(approxEqAbs(f64, 1.0, observed, 1.0e-12));
     }
@@ -29177,7 +29177,7 @@ test "zn autograd: the tape reproduces the hand-written gradients exactly" {
     const dw2: Tensor(f64) = try .alloc(a, &.{ hidden, 1 });
     const db2: Tensor(f64) = try .alloc(a, &.{1});
     try sub(f64, dy, y, target);
-    try scale(f64, dy, dy, 2.0 / float64(samples));
+    try scale(f64, dy, dy, 2.0 / _f64(samples));
     try matmul(f64, dw2, try h.transpose(0, 1), dy);
     try sumAxis(f64, db2, dy, 0);
     try matmul(f64, dh, dy, try w2.transpose(0, 1));
@@ -29325,7 +29325,7 @@ test "zn calculus: exact on the basis each rule is built from" {
     var line: [n]f64 = @splat(0);
     var xs: [n]f64 = @splat(0);
     for (0..n) |i| {
-        const x: f64 = float64(i) * h;
+        const x: f64 = _f64(i) * h;
         xs[i] = x;
         quad[i] = 3.0 * x * x - 2.0 * x + 1.0;
         line[i] = 4.0 * x - 7.0;
@@ -29383,7 +29383,7 @@ test "zn imdct: the fast transform against the definition, and blocks that overl
         try imdct(f64, fast, coefficients, scratch);
         try imdctDirect(f64, slow, coefficients);
         for (fast, slow) |fast_sample, slow_sample| {
-            try expect(approxEqAbs(f64, slow_sample, fast_sample, 1.0e-10 * float64(n)));
+            try expect(approxEqAbs(f64, slow_sample, fast_sample, 1.0e-10 * _f64(n)));
         }
     }
 
@@ -29421,7 +29421,7 @@ test "zn imdct: the fast transform against the definition, and blocks that overl
         Rng.init(9).fillNormal(f64, &signal);
         var window: [2 * n]f64 = undefined;
         for (&window, 0..) |*weight, t| {
-            weight.* = scalarSinTurns((float64(t) + 0.5) / float64(4 * n));
+            weight.* = scalarSinTurns((_f64(t) + 0.5) / _f64(4 * n));
         }
         var rebuilt: [(block_count + 1) * n]f64 = @splat(0);
         var scratch: [n / 2]C = undefined;
@@ -29433,8 +29433,8 @@ test "zn imdct: the fast transform against the definition, and blocks that overl
             for (&coefficients, 0..) |*coefficient, k| {
                 var sum: f64 = 0;
                 for (0..2 * n) |t| {
-                    const sample_position: f64 = float64(t) + 0.5 + float64(n) / 2;
-                    const phase_turns: f64 = sample_position * (float64(k) + 0.5) / float64(2 * n);
+                    const sample_position: f64 = _f64(t) + 0.5 + _f64(n) / 2;
+                    const phase_turns: f64 = sample_position * (_f64(k) + 0.5) / _f64(2 * n);
                     sum += signal[block_start + t] * window[t] * scalarCosTurns(phase_turns);
                 }
                 coefficient.* = sum;
@@ -29448,7 +29448,7 @@ test "zn imdct: the fast transform against the definition, and blocks that overl
         // The first and last half-blocks have one block each, and keep its aliasing; between, every sample is
         // the signal's, times N/2.
         for (n..block_count * n) |t| {
-            try expect(approxEqAbs(f64, signal[t] * float64(n) / 2, rebuilt[t], 1.0e-9));
+            try expect(approxEqAbs(f64, signal[t] * _f64(n) / 2, rebuilt[t], 1.0e-9));
         }
     }
 }
@@ -29476,8 +29476,8 @@ test "zn fft: the fast transform against the slow one, and the round trip" {
         try fft(f64, fast, -1);
         try dft(f64, slow, source, -1);
         for (fast, slow) |a, b| {
-            try expect(approxEqAbs(f64, b.re, a.re, 1.0e-9 * float64(n)));
-            try expect(approxEqAbs(f64, b.im, a.im, 1.0e-9 * float64(n)));
+            try expect(approxEqAbs(f64, b.re, a.re, 1.0e-9 * _f64(n)));
+            try expect(approxEqAbs(f64, b.im, a.im, 1.0e-9 * _f64(n)));
         }
     }
 
@@ -29502,7 +29502,7 @@ test "zn fft: the fast transform against the slow one, and the round trip" {
     defer ta.free(tone);
     const k: usize = 5;
     for (tone, 0..) |*z, i| {
-        const angle: f64 = 6.283185307179586 * float64(k * i) / 64.0;
+        const angle: f64 = 6.283185307179586 * _f64(k * i) / 64.0;
         z.* = .{ .re = @cos(angle), .im = 0 };
     }
     try fft(f64, tone, -1);
@@ -29565,12 +29565,12 @@ test "zn rfft and convolution: against the full transform, and against each othe
         try rfft(f64, half, real, scratch);
 
         for (half, 0..) |z, k| {
-            try expect(approxEqAbs(f64, full_local[k].re, z.re, 1.0e-9 * float64(n)));
-            try expect(approxEqAbs(f64, full_local[k].im, z.im, 1.0e-9 * float64(n)));
+            try expect(approxEqAbs(f64, full_local[k].re, z.re, 1.0e-9 * _f64(n)));
+            try expect(approxEqAbs(f64, full_local[k].im, z.im, 1.0e-9 * _f64(n)));
         }
         // Bin 0 and the Nyquist bin of a real signal are themselves real.
         try expect(approxEqAbs(f64, 0.0, half[0].im, 1.0e-9));
-        try expect(approxEqAbs(f64, 0.0, half[n / 2].im, 1.0e-9 * float64(n)));
+        try expect(approxEqAbs(f64, 0.0, half[n / 2].im, 1.0e-9 * _f64(n)));
     }
     const bad: []C = try ta.alloc(C, 4);
     defer ta.free(bad);
@@ -30187,7 +30187,7 @@ test "zn linalg: the general product against the special ones, and the number be
     defer ta.free(hilbert.data);
     for (0..n) |i| {
         for (0..n) |j| {
-            try hilbert.setAt(&.{ i, j }, 1.0 / float64(i + j + 1));
+            try hilbert.setAt(&.{ i, j }, 1.0 / _f64(i + j + 1));
         }
     }
     const condition: f64 = try conditionNumber(f64, u, &sigma, vt, hilbert);
@@ -30473,7 +30473,7 @@ test "zn stats: each against a sample whose answer is known in closed form" {
     const ramp: Tensor(f64) = try .alloc(ta, &.{9});
     defer ta.free(ramp.data);
     for (ramp.data, 0..) |*slot, i| {
-        slot.* = float64(i) + 1;
+        slot.* = _f64(i) + 1;
     }
     var scratch: [16]f64 = @splat(0);
 
@@ -30499,7 +30499,7 @@ test "zn stats: each against a sample whose answer is known in closed form" {
     const many: Tensor(f64) = try .alloc(ta, &.{2001});
     defer ta.free(many.data);
     for (many.data, 0..) |*slot, i| {
-        slot.* = float64(i) / 2000.0;
+        slot.* = _f64(i) / 2000.0;
     }
     try expect(approxEqAbs(f64, -1.2, try kurtosis(f64, many), 1.0e-5));
     // And a normal sample reads near zero, which is the reason three is subtracted at all.
@@ -30702,12 +30702,12 @@ test "zn init and Dense: the variance is the claim, and a deep net trains" {
     const w: Tensor(f64) = try .alloc(a, &.{ fan_in, fan_out });
 
     try initHe(f64, w, ctx.rng.split(0), fan_in);
-    const he_target: f64 = 2.0 / float64(fan_in);
+    const he_target: f64 = 2.0 / _f64(fan_in);
     try expect(approxEqAbs(f64, he_target, try variance(f64, w, .population), he_target * 0.05));
     try expect(approxEqAbs(f64, 0.0, try meanAll(f64, w), 0.01));
 
     try initXavier(f64, w, ctx.rng.split(1), fan_in, fan_out);
-    const limit: f64 = @sqrt(6.0 / float64(fan_in + fan_out));
+    const limit: f64 = @sqrt(6.0 / _f64(fan_in + fan_out));
     const xavier_target: f64 = limit * limit / 3.0;
     try expect(approxEqAbs(
         f64,
@@ -30723,8 +30723,8 @@ test "zn init and Dense: the variance is the claim, and a deep net trains" {
 
     // PyTorch's default: uniform on +/-1/sqrt(fan_in), so variance 1/(3 fan_in) - whatever fan_out is.
     try initFanInUniform(f64, w, ctx.rng.split(6), fan_in);
-    const fan_in_limit: f64 = 1.0 / @sqrt(float64(fan_in));
-    const fan_in_target: f64 = 1.0 / (3.0 * float64(fan_in));
+    const fan_in_limit: f64 = 1.0 / @sqrt(_f64(fan_in));
+    const fan_in_target: f64 = 1.0 / (3.0 * _f64(fan_in));
     try expect(approxEqAbs(
         f64,
         fan_in_target,
@@ -30798,7 +30798,7 @@ test "zn autograd: softmax, layer norm, scale and dropout against a finite diffe
     // rule that forgot the variance term would be visibly wrong.
     for (0..rows) |r| {
         for (0..width) |c| {
-            try x.setAt(&.{ r, c }, (try x.at(&.{ r, c })) * float64(r + 1) * 3.0 + float64(r) * 5.0);
+            try x.setAt(&.{ r, c }, (try x.at(&.{ r, c })) * _f64(r + 1) * 3.0 + _f64(r) * 5.0);
         }
     }
 
@@ -31169,7 +31169,7 @@ test "zn autograd: attention composed from tape operations, checked by finite di
     const v: Var = try graph.matmul(gx, gv);
     const scores: Var = try graph.scale(
         try graph.matmul(q, try graph.transpose(k)),
-        1.0 / @sqrt(float64(width)),
+        1.0 / @sqrt(_f64(width)),
     );
     const weights: Var = try graph.softmaxRows(scores);
     const attended: Var = try graph.matmul(weights, v);
@@ -31360,7 +31360,7 @@ const XorNetwork = struct {
     /// `1 - h^2`.
     fn backward(network: *XorNetwork) Error!void {
         try sub(f64, network.dy, network.y, network.targets);
-        try scale(f64, network.dy, network.dy, 2.0 / float64(samples));
+        try scale(f64, network.dy, network.dy, 2.0 / _f64(samples));
         try matmul(f64, network.dw2, try network.h.transpose(0, 1), network.dy);
         try sumAxis(f64, network.db2, network.dy, 0);
         try matmul(f64, network.dh, network.dy, try network.w2.transpose(0, 1));
@@ -31922,10 +31922,10 @@ test "zn zip: a broadcast along rows takes the row path and gives the walk's val
     const batch: Tensor(f64) = try .alloc(arena, &.{ 3, 5 });
     const bias: Tensor(f64) = try .alloc(arena, &.{ 1, 5 });
     for (batch.data, 0..) |*value, index| {
-        value.* = zm.float64(index) * 0.5 - 2;
+        value.* = zm._f64(index) * 0.5 - 2;
     }
     for (bias.data, 0..) |*value, index| {
-        value.* = 10 * zm.float64(index + 1);
+        value.* = 10 * zm._f64(index + 1);
     }
     const sum: Tensor(f64) = try .alloc(arena, &.{ 3, 5 });
     try add(f64, sum, batch, bias);
@@ -31941,10 +31941,10 @@ test "zn zip: a broadcast along rows takes the row path and gives the walk's val
     const cube: Tensor(f64) = try .alloc(arena, &.{ 2, 3, 4 });
     const line: Tensor(f64) = try .alloc(arena, &.{4});
     for (cube.data, 0..) |*value, index| {
-        value.* = zm.float64(index);
+        value.* = zm._f64(index);
     }
     for (line.data, 0..) |*value, index| {
-        value.* = 100 * zm.float64(index);
+        value.* = 100 * zm._f64(index);
     }
     const cube_sum: Tensor(f64) = try .alloc(arena, &.{ 2, 3, 4 });
     try add(f64, cube_sum, cube, line);
@@ -31954,7 +31954,7 @@ test "zn zip: a broadcast along rows takes the row path and gives the walk's val
     // (3, 5) + (3, 1): broadcast ALONG the last axis - the element walk, the same answer.
     const column: Tensor(f64) = try .alloc(arena, &.{ 3, 1 });
     for (column.data, 0..) |*value, index| {
-        value.* = 1000 * zm.float64(index + 1);
+        value.* = 1000 * zm._f64(index + 1);
     }
     const column_sum: Tensor(f64) = try .alloc(arena, &.{ 3, 5 });
     try add(f64, column_sum, batch, column);
@@ -31976,7 +31976,7 @@ test "zn graph: a backward pass takes its temporaries from the pass's scratch - 
     // Every op whose backward needs a temporary of its own: exp, log, softplus, elu, slice, concat.
     const start: Tensor(f64) = try .alloc(arena, &.{ 2, 4 });
     for (start.data, 0..) |*value, index| {
-        value.* = 0.1 * zm.float64(index) - 0.3;
+        value.* = 0.1 * zm._f64(index) - 0.3;
     }
     const target: Tensor(f64) = try .alloc(arena, &.{ 2, 4 });
     target.fill(0);
@@ -32110,8 +32110,8 @@ test "zn.arena: reset frees the contents and leaves the arena usable" {
     var iteration: usize = 0;
     while (iteration < 8) : (iteration += 1) {
         const buf: []f64 = try s_arena.allocator().alloc(f64, 1024);
-        buf[0] = float64(iteration);
-        try expectEqual(float64(iteration), buf[0]);
+        buf[0] = _f64(iteration);
+        try expectEqual(_f64(iteration), buf[0]);
         _ = s_arena.reset(.retain_capacity);
     }
 }
@@ -32190,9 +32190,9 @@ test "zn flow matching: the straight path's ends, and x-prediction's step landin
     const steps_float: f64 = @floatFromInt(step_count);
     var point: f64 = start_point;
     for (0..step_count) |step| {
-        const step_from: f64 = start_time + (1 - start_time) * float64(step) / steps_float;
+        const step_from: f64 = start_time + (1 - start_time) * _f64(step) / steps_float;
         const is_last: bool = step + 1 == step_count;
-        const next_time: f64 = start_time + (1 - start_time) * float64(step + 1) / steps_float;
+        const next_time: f64 = start_time + (1 - start_time) * _f64(step + 1) / steps_float;
         const step_to: f64 = if (is_last) 1 else next_time;
         point = xPredictionStep(f64, point, target, step_from, step_to);
         const way_done: f64 = (step_to - start_time) / (1 - start_time);
@@ -32258,7 +32258,7 @@ test "zn flowTimeFeatures: half a turn at the lowest frequency, doubling with ea
     // No two times in [0, 1] alike: the lowest pair's cosine falls the whole way, so it alone tells them apart.
     var previous_cosine: f64 = 2;
     for (0..101) |step| {
-        flowTimeFeatures(f64, float64(step) / 100, &features);
+        flowTimeFeatures(f64, _f64(step) / 100, &features);
         try expect(features[1] < previous_cosine);
         previous_cosine = features[1];
     }

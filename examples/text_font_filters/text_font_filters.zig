@@ -36,7 +36,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
 const c = Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const bake_size: i32 = 20; // deliberately SMALL, so magnifying it exposes the filter
 const sample: []const u8 = "Aa1 Bb2";
@@ -107,7 +107,7 @@ fn update(f: *z.Frame, s: *State) void {
         _ = u.slider("drawn size", &s.draw_size, .{ .min = 8, .max = 90 });
         u.text("filter: {s}   magnification: {d:.1}x", .{
             if (s.bilinear) "BILINEAR" else "POINT",
-            s.draw_size / float(bake_size),
+            s.draw_size / _f32(bake_size),
         });
     }
 
@@ -125,7 +125,7 @@ fn update(f: *z.Frame, s: *State) void {
     f.gl.text(
         .{ 20, 370 },
         sample,
-        .{ .size = float(bake_size), .color = c.darkgray, .font = &s.demo_font },
+        .{ .size = _f32(bake_size), .color = c.darkgray, .font = &s.demo_font },
     );
     f.gl.text(
         .{ 20, 396 },

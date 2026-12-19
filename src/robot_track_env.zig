@@ -32,7 +32,7 @@ const dance = @import("robot_dance.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const assertf = zm.assertf;
 
@@ -247,7 +247,7 @@ pub const TrackEnv = struct {
                     outcome.failures += 1;
                 }
                 if (!self.ended_yet[env]) {
-                    outcome.reward += self.fleet.rewards[env] / float(held_steps);
+                    outcome.reward += self.fleet.rewards[env] / _f32(held_steps);
                     outcome.reward_sum += self.fleet.rewards[env];
                     outcome.credited += 1;
                     if (self.fleet.in_aftermath[env]) {
@@ -513,7 +513,7 @@ test "robot_track_env: NStep - full windows, a cut, a stop, against the closed f
     try testing.expectEqual(@as(usize, 3), feeder.feed(&nstep, 7, 4, .stop, &out));
     const stop_returns = [3]f32{ 3, 4, 4 };
     for (out, stop_returns, 0..) |t, r, k| {
-        try testing.expectEqual(5.0 + float(k), t.obs[0]);
+        try testing.expectEqual(5.0 + _f32(k), t.obs[0]);
         try testing.expectEqual(r, t.reward);
         try testing.expectEqual(@as(f32, 0), t.discount);
     }
@@ -532,14 +532,14 @@ test "robot_track_env: NStep - with n = 1, exactly the one-step rows" {
     var feeder: Feeder = .{};
     const ends = [_]EndKind{ .none, .none, .cut, .none, .stop, .none };
     for (ends, 0..) |end, k| {
-        const reward: f32 = 0.1 * float(k + 1) + 0.037;
-        try testing.expectEqual(@as(usize, 1), feeder.feed(&nstep, float(k), reward, end, &out));
+        const reward: f32 = 0.1 * _f32(k + 1) + 0.037;
+        try testing.expectEqual(@as(usize, 1), feeder.feed(&nstep, _f32(k), reward, end, &out));
         const t: Transition = out[0];
         // The return is the reward itself, bit for bit; the discount is gamma (1 - done), bit for bit.
         try testing.expectEqual(reward, t.reward);
         const done: f32 = if (end == .stop) 1.0 else 0.0;
         try testing.expectEqual(gamma * (1.0 - done), t.discount);
-        const expected_next: f32 = if (end == .cut) 99.0 else float(k) + 1.0;
+        const expected_next: f32 = if (end == .cut) 99.0 else _f32(k) + 1.0;
         try testing.expectEqual(expected_next, t.next[0]);
     }
 }

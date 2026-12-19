@@ -22,7 +22,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const ui = z.ui_real;
@@ -68,7 +68,7 @@ fn update(f: *z.Frame, s: *State) void {
     // smooth zoom-out as the new max settles.
     const amp: f32 = @min(1.0 + s.elapsed * 1.5, 10.0);
     for (&s.ys, 0..) |*y, i| {
-        const t: f32 = float(i) * 0.1;
+        const t: f32 = _f32(i) * 0.1;
         y.* = amp * @sin(t + s.elapsed);
     }
 

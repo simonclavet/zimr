@@ -15,7 +15,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const common = @import("example_common");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 
@@ -72,7 +72,7 @@ fn deinit(gpa: Allocator, s: *State) void {
 }
 
 fn buttonRect(button: Button) z.Rectangle {
-    return .{ .x = 16, .y = 52 + float(@backingInt(button)) * 56, .width = 300, .height = 44 };
+    return .{ .x = 16, .y = 52 + _f32(@backingInt(button)) * 56, .width = 300, .height = 44 };
 }
 
 fn isInside(rect: z.Rectangle, point: Vec2) bool {
@@ -122,7 +122,7 @@ fn update(f: *z.Frame, s: *State) void {
         const label: []const u8 = labelOf(button, s, is_fullscreen);
         f.gl.text(.{ rect.x + 14, rect.y + 13 }, label, .{ .size = 18, .color = text_color, .font = &s.font });
     }
-    const status_top: f32 = 52 + float(std.enums.values(Button).len) * 56 + 12;
+    const status_top: f32 = 52 + _f32(std.enums.values(Button).len) * 56 + 12;
     const fullscreen_text: []const u8 = if (is_fullscreen) "fullscreen: yes" else "fullscreen: no";
     const awake_text: []const u8 = if (s.is_keeping_awake) "screen kept awake: yes" else "screen kept awake: no";
     f.gl.text(.{ 16, status_top }, fullscreen_text, .{ .size = 16, .color = dim_color, .font = &s.font });

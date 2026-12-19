@@ -6,9 +6,10 @@ const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
+const _usize = zm._usize;
 
 const bunny_png = @embedFile("raybunny.png");
 const max_bunnies: usize = 50000;
@@ -38,7 +39,7 @@ fn uploadPng(gpa: Allocator, gl: *z.WgpuGl, png: []const u8) !z.WgpuTexture {
     const img: z.Image = try z.loadImageFromMemory(gpa, png);
     const tex: z.WgpuTexture = z.loadTextureFromImage(gl, img);
     if (img.data) |d| {
-        const n: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height)) * 4;
+        const n: usize = _usize(img.width) * _usize(img.height) * 4;
         gpa.free(@as([*]u8, @ptrCast(d))[0..n]);
     }
     return tex;
@@ -72,8 +73,8 @@ fn update(f: *z.Frame, s: *State) void {
     const rnd: Random = s.rng.random();
     const w: f32 = f.window.widthf();
     const h: f32 = f.window.heightf();
-    const bw: f32 = float(s.tex.width);
-    const bh: f32 = float(s.tex.height);
+    const bw: f32 = _f32(s.tex.width);
+    const bh: f32 = _f32(s.tex.height);
 
     if (z.isMouseButtonDown(f.input, .left)) {
         const mp: Vec2 = z.getMousePosition(f.input);

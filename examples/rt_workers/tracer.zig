@@ -25,7 +25,7 @@ const zm = @import("zm");
 
 const Allocator = std.mem.Allocator;
 const Writer = Io.Writer;
-const float = zm.float;
+const _f32 = zm._f32;
 const dot = zm.dot;
 const normalize = zm.normalize;
 const clamp = zm.clamp;
@@ -113,11 +113,11 @@ const Rng = struct {
         return x;
     }
 
-    /// [0, 1). Named `unit`, not `float`: `zm.float` is a reserved math word and shadowing
-    /// it inside a kernel is exactly the kind of quiet confusion the linter exists to stop.
+    /// [0, 1). Named `unit` for its range, the unit interval, which is what a caller needs to know -
+    /// a name like `float` would say only its type.
     fn unit(self: *Rng) f32 {
         const bits: u32 = self.next() >> 8; // 24 bits of mantissa
-        return float(bits) / 16777216.0;
+        return _f32(bits) / 16777216.0;
     }
 
     fn inUnitSphere(self: *Rng) Vec3 {
@@ -257,10 +257,10 @@ pub fn traceTile(
     }
     const spheres: []const Sphere = @alignCast(std.mem.bytesAsSlice(Sphere, payload[0..want]));
 
-    const fw: f32 = float(hdr.w);
-    const fh: f32 = float(hdr.h);
+    const fw: f32 = _f32(hdr.w);
+    const fh: f32 = _f32(hdr.h);
     const aspect: f32 = fw / fh;
-    const inv_samples: f32 = 1.0 / float(hdr.samples);
+    const inv_samples: f32 = 1.0 / _f32(hdr.samples);
 
     const eye: Vec3 = .{ hdr.ex, hdr.ey, hdr.ez };
     const right: Vec3 = .{ hdr.rx, hdr.ry, hdr.rz };
@@ -278,8 +278,8 @@ pub fn traceTile(
             var col: Vec3 = .{ 0.0, 0.0, 0.0 };
             var s: u32 = 0;
             while (s < hdr.samples) : (s += 1) {
-                const u: f32 = (float(x) + rng.unit()) / fw;
-                const v: f32 = (float(y) + rng.unit()) / fh;
+                const u: f32 = (_f32(x) + rng.unit()) / fw;
+                const v: f32 = (_f32(y) + rng.unit()) / fh;
                 const sx: f32 = (u * 2.0 - 1.0) * aspect;
                 const sy: f32 = -(v * 2.0 - 1.0);
                 const ray: Vec3 = right * splat3(sx) +

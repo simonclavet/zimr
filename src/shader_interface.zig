@@ -40,6 +40,7 @@ const std = @import("std");
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
+const _u32 = zm._u32;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const indexOf = std.mem.indexOf;
@@ -419,7 +420,7 @@ pub fn solveStorageSlots(comptime SchemaT: type) [storageFieldCount(SchemaT)]Sto
         const base: u32 = if (@hasDecl(SchemaT, "Ubo")) 1 else 0;
         var slots: [info.field_types.len]StorageSlot = undefined;
         for (0..info.field_types.len) |i| {
-            slots[i] = .{ .group = group, .binding = base + @as(u32, @intCast(i)) };
+            slots[i] = .{ .group = group, .binding = base + _u32(i) };
         }
         break :blk slots;
     };

@@ -13,7 +13,7 @@
 const std = @import("std");
 const zimrphysics = @import("../zimrphysics.zig");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 
 const vec = zm.vec;
 const Vec = zm.Vec;
@@ -61,7 +61,7 @@ test "stack scene: boxes rest without interpenetrating" {
         const angle: f32 = if (i % 2 == 0) 0.0 else pi * 0.5;
         ids[i] = try world.createBody(.{
             .shape = box,
-            .position = vec(0, 0.55 + float(i) * 0.92, 0),
+            .position = vec(0, 0.55 + _f32(i) * 0.92, 0),
             .rotation = quatFromAxisAngle(vec(0, 1, 0), angle),
             .motion_type = .dynamic,
             .friction = 0.8,
@@ -104,8 +104,8 @@ test "stack scene: boxes rest without interpenetrating" {
     var k: u32 = 0;
     while (k < n_boxes) : (k += 1) {
         const y: f32 = world.bodies.data[ids[k].index()].com_pos[1];
-        const expected: f32 = 0.45 + float(k) * 0.9;
-        const tol: f32 = 0.05 + float(k) * 1.5 * slop;
+        const expected: f32 = 0.45 + _f32(k) * 0.9;
+        const tol: f32 = 0.05 + _f32(k) * 1.5 * slop;
         try expect(@abs(y - expected) < tol);
     }
 }
@@ -138,7 +138,7 @@ test "hanging chain: off-COM rope links hold a heavy bob" {
     var prev_y: f32 = top_y;
     var i: u32 = 0;
     while (i < m) : (i += 1) {
-        const cy: f32 = top_y - gap * float(i + 1);
+        const cy: f32 = top_y - gap * _f32(i + 1);
         ids[i] = try world.createBody(.{
             .shape = link,
             .position = vec(0, cy, 0),

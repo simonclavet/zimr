@@ -15,13 +15,13 @@ const Allocator = std.mem.Allocator;
 const testing_allocator = std.testing.allocator;
 const zm = @import("zm");
 const turnsFromRad = zm.turnsFromRad;
-const float = zm.float;
+const _f32 = zm._f32;
 const ceilPowerOfTwo = zm.ceilPowerOfTwo;
 const clamp = zm.clamp;
 const floatMax = zm.floatMax;
 const floori = zm.floori;
 const hypot = zm.hypot;
-const int = zm.int;
+const trunci = zm.trunci;
 const lerp = zm.lerp;
 const maxInt = zm.maxInt;
 const pi = zm.pi;
@@ -34,6 +34,10 @@ const requireGl = types.requireGl;
 const errors = @import("errors.zig");
 
 const Color = zm.Color;
+const _i32 = zm._i32;
+const _i64 = zm._i64;
+const _isize = zm._isize;
+const _usize = zm._usize;
 pub const colorFromHSV = types.colorFromHSV;
 pub const Image = types.Image;
 const Rng = @import("runtime.zig").effects.rng.Rng;
@@ -183,10 +187,10 @@ fn perlin2(x: f32, y: f32) f32 {
     const u: f32 = perlinFade(xf);
     const v: f32 = perlinFade(yf);
 
-    const aa: u8 = perlin_perm[@as(usize, @intCast(perlin_perm[@intCast(xi)])) + @as(usize, @intCast(yi))];
-    const ab: u8 = perlin_perm[@as(usize, @intCast(perlin_perm[@intCast(xi)])) + @as(usize, @intCast(yi)) + 1];
-    const ba: u8 = perlin_perm[@as(usize, @intCast(perlin_perm[@intCast(xi + 1)])) + @as(usize, @intCast(yi))];
-    const bb: u8 = perlin_perm[@as(usize, @intCast(perlin_perm[@intCast(xi + 1)])) + @as(usize, @intCast(yi)) + 1];
+    const aa: u8 = perlin_perm[_usize(perlin_perm[@intCast(xi)]) + _usize(yi)];
+    const ab: u8 = perlin_perm[_usize(perlin_perm[@intCast(xi)]) + _usize(yi) + 1];
+    const ba: u8 = perlin_perm[_usize(perlin_perm[@intCast(xi + 1)]) + _usize(yi)];
+    const bb: u8 = perlin_perm[_usize(perlin_perm[@intCast(xi + 1)]) + _usize(yi) + 1];
 
     const lerp_a: f32 = lerp(grad2(aa, xf, yf), grad2(ba, xf - 1, yf), u);
     const lerp_b: f32 = lerp(grad2(ab, xf, yf - 1), grad2(bb, xf - 1, yf - 1), u);
@@ -212,10 +216,10 @@ pub fn genImagePerlinNoise(
     errdefer gpa.free(pixels);
     for (0..h) |iy| {
         for (0..w) |ix| {
-            const sx: f32 = (float(@as(i32, @intCast(ix)) + offset_x) /
-                float(width)) * scale;
-            const sy: f32 = (float(@as(i32, @intCast(iy)) + offset_y) /
-                float(height)) * scale;
+            const sx: f32 = (_f32(_i32(ix) + offset_x) /
+                _f32(width)) * scale;
+            const sy: f32 = (_f32(_i32(iy) + offset_y) /
+                _f32(height)) * scale;
             const n: f32 = perlin2(sx, sy);
             const v: u8 = @round(clamp((n * 0.5 + 0.5) * 255.0, 0.0, 255.0));
             pixels[iy * w + ix] = .{ .r = v, .g = v, .b = v, .a = 255 };
@@ -253,25 +257,25 @@ pub fn genImageCellular(
     const w: usize = @intCast(width);
     const h: usize = @intCast(height);
     const ts: i32 = tile_size;
-    const ts_f: f32 = float(tile_size);
+    const ts_f: f32 = _f32(tile_size);
     const pixels: []Color = try gpa.alloc(Color, w * h);
     errdefer gpa.free(pixels);
 
-    const cells_x: usize = (@as(usize, @intCast(width)) + @as(usize, @intCast(tile_size)) - 1) /
-        @as(usize, @intCast(tile_size)) + 1;
-    const cells_y: usize = (@as(usize, @intCast(height)) + @as(usize, @intCast(tile_size)) - 1) /
-        @as(usize, @intCast(tile_size)) + 1;
+    const cells_x: usize = (_usize(width) + _usize(tile_size) - 1) /
+        _usize(tile_size) + 1;
+    const cells_y: usize = (_usize(height) + _usize(tile_size) - 1) /
+        _usize(tile_size) + 1;
     const seeds: []Vec2 = try gpa.alloc(Vec2, cells_x * cells_y);
     defer gpa.free(seeds);
     for (0..cells_y) |cy| {
         for (0..cells_x) |cx| {
             const h1: u32 = hash2(@intCast(cx), @intCast(cy), 0);
             const h2: u32 = hash2(@intCast(cx), @intCast(cy), 1);
-            const fx: f32 = float(h1 & 0xFFFFFF) / @as(f32, 0x1000000);
-            const fy: f32 = float(h2 & 0xFFFFFF) / @as(f32, 0x1000000);
+            const fx: f32 = _f32(h1 & 0xFFFFFF) / @as(f32, 0x1000000);
+            const fy: f32 = _f32(h2 & 0xFFFFFF) / @as(f32, 0x1000000);
             seeds[cy * cells_x + cx] = .{
-                (float(@as(i32, @intCast(cx)) * ts)) + fx * ts_f,
-                (float(@as(i32, @intCast(cy)) * ts)) + fy * ts_f,
+                (_f32(_i32(cx) * ts)) + fx * ts_f,
+                (_f32(_i32(cy) * ts)) + fy * ts_f,
             };
         }
     }
@@ -279,15 +283,15 @@ pub fn genImageCellular(
     const norm: f32 = ts_f * sqrt(2.0);
     for (0..h) |iy| {
         for (0..w) |ix| {
-            const px: f32 = float(ix);
-            const py: f32 = float(iy);
-            const cell_x: i32 = @divTrunc(@as(i32, @intCast(ix)), ts);
-            const cell_y: i32 = @divTrunc(@as(i32, @intCast(iy)), ts);
+            const px: f32 = _f32(ix);
+            const py: f32 = _f32(iy);
+            const cell_x: i32 = @divTrunc(_i32(ix), ts);
+            const cell_y: i32 = @divTrunc(_i32(iy), ts);
             var min_d2: f32 = floatMax(f32);
             for (0..3) |dj| {
-                const dy: i32 = @as(i32, @intCast(dj)) - 1;
+                const dy: i32 = _i32(dj) - 1;
                 for (0..3) |di| {
-                    const dx: i32 = @as(i32, @intCast(di)) - 1;
+                    const dx: i32 = _i32(di) - 1;
                     const ncx: i32 = cell_x + dx;
                     const ncy: i32 = cell_y + dy;
                     if (ncx < 0 or ncy < 0) {
@@ -403,10 +407,10 @@ fn edtCompare(
     ox: i32,
     oy: i32,
 ) void {
-    if (nx < 0 or ny < 0 or nx >= @as(i64, @intCast(w)) or ny >= @as(i64, @intCast(h))) {
+    if (nx < 0 or ny < 0 or nx >= _i64(w) or ny >= _i64(h)) {
         return;
     }
-    const ni: usize = @intCast(ny * @as(i64, @intCast(w)) + nx);
+    const ni: usize = @intCast(ny * _i64(w) + nx);
     const cand: EdtPt = .{ .dx = grid[ni].dx + ox, .dy = grid[ni].dy + oy };
     if (edtDist2(cand) < edtDist2(grid[i])) {
         grid[i] = cand;
@@ -429,18 +433,18 @@ fn edt8(grid: []EdtPt, w: usize, h: usize) void {
             edtCompare(grid, w, h, i, xi - 1, yi - 1, 1, 1);
             edtCompare(grid, w, h, i, xi + 1, yi - 1, -1, 1);
         }
-        var xr: isize = @as(isize, @intCast(w)) - 2;
+        var xr: isize = _isize(w) - 2;
         while (xr >= 0) : (xr -= 1) {
             const x2: usize = @intCast(xr);
             const i: usize = y * w + x2;
-            edtCompare(grid, w, h, i, @as(i64, @intCast(x2)) + 1, @intCast(y), 1, 0);
+            edtCompare(grid, w, h, i, _i64(x2) + 1, @intCast(y), 1, 0);
         }
     }
     // Backward pass.
-    var yb: isize = @as(isize, @intCast(h)) - 1;
+    var yb: isize = _isize(h) - 1;
     while (yb >= 0) : (yb -= 1) {
         const y2: usize = @intCast(yb);
-        var xb: isize = @as(isize, @intCast(w)) - 1;
+        var xb: isize = _isize(w) - 1;
         while (xb >= 0) : (xb -= 1) {
             const x2: usize = @intCast(xb);
             const i: usize = y2 * w + x2;
@@ -454,7 +458,7 @@ fn edt8(grid: []EdtPt, w: usize, h: usize) void {
         var xf: usize = 1;
         while (xf < w) : (xf += 1) {
             const i: usize = y2 * w + xf;
-            edtCompare(grid, w, h, i, @as(i64, @intCast(xf)) - 1, @intCast(y2), 1, 0);
+            edtCompare(grid, w, h, i, _i64(xf) - 1, @intCast(y2), 1, 0);
         }
     }
 }
@@ -501,7 +505,7 @@ pub fn coverageToSdf(gpa: Allocator, image: Image, spread: f32) !void {
         const inside: bool = cov_u >= 128;
         // distance to the edge = distance to the nearest opposite-region cell.
         const d2: i64 = if (inside) edtDist2(grid_out[i]) else edtDist2(grid_in[i]);
-        const dist: f32 = @sqrt(float(d2));
+        const dist: f32 = @sqrt(_f32(d2));
         var signed: f32 = if (inside) dist else -dist;
         // Anti-aliased sub-texel refinement. The binary 8SSEDT only knows the
         // edge to +/-1 texel - that quantization is what makes magnified curves
@@ -510,7 +514,7 @@ pub fn coverageToSdf(gpa: Allocator, image: Image, spread: f32) !void {
         // or beside the boundary, trust that sub-texel value instead of the
         // integer distance; farther texels keep the propagated distance.
         if (dist <= 1.5) {
-            const cov: f32 = float(cov_u) / 255.0;
+            const cov: f32 = _f32(cov_u) / 255.0;
             signed = (cov - 0.5) * 2.0;
         }
         const norm: f32 = 0.5 + signed / (2.0 * spread_safe);
@@ -654,7 +658,7 @@ pub fn segmentSpriteFont(
             }
             var cw: usize = 0;
             while (xp + cw < w and !spriteFontKeyMatch(data, band_y * w + xp + cw, key)) : (cw += 1) {}
-            out_vals[count] = first_char + @as(i32, @intCast(count));
+            out_vals[count] = first_char + _i32(count);
             out_recs[count] = .{
                 .x = @floatFromInt(xp),
                 .y = @floatFromInt(band_y),
@@ -752,10 +756,10 @@ fn imageAlphaPremultiply(image: *Image) void {
     const data: [*]u8 = @ptrCast(image.data.?);
     const n: usize = imagePixelCount(image);
     for (0..n) |i| {
-        const a = float(data[i * 4 + 3]) / 255.0;
-        data[i * 4 + 0] = @round(float(data[i * 4 + 0]) * a);
-        data[i * 4 + 1] = @round(float(data[i * 4 + 1]) * a);
-        data[i * 4 + 2] = @round(float(data[i * 4 + 2]) * a);
+        const a = _f32(data[i * 4 + 3]) / 255.0;
+        data[i * 4 + 0] = @round(_f32(data[i * 4 + 0]) * a);
+        data[i * 4 + 1] = @round(_f32(data[i * 4 + 1]) * a);
+        data[i * 4 + 2] = @round(_f32(data[i * 4 + 2]) * a);
     }
 }
 
@@ -861,7 +865,7 @@ pub fn imageBlurGaussian(
 
             var k: i32 = 0;
             while (k < bs and k < image.width) : (k += 1) {
-                const idx = (r_off + @as(usize, @intCast(k))) * 4;
+                const idx = (r_off + _usize(k)) * 4;
                 avg_r += buf1[idx + 0];
                 avg_g += buf1[idx + 1];
                 avg_b += buf1[idx + 2];
@@ -871,7 +875,7 @@ pub fn imageBlurGaussian(
             for (0..@intCast(image.width)) |xu| {
                 const x: i32 = @intCast(xu);
                 if (x - bs - 1 >= 0) {
-                    const idx = (r_off + @as(usize, @intCast(x - bs - 1))) * 4;
+                    const idx = (r_off + _usize(x - bs - 1)) * 4;
                     avg_r -= buf1[idx + 0];
                     avg_g -= buf1[idx + 1];
                     avg_b -= buf1[idx + 2];
@@ -879,15 +883,15 @@ pub fn imageBlurGaussian(
                     conv_size -= 1;
                 }
                 if (x + bs < image.width) {
-                    const idx = (r_off + @as(usize, @intCast(x + bs))) * 4;
+                    const idx = (r_off + _usize(x + bs)) * 4;
                     avg_r += buf1[idx + 0];
                     avg_g += buf1[idx + 1];
                     avg_b += buf1[idx + 2];
                     avg_a += buf1[idx + 3];
                     conv_size += 1;
                 }
-                const cs_f: f32 = float(conv_size);
-                const idx = (r_off + @as(usize, @intCast(x))) * 4;
+                const cs_f: f32 = _f32(conv_size);
+                const idx = (r_off + _usize(x)) * 4;
                 buf2[idx + 0] = avg_r / cs_f;
                 buf2[idx + 1] = avg_g / cs_f;
                 buf2[idx + 2] = avg_b / cs_f;
@@ -906,7 +910,7 @@ pub fn imageBlurGaussian(
 
             var k: i32 = 0;
             while (k < bs and k < image.height) : (k += 1) {
-                const idx = (@as(usize, @intCast(k)) * w + @as(usize, @intCast(col))) * 4;
+                const idx = (_usize(k) * w + _usize(col)) * 4;
                 avg_r += buf2[idx + 0];
                 avg_g += buf2[idx + 1];
                 avg_b += buf2[idx + 2];
@@ -916,7 +920,7 @@ pub fn imageBlurGaussian(
             for (0..@intCast(image.height)) |yu| {
                 const y: i32 = @intCast(yu);
                 if (y - bs - 1 >= 0) {
-                    const idx = (@as(usize, @intCast(y - bs - 1)) * w + @as(usize, @intCast(col))) * 4;
+                    const idx = (_usize(y - bs - 1) * w + _usize(col)) * 4;
                     avg_r -= buf2[idx + 0];
                     avg_g -= buf2[idx + 1];
                     avg_b -= buf2[idx + 2];
@@ -924,15 +928,15 @@ pub fn imageBlurGaussian(
                     conv_size -= 1;
                 }
                 if (y + bs < image.height) {
-                    const idx = (@as(usize, @intCast(y + bs)) * w + @as(usize, @intCast(col))) * 4;
+                    const idx = (_usize(y + bs) * w + _usize(col)) * 4;
                     avg_r += buf2[idx + 0];
                     avg_g += buf2[idx + 1];
                     avg_b += buf2[idx + 2];
                     avg_a += buf2[idx + 3];
                     conv_size += 1;
                 }
-                const cs_f: f32 = float(conv_size);
-                const idx = (@as(usize, @intCast(y)) * w + @as(usize, @intCast(col))) * 4;
+                const cs_f: f32 = _f32(conv_size);
+                const idx = (_usize(y) * w + _usize(col)) * 4;
                 buf1[idx + 0] = avg_r / cs_f;
                 buf1[idx + 1] = avg_g / cs_f;
                 buf1[idx + 2] = avg_b / cs_f;
@@ -991,8 +995,8 @@ test "image: blurGaussian of an opaque disc on transparent stays in u8 range" {
     const px: [*]Color = @ptrCast(@alignCast(img.data.?));
     for (0..n) |y| {
         for (0..n) |x| {
-            const dx: i32 = @as(i32, @intCast(x)) - 32;
-            const dy: i32 = @as(i32, @intCast(y)) - 32;
+            const dx: i32 = _i32(x) - 32;
+            const dy: i32 = _i32(y) - 32;
             if (dx * dx + dy * dy < 8 * 8) {
                 px[y * n + x] = .{ .r = @intCast((x * 7) % 256), .g = @intCast(y * 5 + 3), .b = 201, .a = 255 };
             }
@@ -1013,7 +1017,7 @@ test "image: blurGaussian of an opaque disc on transparent stays in u8 range" {
 test "image: genImageColor fills RGBA8" {
     const img: Image = try genImageColor(testing_allocator, 4, 3, .{ .r = 10, .g = 20, .b = 30, .a = 255 });
     const px: [*]Color = @ptrCast(@alignCast(img.data.?));
-    const n: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height));
+    const n: usize = _usize(img.width) * _usize(img.height);
     defer testing_allocator.free(px[0..n]);
     try expectEqual(@as(i32, 4), img.width);
     try expectEqual(@as(i32, 3), img.height);
@@ -1023,11 +1027,11 @@ test "image: genImageColor fills RGBA8" {
 test "image: perlin noise is deterministic + in range" {
     const a: Image = try genImagePerlinNoise(testing_allocator, 8, 8, 0, 0, 4.0);
     const pa: [*]Color = @ptrCast(@alignCast(a.data.?));
-    const na: usize = @as(usize, @intCast(a.width)) * @as(usize, @intCast(a.height));
+    const na: usize = _usize(a.width) * _usize(a.height);
     defer testing_allocator.free(pa[0..na]);
     const b: Image = try genImagePerlinNoise(testing_allocator, 8, 8, 0, 0, 4.0);
     const pb: [*]Color = @ptrCast(@alignCast(b.data.?));
-    const nb: usize = @as(usize, @intCast(b.width)) * @as(usize, @intCast(b.height));
+    const nb: usize = _usize(b.width) * _usize(b.height);
     defer testing_allocator.free(pb[0..nb]);
     var i: usize = 0;
     while (i < 64) : (i += 1) {
@@ -1071,8 +1075,8 @@ pub fn drawTexturePro(
     }
     var source: Rectangle = source_in;
     var dest: Rectangle = dest_in;
-    const w: f32 = float(texture.width);
-    const h: f32 = float(texture.height);
+    const w: f32 = _f32(texture.width);
+    const h: f32 = _f32(texture.height);
 
     var flip_x: bool = false;
     if (source.width < 0) {
@@ -1171,8 +1175,8 @@ pub fn drawTextureRotated(
     tint: Color,
 ) void {
     requireGl(gl);
-    const w: f32 = float(texture.width);
-    const h: f32 = float(texture.height);
+    const w: f32 = _f32(texture.width);
+    const h: f32 = _f32(texture.height);
     const source: Rectangle = .{ .x = 0, .y = 0, .width = w, .height = h };
     const dest: Rectangle = .{ .x = position[0], .y = position[1], .width = w * scale, .height = h * scale };
     drawTexturePro(gl, texture, source, dest, .{ 0, 0 }, rotation_rad, tint);
@@ -1286,9 +1290,9 @@ pub fn colorBrightness(color: Color, factor_in: f32) Color {
     if (factor < -1.0) {
         factor = -1.0;
     }
-    var r = float(color.r);
-    var g = float(color.g);
-    var b = float(color.b);
+    var r = _f32(color.r);
+    var g = _f32(color.g);
+    var b = _f32(color.b);
     if (factor < 0) {
         const f: f32 = 1.0 + factor;
         r *= f;
@@ -1316,7 +1320,7 @@ pub fn colorContrast(color: Color, contrast_in: f32) Color {
 
     const adjustChannel = struct {
         fn go(channel: u8, c: f32) u8 {
-            var p = float(channel) / 255.0;
+            var p = _f32(channel) / 255.0;
             p -= 0.5;
             p *= c;
             p += 0.5;
@@ -1493,15 +1497,15 @@ pub fn imageDrawPixel(
     switch (dst.pixelFormat()) {
         .uncompressed_grayscale => {
             // Luma weights = 0.299 R + 0.587 G + 0.114 B
-            const r = float(color.r) / 255.0;
-            const g = float(color.g) / 255.0;
-            const b = float(color.b) / 255.0;
+            const r = _f32(color.r) / 255.0;
+            const g = _f32(color.g) / 255.0;
+            const b = _f32(color.b) / 255.0;
             data[idx] = @trunc((r * 0.299 + g * 0.587 + b * 0.114) * 255.0);
         },
         .uncompressed_gray_alpha => {
-            const r = float(color.r) / 255.0;
-            const g = float(color.g) / 255.0;
-            const b = float(color.b) / 255.0;
+            const r = _f32(color.r) / 255.0;
+            const g = _f32(color.g) / 255.0;
+            const b = _f32(color.b) / 255.0;
             data[idx * 2 + 0] = @trunc((r * 0.299 + g * 0.587 + b * 0.114) * 255.0);
             data[idx * 2 + 1] = color.a;
         },
@@ -1594,8 +1598,8 @@ pub fn imageDrawLineThick(
     const y1: i32 = @round(start[1]);
     const x2: i32 = @round(end[0]);
     const y2: i32 = @round(end[1]);
-    const dx: f32 = float(x2 - x1);
-    const dy: f32 = float(y2 - y1);
+    const dx: f32 = _f32(x2 - x1);
+    const dy: f32 = _f32(y2 - y1);
     if (dx != 0 and @abs(dy / dx) < 1) {
         // Horizontal-dominant: stack lines vertically.
         const wy: i32 = thick - 1;
@@ -1647,8 +1651,8 @@ pub fn imageDrawRectangleRec(
     if (rec.height < 0) {
         rec.height = 0;
     }
-    const fw = float(dst.width);
-    const fh = float(dst.height);
+    const fw = _f32(dst.width);
+    const fh = _f32(dst.height);
     if ((rec.x + rec.width) >= fw) {
         rec.width = fw - rec.x;
     }
@@ -1661,7 +1665,7 @@ pub fn imageDrawRectangleRec(
     const h: i32 = @trunc(rec.height);
     for (0..@intCast(h)) |yu| {
         for (0..@intCast(w)) |xu| {
-            imageDrawPixel(dst, x0 + @as(i32, @intCast(xu)), y0 + @as(i32, @intCast(yu)), color);
+            imageDrawPixel(dst, x0 + _i32(xu), y0 + _i32(yu), color);
         }
     }
 }
@@ -1709,7 +1713,7 @@ pub fn imageDrawRectangleLines(
     thick: i32,
     color: Color,
 ) void {
-    const t = float(thick);
+    const t = _f32(thick);
     imageDrawRectangleRec(dst, .{ .x = rec.x, .y = rec.y, .width = rec.width, .height = t }, color);
     imageDrawRectangleRec(
         dst,
@@ -1942,8 +1946,8 @@ pub fn imageDraw(
         src_rec.height += src_rec.y;
         src_rec.y = 0;
     }
-    const src_w_f: f32 = float(src.width);
-    const src_h_f: f32 = float(src.height);
+    const src_w_f: f32 = _f32(src.width);
+    const src_h_f: f32 = _f32(src.height);
     if (src_rec.x + src_rec.width > src_w_f) {
         src_rec.width = src_w_f - src_rec.x;
     }
@@ -1971,8 +1975,8 @@ pub fn imageDraw(
         dst_rec.height += dst_rec.y;
         dst_rec.y = 0;
     }
-    const dst_w_f: f32 = float(dst.width);
-    const dst_h_f: f32 = float(dst.height);
+    const dst_w_f: f32 = _f32(dst.width);
+    const dst_h_f: f32 = _f32(dst.height);
     if (dst_rec.x + dst_rec.width > dst_w_f) {
         dst_rec.width = dst_w_f - dst_rec.x;
     }
@@ -2012,12 +2016,12 @@ pub fn imageDraw(
 
     for (@intCast(dy0)..@intCast(dy_end)) |dyu| {
         const dy: i32 = @intCast(dyu);
-        const t_y = (float(dy) - dst_rec.y) / dst_rec.height;
+        const t_y = (_f32(dy) - dst_rec.y) / dst_rec.height;
         const sy_f: f32 = src_rec.y + t_y * src_rec.height;
 
         for (@intCast(dx0)..@intCast(dx_end)) |dxu| {
             const dx: i32 = @intCast(dxu);
-            const t_x = (float(dx) - dst_rec.x) / dst_rec.width;
+            const t_x = (_f32(dx) - dst_rec.x) / dst_rec.width;
             const sx_f: f32 = src_rec.x + t_x * src_rec.width;
 
             var src_color: Color = undefined;
@@ -2029,13 +2033,13 @@ pub fn imageDraw(
                 var count: u32 = 0;
                 const by_end: f32 = sy_f + src_per_dst_y;
                 var by: i32 = @trunc(sy_f);
-                while (float(by) < by_end) : (by += 1) {
+                while (_f32(by) < by_end) : (by += 1) {
                     const bx_end: f32 = sx_f + src_per_dst_x;
                     var bx: i32 = @trunc(sx_f);
-                    while (float(bx) < bx_end) : (bx += 1) {
+                    while (_f32(bx) < bx_end) : (bx += 1) {
                         const bxc: i32 = clamp(bx, 0, src.width - 1);
                         const byc: i32 = clamp(by, 0, src.height - 1);
-                        const bidx: usize = @as(usize, @intCast(byc * src.width + bxc)) * src_bpp;
+                        const bidx: usize = _usize(byc * src.width + bxc) * src_bpp;
                         const bcol = getPixelColor(
                             @constCast(@as(*const anyopaque, @ptrCast(&src_data[bidx]))),
                             src.format,
@@ -2059,7 +2063,7 @@ pub fn imageDraw(
             } else {
                 const sxc: i32 = clamp(floori(i32, sx_f), 0, src.width - 1);
                 const syc: i32 = clamp(floori(i32, sy_f), 0, src.height - 1);
-                const src_byte_off: usize = @as(usize, @intCast(syc * src.width + sxc)) * src_bpp;
+                const src_byte_off: usize = _usize(syc * src.width + sxc) * src_bpp;
                 src_color = getPixelColor(
                     @constCast(@as(*const anyopaque, @ptrCast(&src_data[src_byte_off]))),
                     src.format,
@@ -2130,9 +2134,9 @@ pub fn imageColorGrayscale(image: *Image) void {
     const data: [*]u8 = @ptrCast(image.data.?);
     const n: usize = imagePixelCount(image);
     for (0..n) |i| {
-        const r = float(data[i * 4 + 0]) / 255.0;
-        const g = float(data[i * 4 + 1]) / 255.0;
-        const b = float(data[i * 4 + 2]) / 255.0;
+        const r = _f32(data[i * 4 + 0]) / 255.0;
+        const g = _f32(data[i * 4 + 1]) / 255.0;
+        const b = _f32(data[i * 4 + 2]) / 255.0;
         const gray: u8 = @round((r * 0.299 + g * 0.587 + b * 0.114) * 255.0);
         data[i * 4 + 0] = gray;
         data[i * 4 + 1] = gray;
@@ -2293,8 +2297,8 @@ pub fn imageCrop(
         crop.y = 0;
     }
     // Clamp right/bottom edges inside the image.
-    const iw: f32 = float(image.width);
-    const ih: f32 = float(image.height);
+    const iw: f32 = _f32(image.width);
+    const ih: f32 = _f32(image.height);
     if (crop.x + crop.width > iw) {
         crop.width = iw - crop.x;
     }
@@ -2407,12 +2411,12 @@ pub fn imageKernelConvolution(
     }
     // Kernel must be square (s x s) with odd s >= 1.  Equivalently,
     // `kernel.len` is an odd perfect square.
-    const kernel_size_f: f32 = @sqrt(float(kernel.len));
+    const kernel_size_f: f32 = @sqrt(_f32(kernel.len));
     const kernelSize: i32 = @trunc(kernel_size_f);
     if (kernelSize < 1 or @mod(kernelSize, 2) != 1) {
         return;
     }
-    if (@as(usize, @intCast(kernelSize * kernelSize)) != kernel.len) {
+    if (_usize(kernelSize * kernelSize) != kernel.len) {
         return;
     }
 
@@ -2437,9 +2441,9 @@ pub fn imageKernelConvolution(
             // Iterate the kernel rows/cols by index, then derive the
             // signed offset (`kx`/`ky` in [-half, +half]) from it.
             for (0..ks) |krow| {
-                const ky: i32 = @as(i32, @intCast(krow)) - half;
+                const ky: i32 = _i32(krow) - half;
                 for (0..ks) |kcol| {
-                    const kx: i32 = @as(i32, @intCast(kcol)) - half;
+                    const kx: i32 = _i32(kcol) - half;
                     // Clamp sample position to image bounds.
                     var sx: i32 = x + kx;
                     var sy: i32 = y + ky;
@@ -2458,10 +2462,10 @@ pub fn imageKernelConvolution(
 
                     const c: Color = getImageColor(image.*, sx, sy);
                     const weight: f32 = kernel[krow * ks + kcol];
-                    acc_r += float(c.r) * weight;
-                    acc_g += float(c.g) * weight;
-                    acc_b += float(c.b) * weight;
-                    acc_a += float(c.a) * weight;
+                    acc_r += _f32(c.r) * weight;
+                    acc_g += _f32(c.g) * weight;
+                    acc_b += _f32(c.b) * weight;
+                    acc_a += _f32(c.a) * weight;
                 }
             }
 
@@ -2520,9 +2524,9 @@ pub fn imageDither(
         fbuf[i * 4 + 3] = @floatFromInt(data[i * 4 + 3]);
     }
 
-    const r_levels: f32 = float((@as(i32, 1) << @intCast(rBpp)) - 1);
-    const g_levels: f32 = float((@as(i32, 1) << @intCast(gBpp)) - 1);
-    const b_levels: f32 = float((@as(i32, 1) << @intCast(bBpp)) - 1);
+    const r_levels: f32 = _f32((@as(i32, 1) << @intCast(rBpp)) - 1);
+    const g_levels: f32 = _f32((@as(i32, 1) << @intCast(gBpp)) - 1);
+    const b_levels: f32 = _f32((@as(i32, 1) << @intCast(bBpp)) - 1);
     const a_levels: f32 = if (aBpp == 0) 1.0 else @floatFromInt((@as(i32, 1) << @intCast(aBpp)) - 1);
 
     for (0..h) |y| {
@@ -2656,39 +2660,39 @@ pub fn setPixelColor(
     const dst: [*]u8 = @ptrCast(dstPtr);
     switch (@as(types.PixelFormat, @fromBackingInt(@intCast(format)))) {
         .uncompressed_grayscale => {
-            const r = float(color.r) / 255.0;
-            const g = float(color.g) / 255.0;
-            const b = float(color.b) / 255.0;
+            const r = _f32(color.r) / 255.0;
+            const g = _f32(color.g) / 255.0;
+            const b = _f32(color.b) / 255.0;
             dst[0] = @trunc((r * 0.299 + g * 0.587 + b * 0.114) * 255.0);
         },
         .uncompressed_gray_alpha => {
-            const r = float(color.r) / 255.0;
-            const g = float(color.g) / 255.0;
-            const b = float(color.b) / 255.0;
+            const r = _f32(color.r) / 255.0;
+            const g = _f32(color.g) / 255.0;
+            const b = _f32(color.b) / 255.0;
             dst[0] = @trunc((r * 0.299 + g * 0.587 + b * 0.114) * 255.0);
             dst[1] = color.a;
         },
         .uncompressed_r5g6b5 => {
             const p: *u16 = @ptrCast(@alignCast(dstPtr));
-            const r = roundi(u16, float(color.r) / 255.0 * 31.0);
-            const g = roundi(u16, float(color.g) / 255.0 * 63.0);
-            const b = roundi(u16, float(color.b) / 255.0 * 31.0);
+            const r = roundi(u16, _f32(color.r) / 255.0 * 31.0);
+            const g = roundi(u16, _f32(color.g) / 255.0 * 63.0);
+            const b = roundi(u16, _f32(color.b) / 255.0 * 31.0);
             p.* = (r << 11) | (g << 5) | b;
         },
         .uncompressed_r5g5b5a1 => {
             const p: *u16 = @ptrCast(@alignCast(dstPtr));
-            const r = roundi(u16, float(color.r) / 255.0 * 31.0);
-            const g = roundi(u16, float(color.g) / 255.0 * 31.0);
-            const b = roundi(u16, float(color.b) / 255.0 * 31.0);
+            const r = roundi(u16, _f32(color.r) / 255.0 * 31.0);
+            const g = roundi(u16, _f32(color.g) / 255.0 * 31.0);
+            const b = roundi(u16, _f32(color.b) / 255.0 * 31.0);
             const a: u16 = if (color.a > r5g5b5a1_alpha_threshold) 1 else 0;
             p.* = (r << 11) | (g << 6) | (b << 1) | a;
         },
         .uncompressed_r4g4b4a4 => {
             const p: *u16 = @ptrCast(@alignCast(dstPtr));
-            const r = roundi(u16, float(color.r) / 255.0 * 15.0);
-            const g = roundi(u16, float(color.g) / 255.0 * 15.0);
-            const b = roundi(u16, float(color.b) / 255.0 * 15.0);
-            const a = roundi(u16, float(color.a) / 255.0 * 15.0);
+            const r = roundi(u16, _f32(color.r) / 255.0 * 15.0);
+            const g = roundi(u16, _f32(color.g) / 255.0 * 15.0);
+            const b = roundi(u16, _f32(color.b) / 255.0 * 15.0);
+            const a = roundi(u16, _f32(color.a) / 255.0 * 15.0);
             p.* = (r << 12) | (g << 8) | (b << 4) | a;
         },
         .uncompressed_r8g8b8 => {
@@ -2762,11 +2766,11 @@ pub fn drawTextureNPatch(
         return;
     }
     var info: NPatchInfo = info_in;
-    const w: f32 = float(texture.width);
-    const h: f32 = float(texture.height);
+    const w: f32 = _f32(texture.width);
+    const h: f32 = _f32(texture.height);
 
-    var patch_w: f32 = if (int(i32, dest.width) <= 0) 0 else dest.width;
-    var patch_h: f32 = if (int(i32, dest.height) <= 0) 0 else dest.height;
+    var patch_w: f32 = if (trunci(i32, dest.width) <= 0) 0 else dest.width;
+    var patch_h: f32 = if (trunci(i32, dest.height) <= 0) 0 else dest.height;
     if (info.source.width < 0) {
         info.source.x -= info.source.width;
     }
@@ -2782,10 +2786,10 @@ pub fn drawTextureNPatch(
 
     var draw_center: bool = true;
     var draw_middle: bool = true;
-    var left: f32 = float(info.left);
-    var top: f32 = float(info.top);
-    var right: f32 = float(info.right);
-    var bottom: f32 = float(info.bottom);
+    var left: f32 = _f32(info.left);
+    var top: f32 = _f32(info.top);
+    var right: f32 = _f32(info.right);
+    var bottom: f32 = _f32(info.bottom);
 
     // Shrink left/right borders if the patch is narrower than the borders
     // combined; otherwise the lateral sides would overlap.
@@ -3205,8 +3209,8 @@ pub fn imageRotate(
     const sin_r: f32 = @sin(rad);
     const cos_r: f32 = @cos(rad);
 
-    const src_w_f: f32 = float(image.width);
-    const src_h_f: f32 = float(image.height);
+    const src_w_f: f32 = _f32(image.width);
+    const src_h_f: f32 = _f32(image.height);
     // Output dimensions: bounding box of the rotated source.
     const new_w_f: f32 = @abs(src_w_f * cos_r) + @abs(src_h_f * sin_r);
     const new_h_f: f32 = @abs(src_h_f * cos_r) + @abs(src_w_f * sin_r);
@@ -3230,8 +3234,8 @@ pub fn imageRotate(
             const x: i32 = @intCast(xu);
             // Inverse-map: for each output pixel (x, y), where in the
             // source did it come from?  We rotate around both centers.
-            const fx: f32 = float(x);
-            const fy: f32 = float(y);
+            const fx: f32 = _f32(x);
+            const fy: f32 = _f32(y);
             const half_new_w: f32 = new_w_f / 2.0;
             const half_new_h: f32 = new_h_f / 2.0;
             const old_x_f: f32 = (fx - half_new_w) * cos_r + (fy - half_new_h) * sin_r + src_w_f / 2.0;
@@ -3246,21 +3250,21 @@ pub fn imageRotate(
             const x2: i32 = if (x1 + 1 < image.width) x1 + 1 else image.width - 1;
             const y2: i32 = if (y1 + 1 < image.height) y1 + 1 else image.height - 1;
 
-            const px: f32 = old_x_f - float(x1);
-            const py: f32 = old_y_f - float(y1);
+            const px: f32 = old_x_f - _f32(x1);
+            const py: f32 = old_y_f - _f32(y1);
 
             const x1_u: usize = @intCast(x1);
             const y1_u: usize = @intCast(y1);
             const x2_u: usize = @intCast(x2);
             const y2_u: usize = @intCast(y2);
-            const dst_off: usize = (@as(usize, @intCast(y)) * new_w_u + @as(usize, @intCast(x))) * bpp;
+            const dst_off: usize = (_usize(y) * new_w_u + _usize(x)) * bpp;
 
             // Bilinear sample, channel-by-channel.
             for (0..bpp) |i| {
-                const f1: f32 = float(src[(y1_u * src_w + x1_u) * bpp + i]);
-                const f2: f32 = float(src[(y1_u * src_w + x2_u) * bpp + i]);
-                const f3: f32 = float(src[(y2_u * src_w + x1_u) * bpp + i]);
-                const f4: f32 = float(src[(y2_u * src_w + x2_u) * bpp + i]);
+                const f1: f32 = _f32(src[(y1_u * src_w + x1_u) * bpp + i]);
+                const f2: f32 = _f32(src[(y1_u * src_w + x2_u) * bpp + i]);
+                const f3: f32 = _f32(src[(y2_u * src_w + x1_u) * bpp + i]);
+                const f4: f32 = _f32(src[(y2_u * src_w + x2_u) * bpp + i]);
                 const val: f32 = f1 * (1 - px) * (1 - py) + f2 * px * (1 - py) + f3 * (1 - px) * py + f4 * px * py;
                 rotated[dst_off + i] = @trunc(clamp(val, 0.0, 255.0));
             }
@@ -3314,7 +3318,7 @@ pub fn imageColorContrast(image: *Image, contrast_in: f32) void {
     const n: usize = imagePixelCount(image);
     for (0..n) |i| {
         for (0..3) |k| {
-            var p = float(data[i * 4 + k]) / 255.0;
+            var p = _f32(data[i * 4 + k]) / 255.0;
             p -= 0.5;
             p *= contrast;
             p += 0.5;
@@ -3370,8 +3374,8 @@ pub fn imageDrawTriangle(
         const y: i32 = @intCast(yu);
         for (@intCast(minx)..@intCast(maxx + 1)) |xu| {
             const x: i32 = @intCast(xu);
-            const px = float(x) + 0.5;
-            const py = float(y) + 0.5;
+            const px = _f32(x) + 0.5;
+            const py = _f32(y) + 0.5;
             // Barycentric sign tests; positive in all three means inside.
             const w0: f32 = (v2[0] - v1[0]) * (py - v1[1]) - (v2[1] - v1[1]) * (px - v1[0]);
             const w1: f32 = (v3[0] - v2[0]) * (py - v2[1]) - (v3[1] - v2[1]) * (px - v2[0]);
@@ -3438,8 +3442,8 @@ pub fn imageDrawTriangleGradient(
         const y: i32 = @intCast(yu);
         for (@intCast(minx)..@intCast(maxx + 1)) |xu| {
             const x: i32 = @intCast(xu);
-            const px = float(x) + 0.5;
-            const py = float(y) + 0.5;
+            const px = _f32(x) + 0.5;
+            const py = _f32(y) + 0.5;
 
             // Edge functions - same pattern as imageDrawTriangle.  Sign
             // depends on winding; we accept both positive and negative
@@ -3463,10 +3467,10 @@ pub fn imageDrawTriangleGradient(
             const b2: f32 = w2 * inv_denom;
 
             // Blend the three colors.  Channel-wise scalar mix.
-            const r = b1 * float(c1.r) + b2 * float(c2.r) + b3 * float(c3.r);
-            const g = b1 * float(c1.g) + b2 * float(c2.g) + b3 * float(c3.g);
-            const b_chan = b1 * float(c1.b) + b2 * float(c2.b) + b3 * float(c3.b);
-            const a = b1 * float(c1.a) + b2 * float(c2.a) + b3 * float(c3.a);
+            const r = b1 * _f32(c1.r) + b2 * _f32(c2.r) + b3 * _f32(c3.r);
+            const g = b1 * _f32(c1.g) + b2 * _f32(c2.g) + b3 * _f32(c3.g);
+            const b_chan = b1 * _f32(c1.b) + b2 * _f32(c2.b) + b3 * _f32(c3.b);
+            const a = b1 * _f32(c1.a) + b2 * _f32(c2.a) + b3 * _f32(c3.a);
 
             const blended = Color{
                 .r = @trunc(clamp(r, 0.0, 255.0)),
@@ -3726,8 +3730,8 @@ pub fn imageMipmaps(
             for (0..cw) |x| {
                 const sx0: u64 = @min(x * 2, pw - 1);
                 const sx1: u64 = @min(x * 2 + 1, pw - 1);
-                const sy0 = @min(y * 2, @as(usize, @intCast(prev_h)) - 1);
-                const sy1 = @min(y * 2 + 1, @as(usize, @intCast(prev_h)) - 1);
+                const sy0 = @min(y * 2, _usize(prev_h) - 1);
+                const sy1 = @min(y * 2 + 1, _usize(prev_h) - 1);
                 var sum: [4]u32 = .{ 0, 0, 0, 0 };
                 inline for ([_]usize{ sy0, sy1 }) |sy| {
                     inline for ([_]usize{ sx0, sx1 }) |sx| {
@@ -3995,10 +3999,10 @@ inline fn lerpColor(
 ) Color {
     const inv: f32 = 1.0 - t;
     return .{
-        .r = @trunc(float(a.r) * inv + float(b.r) * t),
-        .g = @trunc(float(a.g) * inv + float(b.g) * t),
-        .b = @trunc(float(a.b) * inv + float(b.b) * t),
-        .a = @trunc(float(a.a) * inv + float(b.a) * t),
+        .r = @trunc(_f32(a.r) * inv + _f32(b.r) * t),
+        .g = @trunc(_f32(a.g) * inv + _f32(b.g) * t),
+        .b = @trunc(_f32(a.b) * inv + _f32(b.b) * t),
+        .a = @trunc(_f32(a.a) * inv + _f32(b.a) * t),
     };
 }
 
@@ -4026,8 +4030,8 @@ pub fn genImageGradientLinear(
     const rad: f32 = (pi / 2.0) - direction_rad;
     const cos_d: f32 = @cos(rad);
     const sin_d: f32 = @sin(rad);
-    const wf: f32 = float(width);
-    const hf: f32 = float(height);
+    const wf: f32 = _f32(width);
+    const hf: f32 = _f32(height);
     const start_pos: f32 = 0.5 - cos_d * wf / 2 - sin_d * hf / 2;
     // Different quadrants make either the top-left or top-right pixel the
     // farthest point on the gradient axis. Pick the right magnitude so
@@ -4039,7 +4043,7 @@ pub fn genImageGradientLinear(
 
     for (0..w) |i| {
         for (0..h) |j| {
-            const ipos: f32 = start_pos + float(i) * cos_d + float(j) * sin_d;
+            const ipos: f32 = start_pos + _f32(i) * cos_d + _f32(j) * sin_d;
             const pos: f32 = ipos / max_pos;
             const factor: f32 = clamp(pos, -1.0, 1.0) / 2.0 + 0.5;
             pixels[j * w + i] = lerpColor(start, end, factor);
@@ -4069,16 +4073,16 @@ pub fn genImageGradientRadial(
     errdefer gpa.free(pixels);
 
     const radius: f32 = if (width < height)
-        float(width) / 2.0
+        _f32(width) / 2.0
     else
-        float(height) / 2.0;
-    const cx: f32 = float(width) / 2.0;
-    const cy: f32 = float(height) / 2.0;
+        _f32(height) / 2.0;
+    const cx: f32 = _f32(width) / 2.0;
+    const cy: f32 = _f32(height) / 2.0;
 
     for (0..h) |y| {
         for (0..w) |x| {
-            const dx: f32 = float(x) - cx;
-            const dy: f32 = float(y) - cy;
+            const dx: f32 = _f32(x) - cx;
+            const dy: f32 = _f32(y) - cy;
             const dist: f32 = hypot(dx, dy);
             const factor_raw: f32 = (dist - radius * density) / (radius * (1.0 - density));
             const factor: f32 = clamp(factor_raw, 0.0, 1.0);
@@ -4107,13 +4111,13 @@ pub fn genImageGradientSquare(
     const pixels: []Color = try gpa.alloc(Color, w * h);
     errdefer gpa.free(pixels);
 
-    const cx: f32 = float(width) / 2.0;
-    const cy: f32 = float(height) / 2.0;
+    const cx: f32 = _f32(width) / 2.0;
+    const cy: f32 = _f32(height) / 2.0;
 
     for (0..h) |y| {
         for (0..w) |x| {
-            const norm_x: f32 = @abs(float(x) - cx) / cx;
-            const norm_y: f32 = @abs(float(y) - cy) / cy;
+            const norm_x: f32 = @abs(_f32(x) - cx) / cx;
+            const norm_y: f32 = @abs(_f32(y) - cy) / cy;
             const manhattan: f32 = @max(norm_x, norm_y);
             const factor_raw: f32 = (manhattan - density) / (1.0 - density);
             const factor: f32 = clamp(factor_raw, 0.0, 1.0);
@@ -4219,11 +4223,11 @@ pub fn imageResize(
     // Scale ratios (ratio of source range to dest range, with -1 to
     // map dest's last pixel to source's last pixel exactly).
     const ratio_x: f32 = if (newWidth > 1)
-        float(src_w_max) / float(newWidth - 1)
+        _f32(src_w_max) / _f32(newWidth - 1)
     else
         0;
     const ratio_y: f32 = if (newHeight > 1)
-        float(src_h_max) / float(newHeight - 1)
+        _f32(src_h_max) / _f32(newHeight - 1)
     else
         0;
 
@@ -4231,26 +4235,26 @@ pub fn imageResize(
         const y: i32 = @intCast(yu);
         for (0..@intCast(newWidth)) |xu| {
             const x: i32 = @intCast(xu);
-            const sx_f: f32 = float(x) * ratio_x;
-            const sy_f: f32 = float(y) * ratio_y;
+            const sx_f: f32 = _f32(x) * ratio_x;
+            const sy_f: f32 = _f32(y) * ratio_y;
             const x1: i32 = @floor(sx_f);
             const y1: i32 = @floor(sy_f);
             const x2: i32 = if (x1 < src_w_max) x1 + 1 else x1;
             const y2: i32 = if (y1 < src_h_max) y1 + 1 else y1;
-            const px: f32 = sx_f - float(x1);
-            const py: f32 = sy_f - float(y1);
+            const px: f32 = sx_f - _f32(x1);
+            const py: f32 = sy_f - _f32(y1);
 
             const x1_u: usize = @intCast(x1);
             const y1_u: usize = @intCast(y1);
             const x2_u: usize = @intCast(x2);
             const y2_u: usize = @intCast(y2);
-            const dst_off: usize = (@as(usize, @intCast(y)) * new_w_u + @as(usize, @intCast(x))) * bpp;
+            const dst_off: usize = (_usize(y) * new_w_u + _usize(x)) * bpp;
 
             for (0..bpp) |i| {
-                const f1: f32 = float(src[(y1_u * src_w + x1_u) * bpp + i]);
-                const f2: f32 = float(src[(y1_u * src_w + x2_u) * bpp + i]);
-                const f3: f32 = float(src[(y2_u * src_w + x1_u) * bpp + i]);
-                const f4: f32 = float(src[(y2_u * src_w + x2_u) * bpp + i]);
+                const f1: f32 = _f32(src[(y1_u * src_w + x1_u) * bpp + i]);
+                const f2: f32 = _f32(src[(y1_u * src_w + x2_u) * bpp + i]);
+                const f3: f32 = _f32(src[(y2_u * src_w + x1_u) * bpp + i]);
+                const f4: f32 = _f32(src[(y2_u * src_w + x2_u) * bpp + i]);
                 const val: f32 = f1 * (1 - px) * (1 - py) + f2 * px * (1 - py) + f3 * (1 - px) * py + f4 * px * py;
                 out[dst_off + i] = @trunc(clamp(val, 0.0, 255.0));
             }
@@ -4310,7 +4314,7 @@ pub fn imageResizeNN(
             const x: i32 = @intCast(xu);
             const sx: i32 = (x * x_ratio) >> 16;
             const sx_u: usize = @intCast(sx);
-            const dst_off: usize = (@as(usize, @intCast(y)) * new_w_u + @as(usize, @intCast(x))) * bpp;
+            const dst_off: usize = (_usize(y) * new_w_u + _usize(x)) * bpp;
             const src_off: usize = (sy_u * src_w + sx_u) * bpp;
             for (0..bpp) |i| {
                 out[dst_off + i] = src[src_off + i];
@@ -4373,10 +4377,10 @@ pub fn imageResizeCanvas(
     } else if (off_y + image.height > new_h) {
         src.height = @floatFromInt(new_h - off_y);
     }
-    if (float(new_w) < src.width) {
+    if (_f32(new_w) < src.width) {
         src.width = @floatFromInt(new_w);
     }
-    if (float(new_h) < src.height) {
+    if (_f32(new_h) < src.height) {
         src.height = @floatFromInt(new_h);
     }
 

@@ -21,8 +21,8 @@ const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const z = @import("zimr");
 const zm = @import("zm");
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const length = zm.length;
@@ -236,7 +236,7 @@ fn spawnDamBreak(pipe: *z.Compute(fk), scratch: []Vec2) void {
     @memcpy(fk.g.B.pos[0..fk.num_particles], scratch[0..fk.num_particles]);
     for (scratch[0..fk.num_particles], 0..) |*v, vi| {
         // small deterministic per-particle kick so motion reads on screen
-        const a: f32 = float(vi % 628) * 0.01;
+        const a: f32 = _f32(vi % 628) * 0.01;
         v.* = .{ @cos(a) * 2.0, @sin(a) * 1.0 };
     }
     pipe.upload(.vel, scratch[0..fk.num_particles]);
@@ -311,7 +311,7 @@ fn update(f: *z.Frame, s: *State) void {
         s.fps_accum_frames += 1;
         const fps_window_secs: f32 = 0.5;
         if (s.fps_accum_time >= fps_window_secs) {
-            s.fps_avg = float(s.fps_accum_frames) / s.fps_accum_time;
+            s.fps_avg = _f32(s.fps_accum_frames) / s.fps_accum_time;
             s.fps_accum_time = 0;
             s.fps_accum_frames = 0;
         }
@@ -348,7 +348,7 @@ fn update(f: *z.Frame, s: *State) void {
     // writes the uniform a single time at beginBatch, so params must be final by
     // then (endBatch asserts they don't change mid-batch). The same values drive
     // the one-time priming sort and every substep below.
-    const live_count: u32 = @trunc(clamp(s.sim_count_f, 1, float(fk.num_particles)));
+    const live_count: u32 = @trunc(clamp(s.sim_count_f, 1, _f32(fk.num_particles)));
 
     const sim_params: fk.Params = .{
         // THE LIVE COUNT, not the buffer capacity. This used to be `fk.num_particles`, so
@@ -505,7 +505,7 @@ fn update(f: *z.Frame, s: *State) void {
             if (sc.len > b + 9) {
                 const Pair = struct { name: []const u8, host: f32, gpu: f32 };
                 const checks = [_]Pair{
-                    .{ .name = "count", .host = float(sim_params.count), .gpu = sc[b + 0][0] },
+                    .{ .name = "count", .host = _f32(sim_params.count), .gpu = sc[b + 0][0] },
                     .{ .name = "dt", .host = sim_params.dt, .gpu = sc[b + 0][1] },
                     .{ .name = "h", .host = sim_params.h, .gpu = sc[b + 1][0] },
                     .{ .name = "r0", .host = sim_params.r0, .gpu = sc[b + 1][1] },
@@ -520,8 +520,8 @@ fn update(f: *z.Frame, s: *State) void {
                     .{ .name = "mouse_r", .host = sim_params.mouse_radius, .gpu = sc[b + 6][0] },
                     .{ .name = "dom_w", .host = sim_params.dom_w, .gpu = sc[b + 6][1] },
                     .{ .name = "dom_h", .host = sim_params.dom_h, .gpu = sc[b + 7][0] },
-                    .{ .name = "n_cols", .host = float(sim_params.n_cols), .gpu = sc[b + 7][1] },
-                    .{ .name = "n_rows", .host = float(sim_params.n_rows), .gpu = sc[b + 8][0] },
+                    .{ .name = "n_cols", .host = _f32(sim_params.n_cols), .gpu = sc[b + 7][1] },
+                    .{ .name = "n_rows", .host = _f32(sim_params.n_rows), .gpu = sc[b + 8][0] },
                     .{ .name = "wall_n", .host = sim_params.wall_normal_damp, .gpu = sc[b + 8][1] },
                     .{ .name = "wall_t", .host = sim_params.wall_tangent_damp, .gpu = sc[b + 9][0] },
                 };
@@ -559,7 +559,7 @@ fn update(f: *z.Frame, s: *State) void {
                 }
                 s.prev_stat_pos[i] = p;
             }
-            s.stat_frozen_pct = 100.0 * float(frozen) / float(live_count);
+            s.stat_frozen_pct = 100.0 * _f32(frozen) / _f32(live_count);
         }
         if (pipe.readLatest(.density)) |d_all| {
             const d_now: []const Vec2 = d_all[0..@min(live_count, d_all.len)];
@@ -569,8 +569,8 @@ fn update(f: *z.Frame, s: *State) void {
                 rs += d[0];
                 rns += d[1];
             }
-            s.stat_rho = @floatCast(rs / float64(live_count));
-            s.stat_rho_near = @floatCast(rns / float64(live_count));
+            s.stat_rho = @floatCast(rs / _f64(live_count));
+            s.stat_rho_near = @floatCast(rns / _f64(live_count));
         }
         if (pipe.readLatest(.grid_counts)) |gc| {
             var cmax: u32 = 0;
@@ -591,8 +591,8 @@ fn update(f: *z.Frame, s: *State) void {
             }
             s.stat_cell_max = cmax;
             s.stat_cells_capped = capped;
-            const ne_f: f32 = float(nonempty);
-            const tot_f: f32 = float(total);
+            const ne_f: f32 = _f32(nonempty);
+            const tot_f: f32 = _f32(total);
             s.stat_cell_avg = if (nonempty > 0) tot_f / ne_f else 0;
         }
     }
@@ -654,7 +654,7 @@ fn update(f: *z.Frame, s: *State) void {
     u.setNextWindowSize(.{ ui_w, fsz * 2.6 }, .{});
     if (u.window("hud", .{ .flags = .{ .no_move = true, .no_resize = true, .no_title_bar = true } })) |w| {
         defer w.close();
-        const sub_n: f32 = float(clamp(s.bench_mult, @as(u32, 1), @as(u32, 5)));
+        const sub_n: f32 = _f32(clamp(s.bench_mult, @as(u32, 1), @as(u32, 5)));
         const toggle_label: []const u8 = if (s.panel_open) "X" else "=";
         if (u.button(toggle_label, .{ .size = .{ fsz * 1.8, fsz * 1.8 } })) {
             s.panel_open = !s.panel_open;
@@ -715,7 +715,7 @@ fn update(f: *z.Frame, s: *State) void {
                 s.wall_tangent_damp = def_wall_tangent;
                 s.mouse_force_mag = def_mouse_force;
                 s.phone_gravity = def_phone_gravity;
-                s.sim_count_f = float(fk.num_particles);
+                s.sim_count_f = _f32(fk.num_particles);
                 spawnDamBreak(&s.pipe, s.scratch);
                 spawnDamBreak(&s.cpu_pipe, s.scratch);
             }

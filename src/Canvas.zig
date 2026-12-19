@@ -17,7 +17,7 @@
 const std = @import("std");
 const Io = std.Io;
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const image_mod = @import("image.zig"); // lint:off canonical-alias: `image` is a member name here
 const text2d = @import("text2d.zig");
 const codecs = @import("codecs.zig");
@@ -319,8 +319,8 @@ pub fn image(self: *Canvas, dst: Rectangle, sprite: Sprite, opts: draw2d.ImageOp
     const source: Rectangle = opts.source orelse .{
         .x = 0,
         .y = 0,
-        .width = float(src.width),
-        .height = float(src.height),
+        .width = _f32(src.width),
+        .height = _f32(src.height),
     };
     const k: f32 = self.ssf();
     const dst_scaled: Rectangle = .{
@@ -371,7 +371,7 @@ pub fn text(
     const k: f32 = self.ssf();
     // Glyph scale: atlas was baked at `base_size`; we draw at `size` logical
     // points => `size*ss` device pixels.
-    const gscale: f32 = (size * k) / float(atlas.base_size);
+    const gscale: f32 = (size * k) / _f32(atlas.base_size);
     var pen_x: f32 = pos[0] * k;
     const pen_y: f32 = pos[1] * k;
     for (s) |ch| {
@@ -384,21 +384,21 @@ pub fn text(
             }
         }
         const gi: usize = idx orelse {
-            pen_x += float(atlas.base_size) * 0.5 * gscale;
+            pen_x += _f32(atlas.base_size) * 0.5 * gscale;
             continue;
         };
         const g: types.GlyphInfo = atlas.glyphs[gi];
         const rec: Rectangle = atlas.recs[gi];
         if (rec.width > 0 and rec.height > 0) {
             const dst_rec: Rectangle = .{
-                .x = pen_x + float(g.offsetX) * gscale,
-                .y = pen_y + float(g.offsetY) * gscale,
+                .x = pen_x + _f32(g.offsetX) * gscale,
+                .y = pen_y + _f32(g.offsetY) * gscale,
                 .width = rec.width * gscale,
                 .height = rec.height * gscale,
             };
             image_mod.imageDraw(&self.buf, atlas.image, rec, dst_rec, col);
         }
-        pen_x += float(g.advanceX) * gscale;
+        pen_x += _f32(g.advanceX) * gscale;
     }
 }
 
@@ -428,7 +428,7 @@ pub fn resolve(self: *const Canvas) !Image {
     const oh: usize = @intCast(self.h);
     const src: [*]const u8 = @ptrCast(@alignCast(self.buf.data.?));
     const dst: [*]u8 = @ptrCast(@alignCast(out.data.?));
-    const n: f32 = float(ss * ss);
+    const n: f32 = _f32(ss * ss);
     for (0..oh) |oy| {
         for (0..ow) |ox| {
             var ra: f32 = 0;
@@ -439,10 +439,10 @@ pub fn resolve(self: *const Canvas) !Image {
                 const row: usize = (oy * ss + sy) * sw;
                 for (0..ss) |sx| {
                     const si: usize = (row + ox * ss + sx) * 4;
-                    const a: f32 = float(src[si + 3]);
-                    ra += float(src[si + 0]) * a;
-                    ga += float(src[si + 1]) * a;
-                    ba += float(src[si + 2]) * a;
+                    const a: f32 = _f32(src[si + 3]);
+                    ra += _f32(src[si + 0]) * a;
+                    ga += _f32(src[si + 1]) * a;
+                    ba += _f32(src[si + 2]) * a;
                     aa += a;
                 }
             }

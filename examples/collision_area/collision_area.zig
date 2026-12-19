@@ -23,12 +23,12 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const zm = @import("zm");
 const Color = zm.Color;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
-const screen_w_f: f32 = float(screen_w);
-const screen_h_f: f32 = float(screen_h);
+const screen_w_f: f32 = _f32(screen_w);
+const screen_h_f: f32 = _f32(screen_h);
 const upper_strip: f32 = 40.0;
 const box_a_speed: f32 = 4.0;
 
@@ -111,8 +111,8 @@ fn update(f: *z.Frame, state: *State) void {
     }
 
     // ---- Update box B (mouse-tracked) ------------------------------------
-    state.box_b.x = float(z.getMouseX(f.input)) - state.box_b.width / 2;
-    state.box_b.y = float(z.getMouseY(f.input)) - state.box_b.height / 2;
+    state.box_b.x = _f32(z.getMouseX(f.input)) - state.box_b.width / 2;
+    state.box_b.y = _f32(z.getMouseY(f.input)) - state.box_b.height / 2;
 
     // Clamp inside the play area (below the upper strip).
     state.box_b.x = clamp(state.box_b.x, 0, screen_w_f - state.box_b.width);
@@ -130,7 +130,7 @@ fn update(f: *z.Frame, state: *State) void {
 
     // Top strip flips red when colliding, black otherwise.
     f.gl.rect(
-        .{ .x = 0, .y = 0, .width = float(screen_w), .height = upper_strip },
+        .{ .x = 0, .y = 0, .width = _f32(screen_w), .height = upper_strip },
         .{ .color = if (collision) c.red else c.black },
     );
 

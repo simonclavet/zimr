@@ -14,7 +14,7 @@ const zm = @import("zm");
 const exact = @import("exact.zig");
 const particles = @import("particles.zig");
 
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const sqrt = zm.sqrt;
 
 /// A cell that has counted less than this share of a pair has no velocity of its own (the plan's 4.5): it reads its
@@ -56,7 +56,7 @@ pub const Table = struct {
     /// the board is not counted.
     pub fn splatPair(table: *Table, noise_x: f64, data_x: f64) void {
         const straight_path_velocity: f64 = noise_x - data_x;
-        const last_column: f64 = float64(exact.columns - 1);
+        const last_column: f64 = _f64(exact.columns - 1);
         for (&table.counts, &table.sums, 0..) |*count_row, *sum_row, row_index| {
             const time: f64 = exact.rowTime(row_index);
             const point: f64 = (1.0 - time) * data_x + time * noise_x;
@@ -66,7 +66,7 @@ pub const Table = struct {
                 continue;
             }
             const left_column: usize = @min(zm.floori(usize, position), exact.columns - 2);
-            const right_share: f64 = position - float64(left_column);
+            const right_share: f64 = position - _f64(left_column);
             const left_share: f64 = 1.0 - right_share;
             // Worked out in f64, kept in the table's f32.
             const left_count: f32 = @floatCast(left_share);

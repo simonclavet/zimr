@@ -21,7 +21,7 @@ const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const common = @import("example_common");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const rotationZ = zm.rotationZ;
 const Color = zm.Color;
 const Mat = zm.Mat;
@@ -123,15 +123,15 @@ fn update(f: *z.Frame, s: *State) void {
     const w: f32 = f.window.widthf();
     const h: f32 = f.window.heightf();
     const pad: f32 = 12.0;
-    const cell_w: f32 = (w - pad * float(grid_cols + 1)) / float(grid_cols);
+    const cell_w: f32 = (w - pad * _f32(grid_cols + 1)) / _f32(grid_cols);
     const cell_h: f32 = cell_w; // square stamps (the RT is square)
-    const total_h: f32 = cell_h * float(grid_rows) + pad * float(grid_rows - 1);
+    const total_h: f32 = cell_h * _f32(grid_rows) + pad * _f32(grid_rows - 1);
     const y0: f32 = (h - total_h) * 0.5;
     const tex: z.WgpuTexture = s.rt.asTexture();
     for (0..grid_rows) |gy| {
         for (0..grid_cols) |gx| {
-            const dx: f32 = pad + float(gx) * (cell_w + pad);
-            const dy: f32 = y0 + float(gy) * (cell_h + pad);
+            const dx: f32 = pad + _f32(gx) * (cell_w + pad);
+            const dy: f32 = y0 + _f32(gy) * (cell_h + pad);
             const tint: Color = tints[gy * grid_cols + gx];
             f.gl.texture(.{ .x = dx, .y = dy, .width = cell_w, .height = cell_h }, tex, .{ .tint = tint });
         }

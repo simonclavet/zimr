@@ -13,7 +13,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const sinTurns = zm.sinTurns;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 
 const common = @import("example_common");
@@ -42,8 +42,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 }
 
 inline fn lerpU8(a: u8, b: u8, t: f32) u8 {
-    const af: f32 = float(a);
-    const bf: f32 = float(b);
+    const af: f32 = _f32(a);
+    const bf: f32 = _f32(b);
     return @trunc(af + t * (bf - af));
 }
 

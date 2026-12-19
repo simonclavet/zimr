@@ -33,10 +33,12 @@ const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const lookAtRh = zm.lookAtRh;
-const float = zm.float;
+const _f32 = zm._f32;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const vec = zm.vec;
+const _i32 = zm._i32;
+const _usize = zm._usize;
 
 const mat_vs = z.deferred_shaders.gbuffer_vs;
 const mat_fs = z.maze_shader;
@@ -96,8 +98,8 @@ fn carveMaze(gpa: Allocator, rng: *Random.DefaultPrng, offset: i32) !z.Image {
         rand.shuffle([2]i32, &dirs);
         var advanced: bool = false;
         for (dirs) |d| {
-            const nx_i: i32 = @as(i32, @intCast(cx)) + d[0];
-            const nz_i: i32 = @as(i32, @intCast(cz)) + d[1];
+            const nx_i: i32 = _i32(cx) + d[0];
+            const nz_i: i32 = _i32(cz) + d[1];
             if (nx_i <= 0 or nz_i <= 0 or nx_i >= grid_w - 1 or nz_i >= grid_h - 1) {
                 continue;
             }
@@ -107,8 +109,8 @@ fn carveMaze(gpa: Allocator, rng: *Random.DefaultPrng, offset: i32) !z.Image {
                 continue; // already carved
             }
             // Knock out the wall between and the target cell.
-            const mx: usize = @intCast(@as(i32, @intCast(cx)) + @divTrunc(d[0], 2));
-            const mz: usize = @intCast(@as(i32, @intCast(cz)) + @divTrunc(d[1], 2));
+            const mx: usize = @intCast(_i32(cx) + @divTrunc(d[0], 2));
+            const mz: usize = @intCast(_i32(cz) + @divTrunc(d[1], 2));
             px[mz * w + mx] = black;
             px[nz * w + nx] = black;
             try stack.append(gpa, .{ nx, nz });
@@ -243,7 +245,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const device: z.wgpu.DeviceHandle = f.gpu.device;
 
     // Worst case vertex budget: every cell a full cube (12 tris * 3 verts).
-    const cap: usize = @as(usize, @intCast(grid_w)) * @as(usize, @intCast(grid_h)) * 12 * 3;
+    const cap: usize = _usize(grid_w) * _usize(grid_h) * 12 * 3;
     const scratch: []MeshVertex = try gpa.alloc(MeshVertex, cap);
     const vbo: z.wgpu.BufferHandle = z.wgpu.createBuffer(device, .{
         .size = cap * @sizeOf(MeshVertex),
@@ -403,8 +405,8 @@ fn update(f: *z.Frame, s: *State) void {
     // ---- camera, centered on the maze middle ----
     // genMeshCubicmap lays cubes at w*(i-0.5), so a grid_wxgrid_h maze spans
     // ~-0.5..(grid-1.5); its center is here, NOT the origin.
-    const cx: f32 = cube_size[0] * (float(grid_w) - 2.0) * 0.5;
-    const cz: f32 = cube_size[2] * (float(grid_h) - 2.0) * 0.5;
+    const cx: f32 = cube_size[0] * (_f32(grid_w) - 2.0) * 0.5;
+    const cz: f32 = cube_size[2] * (_f32(grid_h) - 2.0) * 0.5;
     const center: Vec = vec(cx, cube_size[1] * 0.5, cz);
     const cp: f32 = @cos(s.cam_pitch);
     const sp: f32 = @sin(s.cam_pitch);

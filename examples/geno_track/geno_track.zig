@@ -36,7 +36,7 @@ const Vec = zm.Vec;
 const Mat = zm.Mat;
 const Quat = zm.Quat;
 const vec = zm.vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const splat = zm.splat;
 const mulMat = zm.mulMat;
 const qmul = zm.qmul;
@@ -375,7 +375,7 @@ fn deinit(gpa: Allocator, s: *State) void {
 
 /// A run ends - by a fall, or by reaching the clip's end: note how long the robot stood, and start again.
 fn endRun(s: *State, fell: bool) void {
-    s.last_run = float(s.up_frames) * frame_time;
+    s.last_run = _f32(s.up_frames) * frame_time;
     s.best_run = @max(s.best_run, s.last_run);
     if (fell) {
         s.falls += 1;
@@ -491,7 +491,7 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
         if (u.slider("floor friction", &s.floor_friction, .{ .min = 0.1, .max = 8.0, .fmt = "{d:.1}" })) {
             s.world.bodies.data[s.floor.index()].friction = s.floor_friction;
         }
-        u.text("standing {d:.1} s   hips {d:.2} m off", .{ float(s.up_frames) * frame_time, s.off });
+        u.text("standing {d:.1} s   hips {d:.2} m off", .{ _f32(s.up_frames) * frame_time, s.off });
         u.text("falls {d}   last run {d:.1} s   best {d:.1} s", .{ s.falls, s.last_run, s.best_run });
         u.text("physics + servo {d:.2} ms a step ({d:.0}% of 60 fps)", .{
             s.step_ms,

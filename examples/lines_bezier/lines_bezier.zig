@@ -9,7 +9,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -87,7 +87,7 @@ fn update(f: *z.Frame, s: *State) void {
     // Sample + draw the cubic.
     var pts: [samples]Vec2 = undefined;
     for (0..samples) |i| {
-        const tt: f32 = float(i) / float(samples - 1);
+        const tt: f32 = _f32(i) / _f32(samples - 1);
         pts[i] = cubic(p0, c0, c1, p1, tt);
     }
     f.gl.splineLinear(&pts, 3.0, .{ .color = c.init(120, 170, 245, 255) });

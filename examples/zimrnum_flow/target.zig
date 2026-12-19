@@ -9,7 +9,7 @@ const zm = @import("zm");
 
 const clamp = zm.clamp;
 const exp = zm.exp;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const sqrt1_2 = zm.sqrt1_2;
 
 /// The board's x range: the noise, N(0, 1), within it to four deviations either way, and the drawing anywhere in it.
@@ -18,7 +18,7 @@ pub const highest_x: f64 = 4.0;
 /// Samples of the drawing - and so atoms of its mixture.
 pub const sample_count: usize = 512;
 /// The distance between two neighbouring samples, and the width of every atom.
-pub const sample_spacing: f64 = (highest_x - lowest_x) / float64(sample_count - 1);
+pub const sample_spacing: f64 = (highest_x - lowest_x) / _f64(sample_count - 1);
 /// The tallest a drawn height may be: the bins' plot's top. Heights are in a density's units, so a drawing whose area
 /// is 1 is a density as it stands - the presets are.
 pub const largest_height: f64 = 1.0;
@@ -39,12 +39,12 @@ pub fn normalCumulative(z: f64) f64 {
 
 /// Where sample `sample_index` sits.
 pub fn sampleX(sample_index: usize) f64 {
-    return lowest_x + sample_spacing * float64(sample_index);
+    return lowest_x + sample_spacing * _f64(sample_index);
 }
 
 /// The sample nearest `x` - the first or the last for an `x` past the board.
 pub fn nearestSample(x: f64) usize {
-    const last_index: f64 = float64(sample_count - 1);
+    const last_index: f64 = _f64(sample_count - 1);
     const position: f64 = clamp((x - lowest_x) / sample_spacing, 0.0, last_index);
     return zm.roundi(usize, position);
 }
@@ -73,6 +73,31 @@ pub const Drawing = struct {
             height.* = left_bump + right_bump;
         }
         drawing.version +%= 1;
+    }
+
+    /// THE EXPLAINER's THREE BUMPS (the plan's 9.9, D31): Simon's "Improved Mean Flows explained" draws its toy flow
+    /// from weights 0.32, 0.22 and 0.46 at -1.7, -0.55 and 1.35, of spreads 0.22, 0.16 and 0.30 - drawn here, so the
+    /// page's numbers can be laid beside the explainer's own.
+    pub fn drawThreeBumps(drawing: *Drawing) void {
+        const weights = [_]f64{ 0.32, 0.22, 0.46 };
+        const means = [_]f64{ -1.7, -0.55, 1.35 };
+        const spreads = [_]f64{ 0.22, 0.16, 0.30 };
+        for (&drawing.heights, 0..) |*height, sample_index| {
+            const x: f64 = sampleX(sample_index);
+            var density: f64 = 0.0;
+            for (weights, means, spreads) |weight, mean, spread| {
+                density += weight * normalDensity((x - mean) / spread) / spread;
+            }
+            height.* = density;
+        }
+        drawing.version +%= 1;
+    }
+
+    /// The explainer's three bumps (`drawThreeBumps`), as a fresh drawing.
+    pub fn threeBumps() Drawing {
+        var drawing: Drawing = .{ .heights = undefined, .version = 0 };
+        drawing.drawThreeBumps();
+        return drawing;
     }
 
     /// The page's first drawing (`drawTwoBumps`).
@@ -190,7 +215,7 @@ pub const QuantileTable = struct {
 
     /// Knot `knot_index`'s share of the mass.
     fn knotShare(knot_index: usize) f64 {
-        return float64(knot_index) / float64(quantile_knot_count - 1);
+        return _f64(knot_index) / _f64(quantile_knot_count - 1);
     }
 
     /// The table of `mixture`: ONE SWEEP over its support in steps of an eighth of an atom's width, each knot placed
@@ -202,7 +227,7 @@ pub const QuantileTable = struct {
         while (mixture.weights[first_atom] == 0.0) : (first_atom += 1) {}
         var last_atom: usize = sample_count - 1;
         while (mixture.weights[last_atom] == 0.0) : (last_atom -= 1) {}
-        const reach: f64 = float64(Mixture.reach_in_widths) * Mixture.atom_width;
+        const reach: f64 = _f64(Mixture.reach_in_widths) * Mixture.atom_width;
         const support_start: f64 = sampleX(first_atom) - reach;
         const support_end: f64 = sampleX(last_atom) + reach;
         const sweep_step: f64 = Mixture.atom_width / sweep_steps_per_width;
@@ -231,10 +256,10 @@ pub const QuantileTable = struct {
 
     /// A DRAW of the drawing from `uniform`, a number in [0, 1]: the table read straight between its two knots.
     pub fn draw(table: QuantileTable, uniform: f64) f64 {
-        const last_knot: f64 = float64(quantile_knot_count - 1);
+        const last_knot: f64 = _f64(quantile_knot_count - 1);
         const position: f64 = clamp(uniform, 0.0, 1.0) * last_knot;
         const lower_knot: usize = @min(zm.floori(usize, position), quantile_knot_count - 2);
-        const along: f64 = position - float64(lower_knot);
+        const along: f64 = position - _f64(lower_knot);
         const lower_x: f64 = table.knots[lower_knot];
         return lower_x + (table.knots[lower_knot + 1] - lower_x) * along;
     }

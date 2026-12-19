@@ -26,8 +26,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
+const _i32 = zm._i32;
 const c = z.colors;
 const common = @import("example_common");
 
@@ -89,7 +90,7 @@ fn advance(f: *z.Frame, s: *State) void {
     // instead of falling behind real time.
     var guard: u32 = 0;
     while (guard < s.anim.frame_count) : (guard += 1) {
-        const hold: f32 = float(@max(s.anim.delays_ms[s.current], 1));
+        const hold: f32 = _f32(@max(s.anim.delays_ms[s.current], 1));
         if (s.accum_ms < hold) {
             break;
         }
@@ -146,7 +147,7 @@ fn update(f: *z.Frame, s: *State) void {
     advance(f, s);
 
     // Upload only when the frame actually changed (scrub, step, or play).
-    if (s.shown != @as(i32, @intCast(s.current))) {
+    if (s.shown != _i32(s.current)) {
         s.fb.update(f.gpu.queue, s.anim.frame(s.current));
         s.shown = @intCast(s.current);
     }
@@ -157,8 +158,8 @@ fn update(f: *z.Frame, s: *State) void {
     // ---- the sprite, centred, scaled up to fit the space above the panel --
     const panel_h: f32 = 250;
     const avail_h: f32 = fh - panel_h - 24;
-    const aw: f32 = float(s.anim.width);
-    const ah: f32 = float(s.anim.height);
+    const aw: f32 = _f32(s.anim.width);
+    const ah: f32 = _f32(s.anim.height);
     // Integer scale keeps pixel art crisp; at least 1x, and leave a margin.
     var scale: f32 = @min((fw - 40) / aw, (avail_h - 40) / ah);
     scale = @trunc(scale);

@@ -18,7 +18,8 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
+const _u8 = zm._u8;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -102,7 +103,7 @@ fn sendNote(
     is_down: bool,
     pressed_at_ms: f64,
 ) void {
-    const key: u8 = lowest_key + @as(u8, @intCast(note_index));
+    const key: u8 = lowest_key + _u8(note_index);
     // The press's own time, when there is one, so that the readout measures the note's lag from the press.
     const note: z.mixer.NoteEvent = .{
         .key = key,
@@ -126,13 +127,13 @@ const Layout = struct {
     fn ofWindow(f: *z.Frame) Layout {
         const margin: f32 = 24;
         const keyboard_width: f32 = f.window.widthf() - 2 * margin;
-        const white_width: f32 = keyboard_width / float(white_key_count);
+        const white_width: f32 = keyboard_width / _f32(white_key_count);
         return .{ .left = margin, .top = 96, .white_width = white_width, .white_height = white_width * 3.5 };
     }
 
     fn keyRect(layout: Layout, note_index: usize) z.Rectangle {
         const place: KeyPlace = key_places[note_index];
-        const white_left: f32 = layout.left + float(place.white_index) * layout.white_width;
+        const white_left: f32 = layout.left + _f32(place.white_index) * layout.white_width;
         if (!place.is_black) {
             return .{ .x = white_left, .y = layout.top, .width = layout.white_width, .height = layout.white_height };
         }
@@ -258,7 +259,7 @@ fn drawLatencyReadout(f: *z.Frame, s: *State, top: f32) void {
     for (measured[0..shown_count], 0..) |latency_sample, line_index| {
         var line_buffer: [96]u8 = undefined;
         const line: []const u8 = z.mixer.Mixer.formatLatencyLine(latency_sample, past_output_ms, &line_buffer);
-        const line_top: f32 = top + 44 + float(line_index) * 22;
+        const line_top: f32 = top + 44 + _f32(line_index) * 22;
         f.gl.text(.{ 24, line_top }, line, .{ .size = 15, .color = text_color, .font = &s.font });
     }
 }

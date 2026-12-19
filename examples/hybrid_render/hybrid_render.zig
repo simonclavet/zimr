@@ -31,7 +31,7 @@ const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const cross = zm.cross;
-const float = zm.float;
+const _f32 = zm._f32;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const normalize = zm.normalize;
@@ -67,7 +67,7 @@ const cube_count: usize = 3;
 /// The cubes orbit through the metaball cluster at staggered phases -
 /// the interpenetration is the demo.
 fn cubeCenter(i: usize, t: f32) [3]f32 {
-    const phase: f32 = float(i) * 2.0943951;
+    const phase: f32 = _f32(i) * 2.0943951;
     const a: f32 = -t * 0.45 + phase; // counter-rotate vs the blobs
     return .{ 1.4 * @cos(a), 1.0 + 0.3 * @sin(t * 0.8 + phase), 1.4 * @sin(a) };
 }
@@ -476,7 +476,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     for (&s.cubes, cube_colors, 0..) |*obj, color, i| {
         const c: [3]f32 = cubeCenter(i, t);
-        const spin: Mat = rotationY(t * 0.6 + float(i));
+        const spin: Mat = rotationY(t * 0.6 + _f32(i));
         const model: Mat = mulMat(
             translation(c[0], c[1], c[2]),
             mulMat(spin, scaling(0.45, 0.45, 0.45)),

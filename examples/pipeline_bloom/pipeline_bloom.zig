@@ -29,7 +29,7 @@ const z = @import("zimr");
 const common = @import("example_common");
 const zm = @import("zm");
 const Vec = zm.Vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const Color = zm.Color;
 
@@ -205,7 +205,7 @@ fn colorScaled(c: Vec, k: f32) Color {
 }
 
 fn cf(v: u8) f32 {
-    return float(v) / 255.0;
+    return _f32(v) / 255.0;
 }
 
 fn dim(c: Color, k: f32) Color {

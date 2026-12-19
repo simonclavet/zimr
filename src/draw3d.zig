@@ -32,9 +32,9 @@ const clamp = zm.clamp;
 const cross = zm.cross;
 const dot3 = zm.dot3;
 const f32x4 = zm.f32x4;
-const float = zm.float;
+const _f32 = zm._f32;
 const identity = zm.identity;
-const int = zm.int;
+const trunci = zm.trunci;
 const length3 = zm.length3;
 const lengthSq3 = zm.lengthSq3;
 const lengthSq4 = zm.lengthSq4;
@@ -87,6 +87,8 @@ const types = @import("types.zig");
 const Color = zm.Color;
 const Camera3D = zm.Camera3D;
 const splat = zm.splat;
+const _i32 = zm._i32;
+const _usize = zm._usize;
 
 // ============================================================================
 // Static unit-cube geometry (CPU-side, expanded per drawCube into the batch)
@@ -576,10 +578,10 @@ pub fn parametricMesh(
 
     var stack: usize = 0;
     while (stack < rows) : (stack += 1) {
-        const u: f32 = float(stack) / float(st);
+        const u: f32 = _f32(stack) / _f32(st);
         var slice: usize = 0;
         while (slice < cols) : (slice += 1) {
-            const vv: f32 = float(slice) / float(sl);
+            const vv: f32 = _f32(slice) / _f32(sl);
             const p: [3]f32 = uvFn(u, vv, ctx);
             const vi: usize = (stack * cols + slice) * 3;
             verts[vi + 0] = p[0]; // par x -> zimr x
@@ -1111,7 +1113,7 @@ pub fn genMeshDisk(
     // --- rim vertices (indices 1 .. rim_point_count) march around the circle ---
     var rim_index: usize = 0;
     while (rim_index < rim_point_count) : (rim_index += 1) {
-        const angle: f32 = 2.0 * pi * float(rim_index) / float(rim_point_count);
+        const angle: f32 = 2.0 * pi * _f32(rim_index) / _f32(rim_point_count);
         const cos_angle: f32 = @cos(angle);
         const sin_angle: f32 = @sin(angle);
         const position_offset: usize = (rim_index + 1) * 3;
@@ -1515,7 +1517,7 @@ fn latticeHash3(ix: i32, iy: i32, iz: i32) f32 {
     h = (h ^ (h >> 13)) *% 1274126177;
     h = h ^ (h >> 16);
     // squeeze the low 24 bits into [0, 1)
-    return float(h & 0x00FFFFFF) / float(0x01000000);
+    return _f32(h & 0x00FFFFFF) / _f32(0x01000000);
 }
 
 fn smoothFade(t: f32) f32 {
@@ -1528,9 +1530,9 @@ fn valueNoise3(px: f32, py: f32, pz: f32) f32 {
     const cell_x: i32 = @floor(px);
     const cell_y: i32 = @floor(py);
     const cell_z: i32 = @floor(pz);
-    const frac_x: f32 = smoothFade(px - float(cell_x));
-    const frac_y: f32 = smoothFade(py - float(cell_y));
-    const frac_z: f32 = smoothFade(pz - float(cell_z));
+    const frac_x: f32 = smoothFade(px - _f32(cell_x));
+    const frac_y: f32 = smoothFade(py - _f32(cell_y));
+    const frac_z: f32 = smoothFade(pz - _f32(cell_z));
     // hash the eight corners of the cell
     const c000: f32 = latticeHash3(cell_x, cell_y, cell_z);
     const c100: f32 = latticeHash3(cell_x + 1, cell_y, cell_z);
@@ -1645,7 +1647,7 @@ pub fn genMeshRock(
 
     // turn the seed into three decorrelated offsets so different seeds land in
     // different, unrelated parts of the noise field (-> different rocks)
-    const seed_f: f32 = float(seed);
+    const seed_f: f32 = _f32(seed);
     const offset_x: f32 = @sin(seed_f * 12.9898 + 1.0) * 43.0;
     const offset_y: f32 = @sin(seed_f * 78.2330 + 2.0) * 57.0;
     const offset_z: f32 = @sin(seed_f * 37.7190 + 3.0) * 71.0;
@@ -1943,7 +1945,7 @@ pub fn uploadMesh(
 
 /// Mean-of-RGB grayscale, matching the GL donor's height read.
 inline fn grayValue(c: Color) f32 {
-    return (float(c.r) + float(c.g) + float(c.b)) / 3.0;
+    return (_f32(c.r) + _f32(c.g) + _f32(c.b)) / 3.0;
 }
 
 /// Wrap a single mesh in a Model with an identity transform (no materials - the
@@ -1985,9 +1987,9 @@ pub fn genMeshHeightmap(
     const tex: []f32 = try gpa.alloc(f32, vertex_count * 2);
     errdefer gpa.free(tex);
 
-    const sx: f32 = size[0] / float(mx - 1);
+    const sx: f32 = size[0] / _f32(mx - 1);
     const sy: f32 = size[1] / 255.0;
-    const sz: f32 = size[2] / float(mz - 1);
+    const sz: f32 = size[2] / _f32(mz - 1);
 
     var v_off: usize = 0;
     var t_off: usize = 0;
@@ -1999,8 +2001,8 @@ pub fn genMeshHeightmap(
             const h01: f32 = grayValue(pixels[x + (zi + 1) * mx]) * sy;
             const h10: f32 = grayValue(pixels[(x + 1) + zi * mx]) * sy;
             const h11: f32 = grayValue(pixels[(x + 1) + (zi + 1) * mx]) * sy;
-            const xf: f32 = float(x);
-            const zf: f32 = float(zi);
+            const xf: f32 = _f32(x);
+            const zf: f32 = _f32(zi);
             const positions = [_]f32{
                 xf * sx,       h00, zf * sz,
                 xf * sx,       h01, (zf + 1) * sz,
@@ -2038,10 +2040,10 @@ pub fn genMeshHeightmap(
                 }
             }
 
-            const tu0: f32 = xf / float(mx - 1);
-            const tu1: f32 = (xf + 1) / float(mx - 1);
-            const tv0: f32 = zf / float(mz - 1);
-            const tv1: f32 = (zf + 1) / float(mz - 1);
+            const tu0: f32 = xf / _f32(mx - 1);
+            const tu1: f32 = (xf + 1) / _f32(mx - 1);
+            const tv0: f32 = zf / _f32(mz - 1);
+            const tv1: f32 = (zf + 1) / _f32(mz - 1);
             const tcs = [_]f32{
                 tu0, tv0,
                 tu0, tv1,
@@ -2146,8 +2148,8 @@ pub fn genMeshCubicmap(
     while (zc < map_h) : (zc += 1) {
         var xc: usize = 0;
         while (xc < map_w) : (xc += 1) {
-            const fx: f32 = float(@as(i32, @intCast(xc)));
-            const fz: f32 = float(@as(i32, @intCast(zc)));
+            const fx: f32 = _f32(_i32(xc));
+            const fz: f32 = _f32(_i32(zc));
             // 8 cube corners (v1..v4 top ring, v5..v8 bottom ring).
             const v1 = [3]f32{ w * (fx - 0.5), h2, h * (fz - 0.5) };
             const v2 = [3]f32{ w * (fx - 0.5), h2, h * (fz + 0.5) };
@@ -2888,10 +2890,10 @@ pub const Cube3D = struct {
         color: Color,
     ) void {
         const col: [4]f32 = .{
-            float(color.r) / 255.0,
-            float(color.g) / 255.0,
-            float(color.b) / 255.0,
-            float(color.a) / 255.0,
+            _f32(color.r) / 255.0,
+            _f32(color.g) / 255.0,
+            _f32(color.b) / 255.0,
+            _f32(color.a) / 255.0,
         };
         self.line_batch.append(self.gpa, .{ .pos = a, .normal = line_normal, .color = col }) catch
             assertUnreachable(@src(), "OOM", .{});
@@ -2931,12 +2933,12 @@ pub const Cube3D = struct {
         const col: [4]f32 = Color.toFloats(color);
         var i: u32 = 0;
         while (i < rings) : (i += 1) {
-            const th0: f32 = pi * float(i) / float(rings);
-            const th1: f32 = pi * float(i + 1) / float(rings);
+            const th0: f32 = pi * _f32(i) / _f32(rings);
+            const th1: f32 = pi * _f32(i + 1) / _f32(rings);
             var j: u32 = 0;
             while (j < sectors) : (j += 1) {
-                const ph0: f32 = 2.0 * pi * float(j) / float(sectors);
-                const ph1: f32 = 2.0 * pi * float(j + 1) / float(sectors);
+                const ph0: f32 = 2.0 * pi * _f32(j) / _f32(sectors);
+                const ph1: f32 = 2.0 * pi * _f32(j + 1) / _f32(sectors);
                 const da: [3]f32 = sphereDir(th0, ph0);
                 const db: [3]f32 = sphereDir(th0, ph1);
                 const dc: [3]f32 = sphereDir(th1, ph0);
@@ -2971,8 +2973,8 @@ pub const Cube3D = struct {
         const bot_c: [3]f32 = .{ cx, cy - half_height, cz };
         var j: u32 = 0;
         while (j < sectors) : (j += 1) {
-            const ph0: f32 = 2.0 * pi * float(j) / float(sectors);
-            const ph1: f32 = 2.0 * pi * float(j + 1) / float(sectors);
+            const ph0: f32 = 2.0 * pi * _f32(j) / _f32(sectors);
+            const ph1: f32 = 2.0 * pi * _f32(j + 1) / _f32(sectors);
             const c0: f32 = @cos(ph0);
             const s0: f32 = @sin(ph0);
             const c1: f32 = @cos(ph1);
@@ -3032,8 +3034,8 @@ pub const Cube3D = struct {
         };
         var j: u32 = 0;
         while (j < sides) : (j += 1) {
-            const t0: f32 = 2.0 * pi * float(j) / float(sides);
-            const t1: f32 = 2.0 * pi * float(j + 1) / float(sides);
+            const t0: f32 = 2.0 * pi * _f32(j) / _f32(sides);
+            const t1: f32 = 2.0 * pi * _f32(j + 1) / _f32(sides);
             const c0: f32 = @cos(t0);
             const s0: f32 = @sin(t0);
             const c1: f32 = @cos(t1);
@@ -3121,13 +3123,13 @@ pub const Cube3D = struct {
         // Latitude circles (constant polar angle), stepped in longitude.
         var ri: u32 = 1;
         while (ri < nr) : (ri += 1) {
-            const theta: f32 = pi * float(ri) / float(nr);
+            const theta: f32 = pi * _f32(ri) / _f32(nr);
             const y: f32 = @cos(theta) * radius;
             const r: f32 = @sin(theta) * radius;
             var si: u32 = 0;
             while (si < ns) : (si += 1) {
-                const p0: f32 = 2.0 * pi * float(si) / float(ns);
-                const p1: f32 = 2.0 * pi * float(si + 1) / float(ns);
+                const p0: f32 = 2.0 * pi * _f32(si) / _f32(ns);
+                const p1: f32 = 2.0 * pi * _f32(si + 1) / _f32(ns);
                 self.appendLine(
                     .{ cx + r * @cos(p0), cy + y, cz + r * @sin(p0) },
                     .{ cx + r * @cos(p1), cy + y, cz + r * @sin(p1) },
@@ -3140,13 +3142,13 @@ pub const Cube3D = struct {
         while (sj < ns) : (sj += 1) {
             // The AZIMUTH around the sphere, not `zm.phi` - which is the golden ratio. Sharing the
             // name with a well-known constant of a different value is the trap this rename avoids.
-            const azimuth: f32 = 2.0 * pi * float(sj) / float(ns);
+            const azimuth: f32 = 2.0 * pi * _f32(sj) / _f32(ns);
             const cph: f32 = @cos(azimuth);
             const sph: f32 = @sin(azimuth);
             var rj: u32 = 0;
             while (rj < nr) : (rj += 1) {
-                const t0: f32 = pi * float(rj) / float(nr);
-                const t1: f32 = pi * float(rj + 1) / float(nr);
+                const t0: f32 = pi * _f32(rj) / _f32(nr);
+                const t1: f32 = pi * _f32(rj + 1) / _f32(nr);
                 const y0: f32 = @cos(t0) * radius;
                 const r0: f32 = @sin(t0) * radius;
                 const y1: f32 = @cos(t1) * radius;
@@ -3178,8 +3180,8 @@ pub const Cube3D = struct {
         const yb: f32 = cy - half_height;
         var j: u32 = 0;
         while (j < ns) : (j += 1) {
-            const p0: f32 = 2.0 * pi * float(j) / float(ns);
-            const p1: f32 = 2.0 * pi * float(j + 1) / float(ns);
+            const p0: f32 = 2.0 * pi * _f32(j) / _f32(ns);
+            const p1: f32 = 2.0 * pi * _f32(j + 1) / _f32(ns);
             const x0: f32 = cx + radius * @cos(p0);
             const z0: f32 = cz + radius * @sin(p0);
             const x1: f32 = cx + radius * @cos(p1);
@@ -3267,7 +3269,7 @@ pub const Cube3D = struct {
         const col: [4]f32 = Color.toFloats(tint);
         const meshes: [*c]types.Mesh = model.meshes;
         var m: usize = 0;
-        while (m < @as(usize, @intCast(model.meshCount))) : (m += 1) {
+        while (m < _usize(model.meshCount)) : (m += 1) {
             const mesh: types.Mesh = meshes[m];
             if (mesh.vertices == null) {
                 continue;
@@ -3324,7 +3326,7 @@ pub const Cube3D = struct {
         }
         const meshes: [*c]types.Mesh = model.meshes;
         var m: usize = 0;
-        while (m < @as(usize, @intCast(model.meshCount))) : (m += 1) {
+        while (m < _usize(model.meshCount)) : (m += 1) {
             const mesh: types.Mesh = meshes[m];
             if (mesh.vertices == null) {
                 continue;
@@ -4590,9 +4592,9 @@ pub fn getRayCollisionBox(ray_in: Ray, box: BoundingBox) RayCollision {
         vec(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]),
     );
     // Truncate to integer to keep only the dominant axis.
-    normal[0] = @floatFromInt(int(i32, normal[0]));
-    normal[1] = @floatFromInt(int(i32, normal[1]));
-    normal[2] = @floatFromInt(int(i32, normal[2]));
+    normal[0] = @floatFromInt(trunci(i32, normal[0]));
+    normal[1] = @floatFromInt(trunci(i32, normal[1]));
+    normal[2] = @floatFromInt(trunci(i32, normal[2]));
     collision.normal = v3Normalize(normal);
 
     if (inside) {
@@ -5010,10 +5012,10 @@ pub fn genMeshPoly(
     const norm: []f32 = try gpa.alloc(f32, vertex_count * 3);
     errdefer gpa.free(norm);
 
-    const d_step: f32 = tau / float(sides);
+    const d_step: f32 = tau / _f32(sides);
     for (0..s) |i| {
-        const d0 = float(i) * d_step;
-        const d1 = (float(i) + 1.0) * d_step;
+        const d0 = _f32(i) * d_step;
+        const d1 = (_f32(i) + 1.0) * d_step;
         // Triangle: center, then two perimeter points.
         const base: usize = i * 9;
         verts[base + 0] = 0;
@@ -5891,10 +5893,10 @@ pub fn updateModelAnimationBlend(
         fb += anim_b.keyframeCount;
     }
     const idx_b: usize = @intCast(fb);
-    if (idx_a >= @as(usize, @intCast(anim_a.keyframeCount))) {
+    if (idx_a >= _usize(anim_a.keyframeCount)) {
         return;
     }
-    if (idx_b >= @as(usize, @intCast(anim_b.keyframeCount))) {
+    if (idx_b >= _usize(anim_b.keyframeCount)) {
         return;
     }
 
@@ -8121,7 +8123,7 @@ pub fn loadBvhSkeletalClip(
     data: codecs.bvh.Data,
 ) errors.LoadError!BvhSkeletalClip {
     const bone_count: usize = data.joints.len;
-    if (bone_count == 0 or bone_count > @as(usize, @intCast(maxInt(i32)))) {
+    if (bone_count == 0 or bone_count > _usize(maxInt(i32))) {
         return errors.LoadError.InvalidDimensions;
     }
 
@@ -9481,7 +9483,7 @@ test "fbx model: the bind pose is the pose the MESH is in" {
         if (cnt[j] == 0) {
             continue;
         }
-        const centroid: Vec = sum[j] / splat(float(cnt[j]));
+        const centroid: Vec = sum[j] / splat(_f32(cnt[j]));
         const bind_pos: Vec = vec(
             loaded.bind[j][3][0],
             loaded.bind[j][3][1],
@@ -9495,7 +9497,7 @@ test "fbx model: the bind pose is the pose the MESH is in" {
     }
     try d3_expect(owned > 40);
     // Generous next to the 35.0 the wrong pose scored, tight enough to catch a relapse.
-    try d3_expect(total / float(owned) < 12.0);
+    try d3_expect(total / _f32(owned) < 12.0);
     try d3_expect(worst < 30.0);
 }
 
@@ -9562,7 +9564,7 @@ test "fbx model: a second, unrelated rig loads and binds correctly too" {
         if (cnt[j] == 0) {
             continue;
         }
-        const centroid: Vec = sum[j] / splat(float(cnt[j]));
+        const centroid: Vec = sum[j] / splat(_f32(cnt[j]));
         const bind_pos: Vec = vec(
             loaded.bind[j][3][0],
             loaded.bind[j][3][1],
@@ -9575,7 +9577,7 @@ test "fbx model: a second, unrelated rig loads and binds correctly too" {
     // 4.1 measured - the same flesh-radius figure Geno scores, on a rig that shares nothing
     // with it. The bind logic is general, not tuned to one file.
     try d3_expect(owned > 30);
-    try d3_expect(total / float(owned) < 12.0);
+    try d3_expect(total / _f32(owned) < 12.0);
 }
 
 /// How many triangles have a first-vertex normal pointing against their winding.

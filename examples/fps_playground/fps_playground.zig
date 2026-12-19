@@ -19,6 +19,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const clamp = zm.clamp;
+const _i32 = zm._i32;
 const common = @import("example_common");
 
 /// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
@@ -31,7 +32,7 @@ const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const Camera3D = zm.Camera3D;
-const float = zm.float;
+const _f32 = zm._f32;
 const vec = zm.vec;
 const splat = zm.splat;
 const pi = zm.pi;
@@ -193,7 +194,7 @@ fn button(
     hot: bool,
 ) void {
     f.gl.rect(.{ .x = r.x, .y = r.y, .width = r.w, .height = r.h }, .{ .color = if (hot) btn_hot_col else btn_col });
-    const approx_w: f32 = float(@as(i32, @intCast(label.len))) * 10.0;
+    const approx_w: f32 = _f32(_i32(label.len)) * 10.0;
     f.gl.text(
         .{ r.x + (r.w - approx_w) / 2.0, r.y + r.h / 2.0 - 9.0 },
         label,

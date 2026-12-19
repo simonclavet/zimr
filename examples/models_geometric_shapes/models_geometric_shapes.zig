@@ -16,7 +16,8 @@ const Camera3D = zm.Camera3D;
 const Color = zm.Color;
 const Vec = zm.Vec;
 const pointVec = zm.pointVec;
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
 const common = @import("example_common");
 
 const atkinson = @embedFile("atkinson_mono_ttf");
@@ -64,8 +65,8 @@ fn genShape(gpa: Allocator, i: usize) !z.Mesh {
 
 /// Grid slot for shape `i`, floating just above the floor so nothing z-fights.
 fn shapePos(i: usize) Vec {
-    const col: f32 = float(@as(i32, @intCast(i % cols)));
-    const row: f32 = float(@as(i32, @intCast(i / cols)));
+    const col: f32 = _f32(_i32(i % cols));
+    const row: f32 = _f32(_i32(i / cols));
     return pointVec((col - 1.5) * spacing, 1.1, (row - 0.5) * spacing);
 }
 

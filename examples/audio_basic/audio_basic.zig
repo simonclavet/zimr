@@ -10,7 +10,7 @@ const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 
@@ -118,7 +118,7 @@ fn update(f: *z.Frame, state: *State) void {
 
     var i: usize = 0;
     while (i < pad_count) : (i += 1) {
-        const y: f32 = start_y + float(i) * (pad_h + gap);
+        const y: f32 = start_y + _f32(i) * (pad_h + gap);
         const hovered: bool = inRect(mouse[0], mouse[1], margin, y, pad_w, pad_h);
         const hit: bool = (click and hovered) or z.isKeyPressed(f.input, keys[i]);
         if (hit) {

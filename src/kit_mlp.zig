@@ -84,7 +84,7 @@ const compute_host = @import("compute_host.zig");
 const Allocator = std.mem.Allocator;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
+const _f32 = zm._f32;
 const floatMax = zm.floatMax;
 const cosRad = zm.cosRad;
 const pi = zm.pi;
@@ -408,7 +408,7 @@ pub const KitLayer = struct {
 /// weights' Kaiming draw at a = sqrt(5) comes to that bound, and the bias's is it by definition. The Control Operators
 /// networks' start (`KitSkipNetwork.writeInitialParams`, `KitNetwork.writePytorchParams`).
 pub fn drawPytorchLinear(random: Random, parameters: []f32, fan_in: u32) void {
-    const bound: f32 = 1 / @sqrt(float(fan_in));
+    const bound: f32 = 1 / @sqrt(_f32(fan_in));
     for (parameters) |*parameter| {
         const unit: f32 = random.float(f32);
         parameter.* = (2 * unit - 1) * bound;
@@ -1628,7 +1628,7 @@ pub const Muon = struct {
             next_at = previous_at;
         }
         // The step: decay, then the orthogonalised update at the adjusted rate.
-        const longer_side: f32 = float(side);
+        const longer_side: f32 = _f32(side);
         const adjusted_rate: f32 = learning_rate * 0.2 * @sqrt(longer_side);
         pipe.params = .{
             .count = count,
@@ -1985,7 +1985,7 @@ pub fn KitMlp(comptime M: type) type {
             const random: Random = rng.random();
             for (self.network.layers, 0..) |layer, layer_index| {
                 const is_last: bool = layer_index + 1 == self.network.layers.len;
-                const fan_in: f32 = float(layer.input_width);
+                const fan_in: f32 = _f32(layer.input_width);
                 const gain: f32 = if (spec.act == .relu) 2.0 else 1.0;
                 const deviation: f32 = @sqrt(gain / fan_in);
                 const weight_count: u32 = layer.input_width * layer.output_width;
@@ -3218,7 +3218,7 @@ pub const KitSkipNetwork = struct {
     /// A row normalised on the host: `values` centred, over the root of their mean square plus `epsilon`, into
     /// `out_normalised`; the row's inverse spread, 1 / sqrt(variance + epsilon), returned.
     fn normaliseHost(values: []const f64, epsilon: f32, out_normalised: []f64) f64 {
-        const width_value: f64 = float(values.len);
+        const width_value: f64 = _f32(values.len);
         var total: f64 = 0;
         for (values) |value| {
             total += value;
@@ -3648,10 +3648,10 @@ pub fn KitFlow(comptime M: type) type {
             assertf(into_activations, @src(), "sample: the action is written into the activations", .{});
             const width: u32 = flow.wideRowWidth();
             const step_count: u32 = flow.options.euler_steps;
-            const step_size: f32 = 1.0 / float(step_count);
+            const step_size: f32 = 1.0 / _f32(step_count);
             for (sampler.blocks_at, sampler.applications, 0..) |block_at, step_application, step_index| {
                 const step_number: u32 = @intCast(step_index);
-                const step_time: f32 = float(step_number) * step_size;
+                const step_time: f32 = _f32(step_number) * step_size;
                 pipe.params = .{
                     .rows = sampler.rows,
                     .y_off = block_at,
@@ -3701,14 +3701,14 @@ pub fn KitFlow(comptime M: type) type {
             const condition_width: usize = flow.condition_width;
             const action_width: usize = flow.action_width;
             const step_count: u32 = flow.options.euler_steps;
-            const step_size: f32 = 1.0 / float(step_count);
+            const step_size: f32 = 1.0 / _f32(step_count);
             @memcpy(input_scratch[0..condition_width], condition);
             const point: []f32 = input_scratch[condition_width..][0..action_width];
             @memcpy(point, noise);
             const time_feature_count: usize = 2 * flow.options.time_frequencies;
             const time_features: []f32 = input_scratch[condition_width + action_width ..][0..time_feature_count];
             for (0..step_count) |step_index| {
-                const step_time: f32 = float(step_index) * step_size;
+                const step_time: f32 = _f32(step_index) * step_size;
                 // The time features as `flow_time_features` writes them: sin and cos of pi 2^p t.
                 for (0..flow.options.time_frequencies) |pair| {
                     const frequency: f32 = @floatFromInt(@as(u32, 1) << @intCast(pair));

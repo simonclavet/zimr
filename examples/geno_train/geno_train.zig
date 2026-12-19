@@ -51,9 +51,9 @@ const bufPrint = std.fmt.bufPrint;
 const Color = zm.Color;
 const Camera3D = zm.Camera3D;
 const vec = zm.vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
-const int = zm.int;
+const trunci = zm.trunci;
 const mulMat = zm.mulMat;
 const Vec = zm.Vec;
 const Mat = zm.Mat;
@@ -163,7 +163,7 @@ fn meanTimeToFailure(exposure: u64, failures: u64) ?f32 {
     if (failures == 0) {
         return null;
     }
-    return float(exposure) / float(failures) / 60.0;
+    return _f32(exposure) / _f32(failures) / 60.0;
 }
 
 fn setStatus(s: *State, comptime fmt: []const u8, args: anytype) void {
@@ -415,7 +415,7 @@ fn update(f: *z.Frame, s: *State) void {
         // never so many that watching turns back into training.
         const wanted: f32 = clamp(dt * 60.0, 1.0, 4.0);
         s.learner.syncMirror();
-        s.learner.act(int(u32, wanted), 0.0);
+        s.learner.act(trunci(u32, wanted), 0.0);
         if (dt > 0 and dt < 1.0) {
             s.wall_seconds += dt;
         }
@@ -467,13 +467,13 @@ fn update(f: *z.Frame, s: *State) void {
             s.per_frame -= 1;
         }
     }
-    s.training_seconds += float(s.per_frame * learner_options.collect * envs) / 60.0;
+    s.training_seconds += _f32(s.per_frame * learner_options.collect * envs) / 60.0;
 
     // Steps a second, measured between draws rather than within a frame.
     const watched: u64 = s.learner.exposure;
     if (s.wall_seconds - s.last_wall > 0.5) {
         const elapsed: f32 = s.wall_seconds - s.last_wall;
-        s.steps_per_second = float(watched - s.last_exposure) / elapsed;
+        s.steps_per_second = _f32(watched - s.last_exposure) / elapsed;
         s.last_exposure = watched;
         s.last_wall = s.wall_seconds;
     }

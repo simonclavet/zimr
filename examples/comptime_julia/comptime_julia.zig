@@ -15,7 +15,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 
 // Grid + view. The view is ~square (Julia sets are usually balanced about the
@@ -65,7 +65,7 @@ fn juliaEscape(
     }
     const mag2: f32 = zx2 + zy2;
     const log_mag: f32 = 0.5 * @log(mag2);
-    return float(iter) + 1.0 - @log2(log_mag);
+    return _f32(iter) + 1.0 - @log2(log_mag);
 }
 
 /// The baked image. Computed at COMPILE TIME: every pixel's iteration runs in
@@ -78,8 +78,8 @@ const escape_grid: [grid_h * grid_w]?f32 = blk: {
     while (y < grid_h) : (y += 1) {
         var x: usize = 0;
         while (x < grid_w) : (x += 1) {
-            const u: f32 = (float(x) + 0.5) / float(grid_w);
-            const v: f32 = (float(y) + 0.5) / float(grid_h);
+            const u: f32 = (_f32(x) + 0.5) / _f32(grid_w);
+            const v: f32 = (_f32(y) + 0.5) / _f32(grid_h);
             // Julia: z_0 is the pixel coordinate, c is fixed.
             const zx0: f32 = (u - 0.5) * view_w;
             const zy0: f32 = (0.5 - v) * view_h; // imaginary axis grows up
@@ -114,15 +114,15 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn update(f: *z.Frame, s: *State) void {
     _ = s;
     // .fit mode reports a fixed 800x704 logical size, so the grid maps 1:1.
-    const cw: f32 = f.window.widthf() / float(grid_w);
-    const ch: f32 = f.window.heightf() / float(grid_h);
+    const cw: f32 = f.window.widthf() / _f32(grid_w);
+    const ch: f32 = f.window.heightf() / _f32(grid_h);
     var y: usize = 0;
     while (y < grid_h) : (y += 1) {
         var x: usize = 0;
         while (x < grid_w) : (x += 1) {
             const cell: z.Rectangle = .{
-                .x = float(x) * cw,
-                .y = float(y) * ch,
+                .x = _f32(x) * cw,
+                .y = _f32(y) * ch,
                 .width = cw + 1.0, // +1 to avoid seams between cells
                 .height = ch + 1.0,
             };

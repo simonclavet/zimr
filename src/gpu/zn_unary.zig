@@ -26,7 +26,8 @@ const round = zm.round;
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
+const _u32 = zm._u32;
 
 // A KERNEL MAY ONLY CALL A `zm` FUNCTION THAT COMPUTES THE SAME EXPRESSION ON BOTH BACKENDS
 //
@@ -65,11 +66,12 @@ comptime {
         // qualified form of a function in a comment trips it too, which is why the sentence
         // above says 'in zimrmath' instead.
           "clamp",
-        // `float(x)` is a comptime type-check that the argument is an integer, then a bare
-        // `@floatFromInt(x)`. No branch, no call, nothing backend-dependent. It exists so the
-        // conversion has a known result type, which `@floatFromInt` alone does not get through
-        // a `*` or `/` peer - the compiler rejects that outright.
-        "float",
+        // `_f32(x)` and `_u32(x)` are zimrmath's `Conversion(T).of`: a comptime switch on the
+        // argument's type, then one builtin - `@floatFromInt` or `@floatCast`, `@intCast`. No
+        // branch, no call, nothing backend-dependent. They exist so a conversion has a known
+        // result type, which `@floatFromInt` alone does not get through a `*` or `/` peer - the
+        // compiler rejects that outright. Read in zimrmath before adding, same as the others.
+        "_f32",   "_u32",
         // `elu(x, alpha)` branches on the DATA alone - `x` itself above zero, else `alpha * expm1(x)`, and
         // `expm1` is audited above - the same on both backends; its vector path is `perLane2`, chosen at
         // comptime by the argument's type. Read before adding.
@@ -422,7 +424,7 @@ const InputRow = struct {
     start: u32,
 
     pub fn at(row: InputRow, index: usize) f32 {
-        const offset: u32 = row.start + @as(u32, @intCast(index));
+        const offset: u32 = row.start + _u32(index);
         return bx[offset];
     }
 };
@@ -610,7 +612,7 @@ pub fn sum_all_tiled(id: u32) void {
         const in_range: u32 = @intFromBool(idx < params.count);
         // Clamped rather than guarded: an out-of-range lane reads element 0 and multiplies it
         // by zero. Strided so consecutive lanes touch consecutive addresses - a coalesced walk.
-        acc += bx[idx * in_range] * float(in_range);
+        acc += bx[idx * in_range] * _f32(in_range);
     }
     partial[lid] = acc;
     k.workgroupBarrier();
@@ -645,7 +647,7 @@ pub fn mean_all(id: u32) void {
     while (i < params.count) : (i += 1) {
         total += bx[i];
     }
-    bout[0] = total / float(params.count);
+    bout[0] = total / _f32(params.count);
 }
 
 /// `out[0] = largest element`. Matches `zn.maxAll`.
@@ -851,7 +853,7 @@ pub fn mean_axis0(id: u32) void {
     while (r < rows) : (r += 1) {
         total += bx[r * params.cols + id];
     }
-    bout[id] = total / float(rows);
+    bout[id] = total / _f32(rows);
 }
 
 /// `out[c] = row index of the largest x[r][c]`, written as a float. Ties to the first, NaN
@@ -948,7 +950,7 @@ pub fn avg_pool2d(id: u32) void {
             total += bx[(oy * params.pool + i) * params.cols + ox * params.pool + j];
         }
     }
-    bout[id] = total / float(params.pool * params.pool);
+    bout[id] = total / _f32(params.pool * params.pool);
 }
 
 /// `log(x) / log(2)`: the SPIR-V backend has no `log2` or `log10` intrinsic, so both are the

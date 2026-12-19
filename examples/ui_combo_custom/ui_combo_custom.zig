@@ -19,6 +19,7 @@ const ui = z.ui_real;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
+const _i32 = zm._i32;
 
 const Preset = struct {
     name: []const u8,
@@ -111,7 +112,7 @@ fn update(f: *z.Frame, s: *State) void {
             // separate from the tint - the tint signals identity, the
             // highlight signals state.
             for (themes, 0..) |c, i| {
-                const sel = s.theme_index == @as(i32, @intCast(i));
+                const sel = s.theme_index == _i32(i);
                 const name: z.Str(16) = .print("  theme {d}", .{i});
                 if (u.selectable(name.slice(), sel, .{})) {
                     s.theme_index = @intCast(i);

@@ -22,7 +22,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const pi = zm.pi;
 const common = @import("example_common");
@@ -110,7 +110,7 @@ fn update(f: *z.Frame, s: *State) void {
     // OFFSCREEN FIRST (tile-based-GPU safe; app owns begin/endDrawing).
     // ---- Animated source content into the RTT --------------------------------
     z.beginTextureMode(f.gl, s.rt, .{ .r = 18, .g = 22, .b = 34, .a = 255 });
-    const rtf: f32 = float(rt_size);
+    const rtf: f32 = _f32(rt_size);
     const rad: f32 = s.angle * pi / 180.0;
     f.gl.rect(
         .{ .x = 24, .y = 24, .width = rtf - 48, .height = rtf - 48 },

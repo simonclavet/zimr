@@ -8,7 +8,7 @@ const asBytes = std.mem.asBytes;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const sinTurns = zm.sinTurns;
 const clamp = zm.clamp;
 
@@ -42,11 +42,11 @@ const State = struct {
 /// Makes the blip's samples: each one the sine at its moment, times an envelope - a rise from 0 to 1 over the attack,
 /// so the blip does not start with a step (a click), times an exponential fade.
 fn makeBlipSamples(gpa: Allocator) ![]f32 {
-    const sample_rate: f32 = float(z.mixer.sample_rate);
+    const sample_rate: f32 = _f32(z.mixer.sample_rate);
     const blip_frame_count: usize = @round(blip_duration_seconds * sample_rate);
     const blip_samples: []f32 = try gpa.alloc(f32, blip_frame_count);
     for (blip_samples, 0..) |*blip_sample, frame_index| {
-        const time_seconds: f32 = float(frame_index) / sample_rate;
+        const time_seconds: f32 = _f32(frame_index) / sample_rate;
         const attack: f32 = @min(time_seconds / blip_attack_seconds, 1);
         const fade: f32 = @exp(-time_seconds * blip_fade_rate);
         const sine: f32 = sinTurns(blip_frequency * time_seconds);
@@ -60,10 +60,10 @@ fn makeBlipSamples(gpa: Allocator) ![]f32 {
 /// in turns, `sinTurns(f n / rate)`.
 fn generateTone(state: *anyopaque, frames: []f32, first_frame: u64) void {
     const frequency: *const f32 = @ptrCast(@alignCast(state));
-    const sample_rate: f32 = float(z.mixer.sample_rate);
+    const sample_rate: f32 = _f32(z.mixer.sample_rate);
     const frame_count: usize = frames.len / 2;
     for (0..frame_count) |frame_offset| {
-        const frame_number: f32 = float(first_frame + frame_offset);
+        const frame_number: f32 = _f32(first_frame + frame_offset);
         const phase_turns: f32 = frequency.* * frame_number / sample_rate;
         const sample: f32 = tone_amplitude * sinTurns(phase_turns);
         frames[frame_offset * 2] = sample;
@@ -146,7 +146,7 @@ fn draw(f: *z.Frame, s: *State) void {
     for (measured[0..shown_count], 0..) |latency_sample, line_index| {
         var line_buffer: [96]u8 = undefined;
         const line: []const u8 = z.mixer.Mixer.formatLatencyLine(latency_sample, past_output_ms, &line_buffer);
-        const line_top: f32 = 176 + float(line_index) * 22;
+        const line_top: f32 = 176 + _f32(line_index) * 22;
         f.gl.text(.{ 24, line_top }, line, .{ .size = 15, .color = dim_text_color, .font = &s.font });
     }
 }

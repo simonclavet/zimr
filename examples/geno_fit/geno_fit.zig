@@ -44,8 +44,8 @@ const Vec = zm.Vec;
 const Mat = zm.Mat;
 const Quat = zm.Quat;
 const vec = zm.vec;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 const clamp = zm.clamp;
 const splat = zm.splat;
 const mulMat = zm.mulMat;
@@ -62,6 +62,7 @@ const identity = zm.identity;
 const inverse = zm.inverse;
 const matFromQuat = zm.matFromQuat;
 const translationV = zm.translationV;
+const _usize = zm._usize;
 
 const bind_bvh = @embedFile("geno_bind.bvh");
 /// Geno's own mesh and skin weights, from the same FBX the retargeting demo shows. Only the mesh is
@@ -111,7 +112,7 @@ const Capture = struct {
     lift: []f32,
 
     fn frames(self: Capture) usize {
-        return int(usize, float(@max(self.clip.animation.keyframeCount, 1)));
+        return trunci(usize, _f32(@max(self.clip.animation.keyframeCount, 1)));
     }
 };
 
@@ -201,7 +202,7 @@ fn loadMesh(gpa: Allocator, f: *z.Frame, s: *State, bind: *const Capture) !void 
     s.posed_normals = try gpa.alloc([]f32, meshes);
     for (0..meshes) |m| {
         const mesh: z.Mesh = s.geno.model.meshes[m];
-        const floats: usize = @as(usize, @intCast(mesh.vertexCount)) * 3;
+        const floats: usize = _usize(mesh.vertexCount) * 3;
         s.rest[m] = try gpa.dupe(f32, mesh.vertices[0..floats]);
         s.rest_normals[m] = try gpa.dupe(f32, mesh.normals[0..floats]);
         s.posed[m] = try gpa.alloc(f32, floats);
@@ -260,7 +261,7 @@ fn loadCapture(gpa: Allocator, bytes: []const u8) !Capture {
     errdefer gpa.free(rotations);
     const bone_of: []i32 = try gpa.alloc(i32, fitted.geoms.len);
     errdefer gpa.free(bone_of);
-    const lift: []f32 = try gpa.alloc(f32, @max(int(usize, float(@max(clip.animation.keyframeCount, 1))), 1));
+    const lift: []f32 = try gpa.alloc(f32, @max(trunci(usize, _f32(@max(clip.animation.keyframeCount, 1))), 1));
     @memset(lift, 0.0);
     for (fitted.geoms, 0..) |geom, g| {
         bone_of[g] = -1;
@@ -349,14 +350,14 @@ fn planLift(gpa: Allocator, s: *const State, capture: *Capture) !void {
     }
     // A Gaussian over time, as wide as the envelope: smooth, and - because it averages values that are
     // each already at least this frame's need within `reach` - never below it.
-    const sigma: f32 = float(reach) / 3.0;
+    const sigma: f32 = _f32(reach) / 3.0;
     for (0..n) |frame| {
         var sum: f32 = 0.0;
         var weight: f32 = 0.0;
         const from: usize = frame -| reach;
         const to: usize = @min(n, frame + reach + 1);
         for (from..to) |other| {
-            const d: f32 = float(other) - float(frame);
+            const d: f32 = _f32(other) - _f32(frame);
             const w: f32 = exp(-0.5 * d * d / (sigma * sigma));
             sum += w * wide[other];
             weight += w;
@@ -432,12 +433,12 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
     if (u.window("Geno's body, on the captures", placement)) |window| {
         defer window.close();
         const capture: *const Capture = &s.captures[s.which];
-        const frames: f32 = float(capture.frames());
+        const frames: f32 = _f32(capture.frames());
         if (u.button(if (s.which == 0) "get-up (tap for the dance)" else "dance (tap for the get-up)", .{})) {
             s.which = 1 - s.which;
             s.frame = 0;
         }
-        u.text("frame {d} of {d}", .{ int(usize, s.frame), capture.frames() });
+        u.text("frame {d} of {d}", .{ trunci(usize, s.frame), capture.frames() });
         _ = u.slider("frame", &s.frame, .{ .min = 0.0, .max = frames - 1.0, .fmt = "{d:.0}" });
         _ = u.checkbox("play", &s.playing);
         u.sameLine(.{});
@@ -524,7 +525,7 @@ fn drawBones(gl: *z.WgpuGl, capture: *const Capture) void {
 
 fn update(f: *z.Frame, s: *State) void {
     const capture: *Capture = &s.captures[s.which];
-    const frames: f32 = float(capture.frames());
+    const frames: f32 = _f32(capture.frames());
     if (s.playing) {
         // The captures run at 60 frames a second, which is also what the page aims for.
         const dt: f32 = if (f.time.delta_time > 0 and f.time.delta_time < 0.2) f.time.delta_time else 0.0;

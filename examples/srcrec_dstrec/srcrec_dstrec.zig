@@ -13,10 +13,11 @@ const common = @import("example_common");
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
 const tau = zm.tau;
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
+const _i32 = zm._i32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const frames: usize = 6;
@@ -98,14 +99,14 @@ fn buildSheet(px: [*]Color) void {
     var fi: usize = 0;
     while (fi < frames) : (fi += 1) {
         const x0: i32 = @intCast(fi * frame_w);
-        const cx: i32 = x0 + @as(i32, @intCast(frame_w / 2));
+        const cx: i32 = x0 + _i32(frame_w / 2);
         const cy: i32 = @intCast(frame_h / 2);
         // a hue tile per frame so frames read distinctly in the sheet
-        fillRect(px, x0, 0, @intCast(frame_w), @intCast(frame_h), z.colorFromHSV(float(fi) * 60.0, 0.45, 0.80));
+        fillRect(px, x0, 0, @intCast(frame_w), @intCast(frame_h), z.colorFromHSV(_f32(fi) * 60.0, 0.45, 0.80));
         // a 6-dot spinner track; the active dot (== fi) is bright + large
         var j: usize = 0;
         while (j < frames) : (j += 1) {
-            const ang: f32 = float(j) / float(frames) * tau;
+            const ang: f32 = _f32(j) / _f32(frames) * tau;
             const offx: i32 = @round(cosRad(ang) * 30.0);
             const offy: i32 = @round(sinRad(ang) * 30.0);
             const ox: i32 = cx + offx;
@@ -142,15 +143,15 @@ fn drawSheetStrip(f: *z.Frame, s: *State, w: f32) void {
     const gl = f.gl;
     const pad: f32 = 10.0;
     const tw: f32 = @min(w - 2.0 * pad, 360.0);
-    const th: f32 = tw * float(sheet_h) / float(sheet_w);
+    const th: f32 = tw * _f32(sheet_h) / _f32(sheet_w);
     const tx: f32 = (w - tw) * 0.5;
     const ty: f32 = pad;
     gl.texture(.{ .x = tx, .y = ty, .width = tw, .height = th }, s.tex, .{ .tint = white });
     gl.rect(.{ .x = tx, .y = ty, .width = tw, .height = th }, .{ .color = common.palette.ink_dim, .outline = 1.0 });
     // box the active frame
-    const fw: f32 = tw / float(frames);
+    const fw: f32 = tw / _f32(frames);
     gl.rect(
-        .{ .x = tx + float(s.selected) * fw, .y = ty, .width = fw, .height = th },
+        .{ .x = tx + _f32(s.selected) * fw, .y = ty, .width = fw, .height = th },
         .{ .color = common.palette.accent, .outline = 1.0 },
     );
 }
@@ -182,15 +183,15 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     // --- the big selected frame: source sub-rect -> destination rect, rotated about its centre ---
-    const aspect: f32 = float(frame_w) / float(frame_h);
+    const aspect: f32 = _f32(frame_w) / _f32(frame_h);
     const dh: f32 = @min(w, h) * 0.5;
     const dw: f32 = dh * aspect;
     const rotation_rad: f32 = radFromDeg(s.t * 40.0); // 40 deg/sec, converted to radians at the UI layer
     const source: z.Rectangle = .{
-        .x = float(s.selected * frame_w),
+        .x = _f32(s.selected * frame_w),
         .y = 0,
-        .width = float(frame_w),
-        .height = float(frame_h),
+        .width = _f32(frame_w),
+        .height = _f32(frame_h),
     };
     const dest: z.Rectangle = .{
         .x = s.dst_center[0],

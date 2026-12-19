@@ -75,7 +75,7 @@ const bufPrint = std.fmt.bufPrint;
 const acosRad = zm.acosRad;
 const length3 = zm.length3;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Mat = zm.Mat;
 const assertUnreachable = zm.assertUnreachable;
 
@@ -142,7 +142,7 @@ const tower_base: Vec = vec(0.679, crate_half, 0.175);
 fn cratePosition(i: usize) Vec {
     const gap: f32 = 0.004;
     const step: f32 = 2.0 * crate_half + gap;
-    return tower_base + vec(0, float(i) * step, 0);
+    return tower_base + vec(0, _f32(i) * step, 0);
 }
 
 /// One visual mesh per link, in link order. `link_N.obj` is the shape bolted to

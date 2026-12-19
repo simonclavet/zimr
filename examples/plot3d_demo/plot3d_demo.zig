@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui_real;
 const p3 = z.plot3d;
 const pi = zm.pi;
@@ -77,8 +77,8 @@ fn rebuildSurface(s: *State, phase: f32) void {
     const span: f32 = 4.0; // domain width, centered at 0
     for (0..grid_n) |iy| {
         for (0..grid_n) |ix| {
-            const fx: f32 = float(ix) / float(grid_n - 1);
-            const fy: f32 = float(iy) / float(grid_n - 1);
+            const fx: f32 = _f32(ix) / _f32(grid_n - 1);
+            const fy: f32 = _f32(iy) / _f32(grid_n - 1);
             const x: f32 = -span / 2.0 + fx * span;
             const y: f32 = -span / 2.0 + fy * span;
             const r: f32 = @sqrt(x * x + y * y) + 1e-4;
@@ -102,7 +102,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     // Helix: r=1 spiral climbing in z, two turns.
     for (0..helix_n) |i| {
-        const t: f32 = float(i) / float(helix_n - 1);
+        const t: f32 = _f32(i) / _f32(helix_n - 1);
         const ang: f32 = t * 4.0 * pi;
         s.helix_x[i] = @cos(ang);
         s.helix_y[i] = @sin(ang);
@@ -112,7 +112,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     // Lissajous cloud: deterministic PRNG-free sampling of a 3-freq curve,
     // jittered onto a shell so it reads as a cloud rather than a wire.
     for (0..cloud_n) |i| {
-        const t: f32 = float(i) / float(cloud_n - 1);
+        const t: f32 = _f32(i) / _f32(cloud_n - 1);
         const a: f32 = t * 2.0 * pi;
         s.cloud_x[i] = @sin(3.0 * a) * (0.6 + 0.4 * @cos(7.0 * a));
         s.cloud_y[i] = @sin(4.0 * a + 1.3) * 0.9;

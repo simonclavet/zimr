@@ -163,7 +163,7 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         var direct_arena: ArenaAllocator = .init(gpa);
         defer direct_arena.deinit();
         const arena: Allocator = direct_arena.allocator();
-        var trainer: network.Trainer = try .init(arena, &pipe, check_case.settings);
+        var trainer: network.Trainer = try .init(arena, &pipe, check_case.settings, network.cpu_chunk_rows);
         trainer.setTable(&table);
         trainer.pairs_are_sorted = check_case.pairs_are_sorted;
         trainer.next_chunk = chunk_read;

@@ -23,7 +23,7 @@ const Vec = zm.Vec;
 const pointVec = zm.pointVec;
 const pi = zm.pi;
 const atan2Rad = zm.atan2Rad;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const common = @import("example_common");
 
@@ -66,13 +66,13 @@ fn paintRobot(
     frontness: f32,
     swing: f32,
 ) void {
-    const cf: f32 = float(cell);
+    const cf: f32 = _f32(cell);
     var y: u32 = 0;
     while (y < cell) : (y += 1) {
         var x: u32 = 0;
         while (x < cell) : (x += 1) {
-            const u: f32 = (float(x) + 0.5) / cf; // 0..1 across
-            const v: f32 = (float(y) + 0.5) / cf; // 0..1 down
+            const u: f32 = (_f32(x) + 0.5) / cf; // 0..1 across
+            const v: f32 = (_f32(y) + 0.5) / cf; // 0..1 down
             var col: ?[3]u8 = null;
 
             // Head: circle near the top-center.
@@ -123,13 +123,13 @@ fn makeAtlas(gpa: Allocator) !z.Image {
     var d: u32 = 0;
     while (d < dirs) : (d += 1) {
         // Facing angle for this row (0 = toward viewer, sweeping around).
-        const facing: f32 = 2.0 * pi * float(d) / float(dirs);
+        const facing: f32 = 2.0 * pi * _f32(d) / _f32(dirs);
         // How much we see the "front" of the robot (1 = front, -1 = back).
         const frontness: f32 = @cos(facing);
         var a: u32 = 0;
         while (a < anims) : (a += 1) {
             // Walk bob: legs swing, body lifts a touch, per frame.
-            const swing: f32 = sinTurns(float(a) / float(anims));
+            const swing: f32 = sinTurns(_f32(a) / _f32(anims));
             paintRobot(px, w, a * cell, d * cell, frontness, swing);
         }
     }
@@ -190,11 +190,11 @@ fn update(f: *z.Frame, s: *State) void {
     // Angle of the camera in the ground plane, relative to +X.
     const view_ang: f32 = atan2Rad(cp[2], cp[0]);
     // Map to [0, dirs) and round to the nearest row.
-    var dir_f: f32 = view_ang / (2.0 * pi) * float(dirs);
-    dir_f = @mod(dir_f + float(dirs), float(dirs));
+    var dir_f: f32 = view_ang / (2.0 * pi) * _f32(dirs);
+    dir_f = @mod(dir_f + _f32(dirs), _f32(dirs));
     // Round to the nearest row, then wrap: @round of a value near dirs-0.5 can
     // land on `dirs` itself, which is one past the last row.
-    const dir_rounded: u32 = @round(@mod(dir_f, float(dirs)));
+    const dir_rounded: u32 = @round(@mod(dir_f, _f32(dirs)));
     const dir: u32 = dir_rounded % dirs;
 
     // ---- camera basis for the billboard quad ----
@@ -204,8 +204,8 @@ fn update(f: *z.Frame, s: *State) void {
     const bup: [3]f32 = cross3(right, fwd);
 
     // ---- UV sub-rect of the chosen atlas cell ----
-    const uv_min: [2]f32 = .{ float(s.anim) / float(anims), float(dir) / float(dirs) };
-    const uv_max: [2]f32 = .{ float(s.anim + 1) / float(anims), float(dir + 1) / float(dirs) };
+    const uv_min: [2]f32 = .{ _f32(s.anim) / _f32(anims), _f32(dir) / _f32(dirs) };
+    const uv_max: [2]f32 = .{ _f32(s.anim + 1) / _f32(anims), _f32(dir + 1) / _f32(dirs) };
 
     z.beginMode3D(f.gl, cam);
     z.drawGrid(f.gl, 10, 1.0);

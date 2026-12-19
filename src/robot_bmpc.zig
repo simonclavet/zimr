@@ -62,7 +62,7 @@ const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const clamp = zm.clamp;
 const assertf = zm.assertf;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const nan = zm.nan;
 const Rng = zn.Rng;
 const Var = zn.Var;
@@ -3955,8 +3955,8 @@ test "bmpc trainer: an episode ends at its L-th step - truncated, the true final
         for (0..3) |step| {
             const row: []const f64 = ring.row(step);
             const ends: bool = step == 2;
-            try expectEqual(float64(step), row[0]);
-            try expectEqual(float64(step + 1), row[trainer.row.nextObservationStart()]);
+            try expectEqual(_f64(step), row[0]);
+            try expectEqual(_f64(step + 1), row[trainer.row.nextObservationStart()]);
             try expectEqual(@as(f64, if (ends) 1 else 0), row[trainer.row.doneColumn()]);
             try expectEqual(@as(f64, 0), row[trainer.row.terminatedColumn()]);
         }

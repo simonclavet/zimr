@@ -33,8 +33,8 @@ const Allocator = std.mem.Allocator;
 const clamp = zm.clamp;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const bufPrint = std.fmt.bufPrint;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
@@ -118,7 +118,7 @@ pub fn secondsToFailure(
     if (failures == 0) {
         return null;
     }
-    const steps_per_failure: f32 = float(steps_watched) / float(failures);
+    const steps_per_failure: f32 = _f32(steps_watched) / _f32(failures);
     return steps_per_failure / physics_steps_per_second;
 }
 
@@ -152,7 +152,7 @@ pub const ShowClock = struct {
         const fresh_start_seconds: f32 = 0.5 * @min(dt, timestep);
         const owed_now_seconds: f32 = (clock.owed_seconds orelse fresh_start_seconds) + dt;
         const owed_steps: f32 = @floor(owed_now_seconds / timestep);
-        const is_behind: bool = owed_steps > float(clock.most_steps_per_frame);
+        const is_behind: bool = owed_steps > _f32(clock.most_steps_per_frame);
         if (is_behind) {
             clock.owed_seconds = null;
             return clock.most_steps_per_frame;
@@ -625,8 +625,8 @@ pub fn Trainer(comptime M: type) type {
         /// The root assist's strength for the batch after `iterations` batches: `assist_start`, fading linearly to
         /// nothing over `assist_batches`.
         pub fn assistAfter(self: *const Self, iterations: u64) f32 {
-            const fade_batches: f32 = float(@max(self.options.assist_batches, 1));
-            const faded_share: f32 = float(iterations) / fade_batches;
+            const fade_batches: f32 = _f32(@max(self.options.assist_batches, 1));
+            const faded_share: f32 = _f32(iterations) / fade_batches;
             const remaining_share: f32 = @max(0.0, 1.0 - faded_share);
             return self.options.assist_start * remaining_share;
         }
@@ -817,9 +817,9 @@ pub fn Trainer(comptime M: type) type {
                 .assist = assist_now,
                 .decisions = self.decisions,
                 .steps = self.steps,
-                .mean_reward = if (batch.reward_steps > 0) batch.reward_sum / float(batch.reward_steps) else 0.0,
+                .mean_reward = if (batch.reward_steps > 0) batch.reward_sum / _f32(batch.reward_steps) else 0.0,
                 .episodes = batch.ended,
-                .mean_episode = if (batch.ended > 0) float(batch.ended_length) / float(batch.ended) else 0.0,
+                .mean_episode = if (batch.ended > 0) _f32(batch.ended_length) / _f32(batch.ended) else 0.0,
             };
         }
 
@@ -915,7 +915,7 @@ pub fn Trainer(comptime M: type) type {
                     total += (mean - label) * (mean - label);
                 }
             }
-            return @floatCast(total / float64(rows * n_act));
+            return @floatCast(total / _f64(rows * n_act));
         }
 
         pub fn evaluate(self: *Self, decisions: usize, servo_only: bool) !Stats {
@@ -996,9 +996,9 @@ pub fn Trainer(comptime M: type) type {
             return .{
                 .decisions = self.decisions,
                 .steps = self.steps,
-                .mean_reward = if (reward_steps > 0) reward_sum / float(reward_steps) else 0.0,
+                .mean_reward = if (reward_steps > 0) reward_sum / _f32(reward_steps) else 0.0,
                 .episodes = ended,
-                .mean_episode = if (ended > 0) float(ended_length) / float(ended) else 0.0,
+                .mean_episode = if (ended > 0) _f32(ended_length) / _f32(ended) else 0.0,
                 .exposure = exposure,
                 .failures = failures,
             };
@@ -1127,12 +1127,12 @@ pub fn Trainer(comptime M: type) type {
             for (self.advantages) |a| {
                 mean += a;
             }
-            mean /= float(self.advantages.len);
+            mean /= _f32(self.advantages.len);
             var spread: f32 = 0.0;
             for (self.advantages) |a| {
                 spread += (a - mean) * (a - mean);
             }
-            const deviation: f32 = @sqrt(spread / float(self.advantages.len)) + 1.0e-6;
+            const deviation: f32 = @sqrt(spread / _f32(self.advantages.len)) + 1.0e-6;
             for (self.advantages) |*a| {
                 a.* = (a.* - mean) / deviation;
             }

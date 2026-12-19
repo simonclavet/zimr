@@ -24,7 +24,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -84,8 +84,8 @@ fn pointInRect(p: Vec2, r: z.Rectangle) bool {
 
 /// Compute the rectangle for swatch index `i` in the 7x3 grid.
 fn swatchRect(i: usize) z.Rectangle {
-    const col: f32 = float(i % cols);
-    const row: f32 = float(i / cols);
+    const col: f32 = _f32(i % cols);
+    const row: f32 = _f32(i / cols);
     return .{
         .x = 20.0 + (swatch_size + gap) * col,
         .y = 80.0 + (swatch_size + gap) * row,

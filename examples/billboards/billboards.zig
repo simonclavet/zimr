@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const Camera3D = zm.Camera3D;
 const Vec = zm.Vec;
 const clamp = zm.clamp;
@@ -40,11 +40,11 @@ fn makeSprite(gpa: Allocator) !z.Image {
     const n: usize = 64;
     const img: z.Image = try z.genImageColor(gpa, @intCast(n), @intCast(n), .{ .r = 0, .g = 0, .b = 0, .a = 0 });
     const px: [*]u8 = @ptrCast(img.data.?);
-    const center: f32 = float(n) * 0.5 - 0.5;
+    const center: f32 = _f32(n) * 0.5 - 0.5;
     for (0..n) |y| {
         for (0..n) |x| {
-            const dx: f32 = float(x) - center;
-            const dy: f32 = float(y) - center;
+            const dx: f32 = _f32(x) - center;
+            const dy: f32 = _f32(y) - center;
             const d: f32 = @sqrt(dx * dx + dy * dy) / center;
             const a: f32 = clamp(1.0 - d * 1.6, 0.0, 1.0);
             const fall: f32 = a * a; // soft, contained glow

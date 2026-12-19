@@ -27,7 +27,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const Color = zm.Color;
 const c = Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 
 const trail_len: usize = 40;
@@ -87,7 +87,7 @@ fn drawTrail(gl: *z.WgpuGl, s: *const State) void {
     var i: usize = trail_len;
     while (i > 0) {
         i -= 1;
-        const ratio: f32 = float(trail_len - i) / float(trail_len);
+        const ratio: f32 = _f32(trail_len - i) / _f32(trail_len);
         const radius: f32 = 16.0 * ratio;
         if (radius < 0.5) {
             continue;

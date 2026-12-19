@@ -19,7 +19,7 @@ const cross = zm.cross;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
-const float = zm.float;
+const _f32 = zm._f32;
 const normalize = zm.normalize;
 const vec = zm.vec;
 const Mat = zm.Mat;
@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     const t: f32 = 1.4;
     const cam_eye: Vec = vec(4.6, 3.2, 4.6);
     const cam_target: Vec = vec(0, 1.0, 0);
-    const aspect: f32 = float(img_w) / float(img_h);
+    const aspect: f32 = _f32(img_w) / _f32(img_h);
     const view: Mat = lookAtRh(cam_eye, cam_target, vec(0, 1, 0));
     const proj: Mat = perspectiveFovRh(fov_y, aspect, 0.1, 100.0);
     const vp: Mat = mulMat(proj, view);

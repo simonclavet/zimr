@@ -24,7 +24,8 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const ui = z.ui_real;
@@ -145,7 +146,7 @@ fn tabColor(u: ui.Ui, s: *State) void {
 
 fn tabPick(u: ui.Ui, s: *State) void {
     u.text("Selected: {s}", .{
-        if (s.selected >= 0 and s.selected < @as(i32, @intCast(s.items.len)))
+        if (s.selected >= 0 and s.selected < _i32(s.items.len))
             s.items[@intCast(s.selected)]
         else
             "(none)",
@@ -230,8 +231,8 @@ fn update(f: *z.Frame, s: *State) void {
         s.progress = 0.0;
     }
 
-    const W: f32 = float(f.window.screen_width);
-    const H: f32 = float(f.window.screen_height);
+    const W: f32 = _f32(f.window.screen_width);
+    const H: f32 = _f32(f.window.screen_height);
     u.setNextWindowPos(.{ 0, 0 }, .{});
     u.setNextWindowSize(.{ W, H }, .{});
     if (u.window("phone-demo", .{

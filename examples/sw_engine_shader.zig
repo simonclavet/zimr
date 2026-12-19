@@ -35,8 +35,8 @@ const shader = default_shapes.vs;
 const shader_fs = default_shapes.fs;
 
 const zm = @import("zm");
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 const Mat = zm.Mat;
 const raster = sw_runtime.raster;
 const raster_shader = sw_runtime.raster_shader;
@@ -118,8 +118,8 @@ fn benchFan(
     ctx.begin(.triangles);
     var i: u32 = 0;
     while (i < segs) : (i += 1) {
-        const a0: f32 = float(i) * (bench_tau / float(segs));
-        const a1: f32 = float(i + 1) * (bench_tau / float(segs));
+        const a0: f32 = _f32(i) * (bench_tau / _f32(segs));
+        const a1: f32 = _f32(i + 1) * (bench_tau / _f32(segs));
         ctx.vertex2f(cx, cy);
         ctx.vertex2f(cx + r * @cos(a0), cy + r * @sin(a0));
         ctx.vertex2f(cx + r * @cos(a1), cy + r * @sin(a1));
@@ -136,11 +136,11 @@ fn benchScene(ctx: *raster.Context, t: f32) void {
     ctx.matrixMode(.modelview);
     ctx.loadIdentity();
     ctx.enable(.blend);
-    const cx: f32 = float(bench_w) * 0.5;
-    const cy: f32 = float(bench_h) * 0.5;
+    const cx: f32 = _f32(bench_w) * 0.5;
+    const cy: f32 = _f32(bench_h) * 0.5;
     var i: u32 = 0;
     while (i < 10) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const ang: f32 = t * 0.5 + fi * (bench_tau / 10.0);
         const orbit_r: f32 = 90.0 + 20.0 * @sin(t + fi);
         const px: f32 = cx + orbit_r * @cos(ang);
@@ -156,8 +156,8 @@ fn benchScene(ctx: *raster.Context, t: f32) void {
     ctx.begin(.triangles);
     var k: u32 = 0;
     while (k < 6) : (k += 1) {
-        const a0: f32 = t * 0.8 + float(k) * (bench_tau / 6.0);
-        const a1: f32 = t * 0.8 + float(k + 1) * (bench_tau / 6.0);
+        const a0: f32 = t * 0.8 + _f32(k) * (bench_tau / 6.0);
+        const a1: f32 = t * 0.8 + _f32(k + 1) * (bench_tau / 6.0);
         ctx.vertex2f(cx, cy);
         ctx.vertex2f(cx + poly_r * @cos(a0), cy + poly_r * @sin(a0));
         ctx.vertex2f(cx + poly_r * @cos(a1), cy + poly_r * @sin(a1));
@@ -235,11 +235,11 @@ fn runBenchmark(gpa: Allocator) !void {
     }
     const ns_b: i128 = monotonicNs() - b0;
 
-    const total_tris: f64 = float64(@as(u64, n_frames) * tris_per_frame);
-    const a_ms: f64 = float64(ns_a) / 1_000_000.0;
-    const b_ms: f64 = float64(ns_b) / 1_000_000.0;
-    const a_ns_tri: f64 = float64(ns_a) / total_tris;
-    const b_ns_tri: f64 = float64(ns_b) / total_tris;
+    const total_tris: f64 = _f64(@as(u64, n_frames) * tris_per_frame);
+    const a_ms: f64 = _f64(ns_a) / 1_000_000.0;
+    const b_ms: f64 = _f64(ns_b) / 1_000_000.0;
+    const a_ns_tri: f64 = _f64(ns_a) / total_tris;
+    const b_ns_tri: f64 = _f64(ns_b) / total_tris;
     std.debug.print(
         \\
         \\=== Phase 2.5 Turn-1 rasteriser benchmark ===
@@ -284,8 +284,8 @@ pub fn main() !void {
     //    `rasterizeTriangles` now defaults to `.front_face = .ccw`
     //    (clip-space CCW), so the vertex order here matches what the
     //    wgpu side would render.
-    const cx: f32 = float(width / 2);
-    const cy: f32 = float(height / 2);
+    const cx: f32 = _f32(width / 2);
+    const cy: f32 = _f32(height / 2);
     const vertices = [_]Vertex{
         // Triangle 1: big RGB-gradient central, CCW in clip space.
         // After Y-flip to screen, this reads top -> bot-left -> bot-right.
@@ -410,7 +410,7 @@ pub fn main() !void {
         \\
     , .{ diff_count, direct_bytes.len, max_delta });
 
-    const ms: f64 = float64(t1 - t0) / 1_000_000.0;
+    const ms: f64 = _f64(t1 - t0) / 1_000_000.0;
 
     // 8. Encode framebuffer -> PNG.
     const fb_bytes: []const u8 = ctx.colorBufferBytes();

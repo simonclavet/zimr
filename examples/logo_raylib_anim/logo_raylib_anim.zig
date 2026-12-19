@@ -10,7 +10,7 @@ const zm = @import("zm");
 const common = @import("example_common");
 
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -156,7 +156,7 @@ fn update(f: *z.Frame, s: *State) void {
         st_letters => {
             const idx: usize = @floor(s.t / letter_step);
             s.letters = @min(idx, word.len);
-            const fade_start: f32 = float(word.len) * letter_step + fade_hold;
+            const fade_start: f32 = _f32(word.len) * letter_step + fade_hold;
             if (s.t > fade_start) {
                 s.alpha = clamp(1.0 - (s.t - fade_start) / fade_time, 0.0, 1.0);
                 if (s.alpha <= 0.0) {

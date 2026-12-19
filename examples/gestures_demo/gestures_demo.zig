@@ -13,7 +13,7 @@ const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 const c = z.colors;
 
@@ -123,9 +123,9 @@ fn update(f: *z.Frame, state: *State) void {
     while (i < state.history_count) : (i += 1) {
         const name: []const u8 = gestureName(state.history[i]);
         const txt: []const u8 = allocPrint(arena, "{d}. {s}", .{ i + 1, name }) catch "";
-        const fade: u8 = @trunc(255.0 * (1.0 - float(i) / float(state.history.len)));
+        const fade: u8 = @trunc(255.0 * (1.0 - _f32(i) / _f32(state.history.len)));
         const col: Color = .{ .r = fade, .g = fade, .b = fade, .a = 255 };
-        f.gl.text(.{ 20, 250 + float(i) * 16 }, txt, .{ .size = 14, .color = col, .font = &state.font });
+        f.gl.text(.{ 20, 250 + _f32(i) * 16 }, txt, .{ .size = 14, .color = col, .font = &state.font });
     }
 
     // Touch-point debug strip: a circle per active finger.

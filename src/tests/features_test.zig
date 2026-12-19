@@ -256,7 +256,11 @@ test "zm: the GPU math vocabulary is reachable by its standard names" {
 
     // ONE public spelling per operation. A dead spelling that becomes pub again
     // is a second name for the same op - exactly the drift this file prevents.
-    const dead = [_][]const u8{ "mix", "saturate", "stepEdge", "sin", "cos", "sincos", "smoothstep", "smootherstep" };
+    const dead = [_][]const u8{
+        "mix",   "saturate", "stepEdge", "sin", "cos", "sincos", "smoothstep", "smootherstep",
+        // The conversions' old names: `_f32`, `_f64` and `trunci` now.
+        "float", "float64",  "int",
+    };
     inline for (dead) |n| {
         if (@hasDecl(zm, n)) {
             @compileError("zimrmath exposes the dead spelling '" ++ n ++

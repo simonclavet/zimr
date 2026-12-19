@@ -22,7 +22,8 @@ const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const grid_w: i32 = 20;
@@ -111,14 +112,14 @@ const Layout = struct {
         return .{
             .x = (w - side) / 2.0,
             .y = (h - side) / 2.0,
-            .cell = side / float(grid_w),
+            .cell = side / _f32(grid_w),
         };
     }
 
     fn cellRect(self: Layout, cx: i32, cy: i32) z.Rectangle {
         return .{
-            .x = self.x + float(cx) * self.cell,
-            .y = self.y + float(cy) * self.cell,
+            .x = self.x + _f32(cx) * self.cell,
+            .y = self.y + _f32(cy) * self.cell,
             .width = self.cell,
             .height = self.cell,
         };
@@ -151,7 +152,7 @@ const State = struct {
     }
 
     fn tps(self: *const State) f64 {
-        return base_tps + tps_per_food * float(self.score);
+        return base_tps + tps_per_food * _f32(self.score);
     }
 };
 
@@ -274,9 +275,9 @@ fn barButton(f: *z.Frame, i: usize, count: usize) Rect {
     const pad: f32 = 8.0;
     const h: f32 = barHeight(f) - pad;
     const total_w: f32 = sw - pad * 2.0;
-    const w: f32 = (total_w - pad * (float(@as(i32, @intCast(count))) - 1.0)) / float(@as(i32, @intCast(count)));
+    const w: f32 = (total_w - pad * (_f32(_i32(count)) - 1.0)) / _f32(_i32(count));
     return .{
-        .x = pad + float(@as(i32, @intCast(i))) * (w + pad),
+        .x = pad + _f32(_i32(i)) * (w + pad),
         .y = f.window.heightf() - h - pad / 2.0,
         .w = w,
         .h = h,
@@ -292,7 +293,7 @@ fn button(
 ) bool {
     const hot: bool = if (tap) |p| r.contains(p) else false;
     f.gl.rect(.{ .x = r.x, .y = r.y, .width = r.w, .height = r.h }, .{ .color = if (hot) btn_hot_col else btn_col });
-    const approx_w: f32 = float(@as(i32, @intCast(label.len))) * 10.0;
+    const approx_w: f32 = _f32(_i32(label.len)) * 10.0;
     const tx: f32 = r.x + (r.w - approx_w) / 2.0;
     const ty: f32 = r.y + r.h / 2.0 - 9.0;
     f.gl.text(.{ tx, ty }, label, .{ .size = 18, .color = btn_txt_col, .font = &s.font });
@@ -362,26 +363,26 @@ fn update(f: *z.Frame, s: *State) void {
     f.gl.rect(.{
         .x = lay.x,
         .y = lay.y,
-        .width = lay.cell * float(grid_w),
-        .height = lay.cell * float(grid_h),
+        .width = lay.cell * _f32(grid_w),
+        .height = lay.cell * _f32(grid_h),
     }, .{ .color = board_col });
 
     // Grid lines.
     var g: i32 = 0;
     while (g <= grid_w) : (g += 1) {
-        const gx: f32 = lay.x + float(g) * lay.cell;
-        f.gl.line(.{ gx, lay.y }, .{ gx, lay.y + lay.cell * float(grid_h) }, .{ .color = grid_col, .thickness = 1.0 });
+        const gx: f32 = lay.x + _f32(g) * lay.cell;
+        f.gl.line(.{ gx, lay.y }, .{ gx, lay.y + lay.cell * _f32(grid_h) }, .{ .color = grid_col, .thickness = 1.0 });
     }
     var gy: i32 = 0;
     while (gy <= grid_h) : (gy += 1) {
-        const yy: f32 = lay.y + float(gy) * lay.cell;
-        f.gl.line(.{ lay.x, yy }, .{ lay.x + lay.cell * float(grid_w), yy }, .{ .color = grid_col, .thickness = 1.0 });
+        const yy: f32 = lay.y + _f32(gy) * lay.cell;
+        f.gl.line(.{ lay.x, yy }, .{ lay.x + lay.cell * _f32(grid_w), yy }, .{ .color = grid_col, .thickness = 1.0 });
     }
 
     // Food, as a circle.
     const fc: f32 = lay.cell * 0.5;
     f.gl.circle(
-        .{ lay.x + (float(s.food.x) + 0.5) * lay.cell, lay.y + (float(s.food.y) + 0.5) * lay.cell },
+        .{ lay.x + (_f32(s.food.x) + 0.5) * lay.cell, lay.y + (_f32(s.food.y) + 0.5) * lay.cell },
         fc * 0.7,
         .{ .color = food_col, .segments = 20 },
     );
@@ -412,7 +413,7 @@ fn update(f: *z.Frame, s: *State) void {
     // A big centred hint on game over.
     if (s.dead) {
         const cx: f32 = f.window.widthf() / 2.0 - 90.0;
-        const cy: f32 = lay.y + lay.cell * float(grid_h) / 2.0 - 16.0;
+        const cy: f32 = lay.y + lay.cell * _f32(grid_h) / 2.0 - 16.0;
         f.gl.text(.{ cx, cy }, "GAME OVER", .{ .size = 32, .color = over_col, .font = &s.font });
     }
 

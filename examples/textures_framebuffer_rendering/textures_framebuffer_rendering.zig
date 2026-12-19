@@ -37,7 +37,7 @@ const Camera3D = zm.Camera3D;
 const Color = zm.Color;
 const Mat = zm.Mat;
 const Vec = zm.Vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const inverse = zm.inverse;
 const length3 = zm.length3;
 const mulMat = zm.mulMat;
@@ -179,8 +179,8 @@ fn update(f: *z.Frame, s: *State) void {
     const vw: f32 = @max(f.window.widthf(), 1);
     const vh: f32 = @max(f.window.heightf(), 1);
     const lay: Layout = layoutFor(vw, vh);
-    const rt_w: f32 = float(s.rt_subject.width);
-    const rt_h: f32 = float(s.rt_subject.height);
+    const rt_w: f32 = _f32(s.rt_subject.width);
+    const rt_h: f32 = _f32(s.rt_subject.height);
     const aspect: f32 = rt_w / @max(rt_h, 1);
 
     // Each camera is handed ITS pane as `region`: the engine then routes a drag

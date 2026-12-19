@@ -27,7 +27,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -36,8 +36,8 @@ const clamp = zm.clamp;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
-const screen_w_f: f32 = float(screen_w);
-const screen_h_f: f32 = float(screen_h);
+const screen_w_f: f32 = _f32(screen_w);
+const screen_h_f: f32 = _f32(screen_h);
 
 const stage0_duration: f32 = 120;
 const stage1_duration: f32 = 120;

@@ -25,7 +25,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const ui = z.ui_real;
@@ -83,7 +83,7 @@ fn drawGutter(
     defer u.popStyle();
     var i: usize = 0;
     while (i < line_count) : (i += 1) {
-        u.setCursorPos(.{ top_left[0], top_left[1] + float(i) * line_h });
+        u.setCursorPos(.{ top_left[0], top_left[1] + _f32(i) * line_h });
         u.text("{d:>3}", .{i + 1});
     }
 }
@@ -144,7 +144,7 @@ fn update(f: *z.Frame, s: *State) void {
         // at the cursor-determined position) cohabit cleanly.
         const editor_top: Vec2 = u.getCursorPos();
         const style: z.ui_real.Style = s.ui_host.ctx.style;
-        const line_h: f32 = style.font_size + float(style.line_spacing);
+        const line_h: f32 = style.font_size + _f32(style.line_spacing);
         const editor_h: f32 = 380;
         const gutter_w: f32 = if (s.show_gutter) 40 else 0;
 

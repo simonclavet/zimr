@@ -26,7 +26,7 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const ig = @import("import_graph.zig");
 const fd = @import("file_descriptions.zig");
 
@@ -35,6 +35,7 @@ const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const splat2 = zm.splat2;
+const _u64 = zm._u64;
 const allocPrint = std.fmt.allocPrint;
 const Io = std.Io;
 const eql = std.mem.eql;
@@ -117,17 +118,17 @@ fn levelColor(t: f32) Color {
 // Each channel rounds to the nearest step - truncating would bias every shade darker.
 fn darken(c: Color, f: f32) Color {
     return .{
-        .r = @round(float(c.r) * f),
-        .g = @round(float(c.g) * f),
-        .b = @round(float(c.b) * f),
+        .r = @round(_f32(c.r) * f),
+        .g = @round(_f32(c.g) * f),
+        .b = @round(_f32(c.b) * f),
         .a = c.a,
     };
 }
 
 fn textColorFor(c: Color) Color {
-    const lum: f32 = (0.299 * float(c.r) +
-        0.587 * float(c.g) +
-        0.114 * float(c.b)) / 255.0;
+    const lum: f32 = (0.299 * _f32(c.r) +
+        0.587 * _f32(c.g) +
+        0.114 * _f32(c.b)) / 255.0;
     if (lum < 0.58) {
         return .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     }
@@ -292,7 +293,7 @@ fn symbolsOf(gpa: Allocator, io: Io, name: []const u8) ![]const u8 {
 /// canvas cost 64 bytes per final pixel, so the graph's growth alone OOM-killed this tool; a bigger picture now gets
 /// softer anti-aliasing instead of a dead build.
 fn supersampleFor(w: i32, h: i32) u8 {
-    const pixels: u64 = @as(u64, @intCast(w)) * @as(u64, @intCast(h));
+    const pixels: u64 = _u64(w) * _u64(h);
     var ss: u8 = 4;
     while (ss > 1) : (ss -= 1) {
         const bytes: u64 = pixels * @as(u64, ss) * @as(u64, ss) * 4;
@@ -326,9 +327,9 @@ fn compactRow(row: []const u32, bw: []const f32, cx: []f32) void {
 fn towardPaper(c: Color, t: f32) Color {
     const paper: [3]f32 = .{ 252, 252, 254 };
     const mix: [3]f32 = .{
-        float(c.r) + (paper[0] - float(c.r)) * t,
-        float(c.g) + (paper[1] - float(c.g)) * t,
-        float(c.b) + (paper[2] - float(c.b)) * t,
+        _f32(c.r) + (paper[0] - _f32(c.r)) * t,
+        _f32(c.g) + (paper[1] - _f32(c.g)) * t,
+        _f32(c.b) + (paper[2] - _f32(c.b)) * t,
     };
     return .{ .r = @round(mix[0]), .g = @round(mix[1]), .b = @round(mix[2]), .a = 255 };
 }
@@ -348,7 +349,7 @@ fn curvedEdge(
     const c2: Vec2 = b - bend;
     var pts: [edge_segments + 1]Vec2 = undefined;
     for (&pts, 0..) |*pt, k| {
-        const t: f32 = float(k) / float(edge_segments);
+        const t: f32 = _f32(k) / _f32(edge_segments);
         const u: f32 = 1 - t;
         pt.* = a * splat2(u * u * u) + c1 * splat2(3 * u * u * t) +
             c2 * splat2(3 * u * t * t) + b * splat2(t * t * t);
@@ -380,7 +381,7 @@ fn portX(center: f32, width: f32, j: usize, m: usize) f32 {
         return center;
     }
     const span: f32 = width * 0.8;
-    return center - span / 2 + span * (float(j) + 0.5) / float(m);
+    return center - span / 2 + span * (_f32(j) + 0.5) / _f32(m);
 }
 
 /// Ports: a box's edges leave from points spread along its bottom, in the order of where each one goes, and
@@ -436,7 +437,7 @@ fn drawNode(
     const pad: f32 = 7;
 
     // file name across the top, shrunk to fit the width.
-    const nlen: f32 = float(name.len);
+    const nlen: f32 = _f32(name.len);
     var nfs: f32 = clamp(h * 0.32, 11.0, 22.0);
     while (nfs > 10.0 and nlen * nfs * char_w > w - 2 * pad) {
         nfs -= 0.5;
@@ -467,7 +468,7 @@ fn drawNode(
             continue;
         }
         var sfs: f32 = sfs0;
-        const sl: f32 = float(seg.len);
+        const sl: f32 = _f32(seg.len);
         while (sfs > 8.0 and sl * sfs * char_w > w - 2 * pad) {
             sfs -= 0.5;
         }
@@ -516,9 +517,9 @@ fn renderForce(
 
     // seed y by level (a valid ordering the springs then relax), x by golden angle.
     for (0..n) |i| {
-        const lv: f32 = float(max_level - level[i]);
+        const lv: f32 = _f32(max_level - level[i]);
         fy[i] = lv * fd_ygap;
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         fx[i] = @sin(fi * 2.39996323) * 320.0;
     }
 
@@ -672,7 +673,7 @@ fn renderForce(
         iso_count += 1;
     }
     if (iso_count > 1) {
-        iso_w += float(iso_count - 1) * h_gap;
+        iso_w += _f32(iso_count - 1) * h_gap;
     }
     const content_w: f32 = @max(conn_w, iso_w);
     const canvas_w: f32 = content_w + margin * 2;
@@ -792,7 +793,7 @@ pub fn main(init: std.process.Init) !void {
     for (graph.names, 0..) |nm, i| {
         const path: []const u8 = try allocPrint(gpa, "src/{s}.zig", .{nm});
         lines[i] = try countLines(io, gpa, path);
-        const area: f32 = float(lines[i]) * area_k;
+        const area: f32 = _f32(lines[i]) * area_k;
         bw[i] = clamp(@sqrt(area * aspect), min_w, max_w);
         bh[i] = clamp(@sqrt(area / aspect), min_h, max_h);
     }
@@ -877,7 +878,7 @@ pub fn main(init: std.process.Init) !void {
                 for (nbr[id].items) |m| {
                     sum += cx[m];
                 }
-                key[id] = sum / float(nbr[id].items.len);
+                key[id] = sum / _f32(nbr[id].items.len);
             }
             sortSlice(u32, rows[ri].items, KeyCtx{ .key = key }, keyLess);
         }
@@ -894,7 +895,7 @@ pub fn main(init: std.process.Init) !void {
                 for (nbr[id].items) |m| {
                     sum += cx[m];
                 }
-                cx[id] = sum / float(nbr[id].items.len);
+                cx[id] = sum / _f32(nbr[id].items.len);
             }
             if (pass % 2 == 0) {
                 resolveLR(rows[ri].items, bw, cx);
@@ -912,7 +913,7 @@ pub fn main(init: std.process.Init) !void {
             for (rows[ri].items) |id| {
                 mean += cx[id];
             }
-            mean /= float(rows[ri].items.len);
+            mean /= _f32(rows[ri].items.len);
             for (rows[ri].items) |id| {
                 cx[id] -= mean;
             }
@@ -929,7 +930,7 @@ pub fn main(init: std.process.Init) !void {
         for (rows[ri].items) |id| {
             mean += cx[id];
         }
-        mean /= float(rows[ri].items.len);
+        mean /= _f32(rows[ri].items.len);
         for (rows[ri].items) |id| {
             cx[id] -= mean;
         }
@@ -1003,7 +1004,7 @@ pub fn main(init: std.process.Init) !void {
     defer canvas.deinit();
     try canvas.useFont(@embedFile("dag_font.ttf"));
 
-    const max_lvl_f: f32 = float(max_level);
+    const max_lvl_f: f32 = _f32(max_level);
 
     // Level labels down the left margin, one per row band: the color says the level, this says which.
     for (0..n_rows) |ri| {
@@ -1024,7 +1025,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try assignPorts(gpa, edges.items, cx, bw, n);
     for (edges.items) |e| {
-        const ec: Color = towardPaper(levelColor(float(level[e.u]) / max_lvl_f), 0.45);
+        const ec: Color = towardPaper(levelColor(_f32(level[e.u]) / max_lvl_f), 0.45);
         const a: Vec2 = .{ e.x_out, cy[e.u] + bh[e.u] / 2 };
         const b: Vec2 = .{ e.x_in, cy[e.v] - bh[e.v] / 2 };
         curvedEdge(&canvas, a, b, ec, 1.6);
@@ -1035,7 +1036,7 @@ pub fn main(init: std.process.Init) !void {
         if (nbr[i].items.len == 0) {
             continue;
         }
-        const fill: Color = levelColor(float(level[i]) / max_lvl_f);
+        const fill: Color = levelColor(_f32(level[i]) / max_lvl_f);
         drawNode(&canvas, graph.names[i], syms[i], cx[i], cy[i], bw[i], bh[i], fill);
     }
 
@@ -1052,7 +1053,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .size = 14, .color = .{ .r = 110, .g = 116, .b = 128, .a = 255 } },
     );
     for (isolated.items) |id| {
-        const fill: Color = levelColor(float(level[id]) / max_lvl_f);
+        const fill: Color = levelColor(_f32(level[id]) / max_lvl_f);
         drawNode(&canvas, graph.names[id], syms[id], cx[id], cy[id], bw[id], bh[id], fill);
     }
 

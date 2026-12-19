@@ -36,11 +36,10 @@ const assertf = zm.assertf;
 const clamp = zm.clamp;
 const exp = zm.exp;
 const exp10 = zm.exp10;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const lerp = zm.lerp;
 const log10 = zm.log10;
-const nan = zm.nan;
 const sqrt = zm.sqrt;
 const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
@@ -116,6 +115,16 @@ const path_alpha: u8 = 150;
 /// THE SAMPLER's PATHS (R3b): from the exact paths' ranks, thin, in the ranks' colours, under the dots.
 const sampler_path_alpha: u8 = 200;
 const sampler_path_thickness: f32 = 1.5;
+/// THE RESULT AREA (the plan's 9.9, D26): the map's square takes this share of the panel's width, the numbers the
+/// rest; a heading's line and the window's padding add this much height; under them the cumulative gap's plot
+/// (U2), with a line naming it.
+const map_share: f32 = 0.45;
+const results_extra_height: f32 = 56.0;
+const gap_plot_height: f32 = 64.0;
+const gap_label_height: f32 = 24.0;
+const cumulative_gap_color: Color = z.colors.amber_400;
+/// The gap between the map and its column of numbers.
+const results_gap: f32 = 10.0;
 /// The bars let the drawing's curve show through them.
 const bar_alpha: u8 = 150;
 /// The frames' average follows each new frame by this share; a gap past `dropped_frame_ms` is a dropped frame at 60 Hz
@@ -142,10 +151,8 @@ const gpu_kernels: [gpu_kernel_names.len]network.Pipe.KernelWgsl = kernel_table:
     }
     break :kernel_table table;
 };
-/// THE GPU's BATCH, STEERED ON THE FRAMES (`steerStepsPerBatch`, zimrnum_fit's): natively a batch grows while every
-/// frame during it stays under `quick_frame_ms`, in a browser while it comes back within `batch_target_seconds`; it
-/// is halved when a frame was late or it took past `longest_batch_seconds`.
-const quick_frame_ms: f32 = 12.5;
+/// THE GPU's BATCH, STEERED ON THE FRAMES (`steerStepsPerBatch`): a batch grows while it comes back within
+/// `batch_target_seconds`, and is halved when a frame was late or it took past `longest_batch_seconds`.
 const batch_target_seconds: f32 = 2.0 / 60.0;
 const longest_batch_seconds: f32 = 4.0 / 60.0;
 /// THE CPU's JOB, STEERED ON ITS TIME (`steerStepsPerJob`, zimrnum_fit's): a job is timed from its submit to its
@@ -154,20 +161,34 @@ const longest_batch_seconds: f32 = 4.0 / 60.0;
 const job_target_seconds: f32 = 2.0 / 60.0;
 const most_steps_per_job: u32 = 4096;
 /// THE NETWORK's PANEL (zimrnum_fit's knobs): the hidden widths it offers, the rate's slider over its log10 from 1e-5
-/// to about 0.3, the loss chart's room in points, its height and the least loss its log axis shows, how often the
-/// steps a second are renewed, and the loss's colour - the network's orange, as zimrnum_fit's.
+/// to about 0.3, how often the steps a second are renewed, and the network's colour - orange, as zimrnum_fit's.
 const narrowest_layer: u32 = 4;
 const widest_layer: u32 = 256;
 const smallest_rate_exponent: f32 = -5.0;
 const largest_rate_exponent: f32 = -0.5;
-const loss_room: usize = 1024;
-const loss_chart_height: f32 = 110.0;
-const smallest_loss_shown: f64 = 1.0e-6;
 const speed_window_seconds: f64 = 1.0;
 const network_color: Color = .{ .r = 251, .g = 146, .b = 60, .a = 255 };
-/// The loss chart's line by machine (zimrnum_fit's): the CPU's in the network's orange, the GPU's in violet.
-const cpu_color: Color = network_color;
-const gpu_color: Color = z.colors.violet_400;
+/// THE LEARNING CHART (the plan's 9.8, D25): its room in points, its height, the least number its log axis shows, and
+/// how many switches of machine it marks. Its lines: the field's gap in the network's orange, the sampler's measure in
+/// sky blue, the run before in faint grey, and a switch of machine as a violet line across.
+const chart_room: usize = 1024;
+const chart_height: f32 = 140.0;
+const smallest_measure_shown: f64 = 1.0e-4;
+const most_switches_shown: usize = 32;
+const field_gap_color: Color = network_color;
+const distance_color: Color = z.colors.sky_400;
+const previous_run_color: Color = .{ .r = 148, .g = 163, .b = 184, .a = 110 };
+const switch_color: Color = z.colors.violet_400;
+/// R8 (the plan's S3c, 9.8): refreshed at most this often - a refresh carries 512 starts through 127 steps for each
+/// of three fields - its plot's height, its x the steps' count's log2 (1 to 64 as 0 to 6), and its lines' colours:
+/// the exact field white, the counts green, the network orange; the sampler's own K a grey line across.
+const r8_refresh_ms: f64 = 500.0;
+const r8_height: f32 = 120.0;
+const r8_xs = [particles.step_choice_count]f64{ 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+const r8_exact_color: Color = z.colors.slate_200;
+const r8_counted_color: Color = z.colors.emerald_400;
+const r8_network_color: Color = network_color;
+const r8_marker_color: Color = z.colors.slate_500;
 /// THE LOSS's READOUT AVERAGES this many of the last batches (`averageLoss`): one batch's loss scatters by about 0.08
 /// and read under its floor (the plan's journal, Dec 8); the mean of sixteen scatters by about 0.02. The chart keeps
 /// each batch's.
@@ -183,7 +204,7 @@ const guide_the_dots: []const u8 = "Each dot starts on the right (t = 1) as a ra
     "field is right when they fill your curve. Drag in that strip to draw.";
 const guide_the_colours: []const u8 = "A dot's colour is where it started: blue at the noise's bottom, red at its " ++
     "top. No dot ever passes another, so the colours land in order - in one dimension that order is the optimal " ++
-    "transport map, plotted at the bottom.";
+    "transport map, plotted under 'How well they landed'.";
 const guide_flow_matching: []const u8 = "Flow matching makes the field from pairs: a start e from the noise and " ++
     "an end x from your drawing, joined by a straight line - tick 'the pairs' to see some. The velocity at a point " ++
     "is the average slope e - x of the lines through it. The lines cross freely; the flow they average never " ++
@@ -314,6 +335,9 @@ const State = struct {
     machine: Machine,
     wanted_machine: Machine,
     state_request: ?network.Network.StateRequest,
+    /// THE START's HAND-OVER (the plan's 9.9, D27): due until the network has moved to the GPU once its pipelines are
+    /// made - or until the visitor chooses a machine, whose choice then stands.
+    start_hand_over_is_due: bool,
     /// THE CPU's JOB (`kernels.trainSteps`), one in flight at most: the job, its steps, when it went, the steps a job
     /// takes (`steerStepsPerJob`) and how long the last one took to land.
     job: jobs.Job,
@@ -332,12 +356,12 @@ const State = struct {
     job_result: []u8,
     /// The name of the error that stopped the CPU's job, copied out of the job before it is released.
     job_failure_buffer: [64]u8,
-    /// THE NETWORK's FIELD: its velocities on the grid as the chunks have brought them back - whole once every chunk
-    /// has landed - the grid rows of a chunk, as the last to land had them (none before one has), the chunks landed,
-    /// its last loss, its steps, and the error that stopped it, if one did.
+    /// THE NETWORK's FIELD: its velocities on the grid as the chunks have brought them back, the grid rows landed so
+    /// far - whole once they reach the grid's, a chunk's rows counted as it lands, whichever machine's chunk it was
+    /// (the CPU's is one step row, the GPU's sixteen) - its last loss, its steps, and the error that stopped it, if one
+    /// did.
     network_grid: [network.grid_rows]f32,
-    field_chunk_rows: u32,
-    chunks_landed: u32,
+    grid_rows_landed: u32,
     network_loss: f32,
     network_steps: u64,
     network_failure: ?[]const u8,
@@ -353,21 +377,44 @@ const State = struct {
     rate_exponent: f32,
     shape_notice: ?[]const u8,
     shows_network: bool,
-    /// THE LOSS CHART: when the page started, then a point per `loss_stride`-th landed batch or job - its seconds, its
-    /// loss and the machine that trained it (`recordLoss`) - each machine's line, and the floor's line across them
-    /// (`drawLossChart`).
-    started_ms: f64,
-    loss_seconds: [loss_room]f64,
-    loss_values: [loss_room]f64,
-    loss_machines: [loss_room]Machine,
-    cpu_loss_ys: [loss_room]f64,
-    gpu_loss_ys: [loss_room]f64,
-    loss_count: usize,
-    loss_stride: u32,
-    batches_since_loss_point: u32,
-    floor_line_xs: [2]f64,
-    floor_line_ys: [2]f64,
-    loss_plot_state: plot_ui.PlotState,
+    /// THE LEARNING CHART (the plan's 9.8, D25): when the run began - the page's start, or the last fresh start - then,
+    /// once the network's field is whole, a point per `chart_stride`-th landed batch or job: its seconds into the run,
+    /// the field's gap to the exact one and the sampler's measure through the network's field (`recordChartPoint`).
+    /// The seconds at which the machine switched, and the run before's points, kept faint for the comparison.
+    run_started_ms: f64,
+    chart_seconds: [chart_room]f64,
+    chart_gaps: [chart_room]f64,
+    chart_distances: [chart_room]f64,
+    chart_count: usize,
+    chart_stride: u32,
+    landed_since_chart_point: u32,
+    switch_seconds: [most_switches_shown]f64,
+    switch_count: usize,
+    previous_seconds: [chart_room]f64,
+    previous_gaps: [chart_room]f64,
+    previous_distances: [chart_room]f64,
+    previous_count: usize,
+    chart_plot_state: plot_ui.PlotState,
+    /// THE SAMPLER's MEASURE (`particles.distanceAfterSteps`): its starts, made once, the room it sorts in, and the
+    /// network's field it is taken through.
+    measure_starts: [particles.measure_start_count]f64,
+    measure_scratch: [particles.measure_start_count]f64,
+    measure_field: particles.StepField,
+    /// R8 (the plan's S3c, 9.8): the sampler's measure at every K, 1 to 64 - Euler on the exact field, on the counts
+    /// and on the network's field - refreshed at most `r8_refresh_ms` apart (`refreshR8`): when it last was, what
+    /// that cost, whether it ever has, whether the network's line was measured (its field whole), and its plot.
+    r8_exact_distances: [particles.step_choice_count]f64,
+    r8_counted_distances: [particles.step_choice_count]f64,
+    r8_network_distances: [particles.step_choice_count]f64,
+    r8_refreshed_ms: f64,
+    r8_cost_ms: f64,
+    r8_has_measured: bool,
+    r8_has_network: bool,
+    r8_marker_xs: [1]f64,
+    r8_plot_state: plot_ui.PlotState,
+    /// THE CUMULATIVE GAP's PLOT (the plan's 9.8): the columns' places it is drawn over, and the plot.
+    column_xs: [exact.columns]f64,
+    gap_plot_state: plot_ui.PlotState,
     /// The steps a second, renewed every `speed_window_seconds` from the batches landed meanwhile.
     steps_per_second: f32,
     speed_window_start_ms: f64,
@@ -441,6 +488,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
             .bin_rank_sums = @splat(0.0),
             .distance_to_drawing = 0.0,
             .map_rank_gap = 0.0,
+            .cumulative_gaps = @splat(0.0),
         },
         .readout_scratch = undefined,
         .frames_since_readout = 0,
@@ -479,6 +527,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .machine = .cpu,
         .wanted_machine = .cpu,
         .state_request = null,
+        .start_hand_over_is_due = true,
         .job = .{},
         .job_steps = 0,
         .job_submitted_ms = 0.0,
@@ -492,8 +541,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .job_result = job_result,
         .job_failure_buffer = undefined,
         .network_grid = @splat(0.0),
-        .field_chunk_rows = 0,
-        .chunks_landed = 0,
+        .grid_rows_landed = 0,
         .network_loss = 0.0,
         .network_steps = 0,
         .network_failure = null,
@@ -505,18 +553,34 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .rate_exponent = log10(network_settings.rate),
         .shape_notice = null,
         .shows_network = true,
-        .started_ms = z.wgpu.nowMs(),
-        .loss_seconds = @splat(0.0),
-        .loss_values = @splat(0.0),
-        .loss_machines = @splat(.cpu),
-        .cpu_loss_ys = @splat(0.0),
-        .gpu_loss_ys = @splat(0.0),
-        .loss_count = 0,
-        .loss_stride = 1,
-        .batches_since_loss_point = 0,
-        .floor_line_xs = @splat(0.0),
-        .floor_line_ys = @splat(0.0),
-        .loss_plot_state = .{},
+        .run_started_ms = z.wgpu.nowMs(),
+        .chart_seconds = @splat(0.0),
+        .chart_gaps = @splat(0.0),
+        .chart_distances = @splat(0.0),
+        .chart_count = 0,
+        .chart_stride = 1,
+        .landed_since_chart_point = 0,
+        .switch_seconds = @splat(0.0),
+        .switch_count = 0,
+        .previous_seconds = @splat(0.0),
+        .previous_gaps = @splat(0.0),
+        .previous_distances = @splat(0.0),
+        .previous_count = 0,
+        .chart_plot_state = .{},
+        .measure_starts = undefined,
+        .measure_scratch = undefined,
+        .measure_field = undefined,
+        .r8_exact_distances = @splat(0.0),
+        .r8_counted_distances = @splat(0.0),
+        .r8_network_distances = @splat(0.0),
+        .r8_refreshed_ms = 0.0,
+        .r8_cost_ms = 0.0,
+        .r8_has_measured = false,
+        .r8_has_network = false,
+        .r8_marker_xs = @splat(0.0),
+        .r8_plot_state = .{},
+        .column_xs = undefined,
+        .gap_plot_state = .{},
         .steps_per_second = 0.0,
         .speed_window_start_ms = z.wgpu.nowMs(),
         .speed_window_steps = 0,
@@ -524,6 +588,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.tables.reset();
     s.sorted_tables.reset();
     s.counting_table.clear();
+    particles.measureStarts(&s.measure_starts);
+    for (&s.column_xs, 0..) |*column_x, column_index| {
+        column_x.* = exact.columnX(column_index);
+    }
 }
 
 /// A batch's readbacks given up, each one that has not landed: its buffers wait for the device.
@@ -661,17 +729,16 @@ fn gpuIsReady(s: *State) bool {
     return pipe.pipelineProgress().isComplete();
 }
 
-/// STEPS PER BATCH, steered on the frames that passed while it was in flight (zimrnum_fit's): halved when one was late
-/// or the batch took past four frames to come back; grown natively while every frame stayed quick - there the frame
-/// waits for the device - and in a browser, whose frames go on whatever the device does, while it came back within two
-/// frames. Never past what one recording holds (`network.mostStepsPerBatch`).
+/// STEPS PER BATCH, steered on the frames that passed while it was in flight: halved when one was late or the batch
+/// took past four frames to come back; grown while it came back within two frames - natively as in a browser (the
+/// plan's 9.9). zimrnum_fit grows a native batch only while every frame stays under 12.5 ms, but a display's frames
+/// are 16.7 ms apart at 60 Hz: natively that left this page's batch at one step a frame. A frame the device's work
+/// makes late halves the batch whichever rule grows it. Never past what one recording holds
+/// (`network.mostStepsPerBatch`).
 fn steerStepsPerBatch(s: *State) void {
     const a_frame_was_late: bool = s.batch_worst_frame_ms > dropped_frame_ms;
     const came_back_late: bool = s.last_batch_seconds > longest_batch_seconds;
-    const has_room_to_grow: bool = if (z.host.is_browser)
-        s.last_batch_seconds <= batch_target_seconds
-    else
-        s.batch_worst_frame_ms < quick_frame_ms;
+    const has_room_to_grow: bool = s.last_batch_seconds <= batch_target_seconds;
     if (a_frame_was_late or came_back_late) {
         s.steps_per_batch = @max(s.steps_per_batch / 2, 1);
     } else if (has_room_to_grow) {
@@ -697,35 +764,78 @@ fn averageLoss(s: *const State) f64 {
     for (s.recent_losses[0..s.recent_loss_count]) |loss| {
         loss_sum += loss;
     }
-    return loss_sum / float64(s.recent_loss_count);
+    return loss_sum / _f64(s.recent_loss_count);
 }
 
-/// ONE POINT OF THE LOSS CHART for the batch just landed: every `loss_stride`-th is kept, and when the room is full
-/// every other point goes and the stride doubles - the whole run stays in view, in a room that never grows
-/// (zimrnum_fit's).
-fn recordLoss(s: *State) void {
-    s.batches_since_loss_point += 1;
-    const is_kept: bool = s.batches_since_loss_point >= s.loss_stride;
+/// Whether the network's field is whole: as many grid rows landed as the grid holds - the chunks go round the grid
+/// in turn, on either machine, so by then every row has been read back at least once.
+fn networkFieldIsWhole(s: *const State) bool {
+    return s.grid_rows_landed >= network.grid_rows;
+}
+
+/// Seconds since the network's run began: the learning chart's time.
+fn runSeconds(s: *const State) f64 {
+    return (z.wgpu.nowMs() - s.run_started_ms) / 1000.0;
+}
+
+/// THE NETWORK's TWO MEASURES, both deterministic - no batch's draws in either: the field's gap to the exact one, RMS
+/// weighted by where the dots are (`network.fieldGap`), and the sampler's measure through the network's field - W1 of
+/// fixed noises carried by the sampler's K Euler steps (`particles.distanceAfterSteps`) - the number the bins would
+/// read without the ring's scatter.
+const NetworkMeasures = struct {
+    field_gap: f64,
+    distance: f64,
+};
+
+fn measureTheNetwork(s: *State) NetworkMeasures {
+    network.eulerFieldFromGrid(&s.network_grid, s.steps, &s.measure_field);
+    const measures: NetworkMeasures = .{
+        .field_gap = network.fieldGap(&s.network_grid, pairingTables(s)),
+        .distance = particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch),
+    };
+    return measures;
+}
+
+/// ONE POINT OF THE LEARNING CHART for the batch or job just landed, once the network's field is whole and the exact
+/// answer it is measured against fresh: every `chart_stride`-th is kept, and when the room is full every other point
+/// goes and the stride doubles - the whole run stays in view, in a room that never grows (zimrnum_fit's).
+fn recordChartPoint(s: *State) void {
+    const every_row_is_fresh: bool = s.tables.freshRowCount(s.mixture.version) == exact.time_rows;
+    const can_measure: bool = networkFieldIsWhole(s) and every_row_is_fresh;
+    if (!can_measure) {
+        return;
+    }
+    s.landed_since_chart_point += 1;
+    const is_kept: bool = s.landed_since_chart_point >= s.chart_stride;
     if (!is_kept) {
         return;
     }
-    s.batches_since_loss_point = 0;
-    const room_is_full: bool = s.loss_count == loss_room;
+    s.landed_since_chart_point = 0;
+    const room_is_full: bool = s.chart_count == chart_room;
     if (room_is_full) {
-        for (0..loss_room / 2) |kept_index| {
-            s.loss_seconds[kept_index] = s.loss_seconds[2 * kept_index + 1];
-            s.loss_values[kept_index] = s.loss_values[2 * kept_index + 1];
-            s.loss_machines[kept_index] = s.loss_machines[2 * kept_index + 1];
+        for (0..chart_room / 2) |kept_index| {
+            s.chart_seconds[kept_index] = s.chart_seconds[2 * kept_index + 1];
+            s.chart_gaps[kept_index] = s.chart_gaps[2 * kept_index + 1];
+            s.chart_distances[kept_index] = s.chart_distances[2 * kept_index + 1];
         }
-        s.loss_count = loss_room / 2;
-        s.loss_stride *= 2;
+        s.chart_count = chart_room / 2;
+        s.chart_stride *= 2;
     }
-    const loss: f64 = s.network_loss;
-    s.loss_seconds[s.loss_count] = (z.wgpu.nowMs() - s.started_ms) / 1000.0;
-    s.loss_values[s.loss_count] = @max(loss, smallest_loss_shown);
-    // The machine that trained it: a switch waits for the work in flight, so the work landed is the current machine's.
-    s.loss_machines[s.loss_count] = s.machine;
-    s.loss_count += 1;
+    const measures: NetworkMeasures = measureTheNetwork(s);
+    s.chart_seconds[s.chart_count] = runSeconds(s);
+    s.chart_gaps[s.chart_count] = @max(measures.field_gap, smallest_measure_shown);
+    s.chart_distances[s.chart_count] = @max(measures.distance, smallest_measure_shown);
+    s.chart_count += 1;
+}
+
+/// A SWITCH OF MACHINE marked on the learning chart, at the run's seconds - the first `most_switches_shown` of a run.
+fn markSwitch(s: *State) void {
+    const has_room: bool = s.switch_count < most_switches_shown;
+    if (!has_room) {
+        return;
+    }
+    s.switch_seconds[s.switch_count] = runSeconds(s);
+    s.switch_count += 1;
 }
 
 /// THE STEPS A SECOND, renewed every `speed_window_seconds` from the steps of the batches landed meanwhile.
@@ -736,7 +846,7 @@ fn renewSpeed(s: *State, landed_steps: u32) void {
     if (!window_is_over) {
         return;
     }
-    s.steps_per_second = @floatCast(float64(s.speed_window_steps) / window_seconds);
+    s.steps_per_second = @floatCast(_f64(s.speed_window_steps) / window_seconds);
     s.speed_window_steps = 0;
     s.speed_window_start_ms = z.wgpu.nowMs();
 }
@@ -781,8 +891,7 @@ fn collectBatch(s: *State) void {
         const chunk_has_landed: bool = network.collectChunk(request, chunk_velocities);
         if (chunk_has_landed) {
             batch.chunk_request = null;
-            s.field_chunk_rows = chunk_rows;
-            s.chunks_landed += 1;
+            s.grid_rows_landed +|= chunk_rows;
         }
     }
     if (batch.loss_request) |*request| {
@@ -802,7 +911,7 @@ fn collectBatch(s: *State) void {
     s.last_batch_seconds = @floatCast((z.wgpu.nowMs() - batch.submitted_ms) / 1000.0);
     s.batch = null;
     steerStepsPerBatch(s);
-    recordLoss(s);
+    recordChartPoint(s);
     renewSpeed(s, landed_steps);
 }
 
@@ -882,13 +991,12 @@ fn takeJobResult(s: *State, result: []const u8) void {
     s.cpu_parameter_count = head.parameter_count;
     s.cpu_steps_taken = head.steps_taken;
     s.cpu_next_chunk = (head.chunk + 1) % (network.grid_rows / head.chunk_rows);
-    s.field_chunk_rows = head.chunk_rows;
-    s.chunks_landed += 1;
+    s.grid_rows_landed +|= head.chunk_rows;
     keepLoss(s, head.loss);
     s.network_steps += s.job_steps;
     s.last_job_seconds = @floatCast((z.wgpu.nowMs() - s.job_submitted_ms) / 1000.0);
     steerStepsPerJob(s);
-    recordLoss(s);
+    recordChartPoint(s);
     renewSpeed(s, s.job_steps);
 }
 
@@ -907,13 +1015,21 @@ fn collectJob(s: *State) void {
     s.job.deinit();
 }
 
-/// Whether the network's field is whole: every chunk of the grid read back at least once.
-fn networkFieldIsWhole(s: *const State) bool {
-    const has_chunks: bool = s.field_chunk_rows > 0;
-    if (!has_chunks) {
-        return false;
+/// THE LEARNING CHART STARTED AFRESH with the network: the run's points kept as the run before - when it drew a line -
+/// and the new run's time from now.
+fn startTheChartAfresh(s: *State) void {
+    const has_a_line: bool = s.chart_count >= 2;
+    if (has_a_line) {
+        s.previous_seconds = s.chart_seconds;
+        s.previous_gaps = s.chart_gaps;
+        s.previous_distances = s.chart_distances;
+        s.previous_count = s.chart_count;
     }
-    return s.chunks_landed >= network.grid_rows / s.field_chunk_rows;
+    s.chart_count = 0;
+    s.chart_stride = 1;
+    s.landed_since_chart_point = 0;
+    s.switch_count = 0;
+    s.run_started_ms = z.wgpu.nowMs();
 }
 
 /// THE NETWORK RELEASED FOR A FRESH START: its trainer on the GPU and its state on the CPU - the next job starts
@@ -933,16 +1049,13 @@ fn releaseTheNetwork(s: *State) void {
     s.cpu_next_chunk = 0;
     s.steps_per_job = 1;
     s.network_grid = @splat(0.0);
-    s.field_chunk_rows = 0;
-    s.chunks_landed = 0;
+    s.grid_rows_landed = 0;
     s.network_steps = 0;
     s.network_loss = 0.0;
     s.recent_loss_count = 0;
     s.next_recent_loss = 0;
-    s.loss_count = 0;
-    s.loss_stride = 1;
-    s.batches_since_loss_point = 0;
     s.steps_per_batch = 1;
+    startTheChartAfresh(s);
 }
 
 /// NEW SETTINGS FOR THE NETWORK, if the kit can hold their shape: a fresh network with them, once no work is in
@@ -966,7 +1079,8 @@ fn takeTheGpu(s: *State) void {
         return;
     }
     if (s.trainer == null) {
-        s.trainer = network.Trainer.init(s.gpa, &s.gpu_pipe.?, s.network_settings) catch |err| {
+        const most_rows: u32 = network.most_chunk_rows;
+        s.trainer = network.Trainer.init(s.gpa, &s.gpu_pipe.?, s.network_settings, most_rows) catch |err| {
             stopTheNetwork(s, err);
             return;
         };
@@ -988,9 +1102,12 @@ fn takeTheGpu(s: *State) void {
             .second_moments = s.cpu_state[2 * parameter_count ..][0..parameter_count],
             .step_count = s.cpu_steps_taken,
         });
-        trainer.next_chunk = s.cpu_next_chunk % trainer.chunkCount();
+        // The two machines read chunks of different sizes: the GPU goes on from the chunk holding the CPU's next row.
+        const next_grid_row: u32 = s.cpu_next_chunk * network.cpu_chunk_rows;
+        trainer.next_chunk = (next_grid_row / trainer.chunk_rows) % trainer.chunkCount();
     }
     s.machine = .gpu;
+    markSwitch(s);
 }
 
 /// GPU TO CPU, once the batch in flight has landed: the GPU's state asked back (`requestState`) into the page's - the
@@ -1021,8 +1138,9 @@ fn takeTheCpu(s: *State) void {
     s.state_request = null;
     s.cpu_parameter_count = @intCast(parameter_count);
     s.cpu_steps_taken = state.step_count;
-    s.cpu_next_chunk = trainer.next_chunk;
+    s.cpu_next_chunk = trainer.next_chunk * trainer.chunk_rows / network.cpu_chunk_rows;
     s.machine = .cpu;
+    markSwitch(s);
 }
 
 /// THE TOGGLE (the plan's G9, zimrnum_fit's shape): the machine the panel asks for takes the network over once the
@@ -1045,6 +1163,18 @@ fn switchMachines(s: *State) void {
     }
 }
 
+/// THE START's HAND-OVER (the plan's 9.9, D27): the page trains on the CPU from its first frame - a job needs no
+/// pipelines - and asks for the GPU by itself the first time the GPU's pipelines are all made, the network handed over
+/// as the toggle hands it (`switchMachines`). Once only, and never after the visitor has chosen a machine.
+fn takeTheGpuOnceReady(s: *State) void {
+    const is_ready_to_hand_over: bool = s.start_hand_over_is_due and gpuIsReady(s);
+    if (!is_ready_to_hand_over) {
+        return;
+    }
+    s.start_hand_over_is_due = false;
+    s.wanted_machine = .gpu;
+}
+
 /// THE NEXT BATCH ON THE GPU, once its pipelines are made: its trainer made first if there is none - a fresh network
 /// for the settings.
 fn submitToTheGpu(s: *State) void {
@@ -1053,7 +1183,8 @@ fn submitToTheGpu(s: *State) void {
         return;
     }
     if (s.trainer == null) {
-        s.trainer = network.Trainer.init(s.gpa, &s.gpu_pipe.?, s.network_settings) catch |err| {
+        const most_rows: u32 = network.most_chunk_rows;
+        s.trainer = network.Trainer.init(s.gpa, &s.gpu_pipe.?, s.network_settings, most_rows) catch |err| {
             stopTheNetwork(s, err);
             return;
         };
@@ -1077,6 +1208,7 @@ fn trainTheNetwork(s: *State) void {
         releaseTheNetwork(s);
         s.network_fresh_start_due = false;
     }
+    takeTheGpuOnceReady(s);
     switchMachines(s);
     const switch_is_pending: bool = s.wanted_machine != s.machine;
     if (s.network_paused or switch_is_pending) {
@@ -1173,6 +1305,55 @@ fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
     }
 }
 
+/// A LEARNED FIELD: the counts' or the network's.
+const LearnedSource = enum { counted, network };
+
+/// THE SAMPLER's MEASURE AT EVERY K for a learned field, by Euler, into `out_distances`; against the drawing's own
+/// exact row.
+fn learnedDistancesOverSteps(
+    s: *State,
+    source: LearnedSource,
+    out_distances: *[particles.step_choice_count]f64,
+) void {
+    for (out_distances, 0..) |*distance, choice_index| {
+        const steps: particles.Steps = @fromBackingInt(@intCast(choice_index));
+        switch (source) {
+            .counted => counting.eulerFieldFromCounts(&s.counting_table, steps, &s.measure_field),
+            .network => network.eulerFieldFromGrid(&s.network_grid, steps, &s.measure_field),
+        }
+        distance.* = particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch);
+    }
+}
+
+/// R8 REFRESHED (the plan's S3c, 9.8), at most `r8_refresh_ms` apart and once every exact row is fresh: the measure at
+/// every K for the exact field's Euler steps - the best any field learned by flow matching can do at K steps - for the
+/// counts and, once its field is whole, for the network. Its cost kept for the workings line.
+fn refreshR8(s: *State) void {
+    const now_ms: f64 = z.wgpu.nowMs();
+    const every_row_is_fresh: bool = s.tables.freshRowCount(s.mixture.version) == exact.time_rows;
+    const is_due: bool = !s.r8_has_measured or now_ms - s.r8_refreshed_ms >= r8_refresh_ms;
+    if (!every_row_is_fresh or !is_due) {
+        return;
+    }
+    particles.exactDistancesOverSteps(
+        pairingTables(s),
+        &s.tables,
+        .velocity,
+        &s.measure_starts,
+        &s.measure_field,
+        &s.measure_scratch,
+        &s.r8_exact_distances,
+    );
+    learnedDistancesOverSteps(s, .counted, &s.r8_counted_distances);
+    s.r8_has_network = networkFieldIsWhole(s);
+    if (s.r8_has_network) {
+        learnedDistancesOverSteps(s, .network, &s.r8_network_distances);
+    }
+    s.r8_has_measured = true;
+    s.r8_refreshed_ms = z.wgpu.nowMs();
+    s.r8_cost_ms = s.r8_refreshed_ms - now_ms;
+}
+
 /// THE FRAMES: their time averaged, the worst gap since the cloud started, and the worst while the GPU's batch is in
 /// flight - what steers the batch (`steerStepsPerBatch`).
 fn measureFrame(s: *State, frame_seconds: f32) void {
@@ -1195,6 +1376,10 @@ fn rankColor(rank: f64) Color {
 const Layout = struct {
     board_position: Vec2,
     board_size: Vec2,
+    /// THE RESULT AREA (the plan's 9.9, D26): its own window above the panel when the page is wide, so the map and the
+    /// landing's numbers stay in view while the panel scrolls; none on a phone, where they lead the panel instead.
+    results_position: ?Vec2,
+    results_size: Vec2,
     panel_position: Vec2,
     panel_size: Vec2,
     panel_characters: f32,
@@ -1202,28 +1387,43 @@ const Layout = struct {
     is_narrow: bool,
 };
 
-/// Wide, the board on the left and the panel on the right; narrow (a phone), the board on top and the panel under it.
+/// THE RESULT AREA's HEIGHT for a panel `panel_width` wide: the map's square - `map_share` of the width - a line of
+/// heading and the window's padding above and below it, and the cumulative gap's plot with its name.
+fn resultsHeight(panel_width: f32) f32 {
+    return map_share * panel_width + results_extra_height + gap_label_height + gap_plot_height;
+}
+
+/// Wide, the board on the left, and on the right the result area over the panel; narrow (a phone), the board on top
+/// and the panel under it, the result area its first rows.
 fn pageLayout(viewport_width: f32, viewport_height: f32) Layout {
     const margin: f32 = 8.0;
     const is_narrow: bool = ui.Ui.isNarrow(viewport_width);
     if (is_narrow) {
         const board_height: f32 = viewport_height * 0.55;
+        const panel_width: f32 = viewport_width - 2.0 * margin;
         const narrow_layout: Layout = .{
             .board_position = .{ margin, margin },
             .board_size = .{ viewport_width - 2.0 * margin, board_height },
+            .results_position = null,
+            .results_size = .{ panel_width, resultsHeight(panel_width) },
             .panel_position = .{ margin, board_height + 2.0 * margin },
-            .panel_size = .{ viewport_width - 2.0 * margin, viewport_height - board_height - 3.0 * margin },
+            .panel_size = .{ panel_width, viewport_height - board_height - 3.0 * margin },
             .panel_characters = 30.0,
             .is_narrow = true,
         };
         return narrow_layout;
     }
     const panel_width: f32 = @min(460.0, viewport_width * 0.34);
+    const results_height: f32 = resultsHeight(panel_width);
+    const panel_x: f32 = viewport_width - panel_width - margin;
+    const panel_y: f32 = 2.0 * margin + results_height;
     const wide_layout: Layout = .{
         .board_position = .{ margin, margin },
         .board_size = .{ viewport_width - panel_width - 3.0 * margin, viewport_height - 2.0 * margin },
-        .panel_position = .{ viewport_width - panel_width - margin, margin },
-        .panel_size = .{ panel_width, viewport_height - 2.0 * margin },
+        .results_position = .{ panel_x, margin },
+        .results_size = .{ panel_width, results_height },
+        .panel_position = .{ panel_x, panel_y },
+        .panel_size = .{ panel_width, @max(0.0, viewport_height - panel_y - margin) },
         .panel_characters = 28.0,
         .is_narrow = false,
     };
@@ -1302,15 +1502,40 @@ fn sourceRow(
     }
 }
 
-/// THE BOARD's BACKGROUND (the plan's 4.2): the field the dots read, behind them - a cell for each step row's span of
-/// time and each column, coloured by `backgroundColor`; a cell with nothing to show is not drawn. Its rows are read
-/// twice, once for the largest density and once to draw, rather than all held at once.
+/// ONE EDGE ROW OF THE BACKGROUND's GRID, its density and velocity at every column: step row `edge_index` of the
+/// source (`sourceRow`), and past the last, the data's row at t = 0 - the exact answer's own, where the source has
+/// one; the counts and the network keep none, and their last step row stands in for it, as it does for the dots.
+fn backgroundEdgeRow(
+    s: *const State,
+    edge_index: usize,
+    out_densities: *[exact.columns]f64,
+    out_velocities: *[exact.columns]f64,
+) void {
+    const is_a_step_row: bool = edge_index < exact.step_rows;
+    if (is_a_step_row) {
+        sourceRow(s, edge_index, out_densities, out_velocities);
+        return;
+    }
+    switch (s.source) {
+        .exact => {
+            out_densities.* = pairingTables(s).rows[exact.step_rows].densities;
+            out_velocities.* = pairingTables(s).rows[exact.step_rows].velocities;
+        },
+        .counted, .network => sourceRow(s, exact.step_rows - 1, out_densities, out_velocities),
+    }
+}
+
+/// THE BOARD's BACKGROUND (the plan's 4.2, 9.9): the field the dots read, behind them, drawn smooth - each patch
+/// between two edge rows' times and two columns' places takes the colours of its four corners (`backgroundColor`),
+/// which the device blends across it, so the 64 rows shade into one another rather than standing as stripes (D28). A
+/// patch whose four corners show nothing is not drawn. The edge rows are read twice, once for the largest density
+/// and once to draw, two at a time rather than all held at once.
 fn drawBackgroundCells(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
     var densities: [exact.columns]f64 = undefined;
     var velocities: [exact.columns]f64 = undefined;
     var largest_density: f64 = 0.0;
-    for (0..exact.step_rows) |row_index| {
-        sourceRow(s, row_index, &densities, &velocities);
+    for (0..exact.time_rows) |edge_index| {
+        backgroundEdgeRow(s, edge_index, &densities, &velocities);
         for (densities) |density| {
             largest_density = @max(largest_density, density);
         }
@@ -1319,37 +1544,55 @@ fn drawBackgroundCells(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void 
     if (!has_mass) {
         return;
     }
-    // The cells' edges in pixels: a column's cell runs half a spacing above and below its place, cut at the board's
-    // ends, a higher place a smaller pixel; step row j's runs from t_(j+1) = t_j - 1/64 on its left to t_j on its
-    // right.
-    var column_edges: [exact.columns + 1]f32 = undefined;
-    for (&column_edges, 0..) |*column_edge, edge_index| {
-        const half_spacing_aside: f64 = exact.columnX(0) + exact.column_spacing * (float64(edge_index) - 0.5);
-        const edge_x: f64 = clamp(half_spacing_aside, target.lowest_x, target.highest_x);
-        const edge_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ 0.0, edge_x });
-        column_edge.* = edge_pixel[1];
+    // The corners in pixels: a column's place, a higher place a smaller pixel; an edge row's time, t_j = 1 - j / 64.
+    var column_pixels: [exact.columns]f32 = undefined;
+    for (&column_pixels, 0..) |*column_pixel, column_index| {
+        column_pixel.* = s.board_plot_state.plotToPixels(.{ 0.0, exact.columnX(column_index) })[1];
     }
-    var row_edges: [exact.step_rows + 1]f32 = undefined;
-    for (&row_edges, 0..) |*row_edge, edge_index| {
-        const edge_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ exact.rowTime(edge_index), 0.0 });
-        row_edge.* = edge_pixel[0];
-    }
-    for (0..exact.step_rows) |row_index| {
-        sourceRow(s, row_index, &densities, &velocities);
-        for (densities, velocities, 0..) |density, velocity, column_index| {
+    var left_edge_colors: [exact.columns]u32 = undefined;
+    var right_edge_colors: [exact.columns]u32 = undefined;
+    var right_edge_alphas: [exact.columns]u8 = undefined;
+    var left_edge_alphas: [exact.columns]u8 = undefined;
+    for (0..exact.time_rows) |edge_index| {
+        backgroundEdgeRow(s, edge_index, &densities, &velocities);
+        for (&left_edge_colors, &left_edge_alphas, densities, velocities) |*wire, *alpha, density, velocity| {
             const color: Color = backgroundColor(s.background, density, largest_density, velocity);
-            const is_invisible: bool = color.a == 0;
-            if (is_invisible) {
-                continue;
-            }
-            const cell: z.Rectangle = .{
-                .x = row_edges[row_index + 1],
-                .y = column_edges[column_index + 1],
-                .width = row_edges[row_index] - row_edges[row_index + 1],
-                .height = column_edges[column_index] - column_edges[column_index + 1],
-            };
-            draw_list.addRectFilled(u.drawListAllocator(), cell, color.toWire());
+            wire.* = color.toWire();
+            alpha.* = color.a;
         }
+        // The first edge row is t = 1, the board's right edge: each later one is the left edge of a patch whose right
+        // edge is the row before.
+        const has_a_patch_to_the_right: bool = edge_index > 0;
+        if (has_a_patch_to_the_right) {
+            const right_pixel: f32 = s.board_plot_state.plotToPixels(.{ exact.rowTime(edge_index - 1), 0.0 })[0];
+            const left_pixel: f32 = s.board_plot_state.plotToPixels(.{ exact.rowTime(edge_index), 0.0 })[0];
+            for (0..exact.columns - 1) |column_index| {
+                const above: usize = column_index + 1;
+                const shows_nothing: bool = right_edge_alphas[column_index] == 0 and right_edge_alphas[above] == 0 and
+                    left_edge_alphas[column_index] == 0 and left_edge_alphas[above] == 0;
+                if (shows_nothing) {
+                    continue;
+                }
+                const patch: z.Rectangle = .{
+                    .x = left_pixel,
+                    .y = column_pixels[above],
+                    .width = right_pixel - left_pixel,
+                    .height = column_pixels[column_index] - column_pixels[above],
+                };
+                // Corners clockwise from the top left: this edge row on the left - the smaller t - and the higher
+                // place on top.
+                draw_list.addRectFilledMultiColor(
+                    u.drawListAllocator(),
+                    patch,
+                    left_edge_colors[above],
+                    right_edge_colors[above],
+                    right_edge_colors[column_index],
+                    left_edge_colors[column_index],
+                );
+            }
+        }
+        right_edge_colors = left_edge_colors;
+        right_edge_alphas = left_edge_alphas;
     }
 }
 
@@ -1360,9 +1603,9 @@ fn drawBackgroundCells(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void 
 fn drawExactPaths(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
     var path_color: Color = z.colors.slate_200;
     path_color.a = path_alpha;
-    const rank_step: f64 = (path_highest_rank - path_lowest_rank) / float64(path_count - 1);
+    const rank_step: f64 = (path_highest_rank - path_lowest_rank) / _f64(path_count - 1);
     for (0..path_count) |path_index| {
-        const rank: f64 = path_lowest_rank + rank_step * float64(path_index);
+        const rank: f64 = path_lowest_rank + rank_step * _f64(path_index);
         const start_x: f64 = exact.quantileOfRow(&pairingTables(s).rows[0], rank);
         var previous_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ exact.rowTime(0), start_x });
         for (1..exact.time_rows) |row_index| {
@@ -1381,10 +1624,10 @@ fn drawExactPaths(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
 /// jumps their vertices sit on the exact paths, chords of the curves.
 fn drawSamplerPaths(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
     const step_count: usize = s.field.step_count;
-    const rank_step: f64 = (path_highest_rank - path_lowest_rank) / float64(path_count - 1);
+    const rank_step: f64 = (path_highest_rank - path_lowest_rank) / _f64(path_count - 1);
     var vertices: [exact.step_rows + 1]particles.BoardPoint = undefined;
     for (0..path_count) |path_index| {
-        const rank: f64 = path_lowest_rank + rank_step * float64(path_index);
+        const rank: f64 = path_lowest_rank + rank_step * _f64(path_index);
         const start_x: f64 = exact.quantileOfRow(&pairingTables(s).rows[0], rank);
         const path_vertices: []particles.BoardPoint = vertices[0 .. step_count + 1];
         particles.samplerPath(&s.field, start_x, path_vertices);
@@ -1484,10 +1727,10 @@ const RowSpan = struct {
 };
 
 fn rowSpanAt(time: f64) RowSpan {
-    const last_step_row: f64 = float64(exact.step_rows);
+    const last_step_row: f64 = _f64(exact.step_rows);
     const position: f64 = clamp((1.0 - time) * last_step_row, 0.0, last_step_row);
     const earlier_row: usize = @min(zm.floori(usize, position), exact.step_rows - 1);
-    const span: RowSpan = .{ .earlier_row = earlier_row, .along = position - float64(earlier_row) };
+    const span: RowSpan = .{ .earlier_row = earlier_row, .along = position - _f64(earlier_row) };
     return span;
 }
 
@@ -1613,7 +1856,7 @@ fn drawProbe(u: ui.Ui, s: *State, draw_list: *ui.DrawList) void {
         var pair_color: Color = z.colors.violet_400;
         pair_color.a = probe_pair_alpha;
         for (0..probe_pair_count) |pair_index| {
-            const share_below: f64 = (float64(pair_index) + 0.5) / float64(probe_pair_count);
+            const share_below: f64 = (_f64(pair_index) + 0.5) / _f64(probe_pair_count);
             const data_x: f64 = s.probe_pairs.quantileDataX(share_below);
             const noise_x: f64 = s.probe_pairs.noiseEnd(data_x);
             drawBoardLine(u, s, draw_list, .{ 0.0, data_x }, .{ 1.0, noise_x }, pair_color, probe_pair_thickness);
@@ -1674,12 +1917,12 @@ fn drawLandingBars(
         if (is_empty) {
             continue;
         }
-        const bin_low: f64 = target.lowest_x + particles.bin_width * float64(bin_index);
-        const landed_share: f64 = float64(landed_in_bin) / float64(landed_total);
+        const bin_low: f64 = target.lowest_x + particles.bin_width * _f64(bin_index);
+        const landed_share: f64 = _f64(landed_in_bin) / _f64(landed_total);
         const bar_density: f64 = @min(drawing_area * landed_share / particles.bin_width, target.largest_height);
         const bar_reach: f64 = bar_density / target.largest_height * drawing_width;
         const bar: z.Rectangle = boardRectangle(s, -bar_reach, 0.0, bin_low, bin_low + particles.bin_width);
-        var color: Color = rankColor(rank_sum / float64(landed_in_bin));
+        var color: Color = rankColor(rank_sum / _f64(landed_in_bin));
         color.a = bar_alpha;
         draw_list.addRectFilled(u.drawListAllocator(), bar, color.toWire());
     }
@@ -1696,7 +1939,7 @@ fn drawNoiseStrip(
 ) void {
     const peak_density: f64 = target.normalDensity(0.0);
     for (0..particles.bin_count) |bin_index| {
-        const bin_low: f64 = target.lowest_x + particles.bin_width * float64(bin_index);
+        const bin_low: f64 = target.lowest_x + particles.bin_width * _f64(bin_index);
         const bin_middle: f64 = bin_low + 0.5 * particles.bin_width;
         const density_share: f64 = target.normalDensity(bin_middle) / peak_density;
         const bar_reach: f64 = noise_strip_fill * noise_width * density_share;
@@ -1790,14 +2033,10 @@ fn drawBoard(u: ui.Ui, s: *State, layout: Layout, now_seconds: f64) void {
     drawBoardPlot(u, s, plot_size, layout.is_narrow, now_seconds);
 }
 
-/// THE MAP's PLOT (the plan's 4.2), under the panel's readouts: each landing in the ring at (e, x), a dot in its
-/// rank's colour, and the exact transport map T as a line over the dots - a sampler that carries each noise where T
-/// says puts every dot on the line. Square, as wide as the panel when the panel has the height.
-fn drawMap(u: ui.Ui, s: *State) void {
-    const available: Vec2 = u.getContentRegionAvail();
-    const shorter_side: f32 = @min(available[0], available[1]);
-    // A panel already full leaves the map no room rather than a negative one.
-    const side: f32 = @max(0.0, shorter_side);
+/// THE MAP's PLOT (the plan's 4.2), in the result area: each landing in the ring at (e, x), a dot in its rank's colour,
+/// and the exact transport map T as a line over the dots - a sampler that carries each noise where T says puts every
+/// dot on the line. A square `side` pixels wide.
+fn drawMap(u: ui.Ui, s: *State, side: f32) void {
     plot_ui.show(u, &s.map_plot_state, .{ side, side }, &.{}, .{
         .interactive = false,
         .x_label = "e, the noise",
@@ -1826,6 +2065,67 @@ fn drawMap(u: ui.Ui, s: *State) void {
         draw_list.addLine(u.drawListAllocator(), previous_pixel, pixel, z.colors.slate_200.toWire(), 1.5);
         previous_pixel = pixel;
     }
+}
+
+/// R8, THE ONE-STEP STORY IN ONE CHART (the plan's S3c, D16, 9.8): W1 of the sampler's measure against the steps'
+/// count, both on log scales - Euler on the exact field, the best a field learned by flow matching can do at K
+/// steps; on the counts; on the network - the sampler's K a grey line across. The exact jumps land at every K: their
+/// line would lie at the chart's floor, so it is not drawn.
+fn drawR8(u: ui.Ui, s: *State) void {
+    if (!s.r8_has_measured) {
+        return;
+    }
+    u.text("W1 against the steps", .{});
+    u.setItemTooltip("where 512 fixed noises land after K Euler steps, against your drawing, for K from 1 to 64: " ++
+        "each doubling of K halves Euler's miss - a field must be followed in many small steps, because its paths " ++
+        "curve", .{});
+    u.sameLine(.{});
+    u.textColored(r8_exact_color, "exact", .{});
+    u.sameLine(.{});
+    u.textColored(r8_counted_color, "counted", .{});
+    if (s.r8_has_network) {
+        u.sameLine(.{});
+        u.textColored(r8_network_color, "network", .{});
+    }
+    const network_count: usize = if (s.r8_has_network) particles.step_choice_count else 0;
+    s.r8_marker_xs = .{_f64(@backingInt(s.steps))};
+    const r8_series = [_]plot_ui.Series{
+        // The exact line last, on top: the counts' lies on it, all but hiding it.
+        .{
+            .xs = &r8_xs,
+            .ys = &s.r8_counted_distances,
+            .spec = .{ .color = r8_counted_color, .thickness = 3.0, .marker = .circle },
+        },
+        .{
+            .xs = r8_xs[0..network_count],
+            .ys = s.r8_network_distances[0..network_count],
+            .spec = .{ .color = r8_network_color, .thickness = 2.0, .marker = .circle },
+        },
+        .{
+            .xs = &r8_xs,
+            .ys = &s.r8_exact_distances,
+            .spec = .{ .color = r8_exact_color, .thickness = 1.5, .marker = .circle },
+        },
+        .{
+            .kind = .inf_lines,
+            .xs = &s.r8_marker_xs,
+            .ys = &.{},
+            .inflines = .{ .color = r8_marker_color, .thickness = 1.0 },
+        },
+    };
+    const available: Vec2 = u.getContentRegionAvail();
+    // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
+    u.pushId("R8");
+    defer u.popId();
+    plot_ui.show(u, &s.r8_plot_state, .{ available[0], r8_height }, &r8_series, .{
+        .interactive = false,
+        .auto_fit = true,
+        .y_log = true,
+        .show_legend = false,
+        .x_label = "steps K",
+        .x_tick_values = &r8_xs,
+        .x_tick_labels = &step_labels,
+    });
 }
 
 /// HOW THE DOTS CROSS - the sampler (the plan's 4.10): K steps from a list of the powers of two - a slider would show
@@ -1861,6 +2161,7 @@ fn drawSampler(u: ui.Ui, s: *State) void {
         .average_velocity => "each step lands on the true path",
     };
     u.textDisabled("{s}", .{along_hint});
+    drawR8(u, s);
 }
 
 /// THE NETWORK's STATE, a dim line under its choice: how far it has learned and where - its steps, its machine and its
@@ -1934,67 +2235,63 @@ fn networkLossFloor(s: *const State) ?f64 {
     }
 }
 
-/// THE LOSS OVER THE SECONDS, on a log scale - a point per kept batch (`recordLoss`) - and the floor across it: what
-/// learning removes is the loss's excess over the floor. Sorted pairs' floor, 0, is off a log scale: no line then.
-fn drawLossChart(u: ui.Ui, s: *State) void {
-    const has_a_line: bool = s.loss_count >= 2;
+/// THE LEARNING CHART (the plan's 9.8, D25), against the run's seconds on a log scale: the field's gap to the exact one
+/// and the sampler's measure through the network's field - both deterministic, so a line falls only as the network
+/// learns, where a batch's loss scatters over its floor. A switch of machine is a violet line across (no jump at one:
+/// the plan's G9); the run before, faint, for the comparison a fresh start makes.
+fn drawLearningChart(u: ui.Ui, s: *State) void {
+    const has_a_line: bool = s.chart_count >= 2;
     if (!has_a_line) {
+        u.textDisabled("  the chart starts once the network's field is whole", .{});
         return;
     }
-    // Each machine's line holds its own points, and a missing number - which breaks a plot's line - where the other
-    // machine trained. The point before a flip belongs to both lines, so the line runs on unbroken in the new colour.
-    for (0..s.loss_count) |point_index| {
-        const machine: Machine = s.loss_machines[point_index];
-        const has_next: bool = point_index + 1 < s.loss_count;
-        const next_machine: Machine = if (has_next) s.loss_machines[point_index + 1] else machine;
-        const on_cpu_line: bool = machine == .cpu or next_machine == .cpu;
-        const on_gpu_line: bool = machine == .gpu or next_machine == .gpu;
-        const loss: f64 = s.loss_values[point_index];
-        s.cpu_loss_ys[point_index] = if (on_cpu_line) loss else nan(f64);
-        s.gpu_loss_ys[point_index] = if (on_gpu_line) loss else nan(f64);
-    }
-    const loss_floor: f64 = networkLossFloor(s) orelse 0.0;
-    const floor_is_drawn: bool = loss_floor > 0.0;
-    s.floor_line_xs = .{ s.loss_seconds[0], s.loss_seconds[s.loss_count - 1] };
-    s.floor_line_ys = @splat(if (floor_is_drawn) loss_floor else nan(f64));
-    const loss_series = [_]plot_ui.Series{
+    const has_previous_run: bool = s.previous_count >= 2;
+    const previous_count: usize = if (has_previous_run) s.previous_count else 0;
+    const chart_series = [_]plot_ui.Series{
         .{
-            .xs = s.loss_seconds[0..s.loss_count],
-            .ys = s.cpu_loss_ys[0..s.loss_count],
-            .spec = .{ .color = cpu_color, .thickness = 2.0 },
-            .label = "CPU",
+            .xs = s.previous_seconds[0..previous_count],
+            .ys = s.previous_gaps[0..previous_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5 },
         },
         .{
-            .xs = s.loss_seconds[0..s.loss_count],
-            .ys = s.gpu_loss_ys[0..s.loss_count],
-            .spec = .{ .color = gpu_color, .thickness = 2.0 },
-            .label = "GPU",
+            .xs = s.previous_seconds[0..previous_count],
+            .ys = s.previous_distances[0..previous_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5 },
         },
         .{
-            .xs = &s.floor_line_xs,
-            .ys = &s.floor_line_ys,
-            .spec = .{ .color = z.colors.slate_400, .thickness = 1.0 },
-            .label = "floor",
+            .xs = s.chart_seconds[0..s.chart_count],
+            .ys = s.chart_gaps[0..s.chart_count],
+            .spec = .{ .color = field_gap_color, .thickness = 2.0 },
+        },
+        .{
+            .xs = s.chart_seconds[0..s.chart_count],
+            .ys = s.chart_distances[0..s.chart_count],
+            .spec = .{ .color = distance_color, .thickness = 2.0 },
+        },
+        .{
+            .kind = .inf_lines,
+            .xs = s.switch_seconds[0..s.switch_count],
+            .ys = &.{},
+            .inflines = .{ .color = switch_color, .thickness = 1.0 },
         },
     };
     const available: Vec2 = u.getContentRegionAvail();
     // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
-    u.pushId("loss chart");
+    u.pushId("learning chart");
     defer u.popId();
-    // The legend in one row along the top, over the loss's first seconds: its newest points, at the right, stay in
-    // view.
-    plot_ui.show(u, &s.loss_plot_state, .{ available[0], loss_chart_height }, &loss_series, .{
+    // No legend inside: wherever it sat it covered a line. The readout's coloured numbers above name the lines
+    // (`drawNetworkReadout`).
+    plot_ui.show(u, &s.chart_plot_state, .{ available[0], chart_height }, &chart_series, .{
         .interactive = false,
         .auto_fit = true,
         .y_log = true,
-        .legend_horizontal = true,
+        .show_legend = false,
         .x_label = "seconds",
-        .y_label = "loss",
     });
 }
 
-/// THE NETWORK's READOUT: its loss - the last batches' mean - against the floor, its steps a second and a batch's,
-/// and the loss chart, each batch's.
+/// THE NETWORK's READOUT: its loss - the last batches' mean - against the floor, as a number; its steps a second and
+/// a batch's; the two measures of the chart, now; and the chart.
 fn drawNetworkReadout(u: ui.Ui, s: *State) void {
     const has_trained: bool = s.network_steps > 0;
     if (!has_trained) {
@@ -2009,7 +2306,7 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
     u.setItemTooltip("the loss: the mean of the last {d} batches' - one batch's scatters too much to read against " ++
         "the floor. The floor: the pairs' slopes scatter around their average, so no field's squared error gets " ++
         "under it - sorted pairs never cross, and theirs is 0. What learning removes is the excess over it: the " ++
-        "field's error, squared", .{loss_average_batches});
+        "field's error, squared - the chart's orange line", .{loss_average_batches});
     const runs_on_the_gpu: bool = s.machine == .gpu;
     const steps_per_submission: u32 = if (runs_on_the_gpu) s.steps_per_batch else s.steps_per_job;
     const submission_name: []const u8 = if (runs_on_the_gpu) "batch" else "job";
@@ -2018,23 +2315,40 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
         steps_per_submission,
         submission_name,
     });
-    drawLossChart(u, s);
+    const has_a_point: bool = s.chart_count > 0;
+    if (has_a_point) {
+        const newest: usize = s.chart_count - 1;
+        u.textColored(field_gap_color, "  field's gap {d:.4}", .{s.chart_gaps[newest]});
+        u.setItemTooltip("the RMS distance between the network's velocity and the exact one over the board, " ++
+            "weighted by where the dots are", .{});
+        u.sameLine(.{});
+        u.textColored(distance_color, "W1 at {d} steps {d:.4}", .{ s.steps.count(), s.chart_distances[newest] });
+        u.setItemTooltip("where 512 fixed noises - the noise's own quantiles - land through the network's field in " ++
+            "the sampler's steps, against your drawing: the bins' number, without their scatter", .{});
+        u.textDisabled("  grey: the run before; violet: a switch", .{});
+    }
+    drawLearningChart(u, s);
 }
 
 /// THE MACHINE (the plan's D8): the CPU - the kit's own kernels on their twin, in a job off the frame's thread - or the
 /// GPU, offered once its pipelines are made; where the network trains, and a switch waiting for the work in flight.
 fn drawMachine(u: ui.Ui, s: *State) void {
     var machine_choice: i32 = @backingInt(s.wanted_machine);
-    _ = u.radioButton("CPU", &machine_choice, @backingInt(Machine.cpu));
+    const chose_the_cpu: bool = u.radioButton("CPU", &machine_choice, @backingInt(Machine.cpu));
     u.setItemTooltip("the kit's own kernels, run by their CPU twin in a job off the frame's thread: slower, and a " ++
         "breakpoint in any of them stops there", .{});
     u.sameLine(.{});
     const gpu_is_ready: bool = gpuIsReady(s);
     u.beginDisabled(!gpu_is_ready);
-    _ = u.radioButton("GPU", &machine_choice, @backingInt(Machine.gpu));
+    const chose_the_gpu: bool = u.radioButton("GPU", &machine_choice, @backingInt(Machine.gpu));
     u.endDisabled();
-    u.setItemTooltip("the same kernels on the device, in batches of steps", .{});
+    u.setItemTooltip("the same kernels on the device, in batches of steps - the page moves there by itself once " ++
+        "they are ready, unless you have chosen", .{});
     s.wanted_machine = @fromBackingInt(machine_choice);
+    // A machine the visitor chose stands: the start's hand-over is no longer due.
+    if (chose_the_cpu or chose_the_gpu) {
+        s.start_hand_over_is_due = false;
+    }
     if (s.gpu_pipe) |*pipe| {
         const progress: network.Pipe.PipelineProgress = pipe.pipelineProgress();
         const is_preparing: bool = !progress.isComplete();
@@ -2081,9 +2395,9 @@ fn drawNetworkSection(u: ui.Ui, s: *State) void {
     u.setItemTooltip("new random weights: watch the field learn again from nothing", .{});
     drawMachine(u, s);
     var wanted: network.Settings = s.network_settings;
-    const layers_range: ui.SliderOpts = .{ .min = 1.0, .max = float(network.most_hidden_layers) };
+    const layers_range: ui.SliderOpts = .{ .min = 1.0, .max = _f32(network.most_hidden_layers) };
     const layers_moved: bool = u.slider("hidden layers", &wanted.hidden_layer_count, layers_range);
-    const width_range: ui.SliderOpts = .{ .min = float(narrowest_layer), .max = float(widest_layer) };
+    const width_range: ui.SliderOpts = .{ .min = _f32(narrowest_layer), .max = _f32(widest_layer) };
     const width_moved: bool = u.slider("width", &wanted.hidden_width, width_range);
     var activation_index: i32 = @intCast(@backingInt(wanted.activation));
     const activation_moved: bool = u.combo("activation", &activation_index, &activation_names, .{});
@@ -2199,38 +2513,117 @@ fn drawDrawingChoices(u: ui.Ui, s: *State) void {
     }
 }
 
-/// HOW WELL THE DOTS LANDED (the plan's 4.7): W1 beside what true samples score, and the rank gap to the optimal map -
-/// once the ring holds `landing_capacity` landings: fewer would read W1 high against a floor measured on that many.
-fn drawReadouts(u: ui.Ui, s: *const State) void {
-    u.separatorText("How well they landed");
+/// The next line of the result area's numbers at `column_x`, right of the map.
+fn atNumberColumn(u: ui.Ui, column_x: f32) void {
+    u.setCursorPos(.{ column_x, u.getCursorPos()[1] });
+}
+
+/// THE RESULT AREA's NUMBERS, a line each at `column_x`: how to read the map, then W1, true samples' W1 and the map's
+/// gap.
+fn drawResultNumbers(u: ui.Ui, s: *const State, column_x: f32) void {
+    for ([_][]const u8{ "noise e across,", "landing x up;", "the line: the", "optimal map" }) |line| {
+        atNumberColumn(u, column_x);
+        u.textDisabled("{s}", .{line});
+    }
+    atNumberColumn(u, column_x);
     if (!s.cloud_has_started) {
-        u.textDisabled("the dots start once the field is ready", .{});
+        u.textDisabled("waiting for the field", .{});
         return;
     }
     const landed_count: usize = s.cloud.landings.count;
     const ring_is_full: bool = landed_count >= particles.landing_capacity;
     if (!ring_is_full) {
-        u.textDisabled("landing: {d} of {d}", .{ landed_count, particles.landing_capacity });
+        u.textDisabled("landing: {d}", .{landed_count});
         return;
     }
-    u.text("distance to your drawing (W1): {d:.4}", .{s.readout.distance_to_drawing});
+    u.text("W1    {d:.4}", .{s.readout.distance_to_drawing});
     u.setItemTooltip("how far, on average, the last 4,096 landings would have to move to match your drawing " ++
-        "exactly", .{});
+        "exactly (the 1-Wasserstein distance)", .{});
+    atNumberColumn(u, column_x);
     const floor_is_measured: bool = s.floor_count >= 2 and s.floor_version == s.mixture.version;
     if (floor_is_measured) {
-        const set_count: f64 = float64(s.floor_count);
+        const set_count: f64 = _f64(s.floor_count);
         const floor_mean: f64 = s.floor_sum / set_count;
         // A difference of two near sums can round below zero.
         const floor_variance: f64 = @max(0.0, s.floor_square_sum / set_count - floor_mean * floor_mean);
-        u.text("  true samples score: {d:.4} +- {d:.4}", .{ floor_mean, sqrt(floor_variance) });
+        u.textDisabled("true  {d:.4}", .{floor_mean});
+        u.setItemTooltip("what 4,096 true samples of your drawing score - give or take {d:.4} from one set to the " ++
+            "next: a perfect field reads about this, never zero", .{sqrt(floor_variance)});
     } else {
-        u.textDisabled("  true samples score: measuring", .{});
+        u.textDisabled("true  measuring", .{});
     }
-    u.setItemTooltip("what 4,096 true samples of your drawing score, and how much one set of them wanders: a " ++
-        "perfect field reads about this, never zero", .{});
-    u.text("off the optimal map: {d:.4}", .{s.readout.map_rank_gap});
-    u.setItemTooltip("how far each landing's rank in your drawing is from its start's rank in the noise (RMS): 0 " ++
-        "when every dot keeps its place - the optimal transport map", .{});
+    atNumberColumn(u, column_x);
+    u.text("map   {d:.4}", .{s.readout.map_rank_gap});
+    u.setItemTooltip("off the optimal map: how far each landing's rank in your drawing is from its start's rank " ++
+        "in the noise (RMS) - 0 when every dot keeps its place, the optimal transport map", .{});
+}
+
+/// THE CUMULATIVE GAP (the plan's 9.8), under the map: F_landed(x) - F_drawn(x) across the board's places, from the
+/// ring's landings, and zero as a line - flat on zero when the dots land as drawn, its area W1. A share landed on the
+/// wrong side of a gap stands as a plateau over the gap, that share high; one Euler step's pile at the mean as a step.
+fn drawCumulativeGap(u: ui.Ui, s: *State, width: f32) void {
+    u.textDisabled("landed minus drawn, cumulative", .{});
+    u.setItemTooltip("at each place x, the share of the landings below it less the share of your drawing below it: " ++
+        "0 everywhere for a perfect field; the area under it is W1; a bump is mass landed on the wrong side", .{});
+    const landed_count: usize = if (s.cloud_has_started) s.cloud.landings.count else 0;
+    const ring_is_full: bool = landed_count >= particles.landing_capacity;
+    const shown_count: usize = if (ring_is_full) exact.columns else 0;
+    const zero_place = [1]f64{0.0};
+    const gap_series = [_]plot_ui.Series{
+        .{
+            .kind = .inf_lines,
+            .xs = &zero_place,
+            .ys = &.{},
+            .inflines = .{ .color = r8_marker_color, .thickness = 1.0, .horizontal = true },
+        },
+        .{
+            .xs = s.column_xs[0..shown_count],
+            .ys = s.readout.cumulative_gaps[0..shown_count],
+            .spec = .{ .color = cumulative_gap_color, .thickness = 2.0 },
+        },
+    };
+    // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
+    u.pushId("cumulative gap");
+    defer u.popId();
+    plot_ui.show(u, &s.gap_plot_state, .{ width, gap_plot_height }, &gap_series, .{
+        .interactive = false,
+        .auto_fit = true,
+        .show_legend = false,
+    });
+}
+
+/// HOW WELL THE DOTS LANDED (the plan's 4.7; the result area, 9.9): the map's square, and beside it W1 against what
+/// true samples score and the rank gap to the optimal map - once the ring holds `landing_capacity` landings: fewer
+/// would read W1 high against a floor measured on that many. Short lines: the tooltips say what each is. The numbers
+/// stand in a column right of the map, each line put there (`atNumberColumn`): a group keeps no indent here.
+fn drawResults(u: ui.Ui, s: *State, width: f32) void {
+    u.separatorText("How well they landed");
+    const map_side: f32 = map_share * width;
+    const map_top_left: Vec2 = u.getCursorPos();
+    drawMap(u, s, map_side);
+    const below_the_map: Vec2 = u.getCursorPos();
+    const column_x: f32 = map_top_left[0] + map_side + results_gap;
+    u.setCursorPos(.{ column_x, map_top_left[1] });
+    drawResultNumbers(u, s, column_x);
+    const below_the_numbers: Vec2 = u.getCursorPos();
+    u.setCursorPos(.{ map_top_left[0], @max(below_the_map[1], below_the_numbers[1]) });
+    drawCumulativeGap(u, s, width);
+}
+
+/// THE RESULT AREA's WINDOW, above the panel when the page is wide (`Layout.results_position`).
+fn drawResultsWindow(u: ui.Ui, s: *State, layout: Layout) void {
+    const results_position: Vec2 = layout.results_position orelse return;
+    u.setNextWindowPos(results_position, .{});
+    u.setNextWindowSize(layout.results_size, .{});
+    const results_flags: ui.WindowFlags = .{
+        .no_title_bar = true,
+        .no_move = true,
+        .no_resize = true,
+        .no_scrollbar = true,
+    };
+    const window: ui.WindowHandle = u.window("how well they landed", .{ .flags = results_flags }) orelse return;
+    defer window.close();
+    drawResults(u, s, u.getContentRegionAvail()[0]);
 }
 
 /// THE PAGE's WORKINGS, dim: how much of the exact field is worked out for this drawing, and the frames' time.
@@ -2243,11 +2636,14 @@ fn drawWorkings(u: ui.Ui, s: *const State) void {
     const frames_tint: Color = if (frames_are_smooth) z.colors.emerald_400 else z.colors.red_400;
     u.textColored(frames_tint, "frames {d:.1} ms, worst {d:.0} ms", .{ s.average_frame_ms, s.worst_frame_ms });
     u.setItemTooltip("a frame past 21 ms is a dropped frame at 60 Hz; the worst since the dots last restarted", .{});
+    u.textDisabled("W1 against the steps: {d:.1} ms twice a second", .{s.r8_cost_ms});
+    u.setItemTooltip("what a refresh of the chart under the sampler costs: 512 noises through 127 steps of each " ++
+        "field", .{});
 }
 
 /// THE PANEL, in the order a learner meets things: what you see, your drawing, how the field is made, the network that
-/// learns it, how the dots cross, what is behind them, how well they landed, the workings, and the map last - it
-/// takes the height left.
+/// learns it, how the dots cross, what is behind them, and the workings - led, on a phone, by the result area, which
+/// a wide page shows in a window of its own above the panel (`drawResultsWindow`).
 fn drawPanel(u: ui.Ui, s: *State, layout: Layout) void {
     u.setNextWindowPos(layout.panel_position, .{});
     u.setNextWindowSize(layout.panel_size, .{});
@@ -2255,17 +2651,17 @@ fn drawPanel(u: ui.Ui, s: *State, layout: Layout) void {
     const panel_title: []const u8 = "Flow matching: noise into your drawing";
     const window: ui.WindowHandle = u.window(panel_title, .{ .flags = panel_flags }) orelse return;
     defer window.close();
+    const results_lead_the_panel: bool = layout.results_position == null;
+    if (results_lead_the_panel) {
+        drawResults(u, s, u.getContentRegionAvail()[0]);
+    }
     drawGuide(u, s);
     drawDrawingChoices(u, s);
     drawFieldSource(u, s);
     drawNetworkSection(u, s);
     drawSampler(u, s);
     drawShow(u, s);
-    drawReadouts(u, s);
     drawWorkings(u, s);
-    u.separatorText("Noise e vs landing x");
-    u.textDisabled("line: the optimal transport map", .{});
-    drawMap(u, s);
 }
 
 fn update(f: *z.Frame, s: *State) void {
@@ -2276,11 +2672,13 @@ fn update(f: *z.Frame, s: *State) void {
     countPairs(s, f.time.delta_time);
     trainTheNetwork(s);
     runTheCloud(s, rows_have_changed or sorted_rows_have_changed, now_seconds);
+    refreshR8(s);
     z.clearViewport(f, z.colors.slate_900);
     const u: ui.Ui = s.ui_host.begin(f);
     const layout: Layout = pageLayout(f.window.widthf(), f.window.heightf());
     _ = u.scaleToViewport(layout.panel_size[0], layout.panel_characters);
     drawBoard(u, s, layout, now_seconds);
+    drawResultsWindow(u, s, layout);
     drawPanel(u, s, layout);
     s.ui_host.render(f);
     z.endDrawing(f.gl);

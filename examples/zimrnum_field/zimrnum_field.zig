@@ -36,9 +36,10 @@ const zn_binary = @import("zn_binary");
 const zn_matmul = @import("zn_matmul");
 const zn_unary = @import("zn_unary");
 const zrl_binary = @import("zrl_binary");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
+const _u32 = zm._u32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 // One WGSL per ENTRY, not per kernel file - the build names each embed after its entry.
@@ -371,8 +372,8 @@ fn drawField(
                 }
             }
             f.gl.rect(.{
-                .x = x0 + float(@as(u32, @intCast(col))) * cell,
-                .y = y0 + float(@as(u32, @intCast(row))) * cell,
+                .x = x0 + _f32(_u32(col)) * cell,
+                .y = y0 + _f32(_u32(row)) * cell,
                 .width = cell,
                 .height = cell,
             }, .{ .color = heat(peak * gain) });
@@ -685,8 +686,8 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     const sw: f32 = f.window.widthf();
-    const cell: f32 = @min((sw - 80.0) / float((side / 2) * 3), 5.0);
-    const panel: f32 = float(side / 2) * cell;
+    const cell: f32 = @min((sw - 80.0) / _f32((side / 2) * 3), 5.0);
+    const panel: f32 = _f32(side / 2) * cell;
     const top: f32 = y + 8;
     drawField(f, s.cpu_out, 20, top, cell, 1.0);
     drawField(f, s.gpu_out, 40 + panel, top, cell, 1.0);

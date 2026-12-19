@@ -16,8 +16,9 @@ const expectEqual = std.testing.expectEqual;
 const zm = @import("zm");
 const floatToHalf = zm.floatToHalf;
 const halfToFloat = zm.halfToFloat;
-const float = zm.float;
+const _f32 = zm._f32;
 const nan = zm.nan;
+const _u8 = zm._u8;
 
 // ============================================================================
 // Pixel format tags
@@ -185,10 +186,10 @@ pub fn luminanceFromFloats(color: *const [4]f32) f32 {
 /// Convert 4 RGBA bytes to normalized RGBA floats.  Donor:
 /// `sw_color8_to_color`.  Renamed from `color8ToColor`.
 pub fn byteColorToFloats(out: *[4]f32, src: *const [4]u8) void {
-    out[0] = float(src[0]) * inv_255;
-    out[1] = float(src[1]) * inv_255;
-    out[2] = float(src[2]) * inv_255;
-    out[3] = float(src[3]) * inv_255;
+    out[0] = _f32(src[0]) * inv_255;
+    out[1] = _f32(src[1]) * inv_255;
+    out[2] = _f32(src[2]) * inv_255;
+    out[3] = _f32(src[3]) * inv_255;
 }
 
 /// Convert 4 RGBA floats (assumed in 0..1) to 4 RGBA bytes.
@@ -452,13 +453,13 @@ pub fn readColor(
 ) [4]f32 {
     return switch (fmt) {
         .color_grayscale => blk: {
-            const g: f32 = float(src[index]) * inv_255;
+            const g: f32 = _f32(src[index]) * inv_255;
             break :blk .{ g, g, g, 1.0 };
         },
         .color_grayalpha => blk: {
             const o: u32 = index * 2;
-            const g: f32 = float(src[o]) * inv_255;
-            const a: f32 = float(src[o + 1]) * inv_255;
+            const g: f32 = _f32(src[o]) * inv_255;
+            const a: f32 = _f32(src[o + 1]) * inv_255;
             break :blk .{ g, g, g, a };
         },
         // Packed-bitfield float readers delegate to the byte
@@ -478,10 +479,10 @@ pub fn readColor(
         .color_r8g8b8a8 => blk: {
             const o: u32 = index * 4;
             break :blk .{
-                float(src[o]) * inv_255,
-                float(src[o + 1]) * inv_255,
-                float(src[o + 2]) * inv_255,
-                float(src[o + 3]) * inv_255,
+                _f32(src[o]) * inv_255,
+                _f32(src[o + 1]) * inv_255,
+                _f32(src[o + 2]) * inv_255,
+                _f32(src[o + 3]) * inv_255,
             };
         },
         // Float-channel formats: pass through the f32s directly,
@@ -592,38 +593,38 @@ pub fn writeColor8(
         // collapse to grayscale before write.
         .color_r32 => {
             const ptr: *align(1) f32 = @ptrCast(&dst[index * 4]);
-            ptr.* = float(luminanceFromBytes(color)) * inv_255;
+            ptr.* = _f32(luminanceFromBytes(color)) * inv_255;
         },
         .color_r32g32b32 => {
             const ptr: *align(1) [3]f32 = @ptrCast(&dst[index * 12]);
-            ptr[0] = float(color[0]) * inv_255;
-            ptr[1] = float(color[1]) * inv_255;
-            ptr[2] = float(color[2]) * inv_255;
+            ptr[0] = _f32(color[0]) * inv_255;
+            ptr[1] = _f32(color[1]) * inv_255;
+            ptr[2] = _f32(color[2]) * inv_255;
         },
         .color_r32g32b32a32 => {
             const ptr: *align(1) [4]f32 = @ptrCast(&dst[index * 16]);
-            ptr[0] = float(color[0]) * inv_255;
-            ptr[1] = float(color[1]) * inv_255;
-            ptr[2] = float(color[2]) * inv_255;
-            ptr[3] = float(color[3]) * inv_255;
+            ptr[0] = _f32(color[0]) * inv_255;
+            ptr[1] = _f32(color[1]) * inv_255;
+            ptr[2] = _f32(color[2]) * inv_255;
+            ptr[3] = _f32(color[3]) * inv_255;
         },
         .color_r16 => {
             const ptr: *align(1) u16 = @ptrCast(&dst[index * 2]);
-            const f: f32 = float(luminanceFromBytes(color)) * inv_255;
+            const f: f32 = _f32(luminanceFromBytes(color)) * inv_255;
             ptr.* = floatToHalf(f);
         },
         .color_r16g16b16 => {
             const ptr: *align(1) [3]u16 = @ptrCast(&dst[index * 6]);
-            ptr[0] = floatToHalf(float(color[0]) * inv_255);
-            ptr[1] = floatToHalf(float(color[1]) * inv_255);
-            ptr[2] = floatToHalf(float(color[2]) * inv_255);
+            ptr[0] = floatToHalf(_f32(color[0]) * inv_255);
+            ptr[1] = floatToHalf(_f32(color[1]) * inv_255);
+            ptr[2] = floatToHalf(_f32(color[2]) * inv_255);
         },
         .color_r16g16b16a16 => {
             const ptr: *align(1) [4]u16 = @ptrCast(&dst[index * 8]);
-            ptr[0] = floatToHalf(float(color[0]) * inv_255);
-            ptr[1] = floatToHalf(float(color[1]) * inv_255);
-            ptr[2] = floatToHalf(float(color[2]) * inv_255);
-            ptr[3] = floatToHalf(float(color[3]) * inv_255);
+            ptr[0] = floatToHalf(_f32(color[0]) * inv_255);
+            ptr[1] = floatToHalf(_f32(color[1]) * inv_255);
+            ptr[2] = floatToHalf(_f32(color[2]) * inv_255);
+            ptr[3] = floatToHalf(_f32(color[3]) * inv_255);
         },
         .unknown, .depth_d8, .depth_d16, .depth_d32 => @compileError(
             "writeColor8: " ++ @tagName(fmt) ++ " is not a color format",
@@ -734,10 +735,10 @@ pub fn readDepth(
     index: u32,
 ) f32 {
     return switch (fmt) {
-        .depth_d8 => float(src[index]) * inv_255,
+        .depth_d8 => _f32(src[index]) * inv_255,
         .depth_d16 => blk: {
             const ptr: *align(1) const u16 = @ptrCast(&src[index * 2]);
-            break :blk float(ptr.*) / 65535.0;
+            break :blk _f32(ptr.*) / 65535.0;
         },
         .depth_d32 => blk: {
             const ptr: *align(1) const f32 = @ptrCast(&src[index * 4]);
@@ -1209,37 +1210,37 @@ test "era I: expand-then-compress is identity for in-range inputs" {
     // This is the round-trip property the formats rely on.
     for (0..2) |i| {
         try expectEqual(
-            @as(u8, @intCast(i)),
+            _u8(i),
             compressByteTo(1, expandToByte(1, @intCast(i))),
         );
     }
     for (0..4) |i| {
         try expectEqual(
-            @as(u8, @intCast(i)),
+            _u8(i),
             compressByteTo(2, expandToByte(2, @intCast(i))),
         );
     }
     for (0..8) |i| {
         try expectEqual(
-            @as(u8, @intCast(i)),
+            _u8(i),
             compressByteTo(3, expandToByte(3, @intCast(i))),
         );
     }
     for (0..16) |i| {
         try expectEqual(
-            @as(u8, @intCast(i)),
+            _u8(i),
             compressByteTo(4, expandToByte(4, @intCast(i))),
         );
     }
     for (0..32) |i| {
         try expectEqual(
-            @as(u8, @intCast(i)),
+            _u8(i),
             compressByteTo(5, expandToByte(5, @intCast(i))),
         );
     }
     for (0..64) |i| {
         try expectEqual(
-            @as(u8, @intCast(i)),
+            _u8(i),
             compressByteTo(6, expandToByte(6, @intCast(i))),
         );
     }

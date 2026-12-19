@@ -25,7 +25,7 @@ const Color = zm.Color;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const pointVec = zm.pointVec;
 const rad_per_deg = zm.rad_per_deg;
 const vec = zm.vec;
@@ -116,19 +116,19 @@ fn update(f: *z.Frame, s: *State) void {
     z.beginMode3D(f.gl, cam);
     z.drawGrid(f.gl, 10, 5.0);
 
-    const half: f32 = float(num_blocks) / 2.0;
+    const half: f32 = _f32(num_blocks) / 2.0;
     var x: i32 = 0;
     while (x < num_blocks) : (x += 1) {
         var y: i32 = 0;
         while (y < num_blocks) : (y += 1) {
             var zc: i32 = 0;
             while (zc < num_blocks) : (zc += 1) {
-                const diag: f32 = float(x + y + zc);
+                const diag: f32 = _f32(x + y + zc);
                 const block_scale: f32 = diag / 30.0;
                 const scatter: f32 = @sin(block_scale * 20.0 + t * 4.0);
-                const fx: f32 = float(x);
-                const fy: f32 = float(y);
-                const fz: f32 = float(zc);
+                const fx: f32 = _f32(x);
+                const fy: f32 = _f32(y);
+                const fz: f32 = _f32(zc);
                 const pos: Vec = pointVec(
                     (fx - half) * (scale * 3.0) + scatter,
                     (fy - half) * (scale * 2.0) + scatter,

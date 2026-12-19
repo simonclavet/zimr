@@ -141,9 +141,10 @@ const zm = @import("zm");
 const maxInt = zm.maxInt;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const pi = zm.pi;
+const _u32 = zm._u32;
 const cli = @import("cli");
 const zn_mlp = @import("zn_mlp");
 /// The kernels at the pages' sizes, for their CPU twin alone: the other side of the check at a run's start
@@ -1614,6 +1615,8 @@ const TrainerArgs = struct {
     @"--queue": []const u8 = "",
     @"--hours": f32 = 12,
     @"--dry-run": bool = false,
+    @"--judge-saved": bool = false,
+    @"--policy": []const u8 = "",
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1666,6 +1669,18 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "train the run's recipe at a few characters and its smallest batches, 8 rounds of " ++
                 "training, in its folder's dry_run folder, made afresh - the run's own files untouched: whether the " ++
                 "trainer takes the recipe and runs every path of it, in a minute; with --queue, every run's dry run",
+        },
+        .@"--judge-saved" = .{
+            .description = "judge the run folder's saved SuperTrack state twice and end, nothing trained or saved: " ++
+                "its policy's slow average, as every judgement reads it, then its live policy, the weights its " ++
+                "characters act with - each judgement's lines on the console; a state saved at a checkpoint is " ++
+                "judged by copying it into a folder of its own as its supertrack_state; a folder with no state, " ++
+                "the tracker its recipe starts from (start_from)",
+        },
+        .@"--policy" = .{
+            .description = "with --judge-saved: a policy file judged in place of the saved policy - a checkpoint's, " ++
+                "policy_i0003000 - in the training fleet's boxes alone (its judgement in each clip's own is the " ++
+                "run's judge.csv), the folder's recipe making the fleet and the judge",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -1936,6 +1951,10 @@ const GenoBody = struct {
 /// Whether a run's start checks the device's kernels (`checkKernelsAtStart`): always, unless the run is started with
 /// `--skip-kernel-check`.
 const KernelCheckAtStart = enum { check, skip };
+
+/// WHAT A SUPERTRACK RUN's START DOES: train, as every run does, or judge the folder's saved state and end - nothing
+/// trained, nothing saved (`--judge-saved`, `judgeSavedSuperTrack`).
+const SuperTrackStart = enum { train, judge_saved };
 
 /// ONE RUN OF THE KERNELS' CHECK against their CPU twin (`latent_kit.checkKernelsAgainstTwin`), from the check's own
 /// data: its report, and both pipes given back as they were made (`latent_kit.clearKernelCheckData`) - every number the
@@ -3226,7 +3245,7 @@ const FlowTakes = struct {
                 "four, each with its mirror image ({s})", .{
                 database_takes.len,
                 database_frames,
-                float64(database_frames) * frame_seconds / 60.0,
+                _f64(database_frames) * frame_seconds / 60.0,
                 database.folder,
             });
         }
@@ -3471,7 +3490,7 @@ fn makeDatabaseClips(
         database.takes.len,
         if (mirrored) " and their mirror images" else "",
         frames_made,
-        float64(frames_made) * minute_frame_seconds / 60.0,
+        _f64(frames_made) * minute_frame_seconds / 60.0,
         database.folder,
     });
     return made;
@@ -3609,7 +3628,7 @@ fn makeKeptRiseClips(
         if (mirrored) " and their mirror images" else "",
         resampled_count,
         frames_made,
-        float64(frames_made) * minute_frame_seconds / 60.0,
+        _f64(frames_made) * minute_frame_seconds / 60.0,
         kept_rises.folder,
     });
     return made;
@@ -4086,7 +4105,7 @@ fn measureLatentFit(
     var first: usize = 0;
     while (first < frame_count) {
         const rows: usize = @min(autoencoder.decoded_rows, frame_count - first);
-        const latents_at: u32 = autoencoder.latents_at + @as(u32, @intCast(first * latent_width));
+        const latents_at: u32 = autoencoder.latents_at + _u32(first * latent_width);
         const out_rows: []f32 = rebuilt[first * pose_width ..][0 .. rows * pose_width];
         try autoencoder.decodeRows(gpa, pipe, latents_at, @intCast(rows), out_rows);
         first += rows;
@@ -4109,7 +4128,7 @@ fn measureLatentFit(
         rebuilt_steps_sum += nearest.steps;
         measured_frames += 1;
     }
-    const rebuilt_novelty: f64 = rebuilt_steps_sum / float64(@max(measured_frames, 1));
+    const rebuilt_novelty: f64 = rebuilt_steps_sum / _f64(@max(measured_frames, 1));
     const settings: z.character_flow_kit.AutoencoderSettings = autoencoder.settings;
     var kept_buffer: [16]u8 = undefined;
     const kept_text: []const u8 = switch (settings.kind) {
@@ -4206,7 +4225,7 @@ fn measureChunkFit(
         const nearest: z.character_flow_kit.TakeProjection.Nearest = projection.nearestTake(rebuilt_pose, projected);
         rebuilt_steps_sum += nearest.steps;
     }
-    const rebuilt_novelty: f64 = rebuilt_steps_sum / float64(rebuilt_frames);
+    const rebuilt_novelty: f64 = rebuilt_steps_sum / _f64(rebuilt_frames);
     const text: []u8 = try allocPrint(gpa, "{s}chunk_code,{d},,{d:.3},{d:.3},{d:.2}\n", .{
         lab.LatentFitLog.header,
         code_width,
@@ -5351,7 +5370,7 @@ fn timeFlowUpdate(
     }
     _ = try networks.readFlowLoss(gpa, pipe);
     const elapsed_ms: f64 = wgpu.nowMs() - started_ms;
-    return elapsed_ms / float(flow.flow_timing_updates);
+    return elapsed_ms / _f32(flow.flow_timing_updates);
 }
 
 /// A CHECKPOINT OF THE FLOW's TRAINING (`lab.FlowReference.checkpoint_minutes`): both networks kept as at the phase's
@@ -5491,7 +5510,7 @@ fn trainAutoencoderForBudget(
         const now_ms: f64 = wgpu.nowMs();
         if (is_timed_end) {
             const timed_ms: f64 = now_ms - started_ms;
-            const update_ms: f64 = timed_ms / float(timing_updates);
+            const update_ms: f64 = timed_ms / _f32(timing_updates);
             const remaining_ms: f64 = @max(budget_ms - (now_ms - phase_started_ms), 0);
             // At most a billion: the count stays a u32 whatever the budget.
             const both_share: f64 = @min((remaining_ms + timed_ms) / (update_ms + flow_update_ms), 1.0e9);
@@ -5644,7 +5663,7 @@ const DivergedRollouts = struct {
         }
         // An f32 widens to f64 by itself; `float64` takes integers only.
         const seconds_per_frame: f64 = frame_seconds;
-        const earliest_seconds: f64 = float64(diverged.earliest_frame) * seconds_per_frame;
+        const earliest_seconds: f64 = _f64(diverged.earliest_frame) * seconds_per_frame;
         say(io, "geno_trainer: {s} - {d} of {d} rollouts left the takes, the first at {d:.2} s: each is decoded to " ++
             "its last pose that holds and held there", .{ what, diverged.count, rollout_count, earliest_seconds });
     }
@@ -5799,8 +5818,8 @@ const FlowCurve = struct {
         for (curve.steps) |frame_steps| {
             steps_sum += frame_steps;
         }
-        const novelty: f64 = steps_sum / float64(@max(curve.steps.len, 1));
-        const rollouts_minutes: f64 = float64(curve.rollout_count * frame_count) * curve.frame_seconds / 60.0;
+        const novelty: f64 = steps_sum / _f64(@max(curve.steps.len, 1));
+        const rollouts_minutes: f64 = _f64(curve.rollout_count * frame_count) * curve.frame_seconds / 60.0;
         const minutes: f64 = elapsed_ms / 60000.0;
         const line: []u8 = try allocPrint(gpa, "{d},{d:.2},{d:.4},{d:.3},{d:.4},{d:.3},{d:.3},{d:.2},{d:.2}\n", .{
             update,
@@ -5810,7 +5829,7 @@ const FlowCurve = struct {
             measures.jitterCentimetres(),
             measures.lowest_hips,
             measures.highest_hips,
-            float64(switches) / rollouts_minutes,
+            _f64(switches) / rollouts_minutes,
             novelty,
         });
         defer gpa.free(line);
@@ -5874,7 +5893,7 @@ fn trainFlowUpdates(
         if (progress.isDue(now_ms)) {
             if (is_timed) {
                 const taken_here: u32 = update - first_update;
-                const update_ms: f64 = (now_ms - started_ms) / float64(@max(taken_here, 1));
+                const update_ms: f64 = (now_ms - started_ms) / _f64(@max(taken_here, 1));
                 planned_updates = plannedFlowUpdates(update, update_ms, phase_started_ms, budget_ms, now_ms);
                 networks.setFlowSteps(planned_updates);
             }
@@ -6041,10 +6060,10 @@ fn auditFlowClips(
     say(io, "geno_trainer: the rollouts on Geno - the inverse kinematics within {d:.2} cm (the clips' {d:.2}), " ++
         "the feet slipping {d:.1} cm/s (the clips' {d:.1}), {d} frames out of a joint's range (the clips' {d}) " ++
         "({s})", .{
-        centimetres * rollouts_sums.residual_sum / float64(@max(rollouts_sums.frames, 1)),
-        centimetres * clips_sums.residual_sum / float64(@max(clips_sums.frames, 1)),
-        centimetres * rollouts_sums.slip_speed_sum / float64(@max(rollouts_sums.feet_down, 1)),
-        centimetres * clips_sums.slip_speed_sum / float64(@max(clips_sums.feet_down, 1)),
+        centimetres * rollouts_sums.residual_sum / _f64(@max(rollouts_sums.frames, 1)),
+        centimetres * clips_sums.residual_sum / _f64(@max(clips_sums.frames, 1)),
+        centimetres * rollouts_sums.slip_speed_sum / _f64(@max(rollouts_sums.feet_down, 1)),
+        centimetres * clips_sums.slip_speed_sum / _f64(@max(clips_sums.feet_down, 1)),
         rollouts_sums.range_excess_frames,
         clips_sums.range_excess_frames,
         lab.RunFile.flow_clips.fileName(),
@@ -6203,7 +6222,7 @@ fn writeFlowViews(
     defer gpa.free(steps);
     try projection.labelRollouts(gpa, rollouts.poses, rollout_count, labels, steps);
     const hold_frames: usize = settings.holdFrames(frame_seconds);
-    const rollout_minutes: f64 = float64(frame_count) * frame_seconds / 60.0;
+    const rollout_minutes: f64 = _f64(frame_count) * frame_seconds / 60.0;
     // The branch graph: the switches clip to clip and where they happen, beside where the takes pass close.
     const clip_count: usize = clip_names.len;
     var transitions: [clip_count * clip_count]usize = @splat(0);
@@ -6225,7 +6244,7 @@ fn writeFlowViews(
     var transition_lines: ArrayList(u8) = .empty;
     defer transition_lines.deinit(gpa);
     try transition_lines.appendSlice(gpa, lab.FlowTransitionsLog.header);
-    const all_rollout_minutes: f64 = rollout_minutes * float64(rollout_count);
+    const all_rollout_minutes: f64 = rollout_minutes * _f64(rollout_count);
     for (0..clip_count) |from| {
         for (0..clip_count) |to| {
             if (from == to) {
@@ -6234,7 +6253,7 @@ fn writeFlowViews(
             const pair: usize = from * clip_count + to;
             const count: usize = transitions[pair];
             var at_switch_buffer: [32]u8 = undefined;
-            const mean_at_switch: f64 = switch_steps[pair] / float64(@max(count, 1));
+            const mean_at_switch: f64 = switch_steps[pair] / _f64(@max(count, 1));
             const at_switch: []const u8 = if (count == 0) "" else try bufPrint(&at_switch_buffer, "{d:.2}", .{
                 mean_at_switch,
             });
@@ -6242,7 +6261,7 @@ fn writeFlowViews(
                 clip_names[from],
                 clip_names[to],
                 count,
-                float64(count) / all_rollout_minutes,
+                _f64(count) / all_rollout_minutes,
                 closest[pair],
                 at_switch,
             });
@@ -6313,18 +6332,18 @@ fn writeFlowViews(
         all_strayed_measures.addMeasures(strayed_measures);
         var rollout_buffer: [16]u8 = undefined;
         const rollout_name: []const u8 = try bufPrint(&rollout_buffer, "{d}", .{rollout});
-        const frames: f64 = float64(frame_count);
+        const frames: f64 = _f64(frame_count);
         const line: []u8 = try allocPrint(gpa, branch_format, .{
             rollout_name,
             frame_count,
             rollout_switches.*,
-            float64(rollout_switches.*) / rollout_minutes,
-            float64(counts[0]) / frames,
-            float64(counts[1]) / frames,
-            float64(counts[2]) / frames,
-            float64(counts[3]) / frames,
+            _f64(rollout_switches.*) / rollout_minutes,
+            _f64(counts[0]) / frames,
+            _f64(counts[1]) / frames,
+            _f64(counts[2]) / frames,
+            _f64(counts[3]) / frames,
             steps_sum / frames,
-            float64(strayed) / frames,
+            _f64(strayed) / frames,
             near_measures.footSlipCentimetres(),
             strayed_measures.footSlipCentimetres(),
             near_measures.jitterCentimetres(),
@@ -6333,18 +6352,18 @@ fn writeFlowViews(
         defer gpa.free(line);
         try branch_lines.appendSlice(gpa, line);
     }
-    const all_frames: f64 = float64(rollout_count * frame_count);
+    const all_frames: f64 = _f64(rollout_count * frame_count);
     const all_line: []u8 = try allocPrint(gpa, branch_format, .{
         "all",
         rollout_count * frame_count,
         all_switches,
-        float64(all_switches) / (rollout_minutes * float64(rollout_count)),
-        float64(all_counts[0]) / all_frames,
-        float64(all_counts[1]) / all_frames,
-        float64(all_counts[2]) / all_frames,
-        float64(all_counts[3]) / all_frames,
+        _f64(all_switches) / (rollout_minutes * _f64(rollout_count)),
+        _f64(all_counts[0]) / all_frames,
+        _f64(all_counts[1]) / all_frames,
+        _f64(all_counts[2]) / all_frames,
+        _f64(all_counts[3]) / all_frames,
         all_steps_sum / all_frames,
-        float64(all_strayed) / all_frames,
+        _f64(all_strayed) / all_frames,
         all_near_measures.footSlipCentimetres(),
         all_strayed_measures.footSlipCentimetres(),
         all_near_measures.jitterCentimetres(),
@@ -6398,10 +6417,10 @@ fn writeFlowViews(
         const title: []const u8 = try bufPrint(&title_buffer, "flow rollout {d:0>2} - {d:.0} s; a planted toe " ++
             "slips {d:.2} cm a frame as shown; {d} switches between clips; {d:.1} steps from the takes", .{
             rollout,
-            float64(frame_count) * frame_seconds,
+            _f64(frame_count) * frame_seconds,
             shown_measures.footSlipCentimetres(),
             switches[rollout],
-            steps_sum / float64(frame_count),
+            steps_sum / _f64(frame_count),
         });
         const picture: []u8 = try z.character_flow.pictureOfMotion(
             gpa,
@@ -6421,7 +6440,7 @@ fn writeFlowViews(
     }
     say(io, "geno_trainer: the flow's views - {d:.1} switches between clips a minute; a planted toe's slip by " ++
         "display in {s}; {d} pictures (flow_rollout_NN.svg)", .{
-        float64(all_switches) / (rollout_minutes * float64(rollout_count)),
+        _f64(all_switches) / (rollout_minutes * _f64(rollout_count)),
         lab.RunFile.flow_display.fileName(),
         rollout_count,
     });
@@ -6812,7 +6831,7 @@ fn flowTakesOf(
         "lie: {d} frames ({d:.1} min), each with its mirror image", .{
         fall_count,
         fall_frames,
-        float64(fall_frames) * frame_seconds / 60.0,
+        _f64(fall_frames) * frame_seconds / 60.0,
     });
     return takes;
 }
@@ -6853,7 +6872,7 @@ const ChosenPairs = struct {
             sorted[0],
             sorted[sorted.len - 1],
             median,
-            float(median) * frame_seconds,
+            _f32(median) * frame_seconds,
         });
     }
 };
@@ -7304,7 +7323,7 @@ const ChosenSet = struct {
             chosen.folders.len,
             counts.resampled,
             counts.frames,
-            float64(counts.frames) * frame_seconds / 60.0,
+            _f64(counts.frames) * frame_seconds / 60.0,
             images,
             chosen.share,
             counts.unlike,
@@ -7829,7 +7848,7 @@ fn readFlowGetUps(
     const median_rise: f32 = if (risen_count > 0) rise_seconds[risen_count / 2] else 0;
     const median_highest: f32 = highest_shares[rollout_count / 2];
     const median_snap: f32 = snaps[rollout_count / 2];
-    const mean_gap: f64 = gaps_sum / float64(rollout_count);
+    const mean_gap: f64 = gaps_sum / _f64(rollout_count);
     const all_format: []const u8 = "all,{d},{d},{d},{d},{d},{d:.3},{d:.3},{d:.3},{d:.4},{d:.4},{d:.3}\n";
     const all_line: []u8 = try allocPrint(gpa, all_format, .{
         source.start_count,
@@ -9073,7 +9092,7 @@ fn writePageFlow(
     say(io, "geno_trainer: the flow for the page written beside it ({s}, {d:.1} MB) - {d} weights in bfloat16, " ++
         "read back as the page reads them, each at most {d:.3} of a half step from the kept one's", .{
         lab.RunFile.page_flow.fileName(),
-        float(page_bytes.len) / 1.0e6,
+        _f32(page_bytes.len) / 1.0e6,
         weight_count,
         largest_steps,
     });
@@ -9136,8 +9155,8 @@ fn layLiveFlow(
         live.batch,
         live.seconds,
         start_said,
-        float(added_params) / 1.0e6,
-        float(added_acts) / 1.0e6,
+        _f32(added_params) / 1.0e6,
+        _f32(added_acts) / 1.0e6,
     });
     return live_flow;
 }
@@ -9201,14 +9220,14 @@ fn tryLiveFlowOnTheTakes(
             rises_sum += reading.rise_seconds;
         }
     }
-    const mean_rise: f64 = if (risen > 0) rises_sum / float64(risen) else 0;
+    const mean_rise: f64 = if (risen > 0) rises_sum / _f64(risen) else 0;
     say(io, "geno_trainer: the flow beside the tracker tried on {d} lying frames of the takes - {d} of {d} " ++
         "get-ups rose, in {d:.1} s on average, asked for {d:.1} s; sampled and decoded in {d:.2} s", .{
         trial_count,
         risen,
         batch,
         mean_rise,
-        asked_sum / float64(batch),
+        asked_sum / _f64(batch),
         sampling_seconds,
     });
 }
@@ -9663,7 +9682,7 @@ const LiveGetUpLoop = struct {
                 if (!stand.choosesWay()) {
                     continue;
                 }
-                const world: u32 = first_character + @as(u32, @intCast(character));
+                const world: u32 = first_character + _u32(character);
                 const share_draw: f32 = rbt.drawUniform(fleet.draw_seed, world, stand.episode, .live_getup_share, 0);
                 if (share_draw >= loop.live.serve_share) {
                     continue;
@@ -9861,7 +9880,7 @@ const LiveGetUpLoop = struct {
         }
         const past_count: usize =
             try loop.beginRiseWithPast(gpa, slot, served.character, served.stand.episode_decisions);
-        loop.rise_starts[slot] = float(past_count) * loop.decision_seconds;
+        loop.rise_starts[slot] = _f32(past_count) * loop.decision_seconds;
         const clip_index: usize = loop.slots.clipOf(slot);
         try simulator.writeClipFrames(gpa, fleet, clip_index);
         try learner.data.uploadClipTable(fleet, clip_index);
@@ -10296,7 +10315,7 @@ const RecentRounds = struct {
             steps_watched += self.steps_watched[slot];
             failures += self.failures[slot];
         }
-        const watched_seconds: f64 = float64(steps_watched) * step_seconds;
+        const watched_seconds: f64 = _f64(steps_watched) * step_seconds;
         const recent: rbt.RecentFailures = .{
             .watched_seconds = watched_seconds,
             .failures = failures,
@@ -10474,7 +10493,7 @@ fn flaggedShare(learner: *const SuperTrackLearner) f32 {
     for (flags.slots) |slot| {
         planning += if (slot != null) 1 else 0;
     }
-    return planning / float(@max(flags.slots.len, 1));
+    return planning / _f32(@max(flags.slots.len, 1));
 }
 
 /// The characters' mean projected hazard after the latest step - 0 without planning, which alone measures it.
@@ -10486,7 +10505,7 @@ fn meanHazard(learner: *const SuperTrackLearner) f32 {
     for (learner.hazards) |hazard| {
         hazard_sum += hazard;
     }
-    return hazard_sum / float(@max(learner.hazards.len, 1));
+    return hazard_sum / _f32(@max(learner.hazards.len, 1));
 }
 
 /// The physics' tasks a run asks for (`lab.SuperTrackLearner.physics_threads`), within the machine's share of its
@@ -10495,7 +10514,7 @@ fn meanHazard(learner: *const SuperTrackLearner) f32 {
 /// other 8 left to the machine's user. A share of 1 allows every core.
 fn physicsThreads(asked: u32, machine_share: f32) u32 {
     const core_count: usize = std.Thread.getCpuCount() catch 1;
-    const shared_cores: u32 = @floor(machine_share * float(core_count));
+    const shared_cores: u32 = @floor(machine_share * _f32(core_count));
     const most_tasks: u32 = @max(shared_cores, 1);
     if (asked > 0) {
         return @min(asked, most_tasks);
@@ -10868,6 +10887,11 @@ const JudgementSnapshot = struct {
     at: JudgedAt,
     /// The live probe's reading, for a run with live get-ups (`startSuperTrackJudgement`); none without.
     live_probe: ?LiveProbeSnapshot = null,
+    /// THE BOXES A TRACKER's TARGETS ARE CLAMPED INTO in the judgement (robotgpu_plan.md v9's D22): the training
+    /// fleet's, measured over every clip the run trains on - the servo the policy trained with - or null, each judged
+    /// clip's own, where `--judge-saved` reads a policy as its run's judge did before Dec 19
+    /// (`SuperTrackProgress.judges_in_clip_boxes`).
+    rotation_boxes: ?[]const ?rbt.RotationBox = null,
 };
 
 /// A JUDGEMENT OFF THE TRAINING's CLOCK: its snapshot (`JudgementSnapshot`) and the lists it grows, lent by the
@@ -10904,6 +10928,12 @@ const SuperTrackProgress = struct {
     /// follow those.
     clip_labels: []const []const u8 = &.{"dance"},
     judged_clip_count: usize = 1,
+    /// Whether the next judgement clamps a tracker's targets into each judged clip's own rotation boxes, as every
+    /// judgement of a run did before Dec 19, rather than the training fleet's (D22): false in every run;
+    /// `--judge-saved` asks it once, of the saved policy's average (`judgeSavedSuperTrack`).
+    judges_in_clip_boxes: bool = false,
+    /// A policy file judged in place of the learner's own policy (`--judge-saved --policy`): null in every run.
+    judged_policy_file: ?*const lab.GenoPolicy = null,
     mirrored_clip_count: usize = 0,
     /// Each clip's recent rounds, and the learner's per-clip counts already taken into them.
     clip_recent: [most_clips]RecentRounds = @splat(.{}),
@@ -11017,7 +11047,7 @@ const SuperTrackProgress = struct {
 /// (`ClockReading`) - or, on the clock by rounds (`SuperTrackProgress.minutes_a_round`), its rounds' nominal minutes.
 fn superTrackMinutes(progress: *const SuperTrackProgress) f32 {
     if (progress.minutes_a_round > 0) {
-        const rounds: f32 = float(progress.rounds);
+        const rounds: f32 = _f32(progress.rounds);
         return rounds * progress.minutes_a_round;
     }
     const elapsed_ms: f64 = ClockReading.now(progress.machine_share).workingMsSince(progress.started);
@@ -11503,7 +11533,11 @@ fn snapshotSuperTrackJudgement(
     var policy: ?*lab.GenoPolicy = null;
     if (!judgesWithLearnerActor(settings)) {
         const file_policy: *lab.GenoPolicy = try arena.create(lab.GenoPolicy);
-        file_policy.* = try superTrackPolicy(arena, learner, settings.action_scale);
+        // The learner's own policy, as a file holds it - or a file's, where `--judge-saved` names one.
+        file_policy.* = if (progress.judged_policy_file) |judged_file|
+            judged_file.*
+        else
+            try superTrackPolicy(arena, learner, settings.action_scale);
         policy = file_policy;
     }
     // The trained clips alone: the slots past them are rewritten by the training's thread while the judgement reads.
@@ -11526,6 +11560,7 @@ fn snapshotSuperTrackJudgement(
             .iteration = learner.training_rounds,
             .minutes = superTrackMinutes(progress),
         },
+        .rotation_boxes = if (progress.judges_in_clip_boxes) null else fleet.rotation_boxes,
     };
     return snapshot;
 }
@@ -11604,6 +11639,7 @@ fn judgeSuperTrackSnapshot(
             .starts = starts,
             .task = geno.tracking_task,
             .bodies = geno.drecon_bodies,
+            .rotation_boxes = snapshot.rotation_boxes,
         };
         var return_settings: lab.PolicyJudgeSettings = judge_settings;
         return_settings.starts = try track.evenStarts(arena, clip, 3 * start_spacing_frames);
@@ -11932,6 +11968,75 @@ fn judgeSuperTrackNow(
 ) !void {
     try startSuperTrackJudgement(gpa, io, folder, learner, settings, progress, controls, live_loop);
     try finishSuperTrackJudgement(gpa, io, progress, live_loop, learner);
+}
+
+/// THE SAVED POLICY JUDGED THREE WAYS, NOTHING TRAINED (`--judge-saved`): the folder's state at its round - or the
+/// tracker its recipe starts from - judged by the run's own judge: first its policy's slow average as every judgement
+/// reads it since Dec 19, its tracker's targets clamped into the training fleet's rotation boxes (D22); then the same
+/// average in each judged clip's own boxes, as its run's judge read it before
+/// (`SuperTrackProgress.judges_in_clip_boxes`); then its live policy, the weights its characters act with in training
+/// (`SuperTrackLearner.judgeLivePolicy`), in the training fleet's boxes again. Each judgement's lines on the console,
+/// nothing saved: whether the failures a run's judge finds are its average's, its judge's boxes' or its policy's. A
+/// run that keeps no slow average is judged twice, in the two boxes; a policy file named (`policy_path`, `--policy`)
+/// is judged once, in the training fleet's boxes, in place of the saved policy.
+fn judgeSavedSuperTrack(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    learner: *SuperTrackLearner,
+    settings: lab.SuperTrackLearner,
+    progress: *SuperTrackProgress,
+    controls: lab.GenoControls,
+    policy_path: []const u8,
+) !Exit {
+    // A POLICY FILE NAMED (`--policy`): judged in the training fleet's boxes alone - a checkpoint's file holds the
+    // policy the run's own judge read at its round (judge.csv - in each clip's own boxes before Dec 19), and no live
+    // policy.
+    if (policy_path.len > 0) {
+        if (judgesWithLearnerActor(settings)) {
+            say(io, "geno_trainer: refused: --policy - a flow run is judged by its learner's own actor, no file", .{});
+            return .refused;
+        }
+        var file_arena_state: ArenaAllocator = .init(gpa);
+        defer file_arena_state.deinit();
+        const file_arena: Allocator = file_arena_state.allocator();
+        const bytes: []const u8 = try readWhole(file_arena, io, policy_path, RunFile.most_bytes) orelse {
+            say(io, "geno_trainer: refused: --policy - no file at {s}", .{policy_path});
+            return .refused;
+        };
+        const file_policy: lab.GenoPolicy = lab.PolicyFile.decode(file_arena, bytes) catch |err| {
+            say(io, "geno_trainer: refused: --policy - {s} is no policy file ({s})", .{ policy_path, @errorName(err) });
+            return .refused;
+        };
+        progress.judged_policy_file = &file_policy;
+        defer progress.judged_policy_file = null;
+        say(io, "geno_trainer: --judge-saved: the policy file {s}, in the training fleet's boxes", .{policy_path});
+        try judgeSuperTrackNow(gpa, io, folder, learner, settings, progress, controls, null);
+        return .finished;
+    }
+    const keeps_average: bool = learner.policy_average_count > 0;
+    const judged_first: []const u8 = if (keeps_average) "the policy's slow average" else "the policy (no slow average)";
+    say(io, "geno_trainer: --judge-saved: round {d} judged, nothing trained - first {s}", .{
+        learner.training_rounds,
+        judged_first,
+    });
+    try judgeSuperTrackNow(gpa, io, folder, learner, settings, progress, controls, null);
+    say(io, "geno_trainer: --judge-saved: round {d} again - {s}, its targets in each judged clip's own boxes", .{
+        learner.training_rounds,
+        judged_first,
+    });
+    progress.judges_in_clip_boxes = true;
+    try judgeSuperTrackNow(gpa, io, folder, learner, settings, progress, controls, null);
+    progress.judges_in_clip_boxes = false;
+    if (!keeps_average) {
+        return .finished;
+    }
+    learner.judgeLivePolicy();
+    say(io, "geno_trainer: --judge-saved: round {d} again - the live policy, the weights its characters act with", .{
+        learner.training_rounds,
+    });
+    try judgeSuperTrackNow(gpa, io, folder, learner, settings, progress, controls, null);
+    return .finished;
 }
 
 // ---- Resuming a SuperTrack run, and its tripwires ----
@@ -12606,15 +12711,15 @@ fn superTrackRoundLine(
         .world_updates = learner.world_updates,
         .policy_updates = learner.policy_updates,
         .pushes = pushes,
-        .push_mean_speed = @floatCast(push_speed_sum / float64(@max(pushes, 1))),
+        .push_mean_speed = @floatCast(push_speed_sum / _f64(@max(pushes, 1))),
         .push_top_speed = learner.fleet.pushTopSpeed(),
         .push_line_speed = learner.fleet.pushLineSpeed(),
         .watched_pushes = after.watched_pushes - before.watched_pushes,
         .watched_came_back = after.watched_came_back - before.watched_came_back,
         .reference_skips = skips,
-        .reference_skip_mean_seconds = float(skip_frames) * frame_seconds / float(@max(skips, 1)),
+        .reference_skip_mean_seconds = _f32(skip_frames) * frame_seconds / _f32(@max(skips, 1)),
         .returns = returns,
-        .return_mean_seconds = float(return_steps) * learner.fleet.m.opt.timestep / float(@max(returns, 1)),
+        .return_mean_seconds = _f32(return_steps) * learner.fleet.m.opt.timestep / _f32(@max(returns, 1)),
         .drifted_starts = after.drifted_starts - before.drifted_starts,
         .fallen_starts = after.fallen_starts - before.fallen_starts,
         .drifted_returns = after.drifted_returns - before.drifted_returns,
@@ -12647,7 +12752,7 @@ fn superTrackRoundLine(
         .flagged_share = flaggedShare(learner),
         .mean_hazard = meanHazard(learner),
         .planning_decisions = after.planning_decisions - before.planning_decisions,
-        .planned_step_share = float(planned_steps) / float(@max(steps_watched, 1)),
+        .planned_step_share = _f32(planned_steps) / _f32(@max(steps_watched, 1)),
         .planner_steps_watched = after.planner_steps_watched - before.planner_steps_watched,
         .planner_failures = after.planner_failures - before.planner_failures,
         .student_lane_steps_watched = after.lane_steps_watched - before.lane_steps_watched,
@@ -12663,8 +12768,8 @@ fn superTrackRoundLine(
         .character_reward = tracking.reward_mean,
         .character_body_error = tracking.body_error_rms,
         .teacher_plans = teacher_plans,
-        .teacher_teaching_share = float(teacher_teaching_plans) / float(@max(teacher_plans, 1)),
-        .teacher_mean_advantage = @floatCast(teacher_advantage_sum / float64(@max(teacher_plans, 1))),
+        .teacher_teaching_share = _f32(teacher_teaching_plans) / _f32(@max(teacher_plans, 1)),
+        .teacher_mean_advantage = @floatCast(teacher_advantage_sum / _f64(@max(teacher_plans, 1))),
         .teacher2_examples = learner.distillationExamples(),
         .teacher3_examples = learner.fpo_example_count,
         .critic_trust = learner.criticTrust(),
@@ -12905,7 +13010,7 @@ fn sayPlannerWays(
 fn saySimulatorGradientLine(io: Io, learner: *const SuperTrackLearner) void {
     const teacher: *const resident.SimulatorTeacher = learner.simulator_teacher orelse return;
     const found: track_gradient.Statistics = teacher.statistics;
-    const choices: f32 = float(teacher.window.rowCount());
+    const choices: f32 = _f32(teacher.window.rowCount());
     say(io, "geno_trainer: the simulator's gradient - tracking {d:.3} a decision, soft termination {d:.4}, {d} " ++
         "episodes ended in the window; gradients' median norm {d:.3} (largest decision's {d:.3}), {d:.1}% of the " ++
         "choices clipped, {d} not finite; the targets' rate {e:.2}; {d} rounds with a walk back failed", .{
@@ -12914,7 +13019,7 @@ fn saySimulatorGradientLine(io: Io, learner: *const SuperTrackLearner) void {
         found.episodes_ended,
         found.median_norm,
         found.largest_median_norm,
-        100.0 * float(found.clipped) / choices,
+        100.0 * _f32(found.clipped) / choices,
         found.nonfinite,
         found.target_rate,
         teacher.failed_backwards,
@@ -13641,7 +13746,7 @@ fn windowStatistics(
     statistics.ratio_p90 = quantileOfNorms(window_ratios.items, 0.9);
     statistics.ratio_p99 = quantileOfNorms(window_ratios.items, 0.99);
     statistics.ratio_largest = quantileOfNorms(window_ratios.items, 1.0);
-    statistics.past_clip_share = if (ratio_count > 0) float(past_clip) / float(ratio_count) else 0;
+    statistics.past_clip_share = if (ratio_count > 0) _f32(past_clip) / _f32(ratio_count) else 0;
     return statistics;
 }
 
@@ -13827,7 +13932,7 @@ fn checkHeldStart(
     const row_numbers: []f32 = try arena.alloc(f32, kit.width);
     for (staged, 0..) |window_index, row| {
         const window: ProbedWindow = windows[window_index];
-        const row_at: u32 = kit.blockX(0) + @as(u32, @intCast(row)) * kit.width;
+        const row_at: u32 = kit.blockX(0) + _u32(row) * kit.width;
         try readActs(arena, kit.pipe, row_at, row_numbers);
         fleet.stateAt(window.character, window.first_decision, &learner.data.data, &learner.data.state);
         track.local(learner.data.state, fleet.root, raw_features);
@@ -14242,7 +14347,7 @@ fn probeActionGradients(
     // read inside the clip at the fastest speed a start may draw.
     const fastest_speed: f32 = 1.0 + fleet.options.reference_speed_range;
     const read_decisions: usize = GradientProbe.decisions + GradientProbe.longest_window;
-    const read_frames: usize = @ceil(fastest_speed * float(read_decisions * fleet.options.decide_every));
+    const read_frames: usize = @ceil(fastest_speed * _f32(read_decisions * fleet.options.decide_every));
     const start_frames: []usize = try arena.alloc(usize, GradientProbe.characters);
     for (start_frames, 0..) |*start_frame, character| {
         const clip: *const dance.Clip = clips[character % clips.len];
@@ -14263,7 +14368,7 @@ fn probeActionGradients(
             tracking_sum += decision_tracking;
             if (decision_tracking < GradientProbe.lost_tracking) {
                 characters_lost += 1;
-                try first_losses.append(arena, float(decision + 1) * fleet.decisionSeconds());
+                try first_losses.append(arena, _f32(decision + 1) * fleet.decisionSeconds());
                 break;
             }
         }
@@ -14343,7 +14448,7 @@ fn probeActionGradients(
                     .clip = @intCast(character % clips.len),
                     .first_decision = @intCast(first_decision),
                     .length = @intCast(length),
-                    .mean_tracking = tracking_total / float(length),
+                    .mean_tracking = tracking_total / _f32(length),
                     .lowest_tracking = lowest_tracking,
                     .first_norm = norms.items[norms_at],
                     .window_norm = @sqrt(window_squared),
@@ -14370,7 +14475,7 @@ fn probeActionGradients(
         try writeTailRatios(arena, windows.items, norms.items, length, .kept, kept_ratios);
     }
     var table: ArrayList(u8) = .empty;
-    const decisions_measured: f32 = float(GradientProbe.characters * GradientProbe.decisions);
+    const decisions_measured: f32 = _f32(GradientProbe.characters * GradientProbe.decisions);
     try table.appendSlice(arena, try allocPrint(arena, "the simulator's action gradient, the policy held - {d} " ++
         "characters x {d} decisions on {d} clips of the run's motion; the tracking after each decision discounted " ++
         "at {d} a decision\n", .{ GradientProbe.characters, GradientProbe.decisions, clips.len, discount }));
@@ -14730,10 +14835,10 @@ fn sayRunAtStart(
             "its own pace - its typical change over its spread", .{}),
     }
     const used: @FieldType(SuperTrackLearner, "buffers_used") = learner.buffers_used;
-    const acts_share: f32 = float(used.acts_floats) / float(zn_mlp.acts_len);
-    const dacts_share: f32 = float(used.dacts_floats) / float(zn_mlp.dacts_len);
-    const params_share: f32 = float(used.params_floats) / float(zn_mlp.config.max);
-    const ring_share: f32 = float(used.ring_floats) / float(zn_mlp.ring_len);
+    const acts_share: f32 = _f32(used.acts_floats) / _f32(zn_mlp.acts_len);
+    const dacts_share: f32 = _f32(used.dacts_floats) / _f32(zn_mlp.dacts_len);
+    const params_share: f32 = _f32(used.params_floats) / _f32(zn_mlp.config.max);
+    const ring_share: f32 = _f32(used.ring_floats) / _f32(zn_mlp.ring_len);
     say(io, "geno_trainer: buffers used - activations {d:.0}%, their gradients {d:.0}%, parameters {d:.0}%, " ++
         "the replay's ring {d:.0}%", .{
         100 * acts_share,
@@ -14743,10 +14848,10 @@ fn sayRunAtStart(
     });
     const capabilities: vulkan_host.ComputeCapabilities = wgpu.computeCapabilities();
     const megabyte: f32 = 1024 * 1024;
-    const binding_megabytes: f32 = float(capabilities.max_storage_binding_bytes) / megabyte;
-    const device_megabytes: f32 = float(capabilities.device_local_bytes) / megabyte;
-    const activations_megabytes: f32 = float(zn_mlp.acts_len) * @sizeOf(f32) / megabyte;
-    const ring_megabytes: f32 = float(zn_mlp.ring_len) * @sizeOf(f32) / megabyte;
+    const binding_megabytes: f32 = _f32(capabilities.max_storage_binding_bytes) / megabyte;
+    const device_megabytes: f32 = _f32(capabilities.device_local_bytes) / megabyte;
+    const activations_megabytes: f32 = _f32(zn_mlp.acts_len) * @sizeOf(f32) / megabyte;
+    const ring_megabytes: f32 = _f32(zn_mlp.ring_len) * @sizeOf(f32) / megabyte;
     say(io, "geno_trainer: the device binds {d:.0} MB in one buffer and holds {d:.0} MB; the activations take " ++
         "{d:.0} MB, the replay's ring {d:.0} MB", .{
         binding_megabytes,
@@ -14754,9 +14859,9 @@ fn sayRunAtStart(
         activations_megabytes,
         ring_megabytes,
     });
-    const networks_megabytes: f32 = float(@sizeOf(zn_mlp.Buffers)) / megabyte;
+    const networks_megabytes: f32 = _f32(@sizeOf(zn_mlp.Buffers)) / megabyte;
     const simulator_bytes: usize = if (has_device_characters) @sizeOf(robotgpu.Buffers) else 0;
-    const buffers_megabytes: f32 = networks_megabytes + float(simulator_bytes) / megabyte;
+    const buffers_megabytes: f32 = networks_megabytes + _f32(simulator_bytes) / megabyte;
     const memory_share: f32 = buffers_megabytes / @max(device_megabytes, 1);
     say(io, "geno_trainer: the run's buffers take {d:.0} MB of the device's memory, {d:.0}% of it", .{
         buffers_megabytes,
@@ -15291,8 +15396,8 @@ fn runDynaFlow(
         const elapsed_ms: f64 = ClockReading.now(machine_share).workingMsSince(started);
         const minutes_here: f32 = @floatCast(@max(elapsed_ms - judging_ms, 0) / 60_000.0);
         const minutes: f32 = minutes_before + minutes_here;
-        const lived_seconds: f32 = float(dynaflow_run.decisionsARound()) * seconds_a_decision;
-        const falls_every: f32 = lived_seconds / float(@max(measures.ended, 1));
+        const lived_seconds: f32 = _f32(dynaflow_run.decisionsARound()) * seconds_a_decision;
+        const falls_every: f32 = lived_seconds / _f32(@max(measures.ended, 1));
         const statistics: track_gradient.Statistics = measures.statistics;
         // The window's terms read apart (`dynaflow.TermsRead`): tracking's own l - the regime the judge plays - or -1
         // in a window with no tracking chunk; the share of the decisions that earned below zero; the largest l.
@@ -15420,6 +15525,8 @@ fn runSuperTrack(
     settings: lab.SuperTrackLearner,
     machine_share: *z.MachineShare,
     kernel_check: KernelCheckAtStart,
+    start_mode: SuperTrackStart,
+    judged_policy_path: []const u8,
 ) !Exit {
     const arena: Allocator = arena_state.allocator();
     const stale_stop_path: []const u8 = try runFilePath(arena, folder, .stop);
@@ -15614,6 +15721,10 @@ fn runSuperTrack(
     // DYNAFLOW+ IN THE LEARNER's PLACE where the recipe's switch is on (dynaflow_plan.md DF8): the same fleet, clips
     // and normaliser, the chunk learner on the pipe (`runDynaFlow`).
     if (settings.dynaflow.enabled) {
+        if (start_mode == .judge_saved) {
+            say(io, "geno_trainer: refused: --judge-saved judges a SuperTrack learner's state, not DynaFlow+'s", .{});
+            return .refused;
+        }
         return runDynaFlow(gpa, io, folder, run, &pipe, model, fleet, normalizer, &run_clips, machine_share);
     }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
@@ -15745,6 +15856,19 @@ fn runSuperTrack(
     progress.started = .now(progress.machine_share);
     progress.saved_at_minutes = progress.minutes_before_this_start;
     progress.checkpointed_at_iteration = learner.training_rounds;
+    // THE SAVED POLICY JUDGED, NOTHING TRAINED (`--judge-saved`): the folder's own state - or, where it holds none,
+    // the tracker its recipe starts from (`start_from`), the file of networks another version of the trainer still
+    // reads, where its state file is refused.
+    if (start_mode == .judge_saved) {
+        const holds_saved_policy: bool = resume_outcome == .resumed or settings.start_from.len > 0 or
+            judged_policy_path.len > 0;
+        if (!holds_saved_policy) {
+            say(io, "geno_trainer: refused: --judge-saved - the folder holds no saved state, its recipe starts from " ++
+                "no tracker, and no policy file is named (--policy)", .{});
+            return .refused;
+        }
+        return judgeSavedSuperTrack(gpa, io, folder, learner, settings, &progress, run.controls, judged_policy_path);
+    }
 
     const end_state: RunState = try trainSuperTrack(
         gpa,
@@ -16192,10 +16316,10 @@ fn durationText(seconds: i64, buffer: *[24]u8) []const u8 {
         return bufPrint(buffer, "{d} s", .{seconds}) catch "?";
     }
     if (seconds < seconds_per_hour) {
-        const minutes: f32 = float(seconds) / float(seconds_per_minute);
+        const minutes: f32 = _f32(seconds) / _f32(seconds_per_minute);
         return bufPrint(buffer, "{d:.1} min", .{minutes}) catch "?";
     }
-    const hours: f32 = float(seconds) / float(seconds_per_hour);
+    const hours: f32 = _f32(seconds) / _f32(seconds_per_hour);
     return bufPrint(buffer, "{d:.2} h", .{hours}) catch "?";
 }
 
@@ -16749,6 +16873,12 @@ pub fn main(init: std.process.Init) !u8 {
     defer settled.undo();
     const report_interval_ms: f64 = 1000.0 * arguments.@"--report-seconds";
     const kernel_check: KernelCheckAtStart = if (arguments.@"--skip-kernel-check") .skip else .check;
+    const supertrack_start: SuperTrackStart = if (arguments.@"--judge-saved") .judge_saved else .train;
+    const judges_supertrack: bool = run.learner == .supertrack and !run.isFlowAlone();
+    if (supertrack_start == .judge_saved and !judges_supertrack) {
+        say(io, "geno_trainer: refused: --judge-saved judges a SuperTrack run's saved state", .{});
+        return Exit.refused.code();
+    }
     // A run that is the kinematic flow alone (`lab.FlowThen.stop`): its phase is the whole run, whatever its learner.
     if (run.isFlowAlone()) {
         const flow_exit: Exit = runFlowAlone(gpa, io, trained_folder, run, &machine_share, kernel_check) catch |err| {
@@ -16783,6 +16913,8 @@ pub fn main(init: std.process.Init) !u8 {
             settings,
             &machine_share,
             kernel_check,
+            supertrack_start,
+            arguments.@"--policy",
         ),
         .efficient_tdmpc => {
             say(io, "geno_trainer: refused: run.zon: learner.efficient_tdmpc is not in the trainer yet", .{});

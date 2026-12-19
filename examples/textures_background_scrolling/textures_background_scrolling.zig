@@ -6,7 +6,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
+const _usize = zm._usize;
 const c = z.colors;
 
 const bg_png = @embedFile("cyberpunk_street_background.png");
@@ -26,7 +27,7 @@ fn uploadPng(gpa: Allocator, gl: *z.WgpuGl, png: []const u8) !z.WgpuTexture {
     const img: z.Image = try z.loadImageFromMemory(gpa, png);
     const tex: z.WgpuTexture = z.loadTextureFromImage(gl, img);
     if (img.data) |d| {
-        const n: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height)) * 4;
+        const n: usize = _usize(img.width) * _usize(img.height) * 4;
         gpa.free(@as([*]u8, @ptrCast(d))[0..n]);
     }
     return tex;
@@ -52,9 +53,9 @@ fn update(f: *z.Frame, s: *State) void {
     s.scroll_back -= 0.1;
     s.scroll_mid -= 0.5;
     s.scroll_fore -= 1.0;
-    const bw2: f32 = float(s.bg.width) * 2.0;
-    const mw2: f32 = float(s.mid.width) * 2.0;
-    const fw2: f32 = float(s.fore.width) * 2.0;
+    const bw2: f32 = _f32(s.bg.width) * 2.0;
+    const mw2: f32 = _f32(s.mid.width) * 2.0;
+    const fw2: f32 = _f32(s.fore.width) * 2.0;
     if (s.scroll_back <= -bw2) {
         s.scroll_back = 0;
     }
@@ -69,15 +70,15 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, .{ .r = 5, .g = 44, .b = 70, .a = 255 });
 
     // Each layer drawn twice (at offset and +width*2), scaled 2x, seamless.
-    const bh2: f32 = float(s.bg.height) * 2.0;
+    const bh2: f32 = _f32(s.bg.height) * 2.0;
     f.gl.texture(.{ .x = s.scroll_back, .y = 20, .width = bw2, .height = bh2 }, s.bg, .{ .tint = c.white });
     f.gl.texture(.{ .x = bw2 + s.scroll_back, .y = 20, .width = bw2, .height = bh2 }, s.bg, .{ .tint = c.white });
 
-    const mh2: f32 = float(s.mid.height) * 2.0;
+    const mh2: f32 = _f32(s.mid.height) * 2.0;
     f.gl.texture(.{ .x = s.scroll_mid, .y = 20, .width = mw2, .height = mh2 }, s.mid, .{ .tint = c.white });
     f.gl.texture(.{ .x = mw2 + s.scroll_mid, .y = 20, .width = mw2, .height = mh2 }, s.mid, .{ .tint = c.white });
 
-    const fh2: f32 = float(s.fore.height) * 2.0;
+    const fh2: f32 = _f32(s.fore.height) * 2.0;
     f.gl.texture(.{ .x = s.scroll_fore, .y = 70, .width = fw2, .height = fh2 }, s.fore, .{ .tint = c.white });
     f.gl.texture(.{ .x = fw2 + s.scroll_fore, .y = 70, .width = fw2, .height = fh2 }, s.fore, .{ .tint = c.white });
 

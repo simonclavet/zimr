@@ -8,8 +8,8 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const sinTurns = zm.sinTurns;
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const ui = z.ui_real;
@@ -182,7 +182,7 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn rngNext(state: *u64) f64 {
     state.* = state.* *% 6364136223846793005 +% 1442695040888963407;
     const top: u64 = state.* >> 40; // 24 high bits
-    return float64(top) / float64(@as(u64, 1) << 24);
+    return _f64(top) / _f64(@as(u64, 1) << 24);
 }
 
 /// Approx N(0,1) via the sum of 12 uniforms (central-limit). Deterministic.
@@ -216,30 +216,30 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     var j: usize = 0;
     while (j < n_marker_pts) : (j += 1) {
-        s.mxs[j] = float64(j) + 1.0;
+        s.mxs[j] = _f64(j) + 1.0;
     }
     var i: usize = 0;
     while (i < markers.len) : (i += 1) {
         var k: usize = 0;
         while (k < n_marker_pts) : (k += 1) {
-            s.mys[i][k] = float64(i);
+            s.mys[i][k] = _f64(i);
         }
     }
 
     var b: usize = 0;
     while (b < n_coarse) : (b += 1) {
-        const t: f64 = float64(b);
+        const t: f64 = _f64(b);
         s.cxs[b] = t + 0.5;
-        s.cys[b] = 1.0 + float64((b * 7 + 3) % 6) * 0.5;
+        s.cys[b] = 1.0 + _f64((b * 7 + 3) % 6) * 0.5;
         s.stem_ys[b] = @sin(t * 0.7) * 2.0;
-        s.cerr[b] = 0.25 + 0.12 * float64(b % 3);
-        s.cneg[b] = 0.2 + 0.1 * float64(b % 2);
-        s.cpos[b] = 0.5 + 0.1 * float64((b + 1) % 3);
+        s.cerr[b] = 0.25 + 0.12 * _f64(b % 3);
+        s.cneg[b] = 0.2 + 0.1 * _f64(b % 2);
+        s.cpos[b] = 0.5 + 0.1 * _f64((b + 1) % 3);
     }
 
     var m: usize = 0;
     while (m < n) : (m += 1) {
-        const t: f64 = float64(m) / @as(f64, n - 1) * 12.0;
+        const t: f64 = _f64(m) / @as(f64, n - 1) * 12.0;
         s.sxs[m] = t;
         s.area[m] = @sin(t * 0.8) * 1.5 + 2.5;
     }
@@ -253,9 +253,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         s.samp[hi] = gauss(&rng);
     }
     z.plot.histogramBins(&s.samp, &s.hist_counts, -4.0, 4.0);
-    const bf: f64 = float64(hist_bins);
+    const bf: f64 = _f64(hist_bins);
     for (0..hist_bins) |bi| {
-        s.hist_centers[bi] = -4.0 + 8.0 * (float64(bi) + 0.5) / bf;
+        s.hist_centers[bi] = -4.0 + 8.0 * (_f64(bi) + 0.5) / bf;
     }
 
     // 2D histogram: independent gaussian x/y, binned over [-3,3]^2.
@@ -293,7 +293,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
             bgmax = sum;
         }
     }
-    s.bg_x = .{ -0.6, float64(bg_groups) - 0.4 };
+    s.bg_x = .{ -0.6, _f64(bg_groups) - 0.4 };
     s.bg_y = .{ 0, bgmax * 1.05 };
 
     // Horizontal bars: position 0 has value 0 so the x=0 baseline is in frame.
@@ -308,7 +308,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const tspan: f64 = 2.0 * 86400.0;
     var tseed: u64 = 99;
     for (0..n) |k| {
-        const fr: f64 = float64(k) / @as(f64, n - 1);
+        const fr: f64 = _f64(k) / @as(f64, n - 1);
         s.time_x[k] = t0 + fr * tspan;
         // Two turns across the span, started a quarter turn back so it opens at the trough.
         const diurnal: f64 = 15.0 + 8.0 * sinTurns(fr * 2.0 - 0.25);
@@ -317,7 +317,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     // Symlog series: a saturating curve crossing zero, spanning +/-1000.
     for (0..n) |k| {
-        const fr: f64 = float64(k) / @as(f64, n - 1);
+        const fr: f64 = _f64(k) / @as(f64, n - 1);
         s.sym_x[k] = fr * 10.0;
         const uu: f64 = (fr - 0.5) * 8.0;
         s.sym_y[k] = 1000.0 * (uu / (1.0 + @abs(uu)));
@@ -325,14 +325,14 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     // Axis-config series: x in [0,1] (percent), y a 0..120 swing.
     for (0..n) |k| {
-        const fr: f64 = float64(k) / @as(f64, n - 1);
+        const fr: f64 = _f64(k) / @as(f64, n - 1);
         s.acfg_x[k] = fr;
         s.acfg_y[k] = 60.0 + 50.0 * sinTurns(fr);
     }
 
     // Equal-aspect series: a unit circle (round only with equal aspect).
     for (0..n) |k| {
-        const t: f64 = float64(k) / @as(f64, n - 1) * 6.2831853;
+        const t: f64 = _f64(k) / @as(f64, n - 1) * 6.2831853;
         s.eq_x[k] = @cos(t);
         s.eq_y[k] = @sin(t);
     }
@@ -369,10 +369,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 }
 
 fn regen(s: *State) void {
-    const phase: f64 = if (s.animate) float64(s.frame_count) * 0.03 else 0.0;
+    const phase: f64 = if (s.animate) _f64(s.frame_count) * 0.03 else 0.0;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const t: f64 = float64(i) / @as(f64, n - 1) * 10.0;
+        const t: f64 = _f64(i) / @as(f64, n - 1) * 10.0;
         s.xs[i] = t;
         s.sine[i] = @sin(t + phase);
         s.cosw[i] = @cos(t * 0.7 + phase) * 0.8;
@@ -386,8 +386,8 @@ fn regen(s: *State) void {
     while (r < hm_rows) : (r += 1) {
         var c: usize = 0;
         while (c < hm_cols) : (c += 1) {
-            const fx: f64 = float64(c);
-            const fy: f64 = float64(r);
+            const fx: f64 = _f64(c);
+            const fy: f64 = _f64(r);
             s.hvals[r * hm_cols + c] = @sin(fx * 0.4 + phase) * @cos(fy * 0.4);
         }
     }
@@ -1074,7 +1074,7 @@ fn tabDualX(u: ui.Ui, s: *State) void {
     var xs2: [40]f64 = undefined;
     var ys2: [40]f64 = undefined;
     for (0..40) |i| {
-        const fi: f64 = float64(i);
+        const fi: f64 = _f64(i);
         const t: f64 = fi / 39.0;
         xs1[i] = t * 10.0;
         ys1[i] = 0.5 + 0.4 * @sin(xs1[i]);
@@ -1112,7 +1112,7 @@ fn tabTheme(u: ui.Ui, s: *State) void {
     var ys: [60]f64 = undefined;
     var yb: [60]f64 = undefined;
     for (0..60) |i| {
-        const t: f64 = float64(i) / 59.0 * 6.28318;
+        const t: f64 = _f64(i) / 59.0 * 6.28318;
         xs[i] = t;
         ys[i] = 0.5 + 0.4 * @sin(t);
         yb[i] = 0.0;
@@ -1155,7 +1155,7 @@ fn tabGaps(u: ui.Ui, s: *State) void {
     var xs: [120]f64 = undefined;
     var ys: [120]f64 = undefined;
     for (0..120) |i| {
-        const t: f64 = float64(i) / 119.0 * 6.2831853;
+        const t: f64 = _f64(i) / 119.0 * 6.2831853;
         xs[i] = t;
         // Two windows of missing data become clean gaps in the curve + fill.
         if ((t > 1.5 and t < 2.3) or (t > 4.0 and t < 4.6)) {
@@ -1196,7 +1196,7 @@ fn tabQuery(u: ui.Ui, s: *State) void {
     var xs: [60]f64 = undefined;
     var ys: [60]f64 = undefined;
     for (0..60) |i| {
-        const t: f64 = float64(i) / 59.0 * 10.0;
+        const t: f64 = _f64(i) / 59.0 * 10.0;
         xs[i] = t;
         ys[i] = 50.0 + 40.0 * @sin(t);
     }
@@ -1239,7 +1239,7 @@ fn tabBoxZoom(u: ui.Ui, s: *State) void {
     var xs: [400]f64 = undefined;
     var ys: [400]f64 = undefined;
     for (0..400) |i| {
-        const t: f64 = float64(i) / 399.0 * 20.0;
+        const t: f64 = _f64(i) / 399.0 * 20.0;
         xs[i] = t;
         // Fine structure so zooming actually reveals detail.
         ys[i] = @sin(t) + 0.25 * @sin(t * 7.0) + 0.08 * @sin(t * 31.0);
@@ -1269,7 +1269,7 @@ fn tabLegend(u: ui.Ui, s: *State) void {
     var y3: [80]f64 = undefined;
     var y4: [80]f64 = undefined;
     for (0..80) |i| {
-        const t: f64 = float64(i) / 79.0 * 10.0;
+        const t: f64 = _f64(i) / 79.0 * 10.0;
         xs[i] = t;
         y1[i] = @sin(t);
         y2[i] = @cos(t);
@@ -1296,7 +1296,7 @@ fn tabImage(u: ui.Ui, s: *State) void {
     var xs: [48]f64 = undefined;
     var ys: [48]f64 = undefined;
     for (0..48) |i| {
-        const t: f64 = float64(i) / 47.0 * 8.0;
+        const t: f64 = _f64(i) / 47.0 * 8.0;
         xs[i] = t;
         ys[i] = 4.0 + 3.0 * @sin(t);
     }
@@ -1355,7 +1355,7 @@ fn update(f: *z.Frame, s: *State) void {
         };
         const cols: usize = 4;
         const avail: f32 = u.getContentRegionAvail()[0];
-        const cw: f32 = avail / float(cols) - 6;
+        const cw: f32 = avail / _f32(cols) - 6;
         for (tab_names, 0..) |name, i| {
             if (i % cols != 0) {
                 u.sameLine(.{});

@@ -24,7 +24,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui_real;
 
 const p2 = z.zimrphysics2d; // 2D engine (Box2D v3 port)
@@ -86,7 +86,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 /// A little horizontal scatter per box so the column topples into a natural pile.
 fn dropX(i: usize) f32 {
-    const fi: f32 = float(i);
+    const fi: f32 = _f32(i);
     return (@mod(fi, 3.0) - 1.0) * 0.4;
 }
 
@@ -107,7 +107,7 @@ fn setup2d(world: *p2.World, boxes: *[box_count]p2.BodyHandle) !void {
 
     // ten dynamic boxes stacked above the ground, so they fall and pile
     for (0..box_count) |i| {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const body: p2.BodyHandle = try p2.createBody(world, .{
             .motion_type = .dynamic,
             .position = .{ dropX(i), 1.0 + fi * 1.25 },
@@ -135,7 +135,7 @@ fn setup3d(world: *p3.World, boxes: *[box_count]p3.BodyHandle) !void {
 
     // ten dynamic boxes stacked above the ground, so they fall and pile
     for (0..box_count) |i| {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const body: p3.BodyHandle = try p3.createBody(world, .{
             .motion_type = .dynamic,
             .position = vec(dropX(i), 1.0 + fi * 1.25, dropX(i) * 0.5),

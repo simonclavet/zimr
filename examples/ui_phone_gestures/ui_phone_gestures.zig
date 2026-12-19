@@ -15,7 +15,7 @@ const zm = @import("zm");
 const Vec2 = zm.Vec2;
 
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -83,7 +83,7 @@ fn update(f: *z.Frame, s: *State) void {
     const tap_w: f32 = (w - tap_pad * 2 - gap * 3) / 4;
     var i: usize = 0;
     while (i < 4) : (i += 1) {
-        const x: f32 = tap_pad + (tap_w + gap) * float(i);
+        const x: f32 = tap_pad + (tap_w + gap) * _f32(i);
         const rect: z.Rectangle = .{ .x = x, .y = tap_y, .width = tap_w, .height = tap_size };
         const hovered: bool = inRect(mouse[0], mouse[1], rect);
         if (left_pressed and inRect(press_x, press_y, rect)) {
@@ -92,7 +92,7 @@ fn update(f: *z.Frame, s: *State) void {
         f.gl.rect(rect, .{ .color = if (hovered) accent_hi else accent });
         const num: []const u8 = allocPrint(a, "{d}", .{s.tap_counts[i]}) catch "?";
         f.gl.text(
-            .{ x + tap_w / 2 - float(num.len) * 6, tap_y + 22 },
+            .{ x + tap_w / 2 - _f32(num.len) * 6, tap_y + 22 },
             num,
             .{ .size = 20, .color = white, .font = &s.font },
         );
@@ -159,7 +159,7 @@ fn update(f: *z.Frame, s: *State) void {
         z.beginScissorMode(f.gl, swipe_rect.x, swipe_rect.y, swipe_rect.width, swipe_rect.height);
         var row: usize = 0;
         while (row < 20) : (row += 1) {
-            const ry: f32 = swipe_y + s.swipe_scroll + float(row) * 56;
+            const ry: f32 = swipe_y + s.swipe_scroll + _f32(row) * 56;
             if (ry > swipe_y + swipe_h or ry + 56 < swipe_y) {
                 continue;
             }

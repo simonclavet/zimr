@@ -12,7 +12,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const State = struct {
     font: z.Font,
@@ -83,7 +83,7 @@ fn update(f: *z.Frame, s: *State) void {
     var index: u32 = 0;
     while (index < monitor_count) : (index += 1) {
         const described: z.Monitor = z.monitor(index) orelse break;
-        const line_y: f32 = 72 + float(index) * 64;
+        const line_y: f32 = 72 + _f32(index) * 64;
         const is_current: bool = index == current_index;
         const marker: []const u8 = if (is_current) "> " else "  ";
         const primary_note: []const u8 = if (described.is_primary) ", primary" else "";

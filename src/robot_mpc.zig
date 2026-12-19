@@ -55,7 +55,7 @@ const cross = zm.cross;
 const dot3 = zm.dot3;
 const rotate = zm.rotate;
 const length3 = zm.length3;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertf = zm.assertf;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -3295,7 +3295,7 @@ pub fn contactSchedule(
         .{ horizon * leg_count, out.len },
     );
     for (0..horizon) |k| {
-        const at: f32 = phase + gait.frequency * dt * float(k);
+        const at: f32 = phase + gait.frequency * dt * _f32(k);
         for (0..leg_count) |l| {
             out[k * leg_count + l] = inStance(gait, at, @fromBackingInt(@intCast(l)));
         }
@@ -3528,7 +3528,7 @@ test "** gait: the contact schedule over a horizon matches the clock knot by kno
     contactSchedule(g, 0.1, dt, horizon, &schedule);
 
     for (0..horizon) |k| {
-        const at: f32 = 0.1 + g.frequency * dt * float(k);
+        const at: f32 = 0.1 + g.frequency * dt * _f32(k);
         for (0..leg_count) |l| {
             try expect(schedule[k * leg_count + l] == inStance(g, at, @fromBackingInt(@intCast(l))));
         }
@@ -6068,7 +6068,7 @@ test "trunk: UNFINISHED - stands exactly, does not trot yet; see the banner abov
         // `foot - p`, and `p` is a STATE the model already integrates. Handing over the world
         // foot position lets the dynamics work it out per knot, exactly.
         for (0..horizon) |k| {
-            const at: f32 = phase + g.frequency * dt * float(k);
+            const at: f32 = phase + g.frequency * dt * _f32(k);
             var st: Stance = .{ .foot = @splat(vec(0, 0, 0)), .active = @splat(false) };
             for (0..leg_count) |l| {
                 const leg: Leg = @fromBackingInt(@intCast(l));
@@ -6655,19 +6655,19 @@ test "*** the extra cost channel reproduces a diagonal state cost exactly" {
     var seed: u32 = 0x9e3779b9;
     for (a) |*value| {
         seed = seed *% 1664525 +% 1013904223;
-        value.* = 0.4 * (float(seed >> 12) / 1048576.0 - 0.5);
+        value.* = 0.4 * (_f32(seed >> 12) / 1048576.0 - 0.5);
     }
     for (b) |*value| {
         seed = seed *% 1664525 +% 1013904223;
-        value.* = float(seed >> 12) / 1048576.0 - 0.5;
+        value.* = _f32(seed >> 12) / 1048576.0 - 0.5;
     }
     for (ctrl) |*value| {
         seed = seed *% 1664525 +% 1013904223;
-        value.* = 0.3 * (float(seed >> 12) / 1048576.0 - 0.5);
+        value.* = 0.3 * (_f32(seed >> 12) / 1048576.0 - 0.5);
     }
     for (knot_error) |*value| {
         seed = seed *% 1664525 +% 1013904223;
-        value.* = float(seed >> 12) / 1048576.0 - 0.5;
+        value.* = _f32(seed >> 12) / 1048576.0 - 0.5;
     }
 
     const running = [_]f32{ 2.5, 1.25, 0.75 };

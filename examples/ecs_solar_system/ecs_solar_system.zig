@@ -34,7 +34,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const ecs = z.ecs;
 
@@ -158,7 +158,7 @@ fn initState(gpa: Allocator, _: *z.Frame, s: *State) !void {
     };
     for (planets, 0..) |p, i| {
         const planet: ecs.Entity = try .reserveImmediateOrErr(&es);
-        const theta: f32 = float(i) * pi * 0.5;
+        const theta: f32 = _f32(i) * pi * 0.5;
         _ = try planet.changeArchImmediateOrErr(&es, gpa, struct {
             pos: Pos,
             orbit: Orbit,

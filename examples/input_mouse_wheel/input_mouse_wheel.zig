@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const screen_w: i32 = 800;
@@ -61,7 +61,7 @@ fn update(f: *z.Frame, state: *State) void {
     // visually move up.  Use the float->int truncation that raylib's
     // source does - wheel delta is float, box position is int.
     const wheel: f32 = z.getMouseWheelMove(f.input);
-    const delta_pixels: i32 = @trunc(wheel * float(scroll_speed));
+    const delta_pixels: i32 = @trunc(wheel * _f32(scroll_speed));
     state.box_y -= delta_pixels;
 
     // ---- Render ----------------------------------------------------------
@@ -69,7 +69,7 @@ fn update(f: *z.Frame, state: *State) void {
 
     const box_x: i32 = @divFloor(screen_w, 2) - @divFloor(box_size, 2);
     f.gl.rect(
-        .{ .x = float(box_x), .y = float(state.box_y), .width = float(box_size), .height = float(box_size) },
+        .{ .x = _f32(box_x), .y = _f32(state.box_y), .width = _f32(box_size), .height = _f32(box_size) },
         .{ .color = c.maroon },
     );
 

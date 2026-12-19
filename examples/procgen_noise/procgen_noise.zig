@@ -14,6 +14,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
+const _usize = zm._usize;
 
 const common = @import("example_common");
 const c = z.colors;
@@ -38,7 +39,7 @@ const State = struct {
 /// Free a genImage* Image's RGBA8 pixel buffer (allocated as `[]Color`).
 fn freeImage(gpa: Allocator, img: z.Image) void {
     if (img.data) |d| {
-        const n: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height));
+        const n: usize = _usize(img.width) * _usize(img.height);
         gpa.free(@as([*]Color, @ptrCast(@alignCast(d)))[0..n]);
     }
 }

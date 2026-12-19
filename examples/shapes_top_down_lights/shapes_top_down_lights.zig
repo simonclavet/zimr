@@ -36,7 +36,7 @@ const Color = zm.Color;
 const splat2 = zm.splat2;
 const c = Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const normalize = zm.normalize;
 
 const max_boxes: usize = 6;
@@ -166,7 +166,7 @@ fn boxShadows(
 fn update(f: *z.Frame, s: *State) void {
     const fw: f32 = f.window.widthf();
     const fh: f32 = f.window.heightf();
-    const full: z.Rectangle = .{ .x = 0, .y = 0, .width = float(s.rt_w), .height = float(s.rt_h) };
+    const full: z.Rectangle = .{ .x = 0, .y = 0, .width = _f32(s.rt_w), .height = _f32(s.rt_h) };
 
     const u: z.ui_real.Ui = s.ui_host.begin(f);
 

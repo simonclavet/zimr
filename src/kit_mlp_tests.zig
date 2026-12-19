@@ -24,7 +24,7 @@ const testing_allocator = std.testing.allocator;
 const Random = std.Random;
 const Spec = kit_mlp.Spec;
 const erfc = zm.erfc;
-const float = zm.float;
+const _f32 = zm._f32;
 const sqrt1_2 = zm.sqrt1_2;
 const pow = zm.pow;
 const expect = std.testing.expect;
@@ -319,7 +319,7 @@ fn referenceLoss(
             total += diff * diff;
         }
     }
-    return total / float(spec.rows * spec.outputs);
+    return total / _f32(spec.rows * spec.outputs);
 }
 
 test "kit_mlp: one training step moves every weight the way Adam says" {
@@ -793,7 +793,7 @@ test "kit_mlp: the line flow's rows are the pairs their draws say, at random or 
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, sentinel);
     for (host_acts[table_at..][0..knot_count], 0..) |*knot, knot_index| {
-        knot.* = -1.0 + 2.0 * float(knot_index) / float(knot_count - 1);
+        knot.* = -1.0 + 2.0 * _f32(knot_index) / _f32(knot_count - 1);
     }
     pipe.upload(.acts, host_acts);
     const seed: u32 = 2026;
@@ -859,7 +859,7 @@ test "kit: the latent model's two joins match plain Zig, and touch nothing else"
     const stride: u32 = 7;
     var acts: [128]f32 = undefined;
     for (&acts, 0..) |*a, i| {
-        a.* = float((i * 37) % 101) * 0.173 - 5.0;
+        a.* = _f32((i * 37) % 101) * 0.173 - 5.0;
     }
     host.upload(.acts, &acts);
     host.params = .{
@@ -889,7 +889,7 @@ test "kit: the latent model's two joins match plain Zig, and touch nothing else"
 
     var dacts: [64]f32 = undefined;
     for (&dacts, 0..) |*d, i| {
-        d.* = float((i * 53) % 89) * 0.091 - 3.0;
+        d.* = _f32((i * 53) % 89) * 0.091 - 3.0;
     }
     host.upload(.dacts, &dacts);
     host.params = .{ .rows = rows, .count = count, .stride = stride, .dy_off = 0, .dx_off = 16 };
@@ -992,7 +992,7 @@ test "kit_mlp: networks as a file in bfloat16 - half the numbers' bytes, each re
     var prng: Random.DefaultPrng = .init(5);
     const random: Random = prng.random();
     for (&many, 0..) |*number, place| {
-        const power: f32 = float(place % 13) - 6;
+        const power: f32 = _f32(place % 13) - 6;
         const sign: f32 = if (place % 2 == 0) 1 else -1;
         number.* = sign * (1 + 9 * random.float(f32)) * pow(@as(f32, 10), power);
     }

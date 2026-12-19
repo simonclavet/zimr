@@ -60,7 +60,7 @@ const vec = zm.vec;
 const Color = zm.Color;
 const Camera3D = zm.Camera3D;
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const length3 = zm.length3;
 const identity = zm.identity;
 const translation = zm.translation;
@@ -285,7 +285,7 @@ fn planInterception(s: *State, k: *Keeper) void {
 fn throwBall(s: *State) void {
     resetArms(s);
     s.seed = s.seed *% 1664525 +% 1013904223;
-    const jitter: f32 = float(s.seed >> 12) / 1048576.0 - 0.5;
+    const jitter: f32 = _f32(s.seed >> 12) / 1048576.0 - 0.5;
     s.ball_p0 = vec(-2.6, s.throw_side, 1.0);
     s.ball_v0 = vec(s.throw_speed, -0.35 * s.throw_side + 0.4 * jitter, 3.0 + 0.4 * jitter);
     planInterception(s, &s.servo);
@@ -404,7 +404,7 @@ fn advance(s: *State, k: *Keeper, tick: u32) void {
             for (0..k.plan.horizon + 1) |step| {
                 const along: f32 = if (arrive == 0) 1.0 else @min(
                     1.0,
-                    float(step) / float(arrive),
+                    _f32(step) / _f32(arrive),
                 );
                 const blend: f32 = along * along * (3.0 - 2.0 * along);
                 for (0..m.coordinate_count) |q| {

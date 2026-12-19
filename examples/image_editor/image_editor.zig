@@ -9,7 +9,8 @@
 const std = @import("std");
 const zm = @import("zm");
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
+const _usize = zm._usize;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
@@ -136,14 +137,14 @@ fn update(f: *z.Frame, state: *State) void {
     if (state.live_image.data) |data| {
         const wave: f32 = 0.7 + 0.3 * @sin(t * 2.0);
         const w: usize = @intCast(state.live_image.width);
-        const total: usize = w * @as(usize, @intCast(state.live_image.height));
+        const total: usize = w * _usize(state.live_image.height);
         const pixels: [*]u8 = @ptrCast(data);
         var i: usize = 0;
         while (i < total) : (i += 1) {
-            const x: f32 = float(i % w);
-            const y: f32 = float(i / w);
-            const r: f32 = (x / float(state.live_image.width)) * 255.0 * wave;
-            const g: f32 = (y / float(state.live_image.height)) * 255.0 * wave;
+            const x: f32 = _f32(i % w);
+            const y: f32 = _f32(i / w);
+            const r: f32 = (x / _f32(state.live_image.width)) * 255.0 * wave;
+            const g: f32 = (y / _f32(state.live_image.height)) * 255.0 * wave;
             pixels[i * 4 + 0] = @trunc(clamp(r, 0.0, 255.0));
             pixels[i * 4 + 1] = @trunc(clamp(g, 0.0, 255.0));
             pixels[i * 4 + 2] = @trunc(clamp(128.0 * wave, 0.0, 255.0));

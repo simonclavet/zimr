@@ -27,8 +27,9 @@ const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const splat2 = zm.splat2;
+const _u32 = zm._u32;
 
 const fx = z.effect_shaders;
 
@@ -65,7 +66,7 @@ fn cycleMode(m: Mode, dir: i32) Mode {
     const n: i32 = @intCast(mode_count);
     const i: i32 = @intCast(@backingInt(m));
     const next: i32 = @mod(i + dir + n, n);
-    return @fromBackingInt(@intCast(@as(u32, @intCast(next))));
+    return @fromBackingInt(@intCast(_u32(next)));
 }
 
 const bg_clear: Color = .{ .r = 28, .g = 27, .b = 34, .a = 255 };
@@ -207,7 +208,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .{ .r = 220, .g = 140, .b = 255, .a = 255 },
     };
     for (&balls, ball_colors, 0..) |*b, c, i| {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         b.* = .{
             .pos = .{ 120 + fi * 130, 140 + fi * 60 },
             .vel = .{ 90 + fi * 25, 70 + fi * 17 },
@@ -257,8 +258,8 @@ fn ensureTargets(f: *z.Frame, s: *State) void {
 /// The live source: bouncing balls, two spinning slabs, a big label -
 /// drawn on a TRANSPARENT clear so the outline effect has alpha to bite.
 fn drawSourceScene(f: *z.Frame, s: *State, t: f32, dt: f32) void {
-    const w: f32 = float(s.rt_src.width);
-    const h: f32 = float(s.rt_src.height);
+    const w: f32 = _f32(s.rt_src.width);
+    const h: f32 = _f32(s.rt_src.height);
 
     for (&s.balls) |*b| {
         b.pos += b.vel * splat2(dt);
@@ -297,8 +298,8 @@ fn drawSourceScene(f: *z.Frame, s: *State, t: f32, dt: f32) void {
 }
 
 fn writeEffectUbos(f: *z.Frame, s: *State, t: f32) void {
-    const w: f32 = float(s.rt_src.width);
-    const h: f32 = float(s.rt_src.height);
+    const w: f32 = _f32(s.rt_src.width);
+    const h: f32 = _f32(s.rt_src.height);
     const q: z.wgpu.QueueHandle = f.gpu.queue;
 
     var grade: GradeUbo = .{ .params = .{ s.contrast, s.brightness, s.saturation, 0 } };
@@ -459,13 +460,13 @@ fn update(f: *z.Frame, s: *State) void {
 
     // ---- hero spotlight chases the pointer (backing-pixel space) ----
     {
-        const sx: f32 = float(s.rt_src.width) / vw;
-        const sy: f32 = float(s.rt_src.height) / vh;
+        const sx: f32 = _f32(s.rt_src.width) / vw;
+        const sy: f32 = _f32(s.rt_src.height) / vh;
         const mp: Vec2 = z.getMousePosition(f.input);
         const target: Vec2 = if (u.wantCaptureMouse())
             Vec2{ // idle orbit while the pointer is busy with the panel
-                float(s.rt_src.width) * (0.5 + 0.25 * @cos(t * 0.5)),
-                float(s.rt_src.height) * (0.42 + 0.2 * @sin(t * 0.7)),
+                _f32(s.rt_src.width) * (0.5 + 0.25 * @cos(t * 0.5)),
+                _f32(s.rt_src.height) * (0.42 + 0.2 * @sin(t * 0.7)),
             }
         else
             Vec2{ mp[0] * sx, mp[1] * sy };

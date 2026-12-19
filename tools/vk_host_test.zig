@@ -90,14 +90,16 @@ const expectApproxEqAbs = testing.expectApproxEqAbs;
 const copyForwards = std.mem.copyForwards;
 const fieldNames = std.meta.fieldNames;
 const FieldEnum = std.meta.FieldEnum;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const inf = zm.inf;
 const isNan = zm.isNan;
 const nan = zm.nan;
 const pi = zm.pi;
 const sinTurns = zm.sinTurns;
 const Vec = zm.Vec;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Wyhash = std.hash.Wyhash;
 const Random = std.Random;
@@ -694,7 +696,7 @@ fn runUniformLoop(
     twin.readRange(.sums, 0, twin_sums);
     const rounds_triangle: u32 = rounds * (rounds - 1) / 2;
     for (device_sums, twin_sums, 0..) |device_sum, twin_sum, invocation| {
-        const lane: u32 = @as(u32, @intCast(invocation)) % workgroup_size;
+        const lane: u32 = _u32(invocation) % workgroup_size;
         const expected: f32 = @floatFromInt(rounds * lane + rounds_triangle);
         if (device_sum != expected or twin_sum != expected) {
             return false;
@@ -966,7 +968,7 @@ fn runRangeRequests(
     const uploaded: []f32 = try gpa.alloc(f32, value_count);
     defer gpa.free(uploaded);
     for (uploaded, 0..) |*value, index| {
-        value.* = float(index) * 0.25;
+        value.* = _f32(index) * 0.25;
     }
     const word_count: u32 = 1000;
     const zero_words: []u32 = try gpa.alloc(u32, word_count);
@@ -1508,7 +1510,7 @@ fn runRobotgpuSteps(
             sim.uploadWorldArray("joint_velocities", world, rates);
             for (controls, 0..) |*control, index| {
                 const world_factor: f32 = @floatFromInt(world % 5 + 1);
-                const actuator_factor: f32 = @floatFromInt(@as(i32, @intCast(index % 7)) - 3);
+                const actuator_factor: f32 = @floatFromInt(_i32(index % 7) - 3);
                 control.* = switch (inputs) {
                     .driven => 0.05 * actuator_factor * world_factor,
                     .conservative => 0,
@@ -1636,25 +1638,25 @@ fn runRobotgpuSitesAndActivations(
             // Each a small whole number from -4 to 4, or -3 to 3, that moves with the world and the element.
             for (coordinates, 0..) |*coordinate, index| {
                 const element_factor: f32 = @floatFromInt(index % 3 + 1);
-                const world_factor: f32 = @floatFromInt(@as(i32, @intCast(world % 9)) - 4);
+                const world_factor: f32 = @floatFromInt(_i32(world % 9) - 4);
                 coordinate.* = 0.1 * element_factor * world_factor;
             }
             sim.uploadWorldPositions(world, coordinates);
             for (velocities, 0..) |*velocity, index| {
                 const element_factor: f32 = @floatFromInt(index % 3 + 1);
-                const world_factor: f32 = @floatFromInt(@as(i32, @intCast(world % 5)) - 2);
+                const world_factor: f32 = @floatFromInt(_i32(world % 5) - 2);
                 velocity.* = 0.2 * element_factor * world_factor;
             }
             sim.uploadWorldArray("joint_velocities", world, velocities);
             for (controls, 0..) |*control, index| {
                 const shifted: u32 = @intCast(index + world);
-                const factor: f32 = @floatFromInt(@as(i32, @intCast(shifted % 9)) - 4);
+                const factor: f32 = @floatFromInt(_i32(shifted % 9) - 4);
                 control.* = 0.5 * factor;
             }
             sim.uploadWorldArray("controls", world, controls);
             for (activations, 0..) |*activation, index| {
                 const shifted: u32 = @intCast(index + 2 * world);
-                const factor: f32 = @floatFromInt(@as(i32, @intCast(shifted % 7)) - 3);
+                const factor: f32 = @floatFromInt(_i32(shifted % 7) - 3);
                 activation.* = 0.1 * factor;
             }
             sim.uploadWorldArray("activations", world, activations);
@@ -1752,13 +1754,13 @@ const GenoDecisionWorlds = struct {
         const carried: []f32 = try gpa.alloc(f32, model.dof_count);
         defer gpa.free(carried);
         for (carried, 0..) |*rate, dof| {
-            const dof_factor: f32 = @floatFromInt(@as(i32, @intCast(dof % 7)) - 3);
+            const dof_factor: f32 = @floatFromInt(_i32(dof % 7) - 3);
             rate.* = if (dof < z.robot.rootDofCount(model)) 0 else 0.2 * dof_factor;
         }
         for (0..frame_count) |frame| {
             const pose: []f32 = poses[frame * coordinate_count ..][0..coordinate_count];
             @memcpy(pose, model.reference_joint_positions);
-            const elapsed: f32 = 0.05 * float(frame);
+            const elapsed: f32 = 0.05 * _f32(frame);
             z.robot.integratePos(model, pose, carried, elapsed);
         }
         const clips = [_]robotgpu.ClipPoses{.{ .poses = poses, .frame_count = frame_count, .frame_time = 0.05 }};
@@ -1827,7 +1829,7 @@ const GenoDecisionWorlds = struct {
             var world: u32 = 0;
             while (world < worlds.world_count) : (world += 1) {
                 for (actions, 0..) |*action, number| {
-                    const phase: f32 = 0.7 * float(number + 1) + float(world) + float(decision);
+                    const phase: f32 = 0.7 * _f32(number + 1) + _f32(world) + _f32(decision);
                     action.* = @sin(phase);
                 }
                 sim.uploadWorldArray("actions", world, actions);
@@ -2168,7 +2170,7 @@ fn runRobotgpuStepBackward(
         var world: u32 = 0;
         while (world < world_count) : (world += 1) {
             for (positions_bar, velocities_bar, 0..) |*position_bar, *velocity_bar, dof| {
-                const phase: f32 = 0.37 * float(dof + 1) + 1.3 * float(world);
+                const phase: f32 = 0.37 * _f32(dof + 1) + 1.3 * _f32(world);
                 position_bar.* = @sin(phase);
                 velocity_bar.* = @cos(phase);
             }
@@ -2241,7 +2243,7 @@ fn runRobotgpuDecisionBackward(
     var world: u32 = 0;
     while (world < world_count) : (world += 1) {
         for (cotangents, 0..) |*number, index| {
-            number.* = @sin(0.37 * float(index + 1) + 1.3 * float(world));
+            number.* = @sin(0.37 * _f32(index + 1) + 1.3 * _f32(world));
         }
         on_device.uploadWorldArray("adjoint_next_position_cotangents", world, positions_bar);
         on_device.uploadWorldArray("adjoint_next_velocity_cotangents", world, velocities_bar);
@@ -2391,7 +2393,7 @@ fn uploadTrackingActions(
     var world: u32 = 0;
     while (world < world_count) : (world += 1) {
         for (actions, 0..) |*action, number| {
-            const phase: f32 = 0.7 * float(number + 1) + float(world) + 0.3 * float(decision);
+            const phase: f32 = 0.7 * _f32(number + 1) + _f32(world) + 0.3 * _f32(decision);
             action.* = 0.5 * @sin(phase);
         }
         twin.uploadWorldArray("actions", world, actions);
@@ -3415,7 +3417,7 @@ fn runRobotgpuGiving(
     for (choices, 0..) |*choice, at| {
         const world: usize = at / action_count;
         const number: usize = at % action_count;
-        const phase: f32 = 0.9 * float(number + 1) + 1.7 * float(world);
+        const phase: f32 = 0.9 * _f32(number + 1) + 1.7 * _f32(world);
         choice.* = 0.4 * @cos(phase);
     }
     // The two choices that are not finite: the third world's first offset, the sixth world's last stiffness.
@@ -3428,7 +3430,7 @@ fn runRobotgpuGiving(
         const world_choices: []const f32 = choices[choosing_world * action_count ..][0..action_count];
         twin.uploadWorldArray("chosen_actions", choosing_world, world_choices);
         // Its trouble, as a judgement left it: its bodies 4 w cm off.
-        const metres_off: f32 = 0.04 * float(choosing_world);
+        const metres_off: f32 = 0.04 * _f32(choosing_world);
         const trouble_error = [1]f32{metres_off * metres_off};
         twin.uploadWorldArray("trouble_errors", choosing_world, &trouble_error);
     }
@@ -3614,7 +3616,7 @@ fn runRobotgpuPolicyInputs(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -3737,7 +3739,7 @@ const ActingPolicy = struct {
                 later_layers_scale
             else
                 first_layer_scale;
-            number.* = scale * @sin(0.7 * float(index));
+            number.* = scale * @sin(0.7 * _f32(index));
         }
         pipe.upload(.params, params);
         return .{ .kit = kit, .rows = rows };
@@ -3832,7 +3834,7 @@ fn runRobotgpuActing(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -4101,7 +4103,7 @@ fn runRobotgpuRecordsIntoRing(
         on_device.stepDecision(physics_steps, clock);
     }
     const dispatches: u64 = dispatchesSoFar(&on_device) - dispatches_before;
-    const dispatches_per_decision: f32 = float(dispatches) / float(decision_count);
+    const dispatches_per_decision: f32 = _f32(dispatches) / _f32(decision_count);
     // THE TWO BOOKS, array for array.
     const segments_alike: bool = eql(u32, device_books.segments, twin_books.segments);
     const steps_alike: bool = eql(?u32, device_books.episode_steps, twin_books.episode_steps);
@@ -4219,7 +4221,7 @@ const LaneOutcome = struct {
 /// THE POLICY's CHOICE THE LANE CHECK GIVES world `world` for number `number` of its action at decision `decision`: a
 /// tracker's number of up to 0.3, different in every world, number and decision.
 fn lanePolicyChoice(world: u32, number: usize, decision: u32) f32 {
-    const phase: f32 = 0.7 * float(number + 1) + float(world) + 0.3 * float(decision);
+    const phase: f32 = 0.7 * _f32(number + 1) + _f32(world) + 0.3 * _f32(decision);
     return 0.3 * @sin(phase);
 }
 
@@ -4354,7 +4356,7 @@ fn runRobotgpuLane(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -4417,7 +4419,7 @@ fn runRobotgpuLane(
                 const policy_choice: f32 = lanePolicyChoice(world, number, decision);
                 const is_joint: bool = number < joint_numbers;
                 const command_before: f32 = if (is_joint) command_row[number] else 0;
-                const students_action: f32 = command_before + 0.2 * @sin(1.1 * float(number + 1) + float(world));
+                const students_action: f32 = command_before + 0.2 * @sin(1.1 * _f32(number + 1) + _f32(world));
                 choice.* = policy_choice;
                 correction.* = if (in_lane) students_action - policy_choice else 0;
             }
@@ -4703,7 +4705,7 @@ fn runRobotgpuTrainerOnDevice(
     defer gpa.free(sources);
     @memset(sources, null);
     for (sources[0..candidate_count], 0..) |*source, candidate| {
-        source.* = first_world + @as(u32, @intCast(candidate));
+        source.* = first_world + _u32(candidate);
     }
     try on_device.copyWorlds(gpa, sources);
     // THE TRAINER, on a kit pipe of the same device, with a normaliser of distinct numbers.
@@ -4715,7 +4717,7 @@ fn runRobotgpuTrainerOnDevice(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -5066,7 +5068,7 @@ fn runRobotgpuDeviceTeacherRound(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -5266,7 +5268,7 @@ fn runRobotgpuTrainerFedTwoWays(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -6129,7 +6131,7 @@ fn runRobotgpuTwoClips(gpa: Allocator) !TwoClipsOutcome {
     // Each bin's return its own, so a bin drawn from the wrong clip's mixture is drawn at the wrong rate - and the
     // mixtures refreshed from them, as a round refreshes them.
     for (fleet.bin_returns, 0..) |*bin_return, bin| {
-        bin_return.* = 0.3 * float(bin);
+        bin_return.* = 0.3 * _f32(bin);
     }
     fleet.refreshStartBins();
     const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
@@ -6348,7 +6350,7 @@ fn runRobotgpuCandidates(gpa: Allocator) !CandidatesOutcome {
 /// Exact in f32: below 2^24.
 fn sentinelAt(position: usize) f32 {
     const position_in_range: usize = position % 1_000_000;
-    return 7.0e6 + float(position_in_range);
+    return 7.0e6 + _f32(position_in_range);
 }
 
 /// THE BLOCKS OF WORLDS `first_world` TO `world_end` IN ARENA `arena` SET TO SENTINELS: every array's block of each of
@@ -6818,7 +6820,7 @@ fn runRobotgpuPlanActions(
     try placeTrackingStarts(gpa, &sim, starts, tables.poses, model.coordinate_count, still);
     var sources: [8]?u32 = @splat(null);
     for (sources[0..candidate_count], 0..) |*source, candidate| {
-        source.* = candidate_count + @as(u32, @intCast(candidate));
+        source.* = candidate_count + _u32(candidate);
     }
     try sim.copyWorlds(gpa, &sources);
     // THE KNOTS: every candidate's own, a different number at every knot and freedom, within half a radian.
@@ -6828,7 +6830,7 @@ fn runRobotgpuPlanActions(
     const knots: []f32 = try gpa.alloc(f32, candidate_count * knot_numbers);
     defer gpa.free(knots);
     for (knots, 0..) |*knot_number, at| {
-        knot_number.* = 0.5 * @sin(0.37 * float(at) + 0.11);
+        knot_number.* = 0.5 * @sin(0.37 * _f32(at) + 0.11);
     }
     var candidate: u32 = 0;
     while (candidate < candidate_count) : (candidate += 1) {
@@ -6854,8 +6856,8 @@ fn runRobotgpuPlanActions(
                 candidate_knots,
                 knot_count,
                 action_count,
-                float(horizon),
-                float(plan_decision),
+                _f32(horizon),
+                _f32(plan_decision),
                 expected_action,
             );
             var number: u32 = 0;
@@ -7083,11 +7085,11 @@ fn runRobotgpuReplan(
         const block_scores: []const f32 = planning.candidate_scores[first_candidate..][0..candidates_per_planner];
         var score_mean: f32 = 0;
         for (block_scores) |score| {
-            score_mean += score / float(candidates_per_planner);
+            score_mean += score / _f32(candidates_per_planner);
         }
         var squares_mean: f32 = 0;
         for (block_scores) |score| {
-            squares_mean += (score - score_mean) * (score - score_mean) / float(candidates_per_planner);
+            squares_mean += (score - score_mean) * (score - score_mean) / _f32(candidates_per_planner);
         }
         const scale: f32 = temperature * @sqrt(squares_mean);
         const best_score: f32 = planning.candidate_scores[best];
@@ -7669,7 +7671,7 @@ fn runRobotgpuPlannersInTheLoop(
         const number_in_action: usize = at % planning.action_count;
         const is_offset: bool = number_in_action < offset_count;
         if (is_offset) {
-            number.* += float(knot_index) * ramp_per_knot;
+            number.* += _f32(knot_index) * ramp_per_knot;
         }
     }
     var stream: Random.DefaultPrng = .init(13);
@@ -7689,7 +7691,7 @@ fn runRobotgpuPlannersInTheLoop(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -7868,8 +7870,8 @@ fn runRobotgpuPlannersInTheLoop(
             const recorded_action: []const f32 = record_block[feature_count..][0..action_count];
             const plan: []const f32 = planning.planOf(planner_index);
             const knot_count: u32 = planning.knot_count;
-            const horizon: f32 = float(plan_horizon);
-            const plan_decision: f32 = float(decisions_since_replan);
+            const horizon: f32 = _f32(plan_horizon);
+            const plan_decision: f32 = _f32(decisions_since_replan);
             robotgpu_host.planActionAt(plan, knot_count, action_count, horizon, plan_decision, expected_action);
             const next_plan_decision: f32 = plan_decision + 1;
             robotgpu_host.planActionAt(plan, knot_count, action_count, horizon, next_plan_decision, later_action);
@@ -8313,7 +8315,7 @@ fn runRobotgpuPlannersInTheLoop(
     if (trainer.candidate_recording) |recording| {
         const candidate_ring: z.robot_latent_kit.RecordRing = recording.ring;
         for (winners, 0..) |replan_winners, replan_index| {
-            const replan_decision: u32 = @as(u32, @intCast(replan_index)) * replan_interval;
+            const replan_decision: u32 = _u32(replan_index) * replan_interval;
             const lookahead_first_index: u64 = replan_index * lookahead_records;
             for (planner_worlds, replan_winners, 0..) |planner_world, winner, planner_index| {
                 const planner_env: usize = planner_world - first_world;
@@ -8560,7 +8562,7 @@ fn runCopyBetweenPipelines(kit_pipe: *z.Compute(zn_mlp), sim: *robotgpu_host.Sim
     // Numbers no buffer holds by chance, uploaded to the kit's parameters.
     var numbers: [64]f32 = undefined;
     for (&numbers, 0..) |*number, index| {
-        number.* = 0.25 * float(index) - 3.5;
+        number.* = 0.25 * _f32(index) - 3.5;
     }
     kit_pipe.uploadAt(.params, 0, &numbers);
     // The copy, from the kit's field into the simulator's, on their shared queue.
@@ -8621,7 +8623,7 @@ fn runActingOnTheDevice(
     const params: []f32 = try gpa.alloc(f32, layout.params_floats);
     defer gpa.free(params);
     for (params, 0..) |*number, index| {
-        number.* = 0.02 * @sin(0.7 * float(index));
+        number.* = 0.02 * @sin(0.7 * _f32(index));
     }
     kit_pipe.upload(.params, params);
     const width: u32 = goal_width + features;
@@ -8631,7 +8633,7 @@ fn runActingOnTheDevice(
     @memset(inputs, 0);
     for (0..world_count) |row| {
         for (inputs[row * input_stride ..][0..width], 0..) |*number, column| {
-            number.* = @cos(0.3 * float(row * width + column));
+            number.* = @cos(0.3 * _f32(row * width + column));
         }
     }
     const inputs_at: u32 = sim.layout.world_f.policy_inputs.at(0, 0);
@@ -9825,7 +9827,7 @@ fn readFitNumbers(gpa: Allocator, network: *FitNetwork, out: []f32) !u32 {
 /// The page's grid and its starting curve: 512 samples over [-1, 1], two periods of a sine.
 fn fillFitGrid(inputs: *[fit_rows]f32, targets: *[fit_rows]f32) void {
     for (inputs, targets, 0..) |*input, *target, sample_index| {
-        input.* = -1.0 + 2.0 * float(sample_index) / float(fit_rows - 1);
+        input.* = -1.0 + 2.0 * _f32(sample_index) / _f32(fit_rows - 1);
         target.* = 0.8 * sinTurns(input.*);
     }
 }
@@ -10028,7 +10030,7 @@ fn lineFlowRowsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp), sorted_flag: u32) ![
     layout.requireFitsKit(zn_mlp);
     var table: [line_flow_knots]f32 = undefined;
     for (&table, 0..) |*knot, knot_index| {
-        const centred: f32 = 2.0 * float(knot_index) / float(line_flow_knots - 1) - 1.0;
+        const centred: f32 = 2.0 * _f32(knot_index) / _f32(line_flow_knots - 1) - 1.0;
         knot.* = centred * centred * centred + 0.5 * centred;
     }
     pipe.uploadAt(.acts, table_at, &table);
@@ -11735,7 +11737,7 @@ fn expectTrainerOnDevice(candidate_count: u32) !void {
         print("vk-host-test: robotgpu trainer on the device: {d} pushes at {d:.3} m/s, {d} watched pushes ended, " ++
             "{d} come back from, {d} returns\n", .{
             host.pushes,
-            host.push_speed_sum / float64(@max(host.pushes, 1)),
+            host.push_speed_sum / _f64(@max(host.pushes, 1)),
             host.watched_pushes_settled,
             host.watched_pushes_came_back,
             host.returns,
@@ -11947,8 +11949,8 @@ test "robotgpu training smoke: on the device path, the world model learns - its 
     }
     if (test_options.long_checks) {
         print("vk-host-test: robotgpu training smoke: second half's loss {d:.4} against the control's {d:.4}\n", .{
-            trainer_sum / float(smoke_rounds - second_half_first),
-            control_sum / float(smoke_rounds - second_half_first),
+            trainer_sum / _f32(smoke_rounds - second_half_first),
+            control_sum / _f32(smoke_rounds - second_half_first),
         });
     }
     try expect(trainer_sum < control_sum);
@@ -12487,7 +12489,7 @@ test "a later round's candidate drawn about the last mean: at the round's share 
     var mean: [plan_numbers]f32 = undefined;
     for (&mean, 0..) |*number, at| {
         const is_offset: bool = at % action_count < offset_count;
-        number.* = if (is_offset) -2.8 + 0.4 * float(at) else 0.4;
+        number.* = if (is_offset) -2.8 + 0.4 * _f32(at) else 0.4;
     }
     var stream: Random.DefaultPrng = .init(5);
     const random: Random = stream.random();
@@ -13880,7 +13882,7 @@ fn runRobotgpuPlannersByTrouble(
             const before_array: @FieldType(robotgpu.WorldStateLayout, "previous_loss_fraction") =
                 arrays.previous_loss_fraction;
             for (fractions_now, fractions_before, 0..) |*now, *before, character| {
-                const world: u32 = first_world + @as(u32, @intCast(character));
+                const world: u32 = first_world + _u32(character);
                 var number: [1]f32 = undefined;
                 try readWorldFloats(gpa, &on_device, fraction_array.at(world, 0), &number);
                 now.* = number[0];
@@ -13893,7 +13895,7 @@ fn runRobotgpuPlannersByTrouble(
             const gap_array: @FieldType(robotgpu.WorldStateLayout, "return_gaps") = arrays.return_gaps;
             const plan_discount: f32 = on_device.pipe.params.options.plan_discount;
             for (readings, fractions_now, fractions_before, 0..) |*reading, now, before, character| {
-                const world: u32 = first_world + @as(u32, @intCast(character));
+                const world: u32 = first_world + _u32(character);
                 var steps_left: [1]u32 = undefined;
                 try readWorldIntegers(gpa, &on_device, integer_arrays.aftermath_steps_left.at(world, 0), &steps_left);
                 var since_loss: [1]u32 = undefined;
@@ -13955,7 +13957,7 @@ fn runRobotgpuPlannersByTrouble(
         var window_sorted: [3]f32 = undefined;
         @memcpy(window_sorted[0..window.len], window);
         sortSlice(f32, window_sorted[0..window.len], {}, std.sort.asc(f32));
-        const below_half: usize = @trunc(0.5 * float(window.len));
+        const below_half: usize = @trunc(0.5 * _f32(window.len));
         const top_count: usize = @max(1, window.len - below_half);
         const threshold: f32 = window_sorted[window.len - top_count];
         for (planning.planners(), 0..) |_, planner_index| {
@@ -14078,7 +14080,7 @@ fn runRobotgpuPlannersByTrouble(
     for (0..hand_worlds.len) |planner_index| {
         for (0..4) |in_block| {
             const knots: []f32 = by_mean.candidateKnots(by_mean.firstCandidateOf(planner_index) + in_block);
-            @memset(knots, float(planner_index) + float(in_block) / 4);
+            @memset(knots, _f32(planner_index) + _f32(in_block) / 4);
         }
         by_mean.meanPlan(planner_index);
     }
@@ -14102,7 +14104,7 @@ fn runRobotgpuPlannersByTrouble(
         for (scores, 0..) |score, in_block| {
             const weight: f32 = @exp((score - best_score) / scale);
             weight_sum += weight;
-            weighted_knot += weight * (float(planner_index) + float(in_block) / 4);
+            weighted_knot += weight * (_f32(planner_index) + _f32(in_block) / 4);
             weighted_score += weight * score;
         }
         const expected_number: f32 = weighted_knot / weight_sum;

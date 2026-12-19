@@ -21,10 +21,12 @@ const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui_real;
 
 const Color = zm.Color;
+const _u64 = zm._u64;
+const _u8 = zm._u8;
 
 const Bg: Color = .{ .r = 15, .g = 23, .b = 42, .a = 255 };
 const White: Color = .{ .r = 241, .g = 245, .b = 249, .a = 255 };
@@ -59,13 +61,13 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 /// from its index, so the same row always shows the same data
 /// across frames.
 fn formatCell(row: usize, col: usize) CellText {
-    var prng: Random.DefaultPrng = .init(@as(u64, @intCast(row * 37 + 11)));
+    var prng: Random.DefaultPrng = .init(_u64(row * 37 + 11));
     const r: Random = prng.random();
     return switch (col) {
         0 => blk: {
-            const a: u8 = 'A' + @as(u8, @intCast(row % 26));
-            const b: u8 = 'A' + @as(u8, @intCast((row * 7) % 26));
-            const c: u8 = 'A' + @as(u8, @intCast((row * 13) % 26));
+            const a: u8 = 'A' + _u8(row % 26);
+            const b: u8 = 'A' + _u8((row * 7) % 26);
+            const c: u8 = 'A' + _u8((row * 13) % 26);
             break :blk .print("{c}{c}{c}", .{ a, b, c });
         },
         1 => .print("${d:.2}", .{r.float(f32) * 500 + 10}),
@@ -97,8 +99,8 @@ fn update(f: *z.Frame, s: *State) void {
     const u: ui.Ui = s.ui_host.begin(f);
     defer s.ui_host.render(f);
 
-    const screen_w: f32 = float(f.window.screen_width);
-    const screen_h: f32 = float(f.window.screen_height);
+    const screen_w: f32 = _f32(f.window.screen_width);
+    const screen_h: f32 = _f32(f.window.screen_height);
 
     // Header strip at the top tells the user which columns are
     // which.  Drawn directly via the GL text path so it's not
@@ -161,7 +163,7 @@ fn update(f: *z.Frame, s: *State) void {
                 var col: usize = 0;
                 while (col < n_cols) : (col += 1) {
                     if (col > 0) {
-                        u.sameLine(.{ .offset_x = float(col) * col_w });
+                        u.sameLine(.{ .offset_x = _f32(col) * col_w });
                     }
                     const txt: CellText = formatCell(row, col);
                     u.textColored(cellColor(col, txt.slice()), "{s}", .{txt.slice()});

@@ -3576,15 +3576,15 @@ fn paintChain(f: *z.Frame, s: *State) void {
         const color: Color = level_colors[level];
         z.beginTextureMode(f.gl, targetOf(s.chain, view, size), shade(color, 0.55));
         const squares: u32 = @min(size, 8);
-        const square: f32 = float(size) / float(squares);
+        const square: f32 = _f32(size) / _f32(squares);
         for (0..squares) |row| {
             for (0..squares) |column| {
                 if ((row + column) % 2 != 0) {
                     continue;
                 }
                 const square_rect: z.Rectangle = .{
-                    .x = float(column) * square,
-                    .y = float(row) * square,
+                    .x = _f32(column) * square,
+                    .y = _f32(row) * square,
                     .width = square,
                     .height = square,
                 };
@@ -3592,8 +3592,8 @@ fn paintChain(f: *z.Frame, s: *State) void {
             }
         }
         if (size &gt;= 32) {
-            const label_size: f32 = float(size) * 0.4;
-            const label_position: [2]f32 = .{ float(size) * 0.32, float(size) * 0.28 };
+            const label_size: f32 = _f32(size) * 0.4;
+            const label_position: [2]f32 = .{ _f32(size) * 0.32, _f32(size) * 0.28 };
             f.gl.textf(label_position, "{d}", .{level}, .{ .size = label_size, .color = text_color, .font = &amp;s.font });
         }
         z.endTextureMode(f.gl);

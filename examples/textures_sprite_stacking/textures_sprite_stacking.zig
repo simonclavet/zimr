@@ -10,7 +10,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const pi = zm.pi;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 const Vec = zm.Vec;
@@ -80,8 +80,8 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, c.black);
 
     z.beginMode3D(f.gl, cam3d);
-    const count_f: f32 = float(stack_count);
-    const aspect: f32 = (float(s.tex.height) / count_f) / float(s.tex.width); // sliceH/sliceW
+    const count_f: f32 = _f32(stack_count);
+    const aspect: f32 = (_f32(s.tex.height) / count_f) / _f32(s.tex.width); // sliceH/sliceW
     const slice_depth: f32 = slice_width * aspect; // extent along the up axis (world Z)
     const sep: f32 = s.separation * 0.01; // slider units -> world Y per slice
     const right = [3]f32{ 1, 0, 0 }; // quad lies flat in the XZ plane...
@@ -93,7 +93,7 @@ fn update(f: *z.Frame, s: *State) void {
     var idx: u32 = stack_count;
     while (idx > 0) {
         idx -= 1;
-        const fi: f32 = float(idx);
+        const fi: f32 = _f32(idx);
         const y: f32 = (count_f * 0.5 - fi) * sep; // slice 0 at top -> model upright
         const pos: Vec = vec(0, y, 0);
         const v0: f32 = fi / count_f;

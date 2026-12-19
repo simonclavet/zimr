@@ -18,7 +18,7 @@
 //! flow (no early-return; count is an exact multiple of wg_size).
 const k = @import("kompute");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 
 pub const config = k.Config{ .max = 1024, .workgroup = 256 };
 
@@ -88,9 +88,9 @@ test "shared_rotate CPU oracle: diag buffers" {
         const gid: u32 = @intCast(gi);
         const base: u32 = (gid / wg_size) * wg_size;
         const lid: u32 = gid % wg_size;
-        try std.testing.expectEqual(float(lid), g.B.out_localid[gi]);
-        try std.testing.expectEqual(float(gid), g.B.out_self[gi]);
-        const want_rot: f32 = float(base + ((lid + 1) % wg_size));
+        try std.testing.expectEqual(_f32(lid), g.B.out_localid[gi]);
+        try std.testing.expectEqual(_f32(gid), g.B.out_self[gi]);
+        const want_rot: f32 = _f32(base + ((lid + 1) % wg_size));
         try std.testing.expectEqual(want_rot, g.B.out_rotate[gi]);
     }
 }

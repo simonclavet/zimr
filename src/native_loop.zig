@@ -33,7 +33,7 @@ const native_input = @import("native_input.zig");
 const contract = @import("platform/contract.zig");
 const console = @import("platform/console.zig");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const native_os = @import("native_os.zig");
 const vulkan_host = @import("wgpu_vulkan.zig");
 const FramePacer = @import("FramePacer.zig");
@@ -580,8 +580,8 @@ pub fn releasePointerLock() void {
 pub fn size() contract.Size {
     const scale: f32 = window.scale();
     return .{
-        .width = float(window.client_width) / scale,
-        .height = float(window.client_height) / scale,
+        .width = _f32(window.client_width) / scale,
+        .height = _f32(window.client_height) / scale,
         .scale = scale,
     };
 }
@@ -916,7 +916,7 @@ pub const script = struct {
         /// Draws frames, each at its time on the script's clock.
         fn drawFrames(session: *Session, frame_count: u32) void {
             for (0..frame_count) |_| {
-                const frame_ms: f64 = start_milliseconds + float(session.outcome.frame_count) * frame_milliseconds;
+                const frame_ms: f64 = start_milliseconds + _f32(session.outcome.frame_count) * frame_milliseconds;
                 if (!session.loop.draw_frame(session.update, session.receive_event, frame_ms)) {
                     session.is_stopped = true;
                     return;
@@ -1139,13 +1139,13 @@ fn knowMonitor(handle: *anyopaque, display_paths: *const DisplayPaths) KnownMoni
     var dpi_x: win32.UINT = 96;
     var dpi_y: win32.UINT = 96;
     _ = win32.GetDpiForMonitor(handle, win32.MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y);
-    const scale: f32 = float(dpi_x) / 96.0;
+    const scale: f32 = _f32(dpi_x) / 96.0;
     const device_name: []const u16 = sliceTo(&info.szDevice, 0);
     const path: ?*const DisplayPath = display_paths.find(device_name);
     var refresh_hz: f32 = 0;
     if (path) |display_path| {
         if (display_path.refresh_denominator != 0) {
-            refresh_hz = float(display_path.refresh_numerator) / float(display_path.refresh_denominator);
+            refresh_hz = _f32(display_path.refresh_numerator) / _f32(display_path.refresh_denominator);
         }
     }
     if (refresh_hz == 0) {
@@ -1153,15 +1153,15 @@ fn knowMonitor(handle: *anyopaque, display_paths: *const DisplayPaths) KnownMoni
         mode.dmSize = @sizeOf(win32.DEVMODEW);
         const device_name_z: [*:0]const u16 = @ptrCast(&info.szDevice);
         if (win32.EnumDisplaySettingsW(device_name_z, win32.ENUM_CURRENT_SETTINGS, &mode) != 0) {
-            refresh_hz = float(mode.dmDisplayFrequency);
+            refresh_hz = _f32(mode.dmDisplayFrequency);
         }
     }
     const rect: win32.RECT = info.rcMonitor;
     var described: contract.Monitor = .{
-        .x = float(rect.left) / scale,
-        .y = float(rect.top) / scale,
-        .width = float(rect.right - rect.left) / scale,
-        .height = float(rect.bottom - rect.top) / scale,
+        .x = _f32(rect.left) / scale,
+        .y = _f32(rect.top) / scale,
+        .width = _f32(rect.right - rect.left) / scale,
+        .height = _f32(rect.bottom - rect.top) / scale,
         .scale = scale,
         .refresh_hz = refresh_hz,
         .is_primary = info.dwFlags & win32.MONITORINFOF_PRIMARY != 0,
@@ -1273,7 +1273,7 @@ pub fn setWindowPosition(monitor_index: u32, x: f32, y: f32) void {
         return;
     }
     const target: KnownMonitor = known[monitor_index];
-    const target_scale: f32 = float(target.dpi) / 96.0;
+    const target_scale: f32 = _f32(target.dpi) / 96.0;
     const offset_x: i32 = @round(x * target_scale);
     const offset_y: i32 = @round(y * target_scale);
     window.moveClientTo(target.physical_left + offset_x, target.physical_top + offset_y, target.dpi);
@@ -1685,7 +1685,7 @@ pub const headless = struct {
     /// the screen's size.
     pub fn start(width: u32, height: u32) Allocator.Error!void {
         try vulkan_host.startHeadlessWithScreen(width, height);
-        headless_platform.setSize(float(width), float(height));
+        headless_platform.setSize(_f32(width), _f32(height));
         // Saved values kept as files in the folder the run names, from before the app's init - which may read them.
         var folder_buffer: [512]u8 = undefined;
         if (native_os.environmentVariable("ZIMR_VALUES_DIR", &folder_buffer)) |values_folder| {

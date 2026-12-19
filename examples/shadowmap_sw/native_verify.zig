@@ -18,7 +18,7 @@ const scene = @import("scene.zig");
 const bunny_proxy = @import("bunny_proxy");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const sm_res: usize = 8;
 const img_w: usize = 8;
@@ -31,7 +31,7 @@ const baked: scene.CornerBake(sm_res, img_w, img_h) = blk: {
 };
 
 fn luminance(c0: u8, c1: u8, c2: u8) f32 {
-    return 0.299 * float(c0) + 0.587 * float(c1) + 0.114 * float(c2);
+    return 0.299 * _f32(c0) + 0.587 * _f32(c1) + 0.114 * _f32(c2);
 }
 
 pub fn main(init: std.process.Init) !void {

@@ -42,11 +42,11 @@ const zn = @import("zn");
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const panicf = zm.panicf;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const Vec = zm.Vec;
 const ceilPowerOfTwo = zm.ceilPowerOfTwo;
 const f32x4 = zm.f32x4;
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
 const pi = zm.pi;
 const atan2Rad = zm.atan2Rad;
@@ -58,6 +58,11 @@ const subChecked = zm.subChecked;
 const vec = zm.vec;
 const Quat = zm.Quat;
 const splat = zm.splat;
+const _i32 = zm._i32;
+const _i64 = zm._i64;
+const _u32 = zm._u32;
+const _u8 = zm._u8;
+const _usize = zm._usize;
 
 /// The render-side types (`Mesh`, `Color`, ...) the loaders hand back.
 /// Re-exported so out-of-module consumers (e.g. the `mesh_bake` build
@@ -1521,7 +1526,7 @@ pub const jpeg = struct {
                     while (j < count) : (j += 1) {
                         const c: u32 = code + j;
                         const shift: u5 = fast_bits - @as(u5, @intCast(length));
-                        const first: usize = @as(usize, @intCast(c)) << shift;
+                        const first: usize = _usize(c) << shift;
                         const span: usize = @as(usize, 1) << shift;
                         for (first..first + span) |fi| {
                             out.fast[fi] = symbols[sym_idx + j];
@@ -1645,7 +1650,7 @@ pub const jpeg = struct {
             if (v < threshold) {
                 // Negative branch - extend with leading 1s and the +1 offset
                 const offset: i32 = (@as(i32, -1) << @intCast(s)) + 1;
-                return @as(i32, @intCast(v)) + offset;
+                return _i32(v) + offset;
             }
             return @intCast(v);
         }
@@ -1665,7 +1670,7 @@ pub const jpeg = struct {
             // i64) can't be <= -1, so we correctly fall through.
             if (@as(i64, code) <= t.maxcode[len]) {
                 // Found it - symbol index is valptr[length] + (code - mincode[length])
-                const idx: usize = t.valptr[len] + @as(usize, @intCast(code - t.mincode[len]));
+                const idx: usize = t.valptr[len] + _usize(code - t.mincode[len]);
                 return t.symbols[idx];
             }
         }
@@ -3508,7 +3513,7 @@ pub const truetype = struct {
 
     pub fn scaleForPixelHeight(tt: *const TrueType, height: f32) f32 {
         const vm: VerticalMetrics = tt.verticalMetrics();
-        const fheight: f32 = float(vm.ascent - vm.descent);
+        const fheight: f32 = _f32(vm.ascent - vm.descent);
         return height / fheight;
     }
 
@@ -3978,20 +3983,20 @@ pub const truetype = struct {
                     }
                 }
                 if ((flags & (1 << 3)) != 0) { // WE_HAVE_A_SCALE
-                    mtx[0] = float(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[0] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
                     mtx[1] = 0;
                     mtx[2] = 0;
                     mtx[3] = mtx[0];
                 } else if ((flags & (1 << 6)) != 0) { // WE_HAVE_AN_X_AND_YSCALE
-                    mtx[0] = float(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[0] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
                     mtx[1] = 0;
                     mtx[2] = 0;
-                    mtx[3] = float(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[3] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
                 } else if ((flags & (1 << 7)) != 0) { // WE_HAVE_A_TWO_BY_TWO
-                    mtx[0] = float(readCursor(i16, bytes, &comp)) / 16384.0;
-                    mtx[1] = float(readCursor(i16, bytes, &comp)) / 16384.0;
-                    mtx[2] = float(readCursor(i16, bytes, &comp)) / 16384.0;
-                    mtx[3] = float(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[0] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[1] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[2] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
+                    mtx[3] = _f32(readCursor(i16, bytes, &comp)) / 16384.0;
                 }
 
                 // Find transformation scales.
@@ -4005,14 +4010,14 @@ pub const truetype = struct {
                     // Transform vertices.
                     for (comp_verts) |*v| {
                         {
-                            const x: f32 = float(v.x);
-                            const y: f32 = float(v.y);
+                            const x: f32 = _f32(v.x);
+                            const y: f32 = _f32(v.y);
                             v.x = @trunc(m * (mtx[0] * x + mtx[2] * y + mtx[4]));
                             v.y = @trunc(n * (mtx[1] * x + mtx[3] * y + mtx[5]));
                         }
                         {
-                            const x: f32 = float(v.cx);
-                            const y: f32 = float(v.cy);
+                            const x: f32 = _f32(v.cx);
+                            const y: f32 = _f32(v.cy);
                             v.cx = @trunc(m * (mtx[0] * x + mtx[2] * y + mtx[4]));
                             v.cy = @trunc(n * (mtx[1] * x + mtx[3] * y + mtx[5]));
                         }
@@ -4072,10 +4077,10 @@ pub const truetype = struct {
         };
         return .{
             // move to integral bboxes (treating pixels as little squares, what pixels get touched)?
-            .x0 = @floor(float(box.x0) * scale_x + shift_x),
-            .y0 = @floor(float(-box.y1) * scale_y + shift_y),
-            .x1 = @ceil(float(box.x1) * scale_x + shift_x),
-            .y1 = @ceil(float(-box.y0) * scale_y + shift_y),
+            .x0 = @floor(_f32(box.x0) * scale_x + shift_x),
+            .y0 = @floor(_f32(-box.y1) * scale_y + shift_y),
+            .x1 = @ceil(_f32(box.x1) * scale_x + shift_x),
+            .y1 = @ceil(_f32(-box.y0) * scale_y + shift_y),
         };
     }
 
@@ -4478,14 +4483,14 @@ pub const truetype = struct {
         const scanline2: []f32 = scanline_buffer[result.w..][0 .. result.w + 1];
 
         var y: i32 = off_y;
-        edges[edges.len - 1].y0 = @floatFromInt((off_y + @as(i32, @intCast(result.h))) + 1);
+        edges[edges.len - 1].y0 = @floatFromInt((off_y + _i32(result.h)) + 1);
 
         var j: u32 = 0;
         var e: u32 = 0;
         while (j < result.h) {
             // find center of pixel for this scanline
-            const scan_y_top: f32 = float(y);
-            const scan_y_bottom: f32 = float(y + 1);
+            const scan_y_top: f32 = _f32(y);
+            const scan_y_bottom: f32 = _f32(y + 1);
             var step: *?*ActiveEdge = &active;
 
             @memset(scanline, 0);
@@ -4604,7 +4609,7 @@ pub const truetype = struct {
         z.* = .{
             .fdx = dxdy,
             .fdy = if (dxdy != 0.0) (1.0 / dxdy) else 0.0,
-            .fx = (e.x0 + dxdy * (start_point - e.y0)) - float(off_x),
+            .fx = (e.x0 + dxdy * (start_point - e.y0)) - _f32(off_x),
             .direction = if (e.invert) 1.0 else -1.0,
             .sy = e.y0,
             .ey = e.y1,
@@ -4635,7 +4640,7 @@ pub const truetype = struct {
 
             if (e.fdx == 0) {
                 const x0 = e.fx;
-                if (x0 < float(len)) {
+                if (x0 < _f32(len)) {
                     if (x0 >= 0) {
                         handleClippedEdge(scanline, @trunc(x0), e, x0, y_top, x0, y_bottom);
                         handleClippedEdge(scanline_fill, @trunc(x0 + 1), e, x0, y_top, x0, y_bottom);
@@ -4681,7 +4686,7 @@ pub const truetype = struct {
                 };
 
                 if (x_top >= 0 and x_bottom >= 0 and
-                    x_top < float(len) and x_bottom < float(len))
+                    x_top < _f32(len) and x_bottom < _f32(len))
                 {
                     // from here on, we don't have to range check x values
 
@@ -4715,8 +4720,8 @@ pub const truetype = struct {
 
                         const x1: u32 = @trunc(x_top);
                         const x2: u32 = @trunc(x_bottom);
-                        const x1p1f: f32 = float(x1 + 1);
-                        const x2f: f32 = float(x2);
+                        const x1p1f: f32 = _f32(x1 + 1);
+                        const x2f: f32 = _f32(x2);
                         // compute intersection with y axis at x1+1
                         var y_crossing: f32 = y_top + dy * (x1p1f - x0);
 
@@ -4823,8 +4828,8 @@ pub const truetype = struct {
 
                         // rename variables to clearly-defined pairs
                         const y0: f32 = y_top;
-                        const x1: f32 = float(x);
-                        const x2: f32 = float(x + 1);
+                        const x1: f32 = _f32(x);
+                        const x2: f32 = _f32(x + 1);
                         const x3: f32 = xb;
                         const y3: f32 = y_bottom;
 
@@ -4898,7 +4903,7 @@ pub const truetype = struct {
             y1 = e.ey;
         }
 
-        const xf: f32 = float(x);
+        const xf: f32 = _f32(x);
 
         if (x0 == xf) {
             assertf(x1 <= xf + 1, @src(), "truetype: a clipped edge reaching {d}, past its pixel at {d}", .{ x1, xf });
@@ -5901,7 +5906,7 @@ pub const truetype = struct {
 
                     // push immediate
                     const f: f32 = if (b0 == 255)
-                        @floatFromInt(@as(i32, @intCast(b.get32() / 0x10000)))
+                        @floatFromInt(_i32(b.get32() / 0x10000))
                     else blk: {
                         b.cursor -= 1;
                         break :blk @floatFromInt(@as(i16, @truncate(@as(i32, @bitCast(b.cffInt())))));
@@ -7372,12 +7377,12 @@ pub const audio = struct {
                 8 => blk: {
                     // 8-bit WAV is unsigned with bias 128 (per RIFF spec).
                     const raw: u8 = slice[0];
-                    const centered: f32 = float(@as(i16, raw) - 128);
+                    const centered: f32 = _f32(@as(i16, raw) - 128);
                     break :blk centered / 128.0;
                 },
                 16 => blk: {
                     const raw: i16 = std_mod.mem.readInt(i16, slice[0..2], .little);
-                    break :blk float(raw) / 32768.0;
+                    break :blk _f32(raw) / 32768.0;
                 },
                 32 => blk: {
                     if (wave.format_tag == .ieee_float) {
@@ -7386,7 +7391,7 @@ pub const audio = struct {
                         break :blk f;
                     }
                     const raw: i32 = std_mod.mem.readInt(i32, slice[0..4], .little);
-                    break :blk float(raw) / 2147483648.0;
+                    break :blk _f32(raw) / 2147483648.0;
                 },
                 else => 0.0,
             };
@@ -7426,11 +7431,11 @@ pub const audio = struct {
 
             // For each output frame `o`, compute the equivalent input
             // frame position (fractional), lerp between floor and ceil.
-            const ratio: f64 = float64(sr_in) / float64(sr_out);
+            const ratio: f64 = _f64(sr_in) / _f64(sr_out);
             for (0..out_frames) |o| {
-                const src_pos: f64 = float64(o) * ratio;
+                const src_pos: f64 = _f64(o) * ratio;
                 const idx0: usize = @trunc(src_pos);
-                const frac: f32 = @floatCast(src_pos - float64(idx0));
+                const frac: f32 = @floatCast(src_pos - _f64(idx0));
                 const idx1: usize = if (idx0 + 1 < in_frames) idx0 + 1 else idx0;
                 for (0..channels) |c| {
                     const a: f32 = samples[idx0 * channels + c];
@@ -8095,7 +8100,7 @@ pub const audio = struct {
             var last_page: ?Page = null;
             while (page_offset < sample_ogg.len) {
                 const page: Page = try readPage(sample_ogg[page_offset..]);
-                try std_mod.testing.expectEqual(@as(u32, @intCast(page_count)), page.sequence_number);
+                try std_mod.testing.expectEqual(_u32(page_count), page.sequence_number);
                 page_offset += page.byte_count;
                 page_count += 1;
                 last_page = page;
@@ -8382,7 +8387,7 @@ pub const audio = struct {
             // call to a library's `exp2`, which a page's WebAssembly has none of.
             const biased_exponent: u64 = @intCast(exponent - 788 + 1023);
             const power_of_two: f64 = @bitCast(biased_exponent << 52);
-            const magnitude: f64 = float64(mantissa) * power_of_two;
+            const magnitude: f64 = _f64(mantissa) * power_of_two;
             const value: f64 = if (is_negative) -magnitude else magnitude;
             return @floatCast(value);
         }
@@ -8691,7 +8696,7 @@ pub const audio = struct {
                         (entry_index / lattice_divisor) % multiplicand_count
                     else
                         entry_index * dimensions + dimension;
-                    const multiplicand: f32 = float(multiplicands[@intCast(multiplicand_index)]);
+                    const multiplicand: f32 = _f32(multiplicands[@intCast(multiplicand_index)]);
                     const value: f32 = multiplicand * step + minimum + previous_value;
                     vectors[entry_index * dimensions + dimension] = value;
                     if (is_cumulative) {
@@ -9302,7 +9307,7 @@ pub const audio = struct {
             @setEvalBranchQuota(10_000);
             var table: [256]f32 = undefined;
             for (&table, 0..) |*amplitude, step| {
-                const decibels: f64 = (float64(step) - 255) * 35.0 / 64.0;
+                const decibels: f64 = (_f64(step) - 255) * 35.0 / 64.0;
                 amplitude.* = @floatCast(@exp(decibels / 20.0 * @log(10.0)));
             }
             break :blk table;
@@ -9363,7 +9368,7 @@ pub const audio = struct {
         ) i32 {
             const rise: i32 = y1 - y0;
             const run: i32 = x1 - x0;
-            const offset: i32 = @divTrunc(@as(i32, @intCast(@abs(rise))) * (x - x0), run);
+            const offset: i32 = @divTrunc(_i32(@abs(rise)) * (x - x0), run);
             return if (rise < 0) y0 - offset else y0 + offset;
         }
 
@@ -9436,7 +9441,7 @@ pub const audio = struct {
             const run: i32 = x1 - x0;
             const base: i32 = @divTrunc(rise, run);
             const step_with_error: i32 = if (rise < 0) base - 1 else base + 1;
-            const remainder: i32 = @as(i32, @intCast(@abs(rise))) - @as(i32, @intCast(@abs(base))) * run;
+            const remainder: i32 = _i32(@abs(rise)) - _i32(@abs(base)) * run;
             const curve_end: i32 = @intCast(curve.len);
             var height: i32 = y0;
             var error_sum: i32 = 0;
@@ -9498,7 +9503,7 @@ pub const audio = struct {
         fn fillWindowSlope(slope: []f32) void {
             const slope_length: f64 = @floatFromInt(slope.len);
             for (slope, 0..) |*value, index| {
-                const inner_sine: f64 = @sin(std_mod.math.pi / 2.0 * (float64(index) + 0.5) / slope_length);
+                const inner_sine: f64 = @sin(std_mod.math.pi / 2.0 * (_f64(index) + 0.5) / slope_length);
                 value.* = @floatCast(@sin(std_mod.math.pi / 2.0 * inner_sine * inner_sine));
             }
         }
@@ -10359,7 +10364,7 @@ pub const audio = struct {
                         continue;
                     }
                     const decoded: u32 = decoder.decode(&bits) orelse return error.TestUnexpectedResult;
-                    try std_mod.testing.expectEqual(@as(u32, @intCast(entry)), decoded);
+                    try std_mod.testing.expectEqual(_u32(entry), decoded);
                 }
                 try std_mod.testing.expect(!bits.is_past_end);
             }
@@ -10726,8 +10731,8 @@ pub const audio = struct {
                 try std_mod.testing.expectEqual(@as(usize, 1), mapping.coupling_steps.len);
                 try std_mod.testing.expectEqual(@as(u8, 0), mapping.coupling_steps[0].magnitude_channel);
                 try std_mod.testing.expectEqual(@as(u8, 1), mapping.coupling_steps[0].angle_channel);
-                try std_mod.testing.expectEqual(@as(u8, @intCast(mapping_index)), mapping.submaps[0].floor);
-                try std_mod.testing.expectEqual(@as(u8, @intCast(mapping_index)), mapping.submaps[0].residue);
+                try std_mod.testing.expectEqual(_u8(mapping_index), mapping.submaps[0].floor);
+                try std_mod.testing.expectEqual(_u8(mapping_index), mapping.submaps[0].residue);
             }
             try std_mod.testing.expectEqual(@as(usize, 2), setup.modes.len);
             try std_mod.testing.expect(!setup.modes[0].is_long_block and setup.modes[1].is_long_block);
@@ -13522,7 +13527,7 @@ pub const obj = struct {
         }
         const raw: i64 = try parseInt(i64, tok, 10);
         if (raw < 0) {
-            const from_end: i64 = @as(i64, @intCast(pool_count)) + raw;
+            const from_end: i64 = _i64(pool_count) + raw;
             if (from_end < 0) {
                 return error.BadIndex;
             }
@@ -14113,9 +14118,9 @@ pub const fbx = struct {
             return switch (self) {
                 .f32_ => |v| v,
                 .f64_ => |v| v,
-                .i16_ => |v| float64(v),
-                .i32_ => |v| float64(v),
-                .i64_ => |v| float64(v),
+                .i16_ => |v| _f64(v),
+                .i32_ => |v| _f64(v),
+                .i64_ => |v| _f64(v),
                 else => null,
             };
         }
@@ -15070,7 +15075,7 @@ pub const fbx = struct {
     pub const ktime_per_second: i64 = 46186158000;
 
     pub fn secondsFromKtime(t: i64) f64 {
-        return float64(t) / float64(ktime_per_second);
+        return _f64(t) / _f64(ktime_per_second);
     }
 
     /// Key interpolation, from the low bits of `KeyAttrFlags` (ufbx.c:14061).
@@ -15184,12 +15189,12 @@ pub const fbx = struct {
             }
 
             // Binary search for the first key strictly after `time`.
-            const t_k: f64 = time * float64(ktime_per_second);
+            const t_k: f64 = time * _f64(ktime_per_second);
             var lo: usize = 0;
             var hi: usize = self.keyCount();
             while (lo < hi) {
                 const mid: usize = lo + (hi - lo) / 2;
-                if (float64(self.timeAt(mid)) <= t_k) {
+                if (_f64(self.timeAt(mid)) <= t_k) {
                     lo = mid + 1;
                 } else {
                     hi = mid;
@@ -15203,8 +15208,8 @@ pub const fbx = struct {
             }
 
             const i: usize = lo - 1;
-            const t0: f64 = float64(self.timeAt(i));
-            const t1: f64 = float64(self.timeAt(lo));
+            const t0: f64 = _f64(self.timeAt(i));
+            const t1: f64 = _f64(self.timeAt(lo));
             const y0: f64 = self.valueAt(i);
             const y1: f64 = self.valueAt(lo);
             if (t_k == t0) {
@@ -15245,16 +15250,16 @@ pub const fbx = struct {
                 return 0;
             }
             if (i == 0) {
-                const dt: f64 = float64(self.timeAt(1) - self.timeAt(0));
+                const dt: f64 = _f64(self.timeAt(1) - self.timeAt(0));
                 return if (dt > 0) (self.valueAt(1) - self.valueAt(0)) / dt else 0;
             }
             if (i + 1 >= n) {
-                const dt: f64 = float64(self.timeAt(n - 1) - self.timeAt(n - 2));
+                const dt: f64 = _f64(self.timeAt(n - 1) - self.timeAt(n - 2));
                 return if (dt > 0) (self.valueAt(n - 1) - self.valueAt(n - 2)) / dt else 0;
             }
-            const tp: f64 = float64(self.timeAt(i - 1));
-            const tc: f64 = float64(self.timeAt(i));
-            const tn: f64 = float64(self.timeAt(i + 1));
+            const tp: f64 = _f64(self.timeAt(i - 1));
+            const tc: f64 = _f64(self.timeAt(i));
+            const tn: f64 = _f64(self.timeAt(i + 1));
             const vp: f64 = self.valueAt(i - 1);
             const vc: f64 = self.valueAt(i);
             const vn: f64 = self.valueAt(i + 1);
@@ -15899,7 +15904,7 @@ pub const fbx = struct {
         var joint_slots: usize = 1;
         for (joint_of_object) |joint| {
             if (joint >= 0) {
-                joint_slots = @max(joint_slots, @as(usize, @intCast(joint)) + 1);
+                joint_slots = @max(joint_slots, _usize(joint) + 1);
             }
         }
         const inverse_bind: [][16]f32 = a.alloc([16]f32, joint_slots) catch
@@ -16674,7 +16679,7 @@ pub const bvh = struct {
         /// `frame_time` is per-frame rather than a rate - 60 fps and 120 fps files both occur,
         /// and inverting the wrong one is a silent 4x error in a timeline.
         pub fn duration(self: Data) f32 {
-            return float(self.frame_count) * self.frame_time;
+            return _f32(self.frame_count) * self.frame_time;
         }
 
         /// One frame's row of channel values.
@@ -17227,7 +17232,7 @@ pub const bvh = struct {
             var direction: Vec = .{ 0, 0, 0, 0 };
             var found_child: bool = false;
             for (0..joint_count) |candidate| {
-                const candidate_is_child: bool = parents[candidate] == @as(i32, @intCast(joint));
+                const candidate_is_child: bool = parents[candidate] == _i32(joint);
                 if (candidate_is_child) {
                     direction = rest_offsets[candidate];
                     found_child = true;
@@ -17370,7 +17375,7 @@ pub const bvh = struct {
             // Parents must precede children: this loop reads the parent's ALREADY RESOLVED
             // global rotation while computing the child's.
             assertf(
-                parent_joint < @as(i32, @intCast(target_joint)),
+                parent_joint < _i32(target_joint),
                 @src(),
                 "retarget: joint {d}'s parent {d} does not precede it",
                 .{ target_joint, parent_joint },
@@ -17549,7 +17554,7 @@ pub const bvh = struct {
             return Error.OutOfMemory;
 
         for (0..frame_count) |f| {
-            const t: f64 = float64(f) / @as(f64, opts.fps);
+            const t: f64 = _f64(f) / @as(f64, opts.fps);
             var cursor: usize = f * channel_count;
             for (builder.joints.items, 0..) |j, ji| {
                 if (j.end_site) {
@@ -18070,7 +18075,7 @@ test "bvh: synthetic - a rest-pose chain has a closed-form FK answer" {
     defer gpa.free(gp);
     // No rotation, bones along +Y: joint i sits at y = 10*i, end site at 30.
     for (0..3) |i| {
-        try bvh_expectApproxEqAbs(float(i * 10), gp[i][1], 1e-4);
+        try bvh_expectApproxEqAbs(_f32(i * 10), gp[i][1], 1e-4);
     }
     try bvh_expectApproxEqAbs(@as(f32, 30.0), gp[3][1], 1e-4);
 }
@@ -18871,7 +18876,7 @@ test "bvh fromFbx: the FBX of the same capture yields the BVH's own skeleton and
 
     // Parents precede children - the invariant forward kinematics depends on.
     for (data.joints, 0..) |j, i| {
-        try bvh_expect(j.parent < @as(i32, @intCast(i)));
+        try bvh_expect(j.parent < _i32(i));
     }
 
     // * THE WHOLE POINT: sampling the CONVERTED data with the BVH sampler must land on the

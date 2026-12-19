@@ -13,7 +13,7 @@ const common = @import("example_common");
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -141,7 +141,7 @@ fn drawAnalog(f: *z.Frame, hms: [3]i64) void {
     // 60 minute/second ticks (every 5th is longer + thicker)
     var i: usize = 0;
     while (i < 60) : (i += 1) {
-        const r: f32 = (6.0 * float(i) - 90.0) * rad_per_deg;
+        const r: f32 = (6.0 * _f32(i) - 90.0) * rad_per_deg;
         const dir: Vec2 = .{ cosRad(r), sinRad(r) };
         const major: bool = (i % 5) == 0;
         const factor: f32 = if (major) 0.84 else 0.90;
@@ -152,9 +152,9 @@ fn drawAnalog(f: *z.Frame, hms: [3]i64) void {
         f.gl.line(a, b, .{ .color = tick_col, .thickness = if (major) 3.0 * ks else 1.0 * ks });
     }
 
-    const hf: f32 = float(hms[0]);
-    const mf: f32 = float(hms[1]);
-    const sf: f32 = float(hms[2]);
+    const hf: f32 = _f32(hms[0]);
+    const mf: f32 = _f32(hms[1]);
+    const sf: f32 = _f32(hms[2]);
     const hour_deg: f32 = @mod(hf, 12.0) * 30.0 + mf * 0.5 - 90.0;
     const min_deg: f32 = mf * 6.0 + sf * 0.1 - 90.0;
     const sec_deg: f32 = sf * 6.0 - 90.0;

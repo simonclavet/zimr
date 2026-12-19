@@ -16,7 +16,7 @@ const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 const exp = zm.exp;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const pi = zm.pi;
 const sqrt = zm.sqrt;
 
@@ -134,7 +134,7 @@ fn freshTables(mixture: target.Mixture) !*exact.Tables {
 test "zimrnum_flow network: each batch reads the grid's next chunk, row by row in the grid's order, once a round" {
     var pipe: network.Pipe = .initCpu();
     defer pipe.deinit();
-    var trainer: network.Trainer = try .init(testing_allocator, &pipe, check_settings);
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, check_settings, network.most_chunk_rows);
     defer trainer.deinit();
     const quantile_table: target.QuantileTable = .of(try gaussianPreset());
     trainer.setTable(&quantile_table);
@@ -150,11 +150,11 @@ test "zimrnum_flow network: each batch reads the grid's next chunk, row by row i
             const place_x: f64 = row_inputs[0];
             const kit_time: f64 = row_inputs[1];
             const column_position: f64 = (place_x - target.lowest_x) / exact.column_spacing;
-            const step_position: f64 = kit_time * float64(exact.step_rows);
+            const step_position: f64 = kit_time * _f64(exact.step_rows);
             const column_index: usize = @round(column_position);
             const step_row: usize = @round(step_position);
-            try expectApproxEqAbs(float64(column_index), column_position, 1.0e-3);
-            try expectApproxEqAbs(float64(step_row), step_position, 1.0e-3);
+            try expectApproxEqAbs(_f64(column_index), column_position, 1.0e-3);
+            try expectApproxEqAbs(_f64(step_row), step_position, 1.0e-3);
             try expectEqual(0.0, row_inputs[2]);
             // ... and where the page puts the row's velocity when the chunk comes back (`collectBatch`): its place in
             // the chunk, past the chunks before it.
@@ -176,7 +176,7 @@ test "zimrnum_flow network: learning the Gaussian, its field nears c(t) z and it
     const quantile_table: target.QuantileTable = .of(mixture);
     var pipe: network.Pipe = .initCpu();
     defer pipe.deinit();
-    var trainer: network.Trainer = try .init(testing_allocator, &pipe, check_settings);
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, check_settings, network.most_chunk_rows);
     defer trainer.deinit();
     trainer.setTable(&quantile_table);
     const grid: []f32 = try testing_allocator.alloc(f32, network.grid_rows);
@@ -196,7 +196,7 @@ test "zimrnum_flow network: learning the Gaussian, its field nears c(t) z and it
         }
     }
     const learned_gap: f64 = gapToGaussianField(grid, target_variance);
-    const window_loss: f64 = window_loss_sum / float64(loss_window);
+    const window_loss: f64 = window_loss_sum / _f64(loss_window);
     try expectApproxEqAbs(0.0, learned_gap / untrained_gap, learned_share_bar);
     try expectApproxEqAbs(0.0, learned_gap, learned_gap_bar);
     // WHAT LEARNING REMOVES IS THE EXCESS OVER THE FLOOR (the plan's 1.7): E (u - y)^2 = E Var(y | z_t) + E (u - v)^2,

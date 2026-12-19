@@ -39,8 +39,8 @@ const Vec = zm.Vec;
 const Mat = zm.Mat;
 const Quat = zm.Quat;
 const vec = zm.vec;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 const clamp = zm.clamp;
 const mulMat = zm.mulMat;
 const qmul = zm.qmul;
@@ -294,8 +294,8 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
         .initial_size = .{ 350, 250 },
     })) |window| {
         defer window.close();
-        const frames: f32 = float(s.clip.frame_count);
-        u.text("frame {d} of {d}", .{ int(usize, s.frame), s.clip.frame_count });
+        const frames: f32 = _f32(s.clip.frame_count);
+        u.text("frame {d} of {d}", .{ trunci(usize, s.frame), s.clip.frame_count });
         _ = u.slider("frame", &s.frame, .{ .min = 0.0, .max = frames - 1.0, .fmt = "{d:.0}" });
         _ = u.checkbox("play", &s.playing);
         u.sameLine(.{});
@@ -326,7 +326,7 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
             if (s.feet_deepest) " (a foot)" else " (not a foot)",
         });
         // The clip as a whole, counted once at startup.
-        const share: f32 = if (s.down_frames == 0) 0.0 else 100.0 * float(s.edge_frames) / float(s.down_frames);
+        const share: f32 = if (s.down_frames == 0) 0.0 else 100.0 * _f32(s.edge_frames) / _f32(s.down_frames);
         u.text("over the clip: {d} foot-frames down, {d:.0}% of them on an edge", .{ s.down_frames, share });
         _ = u.checkbox("capture", &s.show_capture);
         // The same question asked of the source motion. A capture that is flat here while the robot is
@@ -395,7 +395,7 @@ fn drawCapture(s: *State, gl: *z.WgpuGl) void {
 }
 
 fn update(f: *z.Frame, s: *State) void {
-    const frames: f32 = float(s.clip.frame_count);
+    const frames: f32 = _f32(s.clip.frame_count);
     if (s.playing) {
         const dt: f32 = if (f.time.delta_time > 0 and f.time.delta_time < 0.2) f.time.delta_time else 0.0;
         s.frame += dt * s.rate;
@@ -403,7 +403,7 @@ fn update(f: *z.Frame, s: *State) void {
             s.frame = 0;
         }
     }
-    poseAt(s, int(usize, clamp(s.frame, 0.0, frames - 1.0)));
+    poseAt(s, trunci(usize, clamp(s.frame, 0.0, frames - 1.0)));
 
     z.clearViewport(f, bg);
     defer s.ui_host.render(f);

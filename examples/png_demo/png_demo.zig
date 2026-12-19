@@ -13,7 +13,8 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 
-const float = zm.float;
+const _f32 = zm._f32;
+const _usize = zm._usize;
 const common = @import("example_common");
 const c = z.colors;
 
@@ -39,7 +40,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const img: z.Image = try z.loadImageFromMemory(gpa, smiley_png);
     const tex: z.WgpuTexture = z.loadTextureFromImage(f.gl, img);
     if (img.data) |d| {
-        const px_len: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height)) * 4;
+        const px_len: usize = _usize(img.width) * _usize(img.height) * 4;
         gpa.free(@as([*]u8, @ptrCast(d))[0..px_len]);
     }
     s.* = .{ .font = font, .tex = tex, .scratch = ArenaAllocator.init(gpa) };
@@ -50,8 +51,8 @@ fn update(f: *z.Frame, state: *State) void {
     state.frame_count += 1;
     z.clearViewport(f, common.palette.bg);
 
-    const tw: f32 = float(state.tex.width) * 4.0;
-    const th: f32 = float(state.tex.height) * 4.0;
+    const tw: f32 = _f32(state.tex.width) * 4.0;
+    const th: f32 = _f32(state.tex.height) * 4.0;
     const padding: f32 = 32;
     const total_w: f32 = tw * 2 + padding;
     const total_h: f32 = th * 2 + padding;
@@ -61,8 +62,8 @@ fn update(f: *z.Frame, state: *State) void {
     const tints: [4]Color = .{ c.white, c.sky_300, c.amber_400, c.pink_400 };
     var i: usize = 0;
     while (i < 4) : (i += 1) {
-        const col: f32 = float(i % 2);
-        const row: f32 = float(i / 2);
+        const col: f32 = _f32(i % 2);
+        const row: f32 = _f32(i / 2);
         const x: f32 = start_x + col * (tw + padding);
         const y: f32 = start_y + row * (th + padding);
         f.gl.texture(.{ .x = x, .y = y, .width = tw, .height = th }, state.tex, .{ .tint = tints[i] });

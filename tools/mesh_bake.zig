@@ -24,6 +24,8 @@
 const std = @import("std");
 const cli = @import("cli");
 const zm = @import("zm");
+const _f32 = zm._f32;
+const _usize = zm._usize;
 const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -246,9 +248,9 @@ fn emitProxyGeometry(
         const count_f: f64 = @floatFromInt(c.count);
         const inv: f64 = 1.0 / count_f;
         try w.print("    .{{ {e}, {e}, {e} }},\n", .{
-            @as(f32, @floatCast(c.pos_sum[0] * inv)),
-            @as(f32, @floatCast(c.pos_sum[1] * inv)),
-            @as(f32, @floatCast(c.pos_sum[2] * inv)),
+            _f32(c.pos_sum[0] * inv),
+            _f32(c.pos_sum[1] * inv),
+            _f32(c.pos_sum[2] * inv),
         });
     }
     try w.print("}};\n", .{});
@@ -263,9 +265,9 @@ fn emitProxyGeometry(
             n = .{ 0, 1, 0 };
         }
         try w.print("    .{{ {e}, {e}, {e} }},\n", .{
-            @as(f32, @floatCast(n[0])),
-            @as(f32, @floatCast(n[1])),
-            @as(f32, @floatCast(n[2])),
+            _f32(n[0]),
+            _f32(n[1]),
+            _f32(n[2]),
         });
     }
     try w.print("}};\n", .{});
@@ -366,7 +368,7 @@ pub fn main(init: std.process.Init) !void {
         return error.MeshMissingAttributes;
     }
     const vertex_count: usize = @intCast(mesh.vertexCount);
-    const index_count: usize = @as(usize, @intCast(mesh.triangleCount)) * 3;
+    const index_count: usize = _usize(mesh.triangleCount) * 3;
     const src_indices: []const u16 = @as([*]const u16, @ptrCast(mesh.indices))[0..index_count];
     const idx_u32: []u32 = try gpa.alloc(u32, index_count);
     for (src_indices, 0..) |iv, k| {
@@ -413,8 +415,8 @@ pub fn main(init: std.process.Init) !void {
         const count_f: f64 = @floatFromInt(c.count);
         const inv: f64 = 1.0 / count_f;
         try w.print("    .{{ {e}, {e} }},\n", .{
-            @as(f32, @floatCast(c.uv_sum[0] * inv)),
-            @as(f32, @floatCast(c.uv_sum[1] * inv)),
+            _f32(c.uv_sum[0] * inv),
+            _f32(c.uv_sum[1] * inv),
         });
     }
     try w.print("}};\n", .{});

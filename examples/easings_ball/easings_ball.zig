@@ -35,7 +35,7 @@ const zm = @import("zm");
 const Color = zm.Color;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
@@ -108,7 +108,7 @@ fn update(f: *z.Frame, state: *State) void {
             state.progress += tick;
             const t01: f32 = clamp(state.progress / stage0_duration, 0, 1);
             const eased: f32 = z.easeElasticOut(t01);
-            ball_x = -100.0 + eased * (float(screen_w) / 2.0 + 100.0);
+            ball_x = -100.0 + eased * (_f32(screen_w) / 2.0 + 100.0);
             if (state.progress >= stage0_duration) {
                 state.progress = 0;
                 state.stage = 1;
@@ -119,7 +119,7 @@ fn update(f: *z.Frame, state: *State) void {
             state.progress += tick;
             const t01: f32 = clamp(state.progress / stage1_duration, 0, 1);
             const eased: f32 = z.easeElasticIn(t01);
-            ball_x = float(screen_w) / 2.0;
+            ball_x = _f32(screen_w) / 2.0;
             ball_radius = 20.0 + eased * 500.0;
             if (state.progress >= stage1_duration) {
                 state.progress = 0;
@@ -132,7 +132,7 @@ fn update(f: *z.Frame, state: *State) void {
             state.progress += tick;
             const t01: f32 = clamp(state.progress / stage2_duration, 0, 1);
             ball_alpha = z.easeCubicOut(t01);
-            ball_x = float(screen_w) / 2.0;
+            ball_x = _f32(screen_w) / 2.0;
             ball_radius = 520;
             show_green_bg = true;
             if (state.progress >= stage2_duration) {
@@ -144,7 +144,7 @@ fn update(f: *z.Frame, state: *State) void {
             // Done - hold the final frame.  ball_x/radius/alpha are
             // already at their end-of-stage-2 values from the
             // previous frame; we just need to keep showing them.
-            ball_x = float(screen_w) / 2.0;
+            ball_x = _f32(screen_w) / 2.0;
             ball_radius = 520;
             ball_alpha = 1.0;
             show_green_bg = true;
@@ -156,7 +156,7 @@ fn update(f: *z.Frame, state: *State) void {
     z.clearViewport(f, c.raywhite);
 
     if (show_green_bg) {
-        f.gl.rect(.{ .x = 0, .y = 0, .width = float(screen_w), .height = float(screen_h) }, .{ .color = c.green });
+        f.gl.rect(.{ .x = 0, .y = 0, .width = _f32(screen_w), .height = _f32(screen_h) }, .{ .color = c.green });
     }
 
     // Ball is RED with alpha = 1 - ball_alpha (so 0 = opaque, 1 = invisible).

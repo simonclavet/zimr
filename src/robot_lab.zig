@@ -62,8 +62,8 @@ const stringToEnum = std.meta.stringToEnum;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const parseFloat = std.fmt.parseFloat;
 const parseInt = std.fmt.parseInt;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const pi = zm.pi;
 const nan = zm.nan;
 const inf = zm.inf;
@@ -1880,11 +1880,11 @@ pub fn planningShareOf(teacher: Teacher, characters: u32) f32 {
     }
     const planning: rbt.PlanningOptions = teacher.planning;
     const planners_planning: u32 = if (planning.trouble_planners > 0) planning.trouble_planners else teacher.planners;
-    const replan_interval: f32 = float(@max(planning.replan_interval, 1));
-    const candidates: f32 = float(planners_planning) * float(planning.candidates_per_planner);
+    const replan_interval: f32 = _f32(@max(planning.replan_interval, 1));
+    const candidates: f32 = _f32(planners_planning) * _f32(planning.candidates_per_planner);
     const lookahead_decisions: f32 =
-        candidates * float(planning.shape.horizon) * float(planning.rounds) / replan_interval;
-    return lookahead_decisions / (float(characters) + lookahead_decisions);
+        candidates * _f32(planning.shape.horizon) * _f32(planning.rounds) / replan_interval;
+    return lookahead_decisions / (_f32(characters) + lookahead_decisions);
 }
 
 /// A SUPERTRACK RUN's LEARNER - ITS DEFAULTS ARE THE FOUNDATION, the control every night is measured against, so a
@@ -3824,7 +3824,7 @@ pub const GenoRun = struct {
     pub fn logStepsPerSecond(run: GenoRun, physics_steps_per_second: f32) f32 {
         return switch (run.learner) {
             .ppo, .efficient_tdmpc => physics_steps_per_second,
-            .supertrack => |learner| physics_steps_per_second / float(@max(learner.decide_every, 1)),
+            .supertrack => |learner| physics_steps_per_second / _f32(@max(learner.decide_every, 1)),
         };
     }
 
@@ -6704,7 +6704,7 @@ pub const RunStatus = struct {
         if (!is_training or !has_known_age) {
             return false;
         }
-        const age_seconds: f32 = float(now_seconds - status.written_at_seconds);
+        const age_seconds: f32 = _f32(now_seconds - status.written_at_seconds);
         const allowed_seconds: f32 = 3.0 * 60.0 * save_minutes;
         return age_seconds > allowed_seconds;
     }
@@ -7233,7 +7233,7 @@ pub const SuperTrackLog = struct {
                 continue;
             }
             if (wanted_index == 0) {
-                return float64(line_round);
+                return _f64(line_round);
             }
             var column_now: usize = 1;
             while (columns.next()) |value| : (column_now += 1) {
@@ -8050,7 +8050,7 @@ pub const JudgeLog = struct {
             if (!every_clip_completed) {
                 return null;
             }
-            const clip_count: f32 = float(@popCount(every_clip));
+            const clip_count: f32 = _f32(@popCount(every_clip));
             const mean_normalised_return: f32 = judgement.normalised_return_sum / clip_count;
             if (mean_normalised_return < bar) {
                 return null;
@@ -9232,7 +9232,7 @@ pub const WholeReturn = struct {
     completed: usize = 0,
 
     pub fn meanReturn(whole: WholeReturn) f32 {
-        return whole.return_sum / float(@max(whole.clips, 1));
+        return whole.return_sum / _f32(@max(whole.clips, 1));
     }
 };
 
@@ -9332,7 +9332,7 @@ pub const TrainingBin = struct {
         if (bin.failures == 0 or bin.rounds == 0) {
             return null;
         }
-        return @floatCast(bin.watched_seconds / float64(bin.failures));
+        return @floatCast(bin.watched_seconds / _f64(bin.failures));
     }
 
     /// As the comparison with the control reads it (`AgainstControl`): its failure rate, failures a second, and the
@@ -9342,7 +9342,7 @@ pub const TrainingBin = struct {
         if (bin.rounds == 0 or !(bin.watched_seconds > 0)) {
             return null;
         }
-        const failure_count: f64 = float64(bin.failures);
+        const failure_count: f64 = _f64(bin.failures);
         const counted_failures: f64 = @max(failure_count, 1.0);
         const seconds: f64 = bin.watched_seconds / counted_failures;
         const comparison: AgainstControl.Judged = .{
@@ -9563,7 +9563,7 @@ pub const ReportRun = struct {
         if (round_count == 0) {
             return null;
         }
-        return self.minutes() * 60.0 / float(round_count);
+        return self.minutes() * 60.0 / _f32(round_count);
     }
 
     /// The column `name`'s mean over the run's rounds; null without rounds or without the column.
@@ -9573,7 +9573,7 @@ pub const ReportRun = struct {
             return null;
         }
         _ = self.log.columnOf(name) orelse return null;
-        return self.log.sumOf(name) / float64(round_count);
+        return self.log.sumOf(name) / _f64(round_count);
     }
 
     /// The column `name` at the run's last round; null without rounds or without the column.
@@ -9655,7 +9655,7 @@ pub const ReportRun = struct {
         if (count == 0) {
             return null;
         }
-        return sum / float64(count);
+        return sum / _f64(count);
     }
 
     /// Its training's falls a character-second within `window` iterations around `iteration` (`isAround`): the log's
@@ -10448,7 +10448,7 @@ pub const RunsReport = struct {
             }
             if (last_index > 0) {
                 const last_bin: TrainingBin = run_bins[last_index - 1];
-                const count_error: f64 = @sqrt(@max(float64(last_bin.failures), 1.0));
+                const count_error: f64 = @sqrt(@max(_f64(last_bin.failures), 1.0));
                 try writer.print("  {d} +- {d:.0}", .{ last_bin.failures, count_error });
             }
             try writer.writeAll("\n");
@@ -11365,7 +11365,7 @@ pub const RunsReport = struct {
                 const all_line: []const u8 = csvLineStarting(text, "all", 0) orelse continue;
                 try writePadded(writer, run.name, name_width);
                 try writer.print(" {s:<14}", .{label});
-                try writeCountCell(writer, float64(numberedLineCount(text)), 8);
+                try writeCountCell(writer, _f64(numberedLineCount(text)), 8);
                 const counts: EnumArray(GetUpVerdict, f64) = getUpVerdictCounts(text, probe);
                 for (verdicts, verdict_widths) |verdict, width| {
                     try writeCountCell(writer, counts.get(verdict), width);
@@ -11489,7 +11489,7 @@ pub const RunsReport = struct {
                 for (live_sums, live_widths) |column_sums, width| {
                     try writeCountCell(writer, column_sums[bin_index], width);
                 }
-                const mean_slots_free: f64 = slots_free[bin_index] / float64(bin.rounds);
+                const mean_slots_free: f64 = slots_free[bin_index] / _f64(bin.rounds);
                 var free_buffer: [32]u8 = undefined;
                 const free_text: []const u8 = try bufPrint(&free_buffer, "{d:.1}", .{mean_slots_free});
                 try writeCell(writer, free_text, 5);
@@ -11605,16 +11605,16 @@ pub const RunsReport = struct {
             }
             count.starts += 1;
             const is_up: bool = line.stayed_up or line.got_up_steps > 0;
-            count.up += float64(@intFromBool(is_up));
+            count.up += _f64(@intFromBool(is_up));
             if (line.isBack()) {
                 count.back += 1;
-                const steps_to_back: f64 = float64(line.back_steps);
+                const steps_to_back: f64 = _f64(line.back_steps);
                 count.back_seconds += steps_to_back * line.step_seconds;
                 // Compared in decisions, each mark rounded to a whole one: a return at exactly 4 s is back by 4 s,
                 // whatever a decision's seconds round to.
                 for (come_back_seconds, &count.back_by) |by_seconds, *back_by| {
                     const by_steps: f64 = @round(by_seconds / line.step_seconds);
-                    back_by.* += float64(@intFromBool(steps_to_back <= by_steps));
+                    back_by.* += _f64(@intFromBool(steps_to_back <= by_steps));
                 }
             }
         }
@@ -11787,7 +11787,7 @@ pub const RunsReport = struct {
         switch (reading) {
             .pushes => |speed| {
                 const band: robot_track.RecoveryBand = try run.probeAt(arena, iteration, speed) orelse return null;
-                const share: Share = .{ .part = float64(band.cameBack()), .whole = float64(band.pushes) };
+                const share: Share = .{ .part = _f64(band.cameBack()), .whole = _f64(band.pushes) };
                 return share;
             },
             .returns => |returns| {
@@ -12140,7 +12140,7 @@ pub const RunsReport = struct {
 fn reportTestJudgement(failures: usize) robot_track.Judgement {
     const starts: usize = 20;
     const watched_steps: usize = 2000;
-    const start_steps: f64 = float64(watched_steps) / float64(starts);
+    const start_steps: f64 = _f64(watched_steps) / _f64(starts);
     const judgement: robot_track.Judgement = .{
         .starts = starts,
         .failures = failures,
@@ -12148,8 +12148,8 @@ fn reportTestJudgement(failures: usize) robot_track.Judgement {
         .watched_steps = watched_steps,
         .reward_sum = 0,
         .frame_time = 1.0 / 60.0,
-        .tracked_steps_squares = float64(starts) * start_steps * start_steps,
-        .failed_starts_steps = float64(failures) * start_steps,
+        .tracked_steps_squares = _f64(starts) * start_steps * start_steps,
+        .failed_starts_steps = _f64(failures) * start_steps,
     };
     return judgement;
 }
@@ -12202,7 +12202,7 @@ fn reportTestTexts(
         try SuperTrackLog.appendLine(arena, &log, .{
             .round = round,
             .iteration = round,
-            .training_minutes = float(round) * 0.25,
+            .training_minutes = _f32(round) * 0.25,
             .steps_watched = 300,
             .failures = if (round <= rounds / 2) 10 else late_failures,
             .world_updates = 16,
@@ -12224,7 +12224,7 @@ fn reportTestTexts(
         try RecoveryLog.appendLines(arena, &recoveries, 0, 0, clip, &servo_bands);
     }
     for (judged) |judgement_made| {
-        const judged_minutes: f32 = float(judgement_made.iteration) * 0.25;
+        const judged_minutes: f32 = _f32(judgement_made.iteration) * 0.25;
         for (clips) |clip| {
             const judgement: robot_track.Judgement = reportTestJudgement(judgement_made.failures);
             const iteration: u64 = judgement_made.iteration;
@@ -12329,7 +12329,7 @@ test "RunsReport: a flow's get-ups, the rises in training and the returns' probe
         try SuperTrackLog.appendLine(arena, &log, .{
             .round = iteration,
             .iteration = iteration,
-            .training_minutes = float(iteration),
+            .training_minutes = _f32(iteration),
             .steps_watched = 300,
             .failures = 10,
             .world_updates = 16,
@@ -13212,10 +13212,10 @@ fn addFlowCorrection(
     const point: []f32 = row[condition_width..][0..coefficient_count];
     @memset(point, 0);
     const time_features: []f32 = row[condition_width + coefficient_count ..][0..time_feature_count];
-    const step_size: f32 = 1.0 / float(flow.euler_steps);
+    const step_size: f32 = 1.0 / _f32(flow.euler_steps);
     const velocity: []f32 = scratch.flow_velocity[0..coefficient_count];
     for (0..flow.euler_steps) |step_index| {
-        const step_time: f32 = float(step_index) * step_size;
+        const step_time: f32 = _f32(step_index) * step_size;
         for (0..flow.time_frequencies) |pair| {
             const frequency: f32 = @floatFromInt(@as(u32, 1) << @intCast(pair));
             const angle_rad: f32 = pi * frequency * step_time;
@@ -14891,6 +14891,10 @@ pub const PolicyJudgeSettings = struct {
     starts: []const usize,
     task: robot_track.Task = .{},
     bodies: robot_policy.Bodies = .{},
+    /// ANOTHER FLEET's ROTATION BOXES the judged fleet clamps its balls' targets into, a box a joint, in place of the
+    /// judged clip's own (`robot_track.Fleet.Options.rotation_boxes`) - a training fleet's, measured over every clip
+    /// it trains on (geno_trainer's `--judge-saved`). Null, as in every judgement of a run: the clip's own.
+    rotation_boxes: ?[]const ?rbt.RotationBox = null,
 };
 
 /// `policy` judged on `clip` (`robot_track.judge`: the same fixed starts every time, every start's first episode
@@ -14914,6 +14918,7 @@ pub fn judgePolicy(
         .task = settings.task,
         .body_names = body_names,
         .limb_stiffness = limb_stiffness,
+        .rotation_boxes = settings.rotation_boxes,
     };
     const judged_policy: *const GenoPolicy = policy orelse {
         return robot_track.judge(gpa, model, clip, fleet_options, settings.starts, null);
@@ -14954,6 +14959,7 @@ pub fn probePolicy(
         .task = settings.task,
         .body_names = body_names,
         .limb_stiffness = limb_stiffness,
+        .rotation_boxes = settings.rotation_boxes,
     };
     const judged_policy: *const GenoPolicy = policy orelse {
         return robot_track.probeRecovery(gpa, model, clip, fleet_options, settings.starts, null, probe, bands);
@@ -14998,6 +15004,7 @@ pub fn probePolicyReturns(
         .task = settings.task,
         .body_names = body_names,
         .limb_stiffness = limb_stiffness,
+        .rotation_boxes = settings.rotation_boxes,
     };
     const starts: []const usize = settings.starts;
     const judged_policy: *const GenoPolicy = policy orelse {
@@ -15046,11 +15053,11 @@ fn handMadePolicy(gpa: Allocator) !GenoPolicy {
     const layers: []PolicyLayer = try gpa.alloc(PolicyLayer, 2);
     const first_weights: []f32 = try gpa.alloc(f32, 3 * 4 + 4);
     for (first_weights, 0..) |*weight, index| {
-        weight.* = 0.1 * float(index) - 0.7;
+        weight.* = 0.1 * _f32(index) - 0.7;
     }
     const second_weights: []f32 = try gpa.alloc(f32, 4 * 2 + 2);
     for (second_weights, 0..) |*weight, index| {
-        weight.* = 0.25 - 0.05 * float(index);
+        weight.* = 0.25 - 0.05 * _f32(index);
     }
     layers[0] = .{ .activation = .tanh, .weights_and_biases = first_weights };
     layers[1] = .{ .activation = .none, .weights_and_biases = second_weights };
@@ -15154,8 +15161,8 @@ test "PolicyLayer: a normed layer computes what zimrnum's NormedDense computes -
             0,
         );
         for (normed.norm.gain.data, normed.norm.bias.data, 0..) |*gain, *norm_bias, feature| {
-            gain.* = 0.5 + 0.1 * float(feature);
-            norm_bias.* = 0.2 - 0.03 * float(feature);
+            gain.* = 0.5 + 0.1 * _f32(feature);
+            norm_bias.* = 0.2 - 0.03 * _f32(feature);
         }
         var graph: zn.Graph(f32) = .init(arena);
         const input: zn.Tensor(f32) = try .fromSlice(try arena.dupe(f32, &input_values), &.{ 1, input_values.len });
@@ -15244,11 +15251,11 @@ fn handMadeSuperTrackPolicy(gpa: Allocator) !GenoPolicy {
     const layers: []PolicyLayer = try gpa.alloc(PolicyLayer, 2);
     const first_weights: []f32 = try gpa.alloc(f32, PolicyLayer.parameterCount(.tanh, input_count, 3));
     for (first_weights, 0..) |*weight, index| {
-        weight.* = 0.3 - 0.04 * float(index);
+        weight.* = 0.3 - 0.04 * _f32(index);
     }
     const second_weights: []f32 = try gpa.alloc(f32, PolicyLayer.parameterCount(.none, 3, 2));
     for (second_weights, 0..) |*weight, index| {
-        weight.* = 0.1 * float(index) - 0.4;
+        weight.* = 0.1 * _f32(index) - 0.4;
     }
     layers[0] = .{ .activation = .tanh, .weights_and_biases = first_weights };
     layers[1] = .{ .activation = .none, .weights_and_biases = second_weights };
@@ -15284,7 +15291,7 @@ fn handMadeFlowPolicy(gpa: Allocator) !GenoPolicy {
     const layers: []PolicyLayer = try gpa.alloc(PolicyLayer, 2);
     const hidden: []f32 = try gpa.alloc(f32, PolicyLayer.parameterCount(.layer_norm_silu, input_width, 4));
     for (hidden, 0..) |*weight, index| {
-        weight.* = 0.05 * float(index % 7) - 0.1;
+        weight.* = 0.05 * _f32(index % 7) - 0.1;
     }
     const last: []f32 = try gpa.alloc(f32, PolicyLayer.parameterCount(.none, 4, coefficient_count));
     @memset(last, 0);
@@ -15317,7 +15324,7 @@ fn handMadeNormedPolicy(gpa: Allocator) !GenoPolicy {
         );
         const weights_and_biases: []f32 = try gpa.alloc(f32, parameter_count);
         for (weights_and_biases, 0..) |*value, index| {
-            value.* = 0.6 - 0.07 * float(index % 17) + 0.01 * float(layer_index);
+            value.* = 0.6 - 0.07 * _f32(index % 17) + 0.01 * _f32(layer_index);
         }
         layer.* = .{
             .activation = activation,
@@ -15465,7 +15472,7 @@ test "GenoPolicy: a block reading the applied action reads back as written, and 
     const block_count: usize = policy.widths[1] * policy.actionSize();
     const block: []f32 = try gpa.alloc(f32, block_count);
     for (block, 0..) |*weight, index| {
-        weight.* = 0.2 * float(index) - 0.5;
+        weight.* = 0.2 * _f32(index) - 0.5;
     }
     policy.applied_block = block;
     const bytes: []u8 = try PolicyFile.encode(gpa, &policy);
@@ -15475,7 +15482,7 @@ test "GenoPolicy: a block reading the applied action reads back as written, and 
     try expectEqualSlices(f32, block, read_back.applied_block orelse return error.TestExpectedAppliedBlock);
     var observation: [2 * 2 + rbt.root_target_size]f32 = undefined;
     for (&observation, 0..) |*number, index| {
-        number.* = 0.1 * float(index) - 0.4;
+        number.* = 0.1 * _f32(index) - 0.4;
     }
     const applied = [2]f32{ 0.7, -0.3 };
     const scratch: PolicyScratch = try .init(gpa, &read_back);
@@ -15516,7 +15523,7 @@ test "GenoPolicy: a flow run's file carries its flow, reads back as written, and
     // Its action: the policy's own, without the flow, plus (1.5, 1).
     var observation: [2 * 2 + rbt.root_target_size]f32 = undefined;
     for (&observation, 0..) |*number, index| {
-        number.* = 0.3 * float(index) - 1.0;
+        number.* = 0.3 * _f32(index) - 1.0;
     }
     const scratch: PolicyScratch = try .init(gpa, &read_back);
     defer {
@@ -16142,7 +16149,7 @@ test "ReturnLog: every kind's line has the header's columns and reads back as wr
         try expectEqualStrings("walk", read_back.clip);
         try expectEqual(expected, read_back.line);
         const place_back_steps: f64 = try numberUnderColumn(header, line_text, "place_back_steps");
-        try expectEqual(float64(expected.place_back_steps), place_back_steps);
+        try expectEqual(_f64(expected.place_back_steps), place_back_steps);
     }
     // The header is no line.
     try expect(ReturnLog.parseLine(header, ReturnLog.fields_today) == null);
@@ -16401,7 +16408,7 @@ test "JudgeLog.superMimicSuccess: three judgements in a row, each with every cli
     var length_through_batch_15: usize = 0;
     var length_through_the_success: usize = 0;
     for (wholes) |whole| {
-        const minutes: f32 = float(whole.batch) * 2;
+        const minutes: f32 = _f32(whole.batch) * 2;
         // The clip's line of starts first - a perfect one, which must not count.
         const starts_judgement: robot_track.Judgement = .{
             .starts = 5,
@@ -16421,7 +16428,7 @@ test "JudgeLog.superMimicSuccess: three judgements in a row, each with every cli
             .watched_steps = available_steps,
             .reward_sum = 0,
             .frame_time = 1.0 / 30.0,
-            .super_mimic_return_sum = whole.normalised * step_maximum * float64(available_steps),
+            .super_mimic_return_sum = whole.normalised * step_maximum * _f64(available_steps),
             .super_mimic_available_steps = available_steps,
         };
         var label_buffer: [32]u8 = undefined;
@@ -16500,12 +16507,12 @@ test "SuperTrackLog.numberAtRound: a column's number on a round's line, by the h
     for (rounds) |round| {
         try SuperTrackLog.appendLine(gpa, &log, .{
             .round = round,
-            .training_minutes = float(round),
+            .training_minutes = _f32(round),
             .steps_watched = 100,
             .failures = 1,
             .world_updates = round,
             .policy_updates = round,
-            .active_minutes = 0.75 * float(round),
+            .active_minutes = 0.75 * _f32(round),
         });
     }
     try expectEqual(@as(?f64, 1.5), SuperTrackLog.numberAtRound(log.items, "active_minutes", 2));
@@ -16624,7 +16631,7 @@ pub const ClipAuditSums = struct {
     /// One clip's audit added.
     pub fn addAudit(sums: *ClipAuditSums, audit: dance.ClipAudit) void {
         sums.frames += audit.frames;
-        sums.residual_sum += @as(f64, audit.residual_mean) * float64(audit.frames);
+        sums.residual_sum += @as(f64, audit.residual_mean) * _f64(audit.frames);
         sums.residual_worst = @max(sums.residual_worst, audit.residual_worst);
         sums.range_excess_frames += audit.range_excess_frames;
         sums.range_worst_excess = @max(sums.range_worst_excess, audit.range_worst_excess);
@@ -16655,9 +16662,9 @@ pub const ClipAuditSums = struct {
     ) !void {
         const centimetres: f64 = 100;
         const degrees: f64 = 180.0 / pi;
-        const residual_mean: f64 = sums.residual_sum / float64(@max(sums.frames, 1));
-        const slip: f64 = sums.slip_speed_sum / float64(@max(sums.feet_down, 1));
-        const down_share: f64 = float64(sums.feet_down) / float64(@max(sums.feet, 1));
+        const residual_mean: f64 = sums.residual_sum / _f64(@max(sums.frames, 1));
+        const slip: f64 = sums.slip_speed_sum / _f64(@max(sums.feet_down, 1));
+        const down_share: f64 = _f64(sums.feet_down) / _f64(@max(sums.feet, 1));
         const line: []u8 = try allocPrint(gpa, "{s},{d},{d:.3},{d:.3},{d},{d:.2},{d},{d:.2},{d:.3},{d:.3}\n", .{
             name,
             sums.frames,
@@ -16744,9 +16751,9 @@ pub const GetUpAudit = struct {
     /// The three measures of one clip's audit.
     pub fn ofSums(sums: ClipAuditSums) GetUpAudit {
         const measures: GetUpAudit = .{
-            .slip_speed = sums.slip_speed_sum / float64(@max(sums.feet_down, 1)),
+            .slip_speed = sums.slip_speed_sum / _f64(@max(sums.feet_down, 1)),
             .jump = sums.jump_worst,
-            .range_share = float64(sums.range_excess_frames) / float64(@max(sums.frames, 1)),
+            .range_share = _f64(sums.range_excess_frames) / _f64(@max(sums.frames, 1)),
         };
         return measures;
     }
@@ -18819,12 +18826,12 @@ test "KeptFlow: its file and its bind capture read back as the same kept flow, t
     };
     for (statistics_lists, 0..) |list, list_index| {
         for (list, 0..) |*number, place| {
-            number.* = 0.25 * float(list_index + 1) + 0.01 * float(place);
+            number.* = 0.25 * _f32(list_index + 1) + 0.01 * _f32(place);
         }
     }
     const reference_positions: []Vec = try gpa.alloc(Vec, layout.bone_count);
     for (reference_positions, 0..) |*position, bone| {
-        position.* = vec(0.1 * float(bone), 0.9, -0.2);
+        position.* = vec(0.1 * _f32(bone), 0.9, -0.2);
     }
     const space_width: usize = 3;
     const space_lists: [5][]f32 = .{
@@ -18836,14 +18843,14 @@ test "KeptFlow: its file and its bind capture read back as the same kept flow, t
     };
     for (space_lists, 0..) |list, list_index| {
         for (list, 0..) |*number, place| {
-            number.* = -1.5 + 0.5 * float(list_index) + 0.125 * float(place);
+            number.* = -1.5 + 0.5 * _f32(list_index) + 0.125 * _f32(place);
         }
     }
     const axis_count: usize = 2;
     const take_frames: usize = 4;
     const projection_numbers: []f32 = try gpa.alloc(f32, axis_count * pose_width);
     for (projection_numbers, 0..) |*number, place| {
-        number.* = 0.05 * float(place % 7) - 0.1;
+        number.* = 0.05 * _f32(place % 7) - 0.1;
     }
     const projection_offsets: []f32 = try gpa.dupe(f32, &.{ 0.3, -0.4 });
     const projected_takes: []f32 = try gpa.dupe(f32, &.{ 0, 0, 1, 2, 5, 5, -3, 1 });
@@ -18901,7 +18908,7 @@ test "KeptFlow: its file and its bind capture read back as the same kept flow, t
     defer kept.deinit(gpa);
     try character_flow.writePoseWeights(layout, prepared_skeleton.names, kept.pose_weights);
     for (kept.trial_poses, 0..) |*number, place| {
-        number.* = 0.5 - 0.02 * float(place);
+        number.* = 0.5 - 0.02 * _f32(place);
     }
     const file_text: []u8 = try kept.encodeFile(gpa);
     defer gpa.free(file_text);
@@ -18968,7 +18975,7 @@ test "KeptFlow: its file and its bind capture read back as the same kept flow, t
     for (0..3) |pose_index| {
         const pose: []f32 = try arena.alloc(f32, pose_width);
         for (pose, 0..) |*number, place| {
-            number.* = float(pose_index) - 0.3 * float(place % 5);
+            number.* = _f32(pose_index) - 0.3 * _f32(place % 5);
         }
         const asked: f32 = kept.riseSecondsOf(pose, cap_seconds, scratch);
         try expectEqual(asked, read_back.riseSecondsOf(pose, cap_seconds, scratch));

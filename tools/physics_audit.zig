@@ -16,7 +16,7 @@ const std = @import("std");
 const zp = @import("zp");
 const zm = @import("zm");
 const pi = zm.pi;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const bufPrint = std.fmt.bufPrint;
 const ArrayList = std.ArrayList;
@@ -125,7 +125,7 @@ fn boxStackScenario(rep: *Report, gpa: Allocator) !void {
     while (i < 3) : (i += 1) {
         ids[i] = try world.addBody(gpa, .{
             .shape = box,
-            .position = vec(0, 0.55 + float(i) * 1.02, 0),
+            .position = vec(0, 0.55 + _f32(i) * 1.02, 0),
             .motion_type = .dynamic,
             .friction = 0.8,
         });
@@ -254,8 +254,8 @@ fn boxPyramidScenario(rep: *Report, gpa: Allocator) !void {
         const count: u32 = 3 - row;
         var c: u32 = 0;
         while (c < count) : (c += 1) {
-            const cx: f32 = (float(c) - float(count - 1) * 0.5) * 1.05;
-            const cy: f32 = 0.55 + float(row) * 1.02;
+            const cx: f32 = (_f32(c) - _f32(count - 1) * 0.5) * 1.05;
+            const cy: f32 = 0.55 + _f32(row) * 1.02;
             ids[n] = try world.addBody(gpa, .{
                 .shape = box,
                 .position = vec(cx, cy, 0),
@@ -387,7 +387,7 @@ fn pointBridgeScenario(rep: *Report, gpa: Allocator) !void {
     var planks: [n]zp.BodyIndex = undefined;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const px: f32 = -2.0 + float(i) * 1.0;
+        const px: f32 = -2.0 + _f32(i) * 1.0;
         planks[i] = try world.addBody(gpa, .{
             .shape = plank,
             .position = vec(px, span_y, 0),
@@ -400,7 +400,7 @@ fn pointBridgeScenario(rep: *Report, gpa: Allocator) !void {
     try zp.addPointConstraint(&world, gpa, left, planks[0], vec(-2.5, span_y, 0));
     i = 0;
     while (i + 1 < n) : (i += 1) {
-        const mid_x: f32 = -2.0 + float(i) * 1.0 + 0.5;
+        const mid_x: f32 = -2.0 + _f32(i) * 1.0 + 0.5;
         try zp.addPointConstraint(&world, gpa, planks[i], planks[i + 1], vec(mid_x, span_y, 0));
     }
     try zp.addPointConstraint(&world, gpa, planks[n - 1], right, vec(2.5, span_y, 0));
@@ -848,9 +848,9 @@ fn wreckingBallScenario(rep: *Report, gpa: Allocator) !void {
             var iy: usize = 0;
             while (iy < 5) : (iy += 1) {
                 const p: Vec = vec(
-                    2.6 + float(ix) * (2 * hx),
-                    hy + float(iy) * (2 * hy),
-                    (float(iz) - 1.0) * (2 * hz),
+                    2.6 + _f32(ix) * (2 * hx),
+                    hy + _f32(iy) * (2 * hy),
+                    (_f32(iz) - 1.0) * (2 * hz),
                 );
                 bricks[nb] = try world.addBody(gpa, .{
                     .shape = brick,
@@ -904,7 +904,7 @@ fn wreckingBallScenario(rep: *Report, gpa: Allocator) !void {
             for (0..nb) |k| {
                 d += length3(world.bodies.data[bricks[k]].com_pos - startpos[k]);
             }
-            settle_disp = d / float(nb);
+            settle_disp = d / _f32(nb);
         }
     }
     var final_disp: f32 = 0;
@@ -916,7 +916,7 @@ fn wreckingBallScenario(rep: *Report, gpa: Allocator) !void {
         }
         final_disp += length3(p - startpos[k]);
     }
-    final_disp /= float(nb);
+    final_disp /= _f32(nb);
     // wall stood before impact, was demolished after, ball swung through, all finite.
     const ok: bool = finite and settle_disp < 0.3 and final_disp > 0.8 and max_ball_x > 3.0;
     var buf: [110]u8 = undefined;
@@ -951,12 +951,12 @@ fn plinkoScenario(rep: *Report, gpa: Allocator) !void {
     const peg_shape: zp.ShapeId = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.25 } });
     var row: usize = 0;
     while (row < 6) : (row += 1) {
-        const py: f32 = 11.0 - float(row) * dy;
+        const py: f32 = 11.0 - _f32(row) * dy;
         const odd: bool = (row % 2 == 1);
         const ncols: usize = if (odd) 8 else 9;
         var col: usize = 0;
         while (col < ncols) : (col += 1) {
-            var px: f32 = (float(col) - 4.0) * dx;
+            var px: f32 = (_f32(col) - 4.0) * dx;
             if (odd) {
                 px += dx / 2.0;
             }
@@ -978,7 +978,7 @@ fn plinkoScenario(rep: *Report, gpa: Allocator) !void {
     } });
     var b: i32 = -4;
     while (b <= 5) : (b += 1) {
-        const dxpos: f32 = (float(b) - 0.5) * dx;
+        const dxpos: f32 = (_f32(b) - 0.5) * dx;
         if (@abs(dxpos) > half) {
             continue;
         }
@@ -994,7 +994,7 @@ fn plinkoScenario(rep: *Report, gpa: Allocator) !void {
     while (step < 1500) : (step += 1) {
         if (nb < 40 and step % 18 == 0) {
             seed = seed *% 1664525 +% 1013904223;
-            const j: f32 = (float(seed % 1000) / 1000.0 - 0.5) * 0.7;
+            const j: f32 = (_f32(seed % 1000) / 1000.0 - 0.5) * 0.7;
             balls[nb] = try world.addBody(gpa, .{
                 .shape = ball_shape,
                 .position = vec(j, 12.5, 0),
@@ -1035,7 +1035,7 @@ fn plinkoScenario(rep: *Report, gpa: Allocator) !void {
         }
     }
     if (binned > 0) {
-        mean_x /= float(binned);
+        mean_x /= _f32(binned);
     }
     // every ball reached the bins, distribution centered + peaked.
     const ok: bool = jam == 0 and binned == nb and @abs(mean_x) < 1.2 and center > edge;
@@ -1096,7 +1096,7 @@ fn rubeGoldbergScenario(rep: *Report, gpa: Allocator) !void {
     } });
     var doms: [6]zp.BodyIndex = undefined;
     for (0..6) |i| {
-        const x: f32 = 3.3 + float(i) * 1.2;
+        const x: f32 = 3.3 + _f32(i) * 1.2;
         doms[i] = try world.addBody(gpa, .{
             .shape = dom_shape,
             .position = vec(x, 1.0, 0),
@@ -1471,7 +1471,7 @@ fn tumblerScenario(rep: *Report, gpa: Allocator) !void {
     var children: [6]zp.CompoundChild = undefined;
     var k: usize = 0;
     while (k < 6) : (k += 1) {
-        const th: f32 = float(k) * pi / 3.0;
+        const th: f32 = _f32(k) * pi / 3.0;
         children[k] = .{
             .shape = wall,
             .local_pos = vec(radius * @cos(th), radius * @sin(th), 0),
@@ -1802,7 +1802,7 @@ fn stirrerScenario(rep: *Report, gpa: Allocator) !void {
     var seg: usize = 0;
     while (seg < seg_count) : (seg += 1) {
         // The AZIMUTH of this ring segment. `phi` would shadow zimrmath's golden ratio.
-        const azimuth: f32 = float(seg) * (2.0 * pi / float(seg_count));
+        const azimuth: f32 = _f32(seg) * (2.0 * pi / _f32(seg_count));
         _ = try world.addBody(gpa, .{
             .shape = seg_shape,
             .position = vec(r_wall * cosRad(azimuth), 1.5, r_wall * sinRad(azimuth)),
@@ -1856,13 +1856,13 @@ fn stirrerScenario(rep: *Report, gpa: Allocator) !void {
     var n: usize = 0;
     var layer: usize = 0;
     while (layer < 3 and n < 36) : (layer += 1) {
-        const oy: f32 = 2.2 + float(layer) * 0.75;
+        const oy: f32 = 2.2 + _f32(layer) * 0.75;
         var ix: usize = 0;
         while (ix < 5 and n < 36) : (ix += 1) {
             var iz: usize = 0;
             while (iz < 3 and n < 36) : (iz += 1) {
-                const ox: f32 = -1.8 + float(ix) * 0.9;
-                const oz: f32 = -1.6 + float(iz) * 1.6;
+                const ox: f32 = -1.8 + _f32(ix) * 0.9;
+                const oz: f32 = -1.6 + _f32(iz) * 1.6;
                 const shape: zp.ShapeId = try stirrerObjShape(&world, gpa, n % 4);
                 balls[n] = try world.addBody(gpa, .{
                     .shape = shape,
@@ -1888,7 +1888,7 @@ fn stirrerScenario(rep: *Report, gpa: Allocator) !void {
         spd += length3(world.getLinearVelocity(b));
     }
     const w: f32 = world.getAngularVelocity(rotor)[1];
-    const avg_speed: f32 = spd / float(n);
+    const avg_speed: f32 = spd / _f32(n);
     // The big rotor must both CONTAIN the load and actually STEER it (avg speed stays high).
     const ok: bool = inside == n and w > 1.0 and avg_speed > 1.0;
     var buf: [96]u8 = undefined;

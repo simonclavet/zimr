@@ -17,7 +17,7 @@
 //!   -> density -> force -> applyAndFinalize
 const k = @import("kompute");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
 const dot = zm.dot;
@@ -129,8 +129,8 @@ const b_scratch = g.bind(.scratch);
 /// cell the neighbour search derives). countGrid and scatter MUST agree, so
 /// both go through here.
 fn cellOf(pos: Vec2, n_cols: u32, n_rows: u32, h: f32) u32 {
-    const max_cx: f32 = float(n_cols - 1);
-    const max_cy: f32 = float(n_rows - 1);
+    const max_cx: f32 = _f32(n_cols - 1);
+    const max_cy: f32 = _f32(n_rows - 1);
     const cx: u32 = @trunc(clamp(@floor(pos[0] / h), 0.0, max_cx));
     const cy: u32 = @trunc(clamp(@floor(pos[1] / h), 0.0, max_cy));
     return cx + cy * n_cols;
@@ -433,7 +433,7 @@ pub fn force(c: k.Ctx(@This())) void {
                     // symmetric in i,kk), signed by `i < kk` so it stays
                     // antisymmetric (momentum-conserving) but has NO axis bias.
                     const seed: u32 = (i +% kk) *% 2654435761;
-                    const ang: f32 = float(seed % 6283) * 0.001;
+                    const ang: f32 = _f32(seed % 6283) * 0.001;
                     const sgn: f32 = if (i < kk) 1.0 else -1.0;
                     dir = .{ @cos(ang) * sgn, @sin(ang) * sgn };
                 }
@@ -501,8 +501,8 @@ pub fn applyAndFinalize(c: k.Ctx(@This())) void {
     // Hard clamp + per-axis jitter (different x/y bases -> 2D scatter, not a
     // diagonal line). Position-only.
     const margin: f32 = 1.5;
-    const jx: f32 = float(i % 7) * 0.4;
-    const jy: f32 = float((i / 7) % 7) * 0.4;
+    const jx: f32 = _f32(i % 7) * 0.4;
+    const jy: f32 = _f32((i / 7) % 7) * 0.4;
     const lo_x: f32 = margin + jx;
     const hi_x: f32 = c.params.dom_w - margin - jx;
     const lo_y: f32 = margin + jy;
@@ -600,15 +600,15 @@ pub fn paramEcho(c: k.Ctx(@This())) void {
         return;
     }
     const b: u32 = echo_base;
-    b_scratch[b + 0] = .{ float(c.params.count), c.params.dt };
+    b_scratch[b + 0] = .{ _f32(c.params.count), c.params.dt };
     b_scratch[b + 1] = .{ c.params.h, c.params.r0 };
     b_scratch[b + 2] = .{ c.params.k_far, c.params.k_near };
     b_scratch[b + 3] = .{ c.params.gravity_x, c.params.gravity_y };
     b_scratch[b + 4] = .{ c.params.visc_beta, c.params.mouse_x };
     b_scratch[b + 5] = .{ c.params.mouse_y, c.params.mouse_force };
     b_scratch[b + 6] = .{ c.params.mouse_radius, c.params.dom_w };
-    b_scratch[b + 7] = .{ c.params.dom_h, float(c.params.n_cols) };
-    b_scratch[b + 8] = .{ float(c.params.n_rows), c.params.wall_normal_damp };
+    b_scratch[b + 7] = .{ c.params.dom_h, _f32(c.params.n_cols) };
+    b_scratch[b + 8] = .{ _f32(c.params.n_rows), c.params.wall_normal_damp };
     b_scratch[b + 9] = .{ c.params.wall_tangent_damp, 0.0 };
 }
 

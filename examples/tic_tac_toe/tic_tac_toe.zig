@@ -7,7 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
@@ -219,7 +219,7 @@ fn update(f: *z.Frame, s: *State) void {
     // Board: two vertical bars and two horizontal bars.
     var k: usize = 1;
     while (k < 3) : (k += 1) {
-        const off: f32 = float(k) * lay.cell;
+        const off: f32 = _f32(k) * lay.cell;
         const side: f32 = lay.cell * 3.0;
         f.gl.line(
             .{ lay.x + off, lay.y },

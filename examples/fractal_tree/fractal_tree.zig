@@ -7,7 +7,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -37,14 +37,14 @@ fn branch(
     t: f32,
 ) void {
     // Sway grows toward the thin tips and travels up the tree as a phase-shifted wave.
-    const up: f32 = float(max_depth - depth);
+    const up: f32 = _f32(max_depth - depth);
     const sway: f32 = (0.02 + 0.016 * up) * @sin(t * 1.3 + up * 0.7 + x * 0.008);
     const a: f32 = angle + sway;
     const ex: f32 = x + @sin(a) * len;
     const ey: f32 = y - @cos(a) * len;
 
     // Bark brown at the trunk fading to leaf green at the twigs.
-    const f0: f32 = float(depth) / float(max_depth); // 1 at trunk, 0 at tip
+    const f0: f32 = _f32(depth) / _f32(max_depth); // 1 at trunk, 0 at tip
     const r8: u8 = @round(90.0 + 60.0 * f0);
     const g8: u8 = @round(170.0 - 70.0 * f0);
     const b8: u8 = @round(70.0 - 12.0 * f0);

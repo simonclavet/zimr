@@ -57,7 +57,7 @@ const Camera3D = zm.Camera3D;
 const vec = zm.vec;
 const qmul = zm.qmul;
 const quatToMat = zm.quatToMat;
-const float = zm.float;
+const _f32 = zm._f32;
 const mulMat = zm.mulMat;
 const translation = zm.translation;
 const scaling = zm.scaling;
@@ -543,7 +543,7 @@ fn drawCurve(u: ui.Ui, p: *const Progress, steps_per_second: f32) void {
     }
     var line: [32]u8 = undefined;
     for (0..shown) |i| {
-        const step: usize = @trunc(values[i] / top * float(ramp.len - 1));
+        const step: usize = @trunc(values[i] / top * _f32(ramp.len - 1));
         line[i] = ramp[@min(ramp.len - 1, step)];
     }
     u.text("{s}", .{line[0..shown]});

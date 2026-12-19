@@ -17,7 +17,7 @@ const Color = zm.Color;
 
 const common = @import("example_common");
 const c = z.colors;
-const int = zm.int;
+const trunci = zm.trunci;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -135,7 +135,7 @@ fn update(f: *z.Frame, state: *State) void {
     y += 26;
     const sizes = [_]f32{ 12, 16, 20, 28 };
     for (sizes) |sz| {
-        const label: []const u8 = allocPrint(a, "{d}px Aa Bb", .{int(u32, sz)}) catch "Aa";
+        const label: []const u8 = allocPrint(a, "{d}px Aa Bb", .{trunci(u32, sz)}) catch "Aa";
         f.gl.text(.{ margin, y }, label, .{ .size = sz, .color = c.amber_300, .font = &font });
         y += sz + 8;
     }

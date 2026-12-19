@@ -90,7 +90,7 @@ const sac_width: usize = 2 * 4 + 1 + 2;
 /// Updates per GPU batch, steered like PPO's minibatches.
 const sac_batch_max: usize = 8;
 const isFinite = zm.isFinite;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertUnreachable = zm.assertUnreachable;
 
 /// PPO's side: sixteen cartpoles on the CPU, their learner's update on the GPU.
@@ -556,7 +556,7 @@ fn planWithinFrame(s: *State, delta_time: f32) void {
         .iterations = iterations,
     });
     if (result.iterations > 0) {
-        const spent: f32 = @floatCast((z.wgpu.nowMs() - plan_start) / float(result.iterations));
+        const spent: f32 = @floatCast((z.wgpu.nowMs() - plan_start) / _f32(result.iterations));
         s.ms_per_iteration += (spent - s.ms_per_iteration) * 0.1;
     }
     if (!was_frozen) {
@@ -781,7 +781,7 @@ fn runPpo(s: *State, delta_time: f32) void {
     }
     s.window_time += delta_time;
     if (s.window_time >= 1.0) {
-        s.samples_per_second = float(s.window_samples) / s.window_time;
+        s.samples_per_second = _f32(s.window_samples) / s.window_time;
         s.gpu_busy_frames = s.busy_window;
         s.window_time = 0;
         s.window_samples = 0;
@@ -896,7 +896,7 @@ fn runSac(s: *State, delta_time: f32) void {
             for (0..s.sac_batch) |_| {
                 sacUpdate(s);
             }
-            const per_update: f32 = @floatCast((z.wgpu.nowMs() - issued) / float(s.sac_batch));
+            const per_update: f32 = @floatCast((z.wgpu.nowMs() - issued) / _f32(s.sac_batch));
             s.sac_submit_ms += (per_update - s.sac_submit_ms) * 0.2;
             s.sac_wait = s.sac_pipe.readGeneration().submitted;
             s.sac_taken = false;
@@ -916,8 +916,8 @@ fn runSac(s: *State, delta_time: f32) void {
     }
     s.window_time += delta_time;
     if (s.window_time >= 1.0) {
-        s.samples_per_second = float(s.window_samples) / s.window_time;
-        s.sac_updates_per_second = float(s.sac_updates_window) / s.window_time;
+        s.samples_per_second = _f32(s.window_samples) / s.window_time;
+        s.sac_updates_per_second = _f32(s.sac_updates_window) / s.window_time;
         s.gpu_busy_frames = s.busy_window;
         s.window_time = 0;
         s.window_samples = 0;
@@ -1005,7 +1005,7 @@ fn runSuperTrack(s: *State, delta_time: f32) void {
     }
     s.window_time += delta_time;
     if (s.window_time >= 1.0) {
-        s.samples_per_second = float(s.window_samples) / s.window_time;
+        s.samples_per_second = _f32(s.window_samples) / s.window_time;
         s.gpu_busy_frames = s.busy_window;
         s.window_time = 0;
         s.window_samples = 0;
@@ -1021,7 +1021,7 @@ fn meanSurvival(s: *const State) f32 {
     for (s.survival[0..s.survival_len]) |v| {
         sum += v;
     }
-    return float(sum) / float(s.survival_len);
+    return _f32(sum) / _f32(s.survival_len);
 }
 
 fn drawPanel(u: ui.Ui, s: *State, viewport_w: f32, viewport_h: f32) bool {

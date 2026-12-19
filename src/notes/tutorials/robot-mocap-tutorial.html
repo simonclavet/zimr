@@ -555,7 +555,7 @@ pub const Data = struct {
     /// `frame_time` is per-frame rather than a rate - 60 fps and 120 fps files both occur,
     /// and inverting the wrong one is a silent 4x error in a timeline.
     pub fn duration(self: Data) f32 {
-        return float(self.frame_count) * self.frame_time;
+        return _f32(self.frame_count) * self.frame_time;
     }
 
     /// One frame's row of channel values.
@@ -720,7 +720,7 @@ retarget uses it to relate each robot body to the capture joints it follows (<a 
     const head: usize = jointNamed(&amp;capture, "Head") orelse return error.NoHead;
     try expect(hips == 0 and capture.joints[hips].parent == -1);
     for (capture.joints, 0..) |joint, i| {
-        try expect(joint.parent &lt; @as(i32, @intCast(i)));
+        try expect(joint.parent &lt; _i32(i));
     }
     // Each joint lists its own channels, in the order the frame's numbers come in. In this capture
     // every joint has six: a position, then a rotation applied Z, then Y, then X. End sites - the
@@ -1114,7 +1114,7 @@ pub fn bodyVelocity(m: *const rbt.Model, d: *const rbt.Data, body: usize) rbt.Mo
     defer d.deinit();
     d.reset(m);
     for (d.joint_velocities, 0..) |*v, k| {
-        v.* = 0.3 * (float(k % 5) - 2.0);
+        v.* = 0.3 * (_f32(k % 5) - 2.0);
     }
     const moved: []f32 = try gpa.dupe(f32, d.joint_positions);
     defer gpa.free(moved);
@@ -1622,7 +1622,7 @@ pub const ReferencePlayhead = struct {
     /// whole frames carried onto the origin - which may be a row of every clip's tables as well as a frame of one
     /// clip: the learner's records hold their origin's row (robotgpu's `record_rows`).
     pub fn unheldTime(head: ReferencePlayhead) ClipTime {
-        const played: f32 = float(head.steps) * head.speed;
+        const played: f32 = _f32(head.steps) * head.speed;
         const whole_frames: f32 = @floor(played);
         const moved: u32 = @floor(played);
         return .{ .frame = head.origin + moved, .phase = played - whole_frames };
@@ -2925,7 +2925,7 @@ pub const PlannerWays = struct {
         }
         const decisions_without_rise: u32 =
             progress.note(episode, reading.decisions_since_loss, reading.potential, ways.stuck_rise);
-        const seconds_without_rise: f32 = float(decisions_without_rise) * decision_seconds;
+        const seconds_without_rise: f32 = _f32(decisions_without_rise) * decision_seconds;
         return seconds_without_rise &lt; ways.replans.stuck_seconds;
     }
 
@@ -3142,7 +3142,7 @@ pub fn orderCandidateWays(
                 first_drawn += 1;
             }
             const drawn_count: usize = candidates_per_planner - first_drawn;
-            const varied_count: usize = @round(ways.replans.varied_share * float(drawn_count));
+            const varied_count: usize = @round(ways.replans.varied_share * _f32(drawn_count));
             const varied_codes: []track.WayCode = block_codes[first_drawn..][0..varied_count];
             for (varied_codes, block_records[first_drawn..][0..varied_count]) |*code, *record| {
                 code.* = .{
@@ -3501,7 +3501,7 @@ pub fn wayCodeOfAsked(
     const situation: WaySituation = waySituationFor(fleet, body, home, menu.rule);
     const offered: OfferedWayKinds = offeredWayKinds(situation, menu, coded);
     const kind_index: usize = offered.indexOf(kind) orelse return .{};
-    const kind_share: f32 = (float(kind_index) + 0.5) / float(offered.count);
+    const kind_share: f32 = (_f32(kind_index) + 0.5) / _f32(offered.count);
     var code: WayCode = .{ .kind = WayCode.normalOfShare(kind_share) };
     if (asked == .home) {
         return code;
@@ -3510,7 +3510,7 @@ pub fn wayCodeOfAsked(
     const side: usize = menu.sideOf(kind, way.clip) orelse 0;
     const side_share: f32 = if (side == 0) 0.25 else 0.75;
     code.side = WayCode.normalOfShare(side_share);
-    const nearest_share: f32 = 0.5 / float(coded.nearest_frames);
+    const nearest_share: f32 = 0.5 / _f32(coded.nearest_frames);
     code.frame = WayCode.normalOfShare(nearest_share);
     const speed_range: f32 = coded.fastest_speed - coded.slowest_speed;
     const speed_share: f32 = (way.speed - coded.slowest_speed) / speed_range;
@@ -3541,7 +3541,7 @@ pub fn drawWideCodes(random: Random, out_codes: []WayCode) void {
             continue;
         }
         const side_share: f32 = 0.5 * random.float(f32);
-        const kind_share: f32 = (float(pair) + random.float(f32)) / float(pair_count);
+        const kind_share: f32 = (_f32(pair) + random.float(f32)) / _f32(pair_count);
         code.* = .{
             .side = WayCode.normalOfShare(@max(side_share, 1.0e-6)),
             .kind = WayCode.normalOfShare(clamp(kind_share, 1.0e-6, 1 - 1.0e-6)),
@@ -3691,7 +3691,7 @@ pub const WayCode = struct {
 
     /// One of `count` choices, each as likely as the others for a `normal` drawn as a standard normal.
     pub fn choiceOf(normal: f32, count: usize) usize {
-        const part: usize = @floor(shareOf(normal) * float(count));
+        const part: usize = @floor(shareOf(normal) * _f32(count));
         return @min(part, count - 1);
     }
 
@@ -4530,7 +4530,7 @@ pub fn wayRatesOf(
             }
         }
         if (rise_count &gt; 0) {
-            rates.rise_seconds = clip.frame_time * float(rise_frames) / float(rise_count);
+            rates.rise_seconds = clip.frame_time * _f32(rise_frames) / _f32(rise_count);
         }
     }
     var travel_metres: f32 = 0;
@@ -4543,7 +4543,7 @@ pub fn wayRatesOf(
         travel_frames += walk.frames.len;
     }
     if (travel_frames &gt; 0) {
-        rates.walk_speed = travel_metres / (float(travel_frames) * menu.rule.travel_seconds);
+        rates.walk_speed = travel_metres / (_f32(travel_frames) * menu.rule.travel_seconds);
     }
     return rates;
 }</code></pre></details>
@@ -5698,7 +5698,7 @@ pub fn liftPerFrame(
         const from: usize = f -| reach;
         const to: usize = @min(frames - 1, f + reach);
         for (from..to + 1) |k| {
-            const dx: f32 = float(@as(i64, @intCast(k)) - @as(i64, @intCast(f))) / sigma;
+            const dx: f32 = _f32(_i64(k) - _i64(f)) / sigma;
             const w: f32 = @exp(-0.5 * dx * dx);
             sum += w * needed[k];
             weight += w;
@@ -5899,7 +5899,7 @@ pub const Clip = struct {
         const residual_body: []u32 = try gpa.alloc(u32, count);
         errdefer gpa.free(residual_body);
         for (0..count) |frame| {
-            const source_time: f64 = float64(frame) * step;
+            const source_time: f64 = _f64(frame) * step;
             // The frame at or before the source time - the one it lands on, if it lands within `landing` of one.
             const landed_or_before: f64 = @min(@floor(source_time + landing), last_time);
             const first: usize = @trunc(landed_or_before);
@@ -5965,12 +5965,12 @@ pub const Clip = struct {
             for (0..nv) |v| {
                 var weighted: f32 = 0.0;
                 var total: f32 = 0.0;
-                var k: isize = -@as(isize, @intCast(radius));
-                while (k &lt;= @as(isize, @intCast(radius))) : (k += 1) {
-                    const at: isize = @as(isize, @intCast(f)) + k;
+                var k: isize = -_isize(radius);
+                while (k &lt;= _isize(radius)) : (k += 1) {
+                    const at: isize = _isize(f) + k;
                     const last: isize = @intCast(steps - 1);
                     const index: usize = if (at &lt; 0) 0 else if (at &gt; last) @intCast(last) else @intCast(at);
-                    const x: f32 = float(k) / sigma_frames;
+                    const x: f32 = _f32(k) / sigma_frames;
                     const w: f32 = @exp(-0.5 * x * x);
                     weighted += w * raw[index * nv + v];
                     total += w;
@@ -6072,7 +6072,7 @@ pub fn auditClip(m: *const rbt.Model, clip: *const Clip) ClipAudit {
             audit.residual_worst_frame = f;
         }
     }
-    audit.residual_mean /= float(@max(clip.frame_count, 1));
+    audit.residual_mean /= _f32(@max(clip.frame_count, 1));
 
     for (0..clip.frame_count) |f| {
         const now: []const f32 = clip.pose(f);
@@ -6509,7 +6509,7 @@ acceleration, so what is left is the spring alone:</p>
         d.joint_velocities[m.joint_first_dof[shoulder]] = (angleAt(dt) - angleAt(0.0)) / dt;
         for (1..120) |k| {
             for (&amp;poses, 0..) |p, i| {
-                p[m.joint_first_coordinate[shoulder]] = angleAt(float(k + i - 1) * dt);
+                p[m.joint_first_coordinate[shoulder]] = angleAt(_f32(k + i - 1) * dt);
             }
             d.stage = .stale;
             rbt.forward(m, &amp;d);
@@ -6613,7 +6613,7 @@ to perform the frame exactly. On a floor, that is the floor's job.</p>
     }
     // On average the floor carries the body's weight; frame by frame it would have to do more
     // than a floor can.
-    const mean_vertical: f32 = vertical_sum / float(clip.frame_count - 2);
+    const mean_vertical: f32 = vertical_sum / _f32(clip.frame_count - 2);
     try expect(@abs(mean_vertical - weight) &lt; 0.25 * weight);
     try expect(pulling + slipping &lt; clip.frame_count);
 }</code></pre>
@@ -7706,7 +7706,7 @@ pub fn trackingErrorOver(
     // Body 0 is the world, and the root's own pose terms are zero by construction; both are still
     // counted so the mean is over the same number of bodies every time, which keeps a reward
     // comparable between models.
-    const count: f32 = float(bodies - 1);
+    const count: f32 = _f32(bodies - 1);
     for (1..bodies) |b| {
         const p: Vec = rotate(to_local, sim.position(b) - sim.position(root));
         const p_ref: Vec = rotate(to_local_ref, reference.position(b) - reference.position(root));
@@ -8439,9 +8439,9 @@ reference is the honest number.</p>
     return .{
         .decisions = self.decisions,
         .steps = self.steps,
-        .mean_reward = if (reward_steps &gt; 0) reward_sum / float(reward_steps) else 0.0,
+        .mean_reward = if (reward_steps &gt; 0) reward_sum / _f32(reward_steps) else 0.0,
         .episodes = ended,
-        .mean_episode = if (ended &gt; 0) float(ended_length) / float(ended) else 0.0,
+        .mean_episode = if (ended &gt; 0) _f32(ended_length) / _f32(ended) else 0.0,
         .exposure = exposure,
         .failures = failures,
     };
@@ -8612,7 +8612,7 @@ pub const Layer = struct {
     ) !Layer {
         const w: zn.Tensor(f32) = try .alloc(arena, &amp;.{ in, out });
         const b: zn.Tensor(f32) = try .alloc(arena, &amp;.{ 1, out });
-        const limit: f32 = gain * @sqrt(6.0 / float(in + out));
+        const limit: f32 = gain * @sqrt(6.0 / _f32(in + out));
         for (w.data) |*x| {
             x.* = limit * (2.0 * random.float(f32) - 1.0);
         }
@@ -9034,14 +9034,14 @@ pub const PpoTrainer = struct {
         }
         t.epoch = 0;
         t.iteration += 1;
-        const episodes: f32 = float(t.finished);
-        const mean_length: f32 = if (t.finished &gt; 0) float(t.finished_length) / episodes else float(t.options.horizon);
+        const episodes: f32 = _f32(t.finished);
+        const mean_length: f32 = if (t.finished &gt; 0) _f32(t.finished_length) / episodes else _f32(t.options.horizon);
         t.last = .{
             .iteration = t.iteration,
             .samples = t.iteration * t.options.horizon,
             .episodes = t.finished,
             .mean_length = mean_length,
-            .mean_return = if (t.finished &gt; 0) @floatCast(t.finished_return / float(t.finished)) else 0.0,
+            .mean_return = if (t.finished &gt; 0) @floatCast(t.finished_return / _f32(t.finished)) else 0.0,
         };
         t.finished = 0;
         t.finished_length = 0;
@@ -9323,7 +9323,7 @@ ends when the torso falls below <code>healthy_height</code>, or at <code>max_ste
         }
         rbt.forward(m, d);
         env.steps += 1;
-        const elapsed: f32 = float(o.substeps) * dt;
+        const elapsed: f32 = _f32(o.substeps) * dt;
         const forward_speed: f32 = (d.joint_positions[0] - x_before) / elapsed;
         const height: f32 = d.joint_positions[2];
         const terminated: bool = !zm.isFinite(height) or height &lt; o.healthy_height;
@@ -9581,7 +9581,7 @@ pub const SacAgent = struct {
         const ones_t: zn.Tensor(f32) = try .alloc(arena, &amp;.{ b, 1 });
         @memset(ones_t.data, 1.0);
         const mean_row_t: zn.Tensor(f32) = try .alloc(arena, &amp;.{ 1, b });
-        @memset(mean_row_t.data, 1.0 / float(b));
+        @memset(mean_row_t.data, 1.0 / _f32(b));
 
         // -- The critic graph: both critics against one target column. --
         a.critic_graph = zn.Graph(f32).init(arena);
@@ -9910,11 +9910,11 @@ pub const SacAgent = struct {
         for (ag.valueOf(a.actor_log_prob).data) |lp| {
             mean_log_prob += lp;
         }
-        mean_log_prob /= float64(b);
+        mean_log_prob /= _f64(b);
         const grad: f64 = a.temperature.gradient(mean_log_prob);
         a.alpha_moment = 0.9 * a.alpha_moment + 0.1 * grad;
         a.alpha_velocity = 0.999 * a.alpha_velocity + 0.001 * grad * grad;
-        const t: f64 = float64(a.updates + 1);
+        const t: f64 = _f64(a.updates + 1);
         const m_hat: f64 = a.alpha_moment / (1.0 - @exp(t * @log(0.9)));
         const v_hat: f64 = a.alpha_velocity / (1.0 - @exp(t * @log(0.999)));
         a.temperature.log_alpha -= a.options.learning_rate * m_hat / (@sqrt(v_hat) + 1.0e-8);
@@ -10722,11 +10722,11 @@ pub fn planningShareOf(teacher: Teacher, characters: u32) f32 {
     }
     const planning: rbt.PlanningOptions = teacher.planning;
     const planners_planning: u32 = if (planning.trouble_planners &gt; 0) planning.trouble_planners else teacher.planners;
-    const replan_interval: f32 = float(@max(planning.replan_interval, 1));
-    const candidates: f32 = float(planners_planning) * float(planning.candidates_per_planner);
+    const replan_interval: f32 = _f32(@max(planning.replan_interval, 1));
+    const candidates: f32 = _f32(planners_planning) * _f32(planning.candidates_per_planner);
     const lookahead_decisions: f32 =
-        candidates * float(planning.shape.horizon) * float(planning.rounds) / replan_interval;
-    return lookahead_decisions / (float(characters) + lookahead_decisions);
+        candidates * _f32(planning.shape.horizon) * _f32(planning.rounds) / replan_interval;
+    return lookahead_decisions / (_f32(characters) + lookahead_decisions);
 }</code></pre></details>
 
 <p>Character 2 is the farthest of all, but 70 decisions into its return: what it will do is mostly decided. Under
@@ -14654,7 +14654,7 @@ pub fn evaluate(st: ?*SuperTrack, episodes: u32, seed: u64) f32 {
         }
         total += steps;
     }
-    return float(total) / float(episodes);
+    return _f32(total) / _f32(episodes);
 }</code></pre></details>
 
 <h3 id="trackstate">11.5 On a humanoid: the state a tracker sees<a class="anchor" href="#trackstate">#</a></h3>
@@ -15027,8 +15027,9 @@ moves its joints' numbers along the same ramp - the decision's physics steps tak
 at the command's targets with no reference under them; each new episode begins with its start pose's command applied;
 and the settings the fleet describes itself with command every one of a device's worlds by pose, so a device mirroring
 the fleet steps as it does. A caller that gives the fleet its actions through a filter of its own begins the filter
-where the fleet's episodes begin (<code>appliedActionsInto</code>): at zero for a tracker, at the start pose's command
-for a fleet commanded by pose. The judge's and the probes' fleets keep the option as they keep any other.</p>
+where the fleet's episodes begin (<code>actionsBeforeInto</code>): at zero for a tracker, at the start pose's command
+for a fleet commanded by pose, at zero again - a move of nothing - for one commanded from the body's own pose. The
+judge's and the probes' fleets keep the option as they keep any other.</p>
 
 <p><strong>The records.</strong> A world commanded by pose records its decision in a tracker's form: each joint's
 offset on the reference that aims, on the decision's last physics step, where its command aims - the difference
@@ -15219,7 +15220,7 @@ pub fn askedActionNumber(factor: f32, applied: f32, applied_before: f32) f32 {
 /// held through a decision would stop while it moves.
 pub fn poseRampShare(steps_taken: u32, decision_steps: u32) f32 {
     const steps_left: u32 = if (steps_taken &lt; decision_steps) decision_steps - steps_taken else 1;
-    return 1.0 / float(steps_left);
+    return 1.0 / _f32(steps_left);
 }</code></pre></details>
 <details class="src-fold" data-src="src/robotgpu.zig" data-decl="pub fn aim_pose_commands("><summary><code>aim_pose_commands</code></summary><pre><code class="zig">/// EACH WORLD's DECISION RE-EXPRESSED AS A POSE COMMAND (`aimed_pose_commands`), one invocation per world and joint,
 /// once the decision's actions are final and before its physics steps (`pose_aims_program`).
@@ -15277,7 +15278,7 @@ pub fn aim_pose_commands(invocation: u32) void {
         lastAimAsPoseCommand(world, joint, joint_type, first_dof, given_clean);
     storeJointCommand(.action_joint_numbers, state.clean_pose_commands, world, joint_type, first_dof, clean_aim);
 }</code></pre></details>
-<details class="src-fold" data-src="src/robot_track.zig" data-decl="pub const CommandForm ="><summary><code>CommandForm</code></summary><pre><code class="zig">/// HOW A FLEET's ACTION COMMANDS ITS SERVO (`Fleet.Options.command`), the joints' numbers read one of two ways:
+<details class="src-fold" data-src="src/robot_track.zig" data-decl="pub const CommandForm ="><summary><code>CommandForm</code></summary><pre><code class="zig">/// HOW A FLEET's ACTION COMMANDS ITS SERVO (`Fleet.Options.command`), the joints' numbers read one of three ways:
 ///
 ///     tracker     an OFFSET on the reference a physics step ahead (`applyAction`), each ball's target then clamped
 ///                 into its box and each hinge's into its range, the numbers filtered at the physics rate
@@ -15286,11 +15287,26 @@ pub fn aim_pose_commands(invocation: u32) void {
 ///                 (`rbt.PoseCommandRange`, `rbt.poseCommandTargets`), reached along a straight ramp through each
 ///                 decision that arrives at the command on its last physics step (`rbt.poseRampShare`) - the
 ///                 student's form, judged on a fleet of its own
+///     own_pose    a pose command MEASURED FROM THE BODY's OWN POSE (robotgpu_plan.md's D21): each joint's numbers a
+///                 move from where it stands at the decision's start, in its range's units, added to that pose's own
+///                 command (`rbt.poseCommandsOf`) and then a pose command in everything else (`Fleet.askedAction`) -
+///                 a command of zero holds the body as it is, where a pose command's zero is every range's middle
 ///
 /// A device commands the same worlds by pose (`rbt.TrackingSettings.pose_command_worlds`): a fleet commanded by pose
-/// describes every one of its worlds so (`Fleet.trackingSettings`). The limbs' stiffnesses read the same in both
-/// forms, filtered at their own share (`Options.stiffness_filter`).
-pub const CommandForm = enum { tracker, pose };</code></pre></details>
+/// describes every one of its worlds so (`Fleet.trackingSettings`); the device has no form from the body's own pose,
+/// and refuses a fleet commanded so. The limbs' stiffnesses read the same in every form, filtered at their own share
+/// (`Options.stiffness_filter`).
+pub const CommandForm = enum {
+    tracker,
+    pose,
+    own_pose,
+
+    /// Whether the joints' numbers are a pose command - places in the joints' ranges reached along each decision's
+    /// ramp, from the ranges' middle or from the body's own pose - rather than a tracker's offsets.
+    pub fn byPose(form: CommandForm) bool {
+        return form != .tracker;
+    }
+};</code></pre></details>
 <details class="src-fold" data-src="src/robot.zig" data-decl="pub const PoseCommandWorlds ="><summary><code>PoseCommandWorlds</code></summary><pre><code class="zig">/// THE WORLDS A DEVICE COMMANDS BY POSE (`PoseCommandRange`): `count` worlds from world `first`, each joint's target
 /// its world's command placed in its range with no reference under it, reached along a ramp through each decision
 /// (`poseRampShare`). None by default. Every world of a CPU fleet commanded by pose (robot_track's `CommandForm`), or
@@ -15467,7 +15483,7 @@ pub fn startBinReturnAfter(
     bin_return: f32,
     ended: EndedEpisode,
 ) f32 {
-    const decisions: f32 = float(@max(ended.decisions, 1));
+    const decisions: f32 = _f32(@max(ended.decisions, 1));
     const mean_reward: f32 = ended.reward_sum / decisions;
     var folded_return: f32 = bin_return;
     updateStartBinReturn(
@@ -15551,7 +15567,7 @@ pub fn startBinMixture(
         failure_rates.len,
         softmax.len,
     });
-    const bin_count: f32 = float(softmax.len);
+    const bin_count: f32 = _f32(softmax.len);
     var long_run_sum: f32 = 0;
     for (long_run) |average| {
         long_run_sum += average;
@@ -16508,8 +16524,8 @@ pub const Fleet = struct {
         /// Off, the action is the offsets alone and every spring is at the law's frequency.
         limb_stiffness: bool = false,
         /// How the action's joints' numbers command the servo (`CommandForm`): an offset on the reference, or a pose
-        /// command reached along each decision's ramp. A fleet commanded by pose begins each episode with its start
-        /// pose's command applied (`startEpisodeAt`).
+        /// command reached along each decision's ramp - from its ranges' middle, or from the body's own pose. A fleet
+        /// commanded by pose begins each episode with its start pose's command applied (`startEpisodeAt`).
         command: CommandForm = .tracker,
         /// How far each ball's rotation box reaches past its captures, per rotation-vector component, in radians
         /// (`rbt.rotationBoxes`): the clamp's and the soft limit's margin.
@@ -16818,6 +16834,10 @@ pub const Fleet = struct {
     /// (`Options.action_filter`), moved toward the policy's action before each physics step; zero at an episode's
     /// start.
     applied_actions: []f32,
+    /// THE ACTION EACH ENVIRONMENT's DECISION IS DRIVEN TOWARD where it is not the action given (`action_width`
+    /// numbers each): commanded from the body's own pose, the given's joints' numbers added to the pose command of the
+    /// pose the character stood in at its decision's start (`askedAction`); unused in every other form.
+    asked_actions: []f32,
     /// EACH CHARACTER's EFFORT through the current decision (`rbt.EffortSums`), zeroed at each decision's start.
     effort_sums: []rbt.EffortSums,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
@@ -16985,6 +17005,7 @@ pub const Fleet = struct {
             .action_width = action_width,
             .previous_actions = undefined,
             .applied_actions = undefined,
+            .asked_actions = undefined,
             .effort_sums = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
@@ -17059,6 +17080,7 @@ pub const Fleet = struct {
             .action_width = action_width,
             .previous_actions = try owned.alloc(f32, options.envs * action_width),
             .applied_actions = try owned.alloc(f32, options.envs * action_width),
+            .asked_actions = try owned.alloc(f32, options.envs * action_width),
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
@@ -17236,7 +17258,7 @@ pub const Fleet = struct {
                 const clip_bins_first: usize = fleet.bins_start[clip_index];
                 const clip_bins_end: usize = fleet.bins_start[clip_index + 1];
                 const clip_bins: []f32 = fleet.bin_history_weights[clip_bins_first..clip_bins_end];
-                @memset(clip_bins, 1.0 / float(clip_bins.len));
+                @memset(clip_bins, 1.0 / _f32(clip_bins.len));
             }
             fleet.refreshStartBins();
         }
@@ -17718,8 +17740,8 @@ pub const Fleet = struct {
         // The servo's effort through the decision just taken (`rbt.EffortSums`), as means: the torque's over the
         // actuated dofs and the physics steps, the energy's per unit of mass.
         const effort: rbt.EffortSums = self.effort_sums[env];
-        const actuated: f32 = float(self.m.dof_count - rbt.rootDofCount(self.m));
-        const steps_taken: f32 = float(self.options.decide_every);
+        const actuated: f32 = _f32(self.m.dof_count - rbt.rootDofCount(self.m));
+        const steps_taken: f32 = _f32(self.options.decide_every);
         const effort_cost: f32 = rbt.effortCost(effort, scales, actuated, steps_taken, rbt.characterMass(self.m));
         const penalties: f32 = scales.action_rate_weight * action_rate + scales.joint_limit_weight * joint_excess +
             effort_cost;
@@ -17937,21 +17959,26 @@ pub const Fleet = struct {
         // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
         self.watched_push_left[env] = 0;
         // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
-        // commanded by pose begins where its character stands: the joints' numbers applied, and the action before
-        // (the action rate's), become the pose command of the start pose (`rbt.poseCommandsOf`), its servo holding the
-        // body where the start placed it - a pose command of zero is the middle of every joint's range, a pose no start
-        // is in. The device's `start_pose_commands` begins a world so. The limbs' stiffnesses start at zero either way.
+        // commanded by pose begins where its character stands: the joints' numbers applied become the pose command of
+        // the start pose (`rbt.poseCommandsOf`), its servo holding the body where the start placed it - a pose command
+        // of zero is the middle of every joint's range, a pose no start is in - and so does the action before (the
+        // action rate's, and what the first decision's choice is blended into, `actionBefore`). Commanded from the
+        // body's own pose, the action before is a move of nothing: zero. The device's `start_pose_commands` begins a
+        // world so. The limbs' stiffnesses start at zero in every form.
         const action_size: usize = self.action_width;
         const previous: []f32 = self.previous_actions[env * action_size ..][0..action_size];
         const applied: []f32 = self.applied_actions[env * action_size ..][0..action_size];
         @memset(previous, 0);
         @memset(applied, 0);
-        if (self.options.command == .pose) {
+        if (self.options.command.byPose()) {
             const joint_numbers: usize = actionSize(self.m);
             const start_pose: []const f32 = self.data[env].joint_positions;
             const reach: f32 = self.options.action_scale;
             rbt.poseCommandsOf(self.m, self.rotation_boxes, reach, start_pose, applied[0..joint_numbers]);
-            @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
+            const commands_from_middle: bool = self.options.command == .pose;
+            if (commands_from_middle) {
+                @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
+            }
         }
         self.effort_sums[env] = .{};
         self.segment[env] = self.next_segment;
@@ -18418,7 +18445,7 @@ pub const Fleet = struct {
         applied_joints: []const f32,
         drive: *DriveScratch,
     ) void {
-        if (self.options.command == .pose) {
+        if (self.options.command.byPose()) {
             const scale: f32 = self.options.action_scale;
             rbt.poseCommandTargets(self.m, self.rotation_boxes, scale, applied_joints, reference_pose, drive.targets);
         } else {
@@ -18431,11 +18458,72 @@ pub const Fleet = struct {
     /// `driveOnce`'s `joints_share`, for the filter's backward (`decisionBackward`).
     fn jointsShareAt(self: *const Fleet, steps_taken: u32) f32 {
         const decision_steps: u32 = self.options.decide_every;
-        const share: f32 = if (self.options.command == .pose)
+        const share: f32 = if (self.options.command.byPose())
             rbt.poseRampShare(steps_taken, decision_steps)
         else
             self.options.action_filter;
         return share;
+    }
+
+    /// THE ACTION A DECISION's PHYSICS STEPS ARE DRIVEN TOWARD, from the action given (`given`, a character's row):
+    /// the given itself - unless the fleet commands from the body's own pose (`CommandForm.own_pose`): then its joints'
+    /// numbers are added to the pose command of the pose `d` stands in at the decision's start (`rbt.poseCommandsOf`),
+    /// into `out_asked`, the limbs' stiffnesses copied, and the decision's ramp aims there - a command of zero at the
+    /// pose the body is in. Returns the row the decision's steps read, `given` or `out_asked`. Every path that takes a
+    /// decision asks once, before its first physics step - `step`, `decideRecorded`, `CharacterApart.decide` - and
+    /// `decisionBackward` reverses it.
+    pub fn askedAction(
+        self: *const Fleet,
+        d: *const rbt.Data,
+        given: []const f32,
+        out_asked: []f32,
+    ) []const f32 {
+        const width: usize = self.action_width;
+        const rows_fit: bool = given.len == width and out_asked.len == width;
+        assertf(rows_fit, @src(), "askedAction: given {d} and asked {d} for an action of {d}", .{
+            given.len,
+            out_asked.len,
+            width,
+        });
+        const commands_from_own_pose: bool = self.options.command == .own_pose;
+        if (!commands_from_own_pose) {
+            return given;
+        }
+        const joint_numbers: usize = actionSize(self.m);
+        const asked_joints: []f32 = out_asked[0..joint_numbers];
+        const reach: f32 = self.options.action_scale;
+        rbt.poseCommandsOf(self.m, self.rotation_boxes, reach, d.joint_positions, asked_joints);
+        for (asked_joints, given[0..joint_numbers]) |*asked_number, move| {
+            asked_number.* += move;
+        }
+        @memcpy(out_asked[joint_numbers..], given[joint_numbers..]);
+        return out_asked;
+    }
+
+    /// EVERY CHARACTER's ACTION ASKED for the decision about to be stepped (`askedAction`, character by character, into
+    /// `asked_actions`): `actions` themselves, `envs * action_width` numbers, unless the fleet commands from the body's
+    /// own pose.
+    fn askedActions(self: *Fleet, actions: []const f32) []const f32 {
+        const commands_from_own_pose: bool = self.options.command == .own_pose;
+        if (!commands_from_own_pose) {
+            return actions;
+        }
+        const width: usize = self.action_width;
+        for (0..self.options.envs) |env| {
+            const given: []const f32 = actions[env * width ..][0..width];
+            const asked: []f32 = self.asked_actions[env * width ..][0..width];
+            _ = self.askedAction(&amp;self.data[env], given, asked);
+        }
+        return self.asked_actions;
+    }
+
+    /// THE ACTION GIVEN AT CHARACTER `env`'s DECISION BEFORE (`previous_actions`' row): the action rate's other half,
+    /// and - from an episode's start to its first decision - what that decision's choice is blended into
+    /// (`rbt.givenAtDecision`): zero for a tracker, the start pose's command for a fleet commanded by pose from its
+    /// ranges' middle, zero again - a move of nothing - for one commanded from the body's own pose (`startEpisodeAt`).
+    pub fn actionBefore(self: *const Fleet, env: usize) []const f32 {
+        const width: usize = self.action_width;
+        return self.previous_actions[env * width ..][0..width];
     }
 
     /// Drive one character one frame: the action filtered into `applied` (the character's filter state,
@@ -18477,7 +18565,7 @@ pub const Fleet = struct {
         const asked_stiffnesses: []const f32 = action[joint_numbers..];
         const filtered_joints: []f32 = applied[0..joint_numbers];
         const filtered_stiffnesses: []f32 = applied[joint_numbers..];
-        const commands_pose: bool = self.options.command == .pose;
+        const commands_pose: bool = self.options.command.byPose();
         const decision_steps: u32 = self.options.decide_every;
         const joints_share: f32 = if (commands_pose)
             rbt.poseRampShare(decision_steps_taken, decision_steps)
@@ -18632,6 +18720,9 @@ pub const Fleet = struct {
         const applied: []f32 = self.applied_actions[env * width ..][0..width];
         const clip: *const dance.Clip = self.clips[self.clip_of[env]];
         record.frame_time = clip.frame_time;
+        // The steps driven toward the action given - or, commanded from the body's own pose, toward the given added to
+        // the pose the character stands in now (`askedAction`).
+        const asked: []const f32 = self.askedAction(d, record.given, self.asked_actions[env * width ..][0..width]);
         for (record.steps, 0..) |*step_record, physics_step| {
             step_record.keepStart(d, applied);
             const steps_taken: u32 = @intCast(physics_step);
@@ -18641,7 +18732,7 @@ pub const Fleet = struct {
                 &amp;self.bridges[env],
                 clip,
                 self.aimOf(env),
-                record.given,
+                asked,
                 applied,
                 steps_taken,
                 &amp;self.effort_sums[env],
@@ -18737,7 +18828,7 @@ pub const Fleet = struct {
         target_bar: []const f32,
         out_offsets: []f32,
     ) void {
-        if (self.options.command == .pose) {
+        if (self.options.command.byPose()) {
             const scale: f32 = self.options.action_scale;
             rbt.poseCommandTargetsBackward(
                 self.m,
@@ -18862,6 +18953,20 @@ pub const Fleet = struct {
         }
         @memcpy(out.positions, scratch.after_positions);
         @memcpy(out.velocities, scratch.after_velocities);
+        // Commanded from the body's own pose, the steps were driven toward the given's numbers added to the start
+        // pose's command (`askedAction`): what reached them through the steps reached that command too, and through it
+        // the start pose (`rbt.poseCommandsOfBackward`) - the given's cotangent less the decision end's share, which
+        // reached the given alone. The targets' scratch is free again, and takes it.
+        if (self.options.command == .own_pose) {
+            const start_pose: []const f32 = record.steps[0].positions;
+            const asked_bar: []f32 = scratch.offsets[0..joint_numbers];
+            const given_bar: []const f32 = scratch.given[0..joint_numbers];
+            for (asked_bar, given_bar, at_end.given[0..joint_numbers]) |*through_steps, total, from_end| {
+                through_steps.* = total - from_end;
+            }
+            const reach: f32 = self.options.action_scale;
+            rbt.poseCommandsOfBackward(m, self.rotation_boxes, reach, start_pose, asked_bar, out.positions);
+        }
         @memcpy(out.applied_before, scratch.applied);
         for (out.chosen, out.given_before, scratch.given, 0..) |*chosen_bar, *before_bar, given_bar, number| {
             const share: f32 = shares.of(number, joint_numbers);
@@ -19101,7 +19206,7 @@ pub const Fleet = struct {
         var decision: usize = decision_count;
         while (decision &gt; 0) {
             decision -= 1;
-            const weight: f32 = pow(discount, float(decision));
+            const weight: f32 = pow(discount, _f32(decision));
             const tracking_positions: []const f32 = end_positions[decision * dof_count ..][0..dof_count];
             const tracking_velocities: []const f32 = end_velocities[decision * dof_count ..][0..dof_count];
             for (scratch.end_positions, tracking_positions) |*bar, gradient| {
@@ -19239,7 +19344,7 @@ pub const Fleet = struct {
             self.action_width,
         });
         @memset(out, spread);
-        if (self.options.command != .pose) {
+        if (!self.options.command.byPose()) {
             return;
         }
         const root_dofs: usize = rbt.rootDofCount(self.m);
@@ -19326,7 +19431,7 @@ pub const Fleet = struct {
     /// population's two kinds of data in fixed proportion - the share asked for - whatever the order in which the
     /// characters happen to fail.
     pub fn keepsAftermath(self: *const Fleet, env: usize) bool {
-        const character_count: f32 = float(self.options.envs);
+        const character_count: f32 = _f32(self.options.envs);
         const living_on_count: usize = @round(self.options.aftermath_share * character_count);
         const is_among_living_on: bool = env &lt; living_on_count;
         return is_among_living_on;
@@ -19360,6 +19465,9 @@ pub const Fleet = struct {
         // THE WORLDS COMMANDED BY POSE: every one of a fleet commanded by pose (`CommandForm.pose`), else the trainer's
         // student's lane where it names one. A lane within a fleet commanded by pose would be every world already:
         // refused, as a caller's mistake.
+        const commands_from_own_pose: bool = self.options.command == .own_pose;
+        assertf(!commands_from_own_pose, @src(), "trackingSettings: a fleet commanded from its own pose - the " ++
+            "device's pose commands are its ranges' places alone", .{});
         const commands_pose: bool = self.options.command == .pose;
         const has_lane: bool = trainer_acting.pose_lane.count &gt; 0;
         assertf(!(commands_pose and has_lane), @src(), "trackingSettings: a lane in a fleet commanded by pose", .{});
@@ -19438,19 +19546,19 @@ pub const Fleet = struct {
     }
 
     /// THE ACTIONS A CALLER GIVES ITS CHARACTERS, BEGUN WHERE THEIR EPISODES BEGIN: `actions`, a row per character,
-    /// made the actions the fleet applies now (`applied_actions`) - after its characters' starts, each start's own:
-    /// zero for a tracker, its servo on the reference; its start pose's command for a fleet commanded by pose
-    /// (`CommandForm.pose`), its servo holding the body where the start placed it. A caller that keeps its actions
-    /// through a filter at each decision begins the filter from them, as a device begins its worlds'
-    /// (`start_pose_commands`).
-    pub fn appliedActionsInto(self: *const Fleet, actions: []f32) void {
+    /// made the action before each character's next decision (`actionBefore`) - after its characters' starts, each
+    /// start's own: zero for a tracker, its servo on the reference; its start pose's command for a fleet commanded by
+    /// pose (`CommandForm.pose`), its servo holding the body where the start placed it; zero again, a move of nothing,
+    /// for one commanded from the body's own pose (`CommandForm.own_pose`). A caller that keeps its actions through a
+    /// filter at each decision begins the filter from them, as a device begins its worlds' (`start_pose_commands`).
+    pub fn actionsBeforeInto(self: *const Fleet, actions: []f32) void {
         const row_count_matches: bool = actions.len == self.options.envs * self.action_width;
-        assertf(row_count_matches, @src(), "appliedActionsInto: {d} numbers, want {d} characters of {d}", .{
+        assertf(row_count_matches, @src(), "actionsBeforeInto: {d} numbers, want {d} characters of {d}", .{
             actions.len,
             self.options.envs,
             self.action_width,
         });
-        @memcpy(actions, self.applied_actions[0..actions.len]);
+        @memcpy(actions, self.previous_actions[0..actions.len]);
     }
 
     /// THE TRAINING TOLD - its hours (`training_hours`) and its recent failures, as the program that trains counts
@@ -20006,15 +20114,18 @@ pub const Fleet = struct {
         // within the decision; the last physics step is the one measured below, its frame counted with the decision's.
         // Each step is told how many of the decision's came before it, where a pose command's ramp stands. With a clock
         // of 1 the loop never runs.
+        // The physics steps are driven toward the actions given - or, commanded from the body's own pose, toward each
+        // added to the pose its character stands in now (`askedActions`); the action rate reads the given.
+        const asked: []const f32 = self.askedActions(actions);
         const physics_steps: u32 = self.options.decide_every;
         var physics_step: u32 = 1;
         while (physics_step &lt; physics_steps) : (physics_step += 1) {
-            self.physicsStep(actions, physics_step - 1);
+            self.physicsStep(asked, physics_step - 1);
             for (0..self.options.envs) |env| {
                 self.advanceReferenceFrame(env);
             }
         }
-        self.physicsStep(actions, physics_steps - 1);
+        self.physicsStep(asked, physics_steps - 1);
         for (0..self.options.envs) |env| {
             const clip: *const dance.Clip = self.clips[self.clip_of[env]];
             const d: *rbt.Data = &amp;self.data[env];
@@ -20223,7 +20334,7 @@ pub const Fleet = struct {
         }
         // EVERY ENDED EPISODE RESTARTS TOGETHER, once all are folded into their start bins (`restartEnded`).
         self.restartEnded();
-        self.last_reward = reward_total / float(self.options.envs);
+        self.last_reward = reward_total / _f32(self.options.envs);
         return self.last_reward;
     }
 };</code></pre></details>
@@ -20363,7 +20474,7 @@ definition:</p>
 <details class="src-fold" data-src="src/robot_track.zig" data-decl="pub fn secondsPerDecision("><summary><code>secondsPerDecision</code></summary><pre><code class="zig">/// How long one decision lasts: `decide_every` physics steps of `timestep` seconds - the one definition every count of
 /// a fleet's steps becomes time through (`Fleet.decisionSeconds`, the judge, the recovery probe).
 pub fn secondsPerDecision(timestep: f32, decide_every: u32) f32 {
-    const physics_steps: f32 = float(decide_every);
+    const physics_steps: f32 = _f32(decide_every);
     return timestep * physics_steps;
 }</code></pre></details>
 
@@ -20518,15 +20629,15 @@ pub fn measureDrift(
             fleet.stateAt(window.env, index + 1, &amp;scratch_data, &amp;actual);
             pose[k] += trackingError(predicted, actual, fleet.root).pose_position;
             for (1..m.body_count) |b| {
-                position[k] += length3(predicted.positions[b] - actual.positions[b]) / float(m.body_count - 1);
-                rotation[k] += angleBetween(predicted.rotations[b], actual.rotations[b]) / float(m.body_count - 1);
+                position[k] += length3(predicted.positions[b] - actual.positions[b]) / _f32(m.body_count - 1);
+                rotation[k] += angleBetween(predicted.rotations[b], actual.rotations[b]) / _f32(m.body_count - 1);
             }
         }
     }
     for (position, rotation, pose) |*p, *r, *q| {
-        p.* /= float(@max(windows, 1));
-        r.* /= float(@max(windows, 1));
-        q.* /= float(@max(windows, 1));
+        p.* /= _f32(@max(windows, 1));
+        r.* /= _f32(@max(windows, 1));
+        q.* /= _f32(@max(windows, 1));
     }
     return .{ .position = position, .rotation = rotation, .pose = pose, .windows = windows };
 }</code></pre></details>
@@ -24725,7 +24836,7 @@ pub fn superMimicTrackingOver(
         velocity_error_sum += dot3(velocity_gap, velocity_gap);
         angular_error_sum += dot3(angular_gap, angular_gap);
     }
-    const body_count: f32 = float(bodies - 1);
+    const body_count: f32 = _f32(bodies - 1);
     const root_position_gap: Vec = reference_root - sim_root;
     const root_rotation_gap: f32 = angleBetween(reference.rotation(root), sim.rotation(root));
     const position_error: f32 = position_error_sum / body_count;
@@ -25101,11 +25212,11 @@ pub fn probeReturns(
     const follows: []ReturnFollow = try gpa.alloc(ReturnFollow, character_count);
     defer gpa.free(follows);
     beginReturnStarts(fleet, probe, judged_clip, kept_starts, lying_index, lying_frames, decision_seconds, follows);
-    // Each action begun as its start applies it (`Fleet.appliedActionsInto`). With no actor the actions stay so: a
-    // tracker's servo alone, tracking the reference by PD.
+    // Each action begun as the action before its start (`Fleet.actionsBeforeInto`). With no actor the actions stay so:
+    // a tracker's servo alone, tracking the reference by PD.
     const actions: []f32 = try gpa.alloc(f32, character_count * fleet.action_width);
     defer gpa.free(actions);
-    fleet.appliedActionsInto(actions);
+    fleet.actionsBeforeInto(actions);
     var reader: ReturnReader = try .init(gpa, m, character_count, start_count);
     defer reader.deinit(gpa);
     const blend_follow_frames: usize = steps.blend_follow * decision_frames;
@@ -25468,7 +25579,7 @@ fn backwardPiece(
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
         task.records[step] = window.records[row];
-        task.discounted[step] = pow(discount, float(step)) * window.tracking[row];
+        task.discounted[step] = pow(discount, _f32(step)) * window.tracking[row];
         task.terminations[step] = if (counts_survival) window.termination[row] else 0;
     }
     const steps: PieceSteps = .{
@@ -25479,7 +25590,7 @@ fn backwardPiece(
         .tracking_weights = task.tracking_weights[0..count],
     };
     const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
-    const discount_past_end: f32 = pow(discount, float(count));
+    const discount_past_end: f32 = pow(discount, _f32(count));
     _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
@@ -25666,8 +25777,8 @@ pub fn makeTargets(window: *Window) Statistics {
             squares += @as(f64, number) * number;
         }
     }
-    statistics.median_norm = @floatCast(median_sum / float64(decisions));
-    const rms: f64 = @sqrt(squares / float64(window.rowCount()));
+    statistics.median_norm = @floatCast(median_sum / _f64(decisions));
+    const rms: f64 = @sqrt(squares / _f64(window.rowCount()));
     statistics.gradient_rms = @floatCast(rms);
     const gradients_nonzero: bool = rms &gt; 0;
     const rate_wanted: f64 = if (gradients_nonzero) window.options.target_step / rms else 0;
@@ -26903,7 +27014,7 @@ pub fn mse_bwd(id: u32) void {
     const prediction: f32 = b_acts[params.y_off + id];
     const target: f32 = b_acts[params.t_off + id];
     const difference: f32 = prediction - target;
-    const unweighted_gradient: f32 = 2.0 * difference / float(value_count);
+    const unweighted_gradient: f32 = 2.0 * difference / _f32(value_count);
     const weighted_gradient: f32 = unweighted_gradient * params.loss_weight;
     if (params.row_mask == @backingInt(RowMask.counting_column)) {
         const row: u32 = id / params.out_dim;
@@ -27007,7 +27118,7 @@ pub fn min_route(id: u32) void {
     if (id &gt;= params.rows) {
         return;
     }
-    const share: f32 = -1.0 / float(params.rows);
+    const share: f32 = -1.0 / _f32(params.rows);
     const first: bool = b_acts[params.y_off + id] &lt;= b_acts[params.z_off + id];
     b_dacts[params.dy_off + id] = if (first) share else 0.0;
     b_dacts[params.dx_off + id] = if (first) 0.0 else share;
@@ -27025,7 +27136,7 @@ pub fn squash_bwd(id: u32) void {
     const a: f32 = tanh(b_acts[params.u_off + id]);
     const at: u32 = r * params.stride + params.col + dim;
     const dq: f32 = b_dacts[params.dx_off + at] + b_dacts[params.e_off + at];
-    b_dacts[params.dy_off + id] = dq * (1.0 - a * a) + alpha() * 2.0 * a / float(params.rows);
+    b_dacts[params.dy_off + id] = dq * (1.0 - a * a) + alpha() * 2.0 * a / _f32(params.rows);
 }</code></pre></details>
 <details class="src-fold" data-src="src/gpu/zn_mlp.zig" data-decl="pub fn squash_logstd_grad("><summary><code>squash_logstd_grad</code></summary><pre><code class="zig">/// The raw log-std's gradient: sum over rows of dL/du std eps, less alpha (the -log std in log
 /// pi, averaged), through the tanh bound. du at dacts[dy_off], noise at acts[x_off].
@@ -27055,7 +27166,7 @@ pub fn alpha_grad(id: u32) void {
     while (r &lt; params.rows) : (r += 1) {
         sum += b_acts[params.l_off + r];
     }
-    b_grads[params.v_off] = -alpha() * (sum / float(params.rows) + params.target_entropy);
+    b_grads[params.v_off] = -alpha() * (sum / _f32(params.rows) + params.target_entropy);
 }</code></pre></details>
 <details class="src-fold" data-src="src/gpu/zn_mlp.zig" data-decl="pub fn polyak("><summary><code>polyak</code></summary><pre><code class="zig">/// A target network's slow follow over `count` params - each target value moved `tau` of the way to its online twin
 /// (`zm.polyakFollow`: the increment form, the endpoints exact - zimrnum's own, so the host and the kit follow to the
@@ -27113,7 +27224,7 @@ pub fn cp_force_bwd(id: u32) void {
     }
     const f: f32 = b_acts[params.u_off + id];
     const o: f32 = b_acts[params.y_off + id];
-    const penalty: f32 = 2.0 * params.w_action * o / float(params.rows);
+    const penalty: f32 = 2.0 * params.w_action * o / _f32(params.rows);
     b_dacts[params.dy_off + id] = b_dacts[params.e_off + id] * (1.0 - f * f) + penalty;
 }</code></pre></details>
 <details class="src-fold" data-src="src/gpu/zn_mlp.zig" data-decl="pub fn cp_step("><summary><code>cp_step</code></summary><pre><code class="zig">/// One integration step: the state at acts[x_off], the world model's output at acts[y_off]
@@ -27166,7 +27277,7 @@ pub fn cp_track_bwd(id: u32) void {
     } else if (c == 3) {
         w = params.w_pole_rate;
     }
-    const grad: f32 = 2.0 * w * (b_acts[params.x_off + id] - b_acts[params.t_off + id]) / float(params.rows);
+    const grad: f32 = 2.0 * w * (b_acts[params.x_off + id] - b_acts[params.t_off + id]) / _f32(params.rows);
     if (params.accumulate != 0) {
         b_dacts[params.dy_off + id] += grad;
     } else {
@@ -27251,7 +27362,7 @@ pub fn st_policy_bwd(id: u32) void {
     const pol2: u32 = pol1 + h * h + h;
     const g_at: u32 = params.dx_off + id * n_pol;
     const scr: u32 = params.e_off + id * 4 * h;
-    const rows_f: f32 = float(params.rows);
+    const rows_f: f32 = _f32(params.rows);
     var z: u32 = 0;
     while (z &lt; n_pol) : (z += 1) {
         b_dacts[g_at + z] = 0.0;
@@ -27348,7 +27459,7 @@ pub fn st_world_bwd(id: u32) void {
     const n_wm: u32 = h * h + 8 * h + 2;
     const g_at: u32 = params.dx_off + id * n_wm;
     const scr: u32 = params.e_off + id * 4 * h;
-    const rows_f: f32 = float(params.rows);
+    const rows_f: f32 = _f32(params.rows);
     var z: u32 = 0;
     while (z &lt; n_wm) : (z += 1) {
         b_dacts[g_at + z] = 0.0;
@@ -28025,7 +28136,7 @@ pub fn GpuPpoOn(comptime M: type) type {
             gain: f32,
             random: Random,
         ) void {
-            const limit: f32 = gain * @sqrt(6.0 / float(in + width));
+            const limit: f32 = gain * @sqrt(6.0 / _f32(in + width));
             for (out[0 .. in * width]) |*w| {
                 w.* = limit * (2.0 * random.float(f32) - 1.0);
             }
@@ -28820,7 +28931,7 @@ pub fn GpuSacOn(comptime M: type) type {
             // ONE submission for the whole update, ~60 dispatches (compute_host's recording, section 8 E1).
             p.pipe.beginRecording();
             p.adam_step += 1;
-            const entropy: f32 = -float(p.n_act);
+            const entropy: f32 = -_f32(p.n_act);
 
             // -- The target: a' ~ pi(s') written into s2a's action slot, the target critics. --
             p.mlpFwd(p.actor, p.s2a, p.width, p.n_obs, p.n_act, p.nh1, p.nh2, p.nmu);
@@ -29139,13 +29250,13 @@ pub fn SuperTrackKitOn(comptime M: type) type {
             const rec: u32 = 12 + 4 * h;
             var fa: Bump = .{};
             p.f_p_start = fa.take(4 * r);
-            p.f_p_eps = fa.take(@as(u32, @intCast(np)) * r);
+            p.f_p_eps = fa.take(_u32(np) * r);
             p.f_w_start = fa.take(4 * r);
-            p.f_w_target = fa.take(@as(u32, @intCast(nw)) * 4 * r);
-            p.f_w_force = fa.take(@as(u32, @intCast(nw)) * r);
+            p.f_w_target = fa.take(_u32(nw) * 4 * r);
+            p.f_w_force = fa.take(_u32(nw) * r);
             p.f_upload_len = fa.at;
-            p.f_p_records = fa.take(@as(u32, @intCast(np + 1)) * r * rec);
-            p.f_w_records = fa.take(@as(u32, @intCast(nw + 1)) * r * rec);
+            p.f_p_records = fa.take(_u32(np + 1) * r * rec);
+            p.f_w_records = fa.take(_u32(nw + 1) * r * rec);
             var fd: Bump = .{};
             p.f_pol_grads = fd.take(r * p.pol_count);
             p.f_wm_grads = fd.take(r * p.wm_count);
@@ -29876,7 +29987,7 @@ pub fn latNoise(seed: u32, row: u32, column: u32) f32 {
     var i: u32 = 0;
     while (i &lt; 4) : (i += 1) {
         const bits: u32 = latHash(key +% i *% 0x85ebca6b) &gt;&gt; 8;
-        sum += float(bits) * (1.0 / 16777216.0);
+        sum += _f32(bits) * (1.0 / 16777216.0);
     }
     return (sum - 2.0) * 1.7320508;
 }</code></pre></details>
@@ -29955,7 +30066,7 @@ pub fn policyBackward(self: Self) void {
         const raw: u32 = self.policyBlocks(k).raw;
         const action_gradient_at: u32 = self.dx_at + self.features + self.references;
         // The action price and the smoothness, each a mean over the step's numbers: d/dx of w x^2 is 2 w x.
-        const step_action_count: f32 = float(step_actions);
+        const step_action_count: f32 = _f32(step_actions);
         const penalty_coefficient: f32 = 2.0 * self.w_action / step_action_count;
         const smooth_coefficient: f32 = 2.0 * self.w_smooth / step_action_count;
         // A missing neighbour is this step itself: raw - raw, exactly zero.
@@ -30249,6 +30360,9 @@ pub fn trackingSettings(self: *const Fleet, trainer_acting: rbt.TrainerActing) r
     // THE WORLDS COMMANDED BY POSE: every one of a fleet commanded by pose (`CommandForm.pose`), else the trainer's
     // student's lane where it names one. A lane within a fleet commanded by pose would be every world already:
     // refused, as a caller's mistake.
+    const commands_from_own_pose: bool = self.options.command == .own_pose;
+    assertf(!commands_from_own_pose, @src(), "trackingSettings: a fleet commanded from its own pose - the " ++
+        "device's pose commands are its ranges' places alone", .{});
     const commands_pose: bool = self.options.command == .pose;
     const has_lane: bool = trainer_acting.pose_lane.count &gt; 0;
     assertf(!(commands_pose and has_lane), @src(), "trackingSettings: a lane in a fleet commanded by pose", .{});
@@ -30483,7 +30597,7 @@ pub fn lat_label_bwd(id: u32) void {
     const row: u32 = id / params.count;
     const number: u32 = id % params.count;
     const difference: f32 = latLabelDifference(row, number);
-    const number_count: f32 = float(params.rows * params.count);
+    const number_count: f32 = _f32(params.rows * params.count);
     const unweighted_gradient: f32 = 2.0 * difference / number_count;
     const given_gradient: f32 = unweighted_gradient * params.loss_weight;
     const raw_share: f32 = latFilterShare(number) * params.lat_scale;
@@ -31211,7 +31325,7 @@ pub fn lat_gather(id: u32) void {
             const taken_record: u32 = params.ring_off + (taken_slot * params.lat_envs + env) * record_width;
             action_sum += b_ring[taken_record + latRecordAction(f) + number];
         }
-        b_acts[block + c] = action_sum / float(skip);
+        b_acts[block + c] = action_sum / _f32(skip);
     }
 }</code></pre></details>
 <details class="src-fold" data-src="src/robot_latent_kit.zig" data-decl="pub fn appendLatest("><summary><code>ResidentData.appendLatest</code></summary><pre><code class="zig">/// The step the fleet just took, into the ring - one upload for every character. Call it
@@ -31230,7 +31344,7 @@ pub fn appendLatest(self: *Self, fleet: *track.Fleet) void {
 /// records and the env one record within it.
 pub fn recordAt(ring: RecordRing, env: usize, index: u64) u32 {
     const slot: u32 = @intCast(index % ring.capacity);
-    const record_in_step: u32 = slot * ring.envs + @as(u32, @intCast(env));
+    const record_in_step: u32 = slot * ring.envs + _u32(env);
     return ring.at + record_in_step * ring.record;
 }</code></pre></details>
 
@@ -31364,7 +31478,7 @@ pub const Phases = struct {
 pub fn labelUpdateShare(phases: Phases, iterations_into_phase_two: ?u64) f32 {
     const into_phase_two: u64 = iterations_into_phase_two orelse return 1.0;
     const ramp_iterations: u64 = phases.ramp_iterations;
-    const ramp_share: f32 = if (ramp_iterations &gt; 0) float(into_phase_two) / float(ramp_iterations) else 1.0;
+    const ramp_share: f32 = if (ramp_iterations &gt; 0) _f32(into_phase_two) / _f32(ramp_iterations) else 1.0;
     const ramp_done: f32 = @min(1.0, ramp_share);
     const share_given_up: f32 = 1.0 - phases.label_share_after_ramp;
     return 1.0 - share_given_up * ramp_done;
@@ -32789,9 +32903,12 @@ pub fn importState(self: *Self, gpa: Allocator, state_bytes: []const u8) !void {
     self.data.uploadNormalizer(self.norm);
     // The inputs' affine and the kit's change statistics from the moments as they were saved.
     self.writeWorldStatistics();
-    // The mirror takes the saved policy at once: acting does not wait for a readback to catch up.
+    // The mirror takes the saved policy at once: acting does not wait for a readback to catch up. The judged
+    // weights too - the saved slow average, or the live weights where none is kept - so a judgement before the
+    // first readback reads the saved policy (`syncJudged`).
     const saved_policy: []const f32 = parameters[self.kit.p_at..][0..self.kit.policy_count];
     @memcpy(self.host.mirror, saved_policy);
+    self.syncJudged(parameters, saved_policy);
     // And the flow's - its mirror, its synergies and each character's noise - so acting resumes where it
     // stopped.
     if (self.host.flow_mirror.len &gt; 0) {
@@ -33540,7 +33657,7 @@ pub fn mppi_elites(id: u32) void {
                 best_candidate = candidate;
             }
         }
-        b_acts[params.y_off + elites_start + rank] = float(best_candidate);
+        b_acts[params.y_off + elites_start + rank] = _f32(best_candidate);
         previous_score = best_score;
         previous_candidate = best_candidate;
     }
@@ -33812,7 +33929,7 @@ pub fn flow_chunk_delta_gradient(id: u32) void {
     const spread: f32 = b_acts[params.l_off + column];
     const error_value: f32 = b_dacts[params.dy_off + id];
     const change_count: u32 = params.rows * (chunk_frames - 1) * width;
-    const change_share: f32 = 2.0 / float(change_count);
+    const change_share: f32 = 2.0 / _f32(change_count);
     var slope: f32 = 0.0;
     if (chunk_frame &gt; 0) {
         slope += error_value - b_dacts[params.dy_off + id - width];
@@ -33983,9 +34100,9 @@ pub fn timescale_rows(id: u32) void {
     const lower_value: f32 = b_acts[params.x_off + place.lower_row * width + column];
     const upper_value: f32 = b_acts[params.x_off + place.upper_row * width + column];
     const reading: f32 = b_acts[params.u_off + column];
-    const is_velocity: bool = reading == float(@backingInt(TimescaleColumn.velocity));
-    const is_nearest: bool = reading == float(@backingInt(TimescaleColumn.nearest));
-    const is_travel: bool = reading == float(@backingInt(TimescaleColumn.travel));
+    const is_velocity: bool = reading == _f32(@backingInt(TimescaleColumn.velocity));
+    const is_nearest: bool = reading == _f32(@backingInt(TimescaleColumn.nearest));
+    const is_travel: bool = reading == _f32(@backingInt(TimescaleColumn.travel));
     const between: f32 = (1.0 - place.share) * lower_value + place.share * upper_value;
     const nearer: f32 = if (place.share &lt; 0.5) lower_value else upper_value;
     const value: f32 = if (is_nearest) nearer else between;
@@ -34159,7 +34276,7 @@ pub fn writeRiseGoals(
                 counts.none += 1;
                 continue;
             };
-            const seconds: f32 = float(rise_row - row) * frame_seconds;
+            const seconds: f32 = _f32(rise_row - row) * frame_seconds;
             if (seconds &gt; goal.cap_seconds) {
                 goal_numbers.* = FlowGoal.none;
                 counts.none += 1;
@@ -34752,7 +34869,7 @@ pub fn carryIntoTake(
     for (1..follow_count + 1) |since_start| {
         const source: usize = follow.at(follow_from + since_start, 0);
         const target: usize = (lead.frame_count + since_start - 1) * joint_count;
-        const done: f32 = float(since_start) / float(blend_frames);
+        const done: f32 = _f32(since_start) / _f32(blend_frames);
         const carried_share: f32 = 1 - smoothStep01(done);
         for (carried_turns, carried_places, 0..) |carried_turn, carried_place, joint| {
             const placed: PlacedJoint = placement.joint(follow, source, joint);
@@ -34824,9 +34941,9 @@ pub const GetUpAudit = struct {
     /// The three measures of one clip's audit.
     pub fn ofSums(sums: ClipAuditSums) GetUpAudit {
         const measures: GetUpAudit = .{
-            .slip_speed = sums.slip_speed_sum / float64(@max(sums.feet_down, 1)),
+            .slip_speed = sums.slip_speed_sum / _f64(@max(sums.feet_down, 1)),
             .jump = sums.jump_worst,
-            .range_share = float64(sums.range_excess_frames) / float64(@max(sums.frames, 1)),
+            .range_share = _f64(sums.range_excess_frames) / _f64(@max(sums.frames, 1)),
         };
         return measures;
     }
@@ -35802,7 +35919,7 @@ pub const KitSkipNetwork = struct {
     /// A row normalised on the host: `values` centred, over the root of their mean square plus `epsilon`, into
     /// `out_normalised`; the row's inverse spread, 1 / sqrt(variance + epsilon), returned.
     fn normaliseHost(values: []const f64, epsilon: f32, out_normalised: []f64) f64 {
-        const width_value: f64 = float(values.len);
+        const width_value: f64 = _f32(values.len);
         var total: f64 = 0;
         for (values) |value| {
             total += value;
@@ -36008,7 +36125,7 @@ pub fn trainStep(
     });
     const previous_table: []f32 = table_scratch[0..rows];
     for (previous_table, batch_first_rows) |*previous, first_row| {
-        previous.* = float(first_row);
+        previous.* = _f32(first_row);
     }
     pipe.uploadAt(.acts, kinematic_flow.previous_rows_at, previous_table);
     const frame_rows: BatchFrames = .{
@@ -36110,7 +36227,7 @@ fn recordChunk(
     const network: kit_mlp.KitSkipNetwork = kinematic_flow.network;
     const input_width: u32 = inputWidth(frame_width, chunk_frames);
     const steps: u32 = kinematic_flow.settings.euler_steps;
-    const step_share: f32 = 1 / float(steps);
+    const step_share: f32 = 1 / _f32(steps);
     const first_frame: u32 = 1 + chunk * chunk_frames;
     const noise_at: u32 = kinematic_flow.rollout_noise_at + (first_frame - 1) * block_floats;
     const previous_at: u32 = kinematic_flow.rollout_frames_at + (first_frame - 1) * block_floats;
@@ -36145,7 +36262,7 @@ fn recordChunk(
             kinematic_flow.zero_goal_at,
             kinematic_flow.settings.passGuidance(),
         );
-        const next_time: f32 = float(step + 1) * step_share;
+        const next_time: f32 = _f32(step + 1) * step_share;
         pipe.params = .{
             .rows = rows,
             .in_dim = frame_width,
@@ -36191,7 +36308,7 @@ pub fn ofFrames(
     });
     assertf(axis_count &gt; 0, @src(), "no axis asked for", .{});
     const frame_count: usize = normalised_frames.len / pose_width;
-    const frames: f64 = float64(frame_count);
+    const frames: f64 = _f64(frame_count);
     // The numbers that move: those the covariance is over.
     const moving_numbers: []usize = try gpa.alloc(usize, pose_width);
     defer gpa.free(moving_numbers);
@@ -36452,7 +36569,7 @@ pub fn readGetUp(
         const rises_here: bool = !reading.has_risen and share &gt;= probe.rise_share;
         if (rises_here) {
             reading.has_risen = true;
-            reading.rise_seconds = float(frame) * frame_seconds;
+            reading.rise_seconds = _f32(frame) * frame_seconds;
         }
     }
     return reading;
@@ -36914,7 +37031,7 @@ pub fn chunk_autoencoder_gradient(id: u32) void {
         const change_error_after: f32 = (rebuilt_after - rebuilt) - (value_after - value);
         change_slope -= absSlope(change_error_after);
     }
-    const count: f32 = float(value_count);
+    const count: f32 = _f32(value_count);
     const value_share: f32 = params.autoencoder_value_weight * weight / count;
     const change_share: f32 = params.autoencoder_change_weight * weight / count;
     const slope: f32 = value_share * absSlope(value_error) + change_share * change_slope;
@@ -37104,7 +37221,7 @@ fn recordChunk(
     const network: kit_mlp.KitSkipNetwork = code_flow.network;
     const input_width: u32 = code_flow.rowWidth();
     const steps: u32 = code_flow.settings.euler_steps;
-    const step_share: f32 = 1 / float(steps);
+    const step_share: f32 = 1 / _f32(steps);
     const points_at: u32 = code_flow.rollout_points_at;
     const first_frame: u32 = 1 + chunk * code_flow.chunk_frames;
     const noise_at: u32 = code_flow.rollout_noise_at + chunk * code_block_floats;
@@ -37141,7 +37258,7 @@ fn recordChunk(
             code_flow.zero_goal_at,
             code_flow.settings.passGuidance(),
         );
-        const next_time: f32 = float(step + 1) * step_share;
+        const next_time: f32 = _f32(step + 1) * step_share;
         pipe.params = .{
             .rows = rows,
             .in_dim = code_width,
@@ -37266,7 +37383,7 @@ inline fn timescalePush(window_at: u32, first_row: u32, column: u32, frame: u32)
     const push_share: f32 = b_acts[window_at + 3];
     const first_value: f32 = b_acts[params.x_off + first_row * width + column];
     const push_value: f32 = b_acts[params.x_off + push_row * width + column];
-    const left: f32 = zm.restSpringShare(f32, params.timescale_push_rate, float(frame));
+    const left: f32 = zm.restSpringShare(f32, params.timescale_push_rate, _f32(frame));
     return left * push_share * (push_value - first_value);
 }</code></pre></details>
 
@@ -37308,7 +37425,7 @@ pub fn pushWindows(funnel: Funnel, random: Random, windows: []TimescaledWindow) 
             continue;
         }
         const reach: f32 = @min(funnel.most_distance / way, 1);
-        window.push_row = float(partner);
+        window.push_row = _f32(partner);
         window.push_share = drawn * reach;
     }
 }</code></pre></details>
@@ -38064,7 +38181,7 @@ pub fn mean_flow_gradient(id: u32) void {
         squared_error += error_value * error_value;
     }
     const row_weight: f32 = 1.0 / (squared_error + params.flow_mean_loss_floor);
-    const batch_share: f32 = 2.0 / float(params.rows);
+    const batch_share: f32 = 2.0 / _f32(params.rows);
     number = 0;
     while (number &lt; width) : (number += 1) {
         const at: u32 = id * width + number;
@@ -38403,7 +38520,7 @@ fn planWithinFrame(s: *State, delta_time: f32) void {
         .iterations = iterations,
     });
     if (result.iterations &gt; 0) {
-        const spent: f32 = @floatCast((z.wgpu.nowMs() - plan_start) / float(result.iterations));
+        const spent: f32 = @floatCast((z.wgpu.nowMs() - plan_start) / _f32(result.iterations));
         s.ms_per_iteration += (spent - s.ms_per_iteration) * 0.1;
     }
     if (!was_frozen) {
@@ -38562,7 +38679,7 @@ fn runPpo(s: *State, delta_time: f32) void {
     }
     s.window_time += delta_time;
     if (s.window_time &gt;= 1.0) {
-        s.samples_per_second = float(s.window_samples) / s.window_time;
+        s.samples_per_second = _f32(s.window_samples) / s.window_time;
         s.gpu_busy_frames = s.busy_window;
         s.window_time = 0;
         s.window_samples = 0;
@@ -38595,7 +38712,7 @@ fn runSac(s: *State, delta_time: f32) void {
             for (0..s.sac_batch) |_| {
                 sacUpdate(s);
             }
-            const per_update: f32 = @floatCast((z.wgpu.nowMs() - issued) / float(s.sac_batch));
+            const per_update: f32 = @floatCast((z.wgpu.nowMs() - issued) / _f32(s.sac_batch));
             s.sac_submit_ms += (per_update - s.sac_submit_ms) * 0.2;
             s.sac_wait = s.sac_pipe.readGeneration().submitted;
             s.sac_taken = false;
@@ -38615,8 +38732,8 @@ fn runSac(s: *State, delta_time: f32) void {
     }
     s.window_time += delta_time;
     if (s.window_time &gt;= 1.0) {
-        s.samples_per_second = float(s.window_samples) / s.window_time;
-        s.sac_updates_per_second = float(s.sac_updates_window) / s.window_time;
+        s.samples_per_second = _f32(s.window_samples) / s.window_time;
+        s.sac_updates_per_second = _f32(s.sac_updates_window) / s.window_time;
         s.gpu_busy_frames = s.busy_window;
         s.window_time = 0;
         s.window_samples = 0;
@@ -38667,7 +38784,7 @@ fn runSuperTrack(s: *State, delta_time: f32) void {
     }
     s.window_time += delta_time;
     if (s.window_time &gt;= 1.0) {
-        s.samples_per_second = float(s.window_samples) / s.window_time;
+        s.samples_per_second = _f32(s.window_samples) / s.window_time;
         s.gpu_busy_frames = s.busy_window;
         s.window_time = 0;
         s.window_samples = 0;
@@ -38826,7 +38943,7 @@ fn writePageFlow(
     say(io, "geno_trainer: the flow for the page written beside it ({s}, {d:.1} MB) - {d} weights in bfloat16, " ++
         "read back as the page reads them, each at most {d:.3} of a half step from the kept one's", .{
         lab.RunFile.page_flow.fileName(),
-        float(page_bytes.len) / 1.0e6,
+        _f32(page_bytes.len) / 1.0e6,
         weight_count,
         largest_steps,
     });
@@ -39884,7 +40001,7 @@ pub fn bestLag(
                 distance_sum += weight * gap * gap;
             }
         }
-        const mean: f64 = distance_sum / float64(frame_count);
+        const mean: f64 = distance_sum / _f64(frame_count);
         if (mean &lt; best_mean) {
             best_mean = mean;
             best_lag = lag;
@@ -40409,7 +40526,7 @@ fn makeDatabaseClips(
         database.takes.len,
         if (mirrored) " and their mirror images" else "",
         frames_made,
-        float64(frames_made) * minute_frame_seconds / 60.0,
+        _f64(frames_made) * minute_frame_seconds / 60.0,
         database.folder,
     });
     return made;
@@ -40529,7 +40646,7 @@ const FlowTakes = struct {
                 "four, each with its mirror image ({s})", .{
                 database_takes.len,
                 database_frames,
-                float64(database_frames) * frame_seconds / 60.0,
+                _f64(database_frames) * frame_seconds / 60.0,
                 database.folder,
             });
         }
@@ -40812,7 +40929,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>filterAction</code></td><td>The action filter (<code>rbt.filterAction</code>, in robot.zig so the device's kernel shares it).</td></tr>
 <tr><td><code>applyAction</code></td><td>The servo's targets for one step: the reference pose, nudged by the policy's action (<code>rbt.applyAction</code>, in robot.zig so the device's kernel shares it).</td></tr>
 <tr><td><code>clampHinges</code></td><td>Every hinge put back inside its range (<code>rbt.clampHinges</code>, in robot.zig so the device's kernel shares it).</td></tr>
-<tr><td><code>CommandForm</code></td><td>HOW A FLEET's ACTION COMMANDS ITS SERVO (<code>Fleet.Options.command</code>), the joints' numbers read one of two ways:</td></tr>
+<tr><td><code>CommandForm</code></td><td>HOW A FLEET's ACTION COMMANDS ITS SERVO (<code>Fleet.Options.command</code>), the joints' numbers read one of three ways:</td></tr>
 <tr><td><code>Gains</code></td><td>What a joint servo is set to: a spring frequency and a damping ratio - the same two knobs the dance's <code>Tracker</code> uses, rather than a gain per joint.</td></tr>
 <tr><td><code>referenceVelocity</code></td><td>The reference's velocity over frames <code>f</code> -&gt; <code>f + 1</code> - <code>rbt.differentiatePos</code>, the tangent difference <code>resetToFrame</code> launches with (a rotation's rate is a quaternion logarithm, not a subtraction).</td></tr>
 <tr><td><code>pdTorquesToward</code></td><td><code>pdTorques</code> with VELOCITY FEEDFORWARD when <code>target_velocity</code> is given (<code>m.dof_count</code> long, the velocity the body should END the step with - for a target at clip frame g, the difference g-1 -&gt; g, since semi-implicit Euler moves a body by its new velocity and that is the one that lands exactly on g): each joint's spring damps toward the reference's velocity instead of zero (<code>rmx.stableSpringAccelToward</code>).</td></tr>

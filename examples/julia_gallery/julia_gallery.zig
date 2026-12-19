@@ -10,7 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 
 const Case = struct {
@@ -36,7 +36,7 @@ const grid_w: usize = cell_w * cols;
 const grid_h: usize = cell_h * rows;
 const iter_limit: u32 = 128;
 const view_w: f32 = 3.4;
-const view_h: f32 = view_w * float(cell_h) / float(cell_w);
+const view_h: f32 = view_w * _f32(cell_h) / _f32(cell_w);
 
 /// The Julia iteration - `z` starts at the pixel coordinate, `c` is fixed per
 /// cell. Smooth (continuous) escape value, or null for interior points.
@@ -70,7 +70,7 @@ fn juliaEscape(
     }
     const mag2: f32 = zx2 + zy2;
     const log_mag: f32 = 0.5 * @log(mag2);
-    return float(iter) + 1.0 - @log2(log_mag);
+    return _f32(iter) + 1.0 - @log2(log_mag);
 }
 
 /// Which cell a grid pixel belongs to (row-major index into `cases`).
@@ -90,8 +90,8 @@ const escape_grid: [grid_h * grid_w]?f32 = blk: {
             const cs: Case = cases[cellIndex(x, y)];
             const lx: usize = x % cell_w;
             const ly: usize = y % cell_h;
-            const u: f32 = (float(lx) + 0.5) / float(cell_w);
-            const v: f32 = (float(ly) + 0.5) / float(cell_h);
+            const u: f32 = (_f32(lx) + 0.5) / _f32(cell_w);
+            const v: f32 = (_f32(ly) + 0.5) / _f32(cell_h);
             const zx0: f32 = (u - 0.5) * view_w;
             const zy0: f32 = (0.5 - v) * view_h;
             grid[y * grid_w + x] = juliaEscape(zx0, zy0, cs.cx, cs.cy, iter_limit);
@@ -124,16 +124,16 @@ fn deinit(gpa: Allocator, s: *State) void {
 
 fn update(f: *z.Frame, s: *State) void {
     _ = s;
-    const cw: f32 = f.window.widthf() / float(grid_w);
-    const ch: f32 = f.window.heightf() / float(grid_h);
+    const cw: f32 = f.window.widthf() / _f32(grid_w);
+    const ch: f32 = f.window.heightf() / _f32(grid_h);
     var y: usize = 0;
     while (y < grid_h) : (y += 1) {
         var x: usize = 0;
         while (x < grid_w) : (x += 1) {
             const hue: f32 = cases[cellIndex(x, y)].hue;
             const cell: z.Rectangle = .{
-                .x = float(x) * cw,
-                .y = float(y) * ch,
+                .x = _f32(x) * cw,
+                .y = _f32(y) * ch,
                 .width = cw + 1.0,
                 .height = ch + 1.0,
             };

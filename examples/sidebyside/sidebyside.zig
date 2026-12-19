@@ -32,8 +32,8 @@ const requireGlScene = z.renderer_trait.requireGlScene;
 const ff_vs = z.default_shapes.vs;
 const ff_fs = z.default_shapes.fs;
 const clamp = zm.clamp;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 
 // Full-canvas logical size (the GPU side renders at this; the design space).
 const width: u32 = 960;
@@ -74,7 +74,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.* = .{
         .sw = sw,
         .sw_fb = sw_fb,
-        .divider_x = float(width) * 0.5,
+        .divider_x = _f32(width) * 0.5,
         .t = 0,
     };
 }
@@ -133,7 +133,7 @@ fn hsv(h: f32, s: f32, v: f32) [3]u8 {
     const p: f32 = v * (1.0 - s);
     const q: f32 = v * (1.0 - f * s);
     const tt: f32 = v * (1.0 - (1.0 - f) * s);
-    const seg: i32 = @mod(int(i32, i), 6);
+    const seg: i32 = @mod(trunci(i32, i), 6);
     const rgb: [3]f32 = switch (seg) {
         0 => .{ v, tt, p },
         1 => .{ q, v, p },
@@ -143,9 +143,9 @@ fn hsv(h: f32, s: f32, v: f32) [3]u8 {
         else => .{ v, p, q },
     };
     return .{
-        int(u8, rgb[0] * 255.0),
-        int(u8, rgb[1] * 255.0),
-        int(u8, rgb[2] * 255.0),
+        trunci(u8, rgb[0] * 255.0),
+        trunci(u8, rgb[1] * 255.0),
+        trunci(u8, rgb[2] * 255.0),
     };
 }
 
@@ -165,8 +165,8 @@ fn fillCircle(
     gl.begin(.triangles);
     var i: u32 = 0;
     while (i < segs) : (i += 1) {
-        const a0: f32 = float(i) * (tau / float(segs));
-        const a1: f32 = float(i + 1) * (tau / float(segs));
+        const a0: f32 = _f32(i) * (tau / _f32(segs));
+        const a1: f32 = _f32(i + 1) * (tau / _f32(segs));
         gl.vertex2f(cx, cy);
         gl.vertex2f(cx + r * @cos(a0), cy + r * @sin(a0));
         gl.vertex2f(cx + r * @cos(a1), cy + r * @sin(a1));
@@ -182,25 +182,25 @@ fn drawScene(gl: anytype, t: f32) void {
     // Top-left 2D ortho over the full design space; both sides share it.
     gl.matrixMode(.projection);
     gl.loadIdentity();
-    gl.ortho(0, float(width), float(height), 0, -1, 1);
+    gl.ortho(0, _f32(width), _f32(height), 0, -1, 1);
     gl.matrixMode(.modelview);
     gl.loadIdentity();
     gl.enable(.blend);
 
-    const cx: f32 = float(width) * 0.5;
-    const cy: f32 = float(height) * 0.5;
+    const cx: f32 = _f32(width) * 0.5;
+    const cy: f32 = _f32(height) * 0.5;
 
     // A ring of orbiting discs, each pulsing - drawn as filled triangle fans.
     const n_orbit: u32 = 10;
     var i: u32 = 0;
     while (i < n_orbit) : (i += 1) {
-        const fi: f32 = float(i);
-        const ang: f32 = t * 0.5 + fi * (tau / float(n_orbit));
+        const fi: f32 = _f32(i);
+        const ang: f32 = t * 0.5 + fi * (tau / _f32(n_orbit));
         const orbit_r: f32 = 180.0 + 40.0 * @sin(t + fi);
         const px: f32 = cx + orbit_r * @cos(ang);
         const py: f32 = cy + orbit_r * @sin(ang);
         const rad: f32 = 18.0 + 10.0 * @sin(t * 2.0 + fi * 1.3);
-        const hue: f32 = fi / float(n_orbit);
+        const hue: f32 = fi / _f32(n_orbit);
         const col: [3]u8 = hsv(hue, 0.7, 1.0);
         fillCircle(gl, px, py, rad, col[0], col[1], col[2], 255);
     }
@@ -212,8 +212,8 @@ fn drawScene(gl: anytype, t: f32) void {
     gl.begin(.triangles);
     var k: u32 = 0;
     while (k < sides) : (k += 1) {
-        const a0: f32 = t * 0.8 + float(k) * (tau / float(sides));
-        const a1: f32 = t * 0.8 + float(k + 1) * (tau / float(sides));
+        const a0: f32 = t * 0.8 + _f32(k) * (tau / _f32(sides));
+        const a1: f32 = t * 0.8 + _f32(k + 1) * (tau / _f32(sides));
         gl.vertex2f(cx, cy);
         gl.vertex2f(cx + poly_r * @cos(a0), cy + poly_r * @sin(a0));
         gl.vertex2f(cx + poly_r * @cos(a1), cy + poly_r * @sin(a1));
@@ -228,7 +228,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // Splitter follows the mouse X (design pixels), clamped to the canvas.
     const mouse: Vec2 = z.getMousePosition(f.input);
-    s.divider_x = clamp(mouse[0], 0, float(width));
+    s.divider_x = clamp(mouse[0], 0, _f32(width));
 
     // ---- SOFTWARE SIDE: run the scene on the raster rasterizer (CPU) ----------
     // Same drawScene, but `gl` is the raster adapter. Renders into the CPU
@@ -249,8 +249,8 @@ fn update(f: *z.Frame, s: *State) void {
     f.gl.flushBeforeMaterialSwap();
 
     // Composite the software image over the LEFT of the divider.
-    const w_f: f32 = float(width);
-    const h_f: f32 = float(height);
+    const w_f: f32 = _f32(width);
+    const h_f: f32 = _f32(height);
     if (s.divider_x > 0) {
         z.beginScissorMode(f.gl, 0, 0, s.divider_x, h_f);
         s.sw_fb.present(f.gl, 0, 0, w_f, h_f);

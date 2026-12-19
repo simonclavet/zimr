@@ -9,8 +9,9 @@
 const z = @import("zimr");
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
+const _f32 = zm._f32;
 const splat2 = zm.splat2;
+const _u64 = zm._u64;
 const std = @import("std");
 const eql = std.mem.eql;
 const common = @import("example_common");
@@ -565,15 +566,15 @@ fn robustHighMass1(world: *phys.World) !void {
     const extent: f32 = 1.0;
     var j: usize = 0;
     while (j < 3) : (j += 1) {
-        const fj: f32 = float(j);
+        const fj: f32 = _f32(j);
         const offset: f32 = -20.0 * extent + 2.0 * 11.0 * extent * fj; // 2*(count+1), count=10
         var count: i32 = 10;
         var y: f32 = extent;
         while (count > 0) : (count -= 1) {
-            const fc: f32 = float(count);
+            const fc: f32 = _f32(count);
             var i: i32 = 0;
             while (i < count) : (i += 1) {
-                const coeff: f32 = float(i) - 0.5 * fc;
+                const coeff: f32 = _f32(i) - 0.5 * fc;
                 const yy: f32 = if (count == 1) y + 2.0 else y;
                 const dens: f32 = if (count == 1) (fj + 1.0) * 100.0 else 1.0;
                 const b: BodyHandle = try addBody(world, .{ .x = 2.0 * coeff * extent + offset, .y = yy });
@@ -616,7 +617,7 @@ fn robustOverlap(world: *phys.World) !void {
     var y: f32 = extent;
     var i: i32 = 0;
     while (i < base_count) : (i += 1) {
-        var x: f32 = fraction * extent * float(i - base_count);
+        var x: f32 = fraction * extent * _f32(i - base_count);
         var jj: i32 = i;
         while (jj < base_count) : (jj += 1) {
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
@@ -634,12 +635,12 @@ fn robustTinyPyramid(world: *phys.World) !void {
     const extent: f32 = 0.025;
     var i: i32 = 0;
     while (i < base_count) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const y: f32 = (2.0 * fi + 1.0) * extent;
         var jj: i32 = i;
         while (jj < base_count) : (jj += 1) {
-            const fj: f32 = float(jj);
-            const bc: f32 = float(base_count);
+            const fj: f32 = _f32(jj);
+            const bc: f32 = _f32(base_count);
             const x: f32 = (fi + 1.0) * extent + 2.0 * (fj - fi) * extent - bc * extent;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachBox(world, b, .{ .hw = extent, .hh = extent });
@@ -1232,8 +1233,8 @@ fn benchmarkLargeCompounds(world: *phys.World) !void {
     while (row < 5) : (row += 1) {
         var col: usize = 0;
         while (col < 5) : (col += 1) {
-            const x: f32 = -8.0 + float(col) * 4.0;
-            const y: f32 = 4.0 + float(row) * 3.0;
+            const x: f32 = -8.0 + _f32(col) * 4.0;
+            const y: f32 = 4.0 + _f32(row) * 3.0;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             for (offsets) |off| {
                 _ = try phys.createShape(world, b, .{
@@ -1258,8 +1259,8 @@ fn benchmarkSmash(world: *phys.World) !void {
     while (i < 40) : (i += 1) {
         var j: usize = 0;
         while (j < 30) : (j += 1) {
-            const x: f32 = float(i) * d + 30.0;
-            const y: f32 = (float(j) - 15.0) * d;
+            const x: f32 = _f32(i) * d + 30.0;
+            const y: f32 = (_f32(j) - 15.0) * d;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachBox(world, b, .{ .hw = 0.5 * d, .hh = 0.5 * d });
         }
@@ -1289,7 +1290,7 @@ fn benchmarkJunkyard(world: *phys.World, st: *SceneState) !void {
     var pts: [5]Vec2 = undefined;
     i = 0;
     while (i < 5) : (i += 1) {
-        const th: f32 = golden * float(i);
+        const th: f32 = golden * _f32(i);
         pts[i] = .{ 0.25 * @cos(th), 0.25 * @sin(th) };
     }
     var side: f32 = -0.1;
@@ -1297,8 +1298,8 @@ fn benchmarkJunkyard(world: *phys.World, st: *SceneState) !void {
     while (c < 60) : (c += 1) {
         var r: usize = 0;
         while (r < 8) : (r += 1) {
-            const px: f32 = 1.5 * (2.0 * float(c) - 60.0) * 0.25;
-            const py: f32 = 4.0 * float(r) * 0.25 + 15.0;
+            const px: f32 = 1.5 * (2.0 * _f32(c) - 60.0) * 0.25;
+            const py: f32 = 4.0 * _f32(r) * 0.25 + 15.0;
             const b: BodyHandle = try addBody(world, .{ .x = px + side, .y = py });
             try attachHull(world, b, &pts, 1);
             side = -side;
@@ -1322,17 +1323,17 @@ fn benchmarkSleep(world: *phys.World) !void {
     // for the phone.)
     const count: usize = 30;
     const shift: f32 = 1.0;
-    const centerx: f32 = shift * float(count) / 2.0;
+    const centerx: f32 = shift * _f32(count) / 2.0;
     const centery: f32 = shift / 2.0 + 1.0;
     const ground: BodyHandle = try phys.createBody(world, .{ .motion_type = .static });
     try attachOffsetBox(world, ground, 40, 1, .{ 0, 0 }, 1);
     var i: usize = 0;
     while (i < count) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const y: f32 = fi * shift + centery;
         var j: usize = i;
         while (j < count) : (j += 1) {
-            const fj: f32 = float(j);
+            const fj: f32 = _f32(j);
             const x: f32 = 0.5 * fi * shift + (fj - fi) * shift - centerx;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachBox(world, b, .{ .hw = 0.5, .hh = 0.5, .friction = 0.5 });
@@ -1349,8 +1350,8 @@ fn benchmarkKinematic(world: *phys.World) !void {
     while (i < span) : (i += 1) {
         var j: i32 = -span;
         while (j < span) : (j += 1) {
-            const x: f32 = float(j);
-            const y: f32 = float(i);
+            const x: f32 = _f32(j);
+            const y: f32 = _f32(i);
             try attachOffsetBox(world, body, 0.5, 0.5, .{ x, y }, 1);
         }
     }
@@ -1369,7 +1370,7 @@ fn benchmarkRainUpdate(world: *phys.World, st: *SceneState) void {
     st.f[0] += dt;
     if (st.u[0] < 8 and st.f[0] >= 0.8) {
         st.f[0] = 0;
-        const col: f32 = float(st.u[0]);
+        const col: f32 = _f32(st.u[0]);
         const x: f32 = -14.0 + col * 4.0;
         makeRagdoll(world, x, 18, 0.9) catch assertUnreachable(@src(), "OOM", .{});
         st.u[0] += 1;
@@ -1387,8 +1388,8 @@ fn benchmarkCapacity(world: *phys.World) !void {
     while (i < 40) : (i += 1) {
         var j: usize = 0;
         while (j < 25) : (j += 1) {
-            const x: f32 = (float(i) - 20.0) * 1.1;
-            const y: f32 = 2.0 + float(j) * 1.1;
+            const x: f32 = (_f32(i) - 20.0) * 1.1;
+            const y: f32 = 2.0 + _f32(j) * 1.1;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachCircle(world, b, .{ .r = 0.45 });
         }
@@ -1425,16 +1426,16 @@ fn benchmarkCompounds(world: *phys.World) !void {
     const rows: usize = 14;
     const shift: f32 = 2.0;
     const extray: f32 = 0.25;
-    const centerx: f32 = shift * float(columns) / 2.0 - 1.0;
+    const centerx: f32 = shift * _f32(columns) / 2.0 - 1.0;
     const centery: f32 = 1.15 / 2.0;
     const y_start: f32 = 5.0;
     var side: f32 = 0.25;
     var i: usize = 0;
     while (i < columns) : (i += 1) {
-        const x: f32 = float(i) * shift - centerx;
+        const x: f32 = _f32(i) * shift - centerx;
         var j: usize = 0;
         while (j < rows) : (j += 1) {
-            const y: f32 = float(j) * (shift + extray) + centery + y_start;
+            const y: f32 = _f32(j) * (shift + extray) + centery + y_start;
             const b: BodyHandle = try addBody(world, .{ .x = x + side, .y = y });
             side = -side;
             _ = try phys.createShape(world, b, .{
@@ -1468,16 +1469,16 @@ fn benchmarkBarrel(world: *phys.World) !void {
     const columns: usize = 14;
     const rows: usize = 22;
     const shift: f32 = 1.15;
-    const centerx: f32 = shift * float(columns) / 2.0;
+    const centerx: f32 = shift * _f32(columns) / 2.0;
     var index: usize = 0;
     var i: usize = 0;
     while (i < columns) : (i += 1) {
-        const x: f32 = float(i) * shift - centerx;
+        const x: f32 = _f32(i) * shift - centerx;
         var j: usize = 0;
         while (j < rows) : (j += 1) {
-            const y: f32 = 1.0 + float(j) * 1.3;
+            const y: f32 = 1.0 + _f32(j) * 1.3;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
-            const fi: f32 = float(index);
+            const fi: f32 = _f32(index);
             const r: f32 = hash01(fi);
             switch (index % 4) {
                 0 => try attachCircle(world, b, .{
@@ -1572,7 +1573,7 @@ fn labCastWorldLab(ctx: *render.LabCtx) void {
     const n: usize = 32;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const frac: f32 = float(i) / float(n);
+        const frac: f32 = _f32(i) / _f32(n);
         const ang: f32 = frac * 2.0 * pi + ctx.time * 0.2;
         const dir: Vec2 = .{ @cos(ang) * 20.0, @sin(ang) * 20.0 };
         const hit: ?phys.RayResult = phys.castRayClosest(ctx.world, origin, dir, .{});
@@ -1677,8 +1678,8 @@ fn shapesTangentSpeed(world: *phys.World) !void {
     const seg_w: f32 = 5.0;
     var i: usize = 0;
     while (i < 7) : (i += 1) {
-        const x0: f32 = -17.5 + float(i) * seg_w;
-        const ts: f32 = -10.0 - float(i) * 10.0;
+        const x0: f32 = -17.5 + _f32(i) * seg_w;
+        const ts: f32 = -10.0 - _f32(i) * 10.0;
         _ = try phys.createShape(world, ground, .{
             .geom = .{ .segment = .{ .point1 = .{ x0, 0 }, .point2 = .{ x0 + seg_w, 0 } } },
             .material = .{ .friction = 0.6, .tangent_speed = ts },
@@ -1702,7 +1703,7 @@ fn shapesChainSegment(world: *phys.World) !void {
     var pts: [25]Vec2 = undefined;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const x: f32 = 25.0 - 50.0 * float(i) / float(n - 1);
+        const x: f32 = 25.0 - 50.0 * _f32(i) / _f32(n - 1);
         pts[i] = .{ x, 1.5 * @sin(0.18 * x) };
     }
     _ = try phys.createChain(world, ground, .{ .points = &pts, .is_loop = false });
@@ -1740,11 +1741,11 @@ fn determinismFallingHinges(world: *phys.World) !void {
     const x_base: f32 = -0.5 * dx * 3.0;
     var j: usize = 0;
     while (j < 4) : (j += 1) {
-        const x: f32 = x_base + float(j) * dx;
+        const x: f32 = x_base + _f32(j) * dx;
         var prev: BodyHandle = ground;
         var i: usize = 0;
         while (i < 20) : (i += 1) {
-            const fi: f32 = float(i);
+            const fi: f32 = _f32(i);
             const px: f32 = x + offset * fi;
             const py: f32 = h + 2.0 * h * fi;
             const ang: f32 = if (i & 1 == 0) -0.1 else 0.1;
@@ -1773,7 +1774,7 @@ fn robustnessMultiplePrismatic(world: *phys.World) !void {
     var fa: Vec2 = .{ 0, 0 };
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        const y: f32 = 0.6 + 1.2 * float(i);
+        const y: f32 = 0.6 + 1.2 * _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = 0, .y = y });
         try attachBox(world, b, .{ .hw = 0.5, .hh = 0.5 });
         _ = try phys.createPrismaticJoint(world, .{
@@ -1884,7 +1885,7 @@ fn showcaseDominos(world: *phys.World) !void {
     // The domino run.
     var i: usize = 0;
     while (i < 7) : (i += 1) {
-        const dx: f32 = 21.5 + float(i);
+        const dx: f32 = 21.5 + _f32(i);
         const dom: BodyHandle = try addBody(world, .{ .x = dx, .y = 17.5 });
         try attachBox(world, dom, .{ .hw = 0.2, .hh = 1.0, .density = 20, .friction = 0.1 });
     }
@@ -2024,7 +2025,7 @@ fn benchmarkWasher(world: *phys.World) !void {
     const grid_count: usize = 62;
     const a: f32 = 0.1;
     const cell: phys.Polygon = phys.makeSquare(a);
-    const gc_f: f32 = float(grid_count);
+    const gc_f: f32 = _f32(grid_count);
     var y: f32 = -1.1 * a * gc_f + 10.0;
     var gi: usize = 0;
     while (gi < grid_count) : (gi += 1) {
@@ -2213,7 +2214,7 @@ fn issuesUnstableWindmill(world: *phys.World) !void {
 fn rngNext(seed: *u32) f32 {
     seed.* = seed.* *% 1664525 +% 1013904223;
     const bits: u32 = seed.* >> 8;
-    return float(bits) / float(@as(u32, 1) << 24);
+    return _f32(bits) / _f32(@as(u32, 1) << 24);
 }
 
 fn rngRange(
@@ -2246,7 +2247,7 @@ fn benchmarkCastLab(ctx: *render.LabCtx) void {
     const origin: Vec2 = .{ 3.0 * @cos(ctx.time * 0.6), 3.0 * @sin(ctx.time * 0.6) };
     var k: u32 = 0;
     while (k < n) : (k += 1) {
-        const a: f32 = (float(k) / float(n)) * 2.0 * pi;
+        const a: f32 = (_f32(k) / _f32(n)) * 2.0 * pi;
         const dir: Vec2 = .{ 30.0 * @cos(a), 30.0 * @sin(a) };
         const hit: ?phys.RayResult = phys.castRayClosest(ctx.world, origin, dir, .{});
         if (hit) |rr| {
@@ -2264,7 +2265,7 @@ fn benchmarkShapeDistanceLab(ctx: *render.LabCtx) void {
     const n: u32 = 48;
     var k: u32 = 0;
     while (k < n) : (k += 1) {
-        const a: f32 = (float(k) / float(n)) * 2.0 * pi;
+        const a: f32 = (_f32(k) / _f32(n)) * 2.0 * pi;
         const cx: f32 = 9.0 * @cos(a);
         const cy: f32 = 9.0 * @sin(a);
         const a_pts = [4]Vec2{
@@ -2317,8 +2318,8 @@ fn benchmarkCreateDestroyUpdate(world: *phys.World, st: *SceneState) void {
     }
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
-        const col: f32 = float(i % 2);
-        const row: f32 = float(i / 2);
+        const col: f32 = _f32(i % 2);
+        const row: f32 = _f32(i / 2);
         st.body[i] = addBody(world, .{ .x = -0.6 + col * 1.2, .y = 11.0 + row * 1.2 }) catch return;
         attachBox(world, st.body[i], .{ .hw = 0.5, .hh = 0.5 }) catch return;
     }
@@ -2385,9 +2386,9 @@ const sensor_y0: f32 = 5.0;
 const sensor_dy: f32 = 2.6;
 
 fn sensorCellCenter(i: u32) Vec2 {
-    const col: f32 = float(i % sensor_cols);
-    const row: f32 = float(i / sensor_cols);
-    const x: f32 = (col - float(sensor_cols - 1) * 0.5) * sensor_dx;
+    const col: f32 = _f32(i % sensor_cols);
+    const row: f32 = _f32(i / sensor_cols);
+    const x: f32 = (col - _f32(sensor_cols - 1) * 0.5) * sensor_dx;
     const y: f32 = sensor_y0 + row * sensor_dy;
     return .{ x, y };
 }
@@ -2408,11 +2409,11 @@ fn benchmarkSensor(world: *phys.World, st: *SceneState) !void {
     }
     var b: u32 = 0;
     while (b < 4) : (b += 1) {
-        const col: f32 = float(1 + b * 2);
-        const cx: f32 = (col - float(sensor_cols - 1) * 0.5) * sensor_dx;
+        const col: f32 = _f32(1 + b * 2);
+        const cx: f32 = (col - _f32(sensor_cols - 1) * 0.5) * sensor_dx;
         st.body[b] = try addBody(world, .{
             .x = cx,
-            .y = 12.0 + float(b) * 1.5,
+            .y = 12.0 + _f32(b) * 1.5,
             .gravity_scale = 0.4,
         });
         try attachCircle(world, st.body[b], .{ .r = 0.45 });
@@ -2468,7 +2469,7 @@ fn jointsGearLift(world: *phys.World, st: *SceneState) !void {
     const gp1: Vec2 = .{ -4.25, 9.75 };
     const gp2: Vec2 = .{ -2.25, 10.75 };
     const link_attach: Vec2 = .{ gp2[0] + gear_radius + 2.0 * tooth_hw + tooth_r, gp2[1] };
-    const chain_len: f32 = 2.0 * float(link_count) * link_hl + door_hh;
+    const chain_len: f32 = 2.0 * _f32(link_count) * link_hl + door_hh;
     const door_pos: Vec2 = .{ link_attach[0], link_attach[1] - chain_len };
     const da: f32 = 2.0 * pi / 16.0;
 
@@ -2481,7 +2482,7 @@ fn jointsGearLift(world: *phys.World, st: *SceneState) !void {
     try attachCircle(world, gear1, .{ .r = gear_radius, .friction = 0.1 });
     var k1: u32 = 0;
     while (k1 < 16) : (k1 += 1) {
-        const rot: Rot2 = .fromAngle(float(k1) * da);
+        const rot: Rot2 = .fromAngle(_f32(k1) * da);
         const center: Vec2 = rotateVec2(rot, .{ gear_radius + tooth_hh, 0 });
         _ = try phys.createShape(world, gear1, .{
             .geom = .{ .polygon = phys.makeOffsetRoundedBox(tooth_hw, tooth_hh, center, rot, tooth_r) },
@@ -2505,7 +2506,7 @@ fn jointsGearLift(world: *phys.World, st: *SceneState) !void {
     try attachCircle(world, gear2, .{ .r = gear_radius, .friction = 0.1 });
     var k2: u32 = 0;
     while (k2 < 16) : (k2 += 1) {
-        const rot: Rot2 = .fromAngle(float(k2) * da);
+        const rot: Rot2 = .fromAngle(_f32(k2) * da);
         const center: Vec2 = rotateVec2(rot, .{ gear_radius + tooth_hw, 0 });
         _ = try phys.createShape(world, gear2, .{
             .geom = .{ .polygon = phys.makeOffsetRoundedBox(tooth_hw, tooth_hh, center, rot, tooth_r) },
@@ -2586,7 +2587,7 @@ fn characterMover(world: *phys.World, st: *SceneState) !void {
     try attachOffsetBox(world, ground, 0.4, 4, .{ 9, 3 }, 1); // right wall
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        const fx: f32 = -2.0 + float(i) * 0.7;
+        const fx: f32 = -2.0 + _f32(i) * 0.7;
         const crate: BodyHandle = try addBody(world, .{ .x = fx, .y = 1.0 });
         try attachBox(world, crate, .{ .hw = 0.3, .hh = 0.3, .friction = 0.5 });
     }
@@ -2943,11 +2944,11 @@ fn stackVertical(world: *phys.World) !void {
     const rows: usize = 10;
     var col: usize = 0;
     while (col < cols) : (col += 1) {
-        const x: f32 = -4.0 + float(col) * 2.0;
+        const x: f32 = -4.0 + _f32(col) * 2.0;
         var row: usize = 0;
         while (row < rows) : (row += 1) {
             const shift: f32 = if (row % 2 == 0) -0.02 else 0.02;
-            const y: f32 = 0.5 + float(row) * 1.0;
+            const y: f32 = 0.5 + _f32(row) * 1.0;
             const b: BodyHandle = try addBody(world, .{ .x = x + shift, .y = y });
             try attachBox(world, b, .{ .hw = 0.45, .hh = 0.45, .round = 0.05 });
         }
@@ -2959,7 +2960,7 @@ fn stackTilted(world: *phys.World) !void {
     const n: usize = 12;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = fi * 0.2, .y = 0.5 + fi * 1.0 });
         try attachBox(world, b, .{ .hw = 0.45, .hh = 0.45, .round = 0.05 });
     }
@@ -2970,7 +2971,7 @@ fn stackCircles(world: *phys.World) !void {
     const n: usize = 10;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const shift: f32 = if (i % 2 == 0) -0.02 else 0.02;
         const b: BodyHandle = try addBody(world, .{ .x = shift, .y = 0.5 + fi * 1.0 });
         try attachCircle(world, b, .{ .r = 0.5 });
@@ -2982,7 +2983,7 @@ fn stackCapsules(world: *phys.World) !void {
     const n: usize = 8;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = 0, .y = 0.5 + fi * 0.9 });
         try attachCapsule(world, b, .{ .half_len = 0.25, .r = 0.25, .horizontal = true });
     }
@@ -2992,8 +2993,8 @@ fn stackConfined(world: *phys.World) !void {
     _ = try arena(world, 10, 0.5);
     var i: usize = 0;
     while (i < 60) : (i += 1) {
-        const fx: f32 = -7.0 + float(i % 12) * 1.2;
-        const fy: f32 = -7.0 + float(i / 12) * 1.2;
+        const fx: f32 = -7.0 + _f32(i % 12) * 1.2;
+        const fy: f32 = -7.0 + _f32(i / 12) * 1.2;
         const b: BodyHandle = try addBody(world, .{ .x = fx, .y = fy });
         try attachCircle(world, b, .{ .r = 0.4 });
     }
@@ -3004,7 +3005,7 @@ fn stackDomino(world: *phys.World) !void {
     const n: usize = 18;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const x: f32 = -8.0 + float(i) * 1.0;
+        const x: f32 = -8.0 + _f32(i) * 1.0;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 1.5 });
         try attachBox(world, b, .{ .hw = 0.12, .hh = 1.5, .friction = 0.6 });
     }
@@ -3019,7 +3020,7 @@ fn stackPyramid(world: *phys.World) !void {
     const count: usize = 14;
     const dx: Vec2 = .{ 0.5625, 1.25 };
     const dy: Vec2 = .{ 1.125, 0.0 };
-    const fcount: f32 = float(count);
+    const fcount: f32 = _f32(count);
     var x: Vec2 = .{ -(fcount - 1.0) * 0.5 * dy[0], 0.75 };
     var row: usize = 0;
     while (row < count) : (row += 1) {
@@ -3057,10 +3058,10 @@ fn bodySleep(world: *phys.World) !void {
     // A few stacks that settle and sleep (the renderer greys sleeping bodies).
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        const x: f32 = -5.0 + float(i) * 2.0;
+        const x: f32 = -5.0 + _f32(i) * 2.0;
         var j: usize = 0;
         while (j < 3) : (j += 1) {
-            const b: BodyHandle = try addBody(world, .{ .x = x, .y = 0.5 + float(j) });
+            const b: BodyHandle = try addBody(world, .{ .x = x, .y = 0.5 + _f32(j) });
             try attachBox(world, b, .{ .hw = 0.5, .hh = 0.5 });
         }
     }
@@ -3093,7 +3094,7 @@ fn contSkinny(world: *phys.World) !void {
     try attachBox(world, plat, .{ .hw = 6, .hh = 0.05 });
     var i: usize = 0;
     while (i < 5) : (i += 1) {
-        const x: f32 = -3.0 + float(i) * 1.5;
+        const x: f32 = -3.0 + _f32(i) * 1.5;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 18, .vy = -45, .bullet = true });
         try attachBox(world, b, .{ .hw = 0.05, .hh = 1.0 });
     }
@@ -3103,8 +3104,8 @@ fn contBounce(world: *phys.World) !void {
     _ = try arena(world, 10, 0.5);
     var i: usize = 0;
     while (i < 20) : (i += 1) {
-        const fx: f32 = -6.0 + float(i % 6) * 2.4;
-        const fy: f32 = -2.0 + float(i / 6) * 2.4;
+        const fx: f32 = -6.0 + _f32(i % 6) * 2.4;
+        const fy: f32 = -2.0 + _f32(i / 6) * 2.4;
         const b: BodyHandle = try addBody(world, .{ .x = fx, .y = fy, .vx = 8, .vy = -6, .bullet = true });
         try attachCircle(world, b, .{ .r = 0.4, .restitution = 0.95 });
     }
@@ -3129,7 +3130,7 @@ fn shapeFriction(world: *phys.World) !void {
     const frictions = [_]f32{ 0.05, 0.3, 0.9 };
     var i: usize = 0;
     while (i < frictions.len) : (i += 1) {
-        const y: f32 = 8.0 - float(i) * 3.0;
+        const y: f32 = 8.0 - _f32(i) * 3.0;
         const ramp: BodyHandle = try addBody(world, .{ .x = 0, .y = y, .motion = .static, .angle = -0.25 });
         try attachBox(world, ramp, .{ .hw = 8, .hh = 0.2 });
         const b: BodyHandle = try addBody(world, .{ .x = -5.5, .y = y + 2.0 });
@@ -3142,9 +3143,9 @@ fn shapeRestitution(world: *phys.World) !void {
     const n: usize = 8;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const x: f32 = -7.0 + fi * 2.0;
-        const e: f32 = fi / float(n - 1);
+        const e: f32 = fi / _f32(n - 1);
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 8 });
         try attachCircle(world, b, .{ .r = 0.5, .restitution = e });
     }
@@ -3156,9 +3157,9 @@ fn shapeBoxRestitution(world: *phys.World) !void {
     const n: usize = 10;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const x: f32 = -9.0 + fi * 2.0;
-        const e: f32 = fi / float(n - 1);
+        const e: f32 = fi / _f32(n - 1);
         const lo: BodyHandle = try addBody(world, .{ .x = x, .y = 2 });
         try attachBox(world, lo, .{ .hw = 0.5, .hh = 0.5, .restitution = e });
         const hi: BodyHandle = try addBody(world, .{ .x = x, .y = 6 });
@@ -3229,12 +3230,12 @@ fn shapesCustomFilter(world: *phys.World) !void {
 
     var i: usize = 0;
     while (i < 10) : (i += 1) {
-        const x: f32 = -10.0 + float(i) * 2.0;
+        const x: f32 = -10.0 + _f32(i) * 2.0;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 5 });
         _ = try phys.createShape(world, b, .{
             .geom = .{ .polygon = phys.makeBox(1.0, 1.0) },
             .enable_custom_filtering = true,
-            .user_data = @as(u64, @intCast(i + 1)),
+            .user_data = _u64(i + 1),
         });
     }
 }
@@ -3252,7 +3253,7 @@ fn shapeFilter(world: *phys.World) !void {
 
     var i: usize = 0;
     while (i < 3) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = -3, .y = 2 + fi * 2.0 });
         try attachBox(world, b, .{ .hw = 0.6, .hh = 0.6, .filter = .{ .category = t1, .mask = ground_bit } });
     }
@@ -3261,7 +3262,7 @@ fn shapeFilter(world: *phys.World) !void {
     const masks = [_]u64{ ground_bit | t2 | t3, ground_bit | t1 | t3, ground_bit | t1 | t2 };
     i = 0;
     while (i < 3) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = 3, .y = 2 + fi * 2.0 });
         try attachBox(world, b, .{ .hw = 0.6, .hh = 0.6, .filter = .{ .category = cats[i], .mask = masks[i] } });
     }
@@ -3271,7 +3272,7 @@ fn shapeRounded(world: *phys.World) !void {
     _ = try groundBox(world, 40, 1);
     var i: usize = 0;
     while (i < 10) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = -4.5 + fi * 1.0, .y = 4, .angle = fi * 0.3 });
         try attachBox(world, b, .{ .hw = 0.5, .hh = 0.5, .round = 0.25 });
     }
@@ -3281,7 +3282,7 @@ fn shapeEllipse(world: *phys.World) !void {
     _ = try groundBox(world, 40, 1);
     var i: usize = 0;
     while (i < 12) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = -5.5 + fi * 1.0, .y = 5, .angle = fi * 0.5 });
         try attachCapsule(world, b, .{ .half_len = 0.5, .r = 0.25, .horizontal = true });
     }
@@ -3292,8 +3293,8 @@ fn shapeCompound(world: *phys.World) !void {
     // "Tables": one body with a top slab and two legs (offset boxes).
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        const x: f32 = -6.0 + float(i) * 2.4;
-        const t: BodyHandle = try addBody(world, .{ .x = x, .y = 3.0 + float(i) * 0.5 });
+        const x: f32 = -6.0 + _f32(i) * 2.4;
+        const t: BodyHandle = try addBody(world, .{ .x = x, .y = 3.0 + _f32(i) * 0.5 });
         try attachOffsetBox(world, t, 1.0, 0.15, .{ 0, 0.6 }, 1);
         try attachOffsetBox(world, t, 0.15, 0.6, .{ -0.8, 0 }, 1);
         try attachOffsetBox(world, t, 0.15, 0.6, .{ 0.8, 0 }, 1);
@@ -3304,7 +3305,7 @@ fn shapeOffset(world: *phys.World) !void {
     _ = try groundBox(world, 40, 1);
     var i: usize = 0;
     while (i < 8) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = -5.0 + fi * 1.4, .y = 5 });
         // Shape offset from the body origin -> spins about an off-centre mass.
         try attachOffsetBox(world, b, 0.4, 0.4, .{ 0.6, 0.0 }, 1);
@@ -3318,7 +3319,7 @@ fn shapeRolling(world: *phys.World) !void {
     const n: usize = 6;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const rr: f32 = fi * 0.06;
         const b: BodyHandle = try addBody(world, .{ .x = -10.0, .y = 6.0 + fi * 0.1 });
         try attachCircle(world, b, .{ .r = 0.4, .rolling = rr });
@@ -3332,7 +3333,7 @@ fn shapeConveyor(world: *phys.World) !void {
     try attachBox(world, belt, .{ .hw = 12, .hh = 0.4, .tangent_speed = 4.0, .friction = 0.8 });
     var i: usize = 0;
     while (i < 8) : (i += 1) {
-        const x: f32 = -10.0 + float(i) * 1.2;
+        const x: f32 = -10.0 + _f32(i) * 1.2;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 3.0 });
         try attachBox(world, b, .{ .hw = 0.4, .hh = 0.4 });
     }
@@ -3342,8 +3343,8 @@ fn shapeExplosion(world: *phys.World) !void {
     _ = try arena(world, 12, 0.5);
     var i: usize = 0;
     while (i < 48) : (i += 1) {
-        const fx: f32 = -6.0 + float(i % 8) * 1.5;
-        const fy: f32 = -6.0 + float(i / 8) * 1.5;
+        const fx: f32 = -6.0 + _f32(i % 8) * 1.5;
+        const fy: f32 = -6.0 + _f32(i / 8) * 1.5;
         const b: BodyHandle = try addBody(world, .{ .x = fx, .y = fy });
         try attachBox(world, b, .{ .hw = 0.4, .hh = 0.4 });
     }
@@ -3355,8 +3356,8 @@ fn shapeWind(world: *phys.World) !void {
     // A loose pile the wind hook will push sideways each frame.
     var i: usize = 0;
     while (i < 30) : (i += 1) {
-        const fx: f32 = -6.0 + float(i % 6) * 0.9;
-        const fy: f32 = 0.5 + float(i / 6) * 0.9;
+        const fx: f32 = -6.0 + _f32(i % 6) * 0.9;
+        const fy: f32 = 0.5 + _f32(i / 6) * 0.9;
         const b: BodyHandle = try addBody(world, .{ .x = fx, .y = fy });
         try attachBox(world, b, .{ .hw = 0.35, .hh = 0.35, .density = 0.3 });
     }
@@ -3388,13 +3389,13 @@ fn jointBridge(world: *phys.World) !void {
     var prev: BodyHandle = g;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const x: f32 = -7.5 + float(i) * 1.0;
+        const x: f32 = -7.5 + _f32(i) * 1.0;
         const plank: BodyHandle = try addBody(world, .{ .x = x, .y = 6 });
         try attachBox(world, plank, .{ .hw = plank_hw, .hh = 0.125, .density = 2 });
         try pinRevolute(world, prev, plank, .{ .anchor = .{ x - plank_hw, 6 } });
         prev = plank;
     }
-    try pinRevolute(world, prev, g, .{ .anchor = .{ -7.5 + float(n) * 1.0 - plank_hw, 6 } });
+    try pinRevolute(world, prev, g, .{ .anchor = .{ -7.5 + _f32(n) * 1.0 - plank_hw, 6 } });
     // A ball to load the bridge.
     const ball: BodyHandle = try addBody(world, .{ .x = 0, .y = 10 });
     try attachCircle(world, ball, .{ .r = 0.8, .density = 3 });
@@ -3407,15 +3408,15 @@ fn jointBallChain(world: *phys.World) !void {
     var prev: BodyHandle = g;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const y: f32 = 14.0 - float(i) * 1.0;
+        const y: f32 = 14.0 - _f32(i) * 1.0;
         const link: BodyHandle = try addBody(world, .{ .x = 0, .y = y });
         try attachCapsule(world, link, .{ .half_len = link_hh - 0.1, .r = 0.15 });
         try pinRevolute(world, prev, link, .{ .anchor = .{ 0, y + link_hh } });
         prev = link;
     }
-    const ball: BodyHandle = try addBody(world, .{ .x = 0, .y = 14.0 - float(n) * 1.0 });
+    const ball: BodyHandle = try addBody(world, .{ .x = 0, .y = 14.0 - _f32(n) * 1.0 });
     try attachCircle(world, ball, .{ .r = 0.7, .density = 4 });
-    try pinRevolute(world, prev, ball, .{ .anchor = .{ 0, 14.0 - float(n) * 1.0 + link_hh } });
+    try pinRevolute(world, prev, ball, .{ .anchor = .{ 0, 14.0 - _f32(n) * 1.0 + link_hh } });
 }
 
 fn jointCantilever(world: *phys.World) !void {
@@ -3426,7 +3427,7 @@ fn jointCantilever(world: *phys.World) !void {
     var anchor_x: f32 = -4.0;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const x: f32 = -4.0 + (float(i) + 0.5) * (2.0 * hw);
+        const x: f32 = -4.0 + (_f32(i) + 0.5) * (2.0 * hw);
         const seg_body: BodyHandle = try addBody(world, .{ .x = x, .y = 8 });
         try attachBox(world, seg_body, .{ .hw = hw, .hh = 0.125, .density = 1 });
         try pinWeld(world, prev, seg_body, .{ anchor_x, 8 });
@@ -3445,7 +3446,7 @@ fn jointSoftBody(world: *phys.World) !void {
     var nodes: [16]BodyHandle = undefined;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const a: f32 = (float(i) / float(n)) * 6.2831853;
+        const a: f32 = (_f32(i) / _f32(n)) * 6.2831853;
         const px: f32 = cx + radius * @cos(a);
         const py: f32 = cy + radius * @sin(a);
         nodes[i] = try addBody(world, .{ .x = px, .y = py });
@@ -3491,7 +3492,7 @@ fn worldTiles(world: *phys.World) !void {
     const tiles: usize = 20;
     var t: usize = 0;
     while (t < tiles) : (t += 1) {
-        const x: f32 = -19.0 + float(t) * 2.0;
+        const x: f32 = -19.0 + _f32(t) * 2.0;
         try attachOffsetBox(world, g, 1.0, 0.5, .{ x, 0 }, 1);
     }
     const count: usize = 10;
@@ -3500,8 +3501,8 @@ fn worldTiles(world: *phys.World) !void {
         const in_row: usize = count - row;
         var c: usize = 0;
         while (c < in_row) : (c += 1) {
-            const x: f32 = -float(in_row) * 0.5 + float(c) + 0.5;
-            const y: f32 = 1.0 + float(row) * 1.0;
+            const x: f32 = -_f32(in_row) * 0.5 + _f32(c) + 0.5;
+            const y: f32 = 1.0 + _f32(row) * 1.0;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachBox(world, b, .{ .hw = 0.5, .hh = 0.5 });
         }
@@ -3524,8 +3525,8 @@ fn benchTumbler(world: *phys.World) !void {
     try attachOffsetBox(world, drum, t, half, .{ half, 0 }, 5);
     var i: usize = 0;
     while (i < 40) : (i += 1) {
-        const fx: f32 = -2.0 + float(i % 8) * 0.55;
-        const fy: f32 = 6.0 + float(i / 8) * 0.55;
+        const fx: f32 = -2.0 + _f32(i % 8) * 0.55;
+        const fy: f32 = 6.0 + _f32(i / 8) * 0.55;
         const gb: BodyHandle = try addBody(world, .{ .x = fx, .y = fy });
         try attachBox(world, gb, .{ .hw = 0.2, .hh = 0.2 });
     }
@@ -3726,7 +3727,7 @@ fn buildDominos(world: *phys.World) !void {
     {
         var i: u32 = 0;
         while (i < 7) : (i += 1) {
-            const fi: f32 = float(i);
+            const fi: f32 = _f32(i);
             const h: BodyHandle = try addBody(world, .{ .x = 21.5 + fi, .y = 17.5 });
             try attachBox(world, h, .{ .hw = 0.2, .hh = 1.0, .density = 20, .friction = 0.1 });
         }
@@ -3900,7 +3901,7 @@ fn jointDriving(world: *phys.World) !void {
     try attachOffsetBox(world, g, 30, 1, .{ 0, 0 }, 1);
     var k: usize = 0;
     while (k < 5) : (k += 1) {
-        const bx: f32 = -8.0 + float(k) * 5.0;
+        const bx: f32 = -8.0 + _f32(k) * 5.0;
         try attachOffsetBox(world, g, 0.6, 0.25, .{ bx, 1.0 }, 1);
     }
     const chassis: BodyHandle = try addBody(world, .{ .x = -18, .y = 3 });
@@ -3925,7 +3926,7 @@ fn buildChainTerrain(world: *phys.World) !BodyHandle {
     var pts: [25]Vec2 = undefined;
     var i: usize = 0;
     while (i < 25) : (i += 1) {
-        const x: f32 = -24.0 + float(i) * 2.0;
+        const x: f32 = -24.0 + _f32(i) * 2.0;
         const y: f32 = 1.5 * @sin(x * 0.35) - 1.0;
         pts[i] = .{ x, y };
     }
@@ -3937,7 +3938,7 @@ fn chainShape(world: *phys.World) !void {
     _ = try buildChainTerrain(world);
     var i: usize = 0;
     while (i < 12) : (i += 1) {
-        const x: f32 = -18.0 + float(i) * 3.0;
+        const x: f32 = -18.0 + _f32(i) * 3.0;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 8 });
         if (i % 2 == 0) {
             try attachCircle(world, b, .{ .r = 0.4, .restitution = 0.3 });
@@ -4018,8 +4019,8 @@ fn stackArch(world: *phys.World) !void {
     const cy: f32 = 1.0;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const a0: f32 = pi * float(i) / float(n);
-        const a1: f32 = pi * float(i + 1) / float(n);
+        const a0: f32 = pi * _f32(i) / _f32(n);
+        const a1: f32 = pi * _f32(i + 1) / _f32(n);
         const o0x: f32 = ro * @cos(a0);
         const o0y: f32 = cy + ro * @sin(a0);
         const o1x: f32 = ro * @cos(a1);
@@ -4048,7 +4049,7 @@ fn stackCardHouse(world: *phys.World) !void {
     const tents: usize = 5;
     var s: usize = 0;
     while (s < tents) : (s += 1) {
-        const cx: f32 = -float(tents) * 1.1 + float(s) * 2.2 + 1.1;
+        const cx: f32 = -_f32(tents) * 1.1 + _f32(s) * 2.2 + 1.1;
         const lft: BodyHandle = try addBody(world, .{ .x = cx - 0.5, .y = 1.0 + hh, .angle = tilt });
         try attachBox(world, lft, .{ .hw = 0.05, .hh = hh, .friction = 0.9 });
         const rgt: BodyHandle = try addBody(world, .{ .x = cx + 0.5, .y = 1.0 + hh, .angle = -tilt });
@@ -4056,7 +4057,7 @@ fn stackCardHouse(world: *phys.World) !void {
     }
     var r: usize = 0;
     while (r < tents) : (r += 1) {
-        const cx: f32 = -float(tents) * 1.1 + float(r) * 2.2 + 1.1;
+        const cx: f32 = -_f32(tents) * 1.1 + _f32(r) * 2.2 + 1.1;
         const roof: BodyHandle = try addBody(world, .{ .x = cx, .y = 1.0 + 2.0 * hh + 0.05 });
         try attachBox(world, roof, .{ .hw = 1.0, .hh = 0.05, .friction = 0.9 });
     }
@@ -4068,7 +4069,7 @@ fn stackCliff(world: *phys.World) !void {
     try attachOffsetBox(world, g, 5, 3, .{ -8, 3 }, 1);
     var i: usize = 0;
     while (i < 5) : (i += 1) {
-        const x: f32 = -4.0 + float(i) * 0.9;
+        const x: f32 = -4.0 + _f32(i) * 0.9;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 6.6 });
         try attachBox(world, b, .{ .hw = 0.4, .hh = 0.4 });
     }
@@ -4092,7 +4093,7 @@ fn bodyKinematic(world: *phys.World) !void {
     try attachBox(world, plat, .{ .hw = 2.0, .hh = 0.3 });
     var i: usize = 0;
     while (i < 3) : (i += 1) {
-        const x: f32 = -1.0 + float(i) * 1.0;
+        const x: f32 = -1.0 + _f32(i) * 1.0;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = 5 });
         try attachBox(world, b, .{ .hw = 0.35, .hh = 0.35 });
     }
@@ -4119,14 +4120,14 @@ fn bodySetVelocity(world: *phys.World) !void {
     _ = try groundBox(world, 40, 1);
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        const ang: f32 = 0.4 + float(i) * 0.13;
+        const ang: f32 = 0.4 + _f32(i) * 0.13;
         const sp: f32 = 13.0;
         const b: BodyHandle = try addBody(world, .{
             .x = -12,
             .y = 2,
             .vx = sp * @cos(ang),
             .vy = sp * @sin(ang),
-            .w = float(i) - 2.5,
+            .w = _f32(i) - 2.5,
         });
         try attachBox(world, b, .{ .hw = 0.3, .hh = 0.3 });
     }
@@ -4139,8 +4140,8 @@ fn benchSpinner(world: *phys.World) !void {
     try attachOffsetBox(world, spin, 0.25, 6.0, .{ 0, 0 }, 1);
     var i: usize = 0;
     while (i < 120) : (i += 1) {
-        const x: f32 = -8.0 + float(i % 16) * 1.05;
-        const y: f32 = -8.0 + float(i / 16) * 0.9;
+        const x: f32 = -8.0 + _f32(i % 16) * 1.05;
+        const y: f32 = -8.0 + _f32(i / 16) * 0.9;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
         try attachBox(world, b, .{ .hw = 0.2, .hh = 0.2 });
     }
@@ -4173,16 +4174,16 @@ fn benchmarkBarrel24(world: *phys.World) !void {
     const num: usize = 26;
     const rad: f32 = 0.5;
     const shift: f32 = rad * 2.0;
-    const center_x: f32 = shift * float(num) / 2.0;
+    const center_x: f32 = shift * _f32(num) / 2.0;
     const center_y: f32 = shift / 2.0;
     const num_j: usize = 5 * num;
 
     var i: usize = 0;
     while (i < num) : (i += 1) {
-        const x: f32 = float(i) * shift - center_x;
+        const x: f32 = _f32(i) * shift - center_x;
         var j: usize = 0;
         while (j < num_j) : (j += 1) {
-            const y: f32 = float(j) * shift + center_y + 2.0;
+            const y: f32 = _f32(j) * shift + center_y + 2.0;
             const cube: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachBox(world, cube, .{ .hw = 0.5, .hh = 0.5, .density = 1.0, .friction = 0.5 });
         }
@@ -4197,8 +4198,8 @@ fn benchLargePyramid(world: *phys.World) !void {
         const in_row: usize = count - row;
         var c: usize = 0;
         while (c < in_row) : (c += 1) {
-            const x: f32 = -float(in_row) * 0.5 + float(c) + 0.5;
-            const y: f32 = 1.0 + float(row) * 1.0;
+            const x: f32 = -_f32(in_row) * 0.5 + _f32(c) + 0.5;
+            const y: f32 = 1.0 + _f32(row) * 1.0;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachBox(world, b, .{ .hw = 0.5, .hh = 0.5 });
         }
@@ -4210,15 +4211,15 @@ fn benchJointGrid(world: *phys.World) !void {
     const cols: usize = 14;
     const rows: usize = 10;
     const gap: f32 = 0.7;
-    const x0: f32 = -float(cols) * gap * 0.5;
+    const x0: f32 = -_f32(cols) * gap * 0.5;
     const y0: f32 = 12.0;
     var grid: [140]BodyHandle = undefined;
     var r: usize = 0;
     while (r < rows) : (r += 1) {
         var c: usize = 0;
         while (c < cols) : (c += 1) {
-            const x: f32 = x0 + float(c) * gap;
-            const y: f32 = y0 - float(r) * gap;
+            const x: f32 = x0 + _f32(c) * gap;
+            const y: f32 = y0 - _f32(r) * gap;
             const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
             try attachCircle(world, b, .{ .r = 0.12, .density = 1 });
             grid[r * cols + c] = b;
@@ -4246,7 +4247,7 @@ fn benchManyTumblers(world: *phys.World) !void {
     _ = try groundBox(world, 60, 1);
     var d: usize = 0;
     while (d < 3) : (d += 1) {
-        const cx: f32 = -16.0 + float(d) * 16.0;
+        const cx: f32 = -16.0 + _f32(d) * 16.0;
         const drum: BodyHandle = try addBody(world, .{ .x = cx, .y = 8, .motion = .kinematic, .w = 1.5 });
         const half: f32 = 3.0;
         const t: f32 = 0.2;
@@ -4256,8 +4257,8 @@ fn benchManyTumblers(world: *phys.World) !void {
         try attachOffsetBox(world, drum, t, half, .{ half, 0 }, 5);
         var i: usize = 0;
         while (i < 24) : (i += 1) {
-            const fx: f32 = cx - 1.5 + float(i % 6) * 0.5;
-            const fy: f32 = 6.5 + float(i / 6) * 0.5;
+            const fx: f32 = cx - 1.5 + _f32(i % 6) * 0.5;
+            const fy: f32 = 6.5 + _f32(i / 6) * 0.5;
             const gb: BodyHandle = try addBody(world, .{ .x = fx, .y = fy });
             try attachBox(world, gb, .{ .hw = 0.18, .hh = 0.18 });
         }
@@ -4382,8 +4383,8 @@ fn eventCircleImpulse(world: *phys.World) !void {
     _ = try arena(world, 12, 0.5);
     var i: usize = 0;
     while (i < 60) : (i += 1) {
-        const x: f32 = -8.0 + float(i % 12) * 1.4;
-        const y: f32 = -6.0 + float(i / 12) * 1.4;
+        const x: f32 = -8.0 + _f32(i % 12) * 1.4;
+        const y: f32 = -6.0 + _f32(i / 12) * 1.4;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
         try attachCircle(world, b, .{ .r = 0.35, .restitution = 0.3, .hit_events = true });
     }
@@ -4413,7 +4414,7 @@ fn eventContact(world: *phys.World) !void {
     }
     var i: usize = 0;
     while (i < 16) : (i += 1) {
-        const b: BodyHandle = try addBody(world, .{ .x = -6.0 + float(i) * 0.8, .y = 9 });
+        const b: BodyHandle = try addBody(world, .{ .x = -6.0 + _f32(i) * 0.8, .y = 9 });
         try attachCircle(world, b, .{ .r = 0.3, .restitution = 0.5 });
     }
 }
@@ -4497,7 +4498,7 @@ fn eventSensorTypes(world: *phys.World, st: *SceneState) !void {
     // Balls (DEFAULT, but masked to be seen by every sensor) rain down through the three sensors.
     var i: usize = 0;
     while (i < 6) : (i += 1) {
-        const fx: f32 = -5.0 + float(i) * 2.0;
+        const fx: f32 = -5.0 + _f32(i) * 2.0;
         const ball: BodyHandle = try addBody(world, .{ .x = fx, .y = 6.0 });
         _ = try phys.createShape(world, ball, .{
             .geom = .{ .circle = .{ .center = .{ 0, 0 }, .radius = 0.5 } },
@@ -4589,7 +4590,7 @@ fn eventFootSensor(world: *phys.World) !void {
     _ = try groundBox(world, 40, 1);
     var i: usize = 0;
     while (i < 4) : (i += 1) {
-        const x: f32 = -4.0 + float(i) * 2.6;
+        const x: f32 = -4.0 + _f32(i) * 2.6;
         const ch: BodyHandle = try addBody(world, .{ .x = x, .y = 3 });
         try attachCapsule(world, ch, .{ .half_len = 0.4, .r = 0.3 });
         try attachSensorCircle(world, ch, .{ 0, -0.7 }, 0.25);
@@ -4601,7 +4602,7 @@ fn eventFootSensorUpdate(world: *phys.World) void {
     for (ev.begin) |sb| {
         const ci: usize = shapeBodyIndex(world, sb.sensor_shape);
         const m: f32 = world.bodies.data[ci].mass;
-        const seed: f32 = float(ci % 7) - 3.0;
+        const seed: f32 = _f32(ci % 7) - 3.0;
         phys.applyLinearImpulseToCenter(world, bodyHandleOf(ci), .{ seed * 0.4 * m, 7.0 * m }, true);
     }
 }
@@ -4612,8 +4613,8 @@ fn eventSensorFunnel(world: *phys.World) !void {
     try attachSensorBox(world, pad, 10, 0.5, .{ 0, -9 });
     var i: usize = 0;
     while (i < 30) : (i += 1) {
-        const x: f32 = -8.0 + float(i % 10) * 1.6;
-        const y: f32 = 2.0 + float(i / 10) * 1.2;
+        const x: f32 = -8.0 + _f32(i % 10) * 1.6;
+        const y: f32 = 2.0 + _f32(i / 10) * 1.2;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
         try attachCircle(world, b, .{ .r = 0.3, .restitution = 0.2 });
     }
@@ -4624,7 +4625,7 @@ fn eventSensorFunnelUpdate(world: *phys.World) void {
     for (ev.begin) |sb| {
         const vi: usize = shapeBodyIndex(world, sb.visitor_shape);
         const m: f32 = world.bodies.data[vi].mass;
-        const seed: f32 = float(vi % 5) - 2.0;
+        const seed: f32 = _f32(vi % 5) - 2.0;
         phys.applyLinearImpulseToCenter(world, bodyHandleOf(vi), .{ seed * 0.6 * m, 14.0 * m }, true);
     }
 }
@@ -4635,8 +4636,8 @@ fn eventSensorBookend(world: *phys.World) !void {
     try attachSensorBox(world, zone, 5, 4, .{ 0, 0 });
     var i: usize = 0;
     while (i < 24) : (i += 1) {
-        const x: f32 = -8.0 + float(i % 8) * 2.2;
-        const y: f32 = 6.0 + float(i / 8) * 1.2;
+        const x: f32 = -8.0 + _f32(i % 8) * 2.2;
+        const y: f32 = 6.0 + _f32(i / 8) * 1.2;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
         try attachBox(world, b, .{ .hw = 0.3, .hh = 0.3 });
     }
@@ -4663,8 +4664,8 @@ fn eventBodyMove(world: *phys.World) !void {
     try attachBox(world, l2, .{ .hw = 3, .hh = 0.2 });
     var i: usize = 0;
     while (i < 60) : (i += 1) {
-        const x: f32 = -10.0 + float(i % 20) * 1.0;
-        const y: f32 = 4.0 + float(i / 20) * 2.0;
+        const x: f32 = -10.0 + _f32(i % 20) * 1.0;
+        const y: f32 = 4.0 + _f32(i / 20) * 2.0;
         const b: BodyHandle = try addBody(world, .{ .x = x, .y = y });
         if (i % 3 == 0) {
             try attachCircle(world, b, .{ .r = 0.22 });
@@ -4681,7 +4682,7 @@ fn eventBodyMoveUpdate(world: *phys.World) void {
             continue;
         }
         const idx: usize = mv.body;
-        const seed: f32 = float((idx * 37) % 20) - 10.0;
+        const seed: f32 = _f32((idx * 37) % 20) - 10.0;
         phys.setTransform(world, bodyHandleOf(idx), .{ seed, 14.0 }, Rot2.identity) catch
             assertUnreachable(@src(), "OOM", .{});
         phys.setLinearVelocity(world, bodyHandleOf(idx), .{ 0, 0 });
@@ -4703,7 +4704,7 @@ fn eventProjectile(world: *phys.World, st: *SceneState) !void {
     var i: usize = 0;
     while (i < 8) : (i += 1) {
         const shift: f32 = if (i % 2 == 0) -0.01 else 0.01;
-        const y: f32 = 0.5 + float(i);
+        const y: f32 = 0.5 + _f32(i);
         const b: BodyHandle = try addBody(world, .{ .x = 8 + shift, .y = y });
         try attachBox(world, b, .{ .hw = 0.45, .hh = 0.45, .round = 0.05 });
     }
@@ -4825,7 +4826,7 @@ fn labConvexHullLab(ctx: *render.LabCtx) void {
     var pts: [12]Vec2 = undefined;
     var i: usize = 0;
     while (i < 11) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const a: f32 = ctx.time * 0.3 + fi * 0.61;
         const rr: f32 = 2.0 + @sin(ctx.time + fi) * 1.4;
         pts[i] = .{ @cos(a) * rr, @sin(a) * rr * 0.8 + 1.0 };

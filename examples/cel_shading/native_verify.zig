@@ -17,7 +17,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Mat = zm.Mat;
 const Vec = zm.Vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
 
     const cam_eye: Vec = vec(3.2, 2.6, 4.2);
     const view: Mat = lookAtRh(cam_eye, vec(0, 1.0, 0), vec(0, 1, 0));
-    const projection: Mat = perspectiveFovRh(0.8, float(img_w) / float(img_h), 0.1, 100.0);
+    const projection: Mat = perspectiveFovRh(0.8, _f32(img_w) / _f32(img_h), 0.1, 100.0);
     const mvp: Mat = mulMat(mulMat(projection, view), model);
 
     // Sun roughly camera-side (the photogenic frame - most bands visible).
@@ -140,7 +140,7 @@ pub fn main(init: std.process.Init) !void {
     var bright_band: u32 = 0;
     var ink_px: u32 = 0;
     for (img) |px| {
-        const lum: f32 = 0.299 * float(px[0]) + 0.587 * float(px[1]) + 0.114 * float(px[2]);
+        const lum: f32 = 0.299 * _f32(px[0]) + 0.587 * _f32(px[1]) + 0.114 * _f32(px[2]);
         if (lum > 240) {
             paper += 1;
         } else if (lum > 130 and lum < 200) {

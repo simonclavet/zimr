@@ -32,10 +32,11 @@ const pi = zm.pi;
 const normalize3 = zm.normalize3;
 const acosRad = zm.acosRad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
 const qmul = zm.qmul;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
+const _i32 = zm._i32;
 
 pub const Error = Allocator.Error;
 
@@ -791,7 +792,7 @@ test "mjcf import: forward kinematics agrees with MuJoCo, body for body" {
     var hinge_index: usize = 0;
     for (0..model.joint_count) |j| {
         if (model.joint_type[j] == .hinge) {
-            data.joint_positions[model.joint_first_coordinate[j]] = 0.15 + 0.05 * float(j);
+            data.joint_positions[model.joint_first_coordinate[j]] = 0.15 + 0.05 * _f32(j);
         }
         hinge_index += 1;
     }
@@ -923,7 +924,7 @@ test "mjcf import: a REAL QUADRUPED - Unitree Go1 from Menagerie, FK against MuJ
     try expect(applyKeyframe(model, &data, robot.keyframes[0]));
     for (0..model.joint_count) |j| {
         if (model.joint_type[j] == .hinge) {
-            data.joint_positions[model.joint_first_coordinate[j]] = 0.15 + 0.05 * float(j);
+            data.joint_positions[model.joint_first_coordinate[j]] = 0.15 + 0.05 * _f32(j);
         }
     }
     rbt.forward(model, &data);
@@ -1542,10 +1543,10 @@ test "* observe: a flat vector, on a robot where nq and nv differ" {
     // A pose and a motion that are distinguishable from each other, so a block landing in the
     // wrong place is visible rather than a plausible-looking zero.
     for (0..model.coordinate_count) |i| {
-        data.joint_positions[i] = 0.1 * float(i);
+        data.joint_positions[i] = 0.1 * _f32(i);
     }
     for (0..model.dof_count) |i| {
-        data.joint_velocities[i] = -1.0 - float(i);
+        data.joint_velocities[i] = -1.0 - _f32(i);
     }
     data.stage = .stale;
     rbt.forward(model, &data);
@@ -2130,7 +2131,7 @@ test "retarget: the real dance drives humanoid.xml, and every joint reports what
     //
     // * The ceiling below is a REGRESSION GUARD on a measured value, not a quality bar. It is
     // meant to fall further.
-    const mean_residual: f32 = total_residual / float(fitted_bodies);
+    const mean_residual: f32 = total_residual / _f32(fitted_bodies);
     // * The number lives in the ASSERTION, not a print: engine code cannot use
     // `std.debug.print`, and a bound that names the measured value documents itself.
     // Measured 1.095 at frame 200 - this ceiling is a REGRESSION guard, not a quality bar.
@@ -2258,7 +2259,7 @@ test "humanoid.xml rests its LEGS in a T-pose and its ARMS on a diagonal" {
         }
         var hc: usize = 0;
         for (tpose.joints, 0..) |j, i| {
-            if (j.parent == @as(i32, @intCast(hb))) {
+            if (j.parent == _i32(hb)) {
                 hc = i;
                 break;
             }
@@ -2879,15 +2880,15 @@ test "the robot's RIGHT FOREARM follows the capture's, across the clip" {
             samples += 1;
         }
         try expect(samples > 8);
-        const agreement: f32 = total / float(samples);
-        mean_dir /= splat(float(samples));
+        const agreement: f32 = total / _f32(samples);
+        mean_dir /= splat(_f32(samples));
         var spread: f32 = 0;
         for (0..samples) |i| {
             const d: rbt.Vec = dirs[i] - mean_dir;
             spread += @sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         }
-        spread /= float(samples);
-        const upper_agreement: f32 = upper_total / float(samples);
+        spread /= _f32(samples);
+        const upper_agreement: f32 = upper_total / _f32(samples);
         std.log.debug("aim {s: <8} upper_arm {d: >6.3}   forearm {d: >6.3}   spread {d:.3}", .{
             @tagName(mechanism), upper_agreement, agreement, spread,
         });
@@ -3345,7 +3346,7 @@ test "SCORECARD: torso, then upper arm, then elbow, then twist - in dependency o
             }
         }
         std.log.debug("TWIST MAGNITUDES: mean {d:.1} deg, worst {d:.1} at {s}", .{
-            total / float(@max(counted, 1)),
+            total / _f32(@max(counted, 1)),
             worst,
             imported.names[worst_body],
         });
@@ -3641,7 +3642,7 @@ test "SCORECARD: torso, then upper arm, then elbow, then twist - in dependency o
             samples += 1;
         }
         try expect(samples > 8);
-        const n: f32 = float(samples);
+        const n: f32 = _f32(samples);
 
         std.log.debug(
             "SCORECARD [{s}] ({d} frames)\n" ++
@@ -3670,8 +3671,8 @@ test "SCORECARD: torso, then upper arm, then elbow, then twist - in dependency o
                 card.upper_arm_twist_error_deg / n,
                 thigh_error / n,
                 knee_error / n,
-                arm_excess / float(@max(jitter_samples, 1)),
-                thigh_excess / float(@max(jitter_samples, 1)),
+                arm_excess / _f32(@max(jitter_samples, 1)),
+                thigh_excess / _f32(@max(jitter_samples, 1)),
             },
         );
 
@@ -5333,9 +5334,9 @@ fn runCoreRetarget(flex_model: bool) !void {
                             var ib: usize = 0;
                             while (ib <= 16) : (ib += 1) {
                                 data.joint_positions[imported.model.joint_first_coordinate[aj0]] = ar0[0] +
-                                    (ar0[1] - ar0[0]) * float(ia) / 16.0;
+                                    (ar0[1] - ar0[0]) * _f32(ia) / 16.0;
                                 data.joint_positions[imported.model.joint_first_coordinate[aj0 + 1]] = ar1[0] +
-                                    (ar1[1] - ar1[0]) * float(ib) / 16.0;
+                                    (ar1[1] - ar1[0]) * _f32(ib) / 16.0;
                                 rbt.kinematics(&imported.model, &data);
                                 best_possible = @min(best_possible, angleBetweenDegrees(
                                     normalize3(zm.rotate(data.body_orientations[foot_bb], sole3)),
@@ -6064,9 +6065,9 @@ fn frame166(flex: bool) !void {
                 while (ib <= 24) : (ib += 1) {
                     @memcpy(data.joint_positions, imported.model.reference_joint_positions);
                     data.joint_positions[imported.model.joint_first_coordinate[sj]] =
-                        sr0[0] + (sr0[1] - sr0[0]) * float(ia) / 24.0;
+                        sr0[0] + (sr0[1] - sr0[0]) * _f32(ia) / 24.0;
                     data.joint_positions[imported.model.joint_first_coordinate[sj + 1]] =
-                        sr1[0] + (sr1[1] - sr1[0]) * float(ib) / 24.0;
+                        sr1[0] + (sr1[1] - sr1[0]) * _f32(ib) / 24.0;
                     rbt.kinematics(&imported.model, &data);
                     best_upper = @min(best_upper, angleBetweenDegrees(
                         normalize3(data.body_positions[fore_b] - data.body_positions[arm_b]),
@@ -6840,11 +6841,11 @@ fn runWholeBody(
                             imported.model.reference_joint_positions[0..imported.model.coordinate_count],
                         );
                         data.joint_positions[imported.model.joint_first_coordinate[sj]] =
-                            sr0[0] + (sr0[1] - sr0[0]) * float(ia) / float(steps);
+                            sr0[0] + (sr0[1] - sr0[0]) * _f32(ia) / _f32(steps);
                         data.joint_positions[imported.model.joint_first_coordinate[sj + 1]] =
-                            sr1[0] + (sr1[1] - sr1[0]) * float(ib) / float(steps);
+                            sr1[0] + (sr1[1] - sr1[0]) * _f32(ib) / _f32(steps);
                         data.joint_positions[imported.model.joint_first_coordinate[ej]] =
-                            er[0] + (er[1] - er[0]) * float(ic) / float(steps);
+                            er[0] + (er[1] - er[0]) * _f32(ic) / _f32(steps);
                         rbt.kinematics(&imported.model, &data);
                         fore_best = @min(fore_best, angleBetweenDegrees(
                             normalize3(data.body_positions[ha] - data.body_positions[la]),
@@ -7333,7 +7334,7 @@ test "SOURCE: does the capture's forearm rotation carry twist at all?" {
         }
         std.log.debug("  {s: >10}: mean {d: >6.1}   worst frame-to-frame jump {d: >6.1}", .{
             probe.name,
-            total / float(@max(samples, 1)),
+            total / _f32(@max(samples, 1)),
             worst_jump,
         });
     }

@@ -9,7 +9,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const radFromDeg = zm.radFromDeg;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -40,7 +40,7 @@ fn drawScene(
 ) void {
     var i: usize = 0;
     while (i < 4) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const sz: f32 = 130.0 - fi * 24.0;
         const rot: f32 = t * 40.0 + fi * 90.0;
         const col: Color = z.colorFromHSV(@mod(t * 30.0 + fi * 60.0, 360.0), 0.7, 0.95);
@@ -85,9 +85,9 @@ fn update(f: *z.Frame, s: *State) void {
     while (ry < rows) : (ry += 1) {
         var cx: usize = 0;
         while (cx < cols) : (cx += 1) {
-            const idx: f32 = float(ry * cols + cx);
-            const dx: f32 = gap + float(cx) * (cell_w + gap);
-            const dy: f32 = gap + float(ry) * (cell_h + gap);
+            const idx: f32 = _f32(ry * cols + cx);
+            const dx: f32 = gap + _f32(cx) * (cell_w + gap);
+            const dy: f32 = gap + _f32(ry) * (cell_h + gap);
             const tint: Color = z.colorFromHSV(@mod(t * 20.0 + idx * 55.0, 360.0), 0.5, 1.0);
             f.gl.texture(.{ .x = dx, .y = dy, .width = cell_w, .height = cell_h }, s.rt.asTexture(), .{ .tint = tint });
         }

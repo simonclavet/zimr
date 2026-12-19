@@ -28,8 +28,8 @@ const sw = @import("sw_runtime");
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 const maxInt = zm.maxInt;
 
 const raster = sw.raster;
@@ -128,7 +128,7 @@ const MandelbrotFs = struct {
         // Mandelbrot escape."
         const mag2: f32 = zx2 + zy2;
         const log_mag: f32 = 0.5 * @log(mag2);
-        const nu: f32 = float(iter) + 1.0 -
+        const nu: f32 = _f32(iter) + 1.0 -
             @log2(log_mag);
         const t: f32 = nu * 0.03; // palette period - tuned by eye
 
@@ -308,20 +308,20 @@ pub fn main() !void {
             min_ns = elapsed_ns;
         }
     }
-    const elapsed_ms: f64 = float64(min_ns) / 1_000_000.0;
+    const elapsed_ms: f64 = _f64(min_ns) / 1_000_000.0;
 
     // 6. Report.
     const total_pixels: u64 = image_width * image_height;
-    const pixels_per_sec: f64 = float64(total_pixels) /
-        (float64(min_ns) / 1_000_000_000.0);
+    const pixels_per_sec: f64 = _f64(total_pixels) /
+        (_f64(min_ns) / 1_000_000_000.0);
     const mpx_per_sec: f64 = pixels_per_sec / 1_000_000.0;
     std.debug.print(
         "render time:  {d:.2} ms  (min over {d} runs)\n" ++
             "pixels:       {d:.0}\n" ++
             "throughput:   {d:.2} Mpx/s  (~{d:.1} fps at this size)\n",
         .{
-            elapsed_ms,            iters,
-            float64(total_pixels), mpx_per_sec,
+            elapsed_ms,          iters,
+            _f64(total_pixels),  mpx_per_sec,
             1000.0 / elapsed_ms,
         },
     );

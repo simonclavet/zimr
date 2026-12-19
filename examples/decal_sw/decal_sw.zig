@@ -27,7 +27,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
@@ -41,6 +41,8 @@ const rotationZ = zm.rotationZ;
 const compose = zm.compose;
 const radFromDeg = zm.radFromDeg;
 const Color = zm.Color;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
 
 const decal = z.decal_shaders;
 
@@ -174,11 +176,11 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn makeDecalPixels(gpa: Allocator) ![]u8 {
     const n: usize = decal_tex_edge;
     const px: []u8 = try gpa.alloc(u8, n * n * 4);
-    const c: f32 = float(@as(u32, @intCast(n))) * 0.5 - 0.5;
+    const c: f32 = _f32(_u32(n)) * 0.5 - 0.5;
     for (0..n) |y| {
         for (0..n) |x| {
-            const dx: f32 = float(@as(i32, @intCast(x))) - c;
-            const dy: f32 = float(@as(i32, @intCast(y))) - c;
+            const dx: f32 = _f32(_i32(x)) - c;
+            const dy: f32 = _f32(_i32(y)) - c;
             const r: f32 = @sqrt(dx * dx + dy * dy) / c;
             var a: u8 = 0;
             var col: [3]u8 = .{ 255, 220, 60 };
@@ -315,9 +317,9 @@ fn maybePlaceDecal(s: *State, dt: f32) void {
     s.place_timer = 0;
 
     // Fibonacci-ish spiral of surface points: deterministic, well-spread.
-    const i: f32 = float(@as(i32, @intCast(s.place_index)));
+    const i: f32 = _f32(_i32(s.place_index));
     const golden: f32 = 2.399963; // golden angle in radians
-    const yv: f32 = 1.0 - 2.0 * (i + 0.5) / float(max_decals);
+    const yv: f32 = 1.0 - 2.0 * (i + 0.5) / _f32(max_decals);
     const rr: f32 = @sqrt(@max(0.0, 1.0 - yv * yv));
     const spiral_angle: f32 = i * golden;
     const dir: Vec3 = .{ rr * @cos(spiral_angle), yv, rr * @sin(spiral_angle) };
@@ -486,7 +488,7 @@ fn ensureTargets(f: *z.Frame, s: *State) void {
     const vh: f32 = @max(f.window.heightf(), 1);
     const aspect: f32 = vw / vh;
     const want_w: i32 = @trunc(@max(@round(@sqrt(cpu_pixel_budget * aspect)), 16));
-    const want_h: i32 = @trunc(@max(@round(float(want_w) / aspect), 16));
+    const want_h: i32 = @trunc(@max(@round(_f32(want_w) / aspect), 16));
     const dims: Vec2i = s.sw.colorBufferDims();
     if (dims[0] != want_w or dims[1] != want_h) {
         s.sw.resize(s.gpa, want_w, want_h) catch return;

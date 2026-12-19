@@ -12,7 +12,7 @@ const common = @import("example_common");
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -71,10 +71,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 fn spawnRing(s: *State, center: Vec2, scale: f32) void {
     const p: Preset = presets[s.preset];
-    const deg_per_row: f32 = 360.0 / float(p.rows);
+    const deg_per_row: f32 = 360.0 / _f32(p.rows);
     var row: i32 = 0;
     while (row < p.rows) : (row += 1) {
-        const rad: f32 = (s.base_dir + deg_per_row * float(row)) * rad_per_deg;
+        const rad: f32 = (s.base_dir + deg_per_row * _f32(row)) * rad_per_deg;
         s.bullets[s.head] = .{
             .pos = center,
             .vel = .{ cosRad(rad) * p.speed * scale, sinRad(rad) * p.speed * scale },

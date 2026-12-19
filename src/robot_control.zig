@@ -29,7 +29,7 @@ const eql = std.mem.eql;
 
 const zm = @import("zm");
 const rbt = @import("robot");
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
 const quat_identity = zm.quat_identity;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
@@ -49,6 +49,7 @@ const pi = zm.pi;
 const quat = zm.quat;
 const qmul = zm.qmul;
 const Quat = zm.Quat;
+const _u32 = zm._u32;
 
 /// Which velocity DOFs a controller may push on, and how hard.
 pub const Actuation = struct {
@@ -133,7 +134,7 @@ pub fn limbActuation(gpa: Allocator, model: *const rbt.Model, tip: u32) !Actuati
     while (walk != rbt.world_body) : (walk = model.body_parent[walk]) {
         const first: u32 = model.body_first_dof[walk];
         for (0..model.body_dof_count[walk]) |k| {
-            const v: u32 = first + @as(u32, @intCast(k));
+            const v: u32 = first + _u32(k);
             // * THE ROOT'S SIX DOFs ARE ON THIS PATH AND MUST STAY OFF. A floating base sits
             // between every foot and the world, so walking to the root sweeps it up - and an
             // IK solver allowed to use it "plants the foot" by sliding the whole robot.
@@ -285,7 +286,7 @@ pub const PoseHold = struct {
                 // indexed with a runtime value.
                 inline for (0..3) |k| {
                     const ball_inertia: f32 = if (self.scale_by_inertia)
-                        rbt.massDiagonal(model, data, v + @as(u32, @intCast(k)))
+                        rbt.massDiagonal(model, data, v + _u32(k))
                     else
                         1.0;
                     const torque: f32 = ball_inertia *
@@ -2516,7 +2517,7 @@ test "stage 0: how long does open-loop clip playback keep a humanoid upright" {
             dt,
             start_height,
         );
-        const seconds: f32 = float(survived) / 60.0;
+        const seconds: f32 = _f32(survived) / 60.0;
         report.print("    kp {d:>5.0}  kv {d:>3.0}  ->  {d:.2}s\n", .{ pair[0], pair[1], seconds });
         if (seconds > best_s) {
             best_s = seconds;
@@ -2527,13 +2528,13 @@ test "stage 0: how long does open-loop clip playback keep a humanoid upright" {
 
     const survived_frames: usize = @trunc(best_s * 60.0);
 
-    const survived_s: f32 = float(survived_frames) / 60.0;
+    const survived_s: f32 = _f32(survived_frames) / 60.0;
 
     report.print(
         "\n  stage 0: open-loop survived {d:.2}s of {d:.2}s   root z {d:.3} -> {d:.3}\n",
         .{
             survived_s,
-            float(frames) / 60.0,
+            _f32(frames) / 60.0,
             start_height,
             data.body_positions[1][2],
         },
@@ -3196,7 +3197,7 @@ test "stage 0 debug: can one elbow follow a MOVING target, everything else froze
         const steps: usize = @trunc(rate * 6.0);
 
         for (0..steps) |step| {
-            const t: f32 = float(step) / rate;
+            const t: f32 = _f32(step) / rate;
             const want: f32 = centre + swing * sinRad(2.0 * pi * hz * t);
             target[eq] = want;
 

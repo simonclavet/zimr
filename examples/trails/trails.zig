@@ -9,7 +9,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -34,7 +34,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 /// One emitter's position at time t, tracing a Lissajous figure scaled to the texture.
 fn emitterPos(i: usize, t: f32) Vec2 {
-    const fi: f32 = float(i);
+    const fi: f32 = _f32(i);
     const fx: f32 = 0.7 + fi * 0.17;
     const fy: f32 = 0.9 + fi * 0.13;
     return .{
@@ -63,7 +63,7 @@ fn update(f: *z.Frame, s: *State) void {
     var i: usize = 0;
     while (i < emitter_count) : (i += 1) {
         const p: Vec2 = emitterPos(i, t);
-        const hue: f32 = @mod(float(i) * 67.0 + t * 12.0, 360.0);
+        const hue: f32 = @mod(_f32(i) * 67.0 + t * 12.0, 360.0);
         const col: Color = z.colorFromHSV(hue, 0.7, 1.0);
         f.gl.circle(p, 9.0, .{ .color = col.fade(0.25), .segments = 16 }); // glow
         f.gl.circle(p, 4.5, .{ .color = col, .segments = 16 }); // core

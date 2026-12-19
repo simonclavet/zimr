@@ -48,11 +48,11 @@ const vec = zm.vec;
 const clamp = zm.clamp;
 const normalize3 = zm.normalize3;
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui;
 const Camera3D = zm.Camera3D;
 const pi = zm.pi;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const mulMat = zm.mulMat;
 const translation = zm.translation;
 const scaling = zm.scaling;
@@ -209,7 +209,7 @@ const ball_col: Color = .{ .r = 220, .g = 110, .b = 70, .a = 255 };
 /// deleting because a tree cannot gain a body without being rebuilt, and rebuilding mid-throw
 /// would discard the robot's state.
 fn parkedBall(i: usize) Vec {
-    return vec(-3.0 - float(i) * 0.3, 0, -2.0);
+    return vec(-3.0 - _f32(i) * 0.3, 0, -2.0);
 }
 
 const bg: Color = .{ .r = 18, .g = 14, .b = 16, .a = 255 };
@@ -1495,7 +1495,7 @@ fn drawPanel(u: ui.Ui, s: *State) bool {
                 const mean: f32 = if (s.routine_error_count == 0)
                     0
                 else
-                    @floatCast(s.routine_error_sum / float64(s.routine_error_count));
+                    @floatCast(s.routine_error_sum / _f64(s.routine_error_count));
                 // ** THE NUMBER THAT MATTERS. A routine that only looks impressive proves
                 // nothing; this says whether the controller is keeping up with it, and it is
                 // the quantity a planner would have to beat.

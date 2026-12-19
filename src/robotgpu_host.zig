@@ -66,8 +66,8 @@ const eql = std.mem.eql;
 const robotgpu = @import("robotgpu");
 const zm = @import("zm");
 const assertf = zm.assertf;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const Random = std.Random;
 const clamp = zm.clamp;
 const inf = zm.inf;
@@ -83,6 +83,7 @@ const wgpu = z.wgpu;
 const track = z.robot_track;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
+const _u32 = zm._u32;
 
 /// The pipe that runs robotgpu's kernels: on a device, or as the CPU twin.
 pub const Pipe = z.Compute(robotgpu);
@@ -274,7 +275,7 @@ pub fn recordMomentsFrom(
     out_moments: []robot.RecordMoment,
 ) void {
     for (out_moments, 0..) |*moment, moment_index| {
-        const world: u32 = first_world + @as(u32, @intCast(moment_index));
+        const world: u32 = first_world + _u32(moment_index);
         const flags_at: u32 = counters.episode_flags.at(world, 0);
         const episode_steps_at: u32 = counters.episode_steps.at(world, 0);
         const aftermath_steps_left_at: u32 = counters.aftermath_steps_left.at(world, 0);
@@ -375,7 +376,7 @@ pub fn countTrainerDecisions(
     events: *DeviceEvents,
 ) void {
     for (clips_during, counted_moments, 0..) |clip, moment, character_index| {
-        const world: u32 = first_world + @as(u32, @intCast(character_index));
+        const world: u32 = first_world + _u32(character_index);
         const flags_at: u32 = counters.episode_flags.at(world, 0);
         const flags: u32 = integers[flags_at];
         const lost: bool = flags & robotgpu.episodeFlagBit(.lost) != 0;
@@ -465,12 +466,12 @@ pub fn planActionAt(
     out_action: []f32,
 ) void {
     assertf(knot_count >= 2, @src(), "planActionAt: a plan of {d} knots - a plan is a line", .{knot_count});
-    const last_knot: f32 = float(knot_count - 1);
+    const last_knot: f32 = _f32(knot_count - 1);
     const knot_position: f32 = decision * last_knot / horizon;
     const clamped_position: f32 = clamp(knot_position, 0, last_knot);
     const knot_at_or_before: u32 = @trunc(clamped_position);
     const lower_knot: u32 = @min(knot_at_or_before, knot_count - 2);
-    const share_of_upper: f32 = clamped_position - float(lower_knot);
+    const share_of_upper: f32 = clamped_position - _f32(lower_knot);
     for (out_action, 0..) |*action, number| {
         const at_lower: f32 = knots[lower_knot * action_count + number];
         const at_upper: f32 = knots[(lower_knot + 1) * action_count + number];
@@ -493,10 +494,10 @@ pub fn shiftedPlan(
     shift: f32,
     out_knots: []f32,
 ) void {
-    const knot_spacing: f32 = horizon / float(knot_count - 1);
+    const knot_spacing: f32 = horizon / _f32(knot_count - 1);
     var knot: u32 = 0;
     while (knot < knot_count) : (knot += 1) {
-        const knot_time: f32 = float(knot) * knot_spacing;
+        const knot_time: f32 = _f32(knot) * knot_spacing;
         const time_in_previous: f32 = knot_time + shift;
         const knot_action: []f32 = out_knots[knot * action_count ..][0..action_count];
         planActionAt(previous, knot_count, action_count, horizon, time_in_previous, knot_action);
@@ -571,11 +572,11 @@ pub fn modelPlanAsKnots(
         model_plan.len,
         step_count,
     });
-    const knot_spacing: f32 = float(horizon) / float(knot_count - 1);
+    const knot_spacing: f32 = _f32(horizon) / _f32(knot_count - 1);
     var knot: u32 = 0;
     while (knot < knot_count) : (knot += 1) {
         // The knot's decision, one decision on in the model plan's time.
-        const knot_decision: u32 = @trunc(float(knot) * knot_spacing + 0.5);
+        const knot_decision: u32 = @trunc(_f32(knot) * knot_spacing + 0.5);
         const model_decision: u32 = knot_decision + 1;
         // The model step covering it: the last whose start is at or before it.
         var covering_step: usize = 0;
@@ -755,7 +756,7 @@ pub fn packPlannableReadings(
 /// of them - at least one of them, all of them at a share of 1. Ten at 0.4: the top four, from index 6.
 pub fn topShareStart(held: usize, share: f32) usize {
     assertf(held > 0 and share > 0 and share <= 1, @src(), "the top {d} of {d}", .{ share, held });
-    const below_share: f32 = (1.0 - share) * float(held);
+    const below_share: f32 = (1.0 - share) * _f32(held);
     const start: usize = @trunc(below_share);
     return @min(start, held - 1);
 }
@@ -862,7 +863,7 @@ pub fn candidateWeights(
         @memset(out_weights, 0);
         return false;
     }
-    const score_mean: f64 = score_sum / float64(finite_count);
+    const score_mean: f64 = score_sum / _f64(finite_count);
     var squares_sum: f64 = 0;
     for (block_scores) |score| {
         if (!isFinite(score)) {
@@ -871,7 +872,7 @@ pub fn candidateWeights(
         const deviation: f64 = score - score_mean;
         squares_sum += deviation * deviation;
     }
-    const spread: f32 = @floatCast(@sqrt(squares_sum / float64(finite_count)));
+    const spread: f32 = @floatCast(@sqrt(squares_sum / _f64(finite_count)));
     const scale: f32 = temperature * spread;
     var weight_sum: f32 = 0;
     for (block_scores, out_weights) |score, *weight| {
@@ -1770,7 +1771,7 @@ pub const PlannerWays = struct {
         }
         const decisions_without_rise: u32 =
             progress.note(episode, reading.decisions_since_loss, reading.potential, ways.stuck_rise);
-        const seconds_without_rise: f32 = float(decisions_without_rise) * decision_seconds;
+        const seconds_without_rise: f32 = _f32(decisions_without_rise) * decision_seconds;
         return seconds_without_rise < ways.replans.stuck_seconds;
     }
 
@@ -2849,7 +2850,7 @@ pub const Sim = struct {
             reward_sum += reward;
             squared_gap_sum += squared_gap;
         }
-        const count: f64 = float64(@max(world_count, 1));
+        const count: f64 = _f64(@max(world_count, 1));
         const snapshot: TrackingSnapshot = .{
             .reward_mean = @floatCast(reward_sum / count),
             .body_error_rms = @floatCast(@sqrt(squared_gap_sum / count)),
@@ -2961,7 +2962,7 @@ pub const Sim = struct {
             }
             command_peak_sum += command_peak;
         }
-        const gap_numbers: f64 = float64(@max(lane_rows * joint_numbers, 1));
+        const gap_numbers: f64 = _f64(@max(lane_rows * joint_numbers, 1));
         // Each character's largest joint number of the action before, the lane's apart from the others'.
         var lane_peak_sum: f64 = 0;
         var others_peak_sum: f64 = 0;
@@ -2980,9 +2981,9 @@ pub const Sim = struct {
         const other_characters: u32 = character_count - lane_rows;
         const snapshot: StudentLaneSnapshot = .{
             .asked_gap_rms = @floatCast(@sqrt(squared_gap_sum / gap_numbers)),
-            .lane_action_peak = @floatCast(lane_peak_sum / float64(@max(lane_rows, 1))),
-            .others_action_peak = @floatCast(others_peak_sum / float64(@max(other_characters, 1))),
-            .lane_command_peak = @floatCast(command_peak_sum / float64(@max(lane_rows, 1))),
+            .lane_action_peak = @floatCast(lane_peak_sum / _f64(@max(lane_rows, 1))),
+            .others_action_peak = @floatCast(others_peak_sum / _f64(@max(other_characters, 1))),
+            .lane_command_peak = @floatCast(command_peak_sum / _f64(@max(lane_rows, 1))),
         };
         return snapshot;
     }
@@ -3292,7 +3293,7 @@ pub const Sim = struct {
                 );
             }
             for (clips_during, 0..) |*clip, world_index| {
-                const world: u32 = first_world + @as(u32, @intCast(world_index));
+                const world: u32 = first_world + _u32(world_index);
                 clip.* = world_integers[counters.world_clip.at(world, 0)];
             }
             recordMomentsFrom(sim.layout.world_u, first_world, world_integers, decisions_since_replan, moments);
@@ -3316,7 +3317,7 @@ pub const Sim = struct {
             var model: ?z.robot_latent_kit.TrackingPlanner(M).RowsDecision = null;
             if (device_acting.model_characters_chosen) {
                 for (trainer.slot_owners, model_clips, model_frames) |owner, *clip, *frame| {
-                    const world: u32 = first_world + @as(u32, @intCast(owner.?));
+                    const world: u32 = first_world + _u32(owner.?);
                     clip.* = world_integers[counters.world_clip.at(world, 0)];
                     frame.* = world_integers[counters.world_frame.at(world, 0)];
                 }
@@ -3349,7 +3350,7 @@ pub const Sim = struct {
                     if (!moment.labelled) {
                         continue;
                     }
-                    const world: u32 = first_world + @as(u32, @intCast(env));
+                    const world: u32 = first_world + _u32(env);
                     const plan_teaches: bool = if (planners) |planners_now|
                         planners_now.planning.planTeaches(world)
                     else
@@ -3670,7 +3671,7 @@ pub const Sim = struct {
                 .potential = potential.of(gap_from_home, plan_discount, decision_seconds),
             };
             if (ways) |planner_ways| {
-                const world: u32 = first_character + @as(u32, @intCast(character));
+                const world: u32 = first_character + _u32(character);
                 const progressing: bool =
                     planner_ways.noteProgress(world, episodes[character], reading.*, decision_seconds);
                 reading.is_progressing = progressing and plans_now[character];
@@ -3892,8 +3893,8 @@ pub const Sim = struct {
         random: Random,
     ) !void {
         const candidates_per_planner: u32 = planning.options.candidates_per_planner;
-        const horizon: f32 = float(planning.horizon);
-        const shift: f32 = float(planning.options.replan_interval);
+        const horizon: f32 = _f32(planning.horizon);
+        const shift: f32 = _f32(planning.options.replan_interval);
         // 1  The candidates.
         try sim.copyWorlds(gpa, planning.copy_sources);
         // 2  Their knots, planner by planner, then every candidate's in one write: the warm start; around the policy,
@@ -4839,7 +4840,7 @@ pub const Sim = struct {
                     first_drawn += 1;
                 }
                 const drawn_count: usize = candidates_per_planner - first_drawn;
-                const varied_count: usize = @round(ways.replans.varied_share * float(drawn_count));
+                const varied_count: usize = @round(ways.replans.varied_share * _f32(drawn_count));
                 const varied_codes: []track.WayCode = block_codes[first_drawn..][0..varied_count];
                 for (varied_codes, block_records[first_drawn..][0..varied_count]) |*code, *record| {
                     code.* = .{

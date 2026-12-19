@@ -32,6 +32,9 @@ const smoothStep = zm.smoothStep;
 const smoothStep01 = zm.smoothStep01;
 const smootherStep = zm.smootherStep;
 const smootherStep01 = zm.smootherStep01;
+const trunci = zm.trunci;
+const _f32 = zm._f32;
+const _u32 = zm._u32;
 
 export fn zmGpuProbe(
     out: *addrspace(.storage_buffer) Vec,
@@ -58,6 +61,11 @@ export fn zmGpuProbe(
     // without a branch.
     acc += smoothStep01(x) + smootherStep01(x);
     acc += smoothStep(0.25, 0.75, x) + smootherStep(0.75, 0.25, x);
+
+    // The conversions, lane by lane: float lanes into integer lanes with the rounding named (`trunci`), back
+    // through `_f32` - the cast a shader writes for a cell index - and once more with `_u32` on the integer lanes.
+    acc += _f32(trunci(@Vector(4, i32), acc));
+    acc += _f32(_u32(@abs(trunci(@Vector(4, i32), acc))));
 
     // Folded into the output so ReleaseFast cannot delete the whole thing and call it verified.
     out.* = acc;

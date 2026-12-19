@@ -51,7 +51,7 @@ const expect = std.testing.expect;
 const zm = @import("zm");
 const sinTurns = zm.sinTurns;
 const cosTurns = zm.cosTurns;
-const float = zm.float;
+const _f32 = zm._f32;
 const isFinite = zm.isFinite;
 const pow = zm.pow;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -440,7 +440,7 @@ test "easings: bounce stays non-negative" {
     // Sample 21 evenly-spaced points; none should be < 0.
     var i: u32 = 0;
     while (i <= 20) : (i += 1) {
-        const t = float(i) / 20.0;
+        const t = _f32(i) / 20.0;
         try expect(bounceOut(t) >= 0.0);
         try expect(bounceIn(t) >= 0.0);
         try expect(bounceInOut(t) >= 0.0);
@@ -452,7 +452,7 @@ test "easings: elastic stays finite across the range" {
     // bounded amplitude (|out| < 2 is generous; actual max is ~1.3).
     var i: u32 = 0;
     while (i <= 100) : (i += 1) {
-        const t = float(i) / 100.0;
+        const t = _f32(i) / 100.0;
         const a: f32 = elasticIn(t);
         const b: f32 = elasticOut(t);
         const c: f32 = elasticInOut(t);

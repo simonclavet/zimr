@@ -17,7 +17,7 @@ const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const radFromDeg = zm.radFromDeg;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -94,7 +94,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 /// Advance one pendulum by `dt` using `simulation_steps` velocity-Verlet substeps.
 fn stepPendulum(p: *Pendulum, dt: f32) void {
-    const step: f32 = dt / float(simulation_steps);
+    const step: f32 = dt / _f32(simulation_steps);
     const step2: f32 = step * step;
     const big_l1: f32 = l1 * length_scaler;
     const big_l2: f32 = l2 * length_scaler;
@@ -157,8 +157,8 @@ fn drawPendulum(
         while (k + 1 < p.trail_n) : (k += 1) {
             const idx_a: usize = (start + k) % trail_len;
             const idx_b: usize = (start + k + 1) % trail_len;
-            const num: f32 = float(k + 1);
-            const den: f32 = float(p.trail_n);
+            const num: f32 = _f32(k + 1);
+            const den: f32 = _f32(p.trail_n);
             gl.line(
                 p.trail[idx_a],
                 p.trail[idx_b],

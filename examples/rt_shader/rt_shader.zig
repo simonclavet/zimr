@@ -15,7 +15,7 @@ const zm = @import("zm");
 const Camera3D = zm.Camera3D;
 const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const vec = zm.vec;
 const vec4 = zm.vec4;
 
@@ -52,8 +52,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 /// Build the scene UBO: camera basis (looking at the spheres) + the sphere
 /// array. Identical to the data the CPU side would push.
 fn buildUbo(frame: u32) shader_io.Ubo {
-    const w_f: f32 = float(width);
-    const h_f: f32 = float(height);
+    const w_f: f32 = _f32(width);
+    const h_f: f32 = _f32(height);
 
     // The ONE camera API: a Camera3D + .rayBasis (frag_tex_coord-correct).
     const cam3d: Camera3D = .{
@@ -69,7 +69,7 @@ fn buildUbo(frame: u32) shader_io.Ubo {
         .pdu = cam.pdu,
         .pdv = cam.pdv,
         .resolution = .{ w_f, h_f },
-        .frame_seed = float(frame),
+        .frame_seed = _f32(frame),
         .sphere_count = 6,
         .sphere_geom = undefined,
         .sphere_albedo = undefined,

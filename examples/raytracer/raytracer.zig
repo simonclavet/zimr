@@ -46,9 +46,9 @@ const zm = @import("zm");
 const clamp = zm.clamp;
 const cross = zm.cross;
 const dot3 = zm.dot3;
-const float = zm.float;
+const _f32 = zm._f32;
 const inf = zm.inf;
-const int = zm.int;
+const trunci = zm.trunci;
 const lengthSq3 = zm.lengthSq3;
 const normalize3 = zm.normalize3;
 const pi = zm.pi;
@@ -61,6 +61,7 @@ const ecs = z.ecs;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
+const _u32 = zm._u32;
 
 /// Random unit vector by rejection sampling - replaces the old
 /// `zimrmath.vector3RandomUnitVector` (the zimrmath compute surface
@@ -187,12 +188,12 @@ fn deriveBasis(cam: Camera) CamBasis {
     const focus_dist: f32 = 1.0;
     const theta: f32 = cam.vfov * pi / 180.0;
     const half_h: f32 = @tan(theta / 2.0) * focus_dist;
-    const half_w: f32 = half_h * (float(rt_w) / float(rt_h));
+    const half_w: f32 = half_h * (_f32(rt_w) / _f32(rt_h));
 
     const viewport_u: Vec = (u * splat(2.0 * half_w));
     const viewport_v: Vec = (v * splat(-2.0 * half_h));
-    const pdu: Vec = (viewport_u * splat(1.0 / float(rt_w)));
-    const pdv: Vec = (viewport_v * splat(1.0 / float(rt_h)));
+    const pdu: Vec = (viewport_u * splat(1.0 / _f32(rt_w)));
+    const pdv: Vec = (viewport_v * splat(1.0 / _f32(rt_h)));
 
     // Top-left corner of the viewport, then nudge by half a pixel
     // to sit at the center of pixel (0, 0).
@@ -495,7 +496,7 @@ fn skyColor(dir: Vec, preset_idx: i32) Vec {
 }
 
 fn clamp8(v: f32) u8 {
-    return int(u8, clamp(v, 0, 0.999) * 256.0);
+    return trunci(u8, clamp(v, 0, 0.999) * 256.0);
 }
 
 /// Linear HDR -> sRGB-ish 8-bit color.  `sqrt` is the cheap stand-in
@@ -620,8 +621,8 @@ fn pixelRay(
 ) Ray {
     const jx: f32 = rng.float(f32) - 0.5;
     const jy: f32 = rng.float(f32) - 0.5;
-    const fx: f32 = float(x) + jx;
-    const fy: f32 = float(y) + jy;
+    const fx: f32 = _f32(x) + jx;
+    const fy: f32 = _f32(y) + jy;
     const px_center: Vec = basis.px00 + (basis.pdu * splat(fx)) + (basis.pdv * splat(fy));
     return .{
         .position = basis.origin,
@@ -646,7 +647,7 @@ fn renderStride(s: *State, basis: *const CamBasis) void {
             // Shallower depth while moving (cap at 3) - the extra
             // bounces are invisible in motion + halve the per-ray
             // work.
-            const depth: u32 = @min(3, @as(u32, @intCast(s.params.max_depth)));
+            const depth: u32 = @min(3, _u32(s.params.max_depth));
             const color: Vec = rayColor(rng, ray, &s.world, s.params, depth);
             const display: Color = tonemap(color);
             // Splat this color across the move_stride x move_stride
@@ -679,7 +680,7 @@ fn renderOneSample(s: *State, basis: *const CamBasis) void {
         }
     }
     // Tonemap the whole buffer for display.
-    const denom: f32 = 1.0 / float(s.sample_count + 1);
+    const denom: f32 = 1.0 / _f32(s.sample_count + 1);
     for (s.accum, 0..) |c, i| {
         s.pixels[i] = tonemap((c * splat(denom)));
     }
@@ -800,7 +801,7 @@ fn update(f: *z.Frame, s: *State) void {
     //    the converged result.
     if (s.moving) {
         renderStride(s, &basis);
-    } else if (s.sample_count < @as(u32, @intCast(s.params.samples_per_pixel))) {
+    } else if (s.sample_count < _u32(s.params.samples_per_pixel)) {
         renderOneSample(s, &basis);
         s.sample_count += 1;
     }
@@ -809,7 +810,7 @@ fn update(f: *z.Frame, s: *State) void {
     s.fb.update(f.gpu.queue, sliceAsBytes(s.pixels));
 
     z.clearViewport(f, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
-    s.fb.present(f.gl, 0, 0, float(screen_w), float(screen_h));
+    s.fb.present(f.gl, 0, 0, _f32(screen_w), _f32(screen_h));
 
     z.endDrawing(f.gl);
 }

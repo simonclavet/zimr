@@ -22,6 +22,7 @@ const robotgpu_host = @import("robotgpu_host");
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const Color = zm.Color;
+const _i32 = zm._i32;
 const Sim = robotgpu_host.Sim;
 const Pipe = robotgpu_host.Pipe;
 
@@ -240,7 +241,7 @@ fn worldRate(s: *const State, world: u32, dof: u32) f32 {
 /// with the world, so every world drives its actuators differently.
 fn worldControl(s: *const State, world: u32, actuator: u32) f32 {
     const world_factor: f32 = @floatFromInt(world % 5 + 1);
-    const actuator_factor: f32 = @floatFromInt(@as(i32, @intCast(actuator % 7)) - 3);
+    const actuator_factor: f32 = @floatFromInt(_i32(actuator % 7) - 3);
     return s.settings.pose_step * actuator_factor * world_factor;
 }
 

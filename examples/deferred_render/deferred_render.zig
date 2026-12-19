@@ -30,7 +30,7 @@ const Mat = zm.Mat;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
@@ -152,7 +152,7 @@ fn nextRand(state: *u32) f32 {
     x ^= x >> 17;
     x ^= x << 5;
     state.* = x;
-    return float(x & 0xFFFF) / 65535.0;
+    return _f32(x & 0xFFFF) / 65535.0;
 }
 
 fn buildPlacements() [2 + tumbling_cubes]Placement {
@@ -210,7 +210,7 @@ const light_reach: f32 = 4.0;
 fn lightPosition(i: usize, t: f32) [3]f32 {
     // Radius sqrt8 ~ raylib's (+/-2,+/-2) corner distance; quarter-turn phase
     // per light keeps the original square formation, just rotating.
-    const phase: f32 = float(i) * 1.5707964; // quarter turn per light
+    const phase: f32 = _f32(i) * 1.5707964; // quarter turn per light
     const a: f32 = t * light_orbit_speed + phase;
     const r: f32 = 2.83;
     // A gentle bob so the floor highlight breathes.

@@ -19,6 +19,7 @@ const z = @import("zimr");
 const sm = @import("sort_min.zig");
 const zm = @import("zm");
 const Color = zm.Color;
+const _u32 = zm._u32;
 
 const Pipe = z.Compute(sm);
 /// Each kernel's transpiled WGSL, embedded by the build. Mirrors `fluid_sort`.
@@ -33,7 +34,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Allocator = std.mem.Allocator;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const bufPrint = std.fmt.bufPrint;
 
@@ -44,8 +45,8 @@ const Line = struct {
 };
 
 fn cellOfHost(p: Vec2) u32 {
-    const max_cx: f32 = float(sm.n_cols - 1);
-    const max_cy: f32 = float(sm.n_rows - 1);
+    const max_cx: f32 = _f32(sm.n_cols - 1);
+    const max_cy: f32 = _f32(sm.n_rows - 1);
     const cx: u32 = @trunc(clamp(@floor(p[0] / sm.cell_size), 0.0, max_cx));
     const cy: u32 = @trunc(clamp(@floor(p[1] / sm.cell_size), 0.0, max_cy));
     return cx + cy * sm.n_cols;
@@ -219,8 +220,8 @@ fn checkStages(
                     }
                 }
                 const got: Vec2 = if (i < dens.len) dens[i] else Vec2{ 0, 0 };
-                const e_rho: f32 = @abs(got[0] - @as(f32, @floatCast(want_rho)));
-                const e_near: f32 = @abs(got[1] - @as(f32, @floatCast(want_near)));
+                const e_rho: f32 = @abs(got[0] - _f32(want_rho));
+                const e_near: f32 = @abs(got[1] - _f32(want_near));
                 if (e_rho > worst_rho) {
                     worst_rho = e_rho;
                 }
@@ -264,8 +265,8 @@ fn checkStages(
                             dirx = @as(f64, rx) / dist;
                             diry = @as(f64, ry) / dist;
                         } else {
-                            const seed: u32 = (@as(u32, @intCast(i)) +% @as(u32, @intCast(j))) *% 2654435761;
-                            const ang: f64 = @as(f64, float(seed % 6283)) * 0.001;
+                            const seed: u32 = (_u32(i) +% _u32(j)) *% 2654435761;
+                            const ang: f64 = @as(f64, _f32(seed % 6283)) * 0.001;
                             const sgn: f64 = if (i < j) 1.0 else -1.0;
                             dirx = @cos(ang) * sgn;
                             diry = @sin(ang) * sgn;
@@ -279,7 +280,7 @@ fn checkStages(
                         wy -= diry * disp;
                     }
                     const got: Vec2 = if (i < corr.len) corr[i] else Vec2{ 0, 0 };
-                    const e: f32 = @abs(got[0] - @as(f32, @floatCast(wx))) + @abs(got[1] - @as(f32, @floatCast(wy)));
+                    const e: f32 = @abs(got[0] - _f32(wx)) + @abs(got[1] - _f32(wy));
                     if (e > worst_c) {
                         worst_c = e;
                     }
@@ -345,8 +346,8 @@ fn checkStages(
                 if (pipe.readLatest(.applied)) |ap| {
                     var bad_a: u32 = 0;
                     var worst_a: f32 = 0;
-                    const dom_w: f32 = float(sm.n_cols) * sm.cell_size;
-                    const dom_h: f32 = float(sm.n_rows) * sm.cell_size;
+                    const dom_w: f32 = _f32(sm.n_cols) * sm.cell_size;
+                    const dom_h: f32 = _f32(sm.n_rows) * sm.cell_size;
                     for (pos, 0..) |p0, i| {
                         const cr: Vec2 = if (i < corr.len) corr[i] else Vec2{ 0, 0 };
                         var q: Vec2 = p0 + cr;
@@ -361,8 +362,8 @@ fn checkStages(
                         } else if (q[1] > dom_h - band) {
                             q[1] -= (q[1] - (dom_h - band)) * 0.25;
                         }
-                        const jx: f32 = float(@as(u32, @intCast(i)) % 7) * 0.4;
-                        const jy: f32 = float((@as(u32, @intCast(i)) / 7) % 7) * 0.4;
+                        const jx: f32 = _f32(_u32(i) % 7) * 0.4;
+                        const jy: f32 = _f32((_u32(i) / 7) % 7) * 0.4;
                         const lo_x: f32 = 1.5 + jx;
                         const hi_x: f32 = dom_w - 1.5 - jx;
                         const lo_y: f32 = 1.5 + jy;

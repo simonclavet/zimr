@@ -20,7 +20,7 @@
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp01 = zm.clamp01;
 const dot = zm.dot;
 const normalize = zm.normalize;
@@ -67,7 +67,7 @@ fn mapScene(p: Vec3, t: f32) f32 {
     var d: f32 = 1.0e9;
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        const c: Vec3 = ballCenter(float(i), t);
+        const c: Vec3 = ballCenter(_f32(i), t);
         const bd: f32 = vlen(p - c) - 0.55;
         d = smin(d, bd, 0.45);
     }

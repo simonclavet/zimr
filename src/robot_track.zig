@@ -87,9 +87,9 @@ const splat = zm.splat;
 const vec_zero = zm.vec_zero;
 const clamp = zm.clamp;
 const isFinite = zm.isFinite;
-const float = zm.float;
+const _f32 = zm._f32;
 const pow = zm.pow;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -109,6 +109,8 @@ const normalize4 = zm.normalize4;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
+const _i64 = zm._i64;
+const _u64 = zm._u64;
 const expect = std.testing.expect;
 const expectError = std.testing.expectError;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -636,7 +638,7 @@ pub const applyAction = rbt.applyAction;
 /// Every hinge put back inside its range (`rbt.clampHinges`, in robot.zig so the device's kernel shares it).
 pub const clampHinges = rbt.clampHinges;
 
-/// HOW A FLEET's ACTION COMMANDS ITS SERVO (`Fleet.Options.command`), the joints' numbers read one of two ways:
+/// HOW A FLEET's ACTION COMMANDS ITS SERVO (`Fleet.Options.command`), the joints' numbers read one of three ways:
 ///
 ///     tracker     an OFFSET on the reference a physics step ahead (`applyAction`), each ball's target then clamped
 ///                 into its box and each hinge's into its range, the numbers filtered at the physics rate
@@ -645,11 +647,26 @@ pub const clampHinges = rbt.clampHinges;
 ///                 (`rbt.PoseCommandRange`, `rbt.poseCommandTargets`), reached along a straight ramp through each
 ///                 decision that arrives at the command on its last physics step (`rbt.poseRampShare`) - the
 ///                 student's form, judged on a fleet of its own
+///     own_pose    a pose command MEASURED FROM THE BODY's OWN POSE (robotgpu_plan.md's D21): each joint's numbers a
+///                 move from where it stands at the decision's start, in its range's units, added to that pose's own
+///                 command (`rbt.poseCommandsOf`) and then a pose command in everything else (`Fleet.askedAction`) -
+///                 a command of zero holds the body as it is, where a pose command's zero is every range's middle
 ///
 /// A device commands the same worlds by pose (`rbt.TrackingSettings.pose_command_worlds`): a fleet commanded by pose
-/// describes every one of its worlds so (`Fleet.trackingSettings`). The limbs' stiffnesses read the same in both
-/// forms, filtered at their own share (`Options.stiffness_filter`).
-pub const CommandForm = enum { tracker, pose };
+/// describes every one of its worlds so (`Fleet.trackingSettings`); the device has no form from the body's own pose,
+/// and refuses a fleet commanded so. The limbs' stiffnesses read the same in every form, filtered at their own share
+/// (`Options.stiffness_filter`).
+pub const CommandForm = enum {
+    tracker,
+    pose,
+    own_pose,
+
+    /// Whether the joints' numbers are a pose command - places in the joints' ranges reached along each decision's
+    /// ramp, from the ranges' middle or from the body's own pose - rather than a tracker's offsets.
+    pub fn byPose(form: CommandForm) bool {
+        return form != .tracker;
+    }
+};
 
 /// What a joint servo is set to: a spring frequency and a damping ratio - the same two knobs the
 /// dance's `Tracker` uses, rather than a gain per joint.
@@ -940,7 +957,7 @@ pub fn measureQuality(
         }
         penetration_sum += @max(-sim.lowest[body], 0);
     }
-    step.penetration = penetration_sum / float(@max(step.feet, 1));
+    step.penetration = penetration_sum / _f32(@max(step.feet, 1));
     return step;
 }
 
@@ -967,7 +984,7 @@ pub fn jointError(
         joint_error_sum += joint_error;
         joints_measured += 1;
     }
-    return joint_error_sum / float(@max(joints_measured, 1));
+    return joint_error_sum / _f32(@max(joints_measured, 1));
 }
 
 /// Degrees in a radian, for the quality's reports.
@@ -1006,42 +1023,42 @@ pub const QualitySums = struct {
 
     /// The bodies' position error, the root mean square over the decisions, in cm.
     pub fn bodyPositionCm(sums: QualitySums) f32 {
-        return @floatCast(100 * @sqrt(sums.body_position_error_sum / float64(@max(sums.steps, 1))));
+        return @floatCast(100 * @sqrt(sums.body_position_error_sum / _f64(@max(sums.steps, 1))));
     }
 
     /// The bodies' rotation error, the root mean square over the decisions, in degrees.
     pub fn bodyRotationDegrees(sums: QualitySums) f32 {
-        return @floatCast(degrees_per_radian * @sqrt(sums.body_rotation_error_sum / float64(@max(sums.steps, 1))));
+        return @floatCast(degrees_per_radian * @sqrt(sums.body_rotation_error_sum / _f64(@max(sums.steps, 1))));
     }
 
     /// The root's mean distance from the reference's, in cm.
     pub fn rootDistanceCm(sums: QualitySums) f32 {
-        return @floatCast(100 * sums.root_distance_sum / float64(@max(sums.steps, 1)));
+        return @floatCast(100 * sums.root_distance_sum / _f64(@max(sums.steps, 1)));
     }
 
     /// The joints' mean error, in degrees.
     pub fn jointDegrees(sums: QualitySums) f32 {
-        return @floatCast(degrees_per_radian * sums.joint_error_sum / float64(@max(sums.steps, 1)));
+        return @floatCast(degrees_per_radian * sums.joint_error_sum / _f64(@max(sums.steps, 1)));
     }
 
     /// The feet's mean horizontal speed while touching the floor, in cm/s.
     pub fn footSlipCmPerSecond(sums: QualitySums) f32 {
-        return @floatCast(100 * sums.slip_speed_sum / float64(@max(sums.contacts, 1)));
+        return @floatCast(100 * sums.slip_speed_sum / _f64(@max(sums.contacts, 1)));
     }
 
     /// The reference's own foot slip, in cm/s.
     pub fn referenceFootSlipCmPerSecond(sums: QualitySums) f32 {
-        return @floatCast(100 * sums.reference_slip_speed_sum / float64(@max(sums.reference_contacts, 1)));
+        return @floatCast(100 * sums.reference_slip_speed_sum / _f64(@max(sums.reference_contacts, 1)));
     }
 
     /// The share of feet, decision by decision, touching the floor exactly when the reference's do.
     pub fn contactAgreement(sums: QualitySums) f32 {
-        return float(sums.contacts_agreeing) / float(@max(sums.foot_steps, 1));
+        return _f32(sums.contacts_agreeing) / _f32(@max(sums.foot_steps, 1));
     }
 
     /// The feet's mean depth below the floor, in mm.
     pub fn penetrationMm(sums: QualitySums) f32 {
-        return @floatCast(1000 * sums.penetration_sum / float64(@max(sums.steps, 1)));
+        return @floatCast(1000 * sums.penetration_sum / _f64(@max(sums.steps, 1)));
     }
 };
 
@@ -2593,7 +2610,7 @@ pub const ClipAssignment = enum {
 /// How long one decision lasts: `decide_every` physics steps of `timestep` seconds - the one definition every count of
 /// a fleet's steps becomes time through (`Fleet.decisionSeconds`, the judge, the recovery probe).
 pub fn secondsPerDecision(timestep: f32, decide_every: u32) f32 {
-    const physics_steps: f32 = float(decide_every);
+    const physics_steps: f32 = _f32(decide_every);
     return timestep * physics_steps;
 }
 
@@ -2611,7 +2628,7 @@ pub const PushDirection = enum(u8) {
 
     /// The direction's turn from the heading, in radians counterclockwise seen from above: a quarter turn each.
     pub fn turnRad(direction: PushDirection) f32 {
-        const quarter_turns: f32 = float(@backingInt(direction));
+        const quarter_turns: f32 = _f32(@backingInt(direction));
         return quarter_turns * 0.5 * pi;
     }
 };
@@ -3080,8 +3097,8 @@ pub const Fleet = struct {
         /// Off, the action is the offsets alone and every spring is at the law's frequency.
         limb_stiffness: bool = false,
         /// How the action's joints' numbers command the servo (`CommandForm`): an offset on the reference, or a pose
-        /// command reached along each decision's ramp. A fleet commanded by pose begins each episode with its start
-        /// pose's command applied (`startEpisodeAt`).
+        /// command reached along each decision's ramp - from its ranges' middle, or from the body's own pose. A fleet
+        /// commanded by pose begins each episode with its start pose's command applied (`startEpisodeAt`).
         command: CommandForm = .tracker,
         /// How far each ball's rotation box reaches past its captures, per rotation-vector component, in radians
         /// (`rbt.rotationBoxes`): the clamp's and the soft limit's margin.
@@ -3390,6 +3407,10 @@ pub const Fleet = struct {
     /// (`Options.action_filter`), moved toward the policy's action before each physics step; zero at an episode's
     /// start.
     applied_actions: []f32,
+    /// THE ACTION EACH ENVIRONMENT's DECISION IS DRIVEN TOWARD where it is not the action given (`action_width`
+    /// numbers each): commanded from the body's own pose, the given's joints' numbers added to the pose command of the
+    /// pose the character stood in at its decision's start (`askedAction`); unused in every other form.
+    asked_actions: []f32,
     /// EACH CHARACTER's EFFORT through the current decision (`rbt.EffortSums`), zeroed at each decision's start.
     effort_sums: []rbt.EffortSums,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
@@ -3557,6 +3578,7 @@ pub const Fleet = struct {
             .action_width = action_width,
             .previous_actions = undefined,
             .applied_actions = undefined,
+            .asked_actions = undefined,
             .effort_sums = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
@@ -3631,6 +3653,7 @@ pub const Fleet = struct {
             .action_width = action_width,
             .previous_actions = try owned.alloc(f32, options.envs * action_width),
             .applied_actions = try owned.alloc(f32, options.envs * action_width),
+            .asked_actions = try owned.alloc(f32, options.envs * action_width),
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
@@ -3808,7 +3831,7 @@ pub const Fleet = struct {
                 const clip_bins_first: usize = fleet.bins_start[clip_index];
                 const clip_bins_end: usize = fleet.bins_start[clip_index + 1];
                 const clip_bins: []f32 = fleet.bin_history_weights[clip_bins_first..clip_bins_end];
-                @memset(clip_bins, 1.0 / float(clip_bins.len));
+                @memset(clip_bins, 1.0 / _f32(clip_bins.len));
             }
             fleet.refreshStartBins();
         }
@@ -4290,8 +4313,8 @@ pub const Fleet = struct {
         // The servo's effort through the decision just taken (`rbt.EffortSums`), as means: the torque's over the
         // actuated dofs and the physics steps, the energy's per unit of mass.
         const effort: rbt.EffortSums = self.effort_sums[env];
-        const actuated: f32 = float(self.m.dof_count - rbt.rootDofCount(self.m));
-        const steps_taken: f32 = float(self.options.decide_every);
+        const actuated: f32 = _f32(self.m.dof_count - rbt.rootDofCount(self.m));
+        const steps_taken: f32 = _f32(self.options.decide_every);
         const effort_cost: f32 = rbt.effortCost(effort, scales, actuated, steps_taken, rbt.characterMass(self.m));
         const penalties: f32 = scales.action_rate_weight * action_rate + scales.joint_limit_weight * joint_excess +
             effort_cost;
@@ -4509,21 +4532,26 @@ pub const Fleet = struct {
         // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
         self.watched_push_left[env] = 0;
         // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
-        // commanded by pose begins where its character stands: the joints' numbers applied, and the action before
-        // (the action rate's), become the pose command of the start pose (`rbt.poseCommandsOf`), its servo holding the
-        // body where the start placed it - a pose command of zero is the middle of every joint's range, a pose no start
-        // is in. The device's `start_pose_commands` begins a world so. The limbs' stiffnesses start at zero either way.
+        // commanded by pose begins where its character stands: the joints' numbers applied become the pose command of
+        // the start pose (`rbt.poseCommandsOf`), its servo holding the body where the start placed it - a pose command
+        // of zero is the middle of every joint's range, a pose no start is in - and so does the action before (the
+        // action rate's, and what the first decision's choice is blended into, `actionBefore`). Commanded from the
+        // body's own pose, the action before is a move of nothing: zero. The device's `start_pose_commands` begins a
+        // world so. The limbs' stiffnesses start at zero in every form.
         const action_size: usize = self.action_width;
         const previous: []f32 = self.previous_actions[env * action_size ..][0..action_size];
         const applied: []f32 = self.applied_actions[env * action_size ..][0..action_size];
         @memset(previous, 0);
         @memset(applied, 0);
-        if (self.options.command == .pose) {
+        if (self.options.command.byPose()) {
             const joint_numbers: usize = actionSize(self.m);
             const start_pose: []const f32 = self.data[env].joint_positions;
             const reach: f32 = self.options.action_scale;
             rbt.poseCommandsOf(self.m, self.rotation_boxes, reach, start_pose, applied[0..joint_numbers]);
-            @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
+            const commands_from_middle: bool = self.options.command == .pose;
+            if (commands_from_middle) {
+                @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
+            }
         }
         self.effort_sums[env] = .{};
         self.segment[env] = self.next_segment;
@@ -4990,7 +5018,7 @@ pub const Fleet = struct {
         applied_joints: []const f32,
         drive: *DriveScratch,
     ) void {
-        if (self.options.command == .pose) {
+        if (self.options.command.byPose()) {
             const scale: f32 = self.options.action_scale;
             rbt.poseCommandTargets(self.m, self.rotation_boxes, scale, applied_joints, reference_pose, drive.targets);
         } else {
@@ -5003,11 +5031,72 @@ pub const Fleet = struct {
     /// `driveOnce`'s `joints_share`, for the filter's backward (`decisionBackward`).
     fn jointsShareAt(self: *const Fleet, steps_taken: u32) f32 {
         const decision_steps: u32 = self.options.decide_every;
-        const share: f32 = if (self.options.command == .pose)
+        const share: f32 = if (self.options.command.byPose())
             rbt.poseRampShare(steps_taken, decision_steps)
         else
             self.options.action_filter;
         return share;
+    }
+
+    /// THE ACTION A DECISION's PHYSICS STEPS ARE DRIVEN TOWARD, from the action given (`given`, a character's row):
+    /// the given itself - unless the fleet commands from the body's own pose (`CommandForm.own_pose`): then its joints'
+    /// numbers are added to the pose command of the pose `d` stands in at the decision's start (`rbt.poseCommandsOf`),
+    /// into `out_asked`, the limbs' stiffnesses copied, and the decision's ramp aims there - a command of zero at the
+    /// pose the body is in. Returns the row the decision's steps read, `given` or `out_asked`. Every path that takes a
+    /// decision asks once, before its first physics step - `step`, `decideRecorded`, `CharacterApart.decide` - and
+    /// `decisionBackward` reverses it.
+    pub fn askedAction(
+        self: *const Fleet,
+        d: *const rbt.Data,
+        given: []const f32,
+        out_asked: []f32,
+    ) []const f32 {
+        const width: usize = self.action_width;
+        const rows_fit: bool = given.len == width and out_asked.len == width;
+        assertf(rows_fit, @src(), "askedAction: given {d} and asked {d} for an action of {d}", .{
+            given.len,
+            out_asked.len,
+            width,
+        });
+        const commands_from_own_pose: bool = self.options.command == .own_pose;
+        if (!commands_from_own_pose) {
+            return given;
+        }
+        const joint_numbers: usize = actionSize(self.m);
+        const asked_joints: []f32 = out_asked[0..joint_numbers];
+        const reach: f32 = self.options.action_scale;
+        rbt.poseCommandsOf(self.m, self.rotation_boxes, reach, d.joint_positions, asked_joints);
+        for (asked_joints, given[0..joint_numbers]) |*asked_number, move| {
+            asked_number.* += move;
+        }
+        @memcpy(out_asked[joint_numbers..], given[joint_numbers..]);
+        return out_asked;
+    }
+
+    /// EVERY CHARACTER's ACTION ASKED for the decision about to be stepped (`askedAction`, character by character, into
+    /// `asked_actions`): `actions` themselves, `envs * action_width` numbers, unless the fleet commands from the body's
+    /// own pose.
+    fn askedActions(self: *Fleet, actions: []const f32) []const f32 {
+        const commands_from_own_pose: bool = self.options.command == .own_pose;
+        if (!commands_from_own_pose) {
+            return actions;
+        }
+        const width: usize = self.action_width;
+        for (0..self.options.envs) |env| {
+            const given: []const f32 = actions[env * width ..][0..width];
+            const asked: []f32 = self.asked_actions[env * width ..][0..width];
+            _ = self.askedAction(&self.data[env], given, asked);
+        }
+        return self.asked_actions;
+    }
+
+    /// THE ACTION GIVEN AT CHARACTER `env`'s DECISION BEFORE (`previous_actions`' row): the action rate's other half,
+    /// and - from an episode's start to its first decision - what that decision's choice is blended into
+    /// (`rbt.givenAtDecision`): zero for a tracker, the start pose's command for a fleet commanded by pose from its
+    /// ranges' middle, zero again - a move of nothing - for one commanded from the body's own pose (`startEpisodeAt`).
+    pub fn actionBefore(self: *const Fleet, env: usize) []const f32 {
+        const width: usize = self.action_width;
+        return self.previous_actions[env * width ..][0..width];
     }
 
     /// Drive one character one frame: the action filtered into `applied` (the character's filter state,
@@ -5049,7 +5138,7 @@ pub const Fleet = struct {
         const asked_stiffnesses: []const f32 = action[joint_numbers..];
         const filtered_joints: []f32 = applied[0..joint_numbers];
         const filtered_stiffnesses: []f32 = applied[joint_numbers..];
-        const commands_pose: bool = self.options.command == .pose;
+        const commands_pose: bool = self.options.command.byPose();
         const decision_steps: u32 = self.options.decide_every;
         const joints_share: f32 = if (commands_pose)
             rbt.poseRampShare(decision_steps_taken, decision_steps)
@@ -5204,6 +5293,9 @@ pub const Fleet = struct {
         const applied: []f32 = self.applied_actions[env * width ..][0..width];
         const clip: *const dance.Clip = self.clips[self.clip_of[env]];
         record.frame_time = clip.frame_time;
+        // The steps driven toward the action given - or, commanded from the body's own pose, toward the given added to
+        // the pose the character stands in now (`askedAction`).
+        const asked: []const f32 = self.askedAction(d, record.given, self.asked_actions[env * width ..][0..width]);
         for (record.steps, 0..) |*step_record, physics_step| {
             step_record.keepStart(d, applied);
             const steps_taken: u32 = @intCast(physics_step);
@@ -5213,7 +5305,7 @@ pub const Fleet = struct {
                 &self.bridges[env],
                 clip,
                 self.aimOf(env),
-                record.given,
+                asked,
                 applied,
                 steps_taken,
                 &self.effort_sums[env],
@@ -5309,7 +5401,7 @@ pub const Fleet = struct {
         target_bar: []const f32,
         out_offsets: []f32,
     ) void {
-        if (self.options.command == .pose) {
+        if (self.options.command.byPose()) {
             const scale: f32 = self.options.action_scale;
             rbt.poseCommandTargetsBackward(
                 self.m,
@@ -5434,6 +5526,20 @@ pub const Fleet = struct {
         }
         @memcpy(out.positions, scratch.after_positions);
         @memcpy(out.velocities, scratch.after_velocities);
+        // Commanded from the body's own pose, the steps were driven toward the given's numbers added to the start
+        // pose's command (`askedAction`): what reached them through the steps reached that command too, and through it
+        // the start pose (`rbt.poseCommandsOfBackward`) - the given's cotangent less the decision end's share, which
+        // reached the given alone. The targets' scratch is free again, and takes it.
+        if (self.options.command == .own_pose) {
+            const start_pose: []const f32 = record.steps[0].positions;
+            const asked_bar: []f32 = scratch.offsets[0..joint_numbers];
+            const given_bar: []const f32 = scratch.given[0..joint_numbers];
+            for (asked_bar, given_bar, at_end.given[0..joint_numbers]) |*through_steps, total, from_end| {
+                through_steps.* = total - from_end;
+            }
+            const reach: f32 = self.options.action_scale;
+            rbt.poseCommandsOfBackward(m, self.rotation_boxes, reach, start_pose, asked_bar, out.positions);
+        }
         @memcpy(out.applied_before, scratch.applied);
         for (out.chosen, out.given_before, scratch.given, 0..) |*chosen_bar, *before_bar, given_bar, number| {
             const share: f32 = shares.of(number, joint_numbers);
@@ -5673,7 +5779,7 @@ pub const Fleet = struct {
         var decision: usize = decision_count;
         while (decision > 0) {
             decision -= 1;
-            const weight: f32 = pow(discount, float(decision));
+            const weight: f32 = pow(discount, _f32(decision));
             const tracking_positions: []const f32 = end_positions[decision * dof_count ..][0..dof_count];
             const tracking_velocities: []const f32 = end_velocities[decision * dof_count ..][0..dof_count];
             for (scratch.end_positions, tracking_positions) |*bar, gradient| {
@@ -5811,7 +5917,7 @@ pub const Fleet = struct {
             self.action_width,
         });
         @memset(out, spread);
-        if (self.options.command != .pose) {
+        if (!self.options.command.byPose()) {
             return;
         }
         const root_dofs: usize = rbt.rootDofCount(self.m);
@@ -5898,7 +6004,7 @@ pub const Fleet = struct {
     /// population's two kinds of data in fixed proportion - the share asked for - whatever the order in which the
     /// characters happen to fail.
     pub fn keepsAftermath(self: *const Fleet, env: usize) bool {
-        const character_count: f32 = float(self.options.envs);
+        const character_count: f32 = _f32(self.options.envs);
         const living_on_count: usize = @round(self.options.aftermath_share * character_count);
         const is_among_living_on: bool = env < living_on_count;
         return is_among_living_on;
@@ -5932,6 +6038,9 @@ pub const Fleet = struct {
         // THE WORLDS COMMANDED BY POSE: every one of a fleet commanded by pose (`CommandForm.pose`), else the trainer's
         // student's lane where it names one. A lane within a fleet commanded by pose would be every world already:
         // refused, as a caller's mistake.
+        const commands_from_own_pose: bool = self.options.command == .own_pose;
+        assertf(!commands_from_own_pose, @src(), "trackingSettings: a fleet commanded from its own pose - the " ++
+            "device's pose commands are its ranges' places alone", .{});
         const commands_pose: bool = self.options.command == .pose;
         const has_lane: bool = trainer_acting.pose_lane.count > 0;
         assertf(!(commands_pose and has_lane), @src(), "trackingSettings: a lane in a fleet commanded by pose", .{});
@@ -6010,19 +6119,19 @@ pub const Fleet = struct {
     }
 
     /// THE ACTIONS A CALLER GIVES ITS CHARACTERS, BEGUN WHERE THEIR EPISODES BEGIN: `actions`, a row per character,
-    /// made the actions the fleet applies now (`applied_actions`) - after its characters' starts, each start's own:
-    /// zero for a tracker, its servo on the reference; its start pose's command for a fleet commanded by pose
-    /// (`CommandForm.pose`), its servo holding the body where the start placed it. A caller that keeps its actions
-    /// through a filter at each decision begins the filter from them, as a device begins its worlds'
-    /// (`start_pose_commands`).
-    pub fn appliedActionsInto(self: *const Fleet, actions: []f32) void {
+    /// made the action before each character's next decision (`actionBefore`) - after its characters' starts, each
+    /// start's own: zero for a tracker, its servo on the reference; its start pose's command for a fleet commanded by
+    /// pose (`CommandForm.pose`), its servo holding the body where the start placed it; zero again, a move of nothing,
+    /// for one commanded from the body's own pose (`CommandForm.own_pose`). A caller that keeps its actions through a
+    /// filter at each decision begins the filter from them, as a device begins its worlds' (`start_pose_commands`).
+    pub fn actionsBeforeInto(self: *const Fleet, actions: []f32) void {
         const row_count_matches: bool = actions.len == self.options.envs * self.action_width;
-        assertf(row_count_matches, @src(), "appliedActionsInto: {d} numbers, want {d} characters of {d}", .{
+        assertf(row_count_matches, @src(), "actionsBeforeInto: {d} numbers, want {d} characters of {d}", .{
             actions.len,
             self.options.envs,
             self.action_width,
         });
-        @memcpy(actions, self.applied_actions[0..actions.len]);
+        @memcpy(actions, self.previous_actions[0..actions.len]);
     }
 
     /// THE TRAINING TOLD - its hours (`training_hours`) and its recent failures, as the program that trains counts
@@ -6578,15 +6687,18 @@ pub const Fleet = struct {
         // within the decision; the last physics step is the one measured below, its frame counted with the decision's.
         // Each step is told how many of the decision's came before it, where a pose command's ramp stands. With a clock
         // of 1 the loop never runs.
+        // The physics steps are driven toward the actions given - or, commanded from the body's own pose, toward each
+        // added to the pose its character stands in now (`askedActions`); the action rate reads the given.
+        const asked: []const f32 = self.askedActions(actions);
         const physics_steps: u32 = self.options.decide_every;
         var physics_step: u32 = 1;
         while (physics_step < physics_steps) : (physics_step += 1) {
-            self.physicsStep(actions, physics_step - 1);
+            self.physicsStep(asked, physics_step - 1);
             for (0..self.options.envs) |env| {
                 self.advanceReferenceFrame(env);
             }
         }
-        self.physicsStep(actions, physics_steps - 1);
+        self.physicsStep(asked, physics_steps - 1);
         for (0..self.options.envs) |env| {
             const clip: *const dance.Clip = self.clips[self.clip_of[env]];
             const d: *rbt.Data = &self.data[env];
@@ -6795,7 +6907,7 @@ pub const Fleet = struct {
         }
         // EVERY ENDED EPISODE RESTARTS TOGETHER, once all are folded into their start bins (`restartEnded`).
         self.restartEnded();
-        self.last_reward = reward_total / float(self.options.envs);
+        self.last_reward = reward_total / _f32(self.options.envs);
         return self.last_reward;
     }
 };
@@ -6819,6 +6931,8 @@ pub const CharacterApart = struct {
     /// decision (the decision-rate filter's state, which `decide` blends the next choice into).
     applied: []f32,
     given: []f32,
+    /// What the copy's decision is driven toward where it is not the given (`Fleet.askedAction`).
+    asked: []f32,
     effort: rbt.EffortSums = .{},
 
     pub fn init(arena: Allocator, fleet: *const Fleet) !CharacterApart {
@@ -6837,6 +6951,7 @@ pub const CharacterApart = struct {
             .passing = try rbt.State.init(arena, m),
             .applied = try arena.alloc(f32, fleet.action_width),
             .given = try arena.alloc(f32, fleet.action_width),
+            .asked = try arena.alloc(f32, fleet.action_width),
         };
         return apart;
     }
@@ -6879,6 +6994,7 @@ pub const CharacterApart = struct {
         }
         const clip: *const dance.Clip = fleet.clips[clip_index];
         const drive: *DriveScratch = &fleet.drive_scratches[0];
+        const asked: []const f32 = fleet.askedAction(apart.data, apart.given, apart.asked);
         var carried: rbt.ReferenceClock = clock;
         for (0..fleet.options.decide_every) |physics_step| {
             const steps_taken: u32 = @intCast(physics_step);
@@ -6888,7 +7004,7 @@ pub const CharacterApart = struct {
                 apart.bridge,
                 clip,
                 fleet.aimAt(carried),
-                apart.given,
+                asked,
                 apart.applied,
                 steps_taken,
                 &apart.effort,
@@ -7156,15 +7272,15 @@ pub fn measureDrift(
             fleet.stateAt(window.env, index + 1, &scratch_data, &actual);
             pose[k] += trackingError(predicted, actual, fleet.root).pose_position;
             for (1..m.body_count) |b| {
-                position[k] += length3(predicted.positions[b] - actual.positions[b]) / float(m.body_count - 1);
-                rotation[k] += angleBetween(predicted.rotations[b], actual.rotations[b]) / float(m.body_count - 1);
+                position[k] += length3(predicted.positions[b] - actual.positions[b]) / _f32(m.body_count - 1);
+                rotation[k] += angleBetween(predicted.rotations[b], actual.rotations[b]) / _f32(m.body_count - 1);
             }
         }
     }
     for (position, rotation, pose) |*p, *r, *q| {
-        p.* /= float(@max(windows, 1));
-        r.* /= float(@max(windows, 1));
-        q.* /= float(@max(windows, 1));
+        p.* /= _f32(@max(windows, 1));
+        r.* /= _f32(@max(windows, 1));
+        q.* /= _f32(@max(windows, 1));
     }
     return .{ .position = position, .rotation = rotation, .pose = pose, .windows = windows };
 }
@@ -7310,8 +7426,8 @@ pub const Judgement = struct {
     /// Mean time to failure (seconds): the time watched per failure - the number that says how long a character
     /// stays up. With no failure at all it is the whole time watched: a lower bound.
     pub fn meanTimeToFailure(self: Judgement) f32 {
-        const seconds: f32 = float(self.watched_steps) * self.frame_time;
-        return seconds / float(@max(self.failures, 1));
+        const seconds: f32 = _f32(self.watched_steps) * self.frame_time;
+        return seconds / _f32(@max(self.failures, 1));
     }
 
     /// MEAN TIME TO LOSING THE REFERENCE (seconds), by the task's own limits: the time watched with the reference
@@ -7324,8 +7440,8 @@ pub const Judgement = struct {
     /// it: kept 30 + 45 + 90 = 165 decisions, two losses - 2.75 s; its time to failure 240 decisions over one fall,
     /// 8 s.
     pub fn meanTimeToReferenceLoss(self: Judgement) f32 {
-        const seconds: f32 = float(self.reference_kept_steps) * self.frame_time;
-        return seconds / float(@max(self.reference_losses, 1));
+        const seconds: f32 = _f32(self.reference_kept_steps) * self.frame_time;
+        return seconds / _f32(@max(self.reference_losses, 1));
     }
 
     /// The STANDARD ERROR of the mean time to failure (seconds): how far the number would move between two
@@ -7339,12 +7455,12 @@ pub const Judgement = struct {
     /// 2 R sum(t f) + R^2 sum(f) (f^2 is f), which the judgement keeps. Null with fewer than two starts or no failure:
     /// the mean time to failure is then only a lower bound.
     pub fn meanTimeToFailureError(self: Judgement) ?f32 {
-        const start_count: f64 = float64(self.starts);
-        const failure_count: f64 = float64(self.failures);
+        const start_count: f64 = _f64(self.starts);
+        const failure_count: f64 = _f64(self.failures);
         if (self.starts < 2 or self.failures == 0) {
             return null;
         }
-        const steps_sum: f64 = float64(self.watched_steps);
+        const steps_sum: f64 = _f64(self.watched_steps);
         const ratio: f64 = steps_sum / failure_count;
         const squared_residual_sum: f64 = self.tracked_steps_squares - 2.0 * ratio * self.failed_starts_steps +
             ratio * ratio * failure_count;
@@ -7359,11 +7475,11 @@ pub const Judgement = struct {
     /// moves it by half - while its rate sits near zero and moves by little; two controllers are compared by their
     /// rates (robot_lab's `AgainstControl`). 0 where nothing was watched.
     pub fn failureRate(self: Judgement) f32 {
-        const seconds: f32 = float(self.watched_steps) * self.frame_time;
+        const seconds: f32 = _f32(self.watched_steps) * self.frame_time;
         if (seconds <= 0) {
             return 0;
         }
-        return float(self.failures) / seconds;
+        return _f32(self.failures) / seconds;
     }
 
     /// The STANDARD ERROR of the failure rate (failures a second). The rate is a ratio of two sums over the starts -
@@ -7378,12 +7494,12 @@ pub const Judgement = struct {
     /// and a judgement without a failure reads a rate of 0, give or take one failure in its time. Null with fewer than
     /// two starts, or nothing watched.
     pub fn failureRateError(self: Judgement) ?f32 {
-        const steps_sum: f64 = float64(self.watched_steps);
+        const steps_sum: f64 = _f64(self.watched_steps);
         if (self.starts < 2 or steps_sum <= 0) {
             return null;
         }
-        const start_count: f64 = float64(self.starts);
-        const failure_count: f64 = float64(self.failures);
+        const start_count: f64 = _f64(self.starts);
+        const failure_count: f64 = _f64(self.failures);
         const rate_in_steps: f64 = failure_count / steps_sum;
         const squared_residual_sum: f64 = failure_count - 2.0 * rate_in_steps * self.failed_starts_steps +
             rate_in_steps * rate_in_steps * self.tracked_steps_squares;
@@ -7398,7 +7514,7 @@ pub const Judgement = struct {
     /// The mean share of the clip a start tracked, from its frame to the clip's end, before it lost the reference:
     /// 1 for a controller that never loses it. Unlike the mean time to failure, it weighs every start alike.
     pub fn meanTrackedShare(self: Judgement) f32 {
-        return @floatCast(self.tracked_share_sum / float64(@max(self.starts, 1)));
+        return @floatCast(self.tracked_share_sum / _f64(@max(self.starts, 1)));
     }
 
     /// The standard error of the mean tracked share: the shares' sample deviation over the square root of the number
@@ -7407,7 +7523,7 @@ pub const Judgement = struct {
         if (self.starts < 2) {
             return null;
         }
-        const start_count: f64 = float64(self.starts);
+        const start_count: f64 = _f64(self.starts);
         const mean_share: f64 = self.tracked_share_sum / start_count;
         const squared_deviation_sum: f64 = self.tracked_share_squares - start_count * mean_share * mean_share;
         const sample_variance: f64 = @max(squared_deviation_sum, 0.0) / (start_count - 1.0);
@@ -7420,18 +7536,18 @@ pub const Judgement = struct {
     /// way; a start that loses the reference stops earning, so its unearned steps count against it.
     pub fn superMimicNormalisedReturn(self: Judgement, scales: SuperMimicScales) f32 {
         const step_maximum: f64 = scales.maxStepTracking();
-        const most_earnable: f64 = step_maximum * float64(@max(self.super_mimic_available_steps, 1));
+        const most_earnable: f64 = step_maximum * _f64(@max(self.super_mimic_available_steps, 1));
         return @floatCast(self.super_mimic_return_sum / most_earnable);
     }
 
     /// The share of starts that reached the clip's end.
     pub fn shareToEnd(self: Judgement) f32 {
-        return float(self.reached_end) / float(@max(self.starts, 1));
+        return _f32(self.reached_end) / _f32(@max(self.starts, 1));
     }
 
     /// The task's reward per watched step.
     pub fn meanReward(self: Judgement) f32 {
-        return @floatCast(self.reward_sum / float64(@max(self.watched_steps, 1)));
+        return @floatCast(self.reward_sum / _f64(@max(self.watched_steps, 1)));
     }
 };
 
@@ -7508,11 +7624,12 @@ pub const Judging = struct {
             fleet.startAt(env, 0, frame);
         }
         // An action of the fleet's own width per start: the joints' numbers, and the limbs' stiffnesses where the
-        // judged fleet's action carries them (`Fleet.Options.limb_stiffness`) - each begun as its start applies it
-        // (`Fleet.appliedActionsInto`): a tracker's zero, a pose command's start pose.
+        // judged fleet's action carries them (`Fleet.Options.limb_stiffness`) - each begun as the action before its
+        // start (`Fleet.actionsBeforeInto`): a tracker's zero, a pose command's start pose, a move of nothing from the
+        // body's own pose.
         const actions: []f32 = try gpa.alloc(f32, starts.len * fleet.action_width);
         errdefer gpa.free(actions);
-        fleet.appliedActionsInto(actions);
+        fleet.actionsBeforeInto(actions);
         const finished: []bool = try gpa.alloc(bool, starts.len);
         errdefer gpa.free(finished);
         @memset(finished, false);
@@ -7611,8 +7728,8 @@ pub const Judging = struct {
     /// A start's first episode, ended: its length, squared, into the sums the standard errors need, the share of the
     /// clip it tracked, and - when the rule ended it - its length among the failed starts' (`Judgement`).
     fn recordStart(self: *Judging, env: usize) void {
-        const episode_steps: f64 = float64(self.first_episode_steps[env]);
-        const available: f64 = float64(@max(self.available_steps[env], 1));
+        const episode_steps: f64 = _f64(self.first_episode_steps[env]);
+        const available: f64 = _f64(@max(self.available_steps[env], 1));
         const tracked_share: f64 = episode_steps / available;
         self.result.tracked_steps_squares += episode_steps * episode_steps;
         self.result.tracked_share_sum += tracked_share;
@@ -7698,13 +7815,13 @@ pub const RecoveryBand = struct {
 
     /// The share of pushes after which the reference was kept.
     pub fn keptShare(band: RecoveryBand) f32 {
-        return float(band.kept) / float(@max(band.pushes, 1));
+        return _f32(band.kept) / _f32(@max(band.pushes, 1));
     }
 
     /// The share of pushes the character STAYED UP through - SuperMimic's fall never fired in the watch.
     pub fn stayedUpShare(band: RecoveryBand) f32 {
         const stayed_up: usize = band.pushes - band.fell;
-        return float(stayed_up) / float(@max(band.pushes, 1));
+        return _f32(stayed_up) / _f32(@max(band.pushes, 1));
     }
 
     /// The losses neither returned from nor not: their clip ended before the return or its limit.
@@ -7714,35 +7831,35 @@ pub const RecoveryBand = struct {
 
     /// The share of pushes after which tracking came back.
     pub fn recoveryRate(band: RecoveryBand) f32 {
-        return float(band.recovered) / float(@max(band.pushes, 1));
+        return _f32(band.recovered) / _f32(@max(band.pushes, 1));
     }
 
     /// The mean time tracking took to come back, in seconds, over the pushes it came back from.
     pub fn meanRecoverySeconds(band: RecoveryBand) f32 {
-        const mean_steps: f32 = float(band.recovery_steps_sum) / float(@max(band.recovered, 1));
+        const mean_steps: f32 = _f32(band.recovery_steps_sum) / _f32(@max(band.recovered, 1));
         return mean_steps * band.step_seconds;
     }
 
     /// The share of resolved losses - returned or not - followed by a return.
     pub fn returnRate(band: RecoveryBand) f32 {
         const resolved: usize = band.returned + band.not_returned;
-        return float(band.returned) / float(@max(resolved, 1));
+        return _f32(band.returned) / _f32(@max(resolved, 1));
     }
 
     /// The mean time from a loss to its return, in seconds, over the returns.
     pub fn meanReturnSeconds(band: RecoveryBand) f32 {
-        const mean_steps: f32 = float(band.return_steps_sum) / float(@max(band.returned, 1));
+        const mean_steps: f32 = _f32(band.return_steps_sum) / _f32(@max(band.returned, 1));
         return mean_steps * band.step_seconds;
     }
 
     /// The action's mean rate of change during the returns, in action units per second.
     pub fn meanReturnActionRate(band: RecoveryBand) f32 {
-        return band.return_action_rate_sum / float(@max(band.return_fluid_steps, 1));
+        return band.return_action_rate_sum / _f32(@max(band.return_fluid_steps, 1));
     }
 
     /// The root's mean jerk during the returns, in m/s^3.
     pub fn meanReturnJerk(band: RecoveryBand) f32 {
-        return band.return_jerk_sum / float(@max(band.return_fluid_steps, 1));
+        return band.return_jerk_sum / _f32(@max(band.return_fluid_steps, 1));
     }
 
     /// The pushes the character CAME BACK from: the reference never lost within the watch (`kept`), or lost and then
@@ -7753,7 +7870,7 @@ pub const RecoveryBand = struct {
 
     /// The share of the pushes made that the character came back from (`cameBack`).
     pub fn cameBackShare(band: RecoveryBand) f32 {
-        return float(band.cameBack()) / float(@max(band.pushes, 1));
+        return _f32(band.cameBack()) / _f32(@max(band.pushes, 1));
     }
 
     /// ANOTHER BAND OF THE SAME SPEED POOLED INTO THIS ONE - another clip's, or another direction's: every count and
@@ -7900,7 +8017,7 @@ pub fn actionChangeRate(
         const change: f32 = now - before;
         square_sum += change * change;
     }
-    const root_mean_square: f32 = @sqrt(square_sum / float(action.len));
+    const root_mean_square: f32 = @sqrt(square_sum / _f32(action.len));
     return root_mean_square / decision_seconds;
 }
 
@@ -8027,13 +8144,13 @@ fn probeSpeed(
         const start_frame: usize = starts[character % start_count];
         probe_fleet.startAt(character, 0, start_frame);
     }
-    // Each action begun as its start applies it (`Fleet.appliedActionsInto`), of the probed fleet's own width - the
-    // limbs' stiffnesses after the joints' numbers where its action carries them. With no actor the actions stay
+    // Each action begun as the action before its start (`Fleet.actionsBeforeInto`), of the probed fleet's own width -
+    // the limbs' stiffnesses after the joints' numbers where its action carries them. With no actor the actions stay
     // so: a tracker's servo alone, tracking the reference by PD.
     const action_width: usize = probe_fleet.action_width;
     const actions: []f32 = try gpa.alloc(f32, character_count * action_width);
     defer gpa.free(actions);
-    probe_fleet.appliedActionsInto(actions);
+    probe_fleet.actionsBeforeInto(actions);
     // Per character: its stage, its reward summed over the settle, the ring of its latest rewards, whether - and after
     // how many watch steps - its tracking came back, whether the fall has caught it, and its decisions since a loss.
     const stages: []ProbeStage = try gpa.alloc(ProbeStage, character_count);
@@ -8188,8 +8305,8 @@ fn probeSpeed(
                 for (reward_ring) |recent_reward| {
                     recent_reward_sum += recent_reward;
                 }
-                const running_mean_reward: f32 = recent_reward_sum / float(ring_length);
-                const reward_level_before_push: f32 = settle_reward_sums[character] / float(probe_steps.settle);
+                const running_mean_reward: f32 = recent_reward_sum / _f32(ring_length);
+                const reward_level_before_push: f32 = settle_reward_sums[character] / _f32(probe_steps.settle);
                 const recovered_level: f32 = probe.recovered_share * reward_level_before_push;
                 if (running_mean_reward >= recovered_level) {
                     tracking_came_back[character] = true;
@@ -8558,7 +8675,7 @@ pub const ReturnSummary = struct {
         if (summary.starts == 0) {
             return 0;
         }
-        return float(count) / float(summary.starts);
+        return _f32(count) / _f32(summary.starts);
     }
 
     /// The mean seconds over `count` starts of `steps_sum` decisions; 0 with none.
@@ -8566,7 +8683,7 @@ pub const ReturnSummary = struct {
         if (count == 0) {
             return 0;
         }
-        const mean_steps: f32 = float(steps_sum) / float(count);
+        const mean_steps: f32 = _f32(steps_sum) / _f32(count);
         return mean_steps * summary.step_seconds;
     }
 
@@ -9763,7 +9880,7 @@ pub const WayCode = struct {
 
     /// One of `count` choices, each as likely as the others for a `normal` drawn as a standard normal.
     pub fn choiceOf(normal: f32, count: usize) usize {
-        const part: usize = @floor(shareOf(normal) * float(count));
+        const part: usize = @floor(shareOf(normal) * _f32(count));
         return @min(part, count - 1);
     }
 
@@ -10195,7 +10312,7 @@ pub fn wayCodeOfAsked(
     const situation: WaySituation = waySituationFor(fleet, body, home, menu.rule);
     const offered: OfferedWayKinds = offeredWayKinds(situation, menu, coded);
     const kind_index: usize = offered.indexOf(kind) orelse return .{};
-    const kind_share: f32 = (float(kind_index) + 0.5) / float(offered.count);
+    const kind_share: f32 = (_f32(kind_index) + 0.5) / _f32(offered.count);
     var code: WayCode = .{ .kind = WayCode.normalOfShare(kind_share) };
     if (asked == .home) {
         return code;
@@ -10204,7 +10321,7 @@ pub fn wayCodeOfAsked(
     const side: usize = menu.sideOf(kind, way.clip) orelse 0;
     const side_share: f32 = if (side == 0) 0.25 else 0.75;
     code.side = WayCode.normalOfShare(side_share);
-    const nearest_share: f32 = 0.5 / float(coded.nearest_frames);
+    const nearest_share: f32 = 0.5 / _f32(coded.nearest_frames);
     code.frame = WayCode.normalOfShare(nearest_share);
     const speed_range: f32 = coded.fastest_speed - coded.slowest_speed;
     const speed_share: f32 = (way.speed - coded.slowest_speed) / speed_range;
@@ -10236,7 +10353,7 @@ pub fn drawWideCodes(random: Random, out_codes: []WayCode) void {
             continue;
         }
         const side_share: f32 = 0.5 * random.float(f32);
-        const kind_share: f32 = (float(pair) + random.float(f32)) / float(pair_count);
+        const kind_share: f32 = (_f32(pair) + random.float(f32)) / _f32(pair_count);
         code.* = .{
             .side = WayCode.normalOfShare(@max(side_share, 1.0e-6)),
             .kind = WayCode.normalOfShare(clamp(kind_share, 1.0e-6, 1 - 1.0e-6)),
@@ -10450,7 +10567,7 @@ pub fn wayRatesOf(
             }
         }
         if (rise_count > 0) {
-            rates.rise_seconds = clip.frame_time * float(rise_frames) / float(rise_count);
+            rates.rise_seconds = clip.frame_time * _f32(rise_frames) / _f32(rise_count);
         }
     }
     var travel_metres: f32 = 0;
@@ -10463,7 +10580,7 @@ pub fn wayRatesOf(
         travel_frames += walk.frames.len;
     }
     if (travel_frames > 0) {
-        rates.walk_speed = travel_metres / (float(travel_frames) * menu.rule.travel_seconds);
+        rates.walk_speed = travel_metres / (_f32(travel_frames) * menu.rule.travel_seconds);
     }
     return rates;
 }
@@ -11008,11 +11125,11 @@ pub fn probeReturns(
     const follows: []ReturnFollow = try gpa.alloc(ReturnFollow, character_count);
     defer gpa.free(follows);
     beginReturnStarts(fleet, probe, judged_clip, kept_starts, lying_index, lying_frames, decision_seconds, follows);
-    // Each action begun as its start applies it (`Fleet.appliedActionsInto`). With no actor the actions stay so: a
-    // tracker's servo alone, tracking the reference by PD.
+    // Each action begun as the action before its start (`Fleet.actionsBeforeInto`). With no actor the actions stay so:
+    // a tracker's servo alone, tracking the reference by PD.
     const actions: []f32 = try gpa.alloc(f32, character_count * fleet.action_width);
     defer gpa.free(actions);
-    fleet.appliedActionsInto(actions);
+    fleet.actionsBeforeInto(actions);
     var reader: ReturnReader = try .init(gpa, m, character_count, start_count);
     defer reader.deinit(gpa);
     const blend_follow_frames: usize = steps.blend_follow * decision_frames;
@@ -11182,7 +11299,7 @@ pub fn liftPerFrame(
         const from: usize = f -| reach;
         const to: usize = @min(frames - 1, f + reach);
         for (from..to + 1) |k| {
-            const dx: f32 = float(@as(i64, @intCast(k)) - @as(i64, @intCast(f))) / sigma;
+            const dx: f32 = _f32(_i64(k) - _i64(f)) / sigma;
             const w: f32 = @exp(-0.5 * dx * dx);
             sum += w * needed[k];
             weight += w;
@@ -11301,9 +11418,9 @@ test "robot_track: a planner's labels are kept once its stretch of plan ends wel
         } else return error.DrawnLabelNotKept;
         draws_of[at] += 1;
     }
-    const mean_draws: f32 = float(draw_count) / float(expected.len);
+    const mean_draws: f32 = _f32(draw_count) / _f32(expected.len);
     for (draws_of) |draws| {
-        try expect(@abs(float(draws) - mean_draws) < 0.2 * mean_draws);
+        try expect(@abs(_f32(draws) - mean_draws) < 0.2 * mean_draws);
     }
 }
 
@@ -11351,7 +11468,7 @@ test "robot_track: a judgement's standard errors are the per-start formulas, wor
     const residuals_rate_error: f64 = @sqrt(rate_residual_squares / 3.0) / (@sqrt(4.0) * 95.0);
     const count_rate_error: f64 = @sqrt(3.0) / 380.0;
     const expected_rate_error: f32 = @floatCast(@max(residuals_rate_error, count_rate_error) * 60.0);
-    try expectApproxEqRel(@as(f32, @floatCast(rate * 60.0)), judgement.failureRate(), 1.0e-5);
+    try expectApproxEqRel(_f32(rate * 60.0), judgement.failureRate(), 1.0e-5);
     try expectApproxEqRel(expected_rate_error, judgement.failureRateError().?, 1.0e-5);
     // The mean share and its error from the shares 0.5, 0.5, 1 and 0.1.
     const shares = [4]f64{ 0.5, 0.5, 1.0, 0.1 };
@@ -11981,7 +12098,7 @@ test "robot_track: the servo on a fixed base - computed torque against the PD la
             rbt.kinematics(m, &target);
             const off: f32 = dance.worstBodyErrorDeg(m, rig.data.body_orientations, target.body_orientations);
             worst[law] = @max(worst[law], off);
-            mean[law] += off / float(clip.frame_count - 2);
+            mean[law] += off / _f32(clip.frame_count - 2);
         }
     }
     for (laws, 0..) |law_spec, law| {
@@ -12062,7 +12179,7 @@ test "robot_track: worst_body - one limb far off, which the mean cannot see, end
     var sim: State = try .init(gpa, bodies);
     defer sim.deinit(gpa);
     for (0..bodies) |b| {
-        reference.positions[b] = vec(0.1 * float(b), 0.0, 1.0);
+        reference.positions[b] = vec(0.1 * _f32(b), 0.0, 1.0);
         reference.rotations[b] = qidentity();
         reference.velocities[b] = vec(0.0, 0.0, 0.0);
         reference.angular[b] = vec(0.0, 0.0, 0.0);
@@ -12078,7 +12195,7 @@ test "robot_track: worst_body - one limb far off, which the mean cannot see, end
     const root: usize = 1;
     const err: TrackingError = trackingError(sim, reference, root);
     try expect(@abs(err.worst_body - offset) < 1.0e-6);
-    try expect(@abs(err.pose_position - offset / float(bodies - 1)) < 1.0e-6);
+    try expect(@abs(err.pose_position - offset / _f32(bodies - 1)) < 1.0e-6);
     try expect(err.height == 0.0 and err.up == 0.0);
 
     // The mean-based rule lets it through; a worst-body limit catches it - exactly at the limit.
@@ -12102,7 +12219,7 @@ test "robot_track: unexpected contact - a knee down while the reference stands, 
     var sim: State = try .init(gpa, bodies);
     defer sim.deinit(gpa);
     for (0..bodies) |b| {
-        reference.positions[b] = vec(0.0, 0.1 * float(b), 1.0);
+        reference.positions[b] = vec(0.0, 0.1 * _f32(b), 1.0);
         reference.rotations[b] = qidentity();
         reference.velocities[b] = vec(0.0, 0.0, 0.0);
         reference.angular[b] = vec(0.0, 0.0, 0.0);
@@ -12156,7 +12273,7 @@ test "robot_track: head height - SuperTrack's rule, on the head alone" {
     var sim: State = try .init(gpa, bodies);
     defer sim.deinit(gpa);
     for (0..bodies) |b| {
-        reference.positions[b] = vec(0.0, 0.1 * float(b), 1.0);
+        reference.positions[b] = vec(0.0, 0.1 * _f32(b), 1.0);
         reference.rotations[b] = qidentity();
         reference.velocities[b] = vec(0.0, 0.0, 0.0);
         reference.angular[b] = vec(0.0, 0.0, 0.0);
@@ -12371,7 +12488,7 @@ test "robot_track: the reference through the floor, left alone or lifted clear" 
                     stateOf(m, &reference_data, &want);
                     total += trackingError(sim, want, 1).pose_position;
                 }
-                mean_error += total / float(@max(frames, 1));
+                mean_error += total / _f32(@max(frames, 1));
             }
             report.print("\n  the floor {s}, {s}: reference deepest {d:.3} m, typical frame {d:.3} m; " ++
                 "sim reaches {d:.3} m; pose error {d:.4} m (lift {d:.3} m)\n", .{
@@ -12586,7 +12703,7 @@ test "robot_track: a fleet tracks, falls, is shoved, and records all of it" {
         }
         reward_sum += fleet.step(actions);
     }
-    const mean_reward: f32 = reward_sum / float(steps);
+    const mean_reward: f32 = reward_sum / _f32(steps);
 
     // Windows drawn out of what it recorded reconstruct into states, and the state a window's
     // action was taken from is the one before the next record - which is the whole contract a world
@@ -12689,7 +12806,7 @@ test "robot_track: a record remembers which clip it was tracking" {
     var beyond_short: usize = 0;
     for (0..fleet.options.envs) |env| {
         const written: u64 = fleet.replay.written[env];
-        const oldest: u64 = written -| @as(u64, @intCast(fleet.replay.capacity));
+        const oldest: u64 = written -| _u64(fleet.replay.capacity);
         var index: u64 = oldest;
         while (index < written) : (index += 1) {
             const which: u16 = fleet.replay.clipAt(env, index);
@@ -13183,7 +13300,7 @@ fn superMimicTestReference(gpa: Allocator) !State {
     const bodies: usize = 6;
     var reference: State = try .init(gpa, bodies);
     for (0..bodies) |body| {
-        const index: f32 = float(body);
+        const index: f32 = _f32(body);
         reference.positions[body] = vec(0.1 * index, -0.05 * index, 1.0 - 0.1 * index);
         reference.rotations[body] = quatFromAxisAngle(normalize3(vec(1, index, 2)), 0.3 * index);
         reference.velocities[body] = vec(0.2 * index, 0.1, -0.1 * index);
@@ -13384,7 +13501,7 @@ test "the half-way speed: between the bands where the share come back falls thro
     const returned = [5]usize{ 1, 6, 10, 8, 3 };
     var bands: [5]RecoveryBand = undefined;
     for (&bands, kept, returned, 1..) |*band, band_kept, band_returned, speed| {
-        band.* = .{ .speed = float(speed), .pushes = 32, .kept = band_kept, .returned = band_returned };
+        band.* = .{ .speed = _f32(speed), .pushes = 32, .kept = band_kept, .returned = band_returned };
     }
     try expectEqual(@as(usize, 20), bands[2].cameBack());
     try expectEqual(HalfWaySpeed{ .at = 3.5 }, HalfWaySpeed.of(&bands));
@@ -13494,7 +13611,7 @@ test "the returns' measures: on the reference back at the hold, held 2 m away ne
     // first decision's point to where it stopped, straight: 1.875 - 0.25 = 1.625 m both.
     var walking: ReturnFollow = .{ .line = .{} };
     for (1..61) |decision| {
-        const walked: f32 = 0.125 * float(decision);
+        const walked: f32 = 0.125 * _f32(decision);
         const distance: f32 = @max(2.0 - walked, 0.25);
         var reading: ReturnReading = standing;
         reading.root_distance = distance;
@@ -13531,7 +13648,7 @@ test "the bodies' jerk: a character moving as its reference scores an excess jer
     var velocities: [12][3]Vec = undefined;
     var doubled: [12][3]Vec = undefined;
     for (&velocities, &doubled, 0..) |*now, *now_doubled, decision| {
-        const squared: f32 = float(decision * decision);
+        const squared: f32 = _f32(decision * decision);
         for (now, now_doubled, yanks) |*velocity, *velocity_doubled, yank| {
             velocity.* = vec(yank * squared, 0, 0);
             velocity_doubled.* = vec(2 * yank * squared, 0, 0);

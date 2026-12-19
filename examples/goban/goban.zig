@@ -71,7 +71,7 @@ const zm = @import("zm");
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const panicf = zm.panicf;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const DoubleSpring = zm.DoubleSpring;
@@ -86,9 +86,10 @@ const minInt = zm.minInt;
 const inf = zm.inf;
 const sqrt = zm.sqrt;
 const ln = zm.ln;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const splat2 = zm.splat2;
 const pi = zm.pi;
+const _u8 = zm._u8;
 const z = @import("zimr");
 const common = @import("example_common");
 const ui = z.ui_real;
@@ -3958,8 +3959,8 @@ pub const SearchNode = extern struct {
         if (settings.widening_growth <= 0 or node.candidate_count == not_counted) {
             return false;
         }
-        const allowed: f32 = float(settings.widening_base) + settings.widening_growth * @sqrt(float(node.visits));
-        return float(node.children_made) >= allowed;
+        const allowed: f32 = _f32(settings.widening_base) + settings.widening_growth * @sqrt(_f32(node.visits));
+        return _f32(node.children_made) >= allowed;
     }
 
     /// Whether every candidate move of the node has its child - false before its candidates are counted.
@@ -3972,8 +3973,8 @@ pub const SearchNode = extern struct {
     /// How often the node's mover won its playouts: half its half-wins over its visits - a draw counting half - and
     /// zero before its first visit.
     pub fn winRate(node: *const SearchNode) f32 {
-        const half_wins: f32 = float(node.half_wins);
-        const visits: f32 = float(@max(node.visits, 1));
+        const half_wins: f32 = _f32(node.half_wins);
+        const visits: f32 = _f32(@max(node.visits, 1));
         return half_wins / (2 * visits);
     }
 };
@@ -4095,7 +4096,7 @@ pub const SearchTree = struct {
 /// The factor of UCB1's exploration term that every child of one parent shares (the section's lesson):
 /// c * sqrt(ln(parent's visits)).
 pub fn explorationFactor(parent_visits: u32, exploration: f32) f32 {
-    const log_parent_visits: f32 = ln(float(parent_visits));
+    const log_parent_visits: f32 = ln(_f32(parent_visits));
     const factor: f32 = exploration * sqrt(log_parent_visits);
     return factor;
 }
@@ -4107,8 +4108,8 @@ pub fn upperConfidenceBound(
     child_visits: u32,
     exploration_factor: f32,
 ) f32 {
-    const visits: f32 = float(child_visits);
-    const win_rate: f32 = float(child_half_wins) / (2 * visits);
+    const visits: f32 = _f32(child_visits);
+    const win_rate: f32 = _f32(child_half_wins) / (2 * visits);
     const exploration_term: f32 = exploration_factor / sqrt(visits);
     return win_rate + exploration_term;
 }
@@ -4851,8 +4852,8 @@ pub fn rootChildWinRate(tree: *const SearchTree, move: Point) f32 {
 /// A win rate's standard error: that of a share of the node's playouts, its rate smoothed by a playout won and one
 /// lost, so that one never seen to lose is not sure of winning (`chosenMove`).
 fn winRateError(node: *const SearchNode) f32 {
-    const visits: f32 = float(@max(node.visits, 1));
-    const smoothed_rate: f32 = (float(node.half_wins) / 2 + 1) / (visits + 2);
+    const visits: f32 = _f32(@max(node.visits, 1));
+    const smoothed_rate: f32 = (_f32(node.half_wins) / 2 + 1) / (visits + 2);
     return @sqrt(smoothed_rate * (1 - smoothed_rate) / visits);
 }
 
@@ -4869,13 +4870,13 @@ pub fn chosenMove(tree: *const SearchTree, settings: SearchSettings) ?Point {
         return most_visited;
     }
     const leader: *const SearchNode = rootChild(tree, most_visited).?;
-    const least_visits: f32 = settings.confidence_min_share * float(leader.visits);
+    const least_visits: f32 = settings.confidence_min_share * _f32(leader.visits);
     var best_move: Point = most_visited;
     var best_bound: f32 = -1;
     var child_index: u32 = tree.nodes[0].first_child;
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         const child: *const SearchNode = &tree.nodes[child_index];
-        const visits: f32 = float(child.visits);
+        const visits: f32 = _f32(child.visits);
         if (visits < least_visits or child.visits == 0) {
             continue;
         }
@@ -4955,12 +4956,12 @@ fn equalMovesNearFight(
         return equal_moves;
     };
     const chosen_rate: f32 = chosen_child.winRate();
-    const least_visits: f32 = settings.equal_min_share * float(chosen_child.visits);
+    const least_visits: f32 = settings.equal_min_share * _f32(chosen_child.visits);
     var child_index: u32 = tree.nodes[0].first_child;
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         const child: *const SearchNode = &tree.nodes[child_index];
         const is_chosen: bool = child.move == chosen;
-        const well_visited: bool = float(child.visits) >= least_visits and child.visits > 0;
+        const well_visited: bool = _f32(child.visits) >= least_visits and child.visits > 0;
         const as_good: bool = child.winRate() >= chosen_rate - settings.equal_rate_margin;
         if (is_chosen or !well_visited or !as_good) {
             continue;
@@ -4994,11 +4995,11 @@ fn movesStillWinning(
     const chosen_child: *const SearchNode = rootChild(tree, chosen) orelse {
         return moves;
     };
-    const least_visits: f32 = settings.equal_min_share * float(chosen_child.visits);
+    const least_visits: f32 = settings.equal_min_share * _f32(chosen_child.visits);
     var child_index: u32 = tree.nodes[0].first_child;
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         const child: *const SearchNode = &tree.nodes[child_index];
-        const well_visited: bool = float(child.visits) >= least_visits and child.visits > 0;
+        const well_visited: bool = _f32(child.visits) >= least_visits and child.visits > 0;
         if (well_visited and child.winRate() > settings.won_above_rate) {
             moves.set(child.move);
         }
@@ -5615,7 +5616,7 @@ pub const BoardLayout = struct {
         style: BoardStyle,
     ) BoardLayout {
         const shorter_side_px: f32 = @min(window_width_px, window_height_px);
-        const grid_spacings: f32 = float(board_size - 1);
+        const grid_spacings: f32 = _f32(board_size - 1);
         const spacings_across: f32 = grid_spacings + 2 * style.margin_spacings;
         const whole_pixel_spacing: f32 = @floor(shorter_side_px / spacings_across);
         const spacing_px: f32 = @max(whole_pixel_spacing, 1);
@@ -5641,21 +5642,21 @@ pub const BoardLayout = struct {
         region: ProblemRegion,
         style: BoardStyle,
     ) BoardLayout {
-        const region_cols: f32 = float(region.last_col - region.first_col);
-        const region_rows: f32 = float(region.last_row - region.first_row);
+        const region_cols: f32 = _f32(region.last_col - region.first_col);
+        const region_rows: f32 = _f32(region.last_row - region.first_row);
         const spacings_across: f32 = region_cols + 2 * style.margin_spacings;
         const spacings_down: f32 = region_rows + 2 * style.margin_spacings;
         const fitting_spacing_px: f32 = @min(window_width_px / spacings_across, window_height_px / spacings_down);
         const spacing_px: f32 = @max(@floor(fitting_spacing_px), 1);
-        const region_middle_col: f32 = float(region.first_col) + region_cols / 2;
-        const region_middle_row: f32 = float(region.first_row) + region_rows / 2;
+        const region_middle_col: f32 = _f32(region.first_col) + region_cols / 2;
+        const region_middle_row: f32 = _f32(region.first_row) + region_rows / 2;
         const origin_x_px: f32 = @floor(window_width_px / 2 - region_middle_col * spacing_px);
         const origin_y_px: f32 = @floor(window_height_px / 2 - region_middle_row * spacing_px);
         const layout: BoardLayout = .{
             .board_size = board_size,
             .spacing_px = spacing_px,
             .origin_px = .{ origin_x_px, origin_y_px },
-            .grid_px = spacing_px * float(board_size - 1),
+            .grid_px = spacing_px * _f32(board_size - 1),
         };
         return layout;
     }
@@ -5676,8 +5677,8 @@ pub const BoardLayout = struct {
 
     /// The screen position of a point: the origin plus its column and row in spacings.
     pub fn pointPosition(layout: BoardLayout, point: Point) Vec2 {
-        const col: f32 = float(colOf(layout.board_size, point));
-        const row: f32 = float(rowOf(layout.board_size, point));
+        const col: f32 = _f32(colOf(layout.board_size, point));
+        const row: f32 = _f32(rowOf(layout.board_size, point));
         const position_px: Vec2 = .{
             layout.origin_px[0] + col * layout.spacing_px,
             layout.origin_px[1] + row * layout.spacing_px,
@@ -5788,8 +5789,8 @@ pub const CaptureColumns = struct {
     pub fn slotPosition(columns: CaptureColumns, capturer: Stone, slot: u32) Vec2 {
         const column_index: u32 = slot / columns.slots_per_column;
         const row_index: u32 = slot % columns.slots_per_column;
-        const outward_px: f32 = float(column_index) * columns.column_step_px;
-        const down_px: f32 = float(row_index) * columns.slot_spacing_px;
+        const outward_px: f32 = _f32(column_index) * columns.column_step_px;
+        const down_px: f32 = _f32(row_index) * columns.slot_spacing_px;
         if (capturer == .black) {
             const left_position_px: Vec2 = .{ columns.left_top_px[0] - outward_px, columns.left_top_px[1] + down_px };
             return left_position_px;
@@ -5809,7 +5810,7 @@ pub fn fittedSlotSpacing(layout: BoardLayout, style: BoardStyle, slot_count: u32
     if (slot_count <= 1) {
         return touching_px;
     }
-    const gaps: f32 = float(slot_count - 1);
+    const gaps: f32 = _f32(slot_count - 1);
     const fitting_px: f32 = layout.grid_px / gaps;
     const spacing_px: f32 = clamp(fitting_px, closest_px, touching_px);
     return spacing_px;
@@ -5882,8 +5883,8 @@ fn drawWood(
     window_width_px: f32,
     window_height_px: f32,
 ) void {
-    const wood_width_px: f32 = float(wood.width);
-    const wood_height_px: f32 = float(wood.height);
+    const wood_width_px: f32 = _f32(wood.width);
+    const wood_height_px: f32 = _f32(wood.height);
     const scale_to_fill_width: f32 = window_width_px / wood_width_px;
     const scale_to_fill_height: f32 = window_height_px / wood_height_px;
     const cover_scale: f32 = @max(scale_to_fill_width, scale_to_fill_height);
@@ -5931,7 +5932,7 @@ fn drawGrid(gl: *z.WgpuGl, layout: BoardLayout, style: BoardStyle) void {
 
     // The lines: one vertical and one horizontal per line of the board.
     for (0..layout.board_size) |line_index| {
-        const line_offset_px: f32 = float(line_index) * spacing_px;
+        const line_offset_px: f32 = _f32(line_index) * spacing_px;
         const vertical_top: Vec2 = .{ origin_px[0] + line_offset_px, origin_px[1] };
         const vertical_bottom: Vec2 = .{ origin_px[0] + line_offset_px, origin_px[1] + layout.grid_px };
         const horizontal_left: Vec2 = .{ origin_px[0], origin_px[1] + line_offset_px };
@@ -6092,7 +6093,7 @@ fn drawTargetMark(
     // The three corners, a third of a turn apart, the first straight up.
     var corners_px: [3]Vec2 = undefined;
     for (&corners_px, 0..) |*corner_px, corner_index| {
-        const angle: f32 = -pi / 2.0 + float(corner_index) * 2 * pi / 3.0;
+        const angle: f32 = -pi / 2.0 + _f32(corner_index) * 2 * pi / 3.0;
         const direction: Vec2 = .{ @cos(angle), @sin(angle) };
         corner_px.* = center_px + direction * splat2(corner_distance_px);
     }
@@ -6633,7 +6634,7 @@ pub const Flights = struct {
                 .from_point = @intCast(point_index),
                 .capturer = report.mover,
                 .slot = prisoners_before + stone_number,
-                .delay_seconds = float(stone_number) * style.flight_stagger_seconds,
+                .delay_seconds = _f32(stone_number) * style.flight_stagger_seconds,
                 .seconds = 0,
             };
             flights.flights[flights.count] = flight;
@@ -7492,7 +7493,7 @@ const JobSearch = struct {
         }
         const job_milliseconds: f64 = clamp(milliseconds_left, 1, settings.job_milliseconds);
         const fitting_iterations: f64 = search.iterations_per_millisecond * job_milliseconds;
-        const iteration_count: u32 = @trunc(clamp(fitting_iterations, 1, float(settings.max_tree_nodes)));
+        const iteration_count: u32 = @trunc(clamp(fitting_iterations, 1, _f32(settings.max_tree_nodes)));
         return iteration_count;
     }
 
@@ -7556,7 +7557,7 @@ const JobSearch = struct {
             search.searching = false;
             const job_milliseconds: f64 = now_ms - search.submitted_ms;
             if (job_milliseconds > 0) {
-                search.iterations_per_millisecond = float(search.iterations_in_flight) / job_milliseconds;
+                search.iterations_per_millisecond = _f32(search.iterations_in_flight) / job_milliseconds;
             }
             search.iterations_done += search.iterations_in_flight;
             search.iterations_in_flight = 0;
@@ -8377,8 +8378,8 @@ pub fn heroProgressRow(
     const room_px: f32 = @max(row_right_px - row_left_px, 0);
     const places: u8 = @max(controls.progress_places, 1);
     const widest_spacing_px: f32 = controls.progress_spacing_fonts * font_size_px;
-    const spacing_px: f32 = @min(room_px / float(places), widest_spacing_px);
-    const row_width_px: f32 = spacing_px * float(places - 1);
+    const spacing_px: f32 = @min(room_px / _f32(places), widest_spacing_px);
+    const row_width_px: f32 = spacing_px * _f32(places - 1);
     const middle_px: f32 = (row_left_px + row_right_px) / 2;
     const centre_y_px: f32 = window_height_px - gap_px - button_size_px[1] / 2;
     return .{
@@ -8402,7 +8403,7 @@ fn drawHeroProgress(
     const no_tint: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     const ring_radius_px: f32 = (row.stone_px - controls.progress_ring_px) / 2;
     for (0..row.places) |place_index| {
-        const centre_px: Vec2 = row.first_centre_px + Vec2{ row.spacing_px * float(place_index), 0 };
+        const centre_px: Vec2 = row.first_centre_px + Vec2{ row.spacing_px * _f32(place_index), 0 };
         if (place_index < filled) {
             drawStone(gl, textures.black_stone, centre_px, row.stone_px, no_tint);
         } else {
@@ -8534,13 +8535,13 @@ pub fn ratingWindow(
     family_count: usize,
     settings: RatingSettings,
 ) RatingWindow {
-    const count: f32 = float(family_count);
+    const count: f32 = _f32(family_count);
     const share_width: usize = @round(settings.window_share * count);
     const wide_enough: usize = @max(share_width, settings.min_window);
     const width: usize = clamp(wide_enough, 1, @max(family_count, 1));
     const centre: f32 = clamp01(rating) * (count - 1);
-    const first_unclamped: f32 = @round(centre - float(width - 1) / 2);
-    const highest_first: f32 = float(family_count -| width);
+    const first_unclamped: f32 = @round(centre - _f32(width - 1) / 2);
+    const highest_first: f32 = _f32(family_count -| width);
     const first: usize = @round(clamp(first_unclamped, 0, highest_first));
     return .{ .first = first, .end = first + width };
 }
@@ -8554,7 +8555,7 @@ pub fn ratedPlace(
     failures_in_a_row: u8,
     settings: RatingSettings,
 ) f32 {
-    const streak_steps: f32 = float(clamp(failures_in_a_row, 1, settings.max_streak_steps));
+    const streak_steps: f32 = _f32(clamp(failures_in_a_row, 1, settings.max_streak_steps));
     const step: f32 = if (solved_first_try) settings.step_up else -settings.step_down * streak_steps;
     return clamp01(rating + step);
 }
@@ -8598,7 +8599,7 @@ pub const HeroProgress = struct {
         const rating_in_ten_thousandths: u16 = readInt(u16, bytes[2..4], .little);
         const progress: HeroProgress = .{
             .wins = readInt(u32, bytes[4..8], .little),
-            .rating = float(rating_in_ten_thousandths) / 10_000,
+            .rating = _f32(rating_in_ten_thousandths) / 10_000,
             .ladder_position = bytes[1],
             .unlocked = is_current and bytes[8] & 1 != 0,
         };
@@ -8974,11 +8975,11 @@ fn submitHeroButtons(
     const first_line_top_px: f32 = gap_px + 1.2 * headline_px;
     const shown_count: usize = @min(debug_lines.len, debug_ids.len);
     for (debug_lines[0..shown_count], debug_ids[0..shown_count], 0..) |debug_line, debug_id, line_index| {
-        const line_top_px: f32 = first_line_top_px + line_height_px * float(line_index);
+        const line_top_px: f32 = first_line_top_px + line_height_px * _f32(line_index);
         fixedLabel(u, debug_id, debug_line, .{ gap_px, line_top_px });
     }
     if (top_line) |line| {
-        const line_width_px: f32 = controls.label_glyph_fonts * headline_px * float(line.len) + stroke_px;
+        const line_width_px: f32 = controls.label_glyph_fonts * headline_px * _f32(line.len) + stroke_px;
         const line_left_px: f32 = (window_width_px - line_width_px) / 2;
         const line_ids: [2][]const u8 = .{ "hero top line", "hero top line bold" };
         fixedHeadline(u, line_ids, line, .{ line_left_px, gap_px }, headline_px, stroke_px);
@@ -9025,7 +9026,7 @@ fn submitProblemButtons(
     // Across the top, in the middle: "Solved" while it is; before the first move, the task - "Kill" or "Live".
     const top_label: ?[]const u8 = if (problem_is_solved) "Solved" else task_label;
     if (top_label) |label| {
-        const label_width_px: f32 = float(label.len) * 0.6 * font_size_px;
+        const label_width_px: f32 = _f32(label.len) * 0.6 * font_size_px;
         const label_top_left_px: Vec2 = .{ (window_width_px - label_width_px) / 2, gap_px };
         fixedLabel(u, "problem label", label, label_top_left_px);
     }
@@ -9297,7 +9298,7 @@ fn submitMainMenu(
 
     // The board's size.
     u.text("Board size", .{});
-    const usual_count: f32 = float(MenuChoices.usual_sizes.len);
+    const usual_count: f32 = _f32(MenuChoices.usual_sizes.len);
     const usual_width_px: f32 = (inner_width_px - (usual_count - 1) * spacing_px) / usual_count;
     for (MenuChoices.usual_sizes, 0..) |usual_size, index| {
         if (index > 0) {
@@ -9448,7 +9449,7 @@ fn submitDebugPanel(
     var timeline_move: u16 = record.moves_played;
     const timeline_moved: bool = u.slider("move", &timeline_move, .{
         .min = 0,
-        .max = float(record.moves_recorded),
+        .max = _f32(record.moves_recorded),
         .fmt = "{d}",
     });
     if (timeline_moved and timeline_move != record.moves_played) {
@@ -9834,8 +9835,8 @@ fn drawHeroReward(
     const backdrop_alpha: u8 = @round(255 * rewardBackdropAlpha(show_seconds, settings));
     gl.rect(backdrop, .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = backdrop_alpha } });
     const offset_px: f32 = rewardOffset(show_seconds, settings) * window_height_px;
-    const picture_width_px: f32 = float(texture.width);
-    const picture_height_px: f32 = float(texture.height);
+    const picture_width_px: f32 = _f32(texture.width);
+    const picture_height_px: f32 = _f32(texture.height);
     const scale: f32 = @min(window_width_px / picture_width_px, window_height_px / picture_height_px);
     const drawn_width_px: f32 = picture_width_px * scale;
     const drawn_height_px: f32 = picture_height_px * scale;
@@ -11743,7 +11744,7 @@ test "a centred window has a third of the room it leaves above it and two thirds
 test "a sound's take is picked at random, but never the one just played" {
     // The first time any take; after that each of the others, never the previous one.
     for (0..5) |roll| {
-        try expectEqual(@as(u8, @intCast(roll)), nextTake(null, roll, 5));
+        try expectEqual(_u8(roll), nextTake(null, roll, 5));
     }
     for (0..5) |previous_index| {
         const previous: u8 = @intCast(previous_index);
@@ -12996,7 +12997,7 @@ fn playArenaMatch(
     }
     const opening_count: usize = arena.opening_count;
     const games: f64 = @floatFromInt(2 * opening_count);
-    const score: f64 = (float64(candidate_wins) + 0.5 * float64(draws)) / games;
+    const score: f64 = (_f64(candidate_wins) + 0.5 * _f64(draws)) / games;
     const standard_error: f64 = @sqrt(score * (1 - score) / games);
     const format: []const u8 = "arena: {s}: the candidate {d}, the baseline {d}, draws {d} of {d} games - " ++
         "score {d:.1}% +- {d:.1}\n";
@@ -13149,10 +13150,10 @@ test "arena: the speed of cut-short playouts, on go puzzles hero's board" {
         for (settings_pair, 0..) |settings, settings_index| {
             const started: Io.Timestamp = .now(io, .awake);
             _ = try continueSearch(testing_allocator, &game.record, null, node_buffer, iteration_count, 1, settings);
-            nanoseconds[settings_index] += float64(started.durationTo(.now(io, .awake)).nanoseconds);
+            nanoseconds[settings_index] += _f64(started.durationTo(.now(io, .awake)).nanoseconds);
         }
     }
-    const iterations_run: f64 = 5 * float64(iteration_count);
+    const iterations_run: f64 = 5 * _f64(iteration_count);
     const full_us: f64 = nanoseconds[0] / iterations_run / 1000;
     const cut_us: f64 = nanoseconds[1] / iterations_run / 1000;
     const speed_format: []const u8 = "arena: an iteration, playouts to the end {d:.2} us, cut short as by default " ++
@@ -13864,7 +13865,7 @@ test "go puzzles hero's next round: each row's shares, and in the long run a qua
     }
     const lasting_shares = [_]f32{ 0.25, 0.25, 0.5 };
     for (counts, lasting_shares) |count, lasting_share| {
-        const share: f32 = float(count) / float(round_count);
+        const share: f32 = _f32(count) / _f32(round_count);
         try expectApproxEqAbs(lasting_share, share, 0.02);
     }
 }
@@ -13924,7 +13925,7 @@ test "arena: the search against the book on goban's problems - is the book's fir
             if (sampled[level_index] == 0) {
                 continue;
             }
-            const mean_rate: f32 = book_rate_sum[level_index] / float(sampled[level_index]);
+            const mean_rate: f32 = book_rate_sum[level_index] / _f32(sampled[level_index]);
             const format: []const u8 = "arena: {s}, {t}: the book's move chosen in {d} of {d}; " ++
                 "its win rate for black {d:.0}%\n";
             std.debug.print(format, .{
@@ -13997,8 +13998,8 @@ test "arena: playouts from dead and living positions - the book's line's end, bl
             if (playouts[level_index] == 0) {
                 continue;
             }
-            const share: f32 = float(black_wins[level_index]) / float(playouts[level_index]);
-            const alive_share: f32 = float(white_wins_alive[level_index]) / float(@max(playouts_alive[level_index], 1));
+            const share: f32 = _f32(black_wins[level_index]) / _f32(playouts[level_index]);
+            const alive_share: f32 = _f32(white_wins_alive[level_index]) / _f32(@max(playouts_alive[level_index], 1));
             std.debug.print("arena: {s}, {t}: dead - black wins {d:.0}%; alive - white wins {d:.0}%\n", .{
                 variant.name,
                 level,
@@ -14109,7 +14110,7 @@ test "go puzzles hero's rating with a simulated player: first tries solved 60% t
         for (0..600) |round_index| {
             const window: RatingWindow = ratingWindow(rating, family_count, settings);
             const family_index: usize = window.first + random.uintLessThan(usize, window.end - window.first);
-            const place: f32 = float(family_index) / float(family_count - 1);
+            const place: f32 = _f32(family_index) / _f32(family_count - 1);
             const chance: f32 = 1 / (1 + @exp(steepness * (place - skill)));
             const solved_first_try: bool = random.float(f32) < chance;
             failure_streak = if (solved_first_try) 0 else failure_streak +| 1;
@@ -14120,7 +14121,7 @@ test "go puzzles hero's rating with a simulated player: first tries solved 60% t
                 solved_count += @intFromBool(solved_first_try);
             }
         }
-        const solved_share: f32 = float(solved_count) / float(counted_rounds);
+        const solved_share: f32 = _f32(solved_count) / _f32(counted_rounds);
         try expect(solved_share >= 0.6 and solved_share <= 0.8);
     }
     // A strong player gone weak, failing every first try from a rating of 0.9: under a half within three rounds.
@@ -14198,7 +14199,7 @@ test "arena: the search's speed - an iteration, a position's copy and a playout'
         // A search's iteration.
         var started: Io.Timestamp = .now(io, .awake);
         _ = try continueSearch(arena, &game.record, null, node_buffer, iteration_count, 1, .{});
-        const search_ns: f64 = float64(started.durationTo(.now(io, .awake)).nanoseconds);
+        const search_ns: f64 = _f64(started.durationTo(.now(io, .awake)).nanoseconds);
         // The position's copy each iteration makes.
         var scratch: Position = undefined;
         started = .now(io, .awake);
@@ -14206,7 +14207,7 @@ test "arena: the search's speed - an iteration, a position's copy and a playout'
             copyPosition(&scratch, &game.position);
             std.mem.doNotOptimizeAway(&scratch);
         }
-        const copy_ns: f64 = float64(started.durationTo(.now(io, .awake)).nanoseconds);
+        const copy_ns: f64 = _f64(started.durationTo(.now(io, .awake)).nanoseconds);
         // Playouts from the start, their moves counted.
         var generator: DefaultPrng = .init(1);
         var playout_moves: u64 = 0;
@@ -14220,11 +14221,11 @@ test "arena: the search's speed - an iteration, a position's copy and a playout'
             }
             playout_moves += moves;
         }
-        const playout_ns: f64 = float64(started.durationTo(.now(io, .awake)).nanoseconds);
-        const iteration_us: f64 = search_ns / 1000 / float64(iteration_count);
-        const copy_us: f64 = copy_ns / 1000 / float64(iteration_count);
-        const move_us: f64 = playout_ns / 1000 / float64(playout_moves);
-        const moves_per_playout: f64 = float64(playout_moves) / float64(playout_count);
+        const playout_ns: f64 = _f64(started.durationTo(.now(io, .awake)).nanoseconds);
+        const iteration_us: f64 = search_ns / 1000 / _f64(iteration_count);
+        const copy_us: f64 = copy_ns / 1000 / _f64(iteration_count);
+        const move_us: f64 = playout_ns / 1000 / _f64(playout_moves);
+        const moves_per_playout: f64 = _f64(playout_moves) / _f64(playout_count);
         std.debug.print("arena: {s}: an iteration {d:.1} us, a copy {d:.2} us, a playout's move {d:.2} us ({d:.0} " ++
             "moves a playout)\n", .{ case_name, iteration_us, copy_us, move_us, moves_per_playout });
     }
@@ -14283,8 +14284,8 @@ test "arena: how many of a search's nodes are transpositions - a position the tr
                 try stack.append(arena, .{ .node = child_index, .position = child_position });
             }
         }
-        const repeated_share: f64 = float64(repeated_nodes) / float64(node_count);
-        const repeated_visit_share: f64 = float64(visits_in_repeats) / float64(@max(visits_total, 1));
+        const repeated_share: f64 = _f64(repeated_nodes) / _f64(node_count);
+        const repeated_visit_share: f64 = _f64(visits_in_repeats) / _f64(@max(visits_total, 1));
         std.debug.print("arena: {s}: {d} nodes, {d} positions; {d:.0}% of the nodes repeat a position, with " ++
             "{d:.0}% of the visits\n", .{
             case_name,

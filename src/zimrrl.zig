@@ -62,7 +62,7 @@ const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const inf = zm.inf;
 const isFinite = zm.isFinite;
 const isNan = zm.isNan;
@@ -74,6 +74,7 @@ const cosRad = zm.cosRad;
 const pi = zm.pi;
 const radFromDeg = zm.radFromDeg;
 const sinRad = zm.sinRad;
+const _u32 = zm._u32;
 const copyForwards = std.mem.copyForwards;
 
 const Binding = zn.Binding;
@@ -2167,7 +2168,7 @@ pub const OrnsteinUhlenbeck = struct {
             // A distinct draw index per dimension AND per step: `Rng` is a pure function of
             // (seed, index), so reusing an index gives every dimension the same kick and turns
             // a random walk into a scaled copy of one.
-            const draw: f64 = rng.normal(f64, self.counter *% 1_000_003 +% @as(u32, @intCast(i)));
+            const draw: f64 = rng.normal(f64, self.counter *% 1_000_003 +% _u32(i));
             x.* += -self.theta * x.* * self.dt + self.sigma * sqrt_dt * draw;
             o.* = x.*;
         }
@@ -2285,7 +2286,7 @@ pub const Temperature = struct {
         }
         return .{
             .log_alpha = 0, // alpha = exp(0) = 1
-            .target_entropy = per_dim * float64(action_dim),
+            .target_entropy = per_dim * _f64(action_dim),
         };
     }
 
@@ -3246,14 +3247,14 @@ pub fn ppoObjective(
         for (advantages) |a| {
             total.add(a);
         }
-        const mean: f64 = total.value() / float64(n);
+        const mean: f64 = total.value() / _f64(n);
         var spread: CompensatedSum(f64) = .{};
         for (advantages) |a| {
             spread.add((a - mean) * (a - mean));
         }
         // POPULATION deviation, not sample: this is the whole batch, not a sample from it, and
         // the distinction is visible for a small minibatch.
-        const deviation: f64 = @sqrt(spread.value() / float64(n));
+        const deviation: f64 = @sqrt(spread.value() / _f64(n));
         for (advantages) |*a| {
             a.* = (a.* - mean) / (deviation + config.advantage_epsilon);
         }
@@ -3282,7 +3283,7 @@ pub fn ppoObjective(
     return .{
         // NEGATED: the objective is maximised, a loss is minimised.
         .policy_loss = -objective.value() / count,
-        .clip_fraction = float64(clipped) / count,
+        .clip_fraction = _f64(clipped) / count,
         .approx_kl = kl.value() / count,
         .entropy = entropy_total.value() / count,
     };
@@ -3407,7 +3408,7 @@ pub fn ppoEpoch(
     if (counted == 0) {
         return Error.DomainError;
     }
-    const inv: f64 = 1.0 / float64(counted);
+    const inv: f64 = 1.0 / _f64(counted);
     return .{
         .policy_loss = total.policy_loss * inv,
         .clip_fraction = total.clip_fraction * inv,
@@ -3753,14 +3754,14 @@ pub fn ppoUpdate(
             const w_f: f64 = @floatFromInt(width);
             total.clip_fraction += clipped;
             total.approx_kl += kl_sum;
-            total.policy_loss += @as(f64, @floatCast(graph.valueOf(model.loss).data[0])) * w_f;
+            total.policy_loss += _f64(graph.valueOf(model.loss).data[0]) * w_f;
             counted += width;
         }
     }
     if (counted == 0) {
         return Error.DomainError;
     }
-    const inv: f64 = 1.0 / float64(counted);
+    const inv: f64 = 1.0 / _f64(counted);
     return .{
         .policy_loss = total.policy_loss * inv,
         .clip_fraction = total.clip_fraction * inv,
@@ -7464,7 +7465,7 @@ test "zn categoricalProject: mass conserved, and the mean kept - Q still obeys B
     var mean_before: f64 = 0.0;
     var mean_after: f64 = 0.0;
     for (probs, out, 0..) |p, q, j| {
-        const atom: f64 = test_grid_min + float64(j);
+        const atom: f64 = test_grid_min + _f64(j);
         mass += q;
         mean_before += p * atom;
         mean_after += q * atom;
@@ -7721,13 +7722,13 @@ const RolloutFixture = struct {
         const observation_rows: usize = (rollout_test_horizon + 1) * rollout_test_batch;
         const observations: Tensor(f64) = try .alloc(arena, &.{ observation_rows, 4 });
         for (observations.data, 0..) |*entry, i| {
-            entry.* = @sin(0.7 * float64(i)) + 0.1 * float64(i % 4);
+            entry.* = @sin(0.7 * _f64(i)) + 0.1 * _f64(i % 4);
         }
         var actions: [rollout_test_horizon]Tensor(f64) = undefined;
         for (&actions, 0..) |*action, step| {
             action.* = try Tensor(f64).alloc(arena, &.{ rollout_test_batch, 2 });
             for (action.data, 0..) |*entry, i| {
-                entry.* = @cos(0.5 * float64(i + 5 * step));
+                entry.* = @cos(0.5 * _f64(i + 5 * step));
             }
         }
         return .{ .encoder = encoder, .dynamics = dynamics, .observations = observations, .actions = actions };
@@ -7814,8 +7815,8 @@ test "zn LatentRollout: the consistency loss is the hand computation - rho^t per
         for (predicted.data, target.data) |p, t| {
             squared_error_sum += (p - t) * (p - t);
         }
-        const mean_squared_error: f64 = squared_error_sum / float64(predicted.data.len);
-        expected += rho_power * mean_squared_error / float64(rollout_test_horizon);
+        const mean_squared_error: f64 = squared_error_sum / _f64(predicted.data.len);
+        expected += rho_power * mean_squared_error / _f64(rollout_test_horizon);
         rho_power *= 0.5;
     }
     try expectApproxEqRel(expected, graph.valueOf(built.rollout.consistency).data[0], 1e-13);
@@ -7947,7 +7948,7 @@ test "zn LatentRollout: a step's consistency is the mean over the windows still 
                 }
             }
         }
-        const counted_entries: f64 = float64(still_counting * latent_width);
+        const counted_entries: f64 = _f64(still_counting * latent_width);
         const step_term: f64 = step_weight * squared_sum / counted_entries / rollout_test_horizon;
         if (step == 0) {
             first_step_term = step_term;
@@ -8007,7 +8008,7 @@ const LossFixture = struct {
             .scheme = .xavier,
         });
         for (&fixture.value_heads, 0..) |*head, index| {
-            head.* = try Mlp(f64).init(arena, Rng.init(40 + @as(u32, @intCast(index))), .{
+            head.* = try Mlp(f64).init(arena, Rng.init(40 + _u32(index)), .{
                 .input = 6,
                 .hidden = &.{8},
                 .output = loss_test_bins,
@@ -8016,12 +8017,12 @@ const LossFixture = struct {
         }
         for (&fixture.rewards, 0..) |*step_rewards, step| {
             for (step_rewards, 0..) |*reward, row| {
-                reward.* = 0.3 * float64(step) - 0.4 * float64(row) + 0.25;
+                reward.* = 0.3 * _f64(step) - 0.4 * _f64(row) + 0.25;
             }
         }
         for (&fixture.values, 0..) |*step_values, step| {
             for (step_values, 0..) |*value, row| {
-                value.* = 1.5 - 0.5 * float64(step) + 0.35 * float64(row);
+                value.* = 1.5 - 0.5 * _f64(step) + 0.35 * _f64(row);
             }
         }
         // Five bins on [-2, 2] in the values' own units: every two-hot an exact fraction.
@@ -8249,12 +8250,12 @@ test "zn WorldModelLoss: the reward and value terms are the hand computation, on
         const reward_logits: Var = try fixture.reward_head.apply(&by_hand, reward_bound, with_action, null);
         const reward_target: Tensor(f64) = built.loss.reward_targets[step];
         const reward_error: f64 = try softCrossEntropyRows(f64, by_hand.valueOf(reward_logits), reward_target);
-        expected_reward += rho_power * reward_error / float64(rollout_test_horizon);
+        expected_reward += rho_power * reward_error / _f64(rollout_test_horizon);
         for (fixture.value_heads, value_bounds) |head, bound| {
             const value_logits: Var = try head.apply(&by_hand, bound, rolled_values, null);
             const value_target: Tensor(f64) = built.loss.value_targets[step];
             const value_error: f64 = try softCrossEntropyRows(f64, by_hand.valueOf(value_logits), value_target);
-            expected_value += rho_power * value_error / float64(rollout_test_horizon * 2);
+            expected_value += rho_power * value_error / _f64(rollout_test_horizon * 2);
         }
         rho_power *= 0.5;
     }
@@ -8290,7 +8291,7 @@ test "zn WorldModelLoss: refilled targets are read at the next recompute - nothi
     for (0..rollout_test_horizon) |step| {
         const logits_now: Tensor(f64) = graph.valueOf(built.loss.heads[0].reward_logits[step]);
         const error_now: f64 = try softCrossEntropyRows(f64, logits_now, built.loss.reward_targets[step]);
-        expected += rho_power * error_now / float64(rollout_test_horizon);
+        expected += rho_power * error_now / _f64(rollout_test_horizon);
         rho_power *= 0.5;
     }
     try expectApproxEqRel(expected, after, 1e-12);
@@ -8538,7 +8539,7 @@ const DistillFixture = struct {
         });
         fixture.latents = try Tensor(f64).alloc(arena, &.{ distill_test_horizon * distill_test_batch, 3 });
         for (fixture.latents.data, 0..) |*entry, index| {
-            entry.* = 0.8 * @sin(0.9 * float64(index)) + 0.1 * float64(index % 3);
+            entry.* = 0.8 * @sin(0.9 * _f64(index)) + 0.1 * _f64(index % 3);
         }
         for (&fixture.unfinished) |*column| {
             column.* = try ones(f64, arena, &.{ distill_test_batch, 1 });
@@ -8586,7 +8587,7 @@ fn distillationByHand(
     const mean: Tensor(f64) = graph.valueOf(loss.policy.mean);
     const log_std: Tensor(f64) = graph.valueOf(loss.policy.log_std);
     const dimension_count: usize = mean.shape[1];
-    const dimension_size: f64 = float64(dimension_count);
+    const dimension_size: f64 = _f64(dimension_count);
     var total: f64 = 0;
     var step_weight: f64 = 1;
     for (0..distill_test_horizon) |step| {
@@ -8606,7 +8607,7 @@ fn distillationByHand(
             }
             const scaled_divergence: f64 = divergence / dimension_size * loss.inverse_scale.data[0];
             const per_row: f64 = scaled_divergence - 1e-4 * dimension_size * entropy;
-            const row_weight: f64 = step_weight / float64(distill_test_horizon * distill_test_batch);
+            const row_weight: f64 = step_weight / _f64(distill_test_horizon * distill_test_batch);
             total += row_weight * unfinished[step].data[window] * per_row;
         }
         step_weight *= 0.5;
@@ -8800,7 +8801,7 @@ fn buildScorerWithHeads(
     @memcpy(scorer.observations.data, fixture.rollout_fixture.observations.data[0 .. scorer_test_states * 4]);
     for (scorer.actions, 0..) |action, step| {
         for (action.data, 0..) |*entry, i| {
-            entry.* = @sin(0.37 * float64(i) + 1.3 * float64(step));
+            entry.* = @sin(0.37 * _f64(i) + 1.3 * _f64(step));
         }
     }
     return scorer;
@@ -8989,7 +8990,7 @@ test "zrl LatentPlanScorer: the mean over depths is (Q_1 + ... + Q_H) / H, every
             const prefix_score: f64 = prefix_rewards + step_discount * value_sum / 2.0;
             prefix_scores_sum += prefix_score;
         }
-        const expected: f64 = prefix_scores_sum / float64(scorer.actions.len);
+        const expected: f64 = prefix_scores_sum / _f64(scorer.actions.len);
         try expectApproxEqAbs(expected, row_score, 1e-12);
     }
 }
@@ -9237,7 +9238,7 @@ const PolicyPlansFixture = struct {
         });
         const observations: Tensor(f64) = try .alloc(arena, &.{ plans_test_states, 4 });
         for (observations.data, 0..) |*entry, i| {
-            entry.* = @sin(0.9 * float64(i)) + 0.2;
+            entry.* = @sin(0.9 * _f64(i)) + 0.2;
         }
         return .{ .encoder = encoder, .dynamics = dynamics, .policy = policy, .observations = observations };
     }
@@ -9467,7 +9468,7 @@ const ValueTargetsFixture = struct {
         }
         const observations: Tensor(f64) = try .alloc(arena, &.{ targets_test_rows, 4 });
         for (observations.data, 0..) |*entry, i| {
-            entry.* = @cos(0.7 * float64(i)) - 0.1;
+            entry.* = @cos(0.7 * _f64(i)) - 0.1;
         }
         return .{
             .networks = networks,
@@ -9890,7 +9891,7 @@ test "zn Mppi: with the policy's candidates only, the best of them is returned e
     const actions: []Tensor(f64) = try mppiTestActions(arena, 3, 4, 2);
     for (actions, 0..) |action, step| {
         for (action.data, 0..) |*entry, i| {
-            entry.* = 0.1 * float64(i) - 0.3 * float64(step);
+            entry.* = 0.1 * _f64(i) - 0.3 * _f64(step);
         }
     }
     var written_before: [3][8]f64 = undefined;
@@ -10144,7 +10145,7 @@ test "zn SequenceReplay: a window is consecutive steps of ONE environment, acros
         while (t < window_length) : (t += 1) {
             const row_at_t: []const f64 = out[(t * windows + window) * 3 ..][0..3];
             try expectEqual(first[0], row_at_t[0]); // one environment
-            try expectEqual(first[1] + float64(t), row_at_t[1]); // consecutive steps
+            try expectEqual(first[1] + _f64(t), row_at_t[1]); // consecutive steps
             try expect(row_at_t[1] >= 2 and row_at_t[1] <= 6); // only what the ring still holds
         }
         if (first[1] == 4) {
@@ -10233,7 +10234,7 @@ test "zn SequenceReplay: a write-back lands exactly on the rows named; every oth
         var step_in_block: usize = 0;
         while (step_in_block < step_count) : (step_in_block += 1) {
             const step_in_window: usize = first_step + step_in_block;
-            const mean: f64 = 100 * float64(window + 1) + float64(step_in_window);
+            const mean: f64 = 100 * _f64(window + 1) + _f64(step_in_window);
             const input_row: usize = step_in_block * written_windows + window;
             targets[input_row * 2] = mean;
             targets[input_row * 2 + 1] = mean + 0.5;
@@ -10276,7 +10277,7 @@ test "zn SequenceReplay: an inactive environment's insertion writes nothing" {
     const ring_1_steps: [4]f64 = .{ 0, 1, 4, 5 };
     for (ring_1_steps, 0..) |expected_step, chronological_index| {
         try expectEqual(expected_step, replay.environment_rings[1].row(chronological_index)[1]);
-        try expectEqual(float64(chronological_index + 2), replay.environment_rings[0].row(chronological_index)[1]);
+        try expectEqual(_f64(chronological_index + 2), replay.environment_rings[0].row(chronological_index)[1]);
     }
 }
 
@@ -10379,7 +10380,7 @@ test "zn rl: an evaluation action is the mode, not a sample, and not the squashe
         try policy.sample(Rng.init(@intCast(k)), 0, &pre, &a);
         total += a[1];
     }
-    const squashed_mean: f64 = total / float64(draws);
+    const squashed_mean: f64 = total / _f64(draws);
     try expect(@abs(squashed_mean - eval_action[1]) > 0.01);
 }
 
@@ -10406,7 +10407,7 @@ test "zn rl: OU noise is correlated in time, where independent noise is not" {
         }
         previous = out[0];
     }
-    const agree_fraction: f64 = float64(agreements) / float64(steps - 1);
+    const agree_fraction: f64 = _f64(agreements) / _f64(steps - 1);
 
     // With theta=1 and dt=0.02 the correlation time is ~50 steps, so runs are long. The bar is
     // set well above the 0.5 that independent draws would give, and well below 1.0 so it is
@@ -10463,7 +10464,7 @@ test "zn addGaussianActionNoise: clipped noise, actions kept in [-1, 1], reprodu
     const rng: Rng = .init(21);
     var actions: [64]f64 = undefined;
     for (&actions, 0..) |*action, index| {
-        action.* = -0.9 + 1.8 * float64(index) / 63; // spread over [-0.9, 0.9]
+        action.* = -0.9 + 1.8 * _f64(index) / 63; // spread over [-0.9, 0.9]
     }
     var noisy: [64]f64 = undefined;
     // Big noise, clipped at 0.5: every action moves by at most 0.5, and stays inside [-1, 1].
@@ -10556,7 +10557,7 @@ test "zn rl: the normaliser recovers mean and variance where sum-of-squares woul
         expect_sum += centre + offset;
         try stats.observe(&.{centre + offset});
     }
-    const want_mean: f64 = expect_sum / float64(n);
+    const want_mean: f64 = expect_sum / _f64(n);
     try expect(approxEqAbs(f64, stats.mean[0], want_mean, 1.0e-9));
 
     // Every sample is exactly `spread` from the centre, so the variance is `spread^2`.
@@ -10573,7 +10574,7 @@ test "zn rl: apply does not touch the statistics, so evaluation cannot drift" {
     defer stats.deinit(ta);
 
     for (0..50) |k| {
-        const x: f64 = float64(k);
+        const x: f64 = _f64(k);
         try stats.observe(&.{ x, -x });
     }
     const frozen_mean: f64 = stats.mean[0];
@@ -10652,7 +10653,7 @@ test "zn rl: normalising makes two wildly different scales comparable" {
     defer stats.deinit(ta);
 
     for (0..200) |k| {
-        const t: f64 = float64(k) * 0.01;
+        const t: f64 = _f64(k) * 0.01;
         try stats.observe(&.{ sinRad(t), 100.0 * cosRad(t) });
     }
 
@@ -10797,7 +10798,7 @@ test "zn rl: advantages are normalised ONCE over the rollout, not per minibatch"
     var entropies: [n]f64 = @splat(0.0);
     for (0..n) |i| {
         // A ratio that varies across the batch, so the per-sample WEIGHTING matters.
-        log_prob_new[i] = log_prob_old[i] + 0.05 * float64(i);
+        log_prob_new[i] = log_prob_old[i] + 0.05 * _f64(i);
     }
 
     // Unshuffled, so stride 0 is the low cluster and stride 1 the high one.
@@ -10838,8 +10839,8 @@ test "zn rl: an unchanged policy has zero KL and nothing clipped" {
     var logp: [n]f64 = undefined;
     var entropies: [n]f64 = undefined;
     for (0..n) |i| {
-        advantages[i] = float64(i) - 5.5;
-        logp[i] = -1.0 - 0.1 * float64(i);
+        advantages[i] = _f64(i) - 5.5;
+        logp[i] = -1.0 - 0.1 * _f64(i);
         entropies[i] = 0.7;
     }
     var walk: MinibatchOrder = try .init(ta, n, 5);
@@ -11085,7 +11086,7 @@ test "zn rl: an off-policy step descends the critic loss and the target follows 
 
     var replay: ReplayBuffer(f64) = try .init(arena, 16, width);
     for (0..16) |i| {
-        const x: f64 = float64(i) * 0.1;
+        const x: f64 = _f64(i) * 0.1;
         try replay.push(&.{ x, 1.0 });
     }
 
@@ -11505,7 +11506,7 @@ test "zn learn: SuperTrack in miniature - a policy trained by backprop through a
             seed: u32,
         ) !Var {
             const t: Tensor(f64) = try .alloc(a, &.{ rows, cols });
-            const spread: f64 = 1.0 / @sqrt(float64(rows));
+            const spread: f64 = 1.0 / @sqrt(_f64(rows));
             for (t.data, 0..) |*slot, i| {
                 slot.* = spread * Rng.init(seed).normal(f64, @intCast(i));
             }
@@ -11630,7 +11631,7 @@ test "zn learn: SuperTrack in miniature - a policy trained by backprop through a
         pole = try pg.add(pole, try pg.scale(pole_rate, dt));
 
         const want: Tensor(f64) = try .alloc(arena, &.{ 1, 1 });
-        want.data[0] = Reference.cartAt(float64(step + 1) * dt);
+        want.data[0] = Reference.cartAt(_f64(step + 1) * dt);
         const cart_err: Var = try pg.sub(cart, try pg.constant(want));
         const pole_err: Var = try pg.sub(pole, upright);
         const frame: Var = try pg.add(
@@ -11664,10 +11665,10 @@ test "zn learn: SuperTrack in miniature - a policy trained by backprop through a
             var total_err: f64 = 0;
             for (0..window) |step| {
                 st = cartpoleContinuousStep(f64, st, 0).state;
-                const dx: f64 = st.cart - Reference.cartAt(float64(step + 1) * dt);
+                const dx: f64 = st.cart - Reference.cartAt(_f64(step + 1) * dt);
                 total_err += dx * dx + st.pole_rad * st.pole_rad;
             }
-            zero_force_loss += total_err / float64(probes);
+            zero_force_loss += total_err / _f64(probes);
         }
     }
 
@@ -11839,7 +11840,7 @@ test "zn learn: AWR improves a cartpole policy - the first end-to-end learning g
                         mean += obs[d] * w.data[d];
                     }
                     const noise: f64 = if (explore)
-                        2.0 * draw.normal(f64, @intCast(counter.* *% 7919 +% @as(u32, @intCast(steps))))
+                        2.0 * draw.normal(f64, @intCast(counter.* *% 7919 +% _u32(steps)))
                     else
                         0;
                     const force: f64 = mean + noise;
@@ -11859,7 +11860,7 @@ test "zn learn: AWR improves a cartpole policy - the first end-to-end learning g
                     ret_t.data[k] = @floatFromInt(filled - k);
                 }
             }
-            return float64(total_steps) / float64(episodes);
+            return _f64(total_steps) / _f64(episodes);
         }
     };
 
@@ -12124,7 +12125,7 @@ test "zn reinforcement learning end to end: the return must RISE" {
                     break;
                 }
             }
-            total_length += float64(seen.items.len);
+            total_length += _f64(seen.items.len);
 
             // One policy-gradient step over the whole which_episode.
             var learn: Graph(f64) = .init(ta);
@@ -12145,7 +12146,7 @@ test "zn reinforcement learning end to end: the return must RISE" {
             // was done. Scaling by how much better than the running baseline this which_episode was
             // makes good episodes pull their actions up and bad ones push theirs down - which is
             // REINFORCE, and the sign is the entire algorithm. Backwards, it learns to fail.
-            const advantage: f64 = (float64(seen.items.len) - baseline) / 20.0;
+            const advantage: f64 = (_f64(seen.items.len) - baseline) / 20.0;
             const rate: f64 = 0.05 * advantage;
             inline for (.{ body_out, head_out }, .{ body, head }) |attached, layer| {
                 const weight_grad: Tensor(f64) = try learn.gradOf(attached.weight);
@@ -12571,11 +12572,11 @@ test "zn sacTarget and CriticAggregate: one slice covers TD3, DroQ, REDQ and Cro
         min_total += try aggregateCritics(f64, &noisy, .minimum);
         mean_total += try aggregateCritics(f64, &noisy, .mean);
     }
-    const min_mean: f64 = min_total / float64(trials);
+    const min_mean: f64 = min_total / _f64(trials);
     // The minimum of two standard normals averages about -0.56.
     try expect(min_mean < -0.3);
     // The mean of them is unbiased, which is the contrast that makes the choice meaningful.
-    try expect(@abs(mean_total / float64(trials)) < 0.15);
+    try expect(@abs(mean_total / _f64(trials)) < 0.15);
 
     // THE ENTROPY TERM IS WHAT MAKES IT SAC RATHER THAN TD3
     //
@@ -12706,8 +12707,8 @@ test "zn dqnTarget: double DQN picks with one net and values with the other" {
         double_total += try dqnTarget(f64, zero_reward, &noisy_a, &noisy_b, 1.0, .double);
     }
     _ = rng;
-    const vanilla_mean: f64 = vanilla_total / float64(trials);
-    const double_mean: f64 = double_total / float64(trials);
+    const vanilla_mean: f64 = vanilla_total / _f64(trials);
+    const double_mean: f64 = double_total / _f64(trials);
     // Vanilla over-estimates a true value of zero by a clear margin - the max of eight standard
     // normals averages about 1.4.
     try expect(vanilla_mean > 1.0);
@@ -14028,7 +14029,7 @@ test "zimrrl DynaFlowToy shortcut: its target is where two half jumps of the slo
             try expectEqualSlices(f64, &condition, shortcut.conditions[3 * row ..][0..3]);
             // A jump of 1, 1/2 or 1/4, from a flow time on its grid, never past t = 1.
             const level: usize = @round(-@log2(jump));
-            try expectEqual(1 / float64(@as(usize, 1) << @intCast(level)), jump);
+            try expectEqual(1 / _f64(@as(usize, 1) << @intCast(level)), jump);
             levels_seen[level] = true;
             try expectEqual(@floor(flow_time / jump) * jump, flow_time);
             try expect(flow_time + jump <= 1);
@@ -14178,7 +14179,7 @@ fn distanceFromTake(positions: []const [2]f64, row: usize, way: DiscDetour(f64).
         const error_y: f64 = reached[1] - wanted[1];
         distance_total += @sqrt(error_x * error_x + error_y * error_y);
     }
-    return distance_total / float64(decisions);
+    return distance_total / _f64(decisions);
 }
 
 /// What a set of the toy's motions did, each over a whole take from the takes' start.
@@ -14451,7 +14452,7 @@ fn pathDistance(position: [2]f64) f64 {
     var nearest: f64 = inf(f64);
     for ([_]f64{ 1, -1 }) |side| {
         for (0..path_points + 1) |index| {
-            const progress: f64 = float64(index) / float64(path_points);
+            const progress: f64 = _f64(index) / _f64(path_points);
             const swing: f64 = sinRad(pi * progress);
             const point: [2]f64 = .{ -cosRad(pi * progress), side * World.apex * swing * swing };
             const error_x: f64 = position[0] - point[0];
@@ -14502,7 +14503,7 @@ test "zimrrl DynaFlowToy (DF0b) measured: pushed mid-motion, the surprise sees i
                 for (decisions - last_decisions..decisions) |decision| {
                     late_distance += pathDistance(motions.positions[row * decisions + decision]);
                 }
-                back_on_path += @intFromBool(late_distance / float64(last_decisions) < 0.05);
+                back_on_path += @intFromBool(late_distance / _f64(last_decisions) < 0.05);
             }
             reportLine("DF0b push {d:.1} m/s, {s}: back on a take's path {d} of 200, switch way {d}, largest " ++
                 "surprise {d:.4}, calls from fresh noise {d}, policy calls {d}\n", .{

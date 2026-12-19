@@ -34,7 +34,7 @@ const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec2i = zm.Vec2i;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
@@ -542,7 +542,7 @@ fn ensureTargets(f: *z.Frame, s: *State) void {
     const vh: f32 = @max(f.window.heightf(), 1);
     const aspect: f32 = vw / vh;
     const want_w: i32 = @trunc(@max(@round(@sqrt(cpu_pixel_budget * aspect)), 16));
-    const want_h: i32 = @trunc(@max(@round(float(want_w) / aspect), 16));
+    const want_h: i32 = @trunc(@max(@round(_f32(want_w) / aspect), 16));
     const dims: Vec2i = s.sw.colorBufferDims();
     if (dims[0] != want_w or dims[1] != want_h) {
         s.sw.resize(s.gpa, want_w, want_h) catch return;
@@ -759,7 +759,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // The comptime corner: baked by the compiler, frozen at scene.corner_time.
     const inset_h: f32 = clamp(@min(vw, vh) * 0.26, 72, 160);
-    const inset_w: f32 = inset_h * (float(corner_w) / float(corner_h));
+    const inset_w: f32 = inset_h * (_f32(corner_w) / _f32(corner_h));
     const ix: f32 = vw - inset_w - 12;
     const iy: f32 = vh - inset_h - 12;
     s.corner_fb.present(f.gl, ix, iy, inset_w, inset_h);

@@ -42,7 +42,7 @@ const Color = zm.Color;
 const splat2 = zm.splat2;
 const c = Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 
 const disc_count: usize = 6;
@@ -187,8 +187,8 @@ fn ensureTargets(f: *z.Frame, s: *State) void {
 
 /// Source A - bouncing discs.
 fn drawSceneA(f: *z.Frame, s: *State, dt: f32) void {
-    const w: f32 = float(s.rt_a.width);
-    const h: f32 = float(s.rt_a.height);
+    const w: f32 = _f32(s.rt_a.width);
+    const h: f32 = _f32(s.rt_a.height);
     for (&s.discs) |*d| {
         d.pos += d.vel * splat2(dt);
         if (d.pos[0] < d.radius or d.pos[0] > w - d.radius) {
@@ -210,8 +210,8 @@ fn drawSceneA(f: *z.Frame, s: *State, dt: f32) void {
 /// Source B - a procedural checkerboard, drawn once per frame (cheap, and it keeps
 /// the example free of any asset).
 fn drawSceneB(f: *z.Frame, s: *State, t: f32) void {
-    const w: f32 = float(s.rt_b.width);
-    const h: f32 = float(s.rt_b.height);
+    const w: f32 = _f32(s.rt_b.width);
+    const h: f32 = _f32(s.rt_b.height);
     const cell: f32 = 46.0;
     z.beginTextureMode(f.gl, s.rt_b, .{ .r = 26, .g = 30, .b = 38, .a = 255 });
     var y: f32 = 0;
@@ -231,7 +231,7 @@ fn drawSceneB(f: *z.Frame, s: *State, t: f32) void {
             }
             // A slow hue drift, so it is obvious the second source is LIVE too and
             // not a frozen image.
-            const k: f32 = @sin(t * 0.7 + float(row) * 0.35 + float(col) * 0.2) * 0.5 + 0.5;
+            const k: f32 = @sin(t * 0.7 + _f32(row) * 0.35 + _f32(col) * 0.2) * 0.5 + 0.5;
             f.gl.rect(
                 .{ .x = x, .y = y, .width = cell, .height = cell },
                 .{ .color = .{

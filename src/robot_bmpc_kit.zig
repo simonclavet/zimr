@@ -26,7 +26,8 @@ const KitNetwork = kit_mlp.KitNetwork;
 const LayerRegions = kit_mlp.LayerRegions;
 const ParameterGradients = kit_mlp.ParameterGradients;
 const assertf = zm.assertf;
-const float = zm.float;
+const _f32 = zm._f32;
+const _u32 = zm._u32;
 
 // ============================================================================================================
 // SHARED DISPATCHES
@@ -380,13 +381,13 @@ pub fn KitRollout(comptime M: type) type {
 
         /// Which windows still count at step `step`: [window_count] in acts.
         pub fn countingAt(rollout: Self, step: usize) u32 {
-            const step_rows: u32 = @as(u32, @intCast(step)) * rollout.options.window_count;
+            const step_rows: u32 = _u32(step) * rollout.options.window_count;
             return rollout.counting_offset + step_rows;
         }
 
         /// Step `step`'s mean factor: one value in acts.
         pub fn meanFactorAt(rollout: Self, step: usize) u32 {
-            return rollout.mean_factors_offset + @as(u32, @intCast(step));
+            return rollout.mean_factors_offset + _u32(step);
         }
 
         /// The windows that have FINISHED by each step, written into the host's copy of acts - a replay batch's flags
@@ -1566,7 +1567,7 @@ pub fn KitPolicyLearner(comptime M: type) type {
             const rollout_options: Rollout.Options = learner.rollout.options;
             const head_count: u32 = @intCast(learner.rollout.dynamics_heads.len);
             const stacked_rows: u32 = rollout_options.horizon * rollout_options.window_count * head_count;
-            const row_share: f32 = 1.0 / float(stacked_rows);
+            const row_share: f32 = 1.0 / _f32(stacked_rows);
             var step_weight: f32 = 1;
             for (0..rollout_options.horizon) |step| {
                 const step_weights_start: usize = learner.weights_offset + step * rollout_options.window_count;
@@ -1613,7 +1614,7 @@ pub fn KitPolicyLearner(comptime M: type) type {
             const rollout_options: Rollout.Options = learner.rollout.options;
             const window_count: u32 = rollout_options.window_count;
             const action_width: u32 = rollout_options.action_width;
-            const stored_rows_before: u32 = @as(u32, @intCast(step_index)) * window_count;
+            const stored_rows_before: u32 = _u32(step_index) * window_count;
             const stored_floats_before: u32 = stored_rows_before * action_width;
             const application: Network.Application = learner.step_applications[step_index][head_index];
             const distill_params: M.Params = .{
@@ -2525,7 +2526,7 @@ pub fn KitPlanner(comptime M: type) type {
             const plans_noise_floats: usize = horizon * plan_rows * action_width;
             const plans_noise: []f32 = host_acts[planner.policy_plans.noise_offset..][0..plans_noise_floats];
             for (0..state_count) |state| {
-                const state_number: u32 = first_state + @as(u32, @intCast(state));
+                const state_number: u32 = first_state + _u32(state);
                 const state_stream: zn.Rng = plans_rng.split(state_number);
                 for (0..plans_per_state) |plan| {
                     const plan_row: usize = state * plans_per_state + plan;
@@ -2564,7 +2565,7 @@ pub fn KitPlanner(comptime M: type) type {
                 const round_noise: []f32 = host_acts[round_start..][0..mppi.round_noise_floats];
                 @memset(round_noise, 0);
                 for (0..state_count) |state| {
-                    const state_number: u32 = first_state + @as(u32, @intCast(state));
+                    const state_number: u32 = first_state + _u32(state);
                     const state_stream: zn.Rng = search_rng.split(round_number).split(state_number);
                     for (first_sampled_candidate..candidates_per_state) |candidate| {
                         const candidate_row: usize = state * candidates_per_state + candidate;
@@ -2600,7 +2601,7 @@ pub fn KitPlanner(comptime M: type) type {
             const exploration_floats: usize = state_count * action_width;
             const exploration_noise: []f32 = host_acts[mppi.exploration_noise_offset..][0..exploration_floats];
             for (0..state_count) |state| {
-                const state_number: u32 = first_state + @as(u32, @intCast(state));
+                const state_number: u32 = first_state + _u32(state);
                 choice_draws[state] = choice_rng.split(state_number).unitFloat(f32, 0);
                 const exploration_stream: zn.Rng = explore_rng.split(state_number);
                 for (0..action_width) |dimension| {

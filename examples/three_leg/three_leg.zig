@@ -63,7 +63,7 @@ const Vec = zm.Vec;
 const Mat = zm.Mat;
 const vec = zm.vec;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const Camera3D = zm.Camera3D;
 const identity = zm.identity;
 const translation = zm.translation;
@@ -71,6 +71,7 @@ const scaling = zm.scaling;
 const mulMat = zm.mulMat;
 const quatToMat = zm.quatToMat;
 const Quat = zm.Quat;
+const _i32 = zm._i32;
 
 const leg_count: usize = 4;
 const sim_timestep: f32 = 1.0 / 500.0;
@@ -262,7 +263,7 @@ fn plantFeet(s: *State) void {
             if (leg == crawl_order[s.steps_done % 4] and s.swing >= 0.05 and s.swing <= 0.95) {
                 continue;
             }
-        } else if (s.lifting and @as(i32, @intCast(leg)) == s.lift_index and s.lift_progress > 0.02) {
+        } else if (s.lifting and _i32(leg) == s.lift_index and s.lift_progress > 0.02) {
             continue;
         }
         const g: u32 = s.foot_geom[leg];
@@ -331,7 +332,7 @@ fn rebuildCommand(s: *State) void {
     var goal: [2]f32 = .{ 0, 0 };
     var k: usize = 0;
     for (0..leg_count) |leg| {
-        if (@as(i32, @intCast(leg)) == s.lift_index) {
+        if (_i32(leg) == s.lift_index) {
             continue;
         }
         support[k] = s.pinned[leg];
@@ -382,7 +383,7 @@ fn rebuildCommand(s: *State) void {
             mean_foot += s.pinned[leg][0];
             mean_home += s.pinned_home[leg][0];
         }
-        const march: f32 = (mean_foot - mean_home) / float(leg_count);
+        const march: f32 = (mean_foot - mean_home) / _f32(leg_count);
         const want_x: f32 = march + goal[0] - s.com_home_offset[0];
         const want_y: f32 = goal[1] - s.com_home_offset[1];
         const cap: f32 = walk_sway_speed * sim_timestep;
@@ -404,7 +405,7 @@ fn rebuildCommand(s: *State) void {
 
     for (0..leg_count) |leg| {
         var target: Vec = s.pinned[leg];
-        if (@as(i32, @intCast(leg)) == s.lift_index) {
+        if (_i32(leg) == s.lift_index) {
             target += s.reach * splat(s.lift_progress);
         }
         _ = (ctl.Ik{ .max_iterations = 12, .max_step = 0.15 }).solve(
@@ -533,7 +534,7 @@ fn drawPanel(u: ui.Ui, s: *State, viewport_w: f32, viewport_h: f32) bool {
         for (0..leg_count) |leg| {
             travelled += s.pinned[leg][0] - s.pinned_home[leg][0];
         }
-        u.text("travelled {d:>6.3} m", .{travelled / float(leg_count)});
+        u.text("travelled {d:>6.3} m", .{travelled / _f32(leg_count)});
         u.text("chosen foot at ({d:>6.3},{d:>6.3}) h {d:>6.3}", .{ chosen[0], chosen[1], chosen[2] });
         u.text("  (+x is forward, +y is the robot's LEFT)", .{});
         u.text("carrying: {s}{s}{s}{s}", .{
@@ -624,7 +625,7 @@ fn drawRobot(s: *State, gl: *z.WgpuGl) void {
         var tint: Color = if (body == 0) trunk_col else link_col;
         for (0..leg_count) |leg| {
             if (s.foot_geom[leg] == g) {
-                tint = if (@as(i32, @intCast(leg)) == s.lift_index) lifted_col else planted_col;
+                tint = if (_i32(leg) == s.lift_index) lifted_col else planted_col;
             }
         }
         switch (m.geom_shape[g]) {
@@ -663,7 +664,7 @@ fn drawRobot(s: *State, gl: *z.WgpuGl) void {
     var tri: [3]Vec = undefined;
     var k: usize = 0;
     for (0..leg_count) |leg| {
-        if (@as(i32, @intCast(leg)) == s.lift_index) {
+        if (_i32(leg) == s.lift_index) {
             continue;
         }
         tri[k] = s.pinned[leg];

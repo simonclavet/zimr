@@ -21,13 +21,14 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const tau = zm.tau;
 const Vec2 = zm.Vec2;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const Color = zm.Color;
 const clamp = zm.clamp;
-const int = zm.int;
+const trunci = zm.trunci;
+const _usize = zm._usize;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
@@ -35,8 +36,8 @@ const rec_width: f32 = 50;
 const rec_height: f32 = 50;
 
 // Grid dimensions derived from screen / rec-size.
-const cols: usize = @as(usize, @intCast(screen_w)) / int(usize, rec_width);
-const rows: usize = @as(usize, @intCast(screen_h)) / int(usize, rec_height);
+const cols: usize = _usize(screen_w) / trunci(usize, rec_width);
+const rows: usize = _usize(screen_h) / trunci(usize, rec_height);
 const total_recs: usize = cols * rows;
 
 const play_duration: f32 = 240; // 4s at 60fps
@@ -118,8 +119,8 @@ fn update(f: *z.Frame, state: *State) void {
 
     if (state.stage == 0) {
         for (0..total_recs) |i| {
-            const col_i: f32 = float(i % cols);
-            const row_i: f32 = float(i / cols);
+            const col_i: f32 = _f32(i % cols);
+            const row_i: f32 = _f32(i / cols);
             // Position is the cell *centre*; raylib's source uses
             // `RECS_WIDTH/2.0f + RECS_WIDTH*x` which is the same.
             const rect: z.Rectangle = .{

@@ -125,7 +125,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const sinTurns = zm.sinTurns;
 const cosTurns = zm.cosTurns;
 const length = zm.length;
@@ -140,7 +140,7 @@ const inf = zm.inf;
 const maxInt = zm.maxInt;
 const gcd = zm.gcd;
 const pi = zm.pi;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const splat2 = zm.splat2;
 
 // The music theory the scale demos share (`examples/music_theory`): the scale and its spelling, the chords,
@@ -613,7 +613,7 @@ const PedalState = struct {
 /// add to 1 whatever the pitch class.
 fn pedalStateOf(pitch_class: u4) PedalState {
     const bell_area: f64 = params.pedal.bell_width_octaves * sqrt(@as(f64, 2 * pi));
-    const semitones_from_a440: f64 = float(@as(u8, pitch_class)) + 60 - 69;
+    const semitones_from_a440: f64 = _f32(@as(u8, pitch_class)) + 60 - 69;
     const key_frequency: f64 = 440 * exp2(semitones_from_a440 / 12);
     const octaves_from_centre: f64 = log2(key_frequency / params.pedal.bell_centre_hz);
     const octaves_above_reach_start: f64 = octaves_from_centre + params.pedal.reach_octaves;
@@ -622,12 +622,12 @@ fn pedalStateOf(pitch_class: u4) PedalState {
     const lowest_frequency: f64 = params.pedal.bell_centre_hz * exp2(lowest_octaves_from_centre);
     var state: PedalState = .{
         .phase_turns = 0,
-        .phase_step_turns = lowest_frequency / float(z.mixer.sample_rate),
+        .phase_step_turns = lowest_frequency / _f32(z.mixer.sample_rate),
         .level = 0,
         .partial_amplitudes = undefined,
     };
     for (&state.partial_amplitudes, 0..) |*partial_amplitude, partial_index| {
-        const partial_octaves_from_centre: f64 = lowest_octaves_from_centre + float(partial_index);
+        const partial_octaves_from_centre: f64 = lowest_octaves_from_centre + _f32(partial_index);
         const standard_deviations: f64 = partial_octaves_from_centre / params.pedal.bell_width_octaves;
         const bell_height: f64 = exp(-0.5 * standard_deviations * standard_deviations);
         partial_amplitude.* = @floatCast(bell_height / bell_area);
@@ -642,7 +642,7 @@ fn pedalStateOf(pitch_class: u4) PedalState {
 fn generatePedal(state_bytes: *anyopaque, frames: []f32, first_frame: u64) void {
     _ = first_frame;
     const state: *PedalState = @ptrCast(@alignCast(state_bytes));
-    const attack_step: f32 = 1.0 / (params.pedal.attack_seconds * float(z.mixer.sample_rate));
+    const attack_step: f32 = 1.0 / (params.pedal.attack_seconds * _f32(z.mixer.sample_rate));
     const frame_count: usize = frames.len / 2;
     for (0..frame_count) |frame_index| {
         const lowest_phase: f32 = @floatCast(state.phase_turns);
@@ -953,10 +953,10 @@ fn chooserCurveDirection(angle_turns: f32) Vec2 {
 /// and `to` from its bottom, by Simpson's rule over `intervals` intervals (an even number): the point at angle `t` is
 /// `(sin t, height_share cos t)`, moving at `sqrt(cos^2 t + height_share^2 sin^2 t)` as `t` grows.
 fn ellipseArcLength(height_share: f32, from: f32, to: f32, intervals: usize) f32 {
-    const spacing: f32 = (to - from) / float(intervals);
+    const spacing: f32 = (to - from) / _f32(intervals);
     var weighted_sum: f32 = 0;
     for (0..intervals + 1) |point_index| {
-        const angle: f32 = from + float(point_index) * spacing;
+        const angle: f32 = from + _f32(point_index) * spacing;
         const across: f32 = @cos(angle);
         const upright: f32 = height_share * @sin(angle);
         const speed: f32 = sqrt(across * across + upright * upright);
@@ -1036,9 +1036,9 @@ const StarCurve = struct {
         const cut_angle: f32 = (lowest_cut + highest_cut) / 2;
         var arc_lengths: [arc_sample_count]f32 = undefined;
         arc_lengths[0] = 0;
-        const sample_spacing: f32 = (pi - cut_angle) / float(arc_sample_count - 1);
+        const sample_spacing: f32 = (pi - cut_angle) / _f32(arc_sample_count - 1);
         for (1..arc_sample_count) |sample_index| {
-            const sample_start: f32 = cut_angle + float(sample_index - 1) * sample_spacing;
+            const sample_start: f32 = cut_angle + _f32(sample_index - 1) * sample_spacing;
             const sample_length: f32 = ellipseArcLength(height_share, sample_start, sample_start + sample_spacing, 2);
             arc_lengths[sample_index] = arc_lengths[sample_index - 1] + sample_length;
         }
@@ -1054,7 +1054,7 @@ const StarCurve = struct {
     /// The angle up the arc at which its length from the line's end is `arc_length`: the table's two samples either
     /// side of it, and the angle between them in proportion.
     fn angleAtArcLength(curve: *const StarCurve, arc_length: f32) f32 {
-        const sample_spacing: f32 = (pi - curve.cut_angle) / float(arc_sample_count - 1);
+        const sample_spacing: f32 = (pi - curve.cut_angle) / _f32(arc_sample_count - 1);
         var upper_index: usize = 1;
         while (upper_index < arc_sample_count - 1 and curve.arc_lengths[upper_index] < arc_length) {
             upper_index += 1;
@@ -1062,7 +1062,7 @@ const StarCurve = struct {
         const lower_length: f32 = curve.arc_lengths[upper_index - 1];
         const upper_length: f32 = curve.arc_lengths[upper_index];
         const share_between: f32 = clamp((arc_length - lower_length) / (upper_length - lower_length), 0, 1);
-        return curve.cut_angle + (float(upper_index - 1) + share_between) * sample_spacing;
+        return curve.cut_angle + (_f32(upper_index - 1) + share_between) * sample_spacing;
     }
 
     /// The point `arc_turns` of the curve's length round from its top, clockwise, from the curve's middle in units of
@@ -1238,7 +1238,7 @@ const StarLayout = struct {
 
     /// The turn, in turns, of the chord whose root is `step` places round: `step` sevenths.
     fn turnOfStep(step: usize) f32 {
-        return float(step) / 7;
+        return _f32(step) / 7;
     }
 
     /// The layout turned to the chord whose root is at place `step`, that chord's notes the heroes: as it is drawn once
@@ -1463,7 +1463,7 @@ const StarLayout = struct {
     /// The point at place `circle_place` of 7 on the star's curve scaled by `scale`: place `k` is `k / 7` of the
     /// curve's length round from the figure's rotation (`pointAtFractionalPlace`).
     fn pointAtPlace(star: StarLayout, circle_place: u8, scale: f32) Vec2 {
-        return star.pointAtFractionalPlace(float(circle_place), scale);
+        return star.pointAtFractionalPlace(_f32(circle_place), scale);
     }
 
     /// The point at a place that may lie between two - `place` 2.5 halfway from place 2 to place 3 - on the star's
@@ -1510,7 +1510,7 @@ const StarLayout = struct {
         // How far out the chord's own side is: the minor side's fraction for a minor-side chord, the rest for a major.
         const minor_outward: f32 = star.minor_side_outside_fraction;
         const side_outward: f32 = if (chord.isMinorSide()) minor_outward else 1 - minor_outward;
-        const third_place: f32 = float(circlePlaceOfDegree(third_degree));
+        const third_place: f32 = _f32(circlePlaceOfDegree(third_degree));
         if (chord.quality == .diminished) {
             return star.pointAtFractionalPlace(third_place, outer);
         }
@@ -1803,7 +1803,7 @@ const WindowParts = struct {
     /// the row centred.
     fn editorBox(parts: WindowParts, box_count: usize, box_index: usize) z.Rectangle {
         const band: z.Rectangle = parts.editor;
-        const count: f32 = float(box_count);
+        const count: f32 = _f32(box_count);
         const gap_share: f32 = 0.1;
         const fitted_width: f32 = band.width / (count + gap_share * (count - 1));
         const box_width: f32 = @min(fitted_width, 1.6 * band.height);
@@ -1811,7 +1811,7 @@ const WindowParts = struct {
         const row_width: f32 = count * box_width + (count - 1) * gap;
         const row_x: f32 = band.x + 0.5 * (band.width - row_width);
         return .{
-            .x = row_x + float(box_index) * (box_width + gap),
+            .x = row_x + _f32(box_index) * (box_width + gap),
             .y = band.y,
             .width = box_width,
             .height = band.height,
@@ -1843,12 +1843,12 @@ const WindowParts = struct {
             return null;
         }
         const layout: PianoLayout = .ofScale(scale);
-        const white_width: f32 = keyboard.width / float(layout.white_count);
+        const white_width: f32 = keyboard.width / _f32(layout.white_count);
         const is_black_height: bool = point[1] < keyboard.y + params.keyboard.black_key_height_share * keyboard.height;
         if (is_black_height) {
             const boundary_index: usize = @round(offset_x / white_width);
             const half_black_width: f32 = 0.5 * params.keyboard.black_key_width_share * white_width;
-            const is_near_boundary: bool = @abs(offset_x - float(boundary_index) * white_width) < half_black_width;
+            const is_near_boundary: bool = @abs(offset_x - _f32(boundary_index) * white_width) < half_black_width;
             if (is_near_boundary and boundary_index >= 1 and layout.hasBlackAfter(boundary_index - 1)) {
                 return layout.degreeAt(scale, layout.whiteSemitones(boundary_index - 1) + 1);
             }
@@ -1924,7 +1924,7 @@ const ChooserLayout = struct {
         var lowest: Vec2 = @splat(inf(f32));
         var highest: Vec2 = @splat(-inf(f32));
         for (&unit_points, 0..) |*unit_point, place| {
-            const angle_turns: f32 = rotation_turns - float(place) / 7;
+            const angle_turns: f32 = rotation_turns - _f32(place) / 7;
             const curve_point: Vec2 = chooserCurveDirection(angle_turns);
             // Squished from top to bottom: the chooser need not match the star exactly, and a flatter curve leaves
             // less empty space between its rows of chords.
@@ -1977,7 +1977,7 @@ const ChooserLayout = struct {
     /// star has the root's note.
     fn chordCentre(chooser: ChooserLayout, chord: ScaleChord) Vec2 {
         const root_place: u8 = circlePlaceOfDegree(chord.root_degree);
-        const angle_turns: f32 = chooser.rotation_turns - float(root_place) / 7;
+        const angle_turns: f32 = chooser.rotation_turns - _f32(root_place) / 7;
         const curve_point: Vec2 = chooserCurveDirection(angle_turns);
         const squished_point: Vec2 = .{ curve_point[0], vertical_squish * curve_point[1] };
         return chooser.centre + squished_point * chooser.radii;
@@ -2032,7 +2032,7 @@ const ChromaticLayout = struct {
     fn placeOf(chromatic: ChromaticLayout, scale: *const Scale, pitch_class: u4) Vec2 {
         const tonic_pitch_class: u8 = scale.pitchClassOfDegree(1);
         const semitones_above_tonic: u8 = (@as(u8, pitch_class) + 12 - tonic_pitch_class) % 12;
-        const angle_turns: f32 = float(semitones_above_tonic) / 12;
+        const angle_turns: f32 = _f32(semitones_above_tonic) / 12;
         const direction: Vec2 = .{ sinTurns(angle_turns), -cosTurns(angle_turns) };
         return chromatic.centre + direction * splat2(chromatic.radius);
     }
@@ -2195,11 +2195,11 @@ fn guitarChordCost(chord_pitch_classes: [3]u4, window_start: u8, frets: [6]?u8) 
     if (finger_count > 4) {
         return null;
     }
-    const position_cost: f32 = if (pressed_count == 0) 0 else 3 * float(window_start);
-    const strings_cost: f32 = 2 * float(6 - played_count);
-    const stretch_cost: f32 = if (pressed_count == 0) 0 else float(highest_pressed - lowest_pressed);
-    const fingers_cost: f32 = float(finger_count) + barre_cost;
-    return position_cost + strings_cost + fingers_cost + stretch_cost - float(open_count);
+    const position_cost: f32 = if (pressed_count == 0) 0 else 3 * _f32(window_start);
+    const strings_cost: f32 = 2 * _f32(6 - played_count);
+    const stretch_cost: f32 = if (pressed_count == 0) 0 else _f32(highest_pressed - lowest_pressed);
+    const fingers_cost: f32 = _f32(finger_count) + barre_cost;
+    return position_cost + strings_cost + fingers_cost + stretch_cost - _f32(open_count);
 }
 
 /// Tries every choice for the strings from `string_index` up, the lower ones already chosen in `frets`: not played -
@@ -2364,7 +2364,7 @@ const FifthsLayout = struct {
     /// A cell's middle from I's, in half-sizes: its column across, its row up, its side's drop down.
     fn unitCellCentre(cell: Cell) Vec2 {
         const side_drop: f32 = if (cell.column != 0) side_drop_share else 0;
-        return .{ float(cell.column) * column_share, side_drop - float(cell.row) * row_share };
+        return .{ _f32(cell.column) * column_share, side_drop - _f32(cell.row) * row_share };
     }
 
     /// The window filling `area`, for `scale`: its cells' shapes, with their names above, measured for a half-size
@@ -2477,7 +2477,7 @@ const WindowLayout = struct {
 /// whichever chord is chosen. The places run counterclockwise, so a root at place `p` is turned on `p` sevenths of a
 /// turn clockwise.
 fn starTurnForChord(chord: ScaleChord) f32 {
-    return float(circlePlaceOfDegree(chord.root_degree)) / 7;
+    return _f32(circlePlaceOfDegree(chord.root_degree)) / 7;
 }
 
 /// The star's move from one chosen chord to the next: a turn, and its chords trading sides with it, both over
@@ -2938,7 +2938,7 @@ fn freePendingSlot(s: *State) ?*?PendingHold {
 fn holdChordDegrees(f: *z.Frame, s: *State, degrees: [3]u8, layer: HoldLayer) void {
     const now_seconds: f32 = f.time.time;
     for (degrees, 0..) |degree, part_index| {
-        const delay_seconds: f32 = float(part_index) * s.chord_strum_seconds;
+        const delay_seconds: f32 = _f32(part_index) * s.chord_strum_seconds;
         if (delay_seconds <= 0) {
             holdDegree(f, s, degree, layer);
             continue;
@@ -3663,7 +3663,7 @@ fn writeProgressionLabels(s: *State) void {
 /// The beat at which the track's chord `chord_count` - counted from its first - reaches its button: the end of its bar
 /// of travel, after the first bar's way in (`drawProgressionTrack`).
 fn progressionArrivalBeat(chord_count: usize) f64 {
-    return params.progression.beats_per_chord * float64(chord_count + 1);
+    return params.progression.beats_per_chord * _f64(chord_count + 1);
 }
 
 /// Counts the progression's beats on, at its tempo: by the frame's duration, so that a tempo changed on the slider
@@ -4096,7 +4096,7 @@ fn noteProxyBetween(
     const lower_place: u8 = circlePlaceOfDegree(lower_degree);
     const upper_place: u8 = circlePlaceOfDegree(upper_degree);
     const is_lower_first: bool = (lower_place + 1) % 7 == upper_place;
-    const first_place: f32 = float(if (is_lower_first) lower_place else upper_place);
+    const first_place: f32 = _f32(if (is_lower_first) lower_place else upper_place);
     const first_degree: u8 = if (is_lower_first) lower_degree else upper_degree;
     const second_degree: u8 = if (is_lower_first) upper_degree else lower_degree;
     // Halfway along the link's visible part: between where the curve leaves the first note and where it enters the
@@ -4517,9 +4517,9 @@ fn curveNotes(s: *const State) CurveNotes {
 /// would change color all at once there.
 fn curveColorAt(curve: CurveNotes, fraction_along: f32) Color {
     // The colors there and back: from the bottom's, index 0, up to the top's, `count - 1`, and down again.
-    const steps_one_way: f32 = float(curve.count - 1);
+    const steps_one_way: f32 = _f32(curve.count - 1);
     const steps_there_and_back: f32 = 2 * steps_one_way;
-    const gradient_rounds: f32 = float(curve.frequencies[0]);
+    const gradient_rounds: f32 = _f32(curve.frequencies[0]);
     const position_there_and_back: f32 = @mod(fraction_along * gradient_rounds, 1) * steps_there_and_back;
     // Folded at the top: on the way back, the position counts down.
     const position: f32 = if (position_there_and_back <= steps_one_way)
@@ -4559,9 +4559,9 @@ fn drawChordCurve(f: *z.Frame, s: *const State, room: z.Rectangle) void {
     const room_centre: Vec2 = .{ room.x + 0.5 * room.width, room.y + 0.5 * room.height };
     const half_side: f32 = 0.45 * @min(room.width, room.height);
     const half_size: Vec2 = @splat(half_side);
-    const across_frequency: f32 = float(curve.frequencies[curve.count - 1]);
-    const upright_frequency: f32 = float(curve.frequencies[0]);
-    const depth_frequency: f32 = if (curve.count == 3) float(curve.frequencies[1]) else 0;
+    const across_frequency: f32 = _f32(curve.frequencies[curve.count - 1]);
+    const upright_frequency: f32 = _f32(curve.frequencies[0]);
+    const depth_frequency: f32 = if (curve.count == 3) _f32(curve.frequencies[1]) else 0;
     // The turn about the upright axis: none for a flat figure, steady for a figure in depth.
     const curve_turns: f32 = if (curve.count == 3) @mod(f.time.time * params.sounding.curve_turns_per_second, 1) else 0;
     const turn_cosine: f32 = cosTurns(curve_turns);
@@ -4576,7 +4576,7 @@ fn drawChordCurve(f: *z.Frame, s: *const State, room: z.Rectangle) void {
     var lengths_so_far: [params.limits.most_curve_points]f32 = undefined;
     for (0..segment_count + 1) |point_index| {
         // The point's progress once round, in turns.
-        const progress: f32 = float(point_index) / float(segment_count);
+        const progress: f32 = _f32(point_index) / _f32(segment_count);
         const across: f32 = sinTurns(across_frequency * progress);
         const upright: f32 = sinTurns(upright_frequency * progress);
         const depth: f32 = sinTurns(depth_frequency * progress);
@@ -4788,7 +4788,7 @@ fn drawZigzag(
     const corner_count: usize = @floor(zigzag_length / half_wavelength);
     var previous_point: Vec2 = start;
     for (0..corner_count) |corner_index| {
-        const distance_along: f32 = half_wavelength / 2 + float(corner_index) * half_wavelength;
+        const distance_along: f32 = half_wavelength / 2 + _f32(corner_index) * half_wavelength;
         const side: f32 = if (corner_index % 2 == 0) amplitude else -amplitude;
         const corner: Vec2 = start + along * splat2(distance_along) + across * splat2(side);
         f.gl.line(previous_point, corner, .{ .color = color, .thickness = thickness });
@@ -4845,7 +4845,7 @@ fn drawChordFan(
 ) void {
     var previous_point: Vec2 = star.pointAtFractionalPlace(first_place, 1);
     for (1..params.star.curve_pieces_per_link + 1) |piece_index| {
-        const piece_share: f32 = float(piece_index) / float(params.star.curve_pieces_per_link);
+        const piece_share: f32 = _f32(piece_index) / _f32(params.star.curve_pieces_per_link);
         const point: Vec2 = star.pointAtFractionalPlace(first_place + piece_share, 1);
         f.gl.triangle(apex, previous_point, point, .{ .color = color });
         previous_point = point;
@@ -4867,7 +4867,7 @@ fn drawChordShapes(
 ) void {
     const placed_chord: ScaleChord = star.scale.chords[chord.root_degree - 1];
     const chord_centre: Vec2 = star.chordCentre(chord);
-    const root_place: f32 = float(circlePlaceOfDegree(placed_chord.root_degree));
+    const root_place: f32 = _f32(circlePlaceOfDegree(placed_chord.root_degree));
     const chord_color: Color = params.colors.degrees[chord.root_degree - 1];
     const root_third_amount: f32 = if (is_lit)
         params.dimming.root_third_fan.lit
@@ -4929,8 +4929,8 @@ fn drawNotePath(f: *z.Frame, star: StarLayout) void {
     for (0..7) |circle_place| {
         var previous_point: Vec2 = star.pointAtPlace(@intCast(circle_place), 1);
         for (1..params.star.curve_pieces_per_link + 1) |piece_index| {
-            const piece_share: f32 = float(piece_index) / float(params.star.curve_pieces_per_link);
-            const place: f32 = float(circle_place) + piece_share;
+            const piece_share: f32 = _f32(piece_index) / _f32(params.star.curve_pieces_per_link);
+            const place: f32 = _f32(circle_place) + piece_share;
             const point: Vec2 = star.pointAtFractionalPlace(place, 1);
             f.gl.line(previous_point, point, .{ .color = params.colors.outline, .thickness = thickness });
             previous_point = point;
@@ -5292,7 +5292,7 @@ fn drawMovingDots(
     const whole_spacings: usize = @floor(line_length / spacing);
     const dot_count: usize = whole_spacings + 1;
     for (0..dot_count) |dot_index| {
-        const distance_along: f32 = (float(dot_index) + phase) * spacing;
+        const distance_along: f32 = (_f32(dot_index) + phase) * spacing;
         if (distance_along > line_length) {
             break;
         }
@@ -5409,7 +5409,7 @@ fn drawKeyNames(
 fn drawKeyboard(f: *z.Frame, s: *State, keyboard: z.Rectangle) void {
     const scale: *const Scale = &s.scale;
     const layout: PianoLayout = .ofScale(scale);
-    const white_width: f32 = keyboard.width / float(layout.white_count);
+    const white_width: f32 = keyboard.width / _f32(layout.white_count);
     // The keys with a degree, to outline over every key once all are drawn (`drawKeyOutlines`).
     var outlined_keys: [params.limits.most_outlined_keys]OutlinedKey = undefined;
     var outlined_count: usize = 0;
@@ -5419,7 +5419,7 @@ fn drawKeyboard(f: *z.Frame, s: *State, keyboard: z.Rectangle) void {
         // A key sounding rises above the others, into the margin above the keyboard.
         const rise: f32 = if (is_sounding) params.keyboard.sounding_key_rise_share * keyboard.height else 0;
         const key: z.Rectangle = .{
-            .x = keyboard.x + float(white_index) * white_width,
+            .x = keyboard.x + _f32(white_index) * white_width,
             .y = keyboard.y - rise,
             .width = white_width,
             .height = keyboard.height + rise,
@@ -5446,7 +5446,7 @@ fn drawKeyboard(f: *z.Frame, s: *State, keyboard: z.Rectangle) void {
         }
         const degree: ?u8 = layout.degreeAt(scale, layout.whiteSemitones(white_index) + 1);
         const is_sounding: bool = if (degree) |key_degree| isDegreeSounding(s, key_degree) else false;
-        const boundary_x: f32 = keyboard.x + float(white_index + 1) * white_width;
+        const boundary_x: f32 = keyboard.x + _f32(white_index + 1) * white_width;
         const black_key: z.Rectangle = .{
             .x = boundary_x - 0.5 * black_width,
             .y = keyboard.y - most_rise,
@@ -5531,7 +5531,7 @@ fn drawSoundingPolygon(
         for (corners) |corner| {
             corner_sum += corner;
         }
-        const centroid: Vec2 = corner_sum / splat2(float(corner_count));
+        const centroid: Vec2 = corner_sum / splat2(_f32(corner_count));
         for (0..corner_count) |corner_index| {
             const next_corner: Vec2 = corners[(corner_index + 1) % corner_count];
             f.gl.triangle(centroid, corners[corner_index], next_corner, .{ .color = fill_color });
@@ -5783,11 +5783,11 @@ const GuitarPlaces = struct {
     /// The place of `fret` on string `string_index`: between its fret lines, or, for 0, in the marks' row over the
     /// string.
     fn fretPlace(places: GuitarPlaces, string_index: usize, fret: u8) Vec2 {
-        const string_x: f32 = places.grid.x + float(string_index) * places.string_spacing;
+        const string_x: f32 = places.grid.x + _f32(string_index) * places.string_spacing;
         if (fret == 0) {
             return .{ string_x, places.grid.y - 0.5 * places.marks_height };
         }
-        const frets_down: f32 = float(fret - places.window_start) + 0.5;
+        const frets_down: f32 = _f32(fret - places.window_start) + 0.5;
         return .{ string_x, places.grid.y + frets_down * places.fret_spacing };
     }
 };
@@ -5855,15 +5855,15 @@ fn drawGuitarChord(
         .height = box.height - marks_height - 0.04 * box.height,
     };
     const string_spacing: f32 = grid.width / 5;
-    const fret_spacing: f32 = grid.height / float(params.guitar.window_frets);
+    const fret_spacing: f32 = grid.height / _f32(params.guitar.window_frets);
     const line_color: Color = if (is_lit) params.colors.text else params.colors.guitar_line;
     for (0..6) |string_index| {
-        const string_x: f32 = grid.x + float(string_index) * string_spacing;
+        const string_x: f32 = grid.x + _f32(string_index) * string_spacing;
         const string_bottom: Vec2 = .{ string_x, grid.y + grid.height };
         f.gl.line(.{ string_x, grid.y }, string_bottom, .{ .color = line_color, .thickness = 1 });
     }
     for (0..params.guitar.window_frets + 1) |fret_line| {
-        const fret_y: f32 = grid.y + float(fret_line) * fret_spacing;
+        const fret_y: f32 = grid.y + _f32(fret_line) * fret_spacing;
         const is_nut: bool = fret_line == 0 and guitar_chord.window_start == 1;
         const thickness: f32 = if (is_nut) 3 else 1;
         const fret_right: Vec2 = .{ grid.x + grid.width, fret_y };
@@ -6052,7 +6052,7 @@ fn drawProgressionTrack(f: *z.Frame, s: *State, chooser: ChooserLayout) void {
     // clock, the track's beats being held - and a ring round it asks for the touch.
     const is_waiting: bool = s.progression_waits_for_player and arriving_chord == s.progression_chords_taken and
         travelled_share > 0.999;
-    const waiting_pulse: f32 = 0.5 + 0.5 * sinTurns(@as(f32, @floatCast(f.time.time)) * 2);
+    const waiting_pulse: f32 = 0.5 + 0.5 * sinTurns(_f32(f.time.time) * 2);
     const arriving_opacity: f32 = if (is_waiting) 0.55 + 0.4 * waiting_pulse else 0.25 + 0.65 * travelled_share;
     drawFadedChordButton(f, s, arriving_centre, arriving_half_size, arriving_chord_of_scale, arriving_opacity);
     if (is_waiting) {

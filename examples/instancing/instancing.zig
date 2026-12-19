@@ -15,7 +15,7 @@ const zm = @import("zm");
 const Camera3D = zm.Camera3D;
 const Mat = zm.Mat;
 const Vec = zm.Vec;
-const float = zm.float;
+const _f32 = zm._f32;
 const mulMat = zm.mulMat;
 const pi = zm.pi;
 const pointVec = zm.pointVec;
@@ -56,7 +56,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     errdefer gpa.free(transforms);
 
     // Gridxgridxgrid centred on the origin, `spacing` units apart.
-    const half: f32 = float(grid - 1) * 0.5;
+    const half: f32 = _f32(grid - 1) * 0.5;
     var idx: usize = 0;
     var zi: usize = 0;
     while (zi < grid) : (zi += 1) {
@@ -65,9 +65,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
             var xi: usize = 0;
             while (xi < grid) : (xi += 1) {
                 positions[idx] = pointVec(
-                    (float(xi) - half) * spacing,
-                    (float(yi) - half) * spacing,
-                    (float(zi) - half) * spacing,
+                    (_f32(xi) - half) * spacing,
+                    (_f32(yi) - half) * spacing,
+                    (_f32(zi) - half) * spacing,
                 );
                 idx += 1;
             }
@@ -99,7 +99,7 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, common.palette.bg);
 
     const orbit: f32 = s.angle * pi / 180.0;
-    const dist: f32 = float(grid) * spacing * 1.6;
+    const dist: f32 = _f32(grid) * spacing * 1.6;
     const cam: Camera3D = .{
         .position = pointVec(@cos(orbit) * dist, dist * 0.45, @sin(orbit) * dist),
         .target = pointVec(0, 0, 0),

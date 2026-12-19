@@ -49,8 +49,8 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const bufPrint = std.fmt.bufPrint;
 const NetworkFile = kit_mlp.NetworkFile;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 
 /// DYNAFLOW+ IN A SUPERTRACK RECIPE (DF8): off by default. On, the trainer trains the chunk learner
 /// (`robot_dynaflow_learner.Learner`) on the recipe's fleet in the place of SuperTrack's, every number the two share
@@ -113,9 +113,9 @@ pub const Recipe = struct {
         if (recipe.judge_steps == 0) {
             return "learner.supertrack.dynaflow.judge_steps: 1 or more";
         }
-        if (recipe.judge_generation and recipe.command != .pose) {
-            return "learner.supertrack.dynaflow.judge_generation: commanded by pose only (command = .pose) - a " ++
-                "tracker's choices are offsets on its reference";
+        if (recipe.judge_generation and !recipe.command.byPose()) {
+            return "learner.supertrack.dynaflow.judge_generation: commanded by pose only (command = .pose or " ++
+                ".own_pose) - a tracker's choices are offsets on its reference";
         }
         return null;
     }
@@ -417,9 +417,9 @@ pub const Progress = struct {
         }
         const warm: f32 = if (progress.average_is_warm) 1 else 0;
         const made: [number_count]f32 = .{
-            float(progress.rounds),
+            _f32(progress.rounds),
             progress.training_minutes,
-            float(progress.updates),
+            _f32(progress.updates),
             warm,
         };
         return made;
@@ -434,7 +434,7 @@ pub const Progress = struct {
         const minutes: f32 = block[1];
         const updates: f32 = block[2];
         const warm: f32 = block[3];
-        const most: f32 = float(most_whole);
+        const most: f32 = _f32(most_whole);
         const counts_whole: bool = rounds == @floor(rounds) and updates == @floor(updates);
         const counts_in_range: bool = rounds >= 0 and rounds <= most and updates >= 0 and updates <= most;
         const rest_in_range: bool = minutes >= 0 and (warm == 0 or warm == 1);
@@ -493,10 +493,10 @@ pub fn Run(comptime M: type) type {
             };
             const options: learner.Options = learnerOptions(recipe, shared);
             const chunk_learner: *Learner = try Learner.init(gpa, pipe, fleet, rule, sites, options);
-            // Commanded by pose, the judge's fleets are in the training fleet's rotation boxes - a command is a place
-            // in them - not each in its one clip's; a tracker's measure their clip's own, which only clamp, as N4a's
-            // judge does (dynaflow_plan.md 12.6, 2a).
-            const commands_by_pose: bool = fleet.options.command == .pose;
+            // The judge's fleets in the training fleet's rotation boxes, not each in its one clip's: commanded by
+            // pose, a command is a place in them (dynaflow_plan.md 12.6, 2a); a tracker's targets are clamped into
+            // them as its training clamped them (robotgpu_plan.md v9's D22, Dec 19 - before it, a tracker's judge
+            // measured each clip's own).
             const judge_options: track.Fleet.Options = .{
                 .action_scale = fleet.options.action_scale,
                 .task = judge_task,
@@ -504,7 +504,7 @@ pub fn Run(comptime M: type) type {
                 .limb_stiffness = fleet.options.limb_stiffness,
                 .decide_every = fleet.options.decide_every,
                 .command = fleet.options.command,
-                .rotation_boxes = if (commands_by_pose) fleet.rotation_boxes else null,
+                .rotation_boxes = fleet.rotation_boxes,
             };
             const run: Self = .{
                 .chunk_learner = chunk_learner,
@@ -575,7 +575,7 @@ pub fn Run(comptime M: type) type {
             const root_target: f32 = if (chunk_learner.rule.root_target) 1 else 0;
             const named: [Meaning.rule_names.len]f32 = .{
                 root_target,
-                float(chunk_learner.rule.decision_steps),
+                _f32(chunk_learner.rule.decision_steps),
                 options.filter,
                 options.stiffness_filter,
                 chunk_learner.fleet.options.action_scale,
@@ -583,7 +583,7 @@ pub fn Run(comptime M: type) type {
             const numbers: []f32 = try gpa.alloc(f32, named.len + options.times_ahead.len);
             @memcpy(numbers[0..named.len], &named);
             for (numbers[named.len..], options.times_ahead) |*number, ahead| {
-                number.* = float(ahead);
+                number.* = _f32(ahead);
             }
             return numbers;
         }
@@ -655,7 +655,7 @@ pub fn Run(comptime M: type) type {
             if (mean_count != feature_count) {
                 return "its features' normaliser";
             }
-            if (chunk_learner.fleet.options.command != .pose) {
+            if (!chunk_learner.fleet.options.command.byPose()) {
                 return null;
             }
             const own_boxes: []f32 = try self.boxNumbers(gpa);
@@ -853,10 +853,10 @@ pub fn Run(comptime M: type) type {
             const neighbours: usize = coverage_neighbours;
             const coverage: ?zn.CoverageDensity =
                 zn.coverageDensity(f32, real, watched_points, width, neighbours, radii, flags) catch null;
-            const lived_count: f64 = float64(@max(lived, 1));
+            const lived_count: f64 = _f64(@max(lived, 1));
             const judged: GenerationJudgement = .{
                 .sites_given = sites_given,
-                .seconds = float(judging.result.watched_steps) * seconds_a_decision,
+                .seconds = _f32(judging.result.watched_steps) * seconds_a_decision,
                 .fell = judging.result.failures > 0,
                 .keypoints = .{
                     .relative_mm = @floatCast(relative_sum / lived_count),

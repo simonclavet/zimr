@@ -30,8 +30,8 @@ const builtin = @import("builtin");
 const zm = @import("zm");
 const turnsFromRad = zm.turnsFromRad;
 const degFromTurns = zm.degFromTurns;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const atan2Rad = zm.atan2Rad;
 const vec = zm.vec;
 const Vec = zm.Vec;
@@ -51,12 +51,15 @@ const radFromDeg = zm.radFromDeg;
 const sqrt1_2 = zm.sqrt1_2;
 const clamp = zm.clamp;
 const splat = zm.splat;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 
 /// The platform's clock, in milliseconds: `platform.current.now()` - monotonic, in nanoseconds - which every platform
 /// implements: `performance.now()` in the browser, the performance counter on Windows, the monotonic clock elsewhere.
 /// Every clock of the runtime reads it.
 fn platformMilliseconds() f64 {
-    return float64(platform.current.now()) / 1_000_000.0;
+    return _f64(platform.current.now()) / 1_000_000.0;
 }
 
 // ============================================================================
@@ -229,11 +232,11 @@ pub const core = struct {
             if (self.width_css <= 0 or self.height_css <= 0) {
                 return .{ css_x, css_y };
             }
-            const sx: f32 = float(self.width_logical) / float(self.width_css);
-            const sy: f32 = float(self.height_logical) / float(self.height_css);
+            const sx: f32 = _f32(self.width_logical) / _f32(self.width_css);
+            const sy: f32 = _f32(self.height_logical) / _f32(self.height_css);
             return .{
-                (css_x - float(self.offset_x_css)) * sx,
-                (css_y - float(self.offset_y_css)) * sy,
+                (css_x - _f32(self.offset_x_css)) * sx,
+                (css_y - _f32(self.offset_y_css)) * sy,
             };
         }
     };
@@ -312,7 +315,7 @@ pub const core = struct {
         fps: *FpsState,
     ) void {
         const fps_avg_time: f32 = 0.5;
-        const fps_step: f32 = fps_avg_time / float(FpsState.N);
+        const fps_step: f32 = fps_avg_time / _f32(FpsState.N);
 
         if (time.frameCounter == 1) {
             // First frame: reset history.
@@ -333,7 +336,7 @@ pub const core = struct {
         fps.last = tnow;
         fps.index = (fps.index + 1) % FpsState.N;
         fps.average -= fps.history[fps.index];
-        fps.history[fps.index] = ft / float(FpsState.N);
+        fps.history[fps.index] = ft / _f32(FpsState.N);
         fps.average += fps.history[fps.index];
     }
 
@@ -375,7 +378,7 @@ pub const core = struct {
         if (fps_target < 1) {
             time.target = 0;
         } else {
-            time.target = 1.0 / float64(fps_target);
+            time.target = 1.0 / _f64(fps_target);
         }
     }
 
@@ -642,7 +645,7 @@ pub const core = struct {
             rng_state = 1;
         }
         const range_u: u32 = @intCast(hi - lo + 1);
-        return lo + @as(i32, @intCast(rng_state % range_u));
+        return lo + _i32(rng_state % range_u);
     }
 
     /// Return an owned slice of `count` distinct integers chosen at random
@@ -672,7 +675,7 @@ pub const core = struct {
             hi = lo;
             lo = tmp;
         }
-        const range: usize = @as(usize, @intCast(hi - lo + 1));
+        const range: usize = @intCast(hi - lo + 1);
         const want: usize = @intCast(count);
         if (want == 0 or want > range) {
             return &.{};
@@ -685,11 +688,11 @@ pub const core = struct {
         var pool = try gpa.alloc(i32, range);
         defer gpa.free(pool);
         for (0..range) |i| {
-            pool[i] = lo + @as(i32, @intCast(i));
+            pool[i] = lo + _i32(i);
         }
 
         for (0..want) |idx| {
-            const j = idx + @as(usize, @intCast(getRandomValue(0, @intCast(range - idx - 1))));
+            const j = idx + _usize(getRandomValue(0, @intCast(range - idx - 1)));
             const tmp: i32 = pool[idx];
             pool[idx] = pool[j];
             pool[j] = tmp;
@@ -875,7 +878,7 @@ pub const core = struct {
         // Simulate 200 frames at 16ms each -> 62.5 fps target.
         var i: usize = 0;
         while (i < 200) : (i += 1) {
-            setFakeNow(float64(i + 1) * 16);
+            setFakeNow(_f64(i + 1) * 16);
             beginFrame(&t, &f);
         }
         const fps: i32 = getFPS(&f);
@@ -2125,9 +2128,9 @@ pub const input = struct {
         window: *const core.WindowState,
     ) [2]f32 {
         const m: Vec2 = state.mouse.current_position;
-        const rw: f32 = float(window.render_width);
-        const rh: f32 = float(window.render_height);
-        const sw: f32 = float(window.screen_width);
+        const rw: f32 = _f32(window.render_width);
+        const rh: f32 = _f32(window.render_height);
+        const sw: f32 = _f32(window.screen_width);
         const dpr: f32 = rw / sw;
         return .{ m[0] * dpr, rh - m[1] * dpr };
     }
@@ -3834,7 +3837,7 @@ pub const gestures = struct {
                     }
                     state.drag.distance = vec2Distance(state.touch.down_position_a, state.touch.up_position);
                     const dt: f64 = currentTime(time) - state.swipe.start_time;
-                    state.drag.intensity = if (dt > 0) state.drag.distance / @as(f32, @floatCast(dt)) else 0;
+                    state.drag.intensity = if (dt > 0) state.drag.distance / _f32(dt) else 0;
 
                     if (state.drag.intensity > force_to_swipe and state.current != @backingInt(Gesture.drag)) {
                         const drag_deg: f32 = vec2AngleDeg(state.touch.down_position_a, state.touch.up_position);
@@ -4543,8 +4546,8 @@ pub const effects = struct {
             // float precision.
             const a: i32 = core.getRandomValue(0, 65535);
             const b: i32 = core.getRandomValue(0, 255);
-            const u: u32 = (@as(u32, @intCast(a)) << 8) | @as(u32, @intCast(b));
-            return float(u) / float(1 << 24);
+            const u: u32 = (_u32(a) << 8) | _u32(b);
+            return _f32(u) / _f32(1 << 24);
         }
 
         fn browserBytes(_: ?*anyopaque, buf: []u8) void {
@@ -4592,7 +4595,7 @@ pub const effects = struct {
             }
             const range: u32 = @intCast(hi - lo + 1);
             const r = s.prng.random().int(u32);
-            return lo + @as(i32, @intCast(r % range));
+            return lo + _i32(r % range);
         }
 
         fn seededSeed(userdata: ?*anyopaque, seed: u64) void {
@@ -6019,8 +6022,8 @@ pub const camera = struct {
         height: i32,
         clip: ClipPlanes,
     ) Vec2 {
-        const w: f32 = float(width);
-        const h: f32 = float(height);
+        const w: f32 = _f32(width);
+        const h: f32 = _f32(height);
         const aspect: f32 = if (h > 0) w / h else 1.0;
 
         // Compose projection.
@@ -6104,8 +6107,8 @@ pub const camera = struct {
         height: i32,
         clip: ClipPlanes,
     ) Ray {
-        const w: f32 = float(width);
-        const h: f32 = float(height);
+        const w: f32 = _f32(width);
+        const h: f32 = _f32(height);
         const aspect: f32 = if (h > 0) w / h else 1.0;
 
         // Pixel -> NDC.  Note y is flipped (raylib convention: top-left

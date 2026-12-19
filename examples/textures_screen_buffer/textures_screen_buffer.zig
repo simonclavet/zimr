@@ -8,8 +8,9 @@ const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
+const _i32 = zm._i32;
 const c = Color;
 
 const scale_factor: i32 = 2;
@@ -43,7 +44,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     var palette: [max_colors]Color = undefined;
     for (0..max_colors) |i| {
-        const t: f32 = float(i) / float(max_colors - 1);
+        const t: f32 = _f32(i) / _f32(max_colors - 1);
         palette[i] = z.colorFromHSV(250.0 + 150.0 * (t * t), t, t);
     }
 
@@ -95,9 +96,9 @@ fn update(f: *z.Frame, s: *State) void {
             }
             s.index_buffer[i] = 0;
             const move: i32 = rng.intRangeAtMost(i32, 0, 2) - 1;
-            const new_x: i32 = @as(i32, @intCast(xx)) + move;
-            if (new_x > 0 and new_x < @as(i32, @intCast(w))) {
-                const iabove: usize = @intCast(@as(i32, @intCast(i)) - @as(i32, @intCast(w)) + move);
+            const new_x: i32 = _i32(xx) + move;
+            if (new_x > 0 and new_x < _i32(w)) {
+                const iabove: usize = @intCast(_i32(i) - _i32(w) + move);
                 const decay: u8 = @intCast(rng.intRangeAtMost(i32, 0, 3));
                 ci -= if (decay < ci) decay else ci;
                 s.index_buffer[iabove] = ci;

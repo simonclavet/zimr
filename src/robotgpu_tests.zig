@@ -26,12 +26,14 @@ const sliceAsBytes = std.mem.sliceAsBytes;
 const sortSlice = std.mem.sort;
 const vec = zm.vec;
 const Vec = zm.Vec;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const DefaultPrng = Random.DefaultPrng;
 const pi = zm.pi;
 const sinTurns = zm.sinTurns;
 const length3 = zm.length3;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
 
 const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
 const geno_xml: []const u8 = @embedFile("tests/fixtures/robot/geno.xml");
@@ -843,7 +845,7 @@ test "robotgpu: the twin, run directly - clear_overflow clears every world's wor
 /// One coordinate of world `world`'s test pose: the reference pose moved by an amount that differs per coordinate and
 /// per world, so every world is posed differently and every joint turned.
 fn testCoordinate(model: *const robot.Model, world: u32, coordinate: u32) f32 {
-    const turn: f32 = 0.05 * float(coordinate % 7 + 1) * float(world + 1);
+    const turn: f32 = 0.05 * _f32(coordinate % 7 + 1) * _f32(world + 1);
     return model.reference_joint_positions[coordinate] + turn;
 }
 
@@ -942,7 +944,7 @@ test "robotgpu: kinematics on the twin poses every body, geom and site as robot.
 /// and grows with the world - and is large enough, for some, that a control range clamps it.
 fn testControl(world: u32, actuator: u32) f32 {
     const world_factor: f32 = @floatFromInt(world % 5 + 1);
-    const actuator_factor: f32 = @floatFromInt(@as(i32, @intCast(actuator % 7)) - 3);
+    const actuator_factor: f32 = @floatFromInt(_i32(actuator % 7) - 3);
     return 0.4 * actuator_factor * world_factor;
 }
 
@@ -1308,13 +1310,13 @@ fn testClipPoses(gpa: Allocator, model: *const robot.Model, frame_count: u32) ![
     const velocity: []f32 = try gpa.alloc(f32, model.dof_count);
     defer gpa.free(velocity);
     for (velocity, 0..) |*rate, dof| {
-        const dof_factor: f32 = @floatFromInt(@as(i32, @intCast(dof % 7)) - 3);
+        const dof_factor: f32 = @floatFromInt(_i32(dof % 7) - 3);
         rate.* = 0.3 * dof_factor;
     }
     for (0..frame_count) |frame| {
         const pose: []f32 = poses[frame * coordinate_count ..][0..coordinate_count];
         @memcpy(pose, model.reference_joint_positions);
-        const elapsed: f32 = 0.1 * float(frame);
+        const elapsed: f32 = 0.1 * _f32(frame);
         robot.integratePos(model, pose, velocity, elapsed);
     }
     return poses;
@@ -1348,7 +1350,7 @@ fn expectTwinReferenceTargets(gpa: Allocator, model: *const robot.Model) !u32 {
         const world_actions: []f32 = actions[world * action_count ..][0..action_count];
         for (world_actions, 0..) |*action, index| {
             // In [-1, 1], as a squashed policy's, different in every world and number.
-            const phase: f32 = 1.7 * float(index + 1) + float(world);
+            const phase: f32 = 1.7 * _f32(index + 1) + _f32(world);
             action.* = @sin(phase);
             state.actions.store(world, @intCast(index), action.*);
         }
@@ -1486,7 +1488,7 @@ test "robotgpu: a limb's stiffness of zero is the servo without it, to the bit; 
     defer data.deinit();
     @memcpy(data.joint_positions, model.reference_joint_positions);
     for (data.joint_velocities, 0..) |*rate, dof| {
-        rate.* = 0.1 * float(dof % 5);
+        rate.* = 0.1 * _f32(dof % 5);
     }
     robot.forward(model, &data);
     const targets: []f32 = try gpa.alloc(f32, model.coordinate_count);
@@ -1495,7 +1497,7 @@ test "robotgpu: a limb's stiffness of zero is the servo without it, to the bit; 
     const offsets: []f32 = try gpa.alloc(f32, model.dof_count);
     defer gpa.free(offsets);
     for (offsets, 0..) |*offset, dof| {
-        offset.* = if (dof < robot.rootDofCount(model)) 0 else 0.05 * float(@as(i32, @intCast(dof % 7)) - 3);
+        offset.* = if (dof < robot.rootDofCount(model)) 0 else 0.05 * _f32(_i32(dof % 7) - 3);
     }
     robot.integratePos(model, targets, offsets, 1.0);
     const limb_of_dof: []u32 = try gpa.alloc(u32, model.dof_count);
@@ -1571,7 +1573,7 @@ test "robotgpu: the twin's action filter is robot.zig's, bit for bit - three phy
     @memset(applied, 0);
     const state: robotgpu.WorldStateLayout = twin.layout.world_f;
     for (asked, 0..) |*action, number| {
-        const phase: f32 = 0.9 * float(number + 1);
+        const phase: f32 = 0.9 * _f32(number + 1);
         action.* = @sin(phase);
         const world: u32 = @intCast(number / action_count);
         state.actions.store(world, @intCast(number % action_count), action.*);
@@ -1659,7 +1661,7 @@ fn expectTwinServo(
     const stiffness: []f32 = try gpa.alloc(f32, world_count * model.limb_count);
     defer gpa.free(stiffness);
     for (stiffness, 0..) |*limb_stiffness_number, number| {
-        const phase: f32 = 1.3 * float(number + 1);
+        const phase: f32 = 1.3 * _f32(number + 1);
         limb_stiffness_number.* = @sin(phase);
         const world: u32 = @intCast(number / model.limb_count);
         const limb: u32 = @intCast(number % model.limb_count);
@@ -1688,12 +1690,12 @@ fn expectTwinServo(
     while (world < world_count) : (world += 1) {
         const world_factor: f32 = @floatFromInt(world + 1);
         for (targets, model.reference_joint_positions, 0..) |*target, reference, coordinate| {
-            const coordinate_factor: f32 = @floatFromInt(@as(i32, @intCast(coordinate % 5)) - 2);
+            const coordinate_factor: f32 = @floatFromInt(_i32(coordinate % 5) - 2);
             target.* = reference + 0.05 * coordinate_factor * world_factor;
             state.servo_targets.store(world, @intCast(coordinate), target.*);
         }
         for (target_velocities, 0..) |*target_velocity, dof| {
-            const dof_factor: f32 = @floatFromInt(@as(i32, @intCast(dof % 3)) - 1);
+            const dof_factor: f32 = @floatFromInt(_i32(dof % 3) - 1);
             target_velocity.* = 0.1 * dof_factor * world_factor;
             state.servo_target_velocities.store(world, @intCast(dof), target_velocity.*);
         }
@@ -1703,11 +1705,11 @@ fn expectTwinServo(
     while (world < world_count) : (world += 1) {
         const world_factor: f32 = @floatFromInt(world + 1);
         for (targets, model.reference_joint_positions, 0..) |*target, reference, coordinate| {
-            const coordinate_factor: f32 = @floatFromInt(@as(i32, @intCast(coordinate % 5)) - 2);
+            const coordinate_factor: f32 = @floatFromInt(_i32(coordinate % 5) - 2);
             target.* = reference + 0.05 * coordinate_factor * world_factor;
         }
         for (target_velocities, 0..) |*target_velocity, dof| {
-            const dof_factor: f32 = @floatFromInt(@as(i32, @intCast(dof % 3)) - 1);
+            const dof_factor: f32 = @floatFromInt(_i32(dof % 3) - 1);
             target_velocity.* = 0.1 * dof_factor * world_factor;
         }
         giveRobotWorldInputs(model, &data, world);
@@ -2508,7 +2510,7 @@ fn expectTwinPoseCommandTargets(
         const world_commands: []f32 = commands[world * action_count ..][0..action_count];
         for (world_commands, 0..) |*command, index| {
             // In [-1.4, 1.4]: a share of every world's numbers past a box's corner or a limit.
-            const phase: f32 = 1.3 * float(index + 1) + 0.7 * float(world);
+            const phase: f32 = 1.3 * _f32(index + 1) + 0.7 * _f32(world);
             command.* = 1.4 * @sin(phase);
             state.actions.store(world, @intCast(index), command.*);
         }
@@ -2559,12 +2561,12 @@ fn swingingClipPoses(gpa: Allocator, model: *const robot.Model, frame_count: u32
     const root_dofs: usize = robot.rootDofCount(model);
     const frame_seconds: f32 = model.opt.timestep;
     for (0..frame_count) |frame| {
-        const seconds: f32 = frame_seconds * float(frame);
+        const seconds: f32 = frame_seconds * _f32(frame);
         @memset(offsets, 0);
         for (offsets[root_dofs..], 0..) |*offset, number| {
-            const amplitude: f32 = 0.2 + 0.15 * float(number % 3);
-            const turns_a_second: f32 = 0.33 + 0.4 * float(number % 4);
-            const phase_turns: f32 = 0.11 * float(number);
+            const amplitude: f32 = 0.2 + 0.15 * _f32(number % 3);
+            const turns_a_second: f32 = 0.33 + 0.4 * _f32(number % 4);
+            const phase_turns: f32 = 0.11 * _f32(number);
             offset.* = amplitude * sinTurns(turns_a_second * seconds + phase_turns);
         }
         const pose: []f32 = poses[frame * coordinate_count ..][0..coordinate_count];
@@ -2657,10 +2659,10 @@ fn expectTwinPoseRecords(gpa: Allocator, model: *const robot.Model) !void {
     defer gpa.free(choices);
     var number: u32 = 0;
     while (number < action_count) : (number += 1) {
-        const phase_turns: f32 = 0.21 * float(number + 1);
+        const phase_turns: f32 = 0.21 * _f32(number + 1);
         const pose_choice: f32 = 0.8 * sinTurns(phase_turns);
         const tracker_choice: f32 = 0.5 * sinTurns(phase_turns + 0.1);
-        const tracker_before: f32 = 0.2 * sinTurns(0.13 * float(number + 1));
+        const tracker_before: f32 = 0.2 * sinTurns(0.13 * _f32(number + 1));
         choices[number] = pose_choice;
         state.chosen_actions.store(0, number, pose_choice);
         var tracker: u32 = 1;
@@ -2704,7 +2706,7 @@ fn expectTwinPoseRecords(gpa: Allocator, model: *const robot.Model) !void {
     Twin.run("aim_pose_commands", joint_invocations);
     Twin.run("record_rows", world_count);
     const command_numbers: u32 = twin.counts.record_pose_command_numbers;
-    try expectEqual(@as(u32, @intCast(joint_numbers)), command_numbers);
+    try expectEqual(_u32(joint_numbers), command_numbers);
     var aims_moved_by_noise: u32 = 0;
     var command_number: u32 = 0;
     while (command_number < command_numbers) : (command_number += 1) {
@@ -2830,7 +2832,7 @@ fn expectTwinLaneTeacher(gpa: Allocator, model: *const robot.Model) !void {
     var number: u32 = 0;
     while (number < action_count) : (number += 1) {
         const is_joint: bool = number < joint_numbers;
-        const moved: f32 = 0.1 * sinTurns(0.17 * float(number + 1));
+        const moved: f32 = 0.1 * sinTurns(0.17 * _f32(number + 1));
         const command_before: f32 = if (is_joint) start_commands[number] + moved else 0.3 + moved;
         state.actions.store(0, number, command_before);
         state.applied_actions.store(0, number, command_before);
@@ -2843,7 +2845,7 @@ fn expectTwinLaneTeacher(gpa: Allocator, model: *const robot.Model) !void {
     options.setLaneActionHold(hold);
     number = 0;
     while (number < action_count) : (number += 1) {
-        state.actions.store(1, number, 0.9 * sinTurns(0.11 * float(number + 1)));
+        state.actions.store(1, number, 0.9 * sinTurns(0.11 * _f32(number + 1)));
     }
     Twin.run("tracker_actions", world_count);
     var offsets_not_zero: u32 = 0;
@@ -2869,7 +2871,7 @@ fn expectTwinLaneTeacher(gpa: Allocator, model: *const robot.Model) !void {
     defer gpa.free(student_actions);
     number = 0;
     while (number < action_count) : (number += 1) {
-        const phase_turns: f32 = 0.21 * float(number + 1);
+        const phase_turns: f32 = 0.21 * _f32(number + 1);
         policy_choices[number] = 0.5 * sinTurns(phase_turns + 0.1);
         student_actions[number] = 0.7 * sinTurns(phase_turns + 0.4);
         world = 0;
@@ -3019,15 +3021,15 @@ const LandingGaps = struct {
     }
 
     fn meanBody(gaps: LandingGaps) f64 {
-        return gaps.body_sum / float64(gaps.count);
+        return gaps.body_sum / _f64(gaps.count);
     }
 
     fn meanJoint(gaps: LandingGaps) f64 {
-        return gaps.joint_sum / float64(gaps.count);
+        return gaps.joint_sum / _f64(gaps.count);
     }
 
     fn meanVelocity(gaps: LandingGaps) f64 {
-        return gaps.velocity_sum / float64(gaps.count);
+        return gaps.velocity_sum / _f64(gaps.count);
     }
 };
 
@@ -3119,7 +3121,7 @@ const TrackerDecisions = struct {
     fn next(decisions: *TrackerDecisions, decision: u32) []const f32 {
         const random: Random = decisions.random.random();
         for (decisions.given, 0..) |*given_number, index| {
-            const phase: f32 = 0.9 * float(index) + 0.35 * float(decision);
+            const phase: f32 = 0.9 * _f32(index) + 0.35 * _f32(decision);
             const raw: f32 = 0.4 * @sin(phase) + sigma * random.floatNorm(f32);
             given_number.* = robot.filteredActionNumber(filter_share, raw, given_number.*);
         }
@@ -3381,7 +3383,7 @@ const StepBackwardInputs = struct {
         const dof_count: usize = model.dof_count;
         const numbers: []f32 = try gpa.alloc(f32, array_count * dof_count);
         for (numbers, 0..) |*number, index| {
-            const phase: f32 = 0.37 * float(index + 1) + 1.3 * float(world);
+            const phase: f32 = 0.37 * _f32(index + 1) + 1.3 * _f32(world);
             number.* = 2.0 * @sin(phase);
         }
         const inputs: StepBackwardInputs = .{
@@ -3522,7 +3524,7 @@ test "robotgpu: the step's backward sections on the twin are robot.zig's, bit fo
 
 /// A WORLD's LAMBDA FOR A CHECK of the step's backward: a number a dof from a sine, different in every world and dof.
 fn testMultiplier(world: u32, dof: u32) f32 {
-    const phase: f32 = 0.53 * float(dof + 1) + 1.7 * float(world);
+    const phase: f32 = 0.53 * _f32(dof + 1) + 1.7 * _f32(world);
     return 2.0 * @sin(phase);
 }
 
@@ -3678,7 +3680,7 @@ test "robotgpu: the floor's rows backwards on the twin are robot.zig's, bit for 
 
 /// A NUMBER FOR A CHECK of the tree's backward, from a sine - different in every world, item, lane and array (`salt`).
 fn testTreeNumber(world: u32, item: usize, lane: u32, salt: f32) f32 {
-    const phase: f32 = 0.41 * float(item + 1) + 0.29 * float(lane + 1) + 1.3 * float(world) + salt;
+    const phase: f32 = 0.41 * _f32(item + 1) + 0.29 * _f32(lane + 1) + 1.3 * _f32(world) + salt;
     return @sin(phase);
 }
 
@@ -3915,7 +3917,7 @@ fn servoTargetFor(
     @memcpy(out_target, data.joint_positions);
     const root_dofs: usize = robot.rootDofCount(model);
     for (displacement, 0..) |*number, dof| {
-        const phase: f32 = 0.61 * float(dof + 1) + 2.1 * float(world);
+        const phase: f32 = 0.61 * _f32(dof + 1) + 2.1 * _f32(world);
         number.* = if (dof < root_dofs) 0 else 0.1 * @sin(phase);
     }
     robot.integratePos(model, out_target, displacement, 1.0);

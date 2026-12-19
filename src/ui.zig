@@ -56,10 +56,13 @@ const parseInt = std.fmt.parseInt;
 const parseFloat = std.fmt.parseFloat;
 const zm = @import("zm");
 const turnsFromRad = zm.turnsFromRad;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const radFromDeg = zm.radFromDeg;
 const log10 = zm.log10;
 const pow = zm.pow;
+const _i32 = zm._i32;
+const _i64 = zm._i64;
+const _u32 = zm._u32;
 pub const FrameArena = @import("frame_arena.zig").FrameArena;
 /// Ceiling for the UI per-frame arena: well above one honest frame of draw
 /// payload, far below the wasm ~2GB wall. Trips FrameArena if the per-frame
@@ -81,7 +84,7 @@ const atan2Rad = zm.atan2Rad;
 /// itself assigned as `@max(0, content - viewport)`, so it can never be below zero - if that
 /// ever stops being true, these clamps change meaning silently.
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const floori = zm.floori;
 const isFinite = zm.isFinite;
 const pi = zm.pi;
@@ -554,7 +557,7 @@ pub inline fn multiplyAlpha(col: ColorU32, mul: f32) ColorU32 {
         return col;
     }
     const a: u32 = (col >> 24) & 0xFF;
-    const a_f: f32 = float(a);
+    const a_f: f32 = _f32(a);
     const a_new: u32 = @round(clamp(a_f * mul, 0, 255));
     return (col & 0x00FFFFFF) | (a_new << 24);
 }
@@ -3026,10 +3029,10 @@ pub const DrawList = struct {
         const n_points: usize = @intCast(seg_count + 1);
         const points: []Vec2 = alloc.alloc(Vec2, n_points) catch return;
         defer alloc.free(points);
-        const step: f32 = (a1 - a0) / float(seg_count);
+        const step: f32 = (a1 - a0) / _f32(seg_count);
         var i: usize = 0;
         while (i < n_points) : (i += 1) {
-            const a: f32 = a0 + step * float(i);
+            const a: f32 = a0 + step * _f32(i);
             points[i] = .{
                 center[0] + radius * @cos(a),
                 center[1] + radius * @sin(a),
@@ -3066,7 +3069,7 @@ pub const DrawList = struct {
         if (seg_count < 1) {
             return;
         }
-        const step: f32 = (a1 - a0) / float(seg_count);
+        const step: f32 = (a1 - a0) / _f32(seg_count);
         // Triangle-fan: each adjacent pair of perimeter points
         // forms a triangle with the center. No allocation needed
         // - point pairs are computed on the fly.
@@ -3076,7 +3079,7 @@ pub const DrawList = struct {
             center[1] + radius * @sin(a0),
         };
         while (i < seg_count) : (i += 1) {
-            const a_next: f32 = a0 + step * float(i + 1);
+            const a_next: f32 = a0 + step * _f32(i + 1);
             const next: Vec2 = .{
                 center[0] + radius * @cos(a_next),
                 center[1] + radius * @sin(a_next),
@@ -3367,7 +3370,7 @@ pub const DrawList = struct {
             return max_segments;
         }
         const n: f32 = pi / denom;
-        if (!isFinite(n) or n >= float(max_segments)) {
+        if (!isFinite(n) or n >= _f32(max_segments)) {
             return max_segments;
         }
         const rounded: u32 = @ceil(n);
@@ -3383,7 +3386,7 @@ pub const DrawList = struct {
     fn autoArcSegments(radius: f32, arc_angle: f32) u32 {
         const full: u32 = autoCircleSegments(radius);
         const frac: f32 = @abs(arc_angle) / (2.0 * pi);
-        const scaled: f32 = float(full) * frac;
+        const scaled: f32 = _f32(full) * frac;
         const rounded: u32 = @ceil(scaled);
         return @max(rounded, 1);
     }
@@ -8624,7 +8627,7 @@ fn closeWindow(ctx: *UiContext, w: *Window) void {
     // explicit size, a smaller font, or a scroll region they
     // forgot.
     if (!w.user_resized) {
-        const canvas_h_f: f32 = float(ctx.canvas_h);
+        const canvas_h_f: f32 = _f32(ctx.canvas_h);
         const placed_by_app: bool = !w.user_moved;
         const runs_below_canvas: bool = placed_by_app and w.pos[1] + w.size[1] > canvas_h_f;
         const overhang_lasts: bool = runs_below_canvas and w.overhang_height == w.size[1];
@@ -9138,10 +9141,10 @@ fn renderWindowChrome(ctx: *UiContext, w: *Window) void {
         if (md) {
             const pos_before_drag: Vec2 = w.pos;
             w.pos[0] = mp[0] - ctx.active_id_press_x;
-            w.pos[1] = mp[1] - @as(f32, @floatCast(ctx.active_id_press_value));
+            w.pos[1] = mp[1] - _f32(ctx.active_id_press_value);
             // Clamp to canvas so the title bar can't disappear off-screen.
-            const cw: f32 = float(ctx.canvas_w);
-            const ch: f32 = float(ctx.canvas_h);
+            const cw: f32 = _f32(ctx.canvas_w);
+            const ch: f32 = _f32(ctx.canvas_h);
             w.pos[0] = @max(w.pos[0], -w.size[0] + 32);
             w.pos[0] = @min(w.pos[0], cw - 32);
             w.pos[1] = @max(w.pos[1], 0);
@@ -9244,7 +9247,7 @@ fn renderWindowChrome(ctx: *UiContext, w: *Window) void {
     if (!w.flags.no_resize and ctx.active_id == resize_id) {
         if (md) {
             const new_w: f32 = mp[0] - w.pos[0] - ctx.active_id_press_x;
-            const new_h: f32 = mp[1] - w.pos[1] - @as(f32, @floatCast(ctx.active_id_press_value));
+            const new_h: f32 = mp[1] - w.pos[1] - _f32(ctx.active_id_press_value);
             w.size[0] = @max(new_w, min_size[0]);
             w.size[1] = @max(new_h, min_size[1]);
             w.user_resized = true; // disables future auto-fit grow
@@ -10912,10 +10915,10 @@ fn colorEditColor(
     // Convert to [4]f32, edit, convert back. Lossy at +/-1/255 per
     // channel, fine for a color picker.
     var f4: [4]f32 = .{
-        float(value.r) / 255.0,
-        float(value.g) / 255.0,
-        float(value.b) / 255.0,
-        float(value.a) / 255.0,
+        _f32(value.r) / 255.0,
+        _f32(value.g) / 255.0,
+        _f32(value.b) / 255.0,
+        _f32(value.a) / 255.0,
     };
     const changed: bool = colorEditNFloat(ctx, label, &f4, 4, opts);
     if (changed) {
@@ -11026,14 +11029,14 @@ fn drawHueStrip(
     rect: Rectangle,
     segments: u32,
 ) void {
-    const seg_w: f32 = rect.width / float(segments);
+    const seg_w: f32 = rect.width / _f32(segments);
     var i: u32 = 0;
     while (i < segments) : (i += 1) {
-        const h: f32 = float(i) / float(segments);
+        const h: f32 = _f32(i) / _f32(segments);
         const rgb: [3]f32 = hsvToRgb3(h, 1, 1);
         const col: ColorU32 = packF(rgb[0], rgb[1], rgb[2], 1);
         dl.addRectFilled(alloc, .{
-            .x = rect.x + float(i) * seg_w,
+            .x = rect.x + _f32(i) * seg_w,
             .y = rect.y,
             .width = seg_w + 1,
             .height = rect.height,
@@ -11051,17 +11054,17 @@ fn drawSvBox(
     h: f32,
     slabs: u32,
 ) void {
-    const slab_h: f32 = rect.height / float(slabs);
+    const slab_h: f32 = rect.height / _f32(slabs);
     var i: u32 = 0;
     while (i < slabs) : (i += 1) {
-        const v: f32 = 1.0 - (float(i) / float(slabs - 1));
+        const v: f32 = 1.0 - (_f32(i) / _f32(slabs - 1));
         const rgb_left: [3]f32 = hsvToRgb3(h, 0, v);
         const rgb_right: [3]f32 = hsvToRgb3(h, 1, v);
         const c_l: ColorU32 = packF(rgb_left[0], rgb_left[1], rgb_left[2], 1);
         const c_r: ColorU32 = packF(rgb_right[0], rgb_right[1], rgb_right[2], 1);
         dl.addRectFilledMultiColor(alloc, .{
             .x = rect.x,
-            .y = rect.y + float(i) * slab_h,
+            .y = rect.y + _f32(i) * slab_h,
             .width = rect.width,
             .height = slab_h + 1,
         }, c_l, c_r, c_r, c_l);
@@ -11163,12 +11166,12 @@ fn drawHueRing(
     inner_r: f32,
     segments: u32,
 ) void {
-    const da: f32 = tau / float(segments);
+    const da: f32 = tau / _f32(segments);
     var i: u32 = 0;
     while (i < segments) : (i += 1) {
-        const a0: f32 = float(i) * da;
+        const a0: f32 = _f32(i) * da;
         const a1: f32 = a0 + da;
-        const h_mid: f32 = (float(i) + 0.5) / float(segments);
+        const h_mid: f32 = (_f32(i) + 0.5) / _f32(segments);
         const rgb: [3]f32 = hsvToRgb3(h_mid, 1, 1);
         const col: ColorU32 = packF(rgb[0], rgb[1], rgb[2], 1);
         // Two triangles per wedge: outer-a0 / outer-a1 / inner-a0 +
@@ -11442,10 +11445,10 @@ fn colorPickerColor(
     value: *Color,
     opts: ColorPickerOpts,
 ) bool {
-    var r: f32 = float(value.r) / 255.0;
-    var g: f32 = float(value.g) / 255.0;
-    var b: f32 = float(value.b) / 255.0;
-    var a: f32 = float(value.a) / 255.0;
+    var r: f32 = _f32(value.r) / 255.0;
+    var g: f32 = _f32(value.g) / 255.0;
+    var b: f32 = _f32(value.b) / 255.0;
+    var a: f32 = _f32(value.a) / 255.0;
     const changed: bool = colorPickerImpl(ctx, label, &r, &g, &b, if (opts.alpha) &a else null, opts);
     if (changed) {
         value.r = @trunc(clamp(r * 255.0, 0, 255));
@@ -12478,7 +12481,7 @@ fn endTableImpl(ctx: *UiContext) void {
         const last_row_bottom: f32 = ts.row_y + ts.row_max_h;
         // Paint the final row's background - same lazy-paint
         // pattern as `tableNextRow` does for previous rows.
-        drawTableRowBg(ctx, ts, ts.row_y, ts.row_max_h, @as(u32, @intCast(ts.cur_row)));
+        drawTableRowBg(ctx, ts, ts.row_y, ts.row_max_h, _u32(ts.cur_row));
         // P8.1: flush any per-cell bg overrides for the final row.
         // Same z-order as in tableNextRow - cell bgs paint OVER
         // row bg, UNDER cell content (channel 1).
@@ -12802,7 +12805,7 @@ fn tableNextColumnImpl(ctx: *UiContext) bool {
     }
 
     ts.cur_col += 1;
-    if (ts.cur_col >= @as(i32, @intCast(ts.n_columns))) {
+    if (ts.cur_col >= _i32(ts.n_columns)) {
         return false;
     }
 
@@ -13499,8 +13502,8 @@ fn scrollComboList(
     const is_over_list: bool = pointInRect(mouse_position, dropdown_rect);
     const wheel_rows: f32 = @round(ctx.input.mouse_wheel_y);
     if (is_over_list and wheel_rows != 0) {
-        const scrolled_first: f32 = float(ctx.combo_first_item) - wheel_rows;
-        ctx.combo_first_item = @trunc(clamp(scrolled_first, 0, float(last_first_item)));
+        const scrolled_first: f32 = _f32(ctx.combo_first_item) - wheel_rows;
+        ctx.combo_first_item = @trunc(clamp(scrolled_first, 0, _f32(last_first_item)));
     }
     if (ctx.input.mouse_left_clicked and is_over_list) {
         ctx.combo_press_y = mouse_position[1];
@@ -13513,8 +13516,8 @@ fn scrollComboList(
         ctx.combo_has_dragged = true;
     }
     if (ctx.input.mouse_left_down and ctx.combo_has_dragged) {
-        const dragged_first: f32 = float(ctx.combo_press_first_item) + @round(moved_rows);
-        ctx.combo_first_item = @trunc(clamp(dragged_first, 0, float(last_first_item)));
+        const dragged_first: f32 = _f32(ctx.combo_press_first_item) + @round(moved_rows);
+        ctx.combo_first_item = @trunc(clamp(dragged_first, 0, _f32(last_first_item)));
     }
     if (ctx.input.mouse_left_released) {
         ctx.combo_press_y = null;
@@ -13548,8 +13551,8 @@ fn drawComboScrollBar(
     };
     const bar_width: f32 = @max(3, 0.25 * ctx.style.frame_padding[0]);
     const track_height: f32 = list_rect.height;
-    const thumb_height: f32 = track_height * float(visible_count) / float(item_count);
-    const thumb_top: f32 = track_height * float(ctx.combo_first_item) / float(item_count);
+    const thumb_height: f32 = track_height * _f32(visible_count) / _f32(item_count);
+    const thumb_top: f32 = track_height * _f32(ctx.combo_first_item) / _f32(item_count);
     const thumb: Rectangle = .{
         .x = list_rect.x + list_rect.width - bar_width,
         .y = list_rect.y + thumb_top,
@@ -13573,8 +13576,8 @@ fn comboImpl(
     const row_h: f32 = ctx.style.font_size + 2 * padding[1];
     const arrow_size: f32 = ctx.style.font_size;
     // An open list's row: as tall as its item's lines (`ComboOpts.lines_per_item`), the gap between lines included.
-    const item_line_count: f32 = float(@max(1, opts.lines_per_item));
-    const line_gap: f32 = float(ctx.style.line_spacing);
+    const item_line_count: f32 = _f32(@max(1, opts.lines_per_item));
+    const line_gap: f32 = _f32(ctx.style.line_spacing);
     const item_row_h: f32 = item_line_count * ctx.style.font_size + (item_line_count - 1) * line_gap + 2 * padding[1];
 
     const visible_label: []const u8 = visibleLabelPart(label);
@@ -13629,7 +13632,7 @@ fn comboImpl(
     drawRectFilled(ctx, closed_box, Color.toWire(closed_bg));
 
     // Current item label inside the box (left-aligned, padded).
-    const have_valid_index = current_index.* >= 0 and current_index.* < @as(i32, @intCast(items.len));
+    const have_valid_index = current_index.* >= 0 and current_index.* < _i32(items.len);
     if (have_valid_index) {
         drawTextAtS(
             ctx,
@@ -13683,7 +13686,7 @@ fn comboImpl(
 
     if (is_open and items.len > 0) {
         const dropdown_top: f32 = closed_box.y + closed_box.height;
-        const dropdown_height: f32 = float(visible_count) * item_row_h;
+        const dropdown_height: f32 = _f32(visible_count) * item_row_h;
         const dropdown_rect = Rectangle{
             .x = closed_box.x,
             .y = dropdown_top,
@@ -13707,7 +13710,7 @@ fn comboImpl(
             if (is_scrolling_list) {
                 break;
             }
-            const item_y: f32 = dropdown_top + float(i) * item_row_h;
+            const item_y: f32 = dropdown_top + _f32(i) * item_row_h;
             const item_rect = Rectangle{ .x = closed_box.x, .y = item_y, .width = list_w, .height = item_row_h };
             if (pointInRect(ctx.input.mouse_pos, item_rect) and ctx.input.mouse_left_clicked) {
                 current_index.* = @intCast(i);
@@ -13749,10 +13752,10 @@ fn comboImpl(
 
         for (items[first_item..][0..visible_count], first_item..) |item, i| {
             const row_index: usize = i - first_item;
-            const item_y: f32 = dropdown_top + float(row_index) * item_row_h;
+            const item_y: f32 = dropdown_top + _f32(row_index) * item_row_h;
             const item_rect = Rectangle{ .x = closed_box.x, .y = item_y, .width = list_w, .height = item_row_h };
             const item_hovered: bool = itemHoverable(ctx, item_rect);
-            const is_selected = current_index.* == @as(i32, @intCast(i));
+            const is_selected = current_index.* == _i32(i);
 
             if (item_hovered or is_selected) {
                 const item_bg: Color = if (item_hovered)
@@ -13776,7 +13779,7 @@ fn comboImpl(
             .x = closed_box.x,
             .y = closed_box.y + closed_box.height,
             .width = list_w,
-            .height = float(visible_count) * item_row_h,
+            .height = _f32(visible_count) * item_row_h,
         };
         drawComboScrollBar(ctx, list_rect, visible_count, items.len);
     }
@@ -14333,7 +14336,7 @@ fn openMainMenuBar(ctx: *UiContext) bool {
         ctx.main_menu_bar_win = bar;
     }
     const bar: *Window = ctx.main_menu_bar_win.?;
-    const cw: f32 = float(ctx.canvas_w);
+    const cw: f32 = _f32(ctx.canvas_w);
     bar.pos = .{ 0, 0 };
     bar.size = .{ cw, ctx.style.menu_bar_height };
     bar.last_frame_active = ctx.frame_count;
@@ -14941,7 +14944,7 @@ fn listBoxImpl(
 
     var changed: bool = false;
     var i: i32 = 0;
-    while (i < @as(i32, @intCast(items.len))) : (i += 1) {
+    while (i < _i32(items.len)) : (i += 1) {
         const idx: usize = @intCast(i);
         const sel: bool = current.* == i;
         if (ui.selectable(items[idx], sel, .{})) {
@@ -15068,7 +15071,7 @@ fn vSliderScalar(
     const cur_f64: f64 = scalarToF64(T, value.*);
     const range: f64 = opts.max - opts.min;
     const t_cur: f64 = if (range == 0) 0 else (cur_f64 - opts.min) / range;
-    const fill_h: f32 = bar_h * @as(f32, @floatCast(t_cur));
+    const fill_h: f32 = bar_h * _f32(t_cur);
     const grab_col: Color = if (is_active)
         ctx.style.button_active
     else if (ptr_in_bar)
@@ -15430,10 +15433,10 @@ fn colorButtonDispatch(
         rgba_f = .{ value[0], value[1], value[2], value[3] };
     } else if (Child == Color) {
         rgba_f = .{
-            float(value.r) / 255.0,
-            float(value.g) / 255.0,
-            float(value.b) / 255.0,
-            float(value.a) / 255.0,
+            _f32(value.r) / 255.0,
+            _f32(value.g) / 255.0,
+            _f32(value.b) / 255.0,
+            _f32(value.a) / 255.0,
         };
     } else {
         @compileError("ui.colorButton: child must be [3]f32, [4]f32, or Color, got " ++ @typeName(Child));
@@ -15966,7 +15969,7 @@ pub const Clipper = struct {
             .not_started => {
                 if (self.visible_start >= self.visible_end) {
                     // Nothing visible - advance to total content height and finish.
-                    const total_h: f32 = self.item_height * float(self.item_count);
+                    const total_h: f32 = self.item_height * _f32(self.item_count);
                     w.layout.cursor_pos[1] += total_h;
                     if (w.layout.cursor_pos[1] > w.layout.cursor_max[1]) {
                         w.layout.cursor_max[1] = w.layout.cursor_pos[1];
@@ -15975,7 +15978,7 @@ pub const Clipper = struct {
                     return null;
                 }
                 // Advance cursor down to where the first visible row should sit.
-                const skip_pixels: f32 = self.item_height * float(self.visible_start);
+                const skip_pixels: f32 = self.item_height * _f32(self.visible_start);
                 w.layout.cursor_pos[1] += skip_pixels;
                 self.state = .stepped;
                 return Range{ .start = self.visible_start, .end = self.visible_end };
@@ -15986,7 +15989,7 @@ pub const Clipper = struct {
                 // Advance past the remaining rows so the window's
                 // total content extent reflects all `item_count` rows.
                 const remaining: usize = self.item_count - self.visible_end;
-                const remaining_h: f32 = self.item_height * float(remaining);
+                const remaining_h: f32 = self.item_height * _f32(remaining);
                 w.layout.cursor_pos[1] += remaining_h;
                 if (w.layout.cursor_pos[1] > w.layout.cursor_max[1]) {
                     w.layout.cursor_max[1] = w.layout.cursor_pos[1];
@@ -18682,7 +18685,7 @@ pub const Ui = struct {
             // A few horizontal grid lines - three rows.
             var i: u32 = 1;
             while (i < 4) : (i += 1) {
-                const fy: f32 = (float(i) / 4.0) * rect.height;
+                const fy: f32 = (_f32(i) / 4.0) * rect.height;
                 dl.addLine(
                     .{ 0, fy },
                     .{ rect.width, fy },
@@ -18698,7 +18701,7 @@ pub const Ui = struct {
             const safe_span: f32 = if (span > 1e-6) span else 1;
             const points: []Vec2 = self.ctx.frame_arena.allocator().alloc(Vec2, ys.len) catch return r_pressed;
             for (ys, 0..) |y, k| {
-                const fx: f32 = (float(k) / float(ys.len - 1)) * rect.width;
+                const fx: f32 = (_f32(k) / _f32(ys.len - 1)) * rect.width;
                 const fy: f32 = rect.height - ((y - cur_min) / safe_span) * rect.height;
                 points[k] = .{ fx, fy };
             }
@@ -23457,14 +23460,14 @@ fn multilineMouseFrameForTest(
         }
         break :blk range;
     };
-    const line_height: f32 = ctx.style.font_size + float(ctx.style.line_spacing);
+    const line_height: f32 = ctx.style.font_size + _f32(ctx.style.line_spacing);
     const content_corner: Vec2 = .{ 10 + ctx.style.frame_padding[0], 10 + ctx.style.frame_padding[1] };
     const line_text: []const u8 = text_bytes[line_range.start .. line_range.start + offset];
     ctx.input = .{};
     ctx.mouse_wheel_consumed = false;
     ctx.input.mouse_pos = .{
         content_corner[0] + measureTextS(ctx, line_text)[0] + 1,
-        content_corner[1] + float(line) * line_height + ctx.style.font_size * 0.5,
+        content_corner[1] + _f32(line) * line_height + ctx.style.font_size * 0.5,
     };
     ctx.input.mouse_left_clicked = is_click;
     ctx.input.mouse_left_down = true;
@@ -24587,8 +24590,8 @@ fn openPopupScope(ctx: *UiContext, str_id: []const u8) bool {
     // opened_at_frame to the current frame.
     const just_opened: bool = state.opened_at_frame == ctx.frame_count - 1;
     if (state.is_modal and just_opened) {
-        const cw: f32 = float(ctx.canvas_w);
-        const ch: f32 = float(ctx.canvas_h);
+        const cw: f32 = _f32(ctx.canvas_w);
+        const ch: f32 = _f32(ctx.canvas_h);
         popup_w.pos = .{ (cw - popup_w.size[0]) / 2, (ch - popup_w.size[1]) / 2 };
     }
 
@@ -24620,8 +24623,8 @@ fn openPopupScope(ctx: *UiContext, str_id: []const u8) bool {
     // Drawn on the popup's draw list so it sits at the correct
     // z-level: above all regular windows, below the popup itself.
     if (state.is_modal) {
-        const cw: f32 = float(ctx.canvas_w);
-        const ch: f32 = float(ctx.canvas_h);
+        const cw: f32 = _f32(ctx.canvas_w);
+        const ch: f32 = _f32(ctx.canvas_h);
         drawRectFilled(
             ctx,
             .{ .x = 0, .y = 0, .width = cw, .height = ch },
@@ -25255,18 +25258,18 @@ fn inputArray(
     const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const reserve_label: f32 = text_size[0] + ctx.style.item_spacing[0];
-    const gaps: f32 = inner_spacing * float(n - 1);
-    const default_total_w: f32 = @max(60 * float(n), inner_right - at[0] - reserve_label - gaps);
+    const gaps: f32 = inner_spacing * _f32(n - 1);
+    const default_total_w: f32 = @max(60 * _f32(n), inner_right - at[0] - reserve_label - gaps);
     var total_w: f32 = effectiveItemWidth(ctx, opts.width, default_total_w);
-    if (total_w < 60 * float(n)) {
-        total_w = 60 * float(n);
+    if (total_w < 60 * _f32(n)) {
+        total_w = 60 * _f32(n);
     }
-    const box_w: f32 = total_w / float(n);
+    const box_w: f32 = total_w / _f32(n);
 
     var any_changed: bool = false;
     inline for (0..n) |i| {
         const id: Id = hashInt(parent_id, @intCast(i));
-        const x: f32 = at[0] + (box_w + inner_spacing) * float(i);
+        const x: f32 = at[0] + (box_w + inner_spacing) * _f32(i);
         const box: Rectangle = .{ .x = x, .y = at[1], .width = box_w, .height = box_h };
         const sub_changed: bool = inputScalarInRect(ctx, w, id, box, &arr_ptr[i], T, opts);
         if (sub_changed) {
@@ -25476,8 +25479,8 @@ fn editIntField(
 
     const has_range: bool = has_min and has_max;
     if (has_range) {
-        const min_f64: f64 = float64(@as(i64, @intCast(field_opts.min)));
-        const max_f64: f64 = float64(@as(i64, @intCast(field_opts.max)));
+        const min_f64: f64 = _f64(_i64(field_opts.min));
+        const max_f64: f64 = _f64(_i64(field_opts.max));
         return ui.slider(label, field_ptr, .{
             .min = min_f64,
             .max = max_f64,
@@ -25522,7 +25525,7 @@ fn editEnumField(
     }
     // Selection changed - write back the corresponding tag.
     inline for (enum_info.field_names, 0..) |f_name, i| {
-        if (current_idx == @as(i32, @intCast(i))) {
+        if (current_idx == _i32(i)) {
             field_ptr.* = @field(EnumT, f_name);
         }
     }
@@ -25540,10 +25543,10 @@ fn editColorField(
 ) bool {
     const ui: Ui = .{ .ctx = ctx };
     var rgba_f: [4]f32 = .{
-        float(field_ptr.r) / 255.0,
-        float(field_ptr.g) / 255.0,
-        float(field_ptr.b) / 255.0,
-        float(field_ptr.a) / 255.0,
+        _f32(field_ptr.r) / 255.0,
+        _f32(field_ptr.g) / 255.0,
+        _f32(field_ptr.b) / 255.0,
+        _f32(field_ptr.a) / 255.0,
     };
     const changed: bool = ui.colorEdit(label, &rgba_f, .{});
     if (changed) {
@@ -29363,7 +29366,7 @@ fn renderDockLeafTabBars(ctx: *UiContext, root_id: Id) void {
     // Layout tabs across the bar. Even split per tab for the
     // minimal implementation; 5.5j-reorder will switch to per-tab
     // width sized by label.
-    const n: f32 = float(leaf.window_ids.items.len);
+    const n: f32 = _f32(leaf.window_ids.items.len);
     const tab_w: f32 = node.size[0] / n;
     const mp: Vec2 = ctx.input.mouse_pos;
     const click: bool = ctx.input.mouse_left_clicked;
@@ -29407,7 +29410,7 @@ fn renderDockLeafTabBars(ctx: *UiContext, root_id: Id) void {
     const detach_y_threshold: f32 = 16;
 
     for (leaf.window_ids.items, 0..) |wid, i| {
-        const i_f: f32 = float(i);
+        const i_f: f32 = _f32(i);
         const tab_rect: Rectangle = .{
             .x = node.pos[0] + i_f * tab_w,
             .y = node.pos[1],
@@ -30062,13 +30065,13 @@ fn sliderArray(
         ctx.style.item_spacing[0],
     )[0];
     const label_reserve: f32 = label_size[0] + ctx.style.item_spacing[0];
-    const gaps: f32 = inner_spacing * float(n - 1);
+    const gaps: f32 = inner_spacing * _f32(n - 1);
     const default_total_w: f32 = inner_w - label_reserve - gaps;
     var total_w: f32 = effectiveItemWidth(ctx, opts.width, default_total_w);
-    if (total_w < 60 * float(n)) {
-        total_w = 60 * float(n);
+    if (total_w < 60 * _f32(n)) {
+        total_w = 60 * _f32(n);
     }
-    const bar_w: f32 = total_w / float(n);
+    const bar_w: f32 = total_w / _f32(n);
     const bar_h: f32 = ctx.style.font_size + 2 * padding[1];
 
     var changed: bool = false;
@@ -30077,7 +30080,7 @@ fn sliderArray(
 
     inline for (0..n) |i| {
         const id: Id = hashInt(parent_id, @intCast(i));
-        const x: f32 = start[0] + (bar_w + inner_spacing) * float(i);
+        const x: f32 = start[0] + (bar_w + inner_spacing) * _f32(i);
         const bar: Rectangle = .{ .x = x, .y = start[1], .width = bar_w, .height = bar_h };
 
         const hovered: bool = itemHoverable(ctx, bar);
@@ -30109,7 +30112,7 @@ fn sliderArray(
         drawRectFilled(ctx, bar, bg);
         const v_f64: f64 = scalarToF64(T, arr_ptr[i]);
         const rel_cur: f32 = if (opts.max > opts.min)
-            clamp(@as(f32, @floatCast((v_f64 - opts.min) / (opts.max - opts.min))), 0, 1)
+            clamp(_f32((v_f64 - opts.min) / (opts.max - opts.min)), 0, 1)
         else
             0;
         const grab_w: f32 = @max(4, rel_cur * bar.width);
@@ -30187,7 +30190,7 @@ fn colorEditNFloat(
     const reserve_right: f32 = swatch_size + ctx.style.item_spacing[0] + label_size[0];
     const total_bar_w: f32 = inner_right - at[0] - reserve_right;
     const channel_gap: f32 = 4;
-    const slider_w = (total_bar_w - channel_gap * (float(N - 1))) / float(N);
+    const slider_w = (total_bar_w - channel_gap * (_f32(N - 1))) / _f32(N);
 
     var any_changed: bool = false;
     var x: f32 = at[0];
@@ -30578,7 +30581,7 @@ fn plotImpl(
                     var prev_x: f32 = inner_x;
                     var prev_y: f32 = inner_y + inner_h - ((values[0] - v_min) / v_range) * inner_h;
                     for (values[1..], 1..) |v, i| {
-                        const t: f32 = float(i) / float(values.len - 1);
+                        const t: f32 = _f32(i) / _f32(values.len - 1);
                         const x: f32 = inner_x + t * inner_w;
                         const y: f32 = inner_y + inner_h - ((v - v_min) / v_range) * inner_h;
                         dl.addLine(arena, .{ prev_x, prev_y }, .{ x, y }, fill, 1);
@@ -30590,10 +30593,10 @@ fn plotImpl(
             .histogram => {
                 // One filled column per sample, abutting its
                 // neighbours (1px gap if there's room).
-                const col_w: f32 = inner_w / float(values.len);
+                const col_w: f32 = inner_w / _f32(values.len);
                 const gap: f32 = if (col_w > 3) 1 else 0;
                 for (values, 0..) |v, i| {
-                    const x: f32 = inner_x + col_w * float(i);
+                    const x: f32 = inner_x + col_w * _f32(i);
                     const norm: f32 = clamp((v - v_min) / v_range, 0, 1);
                     const h: f32 = norm * inner_h;
                     const y: f32 = inner_y + inner_h - h;
@@ -30611,7 +30614,7 @@ fn plotImpl(
             const rel: f32 = clamp((ctx.input.mouse_pos[0] - inner_x) / inner_w, 0, 1);
             const idx: usize = @min(
                 values.len - 1,
-                floori(usize, rel * float(values.len)),
+                floori(usize, rel * _f32(values.len)),
             );
             var tt: TooltipData = .{ .pos = .{ ctx.input.mouse_pos[0] + 16, ctx.input.mouse_pos[1] + 16 } };
             const formatted: []u8 = bufPrint(
@@ -30929,7 +30932,7 @@ fn tableNextRowImpl(ctx: *UiContext) void {
         // BEFORE channel 1 in the window's draw_list, so the bg
         // paints UNDER the content - proper z-order without index
         // manipulation, and fully-opaque bg colors now work.
-        drawTableRowBg(ctx, ts, ts.row_y, ts.row_max_h, @as(u32, @intCast(ts.cur_row)));
+        drawTableRowBg(ctx, ts, ts.row_y, ts.row_max_h, _u32(ts.cur_row));
         // P8.1: cell bg overrides for each column in
         // the just-finished row. Painted AFTER the row bg so
         // cell-level overrides win visually (more specific ->
@@ -31391,13 +31394,13 @@ fn dragArray(
         ctx.style.item_spacing[0],
     )[0];
     const label_reserve: f32 = label_size[0] + ctx.style.item_spacing[0];
-    const gaps: f32 = inner_spacing * float(n - 1);
+    const gaps: f32 = inner_spacing * _f32(n - 1);
     const default_total_w: f32 = inner_w - label_reserve - gaps;
     var total_w: f32 = effectiveItemWidth(ctx, opts.width, default_total_w);
-    if (total_w < 60 * float(n)) {
-        total_w = 60 * float(n);
+    if (total_w < 60 * _f32(n)) {
+        total_w = 60 * _f32(n);
     }
-    const bar_w: f32 = total_w / float(n);
+    const bar_w: f32 = total_w / _f32(n);
     const bar_h: f32 = ctx.style.font_size + 2 * padding[1];
 
     var changed: bool = false;
@@ -31406,7 +31409,7 @@ fn dragArray(
 
     inline for (0..n) |i| {
         const id: Id = hashInt(parent_id, @intCast(i));
-        const x: f32 = start[0] + (bar_w + inner_spacing) * float(i);
+        const x: f32 = start[0] + (bar_w + inner_spacing) * _f32(i);
         const bar: Rectangle = .{ .x = x, .y = start[1], .width = bar_w, .height = bar_h };
 
         const hovered: bool = itemHoverable(ctx, bar);
@@ -32492,7 +32495,7 @@ fn drawSelectionLines(
             const break_width: f32 = if (covers_break) ctx.style.font_size * 0.4 else 0;
             const line_rect: Rectangle = .{
                 .x = origin[0] + start_x,
-                .y = origin[1] + float(line_index) * line_height,
+                .y = origin[1] + _f32(line_index) * line_height,
                 .width = end_x - start_x + break_width,
                 .height = ctx.style.font_size,
             };
@@ -33174,7 +33177,7 @@ fn multilineContentSize(
     line_height: f32,
 ) Vec2 {
     const line_break_count: usize = std.mem.count(u8, text_bytes, "\n");
-    const height: f32 = float(line_break_count) * line_height + ctx.style.font_size;
+    const height: f32 = _f32(line_break_count) * line_height + ctx.style.font_size;
     return .{ measureTextS(ctx, text_bytes)[0], height };
 }
 
@@ -33224,7 +33227,7 @@ fn keepMultilineCaretInView(
     const caret: usize = ctx.input_text_state.editor.caret;
     const line: text_edit.Range = text_edit.lineRange(text_bytes, caret);
     const line_index: usize = std.mem.count(u8, text_bytes[0..line.start], "\n");
-    const caret_top: f32 = float(line_index) * line_height;
+    const caret_top: f32 = _f32(line_index) * line_height;
     const caret_bottom: f32 = caret_top + ctx.style.font_size;
     if (caret_top < scroll.y) {
         scroll.y = caret_top;
@@ -33253,7 +33256,7 @@ fn inputTextMultilineImpl(
     const id: Id = widgetId(ctx, w, label);
 
     const padding: Vec2 = ctx.style.frame_padding;
-    const line_h: f32 = ctx.style.font_size + float(ctx.style.line_spacing);
+    const line_h: f32 = ctx.style.font_size + _f32(ctx.style.line_spacing);
     const inner_right: f32 = contentRight(ctx, w);
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
 
@@ -33567,7 +33570,7 @@ fn inputTextMultilineImpl(
             const line_start: usize = ctx.input_text_state.cursor_pos - lc.col;
             const before: []const u8 = buf[line_start .. line_start + lc.col];
             const cursor_x: f32 = text_origin[0] + measureTextS(ctx, before)[0];
-            const cursor_y: f32 = text_origin[1] + float(lc.line) * line_h;
+            const cursor_y: f32 = text_origin[1] + _f32(lc.line) * line_h;
             drawRectFilled(
                 ctx,
                 .{ .x = cursor_x, .y = cursor_y, .width = 1, .height = ctx.style.font_size },
@@ -33591,7 +33594,7 @@ fn inputTextMultilineImpl(
             .options = .{ .kind = if (opts.password_mask) .password else .text, .multiline = true },
             .area = .{
                 .x = box.x,
-                .y = text_origin[1] + float(line_index) * line_h,
+                .y = text_origin[1] + _f32(line_index) * line_h,
                 .width = box.width,
                 .height = line_h,
                 .caret_x = caret_in_field,
@@ -35661,7 +35664,7 @@ test "borders: borders_inner_h = false drops inter-row separators" {
     while (row < 3) : (row += 1) {
         u.tableNextRow();
         _ = u.tableNextColumn();
-        ctx.current_window.?.layout.cursor_max = .{ 10, 30 + float(row * 20) };
+        ctx.current_window.?.layout.cursor_max = .{ 10, 30 + _f32(row * 20) };
     }
     u.endTable();
 
@@ -35698,7 +35701,7 @@ test "borders: borders_inner_h = true on 3 rows => 2 inter-row lines" {
     while (row < 3) : (row += 1) {
         u.tableNextRow();
         _ = u.tableNextColumn();
-        ctx.current_window.?.layout.cursor_max = .{ 10, 30 + float(row * 20) };
+        ctx.current_window.?.layout.cursor_max = .{ 10, 30 + _f32(row * 20) };
     }
     u.endTable();
 
@@ -40340,7 +40343,7 @@ test "P2.2: history ring wraps after metrics_history_len samples" {
     var i: u32 = 0;
     while (i < metrics_history_len + 1) : (i += 1) {
         ctx.frame_count = i;
-        ctx.input.delta_time = float(i) * 0.001;
+        ctx.input.delta_time = _f32(i) * 0.001;
         metricsCollectAtEndFrame(&ctx);
     }
     // After LEN+1 writes, head is at 1. The sample at history[0]
@@ -40352,7 +40355,7 @@ test "P2.2: history ring wraps after metrics_history_len samples" {
     //   - history[1] should be the sample for frame 1 (delta = 1 ms)
     try expectEqual(@as(u8, 1), ctx.metrics.history_head);
     try expectApproxEqAbs(
-        float(metrics_history_len),
+        _f32(metrics_history_len),
         ctx.metrics.frame_time_ms_history[0],
         0.01,
     );
@@ -43046,12 +43049,12 @@ test "Clipper: cursor advances past full content height after step()" {
     // After the first step, cursor advanced to the first visible
     // row's y. Simulate the caller submitting `r.start..r.end` rows.
     const w: *Window = ctx.current_window.?;
-    const rows_submitted: f32 = float(r.end - r.start);
+    const rows_submitted: f32 = _f32(r.end - r.start);
     w.layout.cursor_pos[1] += rows_submitted * item_h;
 
     // End the clipper - cursor should land at origin + total*height.
     _ = clip.step();
-    const expected_final_y: f32 = 60 + float(item_count) * item_h;
+    const expected_final_y: f32 = 60 + _f32(item_count) * item_h;
     try expectApproxEqAbs(expected_final_y, w.layout.cursor_pos[1], 0.5);
 }
 
@@ -45609,7 +45612,7 @@ fn drawTextBbox(
     const a8_full: u8 = @intCast((packed_col >> 24) & 0xFF);
     // 2/3 of source alpha - readable but doesn't dominate.
     const a8: u8 = @intCast((@as(u32, a8_full) * 2) / 3);
-    const est_w: f32 = float(s.len) * size * 0.5;
+    const est_w: f32 = _f32(s.len) * size * 0.5;
     sw.disable(.texture_2d);
     sw.color4ub(r8, g8, b8, a8);
     sw.begin(.quads);
@@ -45762,7 +45765,7 @@ pub const PixelDiff = struct {
         if (self.total == 0) {
             return 0;
         }
-        return float(self.differing) / float(self.total);
+        return _f32(self.differing) / _f32(self.total);
     }
 };
 

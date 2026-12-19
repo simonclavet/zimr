@@ -29,7 +29,8 @@ const pointVec = zm.pointVec;
 const f32x4 = zm.f32x4;
 const splat = zm.splat;
 const identity = zm.identity;
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const si = @import("shader_interface");
 
@@ -92,7 +93,7 @@ const Rng = struct {
     state: u32 = 0x1234567,
     fn next(self: *Rng) f32 {
         self.state = self.state *% 1664525 +% 1013904223;
-        return float(self.state >> 8) / float(@as(u32, 1) << 24);
+        return _f32(self.state >> 8) / _f32(@as(u32, 1) << 24);
     }
     fn range(self: *Rng, lo: f32, hi: f32) f32 {
         return lo + (hi - lo) * self.next();
@@ -207,7 +208,7 @@ fn lightAt(
             const origin: Vec = world + dir * splat(0.02); // nudge off the surface
             var ci: usize = 0;
             while (ci < cubes.len) : (ci += 1) {
-                if (@as(i32, @intCast(ci)) == skip) {
+                if (_i32(ci) == skip) {
                     continue;
                 }
                 const cmin: Vec = cubes[ci].center - cubes[ci].half;
@@ -283,7 +284,7 @@ fn faceColor(
         var shadow: f32 = 1.0;
         var ci: usize = 0;
         while (ci < cubes.len) : (ci += 1) {
-            if (@as(i32, @intCast(ci)) == skip) {
+            if (_i32(ci) == skip) {
                 continue;
             }
             const cmin: Vec = cubes[ci].center - cubes[ci].half;
@@ -348,14 +349,14 @@ fn bakeLightmapPixels(
     cubes: []const Cube,
 ) ![]u8 {
     const px: []u8 = try gpa.alloc(u8, tex_dim * tex_dim * 4);
-    const dimf: f32 = float(tex_dim - 1);
+    const dimf: f32 = _f32(tex_dim - 1);
     var ty: u32 = 0;
     while (ty < tex_dim) : (ty += 1) {
-        const v: f32 = float(ty) / dimf;
+        const v: f32 = _f32(ty) / dimf;
         const wz: f32 = -plane_half + 2.0 * plane_half * v;
         var tx: u32 = 0;
         while (tx < tex_dim) : (tx += 1) {
-            const u: f32 = float(tx) / dimf;
+            const u: f32 = _f32(tx) / dimf;
             const wx: f32 = -plane_half + 2.0 * plane_half * u;
             const world: Vec = f32x4(wx, 0.0, wz, 0);
             const lit: Vec = lightAt(world, lights, cubes, true, -1);

@@ -26,7 +26,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
 const c = Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
@@ -71,16 +71,16 @@ fn update(f: *z.Frame, s: *State) void {
 
     z.clearViewport(f, c.raywhite); // runtime opened the pass; clearViewport draws INTO it (not beginDrawing)
 
-    const usable_w: f32 = float(screen_w) - 2.0 * margin;
-    const bar_w: f32 = usable_w / float(count);
-    const max_h: f32 = float(screen_h) - 2.0 * margin - 40.0;
-    const base_y: f32 = float(screen_h) - margin;
+    const usable_w: f32 = _f32(screen_w) - 2.0 * margin;
+    const bar_w: f32 = usable_w / _f32(count);
+    const max_h: f32 = _f32(screen_h) - 2.0 * margin - 40.0;
+    const base_y: f32 = _f32(screen_h) - margin;
 
     for (s.sequence, 0..) |value, i| {
-        const t: f32 = float(value + 1) / float(count);
+        const t: f32 = _f32(value + 1) / _f32(count);
         const h: f32 = t * max_h;
-        const x: f32 = margin + float(i) * bar_w;
-        const col: Color = z.colorFromHSV(float(value) / float(count) * 360.0, 0.75, 0.9);
+        const x: f32 = margin + _f32(i) * bar_w;
+        const col: Color = z.colorFromHSV(_f32(value) / _f32(count) * 360.0, 0.75, 0.9);
         f.gl.rect(.{ .x = x, .y = base_y - h, .width = bar_w - 2.0, .height = h }, .{ .color = col });
     }
 

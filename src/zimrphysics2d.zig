@@ -64,7 +64,9 @@ const swap = std.mem.swap;
 const sortSlice = std.mem.sort;
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
 const entities = @import("entities.zig");
 const physics_common = @import("physics_common.zig");
 const profiler = @import("profiler");
@@ -3878,7 +3880,7 @@ pub const DynamicTree = struct {
                 continue;
             }
             live += 1;
-            if (node.flags.leaf or @as(i32, @intCast(i)) == self.root) {
+            if (node.flags.leaf or _i32(i) == self.root) {
                 continue;
             }
             total += node.aabb.perimeter();
@@ -4651,7 +4653,7 @@ pub const DynamicTree = struct {
 /// Pack a tree-local proxy id and a body type into a broad-phase key.
 /// box2d: B2_PROXY_KEY  broad_phase.h:20
 inline fn makeProxyKey(id: i32, body_type: MotionType) u32 {
-    return (@as(u32, @intCast(id)) << 2) | @backingInt(body_type);
+    return (_u32(id) << 2) | @backingInt(body_type);
 }
 inline fn proxyKeyId(key: u32) i32 {
     return @intCast(key >> 2);
@@ -4751,8 +4753,8 @@ const PairSet = struct {
 
     fn put(self: *PairSet, gpa: Allocator, key: u64) Allocator.Error!void {
         // Grow at 0.75 load (and from empty) so probe runs stay short and a free slot always exists.
-        if (self.keys.len == 0 or (self.count + 1) * 4 >= @as(u32, @intCast(self.keys.len)) * 3) {
-            try self.grow(gpa, @max(16, @as(u32, @intCast(self.keys.len)) * 2));
+        if (self.keys.len == 0 or (self.count + 1) * 4 >= _u32(self.keys.len) * 3) {
+            try self.grow(gpa, @max(16, _u32(self.keys.len) * 2));
         }
         if (self.insertNoGrow(key)) {
             self.count += 1;
@@ -7836,7 +7838,7 @@ const ContactPool = struct {
 
     /// Number of live contacts (allocated ids not currently freed). box2d: b2GetIdCount.
     pub fn count(self: *const ContactPool) u32 {
-        return self.next_index - @as(u32, @intCast(self.free_list.items.len));
+        return self.next_index - _u32(self.free_list.items.len);
     }
 };
 
@@ -10549,8 +10551,8 @@ pub fn step(world: *World, dt: f32) !void {
     var inv_h: f32 = 0;
     if (dt > 0.0) {
         inv_dt = 1.0 / dt;
-        h = dt / float(substep_count);
-        inv_h = float(substep_count) * inv_dt;
+        h = dt / _f32(substep_count);
+        inv_h = _f32(substep_count) * inv_dt;
     }
     world.inv_h = inv_h;
     world.inv_dt = inv_dt;
@@ -11911,7 +11913,7 @@ test "world snapshot/restore reproduces the captured geometry" {
     _ = try createShape(&world, ground, .{ .geom = .{ .polygon = makeBox(10, 0.5) } });
     var i: u32 = 0;
     while (i < 6) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const b: BodyHandle = try createBody(&world, .{
             .motion_type = .dynamic,
             .position = .{ -2 + fi * 0.8, 3 + fi * 0.6 },
@@ -12025,7 +12027,7 @@ test "world snapshot/restore reproduces a jointed world" {
     var anchor: Vec2 = .{ 0, 6 };
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const link: BodyHandle = try createBody(&world, .{
             .motion_type = .dynamic,
             .position = .{ 0.6 + fi * 1.0, 6 },
@@ -12947,7 +12949,7 @@ fn shapeCastShape(
         var centroid: Vec2 = local.points[0];
         var k: u32 = 1;
         while (k < local.count) : (k += 1) centroid = centroid + local.points[k];
-        centroid = centroid * splat2(1.0 / float(local.count));
+        centroid = centroid * splat2(1.0 / _f32(local.count));
         const seg: Segment = geom.chain_segment.segment;
         const edge: Vec2 = seg.point2 - seg.point1;
         const r: Vec2 = centroid - seg.point1;
@@ -14572,10 +14574,10 @@ test "PairSet matches a reference set under heavy random churn" {
             try expect(!set.contains(key));
         }
         if (op % 2000 == 0) {
-            try expect(set.count == @as(u32, @intCast(ref.count())));
+            try expect(set.count == _u32(ref.count()));
         }
     }
-    try expect(set.count == @as(u32, @intCast(ref.count())));
+    try expect(set.count == _u32(ref.count()));
     var it: AutoHashMapUnmanaged(u64, void).KeyIterator = ref.keyIterator();
     while (it.next()) |k| {
         try expect(set.contains(k.*));
@@ -14594,7 +14596,7 @@ test "settled bodies fall asleep (covers the island sleep-eligible path)" {
     var b: [3]BodyHandle = undefined;
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         b[i] = try createBody(&world, .{ .motion_type = .dynamic, .position = .{ -3 + fi * 3, 0.5 } });
         _ = try createShape(&world, b[i], .{ .geom = .{ .polygon = makeBox(0.5, 0.5) }, .density = 1 });
     }

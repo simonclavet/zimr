@@ -15,8 +15,8 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -54,7 +54,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 /// Clamp a float color expression to a valid u8 (avoids the @intFromFloat trap
 /// on a possibly-negative or >255 expression - the wart the blog flagged).
 fn clampColor(v: f32) u8 {
-    return int(u8, clamp(v, 0.0, 255.0));
+    return trunci(u8, clamp(v, 0.0, 255.0));
 }
 
 fn update(f: *z.Frame, s: *State) void {
@@ -70,11 +70,11 @@ fn update(f: *z.Frame, s: *State) void {
     const lift: u8 = if (pressed) 60 else 0;
     var i: u32 = 0;
     while (i < 5) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const x: f32 = 60 + fi * 140;
         const y: f32 = 80 + 30 * @sin(s.t * 2 + fi);
         f.gl.rect(.{ .x = x, .y = y, .width = 100, .height = 100 }, .{ .color = .{
-            .r = clampColor(120 + 120 * @sin(s.t + fi) + float(lift)),
+            .r = clampColor(120 + 120 * @sin(s.t + fi) + _f32(lift)),
             .g = 80,
             .b = clampColor(120 + 120 * @cos(s.t + fi)),
             .a = 255,
@@ -84,7 +84,7 @@ fn update(f: *z.Frame, s: *State) void {
     // Circles bobbing along the bottom.
     var j: u32 = 0;
     while (j < 6) : (j += 1) {
-        const fj: f32 = float(j);
+        const fj: f32 = _f32(j);
         const cx: f32 = 80 + fj * 130;
         const cy: f32 = 400 + 50 * @cos(s.t * 1.5 + fj);
         f.gl.circle(.{ cx, cy }, 45, .{ .color = .{ .r = 80, .g = 200, .b = 220, .a = 255 }, .segments = 32 });

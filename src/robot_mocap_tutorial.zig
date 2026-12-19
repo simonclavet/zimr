@@ -37,7 +37,8 @@ const splat = zm.splat;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const pi = zm.pi;
 const sinTurns = zm.sinTurns;
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
 const expect = std.testing.expect;
 const expectError = std.testing.expectError;
 const Io = std.Io;
@@ -212,7 +213,7 @@ test "tutorial 3: a capture - its skeleton, its channels, one frame's joints" {
     const head: usize = jointNamed(&capture, "Head") orelse return error.NoHead;
     try expect(hips == 0 and capture.joints[hips].parent == -1);
     for (capture.joints, 0..) |joint, i| {
-        try expect(joint.parent < @as(i32, @intCast(i)));
+        try expect(joint.parent < _i32(i));
     }
     // Each joint lists its own channels, in the order the frame's numbers come in. In this capture
     // every joint has six: a position, then a rotation applied Z, then Y, then X. End sites - the
@@ -323,7 +324,7 @@ test "tutorial 5: the robot's coordinates - joints, poses and velocities" {
     defer d.deinit();
     d.reset(m);
     for (d.joint_velocities, 0..) |*v, k| {
-        v.* = 0.3 * (float(k % 5) - 2.0);
+        v.* = 0.3 * (_f32(k % 5) - 2.0);
     }
     const moved: []f32 = try gpa.dupe(f32, d.joint_positions);
     defer gpa.free(moved);
@@ -537,7 +538,7 @@ test "tutorial 7b: a moving target followed exactly - and what passive forces do
         d.joint_velocities[m.joint_first_dof[shoulder]] = (angleAt(dt) - angleAt(0.0)) / dt;
         for (1..120) |k| {
             for (&poses, 0..) |p, i| {
-                p[m.joint_first_coordinate[shoulder]] = angleAt(float(k + i - 1) * dt);
+                p[m.joint_first_coordinate[shoulder]] = angleAt(_f32(k + i - 1) * dt);
             }
             d.stage = .stale;
             rbt.forward(m, &d);
@@ -624,7 +625,7 @@ test "tutorial 8: what the floor must supply to perform a clip" {
     }
     // On average the floor carries the body's weight; frame by frame it would have to do more
     // than a floor can.
-    const mean_vertical: f32 = vertical_sum / float(clip.frame_count - 2);
+    const mean_vertical: f32 = vertical_sum / _f32(clip.frame_count - 2);
     try expect(@abs(mean_vertical - weight) < 0.25 * weight);
     try expect(pulling + slipping < clip.frame_count);
 }

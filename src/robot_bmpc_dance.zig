@@ -44,7 +44,7 @@ const Allocator = std.mem.Allocator;
 const Rng = zn.Rng;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
-const float = zm.float;
+const _f32 = zm._f32;
 
 /// The agent the dance is trained with: f32 throughout, as its GPU form computes (`robot_lab.TdmpcAgent`).
 pub const Agent = robot_lab.TdmpcAgent;
@@ -531,7 +531,7 @@ test "the agent learns on the dance: its losses finite, the world model's fallin
     }
     var last_mean: f32 = 0;
     for (last_world_losses) |loss| {
-        last_mean += loss / float(last_world_losses.len);
+        last_mean += loss / _f32(last_world_losses.len);
     }
     report.print("\n  the agent on the dance: world-model loss {d:.4} at the first update, {d:.4} over the last ten " ++
         "frames; {d} policy updates; {d} updates in all\n", .{

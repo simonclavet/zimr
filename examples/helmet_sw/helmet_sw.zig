@@ -26,7 +26,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2i = zm.Vec2i;
 const Mat = zm.Mat;
 const Vec = zm.Vec;
@@ -464,7 +464,7 @@ fn ensureTargets(f: *z.Frame, s: *State) void {
     const vh: f32 = @max(f.window.heightf(), 1);
     const aspect: f32 = vw / vh;
     const want_w: i32 = @trunc(@max(@round(@sqrt(cpu_pixel_budget * aspect)), 16));
-    const want_h: i32 = @trunc(@max(@round(float(want_w) / aspect), 16));
+    const want_h: i32 = @trunc(@max(@round(_f32(want_w) / aspect), 16));
     const dims: Vec2i = s.sw.colorBufferDims();
     if (dims[0] != want_w or dims[1] != want_h) {
         s.sw.resize(s.gpa, want_w, want_h) catch return;

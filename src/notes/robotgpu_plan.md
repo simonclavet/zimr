@@ -1,552 +1,295 @@
-# robotgpu plan v8 - one policy, trained through Geno's own physics, that tracks and generates
+# robotgpu plan v9 - one policy through Geno's own physics: reproduce DynaFlow+ and ∇Mimic, then pass them
 
-STATUS (Dec 18 2026): FINAL, UNDER WAY - all six decisions listed back and agreed (Simon, Dec 18: "Agree, final, go").
-Today's work is phase A (section 4); tonight at 22:00 the thirteenth night (4.1). Written on Simon's ask the day he
-came back: "Now we have to learn as much as possible
-from the runs that happened. We also need to make a new version of the plan. That includes the new dynaflow+ plan
-and all the remaining items from your current plan." claude.md's "MAKE A PLAN" procedure: the runs read (section 2),
-every remaining item of v7, of nablamimic_plan.md and of the day plan of Dec 9 placed (sections 4, 5 and 8), six
-decisions open (section 6, D14 to D19), asked one at a time, the plan revised after each, then listed back for
-Simon's agreement. NOTHING NEW IS BUILT BEFORE SIMON's GO.
-v7 (Dec 5 to Dec 18) is `archive/robotgpu_plan_v7.md`, whole: its journal, its batches, every bank of ideas.
-THE MERGE. DynaFlow+'s order of work (`dynaflow_plan.md` 12.3 to 12.6) and ∇Mimic's remaining steps
-(`nablamimic_plan.md`: N3 to N6) are this file's now. Those two files keep their designs and their decisions
-(DynaFlow+'s D1 to D13, ∇Mimic's D1 to D6), which stay in force. Where this file and an annex differ on ORDER, this
-file wins; on DESIGN, the annex does. D19 asks whether this file's journal becomes the one journal of all three.
+STATUS (Dec 19 2026): FINAL, UNDER WAY - every decision (D22 to D26, section 6) listed back and agreed (Simon, Dec 19:
+"Agree, final, go"). Today's work is section 4's T1 to T10; tonight at 22:00 the fourteenth night. D23 DECIDED: bet B,
+DynaFlow+'s generation, leads. D22 DECIDED: a tracker judged in its training fleet's boxes. D24 DECIDED: tonight's three
+runs (section 4). D25 DECIDED: the shortcut first, the mean flow beside it on the toy. D26 DECIDED: LAFAN1 whole,
+fetched by Simon. Written on Simon's ask: "We want to reproduce dynaflow+ and nablamimic as well as possible, and try to
+improve them as much as possible with some of the other ideas we have: improvedmeanflow, skipworldmodels, planners,
+multitimeresolution, etc. Look at our current plan and improve it and make it more complete. Focus it on the ideas you
+think are the most important, and have real chance of moving the state of the art". The same message: no more big tests
+today; the next run tonight at 22:00; today goes through as much of the plan as can be built. claude.md's "MAKE A PLAN"
+procedure: v8 read whole, with `dynaflow_plan.md`, `nablamimic_plan.md`, `nablamimic_study.md` and every note on the
+four ideas (sections 2 and 3 hold what they say).
+v8 (Dec 18 to 19) is `archive/robotgpu_plan_v8.md`, whole; v1 to v7 beside it. Its decisions D14 to D21 stay in force
+(section 6.1) and its journal goes on here (section 10). The annexes keep their designs - `dynaflow_plan.md`
+(DynaFlow+'s D1 to D13) and `nablamimic_plan.md` (∇Mimic's D1 to D6): on ORDER this file wins, on DESIGN they do.
 
 HOW TO READ THIS FILE
-  1  the goal and its proof: one policy, its two dials, the gates G0 to G6          why
-  2  what the runs have shown: the twelfth night, DF8's ladder, the nights before    what we learned
-  3  the system as built                                                               where everything is
-  4  the order of the work: phases A to D, the thirteenth night proposed               what to do next
-  5  the tracks: each of v7's placed - on the path, behind a gate, or parked           nothing lost
-  6  decisions in force, decisions open (D14 to D19), small questions                  what Simon decides
-  7  the rules of the work, the night's checklist among them                           how we work
-  8  where the ids went: v7's, ∇Mimic's, the day plan's                                the ledger
+  1  the goal; the two papers and what reproducing each means; the five bets past them    why, and what would be new
+  2  where we stand on Dec 19: the gates read, the ideas' notes                           what we know
+  3  the bets: each one's claim, its evidence, its build, its bar, its risk                the work
+  4  the order: today, tonight, this week, after                                           what to do next
+  5  v8's tracks placed under the bets                                                     nothing lost
+  6  decisions in force; open (D22 to D26)                                                  what Simon decides
+  7  the rules of the work                                                                  how we work
+  8  where the ids went                                                                     the ledger
   9  the annexes and the references
   10 the journal
 
-NAMES. Gates G0 to G5 are DynaFlow+'s (`dynaflow_plan.md` section 1); G6 is new here (section 1). Stages DF0 to
-DF14 are DynaFlow+'s; N0 to N6 are ∇Mimic's, whose own gates are written "∇Mimic's G1" so they never read as
-DynaFlow+'s. v7's names keep their meanings (Tracks S, K, H, W, A, N, E, C, J and their steps; B-numbers are v6's,
-`archive/robotgpu_plan_v6.md`). New decisions continue DynaFlow+'s numbers: D14 onward.
+NAMES. Gates G0 to G5 are DynaFlow+'s, G6 is v8's, A1 is new here (section 1); ∇Mimic's own gates are written
+"∇Mimic's G1" so they never read as DynaFlow+'s. The bets are A to E (section 3), their pieces A1, B1 ... - bet A's
+A1 to A7 are not v8's phase-A steps, which are done or placed (section 5). Stages DF0 to DF14 are DynaFlow+'s, N0 to N6
+∇Mimic's. New decisions continue the numbers: D22 onward.
 
-## 1. The goal, and what counts as proof
+## 1. The goal, the two papers, and the bets past them
 
-WHAT RUNS IN THE END. One network on Geno - THE POLICY - reads the body's state, a noisy reference (a chunk of future
-reference states mixed with noise), the flow time t and a masked keypoint condition, and writes a chunk of actions:
-PD targets as a pose command and the limbs' stiffnesses, through the action filter. It is trained in one stage
-through the exact gradient of Geno's own simulator (∇Mimic's adjoint). At deployment two dials choose what it does:
+THE GOAL (v8's, unchanged). One network on Geno - THE POLICY - trained in one stage through the exact gradient of
+Geno's own simulator. It reads the body's state, a noisy reference chunk, the flow time t and a masked keypoint
+condition, and writes a chunk of pose commands and limb stiffnesses through the action filter. Two dials choose what it
+does: t0 near 1 with every keypoint on, it TRACKS a clip; t0 = 0, it GENERATES - free, or meeting the keypoints given.
+GOAL I, THE RETURN: beat SuperMimic from a few minutes of mocap - in tracking, in robustness, and in the fluid return
+from very large pushes: get up, walk back. GOAL II, THE NAVIGATOR: the same policy told where to go by a sparse query.
 
-    t0 near 1, every keypoint on     it TRACKS a clip, one evaluation a chunk
-    t0 = 0, some keypoints on        it GENERATES a whole-body motion that meets them (pelvis, head, hands, feet)
-    t0 = 0, no keypoint              it GENERATES freely: motion of the takes' kind, from noise
+THE TWO PAPERS, AND WHAT REPRODUCING EACH MEANS HERE.
+  ∇MIMIC (arXiv 2610.41654; `nablamimic_study.md`). Exact contact gradients, each sample's action cotangent clipped at
+    three times its batch's median, PODS targets and eight regression steps, on NablaEngine (MuJoCo with a fused
+    adjoint). All 40 LAFAN1 clips on a Unitree G1, one policy, one GPU: SuperMimic's 0.82 in 20 minutes (SuperMimic:
+    1.2 h on an H100), 0.874 at 1.8 h; its v2 recipe 0.866 in 4.4 to 6 minutes and 0.93 at 1.7 h; PPO on the same
+    engine 0.64 at 3 h; SHAC on exact gradients diverges within 0.06 h. Its ablations: no clip -0.293, one Adam step in
+    place of the targets -0.049, H = 32 in place of 64 -0.036.
+    REPRODUCED HERE WHEN Geno's exact gradient (N4a, or its device twin) reaches SuperMimic's success - every whole
+    clip completed, their mean normalised return 0.82 or more - over EVERY clip it trains on, the takes included, in
+    hours on the laptop; and its ablations say the same here.
+  DYNAFLOW+ (arXiv 2612.22298; `dynaflow_plan.md` section 2). A flow-matching chunk policy whose loss is taken through
+    differentiable physics; one stage, two regimes; a value tail and window continuation. On BONES-SEED (264 h):
+    tracking 99.85% success, LAFAN1 unseen 67.5% (17.5% without the value tail, 0% without continuation); generation
+    from noise surviving a 3 m/s push 99.8% of the time; 5, 3 and 1 keypoints met 99.85, 99.85 and 99.78% - ahead of a
+    planner over a tracker and of a distilled student, which lose "on the seams".
+    REPRODUCED HERE WHEN its gates pass on Geno (G1 to G5, below): G1 PASSED Dec 19 in the tracker's form; G2
+    (generation), G3 (sparse keypoints) and G4 (the value tail and continuation matter, on a held take too) have never
+    been measured.
 
-This is v7's STUDENT, reached without a teacher, a planner or a kinematic flow: at t0 = 0 no reference is in its
-servo, its goal is the keypoint condition, and the noise that names its way is its own. v7's two goals are what the
-dials must reach. GOAL I, THE RETURN: beat SuperMimic from a couple of minutes of mocap plus the get-up takes - in
-tracking, in robustness, and in the fluid return from very large pushes: get up, walk back. GOAL II, THE NAVIGATOR:
-the same policy told where to go by a sparse query (keypoints) instead of a clip.
+THE BETS - the ideas with a real chance to move the state of the art, each where the two papers stop (section 3 has
+each in full; D23 asks their order):
+  A  EXACT GRADIENTS AT SCALE, ON ONE MACHINE. The exact gradient already tracks a 96-minute database to the minute's
+     success in 45 minutes on 16 CPU threads, at about a hundredth of NablaEngine's throughput. Shown over every take,
+     on a held take, then on the device: a whole database's tracker trained in hours on a laptop.
+  B  ONE POLICY THAT TRACKS AND GENERATES, THROUGH THE EXACT ADJOINT. DynaFlow+ with ∇Mimic's machinery - the exact
+     adjoint, the per-sample clip, PODS targets, the critic - in place of autodiff and plain backpropagation: its G2 to
+     G4 on Geno, from minutes of data where the paper had 264 hours.
+  C  ONE PASS. Generation in one network call at the coverage of five Euler steps - the shortcut, or an improved mean
+     flow trained through the physics - so the generator costs what the tracker does, with no forward model at play.
+  D  THE TRUE PHYSICS AT PLAY TIME, AND LEARNING FROM IT. The generator proposes many chunks, each rolled on an exact
+     copy of the character, the critic chooses; the chosen become the flow's own targets. Test-time search neither
+     paper does - their robots have no simulator at hand; a character has one - aimed at the return from large pushes
+     and lies (Goal I).
+  E  MANY TIME SCALES. Keypoints asked at several times ahead, from 0.13 s to a second and more; the chunk and the
+     window at the lengths each regime wants; a rolling sampler: the navigator's query seconds ahead, which DynaFlow+'s
+     keypoints at 0.14 s do not reach (Goal II).
+  NOT A BET NOW - THE SKIP WORLD MODEL (Track J). Two built, neither ever run; a learned model's gradient measured
+  against the exact one at a cosine of 0.59 at one decision and 0.15 at twenty (N2), and the critic now carries the
+  horizon that was its case (71% of the return past 20 decisions). The true physics on a copy serves the planner. It
+  wakes as bet D's screen if the device's copies cost too much, or as a model fitted to the exact gradient's products
+  (DynaFlow+'s 11.2b') if a horizon past the window is ever wanted beside the critic.
 
-FIVE FIRST-CLASS CITIZENS (Simon, Nov 29) still bind every step: the action filter; joint stiffness as action;
-planning (now DynaFlow+'s sampler, each Euler step's chunk rolled on the true physics - its D10); the skip model
-(Track J, parked, its kit kept; DynaFlow+'s D9 names it the step up if the two regimes run short of room);
-SuperMimic's start bins.
+THE GATES (DynaFlow+'s G0 to G5 and v8's G6, as `archive/robotgpu_plan_v8.md` section 1 wrote them; Dec 19's readings):
+  G0 THE GROUND HOLDS. Under pushes: passed with a warning (C02 jittery after 9 hours; D16's rate gradient is built,
+     its long run to come). Its scale: PASSED Dec 19, read in the boxes the policy trained in - N4a on the 14 takes at
+     the minute's success from round 1,000, 45 minutes (D22 asks how a tracker is judged).
+  G1 THE TRACKING REGIME COSTS NOTHING. PASSED Dec 19 (the thirteenth night's run 2, round 432) - in the tracker's
+     offset form, which cannot generate; read again in the form that can (B1).
+  G2 IT GENERATES AND STAYS UP; G3 SPARSE KEYPOINTS ARE MET; G4 THE VALUE TAIL AND CONTINUATION MATTER; G5 ON THE
+     DEVICE, ON THE TAKES; G6 THE RETURN: as v8 wrote them; none read.
+  A1 NEW - EVERY TRAINED CLIP: SuperMimic's success over every clip a run trains on (the minute and the 14 takes with
+     their mirrors), judged on starts drawn across every take beside the minute's four; then on a held take. ∇Mimic's
+     paper's own measure, at our scale.
 
-THE PROOF, IN GATES. Each has its bar written before its run.
-  G0 THE GROUND HOLDS - HALF READ (2.1). Under pushes: PASSED WITH A WARNING - the exact gradient stays up and keeps
-     tracking for 16 hours and learns the best recovery ever measured here, then turns jittery after 9 hours (the
-     rate's gradient is missing: D16). Its scale: UNANSWERED - the run on the 14 takes never started; the thirteenth
-     night asks it (D15). G0 gates DF9 and after (DynaFlow+'s D13).
-  G1 THE TRACKING REGIME COSTS NOTHING (DF8). At t0 = 0.99 with every keypoint on, the policy reaches N4a's success
-     on the minute's four clips (every whole clip completed from its first frame, normalised return 0.82 or more)
-     within 432 rounds - 1.5 times the 288 that N4a's control needed - on the same 256 characters. NOT YET (2.2):
-     the best rung, 23, read 0.800 at round 144 against the control's 0.751 there; its round 192 is next.
-  G2 IT GENERATES, AND STAYS UP (DF9). From standing, no keypoint, K = 5 Euler steps: at least 90% of 200 rollouts of
-     20 s never fall; their poses' coverage against the takes' at least twice the one-step sampler's; at least 80%
-     stay up under a 3 m/s push at 4 s. This is v7's L7, the free student.
-  G3 SPARSE KEYPOINTS ARE MET (DF9). With 5, 3 and 1 point(s) taken from held clips: success at least 95% on each,
-     G-MPKPE at most twice the dense tracker's on the same clips. This is the first half of v7's L8, the navigator:
-     its query is a keypoint condition.
-  G4 THE TWO SCALING TRICKS MATTER HERE TOO (DF9): the value tail removed, and separately window continuation - the
-     tracking success falls; on the held take too once the data ladder reaches the takes.
-  G5 ON THE DEVICE, ON THE TAKES (N3, DF11): the 14 takes, 1,024 characters, G1 to G3 again on held clips.
-  G6 THE RETURN - NEW, ADDED WITH D14 (GOAL I's centre, v7's L5). From the fallen probe's lies and from pushed
-     falls, the policy at t0 = 0 with home's keypoints (the pelvis standing where it was, the head above it) gets up
-     and walks back: on its feet within the get-up take's own rise plus 2 s in half the starts or more, back in
-     pose and place within 6 s, and 15 points above N4a's tracker shown the rule's mocap rise on the same starts.
-     Its data is the get-up takes and the falls the fleet makes (fallen starts). If G6 fails where G2 passes, the way
-     back is v7's: the kinematic flow's get-ups given as references (Tracks K and H), which is why their built parts
-     are kept, not deleted.
+## 2. Where we stand on Dec 19
 
-THE SCOREBOARD: v7's, unchanged (`archive/robotgpu_plan_v7.md` section 1: (a) minutes to SuperMimic's success to (i)
-the student's time a decision), plus DynaFlow+'s generation measures - the falls a second, the poses' coverage
-against the clips', MPKPE and G-MPKPE (DynaFlow+'s 5.9).
+THE GATES READ (the journal has each number):
+  * N4a, THE EXACT GRADIENT (∇Mimic's learner on the CPU fleet, 16 threads, about 3,000 decisions a second): the
+    minute's four clips to SuperMimic's success at round 288 (17 minutes); the 14 takes with their mirrors (95.7
+    minutes) to the minute's success at round 1,000 (45 minutes) and 0.975 at 5 hours, read in the training fleet's
+    boxes; under pushes the best recovery measured here (48% back from 2 m/s, C02), jittery after 9 hours.
+  * DYNAFLOW+ ON GENO: G1 at round 432 in the tracker's offset form - the starts 0.904, every whole clip completed
+    (0.951). Its tracking flat from round 3,400 (the starts near 0.97); its training objective still rising slowly (T a
+    decision 4.50 to 4.59 from round 2,000 to 7,000), the loss of the windows below the tracking regime halved - the
+    generating half learning where no judge looked. The pose command from its ranges' middle trained away from its
+    reference (DF8's 24); D21's command from the body's own pose is built, its ablations unrun.
+  * THE JUDGE: a tracker judged in each clip's own rotation boxes lost the get-up its training had learned (9 of 18
+    starts falling, 0 in its training fleet's boxes): every tracker's judgement on many clips waits on D22.
+  * THE DEVICE: the exact gradient on the 5060 bit for bit with the CPU's (C1 to C3d), at the CPU's own pace - about
+    2,950 character-decisions a second at 1,024 worlds; Newton's solve is 90% of a decision.
+  * NEVER RUN ON GENO: the critic - the value tail DynaFlow+'s paper finds to be nearly the whole difference on unseen
+    motion; generation; the rate's gradient over hours (D16); the device teacher (C3d); the twelfth night's noise bar
+    (C10), so Dec 18's six day ablations (C07, C08, C09, C11, C12, C13) are unread.
 
-## 2. What the runs have shown (read Dec 18)
+WHAT THE IDEAS' NOTES SAY (the survey of Dec 19, from v4 to v8 and the annexes):
+  * IMPROVED MEAN FLOW (Geng et al., arXiv 2512.02012): built for the kinematic flow - the network's tangent pass
+    (KM1), the objective (KM2), the gain column (KM3), aligned with iMF's own code Dec 6 - and measured Dec 9 at equal
+    updates: one jump samples 24 rollouts in 3.7 s against four Euler steps' 13.4 s and moves as well (toe slip 0.77
+    against 0.98 cm a frame, jitter 0.13 against 0.22 cm; the gain column gives back the asked get-ups the jump lost,
+    22 of 24). On DynaFlow+'s policy its identity needs the chunk's derivative along t, which runs forward through
+    the physics - a tangent we do not have - so DynaFlow+'s one pass was written as the shortcut (DF13); on the toy,
+    one jump of the shortcut at weight 3 makes 85% of five Euler steps' motions.
+  * THE SKIP WORLD MODEL: `SkipModel` and `WorldHeads` built (v5), neither run in any night, both refused under the
+    normed world model; Simon, Nov 24: "the skip model quality is the key". Its case: 71% of the return lies past a
+    window of 20 decisions at discount 0.983 - which the critic now carries.
+  * PLANNERS: twelve nights of physics planners never taught a Gaussian policy (narrow draws of 0.09 rad, a reward
+    saturated a metre from the reference, labels dropped "after a loss"); DynaFlow+'s sampler on the true physics is
+    built (DF7: `CharacterApart`, K = 5) and has never sampled a trained generator.
+  * MANY TIME SCALES: scattered. The keypoints' times ahead a list ([4] decisions now; F5); the chunk's length measured
+    (H = 1, 2, 3 - the chunk's cost is its exploration carried open loop); windows of 16 and 64 unread; the rolling
+    sampler on the toy (seams switched 1 to 4 times against fresh noise's 16 to 32, at a cost in precision).
 
-2.1 THE TWELFTH NIGHT (launched Dec 9 at 22:00; ended by the machine at 34 hours; read with Simon Dec 18). The table
-of every run is in `examples/geno_lab/recipes/twelfth_night/README.md` ("Read"); the reports are
-`zig-out/windows/ninth/night12_*/report.txt` (`geno_trainer --report=<lane> --control=<run>`).
+## 3. The bets
 
-  THE MACHINE ENDED IT, THREE WAYS, NONE OF THEM A TRAINER'S FAULT.
-  * The lid was closed at 08:23 on Dec 11 ("Reason: Lid" in the system's log). Modern Standby slept the laptop
-    through both trainers' keep-awake requests for 19 hours.
-  * Windows Update woke it at 03:41 on Dec 12 and restarted it 15 seconds later. Nothing resumed after the boot.
-  * From 09:58 on Dec 10 the GPU ran under its SOFTWARE POWER CAP (`clocks_event_reasons` 0x4): about 24 W against
-    61 to 66 W before - 68% of the log, all of G02 and G03. Dec 9 measured what it costs: 90 ms an update against
-    57.6 uncapped. Why the cap engaged at that hour is not known (v7's journal, Dec 9, already asked).
-  Fourteen of the 48 hours were lost. G0's scale run, six ablations and the seed-2 control never started.
+Each piece: its code, one check that can come out red, one mutation; its bar written before its run.
 
-  D5 - THE WORLD MODEL's GRADIENT AGAINST THE EXACT ONE (G00 against C01: one CPU fleet, the same task, the CPU
-  shared 8 threads and 8): A SPLIT.
-  * Per iteration, level: the training's falls 0.0050 a character-second against 0.0049 at iterations 1,500 to
-    1,700.
-  * Per minute, the world model is faster - its learner on the GPU, 2.36 s a round against 3.90 - and reached the
-    judge's ceiling (511 s, every clip completed) at 40 minutes, the exact gradient at 131.
-  * The exact gradient leads the first half hour (5 judged falls of 60 at 15 minutes; the world model 29 at 12).
-    At three hours their precision is split: the exact gradient's joints are closer (2.5 against 3.6 degrees), the
-    world model's bodies closer in the world (2.2 against 3.6 cm, the root 2.5 against 3.1 cm); return 0.98 both.
-  * From pushes neither had trained on, the world model's policy came back 31% of the time at 1 m/s, the exact
-    gradient's 18%.
+3.1 BET A - EXACT GRADIENTS AT SCALE, ON ONE MACHINE
+  CLAIM: a laptop trains a whole mocap database's tracker to SuperMimic's success in hours.
+  EVIDENCE: G0's scale half (section 2); ∇Mimic's own ablations; N4a's gradient at the bit with the device's.
+  BUILD:
+    A1 THE JUDGE OVER EVERY TRAINED CLIP. Starts drawn across every take and its mirror (a start every 10 s: about 290
+       on the 14 takes), each start's episode to its fall or 10 s, its normalised return; per take, the share of
+       starts that hold and their mean return - the paper's measure - beside the minute's four whole clips, the gate's
+       continuity. In the boxes D22 names. CHECK: on the minute's four clips it reads what the judge reads today.
+       MUTATION: a take's reference shifted a second - its starts fall.
+    A2 A HELD TAKE: recipes that train on 13 takes and judge the 14th (G4 asks it too).
+    A3 THE CRITIC's HOUR ON N4a (built Dec 17, off; ∇Mimic's D6): against the constant end value, at equal rounds -
+       the value tail ∇Mimic's paper prices at 0.02 and DynaFlow+'s at most of its unseen motion.
+    A4 D16's LONG RUN under pushes (the rate's gradient, built Dec 18): against C02's turn after 9 hours.
+    A5 THE DEVICE AT SPEED (C5): each step's Newton answer, joint forces and the rows' residual, force and flag kept
+       (about 42,000 floats a world at 32 decisions; a world arena of 2^26), the forward again skipping the re-solve;
+       then a workgroup a world in the backward kernels. BAR: the window walked back at twice the CPU's
+       character-decisions a second or more, at 1,024 worlds, bit for bit with the twin.
+    A6 THE DEVICE TEACHER's FIRST RUN (C3d, built, its recipe dry-run), against N4a at equal rounds.
+    A7 MORE DATA (D26): LAFAN1 whole - 77 sequences, the paper's 40 clips; v7's Q7 folder of 39 takes first.
+  BAR: SuperMimic's success over every trained clip (A1) on the 14 takes within 3 hours of the CPU fleet - ∇Mimic's
+  claim, at our scale; on the held take, a reading.
+  RISK: whole takes judged whole cost hours - A1 judges starts; the device's memory (8 GB) for 1,024 worlds with the
+  kept answers.
 
-  G0 UNDER PUSHES (C02, 16.1 hours, the foundation's pushes: 0.5 a second up to 5 m/s, at full strength from
-  iteration 2,000): THE BEST RECOVERY MEASURED, THEN A DECAY WITH A CAUSE.
-  * The judge (no pushes) stayed at its ceiling for the whole run.
-  * By 8 hours: 88% back from 1 m/s pushes, 48% from 2 m/s, the half-way speed 1.96 m/s. Every other run of the
-    night was below 1.0 m/s; the foundation at 6 hours came back from 34% at 1 m/s.
-  * From iteration 11,000 (about 9 hours) it decayed while the pushes stood still (2.75 m/s on average since
-    iteration 2,000): the training's falls 0.0050 to 0.018 a character-second, the judged joints 3.4 to 8.1
-    degrees, 1 m/s 88% to 64%, 2 m/s 48% to 19%.
-  * THE TELL: in its recoveries the action's rate of change went from about 1 a second to 8 to 12. The policy's
-    gradient norm grew tenfold, steadily, from the start.
-  * THE CAUSE, IN THE CODE: N4a differentiates two things - SuperMimic's tracking total and the soft termination
-    (`Fleet.trackingGradientOfState`, `rbt.superMimicTrackingBackward`). The reward's action-rate penalty (weight
-    -0.1, `superMimicActionRate`) and its joint-limit penalty (-2.0) are scored and never differentiated, so nothing
-    in N4a's gradient opposes a chattering action. The world model's learner differentiates the rate
-    (`robot_latent_kit`'s `actionRateAt`); DynaFlow+'s objective has it (its 5.5, weight 0.1). D16.
+3.2 BET B - DYNAFLOW+ THROUGH THE EXACT ADJOINT: G2 TO G4
+  CLAIM: one policy tracks and generates on Geno from minutes of data, trained in one stage through the exact adjoint.
+  EVIDENCE: G1 (section 2); DF8's ladder (the flow time's spread its largest cost, the chunk's its open-loop
+  exploration, the objective by regime); the toy's critic, which needed the deviation end.
+  BUILD (`dynaflow_plan.md`'s DF9 and what it waits on):
+    B1 THE POSE PATH: D21's three ablations (`recipes/dynaflow_d21`: the own pose, the ranges' middle, the control at
+       seed 2) - the form G2 stands on, chosen by G1's bar in that form.
+    B2 THE CRITIC IN THE CHUNK LEARNER (DF5, built, off) - and its state saved, so a run with it on can be carried on.
+    B3 THE DEVIATION END (5.4's 4a): a window ended 15 cm off its reference - the toy's fix for the critic.
+    B4 GENERATION JUDGED (12.6's 3a, built, never run): 200 rollouts of 20 s from standing, falls a second, coverage
+       and density against the takes' (5.9), the 3 m/s push at 4 s.
+    B5 THE FLEET's FEATURES THROUGH THE CHUNK LEARNER (4b): pushes, fallen starts, the aftermath - refused today.
+    B6 DF9's NIGHT: G2, G3 and G4 on the data ladder (the minute, the 8 takes, the 14 with one held out) and its
+       ablations (no value tail, no continuation, the first chunk alone, the straight gradient, H = 5).
+  BAR: G2 and G3 as written; G4 - each of the value tail and continuation costs success on the held take.
+  RISK: the regimes compete in one network - the tracking share, then the widened network (D9) are the remedies, the
+  student (Track S) if neither holds.
 
-  THE ABLATIONS, AT EQUAL ITERATIONS (the training's falls a character-second over iterations 1,000-1,500 and
-  1,500-2,000; the control: 0.0071 and 0.0049):
-    512 characters with 16 regression steps   0.0037 and 0.0025   half the falls, at twice the time a round
-    the PODS step doubled (0.16)              0.0056 and 0.0036   a quarter fewer, at the same time a round
-    32 regression steps                       0.0063 and 0.0049   ahead early, level by 1,500; 35% more a round
-    no survival term                          0.0114 and 0.0091   twice the falls: survival counts
-  Every one reached the judge's ceiling by iteration 2,000, so the judge ranks none of them; the training's falls do.
-  THE NOISE BAR IS MISSING: the seed-2 control never ran, so each difference above is read against the counts'
-  errors alone, which a second seed of one recipe exceeds.
+3.3 BET C - ONE PASS: THE SHORTCUT, OR AN IMPROVED MEAN FLOW THROUGH THE PHYSICS
+  CLAIM: generation in one call, at the coverage and survival of K = 5 - no forward model at play time, the generator
+  as cheap as the tracker.
+  TWO FORMS (D25):
+    (a) THE SHORTCUT (DF13, designed): the step size an input; rows at each chunk's start asked to jump at once where
+        two half jumps land, their X1 rolled on the physics, at weight 3. On the toy: 85% of K = 5's motions.
+    (b) AN IMPROVED MEAN FLOW: the policy's average velocity over a jump regressed on V = u - (t - r) sg[du/dt], du/dt
+        along its own velocity - forward through the physics: the chunk's derivative along t taken by central
+        differences of two rollouts (the tangent we lack, bought with physics), the network's own by KM1's tangent
+        pass. Never tried through a simulator - new if it holds.
+    Both on the toy first (DF0b), then on Geno beside K = 5.
+  BAR: coverage at one call 0.8 of K = 5's or more, the 3 m/s push test passed again, a fifth of the physics.
+  RISK: the shortcut's jump is the conditional mean where the data is multimodal; the mean flow's differences are
+  noisy where contacts switch.
 
-  TRACK K - THE MEAN FLOW SATURATES WITHIN AN HOUR (G03, cut at 375,000 of 480,000 updates): slip 0.74 to 0.92 cm a
-  frame and jitter 0.13 to 0.18, flat from 25,000 updates - the flow phase's first 50 minutes - to the end; the loss
-  1.3 down to about 0.65. Thirteen hours bought nothing these measures see.
-  KL STATES (G01, the tenth night's run again, 7.3 hours, finished): slip raw 0.79 cm a frame (0.25 shown with the
-  locks released at 20 cm), novelty 1.89. From the takes' lying frames 20 of 24 rollouts rise, but slowly: median
-  13.9 s against the takes' 4.1 (3 of 24 as their bars ask). From simulated falls the rollouts begin 65 cm a joint
-  from the body (a snap of 62 m/s), as in N7. Its page file is kept (`flow_page.zflow`, 67 MB): KL5.3's input.
+3.4 BET D - THE TRUE PHYSICS AT PLAY TIME, AND LEARNING FROM IT
+  CLAIM: with an exact copy of the character at hand, a search over the generator's noise returns from pushes and lies
+  that no single call does - and what it finds teaches the policy through its own loss.
+  BUILD:
+    D1 BEST OF N: N noises a chunk, each chunk rolled on `CharacterApart` (DF7), chosen by the critic's value at the
+       chunk's end plus the chunk's own terms (DynaFlow+'s 11.7, "a planner of one step"); N = 1 is today's sampler.
+    D2 THE RETURN's PROBE (G6's, v8's B2): the fallen probe's lies and pushed falls at t0 = 0 with home's keypoints,
+       at N = 1, 8 and 32.
+    D3 SELF-TEACHING: the chosen chunks' rolled states kept as X_1 for the flow's squared term - flow matching on the
+       policy's own successes, where v7's planners' labels taught a Gaussian nothing.
+  BAR: the return probe at N = 32 at least 15 points above N = 1, and D3's policy keeping half that gain at N = 1.
+  RISK: the copies' cost on the device (K x N worlds) - where the skip model would screen (Track J wakes).
 
-  THE FOUNDATION ON THE MINUTE (G02, 6.2 hours, the world-model tracker with everything on): flat at 1.6 to 2.0 s
-  judged for 3,000 iterations, then 3.2, 6.2 and 39.6 s at 4,000, 5,000 and 6,000; 2 of 4 clips completed at 6
-  hours, the get-up's starts failing within 9.7 s; 34% back at 1 m/s. G00 - the same learner on G00's recipe -
-  reached the ceiling in 40 minutes. The two recipes differ in ten things: the device's fleet and 1,024
-  characters, the pushes, the blends, the fallen starts, the aftermath, the returns' window, the phases, the
-  planners, the teacher's ways, the policy's width. WHICH OF THEM COSTS THE ORDER OF MAGNITUDE IS UNMEASURED.
-
-2.2 DF8's LADDER (the cloud container, Dec 17-18, 4 cores; `dynaflow_plan.md` 12.6 and its journal have every number;
-read on 60 starts at equal rounds - the starts' normalised return, then how many of the 60 fell):
-                                          round 48     96           144          192
-    01  N4a's control                     0.519  38    0.581  23    0.751  11    0.898   3   (success at 288)
-    20  H = 1, every flow time tracking   0.358  43    0.592  20    0.593  21    0.696  12
-    23  20 scored by N4a's kernels        0.484  33    0.599  23    0.800   8    (stopped at 179)
-    19  H = 3, every flow time tracking   0.383  44    0.420  35    0.532  25
-    21  19 with sigma halved              0.437  38    0.553  27    0.611  23
-    22  19 at H = 2                       0.433  41    0.509  34    0.565  20
-    24  14 commanded by pose              0.095  55    (stopped at 89)
-    25  19, a chunk's first choice alone  0.403  39    (stopped at 62)
-  * THE FLOW TIME's SPREAD IS THE LARGEST COST: every flow time tracking leads its U(0, 1) twin at every judgement
-    past the first, at H = 1 and at H = 3.
-  * THE CHUNK's COST IS ITS EXPLORATION CARRIED OPEN LOOP (21): sigma halved at H = 3 is level with H = 1 at round
-    144; H = 2 sits between. A chunk's own exploration is built (`chunk_exploration`); 25 tries its first mode.
-  * THE OBJECTIVE (23): DynaFlow+'s learner at H = 1, scored by N4a's kernels instead of its own chunk terms, passed
-    the control at round 144. So the chunk terms (DynaFlow+'s 5.5: beta, the space's weights, the aux terms) are what
-    the H = 1 tracker lacked - to be confirmed at round 192 by 23's own rule.
-  * THE POSE COMMAND TRAINS AWAY FROM ITS REFERENCE (24): its window's tracking cost 2.4 at round 1 rising to 3.0
-    by round 81, where the tracker's form held 1.3 to 1.5; its gradients 2 to 4 times larger; at round 48 below
-    the servo holding the start pose. Read before any run commands by pose: the command's zero, DF2's adjoint on a
-    whole window against differences, the ramp, the ranges' margin.
-  * T's floor stays (18); a flow time a chunk does not help (11); a chunk replanned at play time does not rescue a
-    policy trained on whole chunks (09).
-  * N3a - the CPU adjoint recast per body, per row, per degree of freedom, as the device will run it - is done but
-    for the two solves (`nablamimic_plan.md`'s journal); N3b's record is next.
-  The container stopped 23, 24 and 25 before their rules' rounds: they run again here, from their recipes.
-
-2.3 THE NIGHTS BEFORE (v7's section 1 has them whole, v6's section 4 every number). Tracking the minute saturates
-early. No tracker got up from a lie under a standing reference - 0 of 99 - but from the get-up clip's own lie 22 of
-22. Pushes: 92% back at 2 m/s on the minute alone (the fifth run), none at 4. Plans scored by the reward alone found
-nothing far from the reference and never taught. A student on real starts with a lane of a quarter was the best by
-far and learned slowly. The kinematic flow replays its takes, and its get-ups from falls start far from the body.
-The eighth night's chunk code diverged; the ninth made no proof; the tenth was cut by the Claude app's update.
-
-2.4 WHAT THEY SAY TOGETHER.
-  * THE EXACT GRADIENT IS THE STRONGEST TEACHER WE HAVE: the closest joints and by far the best push recovery
-    measured. Its two weaknesses each have a fix in hand: its pace on the CPU (N3, the device's adjoint) and what it
-    is not told (the rate's gradient, D16).
-  * THE WORLD MODEL is quicker on an easy task and an order of magnitude slower with everything on; why is
-    unmeasured. It stays the control, and DynaFlow+'s D2 fallback.
-  * v7's LINE - a kinematic flow proposes, a tracker follows, planners choose, a student keeps - has in twelve nights
-    produced neither a get-up from a lie (L5) nor a student that stands alone (L3), and its flow stops improving
-    within an hour of training. It failed at its seams: the tracker cannot follow a reference from a pose it has
-    never been in (0 of 99), the flow's get-ups from falls start far from the body, the plans never taught.
-  * DYNAFLOW+ REMOVES THE SEAMS. One switch away from N4a it already tracks as well as N4a's control (23), and what
-    still separates its own form from that is named: the exploration carried open loop, its chunk terms, the pose
-    command.
-  So THE CRITICAL PATH IS DYNAFLOW+ (D14): G1 by day on the laptop, G0's scale half and the rate's gradient by night,
-  then G2 and G6; N3 written beside it, for G5's pace. v7's line is kept, not deleted: its built parts are G6's
-  fallback, and its measures are everyone's.
-
-## 3. The system as built
-
-The parts this plan works on (v7's section 2, in the archive, has the resident trainer, the device fleet, the kit
-and the room in full; `dynaflow_plan.md` section 3 has each piece of the method against the code):
-
-    src/robot.zig                      Geno's physics; its adjoint (N1) recast per piece for the device (N3a); the
-                                       pose command and its adjoint (DF2)
-    src/robot_track.zig                the CPU fleet; SuperMimic's reward and the gradients of its tracking and
-                                       soft termination; the judge; the probes (pushes, returns)
-    src/robot_track_gradient.zig       N4a: the exact gradient's learner - windows, pieces, the clip, PODS targets
-    src/robot_critic.zig               the critic (DynaFlow+'s DF5, ∇Mimic's D6), behind a switch, off
-    src/robot_dynaflow.zig             the chunk's space, the condition and its sites, the chunk terms (DF1, DF3,
-                                       DF4, DF6)
-    src/robot_dynaflow_learner.zig     the chunk learner and policy, its exploration modes, its file (DF3, DF4,
-                                       DF7)
-    src/robot_dynaflow_trainer.zig     DynaFlow+'s run in the trainer: carried on, its file's meaning, generation
-                                       judged
-    src/robot_track_resident.zig,      v7's foundation: the world model, SuperTrack, the planners, the student
-    src/robot_latent_kit.zig
-    src/robotgpu.zig, robotgpu_host    the device's fleet - the forward kernels; N3b's backward next
-    src/character_flow*.zig            the kinematic flows (Track K)
-    tools/geno_trainer.zig             recipes, queues, reports (`--report`), DynaFlow+'s mode (`runDynaFlow`)
-    scripts/geno_judge_table.py        DF8's instrument: each judgement's return and falls over the 60 starts
-
-THE MACHINES. The laptop: 16 threads, an RTX 5060 laptop GPU with 8 GB, of which the full trainer holds 4.1 GB, so a
-second run beside it uses the portable build. The cloud container: 4 cores, 15 GB, lavapipe - correctness, not speed
-(a round there took 6.8 to 7.3 s, about 0.39 of the laptop's pace). The compiler is the repository's
-`minimum_zig_version`, 0.18.0-dev.1829+2d368e17e since Dec 17.
+3.5 BET E - MANY TIME SCALES
+  CLAIM: one policy reaches poses and places seconds ahead from a sparse query - the navigator.
+  BUILD:
+    E1 THE CONDITION's TIMES AHEAD A LIST (F5, built at [4]): [4, 8, 16, 32] decisions (0.13 to 1.07 s), each time its
+       own mask, the far ones dropped more often.
+    E2 THE WINDOW's LENGTHS READ: Dec 18's C07 (64 decisions) and C12 (16) against the noise bar; D4's n revised.
+    E3 THE ROLLING SAMPLER (DF14): E decisions of a chunk played, the next warm-started - read at the toy's seams.
+  BAR: G3 with the far points - a pelvis a second ahead met within twice the dense tracker's G-MPKPE; then Track N.
 
 ## 4. The order of the work
 
-PHASE A - NOW (this week)
-  A0 THE COMPILER ON WINDOWS (Dec 18, under way). Synced to the cloud's push; Zig dev.1829 installed in C:\dev and
-     named in the user PATH; the line endings stated (`.gitattributes`: a Windows checkout had written CRLF into the
-     112 files the cloud's commits touched, and the gate failed on them); the old compiler's cache cleared; the
-     tutorials' folds regenerated. Left: the gate green; both trainers built with the new compiler and a recipe
-     dry-run on each; `vk-host-test` on the 5060; `test-everything` at a night's start or end.
-  A1 THE MACHINE (D17, DECIDED): Simon keeps the lid open; no setting is changed.
-  A2 DYNAFLOW+ TO G1, BY DAY ON THE LAPTOP (DynaFlow+'s 12.6, continued). Hour-long runs are allowed by day (since
-     Dec 9); each recipe's `physics_threads` raised from the container's 4 to 14. In this order:
-       1. 23 run again to round 192 - its rule decides whether the chunk terms are what to change (then each term a
-          run beside 23: beta, the space's weights, the aux terms).
-       2. 25 to round 144 - a chunk's first choice alone explored; by its rule, then one draw held, then root H.
-       3. 24's POSE PATH READ, before any run commands by pose: the command's zero (each joint's range's middle,
-          where the tracker's zero is the reference's pose); DF2's adjoint on a whole window against a finite
-          difference of the window's T; the ramp; the ranges' margin. v7's C7 (one table for a pose command's
-          ranges) joins it.
-       4. 16 - G1's ATTEMPT, carried on to round 432: rung 3 (or H = 2) with the floor, the exploration and the
-          objective that 1 and 2 favour.
-       5. 26 - generation judged beside tracking (12.6's 3a), once the pose path holds.
-     The cloud container stays the place to build and check pieces from the phone (correctness on lavapipe); runs
-     move to the laptop, at about 2.5 times the container's pace.
-  A3 THE RATE's GRADIENT IN THE FLEET's OBJECTIVE (D16, DECIDED): the action rate's gradient on the choices - and the
-     joint-limit penalty's through the adjoint - behind a switch, off by default, in the SuperMimic objective that N4a
-     and DynaFlow+'s `.kernels` share; each against differences; a mutation each. Its long run on a later night.
-  A4 THE THIRTEENTH NIGHT, TONIGHT AT 22:00 (D15, 4.1): G0's scale half, G1's attempt, the noise bar - 3 hours each.
+TODAY, DEC 19 - BUILT AND CHECKED, NO BIG TESTS, AMBITIOUS (Simon: "Lets not run more big tests today ... go through
+as much as possible of the plan"; then "be ambitious today"). Each check a couple of minutes, tonight's needs first:
+  T1  D22's answer in the judge: a tracker's judge fleets in the training fleet's boxes (a few lines).
+  T2  B3, the deviation end, and B2, the chunk learner's critic carried on (its state saved) - tonight's N14-3 needs
+      both; B4, generation judged, dry-run on Geno from the own pose.
+  T3  Tonight's recipes (D24), each dry-run on its trainer; the night's batch and its checklist (section 7).
+  T4  A1, the judge over every trained clip.
+  T5  E1, the keypoints' times ahead a list in the recipes and the condition.
+  T6  D1 and D2: best of N in the sampler, the critic its judge; the return's probe at N = 1, 8, 32.
+  T7  C (D25): the shortcut on the chunk learner (DF13); the mean flow's tangent by differences on the toy.
+  T8  B5, the fleet's features through the chunk learner: pushes, fallen starts, the aftermath (G2's push, G6).
+  T9  A5, Newton's answers kept on the device - the window again bit for bit with the twin.
+  T10 D3, self-teaching: the chosen chunks' rolled states kept as the flow's targets.
+TONIGHT, DEC 19 AT 22:00 (D24, DECIDED: Simon, "Maybe A"): about nine hours, one CPU run at a time:
+  N14-1  B1 - D21's three ablations, to round 432 each (about 75 minutes)
+  N14-2  B4 - GENERATION's FIRST READING: the G1 recipe from the body's own pose, judged as a tracker and as a
+         generator, the critic off, 3 hours
+  N14-3  B2 - THE VALUE TAIL's FIRST READING: N14-2 with the chunk learner's critic and the deviation end, 3 hours -
+         or, if T2 is not built and dry-run by the evening, N4a's critic on the 14 takes (A3) in its place
+THIS WEEK: B6 (DF9's night) once B1 has chosen the form; A4; A5's second lever and A6; bet D's probe; C on Geno.
+AFTER: G5 (the device, the takes, 1,024 characters); Track N on E; ∇Mimic's v2 recipe (N6), one addition at a time.
 
-PHASE B - G1 READ
-  B1 DF9's night: G2, G3 and G4, after G0's scale half - its recipes at G1's settings; the data ladder: the minute,
-     the eight takes in assets/lafan1, then the 14 with one held out.
-  B2 G6's probe written: the fallen probe and pushed falls played at t0 = 0 with home's keypoints - DF9's readings
-     beside the returns' probe.
-  B3 DF10's dials in the lab (a policy played at its two dials, on the phone); DF12's chapter as each part settles.
+## 5. v8's tracks, placed under the bets
 
-PHASE C - N3 ON THE 5060 (beside phases A and B; ∇Mimic's N3 to N5)
-  C1 N3b's record (12.6's 3b): two kernels around the step program - the start before `filter_actions`, the end
-     after the step program and before `advance_frames` - against the CPU window's record, to the bit. On the 5060
-     here; on lavapipe in the cloud. DONE Dec 18.
-  C2 N3b's backward kernels in 12.5's order - the positions' step, the velocity's bound, the passive forces, then
-     the rows, the tree passes, the two solves - each against N3a's function on the twin, to the bit. DONE Dec 18:
-     the step's, the servo's, the targets', the filter's and the blend's, a recorded decision taken back whole
-     (`decision_step_backward_program`), against the CPU fleet's `decisionBackward` to the bit and on the 5060.
-  C3 N4's device learner with the chunk and the critic in it from the start (DF11's code): one device learner for
-     both plans. In its pieces:
-     C3a each decision's end measured on the device - SuperMimic's tracking and soft termination and their gradients
-         in the state (`keep_decision_end_program`). DONE Dec 18.
-     C3b the window walked back on the device - each piece's survival, each decision's ends, its backward, each
-         choice's gradient, every world put back where it stood (`CpuTwin.runWindowBackward`,
-         `Sim.submitWindowBackward`), against the CPU window's `backward` to the bit. DONE Dec 18.
-     C3c the acting's rows kept on the device for the teacher: each decision's condition (`policy_inputs`), the
-         policy alone (`clean_chosen_actions`), the choice (`chosen_actions`) and the action given before - what the
-         host's clip, targets and label step read (`Window.makeTargets`, `trainPolicyOnTargets`). DONE Dec 18.
-     C3d the device teacher in the resident learner: a round acted through the device with its record
-         (`Sim.stepRecordedDecision` in `actTrainerOnDevice`, lifting `acceptDeviceActing`'s refusal of a teacher),
-         walked back on the device, its rows and gradients read back into the window's shape, then N4a's own clip,
-         targets and label step. BUILT Dec 18: a round on the 5060 rolled, walked back and trained
-         (vk_host_test, "robotgpu device teacher"); its recipe, recipes/device_teacher/01_gradient_on_the_device.zon.
-         Still to do: a round against N4a's on the CPU fleet (their explorations are drawn apart: the check needs
-         one choice given to both), and the recipe's first run.
-     C3e the critic's value and its gradient at the window's end on the device (the critic's input gradient on the
-         kit; robot.zig's `superMimicCriticErrorsBackward`, written for a device's storage) - `EndValues` from the
-         device; the joint-limit penalty and the action rate in the window's objective, as N4a's options ask.
-     C3f the chunk (DF11): the chunk policy's window on the device.
-  C4 ∇Mimic's G2: N3's cost and memory on the 5060 (1,024 windows of 32 and of 64 decisions). The device's gradient
-     is the CPU's, to the bit on the twin (C2, C3a, C3b): G2's first half. Its cost, MEASURED Dec 18 (vk_host_test's
-     "robotgpu window cost", `-Dhost-test-sizes=src/robotgpu_sizes_window.zig -Dlong-checks=true`; two ablations on
-     the CPU beside it): the record free (x0.98), the walk back x1.27 to x1.30 the forward - a window of 32 decisions
-     at 1,024 worlds 4.85 s forward and 6.28 s back, about 69,000 floats a world; of 64, 9.84 s and 13.06 s, 113,000.
-     The forward itself is the cost: 154 ms a decision of 1,024 worlds, so the device's window runs about as many
-     character-decisions a second (about 2,950) as N4a's CPU fleet (about 3,000) - C5's speed starts there.
-  C5 ∇Mimic's N5 (the night on the device's adjoint, its G3) and DF11's speed; G5.
-
-PHASE D - AFTER G2
-  D1 DF13 and DF14 - section 11's ideas, each tried on the toy first (DF0b).
-  D2 GOAL II: the navigator (Track N), its query a keypoint condition.
-  D3 IF G6 FAILS where G2 passes: Tracks K and H woken - the flow's get-ups given as references.
-
-4.1 THE THIRTEENTH NIGHT - TONIGHT, DEC 18 AT 22:00 (D15, DECIDED: Simon, "Tonight at 10pm we will launch 3 3h runs to
-test what you think will be the most useful things to test ... I guess the answer is 1? But i also want to progress
-along the plan quickly"). Launched outside the Claude app on his "go"; touched by nothing once started; read with
-him. Every recipe dry-run first, on the trainer it runs on. THREE RUNS OF 3 HOURS, ONE AFTER ANOTHER, EACH ON THE WHOLE
-CPU (every run here is CPU-bound, and side by side each would get a third of the rounds) - about 22:00 to 07:00 with
-the judgements. Runs 1 and 3 are read against the twelfth night's runs, so they run on THAT NIGHT's BUILDS (Dec 9,
-commit ee705e02): a noise bar between two seeds must differ in the seed alone, not in a compiler and nine days of code.
-Run 2 needs D20, so it runs on Dec 18's (commit fe28c955, Zig dev.1829):
-
-    run    trainer        what                                     the question
-    N13-1  Dec 9's full   G0's SCALE HALF: N4a on the 14 takes     does the exact gradient track a database a hundred
-                          with mirrors (the twelfth night's        times the minute with the same 256 characters - and
-                          gpu_b/04, its hours 3, threads 14)       reach the minute's success while it does?
-    N13-2  Dec 18's       G1's ATTEMPT: DynaFlow+'s run 16 from    G1 itself: N4a's success on the minute's four clips
-           portable       scratch, with what the day's rungs       within 432 rounds (the bar written in its recipe's
-                          favoured - by regime (30), a chunk's     head before it runs)
-                          first choice alone explored at half
-                          sigma (31), the floor; not by pose
-    N13-3  Dec 9's        THE NOISE BAR: C01's recipe at seed 2    how far one recipe's two seeds differ, bin by bin -
-           portable       (the twelfth night's C10)                so the twelfth night's ablation marks can be read,
-                                                                   and the PODS step doubled adopted or not
-
-  NOT IN IT, AND WHY: the rate's gradient under pushes (D16) - C02 turned after 9 hours, which a 3-hour run cannot
-  reach; it waits for a long night. The rest of the missed ablations (C07, C08, C09, C11, C12, C13; DynaFlow+'s D4
-  revises n on C07 and C12) run by day as the CPU allows, or on a later night. The foundation's ladder (A7).
-
-## 5. The tracks
-
-Each of v7's tracks is placed ON THE PATH, BEHIND A GATE (named), or PARKED. A parked step keeps its text in v7's
-archive; nothing built is deleted.
-
-TRACK DF - DYNAFLOW+ (new in v8; `dynaflow_plan.md`'s stages). ON THE PATH. DF0 to DF7 BUILT (Dec 17); DF8 under way
-  (A2); DF9 (B1); DF10 and DF12 (B3); DF11 (C3, C5); DF13 and DF14 (D1).
-
-TRACK ∇ - THE SIMULATOR's GRADIENT (`nablamimic_plan.md`). ON THE PATH. N0 to N2 DONE; N4a (the CPU's learner) DONE
-  and the strongest teacher (2.1). N3: N3a done but for the two solves; N3b, N4's device learner, ∇Mimic's G2 and
-  N5 are phase C. Joining here: A3 (the rate's gradient, D16) and the clip's median dragged low
-  (nablamimic 740-742, "for after the night"). Parked: N6 (the v2 recipe, after N5); of N2, the closed-loop
-  gradient (C4(2)) and the cold solve's share - measures no gate waits on; the hybrid `world_model_at_real_states`
-  (never built). ∇Mimic's D5 switch stays until its G3 decides.
-
-TRACK S - THE STUDENT. BEHIND G2. If G1 to G3 pass, DynaFlow+'s policy IS the student (DynaFlow+'s D1). Left: S1.4's
-  two unbuilt checks; S2.5's verdict (a night's two files); S2.6 (the lane's share by its gaps); S3.1 to S3.3
-  (home's goal and the returns - v7's batch 9); S4.1 to S4.4 (the way's noise); S5.1 to S5.3 (the twins - batch 10);
-  S6 (the free student). WAKES if G2 fails because one network cannot hold both regimes: distilling into a student
-  is then the alternative.
-
-TRACK K - THE KINEMATIC FLOW. BEHIND G6 (D18), but for KL5.3. KL5.3, THE PAGE - `flow_player`'s Geno playing a live
-  rollout of a labelled flow, the file picked from the phone - has its input now (G01's `flow_page.zflow`): a small
-  step when Simon wants it. Left behind G6: KM1's tangent reader; KM2's loss by row kind; KM3's guidance interval
-  (B613); KM4; KM5; KN1 to KN3; K2 (the 39 takes, with Track N); K3's leftovers (the length pair; a kit-check
-  sequence); KL4's judge on G01's rollouts. RULE FROM 2.1: no flow trains past an hour in a night unless the change
-  under test is the flow's capacity, its data or its form.
-
-TRACK H - THE HAND-OFF. BEHIND G6. Nothing of H8 to H11, H5's loop, H3, H4 or H6 is built; v7's batch 8 (N8's
-  question: live get-ups as references) was never asked of a night. WAKES if G6 fails.
-
-TRACK W - THE HELPER. PARKED. W6 (a recipe line), W7 (the device's walk steered), W8 (L1 and L2 read at 200 returns a
-  half), W9 (the walk way's rule). The planners stay in the foundation's recipe, the control. DynaFlow+'s sampler on
-  the true physics is the planning citizen now.
-
-TRACK A - THE TRACKER's OWN LEVERS. THE CONTROL, KEPT AS IT IS: the foundation runs as the control and as DynaFlow+'s
-  D2 fallback. Parked: A3 (the model read by depth), A4 (the price of a fall, an arm at 0.5), A5 (the projection's
-  bench, Q10), A6 (the end of an episode from the motion). NEW, PARKED: A7 THE FOUNDATION's LADDER - from G00's
-  recipe to the foundation's one difference at a time (2.1's ten), 2 to 4 hours a rung on the device; WAKES if G0's
-  scale half fails (D2's fallback is then the road) or a night's GPU lane is free.
-
-TRACK N - THE NAVIGATOR. BEHIND G3. N1 to N4 not started; N1 is rewritten then, its query a keypoint condition.
-
-TRACK E - THE EXPERIMENTS' MACHINERY. ON THE PATH where DynaFlow+ needs it.
-  E4 ON THE CLOCK BY ROUNDS: the second seed is the thirteenth night's control; `minutes_a_round` and the 5070 wait.
-  E5's remaining readings (B565 - it needs new records - and B621, B476, B446, B507, B512, B591, B592, B552, B559)
-     as DynaFlow+'s readings ask for them.
-  E6 THE MACHINE IN A RUN's FIRST LINES: the products' milliseconds, the tensor cores - and now the GPU's clocks and
-     its cap reason, so a capped night says so in its own log.
-  E7 THE JUDGE ALONE (`geno_trainer --judge=<run>`): a run's files judged by today's probes - wanted to judge C02's
-     checkpoints (its best is near iteration 10,000) and the twelfth night's other policies again.
-  E16 THE NIGHT's MACHINE CHECK - NOT BUILT (D17: "Lets not do weird things about this for now"): a launch script
-     that reads the lid's action and the update pause; kept here in case Simon asks for it.
-  CLOSED: E2 (the ninth night ran in another form).
-
-TRACK C - THE CODE's HEALTH. ON THE PATH, small steps between pieces. B706 (the native lab analysed by a gate step
-  without being made, as `geno-trainer-check` does the trainer); C4b (the research files' forty ids); C5's
-  learner half (a question for Simon: one options struct, the learner's half); C6 (the dormant paths' removal -
-  Simon's word); C7 (one table for a pose command's ranges - with A2.3); C8 (NEW) the three duplicates ∇Mimic named
-  for "one definition at the merge" (nablamimic 824-825, 912-914, 946-947).
-
-TRACK J - THE SKIP MODEL. PARKED since Dec 1, its kit kept; DynaFlow+'s D9 step up if G1 shows the two regimes short
-  of room.
-
-OTHER PLANS THIS SESSION KEEPS (each resumes when Simon names it):
-  * THE FLOW PAGE (`zimrnum_flow_plan.md`, FINAL): S1, S2 and R1 to R3b done; S3 next - its go was given Dec 9 for
-    "once the run frees the laptop", and it is free. Its two questions wait (section 6.3). G10 is Simon's to try.
-  * THE TEST PLAN (`test_build_everything_plan.md`): T2b under way (136 tests over the 1 s budget, Dec 9); T3/D9
-    (`-Drobot-union=false`) open; D10's budgets proposed; S5 to S7 not written.
-  * THE DAY PLAN OF DEC 9 (`day_plan_dec9.md`): CLOSED. A, B, C, D, F, H and I done; E's learner half is C5's
-    question; G's last piece is E5's B565. The tutorials' items left (KL5.3, C4b, B687, E6, A3, E7) are placed above.
+  TRACK DF (DynaFlow+)    the spine of bets B, C (DF13), D (DF7's sampler) and E (F5, DF14).
+  TRACK ∇ (the gradient)  bet A: N3 to N5 are A5 and A6; D16 is A4; the critic is A3.
+  TRACK S (the student)   behind G2, as v8 placed it: wakes if one network cannot hold both regimes.
+  TRACKS K AND H          behind G6 (D18); K's improved mean flow lends bet C(b) its tangent pass and objective.
+  TRACK W (the helper)    PARKED: its planners stay the foundation's control; bet D is planning's citizen now.
+  TRACK J (the skip model) PARKED, its wake conditions in section 1.
+  TRACK A (the tracker's own levers)  the control and DynaFlow+'s D2 fallback, as v8 placed it.
+  TRACK N (the navigator) behind G3, on bet E.
+  TRACK E (the machinery) on the path: A1, E7's judge alone (`--judge-saved`, built Dec 19), E6.
+  TRACK C (the code's health)  small steps between pieces, as v8 listed them.
+  OTHER PLANS (`zimrnum_flow_plan.md`, the test plan): as v8 placed them, each resumes when Simon names it.
 
 ## 6. Decisions
 
-6.1 IN FORCE. v7's (the archive's section 6; V48, V50 and V62 conditional, as written there). ∇Mimic's D1 to D6 - its
-D6 step 1 answered by DynaFlow+'s D8 on Dec 17, the critic built behind `SimulatorGradient.critic`, off; its hour
-beside N4a's control and under pushes still to run. DynaFlow+'s D1 to D13 (`dynaflow_plan.md` section 8): one note
-on D4 - n (the window's chunks) was to be revised on the twelfth night's windows of 16 and 64, which did not run;
-they are among the day runs of 4.1. Closed as stale: v7's Q12 (the ninth night's day - it ran Dec 6).
+6.1 IN FORCE. v8's D14 to D21 (`archive/robotgpu_plan_v8.md` section 6.2) - D21 built Dec 19 as
+`track.CommandForm.own_pose`; DynaFlow+'s D1 to D13; ∇Mimic's D1 to D6; v7's, as v8 kept them.
 
 6.2 OPEN - ASKED ONE AT A TIME, RECOMMENDATION FIRST.
-
-  D14 THE CRITICAL PATH - DECIDED (Simon, Dec 18: "DynaFlow+ leads"): (a), G6 with it.
-    (a) RECOMMENDED: DynaFlow+ leads. The path is DynaFlow+ to G1 by day, G0's scale half by night, then G2 and G6;
-        N3 beside it. v7's Tracks S, K, H, W, N and J leave the path, each behind a named gate or parked (section
-        5), their built parts kept; Tracks A, E and C serve as the control, the instruments and the health. G6 (the
-        return) is added, so GOAL I's centre has a gate of its own.
-    (b) Two lines at once: DynaFlow+ in one session, v7's batches 7 to 10 in another.
-    (c) v7 leads, DynaFlow+ a research arm.
-    For (a): the twelfth night and DF8 point the same way (2.4); DynaFlow+'s D1 already said Tracks K and H leave the
-    path if G1 to G3 pass - (a) works on that assumption now and is revisited at G2. Against (b): both lines' runs
-    are CPU-bound on the same 16 threads, and v7's batches 8 to 10 wait on a night asking N8's question, which
-    nothing since has moved. Against (c): it ignores the twelfth night - the flow saturates in an hour and the
-    foundation with everything on is an order slower.
-
-  D15 THE THIRTEENTH NIGHT's CONTENT - DECIDED (Simon, Dec 18: "Tonight at 10pm we will launch 3 3h runs to test what
-    you think will be the most useful things to test ... I guess the answer is 1? But i also want to progress along
-    the plan quickly"): (a)'s ground in 4.1's form - three runs of 3 hours: G0's scale half, G1's attempt, the noise
-    bar; the rate's run moved to a long night.
-    (a) RECOMMENDED: THE GROUND FIRST - lane G: G0's scale half, 12 h; lane C: the rate's gradient under pushes, 12 h
-        (D16's switch, built by day first); the seed-2 control and the missed ablations by day after.
-    (b) The twelfth night's missed runs as they were: G04 for 18 h, C08 to C13 at 2 h each - no new code needed.
-    (c) DynaFlow+ at night: G1's attempt and the rungs; G0 later.
-    For (a): G0 gates DF9 and is half unanswered, and the rate run tests the one cause the night found. (b) costs
-    no code but asks nothing new of the pushes. (c) wastes the night: DF8's rungs are hour-long, fit for the day.
-
-  D16 N4a's RATE GRADIENT - DECIDED (Simon, Dec 18: "Switch, off by default"): (a), in the fleet's SuperMimic objective,
-    so N4a and DynaFlow+'s `.kernels` objective (run 23's) both get it; its long run on a later night.
-    (a) RECOMMENDED: the action rate's gradient on the choices, and the joint-limit penalty's through the adjoint,
-        each behind a switch OFF by default - so N4a's control, and with it G1's bar, does not move; on in the
-        thirteenth night's pushes run.
-    (b) On by default: every N4a run changes, DF8's control among them, mid-ladder.
-    (c) Not in N4a: DynaFlow+'s rate term is the fix where the future is, and N4a's late jitter stays a known limit.
-    (d) Outside the objective: a learning-rate decay, or the best checkpoint kept by the probe - the symptom
-        treated, the cause left.
-    For (a): the cause is in N4a's objective, the fix is small (the rate's gradient needs no adjoint - it is on the
-    choices directly), and the switch keeps every comparison already made valid.
-
-  D17 THE MACHINE FOR NIGHTS - DECIDED (Simon, Dec 18: "I will make sure nobody closes the lid this time. Lets not do
-    weird things about this for now"): no setting changed and no launch-script check (E16 not built); Simon keeps the
-    lid open. Known and left: Windows Update is not paused (an update's restart ended the twelfth night), and the
-    GPU's 24 W cap's cause is unread - both said before each night, nothing done about them unless Simon asks.
-    (a) RECOMMENDED: Simon sets three things by hand - the lid's action on AC to "do nothing", Windows Update paused
-        past each night's end, the GPU's power mode at its best (read with him: the cap's cause) - and the launch
-        script checks the lid and the pause and refuses to start a night either would end (E16).
-    (b) The same three set by me with `powercfg` and the update settings, on Simon's explicit yes for each.
-    (c) The script only warns.
-    These are the machine's own settings: neither (a) nor (b) changes one without Simon. A night that resumes
-    after a reboot (a task at logon) is a small question beside it (6.3).
-
-  D18 TRACK K's HOURS - DECIDED (Simon, Dec 18: "Off the path, page kept"): (a).
-    (a) RECOMMENDED: no flow trains past an hour in a night unless the change under test is the flow's capacity,
-        data or form; Track K behind G6 but for KL5.3 (the page), kept as a small step.
-    (b) Track K goes on as v7 ordered it (KM4, KN1 to KN3, K2, KL4's judge).
-    (c) Track K closed.
-    For (a): 2.1's saturation says hours buy nothing; DynaFlow+ generates motion itself; and the flow's get-ups are
-    G6's fallback - so K is kept, but off the path. Against (c): the fallback.
-
-  D19 ONE PLAN, ONE JOURNAL - DECIDED (Simon, Dec 18: "One journal in v8"): (a). From Dec 18 every session, the cloud's
-    included, journals here; the two annexes' journals end with a pointer to this one.
-    (a) RECOMMENDED: this file is the one plan and its journal the one journal; `dynaflow_plan.md` and
-        `nablamimic_plan.md` keep their designs and decisions, and their journals end with a pointer here.
-    (b) Each plan keeps its journal; this file holds the order only.
-    For (a): three journals of one piece of work drift apart - the twelfth night's reading would otherwise be
-    written three times. Against: the cloud session journals in `dynaflow_plan.md` today; claude.md would tell it.
-
-  D20 THE OBJECTIVE BY REGIME - DECIDED (Simon, Dec 18: "Kernels when tracking"): (a), a switch off by default, built
-    today so tonight's G1 attempt can use it (raised Dec 18 by DF8's 23, 27 and 28 - the journal, 11:52; it revisits
-    DynaFlow+'s D5 for the tracking regime alone).
-    (a) RECOMMENDED: a character's window in the tracking regime (its flow time in [0.95, 1), the tracking share's)
-        earns N4a's kernels - SuperMimic's tracking total, D16's penalties where asked; a window below earns the chunk
-        terms, 2.4's squared error. G1's regime then trains as 23 did (0.874 at round 192, N4a's control 0.898), and
-        generation keeps the squared error 2.4 requires where the posterior is wide. A switch per character in the
-        chunk terms' measure; a tracked decision earns about 4.5 of 5 either way (beta's setting), so the two regimes'
-        values stand on one scale.
-    (b) SuperMimic's total as an aux term of every window (DynaFlow+'s 4.4c) at a small weight: one objective, but the
-        exponential's pull toward one mode reaches small t, by its weight.
-    (c) The squared term tuned, a run each beside 23 - beta, the space's weights per feature block: inside D5 as
-        decided; a gap of 0.2 at round 192 to close.
-    (d) As is: G1 attempted tonight on the chunk terms - a reading of how far it gets, G1 likely missed by round 432.
-    For (a): 2.4's argument holds at small t and has no force near t = 1, where X_t is X_1 but for 5% of noise; the
-    tracking regime is the one G1 judges; and the change is one switch, off by default. Against: two objectives in one
-    policy, meeting at t = 0.95.
-
-  D21 THE POSE COMMAND's ZERO - DECIDED (Simon, Dec 18: "Relative to own pose"): (a), a switch off by default, then a
-    run beside 24 (raised Dec 18 by A2.3: DF2's adjoint is right over a whole window, yet 24 trains away from its
-    reference; it revisits DynaFlow+'s D3 for the action's zero alone). A pose command places each joint's
-    target in its range - a zero command is every range's middle, a pose no body is in, where a tracker's zero is the
-    reference's own pose; 24 at round 48 fell below its own servo holding the start pose (0.095 against 0.172).
-    (a) RECOMMENDED: the command relative to the body's own pose - a joint's target is where the joint stands, moved
-        by the command and held inside the range - so a zero command holds the body as it is; still no reference in
-        the servo, so generation keeps D3's form.
-    (b) The command's zero the noisy reference's own pose (X_t's first state): the tracker's zero near t = 1, noise
-        near t = 0.
-    (c) A warm start: the policy first regressed onto the clip's own pose commands for some rounds, then the gradient
-        - D3's absolute form kept.
-    (d) As is: the learner left to find the poses.
-    For (a): the zero is a pose the body holds, at every flow time, with nothing added to the policy's input. Against:
-    a relative command reaches a pose by steps, a decision at a time.
-
-6.3 SMALL QUESTIONS - asked when their work comes up, each with its recommendation then:
-  * C5's learner half - one options struct for the learner too (v7 1783-1787).
-  * C6 - the dormant paths' removal (v7 1788-1790).
-  * robotgpu's Vulkan passes (v7's journal, 2358-2368).
-  * A night that resumes after a reboot: a task at logon that restarts the queue (v7 2721-2722).
-  * The mean flow with the gain column as the flows' default - recommended on Dec 9; moot while K is off the path.
-  * The `zimr_flow` worktree and its rollouts.bin (the day plan, 233-235).
-  * The flow page's S3: its rows' times (S2's uniform t, or `meanFlowRow`'s logit-normal - proposed: logit-normal
-    for jump rows, uniform for flow rows), and whether the page's network gets a v output of its own.
-  * The test plan: T3/D9 (`-Drobot-union=false`), D10's budgets, the first full run's summary.
-  * v7's Q7 (the 39 takes' folder), Q8 (a weekend's long run), Q10 (the projection bench).
-  * A Windows Defender exclusion for the compiler's folder, if the "unable to load ... Unexpected" errors of Dec
-    18 come back: the new compiler's library files, read by many processes at once, failed to open three times in
-    three builds (a security setting - Simon's alone).
+  D22 HOW A TRACKER IS JUDGED - DECIDED (Simon, Dec 19: "A"): (a), IN THE TRAINING FLEET's BOXES, as DynaFlow+'s pose
+    commands already are (12.6's 2a) - the policy judged with the servo it trained with; the old judgements read again
+    (`--judge-saved`) only where a comparison needs them. A judge fleet is built on its one clip, so a tracker's
+    targets were clamped into that clip's own boxes, where training clamps into its fleet's, measured over every clip
+    it trains on: on the minute alone the two differ little; on the takes the get-up's 9 of 18 falls became 0. Not
+    chosen: trained in each clip's own boxes (a generator plays no clip; the device holds one set a world); both read.
+  D23 THE BETS' ORDER - DECIDED (Simon, Dec 19: "DynaFlow+ generation leads, as you recommend"): (a). B leads - the
+    pose path, then generation and the critic: the proof of the plan and the largest unknown; A's measure (A1) and
+    speed (A5) beside it by day; C after G2's first reading; D with G6's probe; E with G3. Not chosen: A first (∇Mimic
+    at scale - all of LAFAN1, the device - then B); the new ideas first (C and D on the toy and on today's tracker).
+  D24 TONIGHT's RUNS - DECIDED (Simon, Dec 19: "Maybe A. But also, be ambitious today"): (a) - D21's ablations;
+    generation from the own pose, the critic off; the same with the chunk learner's critic and the deviation end
+    (built today), N4a's critic on the takes in its place if those are not ready by the evening. Not chosen: N4a's
+    critic in the third slot regardless; generation in both pose forms without a critic; D16's long run.
+  D25 THE ONE PASS's FORM - DECIDED (Simon, Dec 19: "shortcut first, mean flow beside it on the toy"): (a) - the
+    shortcut first (DF13, designed, green on the toy), the improved mean flow's tangent by central differences through
+    the physics as the toy's second line, the better one taken to Geno. Not chosen: the mean flow first; the shortcut
+    alone.
+  D26 THE DATA FOR BET A - DECIDED (Simon, Dec 19: "A"): (a) - LAFAN1 whole, 77 sequences, ∇Mimic's 40 clips among
+    them; v7's Q7 folder of 39 takes first; fetched by Simon into zig-out/windows/ninth/lafan, beside the 14 takes the
+    recipes read there. Not chosen: the 14 takes until G5.
 
 ## 7. The rules of the work
 
-v7's rules stand (the archive's section 7). Added or restated:
-  * RUNS ARE COMPARED AT EQUAL ROUNDS, on many starts (DF8's 60), never on minutes and never on the four whole clips
-    alone; a difference is not called before the control's second seed has given the noise bar.
-  * A bar is written in a recipe's head before its run (B264). A rule read within 0.05 of its line is read again at
-    the next judgement before anything is built on it (12.6).
-  * NIGHTS: prepared and dry-run by day; launched only on Simon's "go", outside the Claude app; never touched once
-    started; read with him. THE NIGHT's CHECKLIST (D17): the lid stays open (Simon sees to it); the GPU's logger
-    beside the night; the trainers built from the committed tree with the repository's compiler; every recipe
-    dry-run; and said to Simon before the launch, nothing changed: Windows Update is not paused, the GPU's power cap
-    is unexplained. Nights start from scratch.
-  * EVERY PIECE: its code, one check that can come out red, one mutation (Simon, Dec 17: architecture before tests).
-  * SHARED FILES BY ADDITION; the device's digits unmoved with a new switch off (DynaFlow+'s 5.13).
-  * THE TOOLCHAIN: the repository's `minimum_zig_version`, named in the user PATH on Windows; the repository's
-    line endings (`.gitattributes`); after a compiler change the cache starts cold.
+v8's rules stand (`archive/robotgpu_plan_v8.md` section 7: equal rounds, bars before runs, the night's checklist, every
+piece with a check and a mutation, shared files by addition, the toolchain). Added:
+  * A CLAIM AGAINST A PAPER IS READ IN THE PAPER's OWN MEASURE: ∇Mimic's over every trained clip (A1), DynaFlow+'s
+    success, MPJPE, G-MPJPE, coverage and density (its 5.9).
+  * A TRACKER IS JUDGED IN THE BOXES D22 NAMES; a judgement in other boxes says so in its line.
+  * BY DAY, NO BIG TESTS unless Simon asks (Dec 19): checks of a couple of minutes; runs go to the night.
 
 ## 8. Where the ids went
 
@@ -581,6 +324,11 @@ v7's rules stand (the archive's section 7). Added or restated:
   `examples/geno_lab/recipes/dynaflow_df8/README.md`    DF8's recipes and their table.
   Papers: DynaFlow+ (arXiv 2612.22298); DynaFlow (arXiv 2509.19804); ∇Mimic (arXiv 2610.41654); SuperMimic;
   BlinkMimic's logs (the bar's rows in every report).
+  `archive/robotgpu_plan_v8.md`   v8 whole (Dec 18 to 19), its decisions D14 to D21.
+  `nablamimic_study.md`           ∇Mimic's paper's numbers (sections 1 and 2).
+  `examples/geno_lab/recipes/dynaflow_d21/`   D21's ablations (B1), dry-run Dec 19.
+  Papers added: Improved Mean Flows (Geng et al., arXiv 2512.02012); DIRECT (arXiv 2612.22772) and SHADOW
+  (arXiv 2612.18505), checked by DynaFlow+'s section 11.
 
 ## 10. Journal
 
@@ -850,22 +598,22 @@ v7's rules stand (the archive's section 7). Added or restated:
   (`choleskyFactorOver`, `choleskySolveOver`, `requireDenseSquareStorage`; `choleskyFactor`/`choleskySolve` now call
   them on robot.zig's slices: robot.zig's 17 backward and 6 Newton tests unchanged). robotgpu.zig: the backward's
   forward now includes the damped change (`forward_again_program`: the step program but its advance); four kernels -
-  `step_velocities_again` (dv and the bounded v', `stepBackward`'s first lines), `damped_solve_backward` (y through
-  the forward's own damped factor, a*-bar, the mass channel through `inverseDynamicsBackwardInWorld` at rest, its
-  positions added), `newton_backward` (Newton's Hessian at its answer assembled over the rows' nonzeros - robot.zig's
-  dense loop adds only zero products, which change no entry - factored and solved by robot.zig's own Cholesky; a world
-  with no row through M's factor; a Hessian that will not factor leaves lambda NaN, where robot.zig asserts),
-  `take_channels_off` and `add_rows_channels`; and `step_backward_program`, every section in `stepBackward`'s order,
-  from each world's new positions' and velocities' cotangents to its old ones and the applied forces' (lambda).
-  THE CHECK (robotgpu_tests, "the step backwards on the twin"): Geno a centimetre in the floor, damped, three worlds of
-  their own cotangents, warm starts forgotten on both: the three outputs to the bit, 1/1; the four backward checks
-  together 4/4 in 0.6 s. MUTATION, Newton's solve skipped: red ("the old positions' cotangent differs in world 0 at 0:
-  robot.zig 0.14112175, twin 0.14112036"); a first attempt (`_ = storage;`) did not compile - Zig refuses a pointless
-  discard - and counted for nothing. THE BACKWARD's WARM START: the forward again must begin Newton where the step
-  began it, or its answer is another; C3's flow restores each step's recorded warm start (`step_record_warm_accelerations`)
-  before the forward again, as the CPU window's `decisionBackward` sets `d`'s. Next: the step backward on the 5060
-  (device against twin, with bars), then C3 - the window's flow: each step's start restored from its record, its
-  backward, the servo's and the action's backward (`decisionBackward`'s), decision after decision.
+  `step_velocities_again` (dv and the bounded v', `stepBackward`'s first lines), `damped_solve_backward` (y through the
+  forward's own damped factor, a*-bar, the mass channel through `inverseDynamicsBackwardInWorld` at rest, its positions
+  added), `newton_backward` (Newton's Hessian at its answer assembled over the rows' nonzeros - robot.zig's dense loop
+  adds only zero products, which change no entry - factored and solved by robot.zig's own Cholesky; a world with no row
+  through M's factor; a Hessian that will not factor leaves lambda NaN, where robot.zig asserts), `take_channels_off`
+  and `add_rows_channels`; and `step_backward_program`, every section in `stepBackward`'s order, from each world's new
+  positions' and velocities' cotangents to its old ones and the applied forces' (lambda). THE CHECK (robotgpu_tests,
+  "the step backwards on the twin"): Geno a centimetre in the floor, damped, three worlds of their own cotangents, warm
+  starts forgotten on both: the three outputs to the bit, 1/1; the four backward checks together 4/4 in 0.6 s. MUTATION,
+  Newton's solve skipped: red ("the old positions' cotangent differs in world 0 at 0: robot.zig 0.14112175, twin
+  0.14112036"); a first attempt (`_ = storage;`) did not compile - Zig refuses a pointless discard - and counted for
+  nothing. THE BACKWARD's WARM START: the forward again must begin Newton where the step began it, or its answer is
+  another; C3's flow restores each step's recorded warm start (`step_record_warm_accelerations`) before the forward
+  again, as the CPU window's `decisionBackward` sets `d`'s. Next: the step backward on the 5060 (device against twin,
+  with bars), then C3 - the window's flow: each step's start restored from its record, its backward, the servo's and the
+  action's backward (`decisionBackward`'s), decision after decision.
 - Dec 18, 16:20: THE STEP BACKWARD ON THE 5060. vk_host_test, "robotgpu step backward": Geno's decision worlds, 32 made
   with a record, each its own action and cotangents. A first run, each side taking its own forward: the positions
   22,267 epsilons from the twin, the velocities 8,094, lambda 1,512 - mostly the forwards' own parting (Newton's
@@ -1107,3 +855,85 @@ v7's rules stand (the archive's section 7). Added or restated:
   THE NIGHT's COPIES (zig-out/windows/ninth) differ from the committed recipes and batch only in their first
   note's times - written 21:45 and 21:50 at first, where Simon's message came at 22:26 and the recipes changed
   at 22:28 - corrected here after the launch.
+- Dec 19, 06:10: THE THIRTEENTH NIGHT READ. RUN 1 (G0's scale half; 5.11 hours, ended 03:35, exit 0): 6,617 rounds,
+  about 22 a minute; tracking near 2.9, no gradient not finite all night. Judged on the minute's four clips: walk and
+  run completed whole from round 302 on (0.99), the dance from 2,000 (0.967 at the end); THE GET-UP FELL at 11 of 12
+  judgements (completed at 6,000 alone), its 18 starts losing 11 to 14 to round 2,000, then 2, 5, 8, 1 and 9 -
+  where the twelfth night's minute alone held 1 or 2 of 18 and completed it whole. G0's scale half NOT YET PASSED by
+  its bar. RUN 2 (G1's attempt), at round 4,044 then: G1 PASSED AT ROUND 432 EXACTLY - every whole clip completed,
+  0.951, the starts 0.904 (2 of 60 falling); 70 of 85 judgements complete since; slower than N4a's control early
+  (0.42 against 0.52 at round 48, 0.69 against 0.90 at 192), level by 432.
+- Dec 19, 07:10: THE GET-UP's FAILURE IS NOT TRAINING's, AND NOT THE AVERAGE's. Training's own count says the minute's
+  get-up almost never falls - every 546 to 1,092 s of its play from round 1,500, as on the minute alone - while the
+  judge loses half its starts. `--judge-saved` (geno_trainer, new): a run folder's saved policy judged by the run's
+  own judge, nothing trained - its slow average, then its live policy. Today's build refuses Dec 9's state file (its
+  layout's magic), so run 1's final tracker file was judged (`start_from`): the average reproduced the night's
+  judgement to the fingerprint (6b6f07f8f6808da0) and the number - the get-up 9 of 18 fell, whole 0.530 - and the
+  LIVE policy fails the same: 10 of 18, whole 0.555. Next suspect: THE JUDGE's BOXES. A judge fleet is built on its
+  one clip (`track.Judging`), so a tracker's targets are clamped into that clip's own rotation boxes; training clamps
+  into boxes measured over all 36 clips - a policy trained on the database may lean on targets the get-up's own box
+  cuts. `--judge-saved` judges the average a third way, in the training fleet's boxes
+  (`lab.PolicyJudgeSettings.rotation_boxes`, null in every run's judgement): read next. A curriculum by training's
+  returns would not see a failure training does not have - so the cross-clip curriculum waits for this answer.
+- Dec 19, 07:30: D21 BUILT - THE POSE COMMAND FROM THE BODY's OWN POSE (`track.CommandForm.own_pose`; the pose forms
+  now ask `CommandForm.byPose`). Each joint's numbers a move from where it stands at the decision's start, in its
+  range's units: added to that pose's own command (`rbt.poseCommandsOf`) before the decision's ramp
+  (`Fleet.askedAction` - in `step`, `decideRecorded` and `CharacterApart.decide`), so a command of zero holds the
+  body; the decision's blend in the policy's own numbers; an episode's action before zero (`Fleet.actionBefore`,
+  `actionsBeforeInto`, renamed from `appliedActionsInto`: the learner's first window, the judge, the probes); the
+  device refuses the form (`trackingSettings`); the policy file's command code 2. The backward: the start pose's
+  reach through its command (`rbt.poseCommandsOfBackward`, J_r(value)^-T on a ball) in `decisionBackward`, from the
+  steps' share of the given's cotangent alone. CHECKS: `poseCommandsOfBackward` against central differences on a
+  boxed ball off its center and a hinge (MUTATION: the left Jacobian for the right - red); DF2's decision test made
+  a helper over both pose forms with the start's positions among its differenced inputs (step 3e-4: at 1e-4 the
+  solve's f32 rounding left them 0.8% off in both forms), and a command of nothing arriving at every range's middle
+  or at the start pose's own command - 3 of 3 with N1d's (MUTATION: the start pose's reach dropped - red, the
+  positions' gradient changes sign: 12.65 against -18.38); DynaFlow+'s episodes begin as their form says, both
+  forms, 2 of 2; its pose and look-ahead tests 4 of 4; lint clean; the robot tutorials re-synced (`doc-folds`;
+  robots.html's `turnedFrameBackward` block named `pub fn`, a drift since Dec 18). ABLATIONS
+  (examples/geno_lab/recipes/dynaflow_d21, the thirteenth night's run 2 - G1 passed - changed in one thing each, to
+  round 432): 01 commanded from the own pose (its bar G1's), 02 from the ranges' middle (a reading), 03 the control
+  at seed 2 (the noise bar). Dry runs: all three, 8 rounds, exit 0. They run after run 2 ends (about 08:40).
+- Dec 19, 07:40: THE GET-UP's FAILURE WAS THE JUDGE's BOXES. `--judge-saved`, run 1's final tracker, its slow average
+  judged in the training fleet's rotation boxes (measured over its 36 clips) where every judgement of the run clamps a
+  tracker's targets into each judged clip's own: THE GET-UP 0 OF 18 STARTS FALLING, WHOLE COMPLETED AT 0.952 (in its
+  own boxes 9 of 18, fell, 0.530) - and every whole clip completed: the dance 0.967, the walk 0.993, the run 0.989.
+  The same weights, the same judge to the bit (the live policy in the clip's boxes again 10 of 18, 0.555, as before).
+  So THE DATABASE DID NOT COST THE MINUTE's GET-UP: the run's judge cut targets the policy had trained to use - its
+  training clamps in boxes wide enough for the takes' falls and rises, the get-up's own box is the minute's capture
+  alone. By SuperMimic's success - every whole clip completed, 0.82 or more - G0's scale half PASSES at round 6,617
+  read in the boxes the policy trained in; its bar's "within the 3 hours" waits for the checkpoints (`--policy`, the
+  policy files of rounds 1,000 to 5,000 judged in the training boxes, next). Two consequences: (1) THE JUDGE's BOXES
+  ARE A DECISION FOR SIMON (D22, to ask): a tracker judged in its training fleet's boxes - as DynaFlow+'s pose
+  commands are since 12.6's 2a - or trained in each clip's own; on the minute alone the two differ little, on a
+  database a great deal. (2) THE CURRICULUM's MOTIVE IS GONE: the failure it was to fix was the judge's; nothing
+  here asks for hard-data focus before DF9.
+- Dec 19, 08:12: G0's SCALE HALF PASSES BY ITS BAR, read in the boxes the policy trained in (`--judge-saved
+  --policy`, run 1's policy files, the push probe off). The whole clips (dance, get-up, walk, run) and the get-up's
+  18 starts falling: round 1,000 all completed - 0.905, 0.608, 0.977, 0.973, mean 0.866 - 3 falling; 2,000 all
+  completed, mean 0.924, 0 falling; 3,000 THE GET-UP WHOLE FELL (0.134; the others 0.934, 0.982, 0.983), 2 falling;
+  4,000 all completed, mean 0.957, 0; 5,000 all completed, mean 0.973, 0; 6,617 all completed, mean 0.975, 0. THE
+  MINUTE's SUCCESS FIRST AT ROUND 1,000 - about 45 minutes, within the bar's 3 hours (round 3,960 there: 4,000 holds
+  it) - against round 500 on the minute alone: the database costs about twice the rounds, and the minute keeps its
+  success while a twelfth of what is trained, in five checkpoints of six. Read beside D22 (the judge's boxes, to ask).
+- Dec 19, 08:27: v9 WRITTEN, A DRAFT (Simon: "Look at our current plan and improve it and make it more complete. Focus
+  it on the ideas you think are the most important, and have real chance of moving the state of the art"). Run 2 ended
+  first on Simon's word ("I think we can end the run early"): its stop file at 08:14, finished at round 7,152, 245
+  minutes, exit 0. v8 archived whole (`archive/robotgpu_plan_v8.md`). Read for it: v8, `dynaflow_plan.md`,
+  `nablamimic_plan.md` with `nablamimic_study.md`, and every note on the four ideas Simon named (v4 to v8, the
+  annexes). v9 restates both papers' claims and what reproducing each means here, adds A1 (every trained clip judged,
+  ∇Mimic's own measure), and places the work under five bets - A exact gradients at scale, B DynaFlow+ through the
+  exact adjoint (G2 to G4), C one pass (the shortcut or an improved mean flow through the physics), D the true physics
+  at play time and learning from it, E many time scales - the skip world model parked with its wake conditions. Five
+  decisions open, D22 to D26, asked one at a time; tonight's runs proposed (D24). Nothing built before Simon's go.
+- Dec 19, 08:46: D23 DECIDED (Simon: "DynaFlow+ generation leads, as you recommend"): (a) - bet B leads; A's measure
+  and speed beside it by day; C after G2's first reading; D with G6's probe; E with G3. D22 asked next.
+- Dec 19, 09:08: D22 DECIDED (Simon: "A"): (a) - a tracker judged in its training fleet's boxes (T1 today). D24
+  asked next.
+- Dec 19, 09:27: D24 DECIDED (Simon: "Maybe A. But also, be ambitious today"): (a) - tonight D21's ablations,
+  generation's first reading from the own pose, and the value tail's in the chunk learner (N4a's critic in its place
+  if not ready). Today's list made ambitious, tonight's needs first (section 4, T1 to T10). D25 asked next.
+- Dec 19, 09:32: D25 DECIDED (Simon: "shortcut first, mean flow beside it on the toy"): (a). D26 asked next.
+- Dec 19, 09:37: D26 DECIDED (Simon: "A"): (a) - LAFAN1 whole, fetched by Simon into zig-out/windows/ninth/lafan.
+  Every decision answered; the five listed back for Simon's agreement.
+- Dec 19, 09:40: v9 FINAL (Simon: "Agree, final, go"). Building from T1 (section 4), tonight's needs first.

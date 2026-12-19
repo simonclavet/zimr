@@ -17,7 +17,7 @@ const zm = @import("zm");
 const sinTurns = zm.sinTurns;
 const turnsFromRad = zm.turnsFromRad;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui_real;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -103,7 +103,7 @@ fn update(f: *z.Frame, s: *State) void {
         // --- Sine wave ---
         var sine_buf: [128]f32 = undefined;
         for (sine_buf[0..], 0..) |*v, i| {
-            const t: f32 = float(i) / float(sine_buf.len - 1);
+            const t: f32 = _f32(i) / _f32(sine_buf.len - 1);
             v.* = sinTurns(s.sine_freq * t + turnsFromRad(s.sine_phase));
         }
         u.plotLines("animated sine", sine_buf[0..], .{

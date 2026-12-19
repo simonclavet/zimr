@@ -16,7 +16,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const c = Color;
 
@@ -78,8 +78,8 @@ fn pulseDeinit(gpa: Allocator, s: *Pulse) void {
     _ = s;
 }
 inline fn lerpU8(a: u8, b: u8, t: f32) u8 {
-    const af: f32 = float(a);
-    const bf: f32 = float(b);
+    const af: f32 = _f32(a);
+    const bf: f32 = _f32(b);
     return @trunc(af + t * (bf - af));
 }
 
@@ -129,7 +129,7 @@ fn spinnerUpdate(f: *z.Frame, s: *Spinner) void {
     var verts: [3]Vec2 = undefined;
     var i: usize = 0;
     while (i < 3) : (i += 1) {
-        const ang: f32 = s.angle + float(i) * (two_pi / 3);
+        const ang: f32 = s.angle + _f32(i) * (two_pi / 3);
         verts[i] = .{ cx + r * @cos(ang), cy + r * @sin(ang) };
     }
     f.gl.triangle(verts[0], verts[1], verts[2], .{ .color = z.colors.amber_400 });

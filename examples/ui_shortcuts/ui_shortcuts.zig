@@ -11,10 +11,11 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui_real;
 
 const Color = zm.Color;
+const _i32 = zm._i32;
 
 const Binding = struct {
     label: []const u8,
@@ -128,7 +129,7 @@ fn update(f: *z.Frame, s: *State) void {
     var i: usize = 0;
     while (i < bindings.len) : (i += 1) {
         const bind: Binding = bindings[i];
-        const row_y: i32 = 96 + @as(i32, @intCast(i)) * (row_h + row_pad);
+        const row_y: i32 = 96 + _i32(i) * (row_h + row_pad);
         const fired: bool = u.shortcut(bind.chord, bind.opts);
         if (fired) {
             s.fires[i] += 1;
@@ -149,19 +150,19 @@ fn update(f: *z.Frame, s: *State) void {
 
         // Label on the left.
         const label_color: Color = if (recently_fired) subtle else white;
-        f.gl.text(.{ 36, float(row_y + 10) }, bind.label, .{ .size = 12, .color = label_color, .font = &s.font });
+        f.gl.text(.{ 36, _f32(row_y + 10) }, bind.label, .{ .size = 12, .color = label_color, .font = &s.font });
 
         // Fire count on the right.
-        const cx: f32 = float(sw - 130);
-        const cy: f32 = float(row_y + 10);
+        const cx: f32 = _f32(sw - 130);
+        const cy: f32 = _f32(row_y + 10);
         f.gl.textf(.{ cx, cy }, "fires: {d}", .{s.fires[i]}, .{ .size = 12, .color = label_color, .font = &s.font });
     }
 
     // Wired state readout - proves that the shortcuts are doing
     // real work, not just incrementing a counter.
-    const status_y: i32 = 96 + @as(i32, @intCast(bindings.len)) * (row_h + row_pad) + 24;
+    const status_y: i32 = 96 + _i32(bindings.len) * (row_h + row_pad) + 24;
     f.gl.textf(
-        .{ 24, status_y },
+        .{ 24, _f32(status_y) },
         "doc state - dirty: {s} | undo depth: {d} | counter: {d}",
         .{
             if (s.dirty) "yes" else "no",

@@ -29,10 +29,12 @@ const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 const alignForward = std.mem.alignForward;
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const maxInt = zm.maxInt;
 const Vec2 = zm.Vec2;
 const assert = zm.assert;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 const log = std.log;
 const Io = std.Io;
 const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
@@ -1644,7 +1646,7 @@ pub const Subcmd = union(enum) {
                     },
                     inline .add_val, .ext_val => |add| {
                         @setEvalBranchQuota(2000);
-                        const id: TypeId = @ptrFromInt(@as(usize, @intCast(self.nextArg().?)));
+                        const id: TypeId = @ptrFromInt(_usize(self.nextArg().?));
                         const ptr: *const anyopaque = self.nextAny(id);
                         const any: Any = .{
                             .id = id,
@@ -1657,8 +1659,8 @@ pub const Subcmd = union(enum) {
                         };
                     },
                     inline .add_ptr, .ext_ptr => |add| {
-                        const id: TypeId = @ptrFromInt(@as(usize, @intCast(self.nextArg().?)));
-                        const ptr: *const anyopaque = @ptrFromInt(@as(usize, @intCast(self.nextArg().?)));
+                        const id: TypeId = @ptrFromInt(_usize(self.nextArg().?));
+                        const ptr: *const anyopaque = @ptrFromInt(_usize(self.nextArg().?));
                         const any: Any = .{
                             .id = id,
                             .ptr = ptr,
@@ -1670,7 +1672,7 @@ pub const Subcmd = union(enum) {
                         }
                     },
                     .remove => {
-                        const id: TypeId = @ptrFromInt(@as(usize, @intCast(self.nextArg().?)));
+                        const id: TypeId = @ptrFromInt(_usize(self.nextArg().?));
                         return .{ .remove = id };
                     },
                     .destroy => return .destroy,
@@ -3614,11 +3616,11 @@ pub const CmdBuf = struct {
     /// `(capacity - items.len) / capacity`, not
     /// `items.len / capacity` like the others.
     pub fn worstCaseUsage(self: @This()) f32 {
-        const reserved_used: f32 = float(self.reserved.capacity - self.reserved.items.len);
+        const reserved_used: f32 = _f32(self.reserved.capacity - self.reserved.items.len);
         const reserved_usage: f32 = if (self.reserved.capacity == 0)
             0.0
         else
-            reserved_used / float(self.reserved.capacity);
+            reserved_used / _f32(self.reserved.capacity);
         return @max(
             usage(self.data),
             usage(self.args),
@@ -3636,8 +3638,8 @@ pub const CmdBuf = struct {
         if (list.capacity == 0) {
             return 0.0;
         }
-        const len_f: f32 = float(list.items.len);
-        const cap_f: f32 = float(list.capacity);
+        const len_f: f32 = _f32(list.items.len);
+        const cap_f: f32 = _f32(list.capacity);
         return len_f / cap_f;
     }
 
@@ -4473,23 +4475,23 @@ pub const Registry = struct {
 
         const pct: f32 = self.warn_ratio * 100.0;
 
-        const handles: f32 = float(self.handle_tab.count());
-        const handles_cap: f32 = float(self.handle_tab.capacity);
+        const handles: f32 = _f32(self.handle_tab.count());
+        const handles_cap: f32 = _f32(self.handle_tab.capacity);
         if (!self.warned_capacity and handles > handles_cap * self.warn_ratio) {
             self.warned_capacity = true;
             log.warn("entities past {d}% capacity", .{pct});
         }
 
-        const chunks: f32 = float(self.chunk_pool.reserved);
+        const chunks: f32 = _f32(self.chunk_pool.reserved);
         const chunks_cap_int: usize = self.chunk_pool.buf.len / self.chunk_pool.size_align.toByteUnits();
-        const chunks_cap: f32 = float(chunks_cap_int);
+        const chunks_cap: f32 = _f32(chunks_cap_int);
         if (!self.warned_chunk_pool and chunks > chunks_cap * self.warn_ratio) {
             self.warned_chunk_pool = true;
             log.warn("chunk cpool past {d}% capacity", .{pct});
         }
 
-        const arches: f32 = float(self.arches.map.count());
-        const arches_cap: f32 = float(self.arches.map.capacity());
+        const arches: f32 = _f32(self.arches.map.count());
+        const arches_cap: f32 = _f32(self.arches.map.capacity());
         if (!self.warned_arches and arches > arches_cap * self.warn_ratio) {
             self.warned_arches = true;
             log.warn("archetypes past {d}% capacity", .{pct});
@@ -5184,7 +5186,7 @@ pub fn Entities(comptime T_primary: type) type {
                 self.free_count += 1;
                 return .nil;
             };
-            assert(@as(u32, @intCast(ecs_e.key.index)) == idx, @src());
+            assert(_u32(ecs_e.key.index) == idx, @src());
             assert(@backingInt(ecs_e.key.generation) == cyc, @src());
 
             const idx_u24: u24 = @intCast(idx);

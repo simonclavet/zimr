@@ -42,7 +42,7 @@ const Color = zm.Color;
 const vec = zm.vec;
 const vec2 = zm.vec2;
 const rotate = zm.rotate;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const assertUnreachable = zm.assertUnreachable;
 
@@ -159,8 +159,8 @@ fn toScreen(w: f32, h: f32, p: Vec2) Vec2 {
 
 fn update(f: *z.Frame, s: *State) void {
     const gl: *z.WgpuGl = f.gl;
-    const w: f32 = float(f.window.screen_width);
-    const h: f32 = float(f.window.screen_height);
+    const w: f32 = _f32(f.window.screen_width);
+    const h: f32 = _f32(f.window.screen_height);
 
     // Fixed-timestep integration, decoupled from the frame rate so the physics is the same
     // on a 60 Hz phone and a 120 Hz one. Capped so a long stall cannot spiral.

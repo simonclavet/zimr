@@ -29,7 +29,7 @@ const Dir = Io.Dir;
 const eql = std.mem.eql;
 const parseInt = std.fmt.parseInt;
 const maxInt = zm.maxInt;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const sortSlice = std.mem.sort;
 const basename = std.fs.path.basename;
@@ -278,7 +278,7 @@ fn choiceCannotChange(tree: *const SearchTree, iterations_left: u32) bool {
 /// worth counting - `least_share` of them: while a less visited move wins more often, the search is still moving its
 /// visits there, and the leader may yet change.
 fn leaderWinsMost(tree: *const SearchTree, least_share: f32) bool {
-    const root_visits: f32 = float(@max(tree.nodes[0].visits, 1));
+    const root_visits: f32 = _f32(@max(tree.nodes[0].visits, 1));
     var leader_visits: u32 = 0;
     var leader_rate: f32 = 0;
     var child_index: u32 = tree.nodes[0].first_child;
@@ -292,7 +292,7 @@ fn leaderWinsMost(tree: *const SearchTree, least_share: f32) bool {
     child_index = tree.nodes[0].first_child;
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         const child: SearchNode = tree.nodes[child_index];
-        const counts: bool = float(child.visits) >= least_share * root_visits;
+        const counts: bool = _f32(child.visits) >= least_share * root_visits;
         const rate: f32 = child.winRate();
         if (counts and rate > leader_rate) {
             return false;
@@ -308,8 +308,8 @@ fn leaderShare(tree: *const SearchTree) f32 {
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         most_visits = @max(most_visits, tree.nodes[child_index].visits);
     }
-    const root_visits: f32 = float(@max(tree.nodes[0].visits, 1));
-    return float(most_visits) / root_visits;
+    const root_visits: f32 = _f32(@max(tree.nodes[0].visits, 1));
+    return _f32(most_visits) / root_visits;
 }
 
 /// The search from `game`'s position, its tree in `node_buffer` (the file's lesson): in slices, each taking up the
@@ -332,7 +332,7 @@ fn search(
         if (options.clock) |clock| {
             const elapsed_ns: i96 = options.started.?.durationTo(.now(clock, .awake)).nanoseconds;
             const cap_ns: f32 = options.time_cap_seconds * 1e9;
-            if (float(elapsed_ns) > cap_ns) {
+            if (_f32(elapsed_ns) > cap_ns) {
                 return error.TimeUp;
             }
         }
@@ -925,9 +925,9 @@ fn writeIndex(
                 break last;
             }
         } else 0;
-        const place: f32 = if (last_number > 0) float(numberIn(entry.name)) / float(last_number) else 0.5;
+        const place: f32 = if (last_number > 0) _f32(numberIn(entry.name)) / _f32(last_number) else 0.5;
         const scale: f32 = if (is_go_game_guru) 1 else 0.5 + place;
-        const guessed_difficulty: u32 = @trunc(float(level_median) * scale);
+        const guessed_difficulty: u32 = @trunc(_f32(level_median) * scale);
         entry.difficulty = guessed_difficulty;
     }
     sortSlice(IndexEntry, entries.items, {}, IndexEntry.before);
@@ -1504,8 +1504,8 @@ fn stoneSpread(setup: *const goban.DiagramSetup, colour: goban.Stone) f32 {
             continue;
         }
         count += 1;
-        row_sum += float(goban.rowOf(board_size, @intCast(point_index)));
-        col_sum += float(goban.colOf(board_size, @intCast(point_index)));
+        row_sum += _f32(goban.rowOf(board_size, @intCast(point_index)));
+        col_sum += _f32(goban.colOf(board_size, @intCast(point_index)));
     }
     if (count == 0) {
         return 0;
@@ -1517,8 +1517,8 @@ fn stoneSpread(setup: *const goban.DiagramSetup, colour: goban.Stone) f32 {
         if (setup.stones[point_index] != colour) {
             continue;
         }
-        const row_offset: f32 = float(goban.rowOf(board_size, @intCast(point_index))) - row_mean;
-        const col_offset: f32 = float(goban.colOf(board_size, @intCast(point_index))) - col_mean;
+        const row_offset: f32 = _f32(goban.rowOf(board_size, @intCast(point_index))) - row_mean;
+        const col_offset: f32 = _f32(goban.colOf(board_size, @intCast(point_index))) - col_mean;
         squared_sum += row_offset * row_offset + col_offset * col_offset;
     }
     return @sqrt(squared_sum / count);
@@ -2876,7 +2876,7 @@ const ConversionShare = struct {
                 };
             }
             const elapsed_ns: i96 = started.durationTo(.now(share.io, .awake)).nanoseconds;
-            outcome.seconds = float(elapsed_ns) / 1e9;
+            outcome.seconds = _f32(elapsed_ns) / 1e9;
             try share.report.add(share.gpa, share.io, name, &outcome);
             if (outcome.verdict_length > 0) {
                 try share.verdicts.add(share.gpa, share.io, outcome.verdict_buffer[0..outcome.verdict_length]);

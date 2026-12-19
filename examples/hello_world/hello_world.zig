@@ -10,7 +10,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const State = struct {
     font: z.Font,
@@ -69,7 +69,7 @@ fn update(f: *z.Frame, s: *State) void {
     const min_dim: f32 = @min(sw, sh);
     var i: i32 = 1;
     while (i <= 4) : (i += 1) {
-        const half: f32 = min_dim * float(i) / 12.0;
+        const half: f32 = min_dim * _f32(i) / 12.0;
         const rec: z.Rectangle = .{
             .x = cx - half,
             .y = cy - half,

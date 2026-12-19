@@ -391,6 +391,11 @@ const Ctx = struct {
     /// `no-qualified-std`'s binding inits (`const eql = std.mem.eql;`), marked like `canonical_zm_inits`.
     canonical_std_inits: []const bool = &.{},
 
+    /// Node indices of every `@as(T, v)` that is the whole initializer of a declaration annotated with the same `T`
+    /// (`const n: u32 = @as(u32, @intCast(x));`), where the annotation already gives `v` its result type - marked
+    /// like `canonical_zm_inits`, by `markTypedAsInits`.
+    typed_as_inits: []const bool = &.{},
+
     /// `no-qualified-std`: how many times each `std_vocabulary` alias is declared in this file (one count per
     /// entry). Empty => nothing counted, which the rule reads as "no declarations".
     std_alias_declarations: []const u32 = &.{},
@@ -626,69 +631,105 @@ const c_types = std.StaticStringMap(void).initComptime(.{
 // every entry must be a real `pub` decl in zimrmath.zig.
 const keywords = std.StaticStringMap(void).initComptime(.{
     // scalar functions
-    .{ "abs", {} },            .{ "sqrt", {} },              .{ "sinRad", {} },       .{ "cosRad", {} },
-    .{ "tanRad", {} },         .{ "asinRad", {} },           .{ "acosRad", {} },      .{ "atanRad", {} },
-    .{ "atan2Rad", {} },       .{ "sincosRad", {} },         .{ "exp", {} },          .{ "exp2", {} },
-    .{ "exp10", {} },          .{ "pow", {} },               .{ "log2", {} },         .{ "log10", {} },
-    .{ "floor", {} },          .{ "ceil", {} },              .{ "round", {} },        .{ "trunc", {} },
-    .{ "fract", {} },          .{ "hypot", {} },             .{ "mulAdd", {} },       .{ "radFromDeg", {} },
+    .{ "abs", {} },               .{ "sqrt", {} },             .{ "sinRad", {} },       .{ "cosRad", {} },
+    .{ "tanRad", {} },            .{ "asinRad", {} },          .{ "acosRad", {} },      .{ "atanRad", {} },
+    .{ "atan2Rad", {} },          .{ "sincosRad", {} },        .{ "exp", {} },          .{ "exp2", {} },
+    .{ "exp10", {} },             .{ "pow", {} },              .{ "log2", {} },         .{ "log10", {} },
+    .{ "floor", {} },             .{ "ceil", {} },             .{ "round", {} },        .{ "trunc", {} },
+    .{ "fract", {} },             .{ "hypot", {} },            .{ "mulAdd", {} },       .{ "radFromDeg", {} },
     .{ "degFromRad", {} },
     // turns: the unit an angle is measured in when it is a fraction of a circle. Same standing
     // as `sin`/`cos` above - aliased at file scope, used bare, never shadowed - because a call
     // reading `sinTurns(phase_turns)` is the point and `zm.sinTurns(phase_turns)` is noise.
-        .{ "sinTurns", {} },          .{ "cosTurns", {} },     .{ "tanTurns", {} },
-    .{ "sincosTurns", {} },    .{ "turnsFromRad", {} },      .{ "radFromTurns", {} }, .{ "turnsFromDeg", {} },
+           .{ "sinTurns", {} },         .{ "cosTurns", {} },     .{ "tanTurns", {} },
+    .{ "sincosTurns", {} },       .{ "turnsFromRad", {} },     .{ "radFromTurns", {} }, .{ "turnsFromDeg", {} },
     .{ "degFromTurns", {} },
     // interpolation / range
-      .{ "lerp", {} },              .{ "clamp", {} },        .{ "clamp01", {} },
-    .{ "smoothStep", {} },     .{ "min", {} },               .{ "max", {} },          .{ "smootherStep", {} },
-    .{ "smoothStep01", {} },   .{ "smootherStep01", {} },
+         .{ "lerp", {} },             .{ "clamp", {} },        .{ "clamp01", {} },
+    .{ "smoothStep", {} },        .{ "min", {} },              .{ "max", {} },          .{ "smootherStep", {} },
+    .{ "smoothStep01", {} },      .{ "smootherStep01", {} },
     // vector functions
-       .{ "dot", {} },          .{ "dot2", {} },
-    .{ "dot3", {} },           .{ "dot4", {} },              .{ "cross", {} },        .{ "cross2", {} },
-    .{ "length", {} },         .{ "length2", {} },           .{ "length3", {} },      .{ "length4", {} },
-    .{ "lengthSq2", {} },      .{ "lengthSq3", {} },         .{ "lengthSq4", {} },    .{ "normalize", {} },
-    .{ "normalize2", {} },     .{ "normalize3", {} },        .{ "normalize4", {} },   .{ "distance2", {} },
-    .{ "distance3", {} },      .{ "distance4", {} },         .{ "reflect2", {} },     .{ "reflect3", {} },
-    .{ "refract2", {} },       .{ "refract3", {} },          .{ "project3", {} },     .{ "reject3", {} },
-    .{ "angle2", {} },         .{ "angle3", {} },
+      .{ "dot", {} },          .{ "dot2", {} },
+    .{ "dot3", {} },              .{ "dot4", {} },             .{ "cross", {} },        .{ "cross2", {} },
+    .{ "length", {} },            .{ "length2", {} },          .{ "length3", {} },      .{ "length4", {} },
+    .{ "lengthSq2", {} },         .{ "lengthSq3", {} },        .{ "lengthSq4", {} },    .{ "normalize", {} },
+    .{ "normalize2", {} },        .{ "normalize3", {} },       .{ "normalize4", {} },   .{ "distance2", {} },
+    .{ "distance3", {} },         .{ "distance4", {} },        .{ "reflect2", {} },     .{ "reflect3", {} },
+    .{ "refract2", {} },          .{ "refract3", {} },         .{ "project3", {} },     .{ "reject3", {} },
+    .{ "angle2", {} },            .{ "angle3", {} },
     // vector constructors
-               .{ "vec2", {} },         .{ "vec3", {} },
+              .{ "vec2", {} },         .{ "vec3", {} },
     .{ "vec4", {} },
     // constants
-              .{ "pi", {} },
+                 .{ "pi", {} },
     // `phi` is NOT reserved, deliberately: it means an SSA phi node in spv2wgsl and the
     // azimuthal angle in spherical coordinates, both of which predate and outnumber the
     // golden ratio here. Reserving it made every angle named `phi` a violation. The
     // constant is `golden_ratio` now, and that is what is reserved.
-                   .{ "tau", {} },          .{ "golden_ratio", {} },
-    .{ "nan", {} },            .{ "inf", {} },               .{ "sqrt2", {} },        .{ "sqrt1_2", {} },
-    .{ "euler", {} },          .{ "log2e", {} },             .{ "log10e", {} },       .{ "ln2", {} },
-    .{ "ln10", {} },           .{ "two_sqrtpi", {} },        .{ "rad_per_deg", {} },  .{ "deg_per_rad", {} },
+                  .{ "tau", {} },          .{ "golden_ratio", {} },
+    .{ "nan", {} },               .{ "inf", {} },              .{ "sqrt2", {} },        .{ "sqrt1_2", {} },
+    .{ "euler", {} },             .{ "log2e", {} },            .{ "log10e", {} },       .{ "ln2", {} },
+    .{ "ln10", {} },              .{ "two_sqrtpi", {} },       .{ "rad_per_deg", {} },  .{ "deg_per_rad", {} },
     // types (a zimr program means zm.Color/zm.Mat4/... by these names - never re-bind them)
-    .{ "Aabb", {} },           .{ "Aabb2", {} },             .{ "Boolx4", {} },       .{ "Boolx8", {} },
-    .{ "Boolx16", {} },        .{ "CameraProjection", {} },  .{ "ColorU32", {} },     .{ "Complex", {} },
-    .{ "F32x4Component", {} }, .{ "F32x8", {} },             .{ "F32x16", {} },       .{ "Mat", {} },
-    .{ "Mat2", {} },           .{ "Mat22", {} },             .{ "Mat3", {} },         .{ "OrthoBasis3", {} },
-    .{ "Plane2", {} },         .{ "Quat", {} },              .{ "RayCamera", {} },    .{ "RayCameraDesc", {} },
-    .{ "Rot2", {} },           .{ "Sweep2", {} },            .{ "Transform2", {} },   .{ "Trs", {} },
-    .{ "Vec", {} },            .{ "Vec2i", {} },             .{ "Vec3", {} },         .{ "Vec2", {} },
-    .{ "Color", {} },          .{ "Ray", {} },               .{ "RayCollision", {} }, .{ "Transform", {} },
-    .{ "quat", {} },           .{ "Camera2D", {} },          .{ "Camera3D", {} },
+    .{ "Aabb", {} },              .{ "Aabb2", {} },            .{ "Boolx4", {} },       .{ "Boolx8", {} },
+    .{ "Boolx16", {} },           .{ "CameraProjection", {} }, .{ "ColorU32", {} },     .{ "Complex", {} },
+    .{ "F32x4Component", {} },    .{ "F32x8", {} },            .{ "F32x16", {} },       .{ "Mat", {} },
+    .{ "Mat2", {} },              .{ "Mat22", {} },            .{ "Mat3", {} },         .{ "OrthoBasis3", {} },
+    .{ "Plane2", {} },            .{ "Quat", {} },             .{ "RayCamera", {} },    .{ "RayCameraDesc", {} },
+    .{ "Rot2", {} },              .{ "Sweep2", {} },           .{ "Transform2", {} },   .{ "Trs", {} },
+    .{ "Vec", {} },               .{ "Vec2i", {} },            .{ "Vec3", {} },         .{ "Vec2", {} },
+    .{ "Color", {} },             .{ "Ray", {} },              .{ "RayCollision", {} }, .{ "Transform", {} },
+    .{ "quat", {} },              .{ "Camera2D", {} },         .{ "Camera3D", {} },
     // more functions (distinctive, no collisions). `splat3` / `splat2` / `splat2i` are the rest of the `splat`
     // family - what `prefer-splat` writes for Vec3 / Vec2 / Vec2i.
         .{ "complex", {} },
-    .{ "determinant", {} },    .{ "f32x4", {} },             .{ "f32x8", {} },        .{ "lerpV", {} },
-    .{ "mapLinear", {} },      .{ "modAngle", {} },          .{ "mulMat", {} },       .{ "mulMatVec", {} },
-    .{ "niceNum", {} },        .{ "remap", {} },             .{ "scaling", {} },      .{ "splat", {} },
-    .{ "swizzle", {} },        .{ "transpose", {} },         .{ "vec", {} },          .{ "splat3", {} },
-    .{ "splat2", {} },         .{ "splat2i", {} },
-    // numeric conversions (int<->float helpers; never a local name)
-              .{ "float", {} },        .{ "float64", {} },
-    .{ "int", {} },
+    .{ "determinant", {} },       .{ "f32x4", {} },            .{ "f32x8", {} },        .{ "lerpV", {} },
+    .{ "mapLinear", {} },         .{ "modAngle", {} },         .{ "mulMat", {} },       .{ "mulMatVec", {} },
+    .{ "niceNum", {} },           .{ "remap", {} },            .{ "scaling", {} },      .{ "splat", {} },
+    .{ "swizzle", {} },           .{ "transpose", {} },        .{ "vec", {} },          .{ "splat3", {} },
+    .{ "splat2", {} },            .{ "splat2i", {} },
+    // numeric conversions, the type in the name (`_f32(n)`, `_u32(i)` - `zm_conversion_types`), and `trunci` beside
+    // floori/roundi/ceili. Their old names `float`/`float64`/`int` are private stubs now, free to name a local.
+             .{ "_f32", {} },         .{ "_f64", {} },
+    .{ "_u8", {} },               .{ "_u32", {} },             .{ "_u64", {} },         .{ "_usize", {} },
+    .{ "_i32", {} },              .{ "_i64", {} },             .{ "_isize", {} },       .{ "trunci", {} },
     // assertions: the check that a line is never reached, on the CPU and in a kernel alike
-               .{ "assertUnreachable", {} },
+    .{ "assertUnreachable", {} },
 });
+
+/// The types zm's conversions are named for: `_f32(x)` is `x` as an f32 (zimrmath's NUMERIC CONVERSIONS). A call to
+/// one names its type as plainly as a `: f32` would (`isZmConversionName`), and `as-cast` rewrites `@as(u32,
+/// @intCast(x))` to the one named for its type (`zmConversionFor`).
+const zm_conversion_types = [_][]const u8{ "f32", "f64", "u8", "u32", "u64", "usize", "i32", "i64", "isize" };
+
+/// `zm_conversion_types`, each as its conversion's name: `_f32`, `_f64`, ...
+const zm_conversion_names: [zm_conversion_types.len][]const u8 = blk: {
+    var names: [zm_conversion_types.len][]const u8 = undefined;
+    for (zm_conversion_types, &names) |type_name, *name| {
+        name.* = "_" ++ type_name;
+    }
+    break :blk names;
+};
+
+/// Whether `name` is one of zm's conversions named for their type: `_f32`, `_u32`, ...
+fn isZmConversionName(name: []const u8) bool {
+    for (zm_conversion_names) |conversion| {
+        if (eql(u8, name, conversion)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The conversion zm names for `type_name` (`u32` -> `_u32`), or null when that type has none.
+fn zmConversionFor(type_name: []const u8) ?[]const u8 {
+    for (zm_conversion_types, zm_conversion_names) |candidate, conversion| {
+        if (eql(u8, candidate, type_name)) {
+            return conversion;
+        }
+    }
+    return null;
+}
 
 // ============================================================================
 // Detailed rule notes (turn 344).
@@ -1104,7 +1145,7 @@ const rule_notes = [_]RuleNote{
         \\spells the type a second time.  Pick one:
         \\  - T is inferable from context (a typed decl, a fn arg/return, a
         \\    struct field, an array element) -> just write `@trunc(x)`;
-        \\  - T must be spelled out -> use the zimrmath helper `zm.int(T, x)`
+        \\  - T must be spelled out -> use the zimrmath helper `zm.trunci(T, x)`
         \\    (trunc toward zero), `zm.floori(T, x)`, `zm.roundi(T, x)`, or
         \\    `zm.ceili(T, x)` — they read better than the @as form.
         \\`// lint:off as-round: <why>` for a rare deliberate cast.
@@ -1115,10 +1156,11 @@ const rule_notes = [_]RuleNote{
         .title = "Rule - drop the cast helper when the decl already gives the type",
         .body =
         \\A `const`/`var` with an explicit `: T` annotation whose initializer
-        \\is exactly a `zm.int(...)` / `zm.floori` / `zm.roundi` / `zm.ceili`
-        \\call spells the target type twice — the `: T` already drives the
-        \\rounding builtin's result type.  Write the bare builtin instead:
-        \\`const n: i32 = @trunc(x);` not `const n: i32 = zm.int(i32, x);`.
+        \\is exactly a `zm.trunci(...)` / `zm.floori` / `zm.roundi` / `zm.ceili`
+        \\call spells the target type twice - the `: T` already drives the
+        \\rounding builtin's result type.  Write the
+        \\bare builtin instead: `const n: i32 = @trunc(x);` not
+        \\`const n: i32 = zm.trunci(i32, x);`.
         \\Keep the `zm.*` helpers for the spots where the type ISN'T inferable
         \\(fn-call args, format tuples, etc.).  `// lint:off redundant-cast`.
         ,
@@ -1147,7 +1189,7 @@ const rule_notes = [_]RuleNote{
         \\  NO, not inferable (e.g. the value feeds an `anytype`/format tuple,
         \\  or is used inline where no type drives it)  ->  name it with the
         \\  zimrmath helper, which carries the type AND the rounding mode:
-        \\        zm.int(T, x)    trunc toward zero   (the "trunki")
+        \\        zm.trunci(T, x) toward zero         (the "trunki")
         \\        zm.floori(T, x) toward -inf
         \\        zm.roundi(T, x) nearest             (the "roundi")
         \\        zm.ceili(T, x)  toward +inf
@@ -1160,7 +1202,7 @@ const rule_notes = [_]RuleNote{
         \\site — a bonus the old silent `@intFromFloat` truncation never gave.
         \\
         \\QUICK PICK: type is on the line already -> bare `@round`/`@trunc`/… ;
-        \\type is nowhere on the line -> `zm.roundi`/`zm.int`/… . That's the
+        \\type is nowhere on the line -> `zm.roundi`/`zm.trunci`/… . That's the
         \\whole rule.  `// lint:off int-from-float: reason` for the rare case.
         ,
     },
@@ -1622,15 +1664,58 @@ const rule_notes = [_]RuleNote{
     },
     .{
         .tag = "float-from-int",
-        .title = "float-from-int - `@as(f32, @floatFromInt(x))` is `zm.float(x)`",
+        .title = "float-from-int - `@as(f32, @floatFromInt(x))` is `_f32(x)`",
         .body =
         \\The `@as(T, ...)` wrapper exists only to give `@floatFromInt` a result
-        \\type, which the zm helpers already carry: `zm.float(x)` -> f32,
-        \\`zm.float64(x)` -> f64. A bare `@floatFromInt(x)` whose type comes from
+        \\type, which zm's conversions carry in their names: `_f32(x)` -> f32,
+        \\`_f64(x)` -> f64. A bare `@floatFromInt(x)` whose type comes from
         \\context is left alone.
         \\
-        \\`--fix` rewrites to `float(x)` when the file binds `const float =
-        \\zm.float;`, and to `zm.float(x)` when it only imports zm.
+        \\`--fix` rewrites to `_f32(x)` when the file binds `const _f32 =
+        \\zm._f32;`, and to `zm._f32(x)` when it only imports zm. Where the
+        \\declaration already names the type - `const t: f32 = @as(f32,
+        \\@floatFromInt(n));` - it drops the `@as` instead: `@floatFromInt(n)`.
+        ,
+    },
+    .{
+        .tag = "as-cast",
+        .title = "as-cast - `@as(u32, @intCast(x))` is `_u32(x)`, `@as(f32, @floatCast(x))` is `_f32(x)`",
+        .body =
+        \\The `@as(T, ...)` wrapper exists only to give the cast a result type,
+        \\and zm's conversions carry the type in their names: `_u8 _u32 _u64
+        \\_usize _i32 _i64 _isize` keep an integer's value (`@intCast`, checked
+        \\in safe builds), `_f32 _f64` take the nearest value.
+        \\
+        \\`--fix` rewrites to `_u32(x)` when the file binds `const _u32 =
+        \\zm._u32;`, and to `zm._u32(x)` when it only imports zm (no-qualified-zm
+        \\then binds it). Where the declaration already names the type - `const
+        \\n: u32 = @as(u32, @intCast(x));` - it drops the `@as` instead, leaving
+        \\`@intCast(x)`: the type is written once. A file that does not import
+        \\zm hears only about that case, and a type with no conversion of its
+        \\own (u16, i8, ...) is left alone - `zm.convert(T, x)` is there for it.
+        \\
+        \\A conversion is a call where the cast was a builtin: in a run-time
+        \\scope `_usize(n)` is run-time-known even when `n` is comptime-known, so
+        \\a value that must be comptime (an array length) takes
+        \\`comptime _usize(n)`. The same loss shows where a comptime-known
+        \\integer used to coerce to a float: `.{ 24, y }` with an i32 `y` built
+        \\from `_i32(..)` needs `_f32(y)` - the conversion, said where it happens.
+        ,
+    },
+    .{
+        .tag = "renamed-zm",
+        .title = "renamed-zm - a zm function used under its old name",
+        .body =
+        \\Three zm functions have new names, and the old ones are private stubs
+        \\whose doc names the new one - code using them no longer compiles:
+        \\  float(n)    -> _f32(n)        the type in the name; it takes a float too
+        \\  float64(n)  -> _f64(n)
+        \\  int(T, x)   -> trunci(T, x)   the rounding in the name, as in floori
+        \\Every argument the old ones took gives the same result, so code written
+        \\before the rename - an app built on zimr, a branch - moves over with
+        \\`--fix`: it renames each use, bare or `zm.`-qualified, and the file's
+        \\binding: `const float = zm.float;` becomes `const _f32 = zm._f32;`, or
+        \\goes when the file binds `_f32` already.
         ,
     },
     .{
@@ -2415,11 +2500,10 @@ fn hasTypeSignalImpl(
             if (c_types.has(name)) { // c_* names still read as type mentions
                 return true;
             }
-            // `float`/`float64` are the zm int->f32/f64 helpers (return type is
-            // pinned), so `const d = float(i) * k;` is as self-documenting as a
-            // `: f32` would be. Reached here as a call's fn_expr via childNodes
+            // zm's conversions named for their type (`_f32`, `_u32`, ...) pin the return type, so `const d = _f32(i)
+            // * k;` is as self-documenting as a `: f32` would be. Reached here as a call's fn_expr via childNodes
             // recursion, so it fires for any init that calls one anywhere.
-            if (eql(u8, name, "float") or eql(u8, name, "float64")) {
+            if (isZmConversionName(name)) {
                 return true;
             }
             if (isTypeNamedIdentifier(name)) {
@@ -2565,12 +2649,12 @@ fn castHelperName(ast: *const Ast, node: Index) ?[]const u8 {
         else => return null,
     };
     const name_tok: u32 = switch (ast.nodeTag(fn_expr)) {
-        .field_access => ast.nodeData(fn_expr).node_and_token[1], // `int` in zm.int
-        .identifier => ast.nodeMainToken(fn_expr), // bare int(...) inside zimrmath
+        .field_access => ast.nodeData(fn_expr).node_and_token[1], // `trunci` in zm.trunci
+        .identifier => ast.nodeMainToken(fn_expr), // bare trunci(...), bound once or inside zimrmath
         else => return null,
     };
     const nm: []const u8 = ast.tokenSlice(name_tok);
-    if (eql(u8, nm, "int") or eql(u8, nm, "floori") or
+    if (eql(u8, nm, "trunci") or eql(u8, nm, "floori") or
         eql(u8, nm, "roundi") or eql(u8, nm, "ceili"))
     {
         return nm;
@@ -2897,7 +2981,7 @@ fn checkVarDecl(
         },
     }
 
-    // Rule: redundant-cast.  `const n: T = zm.int(T2, x)` (or floori/roundi/
+    // Rule: redundant-cast.  `const n: T = zm.trunci(T2, x)` (or floori/roundi/
     // ceili) spells the target type twice - the `: T` annotation already drives
     // the rounding builtin's result type, so the bare `@trunc(x)` form suffices.
     // Only the direct-initializer case is flagged (wrapped inits keep the
@@ -2905,7 +2989,7 @@ fn checkVarDecl(
     if (vd.ast.type_node != .none) {
         if (vd.ast.init_node.unwrap()) |init_node| {
             if (castHelperName(ast, init_node)) |hname| {
-                const builtin: []const u8 = if (eql(u8, hname, "int"))
+                const builtin: []const u8 = if (eql(u8, hname, "trunci"))
                     "@trunc"
                 else if (eql(u8, hname, "floori"))
                     "@floor"
@@ -4530,19 +4614,118 @@ fn checkAsRound(
         ast.nodeMainToken(node),
         "as-round",
         0,
-        "@as(T, @round(x)) is banned - use @trunc(x) (type inferable) or zm.int/floori/roundi/ceili(T, x)",
+        "@as(T, @round(x)) is banned - use @trunc(x) (type inferable) or zm.trunci/floori/roundi/ceili(T, x)",
         .{},
     );
 }
 
-/// `@as(f32, @floatFromInt(x))` / `@as(f64, @floatFromInt(x))` are the redundant
-/// int->float cast form: the `@as(T, ...)` wrapper only exists to give
-/// `@floatFromInt` a result type, which `zm.float(x)` (->f32) / `zm.float64(x)`
-/// (->f64) supply on their own.  Flags them and AUTOFIXES to the helper call
-/// (the fix rewrites the whole `@as(...)` node; the file still needs a
-/// `const float = zm.float;` / `const float64 = zm.float64;` alias in scope).
-/// Bare `@floatFromInt(x)` in an inferred context is left alone - without an
-/// explicit f32/f64 there is no way to pick between the two helpers.
+/// `@as(T, @someCast(x))` taken apart: `T` (a type written as a plain name, like `u32`), the cast builtin's name, and
+/// the nodes of the cast and of its one argument `x`.
+const AsCast = struct {
+    target: []const u8,
+    builtin: []const u8,
+    cast_node: Index,
+    operand: Index,
+};
+
+/// `node` as `@as(T, @someCast(x))` - an `@as` whose type is a plain name and whose value is a one-argument builtin
+/// call - or null.
+fn asCastParts(ast: *const Ast, node: Index) ?AsCast {
+    const tag: Ast.Node.Tag = ast.nodeTag(node);
+    if (tag != .builtin_call_two and tag != .builtin_call_two_comma) {
+        return null;
+    }
+    if (!eql(u8, ast.tokenSlice(ast.nodeMainToken(node)), "@as")) {
+        return null;
+    }
+    const target_option, const value_option = ast.nodeData(node).opt_node_and_opt_node;
+    const target: Index = target_option.unwrap() orelse return null;
+    const value: Index = value_option.unwrap() orelse return null;
+    if (ast.nodeTag(target) != .identifier) {
+        return null;
+    }
+    const value_tag: Ast.Node.Tag = ast.nodeTag(value);
+    if (value_tag != .builtin_call_two and value_tag != .builtin_call_two_comma) {
+        return null;
+    }
+    const operand_option, const second_argument = ast.nodeData(value).opt_node_and_opt_node;
+    const operand: Index = operand_option.unwrap() orelse return null;
+    if (second_argument.unwrap() != null) {
+        return null;
+    }
+    return .{
+        .target = ast.tokenSlice(ast.nodeMainToken(target)),
+        .builtin = ast.tokenSlice(ast.nodeMainToken(value)),
+        .cast_node = value,
+        .operand = operand,
+    };
+}
+
+/// A fix replacing the whole of `node`'s source with `replacement`.
+fn replaceNodeFix(ast: *const Ast, node: Index, replacement: []const u8) Fix {
+    const last: u32 = ast.lastToken(node);
+    const start: u32 = @intCast(ast.tokenStart(ast.firstToken(node)));
+    const end: u32 = @intCast(ast.tokenStart(last) + ast.tokenSlice(last).len);
+    return .{ .start = start, .end = end, .replacement = replacement };
+}
+
+/// Reports `@as(T, @someCast(x))` for `rule` (`float-from-int`, `as-cast`), with its fix. Where the declaration it
+/// initializes names `T` already (`Ctx.typed_as_inits`), the fix drops the wrapper - `@someCast(x)` alone, the type
+/// written once - and needs no zm. Elsewhere it is `conversion(x)`, zm's conversion named for `T`, spelled the way the
+/// file resolves it: bare when the file binds it, qualified when it only imports zm (no-qualified-zm then binds it -
+/// a bare use with no binding would be an undeclared identifier). A file that does not import zm is told about that
+/// case, without a fix, only when `report_without_zm`: there the conversion would cost a new module dependency.
+fn emitAsCast(
+    ctx: Ctx,
+    node: Index,
+    cast: AsCast,
+    conversion: []const u8,
+    rule: []const u8,
+    report_without_zm: bool,
+) !void {
+    const ast: *const Ast = ctx.ast;
+    const main_token: u32 = ast.nodeMainToken(node);
+    const node_number: usize = @backingInt(node);
+    const declaration_names_type: bool = node_number < ctx.typed_as_inits.len and ctx.typed_as_inits[node_number];
+    if (declaration_names_type) {
+        try ctx.emitFix(
+            main_token,
+            rule,
+            0,
+            replaceNodeFix(ast, node, ast.getNodeSource(cast.cast_node)),
+            "@as({s}, {s}(x)) names the type its declaration names - write {s}(x) alone",
+            .{ cast.target, cast.builtin, cast.builtin },
+        );
+        return;
+    }
+    const message: []const u8 = "@as({s}, {s}(x)) is zm.{s}(x) - the conversion carries the type in its name";
+    if (ctx.zm_aliases.len == 0) {
+        if (report_without_zm) {
+            try ctx.emitAt(main_token, rule, 0, message, .{ cast.target, cast.builtin, conversion });
+        }
+        return;
+    }
+    const operand: []const u8 = ast.getNodeSource(cast.operand);
+    // A temporary: `emitFix` copies it if the issue is kept, so it is freed here either way.
+    const replacement: []u8 = if (fileScopeBindsZm(ast, ctx.zm_aliases, conversion))
+        try allocPrint(ctx.alloc, "{s}({s})", .{ conversion, operand })
+    else
+        try allocPrint(ctx.alloc, "{s}.{s}({s})", .{ ctx.zm_aliases[0], conversion, operand });
+    defer ctx.alloc.free(replacement);
+    try ctx.emitFix(
+        main_token,
+        rule,
+        0,
+        replaceNodeFix(ast, node, replacement),
+        message,
+        .{ cast.target, cast.builtin, conversion },
+    );
+}
+
+/// `@as(f32, @floatFromInt(x))` / `@as(f64, @floatFromInt(x))` are the redundant int->float cast form: the
+/// `@as(T, ...)` wrapper only exists to give `@floatFromInt` a result type, which `_f32(x)` / `_f64(x)` carry in their
+/// names. Flags them and AUTOFIXES (`emitAsCast`). Bare `@floatFromInt(x)` in an inferred context is left alone -
+/// without an explicit f32/f64 there is no way to pick between the two.
 fn checkFloatFromInt(
     ctx: Ctx,
     node: Index,
@@ -4551,74 +4734,39 @@ fn checkFloatFromInt(
     if (tag != .builtin_call_two and tag != .builtin_call_two_comma) {
         return;
     }
-    const ast: *const Ast = ctx.ast;
-    const name: []const u8 = ast.tokenSlice(ast.nodeMainToken(node));
-    if (!eql(u8, name, "@as")) {
+    const cast: AsCast = asCastParts(ctx.ast, node) orelse return;
+    if (!eql(u8, cast.builtin, "@floatFromInt")) {
         return;
     }
-    // @as(T, value): T is the first builtin arg, the cast value is the second.
-    const data: Ast.Node.Data = ast.nodeData(node);
-    const ty_opt, const val_opt = data.opt_node_and_opt_node;
-    const ty: Index = ty_opt.unwrap() orelse return;
-    const val: Index = val_opt.unwrap() orelse return;
-
-    // T must be exactly the identifier `f32` or `f64`.
-    const ty_slice: []const u8 = ast.tokenSlice(ast.nodeMainToken(ty));
-    const helper: []const u8 = if (eql(u8, ty_slice, "f32"))
-        "float"
-    else if (eql(u8, ty_slice, "f64"))
-        "float64"
+    const conversion: []const u8 = if (eql(u8, cast.target, "f32"))
+        "_f32"
+    else if (eql(u8, cast.target, "f64"))
+        "_f64"
     else
         return;
+    try emitAsCast(ctx, node, cast, conversion, "float-from-int", true);
+}
 
-    // value must be `@floatFromInt(x)`.
-    const vtag: Ast.Node.Tag = ast.nodeTag(val);
-    if (vtag != .builtin_call_two and vtag != .builtin_call_two_comma) {
+/// `as-cast`: `@as(u32, @intCast(x))` is `_u32(x)`, and `@as(f32, @floatCast(x))` is `_f32(x)` - the `@as` exists only
+/// to give the cast a result type, which zm's conversions carry in their names (`zm_conversion_types`). `@intCast`
+/// into an integer and `@floatCast` into a float, to a type with a conversion of its own; anything else is left alone.
+fn checkAsCast(
+    ctx: Ctx,
+    node: Index,
+    tag: Ast.Node.Tag,
+) !void {
+    if (tag != .builtin_call_two and tag != .builtin_call_two_comma) {
         return;
     }
-    const vname: []const u8 = ast.tokenSlice(ast.nodeMainToken(val));
-    if (!eql(u8, vname, "@floatFromInt")) {
+    const cast: AsCast = asCastParts(ctx.ast, node) orelse return;
+    const conversion: []const u8 = zmConversionFor(cast.target) orelse return;
+    const target_is_float: bool = eql(u8, cast.target, "f32") or eql(u8, cast.target, "f64");
+    const integer_cast: bool = eql(u8, cast.builtin, "@intCast") and !target_is_float;
+    const float_cast: bool = eql(u8, cast.builtin, "@floatCast") and target_is_float;
+    if (!integer_cast and !float_cast) {
         return;
     }
-
-    // x = @floatFromInt's single argument.
-    const vdata: Ast.Node.Data = ast.nodeData(val);
-    const x_opt, _ = vdata.opt_node_and_opt_node;
-    const x: Index = x_opt.unwrap() orelse return;
-
-    // Whole `@as(...)` node byte span -> replaced wholesale by `helper(x_src)`.
-    const as_last: u32 = ast.lastToken(node);
-    const as_start: u32 = @intCast(ast.tokenStart(ast.firstToken(node)));
-    const as_end: u32 = @intCast(ast.tokenStart(as_last) + ast.tokenSlice(as_last).len);
-
-    const x_last: u32 = ast.lastToken(x);
-    const x_start: usize = ast.tokenStart(ast.firstToken(x));
-    const x_end: usize = ast.tokenStart(x_last) + ast.tokenSlice(x_last).len;
-    const x_src: []const u8 = ctx.source[x_start..x_end];
-
-    // The fix spells the helper the way the file can resolve it: bare when the file
-    // binds `const float = zm.float;`, qualified when it only imports zm. A bare
-    // `float(x)` with no binding is an undeclared identifier, which the fix loop's
-    // guard catches by throwing away the whole pass - every other fix with it. A
-    // file that doesn't import zm at all gets the report without a fix.
-    const message: []const u8 = "@as({s}, @floatFromInt(x)) is redundant - use zm.{s}(x)";
-    // A temporary: `emitFix` copies it if the issue is kept, so it is freed here either way.
-    const replacement: []const u8 = if (fileScopeBindsZm(ast, ctx.zm_aliases, helper))
-        try allocPrint(ctx.alloc, "{s}({s})", .{ helper, x_src })
-    else if (ctx.zm_aliases.len > 0)
-        try allocPrint(ctx.alloc, "{s}.{s}({s})", .{ ctx.zm_aliases[0], helper, x_src })
-    else
-        return ctx.emitAt(ast.nodeMainToken(node), "float-from-int", 0, message, .{ ty_slice, helper });
-    defer ctx.alloc.free(replacement);
-
-    try ctx.emitFix(
-        ast.nodeMainToken(node),
-        "float-from-int",
-        0,
-        .{ .start = as_start, .end = as_end, .replacement = replacement },
-        message,
-        .{ ty_slice, helper },
-    );
+    try emitAsCast(ctx, node, cast, conversion, "as-cast", false);
 }
 
 /// The name token of a file-scope declaration, or null for `test` /
@@ -5788,6 +5936,7 @@ fn walkNode(
     try checkAsRound(ctx, node, tag);
     try checkIntFromFloat(ctx, node, tag);
     try checkFloatFromInt(ctx, node, tag);
+    try checkAsCast(ctx, node, tag);
     try checkPreferSplat(ctx, node, tag);
     try checkBannedConversion(ctx, node, tag);
     try checkFnArgsMultiline(ctx, node, tag);
@@ -7726,6 +7875,144 @@ fn checkConstructorInView(ctx: Ctx) !void {
     }
 }
 
+/// A zm function with a new name (`renamed-zm`): its old name, its new one, and what the new name says.
+const ZmRename = struct {
+    old: []const u8,
+    new: []const u8,
+    why: []const u8,
+};
+
+/// zm's renamed functions. The old names are private stubs in zimrmath now; `renamed-zm` moves code written before.
+const zm_renames = [_]ZmRename{
+    .{ .old = "float", .new = "_f32", .why = "the type in the name, and it takes a float too" },
+    .{ .old = "float64", .new = "_f64", .why = "the type in the name, and it takes a float too" },
+    .{ .old = "int", .new = "trunci", .why = "the rounding in the name, beside floori / roundi / ceili" },
+};
+
+/// Reports one use of `rename`'s old name, at its `token`, with the fix that writes the new name over it.
+fn emitZmRename(ctx: Ctx, token: u32, rename: ZmRename) !void {
+    const start: u32 = @intCast(ctx.ast.tokenStart(token));
+    const end: u32 = start + @as(u32, @intCast(rename.old.len));
+    try ctx.emitFix(
+        token,
+        "renamed-zm",
+        0,
+        .{ .start = start, .end = end, .replacement = rename.new },
+        "zm.{s} is renamed zm.{s} - {s}",
+        .{ rename.old, rename.new, rename.why },
+    );
+}
+
+/// The file's binding of `rename`'s old name - the root declaration `const float = zm.float;` - renamed with it
+/// (`const _f32 = zm._f32;`), or deleted when the file binds the new name already: two bindings of one name would
+/// not compile.
+fn renameZmBinding(ctx: Ctx, rename: ZmRename) !void {
+    const ast: *const Ast = ctx.ast;
+    const binds_new_name: bool = fileScopeBindsZm(ast, ctx.zm_aliases, rename.new);
+    for (ast.rootDecls()) |decl| {
+        const var_decl: Ast.full.VarDecl = ast.fullVarDecl(decl) orelse continue;
+        const name_token: u32 = var_decl.ast.mut_token + 1;
+        if (!eql(u8, ast.tokenSlice(name_token), rename.old)) {
+            continue;
+        }
+        const init: Index = var_decl.ast.init_node.unwrap() orelse continue;
+        const member: QualifiedMember = qualifiedMember(ast, init, ctx.zm_aliases) orelse continue;
+        const binds_old_name: bool = member.namespace.len == 0 and eql(u8, member.name, rename.old);
+        if (!binds_old_name) {
+            continue;
+        }
+        if (binds_new_name) {
+            try ctx.emitFix(
+                name_token,
+                "renamed-zm",
+                0,
+                unusedGlobalFix(ast, decl),
+                "zm.{s} is renamed zm.{s}, which this file binds already - drop this binding",
+                .{ rename.old, rename.new },
+            );
+            continue;
+        }
+        // One edit from the declared name to the member's: `float = zm.float` -> `_f32 = zm._f32`, the text between
+        // (` = zm.`) kept as it is.
+        const name_start: usize = ast.tokenStart(name_token);
+        const member_start: usize = ast.tokenStart(member.name_token);
+        const between: []const u8 = ctx.source[name_start + rename.old.len .. member_start];
+        // A temporary: `emitFix` copies it if the issue is kept, so it is freed here either way.
+        const renamed: []u8 = try allocPrint(ctx.alloc, "{s}{s}{s}", .{ rename.new, between, rename.new });
+        defer ctx.alloc.free(renamed);
+        try ctx.emitFix(
+            name_token,
+            "renamed-zm",
+            0,
+            .{
+                .start = @intCast(name_start),
+                .end = @intCast(member_start + member.name.len),
+                .replacement = renamed,
+            },
+            "zm.{s} is renamed zm.{s} - {s}",
+            .{ rename.old, rename.new, rename.why },
+        );
+    }
+}
+
+/// Marks into `out` every identifier that NAMES a field rather than using a declaration: a field written as a bare
+/// name - `enum { int, float }`, `union(enum) { float }` - parses as a tuple-like field whose type is that
+/// identifier (`ContainerField.convertToNonTupleLike` is how the compiler reads it back as a name).
+fn markFieldNameIdentifiers(ast: *const Ast, out: []bool) void {
+    var node_number: u32 = 0;
+    while (node_number < ast.nodes.len) : (node_number += 1) {
+        const field: Ast.full.ContainerField = ast.fullContainerField(@fromBackingInt(node_number)) orelse continue;
+        if (!field.ast.tuple_like) {
+            continue;
+        }
+        const type_expr: Index = field.ast.type_expr.unwrap() orelse continue;
+        if (ast.nodeTag(type_expr) == .identifier) {
+            out[@backingInt(type_expr)] = true;
+        }
+    }
+}
+
+/// `renamed-zm`: every use of a renamed zm function under its old name (`zm_renames`), and the file's binding of it.
+/// A bare use is zm's function where the file binds the old name (`const float = zm.float;` - and then nothing else
+/// in the file can take the name: a local would shadow the binding, which Zig refuses); a qualified use is
+/// `zm.float`, whatever the file binds. A field NAMED like it (`enum { int, float }`) is no use of anything, and is
+/// left alone (`markFieldNameIdentifiers`). `--fix` renames each use, and the binding with them (`renameZmBinding`).
+fn runRenamedZm(ctx: Ctx) !void {
+    const ast: *const Ast = ctx.ast;
+    const names_a_field: []bool = try ctx.alloc.alloc(bool, ast.nodes.len);
+    defer ctx.alloc.free(names_a_field);
+    @memset(names_a_field, false);
+    markFieldNameIdentifiers(ast, names_a_field);
+    for (zm_renames) |rename| {
+        const binds_old_name: bool = fileScopeBindsZm(ast, ctx.zm_aliases, rename.old);
+        if (binds_old_name) {
+            try renameZmBinding(ctx, rename);
+        }
+        var node_number: u32 = 0;
+        while (node_number < ast.nodes.len) : (node_number += 1) {
+            const node: Index = @fromBackingInt(node_number);
+            const tag: Ast.Node.Tag = ast.nodeTag(node);
+            if (tag == .identifier and binds_old_name) {
+                const token: u32 = ast.nodeMainToken(node);
+                if (eql(u8, ast.tokenSlice(token), rename.old) and !names_a_field[node_number]) {
+                    try emitZmRename(ctx, token, rename);
+                }
+                continue;
+            }
+            // The binding's own `zm.float` is renamed with the binding, in one edit.
+            const is_binding_init: bool = node_number < ctx.canonical_zm_inits.len and
+                ctx.canonical_zm_inits[node_number];
+            if (tag != .field_access or is_binding_init) {
+                continue;
+            }
+            const member: QualifiedMember = qualifiedMember(ast, node, ctx.zm_aliases) orelse continue;
+            if (member.namespace.len == 0 and eql(u8, member.name, rename.old)) {
+                try emitZmRename(ctx, member.name_token, rename);
+            }
+        }
+    }
+}
+
 fn runChecks(ctx: Ctx) !void {
     try checkConstructorInView(ctx);
     // Fast path for the reorder tooling: run ONLY the decl-order check and skip
@@ -7781,6 +8068,7 @@ fn runChecks(ctx: Ctx) !void {
     try runWholeInitFirst(ctx);
     try runRedundantImports(ctx);
     try runUnusedPrivateGlobals(ctx);
+    try runRenamedZm(ctx);
     try runScreamingConsts(ctx);
     try checkScopeBalance(ctx);
     if (ctx.check_decl_order) {
@@ -7962,6 +8250,28 @@ fn markCanonicalInits(ast: *const Ast, roots: []const []const u8, family: AliasF
 /// `markCanonicalInits` for zm (`const X = zm.X;`).
 fn markCanonicalZmInits(ast: *const Ast, aliases: []const []const u8, out: []bool) void {
     markCanonicalInits(ast, aliases, .zm, out);
+}
+
+/// `Ctx.typed_as_inits` into `out`: every `@as(T, v)` that is the whole initializer of a declaration annotated with
+/// the same `T`, spelled the same way.
+fn markTypedAsInits(ast: *const Ast, out: []bool) void {
+    var node_number: u32 = 0;
+    while (node_number < ast.nodes.len) : (node_number += 1) {
+        const node: Index = @fromBackingInt(node_number);
+        const var_decl: Ast.full.VarDecl = ast.fullVarDecl(node) orelse continue;
+        const annotation: Index = var_decl.ast.type_node.unwrap() orelse continue;
+        const init: Index = var_decl.ast.init_node.unwrap() orelse continue;
+        const init_tag: Ast.Node.Tag = ast.nodeTag(init);
+        const init_is_builtin_call: bool = init_tag == .builtin_call_two or init_tag == .builtin_call_two_comma;
+        if (!init_is_builtin_call or !eql(u8, ast.tokenSlice(ast.nodeMainToken(init)), "@as")) {
+            continue;
+        }
+        const as_type_option, _ = ast.nodeData(init).opt_node_and_opt_node;
+        const as_type: Index = as_type_option.unwrap() orelse continue;
+        if (eql(u8, ast.getNodeSource(annotation), ast.getNodeSource(as_type))) {
+            out[@backingInt(init)] = true;
+        }
+    }
 }
 
 // True if `node` is a call to one of the float->int rounding builtins
@@ -8568,6 +8878,10 @@ fn analyzeSourceAllRules(
     defer gpa.free(canonical_std);
     @memset(canonical_std, false);
     markCanonicalInits(&ast, std_alias_buf[0..std_alias_n], .std_lib, canonical_std);
+    const typed_as_inits: []bool = try gpa.alloc(bool, ast.nodes.len);
+    defer gpa.free(typed_as_inits);
+    @memset(typed_as_inits, false);
+    markTypedAsInits(&ast, typed_as_inits);
     var std_alias_declarations: [std_vocabulary.len]u32 = undefined;
     countStdAliasDeclarations(&ast, &std_alias_declarations);
     const ctx: Ctx = .{
@@ -8580,6 +8894,7 @@ fn analyzeSourceAllRules(
         .std_aliases = std_alias_buf[0..std_alias_n],
         .canonical_zm_inits = canon_inits,
         .canonical_std_inits = canonical_std,
+        .typed_as_inits = typed_as_inits,
         .std_alias_declarations = &std_alias_declarations,
         .zm_col0 = hasCol0ZmImport(source_z),
         .std_col0 = hasCol0StdImport(source_z),
@@ -10731,7 +11046,7 @@ test "float-from-int fixes to the spelling the file can resolve" {
     const a: Allocator = arena.allocator();
     const bound: []const u8 =
         \\const zm = @import("zm");
-        \\const float = zm.float;
+        \\const _f32 = zm._f32;
         \\fn f(n: u32) f32 {
         \\    return @as(f32, @floatFromInt(n));
         \\}
@@ -10745,8 +11060,8 @@ test "float-from-int fixes to the spelling the file can resolve" {
         \\
     ;
     const no_zm: []const u8 = "fn f(n: u32) f32 {\n    return @as(f32, @floatFromInt(n));\n}\n";
-    try expect(eql(u8, (try fixReplacement(a, bound, "float-from-int")).?, "float(n)"));
-    try expect(eql(u8, (try fixReplacement(a, unbound, "float-from-int")).?, "zm.float(n)"));
+    try expect(eql(u8, (try fixReplacement(a, bound, "float-from-int")).?, "_f32(n)"));
+    try expect(eql(u8, (try fixReplacement(a, unbound, "float-from-int")).?, "zm._f32(n)"));
     try expect(try fixReplacement(a, no_zm, "float-from-int") == null);
     try expectFires(no_zm, "float-from-int");
 }
@@ -11786,4 +12101,111 @@ test "screaming-const: a SCREAMING value fires at file scope, in a namespace and
     try expectFires("const EPS: f32 = 0.000001;\n", "screaming-const");
     try expectClean("const H2 = struct {\n    x: f32,\n};\n", "screaming-const");
     try expectClean("const input = struct {\n    pub const max_gamepads: usize = 4;\n};\n", "screaming-const");
+}
+
+test "float-from-int and as-cast drop the @as where the declaration names the type, with or without zm" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const a: Allocator = arena.allocator();
+    const zm_line: []const u8 = "const zm = @import(\"zm\");\n";
+    const float_declared: []const u8 = "pub fn f(n: u32) f32 {\n    const t: f32 = @as(f32, @floatFromInt(n));\n" ++
+        "    return t;\n}\n";
+    const int_declared: []const u8 = "pub fn f(n: usize) u32 {\n    const i: u32 = @as(u32, @intCast(n));\n" ++
+        "    return i;\n}\n";
+    try expect(eql(u8, (try fixReplacement(a, zm_line ++ float_declared, "float-from-int")).?, "@floatFromInt(n)"));
+    try expect(eql(u8, (try fixReplacement(a, zm_line ++ int_declared, "as-cast")).?, "@intCast(n)"));
+    try expect(eql(u8, (try fixReplacement(a, int_declared, "as-cast")).?, "@intCast(n)"));
+    // A declaration naming another type keeps the conversion: `@as(u32, ...)` does work there.
+    const other_type: []const u8 = "pub fn f(n: usize) usize {\n    const i: usize = @as(u32, @intCast(n));\n" ++
+        "    return i;\n}\n";
+    try expect(eql(u8, (try fixReplacement(a, zm_line ++ other_type, "as-cast")).?, "zm._u32(n)"));
+}
+
+test "as-cast fires on @intCast into an integer and @floatCast into a float, each with a conversion of its own" {
+    const zm_line: []const u8 = "const zm = @import(\"zm\");\n";
+    try expectFires(zm_line ++ "pub fn f(n: usize) u64 {\n    return @as(u32, @intCast(n)) + 1;\n}\n", "as-cast");
+    try expectFires(zm_line ++ "pub fn f(n: u64) i64 {\n    return @as(isize, @intCast(n)) - 1;\n}\n", "as-cast");
+    try expectFires(zm_line ++ "pub fn f(x: f64) f32 {\n    return @as(f32, @floatCast(x)) * 2.0;\n}\n", "as-cast");
+    // No conversion of its own (u16), another builtin, an `@as` of a plain value, the wrong cast for the target.
+    try expectClean(zm_line ++ "pub fn f(n: usize) u16 {\n    return @as(u16, @intCast(n)) + 1;\n}\n", "as-cast");
+    try expectClean(zm_line ++ "pub fn f(n: u64) u32 {\n    return @as(u32, @truncate(n)) + 1;\n}\n", "as-cast");
+    try expectClean(zm_line ++ "pub fn f(n: u32) u64 {\n    return @as(u64, n) + 1;\n}\n", "as-cast");
+    try expectClean(zm_line ++ "pub fn f(x: f64) u32 {\n    return @as(u32, @floatCast(x)) + 1;\n}\n", "as-cast");
+    // Without zm only the declaration case is reported: elsewhere the conversion would be a new dependency.
+    try expectClean("pub fn f(n: usize) u64 {\n    return @as(u32, @intCast(n)) + 1;\n}\n", "as-cast");
+}
+
+test "as-cast --fix: the conversion is bound, then used bare (three passes of the loop)" {
+    try expectFixedTo(
+        "const zm = @import(\"zm\");\n\npub fn f(n: usize) u64 {\n    return @as(u32, @intCast(n)) + 1;\n}\n",
+        "const zm = @import(\"zm\");\nconst _u32 = zm._u32;\n\npub fn f(n: usize) u64 {\n    return _u32(n) + 1;\n}\n",
+    );
+}
+
+test "renamed-zm --fix renames each use and the binding, and drops the old binding when the new one exists" {
+    try expectFixedTo(
+        "const zm = @import(\"zm\");\nconst float = zm.float;\nconst int = zm.int;\n\n" ++
+            "pub fn f(n: u32, x: f32) f32 {\n    return float(n) + float(int(i32, x));\n}\n",
+        "const zm = @import(\"zm\");\nconst _f32 = zm._f32;\nconst trunci = zm.trunci;\n\n" ++
+            "pub fn f(n: u32, x: f32) f32 {\n    return _f32(n) + _f32(trunci(i32, x));\n}\n",
+    );
+    try expectFixedTo(
+        "const zm = @import(\"zm\");\nconst float = zm.float;\nconst _f32 = zm._f32;\n\n" ++
+            "pub fn f(n: u32) f32 {\n    return float(n) + _f32(n);\n}\n",
+        "const zm = @import(\"zm\");\nconst _f32 = zm._f32;\n\n" ++
+            "pub fn f(n: u32) f32 {\n    return _f32(n) + _f32(n);\n}\n",
+    );
+}
+
+test "renamed-zm renames a zm-qualified use, and reads a bare name as zm's only where it is" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const a: Allocator = arena.allocator();
+    const qualified: []const u8 = "const zm = @import(\"zm\");\npub fn f(n: u32) f64 {\n    return zm.float64(n);\n}\n";
+    const qualified_issues: []Issue = try issuesTagged(a, qualified, "renamed-zm");
+    try expect(qualified_issues.len == 1);
+    try expect(eql(u8, qualified_issues[0].fix.?.replacement, "_f64"));
+    // A file's own `float` - a method here - with no zm binding of the name: not zm's function.
+    try expectClean(
+        "const zm = @import(\"zm\");\nconst S = struct {\n    pub fn float(n: u32) f32 {\n" ++
+            "        return @floatFromInt(n);\n    }\n};\npub fn f(n: u32) f32 {\n    return S.float(n);\n}\n",
+        "renamed-zm",
+    );
+    // zimrmath's own `float` is the private stub whose doc names `_f32`, and the test that pins it refers to it on
+    // purpose: zimrmath imports no zm, so nothing in it is a use to rename.
+    const stub_source: []const u8 = "/// USE `zm._f32`.\nfn float() void {}\ntest {\n    _ = &float;\n}\n";
+    try expect(!try ruleFiresAt(a, "src/zimrmath.zig", stub_source, "renamed-zm"));
+}
+
+test "a zm conversion named for its type is a type signal, and trunci a redundant cast where the type is declared" {
+    const zm_line: []const u8 = "const zm = @import(\"zm\");\n";
+    try expectClean(
+        zm_line ++ "const _f32 = zm._f32;\npub fn f(n: u32) f32 {\n    const half = _f32(n) * 0.5;\n" ++
+            "    return half;\n}\n",
+        "untyped-local",
+    );
+    try expectFires(
+        zm_line ++ "pub fn f(n: u32) u32 {\n    const twice = n * 2;\n    return twice;\n}\n",
+        "untyped-local",
+    );
+    try expectFires(
+        zm_line ++ "const trunci = zm.trunci;\npub fn f(x: f32) i32 {\n    const n: i32 = trunci(i32, x);\n" ++
+            "    return n;\n}\n",
+        "redundant-cast",
+    );
+}
+
+test "renamed-zm leaves a field named like an old function alone: `enum { int, float }` uses neither" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const a: Allocator = arena.allocator();
+    const source: []const u8 = "const zm = @import(\"zm\");\nconst float = zm.float;\nconst int = zm.int;\n" ++
+        "pub const Kind = enum { int, float };\npub const Value = union(enum) { float: f32, int };\n" ++
+        "pub fn f(n: u32, x: f32) f32 {\n    return float(n) + float(int(i32, x));\n}\n";
+    const issues: []Issue = try issuesTagged(a, source, "renamed-zm");
+    // The two bindings (lines 2 and 3) and the three calls (line 7) - none of the fields on lines 4 and 5.
+    try expect(issues.len == 5);
+    for (issues) |issue| {
+        try expect(issue.line == 2 or issue.line == 3 or issue.line == 7);
+    }
 }

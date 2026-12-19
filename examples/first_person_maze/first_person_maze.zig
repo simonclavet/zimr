@@ -34,7 +34,9 @@ const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const vec = zm.vec;
-const float = zm.float;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
+const _usize = zm._usize;
 
 const mat_vs = z.deferred_shaders.gbuffer_vs;
 const mat_fs = z.maze_shader;
@@ -101,8 +103,8 @@ fn carveMaze(gpa: Allocator, rng: *Random.DefaultPrng) !z.Image {
         rand.shuffle([2]i32, &dirs);
         var advanced: bool = false;
         for (dirs) |d| {
-            const nx_i: i32 = @as(i32, @intCast(cx)) + d[0];
-            const nz_i: i32 = @as(i32, @intCast(cz)) + d[1];
+            const nx_i: i32 = _i32(cx) + d[0];
+            const nz_i: i32 = _i32(cz) + d[1];
             if (nx_i <= 0 or nz_i <= 0 or nx_i >= grid_w - 1 or nz_i >= grid_h - 1) {
                 continue;
             }
@@ -111,8 +113,8 @@ fn carveMaze(gpa: Allocator, rng: *Random.DefaultPrng) !z.Image {
             if (px[nz * w + nx].r == 0) {
                 continue;
             }
-            const mx: usize = @intCast(@as(i32, @intCast(cx)) + @divTrunc(d[0], 2));
-            const mz: usize = @intCast(@as(i32, @intCast(cz)) + @divTrunc(d[1], 2));
+            const mx: usize = @intCast(_i32(cx) + @divTrunc(d[0], 2));
+            const mz: usize = @intCast(_i32(cz) + @divTrunc(d[1], 2));
             px[mz * w + mx] = black;
             px[nz * w + nx] = black;
             try stack.append(gpa, .{ nx, nz });
@@ -202,10 +204,10 @@ fn worldToCellZ(wz: f32) i32 {
     return c;
 }
 fn cellCenterWorldX(cx: i32) f32 {
-    return float(cx);
+    return _f32(cx);
 }
 fn cellCenterWorldZ(cz: i32) f32 {
-    return float(cz);
+    return _f32(cz);
 }
 
 /// Drop the player at the first open (corridor) cell, facing +Z.
@@ -303,7 +305,7 @@ fn uniformBindGroup(
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const device: z.wgpu.DeviceHandle = f.gpu.device;
 
-    const cap: usize = @as(usize, @intCast(grid_w)) * @as(usize, @intCast(grid_h)) * 12 * 3;
+    const cap: usize = _usize(grid_w) * _usize(grid_h) * 12 * 3;
     const scratch: []MeshVertex = try gpa.alloc(MeshVertex, cap);
     const vbo: z.wgpu.BufferHandle = z.wgpu.createBuffer(device, .{
         .size = cap * @sizeOf(MeshVertex),
@@ -446,7 +448,7 @@ fn handleLook(f: *z.Frame, s: *State, ui_wants_mouse: bool) void {
 fn drawMinimap(f: *z.Frame, s: *State, vw: f32) void {
     const cell_px: f32 = @max(@min(vw, 480) / 60.0, 4.0);
     const pad: f32 = 8;
-    const map_w: f32 = float(grid_w) * cell_px;
+    const map_w: f32 = _f32(grid_w) * cell_px;
     const ox: f32 = vw - map_w - pad;
     const oy: f32 = pad;
 
@@ -455,7 +457,7 @@ fn drawMinimap(f: *z.Frame, s: *State, vw: f32) void {
         var cx: i32 = 0;
         while (cx < grid_w) : (cx += 1) {
             const col: Color = if (isWall(s, cx, cz)) wall_dot else floor_dot;
-            const cell_pos: Vec2 = .{ ox + float(cx) * cell_px, oy + float(cz) * cell_px };
+            const cell_pos: Vec2 = .{ ox + _f32(cx) * cell_px, oy + _f32(cz) * cell_px };
             f.gl.rect(
                 .{ .x = cell_pos[0], .y = cell_pos[1], .width = cell_px - 1, .height = cell_px - 1 },
                 .{ .color = col },
@@ -465,12 +467,12 @@ fn drawMinimap(f: *z.Frame, s: *State, vw: f32) void {
     // Player dot at their current cell.
     const pcx: i32 = worldToCellX(s.px_pos);
     const pcz: i32 = worldToCellZ(s.pz_pos);
-    const dot_pos: Vec2 = .{ ox + (float(pcx) + 0.5) * cell_px, oy + (float(pcz) + 0.5) * cell_px };
+    const dot_pos: Vec2 = .{ ox + (_f32(pcx) + 0.5) * cell_px, oy + (_f32(pcz) + 0.5) * cell_px };
     f.gl.circle(dot_pos, cell_px * 0.5, .{ .color = player_dot, .segments = 14 });
     // A short facing tick.
-    f.gl.line(.{ ox + (float(pcx) + 0.5) * cell_px, oy + (float(pcz) + 0.5) * cell_px }, .{
-        ox + (float(pcx) + 0.5 + @sin(s.yaw)) * cell_px,
-        oy + (float(pcz) + 0.5 + @cos(s.yaw)) * cell_px,
+    f.gl.line(.{ ox + (_f32(pcx) + 0.5) * cell_px, oy + (_f32(pcz) + 0.5) * cell_px }, .{
+        ox + (_f32(pcx) + 0.5 + @sin(s.yaw)) * cell_px,
+        oy + (_f32(pcz) + 0.5 + @cos(s.yaw)) * cell_px,
     }, .{ .color = player_dot, .thickness = 2.0 });
 }
 

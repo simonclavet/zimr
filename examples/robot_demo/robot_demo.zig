@@ -30,7 +30,7 @@ const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const vec2 = zm.vec2;
 const rotate = zm.rotate;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertUnreachable = zm.assertUnreachable;
 
 /// Scale text and chrome with the viewport.
@@ -132,8 +132,8 @@ const View = struct {
 
 fn update(f: *z.Frame, s: *State) void {
     const gl: *z.WgpuGl = f.gl;
-    const w: f32 = float(f.window.screen_width);
-    const h: f32 = float(f.window.screen_height);
+    const w: f32 = _f32(f.window.screen_width);
+    const h: f32 = _f32(f.window.screen_height);
     const scene: scenes.Scene = scenes.all[s.index];
     const m: *rbt.Model = &s.live.model;
     const d: *rbt.Data = &s.live.data;
@@ -247,12 +247,12 @@ fn update(f: *z.Frame, s: *State) void {
 
     // ---- scene picker: one cell per scene, wrapped ----
     const cols: usize = 4;
-    const cell_w: f32 = (w - 24 * ui) / float(cols);
+    const cell_w: f32 = (w - 24 * ui) / _f32(cols);
     const cell_h: f32 = 30 * ui;
     const clicked: bool = z.isMouseButtonPressed(f.input, .left);
     for (scenes.all, 0..) |sc, i| {
-        const col_i: f32 = float(i % cols);
-        const row_i: f32 = float(i / cols);
+        const col_i: f32 = _f32(i % cols);
+        const row_i: f32 = _f32(i / cols);
         const r: z.Rectangle = .{
             .x = 12 * ui + col_i * cell_w,
             .y = picker_top + 6 * ui + row_i * (cell_h + 6 * ui),

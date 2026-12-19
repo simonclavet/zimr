@@ -27,7 +27,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 /// The build's options. A GPU build - robot.zig compiled into a kernel, which opens zones - has no `build_options`
 /// module and no use for a profiler, so it gets an empty stand-in: `enabled` is then false, and every zone folds to
 /// nothing (the module's head).
@@ -445,7 +445,7 @@ pub fn gpuMsMean() f64 {
         while (i < store.gpu_count) : (i += 1) {
             sum += store.gpu_ms[i];
         }
-        return sum / float64(store.gpu_count);
+        return sum / _f64(store.gpu_count);
     }
     return 0;
 }
@@ -472,7 +472,7 @@ pub fn frameMeanMs() f64 {
         if (n == 0) {
             return 0;
         }
-        return sum / float64(n);
+        return sum / _f64(n);
     }
     return 0;
 }

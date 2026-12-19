@@ -22,7 +22,7 @@ const common = @import("example_common");
 const zm = @import("zm");
 const Vec3 = zm.Vec3;
 const clamp01 = zm.clamp01;
-const float = zm.float;
+const _f32 = zm._f32;
 const lerp = zm.lerp;
 const vec3 = zm.vec3;
 
@@ -77,8 +77,8 @@ const State = struct {
 fn patternPixels(out_pixels: *[pattern_bytes]u8) void {
     for (0..texture_size) |row| {
         for (0..texture_size) |column| {
-            const u: f32 = float(column) / float(texture_size);
-            const v: f32 = float(row) / float(texture_size);
+            const u: f32 = _f32(column) / _f32(texture_size);
+            const v: f32 = _f32(row) / _f32(texture_size);
             const checker: f32 = @mod(@floor(u * checker_squares) + @floor(v * checker_squares), 2.0);
             const base: Vec3 = lerp(dark, light, checker);
             const tinted: Vec3 = clamp01(lerp(base, vec3(u, v, tint_blue), tint_amount));
@@ -143,7 +143,7 @@ fn update(f: *z.Frame, s: *State) void {
     const window_center_y: f32 = 0.5 * height;
     const cell_side: f32 = 2 * cell_half_side * unit;
     // In texels, as `source` always is: `uv_max` times the texture's size runs the coordinates from 0 to `uv_max`.
-    const source_side: f32 = uv_max * float(texture_size);
+    const source_side: f32 = uv_max * _f32(texture_size);
     const source: z.Rectangle = .{ .x = 0, .y = 0, .width = source_side, .height = source_side };
     for (cells, s.views, s.samplers) |cell, view, sampler| {
         const left: f32 = window_center_x + (cell.center_x - cell_half_side) * unit;

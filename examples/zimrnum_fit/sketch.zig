@@ -8,7 +8,7 @@
 const zm = @import("zm");
 
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const lerp = zm.lerp;
 const roundi = zm.roundi;
 const sinTurns = zm.sinTurns;
@@ -21,13 +21,13 @@ pub const largest_target: f32 = 1.5;
 
 /// Where sample `sample_index` sits: evenly over [-1, 1], both ends included.
 pub fn sampleX(sample_index: usize) f32 {
-    const last_index: f32 = float(sample_count - 1);
-    return -1.0 + 2.0 * float(sample_index) / last_index;
+    const last_index: f32 = _f32(sample_count - 1);
+    return -1.0 + 2.0 * _f32(sample_index) / last_index;
 }
 
 /// The sample nearest `x`, clamped to the grid.
 fn nearestSample(x: f32) usize {
-    const last_index: f32 = float(sample_count - 1);
+    const last_index: f32 = _f32(sample_count - 1);
     const position: f32 = clamp((x + 1.0) * 0.5 * last_index, 0.0, last_index);
     return roundi(usize, position);
 }

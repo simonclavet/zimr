@@ -39,7 +39,7 @@ const Vec2 = zm.Vec2;
 const dot = zm.dot;
 const normalize = zm.normalize;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const shader_io = @import("ssao_fs_io.zig");
 const shader_externs = @import("ssao_fs_externs");
 
@@ -132,7 +132,7 @@ pub fn shaderMain(io_in: Io) Out {
     // of non-uniform control flow around the samples. Nine iterations is small enough that the
     // unrolled shader stays reasonable.
     inline for (0..sample_count) |si| {
-        const fi: f32 = (float(si) + 0.5) / float(sample_count);
+        const fi: f32 = (_f32(si) + 0.5) / _f32(sample_count);
         const angle: f32 = fi * turns * 6.2831853 + start;
         const offset: Vec2 = .{
             @cos(angle) * fi * screen_radius,
@@ -151,7 +151,7 @@ pub fn shaderMain(io_in: Io) Out {
     }
 
     const r6: f32 = radius * radius * radius * radius * radius * radius;
-    const norm: f32 = intensity / (@max(r6, 1.0e-6) * float(sample_count));
+    const norm: f32 = intensity / (@max(r6, 1.0e-6) * _f32(sample_count));
     const ao: f32 = clamp(1.0 - occlusion * norm * 5.0, 0.0, 1.0);
     // Uncovered pixels fall back to 1 (fully open) via the coverage multiplier.
     const final_ao: f32 = ao * covered + (1.0 - covered);

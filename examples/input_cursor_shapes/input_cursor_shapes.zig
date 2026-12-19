@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const common = @import("example_common");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 
@@ -62,13 +62,13 @@ fn deinit(gpa: Allocator, s: *State) void {
 
 /// Tile `index`'s rectangle, in a grid of `columns` filling the window's width below the caption.
 fn tileRect(index: usize, width: f32) z.Rectangle {
-    const tile_width: f32 = (width - 2 * margin - gap * float(columns - 1)) / float(columns);
+    const tile_width: f32 = (width - 2 * margin - gap * _f32(columns - 1)) / _f32(columns);
     const tile_height: f32 = 64;
     const column: usize = index % columns;
     const row: usize = index / columns;
     return .{
-        .x = margin + float(column) * (tile_width + gap),
-        .y = 48 + float(row) * (tile_height + gap),
+        .x = margin + _f32(column) * (tile_width + gap),
+        .y = 48 + _f32(row) * (tile_height + gap),
         .width = tile_width,
         .height = tile_height,
     };

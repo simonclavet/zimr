@@ -22,7 +22,7 @@
 //! to each library's allocator-failure + text-buffer plumbing).
 
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 
 const floori = zm.floori;
 const clamp = zm.clamp;
@@ -257,12 +257,12 @@ pub fn sampleKeys(keys: []const Wire, t_in: f32) Wire {
         return keys[0];
     }
     const n: usize = keys.len - 1;
-    const scaled: f32 = t * float(n);
+    const scaled: f32 = t * _f32(n);
     var i: usize = @floor(scaled);
     if (i >= n) {
         i = n - 1;
     }
-    const frac: f32 = scaled - float(i);
+    const frac: f32 = scaled - _f32(i);
     return lerpWire(keys[i], keys[i + 1], frac);
 }
 
@@ -277,7 +277,7 @@ pub fn sampleBuiltinColormap(cmap: Colormap, t_in: f32) Color {
     }
     const t: f32 = clamp(t_in, 0.0, 1.0);
     if (isQualitative(cmap)) {
-        var idx: usize = @floor(float(keys.len) * t);
+        var idx: usize = @floor(_f32(keys.len) * t);
         if (idx >= keys.len) {
             idx = keys.len - 1;
         }

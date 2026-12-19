@@ -79,7 +79,7 @@ const conjugate = zm.conjugate;
 const cross = zm.cross;
 const dot3 = zm.dot3;
 const dot4 = zm.dot4;
-const float = zm.float;
+const _f32 = zm._f32;
 const floatMax = zm.floatMax;
 const floori = zm.floori;
 const length3 = zm.length3;
@@ -99,6 +99,10 @@ const splat = zm.splat;
 const tanRad = zm.tanRad;
 const vec = zm.vec;
 const vec_zero = zm.vec_zero;
+const _i32 = zm._i32;
+const _isize = zm._isize;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 
 /// Runtime-indexed lane of a Vec (Zig forbids a runtime index on a @Vector).
 inline fn vlane(v: anytype, i: usize) f32 {
@@ -1490,7 +1494,7 @@ pub fn buildConvexHull(gpa: Allocator, input_points: []const Vec) !ConvexHull {
         while (a_idx < on_plane.items.len) : (a_idx += 1) {
             const key_angle: f32 = angles.items[a_idx];
             const key_vertex: u32 = on_plane.items[a_idx];
-            var b_idx: isize = @as(isize, @intCast(a_idx)) - 1;
+            var b_idx: isize = _isize(a_idx) - 1;
             while (b_idx >= 0 and angles.items[@intCast(b_idx)] > key_angle) : (b_idx -= 1) {
                 angles.items[@intCast(b_idx + 1)] = angles.items[@intCast(b_idx)];
                 on_plane.items[@intCast(b_idx + 1)] = on_plane.items[@intCast(b_idx)];
@@ -1853,7 +1857,7 @@ fn hfRawVertex(
     gz: u32,
 ) Vec {
     const h: f32 = heights[gz * sample_count_x + gx];
-    return vec(float(gx) * cell_size, h, float(gz) * cell_size);
+    return vec(_f32(gx) * cell_size, h, _f32(gz) * cell_size);
 }
 
 /// The three local-space vertices of cell (cx, cz) triangle `tri`, in winding order matching
@@ -1957,8 +1961,8 @@ pub fn buildHeightFieldWithMaterials(
         min_h = @min(min_h, h);
         max_h = @max(max_h, h);
     }
-    const extent_x: f32 = float(sample_count_x - 1) * cell_size;
-    const extent_z: f32 = float(sample_count_z - 1) * cell_size;
+    const extent_x: f32 = _f32(sample_count_x - 1) * cell_size;
+    const extent_z: f32 = _f32(sample_count_z - 1) * cell_size;
 
     // Active-edge detection, mirroring buildMesh: per cell triangle, mark an edge active iff
     // the surface bulges outward there (convex) and the two faces aren't near-coplanar; edges
@@ -2397,7 +2401,7 @@ fn queryMeshBvh(
 /// Local-space position of grid sample (gx, gz).
 fn hfVertex(hf: *const HeightField, gx: u32, gz: u32) Vec {
     const h: f32 = hf.heights[gz * hf.sample_count_x + gx];
-    return vec(float(gx) * hf.cell_size, h, float(gz) * hf.cell_size);
+    return vec(_f32(gx) * hf.cell_size, h, _f32(gz) * hf.cell_size);
 }
 
 pub fn buildHeightField(
@@ -4650,7 +4654,7 @@ pub const VehicleTransmission = struct {
             return;
         }
         const old_gear: i32 = self.current_gear;
-        if (self.current_gear == 0 or forward_input * float(self.current_gear) < 0.0) {
+        if (self.current_gear == 0 or forward_input * _f32(self.current_gear) < 0.0) {
             // From neutral, or reversing direction: pick first or reverse from the input.
             self.current_gear = if (forward_input > 0.0)
                 1
@@ -7048,7 +7052,7 @@ pub const Vehicle = struct {
             const engine_row: usize = n - 1;
             var a: [clutch_max_n][clutch_max_n]f32 = undefined;
             var b: [clutch_max_n]f32 = undefined;
-            const num_wheels_f: f32 = float(num_driven_wheels);
+            const num_wheels_f: f32 = _f32(num_driven_wheels);
             const w_engine: f32 = self.engine.getAngularVelocity();
             const clutch_strength: f32 = if (transmission_ratio != 0.0)
                 self.transmission.getClutchFriction() * self.transmission.clutch_strength
@@ -8120,7 +8124,7 @@ pub const HermitePath = struct {
     looping: bool = false,
 
     fn maxFraction(self: *const HermitePath) f32 {
-        return float(if (self.looping) self.points.len else self.points.len - 1);
+        return _f32(if (self.looping) self.points.len else self.points.len - 1);
     }
 
     const IndexT = struct { index: usize, t: f32 };
@@ -8130,7 +8134,7 @@ pub const HermitePath = struct {
     fn indexAndT(self: *const HermitePath, fraction: f32) IndexT {
         const num_points: i64 = @intCast(self.points.len);
         var index: i64 = @trunc(fraction);
-        var t: f32 = fraction - float(index);
+        var t: f32 = fraction - _f32(index);
         if (self.looping) {
             if (index < 0) {
                 index += @divTrunc(-index, num_points) * num_points + num_points;
@@ -8170,7 +8174,7 @@ pub const HermitePath = struct {
         const num_points: usize = self.points.len;
         const last_delta: Vec = self.points[num_points - 1].position - position;
         var best_dist_sq: f32 = dot3(last_delta, last_delta);
-        var best_t: f32 = float(num_points - 1);
+        var best_t: f32 = _f32(num_points - 1);
         const max_i: usize = if (self.looping) num_points else num_points - 1;
         var i: usize = 0;
         while (i < max_i) : (i += 1) {
@@ -8180,7 +8184,7 @@ pub const HermitePath = struct {
             const p2_pos: Vec = p2.position - position;
             const dist_sq0: f32 = dot3(p1_pos, p1_pos);
             if (dist_sq0 < best_dist_sq) {
-                best_t = float(i);
+                best_t = _f32(i);
                 best_dist_sq = dist_sq0;
             }
             const iv: HermiteInterval = hermiteBisect(p1_pos, p1.tangent, p2_pos, p2.tangent);
@@ -8188,7 +8192,7 @@ pub const HermitePath = struct {
                 const pt: HermitePosTan = hermitePosTan(p1_pos, p1.tangent, p2_pos, p2.tangent, iv.t_min);
                 const dist_sq: f32 = dot3(pt.position, pt.position);
                 if (dist_sq < best_dist_sq) {
-                    best_t = float(i) + iv.t_min;
+                    best_t = _f32(i) + iv.t_min;
                     best_dist_sq = dist_sq;
                 }
             } else {
@@ -8201,7 +8205,7 @@ pub const HermitePath = struct {
                     iv.t_max,
                 );
                 if (nr.t >= 0.0 and nr.t <= 1.0 and nr.dist_sq < best_dist_sq) {
-                    best_t = float(i) + nr.t;
+                    best_t = _f32(i) + nr.t;
                     best_dist_sq = nr.dist_sq;
                 }
             }
@@ -9464,7 +9468,7 @@ pub const Skeleton = struct {
     pub fn jointsCorrectlyOrdered(self: *const Skeleton) bool {
         var i: usize = 0;
         while (i < self.joints.len) : (i += 1) {
-            if (self.joints[i].parent >= @as(i32, @intCast(i))) {
+            if (self.joints[i].parent >= _i32(i)) {
                 return false;
             }
         }
@@ -9555,7 +9559,7 @@ pub fn stabilizeRagdoll(
         } // single body: nothing to redistribute
 
         // (1) Clamp parent/child mass ratios, then rescale to preserve the chain's total mass.
-        mass_ratios[@as(usize, @intCast(indices[0]))] = 1.0;
+        mass_ratios[_usize(indices[0])] = 1.0;
         var total_mass_ratio: f32 = 1.0;
         var k: usize = 1;
         while (k < count) : (k += 1) {
@@ -9571,7 +9575,7 @@ pub fn stabilizeRagdoll(
         var total_mass: f32 = 0.0;
         k = 0;
         while (k < count) : (k += 1) {
-            total_mass += parts[@as(usize, @intCast(indices[k]))].body.mass_props_override.?.mass;
+            total_mass += parts[_usize(indices[k])].body.mass_props_override.?.mass;
         }
         const ratio_to_mass: f32 = total_mass / total_mass_ratio;
         k = 0;
@@ -11872,7 +11876,7 @@ fn collidePlaneLeaf(
         if (sd <= speculative_distance) {
             const on_plane: Vec = fp - n * splat(sd); // projection onto the plane surface
             const side_bit: u32 = if (plane_is_a) 0 else 1;
-            const fid: u32 = @as(u32, @intCast(i)) | (side_bit << 8);
+            const fid: u32 = _u32(i) | (side_bit << 8);
             if (plane_is_a) {
                 m.points[m.count] = .{ .point_on_a = on_plane, .point_on_b = fp, .feature_id = fid };
             } else {
@@ -12118,7 +12122,7 @@ fn collideHeightFieldLeaf(
             const c: Vec = hf_pos + rotate(hf_rot, hfVertex(hf, gx, gz + 1));
             const d: Vec = hf_pos + rotate(hf_rot, hfVertex(hf, gx + 1, gz + 1));
             // Two triangles per cell, wound so the normal points up for flat terrain.
-            const cell_id: usize = @as(usize, @intCast(cz)) * cells_x + @as(usize, @intCast(cx));
+            const cell_id: usize = _usize(cz) * cells_x + _usize(cx);
             const sub0: u32 = if (hf_is_a) packSub(cell_id * 2 + 0, 0) else packSub(0, cell_id * 2 + 0);
             const sub1: u32 = if (hf_is_a) packSub(cell_id * 2 + 1, 0) else packSub(0, cell_id * 2 + 1);
             // World face normals (CCW per the winding below) and the precomputed active-edge
@@ -12848,7 +12852,7 @@ fn castConvexVsHeightField(
             const b: Vec = hf_pos + rotate(hf_rot, hfVertex(hf, gx + 1, gz));
             const c: Vec = hf_pos + rotate(hf_rot, hfVertex(hf, gx, gz + 1));
             const d: Vec = hf_pos + rotate(hf_rot, hfVertex(hf, gx + 1, gz + 1));
-            const cell_id: usize = @as(usize, @intCast(cz)) * cells_x + @as(usize, @intCast(cx));
+            const cell_id: usize = _usize(cz) * cells_x + _usize(cx);
             castConvexVsHfTri(
                 shape_a,
                 pos_a,
@@ -14202,7 +14206,7 @@ fn cvUpdateSupportingContact(
     const best_contact: ?usize = if (supporting_contact != null) supporting_contact else deepest_contact;
 
     if (num_avg_normal >= 1) {
-        const count_f: f32 = float(num_avg_normal);
+        const count_f: f32 = _f32(num_avg_normal);
         char.ground_normal = cvNorm(avg_normal, char.up);
         char.ground_velocity = avg_velocity / splat(count_f);
     } else if (best_contact) |bi| {
@@ -16787,7 +16791,7 @@ pub fn createClothGrid(
         while (c < cols) : (c += 1) {
             const pinned: bool = pin_top_row and r == 0;
             try verts.append(gpa, .{
-                .position = vec(float(c) * spacing, 0.0, float(r) * spacing),
+                .position = vec(_f32(c) * spacing, 0.0, _f32(r) * spacing),
                 .inv_mass = if (pinned) 0.0 else 1.0,
             });
         }
@@ -16893,7 +16897,7 @@ pub fn createSoftBodyFromMesh(
             const b: u32 = f.vertex[(i + 1) % 3];
             try edges.append(
                 gpa,
-                .{ .v = .{ @min(a, b), @max(a, b) }, .edge_idx = @as(u32, @intCast(fi)) * 3 + i },
+                .{ .v = .{ @min(a, b), @max(a, b) }, .edge_idx = _u32(fi) * 3 + i },
             );
         }
     }
@@ -17667,7 +17671,7 @@ fn softBodyUpdateState(sb: *SoftBody) void {
         ang = ang + cross(v.position, v.velocity);
         box.encapsulate(v.position);
     }
-    const inv_n: f32 = 1.0 / float(sb.vertices.len);
+    const inv_n: f32 = 1.0 / _f32(sb.vertices.len);
     sb.linear_velocity = lin * splat(inv_n);
     sb.angular_velocity = ang * splat(inv_n);
 
@@ -17699,7 +17703,7 @@ pub fn softBodyUpdate(
     }
 
     const gravity: Vec = world.gravity * splat(sb.gravity_scale);
-    const sub_dt: f32 = dt / float(sb.num_iterations);
+    const sub_dt: f32 = dt / _f32(sb.num_iterations);
     if (sub_dt <= 0.0) {
         return;
     }

@@ -33,7 +33,7 @@ const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const tau = zm.tau;
 const pi = zm.pi;
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui_real;
 
 const State = struct {
@@ -305,7 +305,7 @@ fn drawPolygonCard(
         const cx: f32 = area.x + 70;
         const cy: f32 = area.y + area.height * 0.5;
         for (0..6) |i| {
-            const a: f32 = float(i) * tau / 6.0;
+            const a: f32 = _f32(i) * tau / 6.0;
             out[i] = .{ cx + 50 * @cos(a), cy + 50 * @sin(a) };
         }
         break :blk out;
@@ -317,7 +317,7 @@ fn drawPolygonCard(
         const cx: f32 = area.x + 260;
         const cy: f32 = area.y + area.height * 0.5;
         for (0..5) |i| {
-            const a: f32 = float(i) * tau / 5.0 - pi * 0.5;
+            const a: f32 = _f32(i) * tau / 5.0 - pi * 0.5;
             out[i] = .{ cx + 50 * @cos(a), cy + 50 * @sin(a) };
         }
         break :blk out;
@@ -458,8 +458,8 @@ fn update(f: *z.Frame, s: *State) void {
         s.phase_turns -= 1.0;
     }
 
-    const fw: f32 = float(f.window.screen_width);
-    const fh: f32 = float(f.window.screen_height);
+    const fw: f32 = _f32(f.window.screen_width);
+    const fh: f32 = _f32(f.window.screen_height);
     u.setNextWindowPos(.{ 0, 0 }, .{});
     u.setNextWindowSize(.{ fw, fh }, .{});
     if (u.window("zoo", .{

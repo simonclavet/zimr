@@ -40,7 +40,7 @@ const parseFloat = std.fmt.parseFloat;
 const eql = std.mem.eql;
 
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const codecs = @import("codecs.zig");
 
 const Vec = zm.Vec;
@@ -1266,7 +1266,7 @@ test "hullPoints: a cube reduces to its eight corners, whatever the cloud" {
     // ...plus a grid of interior and surface points that must all be discarded.
     var i: i32 = -4;
     while (i <= 4) : (i += 1) {
-        const t_: f32 = float(i) / 5.0;
+        const t_: f32 = _f32(i) / 5.0;
         try vertices.appendSlice(gpa, &.{ t_, t_, t_, t_, 0, 0, 0, t_, 0, 0, 0, t_ });
     }
 

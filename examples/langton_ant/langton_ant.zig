@@ -28,9 +28,10 @@ const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const atan2Rad = zm.atan2Rad;
 const pi = zm.pi;
+const _i32 = zm._i32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const grid_w: i32 = 200;
@@ -114,8 +115,8 @@ const State = struct {
     step_accum: f64 = 0,
 
     /// Camera: which cell sits at the screen centre, and pixels per cell.
-    cam_x: f32 = float(grid_w / 2),
-    cam_y: f32 = float(grid_h / 2),
+    cam_x: f32 = _f32(grid_w / 2),
+    cam_y: f32 = _f32(grid_h / 2),
     zoom: f32 = 6.0,
     follow: bool = true,
 
@@ -182,8 +183,8 @@ fn reset(s: *State) void {
     s.steps = 0;
     s.path_n = 0;
     s.path_head = 0;
-    s.cam_x = float(grid_w / 2);
-    s.cam_y = float(grid_h / 2);
+    s.cam_x = _f32(grid_w / 2);
+    s.cam_y = _f32(grid_h / 2);
     s.follow = true;
 }
 
@@ -215,9 +216,9 @@ fn barButton(f: *z.Frame, i: usize, count: usize) Rect {
     const pad: f32 = 8.0;
     const h: f32 = @max(40.0, sh * 0.09);
     const total_w: f32 = sw - pad * 2.0;
-    const w: f32 = (total_w - pad * (float(count) - 1.0)) / float(count);
+    const w: f32 = (total_w - pad * (_f32(count) - 1.0)) / _f32(count);
     return .{
-        .x = pad + float(i) * (w + pad),
+        .x = pad + _f32(i) * (w + pad),
         .y = sh - h - pad,
         .w = w,
         .h = h,
@@ -235,7 +236,7 @@ fn button(
     const hot: bool = if (tap) |p| r.contains(p) else false;
     f.gl.rect(.{ .x = r.x, .y = r.y, .width = r.w, .height = r.h }, .{ .color = if (hot) btn_hot_col else btn_col });
     // Centre the label by eye: ~9 px per glyph at size 16.
-    const approx_w: f32 = float(label.len) * 9.0;
+    const approx_w: f32 = _f32(label.len) * 9.0;
     const tx: f32 = r.x + (r.w - approx_w) / 2.0;
     const ty: f32 = r.y + r.h / 2.0 - 8.0;
     f.gl.text(.{ tx, ty }, label, .{ .size = 16, .color = btn_txt_col, .font = &s.font });
@@ -280,8 +281,8 @@ fn drawHalfStep(
     toward: bool,
     col: Color,
 ) void {
-    const cxf: f32 = float(cx) + 0.5;
-    const cyf: f32 = float(cy) + 0.5;
+    const cxf: f32 = _f32(cx) + 0.5;
+    const cyf: f32 = _f32(cy) + 0.5;
     const sign: f32 = if (toward) 0.5 else -0.5;
     const a: Vec2 = worldToScreen(s, f, cxf, cyf);
     const b: Vec2 = worldToScreen(s, f, cxf + sign * d[0], cyf + sign * d[1]);
@@ -301,8 +302,8 @@ fn drawCornerArc(
     outd: Vec2,
     col: Color,
 ) void {
-    const cxf: f32 = float(cx) + 0.5;
-    const cyf: f32 = float(cy) + 0.5;
+    const cxf: f32 = _f32(cx) + 0.5;
+    const cyf: f32 = _f32(cy) + 0.5;
     const ox: f32 = cxf + 0.5 * (outd[0] - ind[0]);
     const oy: f32 = cyf + 0.5 * (outd[1] - ind[1]);
     const entry_ang: f32 = atan2Rad(cyf - 0.5 * ind[1] - oy, cxf - 0.5 * ind[0] - ox);
@@ -319,7 +320,7 @@ fn drawCornerArc(
     var prev_pt: Vec2 = worldToScreen(s, f, ox + 0.5 * @cos(entry_ang), oy + 0.5 * @sin(entry_ang));
     var i: usize = 1;
     while (i <= segs) : (i += 1) {
-        const frac: f32 = float(@as(i32, @intCast(i))) / float(@as(i32, @intCast(segs)));
+        const frac: f32 = _f32(_i32(i)) / _f32(_i32(segs));
         const a: f32 = entry_ang + sweep * frac;
         const pt: Vec2 = worldToScreen(s, f, ox + 0.5 * @cos(a), oy + 0.5 * @sin(a));
         f.gl.line(prev_pt, pt, .{ .color = col, .thickness = 3.0 });
@@ -454,8 +455,8 @@ fn update(f: *z.Frame, s: *State) void {
 
     if (s.follow) {
         // Ease the camera toward the ant.
-        s.cam_x += (float(s.ant_x) - s.cam_x) * 0.1;
-        s.cam_y += (float(s.ant_y) - s.cam_y) * 0.1;
+        s.cam_x += (_f32(s.ant_x) - s.cam_x) * 0.1;
+        s.cam_y += (_f32(s.ant_y) - s.cam_y) * 0.1;
     }
 
     z.beginDrawing(f.gl);
@@ -552,7 +553,7 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     // The ant.
-    const ap: Vec2 = worldToScreen(s, f, float(s.ant_x) + 0.5, float(s.ant_y) + 0.5);
+    const ap: Vec2 = worldToScreen(s, f, _f32(s.ant_x) + 0.5, _f32(s.ant_y) + 0.5);
     f.gl.circle(ap, @max(3.0, s.zoom * 0.45), .{ .color = ant_col, .segments = 24 });
 
     // On-screen control bar (works with no keyboard). A tap is read once here; if

@@ -33,7 +33,7 @@ const allocPrint = std.fmt.allocPrint;
 const ArrayList = std.ArrayList;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec = zm.Vec;
 const splat = zm.splat;
 
@@ -226,7 +226,7 @@ test "runtime load: the KUKA loaded at runtime matches the generated one" {
     var db: rbt.Data = try .init(gpa, &loaded);
     defer db.deinit();
     for (0..built.dof_count) |i| {
-        const angle: f32 = 0.3 + 0.1 * float(i);
+        const angle: f32 = 0.3 + 0.1 * _f32(i);
         da.joint_positions[i] = angle;
         db.joint_positions[i] = angle;
     }

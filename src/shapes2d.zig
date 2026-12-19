@@ -12,11 +12,12 @@ const zm = @import("zm");
 const sinTurns = zm.sinTurns;
 const cosTurns = zm.cosTurns;
 const turnsFromRad = zm.turnsFromRad;
-const float = zm.float;
+const _f32 = zm._f32;
 const acosRad = zm.acosRad;
 const floatEps = zm.floatEps;
 const isFinite = zm.isFinite;
 const pi = zm.pi;
+const _usize = zm._usize;
 /// One turn in 36 steps, which is what this constant always meant.
 const seg_step36: f32 = 1.0 / 36.0;
 const pow = zm.pow;
@@ -435,7 +436,7 @@ pub fn checkCollisionPointLine(
     const dxl: f32 = p2[0] - p1[0];
     const dyl: f32 = p2[1] - p1[1];
     const cross_z: f32 = dxc * dyl - dyc * dxl;
-    if (@abs(cross_z) >= (float(threshold) * @max(@abs(dxl), @abs(dyl)))) {
+    if (@abs(cross_z) >= (_f32(threshold) * @max(@abs(dxl), @abs(dyl)))) {
         return false;
     }
     if (@abs(dxl) >= @abs(dyl)) {
@@ -483,8 +484,8 @@ pub fn getCollisionRec(rec1: Rectangle, rec2: Rectangle) Rectangle {
 const ShapesUV = struct { u0: f32, u1: f32, v0: f32, v1: f32 };
 
 inline fn shapesUv(state: *const ShapesTextureState) ShapesUV {
-    const tw: f32 = float(state.texture.width);
-    const th: f32 = float(state.texture.height);
+    const tw: f32 = _f32(state.texture.width);
+    const th: f32 = _f32(state.texture.height);
     return .{
         .u0 = state.source.x / tw,
         .u1 = (state.source.x + state.source.width) / tw,
@@ -943,8 +944,8 @@ pub fn drawEllipseV(
     while (i < 36) : (i += 1) {
         gl.color4ub(color.r, color.g, color.b, color.a);
         gl.vertex2f(center[0], center[1]);
-        const a1_turns = float(i + 1) * seg_step36;
-        const a0_turns = float(i) * seg_step36;
+        const a1_turns = _f32(i + 1) * seg_step36;
+        const a0_turns = _f32(i) * seg_step36;
         gl.vertex2f(center[0] + cosTurns(a1_turns) * radiusH, center[1] + sinTurns(a1_turns) * radiusV);
         gl.vertex2f(center[0] + cosTurns(a0_turns) * radiusH, center[1] + sinTurns(a0_turns) * radiusV);
     }
@@ -978,8 +979,8 @@ pub fn drawEllipseLinesV(
     var i: i32 = 0;
     while (i < 36) : (i += 1) {
         gl.color4ub(color.r, color.g, color.b, color.a);
-        const a1_turns = float(i + 1) * seg_step36;
-        const a0_turns = float(i) * seg_step36;
+        const a1_turns = _f32(i + 1) * seg_step36;
+        const a0_turns = _f32(i) * seg_step36;
         gl.vertex2f(center[0] + cosTurns(a1_turns) * radiusH, center[1] + sinTurns(a1_turns) * radiusV);
         gl.vertex2f(center[0] + cosTurns(a0_turns) * radiusH, center[1] + sinTurns(a0_turns) * radiusV);
     }
@@ -1017,7 +1018,7 @@ pub fn drawPoly(
     }
     var central_turns: f32 = rotation_turns;
     // One turn shared between the sides.
-    const step_turns: f32 = 1.0 / float(sides);
+    const step_turns: f32 = 1.0 / _f32(sides);
 
     gl.setTexture(shapes_state.texture.id);
     const uv: ShapesUV = shapesUv(shapes_state);
@@ -1058,7 +1059,7 @@ pub fn drawPolyLines(
     }
     var central_turns: f32 = rotation_turns;
     // One turn shared between the sides.
-    const step_turns: f32 = 1.0 / float(sides);
+    const step_turns: f32 = 1.0 / _f32(sides);
     gl.begin(.lines);
     for (0..@intCast(sides)) |_| {
         gl.color4ub(color.r, color.g, color.b, color.a);
@@ -1093,10 +1094,10 @@ pub fn drawCircleGradient(
         gl.color4ub(inner.r, inner.g, inner.b, inner.a);
         gl.vertex2f(center[0], center[1]);
         gl.color4ub(outer.r, outer.g, outer.b, outer.a);
-        const a1_turns = float(i + 1) * seg_step36;
+        const a1_turns = _f32(i + 1) * seg_step36;
         gl.vertex2f(center[0] + cosTurns(a1_turns) * radius, center[1] + sinTurns(a1_turns) * radius);
         gl.color4ub(outer.r, outer.g, outer.b, outer.a);
-        const a0_turns = float(i) * seg_step36;
+        const a0_turns = _f32(i) * seg_step36;
         gl.vertex2f(center[0] + cosTurns(a0_turns) * radius, center[1] + sinTurns(a0_turns) * radius);
     }
     gl.end();
@@ -1168,7 +1169,7 @@ pub fn drawCircleSector(
     }
 
     const segments: i32 = adaptiveArcSegments(start, end, radius, segments_in);
-    const step_turns: f32 = (end - start) / float(segments);
+    const step_turns: f32 = (end - start) / _f32(segments);
     var angle_turns: f32 = start;
 
     gl.setTexture(shapes_state.texture.id);
@@ -1236,7 +1237,7 @@ pub fn drawCircleSectorLines(
     }
 
     const segments: i32 = adaptiveArcSegments(start, end, radius, segments_in);
-    const step_turns: f32 = (end - start) / float(segments);
+    const step_turns: f32 = (end - start) / _f32(segments);
     var angle_turns: f32 = start;
 
     gl.begin(.lines);
@@ -1298,8 +1299,8 @@ pub fn drawCircleLinesV(
     gl.color4ub(color.r, color.g, color.b, color.a);
     var i: i32 = 0;
     while (i < 36) : (i += 1) {
-        const a0_turns = float(i) * seg_step36;
-        const a1_turns = float(i + 1) * seg_step36;
+        const a0_turns = _f32(i) * seg_step36;
+        const a1_turns = _f32(i + 1) * seg_step36;
         gl.vertex2f(center[0] + cosTurns(a0_turns) * radius, center[1] + sinTurns(a0_turns) * radius);
         gl.vertex2f(center[0] + cosTurns(a1_turns) * radius, center[1] + sinTurns(a1_turns) * radius);
     }
@@ -1357,7 +1358,7 @@ pub fn drawRing(
         return;
     }
 
-    const step_turns: f32 = (end - start) / float(segments);
+    const step_turns: f32 = (end - start) / _f32(segments);
     var angle_turns: f32 = start;
 
     gl.setTexture(shapes_state.texture.id);
@@ -1417,7 +1418,7 @@ pub fn drawRingLines(
         return;
     }
 
-    const step_turns: f32 = (end - start) / float(segments);
+    const step_turns: f32 = (end - start) / _f32(segments);
     var angle_turns: f32 = start;
 
     gl.begin(.lines);
@@ -1501,7 +1502,7 @@ pub fn drawLineBezier(
     // Triangle-strip edge ribbon: 2 vertices per sample + 2 for the start.
     // The loop below fills every entry (indices 0..N-1) before the strip
     // is drawn, so leaving them undefined here is safe.
-    const N: usize = 2 * @as(usize, @intCast(spline_segment_divisions)) + 2;
+    const N: usize = 2 * _usize(spline_segment_divisions) + 2;
     var points: [N]Vec2 = undefined;
 
     for (1..(spline_segment_divisions + 1)) |i| {
@@ -1511,7 +1512,7 @@ pub fn drawLineBezier(
             endPos[1] - startPos[1],
             @floatFromInt(spline_segment_divisions),
         );
-        current[0] = previous[0] + (endPos[0] - startPos[0]) / float(spline_segment_divisions);
+        current[0] = previous[0] + (endPos[0] - startPos[0]) / _f32(spline_segment_divisions);
 
         const dy: f32 = current[1] - previous[1];
         const dx: f32 = current[0] - previous[0];
@@ -1547,8 +1548,8 @@ pub fn drawLineDashed(
     const dx: f32 = endPos[0] - startPos[0];
     const dy: f32 = endPos[1] - startPos[1];
     const line_length: f32 = @sqrt(dx * dx + dy * dy);
-    const dash_size_f: f32 = float(dashSize);
-    const space_size_f: f32 = float(spaceSize);
+    const dash_size_f: f32 = _f32(dashSize);
+    const space_size_f: f32 = _f32(spaceSize);
 
     if (line_length < (dash_size_f + space_size_f) or dashSize <= 0) {
         drawLineV(gl, startPos, endPos, color);
@@ -1687,10 +1688,10 @@ pub fn drawRectangleLines(
     const mat: Mat = gl.getMatrixTransform();
     const x_offset: f32 = 0.5 / mat[0][0];
     const y_offset: f32 = 0.5 / mat[1][1];
-    const x: f32 = float(posX);
-    const y: f32 = float(posY);
-    const w: f32 = float(width);
-    const h: f32 = float(height);
+    const x: f32 = _f32(posX);
+    const y: f32 = _f32(posY);
+    const w: f32 = _f32(width);
+    const h: f32 = _f32(height);
 
     gl.begin(.lines);
     gl.color4ub(color.r, color.g, color.b, color.a);
@@ -1778,7 +1779,7 @@ pub fn drawPolyLinesThick(
     }
     var central_turns: f32 = rotation_turns;
     // One turn shared between the sides.
-    const ext_turns: f32 = 1.0 / float(sides);
+    const ext_turns: f32 = 1.0 / _f32(sides);
     // Inner radius is offset perpendicular to each edge so the band's width
     // (measured perpendicular to each edge) equals lineThick exactly.
     const inner: f32 = radius - lineThick * cosTurns(ext_turns / 2.0);
@@ -1850,7 +1851,7 @@ pub fn drawRectangleRounded(
         }
     }
     // A quarter turn, split across the corner's segments.
-    const step_turns: f32 = 0.25 / float(segments);
+    const step_turns: f32 = 0.25 / _f32(segments);
 
     // Twelve geometry anchor points. See ASCII sketch in rshapes.c for
     // reference; P0..P7 lie on the rectangle's outer rounded perimeter,
@@ -2001,7 +2002,7 @@ pub fn drawRectangleRoundedLinesThick(
         }
     }
     // A quarter turn, split across the corner's segments.
-    const step_turns: f32 = 0.25 / float(segments);
+    const step_turns: f32 = 0.25 / _f32(segments);
     const outer: f32 = radius + lineThick;
     const inner: f32 = radius;
 
@@ -2133,7 +2134,7 @@ pub fn drawRectangleRoundedLines(
 // chain segment draws and add round caps via drawCircleV.
 
 /// Buffer size for one segment's strip ribbon.
-const spline_ribbon_size: usize = 2 * @as(usize, @intCast(spline_segment_divisions)) + 2;
+const spline_ribbon_size: usize = 2 * _usize(spline_segment_divisions) + 2;
 
 /// Draw a single thick line segment (no curve). Equivalent to drawLineThick;
 /// duplicated here for API symmetry with the other drawSplineSegment* fns.
@@ -2232,7 +2233,7 @@ pub fn drawSplineBasis(
         }
 
         for (1..spline_segment_divisions + 1) |j| {
-            const t: f32 = float(j) / float(spline_segment_divisions);
+            const t: f32 = _f32(j) / _f32(spline_segment_divisions);
             next_turns[0] = a3 + t * (a2_turns + t * (a1_turns + t * a0_turns));
             next_turns[1] = b3 + t * (b2 + t * (b1 + t * b0));
             dy = next_turns[1] - current[1];
@@ -2284,7 +2285,7 @@ pub fn drawSplineCatmullRom(
             vertices[1] = .{ current[0] - dy * size, current[1] + dx * size };
         }
         for (1..spline_segment_divisions + 1) |j| {
-            const t: f32 = float(j) / float(spline_segment_divisions);
+            const t: f32 = _f32(j) / _f32(spline_segment_divisions);
             const q0: f32 = (-1.0 * t * t * t) + (2.0 * t * t) + (-1.0 * t);
             const q1: f32 = (3.0 * t * t * t) + (-5.0 * t * t) + 2.0;
             const q2: f32 = (-3.0 * t * t * t) + (4.0 * t * t) + t;
@@ -2319,13 +2320,13 @@ pub fn drawSplineSegmentBezierQuadratic(
     color: Color,
 ) void {
     requireGl(gl);
-    const inv_div: f32 = 1.0 / float(spline_segment_divisions);
+    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
     var previous: Vec2 = p1;
     var current: Vec2 = .{ 0, 0 };
     var points: [spline_ribbon_size]Vec2 = undefined;
 
     for (1..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * float(i);
+        const t: f32 = inv_div * _f32(i);
         const a: f32 = pow(1.0 - t, 2.0);
         const b: f32 = 2.0 * (1.0 - t) * t;
         const c: f32 = pow(t, 2.0);
@@ -2382,13 +2383,13 @@ pub fn drawSplineSegmentBezierCubic(
     color: Color,
 ) void {
     requireGl(gl);
-    const inv_div: f32 = 1.0 / float(spline_segment_divisions);
+    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
     var previous: Vec2 = p1;
     var current: Vec2 = .{ 0, 0 };
     var points: [spline_ribbon_size]Vec2 = undefined;
 
     for (1..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * float(i);
+        const t: f32 = inv_div * _f32(i);
         const a: f32 = pow(1.0 - t, 3.0);
         const b: f32 = 3.0 * pow(1.0 - t, 2.0) * t;
         const c: f32 = 3.0 * (1.0 - t) * pow(t, 2.0);
@@ -2454,7 +2455,7 @@ pub fn drawSplineSegmentBasis(
     color: Color,
 ) void {
     requireGl(gl);
-    const inv_div: f32 = 1.0 / float(spline_segment_divisions);
+    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
     var current: Vec2 = .{ 0, 0 };
     var next_turns: Vec2 = .{ 0, 0 };
     var points: [spline_ribbon_size]Vec2 = undefined;
@@ -2471,7 +2472,7 @@ pub fn drawSplineSegmentBasis(
     current.y = b3;
 
     for (0..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * float(i);
+        const t: f32 = inv_div * _f32(i);
         next_turns.x = a3 + t * (a2_turns + t * (a1_turns + t * a0_turns));
         next_turns.y = b3 + t * (b2 + t * (b1 + t * b0));
         const dy: f32 = next_turns.y - current.y;
@@ -2502,13 +2503,13 @@ pub fn drawSplineSegmentCatmullRom(
     color: Color,
 ) void {
     requireGl(gl);
-    const inv_div: f32 = 1.0 / float(spline_segment_divisions);
+    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
     var current: Vec2 = p1;
     var next_turns: Vec2 = .{ 0, 0 };
     var points: [spline_ribbon_size]Vec2 = undefined;
 
     for (0..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * float(i);
+        const t: f32 = inv_div * _f32(i);
         const q0: f32 = (-1.0 * t * t * t) + (2.0 * t * t) + (-1.0 * t);
         const q1: f32 = (3.0 * t * t * t) + (-5.0 * t * t) + 2.0;
         const q2: f32 = (-3.0 * t * t * t) + (4.0 * t * t) + t;
@@ -3011,15 +3012,15 @@ pub fn beginScissorMode(
     const render_h: i32 = core_mod.getRenderHeight(window);
 
     // 1. logical -> CSS.
-    const css_x: f32 = float(x) * window.fit_scale + window.fit_off_x;
-    const css_y: f32 = float(y) * window.fit_scale + window.fit_off_y;
-    const css_w: f32 = float(width) * window.fit_scale;
-    const css_h: f32 = float(height) * window.fit_scale;
+    const css_x: f32 = _f32(x) * window.fit_scale + window.fit_off_x;
+    const css_y: f32 = _f32(y) * window.fit_scale + window.fit_off_y;
+    const css_w: f32 = _f32(width) * window.fit_scale;
+    const css_h: f32 = _f32(height) * window.fit_scale;
 
     // 2. CSS -> framebuffer. On raster the framebuffer IS the canvas (no DPR), so
     // screen == render and the ratio is 1.
-    const sx: f32 = if (screen_w > 0) float(render_w) / float(screen_w) else 1;
-    const sy: f32 = if (screen_h_logical > 0) float(render_h) / float(screen_h_logical) else 1;
+    const sx: f32 = if (screen_w > 0) _f32(render_w) / _f32(screen_w) else 1;
+    const sy: f32 = if (screen_h_logical > 0) _f32(render_h) / _f32(screen_h_logical) else 1;
     const dx: i32 = @floor(css_x * sx);
     const dy: i32 = @floor(css_y * sy);
     const dw: i32 = @floor(css_w * sx);

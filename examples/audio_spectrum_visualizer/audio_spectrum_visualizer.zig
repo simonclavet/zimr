@@ -28,7 +28,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
 const c = Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 
 const fft_size: u32 = 1024;
@@ -118,7 +118,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     if (s.loop_on and f.time.time >= s.next_hit) {
         // Round-robin the voices so the peak visibly walks up the spectrum.
-        const idx: usize = @trunc(@mod(f.time.time * 1.6, float(voice_count)));
+        const idx: usize = @trunc(@mod(f.time.time * 1.6, _f32(voice_count)));
         z.sounds.play(&s.audio.sounds, s.voice[idx]);
         s.next_hit = f.time.time + 0.62;
     }
@@ -127,22 +127,22 @@ fn update(f: *z.Frame, s: *State) void {
     const base_y: f32 = fh - 30.0;
     const top_y: f32 = 300.0;
     const height: f32 = @max(base_y - top_y, 60.0);
-    const bw: f32 = (fw - 24.0) / float(bars);
+    const bw: f32 = (fw - 24.0) / _f32(bars);
 
     for (0..bars) |i| {
         // LOG bin mapping: bar i covers [lo, hi) so each bar spans a constant
         // RATIO of frequency, which is how pitch actually works. A linear map
         // would cram every musical tone into the leftmost few bars.
-        const t0: f32 = float(i) / float(bars);
-        const t1: f32 = float(i + 1) / float(bars);
-        const nb: f32 = float(@max(n, 1));
+        const t0: f32 = _f32(i) / _f32(bars);
+        const t1: f32 = _f32(i + 1) / _f32(bars);
+        const nb: f32 = _f32(@max(n, 1));
         const lo: usize = @trunc(@min(nb - 1.0, @exp(t0 * @log(nb))));
         const hi: usize = @trunc(@min(nb, @exp(t1 * @log(nb))));
 
         var peak: f32 = 0;
         var k: usize = lo;
         while (k < @max(hi, lo + 1) and k < n) : (k += 1) {
-            peak = @max(peak, float(s.spectrum[k]) / 255.0);
+            peak = @max(peak, _f32(s.spectrum[k]) / 255.0);
         }
 
         // Attack fast, release slow - otherwise the bars strobe and read as noise.
@@ -150,7 +150,7 @@ fn update(f: *z.Frame, s: *State) void {
         s.smooth[i] = if (peak > prev) peak else prev + (peak - prev) * 0.18;
 
         const h: f32 = clamp(s.smooth[i], 0.0, 1.0) * height;
-        const x: f32 = 12.0 + float(i) * bw;
+        const x: f32 = 12.0 + _f32(i) * bw;
         const heat: f32 = clamp(s.smooth[i], 0.0, 1.0);
         const col: Color = .{
             .r = @trunc(60.0 + 195.0 * heat),

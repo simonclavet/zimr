@@ -68,7 +68,7 @@ const Vec = zm.Vec;
 const asinRad = zm.asinRad;
 const atan2Rad = zm.atan2Rad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const identity = zm.identity;
 const inverse = zm.inverse;
 const mulMat = zm.mulMat;
@@ -92,6 +92,7 @@ const gpu_iface = @import("gpu_iface.zig");
 const BindGroupCache = @import("BindGroupCache.zig");
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
+const _u32 = zm._u32;
 const renderer_2d = @import("renderer_2d.zig");
 const draw3d = @import("draw3d.zig");
 
@@ -249,7 +250,7 @@ pub const WindowState = struct {
         if (self.screen_height == 0) {
             return 1.0;
         }
-        return float(self.screen_width) / float(self.screen_height);
+        return _f32(self.screen_width) / _f32(self.screen_height);
     }
 
     /// Logical width/height as f32. The draw API is f32-centric, so layout code
@@ -995,8 +996,8 @@ pub const App = struct {
         // (canvas.width = CSS x DPR) - that's just supersampling; the depth
         // attachment tracks backing px via ensureDepth, independent of this.
         const size: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(self.gpu_frame.surface);
-        const css_w: f32 = float(@max(size.width, 1));
-        const css_h: f32 = float(@max(size.height, 1));
+        const css_w: f32 = _f32(@max(size.width, 1));
+        const css_h: f32 = _f32(@max(size.height, 1));
         const vp: [16]f32 = switch (self.config.window.scale_mode) {
             // Responsive: ortho == live CSS size; coords are CSS px.
             .responsive => renderer_2d.orthoTopLeft(css_w, css_h),
@@ -1210,10 +1211,10 @@ pub fn clearBackground(gl: *WgpuGl, color: Color) void {
     // white background.)
     // lint:off scope-balance: engine frame primitive (frame closed by endDrawing elsewhere)
     _ = app.beginDrawing(.{
-        .r = float(color.r) / 255.0,
-        .g = float(color.g) / 255.0,
-        .b = float(color.b) / 255.0,
-        .a = float(color.a) / 255.0,
+        .r = _f32(color.r) / 255.0,
+        .g = _f32(color.g) / 255.0,
+        .b = _f32(color.b) / 255.0,
+        .a = _f32(color.a) / 255.0,
     }) catch return;
 }
 
@@ -1326,8 +1327,8 @@ fn reopen2DPass(app: *App) void {
     });
     app.pass.queue = app.gpu_frame.queue;
     const size: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app.gpu_frame.surface);
-    const css_w: f32 = float(@max(size.width, 1));
-    const css_h: f32 = float(@max(size.height, 1));
+    const css_w: f32 = _f32(@max(size.width, 1));
+    const css_h: f32 = _f32(@max(size.height, 1));
     const vp: [16]f32 = switch (app.config.window.scale_mode) {
         .responsive => renderer_2d.orthoTopLeft(css_w, css_h),
         .fit => fitOrtho(
@@ -1396,11 +1397,11 @@ pub fn beginMode3DMatrix(gl: *WgpuGl, view_proj: Mat) void {
 pub fn beginMode3D(gl: *WgpuGl, cam: Camera3D) void {
     const app: *App = appOf(gl);
     const aspect: f32 = if (app.target_size) |ts|
-        float(ts[0]) / float(@max(ts[1], 1))
+        _f32(ts[0]) / _f32(@max(ts[1], 1))
     else blk: {
         const css: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app.gpu_frame.surface);
         break :blk if (css.height > 0)
-            float(css.width) / float(css.height)
+            _f32(css.width) / _f32(css.height)
         else
             1.0;
     };
@@ -1528,10 +1529,10 @@ pub fn drawGrid(
     const app: *App = appOf(gl);
     if (app.cube3d) |*c3d| {
         const half_slices: i32 = @divTrunc(slices, 2);
-        const extent: f32 = float(half_slices) * spacing;
+        const extent: f32 = _f32(half_slices) * spacing;
         var i: i32 = -half_slices;
         while (i <= half_slices) : (i += 1) {
-            const p: f32 = float(i) * spacing;
+            const p: f32 = _f32(i) * spacing;
             const col: Color = if (i == 0)
                 .{ .r = 120, .g = 122, .b = 132, .a = 255 }
             else
@@ -1749,7 +1750,7 @@ pub fn drawSkybox(
     const app: *App = appOf(gl);
     if (app.cube3d) |*c3d| {
         const css: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app.gpu_frame.surface);
-        const aspect: f32 = if (css.height > 0) float(css.width) / float(css.height) else 1.0;
+        const aspect: f32 = if (css.height > 0) _f32(css.width) / _f32(css.height) else 1.0;
         const fovy_rad: f32 = cam.fovy_deg * (pi / 180.0);
         const view: Mat = cam.viewMatrix();
         const proj: Mat = perspectiveFovRh(fovy_rad, aspect, 0.01, 1000.0);
@@ -2790,8 +2791,8 @@ pub fn drawCircle(
     gl.color4ub(color.r, color.g, color.b, color.a);
     var i: u32 = 0;
     while (i < seg) : (i += 1) {
-        const a0: f32 = tau * float(i) / float(seg);
-        const a1: f32 = tau * float(i + 1) / float(seg);
+        const a0: f32 = tau * _f32(i) / _f32(seg);
+        const a1: f32 = tau * _f32(i + 1) / _f32(seg);
         gl.vertex2f(cx, cy);
         gl.vertex2f(cx + radius * @cos(a0), cy + radius * @sin(a0));
         gl.vertex2f(cx + radius * @cos(a1), cy + radius * @sin(a1));
@@ -2817,8 +2818,8 @@ pub fn drawEllipse(
     const ell_step: f32 = pi * 2.0 / 36.0;
     var i: i32 = 0;
     while (i < 36) : (i += 1) {
-        const a0: f32 = float(i) * ell_step;
-        const a1: f32 = float(i + 1) * ell_step;
+        const a0: f32 = _f32(i) * ell_step;
+        const a1: f32 = _f32(i + 1) * ell_step;
         gl.vertex2f(cx, cy);
         gl.vertex2f(cx + @cos(a1) * rx, cy + @sin(a1) * ry);
         gl.vertex2f(cx + @cos(a0) * rx, cy + @sin(a0) * ry);
@@ -2869,8 +2870,8 @@ pub fn drawEllipseLines(
     const ell_step: f32 = pi * 2.0 / 36.0;
     var i: i32 = 0;
     while (i < 36) : (i += 1) {
-        const a0: f32 = float(i) * ell_step;
-        const a1: f32 = float(i + 1) * ell_step;
+        const a0: f32 = _f32(i) * ell_step;
+        const a1: f32 = _f32(i + 1) * ell_step;
         drawLine(
             gl,
             .{ cx + @cos(a0) * rx, cy + @sin(a0) * ry },
@@ -2930,8 +2931,8 @@ pub fn drawCircleLines(
     const ell_step: f32 = pi * 2.0 / 36.0;
     var i: i32 = 0;
     while (i < 36) : (i += 1) {
-        const a0: f32 = float(i) * ell_step;
-        const a1: f32 = float(i + 1) * ell_step;
+        const a0: f32 = _f32(i) * ell_step;
+        const a1: f32 = _f32(i + 1) * ell_step;
         drawLine(
             gl,
             .{ center[0] + @cos(a0) * radius, center[1] + @sin(a0) * radius },
@@ -2978,7 +2979,7 @@ pub fn drawSplineBasis(
     while (i + 3 < points.len) : (i += 1) {
         var j: usize = 1;
         while (j <= divs) : (j += 1) {
-            const t: f32 = float(j) / float(divs);
+            const t: f32 = _f32(j) / _f32(divs);
             const cur: Vec2 = shapes2d.getSplinePointBasis(
                 points[i],
                 points[i + 1],
@@ -3008,7 +3009,7 @@ pub fn drawSplineCatmullRom(
     while (i + 3 < points.len) : (i += 1) {
         var j: usize = 1;
         while (j <= divs) : (j += 1) {
-            const t: f32 = float(j) / float(divs);
+            const t: f32 = _f32(j) / _f32(divs);
             const cur: Vec2 = shapes2d.getSplinePointCatmullRom(
                 points[i],
                 points[i + 1],
@@ -3039,7 +3040,7 @@ pub fn drawSplineBezierCubic(
     while (i + 3 < points.len) : (i += 3) {
         var j: usize = 1;
         while (j <= divs) : (j += 1) {
-            const t: f32 = float(j) / float(divs);
+            const t: f32 = _f32(j) / _f32(divs);
             const cur: Vec2 = shapes2d.getSplinePointBezierCubic(
                 points[i],
                 points[i + 1],
@@ -3096,8 +3097,8 @@ pub fn drawCircleGradient(
     gl.begin(.triangles);
     var i: usize = 0;
     while (i < segs) : (i += 1) {
-        const a0: f32 = float(i) / float(segs) * pi * 2.0;
-        const a1: f32 = float(i + 1) / float(segs) * pi * 2.0;
+        const a0: f32 = _f32(i) / _f32(segs) * pi * 2.0;
+        const a1: f32 = _f32(i + 1) / _f32(segs) * pi * 2.0;
         gl.color4ub(inner.r, inner.g, inner.b, inner.a);
         gl.vertex2f(cx, cy);
         gl.color4ub(outer.r, outer.g, outer.b, outer.a);
@@ -3124,8 +3125,8 @@ pub fn drawPoly(
     gl.color4ub(color.r, color.g, color.b, color.a);
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const a0: f32 = rot + float(i) / float(n) * pi * 2.0;
-        const a1: f32 = rot + float(i + 1) / float(n) * pi * 2.0;
+        const a0: f32 = rot + _f32(i) / _f32(n) * pi * 2.0;
+        const a1: f32 = rot + _f32(i + 1) / _f32(n) * pi * 2.0;
         gl.vertex2f(center[0], center[1]);
         gl.vertex2f(center[0] + @cos(a0) * radius, center[1] + @sin(a0) * radius);
         gl.vertex2f(center[0] + @cos(a1) * radius, center[1] + @sin(a1) * radius);
@@ -3146,8 +3147,8 @@ pub fn drawPolyLines(
     const rot: f32 = rotation_rad;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const a0: f32 = rot + float(i) / float(n) * pi * 2.0;
-        const a1: f32 = rot + float(i + 1) / float(n) * pi * 2.0;
+        const a0: f32 = rot + _f32(i) / _f32(n) * pi * 2.0;
+        const a1: f32 = rot + _f32(i + 1) / _f32(n) * pi * 2.0;
         const p0: Vec2 = .{ center[0] + @cos(a0) * radius, center[1] + @sin(a0) * radius };
         const p1: Vec2 = .{ center[0] + @cos(a1) * radius, center[1] + @sin(a1) * radius };
         drawLine(gl, p0, p1, 1.0, color);
@@ -3261,8 +3262,8 @@ pub fn drawCircleSector(
     gl.color4ub(color.r, color.g, color.b, color.a);
     var i: i32 = 0;
     while (i < seg) : (i += 1) {
-        const f0: f32 = float(i) / float(seg);
-        const f1: f32 = float(i + 1) / float(seg);
+        const f0: f32 = _f32(i) / _f32(seg);
+        const f1: f32 = _f32(i + 1) / _f32(seg);
         const b0: f32 = a0 + (a1 - a0) * f0;
         const b1: f32 = a0 + (a1 - a0) * f1;
         gl.vertex2f(center[0], center[1]);
@@ -3290,7 +3291,7 @@ pub fn drawCircleSectorLines(
     drawLine(gl, center, prev, 1.0, color);
     var i: i32 = 0;
     while (i < seg) : (i += 1) {
-        const fr: f32 = float(i + 1) / float(seg);
+        const fr: f32 = _f32(i + 1) / _f32(seg);
         const a: f32 = a0 + (a1 - a0) * fr;
         const cur: Vec2 = .{ center[0] + radius * @cos(a), center[1] + radius * @sin(a) };
         drawLine(gl, prev, cur, 1.0, color);
@@ -3323,8 +3324,8 @@ pub fn drawRing(
     gl.color4ub(color.r, color.g, color.b, color.a);
     var i: i32 = 0;
     while (i < seg) : (i += 1) {
-        const f0: f32 = float(i) / float(seg);
-        const f1: f32 = float(i + 1) / float(seg);
+        const f0: f32 = _f32(i) / _f32(seg);
+        const f1: f32 = _f32(i + 1) / _f32(seg);
         const b0: f32 = a0 + (a1 - a0) * f0;
         const b1: f32 = a0 + (a1 - a0) * f1;
         const c0: f32 = @cos(b0);
@@ -3361,7 +3362,7 @@ pub fn drawRingLines(
     drawLine(gl, prev_i, prev_o, 1.0, color); // start cap
     var i: i32 = 0;
     while (i < seg) : (i += 1) {
-        const fr: f32 = float(i + 1) / float(seg);
+        const fr: f32 = _f32(i + 1) / _f32(seg);
         const a: f32 = a0 + (a1 - a0) * fr;
         const cur_o: Vec2 = .{ center[0] + outer_radius * @cos(a), center[1] + outer_radius * @sin(a) };
         const cur_i: Vec2 = .{ center[0] + inner_radius * @cos(a), center[1] + inner_radius * @sin(a) };
@@ -3391,7 +3392,7 @@ fn strokeArc(
     var prev: Vec2 = .{ cx + radius * @cos(a0), cy + radius * @sin(a0) };
     var i: i32 = 0;
     while (i < seg) : (i += 1) {
-        const fr: f32 = float(i + 1) / float(seg);
+        const fr: f32 = _f32(i + 1) / _f32(seg);
         const a: f32 = a0 + (a1 - a0) * fr;
         const cur: Vec2 = .{ cx + radius * @cos(a), cy + radius * @sin(a) };
         drawLine(gl, prev, cur, thick, color);
@@ -3743,10 +3744,10 @@ pub fn beginTextureMode(
     app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
         .color_view = rt.color_view,
         .clear = if (clear) |col| .{
-            .r = float(col.r) / 255.0,
-            .g = float(col.g) / 255.0,
-            .b = float(col.b) / 255.0,
-            .a = float(col.a) / 255.0,
+            .r = _f32(col.r) / 255.0,
+            .g = _f32(col.g) / 255.0,
+            .b = _f32(col.b) / 255.0,
+            .a = _f32(col.a) / 255.0,
         } else null,
         .depth_view = rt.depth_view,
     });
@@ -3808,10 +3809,10 @@ pub fn beginTextureModeRaw(gl: *WgpuGl, rt: WgpuRenderTexture, clear: ?Color) vo
     app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
         .color_view = rt.color_view,
         .clear = if (clear) |col| .{
-            .r = float(col.r) / 255.0,
-            .g = float(col.g) / 255.0,
-            .b = float(col.b) / 255.0,
-            .a = float(col.a) / 255.0,
+            .r = _f32(col.r) / 255.0,
+            .g = _f32(col.g) / 255.0,
+            .b = _f32(col.b) / 255.0,
+            .a = _f32(col.a) / 255.0,
         } else null,
         .depth_view = rt.depth_view,
     });
@@ -3869,10 +3870,10 @@ pub fn beginTextureModeMrtRaw(
     app.pass = Backend.beginRenderPassMrt(app.frameEncoder(), .{
         .color_views = views[0..n],
         .clear = if (clear) |col| .{
-            .r = float(col.r) / 255.0,
-            .g = float(col.g) / 255.0,
-            .b = float(col.b) / 255.0,
-            .a = float(col.a) / 255.0,
+            .r = _f32(col.r) / 255.0,
+            .g = _f32(col.g) / 255.0,
+            .b = _f32(col.b) / 255.0,
+            .a = _f32(col.a) / 255.0,
         } else null,
         .depth_view = if (rts.len > 0) rts[0].depth_view else null,
     });
@@ -3963,8 +3964,8 @@ pub fn drawTextureRotated(
     rotation_rad: f32,
     tint: Color,
 ) void {
-    const tw: f32 = float(tex.width);
-    const th: f32 = float(tex.height);
+    const tw: f32 = _f32(tex.width);
+    const th: f32 = _f32(tex.height);
     const su0: f32 = source.x / tw;
     const sv0: f32 = source.y / th;
     const su1: f32 = (source.x + source.width) / tw;
@@ -4236,10 +4237,10 @@ pub const UiHost = struct {
         // only ever did the CSS -> backing half.
         const fit: FitXform = if (app.config.window.scale_mode == .fit)
             fitScaleOffset(
-                float(app.config.window.width),
-                float(app.config.window.height),
-                float(@max(css_sz.width, 1)),
-                float(@max(css_sz.height, 1)),
+                _f32(app.config.window.width),
+                _f32(app.config.window.height),
+                _f32(@max(css_sz.width, 1)),
+                _f32(@max(css_sz.height, 1)),
             )
         else
             .{ .scale = 1.0, .off_x = 0.0, .off_y = 0.0 };
@@ -4250,15 +4251,15 @@ pub const UiHost = struct {
         // ratio render/screen reproduces the true device-pixel-ratio even if the
         // CSS query and the gl render dims came from slightly different moments.
         const dpr_x: f32 = if (css_sz.width > 0)
-            float(f.gl.render_w) / float(css_sz.width)
+            _f32(f.gl.render_w) / _f32(css_sz.width)
         else
             1.0;
         const dpr_y: f32 = if (css_sz.height > 0)
-            float(f.gl.render_h) / float(css_sz.height)
+            _f32(f.gl.render_h) / _f32(css_sz.height)
         else
             1.0;
-        const sw_f: f32 = float(f.gl.render_w) / @max(dpr_x, 0.0001);
-        const sh_f: f32 = float(f.gl.render_h) / @max(dpr_y, 0.0001);
+        const sw_f: f32 = _f32(f.gl.render_w) / @max(dpr_x, 0.0001);
+        const sh_f: f32 = _f32(f.gl.render_h) / @max(dpr_y, 0.0001);
         self.window.screen_width = @trunc(@max(1.0, sw_f));
         self.window.screen_height = @trunc(@max(1.0, sh_f));
         var snap: ui.InputSnapshot = .{
@@ -4333,10 +4334,10 @@ fn bakeAtlasFont(
     const css_sz: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app.gpu_frame.surface);
     const back_sz: wgpu.SurfaceSize = wgpu.getSurfaceSize(app.gpu_frame.surface);
     const dpr: f32 = if (css_sz.width > 0)
-        float(back_sz.width) / float(css_sz.width)
+        _f32(back_sz.width) / _f32(css_sz.width)
     else
         1.0;
-    const bake_size: i32 = @round(float(size) * clamp(dpr, 1.0, 4.0));
+    const bake_size: i32 = @round(_f32(size) * clamp(dpr, 1.0, 4.0));
     const atlas: text2d.FontAtlas = try text2d.bakeFontAtlas(gpa, &tt, bake_size, codepoints, 1);
     // The atlas image (RGBA8) is uploaded to the GPU; free the CPU copy after.
     defer image_mod.unloadImage(gpa, atlas.image);
@@ -4510,7 +4511,7 @@ pub fn loadFontSdf(
     // px) or the field compresses toward 0.5 and nothing renders solid - a
     // spread of size/8 was the bug that made SDF text mottle. ~size/18 keeps a
     // 64px bake's interior near ~0.8 and the background at 0, a clean split.
-    const spread: f32 = @max(3.0, float(sdf_size) / 18.0);
+    const spread: f32 = @max(3.0, _f32(sdf_size) / 18.0);
     try image_mod.coverageToSdf(gpa, atlas.image, spread);
 
     const aw: u32 = @intCast(atlas.image.width);
@@ -4783,10 +4784,10 @@ fn logicalToBacking(
 ) [4]u32 {
     const css: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app.gpu_frame.surface);
     const backing: wgpu.SurfaceSize = wgpu.getSurfaceSize(app.gpu_frame.surface);
-    const cssw: f32 = float(@max(css.width, 1));
-    const cssh: f32 = float(@max(css.height, 1));
-    const bw: f32 = float(@max(backing.width, 1));
-    const bh: f32 = float(@max(backing.height, 1));
+    const cssw: f32 = _f32(@max(css.width, 1));
+    const cssh: f32 = _f32(@max(css.height, 1));
+    const bw: f32 = _f32(@max(backing.width, 1));
+    const bh: f32 = _f32(@max(backing.height, 1));
 
     // logical -> CSS via the ONE shared transform (same one input inverts).
     const c: [4]f32 = logicalToCss(app, x, y, w, h);
@@ -5314,7 +5315,7 @@ fn saveFrame(io: Io, path: []const u8, thumbnail_width: u32) bool {
     const is_shrunk: bool = thumbnail_width > 0 and thumbnail_width < width;
     const saved_width: u32 = if (is_shrunk) thumbnail_width else width;
     const proportional_height: u64 = @as(u64, height) * thumbnail_width / width;
-    const saved_height: u32 = if (is_shrunk) @max(1, @as(u32, @intCast(proportional_height))) else height;
+    const saved_height: u32 = if (is_shrunk) @max(1, _u32(proportional_height)) else height;
     const saved_pixels: []u8 = if (is_shrunk)
         shrinkPixels(host.heap, pixels, .{ width, height }, .{ saved_width, saved_height }) catch {
             native_log.err("no memory to shrink the frame into", .{});

@@ -63,8 +63,8 @@ const Mat = zm.Mat;
 const vec = zm.vec;
 const Color = zm.Color;
 const Camera3D = zm.Camera3D;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const length3 = zm.length3;
 const identity = zm.identity;
 const translation = zm.translation;
@@ -247,7 +247,7 @@ fn buildPoseTable(s: *State) void {
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
         for (0..table_size) |i| {
-            const t: f32 = s.loop_period * float(i) / float(table_size);
+            const t: f32 = s.loop_period * _f32(i) / _f32(table_size);
             _ = (ctl.Ik{ .max_iterations = 24, .max_step = 0.35 }).solve(
                 m,
                 &s.planner.data,
@@ -351,10 +351,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 /// The tabulated pose at time `t`, linearly interpolated between neighbours.
 fn poseAt(s: *const State, t: f32, out: []f32) void {
     const nq: u32 = s.model.coordinate_count;
-    const phase: f32 = @mod(t / @max(0.001, s.loop_period), 1.0) * float(table_size);
+    const phase: f32 = @mod(t / @max(0.001, s.loop_period), 1.0) * _f32(table_size);
     const lo: u32 = @min(table_size - 1, zm.floori(u32, phase));
     const hi: u32 = (lo + 1) % table_size;
-    const frac: f32 = phase - float(lo);
+    const frac: f32 = phase - _f32(lo);
     for (0..nq) |q| {
         const a: f32 = s.pose_table[lo * nq + q];
         const b: f32 = s.pose_table[hi * nq + q];
@@ -403,7 +403,7 @@ fn advance(s: *State, a: *Arm) void {
         // * THE REFERENCE IS A TABLE READ, NOT 51 IK SOLVES. Same numbers, none of the cost.
         if (a.tick % replan_every == 0) {
             for (0..a.plan.horizon + 1) |k| {
-                const when: f32 = s.clock + float(k) * sim_dt;
+                const when: f32 = s.clock + _f32(k) * sim_dt;
                 poseAt(s, when, a.aim);
                 @memcpy(a.reference[k * nstate ..][0..m.coordinate_count], a.aim);
                 @memset(a.reference[k * nstate + m.coordinate_count ..][0..m.dof_count], 0);
@@ -454,7 +454,7 @@ fn report(u: ui.Ui, label: []const u8, a: *const Arm) void {
     const mean: f32 = if (a.error_count == 0)
         0
     else
-        @floatCast(a.error_sum / float64(a.error_count));
+        @floatCast(a.error_sum / _f64(a.error_count));
     // * TWO SHORT LINES RATHER THAN ONE LONG ONE. The single line ran off the panel on a phone
     // and truncated mid-word at "wors" - a readout you cannot read is not a readout.
     u.text("{s}  now {d:>5.3}  mean {d:>5.3}", .{ label, a.live, mean });
@@ -525,7 +525,7 @@ fn drawArm(s: *State, gl: *z.WgpuGl, a: *const Arm, depth: f32) void {
     var previous: Vec = toRender(targetAt(0, s.speed), depth);
     var step: u32 = 1;
     while (step <= 96) : (step += 1) {
-        const t: f32 = 2.0 * pi * float(step) / 96.0 / @max(0.01, s.speed);
+        const t: f32 = 2.0 * pi * _f32(step) / 96.0 / @max(0.01, s.speed);
         const here: Vec = toRender(targetAt(t, s.speed), depth);
         z.drawLine3D(gl, previous, here, path_colour);
         previous = here;

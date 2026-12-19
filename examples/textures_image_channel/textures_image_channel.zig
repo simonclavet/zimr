@@ -8,7 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color; // raylib's named palette (raywhite, orange, red, ...)
 
@@ -76,8 +76,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .green = z.loadTextureFromImage(f.gl, green_img),
         .blue = z.loadTextureFromImage(f.gl, blue_img),
         .alpha = z.loadTextureFromImage(f.gl, alpha_rgba),
-        .src_w = float(src.width),
-        .src_h = float(src.height),
+        .src_w = _f32(src.width),
+        .src_h = _f32(src.height),
     };
 }
 

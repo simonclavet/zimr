@@ -36,6 +36,7 @@ const vec = zm.vec;
 const Camera3D = zm.Camera3D;
 const Ray = zm.Ray;
 const RayCollision = zm.RayCollision;
+const _usize = zm._usize;
 
 const mat_vs = z.deferred_shaders.gbuffer_vs;
 const mat_fs = z.fog_shader; // density 0 = plain lambert+blinn
@@ -136,7 +137,7 @@ fn uploadMesh(
             .normal = .{ mesh.normals[i * 3 + 0], mesh.normals[i * 3 + 1], mesh.normals[i * 3 + 2] },
         };
     }
-    const icount: usize = @as(usize, @intCast(mesh.triangleCount)) * 3;
+    const icount: usize = _usize(mesh.triangleCount) * 3;
     const indices: []u32 = try gpa.alloc(u32, icount);
     defer gpa.free(indices);
     if (mesh.indices != null) {

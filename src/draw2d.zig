@@ -17,7 +17,7 @@ const utils = @import("utils.zig");
 
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const Rectangle = types.Rectangle;
 const Font = types.Font;
 const NPatchInfo = types.NPatchInfo;
@@ -374,8 +374,8 @@ fn emitFan(
     const fseg: f32 = @floatFromInt(seg);
     var i: u32 = 0;
     while (i < seg) : (i += 1) {
-        const t0_turns: f32 = a0_turns + (a1_turns - a0_turns) * float(i) / fseg;
-        const t1_turns: f32 = a0_turns + (a1_turns - a0_turns) * float(i + 1) / fseg;
+        const t0_turns: f32 = a0_turns + (a1_turns - a0_turns) * _f32(i) / fseg;
+        const t1_turns: f32 = a0_turns + (a1_turns - a0_turns) * _f32(i + 1) / fseg;
         gl.vertex2f(cx, cy);
         gl.vertex2f(cx + r * cosTurns(t0_turns), cy + r * sinTurns(t0_turns));
         gl.vertex2f(cx + r * cosTurns(t1_turns), cy + r * sinTurns(t1_turns));
@@ -534,8 +534,8 @@ pub fn ringFilled(
     const fseg: f32 = @floatFromInt(seg);
     var i: u32 = 0;
     while (i < seg) : (i += 1) {
-        const t0_turns: f32 = start_turns + (end_turns - start_turns) * float(i) / fseg;
-        const t1_turns: f32 = start_turns + (end_turns - start_turns) * float(i + 1) / fseg;
+        const t0_turns: f32 = start_turns + (end_turns - start_turns) * _f32(i) / fseg;
+        const t1_turns: f32 = start_turns + (end_turns - start_turns) * _f32(i + 1) / fseg;
         const c0: f32 = cosTurns(t0_turns);
         const s0: f32 = sinTurns(t0_turns);
         const c1: f32 = cosTurns(t1_turns);
@@ -710,7 +710,7 @@ pub fn splineBasisEmit(
             prev = .{ a3, b3 };
         }
         for (1..spline_divisions + 1) |j| {
-            const t: f32 = float(j) / divs;
+            const t: f32 = _f32(j) / divs;
             const cur: Vec2 = .{
                 a3 + t * (a2 + t * (a1_turns + t * a0_turns)),
                 b3 + t * (b2 + t * (b1 + t * b0)),
@@ -741,7 +741,7 @@ pub fn splineCatmullRomEmit(
         const p3: Vec2 = points[i + 2];
         const p4: Vec2 = points[i + 3];
         for (1..spline_divisions + 1) |j| {
-            const t: f32 = float(j) / divs;
+            const t: f32 = _f32(j) / divs;
             const q0: f32 = (-1.0 * t * t * t) + (2.0 * t * t) + (-1.0 * t);
             const q1: f32 = (3.0 * t * t * t) + (-5.0 * t * t) + 2.0;
             const q2: f32 = (-3.0 * t * t * t) + (4.0 * t * t) + t;
@@ -778,7 +778,7 @@ pub fn splineBezierCubicEmit(
         const p1: Vec2 = points[base + 3];
         var prev: Vec2 = p0;
         for (1..spline_divisions + 1) |j| {
-            const t: f32 = float(j) / divs;
+            const t: f32 = _f32(j) / divs;
             const omt: f32 = 1.0 - t;
             const wa: f32 = omt * omt * omt;
             const wb: f32 = 3.0 * omt * omt * t;
@@ -808,8 +808,8 @@ fn emitArcLines(
     const fseg: f32 = @floatFromInt(seg);
     var i: u32 = 0;
     while (i < seg) : (i += 1) {
-        const t0_turns: f32 = a0_turns + (a1_turns - a0_turns) * float(i) / fseg;
-        const t1_turns: f32 = a0_turns + (a1_turns - a0_turns) * float(i + 1) / fseg;
+        const t0_turns: f32 = a0_turns + (a1_turns - a0_turns) * _f32(i) / fseg;
+        const t1_turns: f32 = a0_turns + (a1_turns - a0_turns) * _f32(i + 1) / fseg;
         const p0: Vec2 = .{ cx + r * cosTurns(t0_turns), cy + r * sinTurns(t0_turns) };
         const p1: Vec2 = .{ cx + r * cosTurns(t1_turns), cy + r * sinTurns(t1_turns) };
         lineEmit(gl, p0, p1, color, thick);

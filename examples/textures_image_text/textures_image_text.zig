@@ -17,7 +17,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
 const c = Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const screen_w: u32 = 800;
 const screen_h: u32 = 450;
@@ -61,10 +61,10 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn update(f: *z.Frame, s: *State) void {
     // Draw the baked texture scaled up + centered.
     const scale: f32 = 1.6;
-    const dw: f32 = float(img_w) * scale;
-    const dh: f32 = float(img_h) * scale;
-    const dx: f32 = (float(screen_w) - dw) / 2.0;
-    const dy: f32 = (float(screen_h) - dh) / 2.0 + 14.0;
+    const dw: f32 = _f32(img_w) * scale;
+    const dh: f32 = _f32(img_h) * scale;
+    const dx: f32 = (_f32(screen_w) - dw) / 2.0;
+    const dy: f32 = (_f32(screen_h) - dh) / 2.0 + 14.0;
     f.gl.texture(.{ .x = dx, .y = dy, .width = dw, .height = dh }, s.tex, .{ .tint = c.white });
 
     f.gl.text(

@@ -11,7 +11,7 @@
 const std = @import("std");
 const report = @import("test_report.zig");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const vec = zm.vec;
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
@@ -43,7 +43,7 @@ const Stats = ppo_track.Stats;
 const getup_first = ppo_track.getup_first;
 const walk_first = ppo_track.walk_first;
 const window_frames = ppo_track.window_frames;
-const float = zm.float;
+const _f32 = zm._f32;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
@@ -83,7 +83,7 @@ fn loadClip(
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
     defer rest.deinit();
     // The retarget counts in seconds and rounds down: half a frame more lands it on `frame_count` exactly.
-    const seconds: f32 = (float(frame_count) + 0.5) * capture.frame_time;
+    const seconds: f32 = (_f32(frame_count) + 0.5) * capture.frame_time;
     var raw: dance.Clip = try dance.retargetClip(gpa, m, names, &capture, &rest, .{ .seconds = seconds });
     defer raw.deinit();
     return raw.smoothed(m, 5.0);
@@ -398,8 +398,8 @@ test "robot_ppo_track: an untrained policy is the servo, and the wiring says so"
     for (0..32 * 2) |_| {
         _ = servo.step(zero);
     }
-    const servo_mean: f32 = float(8 * 32 * 2) / float(@max(servo.episodes, 1));
-    const trainer_mean: f32 = float(8 * 32 * 2) / float(@max(first.episodes, 1));
+    const servo_mean: f32 = _f32(8 * 32 * 2) / _f32(@max(servo.episodes, 1));
+    const trainer_mean: f32 = _f32(8 * 32 * 2) / _f32(@max(first.episodes, 1));
     report.print("\n  wiring: untrained policy {d:.1} frames an episode ({d} ended, reward {d:.3}); " ++
         "servo alone {d:.1} ({d} ended)\n", .{
         trainer_mean,
@@ -525,7 +525,7 @@ test "robot_ppo_track: a checkpoint carries a run on exactly" {
     const probe: []f32 = try gpa.alloc(f32, original.n_obs);
     defer gpa.free(probe);
     for (probe, 0..) |*x, k| {
-        x.* = @sin(float(k));
+        x.* = @sin(_f32(k));
     }
     try expect(original.ppo.value(probe) == resumed.ppo.value(probe));
     // And a file that is not a checkpoint says so, rather than being read as one.
@@ -590,7 +590,7 @@ test "robot_ppo_track: a sliced batch, and weights that travel as bytes" {
     const probe: []f32 = try gpa.alloc(f32, sliced.n_obs);
     defer gpa.free(probe);
     for (probe, 0..) |*x, k| {
-        x.* = @cos(float(k) * 0.37);
+        x.* = @cos(_f32(k) * 0.37);
     }
     const mean_saved: []f32 = try gpa.alloc(f32, sliced.env.subset.dofs);
     defer gpa.free(mean_saved);
@@ -700,7 +700,7 @@ fn trainChunk(
     var ran: usize = 0;
     while (true) {
         const elapsed: i96 = Io.Clock.now(.awake, io).nanoseconds - started.nanoseconds;
-        if (float(@divTrunc(elapsed, 1_000_000)) > seconds * 1000.0) {
+        if (_f32(@divTrunc(elapsed, 1_000_000)) > seconds * 1000.0) {
             break;
         }
         last = trainer.iterate();
@@ -825,7 +825,7 @@ test "robot_ppo_track: Geno holds the T-pose - the model-free baseline (S2b)" {
     var last: Stats = undefined;
     while (true) {
         const elapsed: i96 = Io.Clock.now(.awake, io).nanoseconds - started.nanoseconds;
-        if (float(@divTrunc(elapsed, 1_000_000)) > budget_seconds * 1000.0) {
+        if (_f32(@divTrunc(elapsed, 1_000_000)) > budget_seconds * 1000.0) {
             break;
         }
         last = trainer.iterate();
@@ -952,7 +952,7 @@ test "robot_ppo_track: D5 step 3 - PPO's policy cloned from the teacher, judged 
         }
     }
     for (train_mean) |*mean| {
-        mean.* /= float64(train_rows);
+        mean.* /= _f64(train_rows);
     }
     var zero_error: f64 = 0.0;
     var mean_error: f64 = 0.0;
@@ -963,8 +963,8 @@ test "robot_ppo_track: D5 step 3 - PPO's policy cloned from the teacher, judged 
             mean_error += (value - mean) * (value - mean);
         }
     }
-    zero_error /= float64(held_rows * dofs);
-    mean_error /= float64(held_rows * dofs);
+    zero_error /= _f64(held_rows * dofs);
+    mean_error /= _f64(held_rows * dofs);
 
     const servo: Stats = try trainer.evaluate(judged_decisions, true);
     // A LEARNING CURVE: held-out error at cumulative checkpoints - early checkpoints beating the constants while
@@ -1015,8 +1015,8 @@ test "robot_ppo_track: D5 step 3 - PPO's policy cloned from the teacher, judged 
         }
     }
     const cloned: Stats = try trainer.evaluate(judged_decisions, false);
-    const servo_mttf: f64 = float64(servo.exposure) / float64(@max(servo.failures, 1));
-    const clone_mttf: f64 = float64(cloned.exposure) / float64(@max(cloned.failures, 1));
+    const servo_mttf: f64 = _f64(servo.exposure) / _f64(@max(servo.failures, 1));
+    const clone_mttf: f64 = _f64(cloned.exposure) / _f64(@max(cloned.failures, 1));
     report.print("\n  D5 step 3: the teacher kept up {d} frames over {d} starts -> {d} demonstrations;\n" ++
         "  clone error {d:.4} -> {d:.4} over {d} minibatches;\n" ++
         "  judged ({d} decisions x 8): servo {d} failures, MTTF {d:.0} steps, reward {d:.3} | " ++
@@ -1053,8 +1053,8 @@ test "robot_ppo_track: D5 step 3 - PPO's policy cloned from the teacher, judged 
         "{d:.2}%\n", .{
         narrow,
         demo.width,
-        100.0 * float64(pinned[0]) / float64(@max(inputs[0], 1)),
-        100.0 * float64(pinned[1]) / float64(@max(inputs[1], 1)),
+        100.0 * _f64(pinned[0]) / _f64(@max(inputs[0], 1)),
+        100.0 * _f64(pinned[1]) / _f64(@max(inputs[1], 1)),
     });
     try expect(result.after < result.before);
 }

@@ -20,8 +20,8 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
 
@@ -87,7 +87,7 @@ fn computeHilbertStep(order: i32, index_in: i32) Vec2 {
     while (j < order) : (j += 1) {
         index = index >> 2;
         hilbert_index = index & 3;
-        const len_v: f32 = float(@as(i32, 1) << @as(u5, @intCast(j)));
+        const len_v: f32 = _f32(@as(i32, 1) << @as(u5, @intCast(j)));
 
         switch (hilbert_index) {
             // Bottom-left quadrant: swap x and y.
@@ -126,7 +126,7 @@ fn buildHilbertPath(
 ) ![]Vec2 {
     const n_axis: usize = @as(usize, 1) << @as(u5, @intCast(order));
     const stroke_count: usize = n_axis * n_axis;
-    const len: f32 = size / float(n_axis);
+    const len: f32 = size / _f32(n_axis);
     const path: []Vec2 = try gpa.alloc(Vec2, stroke_count);
     for (path, 0..) |*p, i| {
         const step: Vec2 = computeHilbertStep(order, @intCast(i));
@@ -165,7 +165,7 @@ fn drawUiPanel(f: *z.Frame, s: *State) void {
         u.separator();
 
         u.text("Strokes: {d} / {d}", .{
-            int(usize, s.counter),
+            trunci(usize, s.counter),
             s.path.len,
         });
 
@@ -191,21 +191,21 @@ fn update(f: *z.Frame, state: *State) void {
     }
 
     // Tick `speed` segments per frame until we reach the end.
-    if (state.counter < float(state.path.len)) {
+    if (state.counter < _f32(state.path.len)) {
         state.counter += state.speed;
     }
     const visible: usize = @min(
-        int(usize, state.counter),
+        trunci(usize, state.counter),
         state.path.len,
     );
 
     // ---- Render ------------------------------------------------------------
 
     // Each stroke's hue rolls 0 deg -> 360 deg across the full path.
-    const stroke_total: f32 = float(state.path.len);
+    const stroke_total: f32 = _f32(state.path.len);
     var i: usize = 1;
     while (i <= visible and i < state.path.len) : (i += 1) {
-        const hue = (float(i) / stroke_total) * 360.0;
+        const hue = (_f32(i) / stroke_total) * 360.0;
         const stroke_color: Color = z.colorFromHSV(hue, 1.0, 1.0);
         f.gl.line(state.path[i], state.path[i - 1], .{ .color = stroke_color, .thickness = state.thickness });
     }

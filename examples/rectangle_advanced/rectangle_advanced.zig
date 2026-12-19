@@ -13,7 +13,7 @@ const common = @import("example_common");
 const cosRad = zm.cosRad;
 const sinRad = zm.sinRad;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -87,7 +87,7 @@ fn roundedGradientH(
     // --- four corner fans (solid: left corners = left colour, right = right) ---
     const centers: [4]Vec2 = .{ p[8], p[9], p[10], p[11] };
     const start_deg: [4]f32 = .{ 180, 270, 0, 90 };
-    const step: f32 = 90.0 / float(corner_segments);
+    const step: f32 = 90.0 / _f32(corner_segments);
     var k: usize = 0;
     while (k < 4) : (k += 1) {
         const on_left: bool = (k == 0 or k == 3);
@@ -96,7 +96,7 @@ fn roundedGradientH(
         const center: Vec2 = centers[k];
         var i: usize = 0;
         while (i < corner_segments) : (i += 1) {
-            const a0: f32 = start_deg[k] + step * float(i);
+            const a0: f32 = start_deg[k] + step * _f32(i);
             const a1: f32 = a0 + step;
             gl.triangle(center, arcPoint(center, a1, radius), arcPoint(center, a0, radius), .{ .color = col });
         }
@@ -141,13 +141,13 @@ fn update(f: *z.Frame, s: *State) void {
     const bar_w: f32 = w * 0.5;
     const gap: f32 = 8.0;
     const bar_h: f32 = @min(h / 7.0, 70.0);
-    const total: f32 = float(bar_count) * (bar_h + gap) - gap;
+    const total: f32 = _f32(bar_count) * (bar_h + gap) - gap;
     const x0: f32 = (w - bar_w) * 0.5;
     var y: f32 = (h - total) * 0.5;
 
     var i: usize = 0;
     while (i < bar_count) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         // each bar breathes its two corners on offset phases
         const rl: f32 = clamp((0.5 + 0.5 * sinRad(s.t * 1.1 + fi * 0.9)) * s.round_scale, 0.0, 1.0);
         const rr: f32 = clamp((0.5 + 0.5 * sinRad(s.t * 1.3 + fi * 0.9 + 1.6)) * s.round_scale, 0.0, 1.0);

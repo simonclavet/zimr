@@ -28,6 +28,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
+const _u8 = zm._u8;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
@@ -151,7 +152,7 @@ fn update(f: *z.Frame, state: *State) void {
             const dist_x: f32 = @abs(bp[0] - input_pos[0]);
             const dist_y: f32 = @abs(bp[1] - input_pos[1]);
             if ((dist_x + dist_y) < button_radius) {
-                pressed = @fromBackingInt(@intCast(@as(u8, @intCast(i))));
+                pressed = @fromBackingInt(@intCast(_u8(i)));
                 break;
             }
         }

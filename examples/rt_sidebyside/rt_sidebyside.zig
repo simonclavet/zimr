@@ -21,7 +21,7 @@ const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const vec = zm.vec;
 const vec4 = zm.vec4;
 
@@ -40,7 +40,7 @@ const height: u32 = 450;
 // the live canvas aspect each frame at this constant pixel budget.
 const sw_w: u32 = width / 5;
 const sw_h: u32 = height / 5;
-const cpu_pixel_budget: f32 = float(sw_w * sw_h);
+const cpu_pixel_budget: f32 = _f32(sw_w * sw_h);
 
 // Comptime corner: small + few samples to keep the build budget sane.
 const corner_cols: usize = 40;
@@ -165,15 +165,15 @@ const corner_image: [corner_rows * corner_cols]Color = blk: {
                 ubo.frame_seed = @floatFromInt(sidx + 1);
                 const io: shader.Io = .{
                     .frag_tex_coord = .{
-                        (float(px) + 0.5) / float(corner_cols),
+                        (_f32(px) + 0.5) / _f32(corner_cols),
                         // frag.y=1 is screen-TOP (unified CPU/GPU convention).
-                        1.0 - (float(py) + 0.5) / float(corner_rows),
+                        1.0 - (_f32(py) + 0.5) / _f32(corner_rows),
                     },
                     .u = ubo,
                 };
                 acc += shader.shaderMain(io).out_color;
             }
-            const inv: f32 = 1.0 / float(corner_samples);
+            const inv: f32 = 1.0 / _f32(corner_samples);
             img[py * corner_cols + px] = Color.fromFloats(acc[0] * inv, acc[1] * inv, acc[2] * inv, 1.0);
         }
     }
@@ -276,7 +276,7 @@ fn ensureCpuTarget(f: *z.Frame, s: *State) void {
     const vh: f32 = @max(f.window.heightf(), 1);
     const aspect: f32 = vw / vh;
     const want_w: i32 = @trunc(@max(@round(@sqrt(cpu_pixel_budget * aspect)), 16));
-    const want_h: i32 = @trunc(@max(@round(float(want_w) / aspect), 16));
+    const want_h: i32 = @trunc(@max(@round(_f32(want_w) / aspect), 16));
     const dims: Vec2i = s.sw.colorBufferDims();
     if (dims[0] != want_w or dims[1] != want_h) {
         s.sw.resize(s.gpa, want_w, want_h) catch return;
@@ -299,7 +299,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // The shared scene UBO - both halves read it, so they render the same view.
     // frame_seed varies per frame: the noise "dances" as it path-traces live.
-    const ubo: shader_io.Ubo = buildUbo(s.cam.yaw, s.cam.pitch, s.cam.distance, float(s.frame), vw, vh);
+    const ubo: shader_io.Ubo = buildUbo(s.cam.yaw, s.cam.pitch, s.cam.distance, _f32(s.frame), vw, vh);
 
     // ---- CPU side: dispatch the SAME shaderMain per pixel into raster ---------
     s.sw.clearColor(.{ .r = 8, .g = 8, .b = 14, .a = 255 });
@@ -364,7 +364,7 @@ fn update(f: *z.Frame, s: *State) void {
         .{ .size = 22, .color = .{ .r = 235, .g = 235, .b = 245, .a = 255 }, .font = &s.font },
     );
     const inset_w: f32 = clamp(@min(vw, vh) * 0.30, 84, 200);
-    const inset_h: f32 = inset_w * float(corner_rows) / float(corner_cols);
+    const inset_h: f32 = inset_w * _f32(corner_rows) / _f32(corner_cols);
     const ix: f32 = vw - inset_w - 12;
     const iy: f32 = vh - inset_h - 12;
     s.corner_fb.present(f.gl, ix, iy, inset_w, inset_h);

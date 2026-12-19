@@ -10,7 +10,7 @@ const Random = std.Random;
 const z = @import("zimr");
 const zm = @import("zm");
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 const Vec2 = zm.Vec2;
@@ -84,8 +84,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 }
 
 fn update(f: *z.Frame, s: *State) void {
-    const map_w: f32 = float(tiles_x) * tile_size;
-    const map_h: f32 = float(tiles_y) * tile_size;
+    const map_w: f32 = _f32(tiles_x) * tile_size;
+    const map_h: f32 = _f32(tiles_y) * tile_size;
 
     if (z.isKeyDown(f.input, .right)) {
         s.player[0] += 5;
@@ -139,8 +139,8 @@ fn update(f: *z.Frame, s: *State) void {
 
     for (0..tiles_y) |ty| {
         for (0..tiles_x) |tx| {
-            const px: f32 = float(tx) * tile_size;
-            const py: f32 = float(ty) * tile_size;
+            const px: f32 = _f32(tx) * tile_size;
+            const py: f32 = _f32(ty) * tile_size;
             const col: Color = if (s.tile_ids[ty * tiles_x + tx] == 0) c.blue else c.blue.fade(0.9);
             f.gl.rect(.{ .x = px, .y = py, .width = tile_size, .height = tile_size }, .{ .color = col });
             f.gl.rect(

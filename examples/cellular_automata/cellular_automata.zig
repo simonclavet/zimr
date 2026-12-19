@@ -10,7 +10,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const common = @import("example_common");
 
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -106,7 +106,7 @@ fn layoutOf(f: *z.Frame) Layout {
     const h: f32 = f.window.heightf();
     const pad: f32 = 8.0;
     const chip_h: f32 = 30.0;
-    const chip_w: f32 = (w - 2.0 * pad - float(presets.len - 1) * 4.0) / float(presets.len);
+    const chip_w: f32 = (w - 2.0 * pad - _f32(presets.len - 1) * 4.0) / _f32(presets.len);
     const canvas_y: f32 = pad + chip_h + pad;
     return .{
         .chip_w = chip_w,
@@ -118,7 +118,7 @@ fn layoutOf(f: *z.Frame) Layout {
 }
 
 fn chipX(lay: Layout, i: usize) f32 {
-    return lay.pad + float(i) * (lay.chip_w + 4.0);
+    return lay.pad + _f32(i) * (lay.chip_w + 4.0);
 }
 
 fn handleTap(s: *State, lay: Layout) void {

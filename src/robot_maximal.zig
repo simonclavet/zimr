@@ -45,7 +45,7 @@ const qmul = zm.qmul;
 const rotate = zm.rotate;
 const conjugate = zm.conjugate;
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertf = zm.assertf;
 const pi = zm.pi;
 const normalize3 = zm.normalize3;
@@ -956,7 +956,7 @@ test "robot_maximal: both humanoids fall like one point mass" {
         try zimrphysics.step(&world, test_timestep);
     }
     rbt.forward(m, &h.data);
-    const n: f32 = float(steps);
+    const n: f32 = _f32(steps);
     const drop: f32 = 9.81 * test_timestep * test_timestep * n * (n + 1.0) / 2.0;
     const fell_reduced: f32 = start_reduced[2] - h.centerOfMass()[2];
     const fell_maximal: f32 = start_maximal[2] - ragdoll.centerOfMass(&world)[2];
@@ -1364,7 +1364,7 @@ test "robot_maximal: reaching a pose - root pinned, gravity on, both engines, th
         .{ .steps_per_second = 60, .runs = &at_60 },
     };
     for (rates) |rate| {
-        const dt: f32 = 1.0 / float(rate.steps_per_second);
+        const dt: f32 = 1.0 / _f32(rate.steps_per_second);
         const steps: u32 = 2 * rate.steps_per_second;
         const checkpoints = [_]u32{ steps / 4, steps / 2, steps };
         for ([_]bool{ false, true }) |reach_squat| {
@@ -1837,7 +1837,7 @@ test "robot_maximal: maximal motors on the floor at a 60 Hz frame rate - what ma
         var peak_speed_late: f32 = 0.0;
         for (0..frames) |frame| {
             for (0..drive.substeps) |_| {
-                try zimrphysics.step(&world, frame_dt / float(drive.substeps));
+                try zimrphysics.step(&world, frame_dt / _f32(drive.substeps));
             }
             peak_gap = @max(peak_gap, ragdoll.jointError(&world));
             if (frame >= frames - 60) {
@@ -1946,7 +1946,7 @@ test "robot_maximal: standing - can each engine hold the standing pose on the fl
             rbt.step(m, &h.data);
             try zimrphysics.step(&world_maximal, dt);
             rbt.forward(m, &h.data);
-            const t: f32 = float(frame + 1) * dt;
+            const t: f32 = _f32(frame + 1) * dt;
             if (reduced_standing and h.data.body_positions[1][2] > 0.8) {
                 reduced_upright = t;
             } else {

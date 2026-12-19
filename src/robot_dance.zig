@@ -39,7 +39,7 @@ const splat = zm.splat;
 const radFromDeg = zm.radFromDeg;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const quat_identity = zm.quat_identity;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
 const acosRad = zm.acosRad;
 const asinRad = zm.asinRad;
@@ -51,7 +51,8 @@ const dot3 = zm.dot3;
 const dot4 = zm.dot4;
 const atan2Rad = zm.atan2Rad;
 const cross = zm.cross;
-const float64 = zm.float64;
+const _f64 = zm._f64;
+const _isize = zm._isize;
 const expectEqual = std.testing.expectEqual;
 const Io = std.Io;
 const Random = std.Random;
@@ -279,7 +280,7 @@ pub const Clip = struct {
         const residual_body: []u32 = try gpa.alloc(u32, count);
         errdefer gpa.free(residual_body);
         for (0..count) |frame| {
-            const source_time: f64 = float64(frame) * step;
+            const source_time: f64 = _f64(frame) * step;
             // The frame at or before the source time - the one it lands on, if it lands within `landing` of one.
             const landed_or_before: f64 = @min(@floor(source_time + landing), last_time);
             const first: usize = @trunc(landed_or_before);
@@ -345,12 +346,12 @@ pub const Clip = struct {
             for (0..nv) |v| {
                 var weighted: f32 = 0.0;
                 var total: f32 = 0.0;
-                var k: isize = -@as(isize, @intCast(radius));
-                while (k <= @as(isize, @intCast(radius))) : (k += 1) {
-                    const at: isize = @as(isize, @intCast(f)) + k;
+                var k: isize = -_isize(radius);
+                while (k <= _isize(radius)) : (k += 1) {
+                    const at: isize = _isize(f) + k;
                     const last: isize = @intCast(steps - 1);
                     const index: usize = if (at < 0) 0 else if (at > last) @intCast(last) else @intCast(at);
-                    const x: f32 = float(k) / sigma_frames;
+                    const x: f32 = _f32(k) / sigma_frames;
                     const w: f32 = @exp(-0.5 * x * x);
                     weighted += w * raw[index * nv + v];
                     total += w;
@@ -453,7 +454,7 @@ pub fn auditClip(m: *const rbt.Model, clip: *const Clip) ClipAudit {
             audit.residual_worst_frame = f;
         }
     }
-    audit.residual_mean /= float(@max(clip.frame_count, 1));
+    audit.residual_mean /= _f32(@max(clip.frame_count, 1));
 
     for (0..clip.frame_count) |f| {
         const now: []const f32 = clip.pose(f);
@@ -1486,7 +1487,7 @@ fn measureTargets(
         mean_residual += r;
         worst_residual = @max(worst_residual, r);
     }
-    mean_residual /= float(clip.frame_count);
+    mean_residual /= _f32(clip.frame_count);
     var total_out: u32 = 0;
     for (0..clip.frame_count) |f| {
         const now: []const f32 = clip.pose(f);
@@ -1797,7 +1798,7 @@ test "robot_dance: following the retargeted dance LOCALLY - fixed base, both eng
                 }
             }
         }
-        const frames: f32 = float(clip.frame_count - 1);
+        const frames: f32 = _f32(clip.frame_count - 1);
         report.print(
             "\n  following the dance locally, {s}, fixed base, 60 Hz, {d:.0} Hz springs:\n" ++
                 "    B1 reach frame 0 in 1 s:  reduced {d:.2} deg   maximal {d:.2} deg (-1: not built)\n" ++
@@ -1884,7 +1885,7 @@ fn referenceDemand(
             demand.slipping += 1;
         }
     }
-    demand.mean_torque /= float(demand.frames);
+    demand.mean_torque /= _f32(demand.frames);
     return demand;
 }
 
@@ -1974,7 +1975,7 @@ fn runPuppet(
             stats.root_accel_max = @max(stats.root_accel_max, accel);
         }
     }
-    const count: f32 = float(frames);
+    const count: f32 = _f32(frames);
     stats.mean_error /= count;
     stats.mean_torque /= count;
     stats.root_accel_mean /= count;
@@ -2251,8 +2252,8 @@ fn runOnFloor(
         stats.mean_error += err;
         stats.worst_error = @max(stats.worst_error, err);
     }
-    const alive: f32 = float(@max(alive_frames, 1));
-    stats.survived = float(alive_frames) * dt;
+    const alive: f32 = _f32(@max(alive_frames, 1));
+    stats.survived = _f32(alive_frames) * dt;
     stats.mean_error /= alive;
     stats.mean_assist_force /= alive;
     stats.mean_assist_torque /= alive;
@@ -2793,7 +2794,7 @@ test "robot_dance: T1b - the retarget through the old mirror cannot fit; through
         for (clip.residual) |r| {
             mean_residual[ci] += r;
         }
-        mean_residual[ci] /= float(clip.frame_count);
+        mean_residual[ci] /= _f32(clip.frame_count);
         // The capture's handedness per frame (converted), and its median magnitude.
         const values: []f32 = try gpa.alloc(f32, clip.frame_count);
         defer gpa.free(values);
@@ -3020,7 +3021,7 @@ test "robot_dance: J0 - a hinge servos critically damped: no overshoot, settled 
         const angle: f32 = d.joint_positions[0] - m.reference_joint_positions[0];
         overshoot = @max(overshoot, angle - 1.0);
         if (settled_at == null and @abs(1.0 - angle) < 0.05) {
-            settled_at = float(i + 1) * m.opt.timestep;
+            settled_at = _f32(i + 1) * m.opt.timestep;
         }
     }
     report.print("\n  J0 hinge, 1 rad at {d} Hz: overshoot {d:.4} rad; within 5% at {d:.3} s " ++
@@ -3229,7 +3230,7 @@ fn armReference(
     const lower: usize = bodyNamed(names, "lower_arm_right") orelse return error.MissingBody;
     const dt: f32 = m.opt.timestep;
     for (0..frames + 2) |k| {
-        const t: f32 = float(k) * dt;
+        const t: f32 = _f32(k) * dt;
         const w: f32 = 2.0 * pi * hz;
         @memset(shift, 0.0);
         var phase: f32 = 0.0;
@@ -3337,14 +3338,14 @@ test "robot_dance: J2 - a fixed-base limb tracks a smooth trajectory in its own 
                 worst = @max(worst, err);
                 mean += err;
             }
-            mean /= float(frames - 1);
+            mean /= _f32(frames - 1);
             worst_all[variant][si] = worst;
             mean_all[variant][si] = mean;
             report.print("  J2 {s} model, right arm at {d:.1} Hz for {d:.1} s: " ++
                 "worst body {d:.4} deg, mean {d:.4} deg\n", .{
                 if (variant == 0) "STOCK" else "LIMP ",
                 hz,
-                float(frames) * dt,
+                _f32(frames) * dt,
                 worst,
                 mean,
             });
@@ -3439,7 +3440,7 @@ test "robot_dance: J3a - the maximal ragdoll's hinge motor: J0's step, through z
         angle = 2.0 * atan2Rad(dot3(vec(rel[0], rel[1], rel[2]), axis), rel[3]);
         overshoot = @max(overshoot, angle - 1.0);
         if (settled_at == null and @abs(1.0 - angle) < 0.05) {
-            settled_at = float(i + 1) * dt;
+            settled_at = _f32(i + 1) * dt;
         }
     }
     report.print("\n  J3a ragdoll hinge, 1 rad at 2 Hz: overshoot {d:.4} rad; " ++
@@ -3596,7 +3597,7 @@ test "robot_dance: J3c - the ragdoll's arm against the SAME servo law on the red
                 worst[servo] = @max(worst[servo], err);
                 mean[servo] += err;
             }
-            mean[servo] /= float(frames - skip);
+            mean[servo] /= _f32(frames - skip);
         }
         ratio_worst = @max(ratio_worst, mean[0] / @max(mean[1], 1.0e-6));
         if (hz == 0.5) {
@@ -3686,7 +3687,7 @@ test "robot_dance: D1 - the right elbow, ranged hinge against ball, on the dance
                 const want: Vec = normalize3(rotate(to_robot, points[b] - points[a]));
                 const got: Vec = normalize3(d.body_positions[bb] - d.body_positions[ba]);
                 const deg: f32 = acosRad(clamp(dot3(want, got), -1.0, 1.0)) * 180.0 / pi;
-                mean[s] += deg / float(clip.frame_count);
+                mean[s] += deg / _f32(clip.frame_count);
                 worst[s] = @max(worst[s], deg);
             }
         }
@@ -3877,7 +3878,7 @@ test "robot_dance: the get-up reference on the robot - are its feet flat when th
         clip.frame_count,
         down_frames,
         clip.frame_count * 2,
-        if (down_frames == 0) 0.0 else tilt_sum / float(down_frames),
+        if (down_frames == 0) 0.0 else tilt_sum / _f32(down_frames),
         tilt_worst,
         lowest_seen,
         highest_low,
@@ -3886,7 +3887,7 @@ test "robot_dance: the get-up reference on the robot - are its feet flat when th
         "{d:.3} m above whatever is deepest\n", .{
         feet_deepest,
         clip.frame_count,
-        gap_sum / float(clip.frame_count),
+        gap_sum / _f32(clip.frame_count),
     });
     try expect(clip.frame_count > 0);
 }
@@ -3956,7 +3957,7 @@ test "robot_dance: a clip at another speed - landing frames the clip's own, the 
         for (0..copy.frame_count) |frame| {
             const scaled: usize = frame * case.source_per_five;
             const first: usize = scaled / 5;
-            const fraction: f32 = float(scaled % 5) / 5.0;
+            const fraction: f32 = _f32(scaled % 5) / 5.0;
             if (fraction == 0) {
                 continue;
             }

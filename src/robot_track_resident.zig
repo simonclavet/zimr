@@ -70,14 +70,14 @@ const eql = std.mem.eql;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
 const Wyhash = std.hash.Wyhash;
-const float = zm.float;
+const _f32 = zm._f32;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const metaEql = std.meta.eql;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const isFinite = zm.isFinite;
 const isNan = zm.isNan;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const poseSeenFrom = zm.poseSeenFrom;
 const vec = zm.vec;
 const vec_zero = zm.vec_zero;
@@ -484,7 +484,7 @@ pub const Phases = struct {
 pub fn labelUpdateShare(phases: Phases, iterations_into_phase_two: ?u64) f32 {
     const into_phase_two: u64 = iterations_into_phase_two orelse return 1.0;
     const ramp_iterations: u64 = phases.ramp_iterations;
-    const ramp_share: f32 = if (ramp_iterations > 0) float(into_phase_two) / float(ramp_iterations) else 1.0;
+    const ramp_share: f32 = if (ramp_iterations > 0) _f32(into_phase_two) / _f32(ramp_iterations) else 1.0;
     const ramp_done: f32 = @min(1.0, ramp_share);
     const share_given_up: f32 = 1.0 - phases.label_share_after_ramp;
     return 1.0 - share_given_up * ramp_done;
@@ -620,7 +620,7 @@ pub const RateBoost = extern struct {
         if (ramp_rounds_done >= boost.ramp_rounds) {
             return 1;
         }
-        const progress: f32 = float(ramp_rounds_done) / float(boost.ramp_rounds);
+        const progress: f32 = _f32(ramp_rounds_done) / _f32(boost.ramp_rounds);
         return boost.multiplier + (1 - boost.multiplier) * progress;
     }
 };
@@ -2041,7 +2041,7 @@ pub const StudentGaps = struct {
         if (numbers == 0) {
             return 0;
         }
-        const mean_square: f64 = squares / float64(numbers);
+        const mean_square: f64 = squares / _f64(numbers);
         return @floatCast(@sqrt(mean_square));
     }
 };
@@ -2513,8 +2513,8 @@ pub fn windowStartInRing(
 pub fn dueAtShare(update_number: u64, share: f32) bool {
     assertf(update_number > 0, @src(), "updates count from 1", .{});
     const share_wide: f64 = share;
-    const due_by_now: f64 = @floor(float64(update_number) * share_wide);
-    const due_before: f64 = @floor(float64(update_number - 1) * share_wide);
+    const due_by_now: f64 = @floor(_f64(update_number) * share_wide);
+    const due_before: f64 = @floor(_f64(update_number - 1) * share_wide);
     return due_by_now > due_before;
 }
 
@@ -2622,6 +2622,9 @@ pub fn Resident(comptime M: type) type {
         /// own and in the same order, and how many - the policy's count with an average, 0 without.
         policy_average_at: u32,
         policy_average_count: u32,
+        /// Whether the judged weights are the live policy's even where the slow average is kept
+        /// (`judgeLivePolicy`, `syncJudged`): false in every run; true for a saved state judged both ways.
+        judges_live_policy: bool = false,
         /// THE WORLD MODEL's SLOW AVERAGE (`Options.world_average_decay`): its weights straight after the policy's
         /// average, inside the parameters - read back and saved - the target of the skip head's consistency. Its
         /// count 0 without the consistency.
@@ -3634,7 +3637,7 @@ pub fn Resident(comptime M: type) type {
             // THE PROJECTED STATE's STATISTICS, from the affine and the change's statistics the fold has just written
             // (`zn_mlp.lat_anchor_statistics`): one share for every feature - a K-th - or each feature's own pace.
             const anchor_at: u32 = self.kit.anchor_at orelse return;
-            const projection_steps: f32 = float(self.options.projection_steps);
+            const projection_steps: f32 = _f32(self.options.projection_steps);
             const one_share: f32 = 1.0 / projection_steps;
             const no_share: f32 = 0;
             const share: f32 = if (self.options.world_output == .projected_state) one_share else no_share;
@@ -3793,7 +3796,7 @@ pub fn Resident(comptime M: type) type {
                 const fan: usize = layer[1];
                 const is_hidden: bool = layer[2] == 1;
                 const scale: f32 = if (is_hidden) 1.0 else 0.01;
-                const deviation: f32 = if (fan == 0) 0.0 else @sqrt(1.0 / float(fan)) * scale;
+                const deviation: f32 = if (fan == 0) 0.0 else @sqrt(1.0 / _f32(fan)) * scale;
                 for (weights[at..][0..count]) |*w| {
                     w.* = deviation * random.floatNorm(f32);
                 }
@@ -3908,10 +3911,11 @@ pub fn Resident(comptime M: type) type {
         // --------------------------------------------------------------------------------------------------------
 
         /// The judged weights (`HostPolicy.judged`) from a readback `params` whose live policy weights `weights` were
-        /// just taken: the slow average's range when the learner keeps one, else `weights`.
+        /// just taken: the slow average's range when the learner keeps one, else `weights` - and `weights` too where
+        /// the live policy is asked for (`judgeLivePolicy`).
         fn syncJudged(self: *Self, params: []const f32, weights: []const f32) void {
             const count: u32 = self.policy_average_count;
-            if (count == 0) {
+            if (count == 0 or self.judges_live_policy) {
                 @memcpy(self.host.judged, weights);
                 return;
             }
@@ -3923,6 +3927,15 @@ pub fn Resident(comptime M: type) type {
                 }
             }
             @memcpy(self.host.judged, average);
+        }
+
+        /// THE LIVE POLICY JUDGED from here on (`HostPolicy.judged`): the weights the characters act with
+        /// (`HostPolicy.mirror`) put where the judge, the probes and the policy file read, in place of the slow
+        /// average - and kept there by every readback after (`syncJudged`). For a saved state judged both ways
+        /// (geno_trainer's `--judge-saved`): which of the two fails where. A run that trains on never asks it.
+        pub fn judgeLivePolicy(self: *Self) void {
+            self.judges_live_policy = true;
+            @memcpy(self.host.judged, self.host.mirror);
         }
 
         /// THE MIRROR (`HostPolicy.mirror`): the policy's weights as the CPU sees them from here on, from the newest
@@ -4861,9 +4874,9 @@ pub fn Resident(comptime M: type) type {
                 const last_frame: u32 = @intCast(self.fleet.clips[clip].frame_count - 1);
                 const clip_first_row: u32 = self.data.clip_rows[clip];
                 const row_entry: []f32 = acting.model_table[3 * state ..][0..3];
-                row_entry[0] = float(owner.?);
-                row_entry[1] = float(clip_first_row + @min(frame, last_frame));
-                row_entry[2] = float(clip_first_row + last_frame);
+                row_entry[0] = _f32(owner.?);
+                row_entry[1] = _f32(clip_first_row + @min(frame, last_frame));
+                row_entry[2] = _f32(clip_first_row + last_frame);
             }
             const pipe: *compute_host.Compute(M) = self.kit.pipe;
             pipe.uploadAt(.acts, acting.model_table_at, acting.model_table);
@@ -4993,7 +5006,7 @@ pub fn Resident(comptime M: type) type {
             }
             const random: Random = self.rng.random();
             for (examples.batch_table) |*slot| {
-                slot.* = float(good_slots[random.uintLessThan(usize, good_slots.len)]);
+                slot.* = _f32(good_slots[random.uintLessThan(usize, good_slots.len)]);
             }
             self.kit.pipe.uploadAt(.acts, examples.batch_table_at, examples.batch_table);
             const condition_width: u32 = self.kit.lead + self.kit.features;
@@ -5108,8 +5121,8 @@ pub fn Resident(comptime M: type) type {
                 const last_frame: u32 = @intCast(self.fleet.clips[clip_index].frame_count - 1);
                 const frame: u32 = @min(self.fleet.frame[character], last_frame);
                 const clip_first_row: u32 = self.data.clip_rows[clip_index];
-                self.slot_inputs[feature_count] = float(clip_first_row + frame);
-                self.slot_inputs[feature_count + 1] = float(clip_first_row + last_frame);
+                self.slot_inputs[feature_count] = _f32(clip_first_row + frame);
+                self.slot_inputs[feature_count + 1] = _f32(clip_first_row + last_frame);
                 // With the root imagined, its root target as the policy reads it: the goal's slots.
                 if (planner.imaginesRoot()) {
                     const root_target: []const f32 = self.host.goal[feature_count..][0..rbt.root_target_size];
@@ -5568,10 +5581,10 @@ pub fn Resident(comptime M: type) type {
             defer self.gpa.free(offsets);
             var decisions_before: u32 = 0;
             for (schedule, 0..) |decisions, step| {
-                offsets[step] = float(decisions_before);
+                offsets[step] = _f32(decisions_before);
                 decisions_before += decisions;
             }
-            offsets[schedule.len] = float(decisions_before);
+            offsets[schedule.len] = _f32(decisions_before);
             self.kit.pipe.uploadAt(.acts, offsets_at, offsets);
         }
 
@@ -5580,8 +5593,8 @@ pub fn Resident(comptime M: type) type {
         /// one after at 1. An untrained critic's numbers are noise - its slope, its heads' disagreement, the
         /// advantages it gives - so everything that leans on it is weighed by this share (`applyCriticTrust`).
         pub fn criticTrust(self: *const Self) f32 {
-            const ramp_updates: f32 = float(@max(self.options.value_tail_ramp_updates, 1));
-            return @min(1.0, float(self.policy_updates) / ramp_updates);
+            const ramp_updates: f32 = _f32(@max(self.options.value_tail_ramp_updates, 1));
+            return @min(1.0, _f32(self.policy_updates) / ramp_updates);
         }
 
         /// Everything that leans on the critic, weighed by the trust in it (`criticTrust`) - set before each policy
@@ -5872,7 +5885,7 @@ pub fn Resident(comptime M: type) type {
             }
             const random: Random = self.rng.random();
             for (examples.mode_table) |*slot| {
-                slot.* = float(good_slots[random.uintLessThan(usize, good_slots.len)]);
+                slot.* = _f32(good_slots[random.uintLessThan(usize, good_slots.len)]);
             }
             self.kit.pipe.uploadAt(.acts, examples.mode_table_at, examples.mode_table);
             const label_rows: Kit.LabelRows = self.kit.labelRows();
@@ -6029,9 +6042,9 @@ pub fn Resident(comptime M: type) type {
                     }
                 }
             }
-            const offset_numbers: f64 = float64(@max(row_count * offset_count, 1));
-            const stiffness_numbers: f64 = float64(@max(row_count * stiffness_count, 1));
-            const label_numbers: f64 = float64(@max(row_count * action_width, 1));
+            const offset_numbers: f64 = _f64(@max(row_count * offset_count, 1));
+            const stiffness_numbers: f64 = _f64(@max(row_count * stiffness_count, 1));
+            const label_numbers: f64 = _f64(@max(row_count * action_width, 1));
             return .{
                 .offsets_rms = @floatCast(@sqrt(offset_squares / offset_numbers)),
                 .stiffnesses_rms = @floatCast(@sqrt(stiffness_squares / stiffness_numbers)),
@@ -6120,7 +6133,7 @@ pub fn Resident(comptime M: type) type {
                 }
                 value_sum += value.*;
             }
-            window_critic.mean_end_value = @floatCast(value_sum / float64(characters));
+            window_critic.mean_end_value = @floatCast(value_sum / _f64(characters));
             return window_critic.endValues();
         }
 
@@ -6790,8 +6803,8 @@ pub fn Resident(comptime M: type) type {
             // The table: each follower's row and the slot it takes - the oldest once the ring is full.
             for (followers, 0..) |row, example| {
                 const slot: u32 = examples.next;
-                examples.table[2 * example] = float(row);
-                examples.table[2 * example + 1] = float(slot);
+                examples.table[2 * example] = _f32(row);
+                examples.table[2 * example + 1] = _f32(slot);
                 examples.slot_character[slot] = row;
                 examples.slot_record[slot] = record_index;
                 examples.slot_good[slot] = false;
@@ -7222,7 +7235,7 @@ pub fn Resident(comptime M: type) type {
                 for (0..fleet.options.envs) |env| {
                     judging.featuresOf(fleet, env);
                     // The judged character's slot holds the action it was given last - when its judgement began, the
-                    // action its start applied (`track.Fleet.appliedActionsInto`): the action applied before this
+                    // action before its start (`track.Fleet.actionsBeforeInto`): the action applied before this
                     // decision, which the policy reads.
                     const slot: []f32 = actions[env * per_character ..][0..per_character];
                     host.applied = slot;
@@ -7749,9 +7762,12 @@ pub fn Resident(comptime M: type) type {
             self.data.uploadNormalizer(self.norm);
             // The inputs' affine and the kit's change statistics from the moments as they were saved.
             self.writeWorldStatistics();
-            // The mirror takes the saved policy at once: acting does not wait for a readback to catch up.
+            // The mirror takes the saved policy at once: acting does not wait for a readback to catch up. The judged
+            // weights too - the saved slow average, or the live weights where none is kept - so a judgement before the
+            // first readback reads the saved policy (`syncJudged`).
             const saved_policy: []const f32 = parameters[self.kit.p_at..][0..self.kit.policy_count];
             @memcpy(self.host.mirror, saved_policy);
+            self.syncJudged(parameters, saved_policy);
             // And the flow's - its mirror, its synergies and each character's noise - so acting resumes where it
             // stopped.
             if (self.host.flow_mirror.len > 0) {

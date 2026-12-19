@@ -18,7 +18,7 @@ const Vec = zm.Vec;
 const Camera3D = zm.Camera3D;
 const pointVec = zm.pointVec;
 const common = @import("example_common");
-const float = zm.float;
+const _f32 = zm._f32;
 
 const vs_wgsl = @embedFile("shaders_vertex_displacement_vs.wgsl");
 const fs_wgsl = @embedFile("shaders_vertex_displacement_fs.wgsl");
@@ -33,7 +33,7 @@ const index_count: usize = grid_n * grid_n * 6;
 const plane_size: f32 = 12.0;
 const amplitude: f32 = 1.7;
 const frequency: f32 = 1.6;
-const texel: f32 = 1.5 / float(grid_n);
+const texel: f32 = 1.5 / _f32(grid_n);
 
 const State = struct {
     font: z.Font,
@@ -68,8 +68,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     while (gz < verts_side) : (gz += 1) {
         var gx: usize = 0;
         while (gx < verts_side) : (gx += 1) {
-            const u: f32 = float(gx) / float(grid_n);
-            const v: f32 = float(gz) / float(grid_n);
+            const u: f32 = _f32(gx) / _f32(grid_n);
+            const v: f32 = _f32(gz) / _f32(grid_n);
             const i: usize = (gz * verts_side + gx) * 4;
             verts[i + 0] = (u - 0.5) * plane_size;
             verts[i + 1] = (v - 0.5) * plane_size;

@@ -37,7 +37,7 @@ const test_sine_wav = @embedFile("test_sine_wav");
 const Color = zm.Color;
 const c = Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 
 const alias_count: usize = 8;
@@ -240,8 +240,8 @@ fn update(f: *z.Frame, s: *State) void {
             if (on) {
                 playing += 1;
             }
-            const bw: f32 = (fw - 40.0) / float(alias_count);
-            const x: f32 = 20.0 + float(i) * bw;
+            const bw: f32 = (fw - 40.0) / _f32(alias_count);
+            const x: f32 = 20.0 + _f32(i) * bw;
             const h: f32 = if (on) 90.0 else 16.0;
             const lit: Color = .{ .r = 90, .g = 220, .b = 140, .a = 255 };
             const dim: Color = .{ .r = 55, .g = 60, .b = 75, .a = 255 };
@@ -281,7 +281,7 @@ fn update(f: *z.Frame, s: *State) void {
                 if (!s.clip_ok) {
                     u.text("wav decode FAILED", .{});
                 } else {
-                    const secs: f32 = if (s.clip_rate > 0) float(s.clip_frames) / float(s.clip_rate) else 0;
+                    const secs: f32 = if (s.clip_rate > 0) _f32(s.clip_frames) / _f32(s.clip_rate) else 0;
                     u.text(".wav decoded: {d} Hz, {d} ch", .{ s.clip_rate, s.clip_ch });
                     u.text("{d} frames = {d:.2} s", .{ s.clip_frames, secs });
                     if (u.button("Play", .{ .pressed_on_click = true })) {

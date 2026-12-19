@@ -22,8 +22,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
+const _i32 = zm._i32;
 const ui = z.ui_real;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -72,7 +73,7 @@ fn starRating(
 ) bool {
     const star_size: f32 = 28;
     const star_spacing: f32 = 2;
-    const row_width: f32 = float(max_stars) * (star_size + star_spacing) - star_spacing;
+    const row_width: f32 = _f32(max_stars) * (star_size + star_spacing) - star_spacing;
 
     const it: ui.Ui.ItemCtx = u.beginItem(label, .{
         .size = .{ row_width, star_size },
@@ -93,7 +94,7 @@ fn starRating(
         const local_x: f32 = u.ctx.input.mouse_pos[0] - it.rect.x;
         const star_pitch: f32 = star_size + star_spacing;
         const idx: i32 = @floor(local_x / star_pitch);
-        if (idx >= 0 and idx < @as(i32, @intCast(max_stars))) {
+        if (idx >= 0 and idx < _i32(max_stars)) {
             hover_idx = idx;
         }
     }
@@ -115,7 +116,7 @@ fn starRating(
     var i: u8 = 0;
     while (i < max_stars) : (i += 1) {
         const star_rect: z.Rectangle = .{
-            .x = it.rect.x + float(i) * (star_size + star_spacing),
+            .x = it.rect.x + _f32(i) * (star_size + star_spacing),
             .y = it.rect.y,
             .width = star_size,
             .height = star_size,

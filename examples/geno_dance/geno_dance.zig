@@ -54,10 +54,12 @@ const Mat = zm.Mat;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const vec = zm.vec;
 const CameraProjection = zm.CameraProjection;
 const splat = zm.splat;
+const _i32 = zm._i32;
+const _usize = zm._usize;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 /// Character one: mesh, skin weights, and the rig its clusters were bound to. Its own take is
@@ -193,7 +195,7 @@ const Character = struct {
     }
 
     fn duration(self: *const Character) f32 {
-        return float(@max(self.clip.animation.keyframeCount, 0)) * self.clip.frame_time;
+        return _f32(@max(self.clip.animation.keyframeCount, 0)) * self.clip.frame_time;
     }
 
     fn deinit(self: *Character, gpa: Allocator) void {
@@ -1458,7 +1460,7 @@ fn drawSsaoBlurPass(s: *State, f: *z.Frame, pass_index: usize) void {
     const ps: *z.PassState = gl.pass;
     ps.queue = f.gpu.queue;
 
-    const texel: f32 = 1.0 / float(gbuffer_size);
+    const texel: f32 = 1.0 / _f32(gbuffer_size);
     const ubo: SsaoBlurUbo = .{
         .step = if (pass_index == 0)
             .{ texel, texel, 1, 0 }
@@ -1494,7 +1496,7 @@ fn drawSsao(s: *State, f: *z.Frame, view: Mat) void {
     z.beginTextureModeRaw(gl, s.ssao_rt, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
     const ps: *z.PassState = gl.pass;
     ps.queue = f.gpu.queue;
-    const inv_dim: f32 = 1.0 / float(gbuffer_size);
+    const inv_dim: f32 = 1.0 / _f32(gbuffer_size);
     const ubo: SsaoUbo = .{
         .view = view,
         .params = .{ s.ssao_radius, s.ssao_bias, s.ssao_intensity, 0 },
@@ -2639,7 +2641,7 @@ fn refreshRobotMap(s: *State) !void {
         // The human's rest bone, from its own rest offsets, through the position conversion.
         var human_child: ?usize = null;
         for (0..source_joint_count) |candidate| {
-            if (source.target_parents[candidate] == @as(i32, @intCast(joint))) {
+            if (source.target_parents[candidate] == _i32(joint)) {
                 human_child = candidate;
                 break;
             }
@@ -2733,7 +2735,7 @@ fn buildRetargetedSkeleton(
         const own_length: f32 = boneLength(model.body_rest_position[b]);
         const hb: i32 = s.human_of_body[b];
         if (parent == 0) {
-            out[b] = if (hb >= 0 and @as(usize, @intCast(hb)) < positions_robot.len)
+            out[b] = if (hb >= 0 and _usize(hb) < positions_robot.len)
                 positions_robot[@intCast(hb)]
             else
                 .{ 0, 0, 0, 0 };
@@ -2756,7 +2758,7 @@ fn buildRetargetedSkeleton(
     var counted: f32 = 0;
     for (1..limit) |b| {
         const hb: i32 = s.human_of_body[b];
-        if (hb < 0 or @as(usize, @intCast(hb)) >= positions_robot.len) {
+        if (hb < 0 or _usize(hb) >= positions_robot.len) {
             continue;
         }
         offset += positions_robot[@intCast(hb)] - out[b];
@@ -2785,7 +2787,7 @@ fn rootBodyWorldPosition(s: *const State, positions: []const Vec) ?Vec {
             continue;
         }
         const human_joint: i32 = s.human_of_body[body];
-        if (human_joint < 0 or @as(usize, @intCast(human_joint)) >= positions.len) {
+        if (human_joint < 0 or _usize(human_joint) >= positions.len) {
             return null;
         }
         return positions[@intCast(human_joint)];
@@ -2824,7 +2826,7 @@ fn recordRobotFit(s: *State, positions_robot: []const Vec) void {
     s.robot_visual_worst_name = "";
     for (1..s.robot.model.body_count) |b| {
         const hb: i32 = s.human_of_body[b];
-        if (hb < 0 or @as(usize, @intCast(hb)) >= positions_robot.len) {
+        if (hb < 0 or _usize(hb) >= positions_robot.len) {
             continue;
         }
         const d: f32 = boneLength(s.robot_data.body_positions[b] - positions_robot[@intCast(hb)]);
@@ -3035,7 +3037,7 @@ fn poseRobot(s: *State, frame: usize) void {
     // * Zero tasks or zero iterations means the number is MEANINGLESS, not zero - reporting a
     // stale 0.000 with the solver off is how `ik error` read perfect while nothing had run.
     s.robot_mean_residual = if (task_count > 0 and iteration_budget > 0)
-        final_error / float(task_count)
+        final_error / _f32(task_count)
     else
         -1.0;
 
@@ -3071,7 +3073,7 @@ fn lightTarget(s: *State) Vec {
     for (&s.characters) |*c| {
         sum += c.positions[0] + c.offset;
     }
-    var mid: Vec = sum / splat(float(s.characters.len));
+    var mid: Vec = sum / splat(_f32(s.characters.len));
     mid[1] = 0.9;
     return mid;
 }

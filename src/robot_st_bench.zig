@@ -49,7 +49,7 @@ const geno = @import("robot_geno.zig");
 
 const Allocator = std.mem.Allocator;
 const allocPrint = std.fmt.allocPrint;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const eql = std.mem.eql;
 const Io = std.Io;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -347,7 +347,7 @@ fn refusal(args: BenchArgs, recipe: BenchRecipe) ?[]const u8 {
 
 fn secondsSince(io: Io, started: Io.Timestamp) f64 {
     const elapsed_ns: i96 = Io.Clock.now(.awake, io).nanoseconds - started.nanoseconds;
-    return float64(elapsed_ns) * 1.0e-9;
+    return _f64(elapsed_ns) * 1.0e-9;
 }
 
 /// What one look finds: the judge's verdict in the real simulator, and the world model's diagnosis where the policy
@@ -483,18 +483,18 @@ fn run(
             });
             try file.writeStreamingAll(io, line);
             // The iteration rate counts training alone, and splits it by phase.
-            const training_seconds: f64 = float64(collect_ns + world_ns + policy_ns) * 1.0e-9;
-            const rate: f64 = if (training_seconds > 0.0) float64(iteration) / training_seconds else 0.0;
-            const per_iteration: f64 = 1.0e-6 / float64(@max(iteration, 1));
+            const training_seconds: f64 = _f64(collect_ns + world_ns + policy_ns) * 1.0e-9;
+            const rate: f64 = if (training_seconds > 0.0) _f64(iteration) / training_seconds else 0.0;
+            const per_iteration: f64 = 1.0e-6 / _f64(@max(iteration, 1));
             try say(io, try allocPrint(arena, "st_bench: iteration {d} at {d:.0} s ({d:.1} it/s training: collect " ++
                 "{d:.0} + world {d:.0} + policy {d:.0} ms each): mttf {d:.2} s, {d} of {d} to the end, reward " ++
                 "{d:.3}, trust {d:.3}, exploitation {d:.3}\n", .{
                 iteration,
                 wall_seconds,
                 rate,
-                float64(collect_ns) * per_iteration,
-                float64(world_ns) * per_iteration,
-                float64(policy_ns) * per_iteration,
+                _f64(collect_ns) * per_iteration,
+                _f64(world_ns) * per_iteration,
+                _f64(policy_ns) * per_iteration,
                 seen.judgement.meanTimeToFailure(),
                 seen.judgement.reached_end,
                 seen.judgement.starts,

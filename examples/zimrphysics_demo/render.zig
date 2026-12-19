@@ -13,7 +13,7 @@
 
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 
 const phys = z.zimrphysics;
 
@@ -60,9 +60,9 @@ fn colorFor(style: Style, body: *const phys.Body) Color {
 fn darkenColor(c: Color, factor: f32) Color {
     const f: f32 = if (factor < 0.0) 0.0 else if (factor > 1.0) 1.0 else factor;
     return .{
-        .r = @round(float(c.r) * f),
-        .g = @round(float(c.g) * f),
-        .b = @round(float(c.b) * f),
+        .r = @round(_f32(c.r) * f),
+        .g = @round(_f32(c.g) * f),
+        .b = @round(_f32(c.b) * f),
         .a = c.a,
     };
 }
@@ -70,8 +70,8 @@ fn darkenColor(c: Color, factor: f32) Color {
 /// Heightfield local vertex (gx, gz): `(gx*cell, height, gz*cell)`, matching the
 /// engine's `hfVertex`.
 fn hfVertexLocal(hf: *const phys.HeightField, gx: u32, gz: u32) Vec {
-    const fx: f32 = float(gx);
-    const fz: f32 = float(gz);
+    const fx: f32 = _f32(gx);
+    const fz: f32 = _f32(gz);
     return vec(fx * hf.cell_size, hf.heights[gz * hf.sample_count_x + gx], fz * hf.cell_size);
 }
 

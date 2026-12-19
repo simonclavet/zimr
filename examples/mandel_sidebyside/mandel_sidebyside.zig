@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2i = zm.Vec2i;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
@@ -77,9 +77,9 @@ const corner_image: [corner_rows * corner_cols]Color = blk: {
         while (px < corner_cols) : (px += 1) {
             const io: shader.Io = .{
                 .frag_tex_coord = .{
-                    (float(px) + 0.5) / float(corner_cols),
+                    (_f32(px) + 0.5) / _f32(corner_cols),
                     // frag.y=1 is screen-TOP (unified CPU/GPU convention).
-                    1.0 - (float(py) + 0.5) / float(corner_rows),
+                    1.0 - (_f32(py) + 0.5) / _f32(corner_rows),
                 },
                 .u = ubo,
             };
@@ -394,7 +394,7 @@ fn update(f: *z.Frame, s: *State) void {
         .{ .size = 22, .color = .{ .r = 235, .g = 235, .b = 245, .a = 255 }, .font = &s.font },
     );
     const inset_w: f32 = clamp(@min(vw, vh) * 0.30, 84, 200);
-    const inset_h: f32 = inset_w * float(corner_rows) / float(corner_cols);
+    const inset_h: f32 = inset_w * _f32(corner_rows) / _f32(corner_cols);
     const ix: f32 = vw - inset_w - 12;
     const iy: f32 = vh - inset_h - 12;
     s.corner_fb.present(f.gl, ix, iy, inset_w, inset_h);

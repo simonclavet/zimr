@@ -22,9 +22,11 @@ const parseFloat = std.fmt.parseFloat;
 const builtin = @import("builtin");
 const host = @import("host.zig");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const ceilPowerOfTwo = zm.ceilPowerOfTwo;
+const _i32 = zm._i32;
+const _usize = zm._usize;
 // GL-retirement P5d: the GL texture bridge is gone.  Font GPU residency
 // on the wgpu path comes from WgpuGl registration (FontCache's
 // ensureUploaded feeds the atlas PIXELS to the renderer, which assigns
@@ -266,7 +268,7 @@ pub fn bakeFontAtlas(
         return error.NoCodepoints;
     }
 
-    const fs_f: f32 = float(font_size);
+    const fs_f: f32 = _f32(font_size);
     const scale: f32 = font.scaleForPixelHeight(fs_f);
     const pad_u32: u32 = @intCast(@max(padding, 0));
 
@@ -321,7 +323,7 @@ pub fn bakeFontAtlas(
             // ascent_px is in pixels at the bake scale, same as
             // box.y0.  Sum gives line-box-top-relative offset.
             .off_y = @intCast(box.y0 + ascent_px),
-            .advance = @trunc(float(hm.advance_width) * scale),
+            .advance = @trunc(_f32(hm.advance_width) * scale),
         };
     }
 
@@ -942,7 +944,7 @@ fn loadFontRaylibBitmapImpl(
         const word: u32 = default_font_data[counter];
         var j: i32 = 31;
         while (j >= 0) : (j -= 1) {
-            const px_idx: usize = i + @as(usize, @intCast(j));
+            const px_idx: usize = i + _usize(j);
             const bit_set: bool = (word & (@as(u32, 1) << @intCast(j))) != 0;
             const off: usize = px_idx * 4;
             bufs.atlas_pixels[off + 0] = 0xFF;
@@ -972,7 +974,7 @@ fn loadFontRaylibBitmapImpl(
     var glyph_byte_off: usize = 0;
 
     for (0..glyph_count) |k| {
-        bufs.glyphs_buf[k].value = 32 + @as(i32, @intCast(k));
+        bufs.glyphs_buf[k].value = 32 + _i32(k);
 
         bufs.recs_buf[k][0] = @floatFromInt(current_pos_x);
         bufs.recs_buf[k][1] = @floatFromInt(chars_divisor + current_line * (glyph_height + chars_divisor));
@@ -1537,8 +1539,8 @@ pub fn createFontFace(
         .tt = tt,
         .glyph_ids = glyph_ids,
         .advance_units = advance_units,
-        .ascent_units = float(vm.ascent),
-        .height_units = float(vm.ascent) - float(vm.descent),
+        .ascent_units = _f32(vm.ascent),
+        .height_units = _f32(vm.ascent) - _f32(vm.descent),
     };
     next_font_face_id += 1;
     return face;
@@ -1582,8 +1584,8 @@ pub fn cachedGlyph(
     // every normal run - see `memwatch.pushScope`).
     memwatch.pushScope(gpa, "glyph_cache");
     defer memwatch.popScope(gpa);
-    const size_px: f32 = float(key.size_quarters) / 4.0;
-    const shift_x: f32 = float(key.phase) / 4.0;
+    const size_px: f32 = _f32(key.size_quarters) / 4.0;
+    const shift_x: f32 = _f32(key.phase) / 4.0;
     const scale: f32 = face.pixelsPerUnit(size_px);
     atlas.coverage.clearRetainingCapacity();
     const bitmap: truetype.GlyphBitmap = face.tt.glyphBitmapSubpixel(
@@ -1666,11 +1668,11 @@ fn drawBakedCodepoint(
     tint: Color,
 ) void {
     const idx: usize = getGlyphIndex(font, codepoint);
-    const scale: f32 = font_size / float(font.baseSize);
-    const pad: f32 = float(font.glyphPadding);
+    const scale: f32 = font_size / _f32(font.baseSize);
+    const pad: f32 = _f32(font.glyphPadding);
     const dst: Rectangle = .{
-        .x = position[0] + float(font.glyphs[idx].offsetX) * scale - pad * scale,
-        .y = position[1] + float(font.glyphs[idx].offsetY) * scale - pad * scale,
+        .x = position[0] + _f32(font.glyphs[idx].offsetX) * scale - pad * scale,
+        .y = position[1] + _f32(font.glyphs[idx].offsetY) * scale - pad * scale,
         .width = (font.recs[idx].width + 2.0 * pad) * scale,
         .height = (font.recs[idx].height + 2.0 * pad) * scale,
     };
@@ -1700,11 +1702,11 @@ fn emitGlyphQuad(
         return;
     }
     gl.bindGlyphPage(entry.page);
-    const page_texels: f32 = float(glyph_atlas.page_size);
-    const u_left: f32 = float(entry.x) / page_texels;
-    const u_right: f32 = float(entry.x + entry.width) / page_texels;
-    const v_top: f32 = float(entry.y) / page_texels;
-    const v_bottom: f32 = float(entry.y + entry.height) / page_texels;
+    const page_texels: f32 = _f32(glyph_atlas.page_size);
+    const u_left: f32 = _f32(entry.x) / page_texels;
+    const u_right: f32 = _f32(entry.x + entry.width) / page_texels;
+    const v_top: f32 = _f32(entry.y) / page_texels;
+    const v_bottom: f32 = _f32(entry.y + entry.height) / page_texels;
     gl.begin(.quads);
     gl.color4ub(tint.r, tint.g, tint.b, tint.a);
     gl.normal3f(0, 0, 1);
@@ -1763,7 +1765,7 @@ const GlyphRun = struct {
             return run;
         }
         const size_quarters: u32 = quantizeGlyphSize(drawn_px);
-        const cached_px: f32 = float(size_quarters) / 4.0;
+        const cached_px: f32 = _f32(size_quarters) / 4.0;
         const cached_size_is_exact: bool = @abs(drawn_px - cached_px) <= 0.25;
         const tolerance: f32 = 1.0e-4;
         const is_axis_aligned: bool = @abs(map.xy) <= tolerance * @abs(map.xx) and
@@ -1782,14 +1784,14 @@ const GlyphRun = struct {
     /// Pen advance for glyph `slot`, in draw units (spacing not included).
     fn advance(run: *const GlyphRun, slot: usize) f32 {
         if (run.face) |face| {
-            return float(face.advance_units[slot]) * face.pixelsPerUnit(run.font_size);
+            return _f32(face.advance_units[slot]) * face.pixelsPerUnit(run.font_size);
         }
-        const scale: f32 = run.font_size / float(run.font.baseSize);
+        const scale: f32 = run.font_size / _f32(run.font.baseSize);
         const glyph: GlyphInfo = run.font.glyphs[slot];
         if (glyph.advanceX == 0) {
             return run.font.recs[slot].width * scale;
         }
-        return float(glyph.advanceX) * scale;
+        return _f32(glyph.advanceX) * scale;
     }
 
     /// Draw glyph `slot` (`codepoint`) with its line-box top-left at `pen`.
@@ -1826,10 +1828,10 @@ const GlyphRun = struct {
             };
             const texel: f32 = run.texel_to_draw;
             const dst: Rectangle = .{
-                .x = pen[0] + float(entry.offset_x) * texel,
-                .y = baseline_draw_y + float(entry.offset_y) * texel,
-                .width = float(entry.width) * texel,
-                .height = float(entry.height) * texel,
+                .x = pen[0] + _f32(entry.offset_x) * texel,
+                .y = baseline_draw_y + _f32(entry.offset_y) * texel,
+                .width = _f32(entry.width) * texel,
+                .height = _f32(entry.height) * texel,
             };
             emitGlyphQuad(gl, entry, dst, run.tint);
             return;
@@ -1854,13 +1856,13 @@ const GlyphRun = struct {
             return;
         };
         const texel: f32 = run.texel_to_device;
-        const left_device: f32 = origin_device_x + float(entry.offset_x) * texel;
-        const top_device: f32 = baseline_device_y + float(entry.offset_y) * texel;
+        const left_device: f32 = origin_device_x + _f32(entry.offset_x) * texel;
+        const top_device: f32 = baseline_device_y + _f32(entry.offset_y) * texel;
         const dst: Rectangle = .{
             .x = (left_device - map.tx) / map.xx,
             .y = (top_device - map.ty) / map.yy,
-            .width = float(entry.width) * texel / map.xx,
-            .height = float(entry.height) * texel / map.yy,
+            .width = _f32(entry.width) * texel / map.xx,
+            .height = _f32(entry.height) * texel / map.yy,
         };
         emitGlyphQuad(gl, entry, dst, run.tint);
     }
@@ -1913,7 +1915,7 @@ pub fn drawWithFont(
         const dc: DecodedCodepoint = nextCodepoint(s[i..]);
         const idx: usize = getGlyphIndex(font, dc.codepoint);
         if (dc.codepoint == '\n') {
-            off_y += font_size + float(line_spacing);
+            off_y += font_size + _f32(line_spacing);
             off_x = 0;
         } else {
             const is_renderable: bool = dc.codepoint != ' ' and dc.codepoint != '\t';
@@ -2051,7 +2053,7 @@ pub fn drawCodepoints(
     for (codepoints) |cp| {
         const idx: usize = getGlyphIndex(font, cp);
         if (cp == '\n') {
-            off_y += font_size + float(line_spacing);
+            off_y += font_size + _f32(line_spacing);
             off_x = 0;
         } else {
             const is_renderable: bool = cp != ' ' and cp != '\t';
@@ -2075,12 +2077,12 @@ fn unscaledAdvance(
     slot: usize,
 ) f32 {
     if (face) |f| {
-        return float(f.advance_units[slot]);
+        return _f32(f.advance_units[slot]);
     }
     if (font.glyphs[slot].advanceX > 0) {
-        return float(font.glyphs[slot].advanceX);
+        return _f32(font.glyphs[slot].advanceX);
     }
-    return font.recs[slot].width + float(font.glyphs[slot].offsetX);
+    return font.recs[slot].width + _f32(font.glyphs[slot].offsetX);
 }
 
 /// Measure the width x height (px) of a string with explicit
@@ -2102,7 +2104,7 @@ pub fn measureWithFont(
         return result;
     }
     const face: ?*const FontFace = fontFace(font);
-    const scale: f32 = if (face) |f| f.pixelsPerUnit(font_size) else font_size / float(font.baseSize);
+    const scale: f32 = if (face) |f| f.pixelsPerUnit(font_size) else font_size / _f32(font.baseSize);
     var width: f32 = 0;
     var temp_width: f32 = 0;
     var height: f32 = font_size;
@@ -2122,7 +2124,7 @@ pub fn measureWithFont(
             }
             byte_counter = 0;
             width = 0;
-            height += font_size + float(line_spacing);
+            height += font_size + _f32(line_spacing);
         }
         if (temp_byte_counter < byte_counter) {
             temp_byte_counter = byte_counter;
@@ -2131,7 +2133,7 @@ pub fn measureWithFont(
     if (temp_width < width) {
         temp_width = width;
     }
-    result[0] = temp_width * scale + float(temp_byte_counter - 1) * spacing;
+    result[0] = temp_width * scale + _f32(temp_byte_counter - 1) * spacing;
     result[1] = height;
     return result;
 }
@@ -2179,7 +2181,7 @@ pub fn measureCodepoints(
         return result;
     }
     const face: ?*const FontFace = fontFace(font);
-    const scale: f32 = if (face) |f| f.pixelsPerUnit(font_size) else font_size / float(font.baseSize);
+    const scale: f32 = if (face) |f| f.pixelsPerUnit(font_size) else font_size / _f32(font.baseSize);
     var width: f32 = 0;
     var temp_width: f32 = 0;
     var height: f32 = font_size;
@@ -2196,7 +2198,7 @@ pub fn measureCodepoints(
             }
             width = 0;
             glyph_counter = 0;
-            height += font_size + float(line_spacing);
+            height += font_size + _f32(line_spacing);
         }
         if (temp_glyph_counter < glyph_counter) {
             temp_glyph_counter = glyph_counter;
@@ -2205,7 +2207,7 @@ pub fn measureCodepoints(
     if (temp_width < width) {
         temp_width = width;
     }
-    result[0] = temp_width * scale + float(temp_glyph_counter - 1) * spacing;
+    result[0] = temp_width * scale + _f32(temp_glyph_counter - 1) * spacing;
     result[1] = height;
     return result;
 }
@@ -2433,7 +2435,7 @@ pub fn imageDrawTextWithFont(
         return;
     }
 
-    const base_f: f32 = float(font.baseSize);
+    const base_f: f32 = _f32(font.baseSize);
     if (base_f <= 0) {
         return;
     }
@@ -2472,8 +2474,8 @@ pub fn imageDrawTextWithFont(
                     .height = @floatFromInt(glyph.image.height),
                 };
                 const dst_rec: Rectangle = .{
-                    .x = position[0] + off_x + float(glyph.offsetX) * scale,
-                    .y = position[1] + off_y + float(glyph.offsetY) * scale,
+                    .x = position[0] + off_x + _f32(glyph.offsetX) * scale,
+                    .y = position[1] + off_y + _f32(glyph.offsetY) * scale,
                     .width = rec.width * scale,
                     .height = rec.height * scale,
                 };
@@ -2485,7 +2487,7 @@ pub fn imageDrawTextWithFont(
         off_x += if (font.glyphs[idx].advanceX == 0)
             font.recs[idx].width * scale + spacing
         else
-            float(font.glyphs[idx].advanceX) * scale + spacing;
+            _f32(font.glyphs[idx].advanceX) * scale + spacing;
 
         byte_offset += dc.bytes;
     }
@@ -2513,7 +2515,7 @@ pub fn imageDrawText(
     if (size < default_size) {
         size = default_size;
     }
-    const spacing: f32 = float(@divFloor(size, default_size));
+    const spacing: f32 = _f32(@divFloor(size, default_size));
     const position: Vec2 = .{ @floatFromInt(posX), @floatFromInt(posY) };
     imageDrawTextWithFont(
         dst,
@@ -2620,7 +2622,7 @@ pub fn drawTextCodepoints(
         const cp: u21 = @intCast(cp_raw);
         const idx: usize = getGlyphIndex(font, cp);
         if (cp == '\n') {
-            off_y += fontSize + float(line_spacing);
+            off_y += fontSize + _f32(line_spacing);
             off_x = 0;
         } else {
             if (cp != ' ' and cp != '\t') {
@@ -2653,7 +2655,7 @@ pub fn measureTextCodepoints(
         return result;
     }
     const face: ?*const FontFace = fontFace(font);
-    const scale: f32 = if (face) |f| f.pixelsPerUnit(fontSize) else fontSize / float(font.baseSize);
+    const scale: f32 = if (face) |f| f.pixelsPerUnit(fontSize) else fontSize / _f32(font.baseSize);
     var width: f32 = 0;
     var temp_width: f32 = 0;
     var height: f32 = fontSize;
@@ -2671,7 +2673,7 @@ pub fn measureTextCodepoints(
             }
             width = 0;
             glyph_counter = 0;
-            height += fontSize + float(line_spacing);
+            height += fontSize + _f32(line_spacing);
         }
         if (temp_glyph_counter < glyph_counter) {
             temp_glyph_counter = glyph_counter;
@@ -2680,7 +2682,7 @@ pub fn measureTextCodepoints(
     if (temp_width < width) {
         temp_width = width;
     }
-    result[0] = temp_width * scale + float(temp_glyph_counter - 1) * spacing;
+    result[0] = temp_width * scale + _f32(temp_glyph_counter - 1) * spacing;
     result[1] = height;
     return result;
 }
@@ -3407,7 +3409,7 @@ pub fn imageText(
     if (size < default_size) {
         size = default_size;
     }
-    const spacing: f32 = float(@divFloor(size, default_size));
+    const spacing: f32 = _f32(@divFloor(size, default_size));
     return imageTextWithFont(gpa, line_spacing, font, s, @floatFromInt(size), spacing, color);
 }
 

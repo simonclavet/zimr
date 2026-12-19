@@ -19,7 +19,7 @@ const Allocator = std.mem.Allocator;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 
 // ============================================================================
 // Persistent state
@@ -267,7 +267,7 @@ export fn update(dt_seconds: f32) void {
     // animation.  resolution = panel size (266x600 for a 3-panel split
     // of an 800x600 canvas).  Mandelbrot zoom oscillates over time so
     // a real-browser run is visibly alive.
-    const t: f32 = float(s.frame_count) / 60.0;
+    const t: f32 = _f32(s.frame_count) / 60.0;
     s.trivial_shader.pushUbo(f.queue, .{ .time = t });
 
     // Push mandelbrot UBO each frame.  Phase 8 (2026-05-29): with

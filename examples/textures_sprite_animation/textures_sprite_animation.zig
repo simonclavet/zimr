@@ -5,7 +5,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
+const _usize = zm._usize;
 const c = z.colors;
 
 const scarfy_png = @embedFile("scarfy.png");
@@ -27,7 +28,7 @@ fn uploadPng(gpa: Allocator, gl: *z.WgpuGl, png: []const u8) !z.WgpuTexture {
     const img: z.Image = try z.loadImageFromMemory(gpa, png);
     const tex: z.WgpuTexture = z.loadTextureFromImage(gl, img);
     if (img.data) |d| {
-        const n: usize = @as(usize, @intCast(img.width)) * @as(usize, @intCast(img.height)) * 4;
+        const n: usize = _usize(img.width) * _usize(img.height) * 4;
         gpa.free(@as([*]u8, @ptrCast(d))[0..n]);
     }
     return tex;
@@ -50,8 +51,8 @@ fn update(f: *z.Frame, s: *State) void {
     z.beginDrawing(f.gl);
     z.clearViewport(f, .{ .r = 20, .g = 22, .b = 30, .a = 255 });
 
-    const fw: f32 = float(s.scarfy.width) / float(num_frames);
-    const fh: f32 = float(s.scarfy.height);
+    const fw: f32 = _f32(s.scarfy.width) / _f32(num_frames);
+    const fh: f32 = _f32(s.scarfy.height);
     const scale: f32 = 3.0;
     const x: f32 = (f.window.widthf() - fw * scale) * 0.5;
     const y: f32 = (f.window.heightf() - fh * scale) * 0.5;
@@ -59,7 +60,7 @@ fn update(f: *z.Frame, s: *State) void {
         .{ .x = x, .y = y, .width = fw * scale, .height = fh * scale },
         s.scarfy,
         .{
-            .source = .{ .x = float(s.current_frame) * fw, .y = 0, .width = fw, .height = fh },
+            .source = .{ .x = _f32(s.current_frame) * fw, .y = 0, .width = fw, .height = fh },
             .tint = c.white,
         },
     );

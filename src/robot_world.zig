@@ -35,7 +35,7 @@ const robot_physics = @import("robot_physics.zig");
 const Allocator = std.mem.Allocator;
 const assertf = zm.assertf;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec = zm.Vec;
 const vec = zm.vec;
 const expect = std.testing.expect;
@@ -413,7 +413,7 @@ fn actionSize2(action: []const f32) f32 {
     for (action) |a| {
         total += a * a;
     }
-    return total / float(action.len);
+    return total / _f32(action.len);
 }
 
 pub fn Planner(comptime M: type) type {

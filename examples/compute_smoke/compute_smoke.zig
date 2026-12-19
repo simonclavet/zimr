@@ -8,7 +8,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const double_it = @import("double_it.zig");
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -83,14 +83,14 @@ fn update(f: *z.Frame, s: *State) void {
 
     const sw: f32 = f.window.widthf();
     const sh: f32 = f.window.heightf();
-    const bar_w: f32 = sw / float(particle_count);
-    const max_val: f32 = float((particle_count - 1) * 2);
+    const bar_w: f32 = sw / _f32(particle_count);
+    const max_val: f32 = _f32((particle_count - 1) * 2);
     var i: u32 = 0;
     while (i < particle_count) : (i += 1) {
         const v: f32 = s.result[i];
         const h: f32 = (v / max_val) * (sh * 0.8);
-        const x: f32 = float(i) * bar_w;
-        const hue: f32 = float(i) / float(particle_count) * 300.0;
+        const x: f32 = _f32(i) * bar_w;
+        const hue: f32 = _f32(i) / _f32(particle_count) * 300.0;
         const col: Color = z.colorFromHSV(hue, 0.7, 0.95);
         f.gl.rect(.{ .x = x, .y = sh - h, .width = bar_w - 1, .height = h }, .{ .color = col });
     }

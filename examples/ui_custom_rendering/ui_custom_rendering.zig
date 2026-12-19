@@ -12,7 +12,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const radFromDeg = zm.radFromDeg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -107,8 +107,8 @@ fn drawPrimitivesCanvas(u: ui.Ui, s: *const State) void {
             idx: usize,
             c: usize,
         ) CellPos {
-            const col_i: f32 = float(idx % c);
-            const row_i: f32 = float(idx / c);
+            const col_i: f32 = _f32(idx % c);
+            const row_i: f32 = _f32(idx / c);
             const x: f32 = o[0] + col_i * w;
             const y: f32 = o[1] + row_i * h;
             return .{ .x = x, .y = y, .cx = x + w * 0.5, .cy = y + h * 0.5 };

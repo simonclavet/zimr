@@ -39,7 +39,7 @@ const Mat = zm.Mat;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
@@ -130,7 +130,7 @@ fn regenPoints(s: *State, f: *z.Frame) void {
     var m: u32 = 0;
     while (m < marker_points) : (m += 1) {
         const ring: u32 = m / ring_segs;
-        const a: f32 = 2.0 * pi * float(m % ring_segs) / float(ring_segs);
+        const a: f32 = 2.0 * pi * _f32(m % ring_segs) / _f32(ring_segs);
         const ca: f32 = @cos(a);
         const sa: f32 = @sin(a);
         const p: [3]f32 = switch (ring) {

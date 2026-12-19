@@ -38,8 +38,9 @@ const testing_allocator = std.testing.allocator;
 const Rng = zn.Rng;
 const Io = std.Io;
 const assertUnreachable = zm.assertUnreachable;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const pi = zm.pi;
+const _u32 = zm._u32;
 const Bmpc = robot_bmpc.Bmpc(f64);
 
 /// The force, in newtons, of a full push: the cartpole's own discrete pushes are +/-10 N.
@@ -151,7 +152,7 @@ fn countUpright(environments: []const CartpoleBalance) f64 {
     for (environments) |environment| {
         upright += environment.upright_steps;
     }
-    return float64(upright) / float64(environments.len * gate_episode_length);
+    return _f64(upright) / _f64(environments.len * gate_episode_length);
 }
 
 /// The fraction of steps the pole stays up over one episode in each of the gate's environments, acted on by the
@@ -173,7 +174,7 @@ fn uprightFraction(trainer: *CartpoleTrainer, arena: Allocator, seed: u32) !f64 
     }
     @memset(first_steps, true);
     for (0..gate_episode_length) |frame| {
-        const frame_rng: Rng = rng.split(1000 + @as(u32, @intCast(frame)));
+        const frame_rng: Rng = rng.split(1000 + _u32(frame));
         try trainer.actor.act(observations, first_steps, .evaluate, frame_rng, decision);
         for (&environments, 0..) |*environment, index| {
             _ = environment.step(decision.actions[index..][0..1], next_observations[index * width ..][0..width]);
@@ -369,7 +370,7 @@ fn kitUprightFraction(
         environment.reset(rng.split(@intCast(index)), observations[index * width ..][0..width]);
     }
     for (0..gate_episode_length) |frame| {
-        const frame_rng: Rng = rng.split(1000 + @as(u32, @intCast(frame)));
+        const frame_rng: Rng = rng.split(1000 + _u32(frame));
         try trainer.decide(pipe, observations, &first_steps, .evaluate, frame_rng);
         for (&environments, 0..) |*environment, index| {
             _ = environment.step(trainer.actions[index..][0..1], next_observations[index * width ..][0..width]);
@@ -381,7 +382,7 @@ fn kitUprightFraction(
     for (environments) |environment| {
         upright += environment.upright_steps;
     }
-    return float64(upright) / float64(gate_environments * gate_episode_length);
+    return _f64(upright) / _f64(gate_environments * gate_episode_length);
 }
 
 /// The agent's uncertainty signals (`KitPlanner.Signals`) along one evaluated episode of the trained kit agent, logged
@@ -405,7 +406,7 @@ fn logKitSignals(
         "latent entropy  inverse spread", .{});
     const simnorm_group: u32 = @intCast(kit_gate_config.simnorm_group);
     for (0..gate_episode_length) |frame| {
-        const frame_rng: Rng = rng.split(1000 + @as(u32, @intCast(frame)));
+        const frame_rng: Rng = rng.split(1000 + _u32(frame));
         try trainer.decide(pipe, observations, &first_steps, .evaluate, frame_rng);
         if (frame % 10 == 0) {
             const device_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
@@ -466,11 +467,11 @@ test "kit cartpole timing: what the gate's frames cost on the kit's CPU twin" {
         _ = try trainer.runFrame(&pipe);
     }
     const frames_ns: i96 = Io.Clock.now(.awake, io).nanoseconds - frames_started.nanoseconds;
-    const seconds_per_update: f64 = float64(update_ns) / 1e9 / float64(probe_updates);
-    const seconds_per_frame: f64 = float64(frames_ns) / 1e9 / float64(probe_frames);
+    const seconds_per_update: f64 = _f64(update_ns) / 1e9 / _f64(probe_updates);
+    const seconds_per_frame: f64 = _f64(frames_ns) / 1e9 / _f64(probe_frames);
     const planned_frames: usize = gate_frames - gate_schedule.seed_frames;
-    const estimated_seconds: f64 = seconds_per_update * float64(gate_schedule.burst_updates) +
-        seconds_per_frame * float64(planned_frames);
+    const estimated_seconds: f64 = seconds_per_update * _f64(gate_schedule.burst_updates) +
+        seconds_per_frame * _f64(planned_frames);
     std.log.warn("kit cartpole timing: {d:.3} s per pretraining update, {d:.3} s per planned frame " ++
         "(with its update, reanalyze every tenth); the gate's run about {d:.0} s", .{
         seconds_per_update,

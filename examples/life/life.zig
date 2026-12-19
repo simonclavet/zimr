@@ -18,8 +18,9 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
-const float = zm.float;
+const _f32 = zm._f32;
 const pow = zm.pow;
+const _i32 = zm._i32;
 
 const grid_w: usize = 80;
 const grid_h: usize = 45;
@@ -92,8 +93,8 @@ fn step(s: *State) void {
                     if (dx == 0 and dy == 0) {
                         continue;
                     }
-                    const nx = @as(i32, @intCast(x)) + dx;
-                    const ny = @as(i32, @intCast(y)) + dy;
+                    const nx = _i32(x) + dx;
+                    const ny = _i32(y) + dy;
                     if (nx < 0 or nx >= grid_w or ny < 0 or ny >= grid_h) {
                         continue;
                     }
@@ -135,7 +136,7 @@ fn update(f: *z.Frame, state: *State) void {
     };
     for (digit_keys, 1..) |k, slot_idx| {
         if (z.isKeyPressed(f.input, k)) {
-            const slot: f32 = float(slot_idx);
+            const slot: f32 = _f32(slot_idx);
             // Slot 1 -> 1.0s, Slot 9 -> 0.016s (60 Hz).  Geometric.
             state.step_interval = pow(0.5, slot - 1) * 0.5;
         }
@@ -172,11 +173,11 @@ fn update(f: *z.Frame, state: *State) void {
         while (x < grid_w) : (x += 1) {
             if (state.cur[idx(x, y)] != 0) {
                 f.gl.rect(.{
-                    .x = float(x * cell_px),
-                    .y = float(y * cell_px),
-                    .width = float(cell_px - 1),
+                    .x = _f32(x * cell_px),
+                    .y = _f32(y * cell_px),
+                    .width = _f32(cell_px - 1),
                     .height = // 1-pixel gutter for readability
-                    float(cell_px - 1),
+                    _f32(cell_px - 1),
                 }, .{ .color = z.colors.amber_400 });
                 alive_count += 1;
             }
@@ -194,7 +195,7 @@ fn update(f: *z.Frame, state: *State) void {
     f.gl.text(.{ 8, 8 }, hud, .{ .size = 18, .color = hud_color, .font = &state.font });
 
     const help: []const u8 = "tap a cell to paint  -  buttons below";
-    const help_y: f32 = float(grid_h * cell_px - 24);
+    const help_y: f32 = _f32(grid_h * cell_px - 24);
     f.gl.text(.{ 8, help_y }, help, .{ .size = 14, .color = z.colors.slate_400, .font = &state.font });
 
     // ---- Touch-friendly control panel (the keyboard shortcuts still work on

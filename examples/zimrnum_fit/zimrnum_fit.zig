@@ -46,7 +46,7 @@ const lerp = zm.lerp;
 const nan = zm.nan;
 const inf = zm.inf;
 const isFinite = zm.isFinite;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const jobs = z.jobs;
@@ -1369,7 +1369,7 @@ fn renewSpeed(f: *z.Frame, s: *State) void {
     if (window_seconds < speed_window_seconds) {
         return;
     }
-    s.steps_per_second = float(s.speed_window_steps) / window_seconds;
+    s.steps_per_second = _f32(s.speed_window_steps) / window_seconds;
     s.speed_window_steps = 0;
     s.speed_window_start = f.time.time;
     logSpeed(f, s);
@@ -1742,13 +1742,13 @@ fn drawAlgorithm(u: ui.Ui, s: *State) void {
 fn drawNetwork(u: ui.Ui, s: *State) void {
     u.separatorText("Network");
     var layer_count: u32 = s.settings.hidden_layer_count;
-    if (u.slider("hidden layers", &layer_count, .{ .min = 1, .max = float(kernels.most_hidden_layers) })) {
+    if (u.slider("hidden layers", &layer_count, .{ .min = 1, .max = _f32(kernels.most_hidden_layers) })) {
         var wanted: Settings = s.settings;
         wanted.hidden_layer_count = layer_count;
         takeShape(s, wanted);
     }
     var layer_width: u32 = s.settings.hidden_width;
-    const width_range: ui.SliderOpts = .{ .min = float(narrowest_layer), .max = float(kernels.widest_layer) };
+    const width_range: ui.SliderOpts = .{ .min = _f32(narrowest_layer), .max = _f32(kernels.widest_layer) };
     if (u.slider("width", &layer_width, width_range)) {
         var wanted: Settings = s.settings;
         wanted.hidden_width = layer_width;

@@ -53,7 +53,7 @@ const zm = @import("zm");
 const zn = @import("zn");
 const sinTurns = zm.sinTurns;
 const cosTurns = zm.cosTurns;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const assert = zm.assert;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -67,13 +67,15 @@ const sliceAsBytes = std.mem.sliceAsBytes;
 const indexOfScalar = std.mem.indexOfScalar;
 const Random = std.Random;
 const expectEqualStrings = std.testing.expectEqualStrings;
-const float = zm.float;
+const _f32 = zm._f32;
 const exp2 = zm.exp2;
 const exp = zm.exp;
 const log2 = zm.log2;
 const floor = zm.floor;
 const sqrt = zm.sqrt;
 const pi = zm.pi;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 
 // lint:off browser-call: WebAudio; native audio comes with C5
 const web = @import("web.zig");
@@ -301,7 +303,7 @@ pub const mixer = struct {
     /// The frequency of a MIDI key: each key a semitone, a twelfth of an octave, from key 69, the A at 440 Hz. An
     /// octave doubles the frequency, so `n` semitones multiply it by 2 to the power `n / 12`.
     pub fn frequencyOfKey(key: u8) f32 {
-        const semitones_from_a440: f32 = float(key) - 69;
+        const semitones_from_a440: f32 = _f32(key) - 69;
         return 440 * exp2(semitones_from_a440 / 12);
     }
 
@@ -338,7 +340,7 @@ pub const mixer = struct {
     fn startSineNote(state: *anyopaque, key: u8, velocity: f32) void {
         const note: *SineNoteState = @ptrCast(@alignCast(state));
         const frequency: f64 = frequencyOfKey(key);
-        const phase_step_turns: f64 = frequency / float64(sample_rate);
+        const phase_step_turns: f64 = frequency / _f64(sample_rate);
         note.* = .{
             .phase_turns = 0,
             .phase_step_turns = phase_step_turns,
@@ -461,7 +463,7 @@ pub const mixer = struct {
         for (&pitch_classes, 0..) |*pitch_class, semitones_above_c| {
             // The pitch class in middle C's octave - key 60 and up - as `frequencyOfKey` gives it, and how many
             // octaves that is from the bell's centre.
-            const semitones_from_a440: f64 = float64(semitones_above_c) + 60 - 69;
+            const semitones_from_a440: f64 = _f64(semitones_above_c) + 60 - 69;
             const key_frequency: f64 = 440 * exp2(semitones_from_a440 / 12);
             const octaves_from_centre: f64 = log2(key_frequency / shepard_bell_centre_hz);
             // The same pitch class whole octaves down, to the reach's lower end: the lowest partial, between 5 and 4
@@ -470,10 +472,10 @@ pub const mixer = struct {
             const lowest_octaves_from_centre: f64 =
                 octaves_above_reach_start - floor(octaves_above_reach_start) - shepard_reach_octaves;
             const lowest_frequency: f64 = shepard_bell_centre_hz * exp2(lowest_octaves_from_centre);
-            pitch_class.lowest_phase_step_turns = lowest_frequency / float64(sample_rate);
+            pitch_class.lowest_phase_step_turns = lowest_frequency / _f64(sample_rate);
             for (&pitch_class.partial_amplitudes, 0..) |*partial_amplitude, partial_index| {
                 const partial_octaves_from_centre: f64 =
-                    lowest_octaves_from_centre + float64(partial_index);
+                    lowest_octaves_from_centre + _f64(partial_index);
                 const standard_deviations: f64 = partial_octaves_from_centre / shepard_bell_width_octaves;
                 const bell_height: f64 = exp(-0.5 * standard_deviations * standard_deviations);
                 partial_amplitude.* = @floatCast(bell_height / bell_area);
@@ -504,7 +506,7 @@ pub const mixer = struct {
             .phase_step_turns = shepard_pitch_classes[pitch_class].lowest_phase_step_turns,
             .level = 0,
             .velocity = velocity,
-            .attack_step_per_frame = velocity / float(shepard_attack_frames),
+            .attack_step_per_frame = velocity / _f32(shepard_attack_frames),
             .level_factor_per_frame = 1,
             .pitch_class = pitch_class,
         };
@@ -682,7 +684,7 @@ pub const mixer = struct {
     const position_one_frame: u64 = @as(u64, 1) << position_fraction_bits;
     /// The mask taking a position's fraction, and the factor turning that fraction into a float from 0 to 1.
     const position_fraction_mask: u64 = position_one_frame - 1;
-    const position_fraction_to_float: f32 = 1.0 / float(position_one_frame);
+    const position_fraction_to_float: f32 = 1.0 / _f32(position_one_frame);
 
     /// A pair of gains, one per channel.
     const StereoGains = struct {
@@ -1519,7 +1521,7 @@ pub const mixer = struct {
                 for (mix_block[frame_index * channel_count ..][0..channel_count]) |sample| {
                     channel_sum += sample;
                 }
-                const mono: f32 = channel_sum / float(channel_count);
+                const mono: f32 = channel_sum / _f32(channel_count);
                 const place: *u32 = &renderer.analysis_ring[position % analysis_ring_frames];
                 @atomicStore(u32, place, @bitCast(mono), .monotonic);
                 position +%= 1;
@@ -1533,9 +1535,9 @@ pub const mixer = struct {
             const is_within_ring: bool = out.len <= analysis_ring_frames;
             assertf(is_within_ring, @src(), "sound: an analysis of {d} frames, past the ring's", .{out.len});
             const end: u32 = @atomicLoad(u32, &renderer.analysis_write_position, .acquire);
-            const start: u32 = end -% @as(u32, @intCast(out.len));
+            const start: u32 = end -% _u32(out.len);
             for (out, 0..) |*sample, index| {
-                const position: u32 = start +% @as(u32, @intCast(index));
+                const position: u32 = start +% _u32(index);
                 const place: *const u32 = &renderer.analysis_ring[position % analysis_ring_frames];
                 sample.* = @bitCast(@atomicLoad(u32, place, .monotonic));
             }
@@ -1994,7 +1996,7 @@ pub const mixer = struct {
             }
             // How far into the wait between the two blocks the note was asked for, in frames.
             const into_wait_ms: f64 = note_event.requested_at_ms - previous_block_asked_at_ms;
-            const into_wait_frames: f64 = @round(into_wait_ms * float64(sample_rate) / 1000);
+            const into_wait_frames: f64 = @round(into_wait_ms * _f64(sample_rate) / 1000);
             // A request a whole block late, or more, is late however it is placed: at the first frame.
             const block_frame_count: f64 = @floatFromInt(renderer.current_block_frame_count);
             const is_within_block: bool = into_wait_frames > 0 and into_wait_frames < block_frame_count;
@@ -2096,9 +2098,9 @@ pub const mixer = struct {
             const voice_samples: []f32 = renderer.voice_scratch_samples[0..tail_sample_count];
             _ = readVoiceSource(voice_slot, voice_samples);
             const gains: StereoGains = voice_slot.last_block_gains;
-            const fade_frame_count: f32 = float(fade_out_frames);
+            const fade_frame_count: f32 = _f32(fade_out_frames);
             for (0..fade_out_frames) |frame_index| {
-                const remaining_fraction: f32 = 1 - float(frame_index + 1) / fade_frame_count;
+                const remaining_fraction: f32 = 1 - _f32(frame_index + 1) / fade_frame_count;
                 const left_index: usize = frame_index * channel_count;
                 const right_index: usize = left_index + 1;
                 renderer.stolen_note_tail[left_index] += voice_samples[left_index] * gains.left * remaining_fraction;
@@ -2329,7 +2331,7 @@ pub const mixer = struct {
             if (!is_fading_out) {
                 return;
             }
-            voice_slot.fade_frames_left = fade_frames_left_before - @as(u32, @intCast(frames_wanted));
+            voice_slot.fade_frames_left = fade_frames_left_before - _u32(frames_wanted);
             const is_fade_finished: bool = voice_slot.fade_frames_left == 0;
             if (!is_fade_finished) {
                 return;
@@ -3215,14 +3217,14 @@ pub const mixer = struct {
         ) void {
             const engine_mixer: *Mixer = @ptrCast(@alignCast(context));
             const largest_block_sample_count: usize = engine_mixer.renderer.voice_scratch_samples.len;
-            const milliseconds_per_sample: f64 = 1000.0 / float64(@as(u32, sample_rate) * channel_count);
+            const milliseconds_per_sample: f64 = 1000.0 / _f64(@as(u32, sample_rate) * channel_count);
             var first_sample: usize = 0;
             while (first_sample < samples.len) {
                 const samples_left: usize = samples.len - first_sample;
                 const block_sample_count: usize = @min(samples_left, largest_block_sample_count);
                 const block: []f32 = samples[first_sample..][0..block_sample_count];
                 // Each block is heard after the ones before it in the same request.
-                const block_out_ms: f64 = timing.first_frame_out_ms + float64(first_sample) * milliseconds_per_sample;
+                const block_out_ms: f64 = timing.first_frame_out_ms + _f64(first_sample) * milliseconds_per_sample;
                 engine_mixer.renderer.current_block_timing = .{
                     .asked_at_ms = timing.asked_at_ms,
                     .first_frame_out_ms = block_out_ms,
@@ -3413,7 +3415,7 @@ pub const mixer = struct {
         var position: u64 = voice_slot.source_position;
         const frames_passed: u64 = (position + position_step * frames_wanted) >> position_fraction_bits;
         const priming_frames: usize = if (voice_slot.is_stream_window_primed) 0 else 2;
-        const frames_to_take: usize = @as(usize, @intCast(frames_passed)) + priming_frames;
+        const frames_to_take: usize = _usize(frames_passed) + priming_frames;
         var puller: StreamPuller = .{ .ring = stream.ring, .frames_left_to_take = frames_to_take };
         var window: [2][channel_count]f32 = voice_slot.stream_window;
         if (!voice_slot.is_stream_window_primed) {
@@ -4290,7 +4292,7 @@ pub const mixer = struct {
             worklet_state.next_block_timing = null;
             return;
         };
-        const context_ms: f64 = 1000 * context_frame / float64(sample_rate);
+        const context_ms: f64 = 1000 * context_frame / _f64(sample_rate);
         const page_ms: f64 = tie.page_ms + (context_ms - tie.context_ms);
         worklet_state.next_block_timing = .{ .asked_at_ms = page_ms, .first_frame_out_ms = page_ms };
     }
@@ -4592,7 +4594,7 @@ pub const mixer = struct {
                 while (next_value < frame_total) {
                     const run_frames: usize = @min(run_length, frame_total - next_value);
                     for (run[0..run_frames], 0..) |*sample, index| {
-                        sample.* = float(next_value + index);
+                        sample.* = _f32(next_value + index);
                     }
                     const written: usize = stream_ring.write(run[0..run_frames]);
                     next_value += written;
@@ -4607,7 +4609,7 @@ pub const mixer = struct {
         while (expected_value < frame_total) {
             const read: usize = ring.read(run[0..run_length]);
             for (run[0..read]) |sample| {
-                try expectEqual(float(expected_value), sample);
+                try expectEqual(_f32(expected_value), sample);
                 expected_value += 1;
             }
             run_length = run_length % run.len + 1;
@@ -4624,7 +4626,7 @@ pub const mixer = struct {
         var ring: StreamRing = .initOver(&ring_samples, 1, sample_rate);
         var tone_frames: [300]f32 = undefined;
         for (&tone_frames, 0..) |*tone_frame, frame_index| {
-            tone_frame.* = 0.5 * sinTurns(1000 * float(frame_index) / float(sample_rate));
+            tone_frame.* = 0.5 * sinTurns(1000 * _f32(frame_index) / _f32(sample_rate));
         }
         try expectEqual(@as(usize, 300), ring.write(&tone_frames));
         const stream_voice: Voice = engine_mixer.play(.{ .stream = .{ .ring = &ring } }, .{});
@@ -5024,7 +5026,7 @@ pub const mixer = struct {
             const samples_id: SamplesId = @intCast(slot_index);
             const ramp: []f32 = try renderer_host.allocateUploadedSamples(samples_id, ramp_frame_count);
             for (ramp, 0..) |*ramp_sample, ramp_index| {
-                ramp_sample.* = first_value + float(ramp_index) / 4096;
+                ramp_sample.* = first_value + _f32(ramp_index) / 4096;
             }
             renderer_host.registerUploadedSamples(samples_id);
             const ramp_play: VoiceToStart = .{
@@ -5062,7 +5064,7 @@ pub const mixer = struct {
         // context is suspended and the worklet still takes its messages.
         const command_count: usize = 3 * 1024;
         for (0..command_count) |command_index| {
-            const volume: f32 = float(command_index) / float(command_count);
+            const volume: f32 = _f32(command_index) / _f32(command_count);
             var command: RendererCommand = .{ .set_master_volume = volume };
             renderer_host.acceptCommandBytes(asBytes(&command));
         }
@@ -5073,7 +5075,7 @@ pub const mixer = struct {
         }
         _ = renderer_host.render(128);
         // Applied in order: the last volume sent is the one in force.
-        const last_volume: f32 = float(command_count - 1) / float(command_count);
+        const last_volume: f32 = _f32(command_count - 1) / _f32(command_count);
         try expectEqual(last_volume, renderer_host.renderer.master_volume);
     }
 
@@ -5086,7 +5088,7 @@ pub const mixer = struct {
         const stream: ForwardedStream = .{ .id = 3, .channels = 1, .sample_rate = 48_000 };
         var sine_frames: [1024]f32 = undefined;
         for (&sine_frames, 0..) |*frame, frame_index| {
-            const phase: f32 = float(frame_index % 64) / 64;
+            const phase: f32 = _f32(frame_index % 64) / 64;
             frame.* = 0.5 * sinTurns(phase);
         }
         renderer_host.acceptStreamFrames(stream, sine_frames[0..512]);
@@ -5229,7 +5231,7 @@ pub const mixer = struct {
         hann_window: []const f64,
         frequency_hz: f64,
     ) f64 {
-        const step_turns: f64 = frequency_hz / float64(sample_rate);
+        const step_turns: f64 = frequency_hz / _f64(sample_rate);
         const step_cosine: f64 = cosTurns(step_turns);
         const step_sine: f64 = sinTurns(step_turns);
         var phasor_cosine: f64 = 1;
@@ -5240,7 +5242,7 @@ pub const mixer = struct {
         for (mono_samples, hann_window, 0..) |sample, window_weight, sample_index| {
             const resync_interval: usize = 4_096;
             if (sample_index % resync_interval == 0) {
-                const angle_unwrapped_turns: f64 = step_turns * float64(sample_index);
+                const angle_unwrapped_turns: f64 = step_turns * _f64(sample_index);
                 const angle_turns: f64 = angle_unwrapped_turns - @floor(angle_unwrapped_turns);
                 phasor_cosine = cosTurns(angle_turns);
                 phasor_sine = sinTurns(angle_turns);
@@ -5261,9 +5263,9 @@ pub const mixer = struct {
 
     /// A Hann window over `weights.len` samples: `0.5 - 0.5 cos(2 pi n / N)`, zero at the start, one in the middle.
     fn fillHannWindow(weights: []f64) void {
-        const weight_count: f64 = float64(weights.len);
+        const weight_count: f64 = _f64(weights.len);
         for (weights, 0..) |*weight, weight_index| {
-            weight.* = 0.5 - 0.5 * cosTurns(float64(weight_index) / weight_count);
+            weight.* = 0.5 - 0.5 * cosTurns(_f64(weight_index) / weight_count);
         }
     }
 
@@ -5271,7 +5273,7 @@ pub const mixer = struct {
     /// (A at 440 Hz, a semitone a key), halved until it is under 25 Hz - the lowest partial, between 12.5 and 25 Hz,
     /// five octaves below the bell's centre - then doubled nine times.
     fn shepardPartialFrequencies(key: u8) [shepard_partial_count]f64 {
-        var frequency: f64 = 440 * exp2((float64(key) - 69) / 12);
+        var frequency: f64 = 440 * exp2((_f64(key) - 69) / 12);
         while (frequency >= 25) {
             frequency /= 2;
         }
@@ -5328,7 +5330,7 @@ pub const mixer = struct {
             const centroid_octaves: f64 = weighted_octaves_sum / amplitude_sum;
             const one_cent_octaves: f64 = 1.0 / 1200.0;
             try expect(@abs(centroid_octaves) < one_cent_octaves);
-            const measured_frame_count: f64 = float64(frame_count - shepard_attack_frames);
+            const measured_frame_count: f64 = _f64(frame_count - shepard_attack_frames);
             const rms: f64 = sqrt(squared_sum / measured_frame_count);
             try expectApproxEqAbs(expected_rms, rms, expected_rms * 0.01);
             quietest_rms = @min(quietest_rms, rms);
@@ -5348,7 +5350,7 @@ pub const mixer = struct {
         try expectEqual(@as(f32, 0), stereo_frames[0]);
         var loudest_during_attack: f32 = 0;
         for (1..shepard_attack_frames + 1) |frame_index| {
-            const attack_fraction: f32 = float(frame_index) / float(shepard_attack_frames);
+            const attack_fraction: f32 = _f32(frame_index) / _f32(shepard_attack_frames);
             const ceiling: f32 = velocity * attack_fraction * 1.0001 + 1.0e-6;
             const sample: f32 = stereo_frames[frame_index * channel_count];
             try expect(@abs(sample) <= ceiling);
@@ -5450,8 +5452,8 @@ pub const mixer = struct {
         var smooth_block: [block_frames * channel_count]f32 = undefined;
         for (0..3) |block_index| {
             for (0..block_frames) |frame_index| {
-                const frame_number: f32 = float(block_index * block_frames + frame_index);
-                const sample: f32 = 0.4 * sinTurns(400 * frame_number / float(sample_rate));
+                const frame_number: f32 = _f32(block_index * block_frames + frame_index);
+                const sample: f32 = 0.4 * sinTurns(400 * frame_number / _f32(sample_rate));
                 smooth_block[frame_index * channel_count] = sample;
                 smooth_block[frame_index * channel_count + 1] = sample;
             }
@@ -5651,7 +5653,7 @@ pub const mixer = struct {
         var cut_history: [2]f32 = .{ 0, 0 };
         var bent_history: [2]f32 = .{ 0, 0 };
         for (0..4800) |frame_index| {
-            const sample: f32 = 1.3 * sinTurns(400 * float(frame_index) / float(sample_rate));
+            const sample: f32 = 1.3 * sinTurns(400 * _f32(frame_index) / _f32(sample_rate));
             const cut: f32 = clamp(sample, -1, 1);
             const bent: f32 = Renderer.softClip(sample);
             if (frame_index >= 2) {
@@ -5860,8 +5862,8 @@ pub const mixer = struct {
         while (first_frame < held_frame_count + compared_frame_count) : (first_frame += block_frame_count) {
             generateSineNote(&note_state, &block, first_frame);
             for (0..block_frame_count) |frame_offset| {
-                const frame_number: f64 = float64(first_frame + frame_offset);
-                const exact_phase_turns: f64 = 440 * frame_number / float64(sample_rate);
+                const frame_number: f64 = _f64(first_frame + frame_offset);
+                const exact_phase_turns: f64 = 440 * frame_number / _f64(sample_rate);
                 const exact_sample: f64 = sinTurns(exact_phase_turns - @floor(exact_phase_turns));
                 const generated_sample: f64 = block[frame_offset * channel_count];
                 worst_error = @max(worst_error, @abs(generated_sample - exact_sample));
@@ -6213,7 +6215,7 @@ pub const mixer = struct {
         var ring: StreamRing = .initOver(&ring_samples, 1, 48_000);
         var sine_frames: [1536]f32 = undefined;
         for (&sine_frames, 0..) |*frame, frame_index| {
-            const phase: f32 = float(frame_index % 64) / 64;
+            const phase: f32 = _f32(frame_index % 64) / 64;
             frame.* = 0.5 * sinTurns(phase);
         }
         try expectEqual(@as(usize, 1024), ring.write(sine_frames[0..1024]));
@@ -6379,7 +6381,7 @@ pub const mixer = struct {
         // A buffer of the main side's, played, then released while it plays.
         const owned_ramp: []f32 = try testing_allocator.alloc(f32, 960);
         for (owned_ramp, 0..) |*ramp_sample, ramp_index| {
-            ramp_sample.* = float(ramp_index) / 2048;
+            ramp_sample.* = _f32(ramp_index) / 2048;
         }
         const ramp_voice: Voice = engine_mixer.play(.{ .samples = .{
             .samples = owned_ramp,
@@ -7313,12 +7315,12 @@ pub const waves = struct {
         return switch (cw.sample_size) {
             8 => blk: {
                 const raw: u8 = slice[0];
-                const centered: f32 = float(@as(i16, raw) - 128);
+                const centered: f32 = _f32(@as(i16, raw) - 128);
                 break :blk centered / 128.0;
             },
             16 => blk: {
                 const raw: i16 = readInt(i16, slice[0..2], .little);
-                break :blk float(raw) / 32768.0;
+                break :blk _f32(raw) / 32768.0;
             },
             32 => blk: {
                 if (cw.format_tag == .ieee_float) {
@@ -7326,7 +7328,7 @@ pub const waves = struct {
                     break :blk @as(f32, @bitCast(raw_u));
                 }
                 const raw: i32 = readInt(i32, slice[0..4], .little);
-                break :blk float(raw) / 2147483648.0;
+                break :blk _f32(raw) / 2147483648.0;
             },
             else => 0.0,
         };
@@ -7661,10 +7663,10 @@ pub const composer = struct {
             if (total_frames == 0) {
                 return 0.0;
             }
-            const t_ms: f32 = float(frame) * 1000.0 /
-                float(sample_rate);
-            const total_ms: f32 = float(total_frames) * 1000.0 /
-                float(sample_rate);
+            const t_ms: f32 = _f32(frame) * 1000.0 /
+                _f32(sample_rate);
+            const total_ms: f32 = _f32(total_frames) * 1000.0 /
+                _f32(sample_rate);
             const release_start: f32 = total_ms - self.release_ms;
 
             // Attack: 0 -> 1 over attack_ms.
@@ -7734,7 +7736,7 @@ pub const composer = struct {
         const out: []u8 = try gpa.alloc(u8, byte_len);
         errdefer gpa.free(out);
 
-        const phase_step: f32 = opts.frequency_hz / float(sr);
+        const phase_step: f32 = opts.frequency_hz / _f32(sr);
         var phase: f32 = 0.0;
         for (0..total_frames) |f| {
             const env: f32 = opts.envelope.gainAt(@intCast(f), total_frames, sr);
@@ -7889,7 +7891,7 @@ pub const composer = struct {
                 const ch: u32 = p.wave.channels;
                 for (0..fc) |f| {
                     for (0..ch) |c| {
-                        const out_frame: u32 = p.start_frame + @as(u32, @intCast(f));
+                        const out_frame: u32 = p.start_frame + _u32(f);
                         if (out_frame >= max_end) {
                             break;
                         }
@@ -8463,7 +8465,7 @@ pub const streams = struct {
         // fewer than half are free, and the stream asks for no more.
         var frames: [1500 * 2]f32 = undefined;
         for (0..1500) |frame_index| {
-            const ramp: f32 = float(frame_index) / 1500;
+            const ramp: f32 = _f32(frame_index) / 1500;
             frames[frame_index * 2] = ramp;
             frames[frame_index * 2 + 1] = -ramp;
         }
@@ -8889,8 +8891,8 @@ pub const music = struct {
     ) void {
         const slot: u32 = musicSlot(state, track) orelse return;
         const e: *MusicEntry = state.get(slot) orelse return;
-        const wanted_frame: f64 = @max(0.0, @as(f64, position_seconds)) * float64(e.sample_rate);
-        const last_frame: f64 = float64(e.total_frames);
+        const wanted_frame: f64 = @max(0.0, @as(f64, position_seconds)) * _f64(e.sample_rate);
+        const last_frame: f64 = _f64(e.total_frames);
         e.start_frame = @trunc(@min(wanted_frame, last_frame));
         if (!e.is_playing) {
             return;
@@ -9020,7 +9022,7 @@ pub const music = struct {
         if (e.total_frames > 0) {
             position %= e.total_frames;
         }
-        return @floatCast(float64(position) / float64(e.sample_rate));
+        return @floatCast(_f64(position) / _f64(e.sample_rate));
     }
 
     /// The music's length in seconds: its frames over its rate.
@@ -9033,7 +9035,7 @@ pub const music = struct {
         if (e.sample_rate == 0) {
             return 0;
         }
-        return @floatCast(float64(e.total_frames) / float64(e.sample_rate));
+        return @floatCast(_f64(e.total_frames) / _f64(e.sample_rate));
     }
 
     /// Sets the music's volume, 0 to 1 and kept there, which its stream plays at.
@@ -9437,9 +9439,9 @@ pub const analyser = struct {
         scratch: []zn.ComplexNumber(f32),
     ) void {
         const frame_count: usize = frames.len;
-        const turn_per_frame: f32 = 2 * pi / float(frame_count);
+        const turn_per_frame: f32 = 2 * pi / _f32(frame_count);
         for (frames, 0..) |*frame, index| {
-            const angle: f32 = turn_per_frame * float(index);
+            const angle: f32 = turn_per_frame * _f32(index);
             const window: f32 = 0.42 - 0.5 * @cos(angle) + 0.08 * @cos(2 * angle);
             frame.* *= window;
         }
@@ -9453,7 +9455,7 @@ pub const analyser = struct {
         const bytes_per_decibel: f32 = 255 / (loudest_decibels - quietest_decibels);
         for (smoothed_magnitudes, 0..) |*smoothed, bin| {
             const value: zn.ComplexNumber(f32) = spectrum[bin];
-            const magnitude: f32 = @sqrt(value.re * value.re + value.im * value.im) / float(frame_count);
+            const magnitude: f32 = @sqrt(value.re * value.re + value.im * value.im) / _f32(frame_count);
             smoothed.* = smoothing * smoothed.* + (1 - smoothing) * magnitude;
             if (bin >= out.len) {
                 continue;
@@ -9502,9 +9504,9 @@ pub const analyser = struct {
             var real_sum: f64 = 0;
             var imaginary_sum: f64 = 0;
             for (frames, 0..) |frame, index| {
-                const window_angle: f64 = 2 * pi * float64(index) / frame_count;
+                const window_angle: f64 = 2 * pi * _f64(index) / frame_count;
                 const window: f64 = 0.42 - 0.5 * @cos(window_angle) + 0.08 * @cos(2 * window_angle);
-                const angle: f64 = -2 * pi * float64(bin) * float64(index) / frame_count;
+                const angle: f64 = -2 * pi * _f64(bin) * _f64(index) / frame_count;
                 real_sum += frame * window * @cos(angle);
                 imaginary_sum += frame * window * @sin(angle);
             }
@@ -9513,7 +9515,7 @@ pub const analyser = struct {
             const decibels: f64 = 20 * @log10(smoothed);
             const scaled: f64 = 255 / (loudest_decibels - quietest_decibels) * (decibels - quietest_decibels);
             const expected: f64 = if (scaled > 0) @min(@floor(scaled), 255) else 0;
-            try expectApproxEqAbs(expected, float64(byte), 1);
+            try expectApproxEqAbs(expected, _f64(byte), 1);
         }
     }
 };
@@ -9978,7 +9980,7 @@ pub const sounds = struct {
         defer decoder.deinit();
         const channel_count: usize = decoder.channelCount();
         try expectEqual(decoder.sampleRate(), sound.stream.sampleRate);
-        try expectEqual(@as(u32, @intCast(channel_count)), sound.stream.channels);
+        try expectEqual(_u32(channel_count), sound.stream.channels);
         const entry: *const SoundEntry = entryOf(&table, sound).?;
         var frames_compared: usize = 0;
         var chunk: [256]f32 = undefined;
@@ -9994,7 +9996,7 @@ pub const sounds = struct {
             frames_compared += frames_read;
         }
         try expect(frames_compared > 0);
-        try expectEqual(@as(u32, @intCast(frames_compared)), sound.frameCount);
+        try expectEqual(_u32(frames_compared), sound.frameCount);
         try expectEqual(frames_compared * channel_count, entry.samples.len);
     }
 

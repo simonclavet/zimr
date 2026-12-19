@@ -28,7 +28,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const common = @import("example_common");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -108,9 +108,9 @@ fn drawableOf(
 /// A colour at `fraction` of its brightness.
 fn shade(color: Color, fraction: f32) Color {
     return .{
-        .r = @trunc(float(color.r) * fraction),
-        .g = @trunc(float(color.g) * fraction),
-        .b = @trunc(float(color.b) * fraction),
+        .r = @trunc(_f32(color.r) * fraction),
+        .g = @trunc(_f32(color.g) * fraction),
+        .b = @trunc(_f32(color.b) * fraction),
         .a = color.a,
     };
 }
@@ -179,15 +179,15 @@ fn paintChain(f: *z.Frame, s: *State) void {
         const color: Color = level_colors[level];
         z.beginTextureMode(f.gl, targetOf(s.chain, view, size), shade(color, 0.55));
         const squares: u32 = @min(size, 8);
-        const square: f32 = float(size) / float(squares);
+        const square: f32 = _f32(size) / _f32(squares);
         for (0..squares) |row| {
             for (0..squares) |column| {
                 if ((row + column) % 2 != 0) {
                     continue;
                 }
                 const square_rect: z.Rectangle = .{
-                    .x = float(column) * square,
-                    .y = float(row) * square,
+                    .x = _f32(column) * square,
+                    .y = _f32(row) * square,
                     .width = square,
                     .height = square,
                 };
@@ -195,8 +195,8 @@ fn paintChain(f: *z.Frame, s: *State) void {
             }
         }
         if (size >= 32) {
-            const label_size: f32 = float(size) * 0.4;
-            const label_position: [2]f32 = .{ float(size) * 0.32, float(size) * 0.28 };
+            const label_size: f32 = _f32(size) * 0.4;
+            const label_position: [2]f32 = .{ _f32(size) * 0.32, _f32(size) * 0.28 };
             f.gl.textf(label_position, "{d}", .{level}, .{ .size = label_size, .color = text_color, .font = &s.font });
         }
         z.endTextureMode(f.gl);
@@ -210,11 +210,11 @@ fn paintLayers(f: *z.Frame, s: *State) void {
     for (s.layer_views, 0..) |view, layer| {
         const color: Color = layer_colors[layer];
         z.beginTextureMode(f.gl, targetOf(s.array, view, layer_size), shade(color, 0.25));
-        const speed: f32 = 0.35 + 0.2 * float(layer);
+        const speed: f32 = 0.35 + 0.2 * _f32(layer);
         const phase: f32 = f.time.time * speed - @floor(f.time.time * speed);
-        const bar_width: f32 = float(layer_size) * 0.25;
-        const bar_x: f32 = phase * (float(layer_size) + bar_width) - bar_width;
-        f.gl.rect(.{ .x = bar_x, .y = 0, .width = bar_width, .height = float(layer_size) }, .{ .color = color });
+        const bar_width: f32 = _f32(layer_size) * 0.25;
+        const bar_x: f32 = phase * (_f32(layer_size) + bar_width) - bar_width;
+        f.gl.rect(.{ .x = bar_x, .y = 0, .width = bar_width, .height = _f32(layer_size) }, .{ .color = color });
         f.gl.textf(.{ 10, 10 }, "layer {d}", .{layer}, .{ .size = 22, .color = text_color, .font = &s.font });
         z.endTextureMode(f.gl);
     }
@@ -225,7 +225,7 @@ fn paintLayers(f: *z.Frame, s: *State) void {
 fn drawLevels(f: *z.Frame, s: *State, top: f32, width: f32) f32 {
     const margin: f32 = 16;
     const gap: f32 = 6;
-    const cell: f32 = @min(64, (width - 2 * margin - gap * float(level_count - 1)) / float(level_count));
+    const cell: f32 = @min(64, (width - 2 * margin - gap * _f32(level_count - 1)) / _f32(level_count));
     f.gl.text(.{ margin, top }, "each level, through a view of that level", .{
         .size = 16,
         .color = dim_color,
@@ -233,7 +233,7 @@ fn drawLevels(f: *z.Frame, s: *State, top: f32, width: f32) f32 {
     });
     const row_top: f32 = top + 24;
     for (s.level_views, 0..) |view, level| {
-        const x: f32 = margin + float(level) * (cell + gap);
+        const x: f32 = margin + _f32(level) * (cell + gap);
         const level_texture: z.WgpuTexture = drawableOf(s.chain, view, s.sampler, levelSize(level));
         f.gl.texture(.{ .x = x, .y = row_top, .width = cell, .height = cell }, level_texture, .{});
     }
@@ -275,7 +275,7 @@ fn drawChain(f: *z.Frame, s: *State, top: f32, width: f32) f32 {
 fn drawLayers(f: *z.Frame, s: *State, top: f32, width: f32) void {
     const margin: f32 = 16;
     const gap: f32 = 10;
-    const cell: f32 = @min(128, (width - 2 * margin - gap * float(layer_count - 1)) / float(layer_count));
+    const cell: f32 = @min(128, (width - 2 * margin - gap * _f32(layer_count - 1)) / _f32(layer_count));
     f.gl.text(.{ margin, top }, "a texture array: each layer drawn into, and shown, through its own view", .{
         .size = 16,
         .color = dim_color,
@@ -283,7 +283,7 @@ fn drawLayers(f: *z.Frame, s: *State, top: f32, width: f32) void {
     });
     const row_top: f32 = top + 24;
     for (s.layer_views, 0..) |view, layer| {
-        const x: f32 = margin + float(layer) * (cell + gap);
+        const x: f32 = margin + _f32(layer) * (cell + gap);
         const layer_texture: z.WgpuTexture = drawableOf(s.array, view, s.sampler, layer_size);
         f.gl.texture(.{ .x = x, .y = row_top, .width = cell, .height = cell }, layer_texture, .{});
     }

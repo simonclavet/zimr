@@ -43,12 +43,13 @@ const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const vec3 = zm.vec3;
 const assert = zm.assert;
 const z = @import("zimr");
 const Color = zm.Color;
 const splat2 = zm.splat2;
+const _u32 = zm._u32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 // --- Constants -----------------------------------------------------
@@ -194,8 +195,8 @@ fn resetParticles(s: *State) void {
     }
     const fill_w: f32 = screen_w * 0.52;
     const fill_h: f32 = screen_h * 0.92;
-    const cols_f: f32 = float(cols);
-    const rows_f: f32 = float(rows);
+    const cols_f: f32 = _f32(cols);
+    const rows_f: f32 = _f32(rows);
     const spacing_x: f32 = fill_w / cols_f;
     const spacing_y: f32 = fill_h / rows_f;
 
@@ -203,13 +204,13 @@ fn resetParticles(s: *State) void {
     const rng: Random = prng.random();
 
     for (s.positions, 0..) |*p, i| {
-        const col: u32 = @as(u32, @intCast(i)) % cols;
-        const row: u32 = @as(u32, @intCast(i)) / cols;
+        const col: u32 = _u32(i) % cols;
+        const row: u32 = _u32(i) / cols;
         const jx: f32 = (rng.float(f32) - 0.5) * 0.6;
         const jy: f32 = (rng.float(f32) - 0.5) * 0.6;
         p.* = .{
-            6.0 + (float(col) + 0.5) * spacing_x + jx,
-            6.0 + (float(row) + 0.5) * spacing_y + jy,
+            6.0 + (_f32(col) + 0.5) * spacing_x + jx,
+            6.0 + (_f32(row) + 0.5) * spacing_y + jy,
         };
     }
     @memset(s.velocities, .{ 0, 0 });

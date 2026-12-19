@@ -70,10 +70,12 @@ const sinTurns = zm.sinTurns;
 const cosTurns = zm.cosTurns;
 const radFromTurns = zm.radFromTurns;
 const turnsFromDeg = zm.turnsFromDeg;
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const ColorU32 = zm.ColorU32;
 const Mat = zm.Mat;
+const _i32 = zm._i32;
+const _i64 = zm._i64;
 const ui = @import("ui.zig");
 /// Shared color + colormap + tick machinery (also used by implot.zig).
 const plot_core = @import("plot_core.zig");
@@ -1930,7 +1932,7 @@ pub const ColormapData = struct {
             const resolution: u32 = 256;
             var i: u32 = 0;
             while (i < resolution) : (i += 1) {
-                const t: f32 = float(i) / float(resolution - 1);
+                const t: f32 = _f32(i) / _f32(resolution - 1);
                 self.tables.append(self.gpa, plot_core.sampleKeys(keys, t)) catch oom();
             }
             self.table_sizes.append(self.gpa, resolution) catch oom();
@@ -1961,12 +1963,12 @@ pub const ColormapData = struct {
         if (sz == 1) {
             return self.tables.items[to];
         }
-        const scaled: f32 = math.clamp(t, 0, 1) * float(sz - 1);
+        const scaled: f32 = math.clamp(t, 0, 1) * _f32(sz - 1);
         var i: usize = @floor(scaled);
         if (i >= sz - 1) {
             i = sz - 2;
         }
-        const frac: f32 = scaled - float(i);
+        const frac: f32 = scaled - _f32(i);
         return plot_core.lerpWire(self.tables.items[to + i], self.tables.items[to + i + 1], frac);
     }
     /// Index a qualitative colormap by item index (wraps).
@@ -2595,7 +2597,7 @@ fn locatorDefault(ctx: *Context, ticker: *Ticker, range: Range, pixels: f32) voi
     const n_minor: i32 = @min(@max(@as(i32, 1), math.roundi(i32, pixels / 30.0)), 5);
     const n_major: i32 = @max(@as(i32, 2), math.roundi(i32, pixels / 80.0));
     const nice_range: f32 = niceNum(f32, range.size() * 0.99, false);
-    const interval: f32 = niceNum(f32, nice_range / float(n_major - 1), true);
+    const interval: f32 = niceNum(f32, nice_range / _f32(n_major - 1), true);
     const graphmin: f32 = @floor(range.min / interval) * interval;
     const graphmax: f32 = @ceil(range.max / interval) * interval;
     var buf: [label_max_size]u8 = undefined;
@@ -2611,7 +2613,7 @@ fn locatorDefault(ctx: *Context, ticker: *Ticker, range: Range, pixels: f32) voi
         }
         var i: i32 = 1;
         while (i < n_minor) : (i += 1) {
-            const minor = major + float(i) * interval / float(n_minor);
+            const minor = major + _f32(i) * interval / _f32(n_minor);
             if (range.contains(minor)) {
                 _ = ticker.addTickLabel(ctx, minor, false, false, null);
             }
@@ -2787,7 +2789,7 @@ pub fn setupAxisTicksRange(
     var buf: [64]f32 = undefined;
     const n: usize = @min(n_ticks, buf.len);
     for (0..n) |i| {
-        const t = float(i) / float(n - 1);
+        const t = _f32(i) / _f32(n - 1);
         buf[i] = v_min + t * (v_max - v_min);
     }
     setupAxisTicks(ctx, idx, buf[0..n], labels, keep_default);
@@ -3259,7 +3261,7 @@ fn renderPlotBackground(
     const col: ColorU32 = getStyleColorU32(ctx, .plot_bg);
     var face: usize = 0;
     while (face < 3) : (face += 1) {
-        if (plane_2d != -1 and @as(i32, @intCast(face)) != plane_2d) {
+        if (plane_2d != -1 and _i32(face) != plane_2d) {
             continue;
         }
         // Same far-face selection as `renderGrid`: `active_faces` picks the wall behind the
@@ -3360,7 +3362,7 @@ fn renderGrid(
 
     var face: usize = 0;
     while (face < 3) : (face += 1) {
-        if (plane_2d != -1 and @as(i32, @intCast(face)) != plane_2d) {
+        if (plane_2d != -1 and _i32(face) != plane_2d) {
             continue;
         }
         // Each axis pair has two opposing faces of the box; `active_faces` picks the one facing
@@ -3530,7 +3532,7 @@ fn renderLegend(ctx: *Context, dl: Im.DrawList, plot: *Plot3D) void {
         max_w = @max(max_w, ts[0]);
     }
     const w: f32 = inner[0] * 2 + icon + 4 + max_w;
-    const h = inner[1] * 2 + float(n) * txt_h;
+    const h = inner[1] * 2 + _f32(n) * txt_h;
 
     // Position: north-west of the plot rect by default.
     const origin = Vec2{ plot.plot_rect.min[0] + pad[0], plot.plot_rect.min[1] + pad[1] };
@@ -3544,7 +3546,7 @@ fn renderLegend(ctx: *Context, dl: Im.DrawList, plot: *Plot3D) void {
     for (0..n) |i| {
         const item: *Item = items.getLegendItem(i);
         const label: [:0]const u8 = items.getLegendLabel(i);
-        const row_y = origin[1] + inner[1] + float(i) * txt_h;
+        const row_y = origin[1] + inner[1] + _f32(i) * txt_h;
         const icon_min = Vec2{ origin[0] + inner[0], row_y + 2 };
         const icon_max = Vec2{ icon_min[0] + icon - 4, icon_min[1] + icon - 4 };
         dl.addRectFilled(icon_min, icon_max, item.color);
@@ -3715,7 +3717,7 @@ fn nextColormapColorU32(ctx: *Context) u32 {
     const items: *ItemGroup = ctx.current_items.?;
     const cmap: Colormap = ctx.style.colormap;
     const kc: usize = ctx.colormap_data.getKeyCount(cmap);
-    const idx: usize = @intCast(@mod(items.colormap_idx, @as(i32, @intCast(kc))));
+    const idx: usize = @intCast(@mod(items.colormap_idx, _i32(kc)));
     items.colormap_idx += 1;
     return ctx.colormap_data.getKeyColor(cmap, idx);
 }
@@ -3723,7 +3725,7 @@ fn nextColormapColorU32(ctx: *Context) u32 {
 /// Next marker (advances the per-group index).
 fn nextMarker(ctx: *Context) Marker {
     const items: *ItemGroup = ctx.current_items.?;
-    const idx = @mod(items.marker_idx, @as(i32, @intCast(Marker.count)));
+    const idx = @mod(items.marker_idx, _i32(Marker.count));
     items.marker_idx += 1;
     return @fromBackingInt(@intCast(idx));
 }
@@ -3847,7 +3849,7 @@ fn GetterXYZ(comptime T: type) type {
         offset: i32 = 0,
         pub fn at(self: @This(), i_in: usize) Point3 {
             const n = self.count;
-            const idx = @mod(@as(i64, @intCast(i_in)) + self.offset, @as(i64, @intCast(n)));
+            const idx = @mod(_i64(i_in) + self.offset, _i64(n));
             const k: usize = @intCast(idx);
             return point3(@floatCast(self.xs[k]), @floatCast(self.ys[k]), @floatCast(self.zs[k]));
         }
@@ -3860,7 +3862,7 @@ const GetterPoints = struct {
     count: usize,
     offset: i32 = 0,
     pub fn at(self: @This(), i_in: usize) Point3 {
-        const idx = @mod(@as(i64, @intCast(i_in)) + self.offset, @as(i64, @intCast(self.count)));
+        const idx = @mod(_i64(i_in) + self.offset, _i64(self.count));
         return self.pts[@intCast(idx)];
     }
 };
@@ -4754,10 +4756,10 @@ pub fn genSphere(
     while (st <= stacks) : (st += 1) {
         // Pole to pole is HALF a turn; once around is a WHOLE one. Both were spelled in
         // radians only so `@sin` would take them.
-        const phi_turns = 0.5 * float(st) / float(stacks);
+        const phi_turns = 0.5 * _f32(st) / _f32(stacks);
         var sl: usize = 0;
         while (sl <= slices) : (sl += 1) {
-            const theta_turns = float(sl) / float(slices);
+            const theta_turns = _f32(sl) / _f32(slices);
             if (vi >= out_vtx.len) {
                 return .{ .vtx = vi, .idx = ii };
             }

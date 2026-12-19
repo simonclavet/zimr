@@ -15,7 +15,7 @@ const cosRad = zm.cosRad;
 const atan2Rad = zm.atan2Rad;
 const clamp = zm.clamp;
 const tau = zm.tau;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -76,11 +76,11 @@ fn selectedColor(s: *State) Color {
 
 fn drawWheel(f: *z.Frame, lay: Layout, value: f32) void {
     const hub: Color = z.colorFromHSV(0, 0, value);
-    const step: f32 = tau / float(triangle_count);
+    const step: f32 = tau / _f32(triangle_count);
     var i: usize = 0;
     while (i < triangle_count) : (i += 1) {
-        const a0: f32 = step * float(i);
-        const a1: f32 = step * float(i + 1);
+        const a0: f32 = step * _f32(i);
+        const a1: f32 = step * _f32(i + 1);
         const p0: Vec2 = .{ lay.center[0] + sinRad(a0) * lay.radius, lay.center[1] - cosRad(a0) * lay.radius };
         const p1: Vec2 = .{ lay.center[0] + sinRad(a1) * lay.radius, lay.center[1] - cosRad(a1) * lay.radius };
         const c0: Color = z.colorFromHSV(a0 / rad_per_deg, 1.0, 1.0);

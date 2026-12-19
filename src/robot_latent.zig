@@ -19,6 +19,9 @@ const report = @import("test_report.zig");
 const zm = @import("zm");
 const isFinite = zm.isFinite;
 const vec = zm.vec;
+const _u32 = zm._u32;
+const _u64 = zm._u64;
+const _usize = zm._usize;
 const zn = @import("zn");
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
@@ -34,7 +37,7 @@ const eql = std.mem.eql;
 const Var = zn.Var;
 const Graph = zn.Graph(f32);
 const Tensor = zn.Tensor(f32);
-const float = zm.float;
+const _f32 = zm._f32;
 const nan = zm.nan;
 const assertf = zm.assertf;
 
@@ -174,7 +177,7 @@ pub fn measureNormalizer(owned: Allocator, fleet: *track.Fleet) !Normalizer {
     defer moments.deinit(owned);
     for (0..fleet.options.envs) |env| {
         const written: u64 = fleet.replay.written[env];
-        const oldest: u64 = written -| @as(u64, @intCast(fleet.replay.capacity));
+        const oldest: u64 = written -| _u64(fleet.replay.capacity);
         var index: u64 = oldest;
         while (index < written) : (index += 1) {
             fleet.stateAt(env, index, &data, &state);
@@ -349,7 +352,7 @@ pub const LatentWorld = struct {
                 @memset(p.data, 0.0);
                 continue;
             }
-            const deviation: f32 = @sqrt(1.0 / float(fan)) * @as(f32, if (i == 6) 0.01 else 1.0);
+            const deviation: f32 = @sqrt(1.0 / _f32(fan)) * @as(f32, if (i == 6) 0.01 else 1.0);
             for (p.data) |*w| {
                 w.* = deviation * random.floatNorm(f32);
             }
@@ -378,7 +381,7 @@ pub const LatentWorld = struct {
             const term: Var = try g.mseLoss(z, self.targets[k]);
             total = if (total) |t| try g.add(t, term) else term;
         }
-        self.loss = try g.scale(total.?, 1.0 / float(options.steps));
+        self.loss = try g.scale(total.?, 1.0 / _f32(options.steps));
         self.adam = try gym.AdamSet.init(owned, &self.params);
         return self;
     }
@@ -530,7 +533,7 @@ fn poseError(a: []const f32, b: []const f32, bodies: usize) f32 {
         const dz: f32 = a[body * 3 + 2] - b[body * 3 + 2];
         total += @sqrt(dx * dx + dy * dy + dz * dz);
     }
-    return total / float(bodies);
+    return total / _f32(bodies);
 }
 
 pub fn measurePoseDrift(
@@ -585,13 +588,13 @@ pub fn measurePoseDrift(
             drift.persist[k] += poseError(raw_a, raw_b, bodies);
             // The first change, held.
             for (raw_b, start, change) |*o, s, c| {
-                o.* = s + c * float(k + 1);
+                o.* = s + c * _f32(k + 1);
             }
             model.norm.toRaw(raw_b, raw_b);
             drift.hold_first[k] += poseError(raw_a, raw_b, bodies);
         }
     }
-    const n: f32 = float(@max(drift.windows, 1));
+    const n: f32 = _f32(@max(drift.windows, 1));
     for (drift.learned, drift.persist, drift.hold_first) |*l, *p, *h| {
         l.* /= n;
         p.* /= n;
@@ -740,7 +743,7 @@ fn meanSquare(x: []const f32, y: []const f32) f32 {
     for (x, y) |u, v| {
         sum += (u - v) * (u - v);
     }
-    return sum / float(x.len);
+    return sum / _f32(x.len);
 }
 
 /// What `Learner.modelLoss` measures: the tracking loss inside the model, and the actions' size.
@@ -993,7 +996,7 @@ pub const Learner = struct {
                 @memset(p.data, 0.0);
                 continue;
             }
-            const deviation: f32 = @sqrt(1.0 / float(fan)) * @as(f32, if (i == 5) 0.01 else 1.0);
+            const deviation: f32 = @sqrt(1.0 / _f32(fan)) * @as(f32, if (i == 5) 0.01 else 1.0);
             for (p.data) |*w| {
                 w.* = deviation * random.floatNorm(f32);
             }
@@ -1118,7 +1121,7 @@ pub const Learner = struct {
             previous = raw;
             total = if (total) |t| try g.add(t, term) else term;
         }
-        self.loss = try g.scale(total.?, 1.0 / float(steps));
+        self.loss = try g.scale(total.?, 1.0 / _f32(steps));
         self.adam = try gym.AdamSet.init(owned, &self.params);
         return self;
     }
@@ -1435,7 +1438,7 @@ pub const Learner = struct {
         if (episode_step == 0) {
             return true;
         }
-        const oldest: u64 = replay.written[env] -| @as(u64, @intCast(replay.capacity));
+        const oldest: u64 = replay.written[env] -| _u64(replay.capacity);
         return first > 0 and first - 1 >= oldest;
     }
 
@@ -1528,7 +1531,7 @@ pub const Learner = struct {
         out: []f32,
     ) void {
         const clip: *const dance.Clip = fleet.clips[clip_index];
-        const at: u32 = @min(frame, @as(u32, @intCast(clip.frame_count - 1)));
+        const at: u32 = @min(frame, _u32(clip.frame_count - 1));
         fleet.referenceStateInto(clip, at, &self.ref_data, &self.reference);
         track.local(self.reference, fleet.root, self.raw);
         self.world.norm.toNormal(self.raw, out);
@@ -1666,12 +1669,12 @@ pub const Learner = struct {
                 for (z, goal) |x, y| {
                     squared += (x - y) * (x - y);
                 }
-                total += squared / float(f);
+                total += squared / _f32(f);
                 counted += 1;
             }
         }
-        const n: f32 = float(@max(counted, 1));
-        return .{ .loss = total / n, .action = magnitude / (n * float(self.actions)) };
+        const n: f32 = _f32(@max(counted, 1));
+        return .{ .loss = total / n, .action = magnitude / (n * _f32(self.actions)) };
     }
 
     /// The JUDGE's actor (plan F1) for the CPU learner: the policy's mean action - no exploration - for every
@@ -1828,7 +1831,7 @@ pub const Learner = struct {
             }
             out.compared_steps += steps;
         }
-        const count: f32 = float(@max(out.compared_steps, 1));
+        const count: f32 = _f32(@max(out.compared_steps, 1));
         out.real_zero /= count;
         out.real_policy /= count;
         out.model_zero /= count;
@@ -1860,7 +1863,7 @@ pub const Learner = struct {
         if (judge_fleet.failed == 0) {
             return null;
         }
-        return float(steps * judge_fleet.options.envs) / float(judge_fleet.failed) / 60.0;
+        return _f32(steps * judge_fleet.options.envs) / _f32(judge_fleet.failed) / 60.0;
     }
 };
 
@@ -2381,13 +2384,13 @@ fn expectGraphEqualsRows(variation: Variation) !void {
                 state_error += (@as(f64, x) - y) * (@as(f64, x) - y);
             }
         }
-        expected += state_error / float(batch * f);
-        expected += variation.w_disagree * gap_squared / float(batch * f);
+        expected += state_error / _f32(batch * f);
+        expected += variation.w_disagree * gap_squared / _f32(batch * f);
         if (deciding) {
-            expected += learner.options.w_action * action_size / float(batch * a);
+            expected += learner.options.w_action * action_size / _f32(batch * a);
         }
     }
-    expected /= float(steps);
+    expected /= _f32(steps);
     const graphs: f32 = try learner.trainPolicyOn(&windows);
     try expect(@abs(graphs - expected) <= 1.0e-5 * @max(1.0, @abs(expected)));
     // The forward pass's values are still on the graph (the update wrote only the weights). The two sum a layer in
@@ -2504,7 +2507,7 @@ test "robot_latent: A1 - at its starting zero the block is invisible: the same a
     blind.world.featuresAt(fleet, 0, 40, z[0..f]);
     blind.goalAt(0, 41, goal);
     for (applied, 0..) |*x, i| {
-        x.* = 0.8 * (float(i % 7) / 3.0 - 1.0);
+        x.* = 0.8 * (_f32(i % 7) / 3.0 - 1.0);
     }
     blind.policyRow(z[0..f], goal, applied, out_blind);
     seeing.policyRow(z[0..f], goal, applied, out_seeing);
@@ -2563,7 +2566,7 @@ test "robot_latent: A1 - a decision reads the action its slot is applying, and r
     const expected: []f32 = plants[starts.len * a ..][0 .. starts.len * a];
     const decided: []f32 = plants[2 * starts.len * a ..][0 .. starts.len * a];
     for (plant, 0..) |*p, i| {
-        p.* = 0.7 * (float(i % 5) / 2.0 - 1.0);
+        p.* = 0.7 * (_f32(i % 5) / 2.0 - 1.0);
     }
     const scratch: []f32 = try gpa.alloc(f32, 3 * a + starts.len * a);
     defer gpa.free(scratch);
@@ -2658,7 +2661,7 @@ test "robot_latent: A1 - cloning hands the policy the applied action too" {
         }
     }
     try expect(any_applied);
-    expected /= float(batch * a);
+    expected /= _f32(batch * a);
     const cloned: f32 = try learner.cloneStep(&steps);
     try expect(@abs(cloned - expected) <= 1.0e-5 * @max(1.0, @abs(expected)));
 }
@@ -2703,7 +2706,7 @@ test "robot_latent: what the replay says was applied before a record is what col
     for (0..capacity + 23) |iteration| {
         for (0..envs) |env| {
             const index: u64 = fleet.replay.written[env];
-            const ring_slot: usize = env * capacity + @as(usize, @intCast(index % capacity));
+            const ring_slot: usize = env * capacity + _usize(index % capacity);
             const into: []f32 = expected[ring_slot * a ..][0..a];
             if (fleet.steps[env] == 0) {
                 @memset(into, 0.0);
@@ -2718,7 +2721,7 @@ test "robot_latent: what the replay says was applied before a record is what col
         if (iteration == 0) {
             for (0..envs) |env| {
                 const index: u64 = fleet.replay.written[env] - 1;
-                const ring_slot: usize = env * capacity + @as(usize, @intCast(index % capacity));
+                const ring_slot: usize = env * capacity + _usize(index % capacity);
                 try expect(Learner.appliedBefore(fleet, env, index, told));
                 try expect(eql(f32, told, expected[ring_slot * a ..][0..a]));
             }
@@ -2731,7 +2734,7 @@ test "robot_latent: what the replay says was applied before a record is what col
     var unknown_env: usize = 0;
     for (0..envs) |env| {
         const written: u64 = fleet.replay.written[env];
-        const oldest: u64 = written -| @as(u64, @intCast(capacity));
+        const oldest: u64 = written -| _u64(capacity);
         var index: u64 = oldest;
         while (index < written) : (index += 1) {
             if (!Learner.appliedBefore(fleet, env, index, told)) {
@@ -2741,7 +2744,7 @@ test "robot_latent: what the replay says was applied before a record is what col
                 unknown_env = env;
                 continue;
             }
-            const ring_slot: usize = env * capacity + @as(usize, @intCast(index % capacity));
+            const ring_slot: usize = env * capacity + _usize(index % capacity);
             try expect(eql(f32, told, expected[ring_slot * a ..][0..a]));
             const opens_episode: bool = fleet.replay.episodeStepAt(env, index).? == 0;
             restarts += @intFromBool(opens_episode);

@@ -24,7 +24,7 @@ const proxy = @import("bunny_proxy");
 const Mat = zm.Mat;
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
-const float = zm.float;
+const _f32 = zm._f32;
 const identity = zm.identity;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
@@ -406,7 +406,7 @@ pub fn bakeCorner(
     // Frozen corner camera (the live halves orbit; the corner is a still).
     const cam_eye: Vec = vec(6.4, 4.6, 8.0);
     const cam_view: Mat = lookAtRh(cam_eye, vec(0, 1.0, 0), vec(0, 1, 0));
-    const cam_proj: Mat = zm.perspectiveFovRh(0.8, float(w) / float(h), 0.1, 100.0);
+    const cam_proj: Mat = zm.perspectiveFovRh(0.8, _f32(w) / _f32(h), 0.1, 100.0);
     const cam_vp: Mat = mulMat(cam_proj, cam_view);
 
     var outs: [proxy.vertex_count]shadow.depth_vs.Out = undefined;

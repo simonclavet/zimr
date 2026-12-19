@@ -9,7 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 const Vec2 = zm.Vec2;
@@ -50,8 +50,8 @@ fn buildCircleMask(gpa: Allocator, gl: *z.WgpuGl) !z.WgpuTexture {
     defer gpa.free(pixels);
     for (0..sz) |y| {
         for (0..sz) |x| {
-            const dx: f32 = float(x) - r;
-            const dy: f32 = float(y) - r;
+            const dx: f32 = _f32(x) - r;
+            const dy: f32 = _f32(y) - r;
             const inside: bool = (dx * dx + dy * dy) <= r * r;
             const idx: usize = (y * sz + x) * 4;
             pixels[idx + 0] = 255;
@@ -81,8 +81,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 }
 
 fn drawScene(f: *z.Frame, s: *State) void {
-    const pw: f32 = float(s.parrots.width);
-    const ph: f32 = float(s.parrots.height);
+    const pw: f32 = _f32(s.parrots.width);
+    const ph: f32 = _f32(s.parrots.height);
     f.gl.texture(.{ .x = 144, .y = 33, .width = pw, .height = ph }, s.parrots, .{ .tint = c.white });
     f.gl.text(.{ 154, 6 }, "Find the hidden bunnies!", .{ .size = 20, .color = c.black, .font = &s.font });
 }
@@ -103,7 +103,7 @@ fn drawMag(
     const x: f32 = (wx - m[0]) * zoom + half;
     const y: f32 = (wy - m[1]) * zoom + half;
     f.gl.texture(
-        .{ .x = x, .y = y, .width = float(tex.width) * zoom, .height = float(tex.height) * zoom },
+        .{ .x = x, .y = y, .width = _f32(tex.width) * zoom, .height = _f32(tex.height) * zoom },
         tex,
         .{ .tint = c.white },
     );

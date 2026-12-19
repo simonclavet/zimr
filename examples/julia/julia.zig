@@ -19,7 +19,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const shader_io = @import("julia_fs_io.zig");
 const trivial_vs_io = @import("trivial_vs_io.zig");
@@ -66,7 +66,7 @@ fn update(f: *z.Frame, s: *State) void {
     s.gpu_shader.pushUbo(f.gpu.queue, .{
         .center = .{ 0.0, 0.0 },
         .zoom = 1.0,
-        .resolution = .{ float(screen_w), float(screen_h) },
+        .resolution = .{ _f32(screen_w), _f32(screen_h) },
         .max_iter = 256,
         .julia_c = julia_c,
     });

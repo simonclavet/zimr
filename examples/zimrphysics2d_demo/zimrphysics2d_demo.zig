@@ -22,7 +22,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const builtin = @import("builtin");
 const ui = z.ui_real;
 const render = @import("render.zig");
@@ -35,6 +35,7 @@ const Rot2 = zm.Rot2;
 const Transform2 = zm.Transform2;
 const clamp = zm.clamp;
 const transformPoint2 = zm.transformPoint2;
+const _f32 = zm._f32;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -429,7 +430,7 @@ fn update(f: *z.Frame, s: *State) void {
                 }
             }
         }
-        s.perf_phys_ms += (@as(f32, @floatCast(z.wgpu.nowMs() - phys_t0)) - s.perf_phys_ms) * 0.15;
+        s.perf_phys_ms += (_f32(z.wgpu.nowMs() - phys_t0) - s.perf_phys_ms) * 0.15;
         s.perf_substeps = steps_run;
     }
 
@@ -443,7 +444,7 @@ fn update(f: *z.Frame, s: *State) void {
         .draw_contacts = s.draw_contacts,
     });
     phys.draw(&s.world, &dd) catch assertUnreachable(@src(), "OOM", .{});
-    s.perf_draw_ms += (@as(f32, @floatCast(z.wgpu.nowMs() - draw_t0)) - s.perf_draw_ms) * 0.15;
+    s.perf_draw_ms += (_f32(z.wgpu.nowMs() - draw_t0) - s.perf_draw_ms) * 0.15;
     s.perf_frame_ms += (f.time.delta_time * 1000.0 - s.perf_frame_ms) * 0.15;
 
     // Drag leash: a line from the grabbed point on the body to the pointer.
@@ -501,7 +502,7 @@ fn update(f: *z.Frame, s: *State) void {
                 if (startsWith(u8, name, "p2d.") == false) {
                     continue;
                 }
-                const mean_ms: f64 = st.total_ms / float64(st.count);
+                const mean_ms: f64 = st.total_ms / _f64(st.count);
                 u.text("  {s} {d:.1} ms", .{ name[4..], mean_ms });
             }
         }

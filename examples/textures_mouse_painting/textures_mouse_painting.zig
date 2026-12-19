@@ -7,7 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 
@@ -63,7 +63,7 @@ fn update(f: *z.Frame, s: *State) void {
     var over_palette: bool = false;
     var i: usize = 0;
     while (i < num_colors) : (i += 1) {
-        const sx: f32 = 10.0 + float(i) * (swatch + 6.0);
+        const sx: f32 = 10.0 + _f32(i) * (swatch + 6.0);
         if (mp[0] >= sx and mp[0] <= sx + swatch and mp[1] >= pal_top and mp[1] <= pal_top + swatch) {
             over_palette = true;
             if (z.isMouseButtonPressed(f.input, .left)) {
@@ -86,7 +86,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     i = 0;
     while (i < num_colors) : (i += 1) {
-        const sx: f32 = 10.0 + float(i) * (swatch + 6.0);
+        const sx: f32 = 10.0 + _f32(i) * (swatch + 6.0);
         f.gl.rect(.{ .x = sx, .y = pal_top, .width = swatch, .height = swatch }, .{ .color = palette[i] });
         if (i == s.selected) {
             f.gl.rect(

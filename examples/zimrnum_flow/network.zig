@@ -48,6 +48,10 @@ pub const grid_rows: u32 = exact.step_rows * exact.columns;
 /// most 4,096 grid rows (the plan's 4.8; the room a job's result keeps, kernels.zig), at least one step row.
 pub const most_chunk_rows: u32 = 4096;
 const fewest_chunk_rows: u32 = exact.columns;
+/// THE CPU's CHUNK (the plan's 9.9, D27): one step row. The twin reads a 4,096-row chunk in about the time of a step,
+/// so a job of the GPU's chunk carried one step; a step row's leaves the job its steps, and the grid comes back in 64
+/// jobs - a couple of seconds - instead of 4.
+pub const cpu_chunk_rows: u32 = fewest_chunk_rows;
 /// The most hidden layers the panel offers.
 pub const most_hidden_layers: u32 = 4;
 
@@ -207,9 +211,15 @@ pub const Trainer = struct {
     next_chunk: u32,
     chunk_inputs: []f32,
 
-    /// A fresh network for `settings` on `pipe`, its chunk as large as the kit's buffers allow.
-    pub fn init(gpa: Allocator, pipe: *Pipe, settings: Settings) !Trainer {
-        const chunk_rows: u32 = try fieldChunkRows(gpa, settings);
+    /// A fresh network for `settings` on `pipe`, its chunk as large as the kit's buffers allow, and no larger than
+    /// `most_rows` - `most_chunk_rows` on the GPU, `cpu_chunk_rows` in the CPU's job.
+    pub fn init(
+        gpa: Allocator,
+        pipe: *Pipe,
+        settings: Settings,
+        most_rows: u32,
+    ) !Trainer {
+        const chunk_rows: u32 = @min(try fieldChunkRows(gpa, settings), most_rows);
         var hidden_widths: [most_hidden_layers]u32 = undefined;
         const network: *Network = try Network.init(gpa, pipe, networkSpec(settings, chunk_rows, &hidden_widths));
         errdefer network.deinit();

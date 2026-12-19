@@ -33,6 +33,7 @@ const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const vec = zm.vec;
+const _usize = zm._usize;
 
 const mat_vs = z.deferred_shaders.gbuffer_vs;
 const mat_fs = z.terrain_shader;
@@ -160,7 +161,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const device: z.wgpu.DeviceHandle = f.gpu.device;
 
     // (map_dim-1)^2 quads * 2 tris * 3 verts - the fixed vertex budget.
-    const cap: usize = @as(usize, @intCast(map_dim - 1)) * @as(usize, @intCast(map_dim - 1)) * 6;
+    const cap: usize = _usize(map_dim - 1) * _usize(map_dim - 1) * 6;
     const scratch: []MeshVertex = try gpa.alloc(MeshVertex, cap);
     const vbo: z.wgpu.BufferHandle = z.wgpu.createBuffer(device, .{
         .size = cap * @sizeOf(MeshVertex),

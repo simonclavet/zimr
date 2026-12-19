@@ -1876,7 +1876,7 @@ pub fn readTimings(
         const first_tick: u64 = ticks[segment.first_mark];
         const last_tick: u64 = ticks[segment.last_mark];
         const elapsed_ticks: u64 = ticksBetween(first_tick, last_tick, read.valid_bits);
-        const microseconds: f64 = float64(elapsed_ticks) * read.tick_nanoseconds / 1000.0;
+        const microseconds: f64 = _f64(elapsed_ticks) * read.tick_nanoseconds / 1000.0;
         phase_microseconds[segment.phase] += microseconds;
         phase_segments[segment.phase] += 1;
         if (!wants_kernels) {
@@ -1938,7 +1938,7 @@ pub fn timingsSpanMicroseconds(reads: []const TimingsRead) f64 {
             ticks_after = @max(ticks_after, last_after_origin);
         }
     }
-    const span_ticks: f64 = float64(ticks_before) + float64(ticks_after);
+    const span_ticks: f64 = _f64(ticks_before) + _f64(ticks_after);
     return span_ticks * origin.tick_nanoseconds / 1000.0;
 }</code></pre></details>
 
@@ -2344,7 +2344,7 @@ pub fn force(c: k.Ctx(@This())) void {
                     // symmetric in i,kk), signed by `i &lt; kk` so it stays
                     // antisymmetric (momentum-conserving) but has NO axis bias.
                     const seed: u32 = (i +% kk) *% 2654435761;
-                    const ang: f32 = float(seed % 6283) * 0.001;
+                    const ang: f32 = _f32(seed % 6283) * 0.001;
                     const sgn: f32 = if (i &lt; kk) 1.0 else -1.0;
                     dir = .{ @cos(ang) * sgn, @sin(ang) * sgn };
                 }
@@ -2493,8 +2493,8 @@ pub fn applyAndFinalize(c: k.Ctx(@This())) void {
     // Hard clamp + per-axis jitter (different x/y bases -&gt; 2D scatter, not a
     // diagonal line). Position-only.
     const margin: f32 = 1.5;
-    const jx: f32 = float(i % 7) * 0.4;
-    const jy: f32 = float((i / 7) % 7) * 0.4;
+    const jx: f32 = _f32(i % 7) * 0.4;
+    const jy: f32 = _f32((i / 7) % 7) * 0.4;
     const lo_x: f32 = margin + jx;
     const hi_x: f32 = c.params.dom_w - margin - jx;
     const lo_y: f32 = margin + jy;

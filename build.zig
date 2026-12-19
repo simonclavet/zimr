@@ -245,7 +245,9 @@ pub const LintRule = enum {
     custom_degrad, // one spelling for degree/radian conversion
     no_std_timer, // std.time.Timer does not exist in the pinned std
     debug_print, // no std.debug.print in code that ships as wasm
-    float_from_int, // `@as(f32, @floatFromInt(x))` is `zm.float(x)`
+    float_from_int, // `@as(f32, @floatFromInt(x))` is `_f32(x)`
+    as_cast, // `@as(u32, @intCast(x))` is `_u32(x)`, `@as(f32, @floatCast(x))` is `_f32(x)`
+    renamed_zm, // a zm function used under its old name
     prefer_splat, // `@as(Vec, @splat(x))` is `splat(x)`
     shader_safe, // a SHADER-SAFE file stays compilable for the GPU
     scope_balance, // every begin{X} in a function has its end{X}
@@ -310,6 +312,8 @@ const zimr_lint_rules = [_]LintRule{
     .no_std_timer,
     .debug_print,
     .float_from_int,
+    .as_cast,
+    .renamed_zm,
     .prefer_splat,
     .shader_safe,
     .scope_balance,
@@ -5208,7 +5212,7 @@ fn addCompileCheck(b: *std.Build, steps: *StepRegistry, focus: []const u8) void 
     }
 }
 
-/// `@floatFromInt` to f64. The lint prefers `zm.float64`, but build.zig is the
+/// `@floatFromInt` to f64. The lint prefers `zm._f64`, but build.zig is the
 /// build SCRIPT - it has no `zm` module in scope and pulling zimrmath into the
 /// build graph to convert four integers would be a silly dependency.
 /// lint:off float-from-int: build.zig has no zm module (it builds the one that has it)

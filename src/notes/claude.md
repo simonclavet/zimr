@@ -575,6 +575,11 @@ every session - the cloud's included - journals in v8's section 10, never in `dy
 `nablamimic_plan.md`, whose journals end with a pointer there. v7 is `archive/robotgpu_plan_v7.md`, whole; v1 to v6
 beside it. Every other plan here, active or paused, resumes only when Simon names it.
 
+- `cast_helpers_plan.md` - **NUMERIC CONVERSIONS (Dec 19, on Simon's go): `_f32` `_f64` `_u8`..`_isize`, `convert`,
+  `trunci`.** DONE Dec 19, all four steps: zimrmath, the linter, the whole tree converted, and - on Simon's word -
+  `as-cast` and `renamed-zm` enforced, `float`/`float64`/`int` private stubs. The plan moves to `archive/` once
+  committed.
+
 - `examples/geno_lab/recipes/twelfth_night/README.md` - **THE 48-HOUR RUN (the twelfth night), READ Dec 18 with Simon**:
   the machine ended it at 34 hours (the lid, an update's restart, the GPU's power cap); its table of every run is the
   README's "Read" section, its conclusions are v8's section 2.1. Its policies and logs stay in
@@ -3966,10 +3971,16 @@ recursive, minus path-prefix carve-outs and a `deletion_skip` full-path list
 14. float→int: NEVER `@intFromFloat` (banned/deprecated). Type on the line already
     (typed decl, fn return, call arg, struct/array field) → bare builtin
     `@round(x)`/`@trunc(x)`/`@floor(x)`/`@ceil(x)` — it converts in one step. Type
-    NOT on the line → `zm.roundi(T,x)` / `zm.int(T,x)`(trunc) / `zm.floori` /
+    NOT on the line → `zm.roundi(T,x)` / `zm.trunci(T,x)` / `zm.floori` /
     `zm.ceili`. Never wrap or double-spell. Get this right the FIRST time — it's a
     30-second decision, not a build-fumble loop.
-    Likewise int→float: `zm.float(x)`, never `@as(f32, @floatFromInt(x))`.
+    Likewise every other numeric conversion whose type is NOT on the line: the zm
+    conversion named for it - `_f32(n)`, `_f64`, `_u8 _u32 _u64 _usize _i32 _i64 _isize`,
+    `zm.convert(T, x)` for a type parameter - never `@as(f32, @floatFromInt(n))` or
+    `@as(u32, @intCast(i))`. A float target takes the nearest value (from an int or a
+    float); an integer target keeps the value (`@intCast`, checked). The old spellings
+    `float`/`float64`/`int` are private stubs naming these; `renamed-zm --fix` moves code
+    written before (src/notes/cast_helpers_plan.md).
 15. Matrix compose order: to apply transform P then Q, use `zm.compose(P, Q)`
     (reads in application order) — NOT bare `mulMat`. `mulMat(a, b)` applies `b`
     FIRST then `a` (later transform on the LEFT); it's fine for the already-natural

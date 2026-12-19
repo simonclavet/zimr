@@ -16,7 +16,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const common = @import("example_common");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
@@ -87,7 +87,7 @@ fn drawView(f: *z.Frame, s: *State, width: f32, height: f32) void {
     var step: i32 = first_step;
     while (step <= last_step) : (step += 1) {
         const heading: i32 = step * 15;
-        const x: f32 = center_x + (float(heading) - s.yaw) * pixels_per_degree;
+        const x: f32 = center_x + (_f32(heading) - s.yaw) * pixels_per_degree;
         const name: ?[]const u8 = compassName(heading);
         const tick_height: f32 = if (name != null) 24 else 12;
         const tick: z.Rectangle = .{ .x = x - 1, .y = horizon_y - tick_height, .width = 2, .height = tick_height };
@@ -109,7 +109,7 @@ fn panelLine(
     label: []const u8,
     value: []const u8,
 ) void {
-    const y: f32 = 44 + float(row) * 24;
+    const y: f32 = 44 + _f32(row) * 24;
     f.gl.text(.{ 16, y }, label, .{ .size = 16, .color = dim_color, .font = &s.font });
     f.gl.text(.{ 250, y }, value, .{ .size = 16, .color = text_color, .font = &s.font });
 }

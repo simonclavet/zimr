@@ -43,6 +43,7 @@ const vec = zm.vec;
 const vec_zero = zm.vec_zero;
 const quat_identity = zm.quat_identity;
 const splat = zm.splat;
+const _u32 = zm._u32;
 const allocPrint = std.fmt.allocPrint;
 const ArrayList = std.ArrayList;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -213,7 +214,7 @@ pub const Scene = struct {
     /// caller that put a crate in the scene needs to find it again - to draw it, or to name
     /// it in a contact.
     pub fn freeBodyIndex(self: Scene, which: usize) u32 {
-        return self.bodyOffset(self.robots.len) + @as(u32, @intCast(which));
+        return self.bodyOffset(self.robots.len) + _u32(which);
     }
 };
 

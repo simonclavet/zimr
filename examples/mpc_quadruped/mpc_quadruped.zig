@@ -38,7 +38,7 @@ const Color = zm.Color;
 const Camera3D = zm.Camera3D;
 const clamp = zm.clamp;
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const identity = zm.identity;
 const translation = zm.translation;
 const scaling = zm.scaling;
@@ -246,7 +246,7 @@ fn controlTick(s: *State) void {
     // The contact set across the horizon. `offset` is the moment arm `r` in `r x f`, so it is
     // measured from where the trunk will BE at that knot, not from where it is now.
     for (0..horizon_knots) |knot| {
-        const phase_at_knot: f32 = s.gait_phase + s.gait.frequency * sim_timestep * float(knot);
+        const phase_at_knot: f32 = s.gait_phase + s.gait.frequency * sim_timestep * _f32(knot);
         var stance: mpc.Stance = .{ .foot = @splat(vec(0, 0, 0)), .active = @splat(false) };
         for (0..mpc.leg_count) |leg_index| {
             const leg: mpc.Leg = @fromBackingInt(@intCast(leg_index));
@@ -316,7 +316,7 @@ fn drawPanel(u: ui.Ui, s: *State, viewport_w: f32, viewport_h: f32) bool {
         for (s.foot_planted) |foot| {
             foot_centre += foot;
         }
-        foot_centre *= splat(1.0 / float(mpc.leg_count));
+        foot_centre *= splat(1.0 / _f32(mpc.leg_count));
         const offset: f32 = @sqrt(
             (s.trunk_state[mpc.pos_offset] - foot_centre[0]) *
                 (s.trunk_state[mpc.pos_offset] - foot_centre[0]) +

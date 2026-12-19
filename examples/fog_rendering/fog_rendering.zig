@@ -30,13 +30,14 @@ const Mat = zm.Mat;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const rotationY = zm.rotationY;
 const translation = zm.translation;
 const vec = zm.vec;
+const _usize = zm._usize;
 
 const fog_vs = z.deferred_shaders.gbuffer_vs; // REUSED - see the doc comment
 const fog_fs = z.fog_shader;
@@ -86,7 +87,7 @@ fn buildPlacements() [total_objects]Placement {
     // The fog ruler: identical toruses every 2 units - the eye reads the
     // density directly off how many survive.
     for (out[3..], 0..) |*p, i| {
-        const x: f32 = float(i) * 2.0 - 20.0;
+        const x: f32 = _f32(i) * 2.0 - 20.0;
         p.* = .{ .mesh = .torus, .center = .{ x, 0, 2 }, .spin_rate = 0, .base_color = .{ 0.8, 0.78, 0.72, 1 } };
     }
     return out;
@@ -132,7 +133,7 @@ fn uploadMesh(
             .normal = .{ mesh.normals[i * 3 + 0], mesh.normals[i * 3 + 1], mesh.normals[i * 3 + 2] },
         };
     }
-    const icount: usize = @as(usize, @intCast(mesh.triangleCount)) * 3;
+    const icount: usize = _usize(mesh.triangleCount) * 3;
     const indices: []u32 = try gpa.alloc(u32, icount);
     defer gpa.free(indices);
     if (mesh.indices != null) {

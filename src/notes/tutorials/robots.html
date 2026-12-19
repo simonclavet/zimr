@@ -6907,7 +6907,7 @@ fn runRobotgpuPolicyInputs(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -7482,7 +7482,7 @@ fn runRobotgpuRecordsIntoRing(
         on_device.stepDecision(physics_steps, clock);
     }
     const dispatches: u64 = dispatchesSoFar(&amp;on_device) - dispatches_before;
-    const dispatches_per_decision: f32 = float(dispatches) / float(decision_count);
+    const dispatches_per_decision: f32 = _f32(dispatches) / _f32(decision_count);
     // THE TWO BOOKS, array for array.
     const segments_alike: bool = eql(u32, device_books.segments, twin_books.segments);
     const steps_alike: bool = eql(?u32, device_books.episode_steps, twin_books.episode_steps);
@@ -7907,7 +7907,7 @@ pub fn recordMomentsFrom(
     out_moments: []robot.RecordMoment,
 ) void {
     for (out_moments, 0..) |*moment, moment_index| {
-        const world: u32 = first_world + @as(u32, @intCast(moment_index));
+        const world: u32 = first_world + _u32(moment_index);
         const flags_at: u32 = counters.episode_flags.at(world, 0);
         const episode_steps_at: u32 = counters.episode_steps.at(world, 0);
         const aftermath_steps_left_at: u32 = counters.aftermath_steps_left.at(world, 0);
@@ -8205,7 +8205,7 @@ pub fn actTrainerOnDevice(
             );
         }
         for (clips_during, 0..) |*clip, world_index| {
-            const world: u32 = first_world + @as(u32, @intCast(world_index));
+            const world: u32 = first_world + _u32(world_index);
             clip.* = world_integers[counters.world_clip.at(world, 0)];
         }
         recordMomentsFrom(sim.layout.world_u, first_world, world_integers, decisions_since_replan, moments);
@@ -8229,7 +8229,7 @@ pub fn actTrainerOnDevice(
         var model: ?z.robot_latent_kit.TrackingPlanner(M).RowsDecision = null;
         if (device_acting.model_characters_chosen) {
             for (trainer.slot_owners, model_clips, model_frames) |owner, *clip, *frame| {
-                const world: u32 = first_world + @as(u32, @intCast(owner.?));
+                const world: u32 = first_world + _u32(owner.?);
                 clip.* = world_integers[counters.world_clip.at(world, 0)];
                 frame.* = world_integers[counters.world_frame.at(world, 0)];
             }
@@ -8262,7 +8262,7 @@ pub fn actTrainerOnDevice(
                 if (!moment.labelled) {
                     continue;
                 }
-                const world: u32 = first_world + @as(u32, @intCast(env));
+                const world: u32 = first_world + _u32(env);
                 const plan_teaches: bool = if (planners) |planners_now|
                     planners_now.planning.planTeaches(world)
                 else
@@ -8581,7 +8581,7 @@ fn runRobotgpuGiving(
     for (choices, 0..) |*choice, at| {
         const world: usize = at / action_count;
         const number: usize = at % action_count;
-        const phase: f32 = 0.9 * float(number + 1) + 1.7 * float(world);
+        const phase: f32 = 0.9 * _f32(number + 1) + 1.7 * _f32(world);
         choice.* = 0.4 * @cos(phase);
     }
     // The two choices that are not finite: the third world's first offset, the sixth world's last stiffness.
@@ -8594,7 +8594,7 @@ fn runRobotgpuGiving(
         const world_choices: []const f32 = choices[choosing_world * action_count ..][0..action_count];
         twin.uploadWorldArray("chosen_actions", choosing_world, world_choices);
         // Its trouble, as a judgement left it: its bodies 4 w cm off.
-        const metres_off: f32 = 0.04 * float(choosing_world);
+        const metres_off: f32 = 0.04 * _f32(choosing_world);
         const trouble_error = [1]f32{metres_off * metres_off};
         twin.uploadWorldArray("trouble_errors", choosing_world, &amp;trouble_error);
     }
@@ -8796,7 +8796,7 @@ const ActingPolicy = struct {
                 later_layers_scale
             else
                 first_layer_scale;
-            number.* = scale * @sin(0.7 * float(index));
+            number.* = scale * @sin(0.7 * _f32(index));
         }
         pipe.upload(.params, params);
         return .{ .kit = kit, .rows = rows };
@@ -8889,7 +8889,7 @@ fn runRobotgpuActing(
     const spreads: []f32 = try gpa.alloc(f32, feature_count);
     defer gpa.free(spreads);
     for (means, spreads, 0..) |*mean, *spread, feature| {
-        const position: f32 = float(feature);
+        const position: f32 = _f32(feature);
         mean.* = 0.01 * position;
         spread.* = 0.5 + 0.001 * position;
     }
@@ -9244,14 +9244,14 @@ pub fn floor_contacts(invocation: u32) void {
             const axis: Vec = rotate(rotation, vec(0, 1, 0));
             const slots: [2]?robot.PlaneContact = robot.planeCapsule(plane, center, axis, size[1], size[0], margin);
             for (slots, 0..) |slot, index| {
-                storeFloorSlot(world, first_slot + @as(u32, @intCast(index)), up, slot);
+                storeFloorSlot(world, first_slot + _u32(index), up, slot);
             }
         },
         .box =&gt; {
             const half_extent: Vec = vec(size[0], size[1], size[2]);
             const slots: [4]?robot.PlaneContact = robot.planeBox(plane, center, rotation, half_extent, margin);
             for (slots, 0..) |slot, index| {
-                storeFloorSlot(world, first_slot + @as(u32, @intCast(index)), up, slot);
+                storeFloorSlot(world, first_slot + _u32(index), up, slot);
             }
         },
         .cylinder =&gt; {
@@ -9261,7 +9261,7 @@ pub fn floor_contacts(invocation: u32) void {
             const slots: [4]?robot.PlaneContact =
                 robot.planeCylinder(plane, center, axis, side, size[1], size[0], margin);
             for (slots, 0..) |slot, index| {
-                storeFloorSlot(world, first_slot + @as(u32, @intCast(index)), up, slot);
+                storeFloorSlot(world, first_slot + _u32(index), up, slot);
             }
         },
         else =&gt; {},
@@ -10268,7 +10268,7 @@ pub fn curriculum_round(invocation: u32) void {
             failure_sum += bins.bin_failure_rates.load(first_bin + bin);
         }
         // The mixture, summed in order: the sums a start's draw is read against.
-        const bins_in_clip: f32 = float(bin_count);
+        const bins_in_clip: f32 = _f32(bin_count);
         var running_sum: f32 = 0;
         bin = 0;
         while (bin &lt; bin_count) : (bin += 1) {
@@ -10804,12 +10804,12 @@ pub fn planActionAt(
     out_action: []f32,
 ) void {
     assertf(knot_count &gt;= 2, @src(), "planActionAt: a plan of {d} knots - a plan is a line", .{knot_count});
-    const last_knot: f32 = float(knot_count - 1);
+    const last_knot: f32 = _f32(knot_count - 1);
     const knot_position: f32 = decision * last_knot / horizon;
     const clamped_position: f32 = clamp(knot_position, 0, last_knot);
     const knot_at_or_before: u32 = @trunc(clamped_position);
     const lower_knot: u32 = @min(knot_at_or_before, knot_count - 2);
-    const share_of_upper: f32 = clamped_position - float(lower_knot);
+    const share_of_upper: f32 = clamped_position - _f32(lower_knot);
     for (out_action, 0..) |*action, number| {
         const at_lower: f32 = knots[lower_knot * action_count + number];
         const at_upper: f32 = knots[(lower_knot + 1) * action_count + number];
@@ -11043,10 +11043,10 @@ pub fn shiftedPlan(
     shift: f32,
     out_knots: []f32,
 ) void {
-    const knot_spacing: f32 = horizon / float(knot_count - 1);
+    const knot_spacing: f32 = horizon / _f32(knot_count - 1);
     var knot: u32 = 0;
     while (knot &lt; knot_count) : (knot += 1) {
-        const knot_time: f32 = float(knot) * knot_spacing;
+        const knot_time: f32 = _f32(knot) * knot_spacing;
         const time_in_previous: f32 = knot_time + shift;
         const knot_action: []f32 = out_knots[knot * action_count ..][0..action_count];
         planActionAt(previous, knot_count, action_count, horizon, time_in_previous, knot_action);
@@ -12297,8 +12297,8 @@ to lose.</p>
 pub fn dueAtShare(update_number: u64, share: f32) bool {
     assertf(update_number &gt; 0, @src(), "updates count from 1", .{});
     const share_wide: f64 = share;
-    const due_by_now: f64 = @floor(float64(update_number) * share_wide);
-    const due_before: f64 = @floor(float64(update_number - 1) * share_wide);
+    const due_by_now: f64 = @floor(_f64(update_number) * share_wide);
+    const due_before: f64 = @floor(_f64(update_number - 1) * share_wide);
     return due_by_now &gt; due_before;
 }</code></pre></details>
 <details class="src-fold" data-src="src/robot_track_resident.zig" data-decl="pub fn trainWorld("><summary><code>Resident.trainWorld</code></summary><pre><code class="zig">/// One world-model update on freshly drawn windows, in its own start slot. Its batch is of one kind: at the
@@ -12753,7 +12753,7 @@ geom is (section 59). Their cotangents go back the way they came: the contact po
 geom's pose; the frame's tangents, which a capsule turns to its axis, through that turn; the impedance through its
 slope. Each ends as a wrench on its body, summed up the tree by the same geometry pass as inverse dynamics' own.</p>
 
-<details class="src-fold" data-src="src/robot.zig" data-decl="fn turnedFrameBackward("><summary><code>turnedFrameBackward</code></summary><pre><code class="zig">/// A CONTACT FRAME TURNED TO AN AXIS, BACKWARDS (`contactFrame` with a hint, as a capsule's contacts take its axis):
+<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn turnedFrameBackward("><summary><code>turnedFrameBackward</code></summary><pre><code class="zig">/// A CONTACT FRAME TURNED TO AN AXIS, BACKWARDS (`contactFrame` with a hint, as a capsule's contacts take its axis):
 /// given the cotangents of the frame's two tangents, the torque that turning the axis's body reaches them with - the
 /// world-side turn omega moves the axis by omega x a, so the torque is a x a-bar:
 ///
@@ -12762,7 +12762,7 @@ slope. Each ends as a wrench on its body, summed up the tree by the same geometr
 ///                a-bar = across-bar - (n . across-bar) n; torque = a x a-bar
 ///
 /// The axis is a unit vector off the normal (`contactFrame` takes a hint of a squared length of at least 1/4).
-fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
+pub fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
     const first_tangent_bar: Vec = tangent_cotangents[0] + cross(tangent_cotangents[1], normal);
     const across: Vec = axis - splat(dot3(normal, axis)) * normal;
     const across_length: f32 = length3(across);
@@ -12930,7 +12930,7 @@ pub fn windowBackward(
     var decision: usize = decision_count;
     while (decision &gt; 0) {
         decision -= 1;
-        const weight: f32 = pow(discount, float(decision));
+        const weight: f32 = pow(discount, _f32(decision));
         const tracking_positions: []const f32 = end_positions[decision * dof_count ..][0..dof_count];
         const tracking_velocities: []const f32 = end_velocities[decision * dof_count ..][0..dof_count];
         for (scratch.end_positions, tracking_positions) |*bar, gradient| {

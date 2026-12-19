@@ -59,7 +59,8 @@ const quatFromAxisAngle = zm.quatFromAxisAngle;
 const length3 = zm.length3;
 const atan2Rad = zm.atan2Rad;
 const pi = zm.pi;
-const float = zm.float;
+const _f32 = zm._f32;
+const _usize = zm._usize;
 const allocPrint = std.fmt.allocPrint;
 const readInt = std.mem.readInt;
 const sliceAsBytes = std.mem.sliceAsBytes;
@@ -459,7 +460,7 @@ pub fn main(init: std.process.Init) !void {
     for (take_names, 0..) |name, t| {
         // The recorded copy is range 2t; 2t + 1 is its mirror.
         const first: usize = @intCast(db.starts[2 * t]);
-        const available: usize = @as(usize, @intCast(db.stops[2 * t])) - first;
+        const available: usize = _usize(db.stops[2 * t]) - first;
         const wanted: usize = @trunc(seconds * frames_per_second);
         const frames: usize = @min(available, wanted);
 
@@ -504,7 +505,7 @@ pub fn main(init: std.process.Init) !void {
         try say(io, gpa, "{s}: {d} frames ({d:.1} s), {d} KB, worst joint round trip {d:.5} cm\n", .{
             path,
             frames,
-            float(frames) / frames_per_second,
+            _f32(frames) / frames_per_second,
             text.len / 1024,
             worst,
         });

@@ -41,7 +41,7 @@ const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
 const Quat = zm.Quat;
 const Vec = zm.Vec;
 const dot3 = zm.dot3;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
 const isNan = zm.isNan;
@@ -347,12 +347,12 @@ test "robot_dynaflow: the condition - the sites by hand, a dropped site zero, th
     const draw_count: f64 = @floatFromInt(draws);
     const none_share_expected: f64 = 0.1 + 0.9 / 64.0;
     const none_bound: f64 = 4.0 * @sqrt(none_share_expected * (1.0 - none_share_expected) / draw_count);
-    const none_share: f64 = float64(none_given) / draw_count;
+    const none_share: f64 = _f64(none_given) / draw_count;
     try expect(@abs(none_share - none_share_expected) < none_bound);
     const site_share_expected: f64 = 0.9 * 0.5;
     const site_bound: f64 = 4.0 * @sqrt(site_share_expected * (1.0 - site_share_expected) / draw_count);
     for (given_counts) |count| {
-        const site_share: f64 = float64(count) / draw_count;
+        const site_share: f64 = _f64(count) / draw_count;
         try expect(@abs(site_share - site_share_expected) < site_bound);
     }
     report.print("\n  DF6: the worst gap by hand {e:.2}; no site given in {d:.4} of the masks (expected {d:.4})\n", .{
@@ -457,7 +457,7 @@ test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal a
             neighbours_products += first * neighbour;
         }
     }
-    const pairs: f64 = float64(characters) * float64(chunk_width);
+    const pairs: f64 = _f64(characters) * _f64(chunk_width);
     const mean: f64 = sum / (2 * pairs);
     const variance: f64 = sum_squares / (2 * pairs) - mean * mean;
     try expect(@abs(mean) < 4 / @sqrt(2 * pairs));
@@ -1329,7 +1329,7 @@ test "robot_dynaflow_learner: the chunk policy stepped as N4a's - Muon on its hi
         }
     }
     const wide_rate: f64 = rate;
-    const muon_scale: f64 = wide_rate * 0.2 * @sqrt(float64(hidden)) * @sqrt(float64(rows));
+    const muon_scale: f64 = wide_rate * 0.2 * @sqrt(_f64(hidden)) * @sqrt(_f64(rows));
     const muon_length: f64 = @sqrt(squared_moves[1]) / muon_scale;
     report.print("\n  N4a's step: the rate's own move in {d} of {d} first-layer weights, {d} of {d} hidden, " ++
         "{d} of {d} head; the hidden matrix's step {d:.3} of the rate x 0.2 sqrt(16) x sqrt(8)", .{
@@ -1836,20 +1836,22 @@ test "robot_dynaflow_learner: the critic at the window's end - fresh, the window
     try expect(target_gaps[1] > 100.0 * @max(target_gaps[0], 1.0e-6));
 }
 
-test "robot_dynaflow_learner: commanded by pose - each episode begins from its start pose's command (5.3a)" {
-    // DF4's learner on a fleet commanded by pose (`track.CommandForm.pose`: the student's form, its servo's targets on
-    // no reference, as the generative regime needs), its episodes three decisions long, so that each character begins
-    // a second episode inside the six-decision window. An episode begins from the action the fleet began it with
-    // (`Fleet.startEpisodeAt`): its start pose's command - not zero, the middle of every joint's range, a pose no
-    // start is in - and its limbs' stiffnesses at zero. The window's first decision gave, before its choice, the
-    // commands of the poses the characters stood in - made here apart from the learner (`rbt.poseCommandsOf`); the
-    // decision after each restart gave a command too, not zeros; the round walks back with every gradient finite.
+/// DF4's learner on a fleet commanded by pose in form `command` (`track.CommandForm.pose` or `.own_pose`: the student's
+/// form, its servo's targets on no reference, as the generative regime needs), its episodes three decisions long, so
+/// that each character begins a second episode inside the six-decision window. An episode's first choice is blended
+/// into the action before the fleet began it with (`Fleet.actionBefore`): commanded from the ranges' middle, its start
+/// pose's command - not zero, the middle of every joint's range, a pose no start is in; commanded from the body's own
+/// pose, zero - a move of nothing, which holds the pose it starts in - and its limbs' stiffnesses at zero in both. The
+/// window's first decision gave, before its choice, the commands of the poses the characters stood in - made here apart
+/// from the learner (`rbt.poseCommandsOf`) - or zeros from the own pose; the decision after each restart gave a command
+/// too, not zeros - or zeros again from the own pose; the round walks back with every gradient finite.
+fn expectEpisodesBeginAsTheirFormSays(command: track.CommandForm) !void {
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .pose, 3)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), command, 3)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const fleet: *track.Fleet = learning.fleet;
@@ -1859,9 +1861,9 @@ test "robot_dynaflow_learner: commanded by pose - each episode begins from its s
     const joint_numbers: usize = rbt.actionSize(m);
     const start_commands: []f32 = try arena.alloc(f32, characters * joint_numbers);
     for (0..characters) |character| {
-        const command: []f32 = start_commands[character * joint_numbers ..][0..joint_numbers];
+        const pose_command: []f32 = start_commands[character * joint_numbers ..][0..joint_numbers];
         const pose: []const f32 = fleet.data[character].joint_positions;
-        rbt.poseCommandsOf(m, fleet.rotation_boxes, fleet.options.action_scale, pose, command);
+        rbt.poseCommandsOf(m, fleet.rotation_boxes, fleet.options.action_scale, pose, pose_command);
     }
     const Learner: type = learner.Learner(zn_mlp);
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
@@ -1869,7 +1871,8 @@ test "robot_dynaflow_learner: commanded by pose - each episode begins from its s
         try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
     defer own.deinit();
     const measures: learner.RoundMeasures = try own.learnRound();
-    report.print("\n  pose: T {d:.4}, {d} episodes ended, {d} chunks; gradients' median norm {d:.3}", .{
+    report.print("\n  {t}: T {d:.4}, {d} episodes ended, {d} chunks; gradients' median norm {d:.3}", .{
+        command,
         measures.mean_term,
         measures.ended,
         measures.chunks,
@@ -1877,20 +1880,36 @@ test "robot_dynaflow_learner: commanded by pose - each episode begins from its s
     });
     try expect(measures.ended == 2 * characters);
     try expect(measures.statistics.nonfinite == 0 and isFinite(measures.statistics.median_norm));
+    const starts_from_own_pose: bool = command == .own_pose;
     for (0..characters) |character| {
         const first: []const f32 = own.window.records[own.window.rowOf(0, character)].given_before;
-        const command: []const f32 = start_commands[character * joint_numbers ..][0..joint_numbers];
-        try expectEqualSlices(f32, command, first[0..joint_numbers]);
+        const start_command: []const f32 = start_commands[character * joint_numbers ..][0..joint_numbers];
         const after_restart: []const f32 = own.window.records[own.window.rowOf(3, character)].given_before;
         var largest_command: f32 = 0;
         for (after_restart[0..joint_numbers]) |number| {
             largest_command = @max(largest_command, @abs(number));
         }
-        try expect(largest_command > 0);
+        if (starts_from_own_pose) {
+            for (first[0..joint_numbers]) |number| {
+                try expect(number == 0);
+            }
+            try expect(largest_command == 0);
+        } else {
+            try expectEqualSlices(f32, start_command, first[0..joint_numbers]);
+            try expect(largest_command > 0);
+        }
         for (first[joint_numbers..width], after_restart[joint_numbers..width]) |first_stiffness, later_stiffness| {
             try expect(first_stiffness == 0 and later_stiffness == 0);
         }
     }
+}
+
+test "robot_dynaflow_learner: commanded by pose - each episode begins from its start pose's command (5.3a)" {
+    try expectEpisodesBeginAsTheirFormSays(.pose);
+}
+
+test "robot_dynaflow_learner: commanded from the body's own pose - each episode begins from a move of nothing (D21)" {
+    try expectEpisodesBeginAsTheirFormSays(.own_pose);
 }
 
 /// GENO ON THE DANCE FOR THE SAMPLER: one character 2 s into the dance's 5-15 s stretch, two physics steps a decision,

@@ -31,6 +31,7 @@
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
+const _u32 = zm._u32;
 const std = @import("std");
 const eql = std.mem.eql;
 const expect = std.testing.expect;
@@ -825,7 +826,7 @@ test "autoStorageBindGroupLayout emits storage buffer per Storage field" {
     const entries = comptime autoStorageBindGroupLayout(Schema);
     try expectEqual(@as(usize, 3), entries.len);
     for (entries, 0..) |e, i| {
-        try expectEqual(@as(u32, @intCast(i)), e.binding);
+        try expectEqual(_u32(i), e.binding);
         switch (e.resource) {
             .storage_buffer => |sb| try expect(!sb.read_only),
             else => return error.TestExpectedStorageBuffer,

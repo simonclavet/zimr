@@ -12,7 +12,7 @@ const zm = @import("zm");
 const sinTurns = zm.sinTurns;
 const Vec2 = zm.Vec2;
 
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const common = @import("example_common");
 const c = z.colors;
@@ -87,7 +87,7 @@ fn update(f: *z.Frame, state: *State) void {
     // Top up the stream while the scheduler wants data (~ one chunk/frame).
     if (state.enabled) {
         const freq: f32 = mouseToFreq(mp[1], h);
-        const phase_step_turns: f32 = freq / float(sample_rate);
+        const phase_step_turns: f32 = freq / _f32(sample_rate);
         var pushes: u8 = 0;
         while (z.streams.isProcessed(&state.audio.streams, state.stream) and pushes < 4) : (pushes += 1) {
             const samples = state.scratch.allocator().alloc(f32, frames_per_push * 2) catch return;

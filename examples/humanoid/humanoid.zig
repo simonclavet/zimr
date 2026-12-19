@@ -46,6 +46,7 @@ const Vec = zm.Vec;
 
 const vec = zm.vec;
 const Quat = zm.Quat;
+const _u32 = zm._u32;
 
 /// -- *** A CAPSULE'S SEGMENT RUNS ALONG LOCAL **Y** IN ZIMR, NOT Z --
 ///
@@ -69,7 +70,7 @@ const Color = zm.Color;
 const Mat = zm.Mat;
 const normalize3 = zm.normalize3;
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = z.ui;
 const Camera3D = zm.Camera3D;
 const mulMat = zm.mulMat;
@@ -121,7 +122,7 @@ const ball_col: Color = .{ .r = 220, .g = 110, .b = 70, .a = 255 };
 /// * A DEMO MUST NOT CONTAIN ANYTHING ACCELERATING TO INFINITY, however far offscreen. Resting
 /// on the floor costs the same nothing and stays finite.
 fn parkedBall(i: usize) Vec {
-    return vec(-3.0 - float(i) * 0.3, 0, ball_radius);
+    return vec(-3.0 - _f32(i) * 0.3, 0, ball_radius);
 }
 
 const bg: Color = .{ .r = 18, .g = 14, .b = 16, .a = 255 };
@@ -386,7 +387,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
                 continue;
             }
             for (0..model.joint_type[j].dofCount()) |k| {
-                const dof: u32 = model.joint_first_dof[j] + @as(u32, @intCast(k));
+                const dof: u32 = model.joint_first_dof[j] + _u32(k);
                 if (dof < model.dof_count) {
                     s.limb_dof[dof] = true;
                     // * OUT OF THE POSE SERVO. A joint cannot be held at an angle and commanded
@@ -1155,7 +1156,7 @@ fn shove(s: *State) void {
     const m: *const rbt.Model = &s.imported.model;
     // A random horizontal direction, so the recovery is not always the same sagittal lean.
     s.shove_seed = s.shove_seed *% 1664525 +% 1013904223;
-    const angle: f32 = float(s.shove_seed >> 8) * (2.0 * pi / 16777216.0);
+    const angle: f32 = _f32(s.shove_seed >> 8) * (2.0 * pi / 16777216.0);
     s.shove_dir = .{ @cos(angle), @sin(angle) };
     for (0..m.joint_count) |j| {
         if (m.joint_type[j] == .free) {

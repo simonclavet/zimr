@@ -16,7 +16,7 @@ const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Color = zm.Color;
 const ui = z.ui_real;
 const p3 = z.plot3d;
@@ -133,9 +133,9 @@ fn genTorus(
 ) void {
     var vi: usize = 0;
     for (0..rings) |ri| {
-        const a: f32 = 2.0 * pi * float(ri) / float(rings);
+        const a: f32 = 2.0 * pi * _f32(ri) / _f32(rings);
         for (0..sides) |si| {
-            const b: f32 = 2.0 * pi * float(si) / float(sides);
+            const b: f32 = 2.0 * pi * _f32(si) / _f32(sides);
             const rim: f32 = big_r + small_r * @cos(b);
             out_v[vi] = p3.point3(rim * @cos(a), rim * @sin(a), small_r * @sin(b));
             vi += 1;
@@ -171,7 +171,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     // f(x): a horizontal coiled spring (nine turns) along x.
     for (0..spring_n) |i| {
-        const t: f32 = float(i) / float(spring_n - 1);
+        const t: f32 = _f32(i) / _f32(spring_n - 1);
         const ang: f32 = t * 9.0 * 2.0 * pi;
         s.spring_x[i] = t;
         s.spring_y[i] = 0.30 * @sin(ang);
@@ -179,7 +179,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     }
     // g(x): a rising parabola sampled as markers.
     for (0..gx_n) |i| {
-        const t: f32 = float(i) / float(gx_n - 1);
+        const t: f32 = _f32(i) / _f32(gx_n - 1);
         s.gx_x[i] = t;
         s.gx_y[i] = 0;
         s.gx_z[i] = t * t;
@@ -189,8 +189,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     // and rising corners (domain chosen so the corners reach the next crest).
     for (0..grid_n) |j| {
         for (0..grid_n) |i| {
-            const fx: f32 = float(i) / float(grid_n - 1);
-            const fy: f32 = float(j) / float(grid_n - 1);
+            const fx: f32 = _f32(i) / _f32(grid_n - 1);
+            const fy: f32 = _f32(j) / _f32(grid_n - 1);
             const xv: f32 = -4.6 + 9.2 * fx;
             const yv: f32 = -4.6 + 9.2 * fy;
             const r: f32 = @sqrt(xv * xv + yv * yv);
@@ -205,7 +205,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const rnd: Random = prng.random();
     // Data 1: a noisy main-diagonal cloud.
     for (0..cloud1_n) |i| {
-        const t: f32 = float(i) / float(cloud1_n - 1);
+        const t: f32 = _f32(i) / _f32(cloud1_n - 1);
         s.c1x[i] = t + rnd.floatNorm(f32) * 0.05;
         s.c1y[i] = t + rnd.floatNorm(f32) * 0.05;
         s.c1z[i] = t + rnd.floatNorm(f32) * 0.05;
@@ -311,7 +311,7 @@ fn tabMarkers(s: *State) void {
         p3.setupAxes(s.ctx, "x", "y", "z", .{}, .{}, .{});
         p3.setupAxesLimits(s.ctx, -2, 2, -1.7, 1.7, -1, 1, .once);
         for (marker_kinds, 0..) |m, i| {
-            const yy: f32 = 1.2 - float(i) * 0.26;
+            const yy: f32 = 1.2 - _f32(i) * 0.26;
             const col: Color = marker_cols[i];
 
             const xl: [2]f32 = .{ -1.4, -0.8 };

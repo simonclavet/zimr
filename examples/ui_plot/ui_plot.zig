@@ -8,7 +8,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const ui = z.ui_real;
@@ -45,12 +45,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 }
 
 fn regen(s: *State) void {
-    const phase: f64 = float64(s.frame_count) * 0.03;
+    const phase: f64 = _f64(s.frame_count) * 0.03;
     const freq: f64 = s.freq;
     const amp: f64 = s.amp;
     var i: usize = 0;
     while (i < n_samples) : (i += 1) {
-        const t: f64 = float64(i) / @as(f64, n_samples - 1) * 10.0;
+        const t: f64 = _f64(i) / @as(f64, n_samples - 1) * 10.0;
         s.xs[i] = t;
         s.sine[i] = @sin(t * freq + phase) * amp;
         s.damp[i] = @exp(-t * 0.25) * @cos(t * 2.0 * freq + phase) * amp;

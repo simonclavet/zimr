@@ -14,7 +14,7 @@ const cosRad = zm.cosRad;
 const sinRad = zm.sinRad;
 const tau = zm.tau;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -61,7 +61,7 @@ fn update(f: *z.Frame, s: *State) void {
             const lo: f32 = w * 0.15;
             const hi: f32 = w * 0.85;
             const frac: f32 = clamp((mouse[0] - lo) / (hi - lo), 0.0, 1.0);
-            s.segments = 3.0 + frac * float(max_seg - 3);
+            s.segments = 3.0 + frac * _f32(max_seg - 3);
         }
     }
     if (z.isMouseButtonReleased(f.input, .left) and !s.dragged) {
@@ -77,12 +77,12 @@ fn update(f: *z.Frame, s: *State) void {
     const center: Vec2 = common.center(w, h);
     const out_r: f32 = @min(w, h) * 0.40;
     const in_r: f32 = out_r * 0.62;
-    const step: f32 = tau / float(n);
+    const step: f32 = tau / _f32(n);
 
     var pts: [2 * max_seg + 2]Vec2 = undefined;
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        const a1: f32 = float(i) * step + s.rotation;
+        const a1: f32 = _f32(i) * step + s.rotation;
         pts[i * 2] = .{ center[0] + cosRad(a1) * in_r, center[1] + sinRad(a1) * in_r };
         const a2: f32 = a1 + step * 0.5;
         pts[i * 2 + 1] = .{ center[0] + cosRad(a2) * out_r, center[1] + sinRad(a2) * out_r };
@@ -98,8 +98,8 @@ fn update(f: *z.Frame, s: *State) void {
         const b: Vec2 = pts[i * 2 + 1];
         const c: Vec2 = pts[i * 2 + 2];
         const d: Vec2 = pts[i * 2 + 3];
-        const hue1: f32 = @mod(float(i) / float(n) * 360.0 + s.hue_off, 360.0);
-        const hue2: f32 = @mod(hue1 + 180.0 / float(n), 360.0);
+        const hue1: f32 = @mod(_f32(i) / _f32(n) * 360.0 + s.hue_off, 360.0);
+        const hue2: f32 = @mod(hue1 + 180.0 / _f32(n), 360.0);
         f.gl.triangle(c, b, a, .{ .color = z.colorFromHSV(hue1, 0.85, 1.0) });
         f.gl.triangle(d, b, c, .{ .color = z.colorFromHSV(hue2, 0.85, 1.0) });
         if (s.outline) {

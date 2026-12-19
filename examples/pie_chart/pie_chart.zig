@@ -8,7 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
@@ -16,6 +16,7 @@ const Color = zm.Color;
 const atan2Rad = zm.atan2Rad;
 const radFromDeg = zm.radFromDeg;
 const degFromRad = zm.degFromRad;
+const _i32 = zm._i32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const n_slices: usize = 7;
@@ -57,7 +58,7 @@ fn update(f: *z.Frame, s: *State) void {
     var total: f32 = 0;
     var i: usize = 0;
     while (i < n_slices) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         values[i] = base_values[i] * (0.55 + 0.45 * @sin(s.time * 0.6 + fi * 1.3));
         total += values[i];
     }
@@ -90,12 +91,12 @@ fn update(f: *z.Frame, s: *State) void {
     var start_angle: f32 = 0;
     i = 0;
     while (i < n_slices) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const sweep: f32 = if (total > 0) values[i] / total * 360.0 else 0;
         const mid: f32 = start_angle + sweep * 0.5;
-        const hue: f32 = fi / float(n_slices) * 360.0;
+        const hue: f32 = fi / _f32(n_slices) * 360.0;
         const color: Color = z.colorFromHSV(hue, 0.75, 0.9);
-        const popped: bool = hovered == @as(i32, @intCast(i));
+        const popped: bool = hovered == _i32(i);
         const r: f32 = if (popped) radius + 18.0 else radius;
         f.gl.circleSector(center, r, radFromDeg(start_angle), radFromDeg(start_angle + sweep), 64, .{ .color = color });
 

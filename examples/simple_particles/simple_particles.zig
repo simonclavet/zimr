@@ -11,8 +11,9 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const pi = zm.pi;
+const _u8 = zm._u8;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
@@ -118,7 +119,7 @@ fn tickParticles(
                 }
             },
             .fire => {
-                p.pos[0] += p.vel[0] + @cos(float(s.frame_count) * 0.21);
+                p.pos[0] += p.vel[0] + @cos(_f32(s.frame_count) * 0.21);
                 p.vel[1] -= 0.05;
                 p.pos[1] += p.vel[1];
                 p.radius -= 0.15;
@@ -144,7 +145,7 @@ fn update(f: *z.Frame, s: *State) void {
     s.frame_count += 1;
     const w: f32 = f.window.widthf();
     const h: f32 = f.window.heightf();
-    const ptype: ParticleType = @fromBackingInt(@intCast(@as(u8, @intCast((s.frame_count / cycle_frames) % 3))));
+    const ptype: ParticleType = @fromBackingInt(@intCast(_u8((s.frame_count / cycle_frames) % 3)));
     const emitter: Vec2 = .{ w * 0.5, h * 0.5 };
 
     var e: usize = 0;

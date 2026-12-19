@@ -38,8 +38,8 @@ const quatToMat = zm.quatToMat;
 const identity = zm.identity;
 const zUpToYUp = zm.zUpToYUp;
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const clamp = zm.clamp;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -311,10 +311,10 @@ fn update(f: *z.Frame, s: *State) void {
     s.window_frames += 1;
     if (s.window_time >= 1.0) {
         s.samples_per_second = if (s.total_train_ms > 0)
-            @floatCast(float64(s.total_steps) / (s.total_train_ms / 1000.0))
+            @floatCast(_f64(s.total_steps) / (s.total_train_ms / 1000.0))
         else
             0;
-        s.fps = float(s.window_frames) / s.window_time;
+        s.fps = _f32(s.window_frames) / s.window_time;
         s.window_time = 0;
         s.window_steps = 0;
         s.window_frames = 0;

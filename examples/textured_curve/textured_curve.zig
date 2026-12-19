@@ -17,7 +17,7 @@ const common = @import("example_common");
 
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const length = zm.length;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -85,14 +85,14 @@ fn buildRoad(gpa: Allocator) !z.Image {
     defer z.unloadImage(gpa, img);
     const px: [*]Color = @ptrCast(@alignCast(img.data.?));
 
-    const wf: f32 = float(tex_w);
-    const hf: f32 = float(tex_h);
+    const wf: f32 = _f32(tex_w);
+    const hf: f32 = _f32(tex_h);
     var y: i32 = 0;
     while (y < tex_h) : (y += 1) {
-        const vy: f32 = float(y) / hf;
+        const vy: f32 = _f32(y) / hf;
         var x: i32 = 0;
         while (x < tex_w) : (x += 1) {
-            const ux: f32 = float(x) / wf;
+            const ux: f32 = _f32(x) / wf;
             const idx: usize = @intCast(y * tex_w + x);
             // asphalt with speckle
             const n: i32 = speckle(x, y) - 8;
@@ -153,8 +153,8 @@ fn emit(f: *z.Frame, u: f32, v: f32, p: Vec2) void {
 /// The hero: sweep the road texture along the cubic Bezier as a UV ribbon.
 fn drawTexturedCurve(f: *z.Frame, s: *State) void {
     const segs: i32 = if (s.segments < 2) 2 else s.segments;
-    const step: f32 = 1.0 / float(segs);
-    const road_h: f32 = float(tex_h);
+    const step: f32 = 1.0 / _f32(segs);
+    const road_h: f32 = _f32(tex_h);
 
     var previous: Vec2 = s.p_start;
     var previous_tangent: Vec2 = v2(0, 0);
@@ -167,7 +167,7 @@ fn drawTexturedCurve(f: *z.Frame, s: *State) void {
 
     var i: i32 = 1;
     while (i <= segs) : (i += 1) {
-        const t: f32 = step * float(i);
+        const t: f32 = step * _f32(i);
         const omt: f32 = 1.0 - t;
         const a: f32 = omt * omt * omt;
         const b: f32 = 3.0 * omt * omt * t;
@@ -323,7 +323,7 @@ fn update(f: *z.Frame, s: *State) void {
         var prev: Vec2 = s.p_start;
         var k: i32 = 1;
         while (k <= 32) : (k += 1) {
-            const t: f32 = float(k) / 32.0;
+            const t: f32 = _f32(k) / 32.0;
             const omt: f32 = 1.0 - t;
             const a: f32 = omt * omt * omt;
             const b: f32 = 3 * omt * omt * t;
@@ -351,7 +351,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // ---- widgets ----
     s.width = slider(f, wsx0, wsx1, sy, s.width, 2, 120, s.drag == drag_width);
-    const seg_f: f32 = slider(f, ssx0, ssx1, sy, float(s.segments), 2, 64, s.drag == drag_segs);
+    const seg_f: f32 = slider(f, ssx0, ssx1, sy, _f32(s.segments), 2, 64, s.drag == drag_segs);
     s.segments = @round(seg_f);
 
     // toggle box

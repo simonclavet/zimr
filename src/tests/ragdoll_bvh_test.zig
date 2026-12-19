@@ -43,7 +43,7 @@ const Vec = zm.Vec;
 const Quat = zm.Quat;
 const vec = zm.vec;
 const radFromDeg = zm.radFromDeg;
-const float = zm.float;
+const _f32 = zm._f32;
 const splat = zm.splat;
 const expect = std.testing.expect;
 const Io = std.Io;
@@ -223,7 +223,7 @@ test "retarget: a skeleton onto ITSELF reproduces the source pose exactly" {
     const src_local: []Quat = try gpa.alloc(Quat, n);
     defer gpa.free(src_local);
     for (0..n) |i| {
-        const t: f32 = float(i) * 0.137;
+        const t: f32 = _f32(i) * 0.137;
         src_local[i] = zm.quatFromAxisAngle(
             normalize3(vec(@sin(t) + 1.1, @cos(t * 1.7), @sin(t * 0.3) - 0.4)),
             0.2 + 0.15 * @sin(t * 2.1),

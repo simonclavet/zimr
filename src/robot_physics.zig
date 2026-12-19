@@ -55,7 +55,7 @@ const clamp = zm.clamp;
 const Quat = zm.Quat;
 const normalize3 = zm.normalize3;
 const splat = zm.splat;
-const float = zm.float;
+const _f32 = zm._f32;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const pi = zm.pi;
 const assertf = zm.assertf;
@@ -1797,7 +1797,7 @@ test "** Newton holds a stack that PGS drops" {
     for (0..box_count) |i| {
         boxes[i] = .{
             .name = names[i],
-            .pos = vec(0, 0.05 + float(i) * 0.1005, 0),
+            .pos = vec(0, 0.05 + _f32(i) * 0.1005, 0),
             .geoms = &.{.{
                 .shape = .{ .box = .{ .half_extent = splat(@as(f32, 0.05)) } },
                 .mass = 1.0,
@@ -1848,7 +1848,7 @@ test "** Newton holds a stack that PGS drops" {
     // testing chance. Two seconds is long enough for a solver that cannot hold it to have
     // dropped it - PGS puts the top box on the floor well inside that.
     for (0..box_count) |i| {
-        const want: f32 = 0.05 + float(i) * 0.1;
+        const want: f32 = 0.05 + _f32(i) * 0.1;
         try expectApproxEqAbs(want, data.body_positions[i + 1][1], 0.01);
     }
 

@@ -18,7 +18,7 @@ const bufPrint = std.fmt.bufPrint;
 const Allocator = std.mem.Allocator;
 const expect = std.testing.expect;
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const ui = @import("ui.zig");
 const plot = @import("plot.zig");
 const draw2d = @import("draw2d.zig");
@@ -451,8 +451,8 @@ pub const Subplots = struct {
     spacing: f32,
 
     pub fn cellAt(self: Subplots, r: usize, c: usize) Vec2 {
-        const x: f32 = self.base[0] + float(c) * (self.cell[0] + self.spacing);
-        const y: f32 = self.base[1] + float(r) * (self.cell[1] + self.spacing);
+        const x: f32 = self.base[0] + _f32(c) * (self.cell[0] + self.spacing);
+        const y: f32 = self.base[1] + _f32(r) * (self.cell[1] + self.spacing);
         self.u.setCursorPos(.{ x, y });
         return self.cell;
     }
@@ -469,8 +469,8 @@ pub fn beginSubplots(
     cols: usize,
     spacing: f32,
 ) Subplots {
-    const fc: f32 = float(@max(cols, 1));
-    const fr: f32 = float(@max(rows, 1));
+    const fc: f32 = _f32(@max(cols, 1));
+    const fr: f32 = _f32(@max(rows, 1));
     const cw: f32 = (total[0] - spacing * (fc - 1)) / fc;
     const ch: f32 = (total[1] - spacing * (fr - 1)) / fr;
     return .{

@@ -19,7 +19,7 @@ const host = @import("host.zig");
 /// Which path plays a page's sound and how far it has come, as page audio reports it (`page_audio.OutputStatus`) - the
 /// bridge's file, imported for the type alone: its exports are made only where it is the program's root.
 const AudioOutputStatus = @import("page_audio.zig").OutputStatus;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 
 // ============================================================================
 // SECTION - dom (was: src/dom.zig)
@@ -125,7 +125,7 @@ pub const dom = struct {
     /// host-testable core, with no dependency on the browser clock. Uses Howard
     /// Hinnant's civil-from-days algorithm for the calendar fields.
     pub fn fromEpochMillis(epoch_ms_utc: f64, offset_min: i32) DateTime {
-        const local_ms_f: f64 = epoch_ms_utc - float64(offset_min) * 60_000.0;
+        const local_ms_f: f64 = epoch_ms_utc - _f64(offset_min) * 60_000.0;
         const local_ms: i64 = @floor(local_ms_f);
         const ms_per_day: i64 = 86_400_000;
         const days: i64 = @divFloor(local_ms, ms_per_day);

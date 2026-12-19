@@ -46,6 +46,7 @@ const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
+const _i64 = zm._i64;
 const gallery_options = @import("gallery_options");
 const native_os = z.native_os;
 const ChildProgram = native_os.ChildProgram;
@@ -376,8 +377,8 @@ fn readKeys(f: *z.Frame, s: *State) bool {
     if (step != 0 and shown.len > 0) {
         const current_position: ?usize = if (s.selected) |selected| indexOfScalar(usize, shown, selected) else null;
         const next_position: usize = if (current_position) |position| step: {
-            const moved: i64 = @as(i64, @intCast(position)) + step;
-            break :step @intCast(clamp(moved, 0, @as(i64, @intCast(shown.len - 1))));
+            const moved: i64 = _i64(position) + step;
+            break :step @intCast(clamp(moved, 0, _i64(shown.len - 1)));
         } else 0;
         s.selected = shown[next_position];
     }

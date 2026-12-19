@@ -32,14 +32,15 @@ const Io = std.Io;
 const Random = std.Random;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const clamp = zm.clamp;
 const nan = zm.nan;
 const inf = zm.inf;
 const pi = zm.pi;
 const Vec = zm.Vec;
 const pow = zm.pow;
+const _u32 = zm._u32;
 const Layer = gym.Layer;
 const AdamSet = gym.AdamSet;
 
@@ -105,11 +106,11 @@ test "gpu learn: G1 - zn_mlp's kernels train a two-layer net exactly as zimrnum'
     pipe.element_count = M.config.max;
     const w1_off: u32 = 0;
     const w2_off: u32 = @intCast(n_in * hidden + hidden);
-    const param_count: u32 = w2_off + @as(u32, @intCast(hidden + 1));
+    const param_count: u32 = w2_off + _u32(hidden + 1);
     const x_off: u32 = 0;
     const t_off: u32 = @intCast(rows * n_in);
-    const h_off: u32 = t_off + @as(u32, @intCast(rows));
-    const y_off: u32 = h_off + @as(u32, @intCast(rows * hidden));
+    const h_off: u32 = t_off + _u32(rows);
+    const y_off: u32 = h_off + _u32(rows * hidden);
     const dy_off: u32 = 0;
     const dh_off: u32 = @intCast(rows);
     const par: []f32 = try arena.alloc(f32, param_count);
@@ -399,7 +400,7 @@ test "gpu learn: GPU PPO (on the kit's CPU twin) learns the cartpole hold" {
         }
         _ = ppo.syncWeights();
         if (iteration % 5 == 4) {
-            const mean_length: f32 = if (finished > 0) float(finished_steps) / float(finished) else 500.0;
+            const mean_length: f32 = if (finished > 0) _f32(finished_steps) / _f32(finished) else 500.0;
             report.print("    iteration {d:>2} ({d:>5} samples): {d:>3} " ++
                 "episodes finished, mean length {d:>6.1}\n", .{
                 iteration + 1, (iteration + 1) * samples, finished, mean_length,
@@ -652,7 +653,7 @@ fn stCartpole(fused: bool) !void {
             }
         }
     }
-    const ms: f64 = float64(train_ns) / 1.0e6 / float64(@max(trained, 1));
+    const ms: f64 = _f64(train_ns) / 1.0e6 / _f64(@max(trained, 1));
     report.print("    the kit's CPU twin: {d:.2} ms an iteration " ++
         "(world step + policy step, batch 32, windows 8/32)\n", .{ms});
     try expect(final_eval > baseline * 4.0);
@@ -774,9 +775,9 @@ test "gpu learn: a PPO actor's policy file acts as PPO acts, bit for bit - norma
     var observation_means: [n_obs]f64 = undefined;
     var observation_squared_deviation_sums: [n_obs]f64 = undefined;
     for (&observation_means, &observation_squared_deviation_sums, 0..) |*mean, *m2, input_index| {
-        const spread: f64 = 0.5 + 0.2 * float64(input_index);
-        mean.* = 0.3 * float64(input_index) - 1.0;
-        m2.* = spread * spread * float64(observations_seen);
+        const spread: f64 = 0.5 + 0.2 * _f64(input_index);
+        mean.* = 0.3 * _f64(input_index) - 1.0;
+        m2.* = spread * spread * _f64(observations_seen);
     }
     // PPO's own clamps: its normaliser's, and the controller's range.
     const observation_clamp: f64 = (ppo_track.Options{}).observation_clamp;
@@ -785,7 +786,7 @@ test "gpu learn: a PPO actor's policy file acts as PPO acts, bit for bit - norma
     const ppo_normalizer: zrl.ObsNormalizer = .{
         .mean = &observation_means,
         .m2 = &observation_squared_deviation_sums,
-        .count = float64(observations_seen),
+        .count = _f64(observations_seen),
         .clip = observation_clamp,
     };
     var policy: lab.GenoPolicy = try lab.policyOfPpo(gpa, .{
@@ -1089,8 +1090,8 @@ test "gpu learn: the kit's normed layer forward is zimrnum's - norm and activati
             0,
         );
         for (normed.norm.gain.data, normed.norm.bias.data, 0..) |*gain, *norm_bias, feature| {
-            gain.* = 0.5 + 0.1 * float(feature);
-            norm_bias.* = 0.2 - 0.03 * float(feature);
+            gain.* = 0.5 + 0.1 * _f32(feature);
+            norm_bias.* = 0.2 - 0.03 * _f32(feature);
         }
         // -- zimrnum's graph: the layer, and its linear part alone (the pre-activations).
         var graph: zn.Graph(f32) = .init(arena);
@@ -1191,12 +1192,12 @@ test "gpu learn: the kit's normed layer backward is zimrnum's - every gradient, 
             0,
         );
         for (normed.norm.gain.data, normed.norm.bias.data, 0..) |*gain, *norm_bias, feature| {
-            gain.* = 0.5 + 0.1 * float(feature);
-            norm_bias.* = 0.2 - 0.03 * float(feature);
+            gain.* = 0.5 + 0.1 * _f32(feature);
+            norm_bias.* = 0.2 - 0.03 * _f32(feature);
         }
         const targets: []f32 = try arena.alloc(f32, rows * output_width);
         for (targets, 0..) |*target, index| {
-            target.* = if (ending == .simnorm) 0.125 + 0.05 * @cos(float(index)) else 0.3 * @sin(float(index));
+            target.* = if (ending == .simnorm) 0.125 + 0.05 * @cos(_f32(index)) else 0.3 * @sin(_f32(index));
         }
         // -- zimrnum's graph: the input a parameter too, so it has a gradient.
         var graph: zn.Graph(f32) = .init(arena);
@@ -1278,7 +1279,7 @@ test "gpu learn: the kit's normed layer backward is zimrnum's - every gradient, 
                 const error_value: f64 = output - target;
                 squared_error_sum += error_value * error_value;
             }
-            loss_at[side] = squared_error_sum / float64(targets.len);
+            loss_at[side] = squared_error_sum / _f64(targets.len);
         }
         const central_difference: f64 = (loss_at[0] - loss_at[1]) / (2.0 * difference_step);
         const kit_gradient: f64 = kit_gradients[moved_weight];
@@ -1305,7 +1306,7 @@ test "gpu learn: the kit's two-hot loss, gradient and decode are zimrnum's, bit 
     const rows: usize = targets.len;
     const logits_tensor: zn.Tensor(f32) = try .alloc(arena, &.{ rows, bins });
     for (logits_tensor.data, 0..) |*logit, index| {
-        logit.* = 2.0 * @sin(0.37 * float(index)) + 0.5 * @cos(0.11 * float(index));
+        logit.* = 2.0 * @sin(0.37 * _f32(index)) + 0.5 * @cos(0.11 * _f32(index));
     }
     // -- zimrnum: the dense two-hot targets, each row's loss, the batch's gradient, the decoded values.
     const target_tensor: zn.Tensor(f32) = try .alloc(arena, &.{ rows, bins });
@@ -1326,8 +1327,8 @@ test "gpu learn: the kit's two-hot loss, gradient and decode are zimrnum's, bit 
     // -- The kit: logits, then targets, then the losses and the values, in acts; the gradient in dacts.
     const logits_offset: u32 = 0;
     const targets_offset: u32 = @intCast(rows * bins);
-    const losses_offset: u32 = targets_offset + @as(u32, @intCast(rows));
-    const values_offset: u32 = losses_offset + @as(u32, @intCast(rows));
+    const losses_offset: u32 = targets_offset + _u32(rows);
+    const values_offset: u32 = losses_offset + _u32(rows);
     const acts: []f32 = try arena.alloc(f32, values_offset + rows);
     @memset(acts, 0);
     @memcpy(acts[logits_offset..][0 .. rows * bins], logits_tensor.data);
@@ -1344,7 +1345,7 @@ test "gpu learn: the kit's two-hot loss, gradient and decode are zimrnum's, bit 
         .twohot_low = scalar.low,
         .twohot_high = scalar.high,
         .twohot_axis = @backingInt(zn_mlp.TwoHotAxis.symlog),
-        .twohot_divisor = float(rows),
+        .twohot_divisor = _f32(rows),
     };
     var loss_params: zn_mlp.Params = two_hot;
     loss_params.y_off = losses_offset;
@@ -1387,10 +1388,10 @@ test "gpu learn: a two-hot target that is not a number stays in its row - its re
     const acts: []f32 = try arena.alloc(f32, rows * bins + 2 * rows);
     @memset(acts, 0);
     for (acts[0 .. rows * bins], 0..) |*logit, index| {
-        logit.* = @sin(0.21 * float(index));
+        logit.* = @sin(0.21 * _f32(index));
     }
     const targets_offset: u32 = @intCast(rows * bins);
-    const losses_offset: u32 = targets_offset + @as(u32, @intCast(rows));
+    const losses_offset: u32 = targets_offset + _u32(rows);
     @memcpy(acts[targets_offset..][0..rows], &targets);
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
     defer pipe.deinit();
@@ -1403,7 +1404,7 @@ test "gpu learn: a two-hot target that is not a number stays in its row - its re
         .t_off = targets_offset,
         .y_off = losses_offset,
         .dy_off = 0,
-        .twohot_divisor = float(rows),
+        .twohot_divisor = _f32(rows),
     };
     pipe.params = two_hot;
     pipe.run("twohot_fwd", @intCast(rows));
@@ -1460,11 +1461,11 @@ test "gpu learn: a whole Mlp on the kit is zimrnum's - its output, every paramet
         const mlp: zn.Mlp(f32) = try .init(arena, zn.Rng.init(@intCast(71 + network_seed)), spec);
         const input_values: []f32 = try arena.alloc(f32, rows * spec.input);
         for (input_values, 0..) |*value, index| {
-            value.* = 1.3 * @sin(0.61 * float(index) + float(network_seed));
+            value.* = 1.3 * @sin(0.61 * _f32(index) + _f32(network_seed));
         }
         const target_values: []f32 = try arena.alloc(f32, rows * spec.output);
         for (target_values, 0..) |*value, index| {
-            value.* = 0.2 * @cos(0.43 * float(index));
+            value.* = 0.2 * @cos(0.43 * _f32(index));
         }
         // -- zimrnum's graph: the input a parameter, so it has a gradient.
         var graph: zn.Graph(f32) = .init(arena);
@@ -1590,11 +1591,11 @@ test "gpu learn: the latent rollout on the kit is LatentRollout's - the consiste
     }
     const observations: []f32 = try arena.alloc(f32, (horizon + 1) * batch * observation_width);
     for (observations, 0..) |*value, index| {
-        value.* = 1.2 * @sin(0.37 * float(index));
+        value.* = 1.2 * @sin(0.37 * _f32(index));
     }
     const actions: []f32 = try arena.alloc(f32, horizon * batch * action_width);
     for (actions, 0..) |*value, index| {
-        value.* = 0.8 * @cos(0.53 * float(index));
+        value.* = 0.8 * @cos(0.53 * _f32(index));
     }
 
     // -- zimrrl's LatentRollout on zimrnum's graph.
@@ -1673,12 +1674,12 @@ test "gpu learn: the latent rollout on the kit is LatentRollout's - the consiste
                 const difference: f64 = prediction - encoded;
                 squared_error_sum += difference * difference;
             }
-            const mean_squared_error: f64 = squared_error_sum / float64(predicted.len);
-            kit_consistency += step_weight / float64(horizon) * mean_squared_error / float64(head_count);
+            const mean_squared_error: f64 = squared_error_sum / _f64(predicted.len);
+            kit_consistency += step_weight / _f64(horizon) * mean_squared_error / _f64(head_count);
             step_weight *= rho;
         }
     }
-    try expectApproxEqAbs(graph_consistency, @as(f32, @floatCast(kit_consistency)), 1e-6);
+    try expectApproxEqAbs(graph_consistency, _f32(kit_consistency), 1e-6);
     try expect(graph_consistency > 1e-4);
     // Every parameter's gradient: the encoder's tensors, then each head's, in the kit's params order.
     const bounds_in_order = [_][]const zn.Var{ encoder_bound, head_bounds[0], head_bounds[1] };
@@ -1834,9 +1835,9 @@ const WorldModelFixture = struct {
         fixture.planner_means = try arena.alloc(f32, horizon * window_count * action_width);
         fixture.planner_log_stds = try arena.alloc(f32, horizon * window_count * action_width);
         for (fixture.planner_means, fixture.planner_log_stds, 0..) |*planner_mean, *planner_log_std, index| {
-            planner_mean.* = 0.7 * @sin(0.9 * float(index));
+            planner_mean.* = 0.7 * @sin(0.9 * _f32(index));
             // A planner's spread, between its floor 0.05 and 1.
-            const spread: f32 = 0.05 + 0.95 * (0.5 + 0.5 * @cos(1.3 * float(index)));
+            const spread: f32 = 0.05 + 0.95 * (0.5 + 0.5 * @cos(1.3 * _f32(index)));
             planner_log_std.* = @log(spread);
         }
         // The value targets' noise, as `LatentValueTargets.compute` draws it: each stored row's own stream, indexed by
@@ -1851,17 +1852,17 @@ const WorldModelFixture = struct {
         }
         fixture.observations = try arena.alloc(f32, (horizon + 1) * window_count * observation_width);
         for (fixture.observations, 0..) |*value, index| {
-            value.* = 1.2 * @sin(0.37 * float(index));
+            value.* = 1.2 * @sin(0.37 * _f32(index));
         }
         fixture.actions = try arena.alloc(f32, horizon * window_count * action_width);
         for (fixture.actions, 0..) |*value, index| {
-            value.* = 0.8 * @cos(0.53 * float(index));
+            value.* = 0.8 * @cos(0.53 * _f32(index));
         }
         fixture.rewards = try arena.alloc(f32, horizon * window_count);
         fixture.value_targets = try arena.alloc(f32, horizon * window_count);
         for (fixture.rewards, fixture.value_targets, 0..) |*reward, *value_target, index| {
-            reward.* = 0.6 + 0.3 * @sin(float(index));
-            value_target.* = 12.0 + 5.0 * @cos(0.7 * float(index));
+            reward.* = 0.6 + 0.3 * @sin(_f32(index));
+            value_target.* = 12.0 + 5.0 * @cos(0.7 * _f32(index));
         }
         try fixture.buildGraph(arena, scalar);
         try fixture.buildKit(arena);
@@ -2064,27 +2065,27 @@ test "gpu learn: the world model's whole loss on the kit is WorldModelLoss's - i
                 const difference: f64 = prediction - encoded;
                 squared_error_sum += difference * difference;
             }
-            consistency_sum += step_weight / float64(horizon) * squared_error_sum / float64(predicted.len);
+            consistency_sum += step_weight / _f64(horizon) * squared_error_sum / _f64(predicted.len);
             const HeadApplication: type = WorldModelFixture.KitWorldModel.HeadApplication;
             const head_rewards: []const HeadApplication = world_model.reward_applications[head_index];
             const reward_losses_offset: u32 = head_rewards[step_index].row_losses_offset;
             for (kit_acts[reward_losses_offset..][0..window_count]) |row_loss| {
-                reward_sum += step_weight / float64(horizon) * row_loss / float64(window_count);
+                reward_sum += step_weight / _f64(horizon) * row_loss / _f64(window_count);
             }
             for (world_model.value_applications[head_index][step_index]) |value_at_step| {
                 for (kit_acts[value_at_step.row_losses_offset..][0..window_count]) |row_loss| {
-                    const value_heads: f64 = float64(WorldModelFixture.value_head_count);
-                    const value_share: f64 = step_weight / (float64(horizon) * value_heads);
-                    value_sum += value_share * row_loss / float64(window_count);
+                    const value_heads: f64 = _f64(WorldModelFixture.value_head_count);
+                    const value_share: f64 = step_weight / (_f64(horizon) * value_heads);
+                    value_sum += value_share * row_loss / _f64(window_count);
                 }
             }
             step_weight *= WorldModelFixture.rho;
         }
     }
-    const heads_divisor: f64 = float64(WorldModelFixture.dynamics_head_count);
+    const heads_divisor: f64 = _f64(WorldModelFixture.dynamics_head_count);
     const kit_total: f64 = 20 * consistency_sum / heads_divisor + 0.1 * reward_sum / heads_divisor +
         0.1 * value_sum / heads_divisor;
-    try expectApproxEqAbs(graph_total, @as(f32, @floatCast(kit_total)), 1e-5);
+    try expectApproxEqAbs(graph_total, _f32(kit_total), 1e-5);
     // Every trained parameter's gradient, in the kit's params order.
     var gradient_start: usize = 0;
     for (try fixture.trainedBounds(arena)) |bound| {
@@ -2212,14 +2213,14 @@ test "gpu learn: the policy's distillation on the kit is PolicyDistillationLoss'
     const row_count: usize = horizon * batch;
     const latents: []f32 = try arena.alloc(f32, row_count * latent_width);
     for (latents, 0..) |*value, index| {
-        value.* = 0.25 + 0.2 * @sin(0.41 * float(index));
+        value.* = 0.25 + 0.2 * @sin(0.41 * _f32(index));
     }
     const target_means: []f32 = try arena.alloc(f32, row_count * action_width);
     const target_log_stds: []f32 = try arena.alloc(f32, row_count * action_width);
     for (target_means, target_log_stds, 0..) |*target_mean, *target_log_std, index| {
-        target_mean.* = 0.7 * @sin(0.9 * float(index));
+        target_mean.* = 0.7 * @sin(0.9 * _f32(index));
         // A planner's spread, between its floor 0.05 and 1.
-        const spread: f32 = 0.05 + 0.95 * (0.5 + 0.5 * @cos(1.3 * float(index)));
+        const spread: f32 = 0.05 + 0.95 * (0.5 + 0.5 * @cos(1.3 * _f32(index)));
         target_log_std.* = @log(spread);
     }
 
@@ -2279,7 +2280,7 @@ test "gpu learn: the policy's distillation on the kit is PolicyDistillationLoss'
     @memcpy(acts[target_means_offset..][0..target_means.len], target_means);
     @memcpy(acts[target_log_stds_offset..][0..target_log_stds.len], target_log_stds);
     // Each row's weight as the loss makes it: rho^t, a running product, times 1 / (H x batch).
-    const row_share: f32 = 1.0 / float(row_count);
+    const row_share: f32 = 1.0 / _f32(row_count);
     var step_weight: f32 = 1;
     for (0..horizon) |step| {
         @memset(acts[weights_offset + step * batch ..][0..batch], step_weight * row_share);
@@ -2324,9 +2325,9 @@ test "gpu learn: the policy's distillation on the kit is PolicyDistillationLoss'
         const weight: f64 = acts[weights_offset + row];
         const divergence: f64 = kit_acts[divergences_offset + row];
         const entropy: f64 = kit_acts[entropies_offset + row];
-        kit_total += weight * (divergence / scale - entropy_coefficient * float64(action_width) * entropy);
+        kit_total += weight * (divergence / scale - entropy_coefficient * _f64(action_width) * entropy);
     }
-    try expectApproxEqRel(graph_total, @as(f32, @floatCast(kit_total)), 1e-5);
+    try expectApproxEqRel(graph_total, _f32(kit_total), 1e-5);
     var gradient_start: usize = 0;
     for (policy_bound) |parameter| {
         const graph_gradient: []const f32 = (try graph.gradOf(parameter)).data;
@@ -2705,8 +2706,8 @@ test "gpu learn: the world model's loss with finished windows on the kit is Worl
                 }
             }
             const mean_factor: f64 = kit_acts[rollout.meanFactorAt(step_index)];
-            const whole_batch_mean: f64 = squared_error_sum / float64(predicted.len);
-            consistency_sum += step_weight / float64(horizon) * whole_batch_mean * mean_factor;
+            const whole_batch_mean: f64 = squared_error_sum / _f64(predicted.len);
+            consistency_sum += step_weight / _f64(horizon) * whole_batch_mean * mean_factor;
             const HeadApplication: type = WorldModelFixture.KitWorldModel.HeadApplication;
             const head_rewards: []const HeadApplication = world_model.reward_applications[head_index];
             const reward_losses_offset: u32 = head_rewards[step_index].row_losses_offset;
@@ -2714,22 +2715,22 @@ test "gpu learn: the world model's loss with finished windows on the kit is Worl
                 if (window_counting == 0) {
                     try expectEqual(@as(f32, 0), row_loss);
                 }
-                reward_sum += step_weight / float64(horizon) * row_loss / float64(window_count);
+                reward_sum += step_weight / _f64(horizon) * row_loss / _f64(window_count);
             }
             for (world_model.value_applications[head_index][step_index]) |value_at_step| {
                 for (kit_acts[value_at_step.row_losses_offset..][0..window_count]) |row_loss| {
-                    const value_heads: f64 = float64(WorldModelFixture.value_head_count);
-                    const value_share: f64 = step_weight / (float64(horizon) * value_heads);
-                    value_sum += value_share * row_loss / float64(window_count);
+                    const value_heads: f64 = _f64(WorldModelFixture.value_head_count);
+                    const value_share: f64 = step_weight / (_f64(horizon) * value_heads);
+                    value_sum += value_share * row_loss / _f64(window_count);
                 }
             }
             step_weight *= WorldModelFixture.rho;
         }
     }
-    const heads_divisor: f64 = float64(WorldModelFixture.dynamics_head_count);
+    const heads_divisor: f64 = _f64(WorldModelFixture.dynamics_head_count);
     const kit_total: f64 = 20 * consistency_sum / heads_divisor + 0.1 * reward_sum / heads_divisor +
         0.1 * value_sum / heads_divisor;
-    try expectApproxEqAbs(graph_total, @as(f32, @floatCast(kit_total)), 1e-5);
+    try expectApproxEqAbs(graph_total, _f32(kit_total), 1e-5);
     var gradient_start: usize = 0;
     for (try fixture.trainedBounds(arena)) |bound| {
         for (bound) |parameter| {
@@ -2851,18 +2852,18 @@ test "gpu learn: one whole world-model update on the kit is the CPU agent's - sa
             var observation: [observation_width]f32 = undefined;
             var next_observation: [observation_width]f32 = undefined;
             for (&observation, &next_observation, 0..) |*value, *next_value, column| {
-                value.* = 0.6 * @sin(0.37 * float(global_step) + float(column));
-                next_value.* = 0.6 * @sin(0.37 * float(global_step + 1) + float(column));
+                value.* = 0.6 * @sin(0.37 * _f32(global_step) + _f32(column));
+                next_value.* = 0.6 * @sin(0.37 * _f32(global_step + 1) + _f32(column));
             }
             var action: [action_width]f32 = undefined;
             for (&action, 0..) |*value, column| {
-                value.* = 0.7 * @cos(0.53 * float(global_step) + float(column));
+                value.* = 0.7 * @cos(0.53 * _f32(global_step) + _f32(column));
             }
             const is_last_step: bool = step + 1 == episode_length;
             const stored_step: Tdmpc.Step = .{
                 .observation = &observation,
                 .action = &action,
-                .reward = 0.4 + 0.2 * @sin(float(global_step)),
+                .reward = 0.4 + 0.2 * @sin(_f32(global_step)),
                 .next_observation = &next_observation,
                 .terminated = false,
                 .truncated = is_last_step,
@@ -3058,11 +3059,11 @@ test "gpu learn: the planner's scores on the kit are LatentPlanScorer's - both o
     const row_count: usize = state_count * candidate_count;
     const observations: []f32 = try arena.alloc(f32, state_count * observation_width);
     for (observations, 0..) |*value, index| {
-        value.* = 0.8 * @sin(0.61 * float(index) + 0.2);
+        value.* = 0.8 * @sin(0.61 * _f32(index) + 0.2);
     }
     const actions: []f32 = try arena.alloc(f32, horizon * row_count * action_width);
     for (actions, 0..) |*value, index| {
-        value.* = 0.9 * @sin(1.27 * float(index) + 0.5);
+        value.* = 0.9 * @sin(1.27 * _f32(index) + 0.5);
     }
     const objectives = [_]zrl.PlanObjective{ .final, .mean_over_depths };
     for (objectives) |objective| {
@@ -3200,7 +3201,7 @@ test "gpu learn: the policy's plans on the kit are LatentPolicyPlans' - drawn, r
     const spread: zrl.TanhMeanGaussian(f32).Options = .{ .log_std_low = -2, .log_std_high = 1 };
     const observations: []f32 = try arena.alloc(f32, state_count * observation_width);
     for (observations, 0..) |*value, index| {
-        value.* = 0.8 * @sin(0.61 * float(index) + 0.2);
+        value.* = 0.8 * @sin(0.61 * _f32(index) + 0.2);
     }
     const plans_rng: zn.Rng = .init(221);
     // -- zimrrl's plans, over frozen handles of the fixture's networks.
@@ -3422,7 +3423,7 @@ test "gpu learn: one MPPI round on the kit is Mppi's - the sample, the elites (N
     // tie from the highest candidate down - and their weights.
     const elite_count: usize = mppi_options.elites;
     for (cpu_mppi.elite_candidates, kit_acts[kit_mppi.elites_offset..][0 .. state_count * elite_count]) |cpu, kit| {
-        try expectEqual(float(cpu), kit);
+        try expectEqual(_f32(cpu), kit);
     }
     try expectEqualSlices(usize, &.{ 6, 3, 2, 13 - 8, 12 - 8, 11 - 8 }, cpu_mppi.elite_candidates);
     for (cpu_mppi.elite_weights, kit_acts[kit_mppi.weights_offset..][0 .. state_count * elite_count]) |cpu, kit| {
@@ -3489,7 +3490,7 @@ fn expectKnotSearch(fine_steps: u32, knot_span: u32, horizon: u32) !void {
             if (past == 0) {
                 return at_knots[knot];
             }
-            const share: f32 = float(past) / float(geometry.span);
+            const share: f32 = _f32(past) / _f32(geometry.span);
             return at_knots[knot] + share * (at_knots[knot + 1] - at_knots[knot]);
         }
     };
@@ -3534,18 +3535,18 @@ fn expectKnotSearch(fine_steps: u32, knot_span: u32, horizon: u32) !void {
     const means: []f32 = try arena.alloc(f32, gaussian_floats);
     const spreads: []f32 = try arena.alloc(f32, gaussian_floats);
     for (means, spreads, 0..) |*mean, *spread, index| {
-        const at: f32 = float(index);
+        const at: f32 = _f32(index);
         mean.* = 0.6 * @sin(0.7 * at + 0.2);
         spread.* = 0.3 + 0.2 * @cos(1.3 * at);
     }
     const noise: []f32 = try arena.alloc(f32, candidate_rows * knots * action_width);
     for (noise, 0..) |*value, index| {
-        const at: f32 = float(index);
+        const at: f32 = _f32(index);
         value.* = 1.8 * @sin(2.1 * at + 0.5);
     }
     var scores: [16]f32 = undefined;
     for (&scores, 0..) |*score, row| {
-        const at: f32 = float(row);
+        const at: f32 = _f32(row);
         score.* = @cos(1.7 * at) + 0.01 * at;
     }
     const acts: []f32 = try arena.alloc(f32, layout.acts_floats);
@@ -3659,7 +3660,7 @@ fn expectKnotSearch(fine_steps: u32, knot_span: u32, horizon: u32) !void {
         for (0..action_width) |dimension_index| {
             const dimension: u32 = @intCast(dimension_index);
             for (old_curve, 0..) |*value, knot_index| {
-                value.* = refit_means[(state * knots + @as(u32, @intCast(knot_index))) * action_width + dimension];
+                value.* = refit_means[(state * knots + _u32(knot_index)) * action_width + dimension];
             }
             for (0..knots) |knot_index| {
                 const knot: u32 = @intCast(knot_index);
@@ -3806,7 +3807,7 @@ test "gpu learn: two decisions on the kit are the CPU actor's - cold then warm, 
         const first_steps = [_]bool{ is_first_decision, is_first_decision };
         const observations: []f32 = try arena.alloc(f32, state_count * observation_width);
         for (observations, 0..) |*value, index| {
-            value.* = 0.7 * @sin(0.53 * float(index) + float(decision_index));
+            value.* = 0.7 * @sin(0.53 * _f32(index) + _f32(decision_index));
         }
         // -- The CPU actor's decision.
         const decision: Tdmpc.Decision = .{
@@ -3836,7 +3837,7 @@ test "gpu learn: two decisions on the kit are the CPU actor's - cold then warm, 
         }
         for (0..state_count) |state| {
             const cpu_chosen: usize = actor.mppi.chosen_rows[state] - state * candidate_count;
-            try expectEqual(float(cpu_chosen), kit_acts[mppi.chosen_offset + state]);
+            try expectEqual(_f32(cpu_chosen), kit_acts[mppi.chosen_offset + state]);
         }
     }
 }
@@ -3959,22 +3960,22 @@ fn learnerTestReplay(arena: Allocator, row_layout: bmpc.Bmpc(f32).Row) !zrl.Sequ
             const observation: []f32 = try arena.alloc(f32, observation_width);
             const next_observation: []f32 = try arena.alloc(f32, observation_width);
             for (observation, next_observation, 0..) |*value, *next_value, column| {
-                value.* = 0.6 * @sin(0.37 * float(global_step) + float(column));
-                next_value.* = 0.6 * @sin(0.37 * float(global_step + 1) + float(column));
+                value.* = 0.6 * @sin(0.37 * _f32(global_step) + _f32(column));
+                next_value.* = 0.6 * @sin(0.37 * _f32(global_step + 1) + _f32(column));
             }
             const action: []f32 = try arena.alloc(f32, action_width);
             const target_means: []f32 = try arena.alloc(f32, action_width);
             const target_spreads: []f32 = try arena.alloc(f32, action_width);
             for (action, target_means, target_spreads, 0..) |*value, *mean, *spread, column| {
-                value.* = 0.7 * @cos(0.53 * float(global_step) + float(column));
-                mean.* = 0.5 * @sin(0.71 * float(global_step) + float(column));
-                spread.* = 0.05 + 0.6 * (0.5 + 0.5 * @cos(1.1 * float(global_step + column)));
+                value.* = 0.7 * @cos(0.53 * _f32(global_step) + _f32(column));
+                mean.* = 0.5 * @sin(0.71 * _f32(global_step) + _f32(column));
+                spread.* = 0.05 + 0.6 * (0.5 + 0.5 * @cos(1.1 * _f32(global_step + column)));
             }
             const is_last_step: bool = step + 1 == episode_length;
             const stored_step: Tdmpc.Step = .{
                 .observation = observation,
                 .action = action,
-                .reward = 0.4 + 0.2 * @sin(float(global_step)),
+                .reward = 0.4 + 0.2 * @sin(_f32(global_step)),
                 .next_observation = next_observation,
                 .terminated = false,
                 .truncated = is_last_step,
@@ -4189,8 +4190,8 @@ test "gpu learn: the failure barrier's gradient is its value's, by central diffe
     var goal: [rows * features]f64 = undefined;
     for (0..rows) |row| {
         for (0..features) |column| {
-            z[row * features + column] = 0.3 * @sin(float64(row * features + column));
-            goal[row * features + column] = 0.2 * @cos(float64(row * features + column));
+            z[row * features + column] = 0.3 * @sin(_f64(row * features + column));
+            goal[row * features + column] = 0.2 * @cos(_f64(row * features + column));
         }
         // The raw head heights: the reference at 1.5 m, the character the row's error below it.
         const reference_height: f64 = 1.5;
@@ -4245,7 +4246,7 @@ test "gpu learn: the failure barrier's gradient is its value's, by central diffe
     const gradients: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
     // Central differences of the host's value, weighted and shared over the rows as the kernel's.
     const difference_step: f64 = 1e-6;
-    const row_share: f64 = barrier.weight / float64(rows);
+    const row_share: f64 = barrier.weight / _f64(rows);
     for (0..rows) |row| {
         const row_goal: []const f64 = goal[row * features ..][0..features];
         for (0..features) |column| {
@@ -4311,8 +4312,8 @@ test "gpu learn: the critic's TD targets are each transition's cost plus the dis
     var states: [steps * features]f64 = undefined;
     var goals: [steps * features]f64 = undefined;
     for (0..steps * features) |index| {
-        states[index] = 0.4 * @sin(0.7 * float64(index) + 0.3);
-        goals[index] = 0.3 * @cos(0.5 * float64(index));
+        states[index] = 0.4 * @sin(0.7 * _f64(index) + 0.3);
+        goals[index] = 0.3 * @cos(0.5 * _f64(index));
         host_acts[source.states_at + index] = @floatCast(states[index]);
         host_acts[source.goals_at + index] = @floatCast(goals[index]);
     }
@@ -4340,7 +4341,7 @@ test "gpu learn: the critic's TD targets are each transition's cost plus the dis
         }
         const hinges: f64 =
             failureBarrierValue(next_state, next_goal, &means, &spreads, head_column, up_column, barrier);
-        const cost: f64 = square_sum / float64(features) + barrier.weight * hinges;
+        const cost: f64 = square_sum / _f64(features) + barrier.weight * hinges;
         try expectApproxEqAbs(cost, device_acts[critic.costs_at + transition], 1e-5);
         const target: f64 = cost + 0.9 * head_values_mean;
         try expectApproxEqAbs(target, device_acts[critic.targets_at + transition], 1e-4);
@@ -4425,8 +4426,8 @@ fn expectLambdaTargetsByHand(fit: LambdaFit) !void {
     var states: [steps * features]f64 = undefined;
     var goals: [steps * features]f64 = undefined;
     for (0..steps * features) |index| {
-        states[index] = 0.4 * @sin(0.7 * float64(index) + 0.3);
-        goals[index] = 0.3 * @cos(0.5 * float64(index));
+        states[index] = 0.4 * @sin(0.7 * _f64(index) + 0.3);
+        goals[index] = 0.3 * @cos(0.5 * _f64(index));
         host_acts[path_states_at + index] = @floatCast(states[index]);
         host_acts[source.goals_at + index] = @floatCast(goals[index]);
     }
@@ -4459,7 +4460,7 @@ fn expectLambdaTargetsByHand(fit: LambdaFit) !void {
         }
         const hinges: f64 =
             failureBarrierValue(next_state, next_goal, &means, &spreads, head_column, up_column, barrier);
-        const cost: f64 = square_sum / float64(features) + barrier.weight * hinges;
+        const cost: f64 = square_sum / _f64(features) + barrier.weight * hinges;
         try expectApproxEqAbs(cost, device_acts[critic.costs_at + transition], 1e-5);
         rollout_step.* = .{
             .reward = cost,
@@ -4538,8 +4539,8 @@ test "gpu learn: one update of the critic moves every head's prediction toward i
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..steps * features) |index| {
-        host_acts[source.states_at + index] = 0.4 * @sin(0.7 * float(index) + 0.3);
-        host_acts[source.goals_at + index] = 0.3 * @cos(0.5 * float(index));
+        host_acts[source.states_at + index] = 0.4 * @sin(0.7 * _f32(index) + 0.3);
+        host_acts[source.goals_at + index] = 0.3 * @cos(0.5 * _f32(index));
     }
     for (0..features) |column| {
         host_acts[source.norm_at + column] = 0;
@@ -4613,8 +4614,8 @@ test "gpu learn: the value tail's gradient is its value's, by central difference
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..rows * features) |index| {
-        host_acts[goals_at + index] = 0.3 * @cos(0.9 * float(index));
-        host_acts[states_at + index] = 0.5 * @sin(0.6 * float(index) + 0.2);
+        host_acts[goals_at + index] = 0.3 * @cos(0.9 * _f32(index));
+        host_acts[states_at + index] = 0.5 * @sin(0.6 * _f32(index) + 0.2);
     }
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
     defer pipe.deinit();
@@ -4626,7 +4627,7 @@ test "gpu learn: the value tail's gradient is its value's, by central difference
     pipe.upload(.acts, host_acts);
     var arbitrary_gradient: [rows * features]f32 = undefined;
     for (&arbitrary_gradient, 0..) |*value, index| {
-        value.* = 0.01 * float(index) - 0.05;
+        value.* = 0.01 * _f32(index) - 0.05;
     }
     const zero_dacts: []f32 = try arena.alloc(f32, layout.dacts_floats);
     @memset(zero_dacts, 0);
@@ -4642,7 +4643,7 @@ test "gpu learn: the value tail's gradient is its value's, by central difference
     for (critic.mlps) |mlp| {
         const tensors: []const zn.Tensor(f32) = (try mlp.params(arena)).tensors;
         for (tensors[tensors.len - 2].data, 0..) |*weight, index| {
-            weight.* = 0.4 * @sin(1.7 * float(index) + 0.5);
+            weight.* = 0.4 * @sin(1.7 * _f32(index) + 0.5);
         }
     }
     critic.writeParams(params);
@@ -4654,7 +4655,7 @@ test "gpu learn: the value tail's gradient is its value's, by central difference
     const tail_gradient: []const f32 = try arena.dupe(f32, dacts_after_tail[gradient_at..][0 .. rows * features]);
     // The tail's value at a set of states, by the kit's forward.
     const difference_step: f32 = 1e-2;
-    const weight_per_value: f32 = tail.weight / float(rows * 2);
+    const weight_per_value: f32 = tail.weight / _f32(rows * 2);
     var largest_gradient: f32 = 0;
     for (0..rows * features) |state_index| {
         var value_at_side: [2]f32 = undefined;
@@ -4686,7 +4687,7 @@ test "gpu learn: the value tail's gradient is its value's, by central difference
     const dacts_after_pessimism: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
     const pessimistic_rows: []const f32 = dacts_after_pessimism[gradient_at..][0 .. rows * features];
     const pessimistic_gradient: []const f32 = try arena.dupe(f32, pessimistic_rows);
-    const weight_per_row: f32 = tail.weight / float(rows);
+    const weight_per_row: f32 = tail.weight / _f32(rows);
     for (0..rows * features) |state_index| {
         var pessimistic_value_at_side: [2]f32 = undefined;
         for ([2]f32{ difference_step, -difference_step }, &pessimistic_value_at_side) |offset, *side_value| {
@@ -4742,15 +4743,15 @@ test "gpu learn: the flow on the kit is zimrrl's - the sampler's actions, the fl
     // The data: conditions, noise, actions, times and cost gradients.
     var conditions: [rows * condition_width]f32 = undefined;
     for (&conditions, 0..) |*value, index| {
-        value.* = 0.7 * @sin(0.9 * float(index) + 0.1);
+        value.* = 0.7 * @sin(0.9 * _f32(index) + 0.1);
     }
     var noise: [rows * action_width]f32 = undefined;
     var actions: [rows * action_width]f32 = undefined;
     var cost_gradients: [rows * action_width]f32 = undefined;
     for (&noise, &actions, &cost_gradients, 0..) |*noise_value, *action_value, *gradient_value, index| {
-        noise_value.* = 0.8 * @cos(1.3 * float(index));
-        action_value.* = 0.5 * @sin(0.4 * float(index) + 1.0);
-        gradient_value.* = 0.6 * @cos(0.7 * float(index) + 0.5);
+        noise_value.* = 0.8 * @cos(1.3 * _f32(index));
+        action_value.* = 0.5 * @sin(0.4 * _f32(index) + 1.0);
+        gradient_value.* = 0.6 * @cos(0.7 * _f32(index) + 0.5);
     }
     const times = [rows]f32{ 0.15, 0.5, 0.85 };
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
@@ -5425,13 +5426,13 @@ test "gpu learn: the world model's loss in its own units - its eight numbers aga
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..numbers) |index| {
-        const position: f32 = float(index);
+        const position: f32 = _f32(index);
         host_acts[predictions_at + index] = 0.8 * @sin(0.37 * position + 0.2);
         host_acts[recorded_at + index] = 0.6 * @cos(0.23 * position);
     }
     const weights: []f32 = host_acts[weights_at..][0..count];
     for (weights, 0..) |*weight, feature| {
-        weight.* = 0.5 + 0.25 * float(feature % 7);
+        weight.* = 0.5 + 0.25 * _f32(feature % 7);
     }
     const kinds: []f32 = host_acts[kinds_at..][0..count];
     latent_kit.writeFeatureKinds(.of(bodies), kinds);
@@ -5477,10 +5478,10 @@ test "gpu learn: the world model's loss in its own units - its eight numbers aga
     const expected_kind_features = [zn_mlp.world_loss_kinds]u32{ 9, 18, 9, 9, 3, 3 };
     try expectEqualSlices(u32, &expected_kind_features, &kind_features);
     var expected: [zn_mlp.stat_most_sums]f64 = undefined;
-    expected[0] = window_sum / float64(numbers);
-    expected[1] = last_step_sum / float64(rows * count);
+    expected[0] = window_sum / _f64(numbers);
+    expected[1] = last_step_sum / _f64(rows * count);
     for (0..zn_mlp.world_loss_kinds) |kind| {
-        expected[2 + kind] = kind_sums[kind] / float64(steps * rows * kind_features[kind]);
+        expected[2 + kind] = kind_sums[kind] / _f64(steps * rows * kind_features[kind]);
     }
     // f32 sums of a thousand terms against f64: a few parts in a million. And none trivial.
     for (expected, found) |want, got| {
@@ -5590,11 +5591,11 @@ test "gpu learn: the gate's errors weighed - by the loss weights, and with weigh
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..numbers) |index| {
-        host_acts[predictions_at + index] = 0.7 * @cos(0.6 * float(index) + 0.2);
-        host_acts[recorded_at + index] = 0.5 * @sin(1.1 * float(index) + 0.9);
+        host_acts[predictions_at + index] = 0.7 * @cos(0.6 * _f32(index) + 0.2);
+        host_acts[recorded_at + index] = 0.5 * @sin(1.1 * _f32(index) + 0.9);
     }
     for (0..rows * width) |index| {
-        host_acts[first_rows_at + index] = 0.6 * @sin(0.8 * float(index) + 0.4);
+        host_acts[first_rows_at + index] = 0.6 * @sin(0.8 * _f32(index) + 0.4);
     }
     const weights = [4]f32{ 0.5, 2.0, 1.25, 4.0 };
     @memset(host_acts[ones_at..][0..count], 1);
@@ -5614,7 +5615,7 @@ test "gpu learn: the gate's errors weighed - by the loss weights, and with weigh
             .t_off = recorded_at,
             .u_off = weighting.at,
             .stat_weights_on = weighting.on,
-            .stat_off = stats_at + 2 * @as(u32, @intCast(index)),
+            .stat_off = stats_at + 2 * _u32(index),
         };
         kit_mlp.runStatistic(zn_mlp, &pipe, "stat_mean_square_difference", world_error, partials);
         const no_change_error: zn_mlp.Params = .{
@@ -5626,7 +5627,7 @@ test "gpu learn: the gate's errors weighed - by the loss weights, and with weigh
             .t_off = recorded_at,
             .u_off = weighting.at,
             .stat_weights_on = weighting.on,
-            .stat_off = stats_at + 2 * @as(u32, @intCast(index)) + 1,
+            .stat_off = stats_at + 2 * _u32(index) + 1,
         };
         kit_mlp.runStatistic(zn_mlp, &pipe, "stat_no_change_error", no_change_error, partials);
     }
@@ -5650,8 +5651,8 @@ test "gpu learn: the gate's errors weighed - by the loss weights, and with weigh
             }
         }
     }
-    try expectApproxEqRel(world_sum / float(numbers), found[4], 1e-6);
-    try expectApproxEqRel(no_change_sum / float(numbers), found[5], 1e-6);
+    try expectApproxEqRel(world_sum / _f32(numbers), found[4], 1e-6);
+    try expectApproxEqRel(no_change_sum / _f32(numbers), found[5], 1e-6);
     // The weights move both: the weighed numbers are not the plain ones.
     try expect(found[4] != found[0] and found[5] != found[1]);
 }
@@ -5710,7 +5711,7 @@ test "gpu learn: a statistic in chunks - each chunk in order, then the chunks', 
     const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
     @memset(host_acts, 0);
     for (0..count) |index| {
-        const position: f32 = float(index);
+        const position: f32 = _f32(index);
         host_acts[first_at + index] = @sin(0.37 * position) + 0.001 * position;
         host_acts[second_at + index] = @cos(0.23 * position);
     }
@@ -5724,7 +5725,7 @@ test "gpu learn: a statistic in chunks - each chunk in order, then the chunks', 
         square.* = difference * difference;
         exact_sum += @as(f64, square.*);
     }
-    const exact_mean: f64 = exact_sum / float64(count);
+    const exact_mean: f64 = exact_sum / _f64(count);
     const rooms = [2]u32{ most_room, 2 };
     const chunk_lengths = [2]u32{ zn_mlp.stat_least_chunk, 2500 };
     for (rooms, chunk_lengths) |room, chunk_length| {
@@ -5743,7 +5744,7 @@ test "gpu learn: a statistic in chunks - each chunk in order, then the chunks', 
             }
             total += chunk_sum;
         }
-        try expectEqual(total / float(count), params[stat_at]);
+        try expectEqual(total / _f32(count), params[stat_at]);
         // f32 sums of a few thousand terms: the rounding a few parts in a million.
         const found: f64 = params[stat_at];
         try expectApproxEqRel(exact_mean, found, 1e-5);
@@ -5934,7 +5935,7 @@ test "gpu learn: teacher shares - every teacher's gradient at its share, whateve
         const acts_now: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
         const gradient_length: f64 = @sqrt(squares);
         const measured_length: f32 = acts_now[shares.factor_offset];
-        try expectApproxEqRel(@as(f32, @floatCast(gradient_length + 1e-30)), measured_length + 1e-30, 1e-5);
+        try expectApproxEqRel(_f32(gradient_length + 1e-30), measured_length + 1e-30, 1e-5);
         if (gradient_length > 0) {
             for (direction, 0..) |value, index| {
                 expected[index] += share * (value * scale) / gradient_length;
@@ -5944,7 +5945,7 @@ test "gpu learn: teacher shares - every teacher's gradient at its share, whateve
     shares.finish(zn_mlp, &pipe);
     const grads: []const f32 = pipe.readLatest(.grads) orelse return error.NoReadback;
     for (expected, 0..) |value, index| {
-        try expectApproxEqAbs(@as(f32, @floatCast(value)), grads[params_start + index], 1e-5);
+        try expectApproxEqAbs(_f32(value), grads[params_start + index], 1e-5);
     }
 }
 
@@ -5980,7 +5981,7 @@ test "gpu learn: the skip head's inputs and targets gathered from the world mode
     const total_floats: u32 = changes_at + changes_floats;
     const acts: []f32 = try arena.alloc(f32, total_floats);
     for (acts, 0..) |*value, index| {
-        value.* = 1.0 + 0.001 * float(index);
+        value.* = 1.0 + 0.001 * _f32(index);
     }
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
     defer pipe.deinit();
@@ -6205,21 +6206,21 @@ test "gpu learn: the blocked products over several blocks - the untiled kernels'
     const acts: []f32 = try gpa.alloc(f32, acts_end);
     defer gpa.free(acts);
     for (acts, 0..) |*value, index| {
-        value.* = 1.1 * @sin(0.29 * float(index) + 0.3);
+        value.* = 1.1 * @sin(0.29 * _f32(index) + 0.3);
     }
     pipe.upload(.acts, acts);
     const weight_count: u32 = inputs * outputs + outputs;
     const weights: []f32 = try gpa.alloc(f32, weight_count);
     defer gpa.free(weights);
     for (weights, 0..) |*value, index| {
-        value.* = 0.2 * @cos(0.61 * float(index) + 0.1);
+        value.* = 0.2 * @cos(0.61 * _f32(index) + 0.1);
     }
     pipe.upload(.params, weights);
     const gradient_count: u32 = rows * outputs + 2 * rows * inputs;
     const output_gradients: []f32 = try gpa.alloc(f32, gradient_count);
     defer gpa.free(output_gradients);
     for (output_gradients, 0..) |*value, index| {
-        value.* = 0.7 * @sin(0.43 * float(index) + 0.8);
+        value.* = 0.7 * @sin(0.43 * _f32(index) + 0.8);
     }
     pipe.upload(.dacts, output_gradients);
     // THE FORWARD, through tanh.
@@ -6295,7 +6296,7 @@ test "gpu learn: the blocked products over several blocks - the untiled kernels'
 /// rounding more for the start added after them, one for the finish's multiply.
 fn f32SumTolerance(term_count: u32, absolute_sum: f64) f64 {
     const unit_roundoff: f64 = 1.0 / 16_777_216.0;
-    const roundings: f64 = float64(term_count + 2);
+    const roundings: f64 = _f64(term_count + 2);
     return roundings * unit_roundoff * absolute_sum;
 }
 
@@ -6328,22 +6329,22 @@ test "gpu learn: the tensor-core products on the CPU twin - bfloat16 operands' e
     const acts: []f32 = try gpa.alloc(f32, acts_end);
     defer gpa.free(acts);
     for (acts, 0..) |*value, index| {
-        value.* = 1.1 * @sin(0.29 * float(index) + 0.3);
+        value.* = 1.1 * @sin(0.29 * _f32(index) + 0.3);
     }
     const parameters: []f32 = try gpa.alloc(f32, params_end);
     defer gpa.free(parameters);
     for (parameters[weights_at..affine_at], 0..) |*value, index| {
-        value.* = 0.2 * @cos(0.61 * float(index) + 0.1);
+        value.* = 0.2 * @cos(0.61 * _f32(index) + 0.1);
     }
     for (0..inputs) |column| {
-        parameters[affine_at + column] = 0.1 * @sin(float(column));
-        parameters[affine_at + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * float(column)));
+        parameters[affine_at + column] = 0.1 * @sin(_f32(column));
+        parameters[affine_at + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * _f32(column)));
     }
     const gradients: []f32 = try gpa.alloc(f32, dacts_end);
     defer gpa.free(gradients);
     for (gradients, 0..) |*value, index| {
         // Gradients of a millionth, as a flow's: bfloat16 keeps their 8 bits where an IEEE half would lose them.
-        value.* = 1.0e-6 * @sin(0.43 * float(index) + 0.8);
+        value.* = 1.0e-6 * @sin(0.43 * _f32(index) + 0.8);
     }
     pipe.upload(.acts, acts);
     pipe.upload(.params, parameters);
@@ -6476,19 +6477,19 @@ test "gpu learn: the tensor-core products' device path, a workgroup at a time on
     const values: []f32 = try gpa.alloc(f32, @max(acts_end, @max(params_end, dacts_end)));
     defer gpa.free(values);
     for (values, 0..) |*value, index| {
-        value.* = 1.1 * @sin(0.29 * float(index) + 0.3);
+        value.* = 1.1 * @sin(0.29 * _f32(index) + 0.3);
     }
     pipe.upload(.acts, values[0..acts_end]);
     for (values[0..params_end], 0..) |*value, index| {
-        value.* = 0.2 * @cos(0.61 * float(index) + 0.1);
+        value.* = 0.2 * @cos(0.61 * _f32(index) + 0.1);
     }
     for (0..inputs) |column| {
-        values[affine_at + column] = 0.1 * @sin(float(column));
-        values[affine_at + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * float(column)));
+        values[affine_at + column] = 0.1 * @sin(_f32(column));
+        values[affine_at + inputs + column] = 0.5 + 1.5 * (0.5 + 0.5 * @cos(1.3 * _f32(column)));
     }
     pipe.upload(.params, values[0..params_end]);
     for (values[0..dacts_end], 0..) |*value, index| {
-        value.* = 0.7 * @sin(0.43 * float(index) + 0.8);
+        value.* = 0.7 * @sin(0.43 * _f32(index) + 0.8);
     }
     pipe.upload(.dacts, values[0..dacts_end]);
     const workgroup_lanes: u32 = 64;
@@ -6688,17 +6689,17 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
         for (0..envs) |env| {
             const record_at: usize = (slot * envs + env) * record_width;
             for (0..features) |feature| {
-                const step: f32 = float(slot);
-                const step_part: f32 = 0.03 * step * step + 0.05 * float(feature) * step;
-                ring[record_at + feature] = step_part - 0.2 * float(env) + float(feature);
+                const step: f32 = _f32(slot);
+                const step_part: f32 = 0.03 * step * step + 0.05 * _f32(feature) * step;
+                ring[record_at + feature] = step_part - 0.2 * _f32(env) + _f32(feature);
             }
             for (0..actions) |number| {
                 const action_at: usize = record_at + zn_mlp.latRecordAction(features) + number;
-                ring[action_at] = 0.4 * @sin(float(3 * slot + env + number));
+                ring[action_at] = 0.4 * @sin(_f32(3 * slot + env + number));
             }
             // The record's playhead: its row as the origin, no steps, the clips' own speed.
             const playhead_at: usize = record_at + zn_mlp.latRecordClock(features, actions);
-            ring[playhead_at] = float((slot + env) % table_rows);
+            ring[playhead_at] = _f32((slot + env) % table_rows);
             ring[playhead_at + 1] = 0;
             ring[playhead_at + 2] = 1;
         }
@@ -6707,7 +6708,7 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
     var table: [table_rows * 32]f32 = @splat(0);
     try expect(table_width <= 32);
     for (0..table_rows * table_width) |index| {
-        table[index] = 0.7 * @cos(0.5 * float(index) + 0.1);
+        table[index] = 0.7 * @cos(0.5 * _f32(index) + 0.1);
     }
     pipe.uploadAt(.acts, table_at, table[0 .. table_rows * table_width]);
     const clip_means = [features]f32{ 0.1, -0.4, 2.0 };
@@ -6768,7 +6769,7 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
     const params_read: []const f32 = pipe.readLatest(.params) orelse return error.NoReadback;
     const statistics: [starting.len]f32 = params_read[0..starting.len].*;
     const acts_read: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
-    const count: f64 = float64(transitions.len);
+    const count: f64 = _f64(transitions.len);
     // THE INPUTS: what the world model reads for each transition, and the affine from its moments.
     for (0..inputs) |column| {
         var sum: f64 = 0;
@@ -6791,10 +6792,10 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
         }
         const mean: f64 = sum / count;
         const variance: f64 = squares / count - mean * mean;
-        try expectEqual(@as(f32, @floatCast(count)), statistics[input_moments_at + column]);
-        try expectApproxEqAbs(@as(f32, @floatCast(mean)), statistics[input_moments_at + inputs + column], 1.0e-6);
+        try expectEqual(_f32(count), statistics[input_moments_at + column]);
+        try expectApproxEqAbs(_f32(mean), statistics[input_moments_at + inputs + column], 1.0e-6);
         const read_variance: f32 = statistics[input_moments_at + 2 * inputs + column];
-        try expectApproxEqAbs(@as(f32, @floatCast(variance)), read_variance, 1.0e-6);
+        try expectApproxEqAbs(_f32(variance), read_variance, 1.0e-6);
         const spread: f64 = @sqrt(variance + input_epsilon * input_epsilon);
         var shift: f64 = mean;
         var scale: f64 = 1.0 / spread;
@@ -6802,8 +6803,8 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
             shift = (mean - clip_means[column]) / clip_spreads[column];
             scale = clip_spreads[column] / spread;
         }
-        try expectApproxEqAbs(@as(f32, @floatCast(shift)), statistics[affine_at + column], 1.0e-5);
-        try expectApproxEqRel(@as(f32, @floatCast(scale)), statistics[affine_at + inputs + column], 1.0e-5);
+        try expectApproxEqAbs(_f32(shift), statistics[affine_at + column], 1.0e-5);
+        try expectApproxEqRel(_f32(scale), statistics[affine_at + inputs + column], 1.0e-5);
     }
     // THE CHANGE: each feature's six changes, and the kit's statistics in the clips' units.
     for (0..features) |feature| {
@@ -6818,10 +6819,10 @@ test "gpu learn: the world model's running statistics - its inputs and its chang
         }
         const mean: f64 = sum / count;
         const variance: f64 = squares / count - mean * mean;
-        try expectEqual(@as(f32, @floatCast(count)), statistics[change_moments_at + feature]);
-        try expectApproxEqAbs(@as(f32, @floatCast(mean)), statistics[change_moments_at + features + feature], 1.0e-6);
+        try expectEqual(_f32(count), statistics[change_moments_at + feature]);
+        try expectApproxEqAbs(_f32(mean), statistics[change_moments_at + features + feature], 1.0e-6);
         const read_variance: f32 = statistics[change_moments_at + 2 * features + feature];
-        try expectApproxEqAbs(@as(f32, @floatCast(variance)), read_variance, 1.0e-6);
+        try expectApproxEqAbs(_f32(variance), read_variance, 1.0e-6);
         const spread: f64 = @sqrt(variance + change_epsilon * change_epsilon);
         const loss_spread: f64 = @max(spread, floors[feature]) / clip_spreads[feature];
         const kit_mean: f32 = @floatCast(mean / clip_spreads[feature]);
@@ -6857,7 +6858,7 @@ fn meanOfHeads(
     for (0..heads) |head| {
         sum += acts[offset + (state * heads + head) * rows + row];
     }
-    return sum / float64(heads);
+    return sum / _f64(heads);
 }
 
 test "gpu learn: the critic's lambda-returns are zimrrl's GAE returns" {
@@ -6882,10 +6883,10 @@ test "gpu learn: the critic's lambda-returns are zimrrl's GAE returns" {
     const acts: []f32 = try arena.alloc(f32, returns_offset + steps * rows);
     @memset(acts, 0);
     for (0..steps * rows) |index| {
-        acts[costs_offset + index] = 0.3 + 0.2 * @sin(0.7 * float(index));
+        acts[costs_offset + index] = 0.3 + 0.2 * @sin(0.7 * _f32(index));
     }
     for (0..(steps + 1) * heads * rows) |index| {
-        acts[values_offset + index] = 4.0 + 1.5 * @cos(0.31 * float(index));
+        acts[values_offset + index] = 4.0 + 1.5 * @cos(0.31 * _f32(index));
     }
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
     defer pipe.deinit();
@@ -7724,7 +7725,7 @@ test "gpu learn: the pose autoencoder's loss kernels - the reference's four loss
     pipe.run("autoencoder_latent_gradient", pairs * latent_width);
     const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
     // The frames': d loss / d decoded, and each (pair, number)'s share.
-    const value_count: f32 = float(pairs * width);
+    const value_count: f32 = _f32(pairs * width);
     var frame_absolute_sum: f64 = 0;
     var change_absolute_sum: f64 = 0;
     var frame_terms_sum: f64 = 0;
@@ -7752,7 +7753,7 @@ test "gpu learn: the pose autoencoder's loss kernels - the reference's four loss
     const frame_loss: f64 = 3 * frame_absolute_sum / (2 * value_count) + 15 * change_absolute_sum / value_count;
     try expectApproxEqAbs(frame_loss, frame_terms_sum, 1.0e-5);
     // The latents': the arriving gradient, plus the two latent losses' slopes.
-    const latent_count: f32 = float(pairs * latent_width);
+    const latent_count: f32 = _f32(pairs * latent_width);
     var latent_loss: f64 = 0;
     var latent_terms_sum: f64 = 0;
     for (0..pairs) |pair| {
@@ -7808,17 +7809,17 @@ fn timescaledRowHost(
     push_rate: f32,
     out_row: []f32,
 ) void {
-    const time: f32 = float(frame) * window.speed;
+    const time: f32 = _f32(frame) * window.speed;
     const whole: usize = @trunc(time);
-    const share: f32 = time - float(whole);
+    const share: f32 = time - _f32(whole);
     const first_row: usize = @trunc(window.first_row);
     const lower_row: usize = first_row + whole;
     const upper_row: usize = if (share > 0) lower_row + 1 else lower_row;
     const push_row: usize = @trunc(window.push_row);
-    const push_left: f32 = zm.restSpringShare(f32, push_rate, float(frame)) * window.push_share;
-    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
-    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
-    const travel: f32 = float(@backingInt(zn_mlp.TimescaleColumn.travel));
+    const push_left: f32 = zm.restSpringShare(f32, push_rate, _f32(frame)) * window.push_share;
+    const velocity: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const nearest: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const travel: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.travel));
     for (out_row, readings, velocity_offsets, 0..) |*number, reading, offset_share, column| {
         const lower_value: f32 = table[lower_row * width + column];
         const upper_value: f32 = table[upper_row * width + column];
@@ -7848,9 +7849,9 @@ test "gpu learn: the data at another speed - frames between frames, velocities a
         4, 30, 1, 6, // frame 2
         8, 40, 0, 8, // frame 3
     };
-    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
-    const interpolated: f32 = float(@backingInt(zn_mlp.TimescaleColumn.interpolated));
-    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const velocity: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const interpolated: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.interpolated));
+    const nearest: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.nearest));
     const readings = [4]f32{ velocity, interpolated, nearest, velocity };
     // The first velocity normalised with an offset of 0, the second with an offset of 3 times its scale.
     const velocity_offsets = [4]f32{ 0, 0, 0, 3 };
@@ -7962,10 +7963,10 @@ test "gpu learn: a pushed window - its first frame partway to its partner, then 
         4, 30, 1, 6, // frame 2
         8, 40, 0, 8, // frame 3
     };
-    const travel: f32 = float(@backingInt(zn_mlp.TimescaleColumn.travel));
-    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
-    const interpolated: f32 = float(@backingInt(zn_mlp.TimescaleColumn.interpolated));
-    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const travel: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.travel));
+    const velocity: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const interpolated: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.interpolated));
+    const nearest: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.nearest));
     const readings = [4]f32{ travel, interpolated, nearest, velocity };
     const velocity_offsets = [4]f32{ 0, 0, 0, 3 };
     const windows = [3]character_flow_kit.TimescaledWindow{
@@ -8095,9 +8096,9 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
         5.0, 0.1, 0, // frame 3
         8.0, 0.3, 0, // frame 4
     };
-    const velocity: f32 = float(@backingInt(zn_mlp.TimescaleColumn.velocity));
-    const interpolated: f32 = float(@backingInt(zn_mlp.TimescaleColumn.interpolated));
-    const nearest: f32 = float(@backingInt(zn_mlp.TimescaleColumn.nearest));
+    const velocity: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.velocity));
+    const interpolated: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.interpolated));
+    const nearest: f32 = _f32(@backingInt(zn_mlp.TimescaleColumn.nearest));
     const readings = [3]f32{ velocity, interpolated, nearest };
     const velocity_offsets = [3]f32{ 0.5, 0, 0 };
     const windows = [2]character_flow_kit.TimescaledWindow{
@@ -8243,7 +8244,7 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
             }
         }
     }
-    const value_count: f32 = float(window_count * chunk_width);
+    const value_count: f32 = _f32(window_count * chunk_width);
     for (0..window_count) |window| {
         const window_row: []const f32 = window_rows[window * window_width ..][0..window_width];
         for (0..chunk_frames) |chunk_frame| {
@@ -8277,7 +8278,7 @@ test "gpu learn: the chunk code's kernels - windows row by row, the chunk's loss
         }
         for (0..code_width) |column| {
             const code: f32 = codes[window * code_width + column];
-            const code_count: f32 = float(window_count * code_width);
+            const code_count: f32 = _f32(window_count * code_width);
             const upstream: f32 = decoder_input_gradient[window * (width + code_width) + width + column];
             const expected: f32 = upstream + code_weight * slopeOfAbs(code) / code_count;
             const index: usize = window * code_width + column;
@@ -8592,9 +8593,9 @@ test "gpu learn: the chunk code's shortcut - the finest grid, consistency rows b
     const ConsistencyRow = struct { level: u32, step: f32, time: f32, points: [2]f32 };
     var consistency: [3]ConsistencyRow = undefined;
     for (&consistency, 0..) |*row_draw, consistency_index| {
-        const row: u32 = first_row + @as(u32, @intCast(consistency_index));
-        const level: u32 = @as(u32, @intCast(consistency_index)) * levels / consistency_rows;
-        const step_count: f32 = float(@as(u32, 1) << @intCast(level));
+        const row: u32 = first_row + _u32(consistency_index);
+        const level: u32 = _u32(consistency_index) * levels / consistency_rows;
+        const step_count: f32 = _f32(@as(u32, 1) << @intCast(level));
         const multiple: f32 = @min(@floor(zn_mlp.latUniform(level_time_seed, row) * step_count), step_count - 1);
         const step: f32 = 1 / step_count;
         const time: f32 = multiple * step;
@@ -8618,7 +8619,7 @@ test "gpu learn: the chunk code's shortcut - the finest grid, consistency rows b
     for (consistency, 0..) |row_draw, consistency_index| {
         const row_at: usize = input_rows_at + (first_row + consistency_index) * stride;
         try expectEqual(row_draw.time, begun[row_at + time_column]);
-        const half_step_column: f32 = float(row_draw.level + 1) / float(levels);
+        const half_step_column: f32 = _f32(row_draw.level + 1) / _f32(levels);
         try expectEqual(half_step_column, begun[row_at + step_column]);
         for (0..code_width) |column| {
             const scaled: f32 = pathScaleAt(row_draw.time) * row_draw.points[column];
@@ -8661,7 +8662,7 @@ test "gpu learn: the chunk code's shortcut - the finest grid, consistency rows b
         const row: usize = first_row + consistency_index;
         const row_at: usize = input_rows_at + row * stride;
         try expectEqual(row_draw.time, targeted_acts[row_at + time_column]);
-        const own_step_column: f32 = float(row_draw.level) / float(levels);
+        const own_step_column: f32 = _f32(row_draw.level) / _f32(levels);
         try expectEqual(own_step_column, targeted_acts[row_at + step_column]);
         for (0..code_width) |column| {
             const spread: f32 = code_spreads[column];
@@ -8685,7 +8686,7 @@ test "gpu learn: the chunk code's shortcut - the finest grid, consistency rows b
             .l_off = code_spreads_at,
             .y_off = input_rows_at,
             .stride = stride,
-            .flow_step = 1 / float(steps),
+            .flow_step = 1 / _f32(steps),
             .flow_time = 0,
             .flow_goal_off = goals_at,
             .flow_path_scaling = 1,
@@ -8694,7 +8695,7 @@ test "gpu learn: the chunk code's shortcut - the finest grid, consistency rows b
         };
         pipe.run("code_sample_begin", 2 * (code_width + width));
         const sampled: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
-        const sample_column: f32 = float(level) / float(levels);
+        const sample_column: f32 = _f32(level) / _f32(levels);
         for (0..2) |row| {
             try expectEqual(sample_column, sampled[input_rows_at + row * stride + step_column]);
         }
@@ -8899,7 +8900,7 @@ test "gpu learn: the chunk code's mean flow - starts and jumps drawn, the bounda
         const weight: f32 = 1 / (squared_error + loss_floor);
         try expect(weight * squared_error > 0.99 and weight * squared_error < 1);
         for (errors, 0..) |error_value, column| {
-            const gradient: f32 = 2 * code_spreads[column] * error_value * weight / float(rows);
+            const gradient: f32 = 2 * code_spreads[column] * error_value * weight / _f32(rows);
             try expectApproxEqAbs(gradient, graded[gradient_at + row * code_width + column], 1.0e-5);
         }
     }
@@ -9402,8 +9403,8 @@ test "gpu learn: the pose autoencoder learns the walk, and a flow over its laten
             sum += value;
             squares += value * value;
         }
-        const mean: f64 = sum / float(frame_count);
-        const deviation: f64 = @sqrt(squares / float(frame_count) - mean * mean);
+        const mean: f64 = sum / _f32(frame_count);
+        const deviation: f64 = @sqrt(squares / _f32(frame_count) - mean * mean);
         try expectApproxEqAbs(0, mean, 1.0e-4);
         try expectApproxEqAbs(deviation, latent_statistics.spreads[number], 1.0e-4);
         try expectEqual(latent_statistics.scales[0], latent_statistics.scales[number]);
@@ -9725,7 +9726,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
             last_losses += loss;
         }
     }
-    const measured_count: f32 = float(measured_updates);
+    const measured_count: f32 = _f32(measured_updates);
     report.print("  the chunk autoencoder's loss: {d:.3} over the first ten updates, {d:.3} over the last\n", .{
         first_losses / measured_count,
         last_losses / measured_count,
@@ -10287,7 +10288,7 @@ test "gpu learn: the weighted PCA latent - the walk's principal axes, its poses 
             error_sum += wide_weight * gap * gap;
         }
     }
-    const mean_error: f64 = error_sum / float64(frame_count);
+    const mean_error: f64 = error_sum / _f64(frame_count);
     var left_out_variance: f64 = 0;
     for (full.variances[latent_width..]) |variance| {
         left_out_variance += variance;
@@ -10357,7 +10358,7 @@ test "gpu learn: a pool of the table's last rows drawn at its share, each side u
     var range_first: u32 = 0;
     for (range_rows) |rows| {
         for (1..rows) |offset| {
-            const row: u32 = range_first + @as(u32, @intCast(offset));
+            const row: u32 = range_first + _u32(offset);
             previous_rows[pair] = row - 1;
             next_rows[pair] = row;
             pair += 1;
@@ -10384,15 +10385,15 @@ test "gpu learn: a pool of the table's last rows drawn at its share, each side u
     for (row_draws[20..]) |draws| {
         pool_draws += draws;
     }
-    const drawn_share: f32 = float(pool_draws) / float(draw_count);
+    const drawn_share: f32 = _f32(pool_draws) / _f32(draw_count);
     try expect(@abs(drawn_share - pool_share) < 0.01);
     // Each side uniform within itself: every pair's first row near its side's share over its side's pairs.
     for (previous_rows) |row| {
         const is_pool: bool = row >= 20;
         const side_pairs: f32 = if (is_pool) 79 else 18;
         const side_share: f32 = if (is_pool) pool_share else 1 - pool_share;
-        const expected: f32 = side_share / side_pairs * float(draw_count);
-        try expect(@abs(float(row_draws[row]) - expected) < 0.15 * expected);
+        const expected: f32 = side_share / side_pairs * _f32(draw_count);
+        try expect(@abs(_f32(row_draws[row]) - expected) < 0.15 * expected);
     }
     // A pool with no window in it draws as no pool, number for number.
     var plain: ExampleWindows = try .init(gpa, &previous_rows, &next_rows, 1);
@@ -10424,7 +10425,7 @@ test "gpu learn: the chunk code's paired pool - drawn among its paired windows a
     var range_first: u32 = 0;
     for (range_rows) |rows| {
         for (1..rows) |offset| {
-            const row: u32 = range_first + @as(u32, @intCast(offset));
+            const row: u32 = range_first + _u32(offset);
             previous_rows[pair] = row - 1;
             next_rows[pair] = row;
             pair += 1;
@@ -10462,17 +10463,17 @@ test "gpu learn: the chunk code's paired pool - drawn among its paired windows a
                 break index;
             }
         } else return error.NotAPairedWindow;
-        try expectEqual(float(paired[pairing].noise_row), window.noise_row);
+        try expectEqual(_f32(paired[pairing].noise_row), window.noise_row);
         try expectEqual(@as(f32, 1), window.speed);
         paired_draws[pairing] += 1;
     }
     var pool_draws: u32 = 0;
     for (paired_draws) |draws| {
         pool_draws += draws;
-        const expected: f32 = pool_share / 3 * float(draw_count);
-        try expect(@abs(float(draws) - expected) < 0.1 * expected);
+        const expected: f32 = pool_share / 3 * _f32(draw_count);
+        try expect(@abs(_f32(draws) - expected) < 0.1 * expected);
     }
-    const drawn_share: f32 = float(pool_draws) / float(draw_count);
+    const drawn_share: f32 = _f32(pool_draws) / _f32(draw_count);
     try expect(@abs(drawn_share - pool_share) < 0.01);
     try expect(sped_windows > draw_count / 2);
 }
@@ -10610,15 +10611,15 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     for (statistics.spreads) |spread| {
         spreads_square_sum += spread * spread;
     }
-    const mean_spread_square: f64 = spreads_square_sum / float(pose_width);
+    const mean_spread_square: f64 = spreads_square_sum / _f32(pose_width);
     // Measured: the spreads' squares 2.64 on average; at 60 updates of 16 rows (T2b, Dec 6) the loss 6.04 a number
     // over the first ten updates, 3.21 over the last - nearly half gone (150 of 64 rows: 5.33, then 1.78). Printed by
     // `-Dtest-report`.
-    const first_loss: f32 = first_losses / float(measured_updates);
-    const last_loss: f32 = last_losses / float(measured_updates);
+    const first_loss: f32 = first_losses / _f32(measured_updates);
+    const last_loss: f32 = last_losses / _f32(measured_updates);
     report.print("\n  the kinematic flow, {d} updates of {d} rows: the loss {d:.2} a number over the first ten, " ++
         "{d:.2} over the last\n", .{ settings.training_steps, settings.batch_rows, first_loss, last_loss });
-    try expect(first_losses > 1.5 * mean_spread_square * float(measured_updates));
+    try expect(first_losses > 1.5 * mean_spread_square * _f32(measured_updates));
     try expect(last_losses < 0.75 * first_losses);
     // Three rollouts side by side, from three frames of the walk.
     const rollouts: usize = rollout_shape.rollouts;
@@ -10821,7 +10822,7 @@ test "gpu learn: a flow from before the states, widened, computes what it did wh
     // The narrow row: 18 numbers of frames, the rise goal (a rise a quarter of the cap away), the time.
     var narrow_input: [3 * frame_width + 2 + 1]f32 = undefined;
     for (&narrow_input, 0..) |*number, column| {
-        number.* = 0.1 * float(column) - 0.7;
+        number.* = 0.1 * _f32(column) - 0.7;
     }
     narrow_input[3 * frame_width] = 0.25;
     narrow_input[3 * frame_width + 1] = 1;
@@ -11050,7 +11051,7 @@ test "decodePoseRollout: a rollout that leaves the takes is decoded to its last 
 fn pageTestNumbers(arena: Allocator, count: usize, first: f32) ![]const f32 {
     const numbers: []f32 = try arena.alloc(f32, count);
     for (numbers, 0..) |*number, place| {
-        number.* = first + 0.0103 * float(place);
+        number.* = first + 0.0103 * _f32(place);
     }
     return numbers;
 }
@@ -11176,7 +11177,7 @@ test "gpu learn: the page's file - the flow, the kept flow and its networks read
         const kept_weights = [2][]f32{ kept.networks.autoencoder_weights, kept.networks.flow_weights };
         for (kept_weights) |weights| {
             for (weights, 0..) |*weight, place| {
-                const power: f32 = float(place % 13) - 6;
+                const power: f32 = _f32(place % 13) - 6;
                 const sign: f32 = if (place % 2 == 0) 1 else -1;
                 weight.* = sign * (1 + 9 * random.float(f32)) * pow(@as(f32, 10), power);
             }

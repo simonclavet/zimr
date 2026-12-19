@@ -12,6 +12,7 @@ const common = @import("example_common");
 const sinRad = zm.sinRad;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
+const _i32 = zm._i32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const point_count: usize = 5;
@@ -137,7 +138,7 @@ fn update(f: *z.Frame, s: *State) void {
 
     // --- point helpers: a ring per point (fatter when focused) + a coordinate label ---
     for (s.points, 0..) |p, i| {
-        const is_focus: bool = (focused == @as(i32, @intCast(i)));
+        const is_focus: bool = (focused == _i32(i));
         const r: f32 = if (is_focus) 12.0 else 8.0;
         const ring: Color = if (is_focus) common.palette.accent else common.palette.accent2;
         f.gl.circle(p, r, .{ .color = ring, .outline = 1 });

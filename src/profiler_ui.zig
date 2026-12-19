@@ -24,8 +24,8 @@ const std = @import("std");
 const sortSlice = std.mem.sort;
 const ui = @import("ui.zig");
 const zm = @import("zm");
-const float64 = zm.float64;
-const float = zm.float;
+const _f64 = zm._f64;
+const _f32 = zm._f32;
 
 const Ui = ui.Ui;
 const Rectangle = ui.Rectangle;
@@ -107,7 +107,7 @@ pub fn flamegraph(u: Ui, frame: Frame) void {
     }
 
     const rows_i: u32 = @as(u32, max_depth) + 1;
-    const rows: f32 = float(rows_i);
+    const rows: f32 = _f32(rows_i);
     const h: f32 = row_h * rows + 6;
     u.dummy(.{ w, h });
 
@@ -132,7 +132,7 @@ pub fn flamegraph(u: Ui, frame: Frame) void {
         if (x1 - x0 < 1) {
             x1 = x0 + 1;
         }
-        const depth_f: f32 = float(z.depth);
+        const depth_f: f32 = _f32(z.depth);
         const y0: f32 = origin[1] + row_h * depth_f;
         const rh: f32 = row_h - 1;
         const rect: Rectangle = .{ .x = x0, .y = y0, .width = x1 - x0, .height = rh };
@@ -186,7 +186,7 @@ pub fn frameStrip(u: Ui) void {
     const budget_ms: f64 = 1000.0 / 60.0;
     const max_bars: usize = 180;
     const shown: usize = @min(fc, max_bars);
-    const shown_f: f32 = float(shown);
+    const shown_f: f32 = _f32(shown);
     const bw: f32 = w / shown_f;
 
     var worst_dur: f64 = budget_ms * 1.2;
@@ -205,7 +205,7 @@ pub fn frameStrip(u: Ui) void {
     while (i < shown) : (i += 1) {
         const f: profiler.Frame = profiler.frameAt(i) orelse continue;
         const xi: usize = shown - 1 - i; // newest at the right
-        const xi_f: f32 = float(xi);
+        const xi_f: f32 = _f32(xi);
         const x0: f32 = origin[0] + xi_f * bw;
         const frac: f32 = @floatCast(f.dur / worst_dur);
         const bh: f32 = @min(frac, 1.0) * inner_h;
@@ -218,7 +218,7 @@ pub fn frameStrip(u: Ui) void {
         }
         dl.addRectFilled(.{ .x = x0, .y = y1 - bh, .width = @max(bw - 1, 1), .height = bh }, col);
     }
-    const by: f32 = origin[1] + h - 2 - @as(f32, @floatCast(budget_ms / worst_dur)) * inner_h;
+    const by: f32 = origin[1] + h - 2 - _f32(budget_ms / worst_dur) * inner_h;
     dl.addLine(.{ origin[0], by }, .{ origin[0] + w, by }, budget_line, 1);
 }
 
@@ -256,7 +256,7 @@ fn zoneHistogram(u: Ui, src: u32) void {
     i = 0;
     while (i < n) : (i += 1) {
         const frac: f64 = (series[i] - lo) / (hi - lo);
-        const scaled: f64 = frac * float64(bins);
+        const scaled: f64 = frac * _f64(bins);
         var bi: usize = @trunc(scaled);
         if (bi >= bins) {
             bi = bins - 1;
@@ -274,13 +274,13 @@ fn zoneHistogram(u: Ui, src: u32) void {
     u.dummy(.{ width, height });
     const dl: DrawListHandle = u.getWindowDrawList();
     dl.addRectFilled(.{ .x = origin[0], .y = origin[1], .width = width, .height = height }, strip_bg);
-    const bin_w: f32 = width / float(bins);
-    const maxc_f: f32 = float(maxc);
+    const bin_w: f32 = width / _f32(bins);
+    const maxc_f: f32 = _f32(maxc);
     var b: usize = 0;
     while (b < bins) : (b += 1) {
-        const cf: f32 = float(counts[b]);
+        const cf: f32 = _f32(counts[b]);
         const bar_h: f32 = (cf / maxc_f) * (height - 4);
-        const bf: f32 = float(b);
+        const bf: f32 = _f32(b);
         const x0: f32 = origin[0] + bf * bin_w;
         const y_base: f32 = origin[1] + height - 2;
         const bw_draw: f32 = @max(bin_w - 1, 1);
@@ -316,7 +316,7 @@ pub fn statsTable(u: Ui) void {
             if (st.count == 0) {
                 break; // zero-count rows sorted to the bottom
             }
-            const count_f: f64 = float64(st.count);
+            const count_f: f64 = _f64(st.count);
             const mean: f64 = st.total_ms / count_f;
             const name: []const u8 = profiler.srcOf(st.src).name;
             u.tableNextRow();

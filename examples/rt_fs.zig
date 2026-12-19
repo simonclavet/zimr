@@ -16,8 +16,8 @@
 const zm = @import("zm");
 const Vec = zm.Vec;
 const dot3 = zm.dot3;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 const lengthSq3 = zm.lengthSq3;
 const pi = zm.pi;
 const pow = zm.pow;
@@ -58,7 +58,7 @@ fn rngNext(state: u32) u32 {
 
 /// A float in [0,1) from a state word (top 24 bits).
 fn stateToF(state: u32) f32 {
-    return float(state >> 8) * (1.0 / 16777216.0);
+    return _f32(state >> 8) * (1.0 / 16777216.0);
 }
 
 /// A random unit vector from a state word that has ALREADY been advanced twice
@@ -114,9 +114,9 @@ pub fn shaderMain(io_in: Io) Out {
     // Pixel coordinate (integer-ish) for the RNG seed.
     const px: f32 = io_in.frag_tex_coord[0] * io_in.u.resolution[0];
     const py: f32 = io_in.frag_tex_coord[1] * io_in.u.resolution[1];
-    const seed: u32 = (int(u32, px) *% 1973) ^
-        (int(u32, py) *% 9277) ^
-        (int(u32, io_in.u.frame_seed) *% 26699);
+    const seed: u32 = (trunci(u32, px) *% 1973) ^
+        (trunci(u32, py) *% 9277) ^
+        (trunci(u32, io_in.u.frame_seed) *% 26699);
     var rng_state: u32 = hashU32(seed | 1);
 
     // Primary ray through this pixel (+ a sub-pixel jitter for AA over frames).

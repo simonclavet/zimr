@@ -20,7 +20,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const splat2 = zm.splat2;
 const colors = z.colors;
 
@@ -75,7 +75,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.* = .{ .gpa = gpa, .font = font, .ui_host = z.UiHost.init(gpa, font) };
     // A few balls so the first frame is not empty.
     for (0..5) |i| {
-        spawnBall(s, f.random, .{ 200 + float(i) * 100, 100 });
+        spawnBall(s, f.random, .{ 200 + _f32(i) * 100, 100 });
     }
 }
 

@@ -21,7 +21,7 @@
 const k = @import("kompute");
 const zm = @import("zm");
 const robot = @import("robot");
-const float = zm.float;
+const _f32 = zm._f32;
 const sqrt = zm.sqrt;
 const tanh = zm.tanh;
 const exp = zm.exp;
@@ -54,6 +54,7 @@ const vec_zero = zm.vec_zero;
 const qmul = zm.qmul;
 const fromTwoAxis = zm.fromTwoAxis;
 const pow = zm.pow;
+const _u32 = zm._u32;
 
 /// Floats per buffer: 256k (1 MiB). A SAC critic for the humanoid - 97 inputs, two layers of
 /// 256, batch 256 - needs ~150k floats of activations; its weights ~92k.
@@ -948,7 +949,7 @@ fn blockedShape(comptime product: BlockedProduct) BlockedShape {
 
 /// 0 or 1 as a float, for a masked load's value.
 inline fn maskFloat(mask: u32) f32 {
-    return float(mask);
+    return _f32(mask);
 }
 
 /// A's number at row `row` and inner index `inner` - 0 where `ok` is 0, its index collapsed so that no read leaves the
@@ -1278,7 +1279,7 @@ inline fn blockedProduct(comptime product: BlockedProduct, id: u32) void {
     inline for (0..dense_lane_runs) |run| {
         const first_column: u32 = laneRunColumn(place, @intCast(run));
         inline for (0..lane_vector_numbers) |component| {
-            const column: u32 = first_column + @as(u32, @intCast(component));
+            const column: u32 = first_column + _u32(component);
             const column_ok: u32 = @intFromBool(column < shape.columns);
             starts[run][component] = blockedStart(product, column, column_ok);
         }
@@ -1372,7 +1373,7 @@ inline fn blockedProduct(comptime product: BlockedProduct, id: u32) void {
                 if (first_column < shape.columns) {
                     var right_vector: LaneVector = undefined;
                     inline for (0..lane_vector_numbers) |component| {
-                        const column: u32 = first_column + @as(u32, @intCast(component));
+                        const column: u32 = first_column + _u32(component);
                         const column_ok: u32 = @intFromBool(column < shape.columns);
                         right_vector[component] = blockedRight(product, inner, column, column_ok);
                     }
@@ -1516,7 +1517,7 @@ inline fn writeStepPairs(
     const right_along_inner: bool = rightLiesAlongInner(product);
     const pairs: u32 = dense_lane_copies / 2;
     inline for (0..pairs) |pair| {
-        const even_copy: u32 = 2 * @as(u32, @intCast(pair));
+        const even_copy: u32 = 2 * _u32(pair);
         const left_place: SlabPlace = pairSlabPlace(left_along_inner, lane, even_copy);
         const right_place: SlabPlace = pairSlabPlace(right_along_inner, lane, even_copy);
         const left_word_at: u32 = tensor_left_slab_at + left_place.side * tensor_slab_side_words + left_place.inner / 2;
@@ -1535,14 +1536,14 @@ inline fn multiplyStepTiles(
 ) void {
     var right_tiles: [tensor_column_tiles]k.RightMatrix = undefined;
     inline for (0..tensor_column_tiles) |column_tile| {
-        const first_column: u32 = @as(u32, @intCast(column_tile)) * k.matrix_side;
+        const first_column: u32 = _u32(column_tile) * k.matrix_side;
         const right_at: u32 = tensor_right_slab_at + first_column * tensor_slab_side_words;
         const right_first: k.SharedWordPointer = &tensor_shared[right_at];
         k.matrixLoad(k.RightMatrix, &right_tiles[column_tile], right_first, tensor_slab_side_words, .column_major);
     }
     var left_tile: k.LeftMatrix = undefined;
     inline for (0..tensor_row_tiles) |row_tile| {
-        const first_row: u32 = subgroup * tensor_subgroup_rows + @as(u32, @intCast(row_tile)) * k.matrix_side;
+        const first_row: u32 = subgroup * tensor_subgroup_rows + _u32(row_tile) * k.matrix_side;
         const left_at: u32 = tensor_left_slab_at + first_row * tensor_slab_side_words;
         const left_first: k.SharedWordPointer = &tensor_shared[left_at];
         k.matrixLoad(k.LeftMatrix, &left_tile, left_first, tensor_slab_side_words, .row_major);
@@ -1557,8 +1558,8 @@ inline fn multiplyStepTiles(
 inline fn storeSubgroupSums(sums: *[tensor_row_tiles][tensor_column_tiles]k.SumsMatrix) void {
     inline for (0..tensor_row_tiles) |row_tile| {
         inline for (0..tensor_column_tiles) |column_tile| {
-            const first_row: u32 = @as(u32, @intCast(row_tile)) * k.matrix_side;
-            const first_column: u32 = @as(u32, @intCast(column_tile)) * k.matrix_side;
+            const first_row: u32 = _u32(row_tile) * k.matrix_side;
+            const first_column: u32 = _u32(column_tile) * k.matrix_side;
             const sums_at: u32 = first_row * tensor_sums_row_words + first_column;
             const sums_first: k.SharedWordPointer = &tensor_shared[sums_at];
             k.matrixStore(sums_first, &sums[row_tile][column_tile], tensor_sums_row_words);
@@ -1605,7 +1606,7 @@ inline fn finishTensorSums(
     inline for (0..dense_lane_runs) |run| {
         const first_column: u32 = laneRunColumn(place, @intCast(run));
         inline for (0..lane_vector_numbers) |component| {
-            const column: u32 = first_column + @as(u32, @intCast(component));
+            const column: u32 = first_column + _u32(component);
             const column_ok: u32 = @intFromBool(column < shape.columns);
             starts[run][component] = blockedStart(product, column, column_ok);
         }
@@ -1672,7 +1673,7 @@ inline fn tensorProduct(comptime product: BlockedProduct, id: u32) void {
             inline for (0..dense_lane_runs) |run| {
                 const first_column: u32 = laneRunColumn(place, @intCast(run));
                 inline for (0..lane_vector_numbers) |component| {
-                    const column: u32 = first_column + @as(u32, @intCast(component));
+                    const column: u32 = first_column + _u32(component);
                     const in_output: bool = row < shape.rows and column < shape.columns;
                     if (in_output) {
                         var inner: u32 = 0;
@@ -1776,7 +1777,7 @@ pub fn mse_bwd(id: u32) void {
     const prediction: f32 = b_acts[params.y_off + id];
     const target: f32 = b_acts[params.t_off + id];
     const difference: f32 = prediction - target;
-    const unweighted_gradient: f32 = 2.0 * difference / float(value_count);
+    const unweighted_gradient: f32 = 2.0 * difference / _f32(value_count);
     const weighted_gradient: f32 = unweighted_gradient * params.loss_weight;
     if (params.row_mask == @backingInt(RowMask.counting_column)) {
         const row: u32 = id / params.out_dim;
@@ -1805,7 +1806,7 @@ fn meanSquaredDifference(first_at: u32, second_at: u32, count: u32) f32 {
         const difference: f32 = b_acts[first_at + index] - b_acts[second_at + index];
         sum += difference * difference;
     }
-    return sum / float(count);
+    return sum / _f32(count);
 }
 
 /// The mean of `count` activations at acts `at`, summed in order; 0 for none.
@@ -1818,7 +1819,7 @@ fn meanOf(at: u32, count: u32) f32 {
     while (index < count) : (index += 1) {
         sum += b_acts[at + index];
     }
-    return sum / float(count);
+    return sum / _f32(count);
 }
 
 /// Whether block `block` (from 0) of row `row`'s window counts, a block being `steps_per_block` of the window's steps:
@@ -1829,7 +1830,7 @@ fn meanOf(at: u32, count: u32) f32 {
 fn isCountedBlock(counted_at: u32, row: u32, block: u32, steps_per_block: u32) bool {
     const counted_steps: f32 = b_acts[counted_at + row];
     const steps_through_block: u32 = (block + 1) * steps_per_block;
-    return float(steps_through_block) <= counted_steps;
+    return _f32(steps_through_block) <= counted_steps;
 }
 
 /// Whether step `step` (from 0) of row `row`'s window counts (`isCountedBlock`, a block a step).
@@ -1849,7 +1850,7 @@ fn sampleDeviationOf(at: u32, count: u32, mean: f32) f32 {
         const deviation: f32 = b_acts[at + index] - mean;
         squares += deviation * deviation;
     }
-    return @sqrt(squares / float(count - 1));
+    return @sqrt(squares / _f32(count - 1));
 }
 
 /// Whether PPO's clip HOLDS an example: its clipped term, clamp(ratio, 1 - clip, 1 + clip) x advantage, is the smaller
@@ -1896,7 +1897,7 @@ inline fn ppoLogpGrad(r: u32) f32 {
     if (unclipped > clipped) {
         return 0.0; // the clipped term is the minimum: no gradient through the ratio
     }
-    return -unclipped / float(params.rows);
+    return -unclipped / _f32(params.rows);
 }
 
 /// d loss / d mean[r, k]: one thread per (row, action dimension), into dacts[dy_off].
@@ -2238,7 +2239,7 @@ const ActsRow = struct {
     start: u32,
 
     pub fn at(row: ActsRow, index: usize) f32 {
-        const offset: u32 = row.start + @as(u32, @intCast(index));
+        const offset: u32 = row.start + _u32(index);
         return b_acts[offset];
     }
 };
@@ -2389,7 +2390,7 @@ const DactsRow = struct {
     start: u32,
 
     pub fn at(row: DactsRow, index: usize) f32 {
-        const offset: u32 = row.start + @as(u32, @intCast(index));
+        const offset: u32 = row.start + _u32(index);
         return b_dacts[offset];
     }
 };
@@ -2811,7 +2812,7 @@ pub fn ensemble_tail_weights(id: u32) void {
     }
     const row_count: u32 = params.rows;
     const head_count: u32 = params.target_value_heads;
-    const head_count_value: f32 = float(head_count);
+    const head_count_value: f32 = _f32(head_count);
     var cost_sum: f32 = 0;
     var head: u32 = 0;
     while (head < head_count) : (head += 1) {
@@ -2893,7 +2894,7 @@ const DistillOutputs = enum { divergence_only, divergence_and_gradients };
 /// divergence's and entropy's terms, and - when `outputs` asks - the gradients at the raw outputs.
 inline fn distillRow(id: u32, comptime outputs: DistillOutputs) void {
     const dimension_count: u32 = params.out_dim;
-    const dimensions: f32 = float(dimension_count);
+    const dimensions: f32 = _f32(dimension_count);
     const raw_row: u32 = params.x_off + id * 2 * dimension_count;
     const target_row: u32 = id * dimension_count;
     const half_width: f32 = 0.5 * (params.distill_log_std_high - params.distill_log_std_low);
@@ -3054,7 +3055,7 @@ pub fn value_target_combine(id: u32) void {
     const dynamics_heads: u32 = params.target_dynamics_heads;
     const value_heads: u32 = params.target_value_heads;
     const reward: f32 = b_acts[params.x_off + id];
-    const share_per_value_head: f32 = params.gamma / float(value_heads);
+    const share_per_value_head: f32 = params.gamma / _f32(value_heads);
     var sum_over_heads: f32 = 0;
     var dynamics_head: u32 = 0;
     while (dynamics_head < dynamics_heads) : (dynamics_head += 1) {
@@ -3069,7 +3070,7 @@ pub fn value_target_combine(id: u32) void {
         }
         sum_over_heads = if (dynamics_head == 0) head_target else sum_over_heads + head_target;
     }
-    const share_per_dynamics_head: f32 = 1.0 / float(dynamics_heads);
+    const share_per_dynamics_head: f32 = 1.0 / _f32(dynamics_heads);
     const target: f32 = if (dynamics_heads == 1) sum_over_heads else sum_over_heads * share_per_dynamics_head;
     b_acts[params.y_off + id] = target;
 }
@@ -3084,7 +3085,7 @@ fn meanTargetValue(offset: u32, row: u32) f32 {
     while (value_head < value_heads) : (value_head += 1) {
         value_sum += b_acts[offset + value_head * head_stride + row];
     }
-    return value_sum / float(value_heads);
+    return value_sum / _f32(value_heads);
 }
 
 /// One step of the critic's LAMBDA-RETURNS along an imagined trajectory, walked BACKWARD from its last step - the
@@ -3288,7 +3289,7 @@ fn planHeadScore(row: u32, dynamics_head: u32) f32 {
     while (depth < horizon) : (depth += 1) {
         const value_weight: f32 = b_acts[params.u_off + horizon + depth];
         if (value_weight != 0) {
-            const share_per_value_head: f32 = value_weight / float(value_heads);
+            const share_per_value_head: f32 = value_weight / _f32(value_heads);
             var value_head: u32 = 0;
             while (value_head < value_heads) : (value_head += 1) {
                 const block: u32 = (dynamics_head * horizon + depth) * value_heads + value_head;
@@ -3318,10 +3319,10 @@ pub fn plan_score_combine(id: u32) void {
     while (dynamics_head < dynamics_heads) : (dynamics_head += 1) {
         sum_over_heads += planHeadScore(id, dynamics_head);
     }
-    const share_per_dynamics_head: f32 = 1.0 / float(dynamics_heads);
+    const share_per_dynamics_head: f32 = 1.0 / _f32(dynamics_heads);
     var score: f32 = if (dynamics_heads == 1) sum_over_heads else sum_over_heads * share_per_dynamics_head;
     // The variance of the mean: the Nf x Nv estimates' variance, over their count.
-    const estimate_count: f32 = float(dynamics_heads * value_heads);
+    const estimate_count: f32 = _f32(dynamics_heads * value_heads);
     var estimate_sum: f32 = 0;
     dynamics_head = 0;
     while (dynamics_head < dynamics_heads) : (dynamics_head += 1) {
@@ -3467,7 +3468,7 @@ pub fn mppi_sample(id: u32) void {
     const is_between_knots: bool = steps_past_knot != 0 and knot + 1 < knots;
     if (is_between_knots) {
         const at_next_knot: f32 = knotProposal(state, candidate, knot + 1, dimension, knots);
-        const share_of_span: f32 = float(steps_past_knot) / float(params.plan_knot_span);
+        const share_of_span: f32 = _f32(steps_past_knot) / _f32(params.plan_knot_span);
         value = at_knot + share_of_span * (at_next_knot - at_knot);
     }
     const row_count: u32 = params.rows * candidates;
@@ -3519,7 +3520,7 @@ pub fn mppi_elites(id: u32) void {
                 best_candidate = candidate;
             }
         }
-        b_acts[params.y_off + elites_start + rank] = float(best_candidate);
+        b_acts[params.y_off + elites_start + rank] = _f32(best_candidate);
         previous_score = best_score;
         previous_candidate = best_candidate;
     }
@@ -3638,7 +3639,7 @@ pub fn mppi_begin(id: u32) void {
             const is_between_knots: bool = steps_past_knot != 0 and source_knot + 1 < knots;
             if (is_between_knots) {
                 const next_mean: f32 = b_acts[params.t_off + source_index + action_width];
-                const share_of_span: f32 = float(steps_past_knot) / float(params.plan_knot_span);
+                const share_of_span: f32 = _f32(steps_past_knot) / _f32(params.plan_knot_span);
                 shifted_mean += share_of_span * (next_mean - shifted_mean);
             }
         }
@@ -3681,7 +3682,7 @@ pub fn mppi_choose(id: u32) void {
     }
     const chosen_candidate: u32 = @trunc(b_acts[params.y_off + elites_start + chosen_rank]);
     const chosen_row: u32 = id * candidates + chosen_candidate;
-    b_acts[params.e_off + id] = float(chosen_candidate);
+    b_acts[params.e_off + id] = _f32(chosen_candidate);
     const first_spreads_offset: u32 = params.t_off + params.rows * action_width;
     var dimension: u32 = 0;
     while (dimension < action_width) : (dimension += 1) {
@@ -3787,7 +3788,7 @@ pub fn min_route(id: u32) void {
     if (id >= params.rows) {
         return;
     }
-    const share: f32 = -1.0 / float(params.rows);
+    const share: f32 = -1.0 / _f32(params.rows);
     const first: bool = b_acts[params.y_off + id] <= b_acts[params.z_off + id];
     b_dacts[params.dy_off + id] = if (first) share else 0.0;
     b_dacts[params.dx_off + id] = if (first) 0.0 else share;
@@ -3806,7 +3807,7 @@ pub fn squash_bwd(id: u32) void {
     const a: f32 = tanh(b_acts[params.u_off + id]);
     const at: u32 = r * params.stride + params.col + dim;
     const dq: f32 = b_dacts[params.dx_off + at] + b_dacts[params.e_off + at];
-    b_dacts[params.dy_off + id] = dq * (1.0 - a * a) + alpha() * 2.0 * a / float(params.rows);
+    b_dacts[params.dy_off + id] = dq * (1.0 - a * a) + alpha() * 2.0 * a / _f32(params.rows);
 }
 
 /// The raw log-std's gradient: sum over rows of dL/du std eps, less alpha (the -log std in log
@@ -3838,7 +3839,7 @@ pub fn alpha_grad(id: u32) void {
     while (r < params.rows) : (r += 1) {
         sum += b_acts[params.l_off + r];
     }
-    b_grads[params.v_off] = -alpha() * (sum / float(params.rows) + params.target_entropy);
+    b_grads[params.v_off] = -alpha() * (sum / _f32(params.rows) + params.target_entropy);
 }
 
 /// A target network's slow follow over `count` params - each target value moved `tau` of the way to its online twin
@@ -3909,7 +3910,7 @@ pub fn cp_force_bwd(id: u32) void {
     }
     const f: f32 = b_acts[params.u_off + id];
     const o: f32 = b_acts[params.y_off + id];
-    const penalty: f32 = 2.0 * params.w_action * o / float(params.rows);
+    const penalty: f32 = 2.0 * params.w_action * o / _f32(params.rows);
     b_dacts[params.dy_off + id] = b_dacts[params.e_off + id] * (1.0 - f * f) + penalty;
 }
 
@@ -3965,7 +3966,7 @@ pub fn cp_track_bwd(id: u32) void {
     } else if (c == 3) {
         w = params.w_pole_rate;
     }
-    const grad: f32 = 2.0 * w * (b_acts[params.x_off + id] - b_acts[params.t_off + id]) / float(params.rows);
+    const grad: f32 = 2.0 * w * (b_acts[params.x_off + id] - b_acts[params.t_off + id]) / _f32(params.rows);
     if (params.accumulate != 0) {
         b_dacts[params.dy_off + id] += grad;
     } else {
@@ -4180,7 +4181,7 @@ pub fn lat_hold_mean_action(id: u32) void {
     while (block < params.lat_steps) : (block += 1) {
         action_sum += b_acts[first_at + block * block_floats];
     }
-    const mean_action: f32 = action_sum / float(params.lat_steps);
+    const mean_action: f32 = action_sum / _f32(params.lat_steps);
     block = 0;
     while (block < params.lat_steps) : (block += 1) {
         b_acts[first_at + block * block_floats] = mean_action;
@@ -5186,7 +5187,7 @@ pub fn lat_gather(id: u32) void {
             const taken_record: u32 = params.ring_off + (taken_slot * params.lat_envs + env) * record_width;
             action_sum += b_ring[taken_record + latRecordAction(f) + number];
         }
-        b_acts[block + c] = action_sum / float(skip);
+        b_acts[block + c] = action_sum / _f32(skip);
     }
 }
 
@@ -6677,7 +6678,7 @@ fn latBoundedDistanceBackward(features_at: u32, feature_count: u32) void {
         square_sum += difference * difference;
     }
     const scale: f32 = params.lat_distance_scale;
-    const value_count: f32 = float(params.rows * feature_count);
+    const value_count: f32 = _f32(params.rows * feature_count);
     const growth: f32 = sqrt(1.0 + square_sum / (scale * scale));
     const coefficient: f32 = 2.0 * params.lat_distance_weight / (value_count * growth);
     const gradient_at: u32 = params.dx_off + features_at;
@@ -6972,7 +6973,7 @@ pub fn latNoise(seed: u32, row: u32, column: u32) f32 {
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
         const bits: u32 = latHash(key +% i *% 0x85ebca6b) >> 8;
-        sum += float(bits) * (1.0 / 16777216.0);
+        sum += _f32(bits) * (1.0 / 16777216.0);
     }
     return (sum - 2.0) * 1.7320508;
 }
@@ -6991,8 +6992,8 @@ pub fn latGaussian(seed: u32, row: u32, column: u32) f32 {
     const key: u32 = latHash(seed ^ latHash(row *% 0x9e3779b9 +% column));
     const radius_bits: u32 = latHash(key) >> 8;
     const angle_bits: u32 = latHash(key +% 0x85ebca6b) >> 8;
-    const radius_uniform: f32 = (float(radius_bits) + 1.0) * (1.0 / 16777216.0);
-    const angle_uniform: f32 = float(angle_bits) * (1.0 / 16777216.0);
+    const radius_uniform: f32 = (_f32(radius_bits) + 1.0) * (1.0 / 16777216.0);
+    const angle_uniform: f32 = _f32(angle_bits) * (1.0 / 16777216.0);
     const radius: f32 = sqrt(-2.0 * ln(radius_uniform));
     const angle_rad: f32 = 2.0 * pi * angle_uniform;
     return radius * cosRad(angle_rad);
@@ -7002,7 +7003,7 @@ pub fn latGaussian(seed: u32, row: u32, column: u32) f32 {
 /// multiple of 2^-24, each equally likely. (The flow's training times.)
 pub fn latUniform(seed: u32, row: u32) f32 {
     const bits: u32 = latHash(seed ^ latHash(row *% 0x9e3779b9)) >> 8;
-    return float(bits) * (1.0 / 16777216.0);
+    return _f32(bits) * (1.0 / 16777216.0);
 }
 
 /// A different seed for every step of the rollout, from one seed per training step.
@@ -7193,7 +7194,7 @@ pub fn lat_label_bwd(id: u32) void {
     const row: u32 = id / params.count;
     const number: u32 = id % params.count;
     const difference: f32 = latLabelDifference(row, number);
-    const number_count: f32 = float(params.rows * params.count);
+    const number_count: f32 = _f32(params.rows * params.count);
     const unweighted_gradient: f32 = 2.0 * difference / number_count;
     const given_gradient: f32 = unweighted_gradient * params.loss_weight;
     const raw_share: f32 = latFilterShare(number) * params.lat_scale;
@@ -7317,7 +7318,7 @@ pub fn lat_barrier_bwd(id: u32) void {
     const features: u32 = params.out_dim;
     const row_start: u32 = id * features;
     // The loss is the barrier's mean over the rows, times its weight: each row's share of the gradient.
-    const weight_per_row: f32 = params.barrier_weight / float(params.rows);
+    const weight_per_row: f32 = params.barrier_weight / _f32(params.rows);
     const means_at: u32 = params.u_off;
     const spreads_at: u32 = params.u_off + features;
     const measures: BarrierMeasures = barrierMeasures(row_start, params.y_off, params.t_off, means_at, spreads_at);
@@ -7416,7 +7417,7 @@ pub fn lat_tracking_cost(id: u32) void {
         const difference: f32 = state_value - goal_value;
         squared_difference_sum += difference * difference;
     }
-    const mean_square: f32 = squared_difference_sum / float(features);
+    const mean_square: f32 = squared_difference_sum / _f32(features);
     // The barrier's two hinges, on the measures `lat_barrier_bwd` takes the gradient of - none at weight 0.
     var barrier_cost: f32 = 0;
     if (params.barrier_weight != 0) {
@@ -7465,7 +7466,7 @@ pub fn flow_time_features(id: u32) void {
     const row: u32 = id / pair_count;
     const pair: u32 = id % pair_count;
     const row_time: f32 = if (params.flow_time_per_row == 1) b_acts[params.t_off + row] else params.flow_time;
-    const frequency: f32 = float(@as(u32, 1) << @intCast(pair));
+    const frequency: f32 = _f32(@as(u32, 1) << @intCast(pair));
     const angle_rad: f32 = pi * frequency * row_time;
     const at: u32 = params.y_off + row * params.stride + params.col + 2 * pair;
     b_acts[at] = sinRad(angle_rad);
@@ -7678,16 +7679,16 @@ inline fn flowShortcutLevels() u32 {
 /// near one another as numbers and far apart as levels, and a level a share of L reads at the size of the time beside
 /// it.
 inline fn shortcutStepColumn(level: u32) f32 {
-    return float(level) / float(flowShortcutLevels());
+    return _f32(level) / _f32(flowShortcutLevels());
 }
 
 /// THE FINEST STEPS' GRID: the time `uniform` (a draw in [0, 1)) moved down onto a multiple of 2^-L - where the paper
 /// draws its flow-matching rows' times, and where every sampler of 2^level steps stands.
 inline fn shortcutGridTime(uniform: f32) f32 {
     const finest_count: u32 = @as(u32, 1) << @intCast(flowShortcutLevels());
-    const multiple_draw: u32 = @trunc(uniform * float(finest_count));
+    const multiple_draw: u32 = @trunc(uniform * _f32(finest_count));
     const multiple: u32 = @min(multiple_draw, finest_count - 1);
-    return float(multiple) / float(finest_count);
+    return _f32(multiple) / _f32(finest_count);
 }
 
 /// THE LEVEL OF A SAMPLER's STEP `step`, 2^-level: the halvings from the whole way down to it - a sampler's steps are a
@@ -7729,10 +7730,10 @@ inline fn shortcutRow(row: u32) ShortcutRow {
     const level: u32 = ((row - first_row) * levels) / consistency_count;
     const step_count: u32 = @as(u32, 1) << @intCast(level);
     const time_seed: u32 = latStepSeed(params.lat_seed, 5);
-    const multiple_draw: u32 = @trunc(latUniform(time_seed, row) * float(step_count));
+    const multiple_draw: u32 = @trunc(latUniform(time_seed, row) * _f32(step_count));
     const multiple: u32 = @min(multiple_draw, step_count - 1);
-    const step: f32 = 1.0 / float(step_count);
-    const shortcut_row: ShortcutRow = .{ .level = level, .step = step, .time = float(multiple) * step };
+    const step: f32 = 1.0 / _f32(step_count);
+    const shortcut_row: ShortcutRow = .{ .level = level, .step = step, .time = _f32(multiple) * step };
     return shortcut_row;
 }
 
@@ -7841,9 +7842,9 @@ const WindowFrame = struct {
     share: f32,
 
     inline fn at(first_row: u32, speed: f32, frame: u32) WindowFrame {
-        const time: f32 = float(frame) * speed;
+        const time: f32 = _f32(frame) * speed;
         const whole: u32 = @trunc(time);
-        const share: f32 = time - float(whole);
+        const share: f32 = time - _f32(whole);
         const lower_row: u32 = first_row + whole;
         const reaches_next: u32 = if (share > 0.0) 1 else 0;
         const upper_row: u32 = lower_row + reaches_next;
@@ -7869,7 +7870,7 @@ inline fn timescalePush(window_at: u32, first_row: u32, column: u32, frame: u32)
     const push_share: f32 = b_acts[window_at + 3];
     const first_value: f32 = b_acts[params.x_off + first_row * width + column];
     const push_value: f32 = b_acts[params.x_off + push_row * width + column];
-    const left: f32 = zm.restSpringShare(f32, params.timescale_push_rate, float(frame));
+    const left: f32 = zm.restSpringShare(f32, params.timescale_push_rate, _f32(frame));
     return left * push_share * (push_value - first_value);
 }
 
@@ -7923,9 +7924,9 @@ pub fn timescale_rows(id: u32) void {
     const lower_value: f32 = b_acts[params.x_off + place.lower_row * width + column];
     const upper_value: f32 = b_acts[params.x_off + place.upper_row * width + column];
     const reading: f32 = b_acts[params.u_off + column];
-    const is_velocity: bool = reading == float(@backingInt(TimescaleColumn.velocity));
-    const is_nearest: bool = reading == float(@backingInt(TimescaleColumn.nearest));
-    const is_travel: bool = reading == float(@backingInt(TimescaleColumn.travel));
+    const is_velocity: bool = reading == _f32(@backingInt(TimescaleColumn.velocity));
+    const is_nearest: bool = reading == _f32(@backingInt(TimescaleColumn.nearest));
+    const is_travel: bool = reading == _f32(@backingInt(TimescaleColumn.travel));
     const between: f32 = (1.0 - place.share) * lower_value + place.share * upper_value;
     const nearer: f32 = if (place.share < 0.5) lower_value else upper_value;
     const value: f32 = if (is_nearest) nearer else between;
@@ -7986,7 +7987,7 @@ pub fn flow_reference_gradient(id: u32) void {
     const target: f32 = b_dacts[params.dy_off + id];
     const error_value: f32 = spread * velocity - target;
     b_dacts[params.dy_off + id] = error_value;
-    const mean_share: f32 = 2.0 / float(value_count);
+    const mean_share: f32 = 2.0 / _f32(value_count);
     b_dacts[params.dx_off + id] = mean_share * spread * error_value;
 }
 
@@ -8013,7 +8014,7 @@ pub fn flow_chunk_delta_gradient(id: u32) void {
     const spread: f32 = b_acts[params.l_off + column];
     const error_value: f32 = b_dacts[params.dy_off + id];
     const change_count: u32 = params.rows * (chunk_frames - 1) * width;
-    const change_share: f32 = 2.0 / float(change_count);
+    const change_share: f32 = 2.0 / _f32(change_count);
     var slope: f32 = 0.0;
     if (chunk_frame > 0) {
         slope += error_value - b_dacts[params.dy_off + id - width];
@@ -8204,7 +8205,7 @@ pub fn autoencoder_reconstruction_gradient(id: u32) void {
     const first_error: f32 = spread * b_acts[params.z_off + first_at] - b_acts[params.x_off + first_at];
     const second_error: f32 = spread * b_acts[params.z_off + second_at] - b_acts[params.x_off + second_at];
     const change_error: f32 = second_error - first_error;
-    const value_count: f32 = float(pairs * width);
+    const value_count: f32 = _f32(pairs * width);
     const value_share: f32 = params.autoencoder_value_weight / (2.0 * value_count);
     const change_share: f32 = params.autoencoder_change_weight / value_count;
     const change_slope: f32 = change_share * absSlope(change_error);
@@ -8240,7 +8241,7 @@ pub fn autoencoder_latent_gradient(id: u32) void {
     const first_latent: f32 = b_acts[params.x_off + first_at];
     const second_latent: f32 = b_acts[params.x_off + second_at];
     const change: f32 = second_latent - first_latent;
-    const value_count: f32 = float(pairs * width);
+    const value_count: f32 = _f32(pairs * width);
     const value_share: f32 = params.autoencoder_value_weight / (2.0 * value_count);
     const change_share: f32 = params.autoencoder_change_weight / value_count;
     const change_slope: f32 = change_share * absSlope(change);
@@ -8343,7 +8344,7 @@ pub fn chunk_autoencoder_gradient(id: u32) void {
         const change_error_after: f32 = (rebuilt_after - rebuilt) - (value_after - value);
         change_slope -= absSlope(change_error_after);
     }
-    const count: f32 = float(value_count);
+    const count: f32 = _f32(value_count);
     const value_share: f32 = params.autoencoder_value_weight * weight / count;
     const change_share: f32 = params.autoencoder_change_weight * weight / count;
     const slope: f32 = value_share * absSlope(value_error) + change_share * change_slope;
@@ -8370,7 +8371,7 @@ pub fn chunk_code_gradient(id: u32) void {
     const column: u32 = id % width;
     const code: f32 = b_acts[params.x_off + id];
     const from_decoder: f32 = b_dacts[params.dy_off + window * params.stride + params.col + column];
-    const share: f32 = params.autoencoder_value_weight / float(params.rows * width);
+    const share: f32 = params.autoencoder_value_weight / _f32(params.rows * width);
     b_dacts[params.dx_off + id] = from_decoder + share * absSlope(code);
     b_dacts[params.code_terms_off + id] = share * @abs(code);
 }
@@ -8881,7 +8882,7 @@ pub fn mean_flow_gradient(id: u32) void {
         squared_error += error_value * error_value;
     }
     const row_weight: f32 = 1.0 / (squared_error + params.flow_mean_loss_floor);
-    const batch_share: f32 = 2.0 / float(params.rows);
+    const batch_share: f32 = 2.0 / _f32(params.rows);
     number = 0;
     while (number < width) : (number += 1) {
         const at: u32 = id * width + number;
@@ -8904,10 +8905,10 @@ fn normalShare(x: f32) f32 {
 /// table reads it (examples/zimrnum_flow's `QuantileTable.draw`).
 fn lineFlowQuantile(share: f32) f32 {
     const last_knot: u32 = params.count - 1;
-    const position: f32 = clamp(share, 0.0, 1.0) * float(last_knot);
+    const position: f32 = clamp(share, 0.0, 1.0) * _f32(last_knot);
     const knot_at_or_below: u32 = @trunc(position);
     const lower_knot: u32 = @min(knot_at_or_below, last_knot - 1);
-    const along: f32 = position - float(lower_knot);
+    const along: f32 = position - _f32(lower_knot);
     const lower_x: f32 = b_acts[params.x_off + lower_knot];
     const upper_x: f32 = b_acts[params.x_off + lower_knot + 1];
     return lower_x + (upper_x - lower_x) * along;
@@ -9022,7 +9023,7 @@ pub fn flow_dpg_bwd(id: u32) void {
     const step_length: f32 = @max(velocity_length, params.flow_step_floor);
     const step_per_gradient: f32 = if (has_gradient) params.flow_step_share * step_length / gradient_length else 0;
     const row_time: f32 = b_acts[params.t_off + id];
-    const value_count: f32 = float(params.rows * action_width);
+    const value_count: f32 = _f32(params.rows * action_width);
     const gradient_scale: f32 = 2.0 / value_count;
     dimension = 0;
     while (dimension < action_width) : (dimension += 1) {
@@ -9208,7 +9209,7 @@ pub fn flow_draw_losses(id: u32) void {
             total += difference * difference;
         }
     }
-    b_acts[params.x_off + id] = total / float(draws);
+    b_acts[params.x_off + id] = total / _f32(draws);
 }
 
 /// TEACHER 3'S ADVANTAGE, ONE THREAD PER EXAMPLE: how a real step turned out against what the critic expected,
@@ -9408,7 +9409,7 @@ inline fn addStatisticTerm(
             // Row `term`: its heads' values, [head][row], their mean, their spread about it, their errors.
             const rows: u32 = params.rows;
             const heads: u32 = params.count;
-            const head_count: f32 = float(@max(heads, 1));
+            const head_count: f32 = _f32(@max(heads, 1));
             var row_sum: f32 = 0;
             var head: u32 = 0;
             while (head < heads) : (head += 1) {
@@ -9479,7 +9480,7 @@ inline fn writeStatistic(
     totals: StatisticSums,
     terms: u32,
 ) void {
-    const term_count: f32 = float(@max(terms, 1));
+    const term_count: f32 = _f32(@max(terms, 1));
     switch (statistic) {
         .stat_root_mean_square => {
             b_params[params.stat_off] = @sqrt(totals[0] / term_count);
@@ -9508,7 +9509,7 @@ inline fn writeStatistic(
                     }
                 }
             }
-            const step_numbers: f32 = float(@max(last_step_rows * count, 1));
+            const step_numbers: f32 = _f32(@max(last_step_rows * count, 1));
             b_params[params.stat_off] = totals[0] / term_count;
             b_params[params.stat_off + 1] = totals[1] / step_numbers;
             inline for (0..world_loss_kinds) |kind_index| {
@@ -9521,7 +9522,7 @@ inline fn writeStatistic(
                     }
                 }
                 const kind_terms: u32 = params.lat_steps * rows * kind_features;
-                const kind_mean: f32 = if (kind_terms > 0) totals[2 + kind_index] / float(kind_terms) else 0.0;
+                const kind_mean: f32 = if (kind_terms > 0) totals[2 + kind_index] / _f32(kind_terms) else 0.0;
                 b_params[params.stat_off + 2 + kind_index] = kind_mean;
             }
         },
@@ -9537,7 +9538,7 @@ inline fn writeStatistic(
         },
         .critic_value_stats => {
             // The terms are the rows; the values number rows x heads.
-            const value_count: f32 = float(@max(terms * params.count, 1));
+            const value_count: f32 = _f32(@max(terms * params.count, 1));
             b_params[params.stat_off] = totals[0] / value_count;
             b_params[params.stat_off + 1] = totals[1] / term_count;
             b_params[params.stat_off + 2] = @sqrt(totals[2] / value_count);
@@ -9792,7 +9793,7 @@ pub fn stat_counted_mean_and_deviation(id: u32) void {
             counted += 1;
         }
     }
-    const mean: f32 = if (counted > 0) sum / float(counted) else 0;
+    const mean: f32 = if (counted > 0) sum / _f32(counted) else 0;
     var squares: f32 = 0;
     step = 0;
     while (step < steps) : (step += 1) {
@@ -9805,7 +9806,7 @@ pub fn stat_counted_mean_and_deviation(id: u32) void {
             squares += deviation * deviation;
         }
     }
-    const deviation: f32 = if (counted >= 2) @sqrt(squares / float(counted - 1)) else 0;
+    const deviation: f32 = if (counted >= 2) @sqrt(squares / _f32(counted - 1)) else 0;
     b_params[params.stat_off] = mean;
     b_params[params.stat_off + 1] = deviation;
 }
@@ -9908,7 +9909,7 @@ pub fn plan_gain_stats(id: u32) void {
         }
         gain_sum += b_acts[scores_at + chosen] - best_proposal;
     }
-    const state_count: f32 = float(@max(states, 1));
+    const state_count: f32 = _f32(@max(states, 1));
     b_params[params.stat_off] = gain_sum / state_count;
     b_params[params.stat_off + 1] = searched_choices / state_count;
 }
@@ -9960,7 +9961,7 @@ pub fn fpo_ratio_stats(id: u32) void {
         ratio_sum += ratio;
         held += if (isClipHolding(ratio, advantage, params.clip)) 1 else 0;
     }
-    const count: f32 = float(@max(rows, 1));
+    const count: f32 = _f32(@max(rows, 1));
     b_params[params.stat_off] = ratio_sum / count;
     b_params[params.stat_off + 1] = held / count;
 }
@@ -10566,7 +10567,7 @@ pub fn st_policy_bwd(id: u32) void {
     const pol2: u32 = pol1 + h * h + h;
     const g_at: u32 = params.dx_off + id * n_pol;
     const scr: u32 = params.e_off + id * 4 * h;
-    const rows_f: f32 = float(params.rows);
+    const rows_f: f32 = _f32(params.rows);
     var z: u32 = 0;
     while (z < n_pol) : (z += 1) {
         b_dacts[g_at + z] = 0.0;
@@ -10664,7 +10665,7 @@ pub fn st_world_bwd(id: u32) void {
     const n_wm: u32 = h * h + 8 * h + 2;
     const g_at: u32 = params.dx_off + id * n_wm;
     const scr: u32 = params.e_off + id * 4 * h;
-    const rows_f: f32 = float(params.rows);
+    const rows_f: f32 = _f32(params.rows);
     var z: u32 = 0;
     while (z < n_wm) : (z += 1) {
         b_dacts[g_at + z] = 0.0;

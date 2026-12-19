@@ -25,7 +25,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
 const c = Color;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const screen_w: i32 = 800;
 const screen_h: i32 = 450;
@@ -76,8 +76,8 @@ fn drawScene(gl: *z.WgpuGl, off_x: f32, off_y: f32) void {
     const window_col: Color = .{ .r = 250, .g = 250, .b = 210, .a = 255 };
     var i: usize = 0;
     while (i < cols.len) : (i += 1) {
-        const bx: f32 = -140 + float(i) * 90;
-        const bh: f32 = 40 + float(i % 3) * 26;
+        const bx: f32 = -140 + _f32(i) * 90;
+        const bh: f32 = 40 + _f32(i % 3) * 26;
         gl.rect(.{ .x = bx + off_x, .y = 130 - bh + off_y, .width = 46, .height = bh }, .{ .color = cols[i] });
         // a bright window pixel so scaling shows crisp edges
         gl.rect(.{ .x = bx + 8 + off_x, .y = 130 - bh + 8 + off_y, .width = 8, .height = 8 }, .{ .color = window_col });
@@ -110,8 +110,8 @@ fn update(f: *z.Frame, s: *State) void {
     const dest: z.Rectangle = .{
         .x = -(frac_x + 1.0) * scale,
         .y = -(frac_y + 1.0) * scale,
-        .width = float(rt_w) * scale,
-        .height = float(rt_h) * scale,
+        .width = _f32(rt_w) * scale,
+        .height = _f32(rt_h) * scale,
     };
     f.gl.texture(dest, s.rt.asTexture(), .{});
 

@@ -15,7 +15,7 @@ const zm = @import("zm");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const sliceAsBytes = std.mem.sliceAsBytes;
-const float = zm.float;
+const _f32 = zm._f32;
 
 const quad_vs = z.deferred_shaders.shading_vs;
 const fx = z.effect_shaders;
@@ -37,8 +37,8 @@ fn buildPattern() [src_w * src_h][4]u8 {
         for (0..src_w) |x| {
             const px: *[4]u8 = &img[y * src_w + x];
             for (disks) |d| {
-                const dx: f32 = float(x) - d.cx;
-                const dy: f32 = float(y) - d.cy;
+                const dx: f32 = _f32(x) - d.cx;
+                const dy: f32 = _f32(y) - d.cy;
                 if (dx * dx + dy * dy < d.r * d.r) {
                     px.* = .{ d.rgb[0], d.rgb[1], d.rgb[2], 255 };
                 }
@@ -119,7 +119,7 @@ pub fn main(init: std.process.Init) !void {
     wave_io.u = .{
         .drive = .{ 1.7, 25, 25, 0 },
         .motion = .{ 5, 5, 8, 8 },
-        .size = .{ float(src_w), float(src_h), 0, 0 },
+        .size = .{ _f32(src_w), _f32(src_h), 0, 0 },
     };
     wave_io._texture0 = .{ .pixels = src_bytes, .width = src_w, .height = src_h };
     const waves: [src_w * src_h][4]u8 = runEffect(fx.wave_fs, wave_io);
@@ -128,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
     var outline_io: fx.outline_fs.Io = undefined;
     outline_io.u = .{
         .outline_color = .{ 1.0, 0.42, 0.1, 1 },
-        .params = .{ 3, float(src_w), float(src_h), 0 },
+        .params = .{ 3, _f32(src_w), _f32(src_h), 0 },
     };
     outline_io._texture0 = .{ .pixels = src_bytes, .width = src_w, .height = src_h };
     const outline: [src_w * src_h][4]u8 = runEffect(fx.outline_fs, outline_io);
@@ -157,7 +157,7 @@ pub fn main(init: std.process.Init) !void {
             .{ 130, 95, 8, 26 },
             .{ 170, 50, 8, 26 },
         },
-        .params = .{ 0.12, float(src_w), float(src_h), 0 },
+        .params = .{ 0.12, _f32(src_w), _f32(src_h), 0 },
     };
     spot_io._texture0 = .{ .pixels = src_bytes, .width = src_w, .height = src_h };
     const spotlight: [src_w * src_h][4]u8 = runEffect(fx.spotlight_fs, spot_io);

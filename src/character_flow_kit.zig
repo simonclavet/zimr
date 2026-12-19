@@ -113,8 +113,8 @@ const Random = std.Random;
 const sort = sortSlice;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const inf = zm.inf;
 const clamp = zm.clamp;
 const log2Int = zm.log2Int;
@@ -123,7 +123,7 @@ const isPowerOfTwo = zm.isPowerOfTwo;
 /// The learning rate at update `update` (from 1) of `steps`: linear from `rate` down to nothing at the last step -
 /// PyTorch's `LambdaLR` with 1 - i / N, its i counted from 0, as the reference schedules both its networks.
 pub fn linearRate(rate: f32, steps: u32, update: u32) f32 {
-    const done_share: f32 = float(update - 1) / float(steps);
+    const done_share: f32 = _f32(update - 1) / _f32(steps);
     const remaining_share: f32 = @max(1 - done_share, 0);
     return rate * remaining_share;
 }
@@ -168,9 +168,9 @@ pub const PairedWindow = struct {
     /// The window as a batch holds it: at the data's speed, unpushed, its noise named.
     pub fn window(paired: PairedWindow) TimescaledWindow {
         const timescaled: TimescaledWindow = .{
-            .first_row = float(paired.first_row),
+            .first_row = _f32(paired.first_row),
             .speed = 1,
-            .noise_row = float(paired.noise_row),
+            .noise_row = _f32(paired.noise_row),
         };
         return timescaled;
     }
@@ -361,7 +361,7 @@ pub const ExampleWindows = struct {
         spread: f32,
         out_windows: []TimescaledWindow,
     ) void {
-        const last_frame: f32 = float(windows.chunk_frames);
+        const last_frame: f32 = _f32(windows.chunk_frames);
         for (out_windows) |*window| {
             const place: usize = switch (windows.drawFrom(random)) {
                 .eligible => |eligible_place| eligible_place,
@@ -373,9 +373,9 @@ pub const ExampleWindows = struct {
             const pair: u32 = windows.eligible[place];
             const drawn_speed: f32 = drawSpeed(random, spread);
             const reach: f32 = @ceil(last_frame * drawn_speed);
-            const fits: bool = reach <= float(windows.frames_after[pair]);
+            const fits: bool = reach <= _f32(windows.frames_after[pair]);
             const speed: f32 = if (fits) drawn_speed else 1;
-            window.* = .{ .first_row = float(windows.previous_rows[pair]), .speed = speed };
+            window.* = .{ .first_row = _f32(windows.previous_rows[pair]), .speed = speed };
         }
     }
 };
@@ -521,7 +521,7 @@ pub const Funnel = struct {
             step_sum += funnel.distance(previous_rows[pair], next_rows[pair]);
             steps += 1;
         }
-        const mean_step: f64 = step_sum / float64(steps);
+        const mean_step: f64 = step_sum / _f64(steps);
         if (mean_step <= 0) {
             return 1;
         }
@@ -553,7 +553,7 @@ pub const Funnel = struct {
                 continue;
             }
             const reach: f32 = @min(funnel.most_distance / way, 1);
-            window.push_row = float(partner);
+            window.push_row = _f32(partner);
             window.push_share = drawn * reach;
         }
     }
@@ -651,7 +651,7 @@ pub const LatentStatistics = struct {
         errdefer gpa.free(highest);
         const normalised: []f32 = try gpa.alloc(f32, latents.len);
         errdefer gpa.free(normalised);
-        const frames: f64 = float64(frame_count);
+        const frames: f64 = _f64(frame_count);
         // Every number's mean and deviation; the one scale, the deviations' mean.
         var deviations_sum: f64 = 0;
         for (offsets, 0..) |*offset, number| {
@@ -668,7 +668,7 @@ pub const LatentStatistics = struct {
             offset.* = @floatCast(mean);
             deviations_sum += @sqrt(squares / frames);
         }
-        const scale: f64 = deviations_sum / float64(width);
+        const scale: f64 = deviations_sum / _f64(width);
         assertf(scale > 0, @src(), "latents that never move: no scale to normalise them by", .{});
         @memset(scales, @floatCast(scale));
         // The normalised table, then each normalised number's spread and range, as the reference takes them from it.
@@ -803,7 +803,7 @@ pub const PrincipalAxes = struct {
         });
         assertf(axis_count > 0, @src(), "no axis asked for", .{});
         const frame_count: usize = normalised_frames.len / pose_width;
-        const frames: f64 = float64(frame_count);
+        const frames: f64 = _f64(frame_count);
         // The numbers that move: those the covariance is over.
         const moving_numbers: []usize = try gpa.alloc(usize, pose_width);
         defer gpa.free(moving_numbers);
@@ -1097,7 +1097,7 @@ pub const TakeProjection = struct {
             step_sum += @sqrt(squaredDistance(before, now));
             steps += 1;
         }
-        const mean_step: f64 = step_sum / float64(@max(steps, 1));
+        const mean_step: f64 = step_sum / _f64(@max(steps, 1));
         view.mean_step = @floatCast(@max(mean_step, 1e-12));
         return view;
     }
@@ -1528,7 +1528,7 @@ pub fn PoseAutoencoder(comptime M: type) type {
                 const is_velocity: bool = reading == .velocity or reading == .travel;
                 const range: character_flow.PoseRange = layout.rangeOf(kind);
                 for (range.first..range.first + range.count) |number| {
-                    out_readings[number] = float(@backingInt(reading));
+                    out_readings[number] = _f32(@backingInt(reading));
                     const offset_share: f32 = statistics.offsets[number] / statistics.scales[number];
                     out_velocity_offsets[number] = if (is_velocity) offset_share else 0;
                 }
@@ -2017,7 +2017,7 @@ pub const KinematicFlowSettings = struct {
         if (!settings.mean_flow) {
             return 0;
         }
-        const share_rows: f32 = settings.mean_flow_jump_share * float(batch_rows);
+        const share_rows: f32 = settings.mean_flow_jump_share * _f32(batch_rows);
         const rounded_rows: u32 = @round(share_rows);
         return rounded_rows;
     }
@@ -2033,7 +2033,7 @@ pub const KinematicFlowSettings = struct {
         if (!settings.isShortcut()) {
             return 0;
         }
-        const share_rows: f32 = settings.shortcut_share * float(batch_rows);
+        const share_rows: f32 = settings.shortcut_share * _f32(batch_rows);
         const rounded_rows: u32 = @round(share_rows);
         return rounded_rows;
     }
@@ -2043,10 +2043,10 @@ pub const KinematicFlowSettings = struct {
     /// of them (`zn_mlp.shortcutStepColumn`).
     pub fn sampleStepColumn(settings: KinematicFlowSettings) f32 {
         if (settings.mean_flow) {
-            return 1 / float(settings.euler_steps);
+            return 1 / _f32(settings.euler_steps);
         }
         const level: u32 = log2Int(u32, settings.euler_steps);
-        return float(level) / float(settings.shortcut_levels);
+        return _f32(level) / _f32(settings.shortcut_levels);
     }
 
     /// THE GUIDANCE A SAMPLE's TWO PASSES APPLY (`recordSampleVelocity`): `goal_guidance` - or 1, none, where the
@@ -2170,7 +2170,7 @@ pub const RolloutGoals = struct {
     /// How far every countdown has run at frame `frame` of the rollouts, the start's frame 0 - what the device is
     /// given for that frame (`flow_goal_elapsed`).
     pub fn elapsedAt(goals: RolloutGoals, frame: u32) f32 {
-        return float(frame) * goals.countdown_step;
+        return _f32(frame) * goals.countdown_step;
     }
 
     /// Rollout `rollout`'s goal at frame `frame`, as the device writes it (`flow_sample_begin`): the countdown run on,
@@ -2676,7 +2676,7 @@ pub fn KinematicFlow(comptime M: type) type {
             const table: []f32 = try gpa.alloc(f32, rows);
             defer gpa.free(table);
             for (table, 0..) |*table_row, row| {
-                table_row.* = float(row);
+                table_row.* = _f32(row);
             }
             pipe.uploadAt(.acts, kinematic_flow.timescaled_previous_rows_at, table);
             kinematic_flow.updates = 0;
@@ -2734,7 +2734,7 @@ pub fn KinematicFlow(comptime M: type) type {
             });
             const previous_table: []f32 = table_scratch[0..rows];
             for (previous_table, batch_first_rows) |*previous, first_row| {
-                previous.* = float(first_row);
+                previous.* = _f32(first_row);
             }
             pipe.uploadAt(.acts, kinematic_flow.previous_rows_at, previous_table);
             const frame_rows: BatchFrames = .{
@@ -2815,7 +2815,7 @@ pub fn KinematicFlow(comptime M: type) type {
         fn setForm(kinematic_flow: Self, pipe: *Pipe) void {
             const settings: KinematicFlowSettings = kinematic_flow.settings;
             pipe.params.flow_chunk_frames = settings.chunk_frames;
-            pipe.params.flow_projection = float(settings.projection_frames);
+            pipe.params.flow_projection = _f32(settings.projection_frames);
             pipe.params.flow_path_scaling = @intFromBool(settings.path_scaling);
         }
 
@@ -3142,7 +3142,7 @@ pub fn KinematicFlow(comptime M: type) type {
             const network: kit_mlp.KitSkipNetwork = kinematic_flow.network;
             const input_width: u32 = inputWidth(frame_width, chunk_frames);
             const steps: u32 = kinematic_flow.settings.euler_steps;
-            const step_share: f32 = 1 / float(steps);
+            const step_share: f32 = 1 / _f32(steps);
             const first_frame: u32 = 1 + chunk * chunk_frames;
             const noise_at: u32 = kinematic_flow.rollout_noise_at + (first_frame - 1) * block_floats;
             const previous_at: u32 = kinematic_flow.rollout_frames_at + (first_frame - 1) * block_floats;
@@ -3177,7 +3177,7 @@ pub fn KinematicFlow(comptime M: type) type {
                     kinematic_flow.zero_goal_at,
                     kinematic_flow.settings.passGuidance(),
                 );
-                const next_time: f32 = float(step + 1) * step_share;
+                const next_time: f32 = _f32(step + 1) * step_share;
                 pipe.params = .{
                     .rows = rows,
                     .in_dim = frame_width,
@@ -3341,7 +3341,7 @@ pub fn KinematicFlow(comptime M: type) type {
                 chunk_width,
             });
             const steps: u32 = kinematic_flow.settings.euler_steps;
-            const step_share: f32 = 1 / float(steps);
+            const step_share: f32 = 1 / _f32(steps);
             for (scratch.points, noise, 0..) |*point, draw, number| {
                 point.* = spreads[number % frame_width] * draw;
             }
@@ -3352,7 +3352,7 @@ pub fn KinematicFlow(comptime M: type) type {
             const time_column: usize = goal_column + goal_width;
             const guidance: f32 = kinematic_flow.settings.passGuidance();
             for (0..steps) |step| {
-                const time: f32 = float(step) * step_share;
+                const time: f32 = _f32(step) * step_share;
                 const path_scale: f32 = pathScaleHost(kinematic_flow.settings.path_scaling, time);
                 for (scratch.input[0..chunk_width], scratch.points) |*read, point| {
                     read.* = path_scale * point;
@@ -3373,7 +3373,7 @@ pub fn KinematicFlow(comptime M: type) type {
                 }
             }
             // Each frame a K-th of the way to its projection from the frame before, clipped.
-            const projection: f32 = float(kinematic_flow.settings.projection_frames);
+            const projection: f32 = _f32(kinematic_flow.settings.projection_frames);
             const projection_share: f32 = 1 / projection;
             const kept_share: f32 = 1 - projection_share;
             for (0..frame_width) |column| {
@@ -3910,7 +3910,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 const pass_count: u32 = @intCast(@min(pass_windows, window_count - first_window));
                 const pass_first_rows: []const u32 = first_rows[first_window..][0..pass_count];
                 for (host_windows[0..pass_count], pass_first_rows) |*window, first_row| {
-                    window.* = .{ .first_row = float(first_row), .speed = 1 };
+                    window.* = .{ .first_row = _f32(first_row), .speed = 1 };
                 }
                 const window_floats: []const f32 = TimescaledWindow.floatsOf(host_windows[0..pass_count]);
                 pipe.uploadAt(.acts, autoencoder.windows_at, window_floats);
@@ -4982,7 +4982,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             const network: kit_mlp.KitSkipNetwork = code_flow.network;
             const input_width: u32 = code_flow.rowWidth();
             const steps: u32 = code_flow.settings.euler_steps;
-            const step_share: f32 = 1 / float(steps);
+            const step_share: f32 = 1 / _f32(steps);
             const points_at: u32 = code_flow.rollout_points_at;
             const first_frame: u32 = 1 + chunk * code_flow.chunk_frames;
             const noise_at: u32 = code_flow.rollout_noise_at + chunk * code_block_floats;
@@ -5019,7 +5019,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                     code_flow.zero_goal_at,
                     code_flow.settings.passGuidance(),
                 );
-                const next_time: f32 = float(step + 1) * step_share;
+                const next_time: f32 = _f32(step + 1) * step_share;
                 pipe.params = .{
                     .rows = rows,
                     .in_dim = code_width,
@@ -5184,7 +5184,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             });
             const spreads: []const f32 = code_statistics.spreads;
             const steps: u32 = code_flow.settings.euler_steps;
-            const step_share: f32 = 1 / float(steps);
+            const step_share: f32 = 1 / _f32(steps);
             for (scratch.points, noise, spreads) |*point, draw, spread| {
                 point.* = spread * draw;
             }
@@ -5203,7 +5203,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             }
             const guidance: f32 = code_flow.settings.passGuidance();
             for (0..steps) |step| {
-                const time: f32 = float(step) * step_share;
+                const time: f32 = _f32(step) * step_share;
                 const path_scale: f32 = pathScaleHost(code_flow.settings.path_scaling, time);
                 for (scratch.input[0..code_width], scratch.points) |*read, point| {
                     read.* = path_scale * point;

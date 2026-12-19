@@ -61,11 +61,12 @@ const Random = std.Random;
 const NetworkFile = kit_mlp.NetworkFile;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const sqrt = zm.sqrt;
 const xPredictionStep = zn.xPredictionStep;
 const polyakWarmDecay = zm.polyakWarmDecay;
+const _u32 = zm._u32;
 
 /// THE CHUNK POLICY's OPTIMISER STEP: Adam's second moment's decay, and the form - the kit's plain Adam (null, DF3's
 /// first form), or N4a's policy's (`kit_mlp.ClippedMlp`: the gradient's whole length bounded, then each number, Muon on
@@ -432,7 +433,7 @@ pub fn exploreChoice(
     const width: usize = out_chosen.len;
     const explored: bool = mode != .first_decision or place == 0;
     const drawn_at: usize = if (mode == .held_draw) decision - place else decision;
-    const shrink: f32 = if (mode == .root_h) 1 / sqrt(float(chunk_decisions)) else 1;
+    const shrink: f32 = if (mode == .root_h) 1 / sqrt(_f32(chunk_decisions)) else 1;
     for (out_chosen, policy_alone, spreads, 0..) |*choice, alone, spread, number| {
         const counter: u32 = @intCast(drawn_at * width + number);
         const draw: f32 = if (explored) character_rng.normal(f32, counter) else 0;
@@ -687,9 +688,9 @@ pub fn Learner(comptime M: type) type {
             const most_chunks: usize = characters * decisions;
             const batch_rows: usize = options.policy.rows;
             // Each character's action before its first decision: the fleet's own (`startEpisodeAt`) - zero for a
-            // tracker, the start pose's command for a fleet commanded by pose.
+            // tracker, the start pose's command for a fleet commanded by pose, zero again from the body's own pose.
             const given: []f32 = try arena.alloc(f32, characters * width);
-            fleet.appliedActionsInto(given);
+            fleet.actionsBeforeInto(given);
             const self: *Self = try gpa.create(Self);
             errdefer gpa.destroy(self);
             self.* = .{
@@ -936,7 +937,7 @@ pub fn Learner(comptime M: type) type {
                 }
                 value_sum += value.*;
             }
-            window_critic.mean_end_value = @floatCast(value_sum / float64(characters));
+            window_critic.mean_end_value = @floatCast(value_sum / _f64(characters));
             return window_critic.endValues();
         }
 
@@ -1072,10 +1073,11 @@ pub fn Learner(comptime M: type) type {
                     self.chunk_played[self.chunk_of[character]] += 1;
                     if (done) {
                         ended += 1;
-                        // The episode begun again from the action the fleet began it with (`startEpisodeAt`): zero
-                        // for a tracker, the start pose's command for a fleet commanded by pose - a command of zero
-                        // is the middle of every joint's range, a pose no start is in.
-                        @memcpy(self.givenOf(character), fleet.applied_actions[character * width ..][0..width]);
+                        // The episode begun again from the action before the fleet began it with
+                        // (`Fleet.actionBefore`): zero for a tracker, the start pose's command for a fleet commanded
+                        // by pose - a command of zero is the middle of every joint's range, a pose no start is in -
+                        // and zero again for one commanded from the body's own pose, where zero holds the pose.
+                        @memcpy(self.givenOf(character), fleet.actionBefore(character));
                         self.terms.forget(character);
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
@@ -1176,7 +1178,7 @@ pub fn Learner(comptime M: type) type {
             const batch_rows: u32 = self.options.policy.rows;
             const regression_rng: zn.Rng = self.rng.split(@backingInt(Stream.regression)).split(self.window_number);
             for (0..batch_rows) |batch_row| {
-                const counter: u32 = step * batch_rows + @as(u32, @intCast(batch_row));
+                const counter: u32 = step * batch_rows + _u32(batch_row);
                 const chunk: u32 = regression_rng.intBelow(counter, self.chunk_count);
                 @memcpy(
                     self.batch_inputs[batch_row * input_width ..][0..input_width],
@@ -1281,7 +1283,7 @@ pub fn ChunkSampler(comptime M: type) type {
         /// last.
         fn timeAfter(sampler: *const Self, step: usize) f32 {
             const start: f32 = sampler.settings.start_time;
-            const share: f32 = float(step) / float(sampler.settings.steps);
+            const share: f32 = _f32(step) / _f32(sampler.settings.steps);
             return start + (1 - start) * share;
         }
 
@@ -1523,8 +1525,8 @@ pub fn ChunkActor(comptime M: type) type {
                 const given: []f32 = rowOf(self.given, character, width);
                 // A fresh episode: no action before it, and a chunk of its own.
                 if (fleet.steps[character] == 0) {
-                    // An episode begun: from the fleet's own action, as the learner's (`Learner.actWindow`).
-                    @memcpy(given, fleet.applied_actions[character * width ..][0..width]);
+                    // An episode begun: from the fleet's own action before, as the learner's (`Learner.actWindow`).
+                    @memcpy(given, fleet.actionBefore(character));
                     self.places[character] = chunk_decisions;
                 }
                 if (self.places[character] == chunk_decisions or self.settings.replan) {

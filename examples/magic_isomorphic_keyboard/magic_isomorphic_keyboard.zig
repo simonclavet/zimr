@@ -57,7 +57,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
-const float = zm.float;
+const _f32 = zm._f32;
 const length = zm.length;
 const assert = zm.assert;
 const inf = zm.inf;
@@ -633,7 +633,7 @@ const KeyboardLayout = struct {
         const gap: f32 = params.keyboard.key_gap_share * layout.key_size;
         return .{
             .x = layout.left + left_in_keys * layout.key_size + gap / 2,
-            .y = layout.top + float(row) * layout.key_size + gap / 2,
+            .y = layout.top + _f32(row) * layout.key_size + gap / 2,
             .width = width_in_keys * layout.key_size - gap,
             .height = layout.key_size - gap,
         };
@@ -642,7 +642,7 @@ const KeyboardLayout = struct {
     /// The rectangle the playing key at `key_index` fills.
     fn playingKeyRect(layout: KeyboardLayout, key_index: usize) z.Rectangle {
         const key: PlayingKey = playing_keys[key_index];
-        const left_in_keys: f32 = row_start_in_keys[key.row] + float(key.index_in_row);
+        const left_in_keys: f32 = row_start_in_keys[key.row] + _f32(key.index_in_row);
         return layout.keyRect(key.row, left_in_keys, key.width_in_keys);
     }
 
@@ -776,7 +776,7 @@ fn beginHold(f: *z.Frame, s: *State, notes: KeyNotes, pressed_at_ms: f64) HeldNo
 /// strums (`params.playing.chord_strum_seconds`) after the hold began.
 fn startDueNotes(f: *z.Frame, s: *State, held: *HeldNotes) void {
     while (held.started_count < held.notes.count) {
-        const delay_seconds: f32 = float(held.started_count) * params.playing.chord_strum_seconds;
+        const delay_seconds: f32 = _f32(held.started_count) * params.playing.chord_strum_seconds;
         const is_due: bool = f.time.time >= held.began_seconds + delay_seconds;
         if (!is_due) {
             return;

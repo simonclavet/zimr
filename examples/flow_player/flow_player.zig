@@ -22,6 +22,7 @@
 const std = @import("std");
 const z = @import("zimr");
 const zm = @import("zm");
+const _usize = zm._usize;
 const common = @import("example_common");
 const ui = z.ui;
 const codecs = z.codecs;
@@ -41,8 +42,8 @@ const Vec = zm.Vec;
 const Mat = zm.Mat;
 const Quat = zm.Quat;
 const vec = zm.vec;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 const clamp = zm.clamp;
 const splat = zm.splat;
 const mulMat = zm.mulMat;
@@ -173,7 +174,7 @@ const Pack = struct {
                 const lowest: f32 = readF32(bytes, lowest_at + 4 * channel);
                 const step: f32 = readF32(bytes, steps_at + 4 * channel);
                 const stored: u16 = readInt(u16, bytes[stored_at + 2 * (frame * channels + channel) ..][0..2], .little);
-                value.* = lowest + step * float(stored);
+                value.* = lowest + step * _f32(stored);
             }
         }
         // The skeleton's joints, with this rollout's motion: the loader reads the joints, the counts, the clock and
@@ -203,7 +204,7 @@ const Capture = struct {
     lift: []f32,
 
     fn frames(self: Capture) usize {
-        return int(usize, float(@max(self.clip.animation.keyframeCount, 1)));
+        return trunci(usize, _f32(@max(self.clip.animation.keyframeCount, 1)));
     }
 };
 
@@ -359,7 +360,7 @@ fn planLift(gpa: Allocator, s: *const State, capture: *Capture) !void {
     }
     // A quarter second at the rollout's clock.
     const reach_seconds: f32 = 0.133;
-    const reach: usize = @max(int(usize, @round(reach_seconds / capture.clip.frame_time)), 1);
+    const reach: usize = @max(trunci(usize, @round(reach_seconds / capture.clip.frame_time)), 1);
     const wide: []f32 = try gpa.alloc(f32, n);
     defer gpa.free(wide);
     for (0..n) |frame| {
@@ -371,14 +372,14 @@ fn planLift(gpa: Allocator, s: *const State, capture: *Capture) !void {
         }
         wide[frame] = most;
     }
-    const sigma: f32 = float(reach) / 3.0;
+    const sigma: f32 = _f32(reach) / 3.0;
     for (0..n) |frame| {
         var sum: f32 = 0.0;
         var weight: f32 = 0.0;
         const from: usize = frame -| reach;
         const to: usize = @min(n, frame + reach + 1);
         for (from..to) |other| {
-            const d: f32 = float(other) - float(frame);
+            const d: f32 = _f32(other) - _f32(frame);
             const w: f32 = exp(-0.5 * d * d / (sigma * sigma));
             sum += w * wide[other];
             weight += w;
@@ -420,7 +421,7 @@ fn loadMesh(gpa: Allocator, f: *z.Frame, s: *State, bind: *const Capture) !void 
     s.posed_normals = try gpa.alloc([]f32, meshes);
     for (0..meshes) |m| {
         const mesh: z.Mesh = s.geno.model.meshes[m];
-        const floats: usize = @as(usize, @intCast(mesh.vertexCount)) * 3;
+        const floats: usize = _usize(mesh.vertexCount) * 3;
         s.rest[m] = try gpa.dupe(f32, mesh.vertices[0..floats]);
         s.rest_normals[m] = try gpa.dupe(f32, mesh.normals[0..floats]);
         s.posed[m] = try gpa.alloc(f32, floats);
@@ -481,14 +482,14 @@ fn drawBones(gl: *z.WgpuGl, capture: *const Capture) void {
 fn drawFloor(s: *State, gl: *z.WgpuGl, around: Vec) void {
     const centre_x: f32 = @round(around[0] / line_spacing) * line_spacing;
     const centre_z: f32 = @round(around[2] / line_spacing) * line_spacing;
-    const reach: f32 = float(lines_each_way) * line_spacing;
+    const reach: f32 = _f32(lines_each_way) * line_spacing;
     s.transform[0] = mulMat(translation(centre_x, -0.1, centre_z), scaling(2.0 * reach, 0.2, 2.0 * reach));
     z.drawMeshInstanced(gl, &s.cube, &s.transform, ground_col);
     // Just above the slab, so the lines are not lost in it.
     const height: f32 = 0.002;
     var line: i32 = -lines_each_way;
     while (line <= lines_each_way) : (line += 1) {
-        const offset: f32 = float(line) * line_spacing;
+        const offset: f32 = _f32(line) * line_spacing;
         const along_x: f32 = centre_x + offset;
         const along_z: f32 = centre_z + offset;
         z.drawLine3D(gl, vec(along_x, height, centre_z - reach), vec(along_x, height, centre_z + reach), line_col);
@@ -592,7 +593,7 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
     if (u.window("A flow's dreams", .{})) |window| {
         defer window.close();
         const rollout_count: usize = s.pack.places.len;
-        const rollout_seconds: f32 = float(s.capture.frames()) * s.capture.clip.frame_time;
+        const rollout_seconds: f32 = _f32(s.capture.frames()) * s.capture.clip.frame_time;
         u.text("rollout {d} of {d}, {d:.1} s of {d:.0}", .{ s.which + 1, rollout_count, s.seconds, rollout_seconds });
         var wanted: ?usize = null;
         if (u.button("next", .{})) {
@@ -632,10 +633,10 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
 fn poseAt(s: *State, seconds: f32) void {
     const capture: *Capture = &s.capture;
     const frames: usize = capture.frames();
-    const at_frame: f32 = clamp(seconds / capture.clip.frame_time, 0.0, float(frames - 1));
+    const at_frame: f32 = clamp(seconds / capture.clip.frame_time, 0.0, _f32(frames - 1));
     const before: usize = @floor(at_frame);
     const after: usize = @min(before + 1, frames - 1);
-    const share: f32 = at_frame - float(before);
+    const share: f32 = at_frame - _f32(before);
     d3.bvhForwardKinematics(capture.clip, before, capture.positions, capture.rotations);
     d3.bvhForwardKinematics(capture.clip, after, capture.next_positions, capture.next_rotations);
     for (
@@ -658,7 +659,7 @@ fn poseAt(s: *State, seconds: f32) void {
 
 fn update(f: *z.Frame, s: *State) void {
     const dt: f32 = if (f.time.delta_time > 0 and f.time.delta_time < 0.2) f.time.delta_time else 0.0;
-    const rollout_seconds: f32 = float(s.capture.frames()) * s.capture.clip.frame_time;
+    const rollout_seconds: f32 = _f32(s.capture.frames()) * s.capture.clip.frame_time;
     if (s.playing) {
         s.seconds += dt * s.speed;
         const is_over: bool = s.seconds >= rollout_seconds;

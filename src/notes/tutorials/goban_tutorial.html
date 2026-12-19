@@ -2258,13 +2258,13 @@ pub fn ratingWindow(
     family_count: usize,
     settings: RatingSettings,
 ) RatingWindow {
-    const count: f32 = float(family_count);
+    const count: f32 = _f32(family_count);
     const share_width: usize = @round(settings.window_share * count);
     const wide_enough: usize = @max(share_width, settings.min_window);
     const width: usize = clamp(wide_enough, 1, @max(family_count, 1));
     const centre: f32 = clamp01(rating) * (count - 1);
-    const first_unclamped: f32 = @round(centre - float(width - 1) / 2);
-    const highest_first: f32 = float(family_count -| width);
+    const first_unclamped: f32 = @round(centre - _f32(width - 1) / 2);
+    const highest_first: f32 = _f32(family_count -| width);
     const first: usize = @round(clamp(first_unclamped, 0, highest_first));
     return .{ .first = first, .end = first + width };
 }</code></pre></details>
@@ -2277,7 +2277,7 @@ pub fn ratedPlace(
     failures_in_a_row: u8,
     settings: RatingSettings,
 ) f32 {
-    const streak_steps: f32 = float(clamp(failures_in_a_row, 1, settings.max_streak_steps));
+    const streak_steps: f32 = _f32(clamp(failures_in_a_row, 1, settings.max_streak_steps));
     const step: f32 = if (solved_first_try) settings.step_up else -settings.step_down * streak_steps;
     return clamp01(rating + step);
 }</code></pre></details>
@@ -2320,7 +2320,7 @@ pub const HeroProgress = struct {
         const rating_in_ten_thousandths: u16 = readInt(u16, bytes[2..4], .little);
         const progress: HeroProgress = .{
             .wins = readInt(u32, bytes[4..8], .little),
-            .rating = float(rating_in_ten_thousandths) / 10_000,
+            .rating = _f32(rating_in_ten_thousandths) / 10_000,
             .ladder_position = bytes[1],
             .unlocked = is_current and bytes[8] &amp; 1 != 0,
         };
@@ -3131,7 +3131,7 @@ make it - black's moves by black's wins, white's by white's.</p>
 <details class="src-fold" data-src="examples/goban/goban.zig" data-decl="pub fn explorationFactor("><summary><code>explorationFactor</code></summary><pre><code class="zig">/// The factor of UCB1's exploration term that every child of one parent shares (the section's lesson):
 /// c * sqrt(ln(parent's visits)).
 pub fn explorationFactor(parent_visits: u32, exploration: f32) f32 {
-    const log_parent_visits: f32 = ln(float(parent_visits));
+    const log_parent_visits: f32 = ln(_f32(parent_visits));
     const factor: f32 = exploration * sqrt(log_parent_visits);
     return factor;
 }</code></pre></details>
@@ -3142,8 +3142,8 @@ pub fn upperConfidenceBound(
     child_visits: u32,
     exploration_factor: f32,
 ) f32 {
-    const visits: f32 = float(child_visits);
-    const win_rate: f32 = float(child_half_wins) / (2 * visits);
+    const visits: f32 = _f32(child_visits);
+    const win_rate: f32 = _f32(child_half_wins) / (2 * visits);
     const exploration_term: f32 = exploration_factor / sqrt(visits);
     return win_rate + exploration_term;
 }</code></pre></details>
@@ -3233,13 +3233,13 @@ pub fn chosenMove(tree: *const SearchTree, settings: SearchSettings) ?Point {
         return most_visited;
     }
     const leader: *const SearchNode = rootChild(tree, most_visited).?;
-    const least_visits: f32 = settings.confidence_min_share * float(leader.visits);
+    const least_visits: f32 = settings.confidence_min_share * _f32(leader.visits);
     var best_move: Point = most_visited;
     var best_bound: f32 = -1;
     var child_index: u32 = tree.nodes[0].first_child;
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         const child: *const SearchNode = &amp;tree.nodes[child_index];
-        const visits: f32 = float(child.visits);
+        const visits: f32 = _f32(child.visits);
         if (visits &lt; least_visits or child.visits == 0) {
             continue;
         }
@@ -3386,12 +3386,12 @@ fn equalMovesNearFight(
         return equal_moves;
     };
     const chosen_rate: f32 = chosen_child.winRate();
-    const least_visits: f32 = settings.equal_min_share * float(chosen_child.visits);
+    const least_visits: f32 = settings.equal_min_share * _f32(chosen_child.visits);
     var child_index: u32 = tree.nodes[0].first_child;
     while (child_index != SearchNode.none) : (child_index = tree.nodes[child_index].next_sibling) {
         const child: *const SearchNode = &amp;tree.nodes[child_index];
         const is_chosen: bool = child.move == chosen;
-        const well_visited: bool = float(child.visits) &gt;= least_visits and child.visits &gt; 0;
+        const well_visited: bool = _f32(child.visits) &gt;= least_visits and child.visits &gt; 0;
         const as_good: bool = child.winRate() &gt;= chosen_rate - settings.equal_rate_margin;
         if (is_chosen or !well_visited or !as_good) {
             continue;
@@ -3574,8 +3574,8 @@ pub const SearchNode = extern struct {
         if (settings.widening_growth &lt;= 0 or node.candidate_count == not_counted) {
             return false;
         }
-        const allowed: f32 = float(settings.widening_base) + settings.widening_growth * @sqrt(float(node.visits));
-        return float(node.children_made) &gt;= allowed;
+        const allowed: f32 = _f32(settings.widening_base) + settings.widening_growth * @sqrt(_f32(node.visits));
+        return _f32(node.children_made) &gt;= allowed;
     }
 
     /// Whether every candidate move of the node has its child - false before its candidates are counted.
@@ -3588,8 +3588,8 @@ pub const SearchNode = extern struct {
     /// How often the node's mover won its playouts: half its half-wins over its visits - a draw counting half - and
     /// zero before its first visit.
     pub fn winRate(node: *const SearchNode) f32 {
-        const half_wins: f32 = float(node.half_wins);
-        const visits: f32 = float(@max(node.visits, 1));
+        const half_wins: f32 = _f32(node.half_wins);
+        const visits: f32 = _f32(@max(node.visits, 1));
         return half_wins / (2 * visits);
     }
 };</code></pre></details>
@@ -4513,8 +4513,8 @@ fn hasEveryChildAllowed(node: *const SearchNode, settings: SearchSettings) bool 
     if (settings.widening_growth &lt;= 0 or node.candidate_count == not_counted) {
         return false;
     }
-    const allowed: f32 = float(settings.widening_base) + settings.widening_growth * @sqrt(float(node.visits));
-    return float(node.children_made) &gt;= allowed;
+    const allowed: f32 = _f32(settings.widening_base) + settings.widening_growth * @sqrt(_f32(node.visits));
+    return _f32(node.children_made) &gt;= allowed;
 }</code></pre></details>
 
 <h2 id="screen">9. On the screen</h2>
@@ -4661,7 +4661,7 @@ pub const BoardLayout = struct {
         style: BoardStyle,
     ) BoardLayout {
         const shorter_side_px: f32 = @min(window_width_px, window_height_px);
-        const grid_spacings: f32 = float(board_size - 1);
+        const grid_spacings: f32 = _f32(board_size - 1);
         const spacings_across: f32 = grid_spacings + 2 * style.margin_spacings;
         const whole_pixel_spacing: f32 = @floor(shorter_side_px / spacings_across);
         const spacing_px: f32 = @max(whole_pixel_spacing, 1);
@@ -4687,21 +4687,21 @@ pub const BoardLayout = struct {
         region: ProblemRegion,
         style: BoardStyle,
     ) BoardLayout {
-        const region_cols: f32 = float(region.last_col - region.first_col);
-        const region_rows: f32 = float(region.last_row - region.first_row);
+        const region_cols: f32 = _f32(region.last_col - region.first_col);
+        const region_rows: f32 = _f32(region.last_row - region.first_row);
         const spacings_across: f32 = region_cols + 2 * style.margin_spacings;
         const spacings_down: f32 = region_rows + 2 * style.margin_spacings;
         const fitting_spacing_px: f32 = @min(window_width_px / spacings_across, window_height_px / spacings_down);
         const spacing_px: f32 = @max(@floor(fitting_spacing_px), 1);
-        const region_middle_col: f32 = float(region.first_col) + region_cols / 2;
-        const region_middle_row: f32 = float(region.first_row) + region_rows / 2;
+        const region_middle_col: f32 = _f32(region.first_col) + region_cols / 2;
+        const region_middle_row: f32 = _f32(region.first_row) + region_rows / 2;
         const origin_x_px: f32 = @floor(window_width_px / 2 - region_middle_col * spacing_px);
         const origin_y_px: f32 = @floor(window_height_px / 2 - region_middle_row * spacing_px);
         const layout: BoardLayout = .{
             .board_size = board_size,
             .spacing_px = spacing_px,
             .origin_px = .{ origin_x_px, origin_y_px },
-            .grid_px = spacing_px * float(board_size - 1),
+            .grid_px = spacing_px * _f32(board_size - 1),
         };
         return layout;
     }
@@ -4722,8 +4722,8 @@ pub const BoardLayout = struct {
 
     /// The screen position of a point: the origin plus its column and row in spacings.
     pub fn pointPosition(layout: BoardLayout, point: Point) Vec2 {
-        const col: f32 = float(colOf(layout.board_size, point));
-        const row: f32 = float(rowOf(layout.board_size, point));
+        const col: f32 = _f32(colOf(layout.board_size, point));
+        const row: f32 = _f32(rowOf(layout.board_size, point));
         const position_px: Vec2 = .{
             layout.origin_px[0] + col * layout.spacing_px,
             layout.origin_px[1] + row * layout.spacing_px,
@@ -4857,8 +4857,8 @@ fn drawWood(
     window_width_px: f32,
     window_height_px: f32,
 ) void {
-    const wood_width_px: f32 = float(wood.width);
-    const wood_height_px: f32 = float(wood.height);
+    const wood_width_px: f32 = _f32(wood.width);
+    const wood_height_px: f32 = _f32(wood.height);
     const scale_to_fill_width: f32 = window_width_px / wood_width_px;
     const scale_to_fill_height: f32 = window_height_px / wood_height_px;
     const cover_scale: f32 = @max(scale_to_fill_width, scale_to_fill_height);
@@ -4903,7 +4903,7 @@ fn drawGrid(gl: *z.WgpuGl, layout: BoardLayout, style: BoardStyle) void {
 
     // The lines: one vertical and one horizontal per line of the board.
     for (0..layout.board_size) |line_index| {
-        const line_offset_px: f32 = float(line_index) * spacing_px;
+        const line_offset_px: f32 = _f32(line_index) * spacing_px;
         const vertical_top: Vec2 = .{ origin_px[0] + line_offset_px, origin_px[1] };
         const vertical_bottom: Vec2 = .{ origin_px[0] + line_offset_px, origin_px[1] + layout.grid_px };
         const horizontal_left: Vec2 = .{ origin_px[0], origin_px[1] + line_offset_px };
@@ -5574,8 +5574,8 @@ pub const CaptureColumns = struct {
     pub fn slotPosition(columns: CaptureColumns, capturer: Stone, slot: u32) Vec2 {
         const column_index: u32 = slot / columns.slots_per_column;
         const row_index: u32 = slot % columns.slots_per_column;
-        const outward_px: f32 = float(column_index) * columns.column_step_px;
-        const down_px: f32 = float(row_index) * columns.slot_spacing_px;
+        const outward_px: f32 = _f32(column_index) * columns.column_step_px;
+        const down_px: f32 = _f32(row_index) * columns.slot_spacing_px;
         if (capturer == .black) {
             const left_position_px: Vec2 = .{ columns.left_top_px[0] - outward_px, columns.left_top_px[1] + down_px };
             return left_position_px;
@@ -5594,7 +5594,7 @@ pub fn fittedSlotSpacing(layout: BoardLayout, style: BoardStyle, slot_count: u32
     if (slot_count &lt;= 1) {
         return touching_px;
     }
-    const gaps: f32 = float(slot_count - 1);
+    const gaps: f32 = _f32(slot_count - 1);
     const fitting_px: f32 = layout.grid_px / gaps;
     const spacing_px: f32 = clamp(fitting_px, closest_px, touching_px);
     return spacing_px;
@@ -5693,7 +5693,7 @@ pub const Flights = struct {
                 .from_point = @intCast(point_index),
                 .capturer = report.mover,
                 .slot = prisoners_before + stone_number,
-                .delay_seconds = float(stone_number) * style.flight_stagger_seconds,
+                .delay_seconds = _f32(stone_number) * style.flight_stagger_seconds,
                 .seconds = 0,
             };
             flights.flights[flights.count] = flight;
@@ -6887,7 +6887,7 @@ fn submitMainMenu(
 
     // The board's size.
     u.text("Board size", .{});
-    const usual_count: f32 = float(MenuChoices.usual_sizes.len);
+    const usual_count: f32 = _f32(MenuChoices.usual_sizes.len);
     const usual_width_px: f32 = (inner_width_px - (usual_count - 1) * spacing_px) / usual_count;
     for (MenuChoices.usual_sizes, 0..) |usual_size, index| {
         if (index &gt; 0) {
@@ -7618,7 +7618,7 @@ const JobSearch = struct {
         }
         const job_milliseconds: f64 = clamp(milliseconds_left, 1, settings.job_milliseconds);
         const fitting_iterations: f64 = search.iterations_per_millisecond * job_milliseconds;
-        const iteration_count: u32 = @trunc(clamp(fitting_iterations, 1, float(settings.max_tree_nodes)));
+        const iteration_count: u32 = @trunc(clamp(fitting_iterations, 1, _f32(settings.max_tree_nodes)));
         return iteration_count;
     }
 
@@ -7682,7 +7682,7 @@ const JobSearch = struct {
             search.searching = false;
             const job_milliseconds: f64 = now_ms - search.submitted_ms;
             if (job_milliseconds &gt; 0) {
-                search.iterations_per_millisecond = float(search.iterations_in_flight) / job_milliseconds;
+                search.iterations_per_millisecond = _f32(search.iterations_in_flight) / job_milliseconds;
             }
             search.iterations_done += search.iterations_in_flight;
             search.iterations_in_flight = 0;
@@ -8227,7 +8227,7 @@ fn submitDebugPanel(
     var timeline_move: u16 = record.moves_played;
     const timeline_moved: bool = u.slider("move", &amp;timeline_move, .{
         .min = 0,
-        .max = float(record.moves_recorded),
+        .max = _f32(record.moves_recorded),
         .fmt = "{d}",
     });
     if (timeline_moved and timeline_move != record.moves_played) {

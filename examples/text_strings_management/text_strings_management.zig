@@ -21,7 +21,7 @@ const zm = @import("zm");
 const clamp = zm.clamp;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const common = @import("example_common");
 
 const atkinson = @embedFile("atkinson_mono_ttf");
@@ -145,7 +145,7 @@ fn shatter(s: *State, idx: usize) void {
         if (byte == ' ') {
             continue;
         }
-        const a: f32 = float(i) * 0.9;
+        const a: f32 = _f32(i) * 0.9;
         const one = [_]u8{byte};
         addChip(s, &one, .{ src.pos[0] + @cos(a) * 6, src.pos[1] + @sin(a) * 6 });
         if (s.count > 0) {

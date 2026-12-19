@@ -40,9 +40,10 @@ const pointVec = zm.pointVec;
 const rotationZ = zm.rotationZ;
 const vec = zm.vec;
 const dot3 = zm.dot3;
-const float = zm.float;
+const _f32 = zm._f32;
 const rad_per_deg = zm.rad_per_deg;
 const Vec2 = zm.Vec2;
+const _i32 = zm._i32;
 const common = @import("example_common");
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -145,11 +146,11 @@ fn makeDecalImage(gpa: Allocator) !z.Image {
     const n: usize = 64;
     const img: z.Image = try z.genImageColor(gpa, @intCast(n), @intCast(n), .{ .r = 0, .g = 0, .b = 0, .a = 0 });
     const px: [*]u8 = @ptrCast(img.data.?);
-    const c: f32 = float(n) * 0.5 - 0.5;
+    const c: f32 = _f32(n) * 0.5 - 0.5;
     for (0..n) |y| {
         for (0..n) |x| {
-            const dx: f32 = float(x) - c;
-            const dy: f32 = float(y) - c;
+            const dx: f32 = _f32(x) - c;
+            const dy: f32 = _f32(y) - c;
             const r: f32 = @sqrt(dx * dx + dy * dy) / c;
             var a: u8 = 0;
             var col: [3]u8 = .{ 255, 220, 60 };
@@ -233,7 +234,7 @@ fn placeDecal(s: *State, hit: RayCollision, receiver: u32) void {
         hit.point[2] + hit.normal[2],
     );
     const look: Mat = lookAtRh(hit.point, eye, vec(0, 1, 0));
-    const spin_deg: f32 = float(@as(i32, @intCast(xorshift(&s.rng) % 360)) - 180);
+    const spin_deg: f32 = _f32(_i32(xorshift(&s.rng) % 360) - 180);
     // Apply the world->box `look`, then spin in-plane (spin acting in box space).
     // `compose(first, then)` reads in application order.
     const projector: Mat = compose(look, rotationZ(spin_deg * rad_per_deg));

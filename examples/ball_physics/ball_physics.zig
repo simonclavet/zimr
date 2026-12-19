@@ -27,7 +27,7 @@ const z = @import("zimr");
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const c = Color;
 
@@ -129,7 +129,7 @@ fn spawnBallAt(state: *State, at: Vec2) void {
         .position = at,
         .speed = .{ randomSpeed(rand), randomSpeed(rand) },
         .prev_position = .{ 0, 0 },
-        .radius = 20.0 + float(rand.intRangeAtMost(i32, 0, 30)),
+        .radius = 20.0 + _f32(rand.intRangeAtMost(i32, 0, 30)),
         .color = .{ .r = randomU8(rand), .g = randomU8(rand), .b = randomU8(rand), .a = 255 },
         .grabbed = false,
     });
@@ -142,8 +142,8 @@ fn shakeAll(state: *State) void {
             continue;
         }
         b.speed = .{
-            float(rand.intRangeAtMost(i32, -2000, 2000)),
-            float(rand.intRangeAtMost(i32, -2000, 2000)),
+            _f32(rand.intRangeAtMost(i32, -2000, 2000)),
+            _f32(rand.intRangeAtMost(i32, -2000, 2000)),
         };
     }
 }

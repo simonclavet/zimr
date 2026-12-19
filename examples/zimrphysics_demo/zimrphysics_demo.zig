@@ -25,7 +25,7 @@ const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
-const float = zm.float;
+const _f32 = zm._f32;
 const render = @import("render.zig");
 
 const Camera3D = zm.Camera3D;
@@ -401,14 +401,14 @@ fn sceneTerrain(world: *zp.World, gpa: Allocator, state: *State) !void {
     while (gz < sn) : (gz += 1) {
         var gx: u32 = 0;
         while (gx < sn) : (gx += 1) {
-            const fx: f32 = float(gx) - float(sn - 1) * 0.5;
-            const fz: f32 = float(gz) - float(sn - 1) * 0.5;
+            const fx: f32 = _f32(gx) - _f32(sn - 1) * 0.5;
+            const fz: f32 = _f32(gz) - _f32(sn - 1) * 0.5;
             const r: f32 = @sqrt(fx * fx + fz * fz);
             heights[gz * sn + gx] = 1.6 * @exp(-r * r * 0.06);
         }
     }
     const hf: zp.ShapeId = try world.shapes.addHeightField(gpa, &heights, sn, sn, cell);
-    const span: f32 = float(sn - 1) * cell;
+    const span: f32 = _f32(sn - 1) * cell;
     _ = try world.createBody(.{
         .shape = hf,
         .position = vec(-span * 0.5, 0, -span * 0.5),
@@ -444,7 +444,7 @@ fn sceneTerrain(world: *zp.World, gpa: Allocator, state: *State) !void {
     });
     var i: u32 = 0;
     while (i < 6) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         _ = try world.createBody(.{
             .shape = if (i % 2 == 0) ball else box,
             .position = vec(-3.0 + fi * 1.1, 6.0 + fi * 0.4, -1.0 + fi * 0.3),
@@ -473,8 +473,8 @@ fn sceneShowcase(world: *zp.World, gpa: Allocator, state: *State) !void {
     const shapes = [_]zp.ShapeId{ sphere, capsule, cylinder, box };
     var i: u32 = 0;
     while (i < 24) : (i += 1) {
-        const col: f32 = float(i % 6);
-        const row: f32 = float(i / 6);
+        const col: f32 = _f32(i % 6);
+        const row: f32 = _f32(i / 6);
         _ = try world.createBody(.{
             .shape = shapes[i % 4],
             .position = vec((col - 2.5) * 1.6, 4.0 + row * 1.4, (row - 1.5) * 1.6),
@@ -499,14 +499,14 @@ fn scenePyramid(world: *zp.World, gpa: Allocator, state: *State) !void {
     var layer: u32 = 0;
     while (layer < base) : (layer += 1) {
         const n: u32 = base - layer;
-        const y: f32 = 0.55 + float(layer) * 1.01;
-        const off: f32 = float(n - 1) * 0.5;
+        const y: f32 = 0.55 + _f32(layer) * 1.01;
+        const off: f32 = _f32(n - 1) * 0.5;
         var j: u32 = 0;
         while (j < n) : (j += 1) {
             var k: u32 = 0;
             while (k < n) : (k += 1) {
-                const px: f32 = (float(j) - off) * 1.02;
-                const pz: f32 = (float(k) - off) * 1.02;
+                const px: f32 = (_f32(j) - off) * 1.02;
+                const pz: f32 = (_f32(k) - off) * 1.02;
                 _ = try world.createBody(.{
                     .shape = box,
                     .position = vec(px, y, pz),
@@ -534,7 +534,7 @@ fn sceneStack(world: *zp.World, gpa: Allocator, state: *State) !void {
         const angle: f32 = if (i % 2 == 0) 0.0 else pi * 0.5;
         _ = try world.createBody(.{
             .shape = box,
-            .position = vec(0, 0.55 + float(i) * 0.92, 0),
+            .position = vec(0, 0.55 + _f32(i) * 0.92, 0),
             .rotation = quatFromAxisAngle(vec(0, 1, 0), angle),
             .motion_type = .dynamic,
             .friction = 0.8,
@@ -556,7 +556,7 @@ fn sceneRods(world: *zp.World, gpa: Allocator, state: *State) !void {
     state.launch_shape = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.4 } });
     var i: u32 = 0;
     while (i < 10) : (i += 1) {
-        const fi: f32 = float(i);
+        const fi: f32 = _f32(i);
         const px: f32 = (fi - 4.5) * 1.6;
         const py: f32 = 3.0 + fi * 0.15;
         const tilt_x: f32 = 0.3 + fi * 0.12;
@@ -584,10 +584,10 @@ fn sceneRestitution(world: *zp.World, gpa: Allocator, state: *State) !void {
     const n: u32 = 7;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const t: f32 = float(i) / float(n - 1);
+        const t: f32 = _f32(i) / _f32(n - 1);
         _ = try world.createBody(.{
             .shape = sphere,
-            .position = vec((float(i) - 3.0) * 1.9, 6.0, 0),
+            .position = vec((_f32(i) - 3.0) * 1.9, 6.0, 0),
             .motion_type = .dynamic,
             .restitution = t,
             .friction = 0.4,
@@ -621,10 +621,10 @@ fn sceneFrictionRamp(world: *zp.World, gpa: Allocator, state: *State) !void {
     const n: u32 = 6;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const t: f32 = float(i) / float(n - 1);
+        const t: f32 = _f32(i) / _f32(n - 1);
         _ = try world.createBody(.{
             .shape = box,
-            .position = vec(3.0, 2.6, (float(i) - 2.5) * 1.1),
+            .position = vec(3.0, 2.6, (_f32(i) - 2.5) * 1.1),
             .motion_type = .dynamic,
             .friction = t,
             .material = @intCast(i % 6),
@@ -643,7 +643,7 @@ fn sceneFunnel(world: *zp.World, gpa: Allocator, state: *State) !void {
     const tilt: f32 = 0.6; // top leans inward
     var w: u32 = 0;
     while (w < 4) : (w += 1) {
-        const yaw: f32 = pi * 0.5 * float(w);
+        const yaw: f32 = pi * 0.5 * _f32(w);
         const rot: Quat = qmul(quatFromAxisAngle(vec(1, 0, 0), tilt), quatFromAxisAngle(vec(0, 1, 0), yaw));
         _ = try world.createBody(.{
             .shape = wall,
@@ -663,11 +663,11 @@ fn sceneFunnel(world: *zp.World, gpa: Allocator, state: *State) !void {
     const shapes = [_]zp.ShapeId{ sphere, box, capsule };
     var i: u32 = 0;
     while (i < 30) : (i += 1) {
-        const col: f32 = float(i % 5) - 2.0;
-        const row: f32 = float(i / 5);
+        const col: f32 = _f32(i % 5) - 2.0;
+        const row: f32 = _f32(i / 5);
         _ = try world.createBody(.{
             .shape = shapes[i % 3],
-            .position = vec(col * 0.6, 7.0 + row * 1.0, (float((i * 7) % 5) - 2.0) * 0.6),
+            .position = vec(col * 0.6, 7.0 + row * 1.0, (_f32((i * 7) % 5) - 2.0) * 0.6),
             .motion_type = .dynamic,
             .friction = 0.5,
             .restitution = 0.2,
@@ -712,7 +712,7 @@ fn sceneBridge(world: *zp.World, gpa: Allocator, state: *State) !void {
     var prev_x: f32 = -4.5;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const px: f32 = -3.5 + float(i) * 1.0;
+        const px: f32 = -3.5 + _f32(i) * 1.0;
         const idx: zp.BodyHandle = try world.createBody(.{
             .shape = plank,
             .position = vec(px, span_y, 0),
@@ -788,7 +788,7 @@ fn sceneChain(world: *zp.World, gpa: Allocator, state: *State) !void {
     var prev_y: f32 = top_y;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const cy: f32 = top_y - gap * float(i + 1);
+        const cy: f32 = top_y - gap * _f32(i + 1);
         const idx: zp.BodyHandle = try world.createBody(.{
             .shape = link,
             .position = vec(0, cy, 0),
@@ -855,7 +855,7 @@ fn sceneMotor(world: *zp.World, gpa: Allocator, state: *State) !void {
     const speeds = [_]f32{ 2.5, 4.0, 6.0 };
     var b: u32 = 0;
     while (b < speeds.len) : (b += 1) {
-        const bx: f32 = (float(b) - 1.0) * 4.0;
+        const bx: f32 = (_f32(b) - 1.0) * 4.0;
         const hub_idx: zp.BodyHandle = try world.createBody(.{
             .shape = hub,
             .position = vec(bx, bar_y, 0),
@@ -884,7 +884,7 @@ fn sceneMotor(world: *zp.World, gpa: Allocator, state: *State) !void {
     while (i < 8) : (i += 1) {
         _ = try world.createBody(.{
             .shape = ballp,
-            .position = vec((float(i % 4) - 1.5) * 2.6, 5.5 + float(i / 4) * 1.0, (float(i % 2) - 0.5) * 0.8),
+            .position = vec((_f32(i % 4) - 1.5) * 2.6, 5.5 + _f32(i / 4) * 1.0, (_f32(i % 2) - 0.5) * 0.8),
             .motion_type = .dynamic,
             .restitution = 0.4,
             .material = @intCast(2 + i % 4),
@@ -918,7 +918,7 @@ fn sceneWeld(world: *zp.World, gpa: Allocator, state: *State) !void {
     while (i <= 5) : (i += 1) {
         const idx: zp.BodyHandle = try world.createBody(.{
             .shape = box,
-            .position = vec(-5.0 + float(i) * 1.0, arm_y, 0),
+            .position = vec(-5.0 + _f32(i) * 1.0, arm_y, 0),
             .motion_type = .dynamic,
             .group_id = link_group,
             .material = @intCast(1 + i % 5),
@@ -1081,7 +1081,7 @@ fn sceneRagdoll(world: *zp.World, gpa: Allocator, state: *State) !void {
     const cones = [_]f32{ 0.25, 0.45, 0.7, 1.0 };
     var i: u32 = 0;
     while (i < cones.len) : (i += 1) {
-        const x: f32 = -5.25 + 3.5 * float(i);
+        const x: f32 = -5.25 + 3.5 * _f32(i);
         const cy: f32 = top_y - 0.95; // COM just below the pivot; long axis (Y) vertical
         const idx: zp.BodyHandle = try world.createBody(.{
             .shape = limb,
@@ -1358,7 +1358,7 @@ fn sceneNewtonsCradle(world: *zp.World, gpa: Allocator, state: *State) !void {
     const gap: f32 = 0.004; // 4 mm - sequential, near-invisible
     var i: usize = 0;
     while (i < 5) : (i += 1) {
-        const x: f32 = float(i) * (2 * r + gap);
+        const x: f32 = _f32(i) * (2 * r + gap);
         var pos: Vec = vec(x, y_rest, 0);
         if (i == 0) {
             const th: f32 = 0.8727; // 50 degrees in radians (lift leftmost)
@@ -1407,9 +1407,9 @@ fn sceneWreckingBall(world: *zp.World, gpa: Allocator, state: *State) !void {
         while (iz < nz) : (iz += 1) {
             var iy: usize = 0;
             while (iy < ny) : (iy += 1) {
-                const px: f32 = x0 + float(ix) * (2 * hx);
-                const pz: f32 = (float(iz) - 1.0) * (2 * hz);
-                const py: f32 = hy + float(iy) * (2 * hy);
+                const px: f32 = x0 + _f32(ix) * (2 * hx);
+                const pz: f32 = (_f32(iz) - 1.0) * (2 * hz);
+                const py: f32 = hy + _f32(iy) * (2 * hy);
                 _ = try world.createBody(.{
                     .shape = brick,
                     .position = vec(px, py, pz),
@@ -1485,12 +1485,12 @@ fn scenePlinko(world: *zp.World, gpa: Allocator, state: *State) !void {
     const peg_shape: zp.ShapeId = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.25 } });
     var row: usize = 0;
     while (row < rows) : (row += 1) {
-        const py: f32 = y_top - float(row) * dy;
+        const py: f32 = y_top - _f32(row) * dy;
         const odd: bool = (row % 2 == 1);
         const ncols: usize = if (odd) 8 else 9;
         var col: usize = 0;
         while (col < ncols) : (col += 1) {
-            var px: f32 = (float(col) - 4.0) * dx;
+            var px: f32 = (_f32(col) - 4.0) * dx;
             if (odd) {
                 px += dx / 2.0;
             }
@@ -1514,7 +1514,7 @@ fn scenePlinko(world: *zp.World, gpa: Allocator, state: *State) !void {
     } });
     var b: i32 = -4;
     while (b <= 5) : (b += 1) {
-        const dxpos: f32 = (float(b) - 0.5) * dx;
+        const dxpos: f32 = (_f32(b) - 0.5) * dx;
         if (@abs(dxpos) > half) {
             continue;
         }
@@ -1580,7 +1580,7 @@ fn sceneRubeGoldberg(world: *zp.World, gpa: Allocator) !void {
         .convex_radius = 0.01,
     } });
     for (0..6) |i| {
-        const x: f32 = 3.3 + float(i) * 1.2;
+        const x: f32 = 3.3 + _f32(i) * 1.2;
         _ = try world.createBody(.{
             .shape = dom_shape,
             .position = vec(x, 1.0, 0),
@@ -1654,7 +1654,7 @@ fn sceneTumbler(world: *zp.World, gpa: Allocator, state: *State) !void {
     var children: [6]zp.CompoundChild = undefined;
     var k: usize = 0;
     while (k < 6) : (k += 1) {
-        const th: f32 = float(k) * pi / 3.0;
+        const th: f32 = _f32(k) * pi / 3.0;
         children[k] = .{
             .shape = wall,
             .local_pos = vec(radius * @cos(th), radius * @sin(th), 0),
@@ -1953,7 +1953,7 @@ fn sceneStirrer(world: *zp.World, gpa: Allocator, state: *State) !void {
     } });
     var seg: usize = 0;
     while (seg < seg_count) : (seg += 1) {
-        const phi: f32 = float(seg) * (2.0 * pi / float(seg_count));
+        const phi: f32 = _f32(seg) * (2.0 * pi / _f32(seg_count));
         _ = try world.createBody(.{
             .shape = seg_shape,
             .position = vec(r_wall * cosRad(phi), 1.5, r_wall * sinRad(phi)),
@@ -2014,13 +2014,13 @@ fn sceneStirrer(world: *zp.World, gpa: Allocator, state: *State) !void {
     var n: usize = 0;
     var layer: usize = 0;
     while (layer < 3 and n < 36) : (layer += 1) {
-        const oy: f32 = 2.2 + float(layer) * 0.75;
+        const oy: f32 = 2.2 + _f32(layer) * 0.75;
         var ix: usize = 0;
         while (ix < 5 and n < 36) : (ix += 1) {
             var iz: usize = 0;
             while (iz < 3 and n < 36) : (iz += 1) {
-                const ox: f32 = -1.8 + float(ix) * 0.9;
-                const oz: f32 = -1.6 + float(iz) * 1.6;
+                const ox: f32 = -1.8 + _f32(ix) * 0.9;
+                const oz: f32 = -1.6 + _f32(iz) * 1.6;
                 const shape: zp.ShapeId = try stirrerObjectShape(world, gpa, n % 4);
                 _ = try world.createBody(.{
                     .shape = shape,
@@ -2232,7 +2232,7 @@ fn stressBlender(world: *zp.World, gpa: Allocator, state: *State, o: Vec) !void 
     } });
     var seg: usize = 0;
     while (seg < seg_count) : (seg += 1) {
-        const phi: f32 = float(seg) * (2.0 * pi / float(seg_count));
+        const phi: f32 = _f32(seg) * (2.0 * pi / _f32(seg_count));
         _ = try world.createBody(.{
             .shape = seg_shape,
             .position = o + vec(r_wall * cosRad(phi), 3.8, r_wall * sinRad(phi)),
@@ -2285,13 +2285,13 @@ fn stressBlender(world: *zp.World, gpa: Allocator, state: *State, o: Vec) !void 
     var n: usize = 0;
     var layer: usize = 0;
     while (layer < 3 and n < 24) : (layer += 1) {
-        const oy: f32 = 5.0 + float(layer) * 1.0;
+        const oy: f32 = 5.0 + _f32(layer) * 1.0;
         var ix: usize = 0;
         while (ix < 4 and n < 24) : (ix += 1) {
             var iz: usize = 0;
             while (iz < 2 and n < 24) : (iz += 1) {
-                const ox: f32 = -3.3 + float(ix) * 2.2;
-                const oz: f32 = -1.8 + float(iz) * 3.6;
+                const ox: f32 = -3.3 + _f32(ix) * 2.2;
+                const oz: f32 = -1.8 + _f32(iz) * 3.6;
                 const shape: zp.ShapeId = try stressObjectShape(world, gpa, n);
                 _ = try world.createBody(.{
                     .shape = shape,
@@ -2363,12 +2363,12 @@ fn stressGalton(world: *zp.World, gpa: Allocator, o: Vec, state: *State) !void {
     const y_top: f32 = 13.0;
     var row: usize = 0;
     while (row < 8) : (row += 1) {
-        const py: f32 = y_top - float(row) * dy;
+        const py: f32 = y_top - _f32(row) * dy;
         const odd: bool = (row % 2 == 1);
         const ncols: usize = if (odd) 8 else 9;
         var col: usize = 0;
         while (col < ncols) : (col += 1) {
-            var px: f32 = (float(col) - 4.0) * dx;
+            var px: f32 = (_f32(col) - 4.0) * dx;
             if (odd) {
                 px += dx / 2.0;
             }
@@ -2394,7 +2394,7 @@ fn stressGalton(world: *zp.World, gpa: Allocator, o: Vec, state: *State) !void {
     } });
     var d: i32 = -5;
     while (d <= 5) : (d += 1) {
-        const dxpos: f32 = float(d) * 1.3;
+        const dxpos: f32 = _f32(d) * 1.3;
         _ = try world.createBody(.{
             .shape = div_shape,
             .position = o + vec(dxpos, 2.0, 0),
@@ -2424,14 +2424,14 @@ fn stressPyramid(world: *zp.World, gpa: Allocator, o: Vec) !void {
     var layer: u32 = 0;
     while (layer < base and count < 1000) : (layer += 1) {
         const ncells: u32 = base - layer;
-        const y: f32 = 0.55 + float(layer) * 1.01;
-        const offc: f32 = float(ncells - 1) * 0.5;
+        const y: f32 = 0.55 + _f32(layer) * 1.01;
+        const offc: f32 = _f32(ncells - 1) * 0.5;
         var j: u32 = 0;
         while (j < ncells and count < 1000) : (j += 1) {
             var k: u32 = 0;
             while (k < ncells and count < 1000) : (k += 1) {
-                const px: f32 = (float(j) - offc) * 1.02;
-                const pz: f32 = (float(k) - offc) * 1.02;
+                const px: f32 = (_f32(j) - offc) * 1.02;
+                const pz: f32 = (_f32(k) - offc) * 1.02;
                 _ = try world.createBody(.{
                     .shape = box,
                     .position = o + vec(px, y, pz),
@@ -2492,7 +2492,7 @@ fn stressChain(world: *zp.World, gpa: Allocator, o: Vec) !void {
     var prev_y: f32 = top_y;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const cy: f32 = top_y - gap * float(i + 1);
+        const cy: f32 = top_y - gap * _f32(i + 1);
         const idx: zp.BodyHandle = try world.createBody(.{
             .shape = link,
             .position = o + vec(ex, cy, 0),
@@ -2591,7 +2591,7 @@ fn spawnPlinkoBall(state: *State) void {
         return;
     }
     state.plinko_seed = state.plinko_seed *% 1664525 +% 1013904223;
-    const j: f32 = (float(state.plinko_seed % 1000) / 1000.0 - 0.5) * 0.7; // +-0.35
+    const j: f32 = (_f32(state.plinko_seed % 1000) / 1000.0 - 0.5) * 0.7; // +-0.35
     _ = state.world.createBody(.{
         .shape = state.launch_shape,
         .position = vec(j, 12.5, 0),
@@ -2616,9 +2616,9 @@ fn spawnStressGaltonBall(state: *State) void {
         return;
     }
     state.plinko_seed = state.plinko_seed *% 1664525 +% 1013904223;
-    const jx: f32 = (float(state.plinko_seed % 1000) / 1000.0 - 0.5) * 0.3;
+    const jx: f32 = (_f32(state.plinko_seed % 1000) / 1000.0 - 0.5) * 0.3;
     state.plinko_seed = state.plinko_seed *% 1664525 +% 1013904223;
-    const jz: f32 = (float(state.plinko_seed % 1000) / 1000.0 - 0.5) * 0.3;
+    const jz: f32 = (_f32(state.plinko_seed % 1000) / 1000.0 - 0.5) * 0.3;
     const y: f32 = state.galton_y_top + 2.0;
     _ = state.world.createBody(.{
         .shape = state.galton_ball,
@@ -2680,7 +2680,7 @@ fn drawSceneOverlay(f: *z.Frame, state: *State) void {
             var prev: Vec = zp.pathWorldPoint(&state.world, idx, 0.0);
             var i: usize = 1;
             while (i <= segs) : (i += 1) {
-                const t: f32 = float(i) / float(segs);
+                const t: f32 = _f32(i) / _f32(segs);
                 const cur: Vec = zp.pathWorldPoint(&state.world, idx, t);
                 z.drawLine3D(f.gl, prev, cur, rail);
                 prev = cur;

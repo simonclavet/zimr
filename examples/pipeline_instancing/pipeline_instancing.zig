@@ -19,7 +19,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Allocator = std.mem.Allocator;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
@@ -79,8 +79,8 @@ fn aspectMat(sx: f32, sy: f32) [4]Vec {
 
 /// Grid cell -> base NDC position (before the per-frame wave).
 fn cellPos(cx: usize, ry: usize) Off {
-    const fx: f32 = float(cx) / float(cols - 1);
-    const fy: f32 = float(ry) / float(rows - 1);
+    const fx: f32 = _f32(cx) / _f32(cols - 1);
+    const fy: f32 = _f32(ry) / _f32(rows - 1);
     return .{ .x = (fx - 0.5) * 1.7, .y = (fy - 0.5) * 1.5 };
 }
 
@@ -101,8 +101,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     var colors: [inst_count]Col = undefined;
     for (0..rows) |ry| {
         for (0..cols) |cx| {
-            const fx: f32 = float(cx) / float(cols - 1);
-            const fy: f32 = float(ry) / float(rows - 1);
+            const fx: f32 = _f32(cx) / _f32(cols - 1);
+            const fy: f32 = _f32(ry) / _f32(rows - 1);
             colors[ry * cols + cx] = .{ .r = 0.25 + 0.75 * fx, .g = 0.3 + 0.7 * fy, .b = 0.3 + 0.7 * (1.0 - fx) };
         }
     }

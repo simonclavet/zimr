@@ -21,7 +21,7 @@ const native_input = @import("../native_input.zig");
 const native_os = @import("../native_os.zig");
 const win32 = @import("../win32.zig");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
 const TextInputOptions = contract.TextInputOptions;
@@ -415,7 +415,7 @@ fn renderAndDiscard(render_callback: AudioRenderCallback, frame_count: u64) void
 fn drainWithoutDevice(duration_ms: f64) void {
     const wake_event: win32.HANDLE = audio_output.wake_event orelse return;
     const wake_events: [1]win32.HANDLE = .{wake_event};
-    const frames_per_millisecond: f64 = float64(audio_output.format.sample_rate) / 1000.0;
+    const frames_per_millisecond: f64 = _f64(audio_output.format.sample_rate) / 1000.0;
     const started_ms: f64 = native_os.monotonicMilliseconds();
     var drained_until_ms: f64 = started_ms;
     while (!audio_output.is_stopping.load(.acquire) and !audio_output.is_device_change_pending.load(.acquire)) {
@@ -553,8 +553,8 @@ fn fillStreamRoom(
     // once the `padding_frames` before it have played: `padding / rate` after now.
     const render_callback: AudioRenderCallback = audio_output.render_callback orelse return false;
     const asked_at_ms: f64 = native_os.monotonicMilliseconds();
-    const sample_rate: f64 = float64(audio_output.format.sample_rate);
-    const padding_ms: f64 = float64(padding_frames) * 1000.0 / sample_rate;
+    const sample_rate: f64 = _f64(audio_output.format.sample_rate);
+    const padding_ms: f64 = _f64(padding_frames) * 1000.0 / sample_rate;
     const timing: AudioRenderTiming = .{
         .asked_at_ms = asked_at_ms,
         .first_frame_out_ms = asked_at_ms + padding_ms,
@@ -579,7 +579,7 @@ fn fillTargetFrames(buffer_frames: u32) u32 {
     if (period_frames == 0) {
         return buffer_frames;
     }
-    const frames_per_millisecond: f64 = float64(audio_output.format.sample_rate) / 1000.0;
+    const frames_per_millisecond: f64 = _f64(audio_output.format.sample_rate) / 1000.0;
     const margin_frames: u32 = @round(fill_margin_milliseconds * frames_per_millisecond);
     return @min(buffer_frames, period_frames + margin_frames);
 }
@@ -886,7 +886,7 @@ pub fn audioClockMilliseconds() f64 {
 /// in each block's timing already (`padding`). The driver and the converter beyond it are not reported.
 pub fn audioOutputLatencyMilliseconds() f64 {
     const microseconds: u32 = audio_output.stream_latency_microseconds.load(.acquire);
-    return float64(microseconds) / 1000.0;
+    return _f64(microseconds) / 1000.0;
 }
 
 /// Which stream plays: the low-latency one (`IAudioClient3`) or the standard one.
@@ -897,15 +897,15 @@ pub fn audioOutputLatencyMilliseconds() f64 {
 pub fn audioOutputName() []const u8 {
     const is_low_latency: bool = audio_output.is_low_latency_stream.load(.acquire);
     const stream_kind: []const u8 = if (is_low_latency) "low-latency stream" else "standard stream";
-    const frames_per_millisecond: f64 = float64(audio_output.format.sample_rate) / 1000.0;
-    const buffer_ms: f64 = float64(audio_output.stream_buffer_frames.load(.acquire)) / frames_per_millisecond;
-    const period_ms: f64 = float64(audio_output.stream_period_frames.load(.acquire)) / frames_per_millisecond;
-    const shortest_ms: f64 = float64(audio_output.shortest_period_frames.load(.acquire)) / frames_per_millisecond;
-    const default_ms: f64 = float64(audio_output.default_period_frames.load(.acquire)) / frames_per_millisecond;
+    const frames_per_millisecond: f64 = _f64(audio_output.format.sample_rate) / 1000.0;
+    const buffer_ms: f64 = _f64(audio_output.stream_buffer_frames.load(.acquire)) / frames_per_millisecond;
+    const period_ms: f64 = _f64(audio_output.stream_period_frames.load(.acquire)) / frames_per_millisecond;
+    const shortest_ms: f64 = _f64(audio_output.shortest_period_frames.load(.acquire)) / frames_per_millisecond;
+    const default_ms: f64 = _f64(audio_output.default_period_frames.load(.acquire)) / frames_per_millisecond;
     const buffer: []u8 = &audio_output.output_name_buffer;
     if (period_ms > 0) {
         const kept_frames: u32 = fillTargetFrames(audio_output.stream_buffer_frames.load(.acquire));
-        const kept_ms: f64 = float64(kept_frames) / frames_per_millisecond;
+        const kept_ms: f64 = _f64(kept_frames) / frames_per_millisecond;
         return bufPrint(
             buffer,
             "WASAPI, {s}: period {d:.1} ms (shortest {d:.1}, default {d:.1}), buffer {d:.1} ms, kept {d:.1} ms",

@@ -39,8 +39,8 @@ const Vec = zm.Vec;
 const Mat = zm.Mat;
 const Quat = zm.Quat;
 const vec = zm.vec;
-const float = zm.float;
-const int = zm.int;
+const _f32 = zm._f32;
+const trunci = zm.trunci;
 const clamp = zm.clamp;
 const mulMat = zm.mulMat;
 const qmul = zm.qmul;
@@ -340,8 +340,8 @@ fn drawPanel(s: *State, f: *z.Frame) bool {
             }
             _ = u.radioButton(pair.label, &s.clip_index, @intCast(index));
         }
-        const frames: f32 = float(s.original.clip.frame_count);
-        u.text("frame {d} of {d}", .{ int(usize, s.frame), s.original.clip.frame_count });
+        const frames: f32 = _f32(s.original.clip.frame_count);
+        u.text("frame {d} of {d}", .{ trunci(usize, s.frame), s.original.clip.frame_count });
         _ = u.slider("frame", &s.frame, .{ .min = 0.0, .max = frames - 1.0, .fmt = "{d:.0}" });
         _ = u.slider("frames a second", &s.rate, .{ .min = 2.0, .max = 60.0, .fmt = "{d:.0}" });
         _ = u.checkbox("play", &s.playing);
@@ -454,7 +454,7 @@ fn update(f: *z.Frame, s: *State) void {
             s.clip_index = s.loaded_clip;
         };
     }
-    const frames: f32 = float(s.original.clip.frame_count);
+    const frames: f32 = _f32(s.original.clip.frame_count);
     if (s.playing) {
         const usable_delta: bool = f.time.delta_time > 0 and f.time.delta_time < 0.2;
         const dt: f32 = if (usable_delta) f.time.delta_time else 0.0;
@@ -463,7 +463,7 @@ fn update(f: *z.Frame, s: *State) void {
             s.frame = 0;
         }
     }
-    showFrame(s, int(usize, clamp(s.frame, 0.0, frames - 1.0)));
+    showFrame(s, trunci(usize, clamp(s.frame, 0.0, frames - 1.0)));
 
     z.clearViewport(f, s.palette.background);
     defer s.ui_host.render(f);

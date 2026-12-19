@@ -29,7 +29,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const Color = zm.Color;
 const c = Color;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 
 const plot_cols: usize = 220;
@@ -145,14 +145,14 @@ fn update(f: *z.Frame, s: *State) void {
     const base: f32 = fh - 60.0;
     const top: f32 = 330.0;
     const h: f32 = @max(base - top, 80.0);
-    const cw: f32 = (fw - 32.0) / float(plot_cols);
+    const cw: f32 = (fw - 32.0) / _f32(plot_cols);
 
     // Mirror it about the centre line: that's what a waveform actually looks
     // like, and it makes the attack/decay/release slopes obvious.
     const mid: f32 = base - h * 0.5;
     for (0..plot_cols) |i| {
         const v: f32 = clamp(s.plot[i], 0.0, 1.0) * h * 0.5;
-        const x: f32 = 16.0 + float(i) * cw;
+        const x: f32 = 16.0 + _f32(i) * cw;
         const heat: f32 = clamp(s.plot[i], 0.0, 1.0);
         const col: Color = .{
             .r = @trunc(70.0 + 150.0 * heat),
@@ -171,7 +171,7 @@ fn update(f: *z.Frame, s: *State) void {
     });
 
     // Stage boundaries, so each slider's region of the curve is identifiable.
-    const total: f32 = float(duration_ms);
+    const total: f32 = _f32(duration_ms);
     const marks = [3]f32{
         s.attack_ms,
         s.attack_ms + s.decay_ms,

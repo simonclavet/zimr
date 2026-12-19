@@ -44,9 +44,10 @@ const expect = std.testing.expect;
 const eql = std.mem.eql;
 const Allocator = std.mem.Allocator;
 const testing_allocator = std.testing.allocator;
-const float = zm.float;
+const _f32 = zm._f32;
 const floatEps = zm.floatEps;
 const tanh = zm.tanh;
+const _u32 = zm._u32;
 
 /// A tensor of the sweep's fixed element type, spelled once.
 // ---- THE SWEEP'S PROBLEM SIZE AND ITS FIXED PARAMETERS ----
@@ -1822,7 +1823,7 @@ pub const Fixture = struct {
         rng.split(0).fillNormal(f32, fixture.a);
         var ramp_row: [side]f32 = undefined;
         for (&ramp_row, 0..) |*value, column| {
-            value.* = float(@as(u32, @intCast(column))) / float(side) * 2.0 - 1.0;
+            value.* = _f32(_u32(column)) / _f32(side) * 2.0 - 1.0;
         }
         // The row broadcast down the field is a view with a stride of 0 on the row axis - no storage. A kernel binds
         // a dense buffer, so the view is materialised by adding it to a zeroed field.

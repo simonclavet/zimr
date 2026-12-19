@@ -27,6 +27,7 @@
 const std = @import("std");
 const sortSlice = std.mem.sort;
 const zm = @import("zm");
+const _isize = zm._isize;
 const codecs = @import("codecs.zig");
 
 const Allocator = std.mem.Allocator;
@@ -66,8 +67,8 @@ const cross = zm.cross;
 const atan2Rad = zm.atan2Rad;
 const quat_identity = zm.quat_identity;
 const assertf = zm.assertf;
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const twoAxis = zm.twoAxis;
 const fromTwoAxis = zm.fromTwoAxis;
 const quatToEulerXYZ = zm.quatToEulerXYZ;
@@ -388,7 +389,7 @@ fn integerPower(base: f64, exponent: usize) f64 {
 /// the normal equations are solved by Gauss-Jordan elimination with partial pivoting.
 fn fittedValueWeights(window: usize, order: usize, out_weights: []f64) void {
     const coefficient_count: usize = order + 1;
-    const centre: f64 = float64(window - 1) / 2.0;
+    const centre: f64 = _f64(window - 1) / 2.0;
     // The normal matrix A^T A, beside an identity that elimination turns into its inverse.
     var normal: [largest_polynomial_order + 1][largest_polynomial_order + 1]f64 = undefined;
     var inverse: [largest_polynomial_order + 1][largest_polynomial_order + 1]f64 = undefined;
@@ -396,7 +397,7 @@ fn fittedValueWeights(window: usize, order: usize, out_weights: []f64) void {
         for (0..coefficient_count) |column| {
             var sum: f64 = 0;
             for (0..window) |sample| {
-                const position: f64 = float64(sample) - centre;
+                const position: f64 = _f64(sample) - centre;
                 sum += integerPower(position, row + column);
             }
             normal[row][column] = sum;
@@ -430,9 +431,9 @@ fn fittedValueWeights(window: usize, order: usize, out_weights: []f64) void {
     }
     // weight(p)_k = sum over i, j of a(p)_i (A^T A)^-1_ij t_k^j.
     for (0..window) |evaluated_at| {
-        const evaluated_position: f64 = float64(evaluated_at) - centre;
+        const evaluated_position: f64 = _f64(evaluated_at) - centre;
         for (0..window) |sample| {
-            const sample_position: f64 = float64(sample) - centre;
+            const sample_position: f64 = _f64(sample) - centre;
             var weight: f64 = 0;
             for (0..coefficient_count) |i| {
                 const evaluated_power: f64 = integerPower(evaluated_position, i);
@@ -514,12 +515,12 @@ pub fn medianFilterNearest(size: u32, values: []const f32, out_filtered: []f32) 
         out_filtered.len,
         values.len,
     });
-    const last: isize = @as(isize, @intCast(values.len)) - 1;
+    const last: isize = _isize(values.len) - 1;
     const half_window: isize = @intCast(window / 2);
     for (out_filtered, 0..) |*filtered, index| {
         var sorted: [largest_median_window]f32 = undefined;
         for (0..window) |offset| {
-            const wanted: isize = @as(isize, @intCast(index)) - half_window + @as(isize, @intCast(offset));
+            const wanted: isize = _isize(index) - half_window + _isize(offset);
             const clamped: isize = if (wanted < 0) 0 else if (wanted > last) last else wanted;
             const value: f32 = values[@intCast(clamped)];
             // Insertion into the sorted part, from its end.
@@ -954,7 +955,7 @@ pub fn carryIntoTake(
     for (1..follow_count + 1) |since_start| {
         const source: usize = follow.at(follow_from + since_start, 0);
         const target: usize = (lead.frame_count + since_start - 1) * joint_count;
-        const done: f32 = float(since_start) / float(blend_frames);
+        const done: f32 = _f32(since_start) / _f32(blend_frames);
         const carried_share: f32 = 1 - smoothStep01(done);
         for (carried_turns, carried_places, 0..) |carried_turn, carried_place, joint| {
             const placed: PlacedJoint = placement.joint(follow, source, joint);
@@ -1346,7 +1347,7 @@ pub fn writePoseWeights(
         layout.width(),
     });
     @memset(out_weights, 1);
-    const bones_after_the_root: f32 = float(layout.bone_count - 1);
+    const bones_after_the_root: f32 = _f32(layout.bone_count - 1);
     const rotations: PoseRange = layout.rangeOf(.rotations);
     const angular_velocities: PoseRange = layout.rangeOf(.angular_velocities);
     for (bone_names[1..], 0..) |name, joint| {
@@ -1487,7 +1488,7 @@ pub const PoseStatistics = struct {
                 }
             }
         }
-        const count: f64 = float64(frame_count);
+        const count: f64 = _f64(frame_count);
         const offsets: []f32 = try gpa.alloc(f32, width);
         errdefer gpa.free(offsets);
         for (offsets, sums) |*offset, sum| {
@@ -1526,7 +1527,7 @@ pub const PoseStatistics = struct {
             for (kind_deviations) |deviation| {
                 deviation_sum += deviation;
             }
-            const mean_deviation: f32 = deviation_sum / float(range.count);
+            const mean_deviation: f32 = deviation_sum / _f32(range.count);
             const scale: f32 = if (mean_deviation > stillest_spread) mean_deviation else 1;
             @memset(scales[range.first..][0..range.count], scale);
         }
@@ -1680,7 +1681,7 @@ pub fn resampleTake(gpa: Allocator, take: Take, frame_seconds: f32) !Take {
     assertf(frame_seconds > 0 and take.frame_seconds > 0 and take.frame_count > 0, @src(), "{d} frames {d} s " ++
         "apart resampled at {d} s", .{ take.frame_count, take.frame_seconds, frame_seconds });
     const last_source_frame: usize = take.frame_count - 1;
-    const duration: f64 = float64(last_source_frame) * take.frame_seconds;
+    const duration: f64 = _f64(last_source_frame) * take.frame_seconds;
     // A frame's share of rounding in the count: a duration that is a whole number of the new frames keeps its last.
     const whole_frames: usize = @floor(duration / frame_seconds + 1.0e-6);
     const frame_count: usize = whole_frames + 1;
@@ -1692,11 +1693,11 @@ pub fn resampleTake(gpa: Allocator, take: Take, frame_seconds: f32) !Take {
     const local_rotations: []Quat = try gpa.alloc(Quat, frame_count * joint_count);
     const source_frames_per_frame: f64 = @as(f64, frame_seconds) / take.frame_seconds;
     for (0..frame_count) |frame| {
-        const source_time: f64 = float64(frame) * source_frames_per_frame;
+        const source_time: f64 = _f64(frame) * source_frames_per_frame;
         const source_floor: usize = @floor(source_time);
         const before: usize = @min(source_floor, last_source_frame);
         const after: usize = @min(before + 1, last_source_frame);
-        const share: f32 = @floatCast(@min(source_time - float64(before), 1.0));
+        const share: f32 = @floatCast(@min(source_time - _f64(before), 1.0));
         for (0..joint_count) |joint| {
             const from_at: usize = take.at(before, joint);
             const to_at: usize = take.at(after, joint);
@@ -1779,7 +1780,7 @@ pub fn bestLag(
                 distance_sum += weight * gap * gap;
             }
         }
-        const mean: f64 = distance_sum / float64(frame_count);
+        const mean: f64 = distance_sum / _f64(frame_count);
         if (mean < best_mean) {
             best_mean = mean;
             best_lag = lag;
@@ -2644,7 +2645,7 @@ pub fn jointGap(
     defer gpa.free(rotations);
     var gap_sum: f64 = 0;
     var worst_frame: f64 = 0;
-    const joints: f64 = float64(bone_count - 1);
+    const joints: f64 = _f64(bone_count - 1);
     const poses: [2]*PoseFrame = .{ &first_pose, &second_pose };
     const places: [2][]Vec = .{ first_places, second_places };
     for (0..frame_count) |frame| {
@@ -2665,7 +2666,7 @@ pub fn jointGap(
     }
     const centimetres: f64 = centimetres_per_metre;
     const gap: JointGap = .{
-        .mean_centimetres = centimetres * gap_sum / float64(frame_count),
+        .mean_centimetres = centimetres * gap_sum / _f64(frame_count),
         .worst_frame_centimetres = centimetres * worst_frame,
     };
     return gap;
@@ -2956,7 +2957,7 @@ pub const MotionMeasures = struct {
             return 0;
         }
         const slip_centimetres: f64 = measures.height_slip_metres * centimetres_per_metre;
-        return slip_centimetres / float64(measures.height_toe_frames);
+        return slip_centimetres / _f64(measures.height_toe_frames);
     }
 
     /// The share of the toe-frames planted by their height, by their weights (`plantedWeight`).
@@ -2964,7 +2965,7 @@ pub const MotionMeasures = struct {
         if (measures.height_toe_frames == 0) {
             return 0;
         }
-        return measures.height_planted_weight / float64(measures.height_toe_frames);
+        return measures.height_planted_weight / _f64(measures.height_toe_frames);
     }
 
     /// A planted toe's mean slip a frame, in centimetres; 0 where no toe was ever planted.
@@ -2973,7 +2974,7 @@ pub const MotionMeasures = struct {
             return 0;
         }
         const slip_centimetres: f64 = measures.slip_metres * centimetres_per_metre;
-        return slip_centimetres / float64(measures.contact_frames);
+        return slip_centimetres / _f64(measures.contact_frames);
     }
 
     /// The share of the toes' frames whose contact is on.
@@ -2981,7 +2982,7 @@ pub const MotionMeasures = struct {
         if (measures.toe_frames == 0) {
             return 0;
         }
-        return float64(measures.contact_frames) / float64(measures.toe_frames);
+        return _f64(measures.contact_frames) / _f64(measures.toe_frames);
     }
 
     /// The joints' mean change of velocity a frame, in centimetres.
@@ -2990,7 +2991,7 @@ pub const MotionMeasures = struct {
             return 0;
         }
         const acceleration_centimetres: f64 = measures.acceleration_metres * centimetres_per_metre;
-        return acceleration_centimetres / float64(measures.acceleration_terms);
+        return acceleration_centimetres / _f64(measures.acceleration_terms);
     }
 };
 
@@ -3196,7 +3197,7 @@ pub fn readGetUp(
         const rises_here: bool = !reading.has_risen and share >= probe.rise_share;
         if (rises_here) {
             reading.has_risen = true;
-            reading.rise_seconds = float(frame) * frame_seconds;
+            reading.rise_seconds = _f32(frame) * frame_seconds;
         }
     }
     return reading;
@@ -3405,7 +3406,7 @@ pub fn writeRiseGoals(
                 counts.none += 1;
                 continue;
             };
-            const seconds: f32 = float(rise_row - row) * frame_seconds;
+            const seconds: f32 = _f32(rise_row - row) * frame_seconds;
             if (seconds > goal.cap_seconds) {
                 goal_numbers.* = FlowGoal.none;
                 counts.none += 1;
@@ -3580,14 +3581,14 @@ pub fn pictureOfMotion(
     const margin: f32 = 16;
     const header_height: f32 = 52;
     const label_height: f32 = 16;
-    const cell_width: f32 = style.width / float(style.figures_a_row);
+    const cell_width: f32 = style.width / _f32(style.figures_a_row);
     const figure_height: f32 = 2 * style.metre_pixels;
     const cell_height: f32 = figure_height + label_height + 8;
-    const seconds: f32 = float(frame_count - 1) * motion.frame_seconds;
+    const seconds: f32 = _f32(frame_count - 1) * motion.frame_seconds;
     const whole_figures: usize = @floor(seconds / style.figure_seconds);
     const figure_count: usize = whole_figures + 1;
     const row_count: usize = (figure_count + style.figures_a_row - 1) / style.figures_a_row;
-    const height: f32 = header_height + style.path_height + float(row_count) * cell_height + margin;
+    const height: f32 = header_height + style.path_height + _f32(row_count) * cell_height + margin;
     var text: Io.Writer.Allocating = .init(gpa);
     errdefer text.deinit();
     const writer: *Io.Writer = &text.writer;
@@ -3606,7 +3607,7 @@ pub fn pictureOfMotion(
             colour,
         });
         try writer.print("<text x=\"{d:.0}\" y=\"43\" font-size=\"12\">{s}</text>\n", .{ legend_x + 16, name });
-        legend_x += 24 + 8 * float(name.len);
+        legend_x += 24 + 8 * _f32(name.len);
     }
     // The path from above: the frames' places scaled into the panel, the floor's x across and its z up.
     var lowest_x: f32 = inf_f32;
@@ -3678,7 +3679,7 @@ pub fn pictureOfMotion(
     defer gpa.free(rotations);
     const figures_top: f32 = header_height + style.path_height;
     for (0..figure_count) |figure| {
-        const figure_time: f32 = float(figure) * style.figure_seconds;
+        const figure_time: f32 = _f32(figure) * style.figure_seconds;
         const nearest_frame: usize = @round(figure_time / motion.frame_seconds);
         const figure_frame: usize = @min(nearest_frame, frame_count - 1);
         const first: usize = motion.at(figure_frame, 0);
@@ -3689,8 +3690,8 @@ pub fn pictureOfMotion(
         const root_place: Vec = positions[0];
         const column: usize = figure % style.figures_a_row;
         const row: usize = figure / style.figures_a_row;
-        const cell_centre_x: f32 = (float(column) + 0.5) * cell_width;
-        const floor_y: f32 = figures_top + float(row) * cell_height + figure_height;
+        const cell_centre_x: f32 = (_f32(column) + 0.5) * cell_width;
+        const floor_y: f32 = figures_top + _f32(row) * cell_height + figure_height;
         const colour: []const u8 = labels.colours[frame_labels[figure_frame]];
         try writer.print("<line x1=\"{d:.1}\" y1=\"{d:.1}\" x2=\"{d:.1}\" y2=\"{d:.1}\" stroke=\"#bbbbbb\"/>\n", .{
             cell_centre_x - 0.4 * cell_width,
@@ -3925,7 +3926,7 @@ test "a get-up read from the head: the worked example, the lying rows kept apart
     var carried: Motion = try .init(gpa, 2, 3, frame_seconds);
     defer carried.deinit(gpa);
     for (0..3) |frame| {
-        carried.local_positions[carried.at(frame, 0)] = .{ 0.1 * float(frame), 0, 0, 0 };
+        carried.local_positions[carried.at(frame, 0)] = .{ 0.1 * _f32(frame), 0, 0, 0 };
         carried.local_positions[carried.at(frame, 1)] = .{ 0, 0.5, 0, 0 };
         carried.local_rotations[carried.at(frame, 0)] = zm.qidentity();
         carried.local_rotations[carried.at(frame, 1)] = zm.qidentity();
@@ -3965,7 +3966,7 @@ test "rise goals: a countdown to the steady rise, up once there, none past the c
     var heights: [210 + 420 + 160]f32 = undefined;
     // Range 1: 60 lying, 30 rising from 0.2 to 1.6, 120 up.
     for (heights[0..second_first], 0..) |*height, frame| {
-        const rising_share: f32 = (float(frame) - 59.0) / 30.0;
+        const rising_share: f32 = (_f32(frame) - 59.0) / 30.0;
         height.* = if (frame < 60) lying_head else if (frame < 90) lying_head + rising_share * 1.4 else standing_head;
     }
     // The rise's first frame up: 0.2 + (f - 59) x 1.4 / 30 >= 1.28, f - 59 >= 23.14, so frame 83.
@@ -4075,7 +4076,7 @@ test "carryIntoTake: the follow placed where the lead ends, the lead's last pose
     var follow_positions: [36]Vec = undefined;
     var follow_rotations: [36]Quat = undefined;
     for (0..12) |frame| {
-        const step: f32 = float(frame);
+        const step: f32 = _f32(frame);
         follow_positions[3 * frame] = vec(-3 + 0.01 * step, 0.2, 5);
         follow_positions[3 * frame + 1] = offsets[1];
         follow_positions[3 * frame + 2] = offsets[2];
@@ -4346,7 +4347,7 @@ test "prepareTake: the simulation bone on the floor, turned about the vertical, 
             const was_down: bool = frame > 0 and prepared.contacts[2 * (frame - 1) + side] == 1;
             touchdowns += @intFromBool(down and !was_down);
         }
-        const share_down: f32 = float(frames_down) / float(prepared.frame_count);
+        const share_down: f32 = _f32(frames_down) / _f32(prepared.frame_count);
         try expect(share_down > 0.2 and share_down < 0.9);
         try expect(touchdowns >= 10);
     }
@@ -4413,7 +4414,7 @@ test "velocities: a straight line and a steady turn, exact inside the take and a
     const velocity: Vec = vec(1.5, 0, -0.5);
     const turn_rate: f32 = 2;
     for (&positions, &rotations, 0..) |*position, *rotation, frame| {
-        const seconds: f32 = float(frame) / frames_per_second;
+        const seconds: f32 = _f32(frame) / frames_per_second;
         position.* = vec(0.2, 0.9, 0.1) + velocity * splat(seconds);
         rotation.* = quatFromAxisAngle(vec(0, 1, 0), turn_rate * seconds);
     }
@@ -4510,8 +4511,8 @@ test "PoseStatistics: every normalised number centred, its deviation its spread 
             square_sum += value * value;
             try expect(value >= statistics.lowest[number] and value <= statistics.highest[number]);
         }
-        const mean: f64 = sum / float64(examples.frame_count);
-        const deviation: f64 = @sqrt(@max(square_sum / float64(examples.frame_count) - mean * mean, 0));
+        const mean: f64 = sum / _f64(examples.frame_count);
+        const deviation: f64 = @sqrt(@max(square_sum / _f64(examples.frame_count) - mean * mean, 0));
         try expectApproxEqAbs(@as(f64, 0), mean, 1.0e-3);
         const spread: f64 = statistics.spreads[number];
         try expectApproxEqAbs(spread, deviation, 1.0e-3 * (1 + spread));
@@ -4529,7 +4530,7 @@ test "PoseStatistics: every normalised number centred, its deviation its spread 
         for (statistics.spreads[kind_range.first..][0..kind_range.count]) |spread| {
             spread_sum += spread;
         }
-        try expectApproxEqAbs(@as(f64, 1), spread_sum / float64(kind_range.count), 1.0e-4);
+        try expectApproxEqAbs(@as(f64, 1), spread_sum / _f64(kind_range.count), 1.0e-4);
     }
     // A pose round-trips through the normalisation to float noise.
     const pose: []f32 = try gpa.alloc(f32, width);
@@ -4567,7 +4568,7 @@ test "writePoseWeights: the reference's weights on Geno's pose - each joint's nu
     defer gpa.free(weights);
     const names: []const []const u8 = walk.prepared.skeleton.names;
     try writePoseWeights(layout, names, weights);
-    const bones_after_the_root: f32 = float(layout.bone_count - 1);
+    const bones_after_the_root: f32 = _f32(layout.bone_count - 1);
     const rotations: PoseRange = layout.rangeOf(.rotations);
     const angular_velocities: PoseRange = layout.rangeOf(.angular_velocities);
     try expectEqualStrings("Hips", names[1]);
@@ -4598,7 +4599,7 @@ test "writePoseWeights: the reference's weights on Geno's pose - each joint's nu
     for (weights[rotations.first..][0..rotations.count]) |weight| {
         rotation_weights += weight;
     }
-    try expectApproxEqAbs(0.974, rotation_weights / float(rotations.count), 0.001);
+    try expectApproxEqAbs(0.974, rotation_weights / _f32(rotations.count), 0.001);
     // A bone the table does not name.
     const renamed: [][]const u8 = try gpa.dupe([]const u8, names);
     defer gpa.free(renamed);
@@ -4909,7 +4910,7 @@ test "MotionMeasures: the walk's own, a motion standing still, and a planted toe
     // steady pace no jitter.
     const root_start: Vec = motion.local_positions[0];
     for (0..motion.frame_count) |frame| {
-        const carried: f32 = 0.01 * float(frame);
+        const carried: f32 = 0.01 * _f32(frame);
         motion.local_positions[motion.at(frame, 0)] = root_start + vec(carried, 0, 0);
     }
     var sliding_measures: MotionMeasures = .{};

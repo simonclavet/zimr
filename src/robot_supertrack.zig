@@ -22,7 +22,8 @@
 const std = @import("std");
 const report = @import("test_report.zig");
 const zm = @import("zm");
-const float64 = zm.float64;
+const _f64 = zm._f64;
+const _u32 = zm._u32;
 const zn = @import("zn");
 const zrl = @import("zrl");
 const gym = @import("robot_gym.zig");
@@ -37,7 +38,7 @@ const swap = std.mem.swap;
 const Var = zn.Var;
 const Graph = zn.Graph(f32);
 const Tensor = zn.Tensor(f32);
-const float = zm.float;
+const _f32 = zm._f32;
 const tanh = zm.tanh;
 const expect = std.testing.expect;
 
@@ -705,13 +706,13 @@ pub fn SuperTrackKitOn(comptime M: type) type {
             const rec: u32 = 12 + 4 * h;
             var fa: Bump = .{};
             p.f_p_start = fa.take(4 * r);
-            p.f_p_eps = fa.take(@as(u32, @intCast(np)) * r);
+            p.f_p_eps = fa.take(_u32(np) * r);
             p.f_w_start = fa.take(4 * r);
-            p.f_w_target = fa.take(@as(u32, @intCast(nw)) * 4 * r);
-            p.f_w_force = fa.take(@as(u32, @intCast(nw)) * r);
+            p.f_w_target = fa.take(_u32(nw) * 4 * r);
+            p.f_w_force = fa.take(_u32(nw) * r);
             p.f_upload_len = fa.at;
-            p.f_p_records = fa.take(@as(u32, @intCast(np + 1)) * r * rec);
-            p.f_w_records = fa.take(@as(u32, @intCast(nw + 1)) * r * rec);
+            p.f_p_records = fa.take(_u32(np + 1) * r * rec);
+            p.f_w_records = fa.take(_u32(nw + 1) * r * rec);
             var fd: Bump = .{};
             p.f_pol_grads = fd.take(r * p.pol_count);
             p.f_wm_grads = fd.take(r * p.wm_count);
@@ -1157,7 +1158,7 @@ pub fn evaluate(st: ?*SuperTrack, episodes: u32, seed: u64) f32 {
         }
         total += steps;
     }
-    return float(total) / float(episodes);
+    return _f32(total) / _f32(episodes);
 }
 
 /// The gym and the training loop over zimrnum's cartpole: `iterations` of (gather 4 ticks of 8
@@ -1238,7 +1239,7 @@ fn runCartpole(options: Options, iterations: usize, every: usize, stop_above: f3
         }
     }
     report.print("    training: {d:.2} ms an iteration (batch {d}, windows {d}/{d})\n", .{
-        float64(train_ns) / 1.0e6 / float64(ran),
+        _f64(train_ns) / 1.0e6 / _f64(ran),
         options.batch,
         options.wm_window,
         options.policy_window,

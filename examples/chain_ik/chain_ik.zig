@@ -40,7 +40,7 @@ const Allocator = std.mem.Allocator;
 
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const rbt = z.robot;
 const ctl = z.robot_control;
 const mjcf = z.mjcf;
@@ -215,7 +215,7 @@ fn drawChain(s: *State, gl: *z.WgpuGl) void {
     var previous_edge: Vec = vec(3.0, 0, 0);
     var i: usize = 1;
     while (i <= 72) : (i += 1) {
-        const a: f32 = 2.0 * pi * float(i) / 72.0;
+        const a: f32 = 2.0 * pi * _f32(i) / 72.0;
         const edge: Vec = vec(3.0 * @cos(a), 3.0 * @sin(a), 0);
         z.drawLine3D(gl, previous_edge, edge, reach_colour);
         previous_edge = edge;

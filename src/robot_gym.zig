@@ -47,7 +47,7 @@ const Quat = zm.Quat;
 const vec = zm.vec;
 const rotate = zm.rotate;
 const conjugate = zm.conjugate;
-const float = zm.float;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
 const atan2Rad = zm.atan2Rad;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
@@ -56,7 +56,7 @@ const assertUnreachable = zm.assertUnreachable;
 const tanh = zm.tanh;
 const pi = zm.pi;
 const length3 = zm.length3;
-const float64 = zm.float64;
+const _f64 = zm._f64;
 
 pub const Options = struct {
     /// Physics steps per policy step: 2 makes a 30 Hz policy over 60 Hz physics.
@@ -330,7 +330,7 @@ pub const HumanoidEnv = struct {
         }
         rbt.forward(m, d);
         env.steps += 1;
-        const elapsed: f32 = float(o.substeps) * dt;
+        const elapsed: f32 = _f32(o.substeps) * dt;
         const forward_speed: f32 = (d.joint_positions[0] - x_before) / elapsed;
         const height: f32 = d.joint_positions[2];
         const terminated: bool = !zm.isFinite(height) or height < o.healthy_height;
@@ -448,7 +448,7 @@ test "robot_gym: the humanoid environment - baselines before any learner" {
         total_steps += lengths;
         report.print("\n  HumanoidEnv, {s} actions, 5 episodes: mean length {d:.1} steps ({d:.2} s), " ++
             "mean return {d:.1}\n", .{
-            @tagName(rule), float(lengths) / 5.0, float(lengths) / 5.0 / 30.0, returns / 5.0,
+            @tagName(rule), _f32(lengths) / 5.0, _f32(lengths) / 5.0 / 30.0, returns / 5.0,
         });
     }
     // Determinism: the same seed, the same episode.
@@ -484,7 +484,7 @@ pub const Layer = struct {
     ) !Layer {
         const w: zn.Tensor(f32) = try .alloc(arena, &.{ in, out });
         const b: zn.Tensor(f32) = try .alloc(arena, &.{ 1, out });
-        const limit: f32 = gain * @sqrt(6.0 / float(in + out));
+        const limit: f32 = gain * @sqrt(6.0 / _f32(in + out));
         for (w.data) |*x| {
             x.* = limit * (2.0 * random.float(f32) - 1.0);
         }
@@ -937,14 +937,14 @@ pub const PpoTrainer = struct {
         }
         t.epoch = 0;
         t.iteration += 1;
-        const episodes: f32 = float(t.finished);
-        const mean_length: f32 = if (t.finished > 0) float(t.finished_length) / episodes else float(t.options.horizon);
+        const episodes: f32 = _f32(t.finished);
+        const mean_length: f32 = if (t.finished > 0) _f32(t.finished_length) / episodes else _f32(t.options.horizon);
         t.last = .{
             .iteration = t.iteration,
             .samples = t.iteration * t.options.horizon,
             .episodes = t.finished,
             .mean_length = mean_length,
-            .mean_return = if (t.finished > 0) @floatCast(t.finished_return / float(t.finished)) else 0.0,
+            .mean_return = if (t.finished > 0) @floatCast(t.finished_return / _f32(t.finished)) else 0.0,
         };
         t.finished = 0;
         t.finished_length = 0;
@@ -1382,7 +1382,7 @@ pub const SacAgent = struct {
         const ones_t: zn.Tensor(f32) = try .alloc(arena, &.{ b, 1 });
         @memset(ones_t.data, 1.0);
         const mean_row_t: zn.Tensor(f32) = try .alloc(arena, &.{ 1, b });
-        @memset(mean_row_t.data, 1.0 / float(b));
+        @memset(mean_row_t.data, 1.0 / _f32(b));
 
         // -- The critic graph: both critics against one target column. --
         a.critic_graph = zn.Graph(f32).init(arena);
@@ -1711,11 +1711,11 @@ pub const SacAgent = struct {
         for (ag.valueOf(a.actor_log_prob).data) |lp| {
             mean_log_prob += lp;
         }
-        mean_log_prob /= float64(b);
+        mean_log_prob /= _f64(b);
         const grad: f64 = a.temperature.gradient(mean_log_prob);
         a.alpha_moment = 0.9 * a.alpha_moment + 0.1 * grad;
         a.alpha_velocity = 0.999 * a.alpha_velocity + 0.001 * grad * grad;
-        const t: f64 = float64(a.updates + 1);
+        const t: f64 = _f64(a.updates + 1);
         const m_hat: f64 = a.alpha_moment / (1.0 - @exp(t * @log(0.9)));
         const v_hat: f64 = a.alpha_velocity / (1.0 - @exp(t * @log(0.999)));
         a.temperature.log_alpha -= a.options.learning_rate * m_hat / (@sqrt(v_hat) + 1.0e-8);
@@ -1760,13 +1760,13 @@ test "robot_gym: SAC normalises each sampled batch with the statistics of the mo
     // The statistics: training actions on a spread of observations (warm-up actions are random, but each is seen).
     var action: [1]f32 = undefined;
     for (0..20) |k| {
-        const x: f32 = float(k);
+        const x: f32 = _f32(k);
         const obs = [3]f32{ x, 10.0 + 2.0 * x, -3.0 + 0.5 * x * x };
         agent.act(&obs, &action, false);
     }
     try expectEqual(@as(f64, 20), agent.obs_normalizer.?.count);
     for (0..16) |k| {
-        const x: f32 = float(k);
+        const x: f32 = _f32(k);
         const obs = [3]f32{ x + 0.25, 30.0 - x, 7.0 * x };
         const next = [3]f32{ x + 1.25, 29.0 - x, 7.0 * x + 1.0 };
         action[0] = x;
@@ -1775,7 +1775,7 @@ test "robot_gym: SAC normalises each sampled batch with the statistics of the mo
     // 0. The replay keeps exactly what it was given: every stored observation and next observation is RAW, never
     //    normalised on the way in (rows normalised at storage would carry the statistics of that moment forever).
     for (0..16) |k| {
-        const x: f32 = float(k);
+        const x: f32 = _f32(k);
         const row: []const f32 = agent.replay.data[k * width ..][0..width];
         const raw_obs = [3]f32{ x + 0.25, 30.0 - x, 7.0 * x };
         const raw_next = [3]f32{ x + 1.25, 29.0 - x, 7.0 * x + 1.0 };
@@ -1805,7 +1805,7 @@ test "robot_gym: SAC normalises each sampled batch with the statistics of the mo
     const first: []f32 = try gpa.dupe(f32, agent.batch_rows);
     defer gpa.free(first);
     for (0..20) |k| {
-        const x: f32 = float(k) + 100.0;
+        const x: f32 = _f32(k) + 100.0;
         const obs = [3]f32{ x, 2.0 * x, -x };
         agent.act(&obs, &action, false);
     }
@@ -1880,7 +1880,7 @@ test "robot_gym: S1 gate 1 - SAC balances the continuous cartpole" {
         }
         if (t % 2000 == 0) {
             report.print("    step {d:>5}: {d:>3} episodes, mean length {d:>6.1}, alpha {d:.3}\n", .{
-                t, episodes, if (episodes > 0) float(lengths) / float(episodes) else 0.0, agent.temperature.alpha(),
+                t, episodes, if (episodes > 0) _f32(lengths) / _f32(episodes) else 0.0, agent.temperature.alpha(),
             });
             lengths = 0;
             episodes = 0;
@@ -2065,7 +2065,7 @@ pub fn GpuPpoOn(comptime M: type) type {
             gain: f32,
             random: Random,
         ) void {
-            const limit: f32 = gain * @sqrt(6.0 / float(in + width));
+            const limit: f32 = gain * @sqrt(6.0 / _f32(in + width));
             for (out[0 .. in * width]) |*w| {
                 w.* = limit * (2.0 * random.float(f32) - 1.0);
             }
@@ -2865,7 +2865,7 @@ pub fn GpuSacOn(comptime M: type) type {
             // ONE submission for the whole update, ~60 dispatches (compute_host's recording, section 8 E1).
             p.pipe.beginRecording();
             p.adam_step += 1;
-            const entropy: f32 = -float(p.n_act);
+            const entropy: f32 = -_f32(p.n_act);
 
             // -- The target: a' ~ pi(s') written into s2a's action slot, the target critics. --
             p.mlpFwd(p.actor, p.s2a, p.width, p.n_obs, p.n_act, p.nh1, p.nh2, p.nmu);

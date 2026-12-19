@@ -98,7 +98,7 @@ const splat = zm.splat;
 const dot3 = zm.dot3;
 const cross = zm.cross;
 const clamp = zm.clamp;
-const float = zm.float;
+const _f32 = zm._f32;
 const pow = zm.pow;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
@@ -107,6 +107,7 @@ const maxInt = zm.maxInt;
 const vec = zm.vec;
 const poseSeenFrom = zm.poseSeenFrom;
 const pose_numbers = zm.pose_numbers;
+const _u32 = zm._u32;
 const robot = @import("robot");
 const record_clock_numbers = robot.ReferenceClock.number_count;
 /// The five vectors of a reference's body (`robot.ReferenceVectorKind`).
@@ -550,7 +551,7 @@ pub const ItemKind = enum {
             .plan_knot_numbers => counts.plan_knot_count * counts.action_count,
             .clip_reference_numbers => counts.reference_feature_frames * localSizeOf(counts),
             .clip_reference_body_numbers => counts.reference_feature_frames * counts.body_count *
-                @as(u32, @intCast(robot.reference_body_numbers)),
+                _u32(robot.reference_body_numbers),
             // The judgement's weights: the tracker's reward's, then SuperMimic's (`writeJudgementWeights`).
             .judgement_numbers => judgement_number_count,
             .model_single => 1,
@@ -2729,7 +2730,7 @@ pub fn countsOf(model: *const robot.Model, nworld: u32) Counts {
         .row_nonzero_capacity = @max(@intFromBool(limited_joints > 0), if (floor_slots > 0) longest_chain else 0),
         // A policy's action reaches every dof but the free root's - a policy cannot push on the world - and then each
         // limb's stiffness.
-        .action_count = @as(u32, @intCast(robot.actionSize(model))) + model.limb_count,
+        .action_count = _u32(robot.actionSize(model)) + model.limb_count,
         .limb_count = model.limb_count,
         .root_body = robot.rootBody(model),
     };
@@ -3261,7 +3262,7 @@ pub fn packClips(
         model_u[tables.clip_frame_count.at(index)] = clip.frame_count;
         const first_number: u32 = first_frame * coordinate_count;
         for (clip.poses, 0..) |value, number| {
-            model_f[constants.clip_coordinates.at(first_number + @as(u32, @intCast(number)))] = value;
+            model_f[constants.clip_coordinates.at(first_number + _u32(number))] = value;
         }
         // The reference's half of the observation, where the caller gave it; otherwise it stays zero.
         const row_size: u32 = @intCast(robot.localSize(counts.body_count));
@@ -3275,10 +3276,10 @@ pub fn packClips(
         });
         const first_feature: u32 = first_frame * row_size;
         for (clip.reference_features, 0..) |value, number| {
-            model_f[constants.clip_reference_features.at(first_feature + @as(u32, @intCast(number)))] = value;
+            model_f[constants.clip_reference_features.at(first_feature + _u32(number))] = value;
         }
         // The reference's bodies beside them, the judgement's reference.
-        const body_numbers: u32 = counts.body_count * @as(u32, @intCast(robot.reference_body_numbers));
+        const body_numbers: u32 = counts.body_count * _u32(robot.reference_body_numbers);
         const clip_body_numbers: u32 = clip.frame_count * body_numbers;
         const bodies_fit: bool = clip.reference_bodies.len == 0 or clip.reference_bodies.len == clip_body_numbers;
         assertf(bodies_fit, @src(), "packClips: clip {d}'s {d} reference body numbers, its frames {d}", .{
@@ -3288,7 +3289,7 @@ pub fn packClips(
         });
         const first_body_number: u32 = first_frame * body_numbers;
         for (clip.reference_bodies, 0..) |value, number| {
-            model_f[constants.clip_reference_bodies.at(first_body_number + @as(u32, @intCast(number)))] = value;
+            model_f[constants.clip_reference_bodies.at(first_body_number + _u32(number))] = value;
         }
         first_frame += clip.frame_count;
     }
@@ -4890,14 +4891,14 @@ pub fn floor_contacts(invocation: u32) void {
             const axis: Vec = rotate(rotation, vec(0, 1, 0));
             const slots: [2]?robot.PlaneContact = robot.planeCapsule(plane, center, axis, size[1], size[0], margin);
             for (slots, 0..) |slot, index| {
-                storeFloorSlot(world, first_slot + @as(u32, @intCast(index)), up, slot);
+                storeFloorSlot(world, first_slot + _u32(index), up, slot);
             }
         },
         .box => {
             const half_extent: Vec = vec(size[0], size[1], size[2]);
             const slots: [4]?robot.PlaneContact = robot.planeBox(plane, center, rotation, half_extent, margin);
             for (slots, 0..) |slot, index| {
-                storeFloorSlot(world, first_slot + @as(u32, @intCast(index)), up, slot);
+                storeFloorSlot(world, first_slot + _u32(index), up, slot);
             }
         },
         .cylinder => {
@@ -4907,7 +4908,7 @@ pub fn floor_contacts(invocation: u32) void {
             const slots: [4]?robot.PlaneContact =
                 robot.planeCylinder(plane, center, axis, side, size[1], size[0], margin);
             for (slots, 0..) |slot, index| {
-                storeFloorSlot(world, first_slot + @as(u32, @intCast(index)), up, slot);
+                storeFloorSlot(world, first_slot + _u32(index), up, slot);
             }
         },
         else => {},
@@ -7442,7 +7443,7 @@ fn planPointAt(plan_decision: f32) PlanPoint {
     const clamped_position: f32 = clamp(knot_position, 0, last_knot);
     const knot_at_or_before: u32 = @trunc(clamped_position);
     const lower_knot: u32 = @min(knot_at_or_before, knot_count - 2);
-    const share_of_upper: f32 = clamped_position - float(lower_knot);
+    const share_of_upper: f32 = clamped_position - _f32(lower_knot);
     return .{ .lower_knot = lower_knot, .share_of_upper = share_of_upper };
 }
 
@@ -7676,7 +7677,7 @@ fn loadJudgementWeights() JudgementWeights {
     const scales_at: u32 = f32FieldCount(robot.RewardWeights);
     var scales: robot.SuperMimicScales = .{};
     inline for (@typeInfo(robot.SuperMimicScales).@"struct".field_names, 0..) |field_name, index| {
-        @field(scales, field_name) = table.load(scales_at + @as(u32, @intCast(index)));
+        @field(scales, field_name) = table.load(scales_at + _u32(index));
     }
     const termination_at: u32 = scales_at + f32FieldCount(robot.SuperMimicScales);
     var termination: robot.Termination = .{};
@@ -7937,7 +7938,7 @@ pub fn curriculum_round(invocation: u32) void {
             failure_sum += bins.bin_failure_rates.load(first_bin + bin);
         }
         // The mixture, summed in order: the sums a start's draw is read against.
-        const bins_in_clip: f32 = float(bin_count);
+        const bins_in_clip: f32 = _f32(bin_count);
         var running_sum: f32 = 0;
         bin = 0;
         while (bin < bin_count) : (bin += 1) {
@@ -11292,7 +11293,7 @@ const DeviceWindowPiece = struct {
 
     pub fn discountedReward(piece: DeviceWindowPiece, state: u32) f32 {
         const tracking: f32 = params.layout.world_f.decision_record_tracking.load(piece.world, piece.first + state);
-        return pow(params.options.window_discount, float(state)) * tracking;
+        return pow(params.options.window_discount, _f32(state)) * tracking;
     }
 
     pub fn softTermination(piece: DeviceWindowPiece, state: u32) f32 {

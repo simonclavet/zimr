@@ -155,8 +155,8 @@ const zeroes = std.mem.zeroes;
 const Random = std.Random;
 
 const zm = @import("zm");
-const float = zm.float;
-const float64 = zm.float64;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
 const turnsFromRad = zm.turnsFromRad;
@@ -196,6 +196,9 @@ const cosTurns = zm.cosTurns;
 const pi = zm.pi;
 const assertf = zm.assertf;
 const pow = zm.pow;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
+const _u64 = zm._u64;
 
 // =============================================================================
 // Spatial algebra
@@ -2232,7 +2235,7 @@ fn buildFromSpec(gpa: Allocator, spec: ModelSpec) !Model {
         nsite += @intCast(b.sites.len);
         ngeom += @intCast(b.geoms.len);
     }
-    const nbody: u32 = @as(u32, @intCast(spec.bodies.len)) + 1;
+    const nbody: u32 = _u32(spec.bodies.len) + 1;
     const nu: u32 = @intCast(spec.actuators.len);
     const ntendon: u32 = @intCast(spec.tendons.len);
     const nsensor: u32 = @intCast(spec.sensors.len);
@@ -2392,7 +2395,7 @@ fn buildFromSpec(gpa: Allocator, spec: ModelSpec) !Model {
     var dof_n: u32 = 0;
 
     for (spec.bodies, 0..) |b, spec_index| {
-        const bi: u32 = @as(u32, @intCast(spec_index)) + 1;
+        const bi: u32 = _u32(spec_index) + 1;
         m.body_parent[bi] = if (b.parent) |p| try bodyIndexByName(spec, p) else world_body;
         // A child of the world roots its own tree; everyone else inherits their parent's.
         m.body_root[bi] = if (m.body_parent[bi] == world_body) bi else m.body_root[m.body_parent[bi]];
@@ -2486,7 +2489,7 @@ fn buildFromSpec(gpa: Allocator, spec: ModelSpec) !Model {
 
             const ndof: u32 = j.kind.dofCount();
             for (0..ndof) |k| {
-                const d: u32 = dof_n + @as(u32, @intCast(k));
+                const d: u32 = dof_n + _u32(k);
                 m.dof_body[d] = bi;
                 m.dof_joint[d] = jnt_n;
                 m.dof_parent[d] = prev_dof;
@@ -2693,8 +2696,8 @@ fn quotaFor(comptime spec: ModelSpec) u32 {
     var names: u32 = 0;
     var parts: u32 = 0;
     for (spec.bodies) |b| {
-        names += 1 + @as(u32, @intCast(b.joints.len + b.sites.len));
-        parts += @as(u32, @intCast(b.joints.len + b.sites.len + b.geoms.len));
+        names += 1 + _u32(b.joints.len + b.sites.len);
+        parts += _u32(b.joints.len + b.sites.len + b.geoms.len);
     }
     const bodies: u32 = @intCast(spec.bodies.len);
     // name-uniqueness is quadratic; everything else is linear in the parts.
@@ -4854,7 +4857,7 @@ pub fn factorMDamped(m: *const Model, d: *Data, damping_dt: f32) void {
             }
             const first: u32 = m.joint_first_dof[j];
             for (0..m.joint_type[j].dofCount()) |k| {
-                const v: u32 = first + @as(u32, @intCast(k));
+                const v: u32 = first + _u32(k);
                 // The diagonal is the last slot in the row - see `massDiagonal`.
                 d.mass_factor[m.mass_row_start[v] + m.mass_row_entry_count[v] - 1] += damping_dt * damping;
             }
@@ -5121,7 +5124,7 @@ fn rne(m: *const Model, d: *Data, out: []f32) void {
         var a: Motion = cacc[m.body_parent[bi]];
         const dof_adr: u32 = m.body_first_dof[bi];
         for (0..m.body_dof_count[bi]) |k| {
-            const dof: u32 = dof_adr + @as(u32, @intCast(k));
+            const dof: u32 = dof_adr + _u32(k);
             // The moving-axis term: even at constant joint velocity, a rotating axis
             // accelerates whatever is attached to it.
             a = a.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
@@ -7180,7 +7183,7 @@ const source_mask: u64 = (1 << 48) - 1;
 fn constraintKey(kind: ConstraintKind, source: u64, discriminator: usize) u64 {
     return (@as(u64, @backingInt(kind)) << 56) |
         ((source & source_mask) << 8) |
-        @as(u64, @intCast(discriminator));
+        _u64(discriminator);
 }
 
 /// The discriminator a key carries in its low byte (`constraintKey`): for a contact's row, its edge of the pyramid -
@@ -7225,7 +7228,7 @@ fn addEqualityRows(m: *const Model, d: *Data, eq: u32) void {
                 var slope: f32 = 0;
                 inline for (1..5) |k| {
                     wanted += couple.poly[k] * power;
-                    slope += float(k) * couple.poly[k] * (power / x);
+                    slope += _f32(k) * couple.poly[k] * (power / x);
                     power *= x;
                 }
                 // * AT x = 0 THE DIVISION ABOVE IS 0/0. Rebuild the slope directly there - it
@@ -9076,8 +9079,8 @@ pub fn solveConstraints(m: *const Model, d: *Data) void {
         // negative, which is a pulling contact - a foot sucking the floor upward. MuJoCo
         // projects onto the cone right after extrapolating and so does this.
         if (m.opt.solver.momentum and iteration > 0 and momentum_k > 1) {
-            const beta: f32 = float(momentum_k - 1) /
-                float(momentum_k + 2);
+            const beta: f32 = _f32(momentum_k - 1) /
+                _f32(momentum_k + 2);
             for (0..d.constraint_count) |row| {
                 const before: f32 = d.constraint_force[row];
                 d.constraint_force[row] = @max(
@@ -10137,7 +10140,7 @@ pub fn bodyAccelerations(m: *const Model, d: *Data) void {
         var a: Motion = d.body_accelerations[m.body_parent[bi]];
         const dof_adr: u32 = m.body_first_dof[bi];
         for (0..m.body_dof_count[bi]) |k| {
-            const dof: u32 = dof_adr + @as(u32, @intCast(k));
+            const dof: u32 = dof_adr + _u32(k);
             // The moving-axis term, and this body's own joint acceleration.
             a = a.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
             a = a.add(d.dof_axes[dof].scale(d.joint_accelerations[dof]));
@@ -11441,7 +11444,7 @@ pub fn askedActionNumber(factor: f32, applied: f32, applied_before: f32) f32 {
 /// held through a decision would stop while it moves.
 pub fn poseRampShare(steps_taken: u32, decision_steps: u32) f32 {
     const steps_left: u32 = if (steps_taken < decision_steps) decision_steps - steps_taken else 1;
-    return 1.0 / float(steps_left);
+    return 1.0 / _f32(steps_left);
 }
 
 /// THE ACTION FILTER (DReCon's action smoothing): what the policy asked for, blended into what is applied -
@@ -11865,7 +11868,7 @@ pub fn trackingErrorOver(
     // Body 0 is the world, and the root's own pose terms are zero by construction; both are still
     // counted so the mean is over the same number of bodies every time, which keeps a reward
     // comparable between models.
-    const count: f32 = float(bodies - 1);
+    const count: f32 = _f32(bodies - 1);
     for (1..bodies) |b| {
         const p: Vec = rotate(to_local, sim.position(b) - sim.position(root));
         const p_ref: Vec = rotate(to_local_ref, reference.position(b) - reference.position(root));
@@ -12130,7 +12133,7 @@ pub fn superMimicTrackingOver(
         velocity_error_sum += dot3(velocity_gap, velocity_gap);
         angular_error_sum += dot3(angular_gap, angular_gap);
     }
-    const body_count: f32 = float(bodies - 1);
+    const body_count: f32 = _f32(bodies - 1);
     const root_position_gap: Vec = reference_root - sim_root;
     const root_rotation_gap: f32 = angleBetween(reference.rotation(root), sim.rotation(root));
     const position_error: f32 = position_error_sum / body_count;
@@ -12341,7 +12344,7 @@ pub fn superMimicTrackingBackward(
     const sim_root: Vec = sim.position(root);
     const reference_root: Vec = anchoring.reference_root;
     const bodies: usize = sim.count();
-    const body_count: f32 = float(bodies - 1);
+    const body_count: f32 = _f32(bodies - 1);
     // The first pass: the errors, as the forward sums them.
     var position_error_sum: f32 = 0;
     var rotation_error_sum: f32 = 0;
@@ -12623,10 +12626,10 @@ pub fn quantileOf(values: []const f32, share: f32, scratch: []f32) f32 {
     assertf(fits, @src(), "the quantile of {d} values, in {d} of scratch", .{ values.len, scratch.len });
     @memcpy(scratch, values);
     sortSlice(f32, scratch, {}, ascending(f32));
-    const place: f32 = share * float(values.len - 1);
+    const place: f32 = share * _f32(values.len - 1);
     const below: usize = @trunc(place);
     const above: usize = @min(below + 1, values.len - 1);
-    const past_below: f32 = place - float(below);
+    const past_below: f32 = place - _f32(below);
     return scratch[below] + past_below * (scratch[above] - scratch[below]);
 }
 
@@ -13133,6 +13136,68 @@ pub fn poseCommandsOf(
         const first_number: usize = m.joint_first_dof[joint] - root_dofs;
         const dof_count: usize = joint_type.dofCount();
         @memcpy(out[first_number..][0..dof_count], command[0..dof_count]);
+    }
+}
+
+/// EVERY ACTUATED JOINT's POSE COMMAND OF A POSE, BACKWARDS (`poseCommandsOf`): given the cotangent of the commands
+/// (`command_cotangent`, a number per actuated dof, `actionSize`), that of the pose along its tangent ADDED into
+/// `out_pose_cotangent` (a number per dof, a ball's on its body's side as `integratePos` turns it). A joint's command
+/// is its value's place in its range - command = (value - middle) / half width, the value measured from the range's
+/// origin (`poseCommandValueOf`) - so lane by lane:
+///
+///     hinge, slide     value = coordinate - origin      pose-bar += c-bar / half width
+///     ball             value = log(origin' q)           pose-bar += J_r(value)^-T (c-bar / half width)
+///
+/// a ball turned on its body's side moving its value as a target moves a ball's error (`ballErrorBackward`). Nothing
+/// is held: the command of a pose is never clamped (`poseCommandOf`). The free root reaches no command. robotgpu_plan's
+/// D21: a pose command relative to the body's own pose (`robot_track.PoseCommandZero.own_pose`) adds to the commands of
+/// the pose at its decision's start, and a command's cotangent reaches that pose through here.
+pub fn poseCommandsOfBackward(
+    m: *const Model,
+    boxes: []const ?RotationBox,
+    reach: f32,
+    pose: []const f32,
+    command_cotangent: []const f32,
+    out_pose_cotangent: []f32,
+) void {
+    const sizes_match: bool = pose.len == m.coordinate_count and command_cotangent.len == actionSize(m) and
+        out_pose_cotangent.len == m.dof_count;
+    assertf(sizes_match, @src(), "poseCommandsOfBackward: pose {d} (wants {d}), the commands' cotangent {d} " ++
+        "(wants {d}), the pose's {d} (wants {d})", .{
+        pose.len,
+        m.coordinate_count,
+        command_cotangent.len,
+        actionSize(m),
+        out_pose_cotangent.len,
+        m.dof_count,
+    });
+    const root_dofs: usize = rootDofCount(m);
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const range: PoseCommandRange = poseCommandRange(m, boxes, joint, reach);
+        const first_dof: usize = m.joint_first_dof[joint];
+        const first_number: usize = first_dof - root_dofs;
+        const dof_count: usize = joint_type.dofCount();
+        var command_bar_numbers: [4]f32 = @splat(0);
+        @memcpy(command_bar_numbers[0..dof_count], command_cotangent[first_number..][0..dof_count]);
+        const command_bar: Vec = command_bar_numbers;
+        const value_bar: Vec = command_bar / range.half_width;
+        const pose_bar: Vec = switch (joint_type) {
+            .ball => ball: {
+                const coordinates: JointCoordinates = readJointCoordinates(m, joint, pose);
+                const value: Vec = poseCommandValueOf(joint_type, range, coordinates);
+                break :ball rotationVectorOfBackward(-value, value_bar);
+            },
+            .slide, .hinge, .free => value_bar,
+        };
+        const pose_bar_numbers: [4]f32 = pose_bar;
+        const joint_pose_bar: []f32 = out_pose_cotangent[first_dof..][0..dof_count];
+        for (joint_pose_bar, pose_bar_numbers[0..dof_count]) |*total, from_command| {
+            total.* += from_command;
+        }
     }
 }
 
@@ -13792,11 +13857,11 @@ pub fn pieceWeightsOver(
         @compileError(@typeName(Steps) ++ " lacks `setTrackingWeight`, which a piece's weights write");
     }
     const count: u32 = steps.count();
-    const value_at_end: f32 = pow(discount, float(count)) * end_value;
+    const value_at_end: f32 = pow(discount, _f32(count)) * end_value;
     const alive: f32 = survivalOver(Steps, steps, value_at_end);
     var state: u32 = 0;
     while (state < count) : (state += 1) {
-        steps.setTrackingWeight(state, steps.survival(state) * pow(discount, float(state)));
+        steps.setTrackingWeight(state, steps.survival(state) * pow(discount, _f32(state)));
         if (!counts_survival) {
             steps.setTerminationGradient(state, 0);
         }
@@ -14252,7 +14317,7 @@ pub fn drawUniform(
     index: u32,
 ) f32 {
     const top_bits: u32 = drawWord(seed, world, counter, purpose, index) >> 8;
-    return float(top_bits) * (1.0 / 16777216.0);
+    return _f32(top_bits) * (1.0 / 16777216.0);
 }
 
 /// A STANDARD NORMAL DRAW (`drawWord`), by Box and Muller's transform of two uniform draws - the `index`th normal
@@ -14852,7 +14917,7 @@ pub const ReferencePlayhead = struct {
     /// whole frames carried onto the origin - which may be a row of every clip's tables as well as a frame of one
     /// clip: the learner's records hold their origin's row (robotgpu's `record_rows`).
     pub fn unheldTime(head: ReferencePlayhead) ClipTime {
-        const played: f32 = float(head.steps) * head.speed;
+        const played: f32 = _f32(head.steps) * head.speed;
         const whole_frames: f32 = @floor(played);
         const moved: u32 = @floor(played);
         return .{ .frame = head.origin + moved, .phase = played - whole_frames };
@@ -14990,7 +15055,7 @@ pub fn framesReadAhead(steps: u32, speed_range: f32) u32 {
         return steps;
     }
     const fastest: f32 = 1 + speed_range;
-    const frames_at_the_fastest: u32 = @ceil(float(steps) * fastest);
+    const frames_at_the_fastest: u32 = @ceil(_f32(steps) * fastest);
     return frames_at_the_fastest + 1;
 }
 
@@ -15460,8 +15525,8 @@ pub const ReferenceBlend = struct {
         steps_played: u32,
         step_seconds: f32,
     ) BlendProgress {
-        const done: f32 = @min(float(steps_played) / float(blend.steps), 1);
-        const progress: BlendProgress = .{ .done = done, .seconds = float(blend.steps) * step_seconds };
+        const done: f32 = @min(_f32(steps_played) / _f32(blend.steps), 1);
+        const progress: BlendProgress = .{ .done = done, .seconds = _f32(blend.steps) * step_seconds };
         return progress;
     }
 };
@@ -15580,17 +15645,17 @@ pub const ReferenceClock = struct {
         const leaving: ReferencePlayhead = clock.blend.leaving;
         const trajectory: ReferencePlacement = clock.blend.trajectory;
         const written: [number_count]f32 = .{
-            float(head.origin),
-            float(head.steps),
+            _f32(head.origin),
+            _f32(head.steps),
             head.speed,
             placement.turn_z,
             placement.turn_w,
             placement.offset_x,
             placement.offset_y,
-            float(leaving.origin),
-            float(leaving.steps),
+            _f32(leaving.origin),
+            _f32(leaving.steps),
             leaving.speed,
-            float(clock.blend.steps),
+            _f32(clock.blend.steps),
             trajectory.turn_z,
             trajectory.turn_w,
             trajectory.offset_x,
@@ -16024,7 +16089,7 @@ pub fn startBinMixture(
         failure_rates.len,
         softmax.len,
     });
-    const bin_count: f32 = float(softmax.len);
+    const bin_count: f32 = _f32(softmax.len);
     var long_run_sum: f32 = 0;
     for (long_run) |average| {
         long_run_sum += average;
@@ -16110,7 +16175,7 @@ pub fn startBinReturnAfter(
     bin_return: f32,
     ended: EndedEpisode,
 ) f32 {
-    const decisions: f32 = float(@max(ended.decisions, 1));
+    const decisions: f32 = _f32(@max(ended.decisions, 1));
     const mean_reward: f32 = ended.reward_sum / decisions;
     var folded_return: f32 = bin_return;
     updateStartBinReturn(
@@ -16254,7 +16319,7 @@ pub const PushBrake = struct {
         if (settled == 0) {
             return true;
         }
-        const came_back_share: f32 = float(came_back) / float(settled);
+        const came_back_share: f32 = _f32(came_back) / _f32(settled);
         return came_back_share >= brake.come_back_bar;
     }
 };
@@ -16274,7 +16339,7 @@ pub const RecentFailures = struct {
     /// watched gives 0: no time to failure is shown yet.
     pub fn secondsToFailureAtLeast(recent: RecentFailures) f64 {
         const failures_counted: u64 = @max(recent.failures, 1);
-        return recent.watched_seconds / float64(failures_counted);
+        return recent.watched_seconds / _f64(failures_counted);
     }
 
     /// THE WINDOW's SPAN: the seconds each character lived through it, on average - the seconds watched over the
@@ -16284,7 +16349,7 @@ pub const RecentFailures = struct {
     /// in it has had about T to fail in.
     pub fn spanSeconds(recent: RecentFailures) f64 {
         const characters_counted: u64 = @max(recent.characters, 1);
-        return recent.watched_seconds / float64(characters_counted);
+        return recent.watched_seconds / _f64(characters_counted);
     }
 };
 
@@ -20272,8 +20337,8 @@ test "kinematics: body positions match MuJoCo" {
         if (!eql(u8, c.model, "double_pendulum")) {
             continue;
         }
-        try expectEqual(m.coordinate_count, @as(u32, @intCast(c.nq)));
-        try expectEqual(m.dof_count, @as(u32, @intCast(c.nv)));
+        try expectEqual(m.coordinate_count, _u32(c.nq));
+        try expectEqual(m.dof_count, _u32(c.nv));
 
         @memcpy(d.joint_positions, c.qpos);
         kinematics(&m, &d);
@@ -21153,8 +21218,8 @@ fn checkAgainstOracle(
         if (!eql(u8, c.model, name)) {
             continue;
         }
-        try expectEqual(m.coordinate_count, @as(u32, @intCast(c.nq)));
-        try expectEqual(m.dof_count, @as(u32, @intCast(c.nv)));
+        try expectEqual(m.coordinate_count, _u32(c.nq));
+        try expectEqual(m.dof_count, _u32(c.nv));
         @memcpy(d.joint_positions, c.qpos);
         @memcpy(d.joint_velocities, c.qvel);
         forward(m, d);
@@ -21377,7 +21442,7 @@ test "pose command: a pose's commands and their targets over a model - a boxed b
         const pose: []f32 = poses[frame * m.coordinate_count ..][0..m.coordinate_count];
         @memcpy(pose, m.reference_joint_positions);
         pose[0..4].* = rotationOfVector(turn);
-        pose[4] = 0.1 * float(frame);
+        pose[4] = 0.1 * _f32(frame);
     }
     var boxes: [2]?RotationBox = undefined;
     rotationBoxes(&m, poses, frame_count, 0.1, &boxes);
@@ -21393,6 +21458,58 @@ test "pose command: a pose's commands and their targets over a model - a boxed b
     poseCommandsOf(&m, &boxes, reach, targets, &read_back);
     for (commands, read_back) |given, read| {
         try expectApproxEqAbs(given, read, 1.0e-5);
+    }
+}
+
+test "pose command: a pose's commands backwards - a boxed ball turned on its body's side and a hinge, by differences" {
+    // `poseCommandsOfBackward` against central differences of `poseCommandsOf` along each of the pose's tangents, the
+    // pose moved as `integratePos` moves it - the ball turned on its body's side, the hinge slid - and the commands
+    // weighed by fixed weights. The ball stands well off its box's center, where the log map's derivative is far from
+    // the identity and its left and right forms differ.
+    const gpa: Allocator = testing_allocator;
+    var m: Model = try BallChain.build(gpa);
+    defer m.deinit();
+    // The box of the test above, drawn from the same three poses.
+    const frame_count: usize = 3;
+    const poses: []f32 = try gpa.alloc(f32, frame_count * m.coordinate_count);
+    defer gpa.free(poses);
+    const turns = [frame_count]Vec{ vec(0.3, 0, 0), vec(0, -0.5, 0.2), vec(-0.2, 0.4, -0.3) };
+    for (turns, 0..) |turn, frame| {
+        const pose: []f32 = poses[frame * m.coordinate_count ..][0..m.coordinate_count];
+        @memcpy(pose, m.reference_joint_positions);
+        pose[0..4].* = rotationOfVector(turn);
+        pose[4] = 0.1 * _f32(frame);
+    }
+    var boxes: [2]?RotationBox = undefined;
+    rotationBoxes(&m, poses, frame_count, 0.1, &boxes);
+    const reach: f32 = 0.6;
+    const pose: []f32 = try gpa.alloc(f32, m.coordinate_count);
+    defer gpa.free(pose);
+    @memcpy(pose, m.reference_joint_positions);
+    pose[0..4].* = rotationOfVector(vec(0.35, -0.45, 0.25));
+    pose[4] = 0.25;
+    const command_weights = [_]f32{ 0.7, -1.3, 0.4, 0.9 };
+    var exact: [4]f32 = @splat(0);
+    poseCommandsOfBackward(&m, &boxes, reach, pose, &command_weights, &exact);
+    const moved: []f32 = try gpa.alloc(f32, m.coordinate_count);
+    defer gpa.free(moved);
+    const step_size: f32 = 1.0e-3;
+    for (0..m.dof_count) |dof| {
+        var tangent: [4]f32 = @splat(0);
+        tangent[dof] = 1;
+        var sides: [2]f32 = undefined;
+        for (&sides, [2]f32{ 1.0, -1.0 }) |*side, sign| {
+            @memcpy(moved, pose);
+            integratePos(&m, moved, &tangent, sign * step_size);
+            var commands: [4]f32 = undefined;
+            poseCommandsOf(&m, &boxes, reach, moved, &commands);
+            side.* = 0;
+            for (commands, command_weights) |command, weight| {
+                side.* += weight * command;
+            }
+        }
+        const difference: f32 = (sides[0] - sides[1]) / (2.0 * step_size);
+        try expectApproxEqAbs(difference, exact[dof], 2.0e-3 * @max(1.0, @abs(difference)));
     }
 }
 
@@ -24571,7 +24688,7 @@ test "* state: a saved state replays bit-for-bit under Geno's solver, Newton cap
         /// A push along the floor that rises and falls, so the friction rows keep changing between sticking and
         /// sliding and no step is the one before.
         fn at(step_index: usize) f32 {
-            const phase: f32 = float(step_index % 23) / 23.0;
+            const phase: f32 = _f32(step_index % 23) / 23.0;
             return 2.0 + 6.0 * phase;
         }
 
@@ -24860,7 +24977,7 @@ test "** implicit: the Coriolis derivative, on every joint kind" {
             }
         }
         for (0..nv) |i| {
-            data.joint_velocities[i] = 3.0 - float(i % 5) * 1.7;
+            data.joint_velocities[i] = 3.0 - _f32(i % 5) * 1.7;
         }
         data.stage = .stale;
         forward(&model, &data);
@@ -25143,7 +25260,7 @@ test "* constraints: a weld keeps its rows when contacts fill the buffer" {
     forward(&model, &data);
     for (0..4) |i| {
         data.pushContact(.{
-            .position = vec(0.3 + 0.02 * float(i), -0.05, 0),
+            .position = vec(0.3 + 0.02 * _f32(i), -0.05, 0),
             .normal = vec(0, 1, 0),
             .tangent = .{ vec(1, 0, 0), vec(0, 0, 1) },
             .distance = -0.001,
@@ -27839,7 +27956,7 @@ fn firstChildBody(m: *const Model, body: usize) ?usize {
 
 fn firstChildJoint(parents: []const i32, joint: usize) ?usize {
     for (parents, 0..) |parent, candidate| {
-        if (parent == @as(i32, @intCast(joint))) {
+        if (parent == _i32(joint)) {
             return candidate;
         }
     }
@@ -30073,7 +30190,7 @@ test "counter-based draws: in [0, 1), the same for the same inputs, apart for ap
         try expect(draw >= 0.0 and draw < 1.0);
         sum += draw;
     }
-    const mean: f32 = sum / float(draw_count);
+    const mean: f32 = sum / _f32(draw_count);
     try expect(@abs(mean - 0.5) < 0.01);
 }
 
@@ -30141,7 +30258,7 @@ test "the noise filter: the recursion unrolled, white at a share of 1, a seventh
             }
         }
     }
-    const variance: f64 = squares / float64(counted);
+    const variance: f64 = squares / _f64(counted);
     const white_variance: f64 = spread * spread;
     const expected_share: f64 = 0.25 / (2.0 - 0.25);
     try expectApproxEqRel(expected_share, variance / white_variance, 0.06);
@@ -30227,7 +30344,7 @@ const TrackingTestCharacter = struct {
             .angular = @splat(vec_zero),
         };
         for (1..tracking_test_bodies) |body| {
-            const b: f32 = float(body);
+            const b: f32 = _f32(body);
             const wobble: f32 = spread * @sin(1.7 * b + 3.1 * phase);
             const sway: f32 = spread * @cos(2.3 * b + 1.3 * phase);
             const base: Vec = if (body == 1) vec(0.3, -0.2, 0.9) else vec(0.2 * b, 0.1 - 0.05 * b, 0.9 - 0.15 * b);
@@ -30400,7 +30517,7 @@ test "SuperMimic's critic view: its gradient against central differences, near a
     const units = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
     var view_gradients: CriticViewGradientForTest = .{ .numbers = undefined };
     for (&view_gradients.numbers, 0..) |*number, index| {
-        number.* = @sin(1.3 * float(index) + 0.4);
+        number.* = @sin(1.3 * _f32(index) + 0.4);
     }
     const posed: TrackingTestCharacter = .of(0.4, 0.0);
     const pivot: Vec = vec(0.3, -0.2, 0.0);
@@ -31011,7 +31128,7 @@ fn poseBallTree(
 /// BallTree's root in pose `index`: a little off the floor's middle, tilted more each pose.
 fn ballTreeRoot(index: usize) Pose {
     const tilt_axis: Vec = normalize3(vec(1, 2, 3));
-    const root: Pose = .{ .pos = vec(0.1, -0.2, 1.0), .rot = zm.quatFromNormAxisAngle(tilt_axis, 0.8 * float(index)) };
+    const root: Pose = .{ .pos = vec(0.1, -0.2, 1.0), .rot = zm.quatFromNormAxisAngle(tilt_axis, 0.8 * _f32(index)) };
     return root;
 }
 
@@ -31282,7 +31399,7 @@ test "PushTop: the top follows the clock's line, holds below the brake's bar, ca
         while (settled < hour.settled) : (settled += 1) {
             top.noteSettled(settled < hour.came_back);
         }
-        top.advanceTo(brake, full_hours, float(hour_number));
+        top.advanceTo(brake, full_hours, _f32(hour_number));
         try expectApproxEqAbs(hour.top_sixths / 6.0, top.share, 1.0e-6);
     }
     // WITHOUT A BRAKE the same pushes hold nothing: the top is the line.
@@ -31294,8 +31411,8 @@ test "PushTop: the top follows the clock's line, holds below the brake's bar, ca
         while (settled < hour.settled) : (settled += 1) {
             unbraked.noteSettled(settled < hour.came_back);
         }
-        unbraked.advanceTo(no_brake, full_hours, float(hour_number));
-        const line_share: f32 = PushTop.lineShare(full_hours, float(hour_number));
+        unbraked.advanceTo(no_brake, full_hours, _f32(hour_number));
+        const line_share: f32 = PushTop.lineShare(full_hours, _f32(hour_number));
         try expectApproxEqAbs(line_share, unbraked.share, 1.0e-6);
     }
     // WITHOUT A LINE the range is fully open from the start, told its hours or not.
@@ -31524,9 +31641,9 @@ test "drawSkip: at the rate, within the lengths, back at its share - never past 
     // 192,000 decisions at a chance of 1 in 60: 3,200 skips expected, half of them back - within five standard
     // deviations (57 skips, 28 back). Near a clip's ends a skip goes the way that fits, which the frames here rarely
     // ask.
-    const expected_skips: f32 = 64.0 * float(decisions) / 60.0;
-    try expectApproxEqAbs(expected_skips, float(skips), 5.0 * 57.0);
-    try expectApproxEqAbs(0.5 * float(skips), float(backward), 5.0 * 28.0 + 0.02 * float(skips));
+    const expected_skips: f32 = 64.0 * _f32(decisions) / 60.0;
+    try expectApproxEqAbs(expected_skips, _f32(skips), 5.0 * 57.0);
+    try expectApproxEqAbs(0.5 * _f32(skips), _f32(backward), 5.0 * 28.0 + 0.02 * _f32(skips));
     // AT A CLIP's ENDS a skip goes the way that fits: from frame 3 it can only go forward, from the last frames only
     // back - and from frame 5 of a clip of 12, too short for any length either way, nowhere.
     var always: SkipRule = rule;
@@ -31634,7 +31751,7 @@ test "drawReferenceSpeed: every episode's speed within the range, centred on 1 -
     // Uniform over the range: its ends nearly reached, its mean 1 within a few of its standard errors (0.115 /
     // sqrt(4000) = 0.0018).
     try expect(lowest < 0.81 and highest > 1.19);
-    try expectApproxEqAbs(@as(f64, 1), sum / float64(episodes), 0.006);
+    try expectApproxEqAbs(@as(f64, 1), sum / _f64(episodes), 0.006);
 }
 
 test "the cubic blend's weight: 0 to 1, a half at its middle, its rate 0 at both ends and the weight's slope between" {
@@ -31648,7 +31765,7 @@ test "the cubic blend's weight: 0 to 1, a half at its middle, its rate 0 at both
     // weight rises all the way.
     var sample: u32 = 1;
     while (sample < 20) : (sample += 1) {
-        const done: f32 = float(sample) / 20;
+        const done: f32 = _f32(sample) / 20;
         const h: f32 = 1.0e-3;
         const slope: f32 = (blendWeight(done + h) - blendWeight(done - h)) / (2 * h);
         try expectApproxEqAbs(blendWeightRate(done), slope, 1e-3);
@@ -31823,12 +31940,12 @@ const BlendChainAt = struct {
     fn trajectoryAt(t: f32) Pose {
         var frame: Pose = trajectoryOf(at(0).leaving_root.pose);
         const step_count: u32 = 2000;
-        const step_seconds: f32 = t / float(step_count);
+        const step_seconds: f32 = t / _f32(step_count);
         var step_index: u32 = 0;
         while (step_index < step_count) : (step_index += 1) {
-            const from: BlendChainAt = at(float(step_index) * step_seconds);
-            const to: BlendChainAt = at(float(step_index + 1) * step_seconds);
-            const middle: f32 = (float(step_index) + 0.5) * step_seconds;
+            const from: BlendChainAt = at(_f32(step_index) * step_seconds);
+            const to: BlendChainAt = at(_f32(step_index + 1) * step_seconds);
+            const middle: f32 = (_f32(step_index) + 0.5) * step_seconds;
             const weight: f32 = blendWeight(middle / seconds);
             const leaving_from: Pose = from.leaving_root.pose;
             const arriving_from: Pose = from.arriving_root.pose;
@@ -31980,10 +32097,10 @@ test "root motion through a blend: a walk into a sidestep moves as their steps b
     const motions: BlendChain = .{ .leaving = still, .arriving = still };
     var frame: Pose = trajectoryOf(walk.pose);
     const step_count: u32 = 18;
-    const step_seconds: f32 = seconds / float(step_count);
+    const step_seconds: f32 = seconds / _f32(step_count);
     var step_index: u32 = 0;
     while (step_index < step_count) : (step_index += 1) {
-        const t: f32 = float(step_index) * step_seconds;
+        const t: f32 = _f32(step_index) * step_seconds;
         const progress: BlendProgress = .{ .done = t / seconds, .seconds = seconds };
         const walked: MovingPose = .{ .pose = poseMovedOn(walk, t), .velocity = walk.velocity };
         const sidestepped: MovingPose = .{ .pose = poseMovedOn(sidestep, t), .velocity = sidestep.velocity };
@@ -32023,7 +32140,7 @@ test "root motion through a blend: the heading turns by the yaw deltas blended, 
     // 0.5 x 0.3 s x 1 rad/s = 0.15 rad.
     const seconds: f32 = 0.3;
     const step_count: u32 = 18;
-    const step_seconds: f32 = seconds / float(step_count);
+    const step_seconds: f32 = seconds / _f32(step_count);
     const speed: f32 = 1.5;
     const turning: f32 = 1.0;
     const radius: f32 = speed / turning;
@@ -32031,7 +32148,7 @@ test "root motion through a blend: the heading turns by the yaw deltas blended, 
     var frame: Pose = .identity;
     var step_index: u32 = 0;
     while (step_index < step_count) : (step_index += 1) {
-        const t: f32 = float(step_index) * step_seconds;
+        const t: f32 = _f32(step_index) * step_seconds;
         const t_next: f32 = t + step_seconds;
         const walk_from: Pose = .{ .pos = vec(speed * t, 0, 0.9) };
         const walk_to: Pose = .{ .pos = vec(speed * t_next, 0, 0.9) };
@@ -32117,9 +32234,9 @@ test "drawStartClip: a held share of the starts on the judged clips, the rest as
         }
     }
     // 16,000 starts: a quarter held (4,000, a deviation of 55), 32.5% on the judged clips (5,200, of 59).
-    const start_count: f32 = float(worlds * episodes);
-    try expectApproxEqAbs(0.25 * start_count, float(held_count), 5.0 * 55.0);
-    try expectApproxEqAbs(0.325 * start_count, float(on_judged), 5.0 * 59.0);
+    const start_count: f32 = _f32(worlds * episodes);
+    try expectApproxEqAbs(0.25 * start_count, _f32(held_count), 5.0 * 55.0);
+    try expectApproxEqAbs(0.325 * start_count, _f32(on_judged), 5.0 * 59.0);
     // A share with no judged clip holds nothing.
     try expect(!drawsJudgedStart(9, 0, 0, .{ .share = 1, .clip_end = 0 }));
 }
@@ -32288,9 +32405,9 @@ test "drawPush: none before the beginning, the rate the same however far the top
     }
     // 192,000 decisions at a chance of 1 in 60: 3,200 pushes expected, a fifth of them watched. Each count within
     // five of its standard deviations (57 pushes, 23 watched).
-    const expected_pushes: f32 = float(worlds * decisions) / 60.0;
-    try expectApproxEqAbs(expected_pushes, float(pushes), 5.0 * 57.0);
-    try expectApproxEqAbs(0.2 * float(pushes), float(watched), 5.0 * 23.0);
+    const expected_pushes: f32 = _f32(worlds * decisions) / 60.0;
+    try expectApproxEqAbs(expected_pushes, _f32(pushes), 5.0 * 57.0);
+    try expectApproxEqAbs(0.2 * _f32(pushes), _f32(watched), 5.0 * 23.0);
     // WITHOUT A BRAKE's WATCH no push is watched.
     var unwatched_rule: PushRule = full_rule;
     unwatched_rule.watched_share = 0;
@@ -32345,9 +32462,9 @@ test "drawStartKind: ordinary before the pushes, fallen first, drifted as the dr
     }
     // 16,000 starts: a tenth fallen (1,600, a standard deviation of 38), and a fifth of the rest drifted (2,880, of
     // 51) - each within five of its deviations.
-    const start_count: f32 = float(worlds * episodes);
-    try expectApproxEqAbs(0.1 * start_count, float(fallen), 5.0 * 38.0);
-    try expectApproxEqAbs(0.9 * 0.2 * start_count, float(drifted), 5.0 * 51.0);
+    const start_count: f32 = _f32(worlds * episodes);
+    try expectApproxEqAbs(0.1 * start_count, _f32(fallen), 5.0 * 38.0);
+    try expectApproxEqAbs(0.9 * 0.2 * start_count, _f32(drifted), 5.0 * 51.0);
     // About 53 fallen starts an entry: every one of the 30 drawn.
     for (drawn_entries) |was_drawn| {
         try expect(was_drawn);

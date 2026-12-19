@@ -9,9 +9,10 @@ const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
 const zm = @import("zm");
-const float = zm.float;
+const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
+const _u32 = zm._u32;
 
 const common = @import("example_common");
 const c = z.colors;
@@ -72,7 +73,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     // Bake the 8-step pattern into one Wave (kick on 0,4; snare on 2,6; hat all).
     var seq: z.composer.Sequence = .init(&audio.waves, gpa, sample_rate, 1);
     defer seq.deinit();
-    const step_frames: u32 = (sample_rate * @as(u32, @intCast(step_ms))) / 1000;
+    const step_frames: u32 = (sample_rate * _u32(step_ms)) / 1000;
     // The wave lasts the whole bar - eight steps - so that, looped, its last step is as long as the others.
     seq.length_frames = steps_per_loop * step_frames;
     try seq.add(kick, 0 * step_frames);
@@ -80,7 +81,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     try seq.add(snare, 2 * step_frames);
     try seq.add(snare, 6 * step_frames);
     for (0..steps_per_loop) |si| {
-        try seq.add(hat, @as(u32, @intCast(si)) * step_frames);
+        try seq.add(hat, _u32(si) * step_frames);
     }
     const loop_wave: z.Wave = try seq.finalize();
     defer z.waves.unload(&audio.waves, loop_wave);
@@ -158,13 +159,13 @@ fn update(f: *z.Frame, state: *State) void {
 
     const grid_x: f32 = 64;
     const grid_y: f32 = 110;
-    const cell_w: f32 = (w - grid_x - 16) / float(steps_per_loop);
+    const cell_w: f32 = (w - grid_x - 16) / _f32(steps_per_loop);
     const cell_h: f32 = 56;
     for (lanes, 0..) |lane, li| {
-        const ly: f32 = grid_y + float(li) * (cell_h + 10);
+        const ly: f32 = grid_y + _f32(li) * (cell_h + 10);
         f.gl.text(.{ 12, ly + 18 }, lane.name, .{ .size = 16, .color = c.slate_300, .font = &state.font });
         for (lane.hits, 0..) |hit, step| {
-            const cx: f32 = grid_x + float(step) * cell_w;
+            const cx: f32 = grid_x + _f32(step) * cell_w;
             const fill: Color = if (hit) lane.color else .{ .r = 40, .g = 42, .b = 52, .a = 255 };
             f.gl.rect(.{ .x = cx + 2, .y = ly, .width = cell_w - 6, .height = cell_h }, .{ .color = fill });
             if (step == cur_step) {
